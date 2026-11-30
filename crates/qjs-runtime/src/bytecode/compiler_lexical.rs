@@ -529,7 +529,6 @@ pub(super) fn function_param_names(params: &FunctionParams) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{ir::Op, upvalue_resolver};
     use super::*;
 
     #[test]
@@ -553,16 +552,10 @@ mod tests {
         .expect("source should parse");
         let top = super::super::compiler::compile_script(&script).expect("source should compile");
         let outer = top
-            .code
+            .reg_code
+            .functions
             .iter()
-            .find_map(|op| match op {
-                Op::NewFunction {
-                    name: Some(name),
-                    bytecode,
-                    ..
-                } if name == "outer" => Some(bytecode),
-                _ => None,
-            })
+            .find_map(|tpl| (tpl.name.as_deref() == Some("outer")).then_some(&tpl.bytecode))
             .expect("outer function should be emitted");
         let parameter_slot = outer
             .local_slot("value")
@@ -570,22 +563,13 @@ mod tests {
         assert!(outer.local_is_parameter(parameter_slot));
 
         let captures = outer
-            .code
+            .reg_code
+            .functions
             .iter()
-            .find_map(|op| match op {
-                Op::NewFunction {
-                    name: Some(name),
-                    lexical_captures,
-                    ..
-                } if name == "read" => Some(lexical_captures),
-                _ => None,
-            })
+            .find_map(|tpl| (tpl.name.as_deref() == Some("read")).then_some(&tpl.lexical_captures))
             .expect("nested function should be emitted");
-        assert_eq!(captures, &vec![("value".to_owned(), parameter_slot)]);
-        assert_eq!(
-            upvalue_resolver::resolve_upvalues(outer).cell_slots,
-            vec![parameter_slot]
-        );
+        assert_eq!(captures.as_ref(), &[("value".to_owned(), parameter_slot)]);
+        assert_eq!(outer.binding_plan.cell_slots, vec![parameter_slot]);
     }
 
     #[test]
@@ -596,16 +580,10 @@ mod tests {
         .expect("source should parse");
         let top = super::super::compiler::compile_script(&script).expect("source should compile");
         let outer = top
-            .code
+            .reg_code
+            .functions
             .iter()
-            .find_map(|op| match op {
-                Op::NewFunction {
-                    name: Some(name),
-                    bytecode,
-                    ..
-                } if name == "outer" => Some(bytecode),
-                _ => None,
-            })
+            .find_map(|tpl| (tpl.name.as_deref() == Some("outer")).then_some(&tpl.bytecode))
             .expect("outer function should be emitted");
         let var_slot = outer
             .local_slot("value")
@@ -613,22 +591,13 @@ mod tests {
         assert!(outer.local_is_body_hoist_only(var_slot));
 
         let captures = outer
-            .code
+            .reg_code
+            .functions
             .iter()
-            .find_map(|op| match op {
-                Op::NewFunction {
-                    name: Some(name),
-                    lexical_captures,
-                    ..
-                } if name == "read" => Some(lexical_captures),
-                _ => None,
-            })
+            .find_map(|tpl| (tpl.name.as_deref() == Some("read")).then_some(&tpl.lexical_captures))
             .expect("nested function should be emitted");
-        assert_eq!(captures, &vec![("value".to_owned(), var_slot)]);
-        assert_eq!(
-            upvalue_resolver::resolve_upvalues(outer).cell_slots,
-            vec![var_slot]
-        );
+        assert_eq!(captures.as_ref(), &[("value".to_owned(), var_slot)]);
+        assert_eq!(outer.binding_plan.cell_slots, vec![var_slot]);
     }
 
     #[test]
@@ -647,20 +616,16 @@ mod tests {
             bytecode.local_names().all(|name| !name.starts_with("\0\0")),
             "semantic local-name enumeration must hide scratch locals"
         );
-        for op in &bytecode.code {
-            if let Op::NewFunction {
-                lexical_captures, ..
-            } = op
-            {
-                assert!(
-                    lexical_captures
-                        .iter()
-                        .all(|(_, slot)| { !bytecode.local_is_compiler_temporary(*slot) })
-                );
-            }
+        for tpl in &bytecode.reg_code.functions {
+            assert!(
+                tpl.lexical_captures
+                    .iter()
+                    .all(|(_, slot)| !bytecode.local_is_compiler_temporary(*slot))
+            );
         }
         assert!(
-            upvalue_resolver::resolve_upvalues(&bytecode)
+            bytecode
+                .binding_plan
                 .cell_slots
                 .iter()
                 .all(|slot| !bytecode.local_is_compiler_temporary(*slot))
@@ -669,6 +634,7 @@ mod tests {
 
     #[test]
     fn global_var_reads_use_the_shared_slot_but_writes_stay_global() {
+        use super::super::reg_code::RegOp;
         let script =
             qjs_parser::parse_script("var value = 1; value; value *= 2; value++; typeof value;")
                 .expect("source should parse");
@@ -680,26 +646,24 @@ mod tests {
 
         assert!(
             bytecode
-                .code
+                .reg_code
+                .insts
                 .iter()
-                .any(|op| matches!(op, Op::LoadLocal(slot) if *slot == value_slot))
+                .any(|inst| inst.op == RegOp::LoadLocal && inst.b as usize == value_slot)
         );
-        assert!(
-            bytecode
-                .code
-                .iter()
-                .any(|op| matches!(op, Op::StoreGlobalSloppy { name, .. } if name == "value"))
-        );
-        assert!(
-            !bytecode
-                .code
-                .iter()
-                .any(|op| matches!(op, Op::LoadGlobal(name) if name == "value"))
-        );
+        assert!(bytecode.reg_code.insts.iter().any(|inst| {
+            inst.op == RegOp::StoreGlobalSloppy
+                && bytecode.reg_code.strings[inst.imm as usize].as_str() == "value"
+        }));
+        assert!(!bytecode.reg_code.insts.iter().any(|inst| {
+            inst.op == RegOp::LoadGlobal
+                && bytecode.reg_code.strings[inst.imm as usize].as_str() == "value"
+        }));
     }
 
     #[test]
     fn nested_read_only_global_uses_realm_cell_but_writer_stays_global() {
+        use super::super::reg_code::RegOp;
         let script = qjs_parser::parse_script(
             "var value = 1; function read() { return value; } function write() { value = 2; return value; }",
         )
@@ -707,16 +671,12 @@ mod tests {
         let top = super::super::compiler::compile_script(&script).expect("source should compile");
 
         let nested = |function_name: &str| {
-            top.code
+            top.reg_code
+                .functions
                 .iter()
-                .find_map(|op| match op {
-                    Op::NewFunction {
-                        name: Some(name),
-                        bytecode,
-                        lexical_captures,
-                        ..
-                    } if name == function_name => Some((bytecode, lexical_captures)),
-                    _ => None,
+                .find_map(|tpl| {
+                    (tpl.name.as_deref() == Some(function_name))
+                        .then_some((&tpl.bytecode, &tpl.lexical_captures))
                 })
                 .expect("nested function should be emitted")
         };
@@ -730,54 +690,48 @@ mod tests {
         assert!(reader.local_is_from_env(reader_slot));
         assert!(
             reader
-                .code
+                .reg_code
+                .insts
                 .iter()
-                .any(|op| matches!(op, Op::LoadLocal(slot) if *slot == reader_slot))
+                .any(|inst| inst.op == RegOp::LoadLocal && inst.b as usize == reader_slot)
         );
 
         let (writer, writer_captures) = nested("write");
         assert!(writer_captures.is_empty());
-        assert!(
-            writer
-                .code
-                .iter()
-                .any(|op| matches!(op, Op::LoadGlobal(name) if name == "value"))
-        );
-        assert!(writer.code.iter().any(|op| matches!(
-            op,
-            Op::StoreLocalOrGlobalSloppy { name, .. } if name == "value"
-        )));
+        assert!(writer.reg_code.insts.iter().any(|inst| {
+            inst.op == RegOp::LoadGlobal
+                && writer.reg_code.strings[inst.imm as usize].as_str() == "value"
+        }));
+        assert!(writer.reg_code.insts.iter().any(|inst| {
+            inst.op == RegOp::StoreLocalOrGlobalSloppy
+                && writer.reg_code.strings[inst.imm as usize].as_str() == "value"
+        }));
     }
 
     #[test]
     fn nested_direct_eval_keeps_read_only_globals_name_addressed() {
+        use super::super::reg_code::RegOp;
         let script = qjs_parser::parse_script(
             "var value = 1; function read() { eval('var value = 2'); return value; }",
         )
         .expect("source should parse");
         let top = super::super::compiler::compile_script(&script).expect("source should compile");
         let (reader, captures) = top
-            .code
+            .reg_code
+            .functions
             .iter()
-            .find_map(|op| match op {
-                Op::NewFunction {
-                    name: Some(name),
-                    bytecode,
-                    lexical_captures,
-                    ..
-                } if name == "read" => Some((bytecode, lexical_captures)),
-                _ => None,
+            .find_map(|tpl| {
+                (tpl.name.as_deref() == Some("read"))
+                    .then_some((&tpl.bytecode, &tpl.lexical_captures))
             })
             .expect("nested function should be emitted");
 
         assert!(captures.is_empty());
         assert!(reader.contains_direct_eval());
-        assert!(
-            reader
-                .code
-                .iter()
-                .any(|op| matches!(op, Op::LoadGlobal(name) if name == "value"))
-        );
+        assert!(reader.reg_code.insts.iter().any(|inst| {
+            inst.op == RegOp::LoadGlobal
+                && reader.reg_code.strings[inst.imm as usize].as_str() == "value"
+        }));
     }
 
     #[test]
@@ -787,16 +741,10 @@ mod tests {
         let bytecode = super::super::compiler::compile_direct_eval_script(&script, false)
             .expect("direct eval source should compile");
         let captures = bytecode
-            .code
+            .reg_code
+            .functions
             .iter()
-            .find_map(|op| match op {
-                Op::NewFunction {
-                    name: Some(name),
-                    lexical_captures,
-                    ..
-                } if name == "read" => Some(lexical_captures),
-                _ => None,
-            })
+            .find_map(|tpl| (tpl.name.as_deref() == Some("read")).then_some(&tpl.lexical_captures))
             .expect("nested function should be emitted");
         assert!(captures.is_empty());
     }

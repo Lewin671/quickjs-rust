@@ -1,8 +1,8 @@
 //! References retain their selected environment across RHS evaluation. Cold
 //! banks are live only for the compiler-recorded interval, including suspension.
 use super::{
-    ir::Op,
     reference_plan::{ReferenceEvent, ReferencePlan},
+    reg_code::{RegCode, RegInst, RegOp},
     vm::Vm,
 };
 use crate::{RuntimeError, Value, binding::ResolvedReference};
@@ -42,17 +42,17 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                 self.prune_references(references, boundary_pc);
             }
             if let Some(index) = event {
-                let original =
-                    program
-                        .execution_code
-                        .get(original_pc)
-                        .ok_or_else(|| RuntimeError {
-                            thrown: None,
-                            message: "reference checkpoint has no operation".into(),
-                        })?;
+                let original = *program.insts.get(original_pc).ok_or_else(|| RuntimeError {
+                    thrown: None,
+                    message: "reference checkpoint has no operation".into(),
+                })?;
                 self.current.ip = original_pc + 1;
-                let result =
-                    self.run_reference_event(references, &references.events[index], original);
+                let result = self.run_reference_event(
+                    references,
+                    &references.events[index],
+                    original,
+                    program.reg_code,
+                );
                 if matches!(self.handle_runtime_result(result)?, Some(false)) {
                     self.current.ip = original_pc;
                 }
@@ -90,26 +90,32 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             return;
         }
         let frame = &mut *self.current;
-        let cold = frame.cold.as_mut().expect("live reference bank");
-        cold.active_reference_lifetimes.retain(|index| {
-            let life = &plan.lifetimes[*index];
-            let live = pc >= life.start
-                && pc < life.end
-                && cold
-                    .resolved_bindings
-                    .get(life.bank)
-                    .is_some_and(Option::is_some);
-            if !live {
-                if let Some(bank) = cold.resolved_bindings.get_mut(life.bank) {
-                    *bank = None;
+        let mut clear_slots = Vec::new();
+        {
+            let cold = frame.cold.as_mut().expect("live reference bank");
+            cold.active_reference_lifetimes.retain(|index| {
+                let life = &plan.lifetimes[*index];
+                let live = pc >= life.start
+                    && pc < life.end
+                    && cold
+                        .resolved_bindings
+                        .get(life.bank)
+                        .is_some_and(Option::is_some);
+                if !live {
+                    if let Some(bank) = cold.resolved_bindings.get_mut(life.bank) {
+                        *bank = None;
+                    }
+                    if let Some(slot) = life.temporary {
+                        clear_slots.push(slot);
+                    }
                 }
-                if let Some(slot) = life.temporary {
-                    frame.locals[slot] = Some(Value::Undefined);
-                }
-            }
-            live
-        });
-        frame.active_reference_count = cold.active_reference_lifetimes.len();
+                live
+            });
+            frame.active_reference_count = cold.active_reference_lifetimes.len();
+        }
+        for slot in clear_slots {
+            frame.set_local(slot, Value::Undefined);
+        }
     }
 
     /// `true` means this event executed the original load/store itself.
@@ -117,7 +123,8 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         &mut self,
         plan: &ReferencePlan,
         event: &ReferenceEvent,
-        op: &Op,
+        inst: RegInst,
+        reg_code: &RegCode,
     ) -> Result<bool, RuntimeError> {
         for index in &event.starts {
             if plan.start_elidable(*index, &self.env) {
@@ -147,27 +154,34 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                 .and_then(Option::take)
             {
                 if site.append {
-                    let (suffix, discard) = match op {
-                        Op::AppendStringLiteralLocal { value, discard, .. }
-                        | Op::AppendStringLiteralGlobal { value, discard, .. } => (value, discard),
-                        _ => unreachable!("append reference opcode"),
+                    let (suffix, discard) = match inst.op {
+                        RegOp::AppendStringLiteralLocal => (
+                            reg_code.strings[inst.imm as usize].as_str(),
+                            inst.flags & 1 != 0,
+                        ),
+                        RegOp::AppendStringLiteralGlobal => (
+                            reg_code.append_globals[inst.imm as usize].value.as_str(),
+                            inst.flags & 2 != 0,
+                        ),
+                        _ => unreachable!("append reference opcode: {:?}", inst.op),
                     };
                     let left = self.read_scope_binding(&reference)?;
                     let value = crate::operations::eval_binary(
                         left,
                         qjs_ast::BinaryOp::Add,
-                        Value::String(suffix.clone().into()),
+                        Value::String(suffix.to_owned().into()),
                         &mut self.context(),
                     )?;
                     self.assign_scope_binding(&reference, value.clone(), site.strict)?;
                     if !discard {
-                        self.stack.push(value);
+                        self.write_reg(inst.a, value);
                     }
                 } else {
-                    let value = self.stack.pop().ok_or_else(|| RuntimeError {
-                        thrown: None,
-                        message: "reference store stack underflow".into(),
-                    })?;
+                    let src_reg = match inst.op {
+                        RegOp::StoreLocal | RegOp::AssignLocal => inst.b,
+                        _ => inst.a,
+                    };
+                    let value = self.take_reg(src_reg);
                     self.assign_scope_binding(&reference, value, site.strict)?;
                 }
                 return Ok(true);
@@ -183,7 +197,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                 .cloned()
             {
                 let value = self.read_scope_binding(&reference)?;
-                self.stack.push(value);
+                self.write_reg(inst.a, value);
                 return Ok(true);
             }
         }

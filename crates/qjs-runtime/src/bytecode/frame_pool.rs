@@ -1,24 +1,24 @@
-//! Cleared general-frame storage and the common free-capacity budget.
+//! Cleared general-frame register storage and the common free-capacity budget.
 //! Active frames retain only this data-only handle, never RuntimeServices.
 //! Resource teardown precedes bin borrows; pooled capacities contain no cells,
 //! Context, code, handlers or pending completion identities.
 use std::cell::{Cell, RefCell};
 
 use super::{
-    frame_bank::FrameStorage,
-    vm::{ColdFrame, FrameState, Slot},
+    frame_bank::{FrameStorage, store_slot},
+    vm::{ColdFrame, FrameState},
 };
 use crate::Value;
 
 pub(super) const MAX_RECORDS: usize = 64;
 pub(super) const MAX_BYTES: usize = 256 * 1024;
 pub(super) const MAX_RECORD_BYTES: usize = 16 * 1024;
-const MAX_VECTORS: usize = 32;
+const MAX_VECTORS: usize = 48;
 const MAX_COLD: usize = 8;
 const MAX_CAPACITY: usize = 256;
 
-struct FreeLocals {
-    slots: Vec<Slot>,
+struct FreeRegisters {
+    values: Vec<Value>,
     poisoned: bool,
 }
 
@@ -26,8 +26,7 @@ pub(super) struct GeneralPool {
     bytes: Cell<usize>,
     count: Cell<usize>,
     poison: Cell<bool>,
-    operands: RefCell<Vec<Vec<Value>>>,
-    locals: RefCell<Vec<FreeLocals>>,
+    registers: RefCell<Vec<FreeRegisters>>,
     // Retain the actual box allocation, not another by-value cold record.
     #[allow(clippy::vec_box)]
     cold: RefCell<Vec<Box<ColdFrame>>>,
@@ -37,7 +36,7 @@ impl GeneralPool {
     // Conservatively charge every directory's maximum allocation, including
     // headers and the Rc allocation. Vec capacities cannot exceed these caps.
     const DIRECTORY_BYTES: usize = MAX_RECORDS * size_of::<FrameStorage>()
-        + MAX_VECTORS * (size_of::<Vec<Value>>() + size_of::<FreeLocals>())
+        + MAX_VECTORS * size_of::<FreeRegisters>()
         + MAX_COLD * size_of::<Box<ColdFrame>>()
         + size_of::<Self>()
         + 2 * size_of::<usize>()
@@ -48,8 +47,7 @@ impl GeneralPool {
             bytes: Cell::new(0),
             count: Cell::new(0),
             poison: Cell::new(poison),
-            operands: RefCell::default(),
-            locals: RefCell::default(),
+            registers: RefCell::default(),
             cold: RefCell::default(),
         }
     }
@@ -83,75 +81,57 @@ impl GeneralPool {
                 .expect("retained record charge"),
         );
     }
-    pub(super) fn take_operands(&self) -> Vec<Value> {
-        crate::diagnostics::count!(operand_stack_pool_requests);
-        let storage = self.operands.borrow_mut().pop();
-        storage.map_or_else(
-            || {
-                crate::diagnostics::count!(operand_stack_pool_allocations);
-                Vec::with_capacity(64)
-            },
-            |values| {
-                self.release(values.capacity() * size_of::<Value>());
-                values
-            },
-        )
-    }
-    pub(super) fn put_operands(&self, mut values: Vec<Value>) {
-        values.clear();
-        if values.capacity() == 0 || values.capacity() > MAX_CAPACITY {
-            return;
-        }
-        let mut bin = self.operands.borrow_mut();
-        if bin.len() < MAX_VECTORS && self.reserve(values.capacity() * size_of::<Value>()) {
-            bin.push(values);
-        }
-    }
-    pub(super) fn take_locals(&self, len: usize) -> Vec<Slot> {
+    pub(super) fn take_registers(&self, len: usize) -> Vec<Value> {
         crate::diagnostics::count!(local_slot_pool_requests);
-        let storage = self.locals.borrow_mut().pop();
-        let Some(FreeLocals {
-            mut slots,
+        let storage = self.registers.borrow_mut().pop();
+        let Some(FreeRegisters {
+            mut values,
             poisoned,
         }) = storage
         else {
             if len != 0 {
                 crate::diagnostics::count!(local_slot_allocations);
             }
-            return vec![None; len];
+            return vec![Value::Undefined; len];
         };
-        self.release(slots.capacity() * size_of::<Slot>());
+        self.release(values.capacity() * size_of::<Value>());
         if poisoned {
-            for slot in &mut slots {
+            for slot in &mut values {
                 assert!(
-                    matches!(slot, Some(Value::Number(value)) if value.is_nan()),
-                    "released local poison changed"
+                    matches!(slot, Value::Number(value) if value.is_nan()),
+                    "released register poison changed"
                 );
-                *slot = None;
+                *slot = Value::Undefined;
             }
         }
-        if slots.len() != len {
-            if slots.capacity() < len {
+        if values.len() != len {
+            if values.capacity() < len {
                 crate::diagnostics::count!(local_slot_allocations);
             }
-            slots.resize(len, None);
+            values.resize(len, Value::Undefined);
         }
-        slots
+        values
     }
-    pub(super) fn put_locals(&self, mut slots: Vec<Slot>) {
-        if slots.capacity() == 0 || slots.capacity() > MAX_CAPACITY {
+    pub(super) fn put_registers(&self, mut values: Vec<Value>) {
+        if values.capacity() == 0 || values.capacity() > MAX_CAPACITY {
             return;
         }
         // A released Value can tear down another suspended frame using this
         // pool. Finish that work before borrowing any free-bin directory.
         let poison = cfg!(debug_assertions) && self.poison.get();
-        for slot in &mut slots {
-            *slot = poison.then_some(Value::Number(f64::NAN));
+        if poison {
+            for slot in &mut values {
+                store_slot(slot, Value::Number(f64::NAN));
+            }
+        } else {
+            for slot in &mut values {
+                store_slot(slot, Value::Undefined);
+            }
         }
-        let mut bin = self.locals.borrow_mut();
-        if bin.len() < MAX_VECTORS && self.reserve(slots.capacity() * size_of::<Slot>()) {
-            bin.push(FreeLocals {
-                slots,
+        let mut bin = self.registers.borrow_mut();
+        if bin.len() < MAX_VECTORS && self.reserve(values.capacity() * size_of::<Value>()) {
+            bin.push(FreeRegisters {
+                values,
                 poisoned: poison,
             });
         }
@@ -179,14 +159,10 @@ impl GeneralPool {
         }
     }
     pub(super) fn drain(&self) {
-        let operands = std::mem::take(&mut *self.operands.borrow_mut());
-        let locals = std::mem::take(&mut *self.locals.borrow_mut());
+        let registers = std::mem::take(&mut *self.registers.borrow_mut());
         let cold = std::mem::take(&mut *self.cold.borrow_mut());
-        for values in operands {
-            self.release(values.capacity() * size_of::<Value>());
-        }
-        for values in locals {
-            self.release(values.slots.capacity() * size_of::<Slot>());
+        for entry in registers {
+            self.release(entry.values.capacity() * size_of::<Value>());
         }
         for value in cold {
             self.release(value.retained_bytes());
@@ -201,11 +177,9 @@ impl GeneralPool {
 impl Drop for FrameState<'_> {
     #[inline(never)]
     fn drop(&mut self) {
-        self.stack
-            .pool()
-            .put_locals(std::mem::take(&mut self.locals));
+        self.pool.put_registers(std::mem::take(&mut self.regs));
         if let Some(cold) = self.cold.take() {
-            self.stack.pool().put_cold(cold);
+            self.pool.put_cold(cold);
         }
     }
 }

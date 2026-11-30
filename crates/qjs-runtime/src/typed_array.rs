@@ -55,45 +55,6 @@ impl TypedArraySlots {
     }
 }
 
-/// Cached geometry for a fixed-length Number TypedArray over an ordinary fixed
-/// ArrayBuffer. The byte range is revalidated against the leased backing before
-/// optimized execution starts.
-#[derive(Clone)]
-pub(crate) struct FixedNumberTypedArrayView {
-    pub(crate) kind: NativeFunction,
-    pub(crate) buffer: ObjectRef,
-    pub(crate) byte_offset: usize,
-    pub(crate) length: usize,
-}
-
-/// Resolves the structural portion of a dense TypedArray lease without
-/// borrowing its bytes. Living views (RAB/length-tracking), SharedArrayBuffer,
-/// detached buffers, and BigInt kinds remain on the generic path.
-pub(crate) fn fixed_number_typed_array_view(
-    object: &ObjectRef,
-) -> Option<FixedNumberTypedArrayView> {
-    let slots = object.typed_array_slots()?;
-    if is_big_int_kind(slots.kind)
-        || slots.length_tracking
-        || !array_buffer::is_array_buffer_object(&slots.buffer)
-        || array_buffer::is_shared_array_buffer_object(&slots.buffer)
-        || array_buffer::is_detached(&slots.buffer)
-        || array_buffer::is_resizable(&slots.buffer)
-    {
-        return None;
-    }
-    slots
-        .fixed_length
-        .checked_mul(bytes_per_element(slots.kind))?
-        .checked_add(slots.byte_offset)?;
-    Some(FixedNumberTypedArrayView {
-        kind: slots.kind,
-        buffer: slots.buffer.clone(),
-        byte_offset: slots.byte_offset,
-        length: slots.fixed_length,
-    })
-}
-
 /// Whether `object` carries the TypedArray brand.
 pub(crate) fn is_typed_array_object(object: &ObjectRef) -> bool {
     object.is_typed_array_exotic()

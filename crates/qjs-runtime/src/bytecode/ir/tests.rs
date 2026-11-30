@@ -95,7 +95,11 @@ fn direct_readonly_received_upvalue_mask_requires_read_only_slots() {
     assert_eq!(read_only.direct_readonly_received_upvalue_slots(), Some(1));
     assert_eq!(read_only.direct_readonly_received_upvalue_index(0), Some(0));
 
-    let writes = Bytecode::new(Vec::new(), vec![captured], vec![Op::StoreLocal(0)]);
+    let writes = Bytecode::new(
+        vec![Value::Undefined],
+        vec![captured],
+        vec![Op::LoadConst(0), Op::StoreLocal(0)],
+    );
     assert_eq!(writes.direct_readonly_received_upvalue_slots(), None);
     assert_eq!(writes.direct_readonly_received_upvalue_index(0), None);
 

@@ -1,40 +1,38 @@
 //! Lower semantic checkpoints before code is shared or a tier map is built.
 //! One transient relocation owns every PC rewrite; ordinary operations do not
 //! poll scope/reference side tables. Jump and resume entries include cleanup.
-use super::ir::{Bytecode, Op};
+use super::binding_plan::BindingPlan;
+use super::ir::Op;
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(super) fn lower(body: &mut Bytecode) {
-    let len = body.code.len();
+pub(super) fn lower(raw_code: &mut Vec<Op>, plan: &mut BindingPlan, num_locals: usize) {
+    let len = raw_code.len();
     if len == 0 {
         return;
     }
     // All-transparent trees need only a bulk scope fill, not a relocation.
-    if body.binding_plan.references.events.is_empty()
-        && body.binding_plan.references.lifetimes.is_empty()
-        && body
-            .binding_plan
+    if plan.references.events.is_empty()
+        && plan.references.lifetimes.is_empty()
+        && plan
             .scopes
             .iter()
             .skip(1)
-            .all(|scope| transparent(scope, &body.binding_plan.scopes))
+            .all(|scope| transparent(scope, &plan.scopes))
     {
-        body.binding_plan.pc_scopes.fill(crate::binding::ScopeId(0));
+        plan.pc_scopes.fill(crate::binding::ScopeId(0));
         return;
     }
     // Empty records own no cells, with object or separate variable holder.
-    let mut canonical = Vec::with_capacity(body.binding_plan.scopes.len());
-    for scope in body.binding_plan.scopes.iter() {
-        let parent = scope
-            .parent
-            .filter(|_| transparent(scope, &body.binding_plan.scopes));
+    let mut canonical = Vec::with_capacity(plan.scopes.len());
+    for scope in plan.scopes.iter() {
+        let parent = scope.parent.filter(|_| transparent(scope, &plan.scopes));
         canonical.push(parent.map_or(scope.id, |parent| canonical[parent.0]));
     }
-    for scope in &mut body.binding_plan.pc_scopes {
+    for scope in &mut plan.pc_scopes {
         *scope = canonical[scope.0];
     }
-    let scopes = &body.binding_plan.pc_scopes;
-    let references = &body.binding_plan.references;
+    let scopes = &plan.pc_scopes;
+    let references = &plan.references;
     let mut points = BTreeSet::new();
     for pc in 1..len {
         if scopes[pc] != scopes[pc - 1] {
@@ -48,7 +46,7 @@ pub(super) fn lower(body: &mut Bytecode) {
     if points.is_empty() {
         return;
     }
-    for (pc, op) in body.code.iter().enumerate() {
+    for (pc, op) in raw_code.iter().enumerate() {
         match op {
             Op::Jump(target)
             | Op::JumpIfFalse(target)
@@ -80,12 +78,6 @@ pub(super) fn lower(body: &mut Bytecode) {
         }
     }
     debug_assert!(points.iter().all(|&pc| pc <= len));
-    debug_assert!(body.compact_function_program.get().is_none());
-    debug_assert!(body.compact_wide_program.get().is_none());
-    debug_assert!(body.virtual_object_program.get().is_none());
-    debug_assert!(body.typed_loop_programs.get().is_none());
-    debug_assert!(body.numeric_mutation_loop_plans.get().is_none());
-    debug_assert!(body.template_objects.borrow().is_empty());
     let events: BTreeMap<_, _> = references
         .events
         .iter()
@@ -108,7 +100,7 @@ pub(super) fn lower(body: &mut Bytecode) {
     let mut code = Vec::with_capacity(next);
     let mut pc_scopes = Vec::with_capacity(next);
     let mut point_cursor = points.iter().copied().peekable();
-    for (pc, mut op) in std::mem::take(&mut body.code).into_iter().enumerate() {
+    for (pc, mut op) in std::mem::take(raw_code).into_iter().enumerate() {
         if point_cursor.peek() == Some(&pc) {
             point_cursor.next();
             code.push(Op::BindingBoundary {
@@ -128,7 +120,6 @@ pub(super) fn lower(body: &mut Bytecode) {
         });
         pc_scopes.push(scopes[len - 1]);
     }
-    let plan = &mut body.binding_plan;
     for site in &mut plan.references.sites {
         site.start = boundary[site.start];
     }
@@ -144,11 +135,11 @@ pub(super) fn lower(body: &mut Bytecode) {
     }
     plan.prologue_end = plan.prologue_end.map(|pc| operation_pc(&boundary, pc));
     plan.pc_scopes = pc_scopes.into_boxed_slice();
-    body.code = code;
-    plan.validate(body.locals.len(), body.code.len());
+    *raw_code = code;
+    plan.validate(num_locals, raw_code.len());
 }
 
-fn relocate_op(op: &mut Op, old_pc: usize, boundary: &[usize]) {
+fn relocate_op(op: &mut Op, _old_pc: usize, boundary: &[usize]) {
     match op {
         Op::Jump(target)
         | Op::JumpIfFalse(target)
@@ -165,28 +156,6 @@ fn relocate_op(op: &mut Op, old_pc: usize, boundary: &[usize]) {
             *end = boundary[*end];
             *catch = catch.map(|pc| boundary[pc]);
             *finally = finally.map(|pc| boundary[pc]);
-        }
-        // These forms are normally produced later by virtual lowering. Keeping
-        // their rewrite explicit prevents a future pre-lowering pass hiding PCs.
-        Op::IncrementLocal { skip, jump, .. } => {
-            *jump = jump.map(|pc| boundary[pc]);
-            *skip = boundary[old_pc + 1 + *skip] - boundary[old_pc + 1];
-        }
-        Op::CompareLocalsJumpFalse { skip, target, .. } => {
-            *target = boundary[*target];
-            *skip = boundary[old_pc + 1 + *skip] - boundary[old_pc + 1];
-        }
-        Op::InitVirtualObject { skip, .. }
-        | Op::InitVirtualConstants { skip, .. }
-        | Op::LoadVirtualBinary { skip, .. }
-        | Op::BinaryAssignLocals { skip, .. }
-        | Op::CopyLocal { skip, .. }
-        | Op::InitVirtualFunction { skip, .. }
-        | Op::LoadVirtualNumber { skip, .. } => {
-            *skip = boundary[old_pc + 1 + *skip] - boundary[old_pc + 1];
-        }
-        Op::CallVirtualFunction { allocation_ip, .. } => {
-            *allocation_ip = operation_pc(boundary, *allocation_ip)
         }
         _ => {}
     }

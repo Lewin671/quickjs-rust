@@ -4,7 +4,9 @@
 use super::vm::{FrameState, Vm};
 use std::ops::{Deref, DerefMut};
 
-pub(super) trait VmFrame<'a>: Deref<Target = FrameState<'a>> + DerefMut {}
+pub(super) trait VmFrame<'a>: Deref<Target = FrameState<'a>> + DerefMut {
+    fn from_callee_frame(frame: FrameState<'a>) -> Self;
+}
 pub(super) struct InlineFrame<'a>(pub(super) FrameState<'a>);
 impl<'a> Deref for InlineFrame<'a> {
     type Target = FrameState<'a>;
@@ -17,8 +19,18 @@ impl DerefMut for InlineFrame<'_> {
         &mut self.0
     }
 }
-impl<'a> VmFrame<'a> for InlineFrame<'a> {}
-impl<'a> VmFrame<'a> for Box<FrameState<'a>> {}
+impl<'a> VmFrame<'a> for InlineFrame<'a> {
+    #[inline]
+    fn from_callee_frame(frame: FrameState<'a>) -> Self {
+        Self(frame)
+    }
+}
+impl<'a> VmFrame<'a> for Box<FrameState<'a>> {
+    #[inline]
+    fn from_callee_frame(frame: FrameState<'a>) -> Self {
+        Box::new(frame)
+    }
+}
 impl<'a, 's> Vm<'a, 's> {
     pub(super) fn into_suspendable(self) -> Vm<'a, 's, Box<FrameState<'a>>> {
         debug_assert!(self.callers.is_empty() && self.pending_frame_entry.is_none());

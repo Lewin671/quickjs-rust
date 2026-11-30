@@ -108,8 +108,7 @@ impl SuspendedActivation {
     ) -> Vm<'static, 's, Box<super::vm::FrameState<'static>>> {
         #[cfg(debug_assertions)]
         self.frame
-            .stack
-            .pool()
+            .pool
             .set_poison(runtime.binding_debug.poisoning());
         let mut vm = Vm {
             runtime,
@@ -279,7 +278,10 @@ fn run_from_yield(
     let started = match resume {
         // The yield expression evaluates to the resume value.
         Resume::Next(value) => {
-            vm.stack.push(value);
+            let dst = vm
+                .cold()
+                .map_or(vm.num_locals() as u16, |cold| cold.resume_dst);
+            vm.write_reg(dst, value);
             Ok(())
         }
         // A `throw(v)` raises `v` at the yield point so the body's catch/finally

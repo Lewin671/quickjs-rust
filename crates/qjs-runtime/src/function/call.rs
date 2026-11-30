@@ -8,13 +8,11 @@
 
 use std::{collections::HashMap, rc::Rc};
 
-use qjs_ast::FunctionParams;
-
 use crate::{
     Bytecode, Function, NativeFunction, ObjectRef, RuntimeError, Value,
     bytecode::{
         DirectCallSlots, DirectCallUpvalues, eval_call_bytecode, eval_direct_call_bytecode,
-        eval_function_bytecode, try_eval_numeric_leaf, try_eval_this_property_leaf,
+        eval_function_bytecode,
     },
     native::call_native_function,
 };
@@ -41,7 +39,7 @@ pub(crate) fn call_function(
 
 /// Common host/callback/native entry. Only semantic forwarding lists (bound
 /// arguments and Proxy trap arrays) need ownership; ordinary calls borrow.
-fn call_with_arguments(
+pub(crate) fn call_with_arguments(
     callee: &Value,
     this_value: Value,
     argument_values: &[Value],
@@ -322,8 +320,7 @@ fn run_prepared_bytecode_call(
 }
 
 /// Runs an admitted ordinary callee with its own typed activation and borrowed
-/// positional inputs. The tier ladder may consume that activation or return it
-/// unchanged to the general VM; the caller's context is never substituted.
+/// positional inputs.
 #[inline(never)]
 pub(crate) fn call_direct_leaf_function(
     callee: Value,
@@ -335,50 +332,8 @@ pub(crate) fn call_direct_leaf_function(
     let Value::Function(function) = &callee else {
         unreachable!("direct leaf predicate only accepts functions");
     };
-    let bytecode = function
-        .bytecode
-        .as_ref()
-        .expect("direct leaf predicate requires bytecode");
-    if let Some(value) = try_eval_numeric_leaf(
-        bytecode,
-        &function.params,
-        argument_values,
-        &function.upvalues,
-    ) {
-        crate::diagnostics::count!(closed_form_leaf_evaluations);
-        return Ok(value);
-    }
-    if let Some(value) = try_eval_this_property_leaf(bytecode, &this_value, argument_values) {
-        crate::diagnostics::count!(closed_form_leaf_evaluations);
-        return Ok(value);
-    }
     crate::diagnostics::count!(direct_leaf_frames);
-    call_direct_indexed(function, this_value, argument_values, env)
-}
-
-#[inline(always)]
-fn call_direct_indexed(
-    function: &Function,
-    this_value: Value,
-    argument_values: &[Value],
-    env: &mut crate::context::Context<'_>,
-) -> Result<Value, RuntimeError> {
-    let mut receiver = Some(this_value);
-    if let Some(result) = crate::bytecode::try_eval_indexed_call(
-        function,
-        &mut receiver,
-        &mut None,
-        argument_values,
-        env.runtime,
-    ) {
-        return result;
-    }
-    call_direct_indexed_fallback(
-        function,
-        receiver.take().expect("declined root keeps receiver"),
-        argument_values,
-        env,
-    )
+    call_direct_indexed_fallback(function, this_value, argument_values, env)
 }
 
 #[inline(never)]
@@ -416,15 +371,6 @@ fn call_direct_indexed_fallback(
 /// Constructs an ordinary bytecode function through the same slot-seeded
 /// direct-leaf frame an ordinary call uses, instead of the general
 /// `construct_function` path that initializes the complete semantic frame.
-///
-/// Declines, before any observable step, unless the callee is a plain
-/// constructable non-class bytecode function admitted by the direct-leaf
-/// predicate whose `prototype` is an own data property holding an object or
-/// function. Accessor or non-object prototypes (which fall back to the realm's
-/// `Object.prototype` or a cross-realm marker), class constructors (instance
-/// field initializers and the derived-constructor TDZ), bound and native
-/// constructors, and Proxies all keep the general path, which performs the
-/// identical `prototype` read first, so a decline repeats no side effect.
 pub(crate) fn try_construct_direct_leaf_function(
     callee: &Value,
     argument_values: &[Value],
@@ -460,28 +406,18 @@ pub(crate) fn try_construct_direct_leaf_function(
     {
         return Some(Err(error));
     }
-    let mut this_value = Some(Value::Object(receiver.clone()));
-    let mut target = Some(callee.clone());
-    let result = match crate::bytecode::try_eval_indexed_call(
+    let result = construct_direct_fallback(
         function,
-        &mut this_value,
-        &mut target,
+        bytecode,
+        Value::Object(receiver.clone()),
+        Some(callee.clone()),
         argument_values,
-        env.runtime,
-    ) {
-        Some(result) => result,
-        None => construct_direct_fallback(
-            function,
-            bytecode,
-            this_value
-                .take()
-                .expect("declined constructor keeps receiver"),
-            target.take(),
-            argument_values,
-            env,
-        ),
-    };
+        env,
+    );
     Some(match result {
+        Ok(Value::Object(ref object)) if crate::symbol::is_symbol_primitive(object) => {
+            Ok(Value::Object(receiver))
+        }
         Ok(
             value @ (Value::Array(_)
             | Value::Function(_)
@@ -597,11 +533,6 @@ pub(crate) fn initialize_direct_instance_fields(
                     .expect("direct construct admission requires thunk bytecode");
                 match bytecode.constant_return() {
                     Some(value) => value.clone(),
-                    None if let Some(result) =
-                        crate::bytecode::field_initializer_member_read(thunk, env) =>
-                    {
-                        result?
-                    }
                     None => call_direct_leaf_function(
                         Value::Function(thunk.clone()),
                         Value::Object(receiver.clone()),
@@ -627,46 +558,6 @@ pub(crate) fn initialize_direct_instance_fields(
     Ok(())
 }
 
-/// Executes a function literal whose allocation and identity were proven
-/// unobservable by the bytecode flow analysis. The eligibility proof excludes
-/// captures and every function-owned call-context feature, so this is the same
-/// direct-slot entry used by an allocated ordinary leaf, minus the temporary
-/// `Function` object and its metadata copies.
-pub(crate) fn call_direct_function_literal(
-    params: &FunctionParams,
-    bytecode: &Bytecode,
-    argument_values: &[Value],
-    env: &mut crate::context::Context<'_>,
-) -> Result<Value, RuntimeError> {
-    crate::diagnostics::count!(ordinary_call_attempts);
-    if let Some(value) = try_eval_numeric_leaf(bytecode, params, argument_values, &[]) {
-        crate::diagnostics::count!(closed_form_leaf_evaluations);
-        return Ok(value);
-    }
-    crate::diagnostics::count!(direct_leaf_frames);
-    let mut call_env = crate::context::ActivationContext::new(
-        env.creation_context(),
-        crate::context::ExecutionMode::Function,
-    );
-    call_env.strict = bytecode.is_strict();
-    call_env.set_call_owner(crate::context::CallOwner::root(
-        Value::Undefined,
-        crate::context::OwnerKind::Function,
-    ));
-    let direct_call_slots = DirectCallSlots {
-        parameter_slots: bytecode.parameter_slots(),
-        arguments: argument_values,
-        upvalues: DirectCallUpvalues::Slice(&[]),
-        realm_upvalue_slots: 0,
-    };
-    eval_direct_call_bytecode(
-        bytecode,
-        &mut Some(call_env),
-        env.runtime,
-        &mut Some(direct_call_slots),
-    )
-}
-
 pub(crate) fn is_direct_leaf_function(callee: &Value) -> bool {
     is_direct_leaf_shape(callee)
         && matches!(callee, Value::Function(function) if lexical_scope_admits_entry(function))
@@ -674,7 +565,7 @@ pub(crate) fn is_direct_leaf_function(callee: &Value) -> bool {
 
 /// The fixed part of `is_direct_leaf_function`: everything but the scope
 /// proof a closure over an extensible chain needs on each entry.
-pub(crate) fn is_direct_leaf_shape(callee: &Value) -> bool {
+fn is_direct_leaf_shape(callee: &Value) -> bool {
     let Value::Function(function) = callee else {
         return false;
     };
@@ -751,7 +642,7 @@ fn prove_lexical_scope(
     proven
 }
 
-fn class_constructor_call_error(function: &Function) -> RuntimeError {
+pub(crate) fn class_constructor_call_error(function: &Function) -> RuntimeError {
     let detail = "class constructor cannot be invoked without 'new'";
     let message = format!("TypeError: {detail}");
     let thrown = function
@@ -923,10 +814,6 @@ pub(crate) fn call_field_initializer(
     {
         return Ok(value.clone());
     }
-    // `color = Material.defaultColor` reads a captured binding's property.
-    if let Some(result) = crate::bytecode::field_initializer_member_read(thunk, env) {
-        return result;
-    }
     let callee = Value::Function(thunk.clone());
     if is_direct_leaf_function(&callee) {
         return call_direct_leaf_function(callee, this_value, &[], env);
@@ -1033,6 +920,11 @@ pub(crate) fn construct_function_slice(
     {
         return result;
     }
+    if target.same_value(&new_target)
+        && let Some(result) = try_construct_direct_leaf_function(&target, argument_values, env)
+    {
+        return result;
+    }
     ensure_constructor(&target)?;
     ensure_constructor(&new_target)?;
 
@@ -1072,6 +964,13 @@ pub(crate) fn construct_function_slice(
         let result = result?;
 
         match result {
+            Value::Object(ref object) if crate::symbol::is_symbol_primitive(object) => {
+                if is_derived || constructs_receiver_lazily {
+                    Ok(result)
+                } else {
+                    Ok(this_value)
+                }
+            }
             Value::Array(_)
             | Value::Function(_)
             | Value::Map(_)
@@ -1090,7 +989,7 @@ fn native_constructs_receiver_lazily(target: &Value) -> bool {
     matches!(target, Value::Function(function) if function.native.is_some())
 }
 
-fn construct_prototype_slot(
+pub(crate) fn construct_prototype_slot(
     _target: &Value,
     new_target: &Value,
     env: &mut crate::context::Context<'_>,
@@ -1113,13 +1012,13 @@ fn not_constructor_error() -> RuntimeError {
     }
 }
 
-struct PreparedFunctionActivation<'a> {
-    env: crate::context::ActivationContext,
-    direct_call_slots: Option<DirectCallSlots<'a>>,
-    call_inputs: Option<crate::function::CallInputs<'a>>,
+pub(crate) struct PreparedFunctionActivation<'a> {
+    pub(crate) env: crate::context::ActivationContext,
+    pub(crate) direct_call_slots: Option<DirectCallSlots<'a>>,
+    pub(crate) call_inputs: Option<crate::function::CallInputs<'a>>,
 }
 
-fn enter_indexed_function_activation<'a>(
+pub(crate) fn enter_indexed_function_activation<'a>(
     function: &'a Function,
     bytecode: &'a Bytecode,
     this_value: Value,
@@ -1157,7 +1056,7 @@ fn enter_indexed_function_activation<'a>(
     }
 }
 
-fn enter_function_activation<'a>(
+pub(crate) fn enter_function_activation<'a>(
     function: &'a Function,
     bytecode: &'a Bytecode,
     callee: &Value,

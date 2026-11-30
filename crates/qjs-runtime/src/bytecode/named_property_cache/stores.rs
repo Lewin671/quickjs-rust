@@ -61,8 +61,7 @@ impl CacheData {
             self.state.borrow_mut().add = Some(Box::new(AddEntry { recipe, validity }));
         }
     }
-    /// Caller excludes the realm global; the entry proves own writable data.
-    #[inline(always)]
+    #[cfg(test)]
     pub(in crate::bytecode) fn write_number(&self, object: &ObjectRef, number: f64) -> bool {
         if let Some(entry) = self.hot_mono() {
             return object.with_named_mut(|store| {
@@ -73,6 +72,7 @@ impl CacheData {
         }
         self.write_number_other(object, number)
     }
+    #[cfg(test)]
     #[cold]
     #[inline(never)]
     fn write_number_other(&self, object: &ObjectRef, number: f64) -> bool {
@@ -98,7 +98,7 @@ impl CacheData {
                 && store.overwrite_guarded_number(entry.slot as usize, number)
         })
     }
-    #[inline(always)]
+    #[cfg(test)]
     pub(in crate::bytecode) fn write_value(
         &self,
         value: &Value,
@@ -183,15 +183,21 @@ impl CacheData {
         _name: &str,
         value: &Value,
     ) -> Option<OwnDataPropertyWrite> {
+        if let Some(entry) = self.hot_mono()
+            && entry.flags & (7 | OWN | WRITABLE | WRITE_FORBIDDEN) == DATA | OWN | WRITABLE
+            && let Some(result) =
+                NamedTarget::Object(object).write_matched_data(&entry.version, entry.slot, value)
+        {
+            return Some(result);
+        }
         self.write_target(NamedTarget::Object(object), value, true)
     }
-    #[inline(always)]
+    #[cfg(test)]
     pub(in crate::bytecode) fn write_hot(
         &self,
         object: &ObjectRef,
         value: &Value,
     ) -> Option<OwnDataPropertyWrite> {
-        // Typed-loop hoisting requires writes to preserve property structure.
         if let Some(entry) = self.hot_mono()
             && entry.flags & (7 | OWN | WRITABLE | WRITE_FORBIDDEN) == DATA | OWN | WRITABLE
             && let Some(result) =

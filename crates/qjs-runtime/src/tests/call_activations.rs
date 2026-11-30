@@ -77,11 +77,11 @@ fn errors_in_inline_callees_leave_the_caller_receiver_in_place() {
 
 #[cfg(feature = "perf-counters")]
 mod tiers {
-    //! The cases above run on the register tier's inline frames.
+    //! Polymorphic method calls push onto the single VM's explicit frame stack.
     use crate::{counters, eval, reset_counters};
 
     #[test]
-    fn alternating_methods_run_as_inline_frames() {
+    fn alternating_methods_run_on_explicit_frame_stack() {
         reset_counters();
         eval(
             "class A { constructor() { this.v = 1; } m(o) { var t = this.v; return t + o.v; } } \
@@ -92,6 +92,7 @@ mod tiers {
         )
         .expect("source must evaluate");
         let counters = counters().expect("perf-counters build exposes counters");
-        assert!(counters.compact_direct_calls > 0);
+        assert_eq!(counters.same_vm_frame_entries, 60 + 4 + 240);
+        assert_eq!(counters.nested_vm_constructions, 1);
     }
 }

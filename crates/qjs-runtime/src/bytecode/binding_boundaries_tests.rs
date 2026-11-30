@@ -1,24 +1,18 @@
 //! Relocation proof and observable selected-base/scope behavior.
-use super::{
-    compiler,
-    ir::{Bytecode, Op},
-};
+use super::{compiler, ir::Bytecode, reg_code::RegOp};
 use crate::{Value, eval};
 
 fn body(source: &str) -> Bytecode {
     let script = qjs_parser::parse_script(source).unwrap();
     compiler::compile_script(&script)
         .unwrap()
-        .code
-        .iter()
-        .find_map(|op| {
-            if let Op::NewFunction { bytecode, .. } = op {
-                Some(bytecode.as_ref().clone())
-            } else {
-                None
-            }
-        })
-        .unwrap()
+        .reg_code
+        .functions
+        .first()
+        .expect("expected function template")
+        .bytecode
+        .as_ref()
+        .clone()
 }
 
 #[test]
@@ -26,9 +20,10 @@ fn empty_joined_scopes_do_not_obstruct_a_private_numeric_region() {
     let code = body("function f(a,n){var s=0;for(var i=0;i<n;i++){s+=a[i];}return s}");
     assert!(
         !code
-            .code
+            .reg_code
+            .insts
             .iter()
-            .any(|op| matches!(op, Op::BindingBoundary { .. }))
+            .any(|inst| inst.op == RegOp::BindingBoundary)
     );
     assert!(code.binding_plan.pc_scopes.iter().all(|id| id.0 == 0));
 }
@@ -39,58 +34,61 @@ fn every_pc_owner_is_relocated_before_a_tier_can_build_its_maps() {
         "async function f(a=eval('1')){let n=0;try{for(let i=0;i<2;i++){missing=(await i,n++);}}catch(e){return n;}finally{n=3;}return n;}",
     );
     let plan = &code.binding_plan;
-    assert_eq!(plan.pc_scopes.len(), code.code.len());
-    assert!(matches!(
-        code.code[plan.prologue_end.unwrap()],
-        Op::FunctionPrologueEnd
-    ));
+    let insts = &code.reg_code.insts;
+    assert_eq!(plan.pc_scopes.len(), insts.len());
+    assert_eq!(
+        insts[plan.prologue_end.unwrap()].op,
+        RegOp::FunctionPrologueEnd
+    );
     assert!(!plan.exposure.sites.is_empty());
     for site in &plan.exposure.sites {
         assert!(matches!(
-            code.code[site.pc],
-            Op::CallDirectEval { .. } | Op::CallDirectEvalSpread { .. }
+            insts[site.pc].op,
+            RegOp::CallDirectEval | RegOp::CallDirectEvalSpread
         ));
     }
     for (index, event) in plan.references.events.iter().enumerate() {
-        assert!(
-            matches!(code.code[event.pc - 1], Op::BindingBoundary { event: Some(id), .. } if id == index)
-        );
-        assert!(!matches!(code.code[event.pc], Op::BindingBoundary { .. }));
+        let boundary = insts[event.pc - 1];
+        assert_eq!(boundary.op, RegOp::BindingBoundary);
+        assert_ne!(boundary.flags & 2, 0);
+        assert_eq!(boundary.imm as usize, index);
+        assert_ne!(insts[event.pc].op, RegOp::BindingBoundary);
     }
     assert!(!plan.references.lifetimes.is_empty());
     for life in &plan.references.lifetimes {
-        assert!(matches!(code.code[life.start], Op::BindingBoundary { .. }));
-        assert!(matches!(code.code[life.end], Op::BindingBoundary { .. }));
+        assert_eq!(insts[life.start].op, RegOp::BindingBoundary);
+        assert_eq!(insts[life.end].op, RegOp::BindingBoundary);
     }
-    for (pc, op) in code.code.iter().enumerate() {
-        match op {
-            Op::Jump(target)
-            | Op::JumpIfFalse(target)
-            | Op::JumpIfTrue(target)
-            | Op::JumpIfNotNullish(target)
-            | Op::AbruptJump(target) => {
+    for (pc, inst) in insts.iter().enumerate() {
+        match inst.op {
+            RegOp::Jump
+            | RegOp::JumpIfFalse
+            | RegOp::JumpIfTrue
+            | RegOp::JumpIfNotNullish
+            | RegOp::CompareJumpFalse
+            | RegOp::AbruptJump => {
+                let target = inst.imm as usize;
                 let leaves = plan.references.lifetimes.iter().any(|life| {
                     pc >= life.start
                         && pc < life.end
-                        && !(*target >= life.start && *target < life.end)
+                        && !(target >= life.start && target < life.end)
                 });
-                if plan.pc_scopes[pc] != plan.pc_scopes[*target] || leaves {
-                    assert!(matches!(code.code[*target], Op::BindingBoundary { .. }));
+                if plan.pc_scopes[pc] != plan.pc_scopes[target] || leaves {
+                    assert_eq!(insts[target].op, RegOp::BindingBoundary);
                 }
             }
-            Op::EnterTry { catch, finally, .. } => {
-                for target in catch.iter().chain(finally.iter()) {
-                    assert!(matches!(code.code[*target], Op::BindingBoundary { .. }));
+            RegOp::EnterTry => {
+                let handler = &code.reg_code.try_handlers[inst.imm as usize];
+                for &target in handler.catch.iter().chain(handler.finally.iter()) {
+                    assert_eq!(insts[target].op, RegOp::BindingBoundary);
                 }
             }
-            Op::Yield | Op::Await | Op::YieldDelegate { .. } => {
-                assert!(matches!(code.code[pc + 1], Op::BindingBoundary { .. }));
+            RegOp::Yield | RegOp::Await | RegOp::YieldDelegate => {
+                assert_eq!(insts[pc + 1].op, RegOp::BindingBoundary);
             }
             _ => {}
         }
     }
-    assert!(code.compact_wide_program.get().is_none());
-    assert!(code.virtual_object_program.get().is_none());
 }
 
 #[test]

@@ -176,6 +176,7 @@ impl CacheData {
         self.first_active
             .set(matches!(state.entries, Entries::MonoFirst));
     }
+    #[cfg(test)]
     #[cold]
     #[inline(never)]
     pub(in crate::bytecode) fn update(&self, object: &ObjectRef, name: &str, _value: &Value) {

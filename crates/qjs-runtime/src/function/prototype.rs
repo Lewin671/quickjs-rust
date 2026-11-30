@@ -228,7 +228,7 @@ fn dynamic_function_creation(
     creation
 }
 
-fn is_callable_value(value: &Value) -> bool {
+pub(crate) fn is_callable_value(value: &Value) -> bool {
     match value {
         Value::Function(_) => true,
         Value::Proxy(proxy) => crate::proxy::proxy_is_callable(proxy),
@@ -306,7 +306,7 @@ pub(crate) fn apply_dense_native_fast_path(
     })?
 }
 
-fn apply_argument_list(
+pub(crate) fn apply_argument_list(
     arg_array: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Vec<Value>, RuntimeError> {

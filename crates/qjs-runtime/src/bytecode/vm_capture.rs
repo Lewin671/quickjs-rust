@@ -3,7 +3,67 @@
 use crate::function::BindingCell;
 
 use super::ir::Bytecode;
-use super::vm::Vm;
+use super::vm::{FrameState, Vm};
+
+impl FrameState<'_> {
+    pub(super) fn ensure_upvalue_for_parent_slot(&mut self, slot: usize) -> BindingCell {
+        if let Some(upvalue) = self.local_upvalue_cell(slot) {
+            return upvalue.clone();
+        }
+        if self
+            .bytecode
+            .locals
+            .get(slot)
+            .is_some_and(|local| local.is_received_upvalue())
+        {
+            let index = self.bytecode.binding_plan.received_indices[slot]
+                .expect("received slot has a positional route");
+            if let Some(upvalue) = self.upvalues.get(index) {
+                return upvalue.clone();
+            }
+        }
+        let value = self.take_local_slot(slot);
+        let upvalue = crate::binding::BindingCell::with_metadata(
+            self.bytecode
+                .binding_meta(slot)
+                .expect("exposed declaration metadata"),
+            value,
+        );
+        if self.local_upvalues.len() <= slot {
+            self.local_upvalues.resize_with(slot + 1, || None);
+        }
+        self.local_upvalues[slot] = Some(upvalue.clone());
+        // Promotion links the compiler-selected own route exactly once. A
+        // later read/write uses this slot's cell, never a name or value cache.
+        if slot < 128
+            && !self.env.has_global_binding_root()
+            && upvalue.validates_initialized_mutable(&self.bytecode.locals[slot].name)
+        {
+            self.initialized_mutable_slots |= 1_u128 << slot;
+            crate::diagnostics::count!(initialized_mutable_frame_routes);
+        }
+        if slot < u128::BITS as usize {
+            self.authoritative_slots &= !(1_u128 << slot);
+        }
+        self.recompute_fast_local_masks();
+        if self.binding_scope.is_none() {
+            self.binding_scope = self
+                .bytecode
+                .binding_plan
+                .pc_scopes
+                .get(self.ip.saturating_sub(1))
+                .copied();
+        }
+        self.slow_flags |= super::vm::SLOW_AUTHORITY
+            | if self.binding_scope.is_some() {
+                super::vm::SLOW_SCOPES
+            } else {
+                0
+            };
+        crate::diagnostics::count!(binding_promotions);
+        upvalue
+    }
+}
 
 impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
     pub(super) fn captured_upvalues_for_function(
@@ -48,11 +108,15 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                         {
                             return self.env.realm_binding_cell(&local.name);
                         }
-                        return Some(self.ensure_upvalue_for_parent_slot(slot.0));
+                        let cell = self.current.ensure_upvalue_for_parent_slot(slot.0);
+                        self.verify_binding_authority();
+                        return Some(cell);
                     }
                     super::binding_captures::CaptureRoute::ParentUpvalue(index) => {
                         let slot = self.bytecode.received_upvalue_slots()[index];
-                        return Some(self.ensure_upvalue_for_parent_slot(slot));
+                        let cell = self.current.ensure_upvalue_for_parent_slot(slot);
+                        self.verify_binding_authority();
+                        return Some(cell);
                     }
                     super::binding_captures::CaptureRoute::Named => {}
                 }
@@ -69,64 +133,6 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                 })
             })
             .collect()
-    }
-
-    pub(super) fn ensure_upvalue_for_parent_slot(&mut self, slot: usize) -> BindingCell {
-        if let Some(upvalue) = self.local_upvalue_cell(slot) {
-            return upvalue.clone();
-        }
-        if self
-            .bytecode
-            .locals
-            .get(slot)
-            .is_some_and(|local| local.is_received_upvalue())
-        {
-            let index = self.bytecode.binding_plan.received_indices[slot]
-                .expect("received slot has a positional route");
-            if let Some(upvalue) = self.upvalues.get(index) {
-                return upvalue.clone();
-            }
-        }
-        let value = self.locals.get_mut(slot).and_then(Option::take);
-        let upvalue = crate::binding::BindingCell::with_metadata(
-            self.bytecode
-                .binding_meta(slot)
-                .expect("exposed declaration metadata"),
-            value,
-        );
-        if self.local_upvalues.len() <= slot {
-            self.local_upvalues.resize_with(slot + 1, || None);
-        }
-        self.local_upvalues[slot] = Some(upvalue.clone());
-        // Promotion links the compiler-selected own route exactly once. A
-        // later read/write uses this slot's cell, never a name or value cache.
-        if slot < 128
-            && !self.env.has_global_binding_root()
-            && upvalue.validates_initialized_mutable(&self.bytecode.locals[slot].name)
-        {
-            self.initialized_mutable_slots |= 1_u128 << slot;
-            crate::diagnostics::count!(initialized_mutable_frame_routes);
-        }
-        if slot < u128::BITS as usize {
-            self.authoritative_slots &= !(1_u128 << slot);
-        }
-        if self.binding_scope.is_none() {
-            self.binding_scope = self
-                .bytecode
-                .binding_plan
-                .pc_scopes
-                .get(self.ip.saturating_sub(1))
-                .copied();
-        }
-        self.slow_flags |= super::vm::SLOW_AUTHORITY
-            | if self.binding_scope.is_some() {
-                super::vm::SLOW_SCOPES
-            } else {
-                0
-            };
-        self.verify_binding_authority();
-        crate::diagnostics::count!(binding_promotions);
-        upvalue
     }
 
     pub(super) fn in_parameter_prologue(&self) -> bool {
@@ -163,7 +169,7 @@ mod tests {
             };
             let cell = vm.local_upvalue_cell(slot).unwrap();
             assert!(cell.ptr_eq(&closure.upvalues[0]));
-            assert!(vm.locals[slot].is_none());
+            assert!(vm.get_local(slot).is_none());
             assert_eq!(
                 cell.is_initialized(),
                 source.contains("let value = 4; return")

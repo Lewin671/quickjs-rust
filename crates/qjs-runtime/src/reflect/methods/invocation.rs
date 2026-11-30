@@ -46,7 +46,7 @@ pub(crate) fn native_reflect_construct(
     construct_function(target, new_target, arguments, env)
 }
 
-fn ensure_reflect_constructor(value: &Value, name: &str) -> Result<(), RuntimeError> {
+pub(crate) fn ensure_reflect_constructor(value: &Value, name: &str) -> Result<(), RuntimeError> {
     ensure_constructor(value).map_err(|_| RuntimeError {
         thrown: None,
         message: format!("Reflect.construct {name} is not a constructor"),
@@ -77,7 +77,7 @@ fn ensure_reflect_object_argument_list(value: &Value, name: &str) -> Result<(), 
     }
 }
 
-fn reflect_argument_list(
+pub(crate) fn reflect_argument_list(
     value: Value,
     name: &str,
     env: &mut crate::context::Context<'_>,

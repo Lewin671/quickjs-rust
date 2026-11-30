@@ -15,26 +15,6 @@ use crate::{
 
 use super::{ir::Bytecode, vm::Vm};
 
-/// A fallback or hoisted binding proved to be a writable ordinary realm
-/// global. Publication uses its canonical cell and guarded property slot;
-/// scalar regions with no observers may publish once before continuation.
-#[derive(Clone, Debug)]
-pub(super) struct TypedLoopSloppyGlobalWrite {
-    slot: usize,
-    name: String,
-    /// The binding's value at entry, which the sink's register starts from:
-    /// a fallback slot whose copy canonical routing cleared holds none.
-    value: Value,
-    cell: BindingCell,
-    global_this: crate::ObjectRef,
-    /// The global object's own-property slot for `name`, with the layout
-    /// revision it was resolved at: while the layout holds, each write goes
-    /// straight to the slot instead of hashing the name into the global
-    /// object's table. `None` for a name whose store has a side effect of
-    /// its own.
-    property_slot: Option<(usize, crate::value::layout::LayoutVersion)>,
-}
-
 impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
     /// Realm `globalThis` object handle. `crate::context::ActivationContext::global_this` already
     /// resolves this from a plain `Option<Value>` field set once at realm
@@ -72,7 +52,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                         .expect("parameter arguments cell"),
                 )
                 .expect("initialized mutable argument-copy routes");
-            self.locals[target] = None;
+            self.clear_local_slot(target);
         }
         if let Some(scope) = self.bytecode.binding_plan.pc_scopes.get(self.ip) {
             let target = self.bytecode.binding_plan.scopes[scope.0].variable_target;
@@ -177,7 +157,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         self.realm_binding_slots =
             Self::initial_realm_binding_slots(&self.bytecode, &self.local_upvalues, &self.env)
                 | direct_realm_binding_slots;
-        self.refresh_virtual_object_execution();
+        self.recompute_fast_local_masks();
     }
 
     pub(super) fn load_global(&mut self, name: &str) -> Result<Value, RuntimeError> {
@@ -317,10 +297,8 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                 }
             }
             None => {
-                if let Some(local) = self.locals.get_mut(slot)
-                    && local.is_some()
-                {
-                    *local = fresh;
+                if self.is_local_initialized(slot) {
+                    self.set_local_opt(slot, fresh);
                 }
             }
         }
@@ -373,18 +351,20 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
     #[inline(always)]
     pub(super) fn load_local(&mut self, slot: usize) -> Result<Value, RuntimeError> {
         if self.slot_is_authoritative(slot) {
-            return match self.locals.get(slot) {
-                Some(Some(value)) => Ok(clone_local_value(value)),
-                Some(None) => Err(RuntimeError {
+            if slot >= self.num_locals() {
+                return Err(RuntimeError {
+                    thrown: None,
+                    message: "bytecode local index out of bounds".to_owned(),
+                });
+            }
+            return match self.get_local(slot) {
+                Some(value) => Ok(clone_local_value(value)),
+                None => Err(RuntimeError {
                     thrown: None,
                     message: format!(
                         "ReferenceError: undefined identifier `{}`",
                         self.bytecode.locals[slot].name
                     ),
-                }),
-                None => Err(RuntimeError {
-                    thrown: None,
-                    message: "bytecode local index out of bounds".to_owned(),
                 }),
             };
         }
@@ -460,182 +440,21 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         {
             return value;
         }
-        match self.locals.get(slot) {
-            Some(Some(value)) => Ok(value.clone()),
-            Some(None) => Err(RuntimeError {
+        if slot >= self.num_locals() {
+            return Err(RuntimeError {
+                thrown: None,
+                message: "bytecode local index out of bounds".to_owned(),
+            });
+        }
+        match self.get_local(slot) {
+            Some(value) => Ok(value.clone()),
+            None => Err(RuntimeError {
                 thrown: None,
                 message: format!(
                     "ReferenceError: undefined identifier `{}`",
                     self.bytecode.locals[slot].name
                 ),
             }),
-            None => Err(RuntimeError {
-                thrown: None,
-                message: "bytecode local index out of bounds".to_owned(),
-            }),
-        }
-    }
-
-    /// Whether a typed loop program may write `slot` directly: the slot must be
-    /// an ordinary mutable frame local with no shared cell and no realm
-    /// binding behind it, so a plain store is the whole observable effect.
-    pub(super) fn slot_accepts_typed_loop_write(&self, slot: usize) -> bool {
-        // Exactly the condition `store_local` uses for a plain slot write: an
-        // authoritative slot has no environment binding and no shared cell
-        // behind it, so the write is the whole observable effect.
-        self.slot_is_authoritative(slot)
-            && self
-                .bytecode
-                .locals
-                .get(slot)
-                .is_some_and(|local| local.mutable && !local.sloppy_global_fallback)
-    }
-
-    /// Prepares a fallback or hoisted realm slot for a typed-loop store. This is
-    /// deliberately stricter than the ordinary store: the typed program can
-    /// only enter after the fallback already names the same writable own data
-    /// property, realm cell, and local value. Missing globals and every dynamic
-    /// binding path stay on the generic bytecode operation that creates or
-    /// resolves them.
-    pub(super) fn prepare_typed_loop_sloppy_global_write(
-        &self,
-        slot: usize,
-        name: &str,
-    ) -> Option<TypedLoopSloppyGlobalWrite> {
-        if self.direct_eval_with_stack
-            || !self.with_stack().is_empty()
-            || self.bytecode.contains_direct_eval()
-            || self.bytecode.contains_with()
-            || self.env.has_module_imports()
-            || self.env.has_module_import(name)
-            || self.env.is_global_lexical_binding(name)
-            || self.env.is_immutable_lexical_binding(name)
-        {
-            return None;
-        }
-        let local = self.bytecode.locals.get(slot)?;
-        if local.name != name
-            || !local.mutable
-            || !(local.sloppy_global_fallback
-                || self.bytecode.global_scope && local.hoisted && !local.parameter)
-            || local.compiler_temporary
-            || self.bytecode.local_slot(name) != Some(slot)
-        {
-            return None;
-        }
-        // The global property must already exist, so the first creation and
-        // every unusual reconfiguration retain the ordinary interpreter path.
-        // A global hoist, and a fallback slot holding no copy (canonical
-        // realm-cell routing clears it after a published write; its load
-        // reads the same realm cell), take the canonical cell's value; the
-        // guards below prove property, cell and realm agree on it.
-        let global_hoist = self.bytecode.global_scope && local.hoisted;
-        let value = match self.locals.get(slot)? {
-            Some(value) if !global_hoist => value.clone(),
-            None if !(global_hoist || local.sloppy_global_fallback) => return None,
-            _ => self.env.get_realm(name)?,
-        };
-        if !matches!(
-            value,
-            Value::Number(_) | Value::Boolean(_) | Value::Undefined
-        ) {
-            return None;
-        }
-        let global_this = self.cached_global_this()?;
-        let property = global_this.own_property(name)?;
-        if property.is_accessor() || !property.writable || !property.value.same_value(&value) {
-            return None;
-        }
-        let cell = self.env.realm_binding_cell(name)?;
-        if !self.env.is_realm_binding_cell(name, &cell)
-            || !cell.value_if_initialized()?.same_value(&value)
-            || !self.env.get_realm(name)?.same_value(&value)
-        {
-            return None;
-        }
-        if let Some(local_cell) = self.local_upvalue_cell(slot)
-            && !local_cell.ptr_eq(&cell)
-        {
-            return None;
-        }
-        // `globalThis` itself has effects beyond the value
-        // (`write_existing_own_data_property`, `replace_existing_realm_with_cell`);
-        // it keeps the named path.
-        let property_slot = (name != "globalThis" && self.env.realm().atoms().ic_policy().enabled)
-            .then(|| global_this.any_storage_data_slot(name))
-            .flatten()
-            .map(|slot| (slot, global_this.layout_revision()));
-        Some(TypedLoopSloppyGlobalWrite {
-            slot,
-            name: name.to_owned(),
-            value,
-            cell,
-            global_this,
-            property_slot,
-        })
-    }
-
-    /// See `TypedLoopSloppyGlobalWrite::value`.
-    pub(super) fn sloppy_global_entry_value(target: &TypedLoopSloppyGlobalWrite) -> &Value {
-        &target.value
-    }
-
-    /// Publishes one already-guarded typed-loop sloppy-global value. No user
-    /// code can run in an admitted region, so the entry proof stays valid until
-    /// the loop yields; if the data-property write nevertheless declines, the
-    /// caller deoptimizes before the bytecode store and replays it normally.
-    #[inline(always)]
-    pub(super) fn write_typed_loop_sloppy_global(
-        &mut self,
-        target: &TypedLoopSloppyGlobalWrite,
-        value: Value,
-    ) -> bool {
-        if let Some((slot, layout)) = target.property_slot.as_ref()
-            && target.global_this.with_named_mut(|store| {
-                // Admission proved an own writable data slot. Guard and publish
-                // under one borrow; no descriptor reprobe or callback intervenes.
-                store.matches_version(layout) && store.overwrite_guarded_data(*slot, value.clone())
-            })
-        {
-            debug_assert!(self.env.is_realm_binding_cell(&target.name, &target.cell));
-            let published = target.cell.publish_object_value(value.clone());
-            debug_assert!(published);
-            self.locals[target.slot] = None;
-            return true;
-        }
-        self.write_typed_loop_sloppy_global_slow(target, value)
-    }
-    #[cold]
-    #[inline(never)]
-    fn write_typed_loop_sloppy_global_slow(
-        &mut self,
-        target: &TypedLoopSloppyGlobalWrite,
-        value: Value,
-    ) -> bool {
-        if !matches!(
-            target
-                .global_this
-                .write_existing_own_data_property(&target.name, &value),
-            OwnDataPropertyWrite::Written
-        ) {
-            return false;
-        }
-        debug_assert!(self.env.is_realm_binding_cell(&target.name, &target.cell));
-        let replaced =
-            self.env
-                .replace_existing_realm_with_cell(&target.name, value.clone(), &target.cell);
-        debug_assert!(
-            replaced,
-            "prepared sloppy-global cell must remain canonical"
-        );
-        self.locals[target.slot] = None;
-        true
-    }
-
-    /// Writes a slot a typed loop program owns for the duration of the loop.
-    pub(super) fn write_typed_loop_slot(&mut self, slot: usize, value: Value) {
-        if let Some(local) = self.locals.get_mut(slot) {
-            *local = Some(value);
         }
     }
 
@@ -643,7 +462,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         if let Some(cell) = self.local_upvalue_cell(slot) {
             return cell.value_if_initialized();
         }
-        self.locals.get(slot).and_then(Option::as_ref).cloned()
+        self.get_local(slot).cloned()
     }
 
     pub(super) fn upvalue_slot_value(&self, slot: usize) -> Option<Value> {
@@ -661,26 +480,19 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         {
             return value;
         }
-        match self.locals.get(slot) {
-            Some(Some(value)) => Ok(value.clone()),
-            Some(None) => Ok(Value::Undefined),
-            None => Err(RuntimeError {
+        if slot >= self.num_locals() {
+            return Err(RuntimeError {
                 thrown: None,
                 message: "bytecode local index out of bounds".to_owned(),
-            }),
+            });
         }
+        Ok(self.get_local(slot).cloned().unwrap_or(Value::Undefined))
     }
 
     #[inline(always)]
     pub(super) fn store_local(&mut self, slot: usize, value: Value) -> Result<(), RuntimeError> {
-        if self.slot_is_authoritative(slot)
-            && self
-                .bytecode
-                .locals
-                .get(slot)
-                .is_some_and(|local| local.mutable)
-        {
-            self.locals[slot] = Some(value);
+        if slot < 128 && (self.fast_store_locals & (1_u128 << slot)) != 0 {
+            self.set_local(slot, value);
             return Ok(());
         }
         self.store_local_slow(slot, value)
@@ -745,11 +557,13 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         let upvalue_initialized = self
             .local_upvalue_cell(slot)
             .is_some_and(BindingCell::is_initialized);
-        let local = self.locals.get_mut(slot).ok_or_else(|| RuntimeError {
-            thrown: None,
-            message: "bytecode local index out of bounds".to_owned(),
-        })?;
-        if !mutable && (local.is_some() || upvalue_initialized) {
+        if slot >= self.num_locals() {
+            return Err(RuntimeError {
+                thrown: None,
+                message: "bytecode local index out of bounds".to_owned(),
+            });
+        }
+        if !mutable && (self.is_local_initialized(slot) || upvalue_initialized) {
             return Err(RuntimeError {
                 thrown: None,
                 message: "TypeError: assignment to constant variable".to_owned(),
@@ -765,11 +579,11 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         } else {
             false
         };
-        self.locals[slot] = if uses_shared_cell {
-            None
+        if uses_shared_cell {
+            self.clear_local_slot(slot);
         } else {
-            Some(value.clone())
-        };
+            self.set_local(slot, value.clone());
+        }
         // `shared_realm_cell` only matters through the first `syncs_global_var`
         // disjunct, which is unreachable when `hoisted` (its `!hoisted` term is
         // false) — skip the hash lookup entirely for the common hoisted-var
@@ -835,15 +649,8 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                 return self.assign_scope_binding(&reference, value, self.execution_is_strict());
             }
         }
-        if self.slot_is_authoritative(slot)
-            && self
-                .bytecode
-                .locals
-                .get(slot)
-                .is_some_and(|local| local.mutable)
-            && let Some(Some(local)) = self.locals.get_mut(slot)
-        {
-            *local = value;
+        if slot < 128 && (self.fast_assign_locals & (1_u128 << slot)) != 0 {
+            self.set_local(slot, value);
             return Ok(());
         }
         self.assign_local_slow(slot, value)
@@ -865,23 +672,23 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                 .get(slot)
                 .is_some_and(|local| local.mutable)
         {
-            return match self.locals.get_mut(slot) {
-                Some(Some(local)) => {
-                    *local = value;
-                    Ok(())
-                }
-                Some(None) => Err(RuntimeError {
-                    thrown: None,
-                    message: format!(
-                        "ReferenceError: undefined identifier `{}`",
-                        self.bytecode.locals[slot].name
-                    ),
-                }),
-                None => Err(RuntimeError {
+            if slot >= self.num_locals() {
+                return Err(RuntimeError {
                     thrown: None,
                     message: "bytecode local index out of bounds".to_owned(),
-                }),
-            };
+                });
+            }
+            if self.is_local_initialized(slot) {
+                self.set_local(slot, value);
+                return Ok(());
+            }
+            return Err(RuntimeError {
+                thrown: None,
+                message: format!(
+                    "ReferenceError: undefined identifier `{}`",
+                    self.bytecode.locals[slot].name
+                ),
+            });
         }
         if let Some(cell) = self.local_upvalue_cell(slot) {
             let name = &self.bytecode.locals[slot].name;
@@ -899,25 +706,17 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             cell.check_assignment(self.execution_is_strict())?;
             return self.store_local(slot, value);
         }
-        let current = self.locals.get(slot).and_then(Option::as_ref).cloned();
-        match current {
-            Some(_) => self.store_local(slot, value),
-            None => Err(RuntimeError {
+        if self.is_local_initialized(slot) {
+            self.store_local(slot, value)
+        } else {
+            Err(RuntimeError {
                 thrown: None,
                 message: format!(
                     "ReferenceError: undefined identifier `{}`",
                     self.bytecode.locals[slot].name
                 ),
-            }),
+            })
         }
-    }
-
-    /// True when this frame has no name-addressed state that can supersede the
-    /// indexed local. Captures, dynamic scope, modules, globals, and sloppy
-    /// fallback bindings all retain the full synchronization path.
-    #[inline(always)]
-    pub(super) fn slot_is_authoritative(&self, slot: usize) -> bool {
-        slot < u128::BITS as usize && self.authoritative_slots & (1_u128 << slot) != 0
     }
 
     #[inline(always)]
@@ -953,7 +752,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             .get(slot)
             .is_some_and(|local| local.sloppy_global_fallback);
         if is_sloppy_global_fallback
-            && self.locals.get(slot).is_some_and(Option::is_some)
+            && self.is_local_initialized(slot)
             && let Some(Value::Object(global_this)) = self.env.global_this()
         {
             match global_this.write_existing_own_data_property(name, &value) {
@@ -961,7 +760,11 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                     if !self.env.replace_existing_realm(name, value.clone()) {
                         self.env.insert_realm(name.to_owned(), value.clone());
                     }
-                    self.locals[slot] = self.local_upvalue_cell(slot).is_none().then_some(value);
+                    if self.local_upvalue_cell(slot).is_some() {
+                        self.clear_local_slot(slot);
+                    } else {
+                        self.set_local(slot, value);
+                    }
                     return Ok(());
                 }
                 OwnDataPropertyWrite::ReadOnly => return Ok(()),
@@ -971,31 +774,26 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         if is_sloppy_global_fallback {
             return self.store_bound_global(Some(slot), name, value, false);
         }
-        match self.locals.get(slot) {
-            Some(Some(_)) => {
-                if self.has_realm_or_global_this_binding(name) {
-                    self.store_global_binding(name, value.clone(), false)?;
-                    self.mirror_global_write_in_slot(slot, value)?;
-                } else {
-                    self.store_local(slot, value)?;
-                }
-                Ok(())
-            }
-            Some(None) => {
-                self.store_global_sloppy(name, value)?;
-                self.record_sloppy_global_name(name);
-                let global_value = self.load_global(name)?;
-                let local = self.locals.get_mut(slot).ok_or_else(|| RuntimeError {
-                    thrown: None,
-                    message: "bytecode local index out of bounds".to_owned(),
-                })?;
-                *local = Some(global_value);
-                Ok(())
-            }
-            None => Err(RuntimeError {
+        if slot >= self.num_locals() {
+            return Err(RuntimeError {
                 thrown: None,
                 message: "bytecode local index out of bounds".to_owned(),
-            }),
+            });
+        }
+        if self.is_local_initialized(slot) {
+            if self.has_realm_or_global_this_binding(name) {
+                self.store_global_binding(name, value.clone(), false)?;
+                self.mirror_global_write_in_slot(slot, value)?;
+            } else {
+                self.store_local(slot, value)?;
+            }
+            Ok(())
+        } else {
+            self.store_global_sloppy(name, value)?;
+            self.record_sloppy_global_name(name);
+            let global_value = self.load_global(name)?;
+            self.set_local(slot, global_value);
+            Ok(())
         }
     }
 
@@ -1019,7 +817,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
     }
 
     pub(super) fn clear_local(&mut self, slot: usize) -> Result<(), RuntimeError> {
-        if slot >= self.locals.len() {
+        if slot >= self.num_locals() {
             return Err(RuntimeError {
                 thrown: None,
                 message: "bytecode local index out of bounds".into(),
@@ -1039,7 +837,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                         .module_live_binding_cell(name)
                         .is_some_and(|canonical| canonical.ptr_eq(cell))
             });
-        self.locals[slot] = None;
+        self.clear_local_slot(slot);
         if refresh_upvalue && let Some(upvalue) = self.local_upvalues.get_mut(slot) {
             *upvalue = upvalue.as_ref().map(BindingCell::fresh_uninitialized);
         }
@@ -1085,10 +883,8 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         let Some(slot) = self.bytecode.local_slot(name) else {
             return;
         };
-        if self.bytecode.local_is_body_hoist_only(slot)
-            && let Some(local) = self.locals.get_mut(slot)
-        {
-            *local = None;
+        if self.bytecode.local_is_body_hoist_only(slot) {
+            self.clear_local_slot(slot);
         }
     }
 
@@ -1137,7 +933,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             // are configurable properties on globalThis and CAN be deleted.
             if !is_sloppy_global {
                 if let Some(slot) = self.bytecode.local_slot(name) {
-                    if self.locals[slot].is_some() {
+                    if self.is_local_initialized(slot) {
                         return false;
                     }
                 }
@@ -1163,9 +959,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                 self.env.remove_realm(name);
                 // Clear the cached local slot if the sloppy global was mirrored there.
                 if let Some(slot) = self.bytecode.local_slot(name) {
-                    if let Some(local) = self.locals.get_mut(slot) {
-                        *local = None;
-                    }
+                    self.clear_local_slot(slot);
                     if let Some(upvalue) = self.local_upvalues.get_mut(slot) {
                         *upvalue = None;
                     }
@@ -1195,7 +989,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             if let Some(upvalue) = self.local_upvalues.get_mut(slot) {
                 *upvalue = upvalue.as_ref().map(BindingCell::fresh_for_iteration);
             }
-            self.locals[slot] = None;
+            self.clear_local_slot(slot);
         }
     }
 

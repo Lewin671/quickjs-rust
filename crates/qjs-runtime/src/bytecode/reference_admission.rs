@@ -72,22 +72,9 @@ impl ReferencePlan {
     }
 
     /// Whether this activation needs the VM's dynamic reference resolver for
-    /// some site. A body admitted elsewhere executes checked starts itself.
+    /// some site.
     pub(super) fn needs_dynamic_resolution(&self, env: &ActivationContext) -> bool {
         self.dynamic || !self.sites.is_empty() && !self.simple_context(env)
-    }
-
-    /// `can_skip` for a fresh indexed function entry (no scope cursor or
-    /// global root), decided from the plan alone; conservative for a plan
-    /// with checked global sites, which such entries prove at run time.
-    pub(super) fn skips_indexed_entry(&self) -> bool {
-        !self.dynamic
-            && !self.has_checked
-            && (self.sites.is_empty() || !self.sloppy_eval || self.global_code)
-    }
-
-    pub(super) fn needs_dynamic_indexed_entry(&self) -> bool {
-        self.dynamic || !self.sites.is_empty() && self.sloppy_eval && !self.global_code
     }
 
     /// Whether the whole activation may run without any reference event.
@@ -133,35 +120,9 @@ impl ReferencePlan {
         }
     }
 
-    /// Whether every start of `event` may be elided now.
-    #[inline]
-    pub(super) fn event_starts_elidable(&self, event: usize, env: &ActivationContext) -> bool {
-        // Every checked site permanently bound: so is each start here.
-        if let Some(cache) = self.admission.borrow().as_ref()
-            && cache.skip
-            && cache.same_identity(env)
-            && self.simple_context(env)
-        {
-            return true;
-        }
-        self.each_start_elidable(event, env)
-    }
-
-    #[inline(never)]
-    fn each_start_elidable(&self, event: usize, env: &ActivationContext) -> bool {
-        let elidable = self.events[event]
-            .starts
-            .iter()
-            .all(|&index| self.start_elidable(index, env));
-        if !elidable {
-            crate::diagnostics::count!(reference_checkpoint_selections);
-        }
-        elidable
-    }
-
     /// Selects every start of `event` that cannot be elided, before any RHS
-    /// effect, into the activation's saved references. Used by a tier that
-    /// runs checkpoints without a VM frame; checked sites resolve globally.
+    /// effect, into the activation's saved references.
+    #[cfg(test)]
     #[cold]
     #[inline(never)]
     pub(super) fn select_checked_starts(
@@ -187,8 +148,7 @@ impl ReferencePlan {
         Ok(())
     }
 
-    /// Explicit tier cleanup; a boundary with no selected references never
-    /// materializes Context. Active references preserve their exact selected base.
+    #[cfg(test)]
     pub(super) fn cleanup_checked(&self, pc: usize, env: &mut crate::context::Context<'_>) {
         if !env.activation.has_saved_references() {
             return;
@@ -204,43 +164,6 @@ impl ReferencePlan {
                 *saved = None;
             }
         }
-    }
-
-    /// Takes the reference a checkpoint saved for the site storing at
-    /// `store_pc`, with that site's strictness.
-    pub(super) fn take_saved_store(
-        &self,
-        store_pc: usize,
-        env: &mut ActivationContext,
-    ) -> Option<(crate::binding::ResolvedReference, bool)> {
-        let event = self
-            .events
-            .binary_search_by_key(&store_pc, |event| event.pc)
-            .ok()?;
-        let site = &self.sites[self.events[event].store?];
-        let saved = env.saved_references.as_mut()?;
-        let position = saved
-            .iter()
-            .position(|(lifetime, _)| *lifetime == site.lifetime)?;
-        let (_, reference) = saved.swap_remove(position);
-        if saved.is_empty() {
-            env.saved_references = None;
-        }
-        Some((reference, site.strict))
-    }
-
-    /// A loop accelerator runs `[start, end]` without user code; a site bound
-    /// at entry therefore stays bound for every iteration it runs.
-    pub(super) fn can_skip_range(&self, start: usize, end: usize, env: &ActivationContext) -> bool {
-        let first = self.sites.partition_point(|site| site.start < start);
-        (first..self.sites.len())
-            .take_while(|&index| self.sites[index].start <= end)
-            .all(|index| self.start_elidable(index, env))
-            && self
-                .lifetimes
-                .iter()
-                .filter(|life| life.temporary.is_some())
-                .all(|life| life.start > end || life.end <= start)
     }
 
     fn name_bound(&self, index: usize, env: &ActivationContext) -> bool {

@@ -79,9 +79,9 @@ pub(super) struct ReferencePlan {
 }
 
 impl ReferencePlan {
-    pub(super) fn compile(bytecode: &Bytecode, drafts: Vec<ReferenceDraft>) -> Self {
+    pub(super) fn compile(bytecode: &Bytecode, code: &[Op], drafts: Vec<ReferenceDraft>) -> Self {
         let mut plan = Self {
-            sloppy_eval: bytecode.code.iter().any(|op| {
+            sloppy_eval: code.iter().any(|op| {
                 matches!(
                     op,
                     Op::CallDirectEval {
@@ -99,7 +99,7 @@ impl ReferencePlan {
         let mut events = std::collections::BTreeMap::<usize, ReferenceEvent>::new();
         for draft in drafts {
             let store = draft.store.expect("finished reference site");
-            let Some(target) = target_kind(bytecode, &draft, store) else {
+            let Some(target) = target_kind(bytecode, code, &draft, store) else {
                 continue;
             };
             let index = plan.sites.len();
@@ -111,7 +111,7 @@ impl ReferencePlan {
                 temporary: None,
             });
             let append = matches!(
-                bytecode.code[store],
+                code[store],
                 Op::AppendStringLiteralLocal { .. } | Op::AppendStringLiteralGlobal { .. }
             );
             events.entry(draft.start).or_default().starts.push(index);
@@ -130,12 +130,9 @@ impl ReferencePlan {
                 checked: target == ReferenceTarget::Name && draft.read != Some(draft.start),
             });
         }
-        // Existing explicit with references already have producing/consuming
-        // opcodes. Derive their lifetime by the compiler's unique bank index,
-        // not by matching an instruction template.
         let mut consumers =
             std::collections::BTreeMap::<usize, (Option<usize>, Option<usize>)>::new();
-        for (pc, op) in bytecode.code.iter().enumerate() {
+        for (pc, op) in code.iter().enumerate() {
             match op {
                 Op::LoadResolvedIdentWith { object_slot, .. } => {
                     consumers.entry(*object_slot).or_default().0 = Some(pc)
@@ -146,7 +143,7 @@ impl ReferencePlan {
                 _ => {}
             }
         }
-        for (pc, op) in bytecode.code.iter().enumerate() {
+        for (pc, op) in code.iter().enumerate() {
             let Op::ResolveIdentWith { object_slot, .. } = op else {
                 continue;
             };
@@ -187,10 +184,11 @@ impl ReferencePlan {
 
 fn target_kind(
     bytecode: &Bytecode,
+    code: &[Op],
     draft: &ReferenceDraft,
     store: usize,
 ) -> Option<ReferenceTarget> {
-    let slot = match &bytecode.code[store] {
+    let slot = match &code[store] {
         Op::StoreIdentWith { .. } | Op::StoreResolvedIdentWith { .. } => {
             return Some(ReferenceTarget::With);
         }

@@ -106,11 +106,6 @@ impl StackPolicy {
     }
 
     #[inline(always)]
-    pub(crate) fn has_interrupt(&self) -> bool {
-        self.has_interrupt.get() || self.interrupted.get()
-    }
-
-    #[inline(always)]
     pub(crate) fn is_interrupted(&self) -> bool {
         self.interrupted.get()
     }
@@ -218,8 +213,8 @@ impl StackPolicy {
         }
     }
 
-    /// Reserves one JS frame in an iterative tier (`compact_fn` / `wide` /
-    /// `numeric_plan`) where Rust call depth is flat.
+    /// Reserves one JS frame on the explicit heap activation stack where Rust
+    /// call depth is flat.
     #[inline]
     pub(crate) fn try_push_js_frame(&self, realm: &Realm) -> Result<(), RuntimeError> {
         self.poll_interrupt()?;
@@ -236,30 +231,6 @@ impl StackPolicy {
         let frames = self.js_frames.get();
         debug_assert!(frames > 0, "js_frames underflow");
         self.js_frames.set(frames.saturating_sub(1));
-    }
-
-    #[inline]
-    pub(crate) fn set_js_frames(&self, count: usize) {
-        self.js_frames.set(count);
-    }
-
-    #[inline]
-    pub(crate) fn js_frames(&self) -> usize {
-        self.js_frames.get()
-    }
-
-    #[inline]
-    pub(crate) fn max_js_frames(&self) -> usize {
-        self.max_js_frames
-    }
-
-    /// Whether a pure `numeric_plan` tree of `plan_max_depth` may run without
-    /// risking skipping `max_js_frames` or an active interrupt callback.
-    #[inline]
-    pub(crate) fn can_run_numeric_plan(&self, plan_max_depth: usize) -> bool {
-        !self.has_interrupt()
-            && self.js_frames.get().saturating_add(plan_max_depth) <= self.max_js_frames
-            && !self.is_native_stack_exhausted()
     }
 
     #[cold]

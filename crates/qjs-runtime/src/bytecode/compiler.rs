@@ -233,6 +233,8 @@ pub(super) fn compile_module_function_hoists(script: &Script) -> Result<Bytecode
     compiler.with_annex_b_blocked_function_names(&blocked, |compiler| {
         compiler.compile_hoisted_function_decls(&script.body)
     })?;
+    let undef_slot = compiler.const_slot(Value::Undefined);
+    compiler.code.push(Op::LoadConst(undef_slot));
     compiler.code.push(Op::Return);
     compiler.scope_plan.scopes[0].kind = crate::binding::ScopeKind::Module;
     Ok(Bytecode::from_compiler(compiler, None, blocked))
@@ -1135,6 +1137,7 @@ impl Compiler {
         if let Stmt::Expr(expr) = stmt {
             if !self.compile_discarded_expression(expr)? {
                 self.compile_expr(expr)?;
+                self.emit(Op::Pop);
             }
             return Ok(());
         }

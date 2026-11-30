@@ -243,7 +243,7 @@ impl Compiler {
         if let Some(heritage) = &body.heritage {
             self.compile_expr(heritage)?;
         }
-        self.emit(Op::BeginClass);
+        self.emit(Op::BeginClass { has_heritage });
         let mut index = 0;
         for element in &body.elements {
             let key = match element {
@@ -252,11 +252,17 @@ impl Compiler {
                 ClassElement::Field(field) => Some(&field.key),
                 ClassElement::StaticBlock(_) => None,
             };
-            if let Some(ClassMemberKey::Computed(expr)) = key {
+            let computed_key = if let Some(ClassMemberKey::Computed(expr)) = key {
                 self.compile_expr(expr)?;
                 self.emit(Op::ToPropertyKey);
-            }
-            self.emit(Op::DefineClassElement { index });
+                true
+            } else {
+                false
+            };
+            self.emit(Op::DefineClassElement {
+                index,
+                computed_key,
+            });
             index += 1;
         }
         self.emit(Op::FinishClass);

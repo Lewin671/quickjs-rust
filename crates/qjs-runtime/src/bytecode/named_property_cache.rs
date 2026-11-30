@@ -627,9 +627,7 @@ impl CacheData {
     pub(super) fn get(&self, object: &ObjectRef) -> Option<Value> {
         self.data_value(NamedTarget::Object(object))
     }
-    /// A numeric consumer can read the guarded slot without constructing or
-    /// cloning an owning Value. Value-type writes still check the live slot.
-    #[inline(always)]
+    #[cfg(test)]
     pub(super) fn get_number(&self, object: &ObjectRef) -> Option<f64> {
         if let Some(entry) = self.hot_mono()
             && entry.flags & (7 | OWN) == DATA | OWN
@@ -656,6 +654,7 @@ impl CacheData {
         }
         self.get_number_other(object)
     }
+    #[cfg(test)]
     #[cold]
     #[inline(never)]
     fn get_number_other(&self, object: &ObjectRef) -> Option<f64> {
@@ -723,33 +722,15 @@ impl CacheData {
                 .and_then(ReadOutcome::value)
         })?
     }
-    #[inline(always)]
-    pub(super) fn read_string(
-        &self,
-        value: &Value,
-        name: &str,
-        _env: &crate::context::Context<'_>,
-    ) -> Option<Value> {
-        value.with_named_target(|t| {
-            self.data_value(t)
-                .or_else(|| self.read_string_slow(t, name))
-        })?
-    }
-    #[cold]
-    #[inline(never)]
-    fn read_string_slow(&self, target: NamedTarget<'_>, name: &str) -> Option<Value> {
-        self.read_target(target, name, None)
-            .and_then(ReadOutcome::value)
-    }
     pub(super) fn read_outcome(&self, value: &Value, name: &str) -> Option<ReadOutcome> {
         value.with_named_target(|t| self.read_target(t, name, None))?
     }
-    /// Keep a prototype own-data hit independent of the miss handler frame.
-    #[inline(always)]
+    #[cfg(test)]
     pub(super) fn read_object(&self, object: &ObjectRef, name: &str) -> Option<Value> {
         self.get(object)
             .or_else(|| self.read_object_slow(object, name))
     }
+    #[cfg(test)]
     #[cold]
     #[inline(never)]
     fn read_object_slow(&self, object: &ObjectRef, name: &str) -> Option<Value> {

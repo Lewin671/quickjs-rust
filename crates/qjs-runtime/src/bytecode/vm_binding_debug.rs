@@ -1,13 +1,13 @@
 //! Binding stress hooks never retain or mutate escaped storage. Force mode
-//! exercises indexed cell routes through the existing VM; production tiers
+//! exercises indexed cell routes through the existing VM; production paths
 //! and their admission remain unchanged when the debug mode is off.
-use super::vm::Vm;
-use crate::binding::{BindingKind, ScopeId, WritePolicy};
+use super::vm::{FrameState, Vm};
+use crate::binding::{BindingDebug, BindingKind, ScopeId, WritePolicy};
 
-impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
+impl FrameState<'_> {
     #[inline]
-    pub(super) fn force_binding_exposure(&mut self, id: ScopeId) {
-        if !self.runtime.binding_debug.forcing() {
+    pub(super) fn force_binding_exposure(&mut self, debug: &BindingDebug, id: ScopeId) {
+        if !debug.forcing() {
             return;
         }
         let owner = self.bytecode.clone();
@@ -34,8 +34,23 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
     }
 
     #[inline]
-    pub(super) fn verify_binding_authority(&self) {
-        if !self.runtime.binding_debug.verifying() {
+    pub(super) fn verify_binding_authority(&self, debug: &BindingDebug) {
+        #[cfg(debug_assertions)]
+        {
+            let expected_store = self.authoritative_slots & self.bytecode.mutable_mask();
+            let (expected_read, expected_assign) = if self.direct_eval_with_stack {
+                (0, 0)
+            } else {
+                (
+                    self.authoritative_slots & self.local_init_mask,
+                    expected_store & self.local_init_mask,
+                )
+            };
+            debug_assert_eq!(self.fast_store_locals, expected_store);
+            debug_assert_eq!(self.fast_read_locals, expected_read);
+            debug_assert_eq!(self.fast_assign_locals, expected_assign);
+        }
+        if !debug.verifying() {
             return;
         }
         for (slot, local) in self.bytecode.locals.iter().enumerate() {
@@ -47,7 +62,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                 "temporary has a binding cell: {slot}"
             );
             assert!(
-                self.locals[slot].is_none(),
+                !self.is_local_initialized(slot),
                 "cell retains a slot copy: {} ({slot})",
                 local.name
             );
@@ -72,10 +87,9 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             }
             if local.is_received_upvalue()
                 || cell.metadata().kind == BindingKind::ObjectStorage
-                // Realm object-cache eligibility deliberately excludes lexical
-                // cells. Verification instead checks canonical cell identity:
-                // a free route's placeholder metadata cannot redefine const.
-                || self.env.realm_binding_cell(&local.name)
+                || self
+                    .env
+                    .realm_binding_cell(&local.name)
                     .is_some_and(|canonical| canonical.ptr_eq(cell))
                 || self.env.has_module_import(&local.name)
                 || self.env.entry_scope().is_some()
@@ -85,9 +99,6 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             }
             if let Some(meta) = self.bytecode.binding_meta(slot) {
                 assert_eq!(cell.metadata().name, meta.name, "metadata name: {slot}");
-                // InitializedMutable is a link-time proof of Mutable, not a
-                // different assignment policy. Module aliases can carry either
-                // annotation while sharing the same canonical mutable cell.
                 let semantic_policy = |policy| match policy {
                     WritePolicy::InitializedMutable => WritePolicy::Mutable,
                     other => other,
@@ -102,25 +113,18 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
     }
 }
 
-/// Admission/counter unit tests explicitly exercise slot execution. Semantic
-/// runtime/fixture tests keep the captured stress policy, including forcing.
-#[cfg(test)]
-pub(crate) fn eval_with_slots_for_test(source: &str) -> Result<crate::Value, crate::RuntimeError> {
-    let script = qjs_parser::parse_script(source).map_err(|error| crate::RuntimeError {
-        thrown: None,
-        message: error.message,
-    })?;
-    let bytecode = super::compiler::compile_script(&script).map_err(|error| error.error)?;
-    let mut root = crate::context::HostRoot::script();
-    if let Some(global) = root.activation.realm().global_this() {
-        crate::global::install_test262_host(&mut root.context(), &global);
+impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
+    #[inline]
+    pub(super) fn force_binding_exposure(&mut self, id: ScopeId) {
+        self.current
+            .force_binding_exposure(&self.runtime.binding_debug, id);
     }
-    let (mut runtime, activation) = root.into_parts();
-    runtime.binding_debug.force = false;
-    let mut vm = Vm::new(&bytecode, &mut runtime, activation)?;
-    let value = vm.run()?;
-    vm.drain_promise_jobs()?;
-    Ok(value)
+
+    #[inline]
+    pub(super) fn verify_binding_authority(&self) {
+        self.current
+            .verify_binding_authority(&self.runtime.binding_debug);
+    }
 }
 
 #[cfg(test)]
@@ -140,7 +144,6 @@ mod tests {
             verify: true,
             force,
             poison: true,
-            poison_activations: true,
         };
         let mut vm = Vm::new(&bytecode, &mut runtime, activation)?;
         let value = vm.run()?;
@@ -196,7 +199,6 @@ mod tests {
                 verify: true,
                 force,
                 poison: true,
-                poison_activations: true,
             };
             let mut vm = Vm::new_with_globals(bytecode, &mut runtime, activation);
             vm.stop_at_prologue = true;

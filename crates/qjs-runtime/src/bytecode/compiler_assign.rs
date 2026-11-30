@@ -997,7 +997,7 @@ impl Compiler {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{compiler, ir::Op};
+    use super::super::{compiler, reg_code::RegOp};
     use crate::{Value, eval};
 
     #[test]
@@ -1008,17 +1008,19 @@ mod tests {
 
         assert_eq!(
             bytecode
-                .code
+                .reg_code
+                .insts
                 .iter()
-                .filter(|op| matches!(op, Op::SetPropIndex { .. }))
+                .filter(|inst| inst.op == RegOp::SetPropIndex)
                 .count(),
             2
         );
         assert!(
             bytecode
-                .code
+                .reg_code
+                .insts
                 .iter()
-                .all(|op| !matches!(op, Op::SetProp { .. }))
+                .all(|inst| inst.op != RegOp::SetProp)
         );
         assert!(
             bytecode
@@ -1037,17 +1039,19 @@ mod tests {
 
         assert_eq!(
             bytecode
-                .code
+                .reg_code
+                .insts
                 .iter()
-                .filter(|op| matches!(op, Op::SetPropIndex { index: 0, .. }))
+                .filter(|inst| inst.op == RegOp::SetPropIndex && inst.imm == 0)
                 .count(),
             1
         );
         assert!(
             bytecode
-                .code
+                .reg_code
+                .insts
                 .iter()
-                .all(|op| !matches!(op, Op::SetProp { .. }))
+                .all(|inst| inst.op != RegOp::SetProp)
         );
         assert!(
             bytecode
@@ -1065,9 +1069,10 @@ mod tests {
         let bytecode = compiler::compile_script(&script).expect("source should compile");
         assert_eq!(
             bytecode
-                .code
+                .reg_code
+                .named_set_sites
                 .iter()
-                .filter(|op| matches!(op, Op::SetPropNamed { cache: Some(_), .. }))
+                .filter(|site| site.cache.is_some())
                 .count(),
             2
         );
@@ -1083,33 +1088,37 @@ mod tests {
 
         assert_eq!(
             bytecode
-                .code
+                .reg_code
+                .insts
                 .iter()
-                .filter(|op| matches!(op, Op::GetPropNamed { .. }))
+                .filter(|inst| inst.op == RegOp::GetPropNamed)
                 .count(),
             4
         );
         assert_eq!(
             bytecode
-                .code
+                .reg_code
+                .named_set_sites
                 .iter()
-                .filter(|op| matches!(op, Op::SetPropNamed { cache: Some(_), .. }))
+                .filter(|site| site.cache.is_some())
                 .count(),
             4
         );
         assert_eq!(
             bytecode
-                .code
+                .reg_code
+                .insts
                 .iter()
-                .filter(|op| matches!(op, Op::SetPropNamed { .. }))
+                .filter(|inst| inst.op == RegOp::SetPropNamed)
                 .count(),
             4
         );
         assert!(
             bytecode
-                .code
+                .reg_code
+                .insts
                 .iter()
-                .all(|op| !matches!(op, Op::GetProp | Op::SetProp { .. }))
+                .all(|inst| !matches!(inst.op, RegOp::GetProp | RegOp::SetProp))
         );
         assert!(
             bytecode

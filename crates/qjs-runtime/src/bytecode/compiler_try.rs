@@ -174,6 +174,7 @@ impl Compiler {
         self.emit(Op::Jump(step));
         let done_target = self.code.len();
         self.emit(Op::Pop);
+        self.emit(Op::Pop);
         if let Op::EnterTry { catch, .. } = &mut self.code[enter] {
             *catch = Some(catch_target);
         }

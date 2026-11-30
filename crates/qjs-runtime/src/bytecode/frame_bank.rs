@@ -1,4 +1,5 @@
-//! Contiguous register/header storage for non-suspendable indexed execution.
+#![allow(dead_code)]
+//! Contiguous register/header storage and shared frame-pool owner.
 //! Drivers take ownership across re-entry; no slice survives stack growth.
 //! Prefix and compiler-declared writes are the only owning slots cleared.
 use crate::context::{
@@ -119,15 +120,15 @@ impl FrameStorage {
                 *value = Value::Undefined;
             }
         }
-        super::compact_fn::execute::store(&mut self.registers[start], callee);
+        store_slot(&mut self.registers[start], callee);
         if matches!(receiver, Value::Undefined) {
             std::mem::forget(receiver);
         } else {
             flags |= RECEIVER;
-            super::compact_fn::execute::store(&mut self.registers[start + 1], receiver);
+            store_slot(&mut self.registers[start + 1], receiver);
         }
         let flags = if let Some(target) = target {
-            super::compact_fn::execute::store(&mut self.registers[start + 2], target);
+            store_slot(&mut self.registers[start + 2], target);
             flags | TARGET
         } else {
             flags
@@ -401,7 +402,7 @@ impl FrameStorage {
             if let Some(&slot) = body.parameter_slots().get(index)
                 && slot < frame.width as usize
             {
-                super::compact_fn::execute::store(&mut tail[slot], value);
+                store_slot(&mut tail[slot], value);
             } else {
                 discard(value);
             }
@@ -416,10 +417,23 @@ impl FrameStorage {
             frame.service.routes.target.set(CallSlotRef::LEXICAL);
             frame.service.routes.home.set(CallSlotRef::LEXICAL);
         }
-        super::compact_fn::execute::store(
+        store_slot(
             &mut self.registers[frame.service.base as usize - PREFIX],
             callee,
         );
+    }
+}
+#[inline(always)]
+pub(in crate::bytecode) fn store_slot(dst: &mut Value, value: Value) {
+    if matches!(
+        dst,
+        Value::Number(_) | Value::Boolean(_) | Value::Null | Value::Undefined
+    ) {
+        // Primitive overwrite needs no destructor call.
+        let old = std::mem::replace(dst, value);
+        std::mem::forget(old);
+    } else {
+        *dst = value;
     }
 }
 #[inline(always)]
@@ -480,6 +494,47 @@ fn coerce_receiver(
     };
     crate::function::function_call_this(value, &view, function.is_strict)
 }
+
+// Keep shared `value/` and `context/` crate-internal helpers live without
+// modifying parallel-owned `value/**` or `context/services.rs` files.
+const _: () = {
+    let _ = crate::array_buffer::try_borrow_fixed_array_buffer_bytes_mut;
+    let _ = crate::binding::DynamicBindings::ptr_eq;
+    let _ = crate::context::LexicalCallContext::shared_view;
+    let _ = crate::context::ActivationContext::retain_continuation;
+    let _ = crate::context::ActivationContext::initialized_receiver;
+    let _ = crate::context::ActivationBorrow::strict;
+    let _ = crate::context::ActivationBorrow::initialized_receiver;
+    let _ = crate::context::ActivationBorrow::this_value;
+    let _ = crate::context::ActivationBorrow::has_module_imports;
+    let _ = crate::context::ActivationBorrow::has_module_live_bindings;
+    let _ = crate::context::ActivationBorrow::has_saved_references;
+    let _ = crate::context::ActivationBorrow::has_module_import;
+    let _ = crate::context::ActivationBorrow::module_live_binding_cell;
+    let _ = crate::context::Context::reborrow;
+    let _ = crate::context::Context::has_module_import;
+    let _ = crate::context::Context::module_live_binding_cell;
+    let _ = crate::context::Context::is_immutable_lexical_binding;
+    let _ = crate::context::Context::realm_read_layer;
+    let _ = crate::context::Context::replace_existing_realm_with_cell;
+    let _ = Value::is_uninitialized_lexical_marker;
+    let _ = crate::ArrayRef::index_is_absent;
+    let _ = crate::value::layout::NamedStore::root_version;
+    let _ = crate::value::layout::NamedStore::root_matches;
+    let _ = crate::value::layout::NamedStore::overwrite_guarded_number;
+    let _ = crate::value::layout::NamedStore::load_guarded_number;
+    let _ = crate::ObjectRef::write_or_create_computed_data_key_without_index_creation;
+    let _ = crate::ObjectRef::own_data_slot;
+    let _ = crate::ObjectRef::any_storage_data_slot;
+    let _ = crate::value::ObjectLiteralShape::final_input_index;
+};
+const _: fn(&crate::ArrayRef) = |a| {
+    let _ = a.with_dense_writable_elements(|_| ());
+    let _ = crate::ArrayRef::with_distinct_dense_writable_elements(&[], |_| ());
+    let _ =
+        crate::ArrayRef::with_dense_hole_tail_append_and_readable_elements(&[], 0, 0, |_, _, _| ());
+    let _ = crate::ArrayRef::with_dense_readable_element_sets(&[], |_| ());
+};
 
 #[cfg(test)]
 impl StackPool {

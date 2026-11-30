@@ -28,8 +28,8 @@
 use std::ops::Deref;
 use std::rc::Rc;
 
-use super::ir::{Bytecode, Op};
-use super::vm_loop_dispatch::LoopPlanView;
+use super::ir::Bytecode;
+use super::reg_code::{RegCode, RegInst};
 
 /// A frame's handle on the bytecode it runs.
 ///
@@ -75,46 +75,19 @@ impl From<Rc<Bytecode>> for FrameBytecode<'_> {
 }
 
 /// The instruction stream one interpreter activation runs.
-///
-/// Deliberately only the stream. Deriving it is cheap -- every compiled
-/// artifact is behind a `OnceCell` the first activation fills -- but it is not
-/// done per instruction. Binding promotion requests a driver boundary before
-/// deriving the next stream from changed authority inputs.
-///
-/// The loop accelerators are *not* here. A call-heavy workload reaches a
-/// backward edge in a small minority of its frames, and holding the two plan
-/// slices across the dispatch loop would make every frame pay register
-/// pressure for something few of them use, so they are derived where they are
-/// needed instead.
 pub(super) struct FrameProgramView<'a> {
     pub(super) bytecode: &'a Bytecode,
-    pub(super) execution_code: &'a [Op],
+    pub(super) reg_code: &'a RegCode,
+    pub(super) insts: &'a [RegInst],
 }
 
 impl<'a> FrameProgramView<'a> {
-    pub(super) fn new(
-        bytecode: &'a Bytecode,
-        authoritative_slots: u128,
-        allow_virtual_functions: bool,
-    ) -> Self {
-        let virtual_object_program = bytecode
-            .virtual_object_program
-            .get_or_init(|| super::virtual_object::lower(bytecode));
-        let execution_code = virtual_object_program.code_for_frame(
-            &bytecode.code,
-            authoritative_slots,
-            allow_virtual_functions,
-        );
+    pub(super) fn new(bytecode: &'a Bytecode) -> Self {
         Self {
             bytecode,
-            execution_code,
+            reg_code: &bytecode.reg_code,
+            insts: &bytecode.reg_code.insts,
         }
-    }
-
-    /// The loop accelerators for this body, derived at the backward edge that
-    /// needs them.
-    pub(super) fn loop_plans(&self) -> LoopPlanView<'a> {
-        LoopPlanView::for_bytecode(self.bytecode)
     }
 }
 
@@ -130,9 +103,6 @@ mod tests {
 
     #[test]
     fn a_shared_frame_handle_keeps_its_bytecode_alive_on_its_own() {
-        // The whole point of the change: a frame's bytecode must outlive every
-        // other strong reference, because a callee's bytecode is owned by a
-        // `Function` the caller may drop while the callee is still running.
         let observer: Weak<Bytecode>;
         let frame_handle = {
             let owner = Rc::new(empty_bytecode());
@@ -143,7 +113,7 @@ mod tests {
             observer.upgrade().is_some(),
             "the frame handle must be the surviving owner"
         );
-        assert_eq!(frame_handle.code.len(), 0);
+        assert_eq!(frame_handle.reg_code.insts.len(), 0);
         drop(frame_handle);
         assert!(
             observer.upgrade().is_none(),
@@ -153,24 +123,15 @@ mod tests {
 
     #[test]
     fn a_borrowed_and_a_shared_handle_derive_the_same_program() {
-        // Root scripts stay borrowed and ordinary calls are shared; both must
-        // select the same instruction stream and plan set for the same body.
         let owner = Rc::new(empty_bytecode());
         let borrowed = FrameBytecode::Borrowed(&owner);
         let shared = FrameBytecode::Shared(Rc::clone(&owner));
 
-        let from_borrowed = FrameProgramView::new(&borrowed, 0, true);
-        let from_shared = FrameProgramView::new(&shared, 0, true);
+        let from_borrowed = FrameProgramView::new(&borrowed);
+        let from_shared = FrameProgramView::new(&shared);
 
         assert!(std::ptr::eq(from_borrowed.bytecode, from_shared.bytecode));
-        assert!(std::ptr::eq(
-            from_borrowed.execution_code,
-            from_shared.execution_code
-        ));
-        assert!(std::ptr::eq(
-            from_borrowed.loop_plans().typed,
-            from_shared.loop_plans().typed
-        ));
+        assert!(std::ptr::eq(from_borrowed.insts, from_shared.insts));
     }
 
     #[test]

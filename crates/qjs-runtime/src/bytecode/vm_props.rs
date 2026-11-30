@@ -29,12 +29,12 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
     /// after it has proved an ordinary own data-property slot.
     pub(super) fn set_named_prop(
         &mut self,
+        object: Value,
+        value: Value,
         key: &crate::property::atom::Atom,
         cache: Option<&NamedPropertyCache>,
         is_strict: bool,
-    ) -> Result<(), RuntimeError> {
-        let value = self.pop()?;
-        let object = self.pop()?;
+    ) -> Result<Value, RuntimeError> {
         if !self.is_global_object(&object)
             && let Some(receiver) = object.as_ordinary_object()
         {
@@ -43,8 +43,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             {
                 match result {
                     OwnDataPropertyWrite::Written => {
-                        self.stack.push(value);
-                        return Ok(());
+                        return Ok(value);
                     }
                     OwnDataPropertyWrite::ReadOnly => {
                         if is_strict {
@@ -53,8 +52,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                                 message: "TypeError: cannot set property".to_owned(),
                             });
                         }
-                        self.stack.push(value);
-                        return Ok(());
+                        return Ok(value);
                     }
                     OwnDataPropertyWrite::NeedsSlowPath => {}
                 }
@@ -66,8 +64,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                     if let (Some(cache), Some(slot)) = (cache, write.cache_slot) {
                         cache.record_data_slot(receiver, key, slot, before, write.created);
                     }
-                    self.stack.push(value);
-                    return Ok(());
+                    return Ok(value);
                 }
                 OwnDataPropertyWrite::ReadOnly => {
                     if is_strict {
@@ -76,8 +73,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                             message: "TypeError: cannot set property".to_owned(),
                         });
                     }
-                    self.stack.push(value);
-                    return Ok(());
+                    return Ok(value);
                 }
                 OwnDataPropertyWrite::NeedsSlowPath => {}
             }
@@ -231,21 +227,24 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             .is_some_and(|global_object| object.ptr_eq(&global_object))
     }
 
-    pub(super) fn delete_prop(&mut self, is_strict: bool) -> Result<(), RuntimeError> {
-        let key_value = self.pop()?;
+    pub(super) fn delete_prop(
+        &mut self,
+        obj_reg: u16,
+        key_reg: u16,
+        is_strict: bool,
+    ) -> Result<Value, RuntimeError> {
+        let key_value = self.take_reg(key_reg);
+        let object = self.take_reg(obj_reg);
         let key = self.coerce_property_key(key_value)?;
-        let object = self.pop()?;
         let mut env = self.context();
         let result = delete_property_key(object, &key, &mut env)?;
-        // Strict-mode `delete` of a non-configurable property is a TypeError.
         if is_strict && matches!(result, Value::Boolean(false)) {
             return Err(RuntimeError {
                 thrown: None,
                 message: "cannot delete non-configurable property in strict mode".to_owned(),
             });
         }
-        self.stack.push(result);
-        Ok(())
+        Ok(result)
     }
 
     /// Resolves a property get through the prototype chain without cloning the
@@ -600,9 +599,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         if let Some(slot) = slot
             && let Some(result) = self.try_store_realm_var_cell(slot, name, &value, strict)
         {
-            if let Some(local) = self.locals.get_mut(slot) {
-                *local = None;
-            }
+            self.clear_local_slot(slot);
             return result;
         }
         let result = self.store_global_binding(name, value, strict);
@@ -1434,42 +1431,7 @@ pub(super) fn fast_number_binary(left: &Value, op: BinaryOp, right: &Value) -> O
     let (Value::Number(left), Value::Number(right)) = (left, right) else {
         return None;
     };
-    let value = match op {
-        BinaryOp::Add => Value::Number(left + right),
-        BinaryOp::Sub => Value::Number(left - right),
-        BinaryOp::Mul => Value::Number(left * right),
-        BinaryOp::Div => Value::Number(left / right),
-        BinaryOp::Rem => Value::Number(crate::operations::number_remainder(*left, *right)),
-        BinaryOp::Pow => Value::Number(crate::operations::number_exponentiate(*left, *right)),
-        BinaryOp::Shl => Value::Number(f64::from(
-            to_int32_number(*left) << (to_uint32_number(*right) & 0x1f),
-        )),
-        BinaryOp::Shr => Value::Number(f64::from(
-            to_int32_number(*left) >> (to_uint32_number(*right) & 0x1f),
-        )),
-        BinaryOp::UShr => Value::Number(f64::from(
-            to_uint32_number(*left) >> (to_uint32_number(*right) & 0x1f),
-        )),
-        BinaryOp::BitwiseAnd => {
-            Value::Number(f64::from(to_int32_number(*left) & to_int32_number(*right)))
-        }
-        BinaryOp::BitwiseXor => {
-            Value::Number(f64::from(to_int32_number(*left) ^ to_int32_number(*right)))
-        }
-        BinaryOp::BitwiseOr => {
-            Value::Number(f64::from(to_int32_number(*left) | to_int32_number(*right)))
-        }
-        BinaryOp::Eq => Value::Boolean(left == right),
-        BinaryOp::Ne => Value::Boolean(left != right),
-        BinaryOp::Lt => Value::Boolean(left < right),
-        BinaryOp::Le => Value::Boolean(left <= right),
-        BinaryOp::Gt => Value::Boolean(left > right),
-        BinaryOp::Ge => Value::Boolean(left >= right),
-        BinaryOp::StrictEq => Value::Boolean(left == right),
-        BinaryOp::StrictNe => Value::Boolean(left != right),
-        _ => return None,
-    };
-    Some(value)
+    fast_number_binary_numbers(*left, op, *right)
 }
 
 /// Evaluates a binary operation whose operands are already known to be

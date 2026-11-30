@@ -13,7 +13,7 @@
 //! the original offsets one-for-one.
 
 use std::{
-    cell::{OnceCell, RefCell},
+    cell::RefCell,
     collections::{BTreeSet, HashMap},
     rc::Rc,
 };
@@ -333,10 +333,13 @@ pub(super) enum Op {
         definition: Rc<ClassDefinition>,
     },
     /// Resolves heritage before evaluating computed keys.
-    BeginClass,
+    BeginClass {
+        has_heritage: bool,
+    },
     /// Installs one element after its enclosing key expression completes.
     DefineClassElement {
         index: usize,
+        computed_key: bool,
     },
     /// Initializes the class name and runs static initialization in source order.
     FinishClass,
@@ -493,107 +496,8 @@ pub(super) enum Op {
         index: usize,
         is_strict: bool,
     },
-    /// Replaces a proven non-escaping object/array allocation. Pops `count`
-    /// initializer values into frame-owned scalar slots and pushes an
-    /// unobservable placeholder for ordinary alias stores/discards.
-    InitVirtualObject {
-        slot: usize,
-        count: usize,
-        local: Option<usize>,
-        skip: usize,
-    },
-    /// Pushes one frame-owned virtual field after discarding any explicit
-    /// receiver/key operands retained by the original property-read shape.
-    LoadVirtualValue {
-        slot: usize,
-        discard: usize,
-    },
-    /// Stores and re-pushes the assignment value after discarding the original
-    /// receiver and optional computed-key operands.
-    StoreVirtualValue {
-        slot: usize,
-        discard: usize,
-    },
-    /// Pushes the immutable length of a virtual dense array.
-    LoadVirtualLength {
-        length: usize,
-        discard: usize,
-    },
-    /// A proven virtual literal is always object-coercible.
-    GuardVirtualObject,
-    /// Initializes a virtual literal directly from bytecode constants and
-    /// optionally stores its unobservable alias placeholder.
-    InitVirtualConstants {
-        slot: usize,
-        constants: Vec<usize>,
-        local: Option<usize>,
-        skip: usize,
-    },
-    /// Fuses two virtual loads with the binary operation that consumes them.
-    LoadVirtualBinary {
-        left: usize,
-        right: usize,
-        op: BinaryOp,
-        skip: usize,
-    },
-    /// Fuses a binary expression result into one assignment and two completion
-    /// temporaries proven to be authoritative frame slots.
-    BinaryAssignLocals {
-        op: BinaryOp,
-        target: usize,
-        stores: [usize; 2],
-        skip: usize,
-    },
-    /// Fuses the canonical postfix increment sequence for one local while
-    /// preserving the ordinary coercion and assignment helpers.
-    IncrementLocal {
-        slot: usize,
-        skip: usize,
-        jump: Option<usize>,
-    },
-    /// Copies one authoritative local into another without operand-stack
-    /// round-tripping.
-    CopyLocal {
-        from: usize,
-        to: usize,
-        skip: usize,
-    },
-    /// Fuses two local loads, a binary operation, and its conditional jump.
-    /// `discard` is set when both control-flow successors immediately discard
-    /// the condition, allowing the fused op to bypass both Pops.
-    CompareLocalsJumpFalse {
-        left: usize,
-        right: usize,
-        op: BinaryOp,
-        target: usize,
-        skip: usize,
-        discard: bool,
-    },
-    /// Replaces creation of a proven non-escaping ordinary function with an
-    /// unobservable placeholder. When `local` is present the following alias
-    /// store is folded into this instruction and skipped.
-    InitVirtualFunction {
-        local: Option<usize>,
-        skip: usize,
-    },
-    /// Calls one proven non-escaping function literal without materializing a
-    /// `Function` object. The original `NewFunction` remains available in the
-    /// immutable source stream at `allocation_ip` and supplies the generic
-    /// parameter/body metadata.
-    CallVirtualFunction {
-        allocation_ip: usize,
-        argc: usize,
-    },
-    /// Pushes a numeric result precomputed from two immutable numeric fields
-    /// of a scalar-replaced literal, then skips the original binary sequence.
-    /// This is emitted only by virtual-literal lowering; source compilation
-    /// never folds arbitrary JavaScript expressions into this opcode.
-    LoadVirtualNumber {
-        value: f64,
-        skip: usize,
-    },
     /// Explicit scope/reference checkpoint. Side tables are read only here;
-    /// insertion and every PC-bearing map are relocated before tier lowering.
+    /// insertion and every PC-bearing map are relocated before lowering.
     BindingBoundary {
         event: Option<usize>,
         cleanup: bool,
@@ -699,11 +603,6 @@ pub struct Bytecode {
     /// the body only reads, for an executor that resolves sloppy globals
     /// through the realm rather than through per-frame routes.
     readonly_received_upvalue_slots: u128,
-    /// The received cells a body reads or assigns but never re-binds: the
-    /// read-only proof plus plain assignments to mutable bindings (`total +=
-    /// x` in a callback), which the wide tier writes through the cell. Equal
-    /// to `readonly_received_upvalue_slots` for a body that assigns none.
-    cell_received_upvalue_slots: u128,
     global_names: Vec<String>,
     global_lexical_names: Vec<String>,
     sloppy_global_assignment_names: Vec<String>,
@@ -716,58 +615,32 @@ pub struct Bytecode {
     /// source prologue. Direct eval needs this to choose the correct
     /// declaration instantiation environment.
     strict: bool,
-    pub(super) code: Vec<Op>,
-    /// The symbolic names of `code`'s named property operands, and their
+    pub(super) reg_code: super::reg_code::RegCode,
+    /// The symbolic names of `reg_code`'s named property operands, and their
     /// cached per-domain atom links (`linked_code`).
     pub(super) property_names: PropertyNamePool,
     pub(super) atom_links: AtomLinks,
-    pub(super) numeric_leaf_plan: OnceCell<Option<super::vm_numeric_leaf::NumericLeafPlan>>,
-    /// A tiny direct-call plan for a body whose only observable work is
-    /// reading one own data property from its object receiver. It is separate
-    /// from the numeric leaf plan because its result may be any JavaScript
-    /// value, while accessors, prototypes, proxies, and primitive receivers
-    /// retain the ordinary VM path.
-    pub(super) this_property_leaf_plan: Option<super::vm_this_property_leaf::ThisPropertyLeafPlan>,
-    /// The wide compact tier's program for this body, compiled on first use.
-    pub(super) compact_wide_program: OnceCell<Option<super::compact_fn::wide::WideProgram>>,
-    /// Whole-function register program for a body the compact tier admits, or
-    /// `None` once compilation has proved it cannot be represented. Caching
-    /// the negative answer is what keeps an unadmitted body at one `OnceCell`
-    /// read per call.
-    pub(super) compact_function_program:
-        OnceCell<Option<super::compact_fn::CompactFunctionProgram>>,
-    /// The compact program lowered to `f64` registers, when every value it
-    /// holds is a number, boolean or `undefined` (`compact_fn::numeric_plan`).
-    pub(super) compact_numeric_plan: OnceCell<Option<std::rc::Rc<super::compact_fn::NumericPlan>>>,
-    /// Typed-loop register programs for this body's loop regions, compiled
-    /// on first use.
-    pub(super) typed_loop_programs: OnceCell<Vec<super::typed_loop::TypedLoopProgram>>,
-    pub(super) numeric_mutation_loop_plans:
-        OnceCell<Vec<super::vm_numeric_mutation_loop::NumericMutationLoopPlan>>,
-    pub(super) virtual_object_program: OnceCell<super::virtual_object::VirtualObjectProgram>,
     pub(super) template_objects: RefCell<HashMap<usize, Value>>,
-    /// Per-call metadata precomputed once at construction. Each of these used to
-    /// be recomputed on every call by recursively walking `code` (and nested
-    /// function/class op trees) and materializing a fresh `BTreeSet`/`Vec`,
-    /// which dominated call cost (`tasks/archive/T011-call-performance.md`). A
-    /// `Bytecode` is immutable after compilation and lives behind `Rc`, and
-    /// nested bytecodes are fully built before their parent, so memoizing here
-    /// is a pure optimization with identical results.
     cached_closure_referenced_global_names: Vec<String>,
     cached_written_binding_names: Vec<String>,
     cached_closure_written_binding_names: Vec<String>,
     cached_creates_closures: bool,
     cached_creates_capturing_closures: bool,
     cached_needs_arguments_object: bool,
+    cached_reads_arguments: bool,
     cached_contains_direct_eval: bool,
     /// Whether this body contains a `yield`, `yield*` or `await`.
     cached_can_suspend: bool,
+    cached_contains_top_level_await: bool,
     cached_contains_with: bool,
     cached_contains_super_operation: bool,
     cached_uses_lexical_this: bool,
+    cached_used_local_slots: Box<[bool]>,
     /// Slots a fresh frame seeds with `undefined`, so building one costs a fill
     /// plus these writes instead of a branch per local.
     cached_hoisted_slots: Vec<u32>,
+    cached_hoisted_mask: u128,
+    cached_mutable_mask: u128,
     /// The authoritative-slot mask for a frame whose environment supplies no
     /// name-keyed binding. Deciding this per local used to ask the environment
     /// about every name on every call.
@@ -778,7 +651,7 @@ pub struct Bytecode {
 
 impl Bytecode {
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn with_scope_global_lexical_names_and_strict_with_parameter_slots(
+    pub(super) fn build_from_ops(
         constants: Vec<Value>,
         locals: Vec<Local>,
         mut code: Vec<Op>,
@@ -787,6 +660,7 @@ impl Bytecode {
         strict: bool,
         parameter_slots: Option<Vec<usize>>,
         scope_plan: Option<(crate::binding::ScopePlanBuilder, bool)>,
+        finalize_ops: impl FnOnce(&mut Self, &mut Vec<Op>),
     ) -> Self {
         let parameter_slots = parameter_slots.unwrap_or_else(|| {
             locals
@@ -803,16 +677,6 @@ impl Bytecode {
         let has_direct_local_upvalue_routes = locals
             .iter()
             .any(|local| local.is_received_upvalue() || local.sloppy_global_fallback);
-        // This is a fixed bytecode shape, so classify it once while the
-        // immutable instruction stream is being built. In particular, do not
-        // make ordinary sloppy calls pay a `OnceCell` lookup merely because
-        // their implicit `this` happens to be the global object.
-        let this_property_leaf_plan = super::vm_this_property_leaf::ThisPropertyLeafPlan::compile(
-            &constants,
-            &code,
-            global_scope,
-            &parameter_slots,
-        );
         let property_names = PropertyNamePool::assign(&mut code);
         let local_slots = collect_local_slots(&locals);
         let constant_return = match code.as_slice() {
@@ -829,24 +693,15 @@ impl Bytecode {
             has_direct_local_upvalue_routes,
             direct_readonly_received_upvalue_slots: 0,
             readonly_received_upvalue_slots: 0,
-            cell_received_upvalue_slots: 0,
             locals,
             global_names: collect_global_names(&code),
             global_lexical_names,
             sloppy_global_assignment_names: collect_sloppy_global_assignment_names(&code),
             global_scope,
             strict,
-            code,
+            reg_code: super::reg_code::RegCode::default(),
             property_names,
             atom_links: AtomLinks::default(),
-            numeric_leaf_plan: OnceCell::new(),
-            this_property_leaf_plan,
-            compact_function_program: OnceCell::new(),
-            compact_numeric_plan: OnceCell::new(),
-            compact_wide_program: OnceCell::new(),
-            typed_loop_programs: OnceCell::new(),
-            numeric_mutation_loop_plans: OnceCell::new(),
-            virtual_object_program: OnceCell::new(),
             template_objects: RefCell::new(HashMap::new()),
             cached_closure_referenced_global_names: Vec::new(),
             cached_written_binding_names: Vec::new(),
@@ -854,24 +709,25 @@ impl Bytecode {
             cached_creates_closures: false,
             cached_creates_capturing_closures: false,
             cached_needs_arguments_object: false,
+            cached_reads_arguments: false,
             cached_contains_direct_eval: false,
             cached_can_suspend: false,
+            cached_contains_top_level_await: false,
             cached_contains_with: false,
             cached_contains_super_operation: false,
             cached_uses_lexical_this: false,
+            cached_used_local_slots: Box::default(),
             cached_hoisted_slots: Vec::new(),
+            cached_hoisted_mask: 0,
+            cached_mutable_mask: 0,
             cached_authoritative_mask_clean: 0,
             direct_eval_code: false,
         };
-        // Order matters: closure/arguments metadata reads the simpler caches
-        // (written-binding names, creates-closures) computed just above. Nested
-        // bytecodes are already fully built, so their accessors return cached
-        // values here too.
         bytecode.cached_closure_referenced_global_names =
-            bytecode.compute_closure_referenced_global_names();
-        bytecode.cached_written_binding_names = bytecode.compute_written_binding_names();
+            bytecode.compute_closure_referenced_global_names(&code);
+        bytecode.cached_written_binding_names = bytecode.compute_written_binding_names(&code);
         bytecode.cached_closure_written_binding_names =
-            bytecode.compute_closure_written_binding_names();
+            bytecode.compute_closure_written_binding_names(&code);
         bytecode.cached_hoisted_slots = bytecode
             .locals
             .iter()
@@ -879,28 +735,48 @@ impl Bytecode {
             .filter(|(_, local)| local.hoisted)
             .filter_map(|(slot, _)| u32::try_from(slot).ok())
             .collect();
+        bytecode.cached_hoisted_mask = bytecode
+            .locals
+            .iter()
+            .enumerate()
+            .take(u128::BITS as usize)
+            .fold(0_u128, |mask, (slot, local)| {
+                mask | if local.hoisted { 1_u128 << slot } else { 0 }
+            });
+        bytecode.cached_mutable_mask = bytecode
+            .locals
+            .iter()
+            .enumerate()
+            .take(u128::BITS as usize)
+            .fold(0_u128, |mask, (slot, local)| {
+                mask | if local.mutable { 1_u128 << slot } else { 0 }
+            });
         bytecode.cached_authoritative_mask_clean = bytecode.compute_authoritative_mask_clean();
-        bytecode.cached_creates_closures = bytecode.compute_creates_closures();
-        bytecode.cached_creates_capturing_closures = bytecode.compute_creates_capturing_closures();
+        bytecode.cached_creates_closures = bytecode.compute_creates_closures(&code);
+        bytecode.cached_creates_capturing_closures =
+            bytecode.compute_creates_capturing_closures(&code);
         bytecode.cached_needs_arguments_object = scope_plan.as_ref().map_or_else(
-            || bytecode.compute_needs_arguments_object(),
+            || bytecode.compute_needs_arguments_object(&code),
             |(scopes, _)| scopes.implicit_arguments.is_some(),
         );
-        bytecode.cached_contains_direct_eval = bytecode.code.iter().any(|op| {
+        bytecode.cached_reads_arguments = bytecode.local_slot("arguments").is_some()
+            || code
+                .iter()
+                .any(|op| matches!(op, Op::LoadGlobal(name) if name == "arguments"));
+        bytecode.cached_contains_direct_eval = code.iter().any(|op| {
             matches!(
                 op,
                 Op::CallDirectEval { .. } | Op::CallDirectEvalSpread { .. }
             )
         });
-        bytecode.cached_can_suspend = bytecode
-            .code
+        bytecode.cached_can_suspend = code
             .iter()
             .any(|op| matches!(op, Op::Yield | Op::Await | Op::YieldDelegate { .. }));
-        bytecode.cached_contains_with = bytecode
-            .code
+        bytecode.cached_contains_top_level_await = code.iter().any(|op| matches!(op, Op::Await));
+        bytecode.cached_contains_with = code
             .iter()
             .any(|op| matches!(op, Op::EnterWith | Op::ExitWith));
-        bytecode.cached_contains_super_operation = bytecode.code.iter().any(|op| {
+        bytecode.cached_contains_super_operation = code.iter().any(|op| {
             matches!(
                 op,
                 Op::SuperCall(_)
@@ -914,10 +790,13 @@ impl Bytecode {
                     | Op::SuperMethodComputed
             )
         });
-        bytecode.cached_uses_lexical_this = bytecode.compute_uses_lexical_this();
+        bytecode.cached_uses_lexical_this = bytecode.compute_uses_lexical_this(&code);
+        bytecode.cached_used_local_slots = (0..bytecode.locals.len())
+            .map(|slot| code.iter().any(|op| op_touches_local_slot(op, slot)))
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
         bytecode.readonly_received_upvalue_slots =
-            bytecode.compute_readonly_received_upvalue_slots();
-        bytecode.cell_received_upvalue_slots = bytecode.compute_cell_received_upvalue_slots();
+            bytecode.compute_readonly_received_upvalue_slots(&code);
         bytecode.direct_readonly_received_upvalue_slots = if bytecode
             .locals
             .iter()
@@ -927,10 +806,17 @@ impl Bytecode {
         } else {
             bytecode.readonly_received_upvalue_slots
         };
-        *bytecode.binding_plan = super::binding_plan::BindingPlan::compile(&bytecode);
+        *bytecode.binding_plan = super::binding_plan::BindingPlan::compile(&bytecode, &code);
         let (scopes, eval) = scope_plan.unwrap_or_default();
-        bytecode.install_scope_plan(scopes, eval);
-        super::binding_captures::link_children(&mut bytecode.code, &bytecode.locals, global_scope);
+        bytecode.install_scope_plan(scopes, eval, code.len());
+        super::binding_captures::link_children(&mut code, &bytecode.locals, global_scope);
+        finalize_ops(&mut bytecode, &mut code);
+        bytecode.reg_code = super::reg_lower::verify_and_lower(
+            code,
+            &mut bytecode.binding_plan,
+            bytecode.locals.len(),
+            bytecode.constants.len(),
+        );
         bytecode
     }
 
@@ -950,14 +836,14 @@ impl Bytecode {
         &self.cached_closure_referenced_global_names
     }
 
-    fn compute_closure_referenced_global_names(&self) -> Vec<String> {
+    fn compute_closure_referenced_global_names(&self, code: &[Op]) -> Vec<String> {
         let mut names: BTreeSet<&str> = self.global_names.iter().map(String::as_str).collect();
         for local in &self.locals {
             if !local.sloppy_global_fallback && !local.from_env {
                 names.remove(local.name.as_str());
             }
         }
-        super::ir_names::collect_nested_global_names_from_ops(&self.code, &mut names);
+        super::ir_names::collect_nested_global_names_from_ops(code, &mut names);
         names.into_iter().map(str::to_owned).collect()
     }
 
@@ -965,9 +851,9 @@ impl Bytecode {
         self.cached_written_binding_names.clone()
     }
 
-    fn compute_written_binding_names(&self) -> Vec<String> {
+    fn compute_written_binding_names(&self, code: &[Op]) -> Vec<String> {
         let mut names = BTreeSet::new();
-        collect_written_binding_names_from_ops(self, &self.code, &mut names);
+        collect_written_binding_names_from_ops(self, code, &mut names);
         for local in &self.locals {
             if !local.sloppy_global_fallback && !local.from_env {
                 names.remove(local.name.as_str());
@@ -980,13 +866,13 @@ impl Bytecode {
         &self.cached_closure_written_binding_names
     }
 
-    fn compute_closure_written_binding_names(&self) -> Vec<String> {
+    fn compute_closure_written_binding_names(&self, code: &[Op]) -> Vec<String> {
         let mut names: BTreeSet<&str> = self
             .cached_written_binding_names
             .iter()
             .map(String::as_str)
             .collect();
-        super::ir_names::collect_nested_written_binding_names_from_ops(&self.code, &mut names);
+        super::ir_names::collect_nested_written_binding_names_from_ops(code, &mut names);
         names.into_iter().map(str::to_owned).collect()
     }
 
@@ -1099,6 +985,7 @@ impl Bytecode {
     }
 
     /// The upvalue position of a slot in the read-only received-cell proof.
+    #[cfg(test)]
     pub(super) fn readonly_received_upvalue_index(&self, slot: usize) -> Option<usize> {
         if slot >= u128::BITS as usize {
             return None;
@@ -1108,35 +995,8 @@ impl Bytecode {
             .then(|| (self.readonly_received_upvalue_slots & (slot_bit - 1)).count_ones() as usize)
     }
 
-    /// [`Self::readonly_received_upvalue_slots`] extended with the cells the
-    /// body assigns (see the field).
-    pub(super) fn cell_received_upvalue_slots(&self) -> Option<u128> {
-        (self.cell_received_upvalue_slots != 0).then_some(self.cell_received_upvalue_slots)
-    }
-
-    /// Whether the body assigns a received cell (see
-    /// `cell_received_upvalue_slots`).
-    pub(super) fn writes_received_cells(&self) -> bool {
-        self.cell_received_upvalue_slots != self.readonly_received_upvalue_slots
-    }
-
-    /// The source-function upvalue position of a slot in
-    /// [`Self::cell_received_upvalue_slots`].
-    pub(super) fn cell_received_upvalue_index(&self, slot: usize) -> Option<usize> {
-        if slot >= u128::BITS as usize {
-            return None;
-        }
-        let slot_bit = 1_u128 << slot;
-        (self.cell_received_upvalue_slots & slot_bit != 0)
-            .then(|| (self.cell_received_upvalue_slots & (slot_bit - 1)).count_ones() as usize)
-    }
-
     pub(crate) fn local_name_at(&self, slot: usize) -> Option<&str> {
         self.locals.get(slot).map(|local| local.name.as_str())
-    }
-
-    pub(crate) fn local_is_mutable(&self, slot: usize) -> bool {
-        self.locals.get(slot).is_some_and(|local| local.mutable)
     }
 
     pub(crate) fn local_is_compiler_temporary(&self, slot: usize) -> bool {
@@ -1157,6 +1017,7 @@ impl Bytecode {
             .is_some_and(|local| local.hoisted && !local.parameter)
     }
 
+    #[cfg(test)]
     pub(crate) fn local_is_parameter(&self, slot: usize) -> bool {
         self.locals.get(slot).is_some_and(|local| local.parameter)
     }
@@ -1177,6 +1038,16 @@ impl Bytecode {
     /// Slots seeded with `undefined` when a frame starts.
     pub(super) fn hoisted_slots(&self) -> &[u32] {
         &self.cached_hoisted_slots
+    }
+
+    #[inline(always)]
+    pub(super) fn hoisted_mask(&self) -> u128 {
+        self.cached_hoisted_mask
+    }
+
+    #[inline(always)]
+    pub(super) fn mutable_mask(&self) -> u128 {
+        self.cached_mutable_mask
     }
 
     /// The authoritative-slot mask for a frame with no name-keyed bindings.
@@ -1201,29 +1072,17 @@ impl Bytecode {
         self.cached_creates_closures
     }
 
-    fn compute_creates_closures(&self) -> bool {
-        self.code
-            .iter()
+    fn compute_creates_closures(&self, code: &[Op]) -> bool {
+        code.iter()
             .any(|op| matches!(op, Op::NewFunction { .. } | Op::NewClass { .. }))
     }
 
-    /// Whether any closure this body creates needs a cell from this frame.
-    ///
-    /// The slot-seeded direct call path stores locals in frame slots and never
-    /// promotes them to upvalue cells, so it cannot host a closure that
-    /// captures one. A closure that captures nothing -- a callback built from
-    /// constants and its own parameters, which is most of them -- imposes no
-    /// such requirement, and neither does a body that creates no closure at
-    /// all. Classes and `this`-carrying function literals are excluded
-    /// wholesale: they reach for home object, super constructor, private
-    /// environment, and `new.target` cells that the direct frame does not
-    /// install.
     pub(crate) fn creates_capturing_closures(&self) -> bool {
         self.cached_creates_capturing_closures
     }
 
-    fn compute_creates_capturing_closures(&self) -> bool {
-        self.code.iter().any(|op| match op {
+    fn compute_creates_capturing_closures(&self, code: &[Op]) -> bool {
+        code.iter().any(|op| match op {
             Op::NewFunction {
                 lexical_captures,
                 lexical_this,
@@ -1234,7 +1093,7 @@ impl Bytecode {
         })
     }
 
-    fn compute_cell_received_upvalue_slots(&self) -> u128 {
+    fn compute_readonly_received_upvalue_slots(&self, code: &[Op]) -> u128 {
         if self.cached_creates_capturing_closures
             || self.cached_contains_direct_eval
             || self.cached_contains_with
@@ -1249,44 +1108,7 @@ impl Bytecode {
             }
             slots |= 1_u128 << slot;
         }
-        let assignable = |slot: usize| {
-            self.locals
-                .get(slot)
-                .is_some_and(|local| local.mutable && !local.sloppy_global_fallback)
-        };
-        let unsupported = self.code.iter().any(|op| {
-            self.received_upvalue_slots.iter().any(|&slot| {
-                op_touches_local_slot(op, slot)
-                    && !matches!(op, Op::LoadLocal(index) | Op::LoadLocalOrUndefined(index) if *index == slot)
-                    && !matches!(op, Op::AssignLocal(index) if *index == slot && assignable(slot))
-            })
-        });
-        if unsupported { 0 } else { slots }
-    }
-
-    fn compute_readonly_received_upvalue_slots(&self) -> u128 {
-        // This proof deliberately sits below direct-call eligibility. It only
-        // establishes that received cells are never written or re-captured by
-        // this immutable body; call setup still rejects dynamic scope and
-        // module routing before it borrows the function-owned vector. A
-        // direct interpreter frame additionally needs no sloppy-global
-        // fallback, whose realm-cell route lives in the per-frame vector
-        // this proof lets it skip (see the caller).
-        if self.cached_creates_capturing_closures
-            || self.cached_contains_direct_eval
-            || self.cached_contains_with
-            || self.received_upvalue_slots.is_empty()
-        {
-            return 0;
-        }
-        let mut slots = 0_u128;
-        for &slot in &self.received_upvalue_slots {
-            if slot >= u128::BITS as usize {
-                return 0;
-            }
-            slots |= 1_u128 << slot;
-        }
-        let writes_or_rebinds_received = self.code.iter().any(|op| {
+        let writes_or_rebinds_received = code.iter().any(|op| {
             self.received_upvalue_slots.iter().any(|&slot| {
                 op_touches_local_slot(op, slot)
                     && !matches!(op, Op::LoadLocal(index) | Op::LoadLocalOrUndefined(index) if *index == slot)
@@ -1295,20 +1117,16 @@ impl Bytecode {
         if writes_or_rebinds_received { 0 } else { slots }
     }
 
-    /// Whether this body contains a top-level `await` (`Op::Await`). Nested
-    /// function/closure bodies compile to their own [`Bytecode`] constants, so a
-    /// scan of this code detects only awaits at this body's own level — exactly
-    /// the top-level-await marker the module driver needs.
     pub(crate) fn contains_top_level_await(&self) -> bool {
-        self.code.iter().any(|op| matches!(op, Op::Await))
+        self.cached_contains_top_level_await
     }
 
     pub(crate) fn uses_lexical_this(&self) -> bool {
         self.cached_uses_lexical_this
     }
 
-    fn compute_uses_lexical_this(&self) -> bool {
-        self.code.iter().any(|op| {
+    fn compute_uses_lexical_this(&self, code: &[Op]) -> bool {
+        code.iter().any(|op| {
             matches!(
                 op,
                 Op::LoadGlobal(name) if name == "this"
@@ -1355,11 +1173,15 @@ impl Bytecode {
         self.cached_needs_arguments_object
     }
 
-    fn compute_needs_arguments_object(&self) -> bool {
+    pub(crate) fn reads_arguments_cached(&self) -> bool {
+        self.cached_reads_arguments
+    }
+
+    fn compute_needs_arguments_object(&self, code: &[Op]) -> bool {
         if self.global_names.iter().any(|name| name == "arguments") {
             return true;
         }
-        if self.code.iter().any(|op| {
+        if code.iter().any(|op| {
             matches!(
                 op,
                 Op::CallDirectEval { .. } | Op::CallDirectEvalSpread { .. }
@@ -1367,7 +1189,7 @@ impl Bytecode {
         }) {
             return true;
         }
-        if self.code.iter().any(|op| {
+        if code.iter().any(|op| {
             matches!(op, Op::DeleteIdent(name) if name == "arguments")
                 || matches!(op, Op::DeleteIdentWith { name, .. } if name == "arguments")
         }) {
@@ -1377,7 +1199,7 @@ impl Bytecode {
             return false;
         };
         self.creates_closures()
-            || self.code.iter().any(|op| match op {
+            || code.iter().any(|op| match op {
                 Op::LoadLocal(slot) | Op::LoadLocalOrUndefined(slot) => *slot == arguments_slot,
                 Op::LoadIdentWith {
                     slot: Some(slot), ..
@@ -1392,15 +1214,14 @@ impl Bytecode {
             })
     }
 
-    /// Whether any instruction in this body reads or writes the local slot
-    /// named `binding_name`. A class member's bytecode declares the class inner
-    /// name as a slot whether or not the member mentions it, so slot existence
-    /// alone cannot answer "does this body use the name".
     pub(crate) fn uses_local_binding(&self, binding_name: &str) -> bool {
         let Some(slot) = self.local_slot(binding_name) else {
             return false;
         };
-        self.code.iter().any(|op| op_touches_local_slot(op, slot))
+        self.cached_used_local_slots
+            .get(slot)
+            .copied()
+            .unwrap_or(false)
     }
 }
 

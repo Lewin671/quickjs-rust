@@ -1,17 +1,307 @@
 //! Frame construction: turning a compiled body plus a caller environment into
 //! a runnable [`FrameState`].
 //!
-//! This is deliberately separate from the interpreter loop. Building an
-//! activation and running one are different responsibilities with different
-//! costs; keeping construction in its own module lets it be reviewed without
-//! reading the dispatch match.
+//! Building an activation and running one are distinct responsibilities;
+//! root scripts construct a [`Vm`], while stacked synchronous JS calls build a
+//! [`FrameState`] directly via [`build_frame_state`] and push it onto the active
+//! VM's explicit heap activation stack without constructing a nested `Vm`.
 
 use super::DirectCallSlots;
+use super::frame_bank::store_slot;
 use super::frame_program::FrameBytecode;
 use super::ir::Bytecode;
-use super::operand_stack::OperandStack;
-use super::vm::{FrameState, Slot, Vm};
+use super::vm::{FrameState, Vm};
+use super::vm_frame_bindings::{
+    clear_local_initialized, is_slot_initialized, mark_local_initialized,
+};
 use crate::{RuntimeError, Value, function::BindingCell};
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn build_frame_state<'a>(
+    handle: FrameBytecode<'a>,
+    runtime: &mut crate::context::RuntimeServices,
+    mut env: crate::context::ActivationContext,
+    upvalues: Vec<BindingCell>,
+    with_stack: Vec<Value>,
+    direct_call_slots: Option<DirectCallSlots<'_>>,
+    call_inputs: Option<crate::function::CallInputs<'_>>,
+) -> FrameState<'a> {
+    let bytecode: &Bytecode = &handle;
+    if env.owner_kind().is_none() {
+        let saved = env.execution_state();
+        let kind = if bytecode.binding_plan.scopes[0].kind == crate::binding::ScopeKind::Module {
+            crate::context::OwnerKind::Module
+        } else {
+            crate::context::OwnerKind::Script
+        };
+        let receiver = if kind == crate::context::OwnerKind::Module {
+            Value::Undefined
+        } else {
+            env.selected_global_this()
+                .or_else(|| env.get("this"))
+                .unwrap_or(Value::Undefined)
+        };
+        env.set_call_owner(crate::context::CallOwner::root(receiver, kind));
+        if saved.0 == crate::context::ExecutionMode::Eval {
+            env.set_execution_state(saved.0, saved.1);
+        }
+    }
+    let (mode, _) = env.execution_state();
+    if mode != crate::context::ExecutionMode::ClassKey {
+        env.set_execution_state(mode, bytecode.is_strict());
+    }
+    if bytecode.global_scope {
+        env.select_script_bindings();
+    }
+    #[cfg(feature = "perf-counters")]
+    if std::env::var_os("QJS_CF_TRACE").is_some() {
+        eprintln!(
+            "CFVM params=({}) len={}",
+            bytecode.parameter_names().join(","),
+            bytecode.reg_code.insts.len()
+        );
+        if std::env::var_os("QJS_CF_TRACE").is_some_and(|v| v == "3") {
+            eprintln!("CFVMCODE {:?}", bytecode.reg_code.insts);
+        }
+    }
+    if bytecode.binding_plan.has_realm_lexicals {
+        for (slot, &lexical) in bytecode.binding_plan.realm_lexical_slots.iter().enumerate() {
+            if lexical && let Some(meta) = bytecode.binding_meta(slot) {
+                env.declare_global_lexical(meta);
+            }
+        }
+    }
+    let realm = env.realm_rc();
+    let module_host = env.module_host();
+    let is_direct_call = direct_call_slots.is_some();
+    let pool = runtime.frame_stacks.general();
+    #[cfg(debug_assertions)]
+    pool.set_poison(runtime.binding_debug.poisoning());
+
+    let num_locals = usize::from(bytecode.reg_code.num_locals);
+    let num_registers = usize::from(bytecode.reg_code.num_registers);
+    let mut regs = pool.take_registers(num_registers);
+    let mut local_init_mask = 0_u128;
+    let mut local_init_extra = if num_locals > 128 {
+        vec![false; num_locals - 128]
+    } else {
+        Vec::new()
+    };
+
+    if is_direct_call {
+        local_init_mask = bytecode.hoisted_mask();
+        if num_locals > 128 {
+            for &slot in bytecode.hoisted_slots() {
+                if (slot as usize) >= 128 {
+                    local_init_extra[slot as usize - 128] = true;
+                }
+            }
+        }
+    } else {
+        Vm::<super::vm::InlineFrame<'_>>::initial_slots(
+            bytecode,
+            &env,
+            &mut regs,
+            &mut local_init_mask,
+            &mut local_init_extra,
+        );
+    }
+
+    if let Some(inputs) = call_inputs {
+        seed_call_inputs(
+            bytecode.parameter_slots(),
+            &mut regs,
+            &mut local_init_mask,
+            &mut local_init_extra,
+            inputs.arguments,
+        );
+        if let Some(slot) = bytecode.binding_plan.parameters.rest_slot {
+            let array = crate::ArrayRef::new(
+                env.realm(),
+                inputs
+                    .arguments
+                    .iter()
+                    .skip(inputs.function.params.positional.len())
+                    .cloned()
+                    .collect(),
+            );
+            store_slot(&mut regs[slot], Value::Array(array));
+            mark_local_initialized(slot, &mut local_init_mask, &mut local_init_extra);
+        }
+    }
+    let direct_upvalue_source = direct_call_slots
+        .as_ref()
+        .map(|direct_call_slots| direct_call_slots.upvalues);
+    let direct_upvalues = direct_upvalue_source.map(|source| source.as_slice());
+    let direct_realm_upvalue_slots = direct_call_slots
+        .as_ref()
+        .map_or(0, |direct_call_slots| direct_call_slots.realm_upvalue_slots);
+    let (direct_readonly_upvalue_owner, direct_readonly_upvalue_slots) = direct_upvalue_source
+        .and_then(|source| {
+            let slots = bytecode.direct_readonly_received_upvalue_slots()?;
+            let owner = source.function()?;
+            (!env.has_module_imports()
+                && owner.upvalues.len() == bytecode.received_upvalue_slots().len()
+                && source.as_slice().len() == owner.upvalues.len())
+            .then(|| (owner.clone(), slots))
+        })
+        .map_or((None, 0), |(owner, slots)| (Some(owner), slots));
+    if let Some(direct_call_slots) = direct_call_slots {
+        seed_call_inputs(
+            direct_call_slots.parameter_slots,
+            &mut regs,
+            &mut local_init_mask,
+            &mut local_init_extra,
+            direct_call_slots.arguments,
+        );
+    }
+    let (mut local_upvalues, direct_realm_binding_slots) =
+        if direct_readonly_upvalue_owner.is_some() {
+            (
+                Vec::new(),
+                Some(direct_realm_upvalue_slots & direct_readonly_upvalue_slots),
+            )
+        } else if is_direct_call {
+            Vm::<super::vm::InlineFrame<'_>>::initial_direct_local_upvalues(
+                bytecode,
+                direct_upvalues.unwrap_or(&upvalues),
+                direct_realm_upvalue_slots,
+                &env,
+            )
+        } else {
+            (
+                Vm::<super::vm::InlineFrame<'_>>::initial_local_upvalues(
+                    bytecode,
+                    |slot| {
+                        is_slot_initialized(slot, local_init_mask, &local_init_extra)
+                            .then(|| regs[slot].clone())
+                    },
+                    &upvalues,
+                    &env,
+                ),
+                None,
+            )
+        };
+    if let Some(inputs) = call_inputs
+        && let Some(slot) = bytecode.binding_plan.arguments_slot
+    {
+        let recipe = crate::function::ArgumentsRecipe::prepare(
+            inputs,
+            bytecode,
+            |s| is_slot_initialized(s, local_init_mask, &local_init_extra).then(|| regs[s].clone()),
+            &mut local_upvalues,
+            &crate::context::Context {
+                runtime,
+                activation: (&mut env).into(),
+                native: None,
+            },
+        );
+        local_upvalues[slot]
+            .as_ref()
+            .expect("arguments cell route")
+            .initialize_arguments(recipe)
+            .expect("fresh arguments binding");
+    }
+    // A cell route owns the value; slots never retain a second copy.
+    for (slot, cell) in local_upvalues.iter().enumerate() {
+        if cell.is_some() {
+            store_slot(&mut regs[slot], Value::Undefined);
+            clear_local_initialized(slot, &mut local_init_mask, &mut local_init_extra);
+        }
+    }
+    let authoritative_slots = Vm::<super::vm::InlineFrame<'_>>::initial_authoritative_slots(
+        bytecode,
+        &local_upvalues,
+        &env,
+    ) & !direct_readonly_upvalue_slots;
+    let realm_binding_generation = env.realm().binding_cells().generation();
+    let realm_binding_slots = direct_realm_binding_slots.unwrap_or_else(|| {
+        Vm::<super::vm::InlineFrame<'_>>::initial_realm_binding_slots(
+            bytecode,
+            &local_upvalues,
+            &env,
+        )
+    });
+    let cold = (!with_stack.is_empty()).then(|| {
+        let mut cold = pool.take_cold();
+        cold.with_stack = with_stack;
+        cold
+    });
+    let (indexed_cell_slots, initialized_mutable_slots) = if env.has_global_binding_root() {
+        (0, 0)
+    } else {
+        (
+            bytecode.binding_plan.indexed_cells,
+            bytecode.link_frame_write_capabilities(&local_upvalues),
+        )
+    };
+    #[cfg(feature = "perf-counters")]
+    crate::diagnostics::update(|c| {
+        c.initialized_mutable_frame_routes += u64::from(initialized_mutable_slots.count_ones())
+    });
+    let mut frame = FrameState {
+        slow_flags: 0,
+        reference_hooks: !handle.binding_plan.references.can_skip(&env),
+        active_reference_count: 0,
+        binding_scope: None,
+        scope_instances: Default::default(),
+        bytecode: handle,
+        ip: 0,
+        pool,
+        regs,
+        local_init_mask,
+        local_init_extra,
+        fast_read_locals: 0,
+        fast_store_locals: 0,
+        fast_assign_locals: 0,
+        local_upvalues,
+        indexed_cell_slots,
+        initialized_mutable_slots,
+        direct_readonly_upvalue_owner,
+        direct_readonly_upvalue_slots,
+        authoritative_slots,
+        realm_binding_slots,
+        realm_binding_generation,
+        upvalues,
+        env,
+        realm,
+        module_host,
+        stop_at_prologue: false,
+        array_prototype_cache: None,
+        object_prototype_cache: None,
+        cold,
+        direct_eval_with_stack: false,
+        persist_global_lexicals: true,
+    };
+    frame.recompute_fast_local_masks();
+    let scope = frame
+        .bytecode
+        .binding_plan
+        .pc_scopes
+        .first()
+        .copied()
+        .unwrap_or(crate::binding::ScopeId(0));
+    frame.force_binding_exposure(&runtime.binding_debug, scope);
+    frame.verify_binding_authority(&runtime.binding_debug);
+    frame
+}
+
+fn seed_call_inputs(
+    parameter_slots: &[usize],
+    regs: &mut [Value],
+    local_init_mask: &mut u128,
+    local_init_extra: &mut [bool],
+    arguments: &[Value],
+) {
+    for (index, &slot) in parameter_slots.iter().enumerate() {
+        if let Some(value) = arguments.get(index) {
+            store_slot(&mut regs[slot], value.clone());
+        } else {
+            store_slot(&mut regs[slot], Value::Undefined);
+        }
+        mark_local_initialized(slot, local_init_mask, local_init_extra);
+    }
+}
 
 impl<'a, 's> Vm<'a, 's> {
     pub(super) fn new(
@@ -77,274 +367,33 @@ impl<'a, 's> Vm<'a, 's> {
         )
     }
 
-    /// Builds a frame over a bytecode handle the frame itself owns.
-    ///
-    /// A callee's bytecode is an `Rc` held by a `Function` on its caller's
-    /// operand stack, not by anything with the VM's root lifetime, so a routed
-    /// call must be able to build a frame from the handle rather than from a
-    /// borrow.
+    /// Builds a root VM over a bytecode handle.
     pub(super) fn with_frame_bytecode(
         handle: FrameBytecode<'a>,
         runtime: &'s mut crate::context::RuntimeServices,
-        mut env: crate::context::ActivationContext,
+        env: crate::context::ActivationContext,
         upvalues: Vec<BindingCell>,
         with_stack: Vec<Value>,
         direct_call_slots: Option<DirectCallSlots<'_>>,
         call_inputs: Option<crate::function::CallInputs<'_>>,
     ) -> Self {
         crate::diagnostics::count!(nested_vm_constructions);
-        let bytecode: &Bytecode = &handle;
-        if env.owner_kind().is_none() {
-            let saved = env.execution_state();
-            let kind = if bytecode.binding_plan.scopes[0].kind == crate::binding::ScopeKind::Module
-            {
-                crate::context::OwnerKind::Module
-            } else {
-                crate::context::OwnerKind::Script
-            };
-            let receiver = if kind == crate::context::OwnerKind::Module {
-                Value::Undefined
-            } else {
-                env.selected_global_this()
-                    .or_else(|| env.get("this"))
-                    .unwrap_or(Value::Undefined)
-            };
-            env.set_call_owner(crate::context::CallOwner::root(receiver, kind));
-            if saved.0 == crate::context::ExecutionMode::Eval {
-                env.set_execution_state(saved.0, saved.1);
-            }
-        }
-        let (mode, _) = env.execution_state();
-        if mode != crate::context::ExecutionMode::ClassKey {
-            env.set_execution_state(mode, bytecode.is_strict());
-        }
-        if bytecode.global_scope {
-            env.select_script_bindings();
-        }
-        // `QJS_CF_TRACE=1` names the body behind every general-path frame, so
-        // a histogram of these lines ranks the callees no compact tier runs.
-        #[cfg(feature = "perf-counters")]
-        if std::env::var_os("QJS_CF_TRACE").is_some() {
-            eprintln!(
-                "CFVM params=({}) len={}",
-                bytecode.parameter_names().join(","),
-                bytecode.code.len()
-            );
-            if std::env::var_os("QJS_CF_TRACE").is_some_and(|v| v == "3") {
-                eprintln!("CFVMCODE {:?}", bytecode.code);
-            }
-        }
-        if bytecode.binding_plan.has_realm_lexicals {
-            for (slot, &lexical) in bytecode.binding_plan.realm_lexical_slots.iter().enumerate() {
-                if lexical && let Some(meta) = bytecode.binding_meta(slot) {
-                    env.declare_global_lexical(meta);
-                }
-            }
-        }
-        let realm = env.realm_rc();
-        let module_host = env.module_host();
-        let is_direct_call = direct_call_slots.is_some();
-        let pool = runtime.frame_stacks.general();
-        #[cfg(debug_assertions)]
-        pool.set_poison(runtime.binding_debug.poisoning());
-        let mut locals = if is_direct_call {
-            Self::initial_direct_call_slots(bytecode, &pool)
-        } else {
-            Self::initial_slots(bytecode, &env, &pool)
-        };
-        if let Some(inputs) = call_inputs {
-            Self::seed_call_inputs(bytecode.parameter_slots(), &mut locals, inputs.arguments);
-            if let Some(slot) = bytecode.binding_plan.parameters.rest_slot {
-                let array = crate::ArrayRef::new(
-                    env.realm(),
-                    inputs
-                        .arguments
-                        .iter()
-                        .skip(inputs.function.params.positional.len())
-                        .cloned()
-                        .collect(),
-                );
-                locals[slot] = Some(Value::Array(array));
-            }
-        }
-        let direct_upvalue_source = direct_call_slots
-            .as_ref()
-            .map(|direct_call_slots| direct_call_slots.upvalues);
-        let direct_upvalues = direct_upvalue_source.map(|source| source.as_slice());
-        let direct_realm_upvalue_slots = direct_call_slots
-            .as_ref()
-            .map_or(0, |direct_call_slots| direct_call_slots.realm_upvalue_slots);
-        let (direct_readonly_upvalue_owner, direct_readonly_upvalue_slots) = direct_upvalue_source
-            .and_then(|source| {
-                let slots = bytecode.direct_readonly_received_upvalue_slots()?;
-                let owner = source.function()?;
-                (!env.has_module_imports()
-                    && owner.upvalues.len() == bytecode.received_upvalue_slots().len()
-                    && source.as_slice().len() == owner.upvalues.len())
-                .then(|| (owner.clone(), slots))
-            })
-            .map_or((None, 0), |(owner, slots)| (Some(owner), slots));
-        if let Some(direct_call_slots) = direct_call_slots {
-            Self::seed_direct_call_slots(&mut locals, direct_call_slots);
-        }
-        let (mut local_upvalues, direct_realm_binding_slots) =
-            if direct_readonly_upvalue_owner.is_some() {
-                (
-                    Vec::new(),
-                    Some(direct_realm_upvalue_slots & direct_readonly_upvalue_slots),
-                )
-            } else if is_direct_call {
-                Self::initial_direct_local_upvalues(
-                    bytecode,
-                    direct_upvalues.unwrap_or(&upvalues),
-                    direct_realm_upvalue_slots,
-                    &env,
-                )
-            } else {
-                (
-                    Self::initial_local_upvalues(bytecode, &locals, &upvalues, &env),
-                    None,
-                )
-            };
-        if let Some(inputs) = call_inputs
-            && let Some(slot) = bytecode.binding_plan.arguments_slot
-        {
-            let recipe = crate::function::ArgumentsRecipe::prepare(
-                inputs,
-                bytecode,
-                &locals,
-                &mut local_upvalues,
-                &crate::context::Context {
-                    runtime,
-                    activation: (&mut env).into(),
-                    native: None,
-                },
-            );
-            local_upvalues[slot]
-                .as_ref()
-                .expect("arguments cell route")
-                .initialize_arguments(recipe)
-                .expect("fresh arguments binding");
-        }
-        // A cell route owns the value; slots never retain a second copy.
-        for (slot, cell) in local_upvalues.iter().enumerate() {
-            if cell.is_some() {
-                locals[slot] = None;
-            }
-        }
-        let authoritative_slots =
-            Self::initial_authoritative_slots(bytecode, &local_upvalues, &env)
-                & !direct_readonly_upvalue_slots;
-        let realm_binding_generation = env.realm().binding_cells().generation();
-        let realm_binding_slots = direct_realm_binding_slots
-            .unwrap_or_else(|| Self::initial_realm_binding_slots(bytecode, &local_upvalues, &env));
-        // Ordinary function creation captures these runtime-only contexts.
-        // The data-only variant keeps object/array SRA available while leaving
-        // function literals materialized in a frame that needs those captures.
-        let virtual_function_context_safe = env.scope_cursor().is_none()
-            && !bytecode.has_dynamic_scope_tree()
-            && with_stack.is_empty();
-        // Keep cold virtual candidates allocation-free. Their first
-        // initializer grows this bank only as far as the candidate needs.
-        let virtual_values = Vec::new();
-        let stack = OperandStack::new(pool);
-        let cold = (!with_stack.is_empty()).then(|| {
-            let mut cold = stack.pool().take_cold();
-            cold.with_stack = with_stack;
-            cold
-        });
-        let (indexed_cell_slots, initialized_mutable_slots) = if env.has_global_binding_root() {
-            (0, 0)
-        } else {
-            (
-                bytecode.binding_plan.indexed_cells,
-                bytecode.link_frame_write_capabilities(&local_upvalues),
-            )
-        };
-        #[cfg(feature = "perf-counters")]
-        crate::diagnostics::update(|c| {
-            c.initialized_mutable_frame_routes += u64::from(initialized_mutable_slots.count_ones())
-        });
-        let mut vm = Self {
+        let frame = build_frame_state(
+            handle,
             runtime,
-            current: super::vm::InlineFrame(FrameState {
-                slow_flags: 0,
-                reference_hooks: !handle.binding_plan.references.can_skip(&env),
-                active_reference_count: 0,
-                binding_scope: None,
-                scope_instances: Default::default(),
-                bytecode: handle,
-                ip: 0,
-                declined_typed_loop_programs: 0,
-                virtual_function_context_safe,
-                virtual_values,
-                stack,
-                locals,
-                local_upvalues,
-                indexed_cell_slots,
-                initialized_mutable_slots,
-                direct_readonly_upvalue_owner,
-                direct_readonly_upvalue_slots,
-                authoritative_slots,
-                realm_binding_slots,
-                realm_binding_generation,
-                upvalues,
-                env,
-                indexed_call: is_direct_call,
-                realm,
-                module_host,
-                stop_at_prologue: false,
-                array_prototype_cache: None,
-                object_prototype_cache: None,
-                cold,
-                direct_eval_with_stack: false,
-                persist_global_lexicals: true,
-            }),
+            env,
+            upvalues,
+            with_stack,
+            direct_call_slots,
+            call_inputs,
+        );
+        Self {
+            runtime,
+            current: super::vm::InlineFrame(frame),
             frame_lifetime: std::marker::PhantomData,
             callers: Vec::new(),
             pending_frame_entry: None,
-        };
-        let scope = vm
-            .bytecode
-            .binding_plan
-            .pc_scopes
-            .first()
-            .copied()
-            .unwrap_or(crate::binding::ScopeId(0));
-        vm.force_binding_exposure(scope);
-        vm.verify_binding_authority();
-        vm
-    }
-
-    pub(super) fn seed_direct_call_slots(
-        locals: &mut [Slot],
-        direct_call_slots: DirectCallSlots<'_>,
-    ) {
-        Self::seed_call_inputs(
-            direct_call_slots.parameter_slots,
-            locals,
-            direct_call_slots.arguments,
-        );
-    }
-
-    fn seed_call_inputs(parameter_slots: &[usize], locals: &mut [Slot], arguments: &[Value]) {
-        for (index, &slot) in parameter_slots.iter().enumerate() {
-            let value = arguments.get(index).cloned().unwrap_or(Value::Undefined);
-            locals[slot] = Some(value);
         }
-    }
-
-    pub(super) fn initial_direct_call_slots(
-        bytecode: &Bytecode,
-        pool: &super::frame_pool::GeneralPool,
-    ) -> Vec<Slot> {
-        // Fill, then seed only the hoisted slots. Testing every local's flag
-        // made frame setup scale with the local count.
-        let mut locals = pool.take_locals(bytecode.locals.len());
-        for &slot in bytecode.hoisted_slots() {
-            locals[slot as usize] = Some(Value::Undefined);
-        }
-        locals
     }
 }
 
@@ -590,7 +639,7 @@ mod tests {
             }
             assert!(vm.slot_is_authoritative(slot));
             assert!(vm.local_upvalues.get(slot).is_none_or(Option::is_none));
-            assert_eq!(vm.locals[slot], Some(Value::Undefined));
+            assert_eq!(vm.get_local(slot), Some(&Value::Undefined));
         }
     }
 }

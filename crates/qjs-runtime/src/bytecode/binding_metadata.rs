@@ -18,7 +18,7 @@ impl Bytecode {
         };
         let mut code = compiler.code;
         super::compiler_regions::route_jumps(&mut code);
-        let mut bytecode = Self::with_scope_global_lexical_names_and_strict_with_parameter_slots(
+        let mut bytecode = Self::build_from_ops(
             compiler.constants,
             compiler.locals,
             code,
@@ -27,44 +27,50 @@ impl Bytecode {
             compiler.strict,
             slots,
             Some((compiler.scope_plan, compiler.direct_eval_source)),
+            |bytecode, code| {
+                bytecode.binding_plan.needs_lexical_arguments = lexical_arguments;
+                if let Some((source, target)) = arguments_body_copy {
+                    bytecode.binding_plan.arguments_body_copy = Some((source, target));
+                    bytecode.binding_plan.cell_slots.push(target);
+                    bytecode.binding_plan.cell_slots.sort_unstable();
+                    bytecode.binding_plan.cell_slots.dedup();
+                }
+                if let Some(params) = params {
+                    bytecode.binding_plan.parameters =
+                        super::binding_plan::ParameterInfo::compile(bytecode, params);
+                }
+                bytecode.binding_plan.references =
+                    super::reference_plan::ReferencePlan::compile(bytecode, code, references);
+                if !bytecode.global_scope && !bytecode.is_direct_eval_code() {
+                    use crate::binding::BindingKind;
+                    bytecode.binding_plan.indexed_cells = bytecode
+                        .binding_plan
+                        .bindings
+                        .iter()
+                        .filter(|meta| {
+                            meta.slot.0 < 128
+                                && !meta.deletable
+                                && meta.name != "arguments"
+                                && matches!(
+                                    meta.kind,
+                                    BindingKind::Var
+                                        | BindingKind::Lexical
+                                        | BindingKind::Catch
+                                        | BindingKind::Function
+                                )
+                                && !bytecode.locals[meta.slot.0].is_received_upvalue()
+                                && !bytecode.locals[meta.slot.0].sloppy_global_fallback
+                        })
+                        .fold(0, |mask, meta| mask | (1_u128 << meta.slot.0));
+                }
+                super::binding_boundaries::lower(
+                    code,
+                    &mut bytecode.binding_plan,
+                    bytecode.locals.len(),
+                );
+            },
         );
-        bytecode.binding_plan.needs_lexical_arguments = lexical_arguments;
-        if let Some((source, target)) = arguments_body_copy {
-            bytecode.binding_plan.arguments_body_copy = Some((source, target));
-            bytecode.binding_plan.cell_slots.push(target);
-            bytecode.binding_plan.cell_slots.sort_unstable();
-            bytecode.binding_plan.cell_slots.dedup();
-        }
-        if let Some(params) = params {
-            bytecode.binding_plan.parameters =
-                super::binding_plan::ParameterInfo::compile(&bytecode, params);
-        }
-        bytecode.binding_plan.references =
-            super::reference_plan::ReferencePlan::compile(&bytecode, references);
-        if !bytecode.global_scope && !bytecode.is_direct_eval_code() {
-            use crate::binding::BindingKind;
-            bytecode.binding_plan.indexed_cells = bytecode
-                .binding_plan
-                .bindings
-                .iter()
-                .filter(|meta| {
-                    meta.slot.0 < 128
-                        && !meta.deletable
-                        && meta.name != "arguments"
-                        && matches!(
-                            meta.kind,
-                            BindingKind::Var
-                                | BindingKind::Lexical
-                                | BindingKind::Catch
-                                | BindingKind::Function
-                        )
-                        && !bytecode.locals[meta.slot.0].is_received_upvalue()
-                        && !bytecode.locals[meta.slot.0].sloppy_global_fallback
-                })
-                .fold(0, |mask, meta| mask | (1_u128 << meta.slot.0));
-        }
         super::binding_writes::finish(&mut bytecode, params);
-        super::binding_boundaries::lower(&mut bytecode);
         bytecode
     }
 
@@ -115,6 +121,7 @@ impl Bytecode {
         &mut self,
         mut builder: crate::binding::ScopePlanBuilder,
         eval_declarations: bool,
+        code_len: usize,
     ) {
         use crate::binding::{
             BindingId, BindingKind, BindingMeta, InitPolicy, LocalSlot, WritePolicy,
@@ -225,12 +232,11 @@ impl Bytecode {
         ));
         builder
             .pc_scopes
-            .resize(self.code.len(), *builder.active.last().expect("root scope"));
+            .resize(code_len, *builder.active.last().expect("root scope"));
         self.binding_plan.pc_scopes = builder.pc_scopes.into_boxed_slice();
         self.binding_plan.exposure = crate::binding::EvalExposurePlan {
             sites: builder.sites.into_boxed_slice(),
         };
-        self.binding_plan
-            .validate(self.locals.len(), self.code.len());
+        self.binding_plan.validate(self.locals.len(), code_len);
     }
 }

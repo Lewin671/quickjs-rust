@@ -73,27 +73,17 @@ declare_counters! {
     ordinary_call_attempts,
     /// Host/callback forwarding to the direct-leaf entry; not a second JS call.
     ordinary_call_forwardings,
-    /// Calls answered by a closed-form leaf evaluator without building any
-    /// frame. This is the tier that makes a foldable benchmark look free.
-    closed_form_leaf_evaluations,
     /// Calls that built a slot-seeded direct-leaf frame.
     direct_leaf_frames,
     /// Calls that took the general `call_function` path with a bytecode body.
     generic_call_frames,
     /// Calls dispatched to a native builtin.
     native_calls,
-    /// Nested `Vm` instances constructed to run a callee.
+    /// Root `Vm` instances constructed to run a script, generator, or callback entry.
     nested_vm_constructions,
-    /// Callee frames entered on the caller's own VM instead of a nested `Vm`.
-    /// Always zero: no counting site exists, because no call routes through
-    /// the frame-stack driver (`bytecode/frame_stack.rs`).
+    /// Callee frames entered on the caller's own VM via the explicit heap
+    /// activation stack (`bytecode/frame_stack.rs`).
     same_vm_frame_entries,
-    /// Successful numeric-plan root executions (already attributed at entry).
-    numeric_plan_roots,
-    /// Numeric-plan internal call probes, including discarded speculation.
-    numeric_plan_call_probes,
-    /// Internal callee entries retained by a successful numeric plan; root excluded.
-    numeric_plan_call_entries,
     /// Actual non-recycled variable-identity tokens minted in the atom domain.
     typed_variable_identities,
     /// Rc allocations for nonempty typed native closure payloads.
@@ -220,18 +210,6 @@ declare_counters! {
     computed_property_writes,
     /// Ordinary bytecode backward edges taken.
     loop_backedges,
-    /// Backward edges where a loop accelerator -- a numeric-mutation plan or
-    /// a typed loop program -- ran the region.
-    loop_plan_entries,
-    /// Backward edges where both accelerators were consulted and both
-    /// declined. On such an edge the entire probe chain is overhead.
-    declined_loop_plan_edges,
-    /// Backward edges never offered to an accelerator because the activation
-    /// resolves names through a dynamic scope chain.
-    scope_blocked_loop_edges,
-    /// Backward edges never offered to an accelerator because a reference
-    /// site in the region could not be elided at entry.
-    reference_blocked_loop_edges,
     /// Scope proofs that kept a closure over an extensible chain on the
     /// general path: a holder or fixed cell binds one of its free names, a
     /// with object or a suspendable holder is in the chain.
@@ -246,15 +224,9 @@ declare_counters! {
     reference_admission_cache_hits,
     /// Structural reference proofs recomputed by name.
     reference_admission_cache_misses,
-    /// Tier checkpoints whose start could not be elided and selected its
-    /// reference through ordered resolution instead.
-    reference_checkpoint_selections,
-    /// Standalone tier entries declined because the activation can still
-    /// resolve a name dynamically (`indexed_bindings_only`).
-    indexed_binding_admission_rejections,
     /// Bytecode instructions actually dispatched by the interpreter loop.
     executed_ops,
-    /// Generic-dispatch opcode families. Together these counters partition
+    /// Register-VM opcode families. Together these counters partition
     /// `executed_ops`, so profiles can distinguish instruction-count pressure
     /// from one particularly frequent handler family without adding a counter
     /// to every individual opcode.
@@ -274,22 +246,6 @@ declare_counters! {
     dispatched_numeric_ops,
     dispatched_branch_return_ops,
     dispatched_general_ops,
-    /// Register operations the compact executor dispatched. Read against
-    /// `executed_ops`: work moved to this tier must leave the generic loop, not
-    /// merely add to it.
-    compact_function_ops,
-    /// Activations that ran with no `Vm` at all. Read against
-    /// `nested_vm_constructions`: this tier exists to move calls from one
-    /// counter to the other. This is a mechanism counter, not a tier
-    /// attribution -- a call entered through `call_direct_leaf_function` is
-    /// counted both there and here.
-    compact_standalone_activations,
-    /// Calls a compact body dispatched straight to another compact body,
-    /// building neither a frame nor an environment. This is a tier
-    /// attribution: such a call is counted here and nowhere else.
-    compact_direct_calls,
-    /// Retired caller-environment tier substitution; no counting site remains.
-    compact_caller_env_calls,
 }
 
 /// Applies `update` to the calling thread's counters.

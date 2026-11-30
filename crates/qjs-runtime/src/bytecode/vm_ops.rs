@@ -14,9 +14,12 @@ use super::vm_props::{enumerable_keys, fast_number_binary, fast_number_unary};
 use super::{enumerate_keys_cache::EnumerateKeysCache, vm::Vm};
 
 impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
-    pub(super) fn eval_binary(&mut self, op: BinaryOp) -> Result<Value, RuntimeError> {
-        let right = self.pop()?;
-        let left = self.pop()?;
+    pub(super) fn eval_binary_values(
+        &mut self,
+        left: Value,
+        op: BinaryOp,
+        right: Value,
+    ) -> Result<Value, RuntimeError> {
         if let Some(value) = fast_number_binary(&left, op, &right) {
             return Ok(value);
         }
@@ -34,11 +37,12 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         } else {
             (left, right)
         };
+        if let Some(value) = operations::eval_binary_without_env(&left, op, &right) {
+            return Ok(value);
+        }
         if let Some(value) = fast_primitive_string_binary(&left, op, &right) {
             return Ok(value);
         }
-        // Loose equality between two object-like values is the same reference
-        // identity test as strict equality; no coercion can run.
         if matches!(op, BinaryOp::Eq | BinaryOp::Ne)
             && is_object_like(&left)
             && is_object_like(&right)
@@ -69,11 +73,6 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         op: BinaryOp,
         right: Value,
     ) -> Result<Value, RuntimeError> {
-        // Binary coercion never executes in the caller's lexical environment.
-        // User hooks already carry their closure/upvalue cells, and global
-        // effects are shared through the realm, so materializing every caller
-        // slot as a name-keyed compatibility frame is both unnecessary and
-        // observably the dominant cost in comparison-heavy external workloads.
         let mut env = self.context();
         if op == BinaryOp::Instanceof
             && matches!(
@@ -86,12 +85,11 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         operations::eval_binary(left, op, right, &mut env)
     }
 
-    pub(super) fn eval_unary(&mut self, op: UnaryOp) -> Result<Value, RuntimeError> {
-        let value = self.pop()?;
-        // Neither logical-not nor void performs user-observable coercion. In
-        // particular, objects stay truthy without consulting valueOf,
-        // Symbol.toPrimitive, or the caller environment. Keep these ubiquitous
-        // operators on the VM value path instead of materializing a crate::context::ActivationContext.
+    pub(super) fn eval_unary_value(
+        &mut self,
+        op: UnaryOp,
+        value: Value,
+    ) -> Result<Value, RuntimeError> {
         match op {
             UnaryOp::Not => return Ok(Value::Boolean(!is_truthy(&value))),
             UnaryOp::Void => return Ok(Value::Undefined),
@@ -101,12 +99,10 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             return Ok(value);
         }
         let mut env = self.context();
-
         operations::eval_unary(op, value, &mut env)
     }
 
-    pub(super) fn eval_to_numeric(&mut self) -> Result<Value, RuntimeError> {
-        let value = self.pop()?;
+    pub(super) fn eval_to_numeric_value(&mut self, value: Value) -> Result<Value, RuntimeError> {
         if matches!(value, Value::Number(_) | Value::BigInt(_)) {
             return Ok(value);
         }
@@ -119,8 +115,11 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         Ok(result)
     }
 
-    pub(super) fn eval_update(&mut self, op: UpdateOp) -> Result<Value, RuntimeError> {
-        let value = self.pop()?;
+    pub(super) fn eval_update_value(
+        &mut self,
+        op: UpdateOp,
+        value: Value,
+    ) -> Result<Value, RuntimeError> {
         let value = match value {
             Value::Number(number) => {
                 return Ok(match op {
@@ -162,25 +161,35 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
 
     pub(super) fn enumerate_keys(
         &mut self,
+        dst: u16,
+        src: u16,
         cache: &EnumerateKeysCache,
     ) -> Result<(), RuntimeError> {
-        let value = self.pop()?;
+        let value = self.take_reg(src);
         let keys = enumerate_keys_cached(&value, cache, &mut self.context())?;
-        self.stack.push(Value::Array(keys));
+        self.write_reg(dst, Value::Array(keys));
         Ok(())
     }
 
-    pub(super) fn for_in_key_is_enumerable(&mut self) -> Result<(), RuntimeError> {
-        let key = self.pop()?;
-        let target = self.pop()?;
+    pub(super) fn for_in_key_is_enumerable(
+        &mut self,
+        dst: u16,
+        target_reg: u16,
+        key_reg: u16,
+    ) -> Result<(), RuntimeError> {
+        let key = self.take_reg(key_reg);
+        let target = self.take_reg(target_reg);
         let Value::String(key) = key else {
             return Err(RuntimeError {
                 thrown: None,
                 message: "for-in key must be a string".to_owned(),
             });
         };
-        let enumerable = for_in_property_is_enumerable(target, &key, &mut self.context())?;
-        self.stack.push(Value::Boolean(enumerable));
+        let enumerable = match for_in_ordinary_property_is_enumerable(&target, &key) {
+            Some(enumerable) => enumerable,
+            None => for_in_property_is_enumerable(target, &key, &mut self.context())?,
+        };
+        self.write_reg(dst, Value::Boolean(enumerable));
         Ok(())
     }
 }

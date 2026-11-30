@@ -88,7 +88,7 @@ pub(super) struct BindingPlan {
 }
 
 impl BindingPlan {
-    pub(super) fn compile(bytecode: &Bytecode) -> Self {
+    pub(super) fn compile(bytecode: &Bytecode, code: &[Op]) -> Self {
         let initial_slots = bytecode
             .locals
             .iter()
@@ -118,7 +118,8 @@ impl BindingPlan {
                 }
             })
             .collect();
-        let mut cell_slots = super::upvalue_resolver::resolve_upvalues(bytecode).cell_slots;
+        let mut cell_slots =
+            super::upvalue_resolver::resolve_upvalues(&bytecode.locals, code).cell_slots;
         cell_slots.sort_unstable();
         cell_slots.dedup();
         let mut dynamic_cell_slots = cell_slots.clone();
@@ -132,7 +133,7 @@ impl BindingPlan {
         ));
         dynamic_cell_slots.sort_unstable();
         dynamic_cell_slots.dedup();
-        let dynamic_scope_tree = dynamic_tree(bytecode);
+        let dynamic_scope_tree = dynamic_code(code);
         Self {
             references: super::reference_plan::ReferencePlan::default(),
             self_name: None,
@@ -192,23 +193,19 @@ impl BindingPlan {
             needs_lexical_owner: bytecode.uses_lexical_this()
                 || bytecode.contains_super_operation()
                 || bytecode.contains_direct_eval()
-                || bytecode.code.iter().any(|op| {
+                || code.iter().any(|op| {
                     matches!(op, Op::LoadNewTarget)
                         || matches!(op, Op::NewFunction { lexical_this: true, bytecode, .. }
                         if bytecode.needs_lexical_owner())
                 }),
             needs_receiver: bytecode.uses_lexical_this()
                 || bytecode.contains_super_operation()
-                || nested_receiver(bytecode)
+                || nested_receiver(code)
                 || dynamic_scope_tree,
-            prologue_end: bytecode
-                .code
+            prologue_end: code
                 .iter()
                 .position(|op| matches!(op, Op::FunctionPrologueEnd)),
-            reads_new_target: bytecode
-                .code
-                .iter()
-                .any(|op| matches!(op, Op::LoadNewTarget)),
+            reads_new_target: code.iter().any(|op| matches!(op, Op::LoadNewTarget)),
         }
     }
 }
@@ -216,8 +213,8 @@ impl BindingPlan {
 /// Only these children execute with the enclosing receiver. Ordinary functions,
 /// methods, field initializers and static blocks establish their own receiver;
 /// their own plans account for any deferred keys or arrows nested inside them.
-fn nested_receiver(bytecode: &Bytecode) -> bool {
-    bytecode.code.iter().any(|op| match op {
+fn nested_receiver(code: &[Op]) -> bool {
+    code.iter().any(|op| match op {
         Op::NewFunction {
             lexical_this: true,
             bytecode,
@@ -225,10 +222,6 @@ fn nested_receiver(bytecode: &Bytecode) -> bool {
         } => bytecode.needs_call_receiver(),
         _ => false,
     })
-}
-
-fn dynamic_tree(bytecode: &Bytecode) -> bool {
-    dynamic_code(&bytecode.code)
 }
 
 pub(super) fn dynamic_code(code: &[Op]) -> bool {

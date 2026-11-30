@@ -194,17 +194,9 @@ pub struct FunctionData {
     /// loop. Resolved on the first construction, after class definition has
     /// recorded every instance element.
     pub(crate) direct_construct_eligible: Cell<Option<bool>>,
-    /// Memoized, packed: whether the compact wide tier may run this function
-    /// in a window of its caller's register stack as far as the function's
-    /// own fixed facts decide, and the facts the driver enters it with
-    /// (`compact_fn::wide`); zero until the first call. The caller-dependent
-    /// checks still run on every call.
-    pub(crate) wide_inline_facts: Cell<u64>,
-    /// The compact tier's counterpart: whether its admission proof, as far as
-    /// it depends on the function alone, holds, and the register count.
-    pub(crate) compact_inline_facts: Cell<u32>,
     /// Enables the body's shared capture-write mask only after all selected
     /// routes validate. A failed link keeps the whole instance checked.
+    #[cfg_attr(not(test), allow(dead_code))]
     initialized_mutable_upvalues: bool,
     pub(crate) upvalues: Vec<BindingCell>,
     /// Received-upvalue slots backed by the function creation realm. The cells
@@ -397,6 +389,7 @@ impl fmt::Debug for Function {
 }
 
 impl Function {
+    #[cfg(test)]
     pub(crate) fn initialized_mutable_upvalues(&self) -> &u128 {
         if self.initialized_mutable_upvalues {
             self.bytecode
@@ -529,8 +522,6 @@ impl Function {
             direct_leaf_call_eligible: Cell::new(None),
             lexical_scope_proof: Cell::new(u64::from(needs_scope_proof)),
             direct_construct_eligible: Cell::new(None),
-            wide_inline_facts: Cell::new(0),
-            compact_inline_facts: Cell::new(0),
             upvalues,
             initialized_mutable_upvalues,
             realm_upvalue_slots,
@@ -624,11 +615,6 @@ impl Function {
         &self.creation_context().realm
     }
 
-    pub(crate) fn has_module_imports(&self) -> bool {
-        self.creation
-            .as_ref()
-            .is_some_and(|creation| !creation.imports().is_empty())
-    }
     #[cfg(test)]
     pub(crate) fn new_native_in_domain(
         name: Option<&str>,
@@ -650,8 +636,8 @@ impl Function {
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn uninitialized_lexical_marker() -> Self {
-        // Internal TDZ sentinel: never creates an ordinary object or realm.
         Self::new(
             Some("\0\0uninitialized_lexical".to_owned()),
             Vec::new(),
@@ -705,8 +691,6 @@ impl Function {
             direct_leaf_call_eligible: Cell::new(None),
             lexical_scope_proof: Cell::new(0),
             direct_construct_eligible: Cell::new(None),
-            wide_inline_facts: Cell::new(0),
-            compact_inline_facts: Cell::new(0),
             upvalues: Vec::new(),
             initialized_mutable_upvalues: false,
             realm_upvalue_slots: 0,
@@ -762,8 +746,6 @@ impl Function {
             direct_leaf_call_eligible: Cell::new(None),
             lexical_scope_proof: Cell::new(0),
             direct_construct_eligible: Cell::new(None),
-            wide_inline_facts: Cell::new(0),
-            compact_inline_facts: Cell::new(0),
             upvalues: Vec::new(),
             initialized_mutable_upvalues: false,
             realm_upvalue_slots: 0,
@@ -988,12 +970,7 @@ impl Function {
         Ok(())
     }
 
-    /// Whether this function carries either piece of cold lexical state that
-    /// a shared-environment call admission has to rule out.
-    ///
-    /// Asking through `private_environment` and `home_object` costs two
-    /// `RefCell` borrows and two clones -- one of them a full `Value` -- to
-    /// discover, on essentially every call, that both are absent.
+    #[cfg(test)]
     pub(crate) fn has_cold_lexical_state(&self) -> bool {
         self.creation
             .as_ref()

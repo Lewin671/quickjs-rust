@@ -9,12 +9,10 @@ fn compile(source: &str) -> Bytecode {
 }
 
 fn functions(code: &Bytecode) -> Vec<&Bytecode> {
-    code.code
+    code.reg_code
+        .functions
         .iter()
-        .filter_map(|op| match op {
-            Op::NewFunction { bytecode, .. } => Some(bytecode.as_ref()),
-            _ => None,
-        })
+        .map(|tpl| tpl.bytecode.as_ref())
         .collect()
 }
 
@@ -92,7 +90,9 @@ fn closure_exposure_keeps_future_tdz_and_excludes_inactive_sibling_blocks() {
         .exposure
         .sites
         .iter()
-        .find(|site| matches!(body.code[site.pc], Op::NewFunction { .. }))
+        .find(|site| {
+            body.reg_code.insts[site.pc].op == crate::bytecode::reg_code::RegOp::NewFunction
+        })
         .unwrap();
     let names: Vec<_> = site
         .scopes
@@ -176,7 +176,9 @@ fn with_scope_keeps_its_variable_target_and_ordered_parent() {
         .exposure
         .sites
         .iter()
-        .find(|site| matches!(body.code[site.pc], Op::CallDirectEval { .. }))
+        .find(|site| {
+            body.reg_code.insts[site.pc].op == crate::bytecode::reg_code::RegOp::CallDirectEval
+        })
         .unwrap();
     let scopes: Vec<_> = site
         .scopes
