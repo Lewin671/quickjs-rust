@@ -1,11 +1,11 @@
 # T078: Clean core architecture consolidation
 
 - Status: active; authorized 2026-11-30 to fix structural shortcuts (fake NUL internal slots, Test262 shims/global pollution, missing `Runtime`/`Realm` host API, fake multi-realm, unchecked stack recursion, and the 8-accelerator zoo).
-- Implementation: none at task creation; Stage 1 (`agent/t078-clean-core/agy`) and Stage 2 (`agent/t078-internal-slots/sub1`) in progress.
-- Verified at: audit probes verified at `9d1a4bb5`, 2026-11-30 (all 14 rewritten Test262 loop cases pass in real JS in 39ms–2.0s release; T043 and T074 reproducers pass on `main`).
+- Implementation: Stage 1 landed (`Runtime`/`Realm` host API, clean CLI/REPL, `--test262-host` isolation, deletion of the 14 Rust Test262 loop replacements, zero release dead-code warnings); Stage 2 (`agent/t078-internal-slots/sub1`) in progress.
+- Verified at: Stage 1 verified via `./scripts/check.sh`, `./scripts/compare-qjs.sh`, and `CARGO_PROFILE_RELEASE_LTO=false cargo check --release --workspace` on `agent/t078-clean-core/agy`, 2026-11-30.
 - Evidence: [design](../docs/design/clean-core.md), [core rebuild](../docs/design/core-rebuild.md), [retirement](../docs/design/core-rebuild-retirement.md).
-- Unresolved: Stages 1–5 below; pre-existing `switch` case function hoisting and `AsyncIteratorClose` `await return()` from [T077](T077-core-rebuild.md).
-- Next action: land Stage 1 (`Runtime`/`Realm` public API, clean CLI/REPL, `--test262-host` isolation, deletion of the 14 Rust Test262 loop replacements) and Stage 2 (true Rust internal slots and `is_internal_property_key` removal).
+- Unresolved: Stages 2–5 below; pre-existing `switch` case function hoisting and `AsyncIteratorClose` `await return()` from [T077](T077-core-rebuild.md).
+- Next action: land Stage 2 (true Rust internal slots and `is_internal_property_key` removal), then start Stage 3 (real multi-Realm).
 
 ## Goal
 
@@ -29,7 +29,7 @@ accelerator tiers. Target invariants and stage order live in
 
 ## Stage checklist and acceptance
 
-- [ ] **Stage 1 — Embeddable `Runtime`/`Realm`, clean CLI/REPL, Test262 de-pollution**
+- [x] **Stage 1 — Embeddable `Runtime`/`Realm`, clean CLI/REPL, Test262 de-pollution**
   - Public `Runtime` and `Realm` handles support persistent multi-script and
     module evaluation, global definition/lookup, `scriptArgs` installation
     without source splicing (`let scriptArgs = 42` works), and structured

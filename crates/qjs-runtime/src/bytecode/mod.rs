@@ -330,6 +330,15 @@ pub fn eval_bytecode(bytecode: &Bytecode) -> Result<Value, RuntimeError> {
     vm::eval_bytecode(bytecode)
 }
 
+pub(crate) fn eval_bytecode_in_realm(
+    bytecode: &Bytecode,
+    realm: &crate::function::Realm,
+    runtime: &mut crate::context::RuntimeServices,
+    module_host: Option<crate::module::ModuleHostRef>,
+) -> Result<Value, RuntimeError> {
+    vm::eval_bytecode_in_realm(bytecode, realm, runtime, module_host)
+}
+
 /// Evaluates compiled script bytecode with a dynamic-import host installed on
 /// its environment, so a dynamic `import()` in the script resolves and loads
 /// modules through `resolver`. Drains the promise job queue (including any

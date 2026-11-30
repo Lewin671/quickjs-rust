@@ -58,6 +58,27 @@ pub(super) fn eval_bytecode(bytecode: &Bytecode) -> Result<Value, RuntimeError> 
     vm.drain_promise_jobs()?;
     Ok(value)
 }
+
+pub(super) fn eval_bytecode_in_realm(
+    bytecode: &Bytecode,
+    realm: &crate::function::Realm,
+    runtime: &mut crate::context::RuntimeServices,
+    module_host: Option<crate::module::ModuleHostRef>,
+) -> Result<Value, RuntimeError> {
+    realm.refresh_dynamic_function_realm_global();
+    let mut activation = crate::context::ActivationContext::new(
+        crate::context::CreationContext::root(realm.clone()),
+        crate::context::ExecutionMode::Script,
+    );
+    if let Some(host) = &module_host {
+        activation.set_module_host(host.clone());
+    }
+    let mut vm = Vm::new(bytecode, runtime, activation)?;
+    vm.module_host = module_host;
+    let value = vm.run()?;
+    vm.drain_promise_jobs()?;
+    Ok(value)
+}
 #[allow(clippy::too_many_arguments)]
 pub(super) fn eval_function_bytecode(
     bytecode: &Bytecode,

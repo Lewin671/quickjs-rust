@@ -92,6 +92,7 @@ pub(crate) struct ShapeEntry {
     slot: u32,
     order: u32,
     attrs: Attributes,
+    #[cfg_attr(not(debug_assertions), allow(dead_code))]
     reserved: u16,
 }
 

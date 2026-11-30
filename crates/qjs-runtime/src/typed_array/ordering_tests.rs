@@ -1,4 +1,4 @@
-use crate::{Value, eval};
+use crate::{Value, eval, eval_test262};
 
 #[test]
 fn fill_writes_and_refreshes_reads() {
@@ -112,7 +112,7 @@ fn set_rejects_immutable_buffer_before_arguments() {
 #[test]
 fn set_rechecks_target_after_offset_coercion() {
     assert_eq!(
-        eval(
+        eval_test262(
             "let target = new Uint8Array(2); \
              let offset = { valueOf() { __quickjsRustDetachArrayBuffer(target.buffer); return 0; } }; \
              try { target.set([1], offset); false; } catch (e) { e instanceof TypeError; }"
@@ -120,7 +120,7 @@ fn set_rechecks_target_after_offset_coercion() {
         Ok(Value::Boolean(true))
     );
     assert_eq!(
-        eval(
+        eval_test262(
             "let target = new Uint8Array(2); let source = new Uint8Array([1]); \
              let offset = { valueOf() { __quickjsRustDetachArrayBuffer(target.buffer); return 0; } }; \
              try { target.set(source, offset); false; } catch (e) { e instanceof TypeError; }"
@@ -169,7 +169,7 @@ fn set_from_array_like_preserves_prior_writes_on_abrupt_get() {
 #[test]
 fn set_from_array_like_continues_after_target_detach() {
     assert_eq!(
-        eval(
+        eval_test262(
             "let target = new Uint8Array([1, 2, 3]); \
              let called = false; \
              let source = { length: 3, 0: 42, get 1() { __quickjsRustDetachArrayBuffer(target.buffer); }, get 2() { called = true; return 2; } }; \
@@ -211,7 +211,7 @@ fn copy_within_rejects_immutable_buffer_before_arguments() {
 #[test]
 fn copy_within_revalidates_after_argument_coercion() {
     assert_eq!(
-        eval(
+        eval_test262(
             "let target = new Uint8Array([1, 2, 3, 4]); \
              let start = { valueOf() { __quickjsRustDetachArrayBuffer(target.buffer); return 1; } }; \
              try { target.copyWithin(0, start, 3); false; } catch (e) { e instanceof TypeError; }"
@@ -219,7 +219,7 @@ fn copy_within_revalidates_after_argument_coercion() {
         Ok(Value::Boolean(true))
     );
     assert_eq!(
-        eval(
+        eval_test262(
             "let target = new Uint8Array([1, 2, 3, 4]); \
              let end = { valueOf() { __quickjsRustDetachArrayBuffer(target.buffer); return 3; } }; \
              try { target.copyWithin(0, 1, end); false; } catch (e) { e instanceof TypeError; }"
@@ -454,7 +454,7 @@ fn bigint_fill_rejects_number() {
 #[test]
 fn fill_rechecks_buffer_after_argument_coercion() {
     assert_eq!(
-        eval(
+        eval_test262(
             "let b = new ArrayBuffer(4); let a = new Uint8Array(b); \
              let value = { valueOf() { __quickjsRustDetachArrayBuffer(b); return 7; } }; \
              try { a.fill(value, 0, 1); false; } catch (e) { e instanceof TypeError; }"
@@ -462,7 +462,7 @@ fn fill_rechecks_buffer_after_argument_coercion() {
         Ok(Value::Boolean(true))
     );
     assert_eq!(
-        eval(
+        eval_test262(
             "let b = new ArrayBuffer(4); let a = new Uint8Array(b); \
              let start = { valueOf() { __quickjsRustDetachArrayBuffer(b); return 0; } }; \
              try { a.fill(7, start, 1); false; } catch (e) { e instanceof TypeError; }"
@@ -470,7 +470,7 @@ fn fill_rechecks_buffer_after_argument_coercion() {
         Ok(Value::Boolean(true))
     );
     assert_eq!(
-        eval(
+        eval_test262(
             "let b = new ArrayBuffer(4); let a = new Uint8Array(b); \
              let end = { valueOf() { __quickjsRustDetachArrayBuffer(b); return 1; } }; \
              try { a.fill(7, 0, end); false; } catch (e) { e instanceof TypeError; }"

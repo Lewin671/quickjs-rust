@@ -5,7 +5,7 @@
 //! read-only properties. Each case runs once and in a function hot enough for
 //! the register tier; a bound start elided before its RHS must store exactly
 //! like a reference selected there.
-use crate::{Value, eval};
+use crate::{Value, eval_test262 as eval};
 
 const HELPERS: &str = "var ES = __quickjsRustEvalScript; \
     function hot(f) { for (var i = 0; i <= 50; i++) f(i, i === 50); }";

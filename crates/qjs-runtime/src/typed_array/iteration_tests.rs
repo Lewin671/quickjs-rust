@@ -2,7 +2,7 @@
 //! join/toString/toLocaleString, iterators, map/filter/slice/subarray species,
 //! reduce). Split from `tests.rs` to keep first-party files reviewable.
 
-use crate::{Value, eval};
+use crate::{Value, eval, eval_test262};
 
 // --- Prototype methods: iteration / read family (batch 1) --------------------
 
@@ -47,21 +47,21 @@ fn at_and_includes_and_index_of() {
 #[test]
 fn includes_coerces_from_index_and_reads_live_elements() {
     assert_eq!(
-        eval(
+        eval_test262(
             "let a = new Uint8Array([0]); \
              a.includes(undefined, { valueOf() { __quickjsRustDetachArrayBuffer(a.buffer); return 0; } });"
         ),
         Ok(Value::Boolean(true))
     );
     assert_eq!(
-        eval(
+        eval_test262(
             "let a = new Uint8Array([0]); \
              a.includes(0, { valueOf() { __quickjsRustDetachArrayBuffer(a.buffer); return 0; } });"
         ),
         Ok(Value::Boolean(false))
     );
     assert_eq!(
-        eval(
+        eval_test262(
             "let a = new BigInt64Array([0n]); \
              a.includes(undefined, { valueOf() { __quickjsRustDetachArrayBuffer(a.buffer); return 0; } });"
         ),
@@ -99,14 +99,14 @@ fn includes_coerces_from_index_and_reads_live_elements() {
 #[test]
 fn index_of_coerces_from_index_and_rechecks_view_length() {
     assert_eq!(
-        eval(
+        eval_test262(
             "let a = new Uint8Array([0]); \
              a.indexOf(0, { valueOf() { __quickjsRustDetachArrayBuffer(a.buffer); return 0; } });"
         ),
         Ok(Value::Number(-1.0))
     );
     assert_eq!(
-        eval(
+        eval_test262(
             "let a = new BigInt64Array([0n]); \
              a.indexOf(0n, { valueOf() { __quickjsRustDetachArrayBuffer(a.buffer); return 0; } });"
         ),
@@ -157,7 +157,7 @@ fn last_index_of_coerces_from_index_and_rechecks_view_length() {
         Ok(Value::Number(-1.0))
     );
     assert_eq!(
-        eval(
+        eval_test262(
             "let a = new Uint8Array([0]); \
              a.lastIndexOf(0, { valueOf() { __quickjsRustDetachArrayBuffer(a.buffer); return 0; } });"
         ),
@@ -202,14 +202,14 @@ fn join_and_to_string() {
 #[test]
 fn join_coerces_separator_then_reads_live_elements() {
     assert_eq!(
-        eval(
+        eval_test262(
             "let a = new Uint8Array([1, 2, 3]); \
              a.join({ toString() { __quickjsRustDetachArrayBuffer(a.buffer); return ','; } });"
         ),
         Ok(Value::String(",,".to_owned().into()))
     );
     assert_eq!(
-        eval(
+        eval_test262(
             "let a = new BigInt64Array([1n, 2n, 3n]); \
              a.join({ toString() { __quickjsRustDetachArrayBuffer(a.buffer); return ','; } });"
         ),
@@ -353,7 +353,7 @@ fn iterators_keys_values_entries() {
 #[test]
 fn array_iterator_next_throws_after_typed_array_detach() {
     assert_eq!(
-        eval(
+        eval_test262(
             "let a = new Uint8Array([4, 5]); \
              let iter = a.keys(); \
              let first = iter.next().value; \
@@ -479,7 +479,7 @@ fn slice_rejects_invalid_species_result() {
 #[test]
 fn slice_rechecks_source_after_species_constructor() {
     assert_eq!(
-        eval(
+        eval_test262(
             "let a = new Uint8Array([7]); \
              let calls = 0; \
              a.constructor = {}; \
@@ -491,7 +491,7 @@ fn slice_rechecks_source_after_species_constructor() {
         Ok(Value::String("1:true".to_owned().into()))
     );
     assert_eq!(
-        eval(
+        eval_test262(
             "let a = new Uint8Array([7]); \
              let calls = 0; \
              a.constructor = {}; \
@@ -757,7 +757,7 @@ fn iteration_reads_undefined_past_shrunk_or_detached_bounds() {
     );
     // Detaching mid-iteration likewise reads undefined for the remaining slots.
     assert_eq!(
-        eval(
+        eval_test262(
             "let a = new Uint8Array([5, 6, 7, 8]); let seen = []; let n = 0; \
              a.forEach(function(x) { seen.push(x); if (++n === 2) { __quickjsRustDetachArrayBuffer(a.buffer); } }); \
              seen.map(String).join(',');"
@@ -901,7 +901,7 @@ fn subarray_on_detached_coerces_then_throws() {
     // A detached buffer yields srcLength 0 but the relative-index arguments are
     // still coerced (observable valueOf) before construction throws.
     assert_eq!(
-        eval(
+        eval_test262(
             "let a = new Int8Array(2); \
              let seen = ''; \
              __quickjsRustDetachArrayBuffer(a.buffer); \

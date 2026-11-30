@@ -1,4 +1,4 @@
-use crate::{Value, eval};
+use crate::{Value, eval, eval_test262};
 
 #[test]
 fn array_buffer_constructor_and_byte_length() {
@@ -215,7 +215,7 @@ fn array_buffer_slice_to_immutable_validates_receivers_before_arguments() {
         Ok(Value::Number(0.0))
     );
     assert_eq!(
-        eval(
+        eval_test262(
             "let b = new ArrayBuffer(8); \
              __quickjsRustDetachArrayBuffer(b); \
              let calls = 0; \
@@ -251,7 +251,7 @@ fn array_buffer_slice_to_immutable_rechecks_after_bounds_side_effects() {
         .is_err()
     );
     assert!(
-        eval(
+        eval_test262(
             "let b = new ArrayBuffer(8); \
              let end = { valueOf() { __quickjsRustDetachArrayBuffer(b); return 1; } }; \
              b.sliceToImmutable(0, end);"
@@ -458,7 +458,7 @@ fn array_buffer_resize_and_resizable_accessors() {
         Ok(Value::Number(8.0))
     );
     assert_eq!(
-        eval(
+        eval_test262(
             "let b = new ArrayBuffer(8, { maxByteLength: 16 }); \
              __quickjsRustDetachArrayBuffer(b); b.resizable;"
         ),
@@ -469,7 +469,7 @@ fn array_buffer_resize_and_resizable_accessors() {
 #[test]
 fn array_buffer_resize_coerces_length_before_detached_check() {
     assert_eq!(
-        eval(
+        eval_test262(
             "let b = new ArrayBuffer(8, { maxByteLength: 16 }); \
              let called = false; \
              try { b.resize({ valueOf() { called = true; __quickjsRustDetachArrayBuffer(b); return 4; } }); } catch (_) {} \
@@ -478,7 +478,7 @@ fn array_buffer_resize_coerces_length_before_detached_check() {
         Ok(Value::Boolean(true))
     );
     assert_eq!(
-        eval(
+        eval_test262(
             "let b = new ArrayBuffer(8, { maxByteLength: 16 }); \
              __quickjsRustDetachArrayBuffer(b); \
              let called = false; \
@@ -554,7 +554,7 @@ fn array_buffer_transfer_to_fixed_length_drops_resizability() {
 #[test]
 fn array_buffer_transfer_coerces_length_before_detached_and_immutable_checks() {
     assert_eq!(
-        eval(
+        eval_test262(
             "let b = new ArrayBuffer(4); \
              __quickjsRustDetachArrayBuffer(b); \
              let calls = 0; \
@@ -599,24 +599,29 @@ fn detach_array_buffer_host_hook_marks_detached() {
     // The Test262 host hook detaches the buffer: byteLength reads 0 and the
     // typed-array view observes a detached buffer (methods throw).
     assert_eq!(
-        eval("let b = new ArrayBuffer(8); __quickjsRustDetachArrayBuffer(b); b.byteLength;"),
+        eval_test262(
+            "let b = new ArrayBuffer(8); __quickjsRustDetachArrayBuffer(b); b.byteLength;"
+        ),
         Ok(Value::Number(0.0))
     );
     assert!(
-        eval(
+        eval_test262(
             "let b = new ArrayBuffer(8); let a = new Uint8Array(b); \
              __quickjsRustDetachArrayBuffer(b); a.fill(1);"
         )
         .is_err()
     );
     // A non-ArrayBuffer argument is ignored and the hook returns null.
-    assert_eq!(eval("__quickjsRustDetachArrayBuffer({});"), Ok(Value::Null));
+    assert_eq!(
+        eval_test262("__quickjsRustDetachArrayBuffer({});"),
+        Ok(Value::Null)
+    );
 }
 
 #[test]
 fn detach_array_buffer_host_hook_rejects_immutable_without_clearing_bytes() {
     assert_eq!(
-        eval(
+        eval_test262(
             "let b = new Uint8Array([7]).buffer.transferToImmutable(); \
              let threw = false; \
              try { __quickjsRustDetachArrayBuffer(b); } catch (_) { threw = true; } \

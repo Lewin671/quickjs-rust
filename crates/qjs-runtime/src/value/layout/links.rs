@@ -44,11 +44,13 @@ impl Layout {
             .get()
             .is_some_and(|links| links.transitions.borrow().contains_live(label))
     }
+    #[cfg(any(test, debug_assertions))]
     pub(super) fn transitions_empty(&self) -> bool {
         self.links
             .get()
             .is_none_or(|links| links.transitions.borrow().is_empty())
     }
+    #[cfg(any(test, debug_assertions))]
     pub(super) fn next_order(&self) -> u32 {
         if self.dictionary {
             self.data.borrow().next_order

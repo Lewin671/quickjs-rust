@@ -40,7 +40,11 @@ pub(super) fn eval_bytecode_with_module_resolver_in_agent(
     resolver: Box<dyn ModuleResolver>,
     can_block: bool,
 ) -> Result<Value, RuntimeError> {
-    let (mut runtime, activation) = crate::context::HostRoot::script().into_parts();
+    let mut root = crate::context::HostRoot::script();
+    if let Some(global) = root.activation.realm().global_this() {
+        crate::global::install_test262_host(&mut root.context(), &global);
+    }
+    let (mut runtime, activation) = root.into_parts();
     let mut vm = Vm::new(bytecode, &mut runtime, activation)?;
     let host = crate::module::new_script_module_host(referrer, resolver, vm.realm.clone());
     vm.env.set_module_host(host.clone());
@@ -60,7 +64,11 @@ pub(super) fn eval_bytecode_in_agent_context(
     bytecode: &Bytecode,
     context: crate::agent::AgentContextRef,
 ) -> Result<Value, RuntimeError> {
-    let (mut runtime, activation) = crate::context::HostRoot::script().into_parts();
+    let mut root = crate::context::HostRoot::script();
+    if let Some(global) = root.activation.realm().global_this() {
+        crate::global::install_test262_host(&mut root.context(), &global);
+    }
+    let (mut runtime, activation) = root.into_parts();
     let mut vm = Vm::new(bytecode, &mut runtime, activation)?;
     vm.runtime.agent = Some(context);
     let value = vm.run()?;

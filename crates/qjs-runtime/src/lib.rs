@@ -25,6 +25,7 @@ mod finalization_registry;
 mod function;
 mod generator;
 mod global;
+mod host;
 mod html_dda;
 mod iterator;
 mod json;
@@ -52,6 +53,7 @@ mod weak_set;
 
 mod module;
 
+pub use host::{Realm, Runtime};
 pub use module::{
     MapResolver, ModuleResolveError, ModuleResolver, ResolvedModule, eval_module,
     eval_module_with_prelude, module_specifier_code_units, module_specifier_to_utf8_lossy,
@@ -108,6 +110,14 @@ pub struct RuntimeError {
     pub message: String,
 }
 
+impl RuntimeError {
+    /// Returns the original JavaScript value thrown, when available.
+    #[must_use]
+    pub fn thrown_value(&self) -> Option<&Value> {
+        self.thrown.as_deref()
+    }
+}
+
 /// Evaluation failure stage used by conformance harnesses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EvalErrorKind {
@@ -131,11 +141,15 @@ impl EvalErrorKind {
     }
 }
 
-/// Evaluation error with the stage that produced it.
+/// Evaluation error with the stage and error constructor that produced it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EvalError {
     /// Failure stage.
     pub kind: EvalErrorKind,
+    /// Thrown error's `name` property or intrinsic error kind, when known.
+    pub error_name: Option<String>,
+    /// Original thrown JavaScript value, when available.
+    pub(crate) thrown: Option<Box<Value>>,
     /// Human-readable message, in the engine's internal string form: a
     /// surrogate pair built from separate halves may be stored as two escape
     /// sentinels. Use [`EvalError::host_message`] when writing it to a host.
@@ -143,6 +157,56 @@ pub struct EvalError {
 }
 
 impl EvalError {
+    /// Constructs a parse-stage `SyntaxError`.
+    #[must_use]
+    pub fn parse(message: impl Into<String>) -> Self {
+        Self {
+            kind: EvalErrorKind::Parse,
+            error_name: Some("SyntaxError".to_owned()),
+            thrown: None,
+            message: message.into(),
+        }
+    }
+
+    /// Constructs a runtime-stage `EvalError` from a message string.
+    #[must_use]
+    pub fn runtime_message(message: impl Into<String>) -> Self {
+        Self::from_runtime(RuntimeError {
+            thrown: None,
+            message: message.into(),
+        })
+    }
+
+    /// Constructs a runtime-stage `EvalError` from a [`RuntimeError`], extracting
+    /// the thrown object's real `.name` property before falling back to message
+    /// prefix classification.
+    #[must_use]
+    pub fn from_runtime(error: RuntimeError) -> Self {
+        let error_name = extract_runtime_error_name(&error);
+        Self {
+            kind: EvalErrorKind::Runtime,
+            error_name,
+            thrown: error.thrown,
+            message: error.message,
+        }
+    }
+
+    /// Returns the original JavaScript value thrown, when available.
+    #[must_use]
+    pub fn thrown_value(&self) -> Option<&Value> {
+        self.thrown.as_deref()
+    }
+
+    /// Returns the ECMAScript error constructor/type name (`"SyntaxError"`,
+    /// `"TypeError"`, `"Error"`, `"Test262Error"`, etc.).
+    #[must_use]
+    pub fn error_type_name(&self) -> &str {
+        if matches!(self.kind, EvalErrorKind::Parse | EvalErrorKind::Early) {
+            return "SyntaxError";
+        }
+        self.error_name.as_deref().unwrap_or("Error")
+    }
+
     /// The message as host UTF-8: surrogate pairs recombine and lone
     /// surrogates become U+FFFD, the same boundary rule as String values.
     #[must_use]
@@ -151,16 +215,61 @@ impl EvalError {
     }
 }
 
-/// Evaluates source text through the bytecode VM and returns the last statement value.
+fn extract_runtime_error_name(error: &RuntimeError) -> Option<String> {
+    if let Some(Value::Object(object)) = error.thrown.as_deref()
+        && let Some(prop) = object.property("name")
+        && !prop.is_accessor()
+        && let Value::String(name) = prop.value
+        && !name.is_empty()
+    {
+        return Some(string::string_to_utf8_lossy(&name));
+    }
+    let trimmed = error
+        .message
+        .trim_start_matches("throw statement executed: ");
+    for name in [
+        "AggregateError",
+        "SuppressedError",
+        "RangeError",
+        "ReferenceError",
+        "SyntaxError",
+        "Test262Error",
+        "TypeError",
+        "URIError",
+        "EvalError",
+        "Error",
+    ] {
+        if trimmed == name
+            || trimmed
+                .strip_prefix(name)
+                .is_some_and(|rest| rest.starts_with(':'))
+        {
+            return Some(name.to_owned());
+        }
+    }
+    None
+}
+
+/// Evaluates source text through the bytecode VM in a fresh realm and returns
+/// the last statement value.
 ///
 /// # Errors
 ///
 /// Returns parser or runtime failures.
 pub fn eval(source: &str) -> Result<Value, RuntimeError> {
     eval_classified(source).map_err(|error| RuntimeError {
-        thrown: None,
+        thrown: error.thrown,
         message: error.message,
     })
+}
+
+/// Evaluates source text with Test262 host hooks installed (internal tests).
+#[cfg(test)]
+pub(crate) fn eval_test262(source: &str) -> Result<Value, RuntimeError> {
+    let runtime = Runtime::new();
+    let realm = runtime.main_realm();
+    realm.install_test262_host();
+    realm.eval(source)
 }
 
 /// Evaluates source text and preserves the failure stage for harnesses.
@@ -169,15 +278,9 @@ pub fn eval(source: &str) -> Result<Value, RuntimeError> {
 ///
 /// Returns parser, bytecode compiler, or runtime failures with their stage.
 pub fn eval_classified(source: &str) -> Result<Value, EvalError> {
-    let script = parse_script(source).map_err(|error| EvalError {
-        kind: EvalErrorKind::Parse,
-        message: error.message,
-    })?;
+    let script = parse_script(source).map_err(|error| EvalError::parse(error.message))?;
     let bytecode = compile_script_classified(&script).map_err(compile_error_stage)?;
-    eval_bytecode(&bytecode).map_err(|error| EvalError {
-        kind: EvalErrorKind::Runtime,
-        message: error.message,
-    })
+    eval_bytecode(&bytecode).map_err(EvalError::from_runtime)
 }
 
 /// Evaluates *script*-goal source with a dynamic-import host rooted at
@@ -193,17 +296,10 @@ pub fn eval_classified_with_resolver(
     referrer: &str,
     resolver: Box<dyn ModuleResolver>,
 ) -> Result<Value, EvalError> {
-    let script = parse_script(source).map_err(|error| EvalError {
-        kind: EvalErrorKind::Parse,
-        message: error.message,
-    })?;
+    let script = parse_script(source).map_err(|error| EvalError::parse(error.message))?;
     let bytecode = compile_script_classified(&script).map_err(compile_error_stage)?;
-    bytecode::eval_bytecode_with_module_resolver(&bytecode, referrer, resolver).map_err(|error| {
-        EvalError {
-            kind: EvalErrorKind::Runtime,
-            message: error.message,
-        }
-    })
+    bytecode::eval_bytecode_with_module_resolver(&bytecode, referrer, resolver)
+        .map_err(EvalError::from_runtime)
 }
 
 /// Evaluates *script*-goal source inside a Test262 `$262.agent` whose
@@ -221,16 +317,10 @@ pub fn eval_classified_with_resolver_in_agent(
     resolver: Box<dyn ModuleResolver>,
     can_block: bool,
 ) -> Result<Value, EvalError> {
-    let script = parse_script(source).map_err(|error| EvalError {
-        kind: EvalErrorKind::Parse,
-        message: error.message,
-    })?;
+    let script = parse_script(source).map_err(|error| EvalError::parse(error.message))?;
     let bytecode = compile_script_classified(&script).map_err(compile_error_stage)?;
     bytecode::eval_bytecode_with_module_resolver_in_agent(&bytecode, referrer, resolver, can_block)
-        .map_err(|error| EvalError {
-            kind: EvalErrorKind::Runtime,
-            message: error.message,
-        })
+        .map_err(EvalError::from_runtime)
 }
 
 /// Evaluates a Test262 worker-agent source string (`$262.agent.start(src)`)
@@ -241,55 +331,37 @@ pub(crate) fn eval_worker_source(
     source: &str,
     context: crate::agent::AgentContextRef,
 ) -> Result<Value, EvalError> {
-    // `$262.agent.start` receives a JavaScript String, so `source` already uses
-    // the runtime's canonical WTF-16 sentinel representation. Parsing it as
-    // host UTF-8 would expand every sentinel-range scalar a second time and
-    // turn isolated surrogates into unrelated astral values.
-    let script = qjs_parser::parse_eval_script(source).map_err(|error| EvalError {
-        kind: EvalErrorKind::Parse,
-        message: error.message,
-    })?;
+    let script =
+        qjs_parser::parse_eval_script(source).map_err(|error| EvalError::parse(error.message))?;
     let bytecode = compile_script_classified(&script).map_err(compile_error_stage)?;
-    bytecode::eval_bytecode_in_agent_context(&bytecode, context).map_err(|error| EvalError {
-        kind: EvalErrorKind::Runtime,
-        message: error.message,
-    })
+    bytecode::eval_bytecode_in_agent_context(&bytecode, context).map_err(EvalError::from_runtime)
 }
 
 /// Maps a bytecode-compilation failure to its harness stage. Invalid regexp
 /// literals (`/pattern/flags`) are parse-phase errors; every other compiler
 /// rejection is an early error.
-fn compile_error_stage(error: CompileError) -> EvalError {
+pub(crate) fn compile_error_stage(error: CompileError) -> EvalError {
     EvalError {
         kind: if error.parse_stage {
             EvalErrorKind::Parse
         } else {
             EvalErrorKind::Early
         },
+        error_name: Some("SyntaxError".to_owned()),
+        thrown: None,
         message: error.error.message,
     }
 }
 
 /// Evaluates source text without draining the promise job queue.
 ///
-/// Returns an [`EvalOutcome`] holding the script completion value and the
-/// realm's pending microtasks, so harnesses (for example the Test262 async
-/// `$DONE` channel) can evaluate additional code and then drain reactions
-/// explicitly via [`EvalOutcome::run_jobs`].
-///
 /// # Errors
 ///
 /// Returns parser, bytecode compiler, or runtime failures with their stage.
 pub fn eval_keep_jobs(source: &str) -> Result<EvalOutcome, EvalError> {
-    let script = parse_script(source).map_err(|error| EvalError {
-        kind: EvalErrorKind::Parse,
-        message: error.message,
-    })?;
+    let script = parse_script(source).map_err(|error| EvalError::parse(error.message))?;
     let bytecode = compile_script_classified(&script).map_err(compile_error_stage)?;
-    eval_bytecode_keep_jobs(&bytecode).map_err(|error| EvalError {
-        kind: EvalErrorKind::Runtime,
-        message: error.message,
-    })
+    eval_bytecode_keep_jobs(&bytecode).map_err(EvalError::from_runtime)
 }
 
 #[cfg(test)]

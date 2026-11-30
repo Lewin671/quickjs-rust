@@ -99,10 +99,6 @@ pub(super) struct ModuleGraph {
 }
 
 impl ModuleGraph {
-    pub(super) fn new() -> Self {
-        Self::with_realm(bytecode::new_module_realm())
-    }
-
     pub(super) fn with_realm(realm: bytecode::ModuleRealm) -> Self {
         Self {
             modules: HashMap::new(),
@@ -619,9 +615,8 @@ impl ModuleGraph {
         Some(host)
     }
 
-    pub(super) fn async_module_rejection(&self) -> Option<String> {
+    pub(super) fn async_module_rejection_error_top(&self) -> Option<RuntimeError> {
         self.async_module_rejection_error(false)
-            .map(|error| error.message)
     }
 
     fn async_module_rejection_error(&self, include_dynamic: bool) -> Option<RuntimeError> {

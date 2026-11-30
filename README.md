@@ -99,15 +99,15 @@ Release builds use fat LTO, 16 codegen units and `panic=abort`, with the
 target-default CPU. Rust panics end the process; JS exceptions retain normal
 engine handling. Embedding applications choose their own Cargo profiles.
 
-The runtime crate exposes direct evaluation and bytecode entry points for
-embedding layers:
+The runtime crate exposes persistent `Runtime`/`Realm` handles and `eval`:
 
 ```rust
-use qjs_runtime::{Value, eval};
+use qjs_runtime::{Runtime, Value};
 
 fn main() -> Result<(), qjs_runtime::RuntimeError> {
-    let value = eval("const x = 20 + 22; x")?;
-    assert_eq!(value, Value::Number(42.0));
+    let runtime = Runtime::new();
+    runtime.main_realm().eval("let x = 20;")?;
+    assert_eq!(runtime.main_realm().eval("x + 22")?, Value::Number(42.0));
     Ok(())
 }
 ```

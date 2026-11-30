@@ -4,7 +4,7 @@
 //! re-resolved after the RHS deletes, creates or declares the name. Each case
 //! runs at top level, once in a function, and in a function hot enough for
 //! the register tier, with the effect on its last call.
-use crate::{Value, eval};
+use crate::{Value, eval_test262 as eval};
 
 fn result(source: &str, expected: &str) {
     assert_eq!(eval(source), Ok(Value::String(expected.into())), "{source}");

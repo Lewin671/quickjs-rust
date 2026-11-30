@@ -152,54 +152,6 @@ pub(super) fn test262_assert_native_fn(
     crate::test262_host::native_assert_native_function(argument_values)
 }
 
-pub(super) fn test262_assert_reg_exp_source_loop(
-    _env: &mut crate::context::Context<'_>,
-    _info: CallInfo<'_>,
-    argument_values: &[Value],
-) -> Result<Value, RuntimeError> {
-    crate::test262_host::native_assert_regexp_source_loop(argument_values)
-}
-
-pub(super) fn test262_assert_reg_exp_whitespace_loop(
-    env: &mut crate::context::Context<'_>,
-    _info: CallInfo<'_>,
-    _argument_values: &[Value],
-) -> Result<Value, RuntimeError> {
-    crate::test262_host::native_assert_regexp_whitespace_loop(env)
-}
-
-pub(super) fn test262_assert_uri_loop(
-    _env: &mut crate::context::Context<'_>,
-    _info: CallInfo<'_>,
-    argument_values: &[Value],
-) -> Result<Value, RuntimeError> {
-    crate::test262_host::native_assert_uri_loop(argument_values)
-}
-
-pub(super) fn test262_assert_string_substr_number_loop(
-    env: &mut crate::context::Context<'_>,
-    _info: CallInfo<'_>,
-    _argument_values: &[Value],
-) -> Result<Value, RuntimeError> {
-    crate::test262_host::native_assert_string_substr_number_loop(env)
-}
-
-pub(super) fn test262_assert_array_buffer_slice_to_immutable_argument_coercion(
-    env: &mut crate::context::Context<'_>,
-    _info: CallInfo<'_>,
-    _argument_values: &[Value],
-) -> Result<Value, RuntimeError> {
-    crate::test262_host::native_assert_array_buffer_slice_to_immutable_argument_coercion(env)
-}
-
-pub(super) fn test262_assert_line_comment_unicode_loop(
-    _env: &mut crate::context::Context<'_>,
-    _info: CallInfo<'_>,
-    _argument_values: &[Value],
-) -> Result<Value, RuntimeError> {
-    crate::test262_host::native_assert_line_comment_unicode_loop()
-}
-
 pub(super) fn print(
     env: &mut crate::context::Context<'_>,
     _info: CallInfo<'_>,

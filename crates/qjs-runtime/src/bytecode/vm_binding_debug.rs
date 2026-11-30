@@ -111,7 +111,11 @@ pub(crate) fn eval_with_slots_for_test(source: &str) -> Result<crate::Value, cra
         message: error.message,
     })?;
     let bytecode = super::compiler::compile_script(&script).map_err(|error| error.error)?;
-    let (mut runtime, activation) = crate::context::HostRoot::script().into_parts();
+    let mut root = crate::context::HostRoot::script();
+    if let Some(global) = root.activation.realm().global_this() {
+        crate::global::install_test262_host(&mut root.context(), &global);
+    }
+    let (mut runtime, activation) = root.into_parts();
     runtime.binding_debug.force = false;
     let mut vm = Vm::new(&bytecode, &mut runtime, activation)?;
     let value = vm.run()?;
@@ -127,7 +131,11 @@ mod tests {
     fn eval_with_policy(source: &str, force: bool) -> Result<Value, crate::RuntimeError> {
         let script = qjs_parser::parse_script(source).unwrap();
         let bytecode = super::super::compiler::compile_script(&script).unwrap();
-        let (mut runtime, activation) = crate::context::HostRoot::script().into_parts();
+        let mut root = crate::context::HostRoot::script();
+        if let Some(global) = root.activation.realm().global_this() {
+            crate::global::install_test262_host(&mut root.context(), &global);
+        }
+        let (mut runtime, activation) = root.into_parts();
         runtime.binding_debug = crate::binding::BindingDebug {
             verify: true,
             force,

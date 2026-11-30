@@ -34,6 +34,7 @@ impl Transitions {
                 .any(|(key, child)| *key == label && child.strong_count() > 0),
         }
     }
+    #[cfg(any(test, debug_assertions))]
     pub(super) fn is_empty(&self) -> bool {
         self.small.is_empty() && self.large.as_ref().is_none_or(NameMap::is_empty)
     }

@@ -172,6 +172,7 @@ impl Layout {
         let position = data.index.probe_uncounted(key).position?;
         (position < self.len).then(|| data.entries[position])
     }
+    #[cfg(any(test, debug_assertions))]
     pub(super) fn verify_position(&self, key: KeyId) -> Option<usize> {
         self.data
             .borrow()

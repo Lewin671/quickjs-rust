@@ -644,7 +644,7 @@ fn uint8_array_to_base64_surface_and_errors() {
 #[test]
 fn uint8_array_to_base64_checks_detached_after_options() {
     assert_eq!(
-        eval(
+        crate::eval_test262(
             "let a = new Uint8Array(2); \
              let calls = 0; \
              let options = {}; \

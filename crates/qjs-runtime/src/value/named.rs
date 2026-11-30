@@ -31,6 +31,7 @@ impl WeakTarget {
             Self::Set(w) => w.upgrade().map(Value::Set),
         }
     }
+    #[cfg(any(test, debug_assertions))]
     pub(crate) fn identity(&self) -> (u8, usize) {
         match self {
             Self::Object(w) => (0, w.address()),
