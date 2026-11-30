@@ -36,9 +36,13 @@ impl Parser {
             return Ok(None);
         }
         let start_cursor = self.cursor;
-        let Ok(target) = self.assignment_pattern() else {
-            self.cursor = start_cursor;
-            return Ok(None);
+        let target = match self.assignment_pattern() {
+            Ok(target) => target,
+            Err(err) if self.depth_exceeded => return Err(err),
+            Err(_) => {
+                self.cursor = start_cursor;
+                return Ok(None);
+            }
         };
         if !self.match_kind(&TokenKind::Equal) {
             self.cursor = start_cursor;
@@ -60,15 +64,16 @@ impl Parser {
         if self.at(&TokenKind::LeftBracket) || self.at(&TokenKind::LeftBrace) {
             let start_cursor = self.cursor;
             let nested = if self.at(&TokenKind::LeftBracket) {
-                self.array_assignment_pattern()
+                self.with_depth(Self::array_assignment_pattern)
             } else {
-                self.object_assignment_pattern()
+                self.with_depth(Self::object_assignment_pattern)
             };
             // A literal followed by a member or call continuation is a
             // LeftHandSideExpression target, not a nested pattern
             // (e.g. `[ {}[key()] ] = value`).
             match nested {
                 Ok(pattern) if !self.at_member_continuation() => return Ok(pattern),
+                Err(err) if self.depth_exceeded => return Err(err),
                 Ok(_) | Err(_) => self.cursor = start_cursor,
             }
         }

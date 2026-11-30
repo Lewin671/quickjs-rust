@@ -43,6 +43,19 @@ struct ProxyState {
     handler: Value,
 }
 
+impl Drop for ProxyData {
+    fn drop(&mut self) {
+        let mut pending = Vec::new();
+        if let Some(mut state) = self.state.get_mut().take() {
+            crate::value::teardown::defer_if_last(&mut state.target, &mut pending);
+            crate::value::teardown::defer_if_last(&mut state.handler, &mut pending);
+        }
+        if !pending.is_empty() {
+            crate::value::teardown::release(pending);
+        }
+    }
+}
+
 impl fmt::Debug for ProxyRef {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.debug_struct("ProxyRef").finish_non_exhaustive()
@@ -99,6 +112,19 @@ impl ProxyRef {
 
     pub(crate) fn revoke(&self) {
         *self.inner.state.borrow_mut() = None;
+    }
+
+    pub(crate) fn is_last_reference(&self) -> bool {
+        Rc::strong_count(&self.inner) == 1 && Rc::weak_count(&self.inner) == 0
+    }
+
+    pub(crate) fn release_into(self, pending: &mut Vec<Value>) {
+        if let Ok(mut slot) = self.inner.state.try_borrow_mut()
+            && let Some(mut state) = slot.take()
+        {
+            crate::value::teardown::defer_if_last(&mut state.target, pending);
+            crate::value::teardown::defer_if_last(&mut state.handler, pending);
+        }
     }
 
     /// Returns this Proxy exotic object's private-name storage, creating it on
@@ -215,6 +241,7 @@ pub(crate) fn proxy_get(
     receiver: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
+    env.check_call_entry()?;
     let target = proxy.target_result()?;
     let handler = proxy.handler_result()?;
     let Some(trap) = proxy_trap(handler.clone(), "get", env)? else {
@@ -254,6 +281,7 @@ pub(crate) fn proxy_has(
     key: &PropertyKey,
     env: &mut crate::context::Context<'_>,
 ) -> Result<bool, RuntimeError> {
+    env.check_call_entry()?;
     let target = proxy.target_result()?;
     let handler = proxy.handler_result()?;
     let Some(trap) = proxy_trap(handler.clone(), "has", env)? else {
@@ -295,6 +323,7 @@ pub(crate) fn proxy_set(
     receiver: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<bool, RuntimeError> {
+    env.check_call_entry()?;
     let target = proxy.target_result()?;
     let handler = proxy.handler_result()?;
     let Some(trap) = proxy_trap(handler.clone(), "set", env)? else {
@@ -341,6 +370,7 @@ pub(crate) fn proxy_delete_property(
     key: &PropertyKey,
     env: &mut crate::context::Context<'_>,
 ) -> Result<bool, RuntimeError> {
+    env.check_call_entry()?;
     let target = proxy.target_result()?;
     let handler = proxy.handler_result()?;
     let Some(trap) = proxy_trap(handler.clone(), "deleteProperty", env)? else {
@@ -387,6 +417,7 @@ pub(crate) fn proxy_define_property(
     env: &mut crate::context::Context<'_>,
     forward: impl FnOnce(Value, &mut crate::context::Context<'_>) -> Result<bool, RuntimeError>,
 ) -> Result<bool, RuntimeError> {
+    env.check_call_entry()?;
     let target = proxy.target_result()?;
     let handler = proxy.handler_result()?;
     let Some(trap) = proxy_trap(handler.clone(), "defineProperty", env)? else {
@@ -479,6 +510,7 @@ pub(crate) fn proxy_get_own_property_descriptor(
         &mut crate::context::Context<'_>,
     ) -> Result<Option<Property>, RuntimeError>,
 ) -> Result<Option<Property>, RuntimeError> {
+    env.check_call_entry()?;
     let target = proxy.target_result()?;
     let handler = proxy.handler_result()?;
     let Some(trap) = proxy_trap(handler.clone(), "getOwnPropertyDescriptor", env)? else {
@@ -568,6 +600,7 @@ pub(crate) fn proxy_is_extensible(
     proxy: ProxyRef,
     env: &mut crate::context::Context<'_>,
 ) -> Result<bool, RuntimeError> {
+    env.check_call_entry()?;
     let target = proxy.target_result()?;
     let handler = proxy.handler_result()?;
     let Some(trap) = proxy_trap(handler.clone(), "isExtensible", env)? else {
@@ -593,6 +626,7 @@ pub(crate) fn proxy_prevent_extensions(
     proxy: ProxyRef,
     env: &mut crate::context::Context<'_>,
 ) -> Result<bool, RuntimeError> {
+    env.check_call_entry()?;
     let target = proxy.target_result()?;
     let handler = proxy.handler_result()?;
     let Some(trap) = proxy_trap(handler.clone(), "preventExtensions", env)? else {
@@ -629,6 +663,7 @@ pub(crate) fn proxy_get_prototype_of(
     proxy: ProxyRef,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
+    env.check_call_entry()?;
     let target = proxy.target_result()?;
     let handler = proxy.handler_result()?;
     let Some(trap) = proxy_trap(handler.clone(), "getPrototypeOf", env)? else {
@@ -670,6 +705,7 @@ pub(crate) fn proxy_set_prototype_of(
     prototype_value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<bool, RuntimeError> {
+    env.check_call_entry()?;
     let target = proxy.target_result()?;
     let handler = proxy.handler_result()?;
     let Some(trap) = proxy_trap(handler.clone(), "setPrototypeOf", env)? else {
@@ -720,6 +756,7 @@ pub(crate) fn proxy_own_keys(
     proxy: ProxyRef,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Vec<PropertyKey>, RuntimeError> {
+    env.check_call_entry()?;
     let target = proxy.target_result()?;
     let handler = proxy.handler_result()?;
     let Some(trap) = proxy_trap(handler.clone(), "ownKeys", env)? else {
@@ -867,6 +904,7 @@ pub(crate) fn proxy_apply(
     arguments: Vec<Value>,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
+    env.check_call_entry()?;
     let target = proxy.target_result()?;
     let handler = proxy.handler_result()?;
     let Some(trap) = proxy_trap(handler.clone(), "apply", env)? else {
@@ -891,6 +929,7 @@ pub(crate) fn proxy_construct(
     arguments: Vec<Value>,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
+    env.check_call_entry()?;
     let target = proxy.target_result()?;
     let handler = proxy.handler_result()?;
     let Some(trap) = proxy_trap(handler.clone(), "construct", env)? else {
@@ -945,10 +984,26 @@ fn target_is_constructor(target: &Value) -> bool {
 }
 
 pub(crate) fn proxy_target_is_array_result(proxy: &ProxyRef) -> Result<bool, RuntimeError> {
-    match proxy.target_result()? {
-        Value::Array(_) => Ok(true),
-        Value::Proxy(inner) => proxy_target_is_array_result(&inner),
-        _ => Ok(false),
+    let mut current = proxy.clone();
+    let mut depth = 0usize;
+    loop {
+        if depth >= 100_000 {
+            return Err(RuntimeError {
+                thrown: None,
+                message: format!(
+                    "RangeError: {}",
+                    crate::stack_policy::STACK_OVERFLOW_MESSAGE
+                ),
+            });
+        }
+        match current.target_result()? {
+            Value::Array(_) => return Ok(true),
+            Value::Proxy(inner) => {
+                current = inner;
+                depth += 1;
+            }
+            _ => return Ok(false),
+        }
     }
 }
 

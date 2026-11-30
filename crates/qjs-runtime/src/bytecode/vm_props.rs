@@ -805,6 +805,9 @@ pub(super) fn direct_leaf_getter(
     if !crate::function::is_direct_leaf_function(&getter) {
         return None;
     }
+    if let Err(error) = env.check_call_entry() {
+        return Some(Err(error));
+    }
     Some(crate::function::call_direct_leaf_function(
         getter,
         receiver.clone(),

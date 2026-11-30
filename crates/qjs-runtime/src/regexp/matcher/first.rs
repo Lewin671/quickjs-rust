@@ -67,6 +67,8 @@ pub(super) struct FirstMatcher<'a> {
     capture_free_repeat_scratch: CaptureFreeRepeatScratch,
     capture_free_repeated_group_results: Vec<Vec<usize>>,
     capture_free_repeated_group_result_depth: usize,
+    recursion_depth: usize,
+    stack_anchor: usize,
 }
 
 impl<'a> FirstMatcher<'a> {
@@ -96,6 +98,8 @@ impl<'a> FirstMatcher<'a> {
             capture_free_repeat_scratch: CaptureFreeRepeatScratch::default(),
             capture_free_repeated_group_results: Vec::new(),
             capture_free_repeated_group_result_depth: 0,
+            recursion_depth: 0,
+            stack_anchor: crate::stack_policy::current_stack_addr(),
         }
     }
 
@@ -166,10 +170,22 @@ impl<'a> FirstMatcher<'a> {
         state: &mut MatchState,
         continuation: Option<usize>,
     ) -> bool {
+        let stack_exhausted = self.recursion_depth >= 32
+            && (self.recursion_depth & 7) == 0
+            && self
+                .stack_anchor
+                .abs_diff(crate::stack_policy::current_stack_addr())
+                >= super::MAX_MATCHER_STACK_BYTES;
+        if self.recursion_depth >= super::MAX_MATCHER_RECURSION || stack_exhausted {
+            return false;
+        }
+        self.recursion_depth += 1;
         let entry_index = state.index;
         let undo_checkpoint = self.capture_undo.len();
         let continuation_checkpoint = self.continuations.len();
-        if self.match_pattern_inner(pc, end_pc, state, continuation) {
+        let matched = self.match_pattern_inner(pc, end_pc, state, continuation);
+        self.recursion_depth -= 1;
+        if matched {
             return true;
         }
         state.index = entry_index;
@@ -180,46 +196,131 @@ impl<'a> FirstMatcher<'a> {
 
     fn match_pattern_inner(
         &mut self,
-        pc: usize,
-        end_pc: usize,
+        mut pc: usize,
+        mut end_pc: usize,
         state: &mut MatchState,
-        continuation: Option<usize>,
+        mut continuation: Option<usize>,
     ) -> bool {
-        if pc == end_pc {
-            let Some(continuation) = continuation else {
-                return true;
-            };
-            let continuation = self.continuations[continuation];
-            if continuation.reject_empty_from == Some(state.index) {
-                return false;
+        loop {
+            if pc == end_pc {
+                let Some(continuation_id) = continuation else {
+                    return true;
+                };
+                let next_cont = self.continuations[continuation_id];
+                if next_cont.reject_empty_from == Some(state.index) {
+                    return false;
+                }
+                if let Some(capture) = next_cont.capture {
+                    self.write_capture(state, capture.slot, Some((capture.start, state.index)));
+                }
+                match next_cont.target {
+                    ContinuationTarget::Pattern {
+                        pc: next_pc,
+                        end_pc: next_end,
+                    } => {
+                        pc = next_pc;
+                        end_pc = next_end;
+                        continuation = next_cont.parent;
+                        continue;
+                    }
+                    other => return self.continue_at(other, state, next_cont.parent),
+                }
             }
-            if let Some(capture) = continuation.capture {
-                self.write_capture(state, capture.slot, Some((capture.start, state.index)));
+            match self.pattern[pc] {
+                '^' => {
+                    if !at_line_start(self.text, state.index, self.options.multiline) {
+                        return false;
+                    }
+                    pc += 1;
+                }
+                '$' => {
+                    if !at_line_end(self.text, state.index, self.options.multiline) {
+                        return false;
+                    }
+                    pc += 1;
+                }
+                '\\' if matches!(self.pattern.get(pc + 1), Some('b' | 'B')) => {
+                    let before = state.index > 0 && regexp_word_char(self.text[state.index - 1]);
+                    let after = self
+                        .text
+                        .get(state.index)
+                        .copied()
+                        .is_some_and(regexp_word_char);
+                    let want_boundary = self.pattern[pc + 1] == 'b';
+                    if (before != after) != want_boundary {
+                        return false;
+                    }
+                    pc += 2;
+                }
+                _ => {
+                    let Some(atom_end) =
+                        atom_end(self.pattern, pc, self.properties, self.options.unicode)
+                    else {
+                        return false;
+                    };
+                    let quantifier = quantifier(self.pattern, atom_end);
+                    if quantifier.is_exactly_one() {
+                        if let Some(matcher) =
+                            simple_atom_matcher(self.pattern, pc, self.properties, self.options)
+                        {
+                            let Some(next_index) =
+                                matcher.step(self.text, state.index, self.properties, self.options)
+                            else {
+                                return false;
+                            };
+                            state.index = next_index;
+                            pc = quantifier.next_pc;
+                            continue;
+                        }
+                        if self.pattern[pc] == '('
+                            && let Some((alt_start, alt_end, capture)) =
+                                self.single_alternative_group(pc, state.index)
+                        {
+                            let continuation_id = self.continuations.len();
+                            self.continuations.push(Continuation {
+                                parent: continuation,
+                                target: ContinuationTarget::Pattern {
+                                    pc: quantifier.next_pc,
+                                    end_pc,
+                                },
+                                capture,
+                                reject_empty_from: None,
+                            });
+                            pc = alt_start;
+                            end_pc = alt_end;
+                            continuation = Some(continuation_id);
+                            continue;
+                        }
+                    }
+                    return self.match_atom_and_continuation(pc, end_pc, state, continuation);
+                }
             }
-            return self.continue_at(continuation.target, state, continuation.parent);
         }
-        match self.pattern[pc] {
-            '^' => {
-                at_line_start(self.text, state.index, self.options.multiline)
-                    && self.match_pattern(pc + 1, end_pc, state, continuation)
-            }
-            '$' => {
-                at_line_end(self.text, state.index, self.options.multiline)
-                    && self.match_pattern(pc + 1, end_pc, state, continuation)
-            }
-            '\\' if matches!(self.pattern.get(pc + 1), Some('b' | 'B')) => {
-                let before = state.index > 0 && regexp_word_char(self.text[state.index - 1]);
-                let after = self
-                    .text
-                    .get(state.index)
-                    .copied()
-                    .is_some_and(regexp_word_char);
-                let want_boundary = self.pattern[pc + 1] == 'b';
-                (before != after) == want_boundary
-                    && self.match_pattern(pc + 2, end_pc, state, continuation)
-            }
-            _ => self.match_atom_and_continuation(pc, end_pc, state, continuation),
+    }
+
+    fn single_alternative_group(
+        &self,
+        pc: usize,
+        start_index: usize,
+    ) -> Option<(usize, usize, Option<CaptureEnd>)> {
+        let end = closing_group(self.pattern, pc)?;
+        let kind = group_kind(self.pattern, pc);
+        let group_start = match kind {
+            GroupKind::Capturing => pc + 1,
+            GroupKind::NonCapturing => pc + 3,
+            GroupKind::Named { body_offset } => pc + body_offset,
+            GroupKind::Lookahead { .. } | GroupKind::Lookbehind { .. } => return None,
+        };
+        let mut alternatives = group_alternatives(self.pattern, group_start, end);
+        let (alt_start, alt_end) = alternatives.next()?;
+        if alternatives.next().is_some() {
+            return None;
         }
+        let capture = self.group_indices.get(&pc).copied().map(|slot| CaptureEnd {
+            slot,
+            start: start_index,
+        });
+        Some((alt_start, alt_end, capture))
     }
 
     fn continue_at(

@@ -34,6 +34,8 @@ pub(crate) fn native_json_parse(
     }
 }
 
+pub(super) const MAX_JSON_DEPTH: usize = 1024;
+
 #[derive(Clone)]
 struct JsonNode {
     value: Value,
@@ -48,6 +50,28 @@ enum JsonNodeChildren {
     Object(Vec<(Rc<str>, JsonNode)>),
 }
 
+impl Drop for JsonNodeChildren {
+    fn drop(&mut self) {
+        let mut stack = Vec::new();
+        match self {
+            Self::None => return,
+            Self::Array(children) => stack.extend(std::mem::take(children)),
+            Self::Object(entries) => {
+                stack.extend(std::mem::take(entries).into_iter().map(|(_, child)| child));
+            }
+        }
+        while let Some(mut node) = stack.pop() {
+            match &mut node.children {
+                Self::None => {}
+                Self::Array(children) => stack.extend(std::mem::take(children)),
+                Self::Object(entries) => {
+                    stack.extend(std::mem::take(entries).into_iter().map(|(_, child)| child));
+                }
+            }
+        }
+    }
+}
+
 fn internalize_json_property(
     holder: &Value,
     name: &str,
@@ -56,7 +80,7 @@ fn internalize_json_property(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let value = crate::property_value(holder.clone(), name, env)?;
-    internalize_json_property_with_value(holder, name, node, value, reviver, env)
+    internalize_json_property_with_value(holder, name, node, value, reviver, env, 0)
 }
 
 fn internalize_json_property_with_value(
@@ -66,7 +90,15 @@ fn internalize_json_property_with_value(
     value: Value,
     reviver: &Value,
     env: &mut crate::context::Context<'_>,
+    depth: usize,
 ) -> Result<Value, RuntimeError> {
+    if depth > MAX_JSON_DEPTH {
+        return Err(env
+            .runtime
+            .stack_policy
+            .stack_overflow_error(env.creation_context_ref()));
+    }
+    env.check_call_entry()?;
     if is_object_like(&value) {
         if is_array_object(&value)? {
             let len =
@@ -76,7 +108,13 @@ fn internalize_json_property_with_value(
                 let current = crate::property_value(value.clone(), &key, env)?;
                 let child = array_child_node(node, i, &current);
                 let new_element = internalize_json_property_with_value(
-                    &value, &key, &child, current, reviver, env,
+                    &value,
+                    &key,
+                    &child,
+                    current,
+                    reviver,
+                    env,
+                    depth + 1,
                 )?;
                 if matches!(new_element, Value::Undefined) {
                     delete_property(value.clone(), PropertyKey::String(key), env)?;
@@ -95,7 +133,13 @@ fn internalize_json_property_with_value(
                 let current = crate::property_value(value.clone(), &key, env)?;
                 let child = object_child_node(node, &key, &current);
                 let new_element = internalize_json_property_with_value(
-                    &value, &key, &child, current, reviver, env,
+                    &value,
+                    &key,
+                    &child,
+                    current,
+                    reviver,
+                    env,
+                    depth + 1,
                 )?;
                 if matches!(new_element, Value::Undefined) {
                     delete_property(value.clone(), PropertyKey::String(key), env)?;
@@ -345,8 +389,10 @@ struct JsonParser<'a> {
     source: &'a str,
     cursor: usize,
     realm: &'a crate::function::Realm,
+    stack_policy: &'a crate::stack_policy::StackPolicy,
     prototype: Option<ObjectRef>,
     source_mode: JsonSourceMode,
+    nesting_depth: usize,
     object_depth: usize,
     sequences: Vec<Option<Rc<crate::value::layout::Layout>>>,
     /// Object keys seen so far, shared: records in a JSON array repeat the
@@ -370,12 +416,31 @@ impl<'a> JsonParser<'a> {
             source,
             cursor: 0,
             realm: env.realm(),
+            stack_policy: &env.runtime.stack_policy,
             prototype: object_prototype(env),
             source_mode,
+            nesting_depth: 0,
             object_depth: 0,
             sequences: Vec::new(),
             keys: Default::default(),
         }
+    }
+
+    #[inline]
+    fn with_container_depth<T>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Result<T, RuntimeError>,
+    ) -> Result<T, RuntimeError> {
+        if self.nesting_depth >= MAX_JSON_DEPTH {
+            return Err(self.stack_policy.stack_overflow_error_in_realm(self.realm));
+        }
+        if (self.nesting_depth & 7) == 0 {
+            self.stack_policy.check_call_entry_in_realm(self.realm)?;
+        }
+        self.nesting_depth += 1;
+        let result = f(self);
+        self.nesting_depth -= 1;
+        result
     }
 
     fn parse<const PRESERVE_METADATA: bool>(mut self) -> Result<JsonNode, RuntimeError> {
@@ -393,8 +458,8 @@ impl<'a> JsonParser<'a> {
         self.skip_whitespace();
         match self.peek_byte() {
             Some(b'"') => self.string_node::<PRESERVE_METADATA>(),
-            Some(b'[') => self.array::<PRESERVE_METADATA>(),
-            Some(b'{') => self.object::<PRESERVE_METADATA>(),
+            Some(b'[') => self.with_container_depth(|parser| parser.array::<PRESERVE_METADATA>()),
+            Some(b'{') => self.with_container_depth(|parser| parser.object::<PRESERVE_METADATA>()),
             Some(b't') => self.literal::<PRESERVE_METADATA>("true", Value::Boolean(true)),
             Some(b'f') => self.literal::<PRESERVE_METADATA>("false", Value::Boolean(false)),
             Some(b'n') => self.literal::<PRESERVE_METADATA>("null", Value::Null),
@@ -967,7 +1032,7 @@ mod tests {
         let reviver = JsonParser::new(source, &env, JsonSourceMode::RuntimeWtf16)
             .parse::<true>()
             .unwrap();
-        let JsonNodeChildren::Object(properties) = reviver.children else {
+        let JsonNodeChildren::Object(properties) = &reviver.children else {
             panic!("reviver mode must retain object children");
         };
         let JsonNodeChildren::Array(items) = &properties[0].1.children else {

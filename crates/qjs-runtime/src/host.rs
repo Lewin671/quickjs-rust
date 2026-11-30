@@ -11,15 +11,16 @@ use qjs_parser::parse_script;
 
 use crate::{
     ArrayRef, EvalError, GLOBAL_THIS_BINDING, ModuleResolver, ObjectRef, Property, RuntimeError,
-    Value,
+    RuntimeOptions, Value,
     bytecode::{compile_script_classified, eval_bytecode_in_realm},
     compile_error_stage,
     context::{
-        ActivationContext, Context, CreationContext, ExecutionMode, RuntimeServices,
+        ActivationContext, Context, CreationContext, ExecutionMode, RuntimeGroup, RuntimeServices,
         new_realm_sharing_atoms,
     },
     initialize_builtins,
     property::atom::AtomDomain,
+    stack_policy::StackPolicy,
 };
 
 /// An embeddable single-threaded ECMAScript runtime instance.
@@ -29,6 +30,7 @@ use crate::{
 /// objects and intrinsic prototypes.
 pub struct Runtime {
     atoms: AtomDomain,
+    stack_policy: Rc<StackPolicy>,
     services: Rc<RefCell<RuntimeServices>>,
     main_realm: Realm,
 }
@@ -43,18 +45,39 @@ impl Runtime {
     /// Creates a fresh runtime with one initialized default [`Realm`].
     #[must_use]
     pub fn new() -> Self {
+        Self::with_options(RuntimeOptions::default())
+            .expect("default RuntimeOptions must be non-zero")
+    }
+
+    /// Creates a fresh runtime configured with explicit stack and call-frame budgets.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error string if any budget in `options` is zero.
+    pub fn with_options(options: RuntimeOptions) -> Result<Self, String> {
+        options.validate()?;
         let atoms = AtomDomain::new();
+        let stack_policy = Rc::new(StackPolicy::new(options));
+        let _group = RuntimeGroup::with_stack_policy(&atoms, Rc::clone(&stack_policy));
         let raw_realm = build_initialized_realm(&atoms);
         let services = Rc::new(RefCell::new(RuntimeServices::for_realm(&raw_realm)));
         let main_realm = Realm {
             realm: raw_realm,
             services: Rc::clone(&services),
         };
-        Self {
+        Ok(Self {
             atoms,
+            stack_policy,
             services,
             main_realm,
-        }
+        })
+    }
+
+    /// Installs or clears the host interrupt callback polled at VM loop backedges
+    /// and function call entries. Returning `true` aborts active execution with
+    /// an uncatchable `InternalError: interrupted`.
+    pub fn set_interrupt_handler(&self, handler: Option<Box<dyn FnMut() -> bool>>) {
+        self.stack_policy.set_interrupt_handler(handler);
     }
 
     /// Returns the runtime's primary [`Realm`].
@@ -178,6 +201,7 @@ impl Realm {
     ///
     /// Returns [`EvalError`] on parse, early, or runtime failure.
     pub fn eval_classified(&self, source: &str) -> Result<Value, EvalError> {
+        let _host_entry = self.realm.group().stack_policy().enter_host();
         let script = parse_script(source).map_err(|error| EvalError::parse(error.message))?;
         let mut bytecode = compile_script_classified(&script).map_err(compile_error_stage)?;
         bytecode.mark_script_lexical_routes();
@@ -198,6 +222,7 @@ impl Realm {
         referrer: &str,
         resolver: Box<dyn ModuleResolver>,
     ) -> Result<Value, EvalError> {
+        let _host_entry = self.realm.group().stack_policy().enter_host();
         let script = parse_script(source).map_err(|error| EvalError::parse(error.message))?;
         let mut bytecode = compile_script_classified(&script).map_err(compile_error_stage)?;
         bytecode.mark_script_lexical_routes();
@@ -220,6 +245,7 @@ impl Realm {
         specifier: &str,
         resolver: Box<dyn ModuleResolver>,
     ) -> Result<Value, EvalError> {
+        let _host_entry = self.realm.group().stack_policy().enter_host();
         crate::module::eval_module_in_realm(
             self.realm.clone(),
             prelude,

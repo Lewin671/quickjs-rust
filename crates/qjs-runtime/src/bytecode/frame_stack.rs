@@ -78,14 +78,25 @@ impl<'a, 's, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, 's, F> {
     /// With no callers -- which is every production execution --
     /// this is exactly one activation, and the loop below runs once.
     pub(super) fn run_completion(&mut self) -> Result<Completion, RuntimeError> {
+        let stack_policy = std::rc::Rc::clone(&self.runtime.stack_policy);
+        let _host = stack_policy.enter_host();
+        let _js_frame = stack_policy.enter_js_frame(self.current.env.creation_context_ref())?;
         loop {
             let exit = self.run_current_activation();
             match exit {
                 Ok(FrameExit::RefreshBindings) => continue,
                 Ok(FrameExit::Completed(completion)) if self.callers.is_empty() => {
+                    if stack_policy.is_interrupted() {
+                        return Err(RuntimeError::interrupted());
+                    }
                     return Ok(completion);
                 }
-                Err(error) if self.callers.is_empty() => return Err(error),
+                Err(error) if self.callers.is_empty() => {
+                    if stack_policy.is_interrupted() {
+                        return Err(RuntimeError::interrupted());
+                    }
+                    return Err(error);
+                }
                 exit => self.settle_stacked_exit(exit)?,
             }
         }

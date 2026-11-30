@@ -3,7 +3,7 @@
 //! register-stack pool owns only cleared value/header capacity, bounded and
 //! dropped with the services; semantic activations never enter that pool.
 use super::{Realm, realm::RealmState};
-use crate::{ObjectRef, property::atom::AtomDomain};
+use crate::{ObjectRef, property::atom::AtomDomain, stack_policy::StackPolicy};
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -16,6 +16,7 @@ pub(crate) struct GroupState {
     promise_jobs: RefCell<Vec<crate::promise::PromiseJob>>,
     cleanup_at: Cell<usize>,
     multiple_realms: Cell<bool>,
+    stack_policy: Rc<StackPolicy>,
 }
 #[derive(Clone)]
 pub(crate) struct RuntimeGroup(Rc<GroupState>);
@@ -24,15 +25,23 @@ impl RuntimeGroup {
         if let Some(group) = atoms.runtime_group().borrow().upgrade() {
             return Self(group);
         }
+        Self::with_stack_policy(atoms, Rc::new(StackPolicy::default()))
+    }
+    pub(crate) fn with_stack_policy(atoms: &AtomDomain, stack_policy: Rc<StackPolicy>) -> Self {
         let group = Rc::new(GroupState {
             atoms: atoms.clone(),
             realms: RefCell::default(),
             promise_jobs: RefCell::default(),
             cleanup_at: Cell::new(32),
             multiple_realms: Cell::new(false),
+            stack_policy,
         });
         *atoms.runtime_group().borrow_mut() = Rc::downgrade(&group);
         Self(group)
+    }
+    #[inline]
+    pub(crate) fn stack_policy(&self) -> &Rc<StackPolicy> {
+        &self.0.stack_policy
     }
     pub(crate) fn push_promise_job(&self, job: crate::promise::PromiseJob) {
         self.0.promise_jobs.borrow_mut().push(job);
@@ -88,6 +97,7 @@ impl HostServices {
 
 pub(crate) struct RuntimeServices {
     pub(crate) group: RuntimeGroup,
+    pub(crate) stack_policy: Rc<StackPolicy>,
     pub(crate) host: HostServices,
     pub(crate) binding_debug: crate::binding::BindingDebug,
     #[cfg(feature = "agents")]
@@ -99,8 +109,11 @@ impl RuntimeServices {
     pub(crate) fn for_realm(realm: &Realm) -> Self {
         debug_assert!(realm.group().atoms().ptr_eq(realm.atoms()));
         let binding_debug = crate::binding::BindingDebug::capture();
+        let group = realm.group().clone();
+        let stack_policy = Rc::clone(group.stack_policy());
         Self {
-            group: realm.group().clone(),
+            group,
+            stack_policy,
             host: HostServices,
             binding_debug,
             #[cfg(feature = "agents")]
@@ -113,6 +126,7 @@ impl RuntimeServices {
     pub(crate) fn retain_host_root(&self) -> Self {
         Self {
             group: self.group.clone(),
+            stack_policy: Rc::clone(&self.stack_policy),
             host: HostServices,
             binding_debug: self.binding_debug,
             #[cfg(feature = "agents")]

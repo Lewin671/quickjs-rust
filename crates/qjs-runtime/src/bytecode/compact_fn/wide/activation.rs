@@ -368,7 +368,14 @@ fn take_operand(window: &mut [Value], register: u16, dst: u16, locals: u16) -> V
 /// Runs `callee`'s numeric plan on `arguments` when every one is a number;
 /// `None` leaves the call to this driver.
 #[inline(never)]
-fn try_numeric_call(callee: &Value, arguments: &[Value]) -> Option<Value> {
+fn try_numeric_call(
+    callee: &Value,
+    arguments: &[Value],
+    stack_policy: &crate::stack_policy::StackPolicy,
+) -> Option<Value> {
+    if !stack_policy.can_run_numeric_plan(super::super::numeric_plan::MAX_NUMERIC_PLAN_DEPTH) {
+        return None;
+    }
     let Value::Function(function) = callee else {
         return None;
     };
@@ -473,8 +480,13 @@ fn admit_constructor(
     let Some((inline, receiver, class)) = inline_constructor(callee, env) else {
         return Ok(None);
     };
-    if depth >= MAX_FRAMES {
-        return Err(call_stack_exhausted());
+    if depth >= MAX_FRAMES
+        || env.runtime.stack_policy.js_frames() >= env.runtime.stack_policy.max_js_frames()
+    {
+        return Err(env
+            .runtime
+            .stack_policy
+            .stack_overflow_error(env.creation_context_ref()));
     }
     // A base class installs its instance fields before its body runs.
     if class && let Value::Function(function) = callee {
@@ -557,9 +569,17 @@ fn run_root(
     root: RootExit<'_>,
 ) -> Result<Value, RuntimeError> {
     crate::diagnostics::count!(compact_standalone_activations);
+    let stack_policy = std::rc::Rc::clone(&runtime.stack_policy);
+    let _host = stack_policy.enter_host();
+    let _frames_reset = stack_policy.scoped_js_frames();
+    {
+        let realm = activation.realm();
+        stack_policy.check_call_entry_in_realm(realm)?;
+        stack_policy.try_push_js_frame(realm)?;
+    }
     let poison = runtime.binding_debug.poisoning_activations() || runtime.binding_debug.poisoning();
     let mut storage = runtime.frame_stacks.take(poison);
-    storage.push(
+    if let Err(error) = storage.push(
         Value::Undefined,
         receiver,
         target,
@@ -567,7 +587,15 @@ fn run_root(
         arguments.len(),
         0,
         0,
-    )?;
+    ) {
+        let realm = activation.realm();
+        runtime.frame_stacks.put(storage);
+        return Err(if error.message.starts_with("RangeError:") {
+            stack_policy.stack_overflow_error_in_realm(realm)
+        } else {
+            error
+        });
+    }
     for (index, &slot) in parameter_slots.iter().enumerate() {
         if slot < entry.program.register_count
             && let Some(value) = arguments.get(index)
@@ -752,7 +780,14 @@ fn run_frames(
                                 other => !crate::is_truthy(other),
                             };
                             if falsy {
-                                pc = target as usize;
+                                let next_pc = target as usize;
+                                if next_pc < pc
+                                    && let Err(error) =
+                                        activation.env.runtime.stack_policy.poll_interrupt()
+                                {
+                                    break Err(error);
+                                }
+                                pc = next_pc;
                             }
                         }
                         WideOp::JumpIfTruthy { cond, target } => {
@@ -761,10 +796,26 @@ fn run_frames(
                                 other => crate::is_truthy(other),
                             };
                             if truthy {
-                                pc = target as usize;
+                                let next_pc = target as usize;
+                                if next_pc < pc
+                                    && let Err(error) =
+                                        activation.env.runtime.stack_policy.poll_interrupt()
+                                {
+                                    break Err(error);
+                                }
+                                pc = next_pc;
                             }
                         }
-                        WideOp::Jump { target } => pc = target as usize,
+                        WideOp::Jump { target } => {
+                            let next_pc = target as usize;
+                            if next_pc < pc
+                                && let Err(error) =
+                                    activation.env.runtime.stack_policy.poll_interrupt()
+                            {
+                                break Err(error);
+                            }
+                            pc = next_pc;
+                        }
                         WideOp::CheckCoercible { src } => {
                             if matches!(window[src as usize], Value::Undefined | Value::Null) {
                                 break Err(not_coercible());
@@ -793,7 +844,14 @@ fn run_frames(
                                 },
                             };
                             if !holds {
-                                pc = target as usize;
+                                let next_pc = target as usize;
+                                if next_pc < pc
+                                    && let Err(error) =
+                                        activation.env.runtime.stack_policy.poll_interrupt()
+                                {
+                                    break Err(error);
+                                }
+                                pc = next_pc;
                             }
                         }
                         WideOp::Unary { .. } => {
@@ -918,7 +976,8 @@ fn run_frames(
                             }
                         }
                         WideOp::Exit { ip, depth } => {
-                            if program.probed_header(pc).is_none()
+                            if !activation.env.runtime.stack_policy.has_interrupt()
+                                && program.probed_header(pc).is_none()
                                 && let Some(index) = program.probed_backedge(ip)
                                 && program.backedge_is_native(index)
                             {
@@ -941,6 +1000,8 @@ fn run_frames(
                         resume_pc: ip,
                         ..
                     }) => {
+                        let frames_before_exit = activation.env.runtime.stack_policy.js_frames();
+                        activation.env.runtime.stack_policy.pop_js_frame();
                         match exit_to_interpreter(
                             current_callee,
                             root_bytecode,
@@ -952,10 +1013,25 @@ fn run_frames(
                             activation.env,
                         ) {
                             ExitOutcome::Continue { pc: next } => {
+                                activation
+                                    .env
+                                    .runtime
+                                    .stack_policy
+                                    .set_js_frames(frames_before_exit);
                                 pc = next;
                                 continue;
                             }
-                            ExitOutcome::Finished(Ok(value)) => Action::Return(value),
+                            ExitOutcome::Finished(Ok(value)) => {
+                                if activation.env.runtime.stack_policy.is_interrupted() {
+                                    return Err(RuntimeError::interrupted());
+                                }
+                                activation
+                                    .env
+                                    .runtime
+                                    .stack_policy
+                                    .set_js_frames(frames_before_exit);
+                                Action::Return(value)
+                            }
                             ExitOutcome::Finished(Err(error)) => {
                                 return Err(crate::error::capture_error_origin(
                                     error,
@@ -1013,6 +1089,9 @@ fn run_frames(
                         let args = &window[index + 1..index + 1 + argc as usize];
                         match construct_from_activation(activation.env, callee, args) {
                             Ok(value) => {
+                                if activation.env.runtime.stack_policy.is_interrupted() {
+                                    return Err(RuntimeError::interrupted());
+                                }
                                 execute::store(&mut window[dst as usize], value);
                                 pc = resume_pc;
                             }
@@ -1050,7 +1129,11 @@ fn run_frames(
                         let args = &window[index + 1..index + 1 + argc as usize];
                         if let Some(inline) = inline_callee(&callee) {
                             if inline.numeric
-                                && let Some(value) = try_numeric_call(&callee, args)
+                                && let Some(value) = try_numeric_call(
+                                    &callee,
+                                    args,
+                                    &activation.env.runtime.stack_policy,
+                                )
                             {
                                 crate::diagnostics::count!(ordinary_call_attempts);
                                 if let Some(value) = receiver {
@@ -1080,6 +1163,9 @@ fn run_frames(
                             args,
                         ) {
                             Ok(value) => {
+                                if activation.env.runtime.stack_policy.is_interrupted() {
+                                    return Err(RuntimeError::interrupted());
+                                }
                                 execute::store(&mut window[dst as usize], value);
                                 pc = resume_pc;
                             }
@@ -1096,6 +1182,7 @@ fn run_frames(
         };
         match boundary {
             Boundary::Return(value) => {
+                runtime.stack_policy.pop_js_frame();
                 let dst = storage.pop();
                 let Some(caller) = storage.frames.last() else {
                     return Ok(value);
@@ -1308,14 +1395,6 @@ fn missing_program() -> RuntimeError {
     }
 }
 
-#[cold]
-fn call_stack_exhausted() -> RuntimeError {
-    RuntimeError {
-        thrown: None,
-        message: "RangeError: Maximum call stack size exceeded".to_owned(),
-    }
-}
-
 /// Runs `bytecode` on the wide tier without building a `Vm`, or returns
 /// `None` having consumed nothing. Guards precede receiver consumption and
 /// observable work; the actual prepared callee is borrowed in place.
@@ -1452,6 +1531,9 @@ pub(super) fn run_typed_loop_here(
     backedge: usize,
     base_depth: usize,
 ) -> LoopHere {
+    if env.runtime.stack_policy.has_interrupt() {
+        return LoopHere::Declined;
+    }
     let plans = crate::bytecode::vm_loop_dispatch::LoopPlanView::for_bytecode(bytecode);
     // The interpreter consults the other accelerators before the typed tier,
     // at this edge and at the edges of loops inside this one; a region any
@@ -1595,29 +1677,41 @@ fn enter_boundary(
     runtime: &mut crate::context::RuntimeServices,
     root_bytecode: &Bytecode,
 ) -> Result<(), RuntimeError> {
+    let Value::Function(callee_fn) = &callee else {
+        unreachable!("admitted callee");
+    };
+    let callee_realm = callee_fn.creation_realm();
+    runtime.stack_policy.try_push_js_frame(callee_realm)?;
     let receiver = if flags & CONSTRUCT != 0 {
         receiver
     } else {
-        let Value::Function(function) = &callee else {
-            unreachable!("admitted callee");
-        };
         crate::bytecode::frame_bank::receiver(
-            function,
+            callee_fn,
             Some(receiver),
             inline.requires_this,
             runtime,
         )
     };
     storage.frames.last_mut().expect("caller header").pc = resume_pc as u32;
-    storage.push(
-        Value::Undefined,
-        receiver,
-        target,
-        inline.register_count,
-        argc,
-        dst,
-        flags,
-    )?;
+    storage
+        .push(
+            Value::Undefined,
+            receiver,
+            target,
+            inline.register_count,
+            argc,
+            dst,
+            flags,
+        )
+        .map_err(|error| {
+            if error.message.starts_with("RangeError:") {
+                runtime
+                    .stack_policy
+                    .stack_overflow_error_in_realm(callee_realm)
+            } else {
+                error
+            }
+        })?;
     storage.move_arguments(&callee, arguments, argc);
     if inline.has_lexical_slots {
         let bytecode = running_bytecode(&callee, root_bytecode);

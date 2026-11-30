@@ -14,9 +14,21 @@ use std::{
 };
 
 use qjs_runtime::{
-    EvalError, ModuleResolveError, ModuleResolver, Runtime, Value, ValueKind,
+    EvalError, ModuleResolveError, ModuleResolver, Runtime, RuntimeOptions, Value, ValueKind,
     module_specifier_code_units, module_specifier_to_utf8_lossy,
 };
+
+const CLI_THREAD_STACK_BYTES: usize = 16 * 1024 * 1024;
+
+const CLI_RUNTIME_OPTIONS: RuntimeOptions = RuntimeOptions {
+    native_stack_bytes: 12 * 1024 * 1024,
+    emergency_stack_bytes: 512 * 1024,
+    max_js_frames: 200_000,
+};
+
+fn cli_runtime() -> Result<Runtime, CliError> {
+    Runtime::with_options(CLI_RUNTIME_OPTIONS).map_err(|message| CliError { message })
+}
 
 fn usage(command: &str) -> String {
     format!(
@@ -51,7 +63,20 @@ Options:
 }
 
 fn main() -> ExitCode {
-    let result = run();
+    let result = std::thread::Builder::new()
+        .name("qjs-main".into())
+        .stack_size(CLI_THREAD_STACK_BYTES)
+        .spawn(run)
+        .map_err(|error| CliError {
+            message: format!("failed to spawn qjs-main thread: {error}"),
+        })
+        .and_then(|handle| {
+            handle.join().unwrap_or_else(|_| {
+                Err(CliError {
+                    message: "qjs-main thread panicked".to_owned(),
+                })
+            })
+        });
     allocator::report_counters();
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -239,7 +264,7 @@ fn eval_script(
         );
     }
     let _ = (options.agent_mode, options.agent_cannot_block);
-    let runtime = Runtime::new();
+    let runtime = Runtime::with_options(CLI_RUNTIME_OPTIONS).map_err(EvalError::runtime_message)?;
     let realm = runtime.main_realm();
     if options.test262_host {
         realm.install_test262_host();
@@ -267,7 +292,7 @@ fn run_repl_with_io<R: BufRead, W: Write>(
         .map(|dir| dir.join("<repl>").to_string_lossy().into_owned())
         .unwrap_or_else(|_| "<repl>".to_owned());
     let script_args = ["<repl>".to_owned()];
-    let runtime = Runtime::new();
+    let runtime = cli_runtime()?;
     let realm = runtime.main_realm();
     if options.test262_host {
         realm.install_test262_host();
@@ -338,7 +363,7 @@ fn run_module(
     let root_key = fs::canonicalize(file)
         .map(|path| path.to_string_lossy().into_owned())
         .unwrap_or_else(|_| file.to_owned());
-    let runtime = Runtime::new();
+    let runtime = cli_runtime()?;
     let realm = runtime.main_realm();
     if options.test262_host {
         realm.install_test262_host();
@@ -668,5 +693,25 @@ mod tests {
             .expect("repl should evaluate later input with earlier declarations");
 
         assert_eq!(String::from_utf8(output).unwrap(), "undefined\n42\n");
+    }
+
+    #[test]
+    fn cli_16mib_thread_catches_native_callback_stack_overflow() {
+        std::thread::Builder::new()
+            .name("qjs-main".into())
+            .stack_size(super::CLI_THREAD_STACK_BYTES)
+            .spawn(|| {
+                let value = eval_script(
+                    "let caught = false; var fn = function () { [1].forEach(fn); }; try { fn(); } catch (e) { caught = e instanceof RangeError; } caught;",
+                    &["-e".to_owned()],
+                    "<eval>",
+                    HostOptions::default(),
+                )
+                .expect("CLI recursion should catch RangeError cleanly");
+                assert_eq!(value, Value::Boolean(true));
+            })
+            .expect("spawn 16 MiB qjs-main thread")
+            .join()
+            .expect("join 16 MiB qjs-main thread");
     }
 }

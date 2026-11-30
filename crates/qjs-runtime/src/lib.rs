@@ -42,6 +42,7 @@ mod proxy;
 mod reflect;
 mod regexp;
 mod set;
+mod stack_policy;
 mod string;
 mod symbol;
 mod test262_host;
@@ -58,6 +59,7 @@ pub use module::{
     MapResolver, ModuleResolveError, ModuleResolver, ResolvedModule, eval_module,
     eval_module_with_prelude, module_specifier_code_units, module_specifier_to_utf8_lossy,
 };
+pub use stack_policy::RuntimeOptions;
 
 use builtins::initialize_builtins;
 pub(crate) use conversion::{
@@ -115,6 +117,20 @@ impl RuntimeError {
     #[must_use]
     pub fn thrown_value(&self) -> Option<&Value> {
         self.thrown.as_deref()
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn interrupted() -> Self {
+        Self {
+            thrown: None,
+            message: stack_policy::INTERRUPTED_ERROR_MESSAGE.to_owned(),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn is_interrupted(&self) -> bool {
+        self.thrown.is_none() && self.message == stack_policy::INTERRUPTED_ERROR_MESSAGE
     }
 }
 
@@ -230,6 +246,7 @@ fn extract_runtime_error_name(error: &RuntimeError) -> Option<String> {
     for name in [
         "AggregateError",
         "SuppressedError",
+        "InternalError",
         "RangeError",
         "ReferenceError",
         "SyntaxError",

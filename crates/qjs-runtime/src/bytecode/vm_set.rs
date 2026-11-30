@@ -465,6 +465,7 @@ fn apply_set_step(
             .expect("accessor properties have accessor state");
         return match setter {
             Some(setter) => {
+                env.check_call_entry()?;
                 call_function(setter, receiver, vec![value], env, false)?;
                 Ok(SetStep::Done(true))
             }

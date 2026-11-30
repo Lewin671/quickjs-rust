@@ -69,12 +69,15 @@ fn validate_regexp_flags(flags: &str) -> Result<(), RuntimeError> {
     Ok(())
 }
 
+const MAX_REGEXP_DEPTH: usize = 512;
+
 fn validate_regexp_pattern(
     source: &str,
     unicode: bool,
     unicode_sets: bool,
 ) -> Result<(), RuntimeError> {
     let pattern: Vec<_> = source.chars().collect();
+    validate_nesting_depth(&pattern)?;
     let capture_count = regexp_capture_count(&pattern);
     validate_named_group_definitions(&pattern)?;
     validate_named_group_references(&pattern, unicode)?;
@@ -85,7 +88,42 @@ fn validate_regexp_pattern(
         unicode,
         unicode_sets,
         capture_count,
+        0,
     )
+}
+
+fn validate_nesting_depth(pattern: &[char]) -> Result<(), RuntimeError> {
+    let mut index = 0;
+    let mut in_class = false;
+    let mut group_depth = 0usize;
+    while index < pattern.len() {
+        match pattern[index] {
+            '\\' => index += 2,
+            '[' if !in_class => {
+                in_class = true;
+                index += 1;
+            }
+            ']' if in_class => {
+                in_class = false;
+                index += 1;
+            }
+            '(' if !in_class => {
+                group_depth += 1;
+                if group_depth > MAX_REGEXP_DEPTH {
+                    return Err(regexp_syntax_error(
+                        "regular expression group nesting depth exceeded",
+                    ));
+                }
+                index += 1;
+            }
+            ')' if !in_class => {
+                group_depth = group_depth.saturating_sub(1);
+                index += 1;
+            }
+            _ => index += 1,
+        }
+    }
+    Ok(())
 }
 
 fn validate_pattern_range(
@@ -95,7 +133,13 @@ fn validate_pattern_range(
     unicode: bool,
     unicode_sets: bool,
     capture_count: usize,
+    depth: usize,
 ) -> Result<(), RuntimeError> {
+    if depth > MAX_REGEXP_DEPTH {
+        return Err(regexp_syntax_error(
+            "regular expression group nesting depth exceeded",
+        ));
+    }
     let mut index = start;
     let mut has_atom = false;
     while index < end {
@@ -165,6 +209,7 @@ fn validate_pattern_range(
                     unicode,
                     unicode_sets,
                     capture_count,
+                    depth + 1,
                 )?;
                 // Lookbehind assertions are not `QuantifiableAssertion`s, so a
                 // quantifier immediately after `(?<=...)` / `(?<!...)` is a

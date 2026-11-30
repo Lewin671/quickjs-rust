@@ -10,6 +10,10 @@ use crate::{ParseError, Parser};
 
 impl Parser {
     pub(crate) fn assignment(&mut self) -> Result<Expr, ParseError> {
+        self.with_depth(Self::assignment_inner)
+    }
+
+    fn assignment_inner(&mut self) -> Result<Expr, ParseError> {
         if self.in_generator && self.at_yield_keyword() {
             return self.yield_expression();
         }
@@ -221,6 +225,15 @@ impl Parser {
         params: FunctionParams,
         is_async: bool,
     ) -> Result<Expr, ParseError> {
+        self.with_depth(|parser| parser.finish_arrow_function_inner(start, params, is_async))
+    }
+
+    fn finish_arrow_function_inner(
+        &mut self,
+        start: usize,
+        params: FunctionParams,
+        is_async: bool,
+    ) -> Result<Expr, ParseError> {
         let body_start = self
             .peek()
             .expect("parser should always have eof token")
@@ -331,9 +344,13 @@ impl Parser {
         if !self.at(&TokenKind::RightParen) {
             loop {
                 if self.match_kind(&TokenKind::DotDotDot) {
-                    let Ok(pattern) = self.binding_pattern() else {
-                        self.cursor = start_cursor;
-                        return Ok(None);
+                    let pattern = match self.binding_pattern() {
+                        Ok(pattern) => pattern,
+                        Err(err) if self.depth_exceeded => return Err(err),
+                        Err(_) => {
+                            self.cursor = start_cursor;
+                            return Ok(None);
+                        }
                     };
                     if self.at(&TokenKind::Equal) {
                         self.cursor = start_cursor;
@@ -342,9 +359,13 @@ impl Parser {
                     rest = Some(pattern);
                     break;
                 }
-                let Ok(element) = self.binding_element() else {
-                    self.cursor = start_cursor;
-                    return Ok(None);
+                let element = match self.binding_element() {
+                    Ok(element) => element,
+                    Err(err) if self.depth_exceeded => return Err(err),
+                    Err(_) => {
+                        self.cursor = start_cursor;
+                        return Ok(None);
+                    }
                 };
                 positional.push(element);
                 if !self.match_kind(&TokenKind::Comma) {

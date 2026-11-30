@@ -109,11 +109,15 @@ fn drain_promise_jobs_with_mode(
     mode: DrainMode,
 ) -> Result<(), RuntimeError> {
     loop {
+        if env.runtime.stack_policy.is_interrupted() {
+            return Err(RuntimeError::interrupted());
+        }
         let pending = env.runtime.group.take_promise_jobs();
         if pending.is_empty() {
             return Ok(());
         }
         for (index, job) in pending.iter().cloned().enumerate() {
+            env.runtime.stack_policy.poll_interrupt()?;
             match job {
                 PromiseJob::DynamicImport {
                     resolve,

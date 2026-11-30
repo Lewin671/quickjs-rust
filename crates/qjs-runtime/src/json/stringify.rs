@@ -143,6 +143,7 @@ fn serialize_json_value_into(
             | Value::Set(_)
             | Value::BigInt(_)
     ) {
+        env.check_call_entry()?;
         let to_json = property_value(value.clone(), "toJSON", env)?;
         if is_callable(&to_json) {
             value = call_function(
@@ -155,6 +156,7 @@ fn serialize_json_value_into(
         }
     }
     if let Some(replacer) = &ctx.replacer_fn {
+        env.check_call_entry()?;
         value = call_function(
             replacer.clone(),
             holder,
@@ -228,7 +230,7 @@ fn serialize_json_array_into(
     env: &mut crate::context::Context<'_>,
     output: &mut String,
 ) -> Result<(), RuntimeError> {
-    push_stack(value.clone(), ctx)?;
+    push_stack(value.clone(), ctx, env)?;
     let old_indent = ctx.indent.clone();
     crate::string::push_js_str(&mut ctx.indent, &ctx.gap);
     let length = crate::to_length_with_env(property_value(value.clone(), "length", env)?, env)?;
@@ -280,7 +282,7 @@ fn serialize_json_object_into(
     env: &mut crate::context::Context<'_>,
     output: &mut String,
 ) -> Result<(), RuntimeError> {
-    push_stack(value.clone(), ctx)?;
+    push_stack(value.clone(), ctx, env)?;
     let keys = if let Some(property_list) = &ctx.property_list {
         property_list.clone()
     } else {
@@ -374,13 +376,24 @@ fn own_property_descriptor(
     }
 }
 
-fn push_stack(value: Value, ctx: &mut StringifyContext) -> Result<(), RuntimeError> {
+fn push_stack(
+    value: Value,
+    ctx: &mut StringifyContext,
+    env: &crate::context::Context<'_>,
+) -> Result<(), RuntimeError> {
     if ctx.stack.iter().any(|seen| same_json_object(seen, &value)) {
         return Err(RuntimeError {
             thrown: None,
             message: "TypeError: cyclic object value".to_owned(),
         });
     }
+    if ctx.stack.len() >= super::parser::MAX_JSON_DEPTH {
+        return Err(env
+            .runtime
+            .stack_policy
+            .stack_overflow_error(env.creation_context_ref()));
+    }
+    env.check_call_entry()?;
     ctx.stack.push(value);
     Ok(())
 }

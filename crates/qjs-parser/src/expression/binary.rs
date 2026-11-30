@@ -152,7 +152,7 @@ impl Parser {
             }
         }
 
-        let right = self.exponentiation()?;
+        let right = self.with_depth(Self::exponentiation)?;
         let span = Span::new(left.span().start, right.span().end);
         Ok(Expr::Binary {
             left: Box::new(left),

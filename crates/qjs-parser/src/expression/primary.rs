@@ -21,7 +21,9 @@ impl Parser {
         if self.at_async_function_keyword() {
             let async_token = self.advance();
             self.expect(&TokenKind::Function)?;
-            return self.function_expression_with_async(async_token.span.start, true);
+            return self.with_depth(|parser| {
+                parser.function_expression_with_async(async_token.span.start, true)
+            });
         }
         // `import(...)` dynamic import and `import.meta` meta-property. `import`
         // is a contextual keyword (lexed as an identifier); a following `(` or
@@ -107,7 +109,9 @@ impl Parser {
                     span: token.span,
                 }))
             }
-            TokenKind::TemplateHead(segment) => self.template_literal(segment, token.span.start),
+            TokenKind::TemplateHead(segment) => {
+                self.with_depth(|parser| parser.template_literal(segment, token.span.start))
+            }
             TokenKind::True => Ok(Expr::Literal(Literal::Boolean {
                 value: true,
                 span: token.span,
@@ -119,19 +123,25 @@ impl Parser {
             TokenKind::Null => Ok(Expr::Literal(Literal::Null { span: token.span })),
             TokenKind::This => Ok(Expr::This { span: token.span }),
             TokenKind::Super => self.super_expression(token.span),
-            TokenKind::Function => self.function_expression(token.span.start),
-            TokenKind::Class => self.class_expression(token.span.start),
+            TokenKind::Function => {
+                self.with_depth(|parser| parser.function_expression(token.span.start))
+            }
+            TokenKind::Class => self.with_depth(|parser| parser.class_expression(token.span.start)),
             TokenKind::RegularExpression { pattern, flags } => {
                 Ok(regexp_constructor_expr(token.span, pattern, flags))
             }
             TokenKind::Slash => self.regexp_literal(token.span.start),
-            TokenKind::LeftBracket => self.array_literal(token.span.start),
-            TokenKind::LeftBrace => self.object_literal(token.span.start),
-            TokenKind::LeftParen => {
-                let expr = self.expression()?;
-                self.expect(&TokenKind::RightParen)?;
-                Ok(expr)
+            TokenKind::LeftBracket => {
+                self.with_depth(|parser| parser.array_literal(token.span.start))
             }
+            TokenKind::LeftBrace => {
+                self.with_depth(|parser| parser.object_literal(token.span.start))
+            }
+            TokenKind::LeftParen => self.with_depth(|parser| {
+                let expr = parser.expression()?;
+                parser.expect(&TokenKind::RightParen)?;
+                Ok(expr)
+            }),
             _ => Err(ParseError {
                 message: "expected expression".to_owned(),
                 span: token.span,
