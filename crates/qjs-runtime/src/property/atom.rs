@@ -199,6 +199,7 @@ struct DomainState {
     /// loses a binding (`binding::VarHolder`); scope proofs cache it.
     holder_epoch: Cell<u64>,
     runtime_group: RefCell<Weak<crate::context::GroupState>>,
+    gc: crate::gc::GcWeakLists,
     well_known_symbols: RefCell<Vec<crate::value::ObjectWeakRef>>,
     symbol_registry: RefCell<Option<crate::value::ObjectWeakRef>>,
     ic_policy: IcPolicy,
@@ -251,6 +252,7 @@ impl AtomDomain {
             next_variable: Cell::new(1),
             holder_epoch: Cell::new(0),
             runtime_group: RefCell::new(Weak::new()),
+            gc: crate::gc::GcWeakLists::default(),
             well_known_symbols: RefCell::new(Vec::new()),
             symbol_registry: RefCell::new(None),
             ic_policy: IcPolicy {
@@ -271,6 +273,15 @@ impl AtomDomain {
                 limit,
             }),
         }))
+    }
+
+    #[inline]
+    pub(crate) fn gc(&self) -> &crate::gc::GcWeakLists {
+        &self.0.gc
+    }
+
+    pub(crate) fn sweep_unused_retained_layouts(&self) {
+        crate::value::layout::PropertyOwner::sweep_unused_retained_layouts(self);
     }
 
     /// Interns the key `text` (stored runtime form), returning the domain's

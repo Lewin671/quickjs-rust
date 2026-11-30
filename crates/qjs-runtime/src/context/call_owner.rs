@@ -103,6 +103,27 @@ impl CallOwner {
     pub(crate) fn active_constructor(&self) -> Option<&Value> {
         self.class.as_ref()?.active_constructor.as_ref()
     }
+
+    pub(crate) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
+        match &self.this {
+            ThisBinding::Initialized(value) => visitor.visit_value(value),
+            ThisBinding::Derived(cell) => visitor.visit_binding_cell(cell),
+        }
+        if let Some(target) = &self.new_target {
+            visitor.visit_value(target);
+        }
+        if let Some(class) = &self.class {
+            if let Some(home) = &class.home {
+                visitor.visit_value(home);
+            }
+            if let Some(super_ctor) = &class.super_constructor {
+                visitor.visit_value(super_ctor);
+            }
+            if let Some(active_ctor) = &class.active_constructor {
+                visitor.visit_value(active_ctor);
+            }
+        }
+    }
 }
 
 #[derive(Debug, Default)]

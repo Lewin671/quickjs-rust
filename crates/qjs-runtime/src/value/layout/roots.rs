@@ -4,6 +4,26 @@ use super::*;
 use crate::Prototype;
 
 impl PropertyOwner {
+    pub(crate) fn sweep_unused_retained_layouts(domain: &AtomDomain) {
+        let Some(owner) = domain.shape_owner().borrow().upgrade() else {
+            return;
+        };
+        let mut retained = owner.retained.borrow_mut();
+        loop {
+            let before = retained.nodes.len();
+            retained.nodes.retain(|layout| Rc::strong_count(layout) > 1);
+            let removed = before - retained.nodes.len();
+            if removed == 0 {
+                break;
+            }
+            #[cfg(feature = "perf-counters")]
+            crate::diagnostics::update(|c| {
+                c.property_cached_shape_nodes =
+                    c.property_cached_shape_nodes.saturating_sub(removed as u64);
+            });
+        }
+    }
+
     fn sweep_dead_roots_if_due(&self) {
         let left = self.0.roots_until_sweep.get();
         if left > 0 {

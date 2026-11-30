@@ -162,11 +162,11 @@ pub(super) fn test262_create_realm(
 }
 
 pub(super) fn test262_gc(
-    _env: &mut crate::context::Context<'_>,
+    env: &mut crate::context::Context<'_>,
     _info: CallInfo<'_>,
     _argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
-    crate::test262_host::native_gc()
+    crate::test262_host::native_gc(env)
 }
 
 pub(super) fn print(

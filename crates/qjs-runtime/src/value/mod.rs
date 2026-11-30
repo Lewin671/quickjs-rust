@@ -25,6 +25,7 @@ mod object;
 mod property;
 mod set;
 pub(crate) mod teardown;
+mod weak_target;
 
 pub use access::ValueKind;
 pub use array::ArrayRef;
@@ -33,6 +34,7 @@ pub(crate) use collection_key::CollectionKey;
 pub use js_string::JsString;
 pub(crate) use js_string::WeakJsString;
 pub use map::MapRef;
+pub(crate) use map::MapWeakRef;
 pub use object::ObjectRef;
 pub(crate) use object::Prototype;
 pub(crate) use object::{
@@ -44,8 +46,10 @@ pub(crate) use object::{
     WrapForValidIteratorSlots,
 };
 pub(crate) use object::{ObjectLiteralShape, OrderedDataPropertyBuilder};
-pub(crate) use property::{Property, WeakAccessorState};
+pub(crate) use property::{AccessorState, Property, WeakAccessorState};
 pub use set::SetRef;
+pub(crate) use set::SetWeakRef;
+pub(crate) use weak_target::WeakTarget;
 
 use crate::{Function, proxy::ProxyRef, string};
 

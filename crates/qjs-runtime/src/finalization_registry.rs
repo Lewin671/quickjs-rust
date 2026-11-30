@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
 use crate::{
-    Function, NativeFunction, ObjectRef, Property, RuntimeError, Value, symbol,
-    value::FinalizationRegistryCell,
+    Function, NativeFunction, ObjectRef, Property, RuntimeError, Value, call_function, symbol,
+    value::{FinalizationRegistryCell, ObjectWeakRef, WeakTarget, teardown},
 };
 
 pub(crate) fn install_finalization_registry(
@@ -78,6 +78,10 @@ pub(crate) fn native_finalization_registry(
     );
     object.set_to_string_tag("FinalizationRegistry");
     object.init_finalization_registry(cleanup_callback);
+    env.realm()
+        .atoms()
+        .gc()
+        .register_finalization_registry(&object);
     Ok(Value::Object(object))
 }
 
@@ -104,16 +108,21 @@ pub(crate) fn native_finalization_registry_prototype_register(
     }
 
     let unregister_token = argument_values.get(2).cloned().unwrap_or(Value::Undefined);
-    if !matches!(unregister_token, Value::Undefined) && !can_be_held_weakly(&unregister_token, env)
-    {
+    let weak_token = if matches!(unregister_token, Value::Undefined) {
+        None
+    } else if can_be_held_weakly(&unregister_token, env) {
+        WeakTarget::from_value(&unregister_token)
+    } else {
         return Err(RuntimeError {
             thrown: None,
             message: "TypeError: FinalizationRegistry unregister token cannot be held weakly"
                 .to_owned(),
         });
-    }
+    };
 
-    finalization_registry_register(object, target, holdings, unregister_token)?;
+    let weak_target =
+        WeakTarget::from_value(&target).expect("CanBeHeldWeakly guarantees WeakTarget");
+    finalization_registry_register(&object, weak_target, holdings, weak_token)?;
     Ok(Value::Undefined)
 }
 
@@ -132,9 +141,60 @@ pub(crate) fn native_finalization_registry_prototype_unregister(
         });
     }
     Ok(Value::Boolean(finalization_registry_unregister(
-        object,
+        &object,
         &unregister_token,
     )?))
+}
+
+/// ECMA-262 9.9.4.1 `CleanupFinalizationRegistry ( finalizationRegistry )`.
+pub(crate) fn run_finalization_cleanup_job(
+    registry: ObjectWeakRef,
+    env: &mut crate::context::Context<'_>,
+) -> Result<(), RuntimeError> {
+    let Some(fr) = registry.upgrade() else {
+        return Ok(());
+    };
+    fr.with_finalization_registry_mut(|slots| {
+        slots.cleanup_queued = false;
+    });
+    loop {
+        let next_cleanup = fr.with_finalization_registry_mut(|slots| {
+            let pos = slots.cells.iter().position(|cell| cell.target.is_none())?;
+            let cell = slots.cells.remove(pos);
+            Some((slots.cleanup_callback.clone(), cell.holdings))
+        });
+        let Some((callback, holdings)) = next_cleanup.flatten() else {
+            break;
+        };
+        let result = call_function(
+            Value::Function(callback),
+            Value::Undefined,
+            vec![holdings],
+            env,
+            false,
+        );
+        if let Err(err) = result {
+            let needs_requeue = fr
+                .with_finalization_registry_mut(|slots| {
+                    if slots.cells.iter().any(|c| c.target.is_none()) && !slots.cleanup_queued {
+                        slots.cleanup_queued = true;
+                        true
+                    } else {
+                        false
+                    }
+                })
+                .unwrap_or(false);
+            if needs_requeue {
+                env.runtime.group.push_promise_job(
+                    crate::promise::PromiseJob::FinalizationCleanup {
+                        registry: fr.downgrade(),
+                    },
+                );
+            }
+            return Err(err);
+        }
+    }
+    Ok(())
 }
 
 fn finalization_registry_object(value: &Value) -> Result<ObjectRef, RuntimeError> {
@@ -149,15 +209,15 @@ fn finalization_registry_object(value: &Value) -> Result<ObjectRef, RuntimeError
 }
 
 fn finalization_registry_register(
-    object: ObjectRef,
-    target: Value,
+    object: &ObjectRef,
+    target: WeakTarget,
     holdings: Value,
-    unregister_token: Value,
+    unregister_token: Option<WeakTarget>,
 ) -> Result<(), RuntimeError> {
     object
         .with_finalization_registry_mut(|slots| {
             slots.cells.push(FinalizationRegistryCell {
-                target,
+                target: Some(target),
                 holdings,
                 unregister_token,
             });
@@ -169,21 +229,36 @@ fn finalization_registry_register(
 }
 
 fn finalization_registry_unregister(
-    object: ObjectRef,
+    object: &ObjectRef,
     unregister_token: &Value,
 ) -> Result<bool, RuntimeError> {
-    object
+    let mut pending = Vec::new();
+    let removed = object
         .with_finalization_registry_mut(|slots| {
-            let original_len = slots.cells.len();
-            slots
-                .cells
-                .retain(|cell| !cell.unregister_token.same_value(unregister_token));
-            slots.cells.len() != original_len
+            let mut any_removed = false;
+            slots.cells.retain_mut(|cell| {
+                if cell
+                    .unregister_token
+                    .as_ref()
+                    .is_some_and(|token| token.matches_value(unregister_token))
+                {
+                    teardown::defer_if_last(&mut cell.holdings, &mut pending);
+                    any_removed = true;
+                    false
+                } else {
+                    true
+                }
+            });
+            any_removed
         })
         .ok_or_else(|| RuntimeError {
             thrown: None,
             message: "FinalizationRegistry is missing internal state".to_owned(),
-        })
+        })?;
+    if !pending.is_empty() {
+        teardown::release(pending);
+    }
+    Ok(removed)
 }
 
 pub(crate) fn can_be_held_weakly(value: &Value, env: &crate::context::Context<'_>) -> bool {

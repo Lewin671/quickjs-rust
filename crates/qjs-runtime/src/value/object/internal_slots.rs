@@ -12,7 +12,10 @@ use std::{
 
 use num_bigint::BigInt;
 
-use crate::{Function, JsString, MapRef, SetRef, value::teardown};
+use crate::{
+    Function, JsString, MapRef, SetRef,
+    value::{WeakTarget, teardown},
+};
 
 use super::{ObjectRef, Value, cold::ColdPayload};
 
@@ -37,15 +40,15 @@ pub(crate) struct DataViewSlots {
 }
 
 pub(crate) struct FinalizationRegistryCell {
-    pub(crate) target: Value,
+    pub(crate) target: Option<WeakTarget>,
     pub(crate) holdings: Value,
-    pub(crate) unregister_token: Value,
+    pub(crate) unregister_token: Option<WeakTarget>,
 }
 
 pub(crate) struct FinalizationRegistrySlots {
-    #[allow(dead_code)]
     pub(crate) cleanup_callback: Function,
     pub(crate) cells: Vec<FinalizationRegistryCell>,
+    pub(crate) cleanup_queued: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -215,6 +218,136 @@ pub(crate) struct IteratorHelperSlots {
     pub(crate) state: RefCell<IteratorHelperState>,
 }
 
+impl IteratorHelperSlots {
+    pub(crate) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
+        let Ok(state) = self.state.try_borrow() else {
+            return;
+        };
+        match &*state {
+            IteratorHelperState::Map {
+                underlying,
+                next,
+                callback,
+                ..
+            }
+            | IteratorHelperState::Filter {
+                underlying,
+                next,
+                callback,
+                ..
+            } => {
+                visitor.visit_value(underlying);
+                visitor.visit_value(next);
+                visitor.visit_value(callback);
+            }
+            IteratorHelperState::Take {
+                underlying, next, ..
+            }
+            | IteratorHelperState::Drop {
+                underlying, next, ..
+            } => {
+                visitor.visit_value(underlying);
+                visitor.visit_value(next);
+            }
+            IteratorHelperState::FlatMap {
+                underlying,
+                next,
+                callback,
+                inner,
+                ..
+            } => {
+                visitor.visit_value(underlying);
+                visitor.visit_value(next);
+                visitor.visit_value(callback);
+                if let Some((inner_iter, inner_next)) = inner {
+                    visitor.visit_value(inner_iter);
+                    visitor.visit_value(inner_next);
+                }
+            }
+            IteratorHelperState::Concat { items, active, .. } => {
+                for (item, method) in items {
+                    visitor.visit_value(item);
+                    visitor.visit_value(method);
+                }
+                if let Some((iter, next)) = active {
+                    visitor.visit_value(iter);
+                    visitor.visit_value(next);
+                }
+            }
+            IteratorHelperState::Zip(zip) => zip.visit_gc_edges(visitor),
+        }
+    }
+
+    pub(crate) fn clear_cycle_edges(&self, pending: &mut Vec<Value>) {
+        let Ok(mut state) = self.state.try_borrow_mut() else {
+            return;
+        };
+        Self::defer_state_children(&mut state, pending);
+        *state = IteratorHelperState::Concat {
+            items: Vec::new(),
+            index: 0,
+            active: None,
+        };
+        self.done.set(true);
+    }
+
+    fn defer_state_children(state: &mut IteratorHelperState, pending: &mut Vec<Value>) {
+        match state {
+            IteratorHelperState::Map {
+                underlying,
+                next,
+                callback,
+                ..
+            }
+            | IteratorHelperState::Filter {
+                underlying,
+                next,
+                callback,
+                ..
+            } => {
+                teardown::defer_if_last(underlying, pending);
+                teardown::defer_if_last(next, pending);
+                teardown::defer_if_last(callback, pending);
+            }
+            IteratorHelperState::Take {
+                underlying, next, ..
+            }
+            | IteratorHelperState::Drop {
+                underlying, next, ..
+            } => {
+                teardown::defer_if_last(underlying, pending);
+                teardown::defer_if_last(next, pending);
+            }
+            IteratorHelperState::FlatMap {
+                underlying,
+                next,
+                callback,
+                inner,
+                ..
+            } => {
+                teardown::defer_if_last(underlying, pending);
+                teardown::defer_if_last(next, pending);
+                teardown::defer_if_last(callback, pending);
+                if let Some((inner_iter, inner_next)) = inner {
+                    teardown::defer_if_last(inner_iter, pending);
+                    teardown::defer_if_last(inner_next, pending);
+                }
+            }
+            IteratorHelperState::Concat { items, active, .. } => {
+                for (item, method) in items {
+                    teardown::defer_if_last(item, pending);
+                    teardown::defer_if_last(method, pending);
+                }
+                if let Some((iter, next)) = active {
+                    teardown::defer_if_last(iter, pending);
+                    teardown::defer_if_last(next, pending);
+                }
+            }
+            IteratorHelperState::Zip(zip) => zip.defer_children(pending),
+        }
+    }
+}
+
 pub(super) enum BuiltinSlot {
     Boolean(bool),
     Number(f64),
@@ -222,9 +355,9 @@ pub(super) enum BuiltinSlot {
     Symbol(SymbolSlots),
     RegExp(RegExpSlots),
     DataView(DataViewSlots),
-    WeakMap(MapRef),
-    WeakSet(SetRef),
-    WeakRef(Value),
+    WeakMap(crate::weak_map::WeakMapSlots),
+    WeakSet(crate::weak_set::WeakSetSlots),
+    WeakRef(WeakTarget),
     FinalizationRegistry(FinalizationRegistrySlots),
     DisposableStack(DisposableStackSlots),
     Promise(PromiseSlots),
@@ -245,10 +378,23 @@ impl BuiltinSlot {
             | Self::BigInt(_)
             | Self::RegExp(_)
             | Self::StringIterator(_)
-            | Self::WeakMap(_)
-            | Self::WeakSet(_)
-            | Self::MapIterator(_)
-            | Self::SetIterator(_) => {}
+            | Self::WeakRef(_) => {}
+            Self::WeakSet(slots) => {
+                slots.clear();
+            }
+            Self::WeakMap(slots) => {
+                slots.defer_children(pending);
+            }
+            Self::MapIterator(slots) => {
+                if slots.map.is_last_reference() {
+                    pending.push(Value::Map(slots.map.clone()));
+                }
+            }
+            Self::SetIterator(slots) => {
+                if slots.set.is_last_reference() {
+                    pending.push(Value::Set(slots.set.clone()));
+                }
+            }
             Self::Symbol(slots) => {
                 if let Some(wrapped) = slots.wrapped.take() {
                     let mut value = Value::Object(wrapped);
@@ -260,14 +406,12 @@ impl BuiltinSlot {
                     pending.push(Value::Object(slots.buffer.clone()));
                 }
             }
-            Self::WeakRef(target) => {
-                teardown::defer_if_last(target, pending);
-            }
             Self::FinalizationRegistry(slots) => {
+                if slots.cleanup_callback.is_last_reference() {
+                    pending.push(Value::Function(slots.cleanup_callback.clone()));
+                }
                 for cell in &mut slots.cells {
-                    teardown::defer_if_last(&mut cell.target, pending);
                     teardown::defer_if_last(&mut cell.holdings, pending);
-                    teardown::defer_if_last(&mut cell.unregister_token, pending);
                 }
             }
             Self::DisposableStack(slots) => {
@@ -305,62 +449,88 @@ impl BuiltinSlot {
             }
             Self::IteratorHelper(helper) => {
                 if let Some(helper) = Rc::get_mut(helper) {
-                    match helper.state.get_mut() {
-                        IteratorHelperState::Map {
-                            underlying,
-                            next,
-                            callback,
-                            ..
-                        }
-                        | IteratorHelperState::Filter {
-                            underlying,
-                            next,
-                            callback,
-                            ..
-                        } => {
-                            teardown::defer_if_last(underlying, pending);
-                            teardown::defer_if_last(next, pending);
-                            teardown::defer_if_last(callback, pending);
-                        }
-                        IteratorHelperState::Take {
-                            underlying, next, ..
-                        }
-                        | IteratorHelperState::Drop {
-                            underlying, next, ..
-                        } => {
-                            teardown::defer_if_last(underlying, pending);
-                            teardown::defer_if_last(next, pending);
-                        }
-                        IteratorHelperState::FlatMap {
-                            underlying,
-                            next,
-                            callback,
-                            inner,
-                            ..
-                        } => {
-                            teardown::defer_if_last(underlying, pending);
-                            teardown::defer_if_last(next, pending);
-                            teardown::defer_if_last(callback, pending);
-                            if let Some((inner_iter, inner_next)) = inner {
-                                teardown::defer_if_last(inner_iter, pending);
-                                teardown::defer_if_last(inner_next, pending);
-                            }
-                        }
-                        IteratorHelperState::Concat { items, active, .. } => {
-                            for (item, method) in items {
-                                teardown::defer_if_last(item, pending);
-                                teardown::defer_if_last(method, pending);
-                            }
-                            if let Some((iter, next)) = active {
-                                teardown::defer_if_last(iter, pending);
-                                teardown::defer_if_last(next, pending);
-                            }
-                        }
-                        IteratorHelperState::Zip(_) => {}
-                    }
+                    IteratorHelperSlots::defer_state_children(helper.state.get_mut(), pending);
                 }
             }
         }
+    }
+
+    pub(super) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
+        match self {
+            Self::Boolean(_)
+            | Self::Number(_)
+            | Self::BigInt(_)
+            | Self::RegExp(_)
+            | Self::StringIterator(_)
+            | Self::WeakSet(_)
+            | Self::WeakRef(_) => {}
+            Self::Symbol(slots) => {
+                if let Some(wrapped) = &slots.wrapped {
+                    visitor.visit_object(wrapped);
+                }
+            }
+            Self::DataView(slots) => {
+                visitor.visit_object(&slots.buffer);
+            }
+            Self::WeakMap(slots) => {
+                if visitor.follows_weak_map_values() {
+                    for (_, value) in slots.entries_iter() {
+                        visitor.visit_value(value);
+                    }
+                }
+            }
+            Self::FinalizationRegistry(slots) => {
+                visitor.visit_function(&slots.cleanup_callback);
+                for cell in &slots.cells {
+                    visitor.visit_value(&cell.holdings);
+                }
+            }
+            Self::DisposableStack(slots) => {
+                for resource in &slots.resources {
+                    visitor.visit_value(&resource.value);
+                    visitor.visit_value(&resource.method);
+                }
+            }
+            Self::Promise(slots) => {
+                visitor.visit_value(&slots.result);
+                for reaction in &slots.reactions {
+                    visitor.visit_value(&reaction.handler);
+                    match &reaction.target {
+                        PromiseReactionTarget::NativePromise(promise) => {
+                            visitor.visit_object(promise);
+                        }
+                        PromiseReactionTarget::Functions { resolve, reject } => {
+                            visitor.visit_value(resolve);
+                            visitor.visit_value(reject);
+                        }
+                    }
+                }
+            }
+            Self::ArrayIterator(slots) => {
+                visitor.visit_value(&slots.target);
+            }
+            Self::MapIterator(slots) => {
+                visitor.visit_map(&slots.map);
+            }
+            Self::SetIterator(slots) => {
+                visitor.visit_set(&slots.set);
+            }
+            Self::RegExpStringIterator(slots) => {
+                visitor.visit_value(&slots.regexp);
+            }
+            Self::WrapForValidIterator(slots) => {
+                visitor.visit_value(&slots.iterator);
+                visitor.visit_value(&slots.next);
+            }
+            Self::IteratorHelper(helper) => {
+                visitor.visit_iterator_helper(helper);
+            }
+        }
+    }
+
+    pub(super) fn clear_cycle_edges(&mut self, pending: &mut Vec<Value>) {
+        self.defer_children(pending);
+        *self = Self::Boolean(false);
     }
 }
 
@@ -487,33 +657,63 @@ impl ObjectRef {
             .is_some()
     }
 
-    pub(crate) fn set_weak_map_entries(&self, entries: MapRef) {
-        self.set_builtin_slot(BuiltinSlot::WeakMap(entries));
+    pub(crate) fn init_weak_map(&self) {
+        self.set_builtin_slot(BuiltinSlot::WeakMap(
+            crate::weak_map::WeakMapSlots::default(),
+        ));
     }
 
-    pub(crate) fn weak_map_entries(&self) -> Option<MapRef> {
+    pub(crate) fn is_weak_map(&self) -> bool {
+        self.with_builtin_slot(|slot| matches!(slot, BuiltinSlot::WeakMap(_)).then_some(()))
+            .is_some()
+    }
+
+    pub(crate) fn with_weak_map<R>(
+        &self,
+        f: impl FnOnce(&crate::weak_map::WeakMapSlots) -> R,
+    ) -> Option<R> {
         self.with_builtin_slot(|slot| match slot {
-            BuiltinSlot::WeakMap(entries) => Some(entries.clone()),
+            BuiltinSlot::WeakMap(slots) => Some(f(slots)),
             _ => None,
         })
     }
 
-    pub(crate) fn set_weak_set_entries(&self, entries: SetRef) {
-        self.set_builtin_slot(BuiltinSlot::WeakSet(entries));
-    }
-
-    pub(crate) fn weak_set_entries(&self) -> Option<SetRef> {
-        self.with_builtin_slot(|slot| match slot {
-            BuiltinSlot::WeakSet(entries) => Some(entries.clone()),
+    pub(crate) fn with_weak_map_mut<R>(
+        &self,
+        f: impl FnOnce(&mut crate::weak_map::WeakMapSlots) -> R,
+    ) -> Option<R> {
+        self.with_builtin_slot_mut(|slot| match slot {
+            BuiltinSlot::WeakMap(slots) => Some(f(slots)),
             _ => None,
         })
     }
 
-    pub(crate) fn set_weak_ref_target(&self, target: Value) {
+    pub(crate) fn init_weak_set(&self) {
+        self.set_builtin_slot(BuiltinSlot::WeakSet(
+            crate::weak_set::WeakSetSlots::default(),
+        ));
+    }
+
+    pub(crate) fn is_weak_set(&self) -> bool {
+        self.with_builtin_slot(|slot| matches!(slot, BuiltinSlot::WeakSet(_)).then_some(()))
+            .is_some()
+    }
+
+    pub(crate) fn with_weak_set_mut<R>(
+        &self,
+        f: impl FnOnce(&mut crate::weak_set::WeakSetSlots) -> R,
+    ) -> Option<R> {
+        self.with_builtin_slot_mut(|slot| match slot {
+            BuiltinSlot::WeakSet(slots) => Some(f(slots)),
+            _ => None,
+        })
+    }
+
+    pub(crate) fn set_weak_ref_target(&self, target: WeakTarget) {
         self.set_builtin_slot(BuiltinSlot::WeakRef(target));
     }
 
-    pub(crate) fn weak_ref_target(&self) -> Option<Value> {
+    pub(crate) fn weak_ref_target(&self) -> Option<WeakTarget> {
         self.with_builtin_slot(|slot| match slot {
             BuiltinSlot::WeakRef(target) => Some(target.clone()),
             _ => None,
@@ -525,6 +725,7 @@ impl ObjectRef {
             FinalizationRegistrySlots {
                 cleanup_callback,
                 cells: Vec::new(),
+                cleanup_queued: false,
             },
         ));
     }

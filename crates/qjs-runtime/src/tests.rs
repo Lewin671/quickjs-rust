@@ -30,6 +30,7 @@ mod extensible_scope_closures;
 mod finalizer_completions;
 mod frame_cold_state;
 mod functions;
+mod gc;
 mod generators;
 mod global;
 mod global_cell_routes;

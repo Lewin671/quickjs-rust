@@ -2,7 +2,8 @@ use std::collections::HashMap;
 
 use crate::{GLOBAL_THIS_BINDING, ObjectRef, Property, RuntimeError, Value};
 
-pub(crate) fn native_gc() -> Result<Value, RuntimeError> {
+pub(crate) fn native_gc(env: &mut crate::context::Context<'_>) -> Result<Value, RuntimeError> {
+    env.runtime.group.collect_garbage_from_js();
     Ok(Value::Undefined)
 }
 

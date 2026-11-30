@@ -727,3 +727,49 @@ fn is_callable_value(value: &Value) -> bool {
         _ => false,
     }
 }
+
+impl ZipState {
+    pub(crate) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
+        for entry in &self.records {
+            match &entry.record {
+                ZipRecord::Iterator(rec) => {
+                    visitor.visit_value(&rec.iterator);
+                    visitor.visit_value(&rec.next);
+                }
+                ZipRecord::Array { elements, .. } => {
+                    visitor.visit_array(elements);
+                }
+            }
+        }
+        for key in &self.keys {
+            if let PropertyKey::Symbol(symbol) = key {
+                visitor.visit_object(symbol);
+            }
+        }
+        for value in &self.padding {
+            visitor.visit_value(value);
+        }
+    }
+
+    pub(crate) fn defer_children(&mut self, pending: &mut Vec<Value>) {
+        for entry in &mut self.records {
+            match &mut entry.record {
+                ZipRecord::Iterator(rec) => {
+                    crate::value::teardown::defer_if_last(&mut rec.iterator, pending);
+                    crate::value::teardown::defer_if_last(&mut rec.next, pending);
+                }
+                ZipRecord::Array { elements, .. } => {
+                    if elements.is_last_reference() {
+                        pending.push(Value::Array(elements.clone()));
+                    }
+                }
+            }
+        }
+        self.records.clear();
+        self.keys.clear();
+        for value in &mut self.padding {
+            crate::value::teardown::defer_if_last(value, pending);
+        }
+        self.padding.clear();
+    }
+}

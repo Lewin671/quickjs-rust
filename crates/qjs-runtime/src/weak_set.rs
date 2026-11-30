@@ -3,7 +3,55 @@ use std::collections::HashMap;
 use crate::{
     Function, NativeFunction, ObjectRef, RuntimeError, Value,
     array::for_each_iterable_value_with_env, call_function, property_value, symbol,
+    value::WeakTarget,
 };
+
+#[derive(Default)]
+pub(crate) struct WeakSetSlots {
+    entries: HashMap<(u8, usize), WeakTarget>,
+    sweep_at: usize,
+}
+
+impl WeakSetSlots {
+    pub(crate) fn has(&mut self, value: &Value) -> bool {
+        let Some(id) = WeakTarget::value_identity(value) else {
+            return false;
+        };
+        if let Some(target) = self.entries.get(&id) {
+            if target.matches_value(value) {
+                return true;
+            }
+            self.entries.remove(&id);
+        }
+        false
+    }
+
+    pub(crate) fn add(&mut self, target: WeakTarget) {
+        if self.entries.len() >= self.sweep_at.max(32) {
+            self.sweep_dead();
+        }
+        self.entries.insert(target.identity(), target);
+    }
+
+    pub(crate) fn delete(&mut self, value: &Value) -> bool {
+        let Some(id) = WeakTarget::value_identity(value) else {
+            return false;
+        };
+        self.entries
+            .remove(&id)
+            .is_some_and(|target| target.matches_value(value))
+    }
+
+    pub(crate) fn sweep_dead(&mut self) {
+        self.entries.retain(|_, target| target.is_alive());
+        self.sweep_at = self.entries.len().saturating_mul(2).max(32);
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.entries.clear();
+        self.sweep_at = 0;
+    }
+}
 
 pub(crate) fn install_weak_set(
     env: &mut crate::context::Context<'_>,
@@ -81,9 +129,8 @@ pub(crate) fn native_weak_set(
         env.realm().atoms(),
     );
     object.set_to_string_tag("WeakSet");
-    // The values live in the same indexed storage a `Set` uses, so membership
-    // is a hash probe instead of a scan over a copy of every value.
-    object.set_weak_set_entries(crate::SetRef::new(None, env.realm().atoms()));
+    object.init_weak_set();
+    env.realm().atoms().gc().register_weak_set(&object);
     let weak_set = Value::Object(object);
 
     if let Some(iterable) = argument_values.first().cloned()
@@ -112,7 +159,7 @@ pub(crate) fn native_weak_set_prototype_add(
 ) -> Result<Value, RuntimeError> {
     let object = weak_set_object(&this_value)?;
     let value = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    weak_set_add(object, value, env)?;
+    weak_set_add(&object, &value, env)?;
     Ok(this_value)
 }
 
@@ -122,10 +169,11 @@ pub(crate) fn native_weak_set_prototype_delete(
 ) -> Result<Value, RuntimeError> {
     let object = weak_set_object(&this_value)?;
     let value = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    if !is_weak_set_value(&value) {
-        return Ok(Value::Boolean(false));
-    }
-    Ok(Value::Boolean(weak_set_delete(object, &value)))
+    Ok(Value::Boolean(
+        object
+            .with_weak_set_mut(|slots| slots.delete(&value))
+            .unwrap_or(false),
+    ))
 }
 
 pub(crate) fn native_weak_set_prototype_has(
@@ -134,72 +182,39 @@ pub(crate) fn native_weak_set_prototype_has(
 ) -> Result<Value, RuntimeError> {
     let object = weak_set_object(&this_value)?;
     let value = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    if !is_weak_set_value(&value) {
-        return Ok(Value::Boolean(false));
-    }
-    Ok(Value::Boolean(weak_set_has(object, &value)))
+    Ok(Value::Boolean(
+        object
+            .with_weak_set_mut(|slots| slots.has(&value))
+            .unwrap_or(false),
+    ))
 }
 
 fn weak_set_object(value: &Value) -> Result<ObjectRef, RuntimeError> {
     let Value::Object(object) = value else {
         return Err(incompatible_receiver());
     };
-    if object.weak_set_entries().is_some() {
+    if object.is_weak_set() {
         Ok(object.clone())
     } else {
         Err(incompatible_receiver())
     }
 }
 
-fn weak_set_entries(object: &ObjectRef) -> Result<crate::SetRef, RuntimeError> {
-    object.weak_set_entries().ok_or_else(|| RuntimeError {
-        thrown: None,
-        message: "WeakSet is missing internal state".to_owned(),
-    })
-}
-
-fn weak_set_has(object: ObjectRef, value: &Value) -> bool {
-    weak_set_entries(&object).is_ok_and(|entries| entries.has(value))
-}
-
 fn weak_set_add(
-    object: ObjectRef,
-    value: Value,
+    object: &ObjectRef,
+    value: &Value,
     env: &crate::context::Context<'_>,
 ) -> Result<(), RuntimeError> {
-    if !can_be_held_weakly(&value, env) {
+    if !crate::finalization_registry::can_be_held_weakly(value, env) {
         return Err(RuntimeError {
             thrown: None,
             message: "TypeError: WeakSet value must be an object".to_owned(),
         });
     }
-    weak_set_entries(&object)?.add(value);
-    Ok(())
-}
-
-fn weak_set_delete(object: ObjectRef, value: &Value) -> bool {
-    weak_set_entries(&object).is_ok_and(|entries| entries.delete(value))
-}
-
-fn is_weak_set_value(value: &Value) -> bool {
-    matches!(
-        value,
-        Value::Object(_)
-            | Value::Array(_)
-            | Value::Function(_)
-            | Value::Map(_)
-            | Value::Set(_)
-            | Value::Proxy(_)
-    )
-}
-
-fn can_be_held_weakly(value: &Value, env: &crate::context::Context<'_>) -> bool {
-    match value {
-        Value::Object(object) if symbol::is_symbol_primitive(object) => {
-            !symbol::is_registered_symbol(object, env)
-        }
-        value => is_weak_set_value(value),
-    }
+    let target = WeakTarget::from_value(value).expect("CanBeHeldWeakly guarantees WeakTarget");
+    object
+        .with_weak_set_mut(|slots| slots.add(target))
+        .ok_or_else(incompatible_receiver)
 }
 
 fn incompatible_receiver() -> RuntimeError {

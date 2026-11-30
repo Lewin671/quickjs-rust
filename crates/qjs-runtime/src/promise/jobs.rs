@@ -27,6 +27,9 @@ pub(crate) enum PromiseJob {
         result_promise: ObjectRef,
         rejection: Option<Value>,
     },
+    FinalizationCleanup {
+        registry: crate::value::ObjectWeakRef,
+    },
 }
 
 pub(super) fn enqueue_promise_reaction_job(
@@ -108,17 +111,30 @@ fn drain_promise_jobs_with_mode(
     env: &mut crate::context::Context<'_>,
     mode: DrainMode,
 ) -> Result<(), RuntimeError> {
+    if env.runtime.stack_policy.js_frames() == 0 {
+        env.runtime.group.clear_kept_objects();
+    }
     loop {
         if env.runtime.stack_policy.is_interrupted() {
             return Err(RuntimeError::interrupted());
         }
         let pending = env.runtime.group.take_promise_jobs();
         if pending.is_empty() {
+            if matches!(mode, DrainMode::All)
+                && env.runtime.stack_policy.js_frames() == 0
+                && env.runtime.group.should_collect_for_debt()
+            {
+                env.runtime.group.collect_garbage_from_host();
+                if env.runtime.group.has_promise_jobs() {
+                    continue;
+                }
+            }
             return Ok(());
         }
-        for (index, job) in pending.iter().cloned().enumerate() {
+        let mut iter = pending.into_iter();
+        while let Some(job) = iter.next() {
             env.runtime.stack_policy.poll_interrupt()?;
-            match job {
+            let job_result = match job {
                 PromiseJob::DynamicImport {
                     resolve,
                     reject,
@@ -126,36 +142,39 @@ fn drain_promise_jobs_with_mode(
                     module_type,
                 } => {
                     if matches!(mode, DrainMode::StopBeforeDynamicImport) {
-                        env.runtime
-                            .group
-                            .prepend_promise_jobs(pending[index..].to_vec());
+                        let mut remaining = Vec::with_capacity(iter.len() + 1);
+                        remaining.push(PromiseJob::DynamicImport {
+                            resolve,
+                            reject,
+                            specifier,
+                            module_type,
+                        });
+                        remaining.extend(iter);
+                        env.runtime.group.prepend_promise_jobs(remaining);
                         return Ok(());
                     }
-                    run_dynamic_import_job(
-                        resolve,
-                        reject,
-                        &specifier,
-                        module_type.as_deref(),
-                        env,
-                    )?;
+                    run_dynamic_import_job(resolve, reject, &specifier, module_type.as_deref(), env)
                 }
                 PromiseJob::AsyncDisposeSettle {
                     result_promise,
                     rejection,
-                } => {
-                    run_async_dispose_settle_job(result_promise, rejection, env)?;
-                }
+                } => run_async_dispose_settle_job(result_promise, rejection, env),
                 PromiseJob::Thenable {
                     capability,
                     thenable,
                     then,
-                } => {
-                    run_promise_thenable_job(capability, thenable, then, env)?;
-                }
+                } => run_promise_thenable_job(capability, thenable, then, env),
                 PromiseJob::Reaction { reaction, argument } => {
-                    run_promise_reaction_job(reaction, argument, env)?;
+                    run_promise_reaction_job(reaction, argument, env)
                 }
+                PromiseJob::FinalizationCleanup { registry } => {
+                    crate::finalization_registry::run_finalization_cleanup_job(registry, env)
+                }
+            };
+            if env.runtime.stack_policy.js_frames() == 0 {
+                env.runtime.group.clear_kept_objects();
             }
+            job_result?;
         }
     }
 }

@@ -14,6 +14,7 @@ pub(crate) struct GroupState {
     atoms: AtomDomain,
     realms: RefCell<HashMap<usize, Weak<RealmState>>>,
     promise_jobs: RefCell<Vec<crate::promise::PromiseJob>>,
+    kept_alive: RefCell<Vec<crate::Value>>,
     cleanup_at: Cell<usize>,
     multiple_realms: Cell<bool>,
     stack_policy: Rc<StackPolicy>,
@@ -32,6 +33,7 @@ impl RuntimeGroup {
             atoms: atoms.clone(),
             realms: RefCell::default(),
             promise_jobs: RefCell::default(),
+            kept_alive: RefCell::default(),
             cleanup_at: Cell::new(32),
             multiple_realms: Cell::new(false),
             stack_policy,
@@ -46,6 +48,9 @@ impl RuntimeGroup {
     pub(crate) fn push_promise_job(&self, job: crate::promise::PromiseJob) {
         self.0.promise_jobs.borrow_mut().push(job);
     }
+    pub(crate) fn has_promise_jobs(&self) -> bool {
+        !self.0.promise_jobs.borrow().is_empty()
+    }
     pub(crate) fn take_promise_jobs(&self) -> Vec<crate::promise::PromiseJob> {
         std::mem::take(&mut *self.0.promise_jobs.borrow_mut())
     }
@@ -53,6 +58,37 @@ impl RuntimeGroup {
         let mut jobs = self.0.promise_jobs.borrow_mut();
         deferred.append(&mut *jobs);
         *jobs = deferred;
+    }
+    /// ECMA-262 `AddToKeptObjects(value)`.
+    pub(crate) fn keep_alive(&self, value: crate::Value) {
+        self.0.kept_alive.borrow_mut().push(value);
+    }
+    /// ECMA-262 `ClearKeptObjects()`.
+    pub(crate) fn clear_kept_objects(&self) {
+        let mut kept = std::mem::take(&mut *self.0.kept_alive.borrow_mut());
+        if kept.is_empty() {
+            return;
+        }
+        let mut pending = Vec::new();
+        for value in &mut kept {
+            crate::value::teardown::defer_if_last(value, &mut pending);
+        }
+        drop(kept);
+        if !pending.is_empty() {
+            crate::value::teardown::release(pending);
+        }
+    }
+    pub(crate) fn should_collect_for_debt(&self) -> bool {
+        self.0.atoms.gc().allocation_debt() >= crate::gc::AUTO_GC_DEBT_THRESHOLD
+    }
+    pub(crate) fn collect_garbage_from_host(&self) -> usize {
+        if self.0.stack_policy.js_frames() == 0 {
+            self.clear_kept_objects();
+        }
+        crate::gc::collect_cycles_and_sweep(self)
+    }
+    pub(crate) fn collect_garbage_from_js(&self) -> usize {
+        crate::gc::collect_cycles_and_sweep(self)
     }
     pub(crate) fn register(&self, realm: &Realm) {
         if let Some(crate::Value::Object(global)) = realm.global_this() {

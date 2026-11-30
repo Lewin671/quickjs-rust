@@ -160,6 +160,24 @@ impl NamedStore {
             }
         }
     }
+    pub(crate) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
+        if let Some(prototype) = &self.prototype {
+            visitor.visit_prototype(prototype);
+        }
+        for slot in 0..self.values.len() {
+            visitor.visit_value(&self.values[slot]);
+        }
+        if let Some(slots) = self.cold.as_deref() {
+            for pair in slots.values() {
+                visitor.visit_accessor(pair);
+            }
+        }
+    }
+    pub(crate) fn clear_cycle_edges(&mut self, pending: &mut Vec<Value>) {
+        self.defer_children(pending);
+        let empty = PropertyOwner::new(self.domain().clone()).empty_store();
+        *self = empty;
+    }
     #[cfg(test)]
     pub(crate) fn slot_matches(&self, slot: usize, key: &KeyLease) -> bool {
         self.layout.keys().get(slot) == Some(key)

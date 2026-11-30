@@ -12,9 +12,9 @@ pub(super) fn weak_ref(
 }
 
 pub(super) fn weak_ref_prototype_deref(
-    _env: &mut crate::context::Context<'_>,
+    env: &mut crate::context::Context<'_>,
     info: CallInfo<'_>,
     _argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
-    weak_ref::native_weak_ref_prototype_deref(info.this_value.clone())
+    weak_ref::native_weak_ref_prototype_deref(info.this_value.clone(), env)
 }

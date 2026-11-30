@@ -338,6 +338,33 @@ impl BindingCell {
     pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.0, &other.0)
     }
+
+    pub(crate) fn address(&self) -> usize {
+        Rc::as_ptr(&self.0) as usize
+    }
+
+    pub(crate) fn strong_count(&self) -> usize {
+        Rc::strong_count(&self.0)
+    }
+
+    pub(crate) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
+        if let Ok(state) = self.0.state.try_borrow() {
+            match &*state {
+                BindingState::Initialized(value) => visitor.visit_value(value),
+                BindingState::LazyArguments(lazy) => visitor.visit_lazy_arguments(lazy),
+                BindingState::Uninitialized | BindingState::InvalidatedObjectRoute => {}
+            }
+        }
+    }
+
+    pub(crate) fn clear_cycle_edges(&self, pending: &mut Vec<Value>) {
+        if let Ok(mut state) = self.0.state.try_borrow_mut() {
+            let old = std::mem::replace(&mut *state, BindingState::Uninitialized);
+            if let BindingState::Initialized(mut value) = old {
+                crate::value::teardown::defer_if_last(&mut value, pending);
+            }
+        }
+    }
 }
 
 impl std::fmt::Debug for BindingCell {

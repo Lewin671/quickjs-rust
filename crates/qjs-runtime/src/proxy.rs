@@ -21,6 +21,18 @@ impl ProxyWeakRef {
     pub(crate) fn address(&self) -> usize {
         self.0.as_ptr() as usize
     }
+    #[inline]
+    pub(crate) fn strong_count(&self) -> usize {
+        self.0.strong_count()
+    }
+    #[inline]
+    pub(crate) fn is_alive(&self) -> bool {
+        self.0.strong_count() > 0
+    }
+    #[inline]
+    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
+        std::rc::Weak::ptr_eq(&self.0, &other.0)
+    }
 }
 impl std::fmt::Debug for ProxyWeakRef {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -31,6 +43,7 @@ impl std::fmt::Debug for ProxyWeakRef {
 struct ProxyData {
     state: RefCell<Option<ProxyState>>,
     private_state: RefCell<PrivateState>,
+    domain: Option<crate::property::atom::AtomDomain>,
     /// Whether the proxy exposes `[[Call]]`/`[[Construct]]`. ProxyCreate fixes
     /// these from the target's callability at creation, and they survive
     /// revocation (so `typeof` of a revoked function proxy stays `"function"`).
@@ -62,22 +75,43 @@ impl fmt::Debug for ProxyRef {
     }
 }
 
+fn value_atom_domain(value: &Value) -> Option<crate::property::atom::AtomDomain> {
+    match value {
+        Value::Object(o) => Some(o.domain()),
+        Value::Array(a) => a.domain(),
+        Value::Function(f) => f.realm().map(|r| r.atoms().clone()),
+        Value::Map(m) => Some(m.object_ref().domain()),
+        Value::Set(s) => Some(s.object_ref().domain()),
+        Value::Proxy(p) => p.inner.domain.clone(),
+        _ => None,
+    }
+}
+
 impl ProxyRef {
     pub(crate) fn new(target: Value, handler: Value) -> Self {
         let callable = target_is_callable(&target);
         let constructor = target_is_constructor(&target);
-        Self {
+        let domain = value_atom_domain(&target).or_else(|| value_atom_domain(&handler));
+        let proxy = Self {
             inner: Rc::new(ProxyData {
                 state: RefCell::new(Some(ProxyState { target, handler })),
                 private_state: RefCell::new(PrivateState::default()),
+                domain: domain.clone(),
                 callable,
                 constructor,
             }),
+        };
+        if let Some(domain) = &domain {
+            domain.gc().register_proxy(&proxy);
         }
+        proxy
     }
 
     pub(crate) fn downgrade(&self) -> ProxyWeakRef {
         ProxyWeakRef(Rc::downgrade(&self.inner))
+    }
+    pub(crate) fn strong_count(&self) -> usize {
+        Rc::strong_count(&self.inner)
     }
     pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.inner, &other.inner)
@@ -115,15 +149,40 @@ impl ProxyRef {
     }
 
     pub(crate) fn is_last_reference(&self) -> bool {
-        Rc::strong_count(&self.inner) == 1 && Rc::weak_count(&self.inner) == 0
+        Rc::strong_count(&self.inner) == 1
     }
 
     pub(crate) fn release_into(self, pending: &mut Vec<Value>) {
+        if let Some(mut data) = Rc::into_inner(self.inner) {
+            if let Some(mut state) = data.state.get_mut().take() {
+                crate::value::teardown::defer_if_last(&mut state.target, pending);
+                crate::value::teardown::defer_if_last(&mut state.handler, pending);
+            }
+        }
+    }
+
+    pub(crate) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
+        if let Ok(state) = self.inner.state.try_borrow()
+            && let Some(state) = state.as_ref()
+        {
+            visitor.visit_value(&state.target);
+            visitor.visit_value(&state.handler);
+        }
+        if let Ok(private_state) = self.inner.private_state.try_borrow() {
+            visitor.visit_private_state(&private_state);
+        }
+    }
+
+    pub(crate) fn clear_cycle_edges(&self, pending: &mut Vec<Value>) {
         if let Ok(mut slot) = self.inner.state.try_borrow_mut()
             && let Some(mut state) = slot.take()
         {
             crate::value::teardown::defer_if_last(&mut state.target, pending);
             crate::value::teardown::defer_if_last(&mut state.handler, pending);
+        }
+        if let Ok(mut ps) = self.inner.private_state.try_borrow_mut() {
+            ps.storage = None;
+            ps.environment = None;
         }
     }
 

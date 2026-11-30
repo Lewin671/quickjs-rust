@@ -318,4 +318,95 @@ impl PrivateStorage {
         }
         false
     }
+
+    pub(crate) fn address(&self) -> usize {
+        Rc::as_ptr(&self.slots) as usize
+    }
+
+    pub(crate) fn strong_count(&self) -> usize {
+        Rc::strong_count(&self.slots)
+    }
+
+    pub(crate) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
+        if let Ok(slots) = self.slots.try_borrow() {
+            for slot in slots.iter() {
+                if let Some(value) = &slot.value {
+                    visitor.visit_value(value);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn clear_cycle_edges(&self, pending: &mut Vec<Value>) {
+        if let Ok(mut slots) = self.slots.try_borrow_mut() {
+            for mut slot in slots.drain(..) {
+                if let Some(mut value) = slot.value.take() {
+                    crate::value::teardown::defer_if_last(&mut value, pending);
+                }
+            }
+        }
+    }
+}
+
+impl PrivateEnvironment {
+    pub(crate) fn bindings_rc(&self) -> &Rc<RefCell<Vec<(String, PrivateBinding)>>> {
+        &self.bindings
+    }
+
+    pub(crate) fn outer_rc(&self) -> Option<&Rc<PrivateEnvironment>> {
+        self.outer.as_ref()
+    }
+
+    pub(crate) fn type_error_prototype(&self) -> Option<&ObjectRef> {
+        self.type_error_prototype.as_ref()
+    }
+}
+
+pub(crate) fn visit_private_bindings_gc_edges(
+    bindings: &RefCell<Vec<(String, PrivateBinding)>>,
+    visitor: &mut crate::gc::GcVisitor<'_>,
+) {
+    if let Ok(list) = bindings.try_borrow() {
+        for (_, binding) in list.iter() {
+            if let Some(proto) = &binding.type_error_prototype {
+                visitor.visit_object(proto);
+            }
+            match &binding.kind {
+                PrivateKind::Field => {}
+                PrivateKind::Method(method) => visitor.visit_value(method),
+                PrivateKind::Accessor(accessor) => {
+                    if let Some(get) = &accessor.get {
+                        visitor.visit_value(get);
+                    }
+                    if let Some(set) = &accessor.set {
+                        visitor.visit_value(set);
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub(crate) fn clear_private_bindings_cycle_edges(
+    bindings: &RefCell<Vec<(String, PrivateBinding)>>,
+    pending: &mut Vec<Value>,
+) {
+    if let Ok(mut list) = bindings.try_borrow_mut() {
+        for (_, mut binding) in list.drain(..) {
+            match &mut binding.kind {
+                PrivateKind::Field => {}
+                PrivateKind::Method(method) => {
+                    crate::value::teardown::defer_if_last(method, pending);
+                }
+                PrivateKind::Accessor(accessor) => {
+                    if let Some(get) = &mut accessor.get {
+                        crate::value::teardown::defer_if_last(get, pending);
+                    }
+                    if let Some(set) = &mut accessor.set {
+                        crate::value::teardown::defer_if_last(set, pending);
+                    }
+                }
+            }
+        }
+    }
 }

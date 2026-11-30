@@ -1326,3 +1326,29 @@ pub(crate) fn call_async_generator_function(
         env,
     )
 }
+
+impl AsyncGeneratorInternal {
+    pub(crate) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
+        for req in &self.queue {
+            match &req.kind {
+                RequestKind::Next(v) | RequestKind::Return(v) | RequestKind::Throw(v) => {
+                    visitor.visit_value(v);
+                }
+            }
+            visitor.visit_object(&req.capability);
+        }
+    }
+
+    pub(crate) fn defer_children(&mut self, pending: &mut Vec<Value>) {
+        for mut req in self.queue.drain(..) {
+            match &mut req.kind {
+                RequestKind::Next(v) | RequestKind::Return(v) | RequestKind::Throw(v) => {
+                    crate::value::teardown::defer_if_last(v, pending);
+                }
+            }
+            if req.capability.is_last_reference() {
+                pending.push(Value::Object(req.capability));
+            }
+        }
+    }
+}

@@ -53,6 +53,10 @@ impl TypedArraySlots {
             length_tracking,
         }
     }
+
+    pub(crate) fn buffer_ref(&self) -> &ObjectRef {
+        &self.buffer
+    }
 }
 
 /// Cached geometry for a fixed-length Number TypedArray over an ordinary fixed

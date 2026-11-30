@@ -39,6 +39,21 @@ impl ArrayWeakRef {
     pub(crate) fn upgrade(&self) -> Option<ArrayRef> {
         self.0.upgrade().map(ArrayRef)
     }
+
+    #[inline]
+    pub(crate) fn strong_count(&self) -> usize {
+        self.0.strong_count()
+    }
+
+    #[inline]
+    pub(crate) fn is_alive(&self) -> bool {
+        self.0.strong_count() > 0
+    }
+
+    #[inline]
+    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
+        std::rc::Weak::ptr_eq(&self.0, &other.0)
+    }
 }
 
 impl std::fmt::Debug for ArrayWeakRef {
@@ -63,7 +78,7 @@ struct ArrayData {
 // An array's side of `value::teardown`: its elements are the children a
 // nested chain runs through.
 impl ArrayRef {
-    pub(super) fn is_last_reference(&self) -> bool {
+    pub(crate) fn is_last_reference(&self) -> bool {
         Rc::strong_count(&self.0) == 1
     }
 
@@ -287,6 +302,7 @@ impl ArrayRef {
         length: usize,
         holes: BTreeSet<usize>,
     ) -> Self {
+        let domain = seed.domain().clone();
         let data = ArrayData {
             seed: Cell::new(Some(seed)),
             elements: RefCell::new(elements),
@@ -297,7 +313,68 @@ impl ArrayRef {
             *data.cold().holes.borrow_mut() = holes;
         }
         crate::diagnostics::count!(property_array_seed_headers);
-        Self(Rc::new(data))
+        let array = Self(Rc::new(data));
+        domain.gc().register_array(&array);
+        array
+    }
+
+    pub(crate) fn strong_count(&self) -> usize {
+        Rc::strong_count(&self.0)
+    }
+
+    pub(crate) fn domain(&self) -> Option<crate::property::atom::AtomDomain> {
+        if let Some(named) = self.0.materialized_named() {
+            return named.try_borrow().ok().map(|s| s.domain().clone());
+        }
+        let seed = self.0.seed.take();
+        let domain = seed.as_ref().map(|s| s.domain().clone());
+        self.0.seed.set(seed);
+        domain
+    }
+
+    pub(crate) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
+        if let Ok(elements) = self.0.elements.try_borrow() {
+            for element in elements.iter() {
+                visitor.visit_value(element);
+            }
+        }
+        if let Some(named) = self.0.materialized_named() {
+            if let Ok(store) = named.try_borrow() {
+                store.visit_gc_edges(visitor);
+            }
+        } else {
+            let guard = SeedRead {
+                cell: &self.0.seed,
+                value: self.0.seed.take(),
+            };
+            if let Some(seed) = &guard.value {
+                visitor.visit_named_storage(seed);
+            }
+        }
+    }
+
+    pub(crate) fn clear_cycle_edges(&self, pending: &mut Vec<Value>) {
+        if let Ok(mut elements) = self.0.elements.try_borrow_mut() {
+            defer_children(&mut elements, pending);
+            elements.clear();
+        }
+        self.0.state.set_length(0);
+        if let Some(cold) = self.0.cold_if_present() {
+            if let Ok(mut holes) = cold.holes.try_borrow_mut() {
+                holes.clear();
+            }
+            if let Some(named) = self.0.materialized_named()
+                && let Ok(mut store) = named.try_borrow_mut()
+            {
+                store.clear_cycle_edges(pending);
+            }
+        }
+        if let Some(seed) = self.0.seed.take() {
+            crate::diagnostics::count!(property_array_seed_releases);
+            if let Some(mut seed) = Rc::into_inner(seed) {
+                seed.defer_children(pending);
+            }
+        }
     }
 
     pub(crate) fn ptr_eq(&self, other: &Self) -> bool {

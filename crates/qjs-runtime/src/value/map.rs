@@ -21,6 +21,18 @@ impl MapWeakRef {
     pub(crate) fn address(&self) -> usize {
         self.0.as_ptr() as usize
     }
+    #[inline]
+    pub(crate) fn strong_count(&self) -> usize {
+        self.0.strong_count()
+    }
+    #[inline]
+    pub(crate) fn is_alive(&self) -> bool {
+        self.0.strong_count() > 0
+    }
+    #[inline]
+    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
+        std::rc::Weak::ptr_eq(&self.0, &other.0)
+    }
 }
 impl std::fmt::Debug for MapWeakRef {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -33,6 +45,20 @@ struct MapData {
     index: RefCell<HashMap<CollectionKey, usize>>,
     live: Cell<usize>,
     object: ObjectRef,
+}
+
+impl Drop for MapData {
+    fn drop(&mut self) {
+        let mut pending = Vec::new();
+        for (mut key, mut value) in self.entries.get_mut().drain(..).flatten() {
+            super::teardown::defer_if_last(&mut key, &mut pending);
+            super::teardown::defer_if_last(&mut value, &mut pending);
+        }
+        self.index.get_mut().clear();
+        if !pending.is_empty() {
+            super::teardown::release(pending);
+        }
+    }
 }
 
 impl MapRef {
@@ -49,16 +75,62 @@ impl MapRef {
     ) -> Self {
         let object = ObjectRef::with_prototype_slot(HashMap::new(), prototype, domain);
         object.set_to_string_tag("Map");
-        Self(Rc::new(MapData {
+        let map = Self(Rc::new(MapData {
             entries: RefCell::new(Vec::new()),
             index: RefCell::new(HashMap::new()),
             live: Cell::new(0),
             object,
-        }))
+        }));
+        domain.gc().register_map(&map);
+        map
     }
 
     pub(crate) fn downgrade(&self) -> MapWeakRef {
         MapWeakRef(Rc::downgrade(&self.0))
+    }
+    pub(crate) fn strong_count(&self) -> usize {
+        Rc::strong_count(&self.0)
+    }
+    pub(crate) fn is_last_reference(&self) -> bool {
+        Rc::strong_count(&self.0) == 1
+    }
+    pub(super) fn release_into(self, pending: &mut Vec<Value>) {
+        if let Some(mut data) = Rc::into_inner(self.0) {
+            for (mut key, mut value) in data.entries.get_mut().drain(..).flatten() {
+                super::teardown::defer_if_last(&mut key, pending);
+                super::teardown::defer_if_last(&mut value, pending);
+            }
+            data.index.get_mut().clear();
+            if data.object.is_last_reference() {
+                pending.push(Value::Object(data.object.clone()));
+            }
+        }
+    }
+    pub(crate) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
+        visitor.visit_object(&self.0.object);
+        if let Ok(entries) = self.0.entries.try_borrow() {
+            for (key, value) in entries.iter().flatten() {
+                visitor.visit_value(key);
+                visitor.visit_value(value);
+            }
+        }
+        if let Ok(index) = self.0.index.try_borrow() {
+            for key in index.keys() {
+                visitor.visit_value(key.value());
+            }
+        }
+    }
+    pub(crate) fn clear_cycle_edges(&self, pending: &mut Vec<Value>) {
+        if let Ok(mut entries) = self.0.entries.try_borrow_mut() {
+            for (mut key, mut value) in entries.drain(..).flatten() {
+                super::teardown::defer_if_last(&mut key, pending);
+                super::teardown::defer_if_last(&mut value, pending);
+            }
+        }
+        if let Ok(mut index) = self.0.index.try_borrow_mut() {
+            index.clear();
+        }
+        self.0.live.set(0);
     }
     pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.0, &other.0)

@@ -63,11 +63,12 @@ impl Function {
 
     /// Initial authority for an unpublished function, without mutation checks.
     pub(super) fn initialize_named_with_prototype(&self, prototype: Option<Prototype>) {
-        *self.named.borrow_mut() = crate::value::layout::NamedStorage::new(
-            self.property_domain(),
-            prototype,
-            self.named_shape_flavor(),
-        );
+        let domain = self.property_domain();
+        *self.named.borrow_mut() =
+            crate::value::layout::NamedStorage::new(domain, prototype, self.named_shape_flavor());
+        if self.native.is_none() {
+            domain.gc().register_function(self);
+        }
     }
     fn refresh_named_flavor(&self) {
         self.named
@@ -98,7 +99,15 @@ impl Function {
     }
 
     pub(crate) fn with_named_mut<R>(&self, edit: impl FnOnce(&mut NamedStore) -> R) -> R {
-        edit(self.named.borrow_mut().store_mut())
+        let mut named = self.named.borrow_mut();
+        let register_native = self.native.is_some()
+            && matches!(*named, crate::value::layout::NamedStorage::Empty { .. });
+        let result = edit(named.store_mut());
+        drop(named);
+        if register_native && let Some(realm) = self.realm() {
+            realm.atoms().gc().register_function(self);
+        }
+        result
     }
 
     fn materialize_default_data_properties(&self) {
