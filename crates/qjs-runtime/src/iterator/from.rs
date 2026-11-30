@@ -10,11 +10,8 @@ use std::collections::HashMap;
 
 use crate::{
     NativeFunction, ObjectRef, Property, PropertyKey, RuntimeError, Value, call_function,
-    object_prototype, property_value, property_value_key, symbol,
+    object_prototype, property_value, property_value_key, symbol, value::WrapForValidIteratorSlots,
 };
-
-const WRAP_ITERATOR: &str = "\0wrap_for_valid_iterator";
-const WRAP_NEXT: &str = "\0wrap_for_valid_iterator_next";
 
 /// `Iterator.from(O)`.
 pub(super) fn native_iterator_from(
@@ -38,8 +35,7 @@ pub(super) fn native_iterator_from(
     let next = property_value(iterator.clone(), "next", env)?;
     let wrapper =
         ObjectRef::with_prototype(HashMap::new(), wrap_prototype(env), env.realm().atoms());
-    wrapper.define_non_enumerable(WRAP_ITERATOR.to_owned(), iterator);
-    wrapper.define_non_enumerable(WRAP_NEXT.to_owned(), next);
+    wrapper.set_wrap_for_valid_iterator_slots(WrapForValidIteratorSlots { iterator, next });
     Ok(Value::Object(wrapper))
 }
 
@@ -181,13 +177,10 @@ pub(super) fn native_wrap_next(
     let Value::Object(wrapper) = &this_value else {
         return Err(not_a_wrapper());
     };
-    let Some(iterator) = wrapper.own_property(WRAP_ITERATOR).map(|p| p.value) else {
+    let Some(slots) = wrapper.wrap_for_valid_iterator_slots() else {
         return Err(not_a_wrapper());
     };
-    let Some(next) = wrapper.own_property(WRAP_NEXT).map(|p| p.value) else {
-        return Err(not_a_wrapper());
-    };
-    call_function(next, iterator, Vec::new(), env, false)
+    call_function(slots.next, slots.iterator, Vec::new(), env, false)
 }
 
 /// `%WrapForValidIteratorPrototype%.return`: calls the wrapped iterator's
@@ -199,10 +192,10 @@ pub(super) fn native_wrap_return(
     let Value::Object(wrapper) = &this_value else {
         return Err(not_a_wrapper());
     };
-    let Some(iterator) = wrapper.own_property(WRAP_ITERATOR).map(|p| p.value) else {
+    let Some(slots) = wrapper.wrap_for_valid_iterator_slots() else {
         return Err(not_a_wrapper());
     };
-    let return_method = property_value(iterator.clone(), "return", env)?;
+    let return_method = property_value(slots.iterator.clone(), "return", env)?;
     if matches!(return_method, Value::Null | Value::Undefined) {
         return Ok(done_result(env));
     }
@@ -212,7 +205,7 @@ pub(super) fn native_wrap_return(
             message: "TypeError: iterator return is not a function".to_owned(),
         });
     }
-    call_function(return_method, iterator, Vec::new(), env, false)
+    call_function(return_method, slots.iterator, Vec::new(), env, false)
 }
 
 fn done_result(env: &crate::context::Context<'_>) -> Value {

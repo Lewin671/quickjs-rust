@@ -23,6 +23,7 @@ mod cold;
 use cold::ColdPayload;
 mod construction;
 mod data_write;
+mod internal_slots;
 mod key_order;
 mod literal;
 mod named_properties;
@@ -32,6 +33,13 @@ mod teardown;
 mod typed_array_methods;
 
 use super::layout::NamedStore;
+pub(crate) use internal_slots::{
+    ArrayIteratorKind, ArrayIteratorSlots, DataViewSlots, DisposableResource,
+    DisposableResourceKind, FinalizationRegistryCell, IteratorHelperSlots, IteratorHelperState,
+    MapIteratorKind, MapIteratorSlots, PromiseReaction, PromiseReactionTarget, PromiseState,
+    RegExpStringIteratorSlots, SetIteratorKind, SetIteratorSlots, StringIteratorSlots,
+    WrapForValidIteratorSlots,
+};
 pub(crate) use literal::ObjectLiteralShape;
 
 pub(crate) use ordered_data_builder::OrderedDataPropertyBuilder;
@@ -345,6 +353,7 @@ mod flags {
     pub(super) const MODULE_NAMESPACE: u16 = 1 << 5;
     pub(super) const STRING_INDICES: u16 = 1 << 6;
     pub(super) const SYMBOL_MASK: u16 = 3 << 7;
+    pub(super) const ERROR_DATA: u16 = 1 << 9;
 }
 
 struct ObjectData {
@@ -396,10 +405,9 @@ struct ObjectColdData {
     /// storage avoids repeated hashing on every indexed access and prevents
     /// guessed property names from mutating spec-internal view metadata.
     typed_array_slots: OnceCell<crate::typed_array::TypedArraySlots>,
-    /// Iterator.zip helper internal state. Ordinary objects hold `None`; zip
-    /// helpers store their records here so advancement does not round-trip
-    /// through observable-looking property storage.
-    iterator_zip_state: RefCell<Option<crate::iterator::ZipState>>,
+    /// Built-in internal slots when general cold metadata was already allocated
+    /// before branding (e.g. `to_string_tag` or private fields).
+    builtin_slot: RefCell<Option<internal_slots::BuiltinSlot>>,
     /// Stable intrinsic identity for a synthetic realm global. The Test262
     /// host represents additional realms as ordinary self-referential
     /// `globalThis` objects; capture their Object/Array prototypes once when
@@ -702,22 +710,6 @@ impl ObjectRef {
             .and_then(|cold| cold.private_state.borrow().environment.clone())
     }
 
-    pub(crate) fn set_iterator_zip_state(&self, state: crate::iterator::ZipState) {
-        *self.0.cold().iterator_zip_state.borrow_mut() = Some(state);
-    }
-
-    pub(crate) fn with_iterator_zip_state_mut<T>(
-        &self,
-        f: impl FnOnce(&mut crate::iterator::ZipState) -> T,
-    ) -> Option<T> {
-        self.0
-            .cold_if_present()?
-            .iterator_zip_state
-            .borrow_mut()
-            .as_mut()
-            .map(f)
-    }
-
     fn refresh_named_flavor(&self) {
         let flavor = self.named_kind().map(u16::from).unwrap_or(9);
         self.0.properties.borrow_mut().set_flavor(flavor);
@@ -749,6 +741,14 @@ impl ObjectRef {
 
     pub(crate) fn is_raw_json(&self) -> bool {
         self.0.flag(flags::RAW_JSON)
+    }
+
+    pub(crate) fn mark_error_object(&self) {
+        self.0.set_flag(flags::ERROR_DATA, true);
+    }
+
+    pub(crate) fn is_error_object(&self) -> bool {
+        self.0.flag(flags::ERROR_DATA)
     }
 
     pub(crate) fn mark_array_prototype_exotic(&self) {
@@ -998,10 +998,6 @@ fn same_prototype_slot(left: Option<&Prototype>, right: Option<&Prototype>) -> b
         (Some(left), Some(right)) => left.ptr_eq(right),
         _ => false,
     }
-}
-
-fn is_internal_property_key(key: &str) -> bool {
-    key.starts_with('\0') && !matches!(key, "\0StringData" | "\0DateValue")
 }
 
 /// Parses an array index in its canonical decimal spelling.

@@ -33,7 +33,7 @@ pub(crate) enum NativeCaptures {
         done: bool,
         close_iterator: Option<Value>,
     },
-    ArrayFromAsync(ObjectRef),
+    ArrayFromAsync(std::rc::Rc<std::cell::RefCell<crate::array::ArrayFromAsyncState>>),
 }
 
 #[derive(Clone)]

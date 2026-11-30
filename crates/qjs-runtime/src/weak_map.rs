@@ -5,9 +5,6 @@ use crate::{
     array::for_each_iterable_value_with_env, call_function, property_value, symbol,
 };
 
-const WEAK_MAP_ENTRIES: &str = "\0weak_map_entries";
-const WEAK_MAP_BRAND: &str = "\0weak_map";
-
 pub(crate) fn install_weak_map(
     env: &mut crate::context::Context<'_>,
     global_this: &Value,
@@ -101,13 +98,9 @@ pub(crate) fn native_weak_map(
         env.realm().atoms(),
     );
     object.set_to_string_tag("WeakMap");
-    object.define_non_enumerable(WEAK_MAP_BRAND.to_owned(), Value::Boolean(true));
     // The entries live in the same indexed storage a `Map` uses, so a lookup
     // is a hash probe instead of a scan over a copy of every pair.
-    object.define_non_enumerable(
-        WEAK_MAP_ENTRIES.to_owned(),
-        Value::Map(crate::MapRef::new(None, env.realm().atoms())),
-    );
+    object.set_weak_map_entries(crate::MapRef::new(None, env.realm().atoms()));
     let weak_map = Value::Object(object);
 
     if let Some(iterable) = argument_values.first().cloned()
@@ -271,12 +264,7 @@ fn weak_map_object(value: &Value) -> Result<ObjectRef, RuntimeError> {
     let Value::Object(object) = value else {
         return Err(incompatible_receiver());
     };
-    if matches!(
-        object
-            .own_property(WEAK_MAP_BRAND)
-            .map(|property| property.value),
-        Some(Value::Boolean(true))
-    ) {
+    if object.weak_map_entries().is_some() {
         Ok(object.clone())
     } else {
         Err(incompatible_receiver())
@@ -284,16 +272,10 @@ fn weak_map_object(value: &Value) -> Result<ObjectRef, RuntimeError> {
 }
 
 fn weak_map_entries(object: &ObjectRef) -> Result<crate::MapRef, RuntimeError> {
-    match object
-        .own_property(WEAK_MAP_ENTRIES)
-        .map(|property| property.value)
-    {
-        Some(Value::Map(entries)) => Ok(entries),
-        _ => Err(RuntimeError {
-            thrown: None,
-            message: "WeakMap is missing internal state".to_owned(),
-        }),
-    }
+    object.weak_map_entries().ok_or_else(|| RuntimeError {
+        thrown: None,
+        message: "WeakMap is missing internal state".to_owned(),
+    })
 }
 
 fn weak_map_get(object: ObjectRef, key: &Value) -> Option<Value> {
@@ -327,7 +309,12 @@ fn weak_map_delete(object: ObjectRef, key: &Value) -> bool {
 fn is_weak_map_key(value: &Value) -> bool {
     matches!(
         value,
-        Value::Object(_) | Value::Array(_) | Value::Function(_) | Value::Map(_) | Value::Set(_)
+        Value::Object(_)
+            | Value::Array(_)
+            | Value::Function(_)
+            | Value::Map(_)
+            | Value::Set(_)
+            | Value::Proxy(_)
     )
 }
 

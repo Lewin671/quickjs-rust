@@ -21,8 +21,23 @@ fn symbol_brand_is_independent_of_string_properties() {
         panic!("expected a boxed symbol");
     };
     boxed.delete_own_property("\0SymbolBoxed");
+    boxed.set(
+        "\0SymbolDescription".to_owned(),
+        Value::String("forged".into()),
+    );
+    boxed.set("\0SymbolWrapped".to_owned(), Value::Number(1.0));
     assert!(crate::symbol::is_symbol_object(&boxed));
     assert!(!crate::symbol::is_symbol_primitive(&boxed));
+    assert_eq!(
+        eval(
+            "let sym = Symbol('real'); let boxed = Object(sym); \
+             boxed['\\0SymbolDescription'] = 'fake'; \
+             boxed['\\0SymbolWrapped'] = Symbol('other'); \
+             boxed.description === 'real' && boxed.valueOf() === sym \
+             && Object.getOwnPropertyNames(boxed).length === 2;"
+        ),
+        Ok(Value::Boolean(true))
+    );
 }
 
 #[test]

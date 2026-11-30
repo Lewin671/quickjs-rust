@@ -3,8 +3,9 @@ use crate::function::PromisePrototypeCaptures;
 use std::collections::HashMap;
 
 use crate::{
-    ArrayRef, Function, NativeFunction, ObjectRef, Property, PropertyKey, RuntimeError, Value,
-    call_function, ensure_constructor, property_value, property_value_key, symbol,
+    Function, NativeFunction, ObjectRef, Property, PropertyKey, RuntimeError, Value, call_function,
+    ensure_constructor, property_value, property_value_key, symbol,
+    value::{PromiseReaction, PromiseReactionTarget, PromiseState},
 };
 
 mod all;
@@ -20,33 +21,13 @@ pub(crate) mod with_resolvers;
 pub(crate) use all::{native_promise_all, native_promise_all_resolve_element};
 pub(crate) use capability::native_get_capabilities_executor;
 pub(crate) use jobs::{
-    drain_promise_jobs, drain_promise_jobs_until_dynamic_import, enqueue_async_dispose_settle_job,
+    PromiseJob, drain_promise_jobs, drain_promise_jobs_until_dynamic_import,
+    enqueue_async_dispose_settle_job,
 };
 use jobs::{enqueue_promise_reaction_job, enqueue_promise_thenable_job};
 pub(crate) use race::native_promise_race;
 
-const PROMISE_FULFILL_REACTION: &str = "\0PromiseFulfillReaction";
-const PROMISE_HANDLER: &str = "\0PromiseHandler";
-const PROMISE_JOBS: &str = "\0PromiseJobs";
-const PROMISE_REACTIONS: &str = "\0PromiseReactions";
-const PROMISE_REACTION_ARGUMENT: &str = "\0PromiseReactionArgument";
-const PROMISE_REACTION_CAPABILITY: &str = "\0PromiseReactionCapability";
-const PROMISE_REACTION_RESOLVE: &str = "\0PromiseReactionResolve";
-const PROMISE_REACTION_REJECT: &str = "\0PromiseReactionReject";
-const PROMISE_STATE: &str = "\0PromiseState";
-const PROMISE_RESULT: &str = "\0PromiseResult";
-const PROMISE_THEN: &str = "\0PromiseThen";
-const PROMISE_THENABLE: &str = "\0PromiseThenable";
-const PROMISE_THENABLE_CAPABILITY: &str = "\0PromiseThenableCapability";
-/// Job slots for a dynamic-`import()` load job (see [`jobs`]).
-const PROMISE_IMPORT_RESOLVE: &str = "\0PromiseImportResolve";
-const PROMISE_IMPORT_REJECT: &str = "\0PromiseImportReject";
-const PROMISE_IMPORT_SPECIFIER: &str = "\0PromiseImportSpecifier";
-const PROMISE_IMPORT_TYPE: &str = "\0PromiseImportType";
-const PROMISE_ASYNC_DISPOSE_RESULT: &str = "\0PromiseAsyncDisposeResult";
-const PROMISE_ASYNC_DISPOSE_REJECTION: &str = "\0PromiseAsyncDisposeRejection";
 const PROMISE_PROTOTYPE: &str = "\0PromisePrototype";
-const PROMISE_PENDING: &str = "pending";
 const PROMISE_FULFILLED: &str = "fulfilled";
 const PROMISE_REJECTED: &str = "rejected";
 
@@ -242,7 +223,7 @@ pub(crate) fn native_promise(
             env.realm().atoms(),
         ),
     };
-    initialize_promise(env.realm(), &object);
+    initialize_promise(&object);
     let promise = Value::Object(object.clone());
     // The resolve/reject functions are anonymous built-in functions (name "")
     // sharing one alreadyResolved guard.
@@ -327,31 +308,21 @@ pub(crate) fn native_promise_then(
     let species = species_constructor(&promise, function, env)?;
     let capability = capability::new_promise_capability(&species, env)?;
 
-    let fulfill_reaction =
-        promise_reaction_for_capability(on_fulfilled, &capability, true, env.realm().atoms());
-    let reject_reaction =
-        promise_reaction_for_capability(on_rejected, &capability, false, env.realm().atoms());
+    let fulfill_reaction = promise_reaction_for_capability(on_fulfilled, &capability, true);
+    let reject_reaction = promise_reaction_for_capability(on_rejected, &capability, false);
 
-    match promise_state(&promise).as_deref() {
-        Some(PROMISE_PENDING) => {
-            add_promise_reaction(&promise, Value::Object(fulfill_reaction));
-            add_promise_reaction(&promise, Value::Object(reject_reaction));
+    match promise.promise_state_and_result() {
+        Some((PromiseState::Pending, _)) => {
+            promise.add_promise_reaction(fulfill_reaction);
+            promise.add_promise_reaction(reject_reaction);
         }
-        Some(PROMISE_FULFILLED) => {
-            enqueue_promise_reaction_job(
-                env,
-                &fulfill_reaction,
-                promise_result(&promise).unwrap_or(Value::Undefined),
-            );
+        Some((PromiseState::Fulfilled, result)) => {
+            enqueue_promise_reaction_job(env, fulfill_reaction, result);
         }
-        Some(PROMISE_REJECTED) => {
-            enqueue_promise_reaction_job(
-                env,
-                &reject_reaction,
-                promise_result(&promise).unwrap_or(Value::Undefined),
-            );
+        Some((PromiseState::Rejected, result)) => {
+            enqueue_promise_reaction_job(env, reject_reaction, result);
         }
-        _ => return Err(not_a_promise_error()),
+        None => return Err(not_a_promise_error()),
     }
 
     Ok(capability.promise)
@@ -550,12 +521,12 @@ pub(crate) fn native_promise_reject_function(
     }
     let promise = promise_from_resolving_function(function)?;
     let reason = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    settle_promise(&promise, PROMISE_REJECTED, reason, env);
+    settle_promise(&promise, PromiseState::Rejected, reason, env);
     Ok(Value::Undefined)
 }
 
 pub(crate) fn is_promise_object(object: &ObjectRef) -> bool {
-    object.own_property(PROMISE_STATE).is_some()
+    object.is_promise_object()
 }
 
 /// Creates a fresh pending promise (a "promise capability" in spec terms) whose
@@ -567,7 +538,7 @@ pub(crate) fn new_pending_promise(env: &crate::context::Context<'_>) -> ObjectRe
         promise_prototype_from_env(env),
         env.realm().atoms(),
     );
-    initialize_promise(env.realm(), &promise);
+    initialize_promise(&promise);
     promise
 }
 
@@ -711,7 +682,7 @@ pub(crate) fn reject_promise_capability(
     reason: Value,
     env: &mut crate::context::Context<'_>,
 ) {
-    settle_promise(promise, PROMISE_REJECTED, reason, env);
+    settle_promise(promise, PromiseState::Rejected, reason, env);
 }
 
 /// `%AsyncIteratorPrototype% [ @@asyncDispose ] ()`
@@ -809,7 +780,7 @@ pub(crate) fn perform_await(
         Ok(_) => return,
         Err(error) => {
             let reason = crate::error::runtime_error_to_value(error, env);
-            enqueue_promise_reaction_job(env, &reject_reaction, reason);
+            enqueue_promise_reaction_job(env, reject_reaction, reason);
             return;
         }
     };
@@ -837,76 +808,42 @@ pub(crate) fn perform_await_on_promise(
 
 fn perform_await_reactions_on_promise(
     promise: ObjectRef,
-    fulfill_reaction: ObjectRef,
-    reject_reaction: ObjectRef,
+    fulfill_reaction: PromiseReaction,
+    reject_reaction: PromiseReaction,
     env: &mut crate::context::Context<'_>,
 ) {
-    match promise_state(&promise).as_deref() {
-        Some(PROMISE_PENDING) => {
-            add_promise_reaction(&promise, Value::Object(fulfill_reaction));
-            add_promise_reaction(&promise, Value::Object(reject_reaction));
+    match promise.promise_state_and_result() {
+        Some((PromiseState::Pending, _)) => {
+            promise.add_promise_reaction(fulfill_reaction);
+            promise.add_promise_reaction(reject_reaction);
         }
-        Some(PROMISE_FULFILLED) => {
-            enqueue_promise_reaction_job(
-                env,
-                &fulfill_reaction,
-                promise_result(&promise).unwrap_or(Value::Undefined),
-            );
+        Some((PromiseState::Fulfilled, result)) => {
+            enqueue_promise_reaction_job(env, fulfill_reaction, result);
         }
-        Some(PROMISE_REJECTED) => {
-            enqueue_promise_reaction_job(
-                env,
-                &reject_reaction,
-                promise_result(&promise).unwrap_or(Value::Undefined),
-            );
+        Some((PromiseState::Rejected, result)) => {
+            enqueue_promise_reaction_job(env, reject_reaction, result);
         }
-        _ => {}
+        None => {}
     }
 }
 
-fn initialize_promise(realm: &crate::function::Realm, object: &ObjectRef) {
+fn initialize_promise(object: &ObjectRef) {
     object.set_to_string_tag("Promise");
-    if object.own_property(PROMISE_STATE).is_none() {
-        object.define_non_enumerable(
-            PROMISE_STATE.to_owned(),
-            Value::String(PROMISE_PENDING.to_owned().into()),
-        );
-        object.define_non_enumerable(PROMISE_RESULT.to_owned(), Value::Undefined);
-        object.define_non_enumerable(
-            PROMISE_REACTIONS.to_owned(),
-            Value::Array(ArrayRef::new(realm, Vec::new())),
-        );
-    }
+    object.init_promise_if_absent();
 }
 
 fn settle_promise(
     object: &ObjectRef,
-    state: &str,
+    state: PromiseState,
     result: Value,
     env: &mut crate::context::Context<'_>,
 ) {
-    if !matches!(
-        object.own_property(PROMISE_STATE).map(|property| property.value),
-        Some(Value::String(current)) if current.as_str() == PROMISE_PENDING
-    ) {
+    let Some(reactions) = object.settle_promise_slots(state, result.clone()) else {
         return;
-    }
-    object.define_non_enumerable(
-        PROMISE_STATE.to_owned(),
-        Value::String(state.to_owned().into()),
-    );
-    object.define_non_enumerable(PROMISE_RESULT.to_owned(), result.clone());
-    let reactions = promise_reactions(object);
-    object.define_non_enumerable(
-        PROMISE_REACTIONS.to_owned(),
-        Value::Array(ArrayRef::new(env.realm(), Vec::new())),
-    );
+    };
     for reaction in reactions {
-        let Value::Object(reaction) = reaction else {
-            continue;
-        };
-        if reaction_is_fulfill(&reaction) == (state == PROMISE_FULFILLED) {
-            enqueue_promise_reaction_job(env, &reaction, result.clone());
+        if reaction.fulfill == (state == PromiseState::Fulfilled) {
+            enqueue_promise_reaction_job(env, reaction, result.clone());
         }
     }
 }
@@ -920,18 +857,18 @@ fn resolve_promise(object: &ObjectRef, value: Value, env: &mut crate::context::C
             },
             env,
         );
-        settle_promise(object, PROMISE_REJECTED, reason, env);
+        settle_promise(object, PromiseState::Rejected, reason, env);
         return;
     }
     let then = match promise_thenable_then(value.clone(), env) {
         Ok(Some(then)) => then,
         Ok(None) => {
-            settle_promise(object, PROMISE_FULFILLED, value, env);
+            settle_promise(object, PromiseState::Fulfilled, value, env);
             return;
         }
         Err(error) => {
             let reason = crate::error::runtime_error_to_value(error, env);
-            settle_promise(object, PROMISE_REJECTED, reason, env);
+            settle_promise(object, PromiseState::Rejected, reason, env);
             return;
         }
     };
@@ -1093,15 +1030,12 @@ fn callable_or_undefined(value: Option<&Value>) -> Value {
     }
 }
 
-fn promise_reaction(handler: Value, capability: ObjectRef, fulfill: bool) -> ObjectRef {
-    let reaction = ObjectRef::new(HashMap::new(), &capability.domain());
-    reaction.define_non_enumerable(PROMISE_HANDLER.to_owned(), handler);
-    reaction.define_non_enumerable(
-        PROMISE_REACTION_CAPABILITY.to_owned(),
-        Value::Object(capability),
-    );
-    reaction.define_non_enumerable(PROMISE_FULFILL_REACTION.to_owned(), Value::Boolean(fulfill));
-    reaction
+fn promise_reaction(handler: Value, capability: ObjectRef, fulfill: bool) -> PromiseReaction {
+    PromiseReaction {
+        handler,
+        target: PromiseReactionTarget::NativePromise(capability),
+        fulfill,
+    }
 }
 
 /// Builds a reaction whose result capability may be an arbitrary (non-native)
@@ -1111,74 +1045,25 @@ fn promise_reaction_for_capability(
     handler: Value,
     capability: &capability::PromiseCapability,
     fulfill: bool,
-    domain: &crate::property::atom::AtomDomain,
-) -> ObjectRef {
-    let reaction = ObjectRef::new(HashMap::new(), domain);
-    reaction.define_non_enumerable(PROMISE_HANDLER.to_owned(), handler);
-    reaction.define_non_enumerable(
-        PROMISE_REACTION_RESOLVE.to_owned(),
-        capability.resolve.clone(),
-    );
-    reaction.define_non_enumerable(
-        PROMISE_REACTION_REJECT.to_owned(),
-        capability.reject.clone(),
-    );
-    reaction.define_non_enumerable(PROMISE_FULFILL_REACTION.to_owned(), Value::Boolean(fulfill));
-    reaction
-}
-
-fn add_promise_reaction(promise: &ObjectRef, reaction: Value) {
-    if let Some(Value::Array(reactions)) = promise
-        .own_property(PROMISE_REACTIONS)
-        .map(|property| property.value)
-    {
-        reactions.set(reactions.len(), reaction);
+) -> PromiseReaction {
+    PromiseReaction {
+        handler,
+        target: PromiseReactionTarget::Functions {
+            resolve: capability.resolve.clone(),
+            reject: capability.reject.clone(),
+        },
+        fulfill,
     }
-}
-
-fn promise_reactions(promise: &ObjectRef) -> Vec<Value> {
-    match promise
-        .own_property(PROMISE_REACTIONS)
-        .map(|property| property.value)
-    {
-        Some(Value::Array(reactions)) => reactions.to_vec(),
-        _ => Vec::new(),
-    }
-}
-
-fn promise_state(promise: &ObjectRef) -> Option<String> {
-    match promise
-        .own_property(PROMISE_STATE)
-        .map(|property| property.value)
-    {
-        Some(Value::String(state)) => Some(state.to_string()),
-        _ => None,
-    }
-}
-
-fn promise_result(promise: &ObjectRef) -> Option<Value> {
-    promise
-        .own_property(PROMISE_RESULT)
-        .map(|property| property.value)
-}
-
-fn reaction_is_fulfill(reaction: &ObjectRef) -> bool {
-    matches!(
-        reaction
-            .own_property(PROMISE_FULFILL_REACTION)
-            .map(|property| property.value),
-        Some(Value::Boolean(true))
-    )
 }
 
 /// The settled outcome of `promise`, for the module top-level-await driver: a
 /// rejection reason once the promise is rejected, the fulfillment value once it
 /// is fulfilled, or `None` while it is still pending (or not a promise).
 pub(crate) fn settled_outcome(promise: &ObjectRef) -> Option<Result<Value, Value>> {
-    match promise_state(promise)?.as_str() {
-        PROMISE_FULFILLED => Some(Ok(promise_result(promise).unwrap_or(Value::Undefined))),
-        PROMISE_REJECTED => Some(Err(promise_result(promise).unwrap_or(Value::Undefined))),
-        _ => None,
+    match promise.promise_state_and_result()? {
+        (PromiseState::Fulfilled, result) => Some(Ok(result)),
+        (PromiseState::Rejected, result) => Some(Err(result)),
+        (PromiseState::Pending, _) => None,
     }
 }
 
@@ -1187,7 +1072,8 @@ pub(crate) fn promise_debug_state_result(value: &Value) -> Option<(String, Value
     let Value::Object(object) = value else {
         return None;
     };
-    Some((promise_state(object)?, promise_result(object)?))
+    let (state, result) = object.promise_state_and_result()?;
+    Some((state.as_str().to_owned(), result))
 }
 
 fn promise_thenable_then(

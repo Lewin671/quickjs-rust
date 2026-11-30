@@ -1,8 +1,9 @@
 use std::collections::HashMap;
 
-use crate::{ArrayRef, Function, NativeFunction, ObjectRef, Property, RuntimeError, Value, symbol};
-
-const FINALIZATION_REGISTRY_CELLS: &str = "\0FinalizationRegistryCells";
+use crate::{
+    Function, NativeFunction, ObjectRef, Property, RuntimeError, Value, symbol,
+    value::FinalizationRegistryCell,
+};
 
 pub(crate) fn install_finalization_registry(
     env: &mut crate::context::Context<'_>,
@@ -60,22 +61,19 @@ pub(crate) fn native_finalization_registry(
         });
     }
     let cleanup_callback = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    if !matches!(cleanup_callback, Value::Function(_)) {
+    let Value::Function(cleanup_callback) = cleanup_callback else {
         return Err(RuntimeError {
             thrown: None,
             message: "TypeError: FinalizationRegistry cleanup callback must be callable".to_owned(),
         });
-    }
+    };
     let object = ObjectRef::with_prototype_slot(
         HashMap::new(),
         crate::native_construct_prototype_slot(function, env)?,
         env.realm().atoms(),
     );
     object.set_to_string_tag("FinalizationRegistry");
-    object.define_property(
-        FINALIZATION_REGISTRY_CELLS.to_owned(),
-        Property::non_enumerable(Value::Array(ArrayRef::new(env.realm(), Vec::new()))),
-    );
+    object.init_finalization_registry(cleanup_callback);
     Ok(Value::Object(object))
 }
 
@@ -111,7 +109,7 @@ pub(crate) fn native_finalization_registry_prototype_register(
         });
     }
 
-    finalization_registry_register(env.realm(), object, target, holdings, unregister_token)?;
+    finalization_registry_register(object, target, holdings, unregister_token)?;
     Ok(Value::Undefined)
 }
 
@@ -139,64 +137,49 @@ fn finalization_registry_object(value: &Value) -> Result<ObjectRef, RuntimeError
     let Value::Object(object) = value else {
         return Err(incompatible_receiver());
     };
-    match object
-        .own_property(FINALIZATION_REGISTRY_CELLS)
-        .map(|property| property.value)
-    {
-        Some(Value::Array(_)) => Ok(object.clone()),
-        _ => Err(incompatible_receiver()),
-    }
-}
-
-fn finalization_registry_cells(object: &ObjectRef) -> Result<ArrayRef, RuntimeError> {
-    match object
-        .own_property(FINALIZATION_REGISTRY_CELLS)
-        .map(|property| property.value)
-    {
-        Some(Value::Array(cells)) => Ok(cells),
-        _ => Err(RuntimeError {
-            thrown: None,
-            message: "FinalizationRegistry is missing internal state".to_owned(),
-        }),
+    if object.is_finalization_registry() {
+        Ok(object.clone())
+    } else {
+        Err(incompatible_receiver())
     }
 }
 
 fn finalization_registry_register(
-    realm: &crate::function::Realm,
     object: ObjectRef,
     target: Value,
     holdings: Value,
     unregister_token: Value,
 ) -> Result<(), RuntimeError> {
-    let cells = finalization_registry_cells(&object)?;
-    let mut values = cells.to_vec();
-    values.push(Value::Array(ArrayRef::new(
-        realm,
-        vec![target, holdings, unregister_token],
-    )));
-    cells.replace_with(values);
-    Ok(())
+    object
+        .with_finalization_registry_mut(|slots| {
+            slots.cells.push(FinalizationRegistryCell {
+                target,
+                holdings,
+                unregister_token,
+            });
+        })
+        .ok_or_else(|| RuntimeError {
+            thrown: None,
+            message: "FinalizationRegistry is missing internal state".to_owned(),
+        })
 }
 
 fn finalization_registry_unregister(
     object: ObjectRef,
     unregister_token: &Value,
 ) -> Result<bool, RuntimeError> {
-    let cells = finalization_registry_cells(&object)?;
-    let values = cells.to_vec();
-    let original_len = values.len();
-    let retained = values
-        .into_iter()
-        .filter(|cell| match cell {
-            Value::Array(record) => !record
-                .get(2)
-                .is_some_and(|token| token.same_value(unregister_token)),
-            _ => true,
+    object
+        .with_finalization_registry_mut(|slots| {
+            let original_len = slots.cells.len();
+            slots
+                .cells
+                .retain(|cell| !cell.unregister_token.same_value(unregister_token));
+            slots.cells.len() != original_len
         })
-        .collect::<Vec<_>>();
-    let removed = retained.len() != original_len;
-    cells.replace_with(retained);
-    Ok(removed)
+        .ok_or_else(|| RuntimeError {
+            thrown: None,
+            message: "FinalizationRegistry is missing internal state".to_owned(),
+        })
 }
 
 pub(crate) fn can_be_held_weakly(value: &Value, env: &crate::context::Context<'_>) -> bool {

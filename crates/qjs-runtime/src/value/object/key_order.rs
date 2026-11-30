@@ -1,6 +1,6 @@
 //! Numeric indices first, then strings and symbols in insertion order. Virtual
 //! String indices participate without materializing a named key or descriptor.
-use super::{ObjectRef, is_internal_property_key};
+use super::ObjectRef;
 use std::{collections::BTreeMap, rc::Rc};
 impl ObjectRef {
     pub(crate) fn own_property_keys(&self) -> Vec<String> {
@@ -30,9 +30,6 @@ impl ObjectRef {
             let Some(text) = key.string_text() else {
                 continue;
             };
-            if is_internal_property_key(text) {
-                continue;
-            }
             if let Some(index) = key.array_index() {
                 indices.insert(index as usize, (key.text().clone(), enumerable));
             } else if crate::string::canonical_string_index(text)

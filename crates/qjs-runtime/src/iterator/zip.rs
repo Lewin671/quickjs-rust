@@ -9,11 +9,6 @@ use crate::{
 
 use super::protocol::{iterator_close, iterator_close_on_throw, iterator_step, iterator_value};
 
-const HELPER_DONE: &str = "\0iterator_helper_done";
-const HELPER_EXECUTING: &str = "\0iterator_helper_executing";
-const HELPER_KIND: &str = "\0iterator_helper_kind";
-const HELPER_STARTED: &str = "\0iterator_helper_started";
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ZipMode {
     Shortest,
@@ -413,14 +408,7 @@ fn zip_helper(
         super::iterator_helper_prototype(env),
         env.realm().atoms(),
     );
-    helper.define_non_enumerable(
-        HELPER_KIND.to_owned(),
-        Value::String("zip".to_owned().into()),
-    );
-    helper.define_non_enumerable(HELPER_DONE.to_owned(), Value::Boolean(false));
-    helper.define_non_enumerable(HELPER_EXECUTING.to_owned(), Value::Boolean(false));
-    helper.define_non_enumerable(HELPER_STARTED.to_owned(), Value::Boolean(false));
-    helper.set_iterator_zip_state(ZipState {
+    helper.init_iterator_helper(crate::value::IteratorHelperState::Zip(ZipState {
         records: records
             .into_iter()
             .map(|record| ZipEntry { record, open: true })
@@ -429,8 +417,17 @@ fn zip_helper(
         padding,
         mode,
         result_kind,
-    });
+    }));
     helper
+}
+
+fn with_zip_state_mut<R>(helper: &ObjectRef, f: impl FnOnce(&mut ZipState) -> R) -> Option<R> {
+    let slots = helper.iterator_helper_slots()?;
+    let mut state = slots.state.borrow_mut();
+    match &mut *state {
+        crate::value::IteratorHelperState::Zip(zip) => Some(f(zip)),
+        _ => None,
+    }
 }
 
 pub(super) fn close_open_zip_iterators(
@@ -438,9 +435,9 @@ pub(super) fn close_open_zip_iterators(
     except: Option<usize>,
     env: &mut crate::context::Context<'_>,
 ) -> Result<(), RuntimeError> {
-    let Some(result) = helper
-        .with_iterator_zip_state_mut(|state| close_open_zip_iterators_state(state, except, env))
-    else {
+    let Some(result) = with_zip_state_mut(helper, |state| {
+        close_open_zip_iterators_state(state, except, env)
+    }) else {
         return Err(invalid_zip_state());
     };
     result
@@ -493,8 +490,7 @@ pub(super) fn advance_zip(
     helper: &ObjectRef,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Option<Value>, RuntimeError> {
-    let Some(result) = helper.with_iterator_zip_state_mut(|state| advance_zip_state(state, env))
-    else {
+    let Some(result) = with_zip_state_mut(helper, |state| advance_zip_state(state, env)) else {
         return Err(invalid_zip_state());
     };
     result

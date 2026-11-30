@@ -1,10 +1,12 @@
 //! Typed private payloads keep spec-internal scalars out of named properties.
 //! OnceCell payload kind never changes; optional general extensions stay stable.
+use super::internal_slots::BuiltinSlot;
 use super::*;
 pub(super) enum ColdPayload {
     General(Box<ObjectColdData>),
     Date(Box<DateData>),
     String(Box<StringData>),
+    Slot(Box<SlotData>),
 }
 pub(super) struct DateData {
     value: Cell<f64>,
@@ -13,6 +15,59 @@ pub(super) struct DateData {
 pub(super) struct StringData {
     value: RefCell<crate::JsString>,
     extra: OnceCell<Box<ObjectColdData>>,
+}
+pub(super) struct SlotData {
+    pub(super) slot: RefCell<BuiltinSlot>,
+    extra: OnceCell<Box<ObjectColdData>>,
+}
+impl ColdPayload {
+    pub(super) fn new_slot(slot: BuiltinSlot) -> Self {
+        Self::Slot(Box::new(SlotData {
+            slot: RefCell::new(slot),
+            extra: OnceCell::new(),
+        }))
+    }
+    pub(super) fn defer_children(&mut self, pending: &mut Vec<Value>) {
+        match self {
+            Self::General(cold) => {
+                if let Some(slot) = cold.builtin_slot.get_mut() {
+                    slot.defer_children(pending);
+                }
+            }
+            Self::Date(data) => {
+                if let Some(cold) = data.extra.get_mut()
+                    && let Some(slot) = cold.builtin_slot.get_mut()
+                {
+                    slot.defer_children(pending);
+                }
+            }
+            Self::String(data) => {
+                if let Some(cold) = data.extra.get_mut()
+                    && let Some(slot) = cold.builtin_slot.get_mut()
+                {
+                    slot.defer_children(pending);
+                }
+            }
+            Self::Slot(data) => {
+                data.slot.get_mut().defer_children(pending);
+                if let Some(cold) = data.extra.get_mut()
+                    && let Some(slot) = cold.builtin_slot.get_mut()
+                {
+                    slot.defer_children(pending);
+                }
+            }
+        }
+    }
+}
+impl DateData {
+    pub(super) fn extra(&self) -> Option<&ObjectColdData> {
+        self.extra.get().map(Box::as_ref)
+    }
+}
+impl StringData {
+    pub(super) fn extra(&self) -> Option<&ObjectColdData> {
+        self.extra.get().map(Box::as_ref)
+    }
 }
 impl ObjectData {
     pub(super) fn cold(&self) -> &ObjectColdData {
@@ -23,6 +78,7 @@ impl ObjectData {
             ColdPayload::General(data) => data,
             ColdPayload::Date(data) => data.extra.get_or_init(Box::default),
             ColdPayload::String(data) => data.extra.get_or_init(Box::default),
+            ColdPayload::Slot(data) => data.extra.get_or_init(Box::default),
         }
     }
     pub(super) fn cold_if_present(&self) -> Option<&ObjectColdData> {
@@ -30,6 +86,7 @@ impl ObjectData {
             ColdPayload::General(data) => Some(data),
             ColdPayload::Date(data) => data.extra.get().map(Box::as_ref),
             ColdPayload::String(data) => data.extra.get().map(Box::as_ref),
+            ColdPayload::Slot(data) => data.extra.get().map(Box::as_ref),
         }
     }
 }
@@ -42,7 +99,7 @@ impl ObjectRef {
             }))
         }) {
             ColdPayload::Date(data) => data.value.set(value),
-            ColdPayload::General(_) | ColdPayload::String(_) => {
+            ColdPayload::General(_) | ColdPayload::String(_) | ColdPayload::Slot(_) => {
                 panic!("Date branding requires a fresh receiver")
             }
         }
@@ -51,7 +108,7 @@ impl ObjectRef {
     pub(crate) fn date_value(&self) -> Option<f64> {
         match self.0.cold.get()? {
             ColdPayload::Date(data) => Some(data.value.get()),
-            ColdPayload::General(_) | ColdPayload::String(_) => None,
+            ColdPayload::General(_) | ColdPayload::String(_) | ColdPayload::Slot(_) => None,
         }
     }
 }

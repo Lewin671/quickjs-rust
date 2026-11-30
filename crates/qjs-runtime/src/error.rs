@@ -5,8 +5,6 @@ use crate::{
     has_property, property_value, property_value_key, symbol, to_js_string_with_env,
 };
 
-const ERROR_DATA_PROPERTY: &str = "\0ErrorData";
-
 const NATIVE_ERRORS: &[(&str, NativeFunction)] = &[
     ("EvalError", NativeFunction::EvalError),
     ("RangeError", NativeFunction::RangeError),
@@ -381,7 +379,7 @@ pub(crate) fn native_error_is_error(argument_values: &[Value]) -> Value {
 }
 
 pub(crate) fn is_error_object(object: &ObjectRef) -> bool {
-    object.own_property(ERROR_DATA_PROPERTY).is_some()
+    object.is_error_object()
 }
 
 /// Materializes the thrown JavaScript value for a `RuntimeError`.
@@ -497,7 +495,7 @@ pub(crate) fn error_object_to_string(object: &ObjectRef) -> Option<String> {
 }
 
 fn define_error_data(object: &ObjectRef) {
-    object.define_non_enumerable(ERROR_DATA_PROPERTY.to_owned(), Value::Boolean(true));
+    object.mark_error_object();
 }
 
 fn install_native_error(

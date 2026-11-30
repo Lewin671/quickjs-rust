@@ -1,5 +1,5 @@
 use crate::function::NativeCaptures;
-use std::collections::HashMap;
+use std::{cell::RefCell, rc::Rc};
 
 use crate::{
     ArrayRef, Function, NativeFunction, ObjectRef, Property, PropertyKey, RuntimeError, Value,
@@ -16,16 +16,22 @@ use crate::{
 use super::array_like::{array_like_length, array_like_values_with_env};
 use super::constructor_realm::{array_constructor_prototype_slot, array_with_prototype};
 
-const ARRAY_FROM_ASYNC_CAPABILITY: &str = "\0ArrayFromAsyncCapability";
-const ARRAY_FROM_ASYNC_CONSTRUCTOR: &str = "\0ArrayFromAsyncConstructor";
-const ARRAY_FROM_ASYNC_INDEX: &str = "\0ArrayFromAsyncIndex";
-const ARRAY_FROM_ASYNC_ITERATOR: &str = "\0ArrayFromAsyncIterator";
-const ARRAY_FROM_ASYNC_LENGTH: &str = "\0ArrayFromAsyncLength";
-const ARRAY_FROM_ASYNC_MAPPING: &str = "\0ArrayFromAsyncMapping";
-const ARRAY_FROM_ASYNC_NEXT: &str = "\0ArrayFromAsyncNext";
-const ARRAY_FROM_ASYNC_RECEIVER: &str = "\0ArrayFromAsyncReceiver";
-const ARRAY_FROM_ASYNC_TARGET: &str = "\0ArrayFromAsyncTarget";
-const ARRAY_FROM_ASYNC_THIS_ARG: &str = "\0ArrayFromAsyncThisArg";
+enum ArrayFromAsyncSource {
+    Uninitialized,
+    Iterator { iterator: Value, next: Value },
+    ArrayLike { receiver: Value, length: usize },
+}
+
+pub(crate) struct ArrayFromAsyncState {
+    capability: ObjectRef,
+    mapping: Option<Value>,
+    this_arg: Value,
+    target: Option<Value>,
+    source: ArrayFromAsyncSource,
+    index: usize,
+}
+
+type ArrayFromAsyncStateRef = Rc<RefCell<ArrayFromAsyncState>>;
 
 pub(crate) fn native_array(
     function: &Function,
@@ -198,18 +204,14 @@ fn array_from_async_start(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let capability = crate::promise::new_pending_promise(env);
-    let state = ObjectRef::new(HashMap::new(), env.realm().atoms());
-    state.define_non_enumerable(
-        ARRAY_FROM_ASYNC_CAPABILITY.to_owned(),
-        Value::Object(capability.clone()),
-    );
-    if let Some(mapping) = mapping {
-        state.define_non_enumerable(ARRAY_FROM_ASYNC_MAPPING.to_owned(), mapping);
-        state.define_non_enumerable(ARRAY_FROM_ASYNC_THIS_ARG.to_owned(), this_arg);
-    }
-    if let Some(constructor) = constructor.clone() {
-        state.define_non_enumerable(ARRAY_FROM_ASYNC_CONSTRUCTOR.to_owned(), constructor);
-    }
+    let state = Rc::new(RefCell::new(ArrayFromAsyncState {
+        capability: capability.clone(),
+        mapping,
+        this_arg,
+        target: None,
+        source: ArrayFromAsyncSource::Uninitialized,
+        index: 0,
+    }));
 
     let start_result = array_from_async_start_result(items, constructor, &state, env);
     if let Err(error) = start_result {
@@ -221,7 +223,7 @@ fn array_from_async_start(
 fn array_from_async_start_result(
     items: Value,
     constructor: Option<Value>,
-    state: &ObjectRef,
+    state: &ArrayFromAsyncStateRef,
     env: &mut crate::context::Context<'_>,
 ) -> Result<(), RuntimeError> {
     if matches!(items, Value::Null | Value::Undefined) {
@@ -243,10 +245,12 @@ fn array_from_async_start_result(
                     .to_owned(),
             });
         }
-        state.define_non_enumerable(ARRAY_FROM_ASYNC_TARGET.to_owned(), target);
-        state.define_non_enumerable(ARRAY_FROM_ASYNC_ITERATOR.to_owned(), iterator);
-        state.define_non_enumerable(ARRAY_FROM_ASYNC_NEXT.to_owned(), next);
-        state.define_non_enumerable(ARRAY_FROM_ASYNC_INDEX.to_owned(), Value::Number(0.0));
+        {
+            let mut borrow = state.borrow_mut();
+            borrow.target = Some(target);
+            borrow.source = ArrayFromAsyncSource::Iterator { iterator, next };
+            borrow.index = 0;
+        }
         array_from_async_continue_iterator(state, env);
         return Ok(());
     }
@@ -267,13 +271,15 @@ fn array_from_async_start_result(
         )?,
         None => Value::Array(ArrayRef::new(env.realm(), Vec::new())),
     };
-    state.define_non_enumerable(ARRAY_FROM_ASYNC_TARGET.to_owned(), target);
-    state.define_non_enumerable(ARRAY_FROM_ASYNC_RECEIVER.to_owned(), source.receiver);
-    state.define_non_enumerable(
-        ARRAY_FROM_ASYNC_LENGTH.to_owned(),
-        Value::Number(source.length as f64),
-    );
-    state.define_non_enumerable(ARRAY_FROM_ASYNC_INDEX.to_owned(), Value::Number(0.0));
+    {
+        let mut borrow = state.borrow_mut();
+        borrow.target = Some(target);
+        borrow.source = ArrayFromAsyncSource::ArrayLike {
+            receiver: source.receiver,
+            length: source.length,
+        };
+        borrow.index = 0;
+    }
     array_from_async_continue_array_like(state, env);
     Ok(())
 }
@@ -342,17 +348,31 @@ fn array_from_async_rejected(
     crate::promise::native_promise_reject(promise_constructor, &[reason], env)
 }
 
-fn array_from_async_continue_array_like(state: &ObjectRef, env: &mut crate::context::Context<'_>) {
-    let index = array_from_async_index(state);
-    let length = array_from_async_length(state);
+fn array_from_async_continue_array_like(
+    state: &ArrayFromAsyncStateRef,
+    env: &mut crate::context::Context<'_>,
+) {
+    let (index, receiver, length) = {
+        let borrow = state.borrow();
+        match &borrow.source {
+            ArrayFromAsyncSource::ArrayLike { receiver, length } => {
+                (borrow.index, receiver.clone(), *length)
+            }
+            _ => {
+                drop(borrow);
+                array_from_async_reject_message(
+                    state,
+                    "TypeError: Array.fromAsync state is invalid",
+                    env,
+                );
+                return;
+            }
+        }
+    };
     if index >= length {
         array_from_async_finish(state, length, env);
         return;
     }
-    let Some(receiver) = state_value(state, ARRAY_FROM_ASYNC_RECEIVER) else {
-        array_from_async_reject_message(state, "TypeError: Array.fromAsync state is invalid", env);
-        return;
-    };
     let value = match property_value(receiver, &index.to_string(), env) {
         Ok(value) => value,
         Err(error) => {
@@ -377,11 +397,18 @@ pub(crate) fn native_array_from_async_array_like_value_fulfilled(
 ) -> Result<Value, RuntimeError> {
     let state = array_from_async_state(function)?;
     let value = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    if let Some(mapping) = state_value(&state, ARRAY_FROM_ASYNC_MAPPING) {
+    let mapping_info = {
+        let borrow = state.borrow();
+        borrow
+            .mapping
+            .clone()
+            .map(|mapping| (mapping, borrow.this_arg.clone(), borrow.index))
+    };
+    if let Some((mapping, this_arg, index)) = mapping_info {
         let mapped = call_function(
             mapping,
-            state_value(&state, ARRAY_FROM_ASYNC_THIS_ARG).unwrap_or(Value::Undefined),
-            vec![value, Value::Number(array_from_async_index(&state) as f64)],
+            this_arg,
+            vec![value, Value::Number(index as f64)],
             env,
             false,
         );
@@ -419,23 +446,34 @@ pub(crate) fn native_array_from_async_array_like_mapped_fulfilled(
 }
 
 fn array_from_async_store_and_continue_array_like(
-    state: &ObjectRef,
+    state: &ArrayFromAsyncStateRef,
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) {
     if array_from_async_store(state, value, env) {
-        array_from_async_increment_index(state);
+        state.borrow_mut().index += 1;
         array_from_async_continue_array_like(state, env);
     }
 }
 
-fn array_from_async_continue_iterator(state: &ObjectRef, env: &mut crate::context::Context<'_>) {
-    let (Some(iterator), Some(next)) = (
-        state_value(state, ARRAY_FROM_ASYNC_ITERATOR),
-        state_value(state, ARRAY_FROM_ASYNC_NEXT),
-    ) else {
-        array_from_async_reject_message(state, "TypeError: Array.fromAsync state is invalid", env);
-        return;
+fn array_from_async_continue_iterator(
+    state: &ArrayFromAsyncStateRef,
+    env: &mut crate::context::Context<'_>,
+) {
+    let (iterator, next) = {
+        let borrow = state.borrow();
+        match &borrow.source {
+            ArrayFromAsyncSource::Iterator { iterator, next } => (iterator.clone(), next.clone()),
+            _ => {
+                drop(borrow);
+                array_from_async_reject_message(
+                    state,
+                    "TypeError: Array.fromAsync state is invalid",
+                    env,
+                );
+                return;
+            }
+        }
     };
     let step = match call_function(next, iterator, Vec::new(), env, false) {
         Ok(step) => step,
@@ -473,15 +511,23 @@ pub(crate) fn native_array_from_async_iterator_step_fulfilled(
         return Ok(Value::Undefined);
     }
     if is_truthy(&property_value(step.clone(), "done", env)?) {
-        array_from_async_finish(&state, array_from_async_index(&state), env);
+        let index = state.borrow().index;
+        array_from_async_finish(&state, index, env);
         return Ok(Value::Undefined);
     }
     let value = property_value(step, "value", env)?;
-    if let Some(mapping) = state_value(&state, ARRAY_FROM_ASYNC_MAPPING) {
+    let mapping_info = {
+        let borrow = state.borrow();
+        borrow
+            .mapping
+            .clone()
+            .map(|mapping| (mapping, borrow.this_arg.clone(), borrow.index))
+    };
+    if let Some((mapping, this_arg, index)) = mapping_info {
         let mapped = call_function(
             mapping,
-            state_value(&state, ARRAY_FROM_ASYNC_THIS_ARG).unwrap_or(Value::Undefined),
-            vec![value, Value::Number(array_from_async_index(&state) as f64)],
+            this_arg,
+            vec![value, Value::Number(index as f64)],
             env,
             false,
         );
@@ -531,12 +577,12 @@ pub(crate) fn native_array_from_async_iterator_rejected(
 }
 
 fn array_from_async_store_and_continue_iterator(
-    state: &ObjectRef,
+    state: &ArrayFromAsyncStateRef,
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) {
     if array_from_async_store(state, value, env) {
-        array_from_async_increment_index(state);
+        state.borrow_mut().index += 1;
         array_from_async_continue_iterator(state, env);
     }
 }
@@ -553,11 +599,12 @@ pub(crate) fn native_array_from_async_rejected(
 }
 
 fn array_from_async_finish(
-    state: &ObjectRef,
+    state: &ArrayFromAsyncStateRef,
     length: usize,
     env: &mut crate::context::Context<'_>,
 ) {
-    let Some(target) = state_value(state, ARRAY_FROM_ASYNC_TARGET) else {
+    let target = state.borrow().target.clone();
+    let Some(target) = target else {
         array_from_async_reject_message(state, "TypeError: Array.fromAsync state is invalid", env);
         return;
     };
@@ -568,19 +615,26 @@ fn array_from_async_finish(
 }
 
 fn array_from_async_store(
-    state: &ObjectRef,
+    state: &ArrayFromAsyncStateRef,
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> bool {
-    let Some(target) = state_value(state, ARRAY_FROM_ASYNC_TARGET) else {
+    let (target, index, is_iterator) = {
+        let borrow = state.borrow();
+        (
+            borrow.target.clone(),
+            borrow.index,
+            matches!(borrow.source, ArrayFromAsyncSource::Iterator { .. }),
+        )
+    };
+    let Some(target) = target else {
         array_from_async_reject_message(state, "TypeError: Array.fromAsync state is invalid", env);
         return false;
     };
-    let index = array_from_async_index(state);
     match create_data_property_or_throw(target, index.to_string(), value, env) {
         Ok(()) => true,
         Err(error) => {
-            if state.own_property(ARRAY_FROM_ASYNC_ITERATOR).is_some() {
+            if is_iterator {
                 array_from_async_close_and_reject_error(state, error, env);
             } else {
                 array_from_async_reject_error(state, error, env);
@@ -591,7 +645,7 @@ fn array_from_async_store(
 }
 
 fn array_from_async_close_and_reject_message(
-    state: &ObjectRef,
+    state: &ArrayFromAsyncStateRef,
     message: &str,
     env: &mut crate::context::Context<'_>,
 ) {
@@ -600,7 +654,7 @@ fn array_from_async_close_and_reject_message(
 }
 
 fn array_from_async_close_and_reject_error(
-    state: &ObjectRef,
+    state: &ArrayFromAsyncStateRef,
     error: RuntimeError,
     env: &mut crate::context::Context<'_>,
 ) {
@@ -608,8 +662,15 @@ fn array_from_async_close_and_reject_error(
     array_from_async_reject_error(state, error, env);
 }
 
-fn array_from_async_close_iterator(state: &ObjectRef, env: &mut crate::context::Context<'_>) {
-    let Some(iterator) = state_value(state, ARRAY_FROM_ASYNC_ITERATOR) else {
+fn array_from_async_close_iterator(
+    state: &ArrayFromAsyncStateRef,
+    env: &mut crate::context::Context<'_>,
+) {
+    let iterator = match &state.borrow().source {
+        ArrayFromAsyncSource::Iterator { iterator, .. } => Some(iterator.clone()),
+        _ => None,
+    };
+    let Some(iterator) = iterator else {
         return;
     };
     let Ok(return_method) = property_value(iterator.clone(), "return", env) else {
@@ -621,17 +682,16 @@ fn array_from_async_close_iterator(state: &ObjectRef, env: &mut crate::context::
 }
 
 fn array_from_async_resolve_value(
-    state: &ObjectRef,
+    state: &ArrayFromAsyncStateRef,
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) {
-    if let Some(Value::Object(capability)) = state_value(state, ARRAY_FROM_ASYNC_CAPABILITY) {
-        crate::promise::resolve_promise_capability(&capability, value, env);
-    }
+    let capability = state.borrow().capability.clone();
+    crate::promise::resolve_promise_capability(&capability, value, env);
 }
 
 fn array_from_async_reject_error(
-    state: &ObjectRef,
+    state: &ArrayFromAsyncStateRef,
     error: RuntimeError,
     env: &mut crate::context::Context<'_>,
 ) {
@@ -643,7 +703,7 @@ fn array_from_async_reject_error(
 }
 
 fn array_from_async_reject_message(
-    state: &ObjectRef,
+    state: &ArrayFromAsyncStateRef,
     message: &str,
     env: &mut crate::context::Context<'_>,
 ) {
@@ -658,26 +718,25 @@ fn array_from_async_reject_message(
 }
 
 fn array_from_async_reject_value(
-    state: &ObjectRef,
+    state: &ArrayFromAsyncStateRef,
     reason: Value,
     env: &mut crate::context::Context<'_>,
 ) {
-    if let Some(Value::Object(capability)) = state_value(state, ARRAY_FROM_ASYNC_CAPABILITY) {
-        crate::promise::reject_promise_capability(&capability, reason, env);
-    }
+    let capability = state.borrow().capability.clone();
+    crate::promise::reject_promise_capability(&capability, reason, env);
 }
 
 fn array_from_async_reaction(
     realm: &crate::function::Realm,
     native: NativeFunction,
-    state: &ObjectRef,
+    state: &ArrayFromAsyncStateRef,
 ) -> Value {
     let mut function = Function::new_native(None, 1, native, false, realm);
     function.set_native_captures(NativeCaptures::ArrayFromAsync(state.clone()));
     Value::Function(function)
 }
 
-fn array_from_async_state(function: &Function) -> Result<ObjectRef, RuntimeError> {
+fn array_from_async_state(function: &Function) -> Result<ArrayFromAsyncStateRef, RuntimeError> {
     match function.native_captures() {
         NativeCaptures::ArrayFromAsync(state) => Ok(state.clone()),
         _ => Err(RuntimeError {
@@ -685,38 +744,6 @@ fn array_from_async_state(function: &Function) -> Result<ObjectRef, RuntimeError
             message: "TypeError: Array.fromAsync reaction state is missing".to_owned(),
         }),
     }
-}
-
-fn array_from_async_index(state: &ObjectRef) -> usize {
-    match state
-        .own_property(ARRAY_FROM_ASYNC_INDEX)
-        .map(|property| property.value)
-    {
-        Some(Value::Number(index)) if index.is_finite() && index >= 0.0 => index as usize,
-        _ => 0,
-    }
-}
-
-fn array_from_async_length(state: &ObjectRef) -> usize {
-    match state
-        .own_property(ARRAY_FROM_ASYNC_LENGTH)
-        .map(|property| property.value)
-    {
-        Some(Value::Number(length)) if length.is_finite() && length >= 0.0 => length as usize,
-        _ => 0,
-    }
-}
-
-fn array_from_async_increment_index(state: &ObjectRef) {
-    let next = array_from_async_index(state) + 1;
-    state.define_non_enumerable(
-        ARRAY_FROM_ASYNC_INDEX.to_owned(),
-        Value::Number(next as f64),
-    );
-}
-
-fn state_value(state: &ObjectRef, key: &str) -> Option<Value> {
-    state.own_property(key).map(|property| property.value)
 }
 
 fn promise_constructor(env: &crate::context::Context<'_>) -> Result<Value, RuntimeError> {

@@ -417,13 +417,7 @@ fn unbox_json_wrapper(
 }
 
 fn wrapper_number_value(object: &ObjectRef) -> Option<f64> {
-    match object.own_property(crate::number::NUMBER_DATA_PROPERTY) {
-        Some(Property {
-            value: Value::Number(value),
-            ..
-        }) => Some(value),
-        _ => None,
-    }
+    object.number_data()
 }
 
 fn wrapper_string_value(object: &ObjectRef) -> Option<String> {
@@ -431,23 +425,11 @@ fn wrapper_string_value(object: &ObjectRef) -> Option<String> {
 }
 
 fn wrapper_boolean_value(object: &ObjectRef) -> Option<bool> {
-    match object.own_property(crate::boolean::BOOLEAN_DATA_PROPERTY) {
-        Some(Property {
-            value: Value::Boolean(value),
-            ..
-        }) => Some(value),
-        _ => None,
-    }
+    object.boolean_data()
 }
 
 fn wrapper_bigint_value(object: &ObjectRef) -> Option<num_bigint::BigInt> {
-    match object.own_property(crate::bigint::BIGINT_DATA_PROPERTY) {
-        Some(Property {
-            value: Value::BigInt(value),
-            ..
-        }) => Some(value.as_ref().clone()),
-        _ => None,
-    }
+    object.bigint_data().map(|value| value.as_ref().clone())
 }
 
 fn is_callable(value: &Value) -> bool {

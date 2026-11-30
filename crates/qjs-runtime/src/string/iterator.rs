@@ -1,12 +1,8 @@
 use std::collections::HashMap;
 
-use crate::{ObjectRef, RuntimeError, Value};
+use crate::{ObjectRef, RuntimeError, Value, value::StringIteratorSlots};
 
 use super::{push_code_point, string_code_units, string_from_code_units};
-
-const STRING_ITERATOR_STRING: &str = "\0string_iterator_string";
-const STRING_ITERATOR_NEXT_INDEX: &str = "\0string_iterator_next_index";
-const STRING_ITERATOR_DONE: &str = "\0string_iterator_done";
 
 pub(crate) fn native_string_prototype_iterator(
     this_value: Value,
@@ -18,12 +14,11 @@ pub(crate) fn native_string_prototype_iterator(
         crate::iterator::BuiltinIteratorKind::String,
     );
     let iterator = ObjectRef::with_prototype(HashMap::new(), prototype, env.realm().atoms());
-    iterator.define_non_enumerable(
-        STRING_ITERATOR_STRING.to_owned(),
-        Value::String(source.into()),
-    );
-    iterator.define_non_enumerable(STRING_ITERATOR_NEXT_INDEX.to_owned(), Value::Number(0.0));
-    iterator.define_non_enumerable(STRING_ITERATOR_DONE.to_owned(), Value::Boolean(false));
+    iterator.set_string_iterator_slots(StringIteratorSlots {
+        string: source.into(),
+        next_index: 0,
+        done: false,
+    });
     Ok(Value::Object(iterator))
 }
 
@@ -34,15 +29,20 @@ pub(crate) fn native_string_iterator_next(this_value: Value) -> Result<Value, Ru
             message: "String iterator next called on non-object".to_owned(),
         });
     };
-    if iterator_done(&iterator) {
+    let Some(slots) = iterator.string_iterator_slots() else {
+        return Err(RuntimeError {
+            thrown: None,
+            message: "String iterator is missing internal state".to_owned(),
+        });
+    };
+    if slots.done {
         return Ok(iterator_result(Value::Undefined, true, &iterator.domain()));
     }
 
-    let string = iterator_string(&iterator)?;
-    let index = iterator_index(&iterator)?;
-    let code_units = string_code_units(&string);
+    let index = slots.next_index;
+    let code_units = string_code_units(&slots.string);
     if index >= code_units.len() {
-        iterator.define_non_enumerable(STRING_ITERATOR_DONE.to_owned(), Value::Boolean(true));
+        iterator.update_string_iterator_slots(|state| state.done = true);
         return Ok(iterator_result(Value::Undefined, true, &iterator.domain()));
     }
 
@@ -55,10 +55,7 @@ pub(crate) fn native_string_iterator_next(this_value: Value) -> Result<Value, Ru
     } else {
         1
     };
-    iterator.define_non_enumerable(
-        STRING_ITERATOR_NEXT_INDEX.to_owned(),
-        Value::Number((index + width) as f64),
-    );
+    iterator.update_string_iterator_slots(|state| state.next_index = index + width);
     let value = if width == 2 {
         string_from_surrogate_pair(code_units[index], code_units[index + 1])
     } else {
@@ -69,45 +66,6 @@ pub(crate) fn native_string_iterator_next(this_value: Value) -> Result<Value, Ru
         false,
         &iterator.domain(),
     ))
-}
-
-fn iterator_done(iterator: &ObjectRef) -> bool {
-    matches!(
-        iterator
-            .own_property(STRING_ITERATOR_DONE)
-            .map(|property| property.value),
-        Some(Value::Boolean(true))
-    )
-}
-
-fn iterator_index(iterator: &ObjectRef) -> Result<usize, RuntimeError> {
-    match iterator_slot(iterator, STRING_ITERATOR_NEXT_INDEX)? {
-        Value::Number(index) if index >= 0.0 => Ok(index as usize),
-        _ => Err(RuntimeError {
-            thrown: None,
-            message: "String iterator next index is invalid".to_owned(),
-        }),
-    }
-}
-
-fn iterator_string(iterator: &ObjectRef) -> Result<String, RuntimeError> {
-    match iterator_slot(iterator, STRING_ITERATOR_STRING)? {
-        Value::String(value) => Ok(value.to_string()),
-        _ => Err(RuntimeError {
-            thrown: None,
-            message: "String iterator source is invalid".to_owned(),
-        }),
-    }
-}
-
-fn iterator_slot(iterator: &ObjectRef, key: &str) -> Result<Value, RuntimeError> {
-    iterator
-        .own_property(key)
-        .map(|property| property.value)
-        .ok_or_else(|| RuntimeError {
-            thrown: None,
-            message: "String iterator is missing internal state".to_owned(),
-        })
 }
 
 fn iterator_result(value: Value, done: bool, domain: &crate::property::atom::AtomDomain) -> Value {

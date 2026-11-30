@@ -5,17 +5,8 @@ use num_traits::ToPrimitive;
 
 use crate::{
     Function, NativeFunction, ObjectRef, Property, RuntimeError, Value, array_buffer, symbol,
-    to_number_with_env,
+    to_number_with_env, value::DataViewSlots,
 };
-
-/// Internal slot referencing the viewed `ArrayBuffer` object.
-pub(crate) const DATA_VIEW_BUFFER_PROPERTY: &str = "\0DataViewBuffer";
-/// Internal slot holding the byte length of the view.
-pub(crate) const DATA_VIEW_BYTE_LENGTH_PROPERTY: &str = "\0DataViewByteLength";
-/// Internal slot tracking whether the view byte length follows a resizable buffer.
-pub(crate) const DATA_VIEW_BYTE_LENGTH_TRACKING_PROPERTY: &str = "\0DataViewByteLengthTracking";
-/// Internal slot holding the byte offset of the view into its buffer.
-pub(crate) const DATA_VIEW_BYTE_OFFSET_PROPERTY: &str = "\0DataViewByteOffset";
 
 /// The element types accessible through `DataView` get/set methods.
 #[derive(Clone, Copy)]
@@ -260,22 +251,12 @@ pub(crate) fn native_data_view(
         None => buffer_byte_length - offset,
     };
 
-    object.define_property(
-        DATA_VIEW_BUFFER_PROPERTY.to_owned(),
-        Property::non_enumerable(Value::Object(buffer)),
-    );
-    object.define_property(
-        DATA_VIEW_BYTE_LENGTH_PROPERTY.to_owned(),
-        Property::non_enumerable(Value::Number(view_byte_length as f64)),
-    );
-    object.define_property(
-        DATA_VIEW_BYTE_LENGTH_TRACKING_PROPERTY.to_owned(),
-        Property::non_enumerable(Value::Boolean(byte_length_tracking)),
-    );
-    object.define_property(
-        DATA_VIEW_BYTE_OFFSET_PROPERTY.to_owned(),
-        Property::non_enumerable(Value::Number(offset as f64)),
-    );
+    object.set_data_view_slots(DataViewSlots {
+        buffer,
+        byte_length: view_byte_length,
+        byte_length_tracking,
+        byte_offset: offset,
+    });
 
     Ok(Value::Object(object))
 }
@@ -284,11 +265,8 @@ pub(crate) fn native_data_view(
 
 /// `get DataView.prototype.buffer`.
 pub(crate) fn native_data_view_prototype_buffer(this_value: Value) -> Result<Value, RuntimeError> {
-    let object = data_view_receiver(&this_value)?;
-    match object.own_property(DATA_VIEW_BUFFER_PROPERTY) {
-        Some(Property { value, .. }) => Ok(value),
-        None => Ok(Value::Undefined),
-    }
+    let slots = data_view_slots(&this_value)?;
+    Ok(Value::Object(slots.buffer))
 }
 
 /// `get DataView.prototype.byteLength`.
@@ -684,7 +662,18 @@ fn element_type_for(native: NativeFunction) -> ElementType {
 
 /// Whether `object` carries the `DataView` brand.
 pub(crate) fn is_data_view_object(object: &ObjectRef) -> bool {
-    object.has_own_property(DATA_VIEW_BUFFER_PROPERTY)
+    object.is_data_view_object()
+}
+
+fn data_view_slots(value: &Value) -> Result<DataViewSlots, RuntimeError> {
+    match value {
+        Value::Object(object) => object
+            .data_view_slots()
+            .ok_or_else(|| type_error("DataView method called on incompatible receiver")),
+        _ => Err(type_error(
+            "DataView method called on incompatible receiver",
+        )),
+    }
 }
 
 fn data_view_receiver(value: &Value) -> Result<ObjectRef, RuntimeError> {
@@ -697,13 +686,7 @@ fn data_view_receiver(value: &Value) -> Result<ObjectRef, RuntimeError> {
 }
 
 fn data_view_buffer(object: &ObjectRef) -> Option<ObjectRef> {
-    match object.own_property(DATA_VIEW_BUFFER_PROPERTY) {
-        Some(Property {
-            value: Value::Object(buffer),
-            ..
-        }) => Some(buffer),
-        _ => None,
-    }
+    object.data_view_slots().map(|slots| slots.buffer)
 }
 
 fn data_view_buffer_detached(object: &ObjectRef) -> bool {
@@ -715,50 +698,32 @@ fn data_block_detached(buffer: &ObjectRef) -> bool {
 }
 
 fn data_view_out_of_bounds(object: &ObjectRef, buffer: &ObjectRef) -> bool {
-    if data_view_is_byte_length_tracking(object) {
-        return data_view_byte_offset(object) > array_buffer::buffer_byte_length(buffer);
+    let Some(slots) = object.data_view_slots() else {
+        return true;
+    };
+    if slots.byte_length_tracking {
+        return slots.byte_offset > array_buffer::buffer_byte_length(buffer);
     }
-    data_view_byte_offset(object)
-        .checked_add(data_view_fixed_byte_length(object))
+    slots
+        .byte_offset
+        .checked_add(slots.byte_length)
         .is_none_or(|end| end > array_buffer::buffer_byte_length(buffer))
 }
 
 fn data_view_byte_length(object: &ObjectRef, buffer: &ObjectRef) -> usize {
-    if data_view_is_byte_length_tracking(object) {
-        return array_buffer::buffer_byte_length(buffer)
-            .saturating_sub(data_view_byte_offset(object));
+    let Some(slots) = object.data_view_slots() else {
+        return 0;
+    };
+    if slots.byte_length_tracking {
+        return array_buffer::buffer_byte_length(buffer).saturating_sub(slots.byte_offset);
     }
-    data_view_fixed_byte_length(object)
-}
-
-fn data_view_fixed_byte_length(object: &ObjectRef) -> usize {
-    match object.own_property(DATA_VIEW_BYTE_LENGTH_PROPERTY) {
-        Some(Property {
-            value: Value::Number(length),
-            ..
-        }) => length as usize,
-        _ => 0,
-    }
-}
-
-fn data_view_is_byte_length_tracking(object: &ObjectRef) -> bool {
-    matches!(
-        object.own_property(DATA_VIEW_BYTE_LENGTH_TRACKING_PROPERTY),
-        Some(Property {
-            value: Value::Boolean(true),
-            ..
-        })
-    )
+    slots.byte_length
 }
 
 fn data_view_byte_offset(object: &ObjectRef) -> usize {
-    match object.own_property(DATA_VIEW_BYTE_OFFSET_PROPERTY) {
-        Some(Property {
-            value: Value::Number(offset),
-            ..
-        }) => offset as usize,
-        _ => 0,
-    }
+    object
+        .data_view_slots()
+        .map_or(0, |slots| slots.byte_offset)
 }
 
 // --- ToIndex / errors --------------------------------------------------------

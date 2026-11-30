@@ -5,9 +5,6 @@ use crate::{
     array::for_each_iterable_value_with_env, call_function, property_value, symbol,
 };
 
-const WEAK_SET_ENTRIES: &str = "\0weak_set_entries";
-const WEAK_SET_BRAND: &str = "\0weak_set";
-
 pub(crate) fn install_weak_set(
     env: &mut crate::context::Context<'_>,
     global_this: &Value,
@@ -80,15 +77,9 @@ pub(crate) fn native_weak_set(
         env.realm().atoms(),
     );
     object.set_to_string_tag("WeakSet");
-    object.define_non_enumerable(WEAK_SET_BRAND.to_owned(), Value::Boolean(true));
     // The values live in the same indexed storage a `Set` uses, so membership
-
     // is a hash probe instead of a scan over a copy of every value.
-
-    object.define_non_enumerable(
-        WEAK_SET_ENTRIES.to_owned(),
-        Value::Set(crate::SetRef::new(None, env.realm().atoms())),
-    );
+    object.set_weak_set_entries(crate::SetRef::new(None, env.realm().atoms()));
     let weak_set = Value::Object(object);
 
     if let Some(iterable) = argument_values.first().cloned()
@@ -149,12 +140,7 @@ fn weak_set_object(value: &Value) -> Result<ObjectRef, RuntimeError> {
     let Value::Object(object) = value else {
         return Err(incompatible_receiver());
     };
-    if matches!(
-        object
-            .own_property(WEAK_SET_BRAND)
-            .map(|property| property.value),
-        Some(Value::Boolean(true))
-    ) {
+    if object.weak_set_entries().is_some() {
         Ok(object.clone())
     } else {
         Err(incompatible_receiver())
@@ -162,16 +148,10 @@ fn weak_set_object(value: &Value) -> Result<ObjectRef, RuntimeError> {
 }
 
 fn weak_set_entries(object: &ObjectRef) -> Result<crate::SetRef, RuntimeError> {
-    match object
-        .own_property(WEAK_SET_ENTRIES)
-        .map(|property| property.value)
-    {
-        Some(Value::Set(entries)) => Ok(entries),
-        _ => Err(RuntimeError {
-            thrown: None,
-            message: "WeakSet is missing internal state".to_owned(),
-        }),
-    }
+    object.weak_set_entries().ok_or_else(|| RuntimeError {
+        thrown: None,
+        message: "WeakSet is missing internal state".to_owned(),
+    })
 }
 
 fn weak_set_has(object: ObjectRef, value: &Value) -> bool {
@@ -200,7 +180,12 @@ fn weak_set_delete(object: ObjectRef, value: &Value) -> bool {
 fn is_weak_set_value(value: &Value) -> bool {
     matches!(
         value,
-        Value::Object(_) | Value::Array(_) | Value::Function(_) | Value::Map(_) | Value::Set(_)
+        Value::Object(_)
+            | Value::Array(_)
+            | Value::Function(_)
+            | Value::Map(_)
+            | Value::Set(_)
+            | Value::Proxy(_)
     )
 }
 

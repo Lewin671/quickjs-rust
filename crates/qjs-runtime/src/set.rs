@@ -2,18 +2,13 @@ use std::collections::HashMap;
 
 use crate::{
     ArrayRef, Function, NativeFunction, ObjectRef, Property, RuntimeError, SetRef, Value,
-    array::for_each_iterable_value_with_env, call_function, property_value, symbol,
+    array::for_each_iterable_value_with_env,
+    call_function, property_value, symbol,
+    value::{SetIteratorKind, SetIteratorSlots},
 };
 
 mod composition;
 use composition::SetRecord;
-
-const SET_ITERATOR: &str = "\0set_iterator";
-const SET_ITERATOR_NEXT_INDEX: &str = "\0set_iterator_next_index";
-const SET_ITERATOR_DONE: &str = "\0set_iterator_done";
-const SET_ITERATOR_KIND: &str = "\0set_iterator_kind";
-const SET_ITERATOR_KIND_VALUE: &str = "value";
-const SET_ITERATOR_KIND_KEY_VALUE: &str = "key+value";
 
 pub(crate) fn install_set(
     env: &mut crate::context::Context<'_>,
@@ -227,7 +222,7 @@ pub(crate) fn native_set_prototype_entries(
     this_value: Value,
     env: &crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    set_iterator(this_value, env, SET_ITERATOR_KIND_KEY_VALUE)
+    set_iterator(this_value, env, SetIteratorKind::KeyValue)
 }
 
 pub(crate) fn native_set_prototype_union(
@@ -425,7 +420,7 @@ pub(crate) fn native_set_prototype_values(
     this_value: Value,
     env: &crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    set_iterator(this_value, env, SET_ITERATOR_KIND_VALUE)
+    set_iterator(this_value, env, SetIteratorKind::Value)
 }
 
 pub(crate) fn native_set_iterator_next(
@@ -438,52 +433,37 @@ pub(crate) fn native_set_iterator_next(
             message: "Set iterator next called on non-object".to_owned(),
         });
     };
-    if iterator_done(&iterator) {
+    let Some(slots) = iterator.set_iterator_slots() else {
+        return Err(RuntimeError {
+            thrown: None,
+            message: "Set iterator is missing internal state".to_owned(),
+        });
+    };
+    if slots.done {
         return Ok(iterator_result(Value::Undefined, true, &iterator.domain()));
     }
 
-    let set = match iterator_slot(&iterator, SET_ITERATOR)? {
-        Value::Set(set) => set,
-        _ => {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "Set iterator target is invalid".to_owned(),
-            });
-        }
-    };
     // The cursor is a storage position, as in the Map iterator.
-    let mut position = iterator_index(&iterator)?;
+    let mut position = slots.next_index;
     let value = loop {
-        if position >= set.storage_len() {
-            iterator.define_non_enumerable(SET_ITERATOR_DONE.to_owned(), Value::Boolean(true));
-            iterator.define_non_enumerable(
-                SET_ITERATOR_NEXT_INDEX.to_owned(),
-                Value::Number(position as f64),
-            );
+        if position >= slots.set.storage_len() {
+            iterator.update_set_iterator_slots(|state| {
+                state.done = true;
+                state.next_index = position;
+            });
             return Ok(iterator_result(Value::Undefined, true, &iterator.domain()));
         }
-        let entry = set.value_at(position);
+        let entry = slots.set.value_at(position);
         position += 1;
         if let Some(value) = entry {
             break value;
         }
     };
-    iterator.define_non_enumerable(
-        SET_ITERATOR_NEXT_INDEX.to_owned(),
-        Value::Number(position as f64),
-    );
+    iterator.update_set_iterator_slots(|state| state.next_index = position);
 
-    let item = match iterator_kind(&iterator)?.as_str() {
-        SET_ITERATOR_KIND_VALUE => value,
-        SET_ITERATOR_KIND_KEY_VALUE => {
-            Value::Array(ArrayRef::new(realm, vec![value.clone(), value]))
-        }
-        _ => {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "Set iterator kind is invalid".to_owned(),
-            });
-        }
+    let item = match slots.kind {
+        SetIteratorKind::Value => value,
+        SetIteratorKind::KeyValue => Value::Array(ArrayRef::new(realm, vec![value.clone(), value])),
     };
     Ok(iterator_result(item, false, &iterator.domain()))
 }
@@ -528,59 +508,19 @@ where
 fn set_iterator(
     this_value: Value,
     env: &crate::context::Context<'_>,
-    kind: &str,
+    kind: SetIteratorKind,
 ) -> Result<Value, RuntimeError> {
-    this_set(this_value.clone())?;
+    let set = this_set(this_value)?;
     let prototype =
         crate::iterator::builtin_iterator_prototype(env, crate::iterator::BuiltinIteratorKind::Set);
     let iterator = ObjectRef::with_prototype(HashMap::new(), prototype, env.realm().atoms());
-    iterator.define_non_enumerable(SET_ITERATOR.to_owned(), this_value);
-    iterator.define_non_enumerable(SET_ITERATOR_NEXT_INDEX.to_owned(), Value::Number(0.0));
-    iterator.define_non_enumerable(SET_ITERATOR_DONE.to_owned(), Value::Boolean(false));
-    iterator.define_non_enumerable(
-        SET_ITERATOR_KIND.to_owned(),
-        Value::String(kind.to_owned().into()),
-    );
+    iterator.set_set_iterator_slots(SetIteratorSlots {
+        set,
+        next_index: 0,
+        done: false,
+        kind,
+    });
     Ok(Value::Object(iterator))
-}
-
-fn iterator_done(iterator: &ObjectRef) -> bool {
-    matches!(
-        iterator
-            .own_property(SET_ITERATOR_DONE)
-            .map(|property| property.value),
-        Some(Value::Boolean(true))
-    )
-}
-
-fn iterator_index(iterator: &ObjectRef) -> Result<usize, RuntimeError> {
-    match iterator_slot(iterator, SET_ITERATOR_NEXT_INDEX)? {
-        Value::Number(index) if index >= 0.0 => Ok(index as usize),
-        _ => Err(RuntimeError {
-            thrown: None,
-            message: "Set iterator next index is invalid".to_owned(),
-        }),
-    }
-}
-
-fn iterator_slot(iterator: &ObjectRef, key: &str) -> Result<Value, RuntimeError> {
-    iterator
-        .own_property(key)
-        .map(|property| property.value)
-        .ok_or_else(|| RuntimeError {
-            thrown: None,
-            message: "Set iterator is missing internal state".to_owned(),
-        })
-}
-
-fn iterator_kind(iterator: &ObjectRef) -> Result<String, RuntimeError> {
-    match iterator_slot(iterator, SET_ITERATOR_KIND)? {
-        Value::String(kind) => Ok(kind.to_string()),
-        _ => Err(RuntimeError {
-            thrown: None,
-            message: "Set iterator kind is invalid".to_owned(),
-        }),
-    }
 }
 
 fn iterator_result(value: Value, done: bool, domain: &crate::property::atom::AtomDomain) -> Value {
