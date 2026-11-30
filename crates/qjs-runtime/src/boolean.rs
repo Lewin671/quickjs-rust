@@ -5,8 +5,6 @@ use crate::{
     is_truthy,
 };
 
-pub(crate) const BOOLEAN_DATA_PROPERTY: &str = "\0BooleanData";
-
 pub(super) fn install_boolean(
     env: &mut crate::context::Context<'_>,
     global_this: &Value,
@@ -25,8 +23,7 @@ pub(super) fn install_boolean(
         true,
         env.realm(),
     );
-    boolean_prototype
-        .define_non_enumerable(BOOLEAN_DATA_PROPERTY.to_owned(), Value::Boolean(false));
+    boolean_prototype.set_boolean_data(false);
     boolean_prototype.define_non_enumerable(
         "constructor".to_owned(),
         Value::Function(boolean_function.clone()),
@@ -81,7 +78,7 @@ pub(super) fn native_boolean(
             function.property_domain(),
         ),
     };
-    object.define_non_enumerable(BOOLEAN_DATA_PROPERTY.to_owned(), Value::Boolean(value));
+    object.set_boolean_data(value);
     Ok(Value::Object(object))
 }
 
@@ -103,16 +100,10 @@ pub(super) fn native_boolean_prototype_value_of(this_value: Value) -> Result<Val
 fn this_boolean_value(value: Value) -> Result<bool, RuntimeError> {
     match value {
         Value::Boolean(value) => Ok(value),
-        Value::Object(object) => match object.own_property(BOOLEAN_DATA_PROPERTY) {
-            Some(Property {
-                value: Value::Boolean(value),
-                ..
-            }) => Ok(value),
-            _ => Err(RuntimeError {
-                thrown: None,
-                message: "Boolean.prototype method called on non-boolean object".to_owned(),
-            }),
-        },
+        Value::Object(object) => object.boolean_data().ok_or_else(|| RuntimeError {
+            thrown: None,
+            message: "Boolean.prototype method called on non-boolean object".to_owned(),
+        }),
         _ => Err(RuntimeError {
             thrown: None,
             message: "Boolean.prototype method called on non-boolean".to_owned(),
@@ -121,11 +112,5 @@ fn this_boolean_value(value: Value) -> Result<bool, RuntimeError> {
 }
 
 pub(super) fn is_boolean_object(object: &ObjectRef) -> bool {
-    matches!(
-        object.own_property(BOOLEAN_DATA_PROPERTY),
-        Some(Property {
-            value: Value::Boolean(_),
-            ..
-        })
-    )
+    object.boolean_data().is_some()
 }

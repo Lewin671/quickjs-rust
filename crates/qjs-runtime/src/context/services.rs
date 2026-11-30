@@ -13,6 +13,7 @@ use std::{
 pub(crate) struct GroupState {
     atoms: AtomDomain,
     realms: RefCell<HashMap<usize, Weak<RealmState>>>,
+    promise_jobs: RefCell<Vec<crate::promise::PromiseJob>>,
     cleanup_at: Cell<usize>,
     multiple_realms: Cell<bool>,
 }
@@ -26,11 +27,23 @@ impl RuntimeGroup {
         let group = Rc::new(GroupState {
             atoms: atoms.clone(),
             realms: RefCell::default(),
+            promise_jobs: RefCell::default(),
             cleanup_at: Cell::new(32),
             multiple_realms: Cell::new(false),
         });
         *atoms.runtime_group().borrow_mut() = Rc::downgrade(&group);
         Self(group)
+    }
+    pub(crate) fn push_promise_job(&self, job: crate::promise::PromiseJob) {
+        self.0.promise_jobs.borrow_mut().push(job);
+    }
+    pub(crate) fn take_promise_jobs(&self) -> Vec<crate::promise::PromiseJob> {
+        std::mem::take(&mut *self.0.promise_jobs.borrow_mut())
+    }
+    pub(crate) fn prepend_promise_jobs(&self, mut deferred: Vec<crate::promise::PromiseJob>) {
+        let mut jobs = self.0.promise_jobs.borrow_mut();
+        deferred.append(&mut *jobs);
+        *jobs = deferred;
     }
     pub(crate) fn register(&self, realm: &Realm) {
         if let Some(crate::Value::Object(global)) = realm.global_this() {

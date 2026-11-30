@@ -33,8 +33,6 @@ pub(crate) use symbol_split::native_regexp_prototype_split;
 use validation::validate_regexp_init;
 pub(crate) use validation::validate_regexp_init as validate_regexp_literal;
 
-const REGEXP_SOURCE_PROPERTY: &str = "\0RegExpSource";
-const REGEXP_FLAGS_PROPERTY: &str = "\0RegExpFlags";
 const REGEXP_PROTOTYPE_BINDING: &str = "\0RegExpPrototype";
 
 pub(crate) fn install_regexp(
@@ -262,13 +260,8 @@ pub(crate) fn native_regexp(
 }
 
 thread_local! {
-    /// The keys every RegExp object carries, shared so building one costs no
-    /// key allocations. Read-only after first use.
-    static REGEXP_OBJECT_KEYS: [std::rc::Rc<str>; 3] = [
-        REGEXP_SOURCE_PROPERTY.into(),
-        REGEXP_FLAGS_PROPERTY.into(),
-        "lastIndex".into(),
-    ];
+    /// Shared `lastIndex` key so building a RegExp object costs no key allocation.
+    static LAST_INDEX_KEY: std::rc::Rc<str> = "lastIndex".into();
 }
 
 /// `new RegExp(pattern, flags)` with `new.target` the constructor itself and
@@ -298,24 +291,16 @@ pub(crate) fn construct_regexp_from_strings(
         return Some(Err(error));
     }
     let mut builder =
-        crate::value::OrderedDataPropertyBuilder::with_capacity(3, env.realm().atoms());
-    REGEXP_OBJECT_KEYS.with(|[source_key, flags_key, last_index_key]| {
-        builder.insert_property(
-            source_key.clone(),
-            Property::non_enumerable(Value::String(source.clone())),
-        );
-        builder.insert_property(
-            flags_key.clone(),
-            Property::non_enumerable(Value::String(flags)),
-        );
+        crate::value::OrderedDataPropertyBuilder::with_capacity(1, env.realm().atoms());
+    LAST_INDEX_KEY.with(|last_index_key| {
         builder.insert_property(
             last_index_key.clone(),
             Property::data(Value::Number(0.0), false, true, false),
         );
     });
-    Some(Ok(Value::Object(
-        builder.finish(function_prototype(function)),
-    )))
+    let object = builder.finish(function_prototype(function));
+    object.set_regexp_slots(source.clone(), flags);
+    Some(Ok(Value::Object(object)))
 }
 
 pub(crate) fn regexp_literal_value(
@@ -344,7 +329,7 @@ pub(crate) fn native_regexp_prototype_compile(
             message: "TypeError: RegExp.prototype.compile requires an object receiver".to_owned(),
         });
     };
-    if regexp_string_data(object, REGEXP_SOURCE_PROPERTY).is_none() {
+    if !object.is_regexp_object() {
         return Err(RuntimeError {
             thrown: None,
             message: "TypeError: RegExp.prototype.compile requires a RegExp receiver".to_owned(),
@@ -354,19 +339,15 @@ pub(crate) fn native_regexp_prototype_compile(
     let pattern = argument_values.first().cloned().unwrap_or(Value::Undefined);
     let flags_value = argument_values.get(1).cloned().unwrap_or(Value::Undefined);
     let (source, flags) = match &pattern {
-        Value::Object(pattern_object)
-            if regexp_string_data(pattern_object, REGEXP_SOURCE_PROPERTY).is_some() =>
-        {
+        Value::Object(pattern_object) if pattern_object.is_regexp_object() => {
             if !matches!(flags_value, Value::Undefined) {
                 return Err(RuntimeError {
                     thrown: None,
                     message: "TypeError: flags must be undefined".to_owned(),
                 });
             }
-            (
-                regexp_string_data(pattern_object, REGEXP_SOURCE_PROPERTY).unwrap_or_default(),
-                regexp_string_data(pattern_object, REGEXP_FLAGS_PROPERTY).unwrap_or_default(),
-            )
+            let (source, flags) = pattern_object.regexp_slots().unwrap_or_default();
+            (source.to_string(), flags.to_string())
         }
         _ => {
             let source = regexp_source(pattern, false, env)?;
@@ -468,18 +449,16 @@ pub(crate) fn native_regexp_prototype_to_string(this_value: Value) -> Result<Val
             message: "RegExp.prototype.toString requires an object receiver".to_owned(),
         });
     };
-    Ok(Value::String(
-        format!(
-            "/{}/{}",
-            regexp_string_data(&object, REGEXP_SOURCE_PROPERTY)
-                .map(|source| escape_regexp_source(&source))
-                .unwrap_or_default(),
-            regexp_string_data(&object, REGEXP_FLAGS_PROPERTY)
-                .map(|flags| canonical_regexp_flags(&flags))
-                .unwrap_or_default()
-        )
-        .into(),
-    ))
+    let (source, flags) = object
+        .regexp_slots()
+        .map(|(source, flags)| {
+            (
+                escape_regexp_source(&source),
+                canonical_regexp_flags(&flags),
+            )
+        })
+        .unwrap_or_default();
+    Ok(Value::String(format!("/{source}/{flags}").into()))
 }
 
 pub(crate) fn native_regexp_prototype_test(
@@ -553,12 +532,18 @@ pub(crate) fn native_regexp_prototype_test(
     Ok(Value::Boolean(true))
 }
 
+#[derive(Clone, Copy)]
+enum RegExpSlotField {
+    Source,
+    Flags,
+}
+
 pub(crate) fn native_regexp_prototype_source(
     function: &Function,
     this_value: Value,
     env: &crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let source = regexp_accessor_data(function, &this_value, env, REGEXP_SOURCE_PROPERTY, "(?:)")?;
+    let source = regexp_accessor_data(function, &this_value, env, RegExpSlotField::Source, "(?:)")?;
     Ok(Value::String(escape_regexp_source(&source).into()))
 }
 
@@ -594,7 +579,7 @@ pub(crate) fn native_regexp_prototype_flag(
     env: &crate::context::Context<'_>,
     flag: char,
 ) -> Result<Value, RuntimeError> {
-    let flags = regexp_accessor_data(function, &this_value, env, REGEXP_FLAGS_PROPERTY, "")?;
+    let flags = regexp_accessor_data(function, &this_value, env, RegExpSlotField::Flags, "")?;
     if flags.is_empty() && is_regexp_prototype_value_for_accessor(function, &this_value, env) {
         return Ok(Value::Undefined);
     }
@@ -609,7 +594,7 @@ pub(crate) fn default_regexp_source_accessor_value(
     if key != "source" || object.own_property(key).is_some() {
         return None;
     }
-    let source = regexp_string_data(object, REGEXP_SOURCE_PROPERTY)?;
+    let (source, _) = object.regexp_slots()?;
     let prototype = match env.get(REGEXP_PROTOTYPE_BINDING) {
         Some(Value::Object(prototype)) => prototype,
         _ => return None,
@@ -629,7 +614,7 @@ fn regexp_accessor_data(
     function: &Function,
     this_value: &Value,
     env: &crate::context::Context<'_>,
-    key: &str,
+    field: RegExpSlotField,
     prototype_value: &str,
 ) -> Result<String, RuntimeError> {
     if !is_regexp_accessor_object_receiver(this_value) {
@@ -638,8 +623,11 @@ fn regexp_accessor_data(
     let Value::Object(object) = &this_value else {
         unreachable!("RegExp accessor receiver object was checked above")
     };
-    if let Some(value) = regexp_string_data(object, key) {
-        return Ok(value);
+    if let Some((source, flags)) = object.regexp_slots() {
+        return Ok(match field {
+            RegExpSlotField::Source => source.to_string(),
+            RegExpSlotField::Flags => flags.to_string(),
+        });
     }
     if is_regexp_prototype_value_for_accessor(function, this_value, env) {
         return Ok(prototype_value.to_owned());
@@ -702,14 +690,7 @@ fn define_regexp_data(object: &ObjectRef, source: &str, flags: &str) {
 }
 
 fn define_regexp_data_without_last_index(object: &ObjectRef, source: &str, flags: &str) {
-    object.define_non_enumerable(
-        REGEXP_SOURCE_PROPERTY.to_owned(),
-        Value::String(source.to_owned().into()),
-    );
-    object.define_non_enumerable(
-        REGEXP_FLAGS_PROPERTY.to_owned(),
-        Value::String(flags.to_owned().into()),
-    );
+    object.set_regexp_slots(source.to_owned().into(), flags.to_owned().into());
 }
 
 fn regexp_source(
@@ -723,8 +704,8 @@ fn regexp_source(
     match pattern {
         Value::Undefined => Ok("(?:)".to_owned()),
         Value::Object(object) => {
-            if let Some(source) = regexp_string_data(&object, REGEXP_SOURCE_PROPERTY) {
-                Ok(source)
+            if let Some((source, _)) = object.regexp_slots() {
+                Ok(source.to_string())
             } else {
                 to_js_string_with_env(Value::Object(object), env)
             }
@@ -748,23 +729,12 @@ fn regexp_flags(
     }
 }
 
-fn regexp_string_data(object: &ObjectRef, key: &str) -> Option<String> {
-    match object.own_property(key) {
-        Some(Property {
-            value: Value::String(value),
-            ..
-        }) => Some(value.to_string()),
-        _ => None,
-    }
-}
-
 pub(crate) fn regexp_source_flags(value: &Value) -> Option<(String, String)> {
     let Value::Object(object) = value else {
         return None;
     };
-    let source = regexp_string_data(object, REGEXP_SOURCE_PROPERTY)?;
-    let flags = regexp_string_data(object, REGEXP_FLAGS_PROPERTY)?;
-    Some((source, flags))
+    let (source, flags) = object.regexp_slots()?;
+    Some((source.to_string(), flags.to_string()))
 }
 
 pub(crate) fn regexp_is_global(value: &Value) -> bool {
@@ -775,10 +745,7 @@ pub(crate) fn regexp_is_global(value: &Value) -> bool {
 }
 
 pub(crate) fn regexp_is_regexp(value: &Value) -> bool {
-    matches!(
-        value,
-        Value::Object(object) if regexp_string_data(object, REGEXP_SOURCE_PROPERTY).is_some()
-    )
+    matches!(value, Value::Object(object) if object.is_regexp_object())
 }
 
 pub(crate) fn regexp_is_regexp_with_env(
@@ -802,10 +769,10 @@ pub(crate) fn regexp_is_regexp_with_env(
 }
 
 pub(crate) fn regexp_set_last_index(value: &Value, index: usize) {
-    if let Value::Object(object) = value {
-        if regexp_string_data(object, REGEXP_SOURCE_PROPERTY).is_some() {
-            object.set("lastIndex".to_owned(), Value::Number(index as f64));
-        }
+    if let Value::Object(object) = value
+        && object.is_regexp_object()
+    {
+        object.set("lastIndex".to_owned(), Value::Number(index as f64));
     }
 }
 
@@ -854,15 +821,7 @@ struct RegexpData {
 }
 
 fn regexp_data(object: &ObjectRef) -> Option<RegexpData> {
-    let string = |key: &str| match object.own_property(key) {
-        Some(Property {
-            value: Value::String(value),
-            ..
-        }) => Some(value),
-        _ => None,
-    };
-    let source = string(REGEXP_SOURCE_PROPERTY)?;
-    let flags = string(REGEXP_FLAGS_PROPERTY).unwrap_or_default();
+    let (source, flags) = object.regexp_slots()?;
     let has = |flag: char| flags.contains(flag);
     Some(RegexpData {
         global: has('g'),
@@ -877,7 +836,9 @@ fn regexp_data(object: &ObjectRef) -> Option<RegexpData> {
 }
 
 fn regexp_flags_contains(object: &ObjectRef, flag: char) -> bool {
-    regexp_string_data(object, REGEXP_FLAGS_PROPERTY).is_some_and(|flags| flags.contains(flag))
+    object
+        .regexp_slots()
+        .is_some_and(|(_, flags)| flags.contains(flag))
 }
 
 /// SpeciesConstructor(O, %RegExp%): resolves the constructor used by

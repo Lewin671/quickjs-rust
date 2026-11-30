@@ -373,20 +373,6 @@ impl ArrayRef {
         }
     }
 
-    pub(crate) fn replace_with(&self, values: Vec<Value>) {
-        if self.0.state.frozen() {
-            return;
-        }
-        if values.len() > self.0.state.length() && !self.0.state.extensible() {
-            return;
-        }
-        self.0.state.set_length(values.len());
-        *self.0.elements.borrow_mut() = values;
-        if let Some(cold) = self.0.cold_if_present() {
-            cold.holes.borrow_mut().clear();
-        }
-    }
-
     /// Overwrites every element of a fully dense array with `values`, as
     /// Set at each index would, when each index is a writable own data
     /// element that no descriptor or setter intercepts: no holes, no own

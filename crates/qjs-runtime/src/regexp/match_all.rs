@@ -4,13 +4,8 @@ use crate::{
     Function, JsString, NativeFunction, ObjectRef, Property, PropertyKey, RuntimeError, Value,
     call_function, construct_function, property_value, reflect, symbol,
     to_js_string_value_with_env, to_js_string_with_env, to_length_with_env,
+    value::RegExpStringIteratorSlots,
 };
-
-const REGEXP_STRING_ITERATOR_REGEXP: &str = "\0regexp_string_iterator_regexp";
-const REGEXP_STRING_ITERATOR_STRING: &str = "\0regexp_string_iterator_string";
-const REGEXP_STRING_ITERATOR_GLOBAL: &str = "\0regexp_string_iterator_global";
-const REGEXP_STRING_ITERATOR_UNICODE: &str = "\0regexp_string_iterator_unicode";
-const REGEXP_STRING_ITERATOR_DONE: &str = "\0regexp_string_iterator_done";
 
 pub(crate) fn install_regexp_prototype_match_all(
     env: &crate::context::Context<'_>,
@@ -70,23 +65,13 @@ pub(crate) fn native_regexp_prototype_match_all(
         crate::iterator::BuiltinIteratorKind::RegExpString,
     );
     let iterator = ObjectRef::with_prototype(HashMap::new(), prototype, env.realm().atoms());
-    iterator.define_non_enumerable(REGEXP_STRING_ITERATOR_REGEXP.to_owned(), matcher);
-    iterator.define_non_enumerable(
-        REGEXP_STRING_ITERATOR_STRING.to_owned(),
-        Value::String(input),
-    );
-    iterator.define_non_enumerable(
-        REGEXP_STRING_ITERATOR_GLOBAL.to_owned(),
-        Value::Boolean(global),
-    );
-    iterator.define_non_enumerable(
-        REGEXP_STRING_ITERATOR_UNICODE.to_owned(),
-        Value::Boolean(unicode),
-    );
-    iterator.define_non_enumerable(
-        REGEXP_STRING_ITERATOR_DONE.to_owned(),
-        Value::Boolean(false),
-    );
+    iterator.set_regexp_string_iterator_slots(RegExpStringIteratorSlots {
+        regexp: matcher,
+        string: input,
+        global,
+        unicode,
+        done: false,
+    });
     Ok(Value::Object(iterator))
 }
 
@@ -100,36 +85,34 @@ pub(crate) fn native_regexp_string_iterator_next(
             message: "RegExp String iterator next called on non-object".to_owned(),
         });
     };
-    if iterator_done(&iterator) {
+    let Some(slots) = iterator.regexp_string_iterator_slots() else {
+        return Err(RuntimeError {
+            thrown: None,
+            message: "RegExp String iterator is missing internal state".to_owned(),
+        });
+    };
+    if slots.done {
         return Ok(iterator_result(Value::Undefined, true, env.realm().atoms()));
     }
 
-    let regexp = iterator_slot(&iterator, REGEXP_STRING_ITERATOR_REGEXP)?;
-    let input = iterator_string(&iterator)?;
-    let result = regexp_exec(regexp.clone(), &input, env)?;
+    let result = regexp_exec(slots.regexp.clone(), &slots.string, env)?;
     if matches!(result, Value::Null) {
-        iterator
-            .define_non_enumerable(REGEXP_STRING_ITERATOR_DONE.to_owned(), Value::Boolean(true));
+        iterator.mark_regexp_string_iterator_done();
         return Ok(iterator_result(Value::Undefined, true, env.realm().atoms()));
     }
 
     let match_result = ensure_exec_result_object(result)?;
-    if !iterator_boolean(&iterator, REGEXP_STRING_ITERATOR_GLOBAL)? {
-        iterator
-            .define_non_enumerable(REGEXP_STRING_ITERATOR_DONE.to_owned(), Value::Boolean(true));
+    if !slots.global {
+        iterator.mark_regexp_string_iterator_done();
         return Ok(iterator_result(match_result, false, env.realm().atoms()));
     }
 
     let match_string = match_result_value(match_result.clone(), env)?;
     if match_string.is_empty() {
         let last_index =
-            to_length_with_env(property_value(regexp.clone(), "lastIndex", env)?, env)?;
-        let next_index = advance_string_index(
-            &input,
-            last_index,
-            iterator_boolean(&iterator, REGEXP_STRING_ITERATOR_UNICODE)?,
-        );
-        set_last_index(regexp, Value::Number(next_index as f64), env)?;
+            to_length_with_env(property_value(slots.regexp.clone(), "lastIndex", env)?, env)?;
+        let next_index = advance_string_index(&slots.string, last_index, slots.unicode);
+        set_last_index(slots.regexp, Value::Number(next_index as f64), env)?;
     }
     Ok(iterator_result(match_result, false, env.realm().atoms()))
 }
@@ -189,45 +172,6 @@ fn set_last_index(
 
 fn advance_string_index(input: &JsString, index: usize, unicode: bool) -> usize {
     crate::string::advance_js_string_index(input, index, unicode)
-}
-
-fn iterator_done(iterator: &ObjectRef) -> bool {
-    matches!(
-        iterator
-            .own_property(REGEXP_STRING_ITERATOR_DONE)
-            .map(|property| property.value),
-        Some(Value::Boolean(true))
-    )
-}
-
-fn iterator_string(iterator: &ObjectRef) -> Result<JsString, RuntimeError> {
-    match iterator_slot(iterator, REGEXP_STRING_ITERATOR_STRING)? {
-        Value::String(value) => Ok(value),
-        _ => Err(RuntimeError {
-            thrown: None,
-            message: "RegExp String iterator source is invalid".to_owned(),
-        }),
-    }
-}
-
-fn iterator_boolean(iterator: &ObjectRef, key: &str) -> Result<bool, RuntimeError> {
-    match iterator_slot(iterator, key)? {
-        Value::Boolean(value) => Ok(value),
-        _ => Err(RuntimeError {
-            thrown: None,
-            message: "RegExp String iterator flag is invalid".to_owned(),
-        }),
-    }
-}
-
-fn iterator_slot(iterator: &ObjectRef, key: &str) -> Result<Value, RuntimeError> {
-    iterator
-        .own_property(key)
-        .map(|property| property.value)
-        .ok_or_else(|| RuntimeError {
-            thrown: None,
-            message: "RegExp String iterator is missing internal state".to_owned(),
-        })
 }
 
 fn iterator_result(value: Value, done: bool, domain: &crate::property::atom::AtomDomain) -> Value {

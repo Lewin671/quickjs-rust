@@ -1,19 +1,13 @@
 use std::collections::HashMap;
 
 use crate::{
-    ArrayRef, ObjectRef, RuntimeError, Value, function::NativeFunction, property_value,
-    to_length_with_env,
+    ArrayRef, ObjectRef, RuntimeError, Value,
+    function::NativeFunction,
+    property_value, to_length_with_env,
+    value::{ArrayIteratorKind, ArrayIteratorSlots},
 };
 
 use super::array_like::array_like_receiver;
-
-const ITERATED_OBJECT: &str = "\0array_iterator_object";
-const ITERATOR_NEXT_INDEX: &str = "\0array_iterator_next_index";
-const ITERATOR_DONE: &str = "\0array_iterator_done";
-const ITERATOR_KIND: &str = "\0array_iterator_kind";
-const ITERATOR_KIND_KEY: &str = "key";
-const ITERATOR_KIND_VALUE: &str = "value";
-const ITERATOR_KIND_KEY_VALUE: &str = "key+value";
 
 pub(crate) fn array_iterator_next_is_native(env: &crate::context::Context<'_>) -> bool {
     let Some(prototype) = crate::iterator::builtin_iterator_prototype(
@@ -43,7 +37,7 @@ pub(crate) fn native_array_prototype_entries(
         this_value,
         env,
         "Array.prototype.entries",
-        ITERATOR_KIND_KEY_VALUE,
+        ArrayIteratorKind::KeyValue,
     )
 }
 
@@ -51,7 +45,12 @@ pub(crate) fn native_array_prototype_keys(
     this_value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    array_iterator(this_value, env, "Array.prototype.keys", ITERATOR_KIND_KEY)
+    array_iterator(
+        this_value,
+        env,
+        "Array.prototype.keys",
+        ArrayIteratorKind::Key,
+    )
 }
 
 pub(crate) fn native_array_prototype_values(
@@ -62,33 +61,33 @@ pub(crate) fn native_array_prototype_values(
         this_value,
         env,
         "Array.prototype.values",
-        ITERATOR_KIND_VALUE,
+        ArrayIteratorKind::Value,
     )
 }
 
 pub(crate) fn array_key_iterator(receiver: Value, env: &mut crate::context::Context<'_>) -> Value {
-    array_iterator_from_receiver(receiver, env, ITERATOR_KIND_KEY)
+    array_iterator_from_receiver(receiver, env, ArrayIteratorKind::Key)
 }
 
 pub(crate) fn array_value_iterator(
     receiver: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Value {
-    array_iterator_from_receiver(receiver, env, ITERATOR_KIND_VALUE)
+    array_iterator_from_receiver(receiver, env, ArrayIteratorKind::Value)
 }
 
 pub(crate) fn array_key_value_iterator(
     receiver: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Value {
-    array_iterator_from_receiver(receiver, env, ITERATOR_KIND_KEY_VALUE)
+    array_iterator_from_receiver(receiver, env, ArrayIteratorKind::KeyValue)
 }
 
 fn array_iterator(
     this_value: Value,
     env: &mut crate::context::Context<'_>,
     context: &str,
-    kind: &str,
+    kind: ArrayIteratorKind,
 ) -> Result<Value, RuntimeError> {
     let receiver = match this_value {
         Value::Null | Value::Undefined => {
@@ -105,7 +104,7 @@ fn array_iterator(
 fn array_iterator_from_receiver(
     receiver: Value,
     env: &mut crate::context::Context<'_>,
-    kind: &str,
+    kind: ArrayIteratorKind,
 ) -> Value {
     // `%ArrayIteratorPrototype%` inherits `%Iterator.prototype%`, so the
     // instance gets `next`, `Symbol.iterator`, and the iterator helpers through
@@ -115,13 +114,12 @@ fn array_iterator_from_receiver(
         crate::iterator::BuiltinIteratorKind::Array,
     );
     let iterator = ObjectRef::with_prototype(HashMap::new(), prototype, env.realm().atoms());
-    iterator.define_non_enumerable(ITERATED_OBJECT.to_owned(), receiver);
-    iterator.define_non_enumerable(ITERATOR_NEXT_INDEX.to_owned(), Value::Number(0.0));
-    iterator.define_non_enumerable(ITERATOR_DONE.to_owned(), Value::Boolean(false));
-    iterator.define_non_enumerable(
-        ITERATOR_KIND.to_owned(),
-        Value::String(kind.to_owned().into()),
-    );
+    iterator.set_array_iterator_slots(ArrayIteratorSlots {
+        target: receiver,
+        next_index: 0,
+        done: false,
+        kind,
+    });
     Value::Object(iterator)
 }
 
@@ -135,13 +133,17 @@ pub(crate) fn native_array_iterator_next(
             message: "Array iterator next called on non-object".to_owned(),
         });
     };
-    if iterator_done(&iterator) {
+    let Some(slots) = iterator.array_iterator_slots() else {
+        return Err(RuntimeError {
+            thrown: None,
+            message: "Array iterator is missing internal state".to_owned(),
+        });
+    };
+    if slots.done {
         return Ok(iterator_result(Value::Undefined, true, env.realm().atoms()));
     }
 
-    let target = iterator_slot(&iterator, ITERATED_OBJECT)?;
-    let index = iterator_index(&iterator)?;
-    if let Value::Object(object) = &target
+    if let Value::Object(object) = &slots.target
         && crate::typed_array::is_typed_array_object(object)
     {
         if crate::typed_array::typed_array_buffer_detached(object) {
@@ -154,71 +156,24 @@ pub(crate) fn native_array_iterator_next(
             });
         }
     }
-    let length = to_length_with_env(property_value(target.clone(), "length", env)?, env)?;
-    if index >= length {
-        iterator.define_non_enumerable(ITERATOR_DONE.to_owned(), Value::Boolean(true));
+    let length = to_length_with_env(property_value(slots.target.clone(), "length", env)?, env)?;
+    if slots.next_index >= length {
+        iterator.update_array_iterator_slots(|state| state.done = true);
         return Ok(iterator_result(Value::Undefined, true, env.realm().atoms()));
     }
 
-    iterator.define_non_enumerable(
-        ITERATOR_NEXT_INDEX.to_owned(),
-        Value::Number((index + 1) as f64),
-    );
+    let index = slots.next_index;
+    iterator.update_array_iterator_slots(|state| state.next_index = index + 1);
     let key = Value::Number(index as f64);
-    let value = match iterator_kind(&iterator)?.as_str() {
-        ITERATOR_KIND_KEY => key,
-        ITERATOR_KIND_VALUE => property_value(target, &index.to_string(), env)?,
-        ITERATOR_KIND_KEY_VALUE => {
-            let value = property_value(target, &index.to_string(), env)?;
+    let value = match slots.kind {
+        ArrayIteratorKind::Key => key,
+        ArrayIteratorKind::Value => property_value(slots.target, &index.to_string(), env)?,
+        ArrayIteratorKind::KeyValue => {
+            let value = property_value(slots.target, &index.to_string(), env)?;
             Value::Array(ArrayRef::new(env.realm(), vec![key, value]))
-        }
-        _ => {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "Array iterator kind is invalid".to_owned(),
-            });
         }
     };
     Ok(iterator_result(value, false, env.realm().atoms()))
-}
-
-fn iterator_done(iterator: &ObjectRef) -> bool {
-    matches!(
-        iterator
-            .own_property(ITERATOR_DONE)
-            .map(|property| property.value),
-        Some(Value::Boolean(true))
-    )
-}
-
-fn iterator_index(iterator: &ObjectRef) -> Result<usize, RuntimeError> {
-    match iterator_slot(iterator, ITERATOR_NEXT_INDEX)? {
-        Value::Number(index) if index >= 0.0 => Ok(index as usize),
-        _ => Err(RuntimeError {
-            thrown: None,
-            message: "Array iterator next index is invalid".to_owned(),
-        }),
-    }
-}
-
-fn iterator_slot(iterator: &ObjectRef, key: &str) -> Result<Value, RuntimeError> {
-    iterator
-        .own_property(key)
-        .map(|property| property.value)
-        .ok_or_else(|| RuntimeError {
-            thrown: None,
-            message: "Array iterator is missing internal state".to_owned(),
-        })
-}
-
-fn iterator_kind(iterator: &ObjectRef) -> Result<String, RuntimeError> {
-    match iterator_slot(iterator, ITERATOR_KIND)? {
-        Value::String(kind) => Ok(kind.to_string()),
-        _ => Err(RuntimeError {
-            thrown: None,
-            message: "Array iterator kind is invalid".to_owned(),
-        }),
-    }
 }
 
 fn iterator_result(value: Value, done: bool, domain: &crate::property::atom::AtomDomain) -> Value {

@@ -2,8 +2,6 @@ use std::collections::HashMap;
 
 use crate::{Function, NativeFunction, ObjectRef, Property, Value};
 
-use super::NUMBER_DATA_PROPERTY;
-
 pub(crate) fn install_number(
     env: &mut crate::context::Context<'_>,
     global_this: &Value,
@@ -15,7 +13,7 @@ pub(crate) fn install_number(
         .initialize_number_prototype(number_prototype.clone());
     let number_function =
         Function::new_native(Some("Number"), 1, NativeFunction::Number, true, env.realm());
-    number_prototype.define_non_enumerable(NUMBER_DATA_PROPERTY.to_owned(), Value::Number(0.0));
+    number_prototype.set_number_data(0.0);
     number_prototype.define_non_enumerable(
         "constructor".to_owned(),
         Value::Function(number_function.clone()),
@@ -179,11 +177,5 @@ fn define_function_property(function: &Function, key: &str, length: usize, nativ
 }
 
 pub(crate) fn is_number_object(object: &ObjectRef) -> bool {
-    matches!(
-        object.own_property(NUMBER_DATA_PROPERTY),
-        Some(Property {
-            value: Value::Number(_),
-            ..
-        })
-    )
+    object.number_data().is_some()
 }

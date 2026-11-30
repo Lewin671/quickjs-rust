@@ -4,11 +4,11 @@ use num_bigint::BigInt;
 use num_traits::ToPrimitive;
 
 use crate::{
-    Function, ObjectRef, Property, RuntimeError, Value, function_prototype, to_int32_with_env,
+    Function, ObjectRef, RuntimeError, Value, function_prototype, to_int32_with_env,
     to_number_with_env,
 };
 
-use super::{NUMBER_DATA_PROPERTY, formatting::number_to_js_string};
+use super::formatting::number_to_js_string;
 
 pub(crate) fn native_number(
     function: &Function,
@@ -40,7 +40,7 @@ pub(crate) fn native_number(
             env.realm().atoms(),
         ),
     };
-    object.define_non_enumerable(NUMBER_DATA_PROPERTY.to_owned(), Value::Number(number));
+    object.set_number_data(number);
     Ok(Value::Object(object))
 }
 
@@ -133,16 +133,10 @@ pub(crate) fn native_number_prototype_value_of(this_value: Value) -> Result<Valu
 fn this_number_value(value: Value) -> Result<f64, RuntimeError> {
     match value {
         Value::Number(value) => Ok(value),
-        Value::Object(object) => match object.own_property(NUMBER_DATA_PROPERTY) {
-            Some(Property {
-                value: Value::Number(value),
-                ..
-            }) => Ok(value),
-            _ => Err(RuntimeError {
-                thrown: None,
-                message: "Number.prototype method called on non-number object".to_owned(),
-            }),
-        },
+        Value::Object(object) => object.number_data().ok_or_else(|| RuntimeError {
+            thrown: None,
+            message: "Number.prototype method called on non-number object".to_owned(),
+        }),
         _ => Err(RuntimeError {
             thrown: None,
             message: "Number.prototype method called on non-number".to_owned(),

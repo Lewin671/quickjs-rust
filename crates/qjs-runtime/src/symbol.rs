@@ -5,8 +5,6 @@ use crate::{
     to_js_string_with_env,
 };
 
-const SYMBOL_DESCRIPTION_PROPERTY: &str = "\0SymbolDescription";
-const SYMBOL_WRAPPED_PROPERTY: &str = "\0SymbolWrapped";
 pub(crate) const SYMBOL_REGISTRY_BINDING: &str = "\0SymbolRegistry";
 const WELL_KNOWN_SYMBOL_NAMES: &[&str] = &[
     "asyncDispose",
@@ -145,7 +143,7 @@ fn install_well_known_symbols(symbol_function: &Function, symbol_prototype: &Obj
     for name in WELL_KNOWN_SYMBOL_NAMES {
         let symbol = Value::Object(symbol_object(
             Some(symbol_prototype.clone()),
-            Value::String(format!("Symbol.{name}").into()),
+            Some(format!("Symbol.{name}").into()),
             &symbol_prototype.domain(),
         ));
         symbol_function.define_property(
@@ -169,8 +167,8 @@ pub(crate) fn native_symbol(
     }
 
     let description = match argument_values.first().cloned().unwrap_or(Value::Undefined) {
-        Value::Undefined => Value::Undefined,
-        value => Value::String(to_js_string_with_env(value, env)?.into()),
+        Value::Undefined => None,
+        value => Some(to_js_string_with_env(value, env)?.into()),
     };
     Ok(Value::Object(symbol_object(
         function_prototype(function),
@@ -194,7 +192,7 @@ pub(crate) fn native_symbol_for(
 
     let symbol = Value::Object(symbol_object(
         symbol_prototype(env),
-        Value::String(key.clone().into()),
+        Some(key.clone().into()),
         env.realm().atoms(),
     ));
     registry.define_non_enumerable(key, symbol.clone());
@@ -246,13 +244,10 @@ pub(crate) fn is_registered_symbol(object: &ObjectRef, env: &crate::context::Con
 }
 
 pub(crate) fn boxed_symbol(object: &ObjectRef, env: &crate::context::Context<'_>) -> Value {
-    let description = symbol_description(object);
-    let boxed = symbol_object(symbol_prototype(env), description, env.realm().atoms());
+    let boxed =
+        ObjectRef::with_prototype(HashMap::new(), symbol_prototype(env), env.realm().atoms());
     boxed.mark_symbol_boxed();
-    boxed.define_non_enumerable(
-        SYMBOL_WRAPPED_PROPERTY.to_owned(),
-        Value::Object(object.clone()),
-    );
+    boxed.set_symbol_slots(object.symbol_description(), Some(object.clone()));
     Value::Object(boxed)
 }
 
@@ -501,9 +496,8 @@ fn this_symbol_description(this_value: Value) -> Result<Value, RuntimeError> {
 
 fn symbol_description(object: &ObjectRef) -> Value {
     object
-        .own_property(SYMBOL_DESCRIPTION_PROPERTY)
-        .map(|property| property.value)
-        .unwrap_or(Value::Undefined)
+        .symbol_description()
+        .map_or(Value::Undefined, Value::String)
 }
 
 fn symbol_primitive_value(object: &ObjectRef) -> Option<Value> {
@@ -513,13 +507,10 @@ fn symbol_primitive_value(object: &ObjectRef) -> Option<Value> {
     if is_symbol_primitive(object) {
         return Some(Value::Object(object.clone()));
     }
-    match object.own_property(SYMBOL_WRAPPED_PROPERTY) {
-        Some(Property {
-            value: Value::Object(symbol),
-            ..
-        }) if is_symbol_primitive(&symbol) => Some(Value::Object(symbol)),
-        _ => None,
-    }
+    object
+        .symbol_wrapped()
+        .filter(is_symbol_primitive)
+        .map(Value::Object)
 }
 
 fn symbol_description_string(description: Value) -> String {
@@ -538,12 +529,12 @@ fn symbol_method_error() -> RuntimeError {
 
 fn symbol_object(
     prototype: Option<ObjectRef>,
-    description: Value,
+    description: Option<crate::JsString>,
     domain: &crate::property::atom::AtomDomain,
 ) -> ObjectRef {
     let object = ObjectRef::with_prototype(HashMap::new(), prototype, domain);
     object.mark_symbol_primitive();
-    object.define_non_enumerable(SYMBOL_DESCRIPTION_PROPERTY.to_owned(), description);
+    object.set_symbol_slots(description, None);
     object
 }
 

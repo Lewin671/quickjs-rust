@@ -4,15 +4,8 @@ use crate::{
     ArrayRef, Function, MapRef, NativeFunction, ObjectRef, Property, RuntimeError, Value,
     array::{for_each_iterable_value_with_env, iterable_values_with_env},
     property_value, symbol,
+    value::{MapIteratorKind, MapIteratorSlots},
 };
-
-const MAP_ITERATOR: &str = "\0map_iterator";
-const MAP_ITERATOR_NEXT_INDEX: &str = "\0map_iterator_next_index";
-const MAP_ITERATOR_DONE: &str = "\0map_iterator_done";
-const MAP_ITERATOR_KIND: &str = "\0map_iterator_kind";
-const MAP_ITERATOR_KIND_KEY: &str = "key";
-const MAP_ITERATOR_KIND_VALUE: &str = "value";
-const MAP_ITERATOR_KIND_KEY_VALUE: &str = "key+value";
 
 pub(crate) fn install_map(
     env: &mut crate::context::Context<'_>,
@@ -310,7 +303,7 @@ pub(crate) fn native_map_prototype_entries(
     this_value: Value,
     env: &crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    map_iterator(this_value, env, MAP_ITERATOR_KIND_KEY_VALUE)
+    map_iterator(this_value, env, MapIteratorKind::KeyValue)
 }
 
 pub(crate) fn native_map_prototype_for_each(
@@ -359,7 +352,7 @@ pub(crate) fn native_map_prototype_keys(
     this_value: Value,
     env: &crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    map_iterator(this_value, env, MAP_ITERATOR_KIND_KEY)
+    map_iterator(this_value, env, MapIteratorKind::Key)
 }
 
 pub(crate) fn native_map_prototype_set(
@@ -377,7 +370,7 @@ pub(crate) fn native_map_prototype_values(
     this_value: Value,
     env: &crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    map_iterator(this_value, env, MAP_ITERATOR_KIND_VALUE)
+    map_iterator(this_value, env, MapIteratorKind::Value)
 }
 
 pub(crate) fn native_map_iterator_next(
@@ -390,53 +383,40 @@ pub(crate) fn native_map_iterator_next(
             message: "Map iterator next called on non-object".to_owned(),
         });
     };
-    if iterator_done(&iterator) {
+    let Some(slots) = iterator.map_iterator_slots() else {
+        return Err(RuntimeError {
+            thrown: None,
+            message: "Map iterator is missing internal state".to_owned(),
+        });
+    };
+    if slots.done {
         return Ok(iterator_result(Value::Undefined, true, &iterator.domain()));
     }
 
-    let map = match iterator_slot(&iterator, MAP_ITERATOR)? {
-        Value::Map(map) => map,
-        _ => {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "Map iterator target is invalid".to_owned(),
-            });
-        }
-    };
     // The cursor is a storage position, so advancing costs one read instead of
     // a copy of every entry, and a hole left by a deletion is skipped.
-    let mut position = iterator_index(&iterator)?;
+    let mut position = slots.next_index;
     let entry = loop {
-        if position >= map.storage_len() {
-            iterator.define_non_enumerable(MAP_ITERATOR_DONE.to_owned(), Value::Boolean(true));
-            iterator.define_non_enumerable(
-                MAP_ITERATOR_NEXT_INDEX.to_owned(),
-                Value::Number(position as f64),
-            );
+        if position >= slots.map.storage_len() {
+            iterator.update_map_iterator_slots(|state| {
+                state.done = true;
+                state.next_index = position;
+            });
             return Ok(iterator_result(Value::Undefined, true, &iterator.domain()));
         }
-        let entry = map.entry_at(position);
+        let entry = slots.map.entry_at(position);
         position += 1;
         if let Some(entry) = entry {
             break entry;
         }
     };
-    iterator.define_non_enumerable(
-        MAP_ITERATOR_NEXT_INDEX.to_owned(),
-        Value::Number(position as f64),
-    );
+    iterator.update_map_iterator_slots(|state| state.next_index = position);
 
     let (key, value) = entry;
-    let item = match iterator_kind(&iterator)?.as_str() {
-        MAP_ITERATOR_KIND_KEY => key,
-        MAP_ITERATOR_KIND_VALUE => value,
-        MAP_ITERATOR_KIND_KEY_VALUE => Value::Array(ArrayRef::new(realm, vec![key, value])),
-        _ => {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "Map iterator kind is invalid".to_owned(),
-            });
-        }
+    let item = match slots.kind {
+        MapIteratorKind::Key => key,
+        MapIteratorKind::Value => value,
+        MapIteratorKind::KeyValue => Value::Array(ArrayRef::new(realm, vec![key, value])),
     };
     Ok(iterator_result(item, false, &iterator.domain()))
 }
@@ -454,59 +434,19 @@ fn this_map(this_value: Value) -> Result<MapRef, RuntimeError> {
 fn map_iterator(
     this_value: Value,
     env: &crate::context::Context<'_>,
-    kind: &str,
+    kind: MapIteratorKind,
 ) -> Result<Value, RuntimeError> {
-    this_map(this_value.clone())?;
+    let map = this_map(this_value)?;
     let prototype =
         crate::iterator::builtin_iterator_prototype(env, crate::iterator::BuiltinIteratorKind::Map);
     let iterator = ObjectRef::with_prototype(HashMap::new(), prototype, env.realm().atoms());
-    iterator.define_non_enumerable(MAP_ITERATOR.to_owned(), this_value);
-    iterator.define_non_enumerable(MAP_ITERATOR_NEXT_INDEX.to_owned(), Value::Number(0.0));
-    iterator.define_non_enumerable(MAP_ITERATOR_DONE.to_owned(), Value::Boolean(false));
-    iterator.define_non_enumerable(
-        MAP_ITERATOR_KIND.to_owned(),
-        Value::String(kind.to_owned().into()),
-    );
+    iterator.set_map_iterator_slots(MapIteratorSlots {
+        map,
+        next_index: 0,
+        done: false,
+        kind,
+    });
     Ok(Value::Object(iterator))
-}
-
-fn iterator_done(iterator: &ObjectRef) -> bool {
-    matches!(
-        iterator
-            .own_property(MAP_ITERATOR_DONE)
-            .map(|property| property.value),
-        Some(Value::Boolean(true))
-    )
-}
-
-fn iterator_index(iterator: &ObjectRef) -> Result<usize, RuntimeError> {
-    match iterator_slot(iterator, MAP_ITERATOR_NEXT_INDEX)? {
-        Value::Number(index) if index >= 0.0 => Ok(index as usize),
-        _ => Err(RuntimeError {
-            thrown: None,
-            message: "Map iterator next index is invalid".to_owned(),
-        }),
-    }
-}
-
-fn iterator_slot(iterator: &ObjectRef, key: &str) -> Result<Value, RuntimeError> {
-    iterator
-        .own_property(key)
-        .map(|property| property.value)
-        .ok_or_else(|| RuntimeError {
-            thrown: None,
-            message: "Map iterator is missing internal state".to_owned(),
-        })
-}
-
-fn iterator_kind(iterator: &ObjectRef) -> Result<String, RuntimeError> {
-    match iterator_slot(iterator, MAP_ITERATOR_KIND)? {
-        Value::String(kind) => Ok(kind.to_string()),
-        _ => Err(RuntimeError {
-            thrown: None,
-            message: "Map iterator kind is invalid".to_owned(),
-        }),
-    }
 }
 
 fn iterator_result(value: Value, done: bool, domain: &crate::property::atom::AtomDomain) -> Value {

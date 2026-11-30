@@ -1,9 +1,7 @@
 use std::collections::HashMap;
 
 use crate::{
-    Function, ObjectRef, PropertyKey, RuntimeError, Value, bigint::BIGINT_DATA_PROPERTY,
-    boolean::BOOLEAN_DATA_PROPERTY, function_prototype, number::NUMBER_DATA_PROPERTY, string,
-    symbol,
+    Function, ObjectRef, PropertyKey, RuntimeError, Value, function_prototype, string, symbol,
 };
 
 use super::descriptor::native_object_define_properties;
@@ -106,7 +104,7 @@ fn boxed_bigint(value: num_bigint::BigInt, env: &crate::context::Context<'_>) ->
         constructor_prototype("BigInt", env),
         env.realm().atoms(),
     );
-    object.define_non_enumerable(BIGINT_DATA_PROPERTY.to_owned(), Value::bigint(value));
+    object.set_bigint_data(std::rc::Rc::new(value));
     Value::Object(object)
 }
 
@@ -116,7 +114,7 @@ fn boxed_boolean(value: bool, env: &crate::context::Context<'_>) -> Value {
         constructor_prototype("Boolean", env),
         env.realm().atoms(),
     );
-    object.define_non_enumerable(BOOLEAN_DATA_PROPERTY.to_owned(), Value::Boolean(value));
+    object.set_boolean_data(value);
     Value::Object(object)
 }
 
@@ -126,7 +124,7 @@ fn boxed_number(value: f64, env: &crate::context::Context<'_>) -> Value {
         constructor_prototype("Number", env),
         env.realm().atoms(),
     );
-    object.define_non_enumerable(NUMBER_DATA_PROPERTY.to_owned(), Value::Number(value));
+    object.set_number_data(value);
     Value::Object(object)
 }
 

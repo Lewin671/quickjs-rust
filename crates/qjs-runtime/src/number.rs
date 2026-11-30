@@ -18,5 +18,3 @@ pub(super) use statics::{
     native_number_is_finite, native_number_is_integer, native_number_is_nan,
     native_number_is_safe_integer,
 };
-
-pub(crate) const NUMBER_DATA_PROPERTY: &str = "\0NumberData";

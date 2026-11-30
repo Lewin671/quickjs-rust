@@ -2,8 +2,6 @@ use std::collections::HashMap;
 
 use crate::{Function, NativeFunction, ObjectRef, Property, RuntimeError, Value, symbol};
 
-const WEAK_REF_TARGET: &str = "\0WeakRefTarget";
-
 pub(crate) fn install_weak_ref(
     env: &mut crate::context::Context<'_>,
     global_this: &Value,
@@ -70,24 +68,20 @@ pub(crate) fn native_weak_ref(
         env.realm().atoms(),
     );
     object.set_to_string_tag("WeakRef");
-    object.define_property(WEAK_REF_TARGET.to_owned(), Property::non_enumerable(target));
+    object.set_weak_ref_target(target);
     Ok(Value::Object(object))
 }
 
 pub(crate) fn native_weak_ref_prototype_deref(this_value: Value) -> Result<Value, RuntimeError> {
-    let object = weak_ref_object(&this_value)?;
-    Ok(object
-        .own_property(WEAK_REF_TARGET)
-        .map(|property| property.value)
-        .unwrap_or(Value::Undefined))
+    match &this_value {
+        Value::Object(object) => object.weak_ref_target().ok_or_else(incompatible_receiver),
+        _ => Err(incompatible_receiver()),
+    }
 }
 
-fn weak_ref_object(value: &Value) -> Result<ObjectRef, RuntimeError> {
-    match value {
-        Value::Object(object) if object.has_own_property(WEAK_REF_TARGET) => Ok(object.clone()),
-        _ => Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: WeakRef method called on incompatible receiver".to_owned(),
-        }),
+fn incompatible_receiver() -> RuntimeError {
+    RuntimeError {
+        thrown: None,
+        message: "TypeError: WeakRef method called on incompatible receiver".to_owned(),
     }
 }

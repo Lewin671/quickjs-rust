@@ -8,8 +8,6 @@ use crate::{
     to_js_string_with_env, to_number_with_env, to_primitive_with_hint,
 };
 
-pub(crate) const BIGINT_DATA_PROPERTY: &str = "\0BigIntData";
-
 pub(crate) fn install_bigint(
     env: &mut crate::context::Context<'_>,
     global_this: &Value,
@@ -207,13 +205,7 @@ pub(crate) fn parse_bigint_string_value(raw: &str) -> Option<BigInt> {
 }
 
 pub(crate) fn is_bigint_object(object: &ObjectRef) -> bool {
-    matches!(
-        object.own_property(BIGINT_DATA_PROPERTY),
-        Some(Property {
-            value: Value::BigInt(_),
-            ..
-        })
-    )
+    object.bigint_data().is_some()
 }
 
 pub(crate) fn to_bigint(
@@ -311,13 +303,10 @@ fn parse_bigint_text(raw: &str, allow_separators: bool) -> Option<BigInt> {
 fn this_bigint_value(value: Value) -> Result<BigInt, RuntimeError> {
     match value {
         Value::BigInt(value) => Ok(std::rc::Rc::unwrap_or_clone(value)),
-        Value::Object(object) => match object.own_property(BIGINT_DATA_PROPERTY) {
-            Some(Property {
-                value: Value::BigInt(value),
-                ..
-            }) => Ok(std::rc::Rc::unwrap_or_clone(value)),
-            _ => Err(bigint_method_error("object")),
-        },
+        Value::Object(object) => object
+            .bigint_data()
+            .map(std::rc::Rc::unwrap_or_clone)
+            .ok_or_else(|| bigint_method_error("object")),
         _ => Err(bigint_method_error("value")),
     }
 }
