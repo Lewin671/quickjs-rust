@@ -20,6 +20,10 @@ impl CollectionKey {
     pub(crate) fn new(value: &Value) -> Self {
         Self(value.clone())
     }
+
+    pub(crate) fn value(&self) -> &Value {
+        &self.0
+    }
 }
 
 impl PartialEq for CollectionKey {

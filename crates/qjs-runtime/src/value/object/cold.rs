@@ -58,6 +58,52 @@ impl ColdPayload {
             }
         }
     }
+    pub(super) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
+        match self {
+            Self::General(cold) => cold.visit_gc_edges(visitor),
+            Self::Date(data) => {
+                if let Some(cold) = data.extra() {
+                    cold.visit_gc_edges(visitor);
+                }
+            }
+            Self::String(data) => {
+                if let Some(cold) = data.extra() {
+                    cold.visit_gc_edges(visitor);
+                }
+            }
+            Self::Slot(data) => {
+                if let Ok(slot) = data.slot.try_borrow() {
+                    slot.visit_gc_edges(visitor);
+                }
+                if let Some(cold) = data.extra.get() {
+                    cold.visit_gc_edges(visitor);
+                }
+            }
+        }
+    }
+    pub(super) fn clear_cycle_edges(&self, pending: &mut Vec<Value>) {
+        match self {
+            Self::General(cold) => cold.clear_cycle_edges(pending),
+            Self::Date(data) => {
+                if let Some(cold) = data.extra() {
+                    cold.clear_cycle_edges(pending);
+                }
+            }
+            Self::String(data) => {
+                if let Some(cold) = data.extra() {
+                    cold.clear_cycle_edges(pending);
+                }
+            }
+            Self::Slot(data) => {
+                if let Ok(mut slot) = data.slot.try_borrow_mut() {
+                    slot.clear_cycle_edges(pending);
+                }
+                if let Some(cold) = data.extra.get() {
+                    cold.clear_cycle_edges(pending);
+                }
+            }
+        }
+    }
 }
 impl DateData {
     pub(super) fn extra(&self) -> Option<&ObjectColdData> {

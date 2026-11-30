@@ -96,6 +96,12 @@ impl Runtime {
             services: Rc::clone(&self.services),
         }
     }
+
+    /// Runs a backup trial-deletion cycle collection and weak/ephemeron sweep,
+    /// returning the number of cyclic heap nodes reclaimed.
+    pub fn collect_garbage(&self) -> usize {
+        RuntimeGroup::for_atoms(&self.atoms).collect_garbage_from_host()
+    }
 }
 
 /// Handle to an ECMAScript realm (global object, declarative global environment,
@@ -206,8 +212,13 @@ impl Realm {
         let mut bytecode = compile_script_classified(&script).map_err(compile_error_stage)?;
         bytecode.mark_script_lexical_routes();
         let mut services = self.services.borrow_mut();
-        eval_bytecode_in_realm(&bytecode, &self.realm, &mut services, None)
-            .map_err(EvalError::from_runtime)
+        let outcome = eval_bytecode_in_realm(&bytecode, &self.realm, &mut services, None)
+            .map_err(EvalError::from_runtime);
+        drop(services);
+        if self.realm.group().stack_policy().js_frames() == 0 {
+            self.realm.group().clear_kept_objects();
+        }
+        outcome
     }
 
     /// Evaluates script-goal source text in this realm with a dynamic-`import()`
@@ -228,8 +239,13 @@ impl Realm {
         bytecode.mark_script_lexical_routes();
         let host = crate::module::new_script_module_host(referrer, resolver, self.realm.clone());
         let mut services = self.services.borrow_mut();
-        eval_bytecode_in_realm(&bytecode, &self.realm, &mut services, Some(host))
-            .map_err(EvalError::from_runtime)
+        let outcome = eval_bytecode_in_realm(&bytecode, &self.realm, &mut services, Some(host))
+            .map_err(EvalError::from_runtime);
+        drop(services);
+        if self.realm.group().stack_policy().js_frames() == 0 {
+            self.realm.group().clear_kept_objects();
+        }
+        outcome
     }
 
     /// Evaluates an ECMAScript module (and optional script `prelude`) against
@@ -246,13 +262,17 @@ impl Realm {
         resolver: Box<dyn ModuleResolver>,
     ) -> Result<Value, EvalError> {
         let _host_entry = self.realm.group().stack_policy().enter_host();
-        crate::module::eval_module_in_realm(
+        let outcome = crate::module::eval_module_in_realm(
             self.realm.clone(),
             prelude,
             source,
             specifier,
             resolver,
-        )
+        );
+        if self.realm.group().stack_policy().js_frames() == 0 {
+            self.realm.group().clear_kept_objects();
+        }
+        outcome
     }
 }
 

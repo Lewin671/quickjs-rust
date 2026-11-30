@@ -3,7 +3,7 @@ use std::rc::Rc;
 use super::Value;
 
 #[derive(Clone, Debug)]
-pub(in crate::value) struct AccessorState {
+pub(crate) struct AccessorState {
     get: Option<Value>,
     set: Option<Value>,
 }
@@ -12,6 +12,15 @@ impl AccessorState {
     pub(in crate::value) fn defer_children(&mut self, pending: &mut Vec<Value>) {
         for value in [&mut self.get, &mut self.set].into_iter().flatten() {
             super::teardown::defer_if_last(value, pending);
+        }
+    }
+
+    pub(crate) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
+        if let Some(get) = &self.get {
+            visitor.visit_value(get);
+        }
+        if let Some(set) = &self.set {
+            visitor.visit_value(set);
         }
     }
 }
@@ -48,6 +57,9 @@ impl Property {
     }
     pub(in crate::value) fn shared_accessors(&self) -> Option<Rc<AccessorState>> {
         self.accessors.clone()
+    }
+    pub(crate) fn shared_accessors_ref(&self) -> Option<&Rc<AccessorState>> {
+        self.accessors.as_ref()
     }
     pub(in crate::value) fn from_shared_accessors(
         accessors: Rc<AccessorState>,

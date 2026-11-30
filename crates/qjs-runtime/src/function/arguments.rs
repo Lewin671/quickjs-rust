@@ -51,6 +51,40 @@ impl LazyArguments {
             })
             .clone()
     }
+    pub(crate) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
+        if let Ok(recipe) = self.recipe.try_borrow()
+            && let Some(recipe) = recipe.as_ref()
+        {
+            visitor.visit_creation_context(&recipe.creation);
+            for value in &recipe.values {
+                visitor.visit_value(value);
+            }
+            for cell in recipe.mapped.iter().flatten() {
+                visitor.visit_binding_cell(cell);
+            }
+            if let Some(proto) = &recipe.prototype {
+                visitor.visit_prototype(proto);
+            }
+            if let Some((sym, prop)) = &recipe.iterator {
+                visitor.visit_object(sym);
+                visitor.visit_property(prop);
+            }
+            visitor.visit_value(&recipe.callee);
+        }
+        if let Some(value) = self.value.get() {
+            visitor.visit_value(value);
+        }
+    }
+    pub(crate) fn clear_cycle_edges(&self, pending: &mut Vec<Value>) {
+        if let Ok(mut recipe_slot) = self.recipe.try_borrow_mut()
+            && let Some(mut recipe) = recipe_slot.take()
+        {
+            for value in &mut recipe.values {
+                crate::value::teardown::defer_if_last(value, pending);
+            }
+            crate::value::teardown::defer_if_last(&mut recipe.callee, pending);
+        }
+    }
 }
 
 impl std::fmt::Debug for ArgumentsRecipe {

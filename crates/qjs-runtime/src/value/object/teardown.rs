@@ -7,7 +7,7 @@ use super::{ObjectData, ObjectRef};
 use crate::value::{Value, teardown};
 
 impl ObjectRef {
-    pub(in crate::value) fn is_last_reference(&self) -> bool {
+    pub(crate) fn is_last_reference(&self) -> bool {
         Rc::strong_count(&self.0) == 1
     }
 

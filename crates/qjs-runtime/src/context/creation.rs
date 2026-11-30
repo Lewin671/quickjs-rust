@@ -77,6 +77,11 @@ impl CreationContext {
             })
         }))
     }
+    pub(crate) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
+        if let Some(private) = &self.private {
+            visitor.visit_private_environment(private);
+        }
+    }
 }
 
 #[cfg(test)]

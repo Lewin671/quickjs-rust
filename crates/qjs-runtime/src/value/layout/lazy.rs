@@ -131,4 +131,15 @@ impl NamedStorage {
             Self::Sentinel => {}
         }
     }
+    pub(crate) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
+        match self {
+            Self::Sentinel => {}
+            Self::Empty { prototype, .. } => {
+                if let Some(prototype) = prototype {
+                    visitor.visit_shared_prototype(prototype);
+                }
+            }
+            Self::Full(store) => store.visit_gc_edges(visitor),
+        }
+    }
 }

@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 
-use crate::{Function, NativeFunction, ObjectRef, Property, RuntimeError, Value, symbol};
+use crate::{
+    Function, NativeFunction, ObjectRef, Property, RuntimeError, Value, symbol, value::WeakTarget,
+};
 
 pub(crate) fn install_weak_ref(
     env: &mut crate::context::Context<'_>,
@@ -66,20 +68,30 @@ pub(crate) fn native_weak_ref(
                 .to_owned(),
         });
     }
-    let object = ObjectRef::with_prototype_slot(
-        HashMap::new(),
-        crate::native_construct_prototype_slot(function, env)?,
-        env.realm().atoms(),
-    );
+    let prototype_slot = crate::native_construct_prototype_slot(function, env)?;
+    let object =
+        ObjectRef::with_prototype_slot(HashMap::new(), prototype_slot, env.realm().atoms());
     object.set_to_string_tag("WeakRef");
-    object.set_weak_ref_target(target);
+    let weak_target =
+        WeakTarget::from_value(&target).expect("CanBeHeldWeakly guarantees WeakTarget");
+    env.runtime.group.keep_alive(target);
+    object.set_weak_ref_target(weak_target);
     Ok(Value::Object(object))
 }
 
-pub(crate) fn native_weak_ref_prototype_deref(this_value: Value) -> Result<Value, RuntimeError> {
-    match &this_value {
-        Value::Object(object) => object.weak_ref_target().ok_or_else(incompatible_receiver),
-        _ => Err(incompatible_receiver()),
+pub(crate) fn native_weak_ref_prototype_deref(
+    this_value: Value,
+    env: &mut crate::context::Context<'_>,
+) -> Result<Value, RuntimeError> {
+    let Value::Object(object) = &this_value else {
+        return Err(incompatible_receiver());
+    };
+    let weak_target = object.weak_ref_target().ok_or_else(incompatible_receiver)?;
+    if let Some(value) = weak_target.upgrade() {
+        env.runtime.group.keep_alive(value.clone());
+        Ok(value)
+    } else {
+        Ok(Value::Undefined)
     }
 }
 

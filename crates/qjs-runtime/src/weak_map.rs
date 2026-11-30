@@ -2,8 +2,126 @@ use std::collections::HashMap;
 
 use crate::{
     Function, NativeFunction, ObjectRef, RuntimeError, Value,
-    array::for_each_iterable_value_with_env, call_function, property_value, symbol,
+    array::for_each_iterable_value_with_env,
+    call_function, property_value, symbol,
+    value::{WeakTarget, teardown},
 };
+
+#[derive(Default)]
+pub(crate) struct WeakMapSlots {
+    entries: HashMap<(u8, usize), (WeakTarget, Value)>,
+    sweep_at: usize,
+}
+
+impl WeakMapSlots {
+    pub(crate) fn get(&mut self, key: &Value) -> Option<Value> {
+        let id = WeakTarget::value_identity(key)?;
+        if let Some((target, value)) = self.entries.get(&id) {
+            if target.matches_value(key) {
+                return Some(value.clone());
+            }
+            if let Some((_, mut dead_value)) = self.entries.remove(&id) {
+                let mut pending = Vec::new();
+                teardown::defer_if_last(&mut dead_value, &mut pending);
+                if !pending.is_empty() {
+                    teardown::release(pending);
+                }
+            }
+        }
+        None
+    }
+
+    pub(crate) fn has(&mut self, key: &Value) -> bool {
+        let Some(id) = WeakTarget::value_identity(key) else {
+            return false;
+        };
+        if let Some((target, _)) = self.entries.get(&id) {
+            if target.matches_value(key) {
+                return true;
+            }
+            if let Some((_, mut dead_value)) = self.entries.remove(&id) {
+                let mut pending = Vec::new();
+                teardown::defer_if_last(&mut dead_value, &mut pending);
+                if !pending.is_empty() {
+                    teardown::release(pending);
+                }
+            }
+        }
+        false
+    }
+
+    pub(crate) fn set(&mut self, target: WeakTarget, value: Value) {
+        if self.entries.len() >= self.sweep_at.max(32) {
+            let mut pending = Vec::new();
+            self.sweep_dead(&mut pending);
+            if !pending.is_empty() {
+                teardown::release(pending);
+            }
+        }
+        if let Some((_, mut previous)) = self.entries.insert(target.identity(), (target, value)) {
+            let mut pending = Vec::new();
+            teardown::defer_if_last(&mut previous, &mut pending);
+            if !pending.is_empty() {
+                teardown::release(pending);
+            }
+        }
+    }
+
+    pub(crate) fn delete(&mut self, key: &Value) -> bool {
+        let Some(id) = WeakTarget::value_identity(key) else {
+            return false;
+        };
+        let Some((target, mut value)) = self.entries.remove(&id) else {
+            return false;
+        };
+        let matched = target.matches_value(key);
+        let mut pending = Vec::new();
+        teardown::defer_if_last(&mut value, &mut pending);
+        if !pending.is_empty() {
+            teardown::release(pending);
+        }
+        matched
+    }
+
+    pub(crate) fn entries_iter(&self) -> impl Iterator<Item = &(WeakTarget, Value)> {
+        self.entries.values()
+    }
+
+    pub(crate) fn defer_children(&mut self, pending: &mut Vec<Value>) {
+        for (_, (_, mut value)) in self.entries.drain() {
+            teardown::defer_if_last(&mut value, pending);
+        }
+        self.sweep_at = 0;
+    }
+
+    pub(crate) fn sweep_dead(&mut self, pending: &mut Vec<Value>) {
+        self.entries.retain(|_, (target, value)| {
+            if target.is_alive() {
+                true
+            } else {
+                teardown::defer_if_last(value, pending);
+                false
+            }
+        });
+        self.sweep_at = self.entries.len().saturating_mul(2).max(32);
+    }
+
+    pub(crate) fn sweep_with_predicate(
+        &mut self,
+        mut keep_key: impl FnMut(&WeakTarget) -> bool,
+        pending: &mut Vec<Value>,
+    ) {
+        self.entries.retain(|_, (target, value)| {
+            if target.is_alive() && keep_key(target) {
+                true
+            } else {
+                teardown::defer_if_last(value, pending);
+                false
+            }
+        });
+        self.sweep_at = self.entries.len().saturating_mul(2).max(32);
+    }
+}
 
 pub(crate) fn install_weak_map(
     env: &mut crate::context::Context<'_>,
@@ -102,9 +220,8 @@ pub(crate) fn native_weak_map(
         env.realm().atoms(),
     );
     object.set_to_string_tag("WeakMap");
-    // The entries live in the same indexed storage a `Map` uses, so a lookup
-    // is a hash probe instead of a scan over a copy of every pair.
-    object.set_weak_map_entries(crate::MapRef::new(None, env.realm().atoms()));
+    object.init_weak_map();
+    env.realm().atoms().gc().register_weak_map(&object);
     let weak_map = Value::Object(object);
 
     if let Some(iterable) = argument_values.first().cloned()
@@ -166,10 +283,11 @@ pub(crate) fn native_weak_map_prototype_delete(
 ) -> Result<Value, RuntimeError> {
     let object = weak_map_object(&this_value)?;
     let key = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    if !is_weak_map_key(&key) {
-        return Ok(Value::Boolean(false));
-    }
-    Ok(Value::Boolean(weak_map_delete(object, &key)))
+    Ok(Value::Boolean(
+        object
+            .with_weak_map_mut(|slots| slots.delete(&key))
+            .unwrap_or(false),
+    ))
 }
 
 pub(crate) fn native_weak_map_prototype_get(
@@ -178,10 +296,10 @@ pub(crate) fn native_weak_map_prototype_get(
 ) -> Result<Value, RuntimeError> {
     let object = weak_map_object(&this_value)?;
     let key = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    if !is_weak_map_key(&key) {
-        return Ok(Value::Undefined);
-    }
-    Ok(weak_map_get(object, &key).unwrap_or(Value::Undefined))
+    Ok(object
+        .with_weak_map_mut(|slots| slots.get(&key))
+        .flatten()
+        .unwrap_or(Value::Undefined))
 }
 
 pub(crate) fn native_weak_map_prototype_get_or_insert(
@@ -191,17 +309,17 @@ pub(crate) fn native_weak_map_prototype_get_or_insert(
 ) -> Result<Value, RuntimeError> {
     let object = weak_map_object(&this_value)?;
     let key = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    if !can_be_held_weakly(&key, env) {
+    if !crate::finalization_registry::can_be_held_weakly(&key, env) {
         return Err(RuntimeError {
             thrown: None,
             message: "TypeError: WeakMap key must be an object".to_owned(),
         });
     }
-    if let Some(value) = weak_map_get(object.clone(), &key) {
+    if let Some(value) = object.with_weak_map_mut(|slots| slots.get(&key)).flatten() {
         return Ok(value);
     }
     let value = argument_values.get(1).cloned().unwrap_or(Value::Undefined);
-    weak_map_set(object, key, value.clone(), env)?;
+    weak_map_set(&object, &key, value.clone(), env)?;
     Ok(value)
 }
 
@@ -220,17 +338,17 @@ pub(crate) fn native_weak_map_prototype_get_or_insert_computed(
                 .to_owned(),
         });
     }
-    if !can_be_held_weakly(&key, env) {
+    if !crate::finalization_registry::can_be_held_weakly(&key, env) {
         return Err(RuntimeError {
             thrown: None,
             message: "TypeError: WeakMap key must be an object".to_owned(),
         });
     }
-    if let Some(value) = weak_map_get(object.clone(), &key) {
+    if let Some(value) = object.with_weak_map_mut(|slots| slots.get(&key)).flatten() {
         return Ok(value);
     }
     let value = crate::call_function(callback, Value::Undefined, vec![key.clone()], env, false)?;
-    weak_map_set(object, key, value.clone(), env)?;
+    weak_map_set(&object, &key, value.clone(), env)?;
     Ok(value)
 }
 
@@ -240,10 +358,11 @@ pub(crate) fn native_weak_map_prototype_has(
 ) -> Result<Value, RuntimeError> {
     let object = weak_map_object(&this_value)?;
     let key = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    if !is_weak_map_key(&key) {
-        return Ok(Value::Boolean(false));
-    }
-    Ok(Value::Boolean(weak_map_has(object, &key)))
+    Ok(Value::Boolean(
+        object
+            .with_weak_map_mut(|slots| slots.has(&key))
+            .unwrap_or(false),
+    ))
 }
 
 pub(crate) fn native_weak_map_prototype_set(
@@ -253,14 +372,8 @@ pub(crate) fn native_weak_map_prototype_set(
 ) -> Result<Value, RuntimeError> {
     let object = weak_map_object(&this_value)?;
     let key = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    if !can_be_held_weakly(&key, env) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: WeakMap key must be an object".to_owned(),
-        });
-    }
     let value = argument_values.get(1).cloned().unwrap_or(Value::Undefined);
-    weak_map_set(object, key, value, env)?;
+    weak_map_set(&object, &key, value, env)?;
     Ok(this_value)
 }
 
@@ -268,67 +381,29 @@ fn weak_map_object(value: &Value) -> Result<ObjectRef, RuntimeError> {
     let Value::Object(object) = value else {
         return Err(incompatible_receiver());
     };
-    if object.weak_map_entries().is_some() {
+    if object.is_weak_map() {
         Ok(object.clone())
     } else {
         Err(incompatible_receiver())
     }
 }
 
-fn weak_map_entries(object: &ObjectRef) -> Result<crate::MapRef, RuntimeError> {
-    object.weak_map_entries().ok_or_else(|| RuntimeError {
-        thrown: None,
-        message: "WeakMap is missing internal state".to_owned(),
-    })
-}
-
-fn weak_map_get(object: ObjectRef, key: &Value) -> Option<Value> {
-    weak_map_entries(&object).ok()?.get(key)
-}
-
-fn weak_map_has(object: ObjectRef, key: &Value) -> bool {
-    weak_map_get(object, key).is_some()
-}
-
 fn weak_map_set(
-    object: ObjectRef,
-    key: Value,
+    object: &ObjectRef,
+    key: &Value,
     value: Value,
     env: &crate::context::Context<'_>,
 ) -> Result<(), RuntimeError> {
-    if !can_be_held_weakly(&key, env) {
+    if !crate::finalization_registry::can_be_held_weakly(key, env) {
         return Err(RuntimeError {
             thrown: None,
             message: "TypeError: WeakMap key must be an object".to_owned(),
         });
     }
-    weak_map_entries(&object)?.set(key, value);
-    Ok(())
-}
-
-fn weak_map_delete(object: ObjectRef, key: &Value) -> bool {
-    weak_map_entries(&object).is_ok_and(|entries| entries.delete(key))
-}
-
-fn is_weak_map_key(value: &Value) -> bool {
-    matches!(
-        value,
-        Value::Object(_)
-            | Value::Array(_)
-            | Value::Function(_)
-            | Value::Map(_)
-            | Value::Set(_)
-            | Value::Proxy(_)
-    )
-}
-
-fn can_be_held_weakly(value: &Value, env: &crate::context::Context<'_>) -> bool {
-    match value {
-        Value::Object(object) if symbol::is_symbol_primitive(object) => {
-            !symbol::is_registered_symbol(object, env)
-        }
-        value => is_weak_map_key(value),
-    }
+    let target = WeakTarget::from_value(key).expect("CanBeHeldWeakly guarantees WeakTarget");
+    object
+        .with_weak_map_mut(|slots| slots.set(target, value))
+        .ok_or_else(incompatible_receiver)
 }
 
 fn incompatible_receiver() -> RuntimeError {

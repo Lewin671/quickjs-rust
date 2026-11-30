@@ -19,6 +19,8 @@ pub(crate) fn defer_if_last(value: &mut Value, pending: &mut Vec<Value>) {
         Value::Array(array) => array.is_last_reference(),
         Value::Function(function) => function.is_last_reference(),
         Value::Proxy(proxy) => proxy.is_last_reference(),
+        Value::Map(map) => map.is_last_reference(),
+        Value::Set(set) => set.is_last_reference(),
         _ => false,
     };
     if last {
@@ -37,6 +39,8 @@ pub(crate) fn release(mut pending: Vec<Value>) {
             Value::Array(array) => array.release_into(&mut pending),
             Value::Function(function) => function.release_into(&mut pending),
             Value::Proxy(proxy) => proxy.release_into(&mut pending),
+            Value::Map(map) => map.release_into(&mut pending),
+            Value::Set(set) => set.release_into(&mut pending),
             _ => {}
         }
     }

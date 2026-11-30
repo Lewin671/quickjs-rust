@@ -129,6 +129,18 @@ impl VarHolder {
         self.structure.set(next);
         self.domain.bump_holder_epoch();
     }
+    pub(crate) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
+        if let Ok(entries) = self.entries.try_borrow() {
+            for cell in entries.values() {
+                visitor.visit_binding_cell(cell);
+            }
+        }
+    }
+    pub(crate) fn clear_cycle_edges(&self) {
+        if let Ok(mut entries) = self.entries.try_borrow_mut() {
+            entries.clear();
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -185,6 +197,21 @@ impl ScopeLease {
             return None;
         }
         Some(binding.clone())
+    }
+
+    pub(crate) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
+        if let Some(parent) = &self.parent {
+            visitor.visit_scope_lease(parent);
+        }
+        for binding in &self.cells {
+            visitor.visit_binding_cell(&binding.cell);
+        }
+        if let Some(object) = &self.object {
+            visitor.visit_value(object);
+        }
+        if let Some(vars) = &self.own_vars {
+            visitor.visit_var_holder(vars);
+        }
     }
 }
 

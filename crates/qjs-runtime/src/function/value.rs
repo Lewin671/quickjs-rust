@@ -1110,3 +1110,109 @@ mod tests;
 
 mod construction;
 mod named;
+
+impl FunctionWeakRef {
+    #[inline]
+    pub(crate) fn strong_count(&self) -> usize {
+        self.0.strong_count()
+    }
+
+    #[inline]
+    pub(crate) fn is_alive(&self) -> bool {
+        self.0.strong_count() > 0
+    }
+
+    #[inline]
+    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
+        std::rc::Weak::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Function {
+    #[inline]
+    pub(crate) fn strong_count(&self) -> usize {
+        Rc::strong_count(&self.0)
+    }
+
+    pub(crate) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
+        if let Some(captures) = &self.native_captures {
+            visitor.visit_native_captures(captures);
+        }
+        if let Some(creation) = &self.creation {
+            visitor.visit_creation_context(creation);
+        }
+        for cell in &self.upvalues {
+            visitor.visit_binding_cell(cell);
+        }
+        if let Some(bound) = &self.bound {
+            visitor.visit_value(&bound.target);
+            visitor.visit_value(&bound.this_value);
+            for arg in &bound.arguments {
+                visitor.visit_value(arg);
+            }
+        }
+        if let Ok(cold) = self.auxiliary.cold.try_borrow()
+            && let Some(cold) = cold.as_deref()
+        {
+            if let Some(scope) = &cold.lexical_scope {
+                visitor.visit_scope_lease(&scope.head);
+                visitor.visit_scope_lease(&scope.variable);
+            }
+            if let Some(home) = &cold.home_object {
+                visitor.visit_value(home);
+            }
+            if let Some(owner) = &cold.lexical_call {
+                visitor.visit_call_owner(owner);
+            }
+            if let Some(super_ctor) = &cold.super_constructor {
+                visitor.visit_value(super_ctor);
+            }
+            visitor.visit_instance_elements(&cold.instance_elements);
+            visitor.visit_private_state(&cold.private_state);
+        }
+        if let Ok(named) = self.named.try_borrow() {
+            named.visit_gc_edges(visitor);
+        }
+    }
+
+    pub(crate) fn clear_cycle_edges(&self, pending: &mut Vec<Value>) {
+        if let Ok(mut cold) = self.auxiliary.cold.try_borrow_mut()
+            && let Some(mut state) = cold.take()
+        {
+            if let Some(mut home) = state.home_object.take() {
+                crate::value::teardown::defer_if_last(&mut home, pending);
+            }
+            if let Some(mut super_ctor) = state.super_constructor.take() {
+                crate::value::teardown::defer_if_last(&mut super_ctor, pending);
+            }
+        }
+        if let Ok(mut named) = self.named.try_borrow_mut() {
+            named.defer_children(pending);
+            *named = crate::value::layout::NamedStorage::Sentinel;
+        }
+    }
+}
+
+impl InstanceElementInitializer {
+    pub(crate) fn visit_slice_gc_edges(elements: &[Self], visitor: &mut crate::gc::GcVisitor<'_>) {
+        for element in elements {
+            match element {
+                Self::PublicField(field) => {
+                    if let InstanceFieldKey::Symbol(symbol) = &field.key {
+                        visitor.visit_object(symbol);
+                    }
+                    if let Some(init) = &field.initializer {
+                        visitor.visit_function(init);
+                    }
+                }
+                Self::PrivateElement(private_el) => {
+                    if let Some(field_init) = &private_el.field_initializer
+                        && let Some(init) = &field_init.initializer
+                    {
+                        visitor.visit_function(init);
+                    }
+                }
+            }
+        }
+    }
+}

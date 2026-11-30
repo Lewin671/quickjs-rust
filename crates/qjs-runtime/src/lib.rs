@@ -23,6 +23,7 @@ mod disposable_stack;
 mod error;
 mod finalization_registry;
 mod function;
+pub(crate) mod gc;
 mod generator;
 mod global;
 mod host;

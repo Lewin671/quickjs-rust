@@ -486,7 +486,7 @@ impl ObjectRef {
     }
     /// The store already owns its final explicit prototype.
     fn from_ready_named(properties: NamedStore, index_property_count: usize) -> Self {
-        Self(Rc::new(ObjectData {
+        let object = Self(Rc::new(ObjectData {
             properties: RefCell::new(properties),
             index_property_count: Cell::new(
                 u32::try_from(index_property_count).expect("index count bounded by key namespace"),
@@ -494,7 +494,9 @@ impl ObjectRef {
 
             flags: Cell::new(flags::EXTENSIBLE),
             cold: OnceCell::new(),
-        }))
+        }));
+        object.domain().gc().register_object(&object);
+        object
     }
 
     /// Materialized named storage. Virtual String indices stay in the exotic hook.
@@ -926,6 +928,75 @@ impl ObjectRef {
     }
 }
 
+impl ObjectColdData {
+    fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
+        if let Ok(ag) = self.async_generator_state.try_borrow()
+            && let Some(ag) = ag.as_ref()
+        {
+            ag.visit_gc_edges(visitor);
+        }
+        if let Ok(ps) = self.private_state.try_borrow() {
+            visitor.visit_private_state(&ps);
+        }
+        if let Some(ta) = self.typed_array_slots.get() {
+            visitor.visit_object(ta.buffer_ref());
+        }
+        if let Ok(slot) = self.builtin_slot.try_borrow()
+            && let Some(slot) = slot.as_ref()
+        {
+            slot.visit_gc_edges(visitor);
+        }
+    }
+
+    fn clear_cycle_edges(&self, pending: &mut Vec<Value>) {
+        if let Ok(mut ns) = self.module_namespace_bindings.try_borrow_mut() {
+            *ns = None;
+        }
+        if let Ok(mut gs) = self.generator_state.try_borrow_mut() {
+            *gs = None;
+        }
+        if let Ok(mut ag) = self.async_generator_state.try_borrow_mut()
+            && let Some(mut state) = ag.take()
+        {
+            state.defer_children(pending);
+        }
+        if let Ok(mut ps) = self.private_state.try_borrow_mut() {
+            ps.storage = None;
+            ps.environment = None;
+        }
+        if let Ok(mut slot) = self.builtin_slot.try_borrow_mut()
+            && let Some(mut s) = slot.take()
+        {
+            s.clear_cycle_edges(pending);
+        }
+    }
+}
+
+impl ObjectRef {
+    pub(crate) fn strong_count(&self) -> usize {
+        Rc::strong_count(&self.0)
+    }
+
+    pub(crate) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
+        if let Ok(properties) = self.0.properties.try_borrow() {
+            properties.visit_gc_edges(visitor);
+        }
+        if let Some(cold) = self.0.cold.get() {
+            cold.visit_gc_edges(visitor);
+        }
+    }
+
+    pub(crate) fn clear_cycle_edges(&self, pending: &mut Vec<Value>) {
+        if let Ok(mut properties) = self.0.properties.try_borrow_mut() {
+            properties.clear_cycle_edges(pending);
+        }
+        self.0.index_property_count.set(0);
+        if let Some(cold) = self.0.cold.get() {
+            cold.clear_cycle_edges(pending);
+        }
+    }
+}
+
 impl ObjectWeakRef {
     pub(crate) fn address(&self) -> usize {
         self.0.as_ptr() as usize
@@ -933,6 +1004,21 @@ impl ObjectWeakRef {
 
     pub(crate) fn upgrade(&self) -> Option<ObjectRef> {
         self.0.upgrade().map(ObjectRef)
+    }
+
+    #[inline]
+    pub(crate) fn strong_count(&self) -> usize {
+        self.0.strong_count()
+    }
+
+    #[inline]
+    pub(crate) fn is_alive(&self) -> bool {
+        self.0.strong_count() > 0
+    }
+
+    #[inline]
+    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
+        Weak::ptr_eq(&self.0, &other.0)
     }
 }
 
