@@ -7,7 +7,7 @@ update the resume block in the commit that lands it. When a task closes, move it
 ## Active
 | Task | Status | What it is |
 | --- | --- | --- |
-| [T078](T078-clean-core-architecture.md) clean core | active | Consolidate onto true internal slots, public `Runtime`/`Realm` API, de-shimmed Test262, real multi-Realm, recursion guards, and a single register VM. |
+| [T078](T078-clean-core-architecture.md) clean core | active | Stages 1–2 integrated (`Runtime`/`Realm` API, de-shimmed Test262, true internal slots); Stages 3–5 next (real multi-Realm, recursion guards, single register VM). |
 | [T077](T077-core-rebuild.md) core rebuild | active | Authorized rebuild; S3a, S1+S2, S2 follow-up, S3b and S3c integrated; S3d–S7 sequenced with [T078](T078-clean-core-architecture.md). |
 | [T073](T073-local-read-bimodal.md) local-read bimodality | active | Diagnosis complete: candidate text-layout CPU tails; T017 adopts case-health containment only. |
 | [T057](T057-string-code-units.md) string code units | active | Stage 1 and UTF-16 correctness extraction integrated; stage 2 abandoned (0 attempts); linear-search follow-up awaits screening. |

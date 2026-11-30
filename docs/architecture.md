@@ -169,8 +169,8 @@ Defined in `value/mod.rs`, `value/object.rs`, `value/property.rs` and
   strong reference. There is no tracing collector: a reference cycle is
   never freed.
 - `ObjectData` owns NamedStore, a cold pointer, index count and packed flags;
-  NamedStore owns the live prototype. Buffer, namespace, generator and private
-  state remain cold. Sizes are asserted in the object contract.
+  NamedStore owns the live prototype. Built-in slots, buffer, namespace,
+  generator and private state stay cold. Sizes are asserted in the contract.
 - Ordinary string and symbol properties share one `NamedStore`
   (`value/layout/`): immutable shared shapes or a private dictionary, one ID
   index, keyless values and cold shared accessor pairs. Property is a 32-byte
