@@ -157,30 +157,26 @@ impl Bytecode {
 }
 
 fn children(parent: &mut Bytecode, mut visit: impl FnMut(&mut Rc<Bytecode>)) {
-    use super::ir::Op;
-    for op in &mut parent.code {
-        match op {
-            Op::NewFunction { bytecode, .. } => visit(bytecode),
-            Op::NewClass { definition } => {
-                let def = Rc::make_mut(definition);
-                visit(&mut def.constructor.bytecode);
-                for element in &mut def.elements {
-                    match element {
-                        ClassElementDef::Method(d) => visit(&mut d.bytecode),
-                        ClassElementDef::Field(d) => {
-                            if let Some(d) = &mut d.initializer {
-                                visit(&mut d.bytecode);
-                            }
-                        }
-                        ClassElementDef::StaticBlock(d) => visit(&mut d.bytecode),
-                        ClassElementDef::Private(d) => private(d, &mut visit),
+    for func in parent.reg_code.functions.iter_mut() {
+        visit(&mut func.bytecode);
+    }
+    for definition in parent.reg_code.classes.iter_mut() {
+        let def = Rc::make_mut(definition);
+        visit(&mut def.constructor.bytecode);
+        for element in &mut def.elements {
+            match element {
+                ClassElementDef::Method(d) => visit(&mut d.bytecode),
+                ClassElementDef::Field(d) => {
+                    if let Some(d) = &mut d.initializer {
+                        visit(&mut d.bytecode);
                     }
                 }
-                for d in &mut def.private_elements {
-                    private(d, &mut visit);
-                }
+                ClassElementDef::StaticBlock(d) => visit(&mut d.bytecode),
+                ClassElementDef::Private(d) => private(d, &mut visit),
             }
-            _ => {}
+        }
+        for d in &mut def.private_elements {
+            private(d, &mut visit);
         }
     }
 }

@@ -1,29 +1,22 @@
-//! The general interpreter: `Vm`, `FrameState`, and the dispatch loop.
+//! Single register-bytecode VM: `Vm`, `FrameState`, and the dispatch loop.
 //!
-//! Entry points are `eval_bytecode` (scripts), `eval_function_bytecode`
-//! (general calls) and `eval_direct_call_bytecode` (slot-seeded calls, which
-//! try the compact tiers first). `Vm::run_current_activation` runs one frame
-//! until it returns or suspends. It answers inline only the opcodes that
-//! touch nothing but the operand stack, an authoritative local slot, or the
-//! program counter. Every other opcode is an out-of-line call -- a
-//! per-opcode `op_*` body for the hot ones, `run_general_op` and then
-//! `run_rare_op` for the rest (`vm/`) -- with `self.ip` authoritative on
-//! entry to and exit from that call.
-//!
-//! `FrameState` is built and dropped once per frame-building call, so state
-//! most activations never touch lives in `ColdFrame`, behind one pointer.
+//! `Bytecode` lowers to verified `RegCode` at compile time, and synchronous
+//! JS->JS calls push `SuspendedFrame` activations onto `Vm::callers` so pure
+//! JS recursion uses O(1) Rust stack space.
 
-use super::util::stack_underflow;
+use super::DirectCallSlots;
+use super::frame_program::{FrameBytecode, FrameProgramView};
+use super::frame_stack::FrameExit;
+use super::ir::{Bytecode, NamedPropertyCache};
+use super::reg_code::{
+    NO_REG, RegInst, RegOp, decode_binary_op, decode_unary_op, decode_update_op,
+};
 use super::vm_props::{
     array_index_from_number, array_index_from_string, get_property, get_property_key,
 };
 use super::vm_result::{Completion, FunctionBytecodeResult, ResumeMode};
 use super::vm_set::set_property_key;
 use super::vm_try::TryFrame;
-use super::{
-    DirectCallSlots,
-    ir::{Bytecode, NamedPropertyCache, Op, decode_index_receiver},
-};
 use crate::{
     Function, ObjectRef, PropertyKey, RuntimeError, Value,
     function::{BindingCell, Realm},
@@ -36,20 +29,10 @@ use std::{
     cell::RefCell,
     ops::{Deref, DerefMut},
 };
-pub(super) type Slot = Option<Value>;
 
 mod general_ops;
 mod inline_data;
 mod rare_ops;
-mod wide_resume;
-
-pub(in crate::bytecode) use wide_resume::{
-    ResumeFrom, Resumed, WideRegisters, resume_direct_call_bytecode,
-};
-
-use super::frame_program::{FrameBytecode, FrameProgramView};
-use super::frame_stack::FrameExit;
-use super::operand_stack::OperandStack;
 
 pub(super) fn eval_bytecode(bytecode: &Bytecode) -> Result<Value, RuntimeError> {
     let (mut runtime, activation) = crate::context::HostRoot::script().into_parts();
@@ -82,6 +65,7 @@ pub(super) fn eval_bytecode_in_realm(
     vm.drain_promise_jobs()?;
     Ok(value)
 }
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn eval_function_bytecode(
     bytecode: &Bytecode,
@@ -90,33 +74,24 @@ pub(super) fn eval_function_bytecode(
     upvalues: Vec<BindingCell>,
     with_stack: Vec<Value>,
     persist_global_lexicals: bool,
-    direct_call_slots: Option<DirectCallSlots<'_>>,
     call_inputs: Option<crate::function::CallInputs<'_>>,
 ) -> FunctionBytecodeResult {
-    let direct_eval_with_stack = false;
     let mut vm = Vm::with_frame_bytecode(
         FrameBytecode::Borrowed(bytecode),
         runtime,
         env,
         upvalues,
         with_stack,
-        direct_call_slots,
+        None,
         call_inputs,
     );
     vm.persist_global_lexicals = persist_global_lexicals;
-    // Ordinary functions created inside `with` are compiled with explicit
-    // with-aware ops for free names; their own slot-indexed locals remain
-    // closer than the retained object environment. Only direct-eval bytecode
-    // needs generic load/store ops redirected through the caller's with stack.
-    vm.direct_eval_with_stack = direct_eval_with_stack;
+    vm.direct_eval_with_stack = false;
     let value = vm.run();
     let bound_this = vm.env.derived_this_cell().and_then(|cell| cell.read().ok());
     FunctionBytecodeResult { value, bound_this }
 }
 
-/// An ordinary synchronous caller consumes only the value. Keep completed
-/// state in place and recycle cleared storage; escaped bindings remain in
-/// their shared cells, whose identities are never pooled.
 pub(super) fn eval_call_bytecode(
     bytecode: &Bytecode,
     env: crate::context::ActivationContext,
@@ -125,7 +100,6 @@ pub(super) fn eval_call_bytecode(
     with_stack: Vec<Value>,
     call_inputs: Option<crate::function::CallInputs<'_>>,
 ) -> Result<Value, RuntimeError> {
-    let direct_eval_with_stack = false;
     let mut vm = Vm::with_frame_bytecode(
         FrameBytecode::Borrowed(bytecode),
         runtime,
@@ -136,11 +110,10 @@ pub(super) fn eval_call_bytecode(
         call_inputs,
     );
     vm.persist_global_lexicals = true;
-    vm.direct_eval_with_stack = direct_eval_with_stack;
+    vm.direct_eval_with_stack = false;
     vm.run()
 }
 
-/// Runs a guarded direct call and drops its completed frame in place.
 #[inline(always)]
 pub(super) fn eval_direct_call_bytecode(
     bytecode: &Bytecode,
@@ -148,20 +121,9 @@ pub(super) fn eval_direct_call_bytecode(
     runtime: &mut crate::context::RuntimeServices,
     slots: &mut Option<DirectCallSlots<'_>>,
 ) -> Result<Value, RuntimeError> {
-    if let Some(result) = super::compact_fn::try_run_standalone(
-        bytecode,
-        env.as_mut().expect("prepared callee activation"),
-        runtime,
-        slots.as_mut().expect("prepared positional inputs"),
-    ) {
-        return result;
-    }
     eval_direct_call_fallback(bytecode, env, runtime, slots)
 }
 
-/// Only a declined tier moves the actual callee and inputs into VM storage.
-/// The admitted path borrows the owning entry without moving large records
-/// through recursive dispatcher stack frames.
 #[inline(never)]
 fn eval_direct_call_fallback(
     bytecode: &Bytecode,
@@ -182,11 +144,6 @@ fn eval_direct_call_fallback(
     vm.run()
 }
 
-/// `FrameState::slow_flags` bits, set by every writer that changes what the
-/// dispatch loop must check before an op: a promotion (authority, and scope
-/// tracking once it starts) or a scope update that changes authority. The
-/// fast loop runs only while scope tracking and reference hooks are off and
-/// leaves its interval as soon as an op sets a bit.
 pub(super) const SLOW_SCOPES: u8 = 1;
 pub(super) const SLOW_AUTHORITY: u8 = 1 << 1;
 
@@ -197,111 +154,47 @@ pub(super) struct FrameState<'a> {
     pub(super) binding_scope: Option<crate::binding::ScopeId>,
     pub(super) scope_instances: RefCell<Option<Box<super::vm_scopes::ScopeInstances>>>,
     pub(super) bytecode: FrameBytecode<'a>,
-    /// Whether this frame may run the lowered stream that also virtualizes
-    /// function literals. It is a selection input rather than a selection:
-    /// the stream itself is derived per activation, from a bytecode owner the
-    /// frame owns rather than borrows.
-    pub(super) virtual_function_context_safe: bool,
     pub(super) ip: usize,
-    /// One bit per typed loop program this frame has already declined, so a
-    /// region the frame cannot run natively is not re-examined per iteration.
-    pub(super) declined_typed_loop_programs: u128,
-    pub(super) virtual_values: Vec<Value>,
-    pub(super) stack: OperandStack,
-    pub(super) locals: Vec<Slot>,
+    pub(super) pool: std::rc::Rc<super::frame_pool::GeneralPool>,
+    pub(super) regs: Vec<Value>,
+    pub(super) local_init_mask: u128,
+    pub(super) local_init_extra: Vec<bool>,
+    pub(super) fast_read_locals: u128,
+    pub(super) fast_store_locals: u128,
+    pub(super) fast_assign_locals: u128,
     pub(super) local_upvalues: Vec<Option<BindingCell>>,
-    /// Compiled own-cell routes, enabled once for this activation's environment.
     pub(super) indexed_cell_slots: u128,
-    /// Validated initialized mutable own/received cell routes, indexed by slot.
     pub(super) initialized_mutable_slots: u128,
-    /// Direct frames that only read received cells retain the source function
-    /// once and resolve cells by bytecode slot. This avoids rebuilding an
-    /// owned local-sized option vector for every direct invocation while
-    /// preserving the live cell identity.
     pub(super) direct_readonly_upvalue_owner: Option<Function>,
     pub(super) direct_readonly_upvalue_slots: u128,
-    /// Inline per-slot cache for frames where indexed storage is the sole
-    /// binding authority. The common first 128 slots require no allocation;
-    /// larger slot indices conservatively use the full binding path.
     pub(super) authoritative_slots: u128,
-    /// Inline per-slot cache for locals backed by this realm's shared binding
-    /// cells. This turns ordinary global-var reads into a direct cell load;
-    /// the cell's uninitialized marker still deoptimizes deleted/accessor
-    /// globals through the observable global-object path.
     pub(super) realm_binding_slots: u128,
-    /// The realm binding-table generation `realm_binding_slots` was derived
-    /// at: while it is current, each such slot's cell is still the realm's
-    /// cell for its name (`binding::table::DynamicBindings::generation`).
     pub(super) realm_binding_generation: u64,
     pub(super) upvalues: Vec<BindingCell>,
-    /// Shared realm plus this frame's internal/caller-scope bindings.
     pub(super) env: crate::context::ActivationContext,
-    /// Indexed-entry eligibility, never receiver storage. Receiver fast paths
-    /// borrow the activation's canonical call owner through `indexed_receiver`.
-    pub(super) indexed_call: bool,
     pub(super) realm: Realm,
-    /// Dynamic-import host copied into every `crate::context::ActivationContext` this VM creates.
     pub(super) module_host: Option<crate::module::ModuleHostRef>,
-    /// Test262 `$262.agent` context stamped onto every `crate::context::ActivationContext` this VM builds
-    /// (via `attach_host`), so native `Atomics`/`$262.agent` hooks reach it.
-    /// Cached realm Array.prototype for the `a[i] = x` fast path.
     pub(super) array_prototype_cache: Option<ObjectRef>,
-    /// Cached intrinsic Object.prototype for object-literal construction.
-    /// Mutable `Object` global rebinding does not invalidate the realm slot.
     pub(super) object_prototype_cache: Option<ObjectRef>,
-    /// Makes generators run parameter prologues before first suspension.
     pub(super) stop_at_prologue: bool,
-    /// State most activations never touch: `try`/`finally` bookkeeping,
-    /// `with` scopes, generator resumes, `using` scopes, sloppy global names,
-    /// and per-frame loop-plan overrides. Kept out of line so an ordinary
-    /// call neither initializes nor drops it; see [`ColdFrame`].
     pub(super) cold: Option<Box<ColdFrame>>,
-    /// True only for direct eval VMs that inherited an active with-chain from
-    /// their caller. Ordinary functions created inside `with` also retain the
-    /// chain, but their own local/global opcodes must not be dynamically
-    /// re-resolved through it.
     pub(super) direct_eval_with_stack: bool,
-    /// Whether global-scope lexical declarations should become persistent
-    /// global lexical bindings. Indirect eval uses global-scope bytecode, but
-    /// its lexical environment is ephemeral.
     pub(super) persist_global_lexicals: bool,
 }
 
-/// The part of a frame that an ordinary activation never reads or writes.
-///
-/// `FrameState` is built and dropped once per general-path call, and per-call
-/// cost tracks its size, empty fields included. Do not add a field to
-/// `FrameState` that an ordinary call never touches; put it here.
-/// Everything here is reached only by `try`/`finally`,
-/// `with`, generator suspension, `using`, sloppy-global recording, or a
-/// deoptimized loop plan, so it lives behind one pointer that stays `None`
-/// until the first such operation materializes it.
 #[derive(Default)]
 pub(super) struct ColdFrame {
     pub(super) class_regions: Vec<super::vm_class_region::ClassKeyContinuation>,
     pub(super) active_reference_lifetimes: Vec<usize>,
     pub(super) resolved_bindings: Vec<Option<crate::binding::ResolvedReference>>,
-    /// Frame-local override of the shared numeric mutation loop plans,
-    /// materialized only when a deoptimization suppresses or rewrites one for
-    /// this invocation.
-    pub(super) numeric_mutation_loop_plans:
-        Option<Vec<super::vm_numeric_mutation_loop::NumericMutationLoopPlan>>,
     pub(super) sloppy_global_names: Vec<String>,
     pub(super) try_stack: Vec<TryFrame>,
     pub(super) finally_stack: Vec<super::vm_try::FinallyFrame>,
-    /// Completion handed to the next BeginFinally; active finalizers own theirs.
     pub(super) pending_abrupt: Option<super::vm_try::PendingAbrupt>,
-    /// Staged resume for a generator body suspended inside `yield*`.
     pub(super) resume_mode: Option<ResumeMode>,
-    /// Enclosing `with` object-environment records, innermost last.
+    pub(super) resume_dst: u16,
     pub(super) with_stack: Vec<Value>,
-    /// Active `using` disposal scopes (innermost last); each block's resources,
-    /// disposed LIFO when the scope exits via the block's implicit finally.
     pub(super) disposable_scopes: Vec<super::vm_dispose::DisposableScope>,
-    /// Set for a frame continuing a wide activation from a probed backedge:
-    /// `Some(None)` while it may hand a loop back to the tier, and
-    /// `Some(Some(backedge))` once it has (`vm/wide_resume.rs`).
-    pub(super) wide_handback: Option<Option<usize>>,
 }
 
 impl ColdFrame {
@@ -327,22 +220,18 @@ impl ColdFrame {
             )
     }
 
-    /// Clears every field so a pooled box starts the next frame empty. A
-    /// frame that completed normally has already emptied its stacks, so this
-    /// is a handful of length checks.
     pub(super) fn reset(&mut self) {
         self.class_regions.clear();
         self.resolved_bindings.clear();
         self.active_reference_lifetimes.clear();
-        self.numeric_mutation_loop_plans = None;
         self.sloppy_global_names.clear();
         self.try_stack.clear();
         self.finally_stack.clear();
         self.pending_abrupt = None;
         self.resume_mode = None;
+        self.resume_dst = 0;
         self.with_stack.clear();
         self.disposable_scopes.clear();
-        self.wide_handback = None;
     }
 }
 
@@ -362,13 +251,10 @@ impl<'a> FrameState<'a> {
             .unwrap_or_else(|| unreachable!("cold frame was just materialized"))
     }
 
-    /// The pool round trip stays out of line: `cold_mut` is reached from the
-    /// loop-plan dispatch the typed executor inlines, and letting the pool
-    /// code into that executor measurably perturbs its register allocation.
     #[cold]
     #[inline(never)]
     fn materialize_cold(&mut self) {
-        self.cold = Some(self.stack.pool().take_cold());
+        self.cold = Some(self.pool.take_cold());
     }
 
     #[inline]
@@ -398,6 +284,145 @@ impl<'a> FrameState<'a> {
             .as_deref_mut()
             .and_then(|cold| cold.resume_mode.take())
     }
+
+    #[inline(always)]
+    pub(super) fn num_locals(&self) -> usize {
+        usize::from(self.bytecode.reg_code.num_locals)
+    }
+
+    #[inline(always)]
+    pub(super) fn slot_is_authoritative(&self, slot: usize) -> bool {
+        slot < u128::BITS as usize && self.authoritative_slots & (1_u128 << slot) != 0
+    }
+
+    #[inline(always)]
+    pub(super) fn recompute_fast_local_masks(&mut self) {
+        let auth = self.authoritative_slots;
+        let init = self.local_init_mask;
+        let mutable = self.bytecode.mutable_mask();
+        self.fast_store_locals = auth & mutable;
+        if self.direct_eval_with_stack {
+            self.fast_read_locals = 0;
+            self.fast_assign_locals = 0;
+        } else {
+            self.fast_read_locals = auth & init;
+            self.fast_assign_locals = auth & mutable & init;
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn is_local_initialized(&self, slot: usize) -> bool {
+        super::vm_frame_bindings::is_slot_initialized(
+            slot,
+            self.local_init_mask,
+            &self.local_init_extra,
+        )
+    }
+
+    #[inline(always)]
+    pub(super) fn get_local(&self, slot: usize) -> Option<&Value> {
+        if slot < self.num_locals() && self.is_local_initialized(slot) {
+            self.regs.get(slot)
+        } else {
+            None
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn get_local_mut(&mut self, slot: usize) -> Option<&mut Value> {
+        if slot < self.num_locals() && self.is_local_initialized(slot) {
+            self.regs.get_mut(slot)
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    pub(super) fn set_local(&mut self, slot: usize, value: Value) {
+        debug_assert!(slot < self.num_locals());
+        super::frame_bank::store_slot(&mut self.regs[slot], value);
+        let prev_mask = self.local_init_mask;
+        super::vm_frame_bindings::mark_local_initialized(
+            slot,
+            &mut self.local_init_mask,
+            &mut self.local_init_extra,
+        );
+        if self.local_init_mask != prev_mask {
+            self.recompute_fast_local_masks();
+        }
+    }
+
+    #[inline]
+    pub(super) fn set_local_opt(&mut self, slot: usize, value: Option<Value>) {
+        match value {
+            Some(value) => self.set_local(slot, value),
+            None => self.clear_local_slot(slot),
+        }
+    }
+
+    #[inline]
+    pub(super) fn clear_local_slot(&mut self, slot: usize) {
+        debug_assert!(slot < self.num_locals());
+        super::frame_bank::store_slot(&mut self.regs[slot], Value::Undefined);
+        let prev_mask = self.local_init_mask;
+        super::vm_frame_bindings::clear_local_initialized(
+            slot,
+            &mut self.local_init_mask,
+            &mut self.local_init_extra,
+        );
+        if self.local_init_mask != prev_mask {
+            self.recompute_fast_local_masks();
+        }
+    }
+
+    #[inline]
+    pub(super) fn take_local_slot(&mut self, slot: usize) -> Option<Value> {
+        if slot < self.num_locals() && self.is_local_initialized(slot) {
+            let value = std::mem::replace(&mut self.regs[slot], Value::Undefined);
+            let prev_mask = self.local_init_mask;
+            super::vm_frame_bindings::clear_local_initialized(
+                slot,
+                &mut self.local_init_mask,
+                &mut self.local_init_extra,
+            );
+            if self.local_init_mask != prev_mask {
+                self.recompute_fast_local_masks();
+            }
+            Some(value)
+        } else {
+            None
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn take_reg(&mut self, reg: u16) -> Value {
+        std::mem::replace(&mut self.regs[reg as usize], Value::Undefined)
+    }
+
+    #[inline(always)]
+    pub(super) fn peek_reg(&self, reg: u16) -> &Value {
+        &self.regs[reg as usize]
+    }
+
+    #[inline(always)]
+    pub(super) fn write_reg(&mut self, reg: u16, value: Value) {
+        super::frame_bank::store_slot(&mut self.regs[reg as usize], value);
+    }
+
+    #[inline]
+    pub(super) fn clear_regs_from(&mut self, start_reg: usize) {
+        if let Some(slice) = self.regs.get_mut(start_reg..) {
+            for slot in slice {
+                super::frame_bank::store_slot(slot, Value::Undefined);
+            }
+        }
+    }
+
+    #[inline]
+    pub(super) fn clear_temp_regs(&mut self) {
+        let nl = self.num_locals();
+        self.clear_regs_from(nl);
+    }
 }
 
 pub(super) use super::frame_owner::{InlineFrame, VmFrame};
@@ -406,22 +431,13 @@ pub(super) struct Vm<'a, 's, F: VmFrame<'a> = InlineFrame<'a>> {
     pub(super) runtime: &'s mut crate::context::RuntimeServices,
     pub(super) current: F,
     pub(super) frame_lifetime: std::marker::PhantomData<&'a ()>,
-    /// Frames waiting for the one above them to finish. Empty until ordinary
-    /// calls are routed onto this VM; the driver in `frame_stack` is what
-    /// makes a non-empty stack meaningful.
     pub(super) callers: Vec<super::frame_stack::SuspendedFrame<F>>,
-    /// A frame a handler asked to enter, waiting for the driver to install it
-    /// once the current activation's program view has been dropped.
     pub(super) pending_frame_entry: Option<(F, super::frame_stack::FrameContinuation)>,
 }
 
-impl<'a, 's, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, 's, F> {
-    /// Segment decisions are not properties of a reusable semantic record.
+impl<'a, 's, F: VmFrame<'a>> Vm<'a, 's, F> {
     pub(super) fn reset_segment(&mut self) {
-        self.declined_typed_loop_programs = 0;
-        if let Some(cold) = self.cold.as_deref_mut() {
-            cold.wide_handback = None;
-        }
+        self.current.slow_flags = 0;
     }
 
     pub(super) fn into_frame(self) -> F {
@@ -443,7 +459,7 @@ impl<'a, F: VmFrame<'a>> DerefMut for Vm<'a, '_, F> {
     }
 }
 
-impl<'a, 's, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, 's, F> {
+impl<'a, 's, F: VmFrame<'a>> Vm<'a, 's, F> {
     pub(super) fn coerce_property_key(
         &mut self,
         value: Value,
@@ -452,21 +468,8 @@ impl<'a, 's, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, 's, F> {
             Ok(key) => return Ok(key),
             Err(value) => value,
         };
-        match value {
-            Value::Object(_)
-            | Value::Function(_)
-            | Value::Array(_)
-            | Value::Map(_)
-            | Value::Set(_) => {
-                let mut key_env = self.context();
-                let key = to_property_key_value(value, &mut key_env)?;
-                Ok(key)
-            }
-            value => {
-                let mut key_env = self.context();
-                to_property_key_value(value, &mut key_env)
-            }
-        }
+        let mut key_env = self.context();
+        to_property_key_value(value, &mut key_env)
     }
 
     pub(super) fn run(&mut self) -> Result<Value, RuntimeError> {
@@ -479,18 +482,8 @@ impl<'a, 's, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, 's, F> {
         })
     }
 
-    /// Runs one frame's bytecode until it returns or suspends.
-    ///
-    /// This is one *activation*: a generator body re-enters it on each resume,
-    /// and the frame-stack driver re-enters it once per frame.
-    ///
-    /// Kept out of line so its register allocation is decided on its own terms
-    /// and its disassembly stays inspectable.
     #[inline(never)]
     pub(super) fn run_current_activation(&mut self) -> Result<FrameExit, RuntimeError> {
-        // Scope tracking and reference hooks are fixed for an activation
-        // except that a promotion can start scope tracking, which ends the
-        // fast loop's interval; the next one runs the checking loop.
         self.current.slow_flags = 0;
         if self.current.binding_scope.is_some() || self.current.reference_hooks {
             self.dispatch::<true>()
@@ -499,41 +492,20 @@ impl<'a, 's, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, 's, F> {
         }
     }
 
-    /// The dispatch loop. `SLOW` checks scope changes, reference events and
-    /// authority before every op; the fast instance checks nothing per op
-    /// and leaves its interval after any out-of-line op that set a
-    /// `slow_flags` bit.
     #[inline(never)]
     fn dispatch<const SLOW: bool>(&mut self) -> Result<FrameExit, RuntimeError> {
-        // One owner clone per activation, held on this stack frame. The view
-        // borrows the owner rather than the VM, which is what lets the current
-        // instruction stay borrowed while its handler mutates VM state -- and
-        // what lets a frame own its bytecode instead of borrowing it from a
-        // lifetime that outlives the whole VM.
-        //
-        // Promotion ends this dispatch interval with RefreshBindings. The next
-        // interval derives its stream from the new authority mask; no JS
-        // instruction or observable reference selection is replayed.
         self.verify_binding_authority();
         let owner = self.current.bytecode.clone();
         let authority_at_entry = self.current.authoritative_slots;
-        let program = FrameProgramView::new(
-            &owner,
-            self.current.authoritative_slots,
-            self.current.virtual_function_context_safe,
-        );
-        // The program counter, the code pointer and the code length are
-        // locals here rather than fields read through `self`, and `self.ip` is
-        // resynchronized around exactly the opcodes that can observe it: the
-        // ones answered below cannot, because they touch nothing but the
-        // operand stack, an authoritative local slot, or `pc` itself.
-        let code = program.execution_code;
+        let program = FrameProgramView::new(&owner);
+        let code: &[RegInst] = program.insts;
+        let reg_code = program.reg_code;
         let constants: &[Value] = &program.bytecode.constants;
         let mut pc = self.current.ip;
         'dispatch: loop {
             #[cfg(debug_assertions)]
             self.verify_dispatch_interval::<SLOW>(authority_at_entry, pc, code);
-            let Some(op) = code.get(pc) else {
+            let Some(&inst) = code.get(pc) else {
                 self.current.ip = pc;
                 return Err(RuntimeError {
                     thrown: None,
@@ -544,15 +516,18 @@ impl<'a, 's, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, 's, F> {
             #[cfg(feature = "perf-counters")]
             crate::diagnostics::update(|c| c.executed_ops += 1);
             'out_of_line: {
-                match op {
-                    Op::BindingBoundary { event, cleanup } => {
+                match inst.op {
+                    RegOp::BindingBoundary => {
                         crate::diagnostics::count!(binding_boundary_events);
+                        crate::diagnostics::count!(dispatched_general_ops);
                         if SLOW {
                             self.current.ip = pc;
+                            let cleanup = (inst.flags & 1) != 0;
+                            let event = ((inst.flags & 2) != 0).then_some(inst.imm as usize);
                             if let Some(exit) = self.run_binding_boundary(
                                 &program,
-                                *event,
-                                *cleanup,
+                                event,
+                                cleanup,
                                 authority_at_entry,
                             )? {
                                 return Ok(exit);
@@ -561,317 +536,347 @@ impl<'a, 's, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, 's, F> {
                         }
                         continue 'dispatch;
                     }
-                    #[allow(clippy::collapsible_match)]
-                    Op::LoadConst(index) => {
+                    RegOp::LoadConst => {
                         crate::diagnostics::count!(dispatched_load_const_ops);
-                        if self.try_constant(constants, *index) {
+                        let index = inst.imm as usize;
+                        if self.try_constant(constants, inst.a, index) {
                             continue 'dispatch;
                         }
                     }
-                    Op::LoadLocal(slot) => {
+                    RegOp::Dup => {
+                        crate::diagnostics::count!(dispatched_stack_ops);
+                        self.inline_dup(inst.a, inst.b);
+                        continue 'dispatch;
+                    }
+                    RegOp::ClearReg => {
+                        crate::diagnostics::count!(dispatched_stack_ops);
+                        self.current.write_reg(inst.a, Value::Undefined);
+                        continue 'dispatch;
+                    }
+                    RegOp::LoadLocal => {
                         crate::diagnostics::count!(dispatched_local_binding_ops);
                         crate::diagnostics::count!(dispatched_load_local_ops);
-                        // The general path answers with `Result<Value,
-                        // RuntimeError>` (40 bytes) and `handle_runtime_result`
-                        // rewraps it as `Result<Option<Value>, RuntimeError>` (48).
-                        // Neither fits the two-register return, so the most
-                        // frequently dispatched opcode in the engine paid two
-                        // round trips through memory to report a success that
-                        // cannot fail. Answer the authoritative-slot case here
-                        // instead, and leave everything else out of line.
-                        if self.try_private_load(*slot) {
+                        let slot = inst.b as usize;
+                        if self.try_private_load(inst.a, slot) {
                             continue 'dispatch;
                         }
                         self.current.ip = pc;
-                        self.op_load_local(*slot)?;
+                        self.op_load_local(inst.a, slot)?;
                         pc = self.current.ip;
                         break 'out_of_line;
                     }
-                    Op::StoreLocal(slot) => {
+                    RegOp::StoreLocal => {
                         crate::diagnostics::count!(dispatched_local_binding_ops);
                         crate::diagnostics::count!(dispatched_store_local_ops);
-                        // Same rationale as `LoadLocal`: keep the
-                        // authoritative-slot write off the memory-returned
-                        // `Result` path. Falling through when the stack is empty is
-                        // deliberate -- the general path raises the underflow.
-                        let slot = *slot;
-                        if self.try_private_store(slot, false) {
+                        let slot = inst.a as usize;
+                        if self.try_private_store(slot, inst.b, false) {
                             continue 'dispatch;
                         }
                         self.current.ip = pc;
-                        self.op_store_local(slot)?;
+                        self.op_store_local(slot, inst.b)?;
                         pc = self.current.ip;
                         break 'out_of_line;
                     }
-                    Op::AssignLocal(slot) => {
+                    RegOp::AssignLocal => {
                         crate::diagnostics::count!(dispatched_local_binding_ops);
                         crate::diagnostics::count!(dispatched_assign_local_ops);
-                        // Mirrors `assign_local`'s own fast path, so an assignment
-                        // to an initialized mutable slot never builds a `Result` to
-                        // report that it succeeded.
-                        let slot = *slot;
-                        if self.try_private_store(slot, true) {
+                        let slot = inst.a as usize;
+                        if self.try_private_store(slot, inst.b, true) {
                             continue 'dispatch;
                         }
                         self.current.ip = pc;
-                        self.op_assign_local(slot)?;
+                        self.op_assign_local(slot, inst.b)?;
                         pc = self.current.ip;
                         break 'out_of_line;
                     }
-                    Op::LoadGlobal(name) => {
+                    RegOp::LoadGlobal => {
                         crate::diagnostics::count!(dispatched_global_binding_ops);
                         self.current.ip = pc;
-                        self.op_load_global(name)?;
+                        let name = &reg_code.strings[inst.imm as usize];
+                        self.op_load_global(inst.a, name)?;
                         pc = self.current.ip;
                         break 'out_of_line;
                     }
-                    Op::StoreGlobalStrict(name) => {
+                    RegOp::StoreGlobalStrict => {
                         crate::diagnostics::count!(dispatched_global_binding_ops);
                         self.current.ip = pc;
-                        self.op_store_global_strict(name)?;
+                        let name = &reg_code.strings[inst.imm as usize];
+                        self.op_store_global_strict(inst.a, name)?;
                         pc = self.current.ip;
                         break 'out_of_line;
                     }
-                    Op::StoreGlobalSloppy { slot, name } => {
+                    RegOp::StoreGlobalSloppy => {
                         crate::diagnostics::count!(dispatched_global_binding_ops);
                         self.current.ip = pc;
-                        self.op_store_global_sloppy(*slot, name)?;
+                        let name = &reg_code.strings[inst.imm as usize];
+                        self.op_store_global_sloppy(inst.b as usize, inst.a, name)?;
                         pc = self.current.ip;
                         break 'out_of_line;
                     }
-                    Op::GetPropNamed { name, cache, .. } => {
+                    RegOp::GetPropNamed => {
                         crate::diagnostics::count!(dispatched_named_property_ops);
                         crate::diagnostics::count!(named_property_reads);
+                        let site = &reg_code.named_get_sites[inst.imm as usize];
+                        if self.try_fast_get_named(inst.a, inst.b, site) {
+                            continue 'dispatch;
+                        }
                         self.current.ip = pc;
-                        self.op_get_prop_named(program.bytecode, *name, cache)?;
-                        pc = self.current.ip;
-                        break 'out_of_line;
-                    }
-                    Op::GetPropIndex(index) => {
-                        crate::diagnostics::count!(dispatched_computed_property_ops);
-                        crate::diagnostics::count!(computed_property_reads);
-                        self.current.ip = pc;
-                        self.op_get_prop_index(*index)?;
-                        pc = self.current.ip;
-                        break 'out_of_line;
-                    }
-                    Op::GetProp => {
-                        crate::diagnostics::count!(dispatched_computed_property_ops);
-                        crate::diagnostics::count!(computed_property_reads);
-                        self.current.ip = pc;
-                        self.op_get_prop()?;
-                        pc = self.current.ip;
-                        break 'out_of_line;
-                    }
-                    Op::SetProp { is_strict } => {
-                        crate::diagnostics::count!(dispatched_computed_property_ops);
-                        crate::diagnostics::count!(computed_property_writes);
-                        self.current.ip = pc;
-                        self.op_set_prop(*is_strict)?;
-                        pc = self.current.ip;
-                        break 'out_of_line;
-                    }
-                    Op::SetPropIndex { index, is_strict } => {
-                        crate::diagnostics::count!(dispatched_computed_property_ops);
-                        crate::diagnostics::count!(computed_property_writes);
-                        self.current.ip = pc;
-                        self.op_set_prop_index(*index, *is_strict)?;
-                        pc = self.current.ip;
-                        break 'out_of_line;
-                    }
-                    Op::SetPropNamed {
-                        name,
-                        cache,
-                        is_strict,
-                        ..
-                    } => {
-                        crate::diagnostics::count!(dispatched_named_property_ops);
-                        crate::diagnostics::count!(named_property_writes);
-                        self.current.ip = pc;
-                        self.op_set_prop_named(
+                        self.op_get_prop_named(
                             program.bytecode,
-                            *name,
-                            cache.as_ref(),
-                            *is_strict,
+                            inst.a,
+                            inst.b,
+                            site.name,
+                            &site.cache,
                         )?;
                         pc = self.current.ip;
                         break 'out_of_line;
                     }
-                    Op::Call(argc) => {
+                    RegOp::SetPropNamed => {
+                        crate::diagnostics::count!(dispatched_named_property_ops);
+                        crate::diagnostics::count!(named_property_writes);
+                        let site = &reg_code.named_set_sites[inst.imm as usize];
+                        if self.try_fast_set_named(inst.a, inst.b, inst.c, site) {
+                            continue 'dispatch;
+                        }
+                        self.current.ip = pc;
+                        self.op_set_prop_named(
+                            program.bytecode,
+                            inst.a,
+                            inst.b,
+                            inst.c,
+                            site.name,
+                            site.cache.as_ref(),
+                            inst.flags != 0,
+                        )?;
+                        pc = self.current.ip;
+                        break 'out_of_line;
+                    }
+                    RegOp::GetPropIndex => {
+                        crate::diagnostics::count!(dispatched_computed_property_ops);
+                        crate::diagnostics::count!(computed_property_reads);
+                        let index = inst.imm as usize;
+                        if self.try_fast_get_index(inst.a, inst.b, inst.c, index) {
+                            continue 'dispatch;
+                        }
+                        self.current.ip = pc;
+                        self.op_get_prop_index(inst.a, inst.b, inst.c, index)?;
+                        pc = self.current.ip;
+                        break 'out_of_line;
+                    }
+                    RegOp::GetProp => {
+                        crate::diagnostics::count!(dispatched_computed_property_ops);
+                        crate::diagnostics::count!(computed_property_reads);
+                        if self.try_fast_get_prop(inst.a, inst.b, inst.c) {
+                            continue 'dispatch;
+                        }
+                        self.current.ip = pc;
+                        self.op_get_prop(inst.a, inst.b, inst.c)?;
+                        pc = self.current.ip;
+                        break 'out_of_line;
+                    }
+                    RegOp::SetProp => {
+                        crate::diagnostics::count!(dispatched_computed_property_ops);
+                        crate::diagnostics::count!(computed_property_writes);
+                        self.current.ip = pc;
+                        self.op_set_prop(inst.a, inst.a, inst.b, inst.c, inst.flags != 0)?;
+                        pc = self.current.ip;
+                        break 'out_of_line;
+                    }
+                    RegOp::SetPropIndex => {
+                        crate::diagnostics::count!(dispatched_computed_property_ops);
+                        crate::diagnostics::count!(computed_property_writes);
+                        self.current.ip = pc;
+                        self.op_set_prop_index(
+                            inst.a,
+                            inst.b,
+                            inst.c,
+                            inst.imm as usize,
+                            inst.flags != 0,
+                        )?;
+                        pc = self.current.ip;
+                        break 'out_of_line;
+                    }
+                    RegOp::Call => {
                         crate::diagnostics::count!(dispatched_call_construct_ops);
                         self.current.ip = pc;
-                        self.call(*argc)?;
-                        pc = self.current.ip;
-                        break 'out_of_line;
-                    }
-                    Op::CallResolved(argc) => {
-                        crate::diagnostics::count!(dispatched_call_construct_ops);
-                        self.current.ip = pc;
-                        self.call_resolved(*argc)?;
-                        pc = self.current.ip;
-                        break 'out_of_line;
-                    }
-                    Op::CallResolvedGuardedMathUnary => {
-                        crate::diagnostics::count!(dispatched_call_construct_ops);
-                        self.current.ip = pc;
-                        self.call_resolved_guarded_math_unary()?;
-                        pc = self.current.ip;
-                        break 'out_of_line;
-                    }
-                    Op::New(argc) => {
-                        crate::diagnostics::count!(dispatched_call_construct_ops);
-                        self.current.ip = pc;
-                        self.construct(*argc)?;
-                        pc = self.current.ip;
-                        break 'out_of_line;
-                    }
-                    Op::Unary(op) => {
-                        crate::diagnostics::count!(dispatched_numeric_ops);
-                        self.current.ip = pc;
-                        self.op_unary(*op)?;
-                        pc = self.current.ip;
-                        break 'out_of_line;
-                    }
-                    Op::Return => {
-                        crate::diagnostics::count!(dispatched_branch_return_ops);
-                        self.current.ip = pc;
-                        if let Some(exit) = self.inline_return()? {
+                        if let Some(exit) = self.call(inst.a, inst.b, inst.imm as usize)? {
                             return Ok(exit);
                         }
                         pc = self.current.ip;
                         break 'out_of_line;
                     }
-                    Op::Pop => {
-                        crate::diagnostics::count!(dispatched_stack_ops);
-                        if self.try_pop() {
-                            continue 'dispatch;
-                        }
+                    RegOp::CallResolved => {
+                        crate::diagnostics::count!(dispatched_call_construct_ops);
                         self.current.ip = pc;
-                        return Err(stack_underflow());
-                    }
-                    Op::Dup => {
-                        crate::diagnostics::count!(dispatched_stack_ops);
-                        if self.try_duplicate() {
-                            continue 'dispatch;
+                        if let Some(exit) = self.call_resolved(inst.a, inst.b, inst.imm as usize)? {
+                            return Ok(exit);
                         }
-                        self.current.ip = pc;
-                        return Err(stack_underflow());
-                    }
-                    Op::ToNumeric => {
-                        crate::diagnostics::count!(dispatched_numeric_ops);
-                        // `eval_to_numeric` is the identity on a number, so the
-                        // general path pops and re-pushes the same value through
-                        // two memory-sized results to change nothing.
-                        if matches!(self.current.stack.last(), Some(Value::Number(_))) {
-                            continue 'dispatch;
-                        }
-                        self.current.ip = pc;
-                        self.op_to_numeric()?;
                         pc = self.current.ip;
                         break 'out_of_line;
                     }
-                    Op::Update(op) => {
+                    RegOp::CallResolvedGuardedMathUnary => {
+                        crate::diagnostics::count!(dispatched_call_construct_ops);
+                        self.current.ip = pc;
+                        if let Some(exit) = self.call_resolved_guarded_math_unary(inst.a, inst.b)? {
+                            return Ok(exit);
+                        }
+                        pc = self.current.ip;
+                        break 'out_of_line;
+                    }
+                    RegOp::New => {
+                        crate::diagnostics::count!(dispatched_call_construct_ops);
+                        self.current.ip = pc;
+                        if let Some(exit) = self.construct(inst.a, inst.b, inst.imm as usize)? {
+                            return Ok(exit);
+                        }
+                        pc = self.current.ip;
+                        break 'out_of_line;
+                    }
+                    RegOp::Unary => {
                         crate::diagnostics::count!(dispatched_numeric_ops);
-                        if let Some(Value::Number(number)) = self.current.stack.last_mut() {
-                            *number = match op {
+                        let op = decode_unary_op(inst.flags);
+                        if self.try_number_unary(inst.a, inst.b, op) {
+                            continue 'dispatch;
+                        }
+                        self.current.ip = pc;
+                        self.op_unary(inst.a, inst.b, op)?;
+                        pc = self.current.ip;
+                        break 'out_of_line;
+                    }
+                    RegOp::ToNumeric => {
+                        crate::diagnostics::count!(dispatched_numeric_ops);
+                        if matches!(self.current.peek_reg(inst.b), Value::Number(_)) {
+                            if inst.a != inst.b {
+                                let v = self.current.take_reg(inst.b);
+                                self.current.write_reg(inst.a, v);
+                            }
+                            continue 'dispatch;
+                        }
+                        self.current.ip = pc;
+                        self.op_to_numeric(inst.a, inst.b)?;
+                        pc = self.current.ip;
+                        break 'out_of_line;
+                    }
+                    RegOp::Update => {
+                        crate::diagnostics::count!(dispatched_numeric_ops);
+                        let op = decode_update_op(inst.flags);
+                        if let Value::Number(number) = self.current.peek_reg(inst.b) {
+                            let next = match op {
                                 qjs_ast::UpdateOp::Increment => *number + 1.0,
                                 qjs_ast::UpdateOp::Decrement => *number - 1.0,
                             };
+                            if inst.a != inst.b {
+                                let _ = self.current.take_reg(inst.b);
+                            }
+                            self.current.write_reg(inst.a, Value::Number(next));
                             continue 'dispatch;
                         }
                         self.current.ip = pc;
-                        self.op_update(*op)?;
+                        self.op_update(inst.a, inst.b, op)?;
                         pc = self.current.ip;
                         break 'out_of_line;
                     }
-                    Op::Binary(op) => {
+                    RegOp::Binary => {
                         crate::diagnostics::count!(dispatched_numeric_ops);
-                        // Number-number arithmetic rewrites the operand stack in
-                        // place. The general path pops twice, calls
-                        // `fast_number_binary`, and returns a memory-sized
-                        // `Result`, which `handle_runtime_result` then rewraps --
-                        // four values crossing a call boundary to add two floats
-                        // that are already adjacent on the stack.
-                        if self.try_number_binary(*op) {
+                        let op = decode_binary_op(inst.flags);
+                        if self.try_number_binary(inst.a, inst.b, inst.c, op) {
                             continue 'dispatch;
                         }
                         self.current.ip = pc;
-                        self.op_binary(*op)?;
+                        self.op_binary(inst.a, inst.b, inst.c, op)?;
                         pc = self.current.ip;
                         break 'out_of_line;
                     }
-                    Op::Jump(target) => {
+                    RegOp::CompareJumpFalse => {
                         crate::diagnostics::count!(dispatched_branch_return_ops);
-                        // A forward jump is the `if`/`else` and loop-exit shape and
-                        // carries no accelerator; only a backward edge consults the
-                        // loop plans, and that decision is out of line.
-                        if *target >= pc {
-                            pc = *target;
-                            continue 'dispatch;
-                        }
-                        if *target == pc - 1 {
-                            self.current.ip = pc;
-                            self.runtime.stack_policy.poll_interrupt()?;
-                            pc = *target;
+                        let op = decode_binary_op(inst.flags);
+                        let target = inst.imm as usize;
+                        if let Some(cond) = self.try_number_compare(inst.a, inst.b, inst.c, op) {
+                            if !cond {
+                                if target < pc {
+                                    crate::diagnostics::count!(loop_backedges);
+                                    self.current.ip = pc;
+                                    self.runtime.stack_policy.poll_interrupt()?;
+                                }
+                                pc = target;
+                            }
                             continue 'dispatch;
                         }
                         self.current.ip = pc;
-                        if let Some(exit) = self.op_jump(&program, *target)? {
+                        self.op_compare_jump_false(inst.a, inst.b, inst.c, op, target)?;
+                        pc = self.current.ip;
+                        break 'out_of_line;
+                    }
+                    RegOp::Jump => {
+                        crate::diagnostics::count!(dispatched_branch_return_ops);
+                        let target = inst.imm as usize;
+                        if target >= pc {
+                            pc = target;
+                            continue 'dispatch;
+                        }
+                        crate::diagnostics::count!(loop_backedges);
+                        self.current.ip = pc;
+                        self.runtime.stack_policy.poll_interrupt()?;
+                        pc = target;
+                        continue 'dispatch;
+                    }
+                    RegOp::JumpIfFalse => {
+                        crate::diagnostics::count!(dispatched_branch_return_ops);
+                        if !is_truthy(self.current.peek_reg(inst.a)) {
+                            let target = inst.imm as usize;
+                            if target < pc {
+                                crate::diagnostics::count!(loop_backedges);
+                                self.current.ip = pc;
+                                self.runtime.stack_policy.poll_interrupt()?;
+                            }
+                            pc = target;
+                        }
+                        continue 'dispatch;
+                    }
+                    RegOp::JumpIfTrue => {
+                        crate::diagnostics::count!(dispatched_branch_return_ops);
+                        if is_truthy(self.current.peek_reg(inst.a)) {
+                            let target = inst.imm as usize;
+                            if target < pc {
+                                crate::diagnostics::count!(loop_backedges);
+                                self.current.ip = pc;
+                                self.runtime.stack_policy.poll_interrupt()?;
+                            }
+                            pc = target;
+                        }
+                        continue 'dispatch;
+                    }
+                    RegOp::JumpIfNotNullish => {
+                        crate::diagnostics::count!(dispatched_branch_return_ops);
+                        if !matches!(
+                            self.current.peek_reg(inst.a),
+                            Value::Null | Value::Undefined
+                        ) {
+                            let target = inst.imm as usize;
+                            if target < pc {
+                                crate::diagnostics::count!(loop_backedges);
+                                self.current.ip = pc;
+                                self.runtime.stack_policy.poll_interrupt()?;
+                            }
+                            pc = target;
+                        }
+                        continue 'dispatch;
+                    }
+                    RegOp::Return => {
+                        crate::diagnostics::count!(dispatched_branch_return_ops);
+                        self.current.ip = pc;
+                        if let Some(exit) = self.inline_return(inst.a)? {
                             return Ok(exit);
                         }
                         pc = self.current.ip;
                         break 'out_of_line;
-                    }
-                    Op::JumpIfFalse(target) => {
-                        crate::diagnostics::count!(dispatched_branch_return_ops);
-                        let Some(value) = self.current.stack.last() else {
-                            self.current.ip = pc;
-                            return Err(stack_underflow());
-                        };
-                        if !is_truthy(value) {
-                            if *target < pc {
-                                self.current.ip = pc;
-                                self.runtime.stack_policy.poll_interrupt()?;
-                            }
-                            pc = *target;
-                        }
-                        continue 'dispatch;
-                    }
-                    Op::JumpIfTrue(target) => {
-                        crate::diagnostics::count!(dispatched_branch_return_ops);
-                        let Some(value) = self.current.stack.last() else {
-                            self.current.ip = pc;
-                            return Err(stack_underflow());
-                        };
-                        if is_truthy(value) {
-                            if *target < pc {
-                                self.current.ip = pc;
-                                self.runtime.stack_policy.poll_interrupt()?;
-                            }
-                            pc = *target;
-                        }
-                        continue 'dispatch;
-                    }
-                    Op::JumpIfNotNullish(target) => {
-                        crate::diagnostics::count!(dispatched_branch_return_ops);
-                        if !matches!(
-                            self.current.stack.last(),
-                            Some(Value::Null | Value::Undefined)
-                        ) {
-                            if *target < pc {
-                                self.current.ip = pc;
-                                self.runtime.stack_policy.poll_interrupt()?;
-                            }
-                            pc = *target;
-                        }
-                        continue 'dispatch;
                     }
                     _ => {
                         crate::diagnostics::count!(dispatched_general_ops);
                     }
                 }
                 self.current.ip = pc;
-                match self.run_general_op(op, &program)? {
+                match self.run_general_op(inst, &program)? {
                     Some(exit) => return Ok(exit),
                     None => pc = self.current.ip,
                 }
@@ -880,10 +885,6 @@ impl<'a, 's, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, 's, F> {
                     return Ok(FrameExit::RefreshBindings);
                 }
             }
-            // Only out-of-line work can promote a binding or start scope
-            // tracking; the inline arms continue above. A promotion that
-            // leaves authority unchanged and starts no scope tracking needs
-            // no new interval.
             if !SLOW && self.current.slow_flags != 0 {
                 if self.current.binding_scope.is_some()
                     || self.current.authoritative_slots != authority_at_entry
@@ -896,9 +897,9 @@ impl<'a, 's, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, 's, F> {
         }
     }
 
-    fn get_prop(&mut self) -> Result<(), RuntimeError> {
-        let key_value = self.pop()?;
-        let object = self.pop()?;
+    fn get_prop(&mut self, dst: u16, obj_reg: u16, key_reg: u16) -> Result<(), RuntimeError> {
+        let key_value = self.take_reg(key_reg);
+        let object = self.take_reg(obj_reg);
         if object.is_nullish() {
             let object_name = if object.is_null() {
                 "null"
@@ -923,50 +924,44 @@ impl<'a, 's, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, 's, F> {
         }
         if let Value::Number(number) = &key_value
             && let Some(index) = array_index_from_number(*number)
-            && let Value::Array(elements) = &object
-            && let Some(value) = elements.direct_dense_index_value(index)
+            && index < crate::value::MAX_DENSE_STORAGE_LENGTH
         {
-            self.stack.push(value);
-            return Ok(());
+            if let Value::Array(elements) = &object
+                && let Some(value) = elements.direct_dense_index_value(index)
+            {
+                self.write_reg(dst, value);
+                return Ok(());
+            }
+            if let Value::Object(object) = &object
+                && crate::typed_array::is_typed_array_object(object)
+            {
+                let value = crate::typed_array::integer_indexed_value(object, index);
+                self.write_reg(dst, value);
+                return Ok(());
+            }
+            if let Value::String(text) = &object
+                && let Some(code_unit) = crate::string::js_string_code_unit_at(text, index)
+            {
+                self.write_reg(
+                    dst,
+                    Value::String(crate::string::js_string_from_code_unit(code_unit)),
+                );
+                return Ok(());
+            }
         }
-        // Typed-array integer-index read fast path: a non-negative integer index
-        // is owned by the exotic [[Get]], so read it directly from the backing
-        // buffer without building a string key or re-parsing it.
-        if let Value::Number(number) = &key_value
-            && let Some(index) = array_index_from_number(*number)
-            && let Value::Object(object) = &object
-            && crate::typed_array::is_typed_array_object(object)
-        {
-            let value = crate::typed_array::integer_indexed_value(object, index);
-            self.stack.push(value);
-            return Ok(());
-        }
-        // String integer-index read fast path: `text[i]` used to format the
-        // number into a property key and parse it back into an index, which
-        // cost a float-to-decimal conversion and two allocations per code unit
-        // in a string-building loop. A string's own integer-keyed properties
-        // are exactly its code units, so answer them directly.
-        if let Value::Number(number) = &key_value
-            && let Some(index) = array_index_from_number(*number)
-            && let Value::String(text) = &object
-            && let Some(code_unit) = crate::string::js_string_code_unit_at(text, index)
-        {
-            self.stack
-                .push(Value::String(crate::string::js_string_from_code_unit(
-                    code_unit,
-                )));
-            return Ok(());
-        }
-        // Fast path: a string-keyed read that the direct getter answers needs
-        // no owned `PropertyKey`. Building one copies the string, so a
-        // dictionary loop paid one allocation per access even when the lookup
-        // itself is a borrow. `ToPropertyKey` on a string is already
-        // side-effect free, so trying the borrow first is observably identical.
-        if let Value::String(name) = &key_value
-            && let Some(value) = self.try_direct_get_string(&object, name.as_str())
-        {
-            self.stack.push(value);
-            return Ok(());
+        if let Value::String(name) = &key_value {
+            if let Value::Object(receiver) = &object
+                && !crate::symbol::is_symbol_primitive(receiver)
+                && let crate::value::OwnDataPropertyRead::Data(value) =
+                    receiver.own_data_property_read_string(name)
+            {
+                self.write_reg(dst, value);
+                return Ok(());
+            }
+            if let Some(value) = self.try_direct_get_string(&object, name.as_str()) {
+                self.write_reg(dst, value);
+                return Ok(());
+            }
         }
         let key = self.coerce_property_key(key_value)?;
         let value = if let Some(value) = self.try_direct_get(&object, &key) {
@@ -977,15 +972,16 @@ impl<'a, 's, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, 's, F> {
             result?
         } else {
             let mut env = self.context();
-
             get_property_key(object, &key, &mut env)?
         };
-        self.stack.push(value);
+        self.write_reg(dst, value);
         Ok(())
     }
 
     fn get_named_prop(
         &mut self,
+        dst: u16,
+        obj_reg: u16,
         name: &crate::property::atom::Atom,
         cache: &NamedPropertyCache,
     ) -> Result<(), RuntimeError> {
@@ -994,39 +990,39 @@ impl<'a, 's, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, 's, F> {
             let direct_eval_lookup =
                 self.direct_eval_with_stack && self.bytecode.local_is_from_env(slot);
             if self.slot_is_authoritative(slot) && !direct_eval_lookup {
-                let cached = {
+                let cached = if slot < self.current.num_locals()
+                    && self.current.is_local_initialized(slot)
+                {
                     let frame = &mut *self.current;
-                    match frame.locals.get(slot).and_then(Option::as_ref) {
-                        Some(object) => {
-                            if let Some(value) = object.unconditional_named_hook(name.as_str()) {
-                                Some(value)
-                            } else if let Value::Object(receiver) = object
-                                && receiver.is_typed_array_exotic()
-                                && name.as_str() == "length"
-                            {
-                                Self::cached_typed_array_length(object, receiver, cache)
-                            } else {
-                                let context = crate::context::Context {
-                                    runtime: self.runtime,
-                                    activation: (&mut frame.env).into(),
-                                    native: None,
-                                };
-                                cache
-                                    .get_value(object, Some(&context))
-                                    .or_else(|| cache.read_value(object, name, Some(&context)))
-                            }
-                        }
-                        _ => None,
+                    let object = &frame.regs[slot];
+                    if let Some(value) = object.unconditional_named_hook(name.as_str()) {
+                        Some(value)
+                    } else if let Value::Object(receiver) = object
+                        && receiver.is_typed_array_exotic()
+                        && name.as_str() == "length"
+                    {
+                        Self::cached_typed_array_length(object, receiver, cache)
+                    } else {
+                        let context = crate::context::Context {
+                            runtime: self.runtime,
+                            activation: (&mut frame.env).into(),
+                            native: None,
+                        };
+                        cache
+                            .get_value(object, Some(&context))
+                            .or_else(|| cache.read_value(object, name, Some(&context)))
                     }
+                } else {
+                    None
                 };
                 if let Some(value) = cached {
-                    self.stack.push(value);
+                    self.write_reg(dst, value);
                     return Ok(());
                 }
             }
             self.load_local(slot)?
         } else {
-            self.pop()?
+            self.take_reg(obj_reg)
         };
         if matches!(object, Value::Null | Value::Undefined) {
             let object_name = if matches!(object, Value::Null) {
@@ -1045,27 +1041,31 @@ impl<'a, 's, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, 's, F> {
             value
         } else if let Some(property) = cache.accessor(&object) {
             let mut env = self.context();
-
             crate::property::property_descriptor_value(Some(property), object, &mut env)?
         } else if let Some(result) = self.try_direct_leaf_getter(&object, key) {
             result?
         } else {
             let mut env = self.context();
-
             get_property(object, key, &mut env)?
         };
-        self.stack.push(value);
+        self.write_reg(dst, value);
         Ok(())
     }
 
-    fn get_index_prop(&mut self, encoded_index: usize) -> Result<(), RuntimeError> {
-        let (index, local_slot) = decode_index_receiver(encoded_index);
-        let object = if let Some(slot) = local_slot {
+    fn get_index_prop(
+        &mut self,
+        dst: u16,
+        obj_reg: u16,
+        local_slot_reg: u16,
+        index: usize,
+    ) -> Result<(), RuntimeError> {
+        let object = if local_slot_reg != NO_REG {
+            let slot = local_slot_reg as usize;
             let direct_eval_lookup =
                 self.direct_eval_with_stack && self.bytecode.local_is_from_env(slot);
             if self.slot_is_authoritative(slot)
                 && !direct_eval_lookup
-                && let Some(Some(object)) = self.locals.get(slot)
+                && let Some(object) = self.get_local(slot)
             {
                 let value = match object {
                     Value::Array(elements) => elements.direct_dense_index_value(index),
@@ -1075,13 +1075,13 @@ impl<'a, 's, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, 's, F> {
                     _ => None,
                 };
                 if let Some(value) = value {
-                    self.stack.push(value);
+                    self.write_reg(dst, value);
                     return Ok(());
                 }
             }
             self.load_local(slot)?
         } else {
-            self.pop()?
+            self.take_reg(obj_reg)
         };
         if matches!(object, Value::Null | Value::Undefined) {
             let object_name = if matches!(object, Value::Null) {
@@ -1099,14 +1099,14 @@ impl<'a, 's, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, 's, F> {
         if let Value::Array(elements) = &object
             && let Some(value) = elements.direct_dense_index_value(index)
         {
-            self.stack.push(value);
+            self.write_reg(dst, value);
             return Ok(());
         }
         if let Value::Object(object) = &object
             && crate::typed_array::is_typed_array_object(object)
         {
             let value = crate::typed_array::integer_indexed_value(object, index);
-            self.stack.push(value);
+            self.write_reg(dst, value);
             return Ok(());
         }
 
@@ -1115,115 +1115,126 @@ impl<'a, 's, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, 's, F> {
             value
         } else {
             let mut env = self.context();
-
             get_property_key(object, &key, &mut env)?
         };
-        self.stack.push(value);
+        self.write_reg(dst, value);
         Ok(())
     }
 
-    fn set_prop(&mut self, is_strict: bool) -> Result<(), RuntimeError> {
-        let value = self.pop()?;
-        let key_value = self.pop()?;
-        // Fast path: writing a real array index to a plain array with the
-        // default prototype, no own descriptor at that index, and no exotic
-        // inherited index accessor. This is the dominant pattern in tight
-        // `a[i] = x` append loops and computed compound updates. The latter
-        // arrive as canonical string keys because the compiler must perform
-        // observable `ToPropertyKey` exactly once before the read/write pair.
+    fn set_prop(
+        &mut self,
+        dst: u16,
+        obj_reg: u16,
+        key_reg: u16,
+        val_reg: u16,
+        is_strict: bool,
+    ) -> Result<(), RuntimeError> {
+        let value = self.take_reg(val_reg);
+        let key_value = self.take_reg(key_reg);
         let array_index = match &key_value {
             Value::Number(number) => array_index_from_number(*number),
             Value::String(key) => array_index_from_string(key),
             _ => None,
         };
         if let Some(index) = array_index
-            && let Some(Value::Array(elements)) = self.stack.last()
+            && let Value::Array(elements) = self.peek_reg(obj_reg)
             && elements.try_overwrite_dense_index(index, &value)
         {
-            self.pop()?;
-            self.stack.push(value);
+            let _ = self.take_reg(obj_reg);
+            self.write_reg(dst, value);
             return Ok(());
         }
         if let Some(index) = array_index
-            && let Some(Value::Array(elements)) = self.stack.last()
+            && let Value::Array(elements) = self.peek_reg(obj_reg)
             && elements.dense_index_store_eligible(index)
         {
             let elements = elements.clone();
-            // A plain array with the default prototype takes the dense-store fast
-            // path when the index has no own special descriptor and the realm's
-            // Array.prototype carries no own indexed property that an OrdinarySet
-            // would have to honor. Both checks are O(1), so a tight `a[i] = x`
-            // loop avoids the string-key allocation and prototype walk of the
-            // generic path.
             if self.array_uses_realm_prototype(&elements)
                 && !self
                     .array_prototype_chain_has_index_hazard()
                     .unwrap_or(true)
             {
-                self.pop()?;
+                let _ = self.take_reg(obj_reg);
                 elements.set(index, value.clone());
-                self.stack.push(value);
+                self.write_reg(dst, value);
                 return Ok(());
             }
         }
         if let Value::Number(number) = &key_value
             && let Some(index) = array_index_from_number(*number)
-            && let Some(Value::Object(object)) = self.stack.last()
+            && let Value::Object(object) = self.peek_reg(obj_reg)
             && crate::typed_array::is_typed_array_object(object)
         {
             let object = object.clone();
             self.set_typed_array_index(&object, index, &value, is_strict)?;
-            self.pop()?;
-            self.stack.push(value);
+            let _ = self.take_reg(obj_reg);
+            self.write_reg(dst, value);
             return Ok(());
         }
-        // Fast path: overwriting an existing own data property under a string
-        // key, for the same reason as the read above -- the owned key is only
-        // needed to *create* a property, and a dictionary loop overwrites.
-        // This mirrors `set_property_value`'s own guard exactly, including
-        // excluding the global object, whose writes go through bindings.
         if let Value::String(name) = &key_value
-            && let Some(receiver @ Value::Object(_)) = self.stack.last()
+            && let receiver @ Value::Object(_) = self.peek_reg(obj_reg)
             && !self.is_global_object(receiver)
+            && let Some(lease) = name.property_key_lease(self.env.realm().atoms())
             && let Value::Object(target) = receiver.clone()
-            && matches!(
-                target.write_existing_own_data_property(name.as_str(), &value),
-                OwnDataPropertyWrite::Written
-            )
         {
-            self.pop()?;
-            self.stack.push(value);
-            return Ok(());
+            match target
+                .write_or_create_computed_data_key(&lease, &value)
+                .result
+            {
+                OwnDataPropertyWrite::Written => {
+                    let _ = self.take_reg(obj_reg);
+                    self.write_reg(dst, value);
+                    return Ok(());
+                }
+                OwnDataPropertyWrite::ReadOnly => {
+                    let _ = self.take_reg(obj_reg);
+                    if is_strict {
+                        return Err(RuntimeError {
+                            thrown: None,
+                            message: "TypeError: cannot set property".to_owned(),
+                        });
+                    }
+                    self.write_reg(dst, value);
+                    return Ok(());
+                }
+                OwnDataPropertyWrite::NeedsSlowPath => {}
+            }
         }
         let key = self.coerce_property_key(key_value)?;
-        let object = self.pop()?;
-        self.set_property_value(object, key, value, is_strict)
+        let object = self.take_reg(obj_reg);
+        let written = self.set_property_value(object, key, value, is_strict)?;
+        self.write_reg(dst, written);
+        Ok(())
     }
 
-    fn set_index_prop(&mut self, index: usize, is_strict: bool) -> Result<(), RuntimeError> {
-        let value = self.pop()?;
-        let object = self.pop()?;
+    fn set_index_prop(
+        &mut self,
+        dst: u16,
+        obj_reg: u16,
+        val_reg: u16,
+        index: usize,
+        is_strict: bool,
+    ) -> Result<(), RuntimeError> {
+        let value = self.take_reg(val_reg);
+        let object = self.take_reg(obj_reg);
 
         if let Value::Array(elements) = &object
             && elements.try_overwrite_dense_index(index, &value)
         {
-            self.stack.push(value);
+            self.write_reg(dst, value);
             return Ok(());
         }
         if let Value::Array(elements) = &object
             && elements.dense_index_store_eligible(index)
         {
             let elements = elements.clone();
-            // Mirror `set_prop`'s dense-array eligibility exactly. Custom own
-            // descriptors, custom prototypes, and indexed Array.prototype
-            // properties must retain the full OrdinarySet path below.
             if self.array_uses_realm_prototype(&elements)
                 && !self
                     .array_prototype_chain_has_index_hazard()
                     .unwrap_or(true)
             {
                 elements.set(index, value.clone());
-                self.stack.push(value);
+                self.write_reg(dst, value);
                 return Ok(());
             }
         }
@@ -1233,22 +1244,20 @@ impl<'a, 's, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, 's, F> {
         {
             let typed_array = typed_array.clone();
             self.set_typed_array_index(&typed_array, index, &value, is_strict)?;
-            self.stack.push(value);
+            self.write_reg(dst, value);
             return Ok(());
         }
 
-        self.set_property_value(
+        let written = self.set_property_value(
             object,
             PropertyKey::String(index.to_string()),
             value,
             is_strict,
-        )
+        )?;
+        self.write_reg(dst, written);
+        Ok(())
     }
 
-    /// Shared IntegerIndexedElementSet path for already-classified numeric
-    /// indices. Both computed numeric keys and numeric-literal bytecode call
-    /// this helper so primitive conversion, detached-buffer handling, and
-    /// object coercion cannot drift between the two fast paths.
     fn set_typed_array_index(
         &mut self,
         object: &ObjectRef,
@@ -1262,7 +1271,6 @@ impl<'a, 's, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, 's, F> {
             Some(written) => written,
             None => {
                 let mut env = self.context();
-
                 crate::typed_array::set_integer_indexed_element(
                     object,
                     index,
@@ -1286,7 +1294,7 @@ impl<'a, 's, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, 's, F> {
         key: PropertyKey,
         value: Value,
         is_strict: bool,
-    ) -> Result<(), RuntimeError> {
+    ) -> Result<Value, RuntimeError> {
         if self.symbol_primitive_set_fails(&object, &key) {
             if is_strict {
                 return Err(RuntimeError {
@@ -1294,8 +1302,7 @@ impl<'a, 's, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, 's, F> {
                     message: "TypeError: cannot assign property on Symbol primitive".to_owned(),
                 });
             }
-            self.stack.push(value);
-            return Ok(());
+            return Ok(value);
         }
         let updates_global_binding = self.is_global_object(&object);
         if !updates_global_binding
@@ -1307,10 +1314,7 @@ impl<'a, 's, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, 's, F> {
                 .write_or_create_computed_data_key(&lease, &value)
                 .result
             {
-                OwnDataPropertyWrite::Written => {
-                    self.stack.push(value);
-                    return Ok(());
-                }
+                OwnDataPropertyWrite::Written => return Ok(value),
                 OwnDataPropertyWrite::ReadOnly => {
                     if is_strict {
                         return Err(RuntimeError {
@@ -1318,8 +1322,7 @@ impl<'a, 's, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, 's, F> {
                             message: "TypeError: cannot set property".to_owned(),
                         });
                     }
-                    self.stack.push(value);
-                    return Ok(());
+                    return Ok(value);
                 }
                 OwnDataPropertyWrite::NeedsSlowPath => {}
             }
@@ -1337,9 +1340,6 @@ impl<'a, 's, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, 's, F> {
             && let crate::PropertyKey::String(key) = key
             && !self.env.is_global_lexical_binding(&key)
         {
-            // [[Set]] success also includes calling a setter. Only the
-            // resulting own data descriptor can supply a realm cell value;
-            // a setter may redefine/delete the property or change its value.
             match self.global_this_own_property(&key) {
                 Some(property) if !property.is_accessor() => {
                     self.env.insert_realm(key, property.value);
@@ -1349,96 +1349,24 @@ impl<'a, 's, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, 's, F> {
                 }
             }
         }
-        self.stack.push(value);
-        Ok(())
+        Ok(value)
     }
 
-    fn construct(&mut self, argc: usize) -> Result<(), RuntimeError> {
-        let base = self
-            .stack
-            .len()
-            .checked_sub(argc + 1)
-            .ok_or_else(stack_underflow)?;
-        let mut block = self.stack.take();
-        let callee = std::mem::replace(&mut block[base], Value::Undefined);
-        let result = self.invoke_construct_callee(callee, &block[base + 1..]);
-        block.truncate(base);
-        // Restore the owner without recycling the empty take() placeholder.
-        *self.stack = block;
-        if let Some(value) = self.handle_call_result(result)? {
-            self.stack.push(value);
-        }
-        Ok(())
-    }
-
-    fn construct_spread(&mut self) -> Result<(), RuntimeError> {
-        let arguments = self.pop_argument_array("constructor spread")?;
-        let callee = self.pop()?;
-        self.construct_callee(callee, arguments)
-    }
-
-    fn construct_callee(
-        &mut self,
-        callee: Value,
-        arguments: Vec<Value>,
-    ) -> Result<(), RuntimeError> {
-        let result = self.invoke_construct_callee(callee, &arguments);
-        if let Some(value) = self.handle_call_result(result)? {
-            self.stack.push(value);
-        }
-        Ok(())
-    }
-
-    fn invoke_construct_callee(
-        &mut self,
-        callee: Value,
-        arguments: &[Value],
-    ) -> Result<Value, RuntimeError> {
-        if let [Value::Number(date_value)] = arguments
-            && matches!(
-                &callee,
-                Value::Function(function) if function.native_kind() == Some(crate::NativeFunction::Date)
-            )
-        {
-            let mut env = self.context();
-            let result =
-                crate::date::fast_construct_date_from_number(callee.clone(), *date_value, &mut env);
-            return result;
-        }
-        // An ordinary bytecode constructor admitted by the direct-leaf
-        // predicate builds its receiver and runs on a slot-seeded frame, the
-        // same activation an ordinary call gets, instead of the general
-        // construct path; both borrow the same runtime services.
-        if let Some(result) = crate::function::try_construct_direct_leaf_function(
-            &callee,
-            arguments,
-            &mut self.context(),
-        ) {
-            return result;
-        }
-        let mut env = self.context();
-        crate::function::construct_function_slice(callee.clone(), callee, arguments, &mut env)
-    }
-
-    pub(super) fn pop_arguments(&mut self, argc: usize) -> Result<Vec<Value>, RuntimeError> {
+    pub(super) fn pop_argument_regs(&mut self, base: u16, argc: usize) -> Vec<Value> {
         let mut arguments = Vec::with_capacity(argc);
-        for _ in 0..argc {
-            arguments.push(self.pop()?);
+        for i in 0..argc {
+            arguments.push(self.take_reg(base + i as u16));
         }
-        arguments.reverse();
-        Ok(arguments)
+        arguments
     }
 
-    pub(super) fn pop_argument_array(&mut self, context: &str) -> Result<Vec<Value>, RuntimeError> {
-        let value = self.pop()?;
-        // Spreading walks the iterable's own iterator protocol, so it runs on
-        // the callee's behalf rather than in the caller's lexical scope.
+    pub(super) fn pop_argument_array(
+        &mut self,
+        reg: u16,
+        context: &str,
+    ) -> Result<Vec<Value>, RuntimeError> {
+        let value = self.take_reg(reg);
         let mut env = self.context();
-        let arguments = crate::array::array_like_values_with_env(value, context, &mut env)?;
-        Ok(arguments)
-    }
-
-    pub(super) fn pop(&mut self) -> Result<Value, RuntimeError> {
-        self.stack.pop().ok_or_else(stack_underflow)
+        crate::array::array_like_values_with_env(value, context, &mut env)
     }
 }

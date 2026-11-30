@@ -5,7 +5,7 @@ use qjs_parser::{parse_module, parse_script};
 use super::{LinkedName, MAX_FOREIGN_LINKS, PropertyNameId};
 use crate::Value;
 use crate::bytecode::compile_script;
-use crate::bytecode::ir::{Bytecode, Op};
+use crate::bytecode::ir::Bytecode;
 use crate::bytecode::vm::Vm;
 use crate::property::atom::AtomDomain;
 
@@ -15,26 +15,29 @@ fn compile(source: &str) -> Bytecode {
 
 fn named_operands(bytecode: &Bytecode) -> Vec<(Rc<str>, PropertyNameId)> {
     bytecode
-        .code
+        .reg_code
+        .named_get_sites
         .iter()
-        .filter_map(|op| match op {
-            Op::GetPropNamed { key, name, .. } | Op::SetPropNamed { key, name, .. } => {
-                Some((Rc::clone(key), *name))
-            }
-            _ => None,
-        })
+        .map(|site| (Rc::clone(&site.key), site.name))
+        .chain(
+            bytecode
+                .reg_code
+                .named_set_sites
+                .iter()
+                .map(|site| (Rc::clone(&site.key), site.name)),
+        )
         .collect()
 }
 
 fn nested_function_bytecode(bytecode: &Bytecode) -> Rc<Bytecode> {
-    bytecode
-        .code
-        .iter()
-        .find_map(|op| match op {
-            Op::NewFunction { bytecode, .. } => Some(Rc::clone(bytecode)),
-            _ => None,
-        })
-        .expect("a nested function")
+    Rc::clone(
+        &bytecode
+            .reg_code
+            .functions
+            .first()
+            .expect("a nested function")
+            .bytecode,
+    )
 }
 
 /// Runs `source` as an independent root and returns its completion value and

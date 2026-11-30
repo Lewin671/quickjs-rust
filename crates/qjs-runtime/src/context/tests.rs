@@ -410,7 +410,7 @@ fn callback_forwarding_counts_each_javascript_entry_once() {
 
 #[cfg(feature = "perf-counters")]
 #[test]
-fn wide_numeric_roots_count_their_own_entry_separately_from_retained_children() {
+fn js_call_tree_runs_on_explicit_vm_frame_stack_without_minting_identities() {
     crate::reset_counters();
     assert_eq!(
         crate::eval(
@@ -419,8 +419,9 @@ fn wide_numeric_roots_count_their_own_entry_separately_from_retained_children() 
         Ok(Value::Number(10.0))
     );
     let counts = crate::counters().unwrap();
-    assert!(counts.numeric_plan_roots > 0);
     assert_eq!(counts.ordinary_call_attempts, 2);
+    assert_eq!(counts.same_vm_frame_entries, 2);
+    assert_eq!(counts.nested_vm_constructions, 1);
     // Identities are minted on exposure; neither call exposes a scope.
     assert_eq!(counts.typed_variable_identities, 0);
 }

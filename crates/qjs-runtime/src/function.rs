@@ -27,11 +27,12 @@ pub(crate) const ARRAY_PROTO_VALUES_INTRINSIC: &str = "%ArrayProto_values%";
 
 pub(crate) use arguments::{native_mapped_argument_get, native_mapped_argument_set};
 pub(crate) use call::{
-    call_direct_function_literal, call_direct_leaf_function, call_field_initializer, call_function,
-    call_function_slice, construct_function, construct_function_slice, ensure_constructor,
+    call_direct_leaf_function, call_field_initializer, call_function, call_function_slice,
+    call_with_arguments, class_constructor_call_error, construct_function,
+    construct_function_slice, construct_prototype_slot, ensure_constructor,
+    enter_function_activation, enter_indexed_function_activation,
     initialize_direct_instance_fields, initialize_instance_fields, is_direct_construct_class,
-    is_direct_leaf_function, is_direct_leaf_shape, lexical_scope_admits_entry,
-    try_construct_direct_leaf_function,
+    is_direct_leaf_function, lexical_scope_admits_entry,
 };
 pub(crate) use intrinsic_construct::construct_intrinsic_directly;
 pub(crate) fn is_call_frame_binding(name: &str) -> bool {
@@ -53,11 +54,11 @@ pub(crate) use local_names::{
 };
 pub(crate) use native_kind::NativeFunction;
 pub(crate) use prototype::{
-    apply_dense_native_fast_path, function_call_this, native_async_function_constructor,
-    native_async_generator_function_constructor, native_function, native_function_prototype_apply,
-    native_function_prototype_bind, native_function_prototype_call,
-    native_function_prototype_has_instance, native_function_prototype_to_string,
-    native_generator_function, native_throw_type_error,
+    apply_argument_list, apply_dense_native_fast_path, function_call_this, is_callable_value,
+    native_async_function_constructor, native_async_generator_function_constructor,
+    native_function, native_function_prototype_apply, native_function_prototype_bind,
+    native_function_prototype_call, native_function_prototype_has_instance,
+    native_function_prototype_to_string, native_generator_function, native_throw_type_error,
 };
 pub(crate) use strict::is_strict_function_body;
 pub(crate) use value::{

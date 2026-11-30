@@ -1,44 +1,15 @@
-//! The bytecode subsystem: compiler, IR, interpreter, and accelerator tiers.
+//! The bytecode subsystem: compiler, register bytecode, and single-VM interpreter.
 //!
-//! - Compiler (`compiler*.rs`): AST to `Bytecode`. `upvalue_resolver.rs`
-//!   decides which locals a frame boxes into shared cells.
-//!   `binding_plan.rs` caches the immutable parameter, cell and context
-//!   requirements consumed by frame construction.
-//! - IR (`ir*.rs`): the `Op` set and `Bytecode`, which also caches every
-//!   tier's compiled program in a `OnceCell`. `linked_code.rs` owns a body's
-//!   property-name pool and its cached per-domain atom links.
-//! - Interpreter (`vm.rs`, `vm/`): `Vm`, `FrameState`, the dispatch loop.
-//!   The `vm_*.rs` files are its opcode-family handlers and frame plumbing,
-//!   except the tiers named below. `frame_program.rs` selects the stream an
-//!   activation runs. `frame_stack.rs` can drive several frames on one `Vm`
-//!   but is dormant: every call that needs a frame builds a nested `Vm`.
-//!
-//! The interpreter defines the semantics. A tier either declines before any
-//! observable work or hands the interpreter a state it resumes from exactly.
-//!
-//! Call time. A callee passing `function::is_direct_leaf_function` enters
-//! `function::call_direct_leaf_function`, which tries in order:
-//!
-//! 1. `vm_numeric_leaf.rs` (with `vm_numeric_leaf_registers.rs`): a
-//!    straight-line numeric body evaluated with no frame.
-//! 2. `vm_this_property_leaf.rs`: a body that only reads data properties of
-//!    its receiver or arguments, also with no frame.
-//! 3. `vm::eval_direct_call_bytecode`: `compact_fn::try_run_standalone` (a
-//!    numeric compact body, as an `f64` `numeric_plan` when it has one and
-//!    the arguments are numbers; otherwise `compact_fn::wide`, which
-//!    `vm/wide_resume.rs` continues after an exit), then a slot-seeded `Vm`.
-//!
-//! Every other callee takes `function::call_function`, which ends at step 3
-//! for a slot-seeded call and at `eval_function_bytecode` otherwise.
-//!
-//! Backward edges (`vm_loop_dispatch.rs`) try `vm_numeric_mutation_loop`
-//! (dense-array and TypedArray register programs, nested dense loops,
-//! predicate scans), then `typed_loop` (register programs for loop regions).
-//!
-//! `virtual_object/` scalar-replaces non-escaping literals in a lowered
-//! stream that `vm_virtual_object.rs` executes. Per-site caches live in
-//! `named_property_cache.rs` and `enumerate_keys_cache.rs`;
-//! `vm_string_append.rs` appends in place to a uniquely held string.
+//! - Compiler (`compiler*.rs`): AST to ephemeral stack `Op`s, then verified and
+//!   lowered into compact register bytecode (`RegCode`) at `Bytecode`
+//!   construction. `upvalue_resolver.rs` decides which locals a frame boxes
+//!   into shared cells. `binding_plan.rs` caches immutable parameter, cell, and
+//!   context requirements consumed by frame construction.
+//! - IR & Register Code (`ir*.rs`, `reg_code.rs`, `reg_lower.rs`): `Bytecode`
+//!   and its verified `RegCode` stream. `linked_code.rs` owns a body's
+//!   property-name pool and cached per-domain atom links.
+//! - Interpreter (`vm.rs`, `vm/`, `frame_stack.rs`): `Vm`, `FrameState`, the
+//!   explicit heap JS activation stack, and the single register dispatch loop.
 
 mod binding_boundaries;
 #[cfg(test)]
@@ -50,7 +21,6 @@ mod binding_writes;
 #[cfg(test)]
 mod binding_writes_tests;
 mod call_context;
-mod compact_fn;
 mod compiler;
 mod compiler_arguments;
 mod compiler_assign;
@@ -77,13 +47,12 @@ mod ir_class;
 mod ir_names;
 mod linked_code;
 mod named_property_cache;
-mod operand_stack;
 mod reference_admission;
 mod reference_plan;
-mod typed_loop;
+mod reg_code;
+mod reg_lower;
 mod upvalue_resolver;
 mod util;
-mod virtual_object;
 mod vm;
 mod vm_binding_debug;
 mod vm_bindings;
@@ -102,10 +71,7 @@ mod vm_import;
 mod vm_iter;
 mod vm_jobs;
 mod vm_literals;
-mod vm_loop_dispatch;
 mod vm_module;
-mod vm_numeric_leaf;
-mod vm_numeric_mutation_loop;
 mod vm_ops;
 mod vm_private;
 mod vm_props;
@@ -114,9 +80,7 @@ mod vm_result;
 mod vm_scopes;
 mod vm_set;
 mod vm_string_append;
-mod vm_this_property_leaf;
 mod vm_try;
-mod vm_virtual_object;
 mod vm_with;
 
 use qjs_ast::{FunctionParams, Script};
@@ -124,13 +88,6 @@ use qjs_parser::parse_script;
 
 use crate::{RuntimeError, Value};
 
-/// See `compact_fn::property::field_initializer_member_read`.
-pub(crate) fn field_initializer_member_read(
-    thunk: &crate::Function,
-    env: &mut crate::context::Context<'_>,
-) -> Option<Result<crate::Value, RuntimeError>> {
-    compact_fn::field_initializer_member_read(thunk, env)
-}
 pub use ir::Bytecode;
 pub(crate) use vm_class::install_field_value;
 pub(crate) use vm_generator::{
@@ -138,12 +95,10 @@ pub(crate) use vm_generator::{
     prepare_suspended_start, resume_generator, start_suspended_at_body,
 };
 pub(crate) use vm_iter::sync_iterator_for_value;
-pub(crate) use vm_numeric_leaf::try_eval_numeric_leaf;
 pub(crate) use vm_private::apply_instance_private_element;
 pub(crate) use vm_result::FunctionBytecodeResult;
 pub(crate) use vm_set::set_property as set_object_property;
 pub(crate) use vm_string_append::concat_primitives;
-pub(crate) use vm_this_property_leaf::try_eval_this_property_leaf;
 
 pub(crate) fn delete_object_property(
     object: Value,
@@ -182,10 +137,7 @@ pub(crate) fn direct_eval_bytecode_is_cacheable(bytecode: &Bytecode) -> bool {
     bytecode.hoisted_local_names().next().is_none()
         && bytecode.eval_lexical_local_names().next().is_none()
         && !bytecode.creates_closures()
-        && !bytecode
-            .code
-            .iter()
-            .any(|op| matches!(op, ir::Op::NewTemplateObject { .. }))
+        && bytecode.reg_code.templates.is_empty()
 }
 
 /// A bytecode-compilation failure tagged with the stage a conformance harness
@@ -241,7 +193,6 @@ pub(crate) fn eval_function_bytecode(
         upvalues,
         with_stack,
         persist_global_lexicals,
-        None,
         call_inputs,
     )
 }
@@ -267,21 +218,18 @@ pub(crate) fn eval_call_bytecode(
 #[derive(Clone, Copy)]
 pub(crate) enum DirectCallUpvalues<'a> {
     Function(&'a crate::Function),
-    Slice(&'a [crate::function::BindingCell]),
 }
 
 impl<'a> DirectCallUpvalues<'a> {
     pub(crate) fn as_slice(self) -> &'a [crate::function::BindingCell] {
         match self {
             Self::Function(function) => &function.upvalues,
-            Self::Slice(upvalues) => upvalues,
         }
     }
 
     pub(crate) fn function(self) -> Option<&'a crate::Function> {
         match self {
             Self::Function(function) => Some(function),
-            Self::Slice(_) => None,
         }
     }
 }
@@ -530,16 +478,7 @@ pub(crate) fn eval_bytecode_with_env(
     runtime: &mut crate::context::RuntimeServices,
 ) -> FunctionBytecodeResult {
     let with_stack = Vec::new();
-    vm::eval_function_bytecode(
-        bytecode,
-        env,
-        runtime,
-        Vec::new(),
-        with_stack,
-        true,
-        None,
-        None,
-    )
+    vm::eval_function_bytecode(bytecode, env, runtime, Vec::new(), with_stack, true, None)
 }
 
 pub(crate) fn eval_bytecode_with_env_ephemeral_global_lexicals(
@@ -548,25 +487,5 @@ pub(crate) fn eval_bytecode_with_env_ephemeral_global_lexicals(
     runtime: &mut crate::context::RuntimeServices,
 ) -> FunctionBytecodeResult {
     let with_stack = Vec::new();
-    vm::eval_function_bytecode(
-        bytecode,
-        env,
-        runtime,
-        Vec::new(),
-        with_stack,
-        false,
-        None,
-        None,
-    )
-}
-
-#[inline(always)]
-pub(crate) fn try_eval_indexed_call(
-    function: &crate::Function,
-    receiver: &mut Option<Value>,
-    target: &mut Option<Value>,
-    arguments: &[Value],
-    runtime: &mut crate::context::RuntimeServices,
-) -> Option<Result<Value, RuntimeError>> {
-    compact_fn::try_run_indexed(function, receiver, target, arguments, runtime)
+    vm::eval_function_bytecode(bytecode, env, runtime, Vec::new(), with_stack, false, None)
 }

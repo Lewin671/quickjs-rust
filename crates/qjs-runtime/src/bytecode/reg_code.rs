@@ -1,0 +1,441 @@
+//! Compact verified register bytecode (`RegCode`) executed by the single VM.
+//!
+//! Each compiled [`Bytecode`] lowers its transient stack [`Op`] sequence into a
+//! flat slice of 12-byte [`RegInst`] instructions plus compact side tables for
+//! variable-sized or cold payloads. Frame register storage is contiguous:
+//! `regs[0..num_locals]` holds local slots and `regs[num_locals..num_registers]`
+//! holds expression temporaries.
+
+use std::rc::Rc;
+
+use qjs_ast::{BinaryOp, FunctionParams, ObjectPropertyKind, UnaryOp, UpdateOp};
+
+use crate::value::ObjectLiteralShape;
+
+use super::enumerate_keys_cache::EnumerateKeysCache;
+use super::ir::{
+    ArrayElementKind, Bytecode, CatchScope, ClassDefinition, ComputedNameKind, ObjectPropertyMeta,
+    ObjectRestExclusion, PropertyNameId,
+};
+use super::named_property_cache::NamedPropertyCache;
+
+/// Sentinel register operand indicating "no register" (e.g. when a property read
+/// fuses its receiver from a local slot carried in its side-table entry).
+pub(super) const NO_REG: u16 = u16::MAX;
+
+/// Opcode tag for [`RegInst`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(super) enum RegOp {
+    BindingBoundary,
+    LoadConst,
+    Dup,
+    ClearReg,
+    LoadLocal,
+    LoadLocalOrUndefined,
+    StoreLocal,
+    AssignLocal,
+    ClearLocal,
+    LoadNewTarget,
+    AppendStringLiteralLocal,
+    AppendStringLiteralGlobal,
+    DefineGlobalVar,
+    LoadGlobal,
+    StoreGlobalStrict,
+    StoreGlobalSloppy,
+    StoreLocalOrGlobalSloppy,
+    TypeofGlobal,
+    DeleteIdent,
+    EnterWith,
+    ExitWith,
+    LoadIdentWith,
+    ResolveIdentWith,
+    LoadResolvedIdentWith,
+    StoreIdentWith,
+    StoreResolvedIdentWith,
+    TypeofIdentWith,
+    DeleteIdentWith,
+    NewArray,
+    NewTemplateObject,
+    NewObjectLiteral,
+    NewObjectDataLiteral,
+    EnterDisposableScope,
+    RegisterDisposable,
+    RegisterAsyncDisposable,
+    DisposeScope,
+    DisposeAsyncStep,
+    DisposeAsyncRejected,
+    SetComputedFunctionName,
+    DefineObjectProperty,
+    CopyObjectSpread,
+    EnumerateKeys,
+    ForInKeyIsEnumerable,
+    GetPropNamed,
+    GetPropIndex,
+    GetProp,
+    SetProp,
+    SetPropNamed,
+    SetPropIndex,
+    GetPrivate,
+    SetPrivate,
+    PrivateIn,
+    DeleteProp,
+    GetIterator,
+    GetAsyncIterator,
+    AsyncIteratorComplete,
+    IteratorStep,
+    IteratorRest,
+    IteratorClose,
+    ObjectRestExcluding,
+    RequireObjectCoercible,
+    RequireCallable,
+    Call,
+    CallDirectEval,
+    CallSpread,
+    CallDirectEvalSpread,
+    CallResolved,
+    CallResolvedGuardedMathUnary,
+    CallResolvedSpread,
+    New,
+    NewSpread,
+    SuperCall,
+    SuperCallSpread,
+    NewFunction,
+    NewClass,
+    BeginClass,
+    DefineClassElement,
+    FinishClass,
+    SuperGet,
+    SuperReference,
+    SuperGetComputed,
+    SuperSet,
+    SuperSetComputed,
+    SuperMethod,
+    SuperMethodComputed,
+    Typeof,
+    ToString,
+    ToPropertyKey,
+    ToPropertyKeyForAccess,
+    ToNumeric,
+    Unary,
+    Update,
+    Binary,
+    Jump,
+    JumpIfFalse,
+    JumpIfTrue,
+    JumpIfNotNullish,
+    CompareJumpFalse,
+    AbruptJump,
+    FreshIterationScope,
+    EnterTry,
+    ExitTry,
+    BeginFinally,
+    EndFinally,
+    Return,
+    Throw,
+    ThrowReferenceError,
+    FunctionPrologueEnd,
+    Yield,
+    Await,
+    YieldDelegate,
+    ImportCall,
+    ImportMeta,
+    Unreachable,
+}
+
+/// Fixed-width 12-byte register instruction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(C)]
+pub(super) struct RegInst {
+    pub(super) op: RegOp,
+    pub(super) flags: u8,
+    pub(super) a: u16,
+    pub(super) b: u16,
+    pub(super) c: u16,
+    pub(super) imm: u32,
+}
+
+const _: () = {
+    assert!(std::mem::size_of::<RegInst>() == 12);
+    assert!(std::mem::size_of::<RegInst>() <= 16);
+    assert!(std::mem::align_of::<RegInst>() == 4);
+};
+
+impl RegInst {
+    #[inline]
+    pub(super) const fn new(op: RegOp) -> Self {
+        Self::full(op, 0, 0, 0, 0, 0)
+    }
+
+    #[inline]
+    pub(super) const fn full(op: RegOp, flags: u8, a: u16, b: u16, c: u16, imm: u32) -> Self {
+        Self {
+            op,
+            flags,
+            a,
+            b,
+            c,
+            imm,
+        }
+    }
+
+    #[inline]
+    pub(super) const fn op_a(op: RegOp, a: u16) -> Self {
+        Self::full(op, 0, a, 0, 0, 0)
+    }
+
+    #[inline]
+    pub(super) const fn op_ab(op: RegOp, a: u16, b: u16) -> Self {
+        Self::full(op, 0, a, b, 0, 0)
+    }
+
+    #[inline]
+    pub(super) const fn op_abc(op: RegOp, a: u16, b: u16, c: u16) -> Self {
+        Self::full(op, 0, a, b, c, 0)
+    }
+
+    #[inline]
+    pub(super) const fn op_imm(op: RegOp, imm: u32) -> Self {
+        Self::full(op, 0, 0, 0, 0, imm)
+    }
+
+    #[inline]
+    pub(super) const fn op_a_imm(op: RegOp, a: u16, imm: u32) -> Self {
+        Self::full(op, 0, a, 0, 0, imm)
+    }
+
+    #[inline]
+    pub(super) const fn op_ab_imm(op: RegOp, a: u16, b: u16, imm: u32) -> Self {
+        Self::full(op, 0, a, b, 0, imm)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct NamedGetSite {
+    pub(super) key: Rc<str>,
+    pub(super) name: PropertyNameId,
+    pub(super) cache: NamedPropertyCache,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct NamedSetSite {
+    pub(super) key: Rc<str>,
+    pub(super) name: PropertyNameId,
+    pub(super) cache: Option<NamedPropertyCache>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct AppendGlobalSite {
+    pub(super) name: String,
+    pub(super) value: String,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct WithIdentSite {
+    pub(super) name: String,
+    pub(super) slot: Option<usize>,
+    pub(super) object_slot: usize,
+    pub(super) is_strict: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct TemplateSite {
+    pub(super) site: usize,
+    pub(super) cooked: Box<[Option<String>]>,
+    pub(super) raw: Box<[String]>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct FunctionTemplate {
+    pub(super) name: Option<String>,
+    pub(super) has_name_binding: bool,
+    pub(super) params: Rc<FunctionParams>,
+    pub(super) local_names: Rc<Vec<String>>,
+    pub(super) lexical_captures: Box<[(String, usize)]>,
+    pub(super) bytecode: Rc<Bytecode>,
+    pub(super) constructable: bool,
+    pub(super) is_strict: bool,
+    pub(super) lexical_this: bool,
+    pub(super) lexical_arguments: bool,
+    pub(super) is_generator: bool,
+    pub(super) is_async: bool,
+    pub(super) source_text: Option<Rc<str>>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct TryHandlerDef {
+    pub(super) catch: Option<usize>,
+    pub(super) finally: Option<usize>,
+    pub(super) end: usize,
+    pub(super) catch_scope: Option<CatchScope>,
+    pub(super) cleanup_slots: Box<[usize]>,
+}
+
+/// Verified register bytecode and immutable side tables for one script or function body.
+#[derive(Clone, Debug, Default)]
+pub(super) struct RegCode {
+    pub(super) insts: Box<[RegInst]>,
+    pub(super) num_locals: u16,
+    pub(super) num_registers: u16,
+    pub(super) strings: Box<[String]>,
+    pub(super) append_globals: Box<[AppendGlobalSite]>,
+    pub(super) with_sites: Box<[WithIdentSite]>,
+    pub(super) named_get_sites: Box<[NamedGetSite]>,
+    pub(super) named_set_sites: Box<[NamedSetSite]>,
+    pub(super) arrays: Box<[Box<[ArrayElementKind]>]>,
+    pub(super) templates: Box<[TemplateSite]>,
+    pub(super) object_shapes: Box<[Rc<ObjectLiteralShape>]>,
+    pub(super) enum_caches: Box<[EnumerateKeysCache]>,
+    pub(super) object_rests: Box<[Box<[ObjectRestExclusion]>]>,
+    pub(super) functions: Box<[FunctionTemplate]>,
+    pub(super) classes: Box<[Rc<ClassDefinition>]>,
+    pub(super) iter_scopes: Box<[Box<[usize]>]>,
+    pub(super) try_handlers: Box<[TryHandlerDef]>,
+}
+
+#[inline(always)]
+pub(super) const fn encode_binary_op(op: BinaryOp) -> u8 {
+    match op {
+        BinaryOp::Add => 0,
+        BinaryOp::Sub => 1,
+        BinaryOp::Mul => 2,
+        BinaryOp::Div => 3,
+        BinaryOp::Rem => 4,
+        BinaryOp::Pow => 5,
+        BinaryOp::Shl => 6,
+        BinaryOp::Shr => 7,
+        BinaryOp::UShr => 8,
+        BinaryOp::Eq => 9,
+        BinaryOp::StrictEq => 10,
+        BinaryOp::Ne => 11,
+        BinaryOp::StrictNe => 12,
+        BinaryOp::BitwiseAnd => 13,
+        BinaryOp::BitwiseXor => 14,
+        BinaryOp::BitwiseOr => 15,
+        BinaryOp::Lt => 16,
+        BinaryOp::Le => 17,
+        BinaryOp::Gt => 18,
+        BinaryOp::Ge => 19,
+        BinaryOp::In => 20,
+        BinaryOp::Instanceof => 21,
+        BinaryOp::LogicalAnd => 22,
+        BinaryOp::LogicalOr => 23,
+        BinaryOp::NullishCoalescing => 24,
+    }
+}
+
+#[inline(always)]
+pub(super) const fn decode_binary_op(code: u8) -> BinaryOp {
+    match code {
+        0 => BinaryOp::Add,
+        1 => BinaryOp::Sub,
+        2 => BinaryOp::Mul,
+        3 => BinaryOp::Div,
+        4 => BinaryOp::Rem,
+        5 => BinaryOp::Pow,
+        6 => BinaryOp::Shl,
+        7 => BinaryOp::Shr,
+        8 => BinaryOp::UShr,
+        9 => BinaryOp::Eq,
+        10 => BinaryOp::StrictEq,
+        11 => BinaryOp::Ne,
+        12 => BinaryOp::StrictNe,
+        13 => BinaryOp::BitwiseAnd,
+        14 => BinaryOp::BitwiseXor,
+        15 => BinaryOp::BitwiseOr,
+        16 => BinaryOp::Lt,
+        17 => BinaryOp::Le,
+        18 => BinaryOp::Gt,
+        19 => BinaryOp::Ge,
+        20 => BinaryOp::In,
+        21 => BinaryOp::Instanceof,
+        22 => BinaryOp::LogicalAnd,
+        23 => BinaryOp::LogicalOr,
+        _ => BinaryOp::NullishCoalescing,
+    }
+}
+
+#[inline(always)]
+pub(super) const fn encode_unary_op(op: UnaryOp) -> u8 {
+    match op {
+        UnaryOp::Plus => 0,
+        UnaryOp::Minus => 1,
+        UnaryOp::Not => 2,
+        UnaryOp::BitwiseNot => 3,
+        UnaryOp::Typeof => 4,
+        UnaryOp::Void => 5,
+        UnaryOp::Delete => 6,
+    }
+}
+
+#[inline(always)]
+pub(super) const fn decode_unary_op(code: u8) -> UnaryOp {
+    match code {
+        0 => UnaryOp::Plus,
+        1 => UnaryOp::Minus,
+        2 => UnaryOp::Not,
+        3 => UnaryOp::BitwiseNot,
+        4 => UnaryOp::Typeof,
+        5 => UnaryOp::Void,
+        _ => UnaryOp::Delete,
+    }
+}
+
+#[inline(always)]
+pub(super) const fn encode_update_op(op: UpdateOp) -> u8 {
+    match op {
+        UpdateOp::Increment => 0,
+        UpdateOp::Decrement => 1,
+    }
+}
+
+#[inline(always)]
+pub(super) const fn decode_update_op(code: u8) -> UpdateOp {
+    match code {
+        0 => UpdateOp::Increment,
+        _ => UpdateOp::Decrement,
+    }
+}
+
+#[inline(always)]
+pub(super) const fn encode_computed_name_kind(kind: ComputedNameKind) -> u8 {
+    match kind {
+        ComputedNameKind::Plain => 0,
+        ComputedNameKind::Getter => 1,
+        ComputedNameKind::Setter => 2,
+    }
+}
+
+#[inline(always)]
+pub(super) const fn decode_computed_name_kind(code: u8) -> ComputedNameKind {
+    match code {
+        0 => ComputedNameKind::Plain,
+        1 => ComputedNameKind::Getter,
+        _ => ComputedNameKind::Setter,
+    }
+}
+
+#[inline(always)]
+pub(super) const fn encode_object_property_meta(meta: ObjectPropertyMeta) -> u8 {
+    let kind_bits = match meta.kind {
+        ObjectPropertyKind::Data => 0,
+        ObjectPropertyKind::Getter => 1,
+        ObjectPropertyKind::Setter => 2,
+        ObjectPropertyKind::Spread => 3,
+    };
+    kind_bits | ((meta.is_proto_setter as u8) << 2)
+}
+
+#[inline(always)]
+pub(super) const fn decode_object_property_meta(code: u8) -> ObjectPropertyMeta {
+    let kind = match code & 0b11 {
+        0 => ObjectPropertyKind::Data,
+        1 => ObjectPropertyKind::Getter,
+        2 => ObjectPropertyKind::Setter,
+        _ => ObjectPropertyKind::Spread,
+    };
+    ObjectPropertyMeta {
+        kind,
+        is_proto_setter: (code & 0b100) != 0,
+    }
+}

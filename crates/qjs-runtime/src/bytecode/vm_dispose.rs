@@ -13,7 +13,11 @@ use crate::{
     error::runtime_error_to_value, property_value_key, symbol,
 };
 
-use super::{vm::Vm, vm_try::PendingAbrupt};
+use super::{
+    reg_code::{RegInst, RegOp},
+    vm::Vm,
+    vm_try::PendingAbrupt,
+};
 
 /// A resource registered by a `using` declaration: the value and disposal
 /// method resolved once at registration time.
@@ -51,42 +55,44 @@ pub(super) struct DisposableScope {
 impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
     /// Dispatches the `using` disposal ops, routing register/dispose failures
     /// through the throw machinery so a `try` can catch them.
-    pub(super) fn run_disposal_op(&mut self, op: &super::ir::Op) -> Result<(), RuntimeError> {
-        use super::ir::Op;
-        match op {
-            Op::EnterDisposableScope => {
+    pub(super) fn run_disposal_op(&mut self, inst: RegInst) -> Result<(), RuntimeError> {
+        match inst.op {
+            RegOp::EnterDisposableScope => {
                 self.cold_mut()
                     .disposable_scopes
                     .push(DisposableScope::default());
                 Ok(())
             }
-            Op::RegisterDisposable => {
-                let result = self.register_disposable(DisposeHint::Sync);
+            RegOp::RegisterDisposable => {
+                let result = self.register_disposable(inst.a, DisposeHint::Sync);
                 self.handle_runtime_result(result).map(|_| ())
             }
-            Op::RegisterAsyncDisposable => {
-                let result = self.register_disposable(DisposeHint::Async);
+            RegOp::RegisterAsyncDisposable => {
+                let result = self.register_disposable(inst.a, DisposeHint::Async);
                 self.handle_runtime_result(result).map(|_| ())
             }
-            Op::DisposeScope => {
+            RegOp::DisposeScope => {
                 let result = self.dispose_scope();
                 self.handle_runtime_result(result).map(|_| ())
             }
-            Op::DisposeAsyncStep => {
+            RegOp::DisposeAsyncStep => {
                 let result = self.dispose_async_step();
                 if let Some(step) = self.handle_runtime_result(result)? {
                     match step {
                         Some(awaited) => {
-                            self.stack.push(awaited);
-                            self.stack.push(Value::Boolean(true));
+                            self.write_reg(inst.a, awaited);
+                            self.write_reg(inst.a + 1, Value::Boolean(true));
                         }
-                        None => self.stack.push(Value::Boolean(false)),
+                        None => {
+                            self.write_reg(inst.a, Value::Undefined);
+                            self.write_reg(inst.a + 1, Value::Boolean(false));
+                        }
                     }
                 }
                 Ok(())
             }
-            Op::DisposeAsyncRejected => {
-                let error = self.pop()?;
+            RegOp::DisposeAsyncRejected => {
+                let error = self.take_reg(inst.a);
                 let result = self.chain_dispose_error(error);
                 self.handle_runtime_result(result).map(|_| ())
             }
@@ -94,18 +100,8 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         }
     }
 
-    fn register_disposable(&mut self, hint: DisposeHint) -> Result<(), RuntimeError> {
-        // The resource value stays on the stack (it is also bound to the
-        // declaration); only inspect it here.
-        let value = match self.stack.last() {
-            Some(value) => value.clone(),
-            None => {
-                return Err(RuntimeError {
-                    thrown: None,
-                    message: "missing `using` resource value on the stack".to_owned(),
-                });
-            }
-        };
+    fn register_disposable(&mut self, reg: u16, hint: DisposeHint) -> Result<(), RuntimeError> {
+        let value = self.peek_reg(reg).clone();
         if matches!(value, Value::Null | Value::Undefined) {
             if hint == DisposeHint::Async {
                 self.cold_mut()
@@ -179,7 +175,6 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                 _ => None,
             });
         for resource in resources.into_iter().rev() {
-            // `await using` is confined to blocks compiled with the async loop.
             debug_assert!(resource.hint == DisposeHint::Sync);
             let mut env = self.context();
             let result =
@@ -189,8 +184,6 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             }
         }
         if let Some(error) = pending {
-            // A throw (re-staged block throw or a dispose failure) overrides any
-            // pending return/break that entered the finally.
             self.cold_mut()
                 .finally_stack
                 .last_mut()
@@ -200,11 +193,6 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         Ok(())
     }
 
-    /// Runs an `await using` scope's DisposeResources up to its next await:
-    /// returns the value the finally must await before stepping again, or
-    /// `None` once every resource is disposed and the scope is closed. Sync
-    /// dispose failures are chained into the finalizer's completion here; a
-    /// rejected await is chained by `DisposeAsyncRejected`.
     fn dispose_async_step(&mut self) -> Result<Option<Value>, RuntimeError> {
         loop {
             let scope = self.current_disposable_scope();
@@ -220,7 +208,6 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                 self.cold_mut().disposable_scopes.pop();
                 return Ok(None);
             };
-            // A skipped `await using` still awaits before a sync dispose runs.
             if resource.hint == DisposeHint::Sync && scope.needs_await && !scope.has_awaited {
                 scope.needs_await = false;
                 return Ok(Some(Value::Undefined));
@@ -268,8 +255,6 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             .expect("an `await using` scope is open while it is disposed")
     }
 
-    /// Makes `error` the finalizer's completion: it suppresses a throw that
-    /// is already pending and overrides a pending return or break.
     fn chain_dispose_error(&mut self, error: Value) -> Result<(), RuntimeError> {
         let previous = self
             .cold_mut()
@@ -311,8 +296,6 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
     }
 }
 
-/// Resolves the disposal method; the flag reports an `await using` falling
-/// back to `Symbol.dispose`.
 fn resolve_dispose_method(
     value: Value,
     hint: DisposeHint,

@@ -143,8 +143,8 @@ fn sloppy_store_after_deletion_ignores_the_stale_captured_cell() {
 
 #[cfg(feature = "perf-counters")]
 mod tiers {
-    //! Configurable global names no longer push their bodies off the
-    //! accelerated tiers; only an unresolvable start is selected.
+    //! Implicit and configurable globals execute on the single register VM and
+    //! elide bound reference checkpoints after initial creation.
     use crate::{counters, eval, reset_counters};
 
     fn counted(source: &str) -> crate::Counters {
@@ -154,38 +154,35 @@ mod tiers {
     }
 
     #[test]
-    fn typed_loops_claim_implicit_global_stores() {
+    fn register_vm_executes_implicit_global_stores() {
         let counters = counted(
             "g = 4294967296; for (var i = 0; i < 2000; i++) g = g & i; if (g !== 0) throw g;",
         );
-        assert_eq!(counters.reference_blocked_loop_edges, 0);
-        assert!(counters.loop_plan_entries > 0);
+        assert_eq!(counters.loop_backedges, 2000);
+        assert_eq!(counters.nested_vm_constructions, 1);
     }
 
     #[test]
-    fn typed_loop_global_sink_is_admitted_on_later_calls() {
+    fn register_vm_global_sink_runs_on_same_vm_frame_stack() {
         let counters = counted(
             "function f(n) { var a = 0; for (var k = 1; k <= n; k++) { s = k * 0.5; a += k; } return a; } \
              for (var j = 0; j < 5; j++) f(200);",
         );
-        assert_eq!(counters.reference_blocked_loop_edges, 0);
-        assert!(
-            counters.loop_plan_entries >= 4,
-            "{}",
-            counters.loop_plan_entries
-        );
+        assert_eq!(counters.same_vm_frame_entries, 5);
+        assert_eq!(counters.nested_vm_constructions, 1);
+        assert_eq!(counters.loop_backedges, 5 + 5 * 200);
     }
 
     #[test]
-    fn register_tier_selects_only_the_unresolvable_start() {
+    fn register_vm_elides_bound_reference_starts_after_first_iteration() {
         let counters = counted(
             "function mk(n) { var t = ''; for (var i = 0; i < n; i++) t += 'a'; return t; } \
              function run() { for (var k = 0; k < 200; k++) { user1 = mk(3); mail1 = user1 + '@x'; } } \
              run(); if (mail1 !== 'aaa@x') throw mail1;",
         );
-        assert!(counters.compact_function_ops > 0);
-        // The first iteration's two starts are unresolvable; every later
-        // start proves its now-bound property from the cached proof.
-        assert_eq!(counters.reference_checkpoint_selections, 2);
+        assert_eq!(counters.same_vm_frame_entries, 201);
+        assert_eq!(counters.nested_vm_constructions, 1);
+        assert!(counters.reference_start_elisions >= 398);
+        assert_eq!(counters.dynamic_reference_selections, 2);
     }
 }

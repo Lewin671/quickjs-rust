@@ -11,7 +11,10 @@ use qjs_ast::BinaryOp;
 
 use crate::{RuntimeError, Value, operations};
 
-use super::{ir::Op, vm::Vm};
+use super::{
+    reg_code::{RegCode, RegInst, RegOp},
+    vm::Vm,
+};
 
 impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
     /// Drops only engine-internal mirrors before a compound string assignment.
@@ -19,20 +22,25 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
     /// optional preceding `Dup` when the assignment value remains observable.
     /// Any real JavaScript alias keeps the Rc shared and therefore immutable.
     pub(super) fn prepare_compound_string_reuse(&mut self, expected: &crate::JsString) -> bool {
-        // A handle, not a copy of the instruction: cloning the store op
-        // cloned its binding name, an allocation on every string `+`.
         let bytecode = self.bytecode.clone();
-        let store_ip = match bytecode.code.get(self.ip) {
-            Some(Op::Dup) => self.ip + 1,
+        let reg_code = &bytecode.reg_code;
+        let store_ip = match reg_code.insts.get(self.ip) {
+            Some(inst) if inst.op == RegOp::Dup => self.ip + 1,
             _ => self.ip,
         };
-        match bytecode.code.get(store_ip) {
-            Some(Op::AssignLocal(slot)) => self.detach_matching_local_string(*slot, expected),
-            Some(Op::StoreGlobalStrict(name)) | Some(Op::StoreGlobalSloppy { name, .. }) => {
+        match reg_code.insts.get(store_ip) {
+            Some(inst) if inst.op == RegOp::AssignLocal => {
+                self.detach_matching_local_string(inst.a as usize, expected)
+            }
+            Some(inst)
+                if matches!(inst.op, RegOp::StoreGlobalStrict | RegOp::StoreGlobalSloppy) =>
+            {
+                let name = &reg_code.strings[inst.imm as usize];
                 self.detach_matching_realm_string(name, expected)
             }
-            Some(Op::StoreLocalOrGlobalSloppy { slot, name }) => {
-                self.detach_matching_local_string(*slot, expected)
+            Some(inst) if inst.op == RegOp::StoreLocalOrGlobalSloppy => {
+                let name = &reg_code.strings[inst.imm as usize];
+                self.detach_matching_local_string(inst.b as usize, expected)
                     || self.detach_matching_realm_string(name, expected)
             }
             _ => false,
@@ -55,7 +63,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             return false;
         }
         if self.slot_is_authoritative(slot)
-            && let Some(Some(local)) = self.locals.get_mut(slot)
+            && let Some(local) = self.get_local_mut(slot)
             && matches!(local, Value::String(current) if crate::JsString::ptr_eq(current, expected))
         {
             *local = Value::Undefined;
@@ -64,11 +72,6 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         self.detach_matching_shared_string(slot, expected)
     }
 
-    /// Temporarily clears the engine's internal mirrors of one shared binding
-    /// value so `Rc::unwrap_or_clone` can reclaim its allocation. Any actual
-    /// JavaScript alias keeps an Rc alive and therefore still forces a copy,
-    /// preserving string immutability. The completed assignment immediately
-    /// restores the slot/cell/realm mirrors through the normal store path.
     fn detach_matching_shared_string(&mut self, slot: usize, expected: &crate::JsString) -> bool {
         if self.direct_eval_with_stack {
             return false;
@@ -90,8 +93,6 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
 
         let name = self.bytecode.locals[slot].name.clone();
         let realm_cell = self.env.is_realm_binding_cell(&name, &cell);
-        // Only an object-storage realm cell mirrors a global object property;
-        // a global lexical shadows a same-named property instead.
         let global_this =
             if realm_cell && cell.metadata().kind != crate::binding::BindingKind::Lexical {
                 self.cached_global_this()
@@ -109,26 +110,20 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         if cell.assign(Value::Undefined, false).is_err() {
             return false;
         }
-        if let Some(Some(local)) = self.locals.get_mut(slot)
+        if let Some(local) = self.get_local_mut(slot)
             && matches!(local, Value::String(current) if crate::JsString::ptr_eq(current, expected))
         {
             *local = Value::Undefined;
         }
-        if realm_cell {
-            // `cell` (already set to `Value::Undefined` above) *is* the
-            // realm's canonical binding for `name` when `realm_cell` is
-            // true — the realm's binding storage has no separate raw map to
-            // mirror this into anymore, only the globalThis own-property
-            // value below is a distinct JS-observable storage.
-            if let Some(global_this) = global_this
-                && global_this
-                    .own_property(&name)
-                    .is_some_and(|property| {
-                        matches!(property.value, Value::String(current) if crate::JsString::ptr_eq(&current, expected))
-                    })
-            {
-                global_this.set(name, Value::Undefined);
-            }
+        if realm_cell
+            && let Some(global_this) = global_this
+            && global_this
+                .own_property(&name)
+                .is_some_and(|property| {
+                    matches!(property.value, Value::String(current) if crate::JsString::ptr_eq(&current, expected))
+                })
+        {
+            global_this.set(name, Value::Undefined);
         }
         true
     }
@@ -139,7 +134,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             || self
                 .bytecode
                 .local_slot(name)
-                .is_some_and(|slot| self.locals.get(slot).is_some_and(Option::is_some))
+                .is_some_and(|slot| self.is_local_initialized(slot))
         {
             return false;
         }
@@ -169,8 +164,6 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             .as_ref()
             .is_some_and(|cell| cell.metadata().kind == crate::binding::BindingKind::Lexical);
         if let Some(cell) = cell {
-            // `cell` *is* the realm's canonical binding for `name` — no
-            // separate raw map entry to mirror this into.
             if cell.assign(Value::Undefined, false).is_err() {
                 return false;
             }
@@ -188,28 +181,35 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         true
     }
 
-    pub(super) fn run_string_append_op(&mut self, op: Op) -> Result<(), RuntimeError> {
-        let (result, discard) = match op {
-            Op::AppendStringLiteralLocal {
-                slot,
-                value,
-                discard,
-            } => (self.append_string_literal_local(slot, &value), discard),
-            Op::AppendStringLiteralGlobal {
-                name,
-                value,
-                is_strict,
-                discard,
-            } => (
-                self.append_string_literal_global(&name, &value, is_strict),
-                discard,
-            ),
+    pub(super) fn run_string_append_op(
+        &mut self,
+        inst: RegInst,
+        reg_code: &RegCode,
+    ) -> Result<(), RuntimeError> {
+        let (result, discard) = match inst.op {
+            RegOp::AppendStringLiteralLocal => {
+                let suffix = &reg_code.strings[inst.imm as usize];
+                let discard = inst.flags & 1 != 0;
+                (
+                    self.append_string_literal_local(inst.b as usize, suffix),
+                    discard,
+                )
+            }
+            RegOp::AppendStringLiteralGlobal => {
+                let site = &reg_code.append_globals[inst.imm as usize];
+                let is_strict = inst.flags & 1 != 0;
+                let discard = inst.flags & 2 != 0;
+                (
+                    self.append_string_literal_global(&site.name, &site.value, is_strict),
+                    discard,
+                )
+            }
             _ => unreachable!("string append dispatcher received a non-append opcode"),
         };
         if let Some(value) = self.handle_runtime_result(result)?
             && !discard
         {
-            self.stack.push(value);
+            self.write_reg(inst.a, value);
         }
         Ok(())
     }
@@ -246,7 +246,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             return Ok(result);
         }
         if local_meta.mutable && self.slot_is_authoritative(slot) {
-            if let Some(Some(Value::String(string))) = self.locals.get_mut(slot) {
+            if let Some(Value::String(string)) = self.get_local_mut(slot) {
                 crate::string::push_js_str(string.make_mut(), suffix);
                 return Ok(Value::String(string.clone()));
             }
@@ -278,13 +278,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             return self.append_string_literal_global_via_store(name, suffix, is_strict);
         }
         {
-            // The cell is the sole storage for this binding, so mutating it
-            // in place needs no separate cell refresh afterward — unlike the
-            // old two-map realm model, where `Rc::make_mut` on the raw map's
-            // copy could detach the value from an already-captured cell.
             let cell = self.realm.cell(name);
-            // A global lexical shadows any same-named property of the
-            // global object, which its write must leave untouched.
             let lexical = cell
                 .as_ref()
                 .is_some_and(|cell| cell.metadata().kind == crate::binding::BindingKind::Lexical);
@@ -346,9 +340,6 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
     }
 }
 
-/// Appends the string form of a primitive that needs no `ToPrimitive`,
-/// borrowing a string operand rather than copying it into a buffer of its
-/// own first; `false`, with `out` unchanged, for anything else.
 pub(super) fn push_primitive(out: &mut String, value: &Value) -> bool {
     match value {
         Value::String(value) => crate::string::push_js_str(out, value),
@@ -363,7 +354,6 @@ pub(super) fn push_primitive(out: &mut String, value: &Value) -> bool {
     true
 }
 
-/// Whether [`push_primitive`] appends `value`.
 pub(super) fn is_appendable(value: &Value) -> bool {
     is_plain_primitive(value)
 }
@@ -380,11 +370,6 @@ fn is_plain_primitive(value: &Value) -> bool {
     )
 }
 
-/// `left + right` when one side is a string and neither needs
-/// `ToPrimitive`: the concatenation, extending the left string's own buffer
-/// when nothing else holds it -- the intermediate of `a + b + c` is such a
-/// buffer -- and borrowing the right operand. Hands both operands back
-/// otherwise.
 pub(crate) fn concat_primitives(left: Value, right: Value) -> Result<Value, (Value, Value)> {
     if !(matches!(left, Value::String(_)) || matches!(right, Value::String(_)))
         || !is_plain_primitive(&left)
@@ -397,7 +382,6 @@ pub(crate) fn concat_primitives(left: Value, right: Value) -> Result<Value, (Val
         _ => 16,
     };
     let mut out = match left {
-        // Grown in place: the buffer and its box are both reused.
         Value::String(mut left) if left.is_unique() => {
             let text = left.make_mut();
             text.reserve(right_len);
@@ -423,6 +407,7 @@ pub(crate) fn concat_primitives(left: Value, right: Value) -> Result<Value, (Val
 mod tests {
     use super::*;
     use crate::bytecode::compiler;
+    use crate::bytecode::reg_code::encode_binary_op;
     use crate::{Value, eval};
 
     #[test]
@@ -433,11 +418,9 @@ mod tests {
         };
         let left = crate::JsString::from("ab".to_owned());
         let before = left.clone();
-        // Shared: the original keeps its text.
         let shared = concat_primitives(Value::String(left), Value::Number(1.5)).unwrap();
         assert_eq!(text(&shared), "ab1.5");
         assert_eq!(before.as_str(), "ab");
-        // Unshared: extended where it is.
         let Value::String(unique) = shared else {
             unreachable!()
         };
@@ -464,7 +447,6 @@ mod tests {
         ] {
             assert_eq!(text(&concat_primitives(left, right).unwrap()), expected);
         }
-        // Neither side a string, or an object that needs `ToPrimitive`.
         assert!(concat_primitives(Value::Number(1.0), Value::Number(2.0)).is_err());
         let object = eval("({ toString() { return 'o'; } })").unwrap();
         assert!(concat_primitives(Value::String("a".to_owned().into()), object).is_err());
@@ -492,31 +474,24 @@ mod tests {
         .expect("script should parse");
         let bytecode = compiler::compile_script(&script).expect("script should compile");
         let join = bytecode
-            .code
+            .reg_code
+            .functions
             .iter()
-            .find_map(|op| match op {
-                Op::NewFunction {
-                    name: Some(name),
-                    bytecode,
-                    ..
-                } if name == "join" => Some(bytecode),
-                _ => None,
-            })
+            .find_map(|f| (f.name.as_deref() == Some("join")).then_some(&f.bytecode))
             .expect("join bytecode should be present");
 
+        let add_flag = encode_binary_op(BinaryOp::Add);
         assert!(
-            join.code
-                .windows(2)
-                .any(|ops| matches!(ops, [Op::Binary(BinaryOp::Add), Op::AssignLocal(_)])),
+            join.reg_code.insts.windows(2).any(|insts| {
+                insts[0].op == RegOp::Binary
+                    && insts[0].flags == add_flag
+                    && insts[1].op == RegOp::AssignLocal
+            }),
             "discarded compound assignment should store directly: {:#?}",
-            join.code
+            join.reg_code.insts
         );
     }
 
-    /// `if (c) text += part;` in a function-body loop: no statement
-    /// completion value is observable in a function body, so the compiler
-    /// keeps no copy of the appended string and the buffer stays unique; a
-    /// genuine alias of the string still forces a copy.
     #[test]
     fn conditional_string_append_in_function_loop_stays_unique() {
         let script = qjs_parser::parse_script(
@@ -524,14 +499,12 @@ mod tests {
         )
         .expect("script should parse");
         let bytecode = compiler::compile_script(&script).expect("script should compile");
-        let build = bytecode
-            .code
-            .iter()
-            .find_map(|op| match op {
-                Op::NewFunction { bytecode, .. } => Some(bytecode),
-                _ => None,
-            })
-            .expect("build bytecode should be present");
+        let build = &bytecode
+            .reg_code
+            .functions
+            .first()
+            .expect("build bytecode should be present")
+            .bytecode;
         assert!(
             build.locals.iter().all(|local| !local.compiler_temporary),
             "a function body allocates no completion temporaries: {:#?}",
@@ -543,7 +516,6 @@ mod tests {
             ),
             Ok(Value::String("ababab".into()))
         );
-        // With a real alias the alias must keep its old value.
         assert_eq!(
             eval(
                 "function build(n) { var text = '', seen; for (var i = 0; i < n; i++) { if (i >= 0) seen = text += 'a'; } return seen + ':' + text; } build(3);"

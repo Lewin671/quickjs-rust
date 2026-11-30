@@ -56,15 +56,13 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         });
     }
 
-    pub(super) fn begin_class(&mut self) -> Result<(), RuntimeError> {
-        // Move the owned payload out while callbacks run. The enclosing private
-        // overlay remains selected until this class's environment exists.
+    pub(super) fn begin_class(&mut self, heritage_reg: u16) -> Result<(), RuntimeError> {
         let mut region = self
             .cold_mut()
             .class_regions
             .pop()
             .expect("class region entered");
-        let result = self.build_class_state(&region);
+        let result = self.build_class_state(&region, heritage_reg);
         if let Ok(state) = &result {
             region.state = Some(ClassState {
                 constructor: state.constructor.clone(),
@@ -79,15 +77,14 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
     fn build_class_state(
         &mut self,
         region: &ClassKeyContinuation,
+        heritage_reg: u16,
     ) -> Result<ClassState, RuntimeError> {
         let definition = &region.definition;
         let name = definition.name.as_deref();
         let constructor = &definition.constructor;
         let has_heritage = definition.has_heritage;
-        // Resolve the parent
-        // constructor and the prototype the new class prototype inherits from.
         let heritage = if has_heritage {
-            let value = self.pop()?;
+            let value = self.take_reg(heritage_reg);
             let mut heritage_env = self.context();
             let heritage = ClassHeritage::resolve(value, &mut heritage_env)?;
             Some(heritage)
@@ -218,7 +215,11 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         })
     }
 
-    pub(super) fn define_class_element(&mut self, index: usize) -> Result<(), RuntimeError> {
+    pub(super) fn define_class_element(
+        &mut self,
+        index: usize,
+        key_reg: u16,
+    ) -> Result<(), RuntimeError> {
         let region = self
             .cold()
             .and_then(|cold| cold.class_regions.last())
@@ -237,7 +238,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         let key = match key_def {
             Some(ClassMemberKeyDef::Literal(key)) => Some(PropertyKey::String(key.clone())),
             Some(ClassMemberKeyDef::Computed) => {
-                let value = self.pop()?;
+                let value = self.take_reg(key_reg);
                 let mut env = self.context();
                 let key = to_property_key_value(value, &mut env)?;
                 Some(key)

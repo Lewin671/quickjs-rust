@@ -99,7 +99,7 @@ impl ArgumentsRecipe {
     pub(crate) fn prepare(
         inputs: CallInputs<'_>,
         bytecode: &crate::Bytecode,
-        locals: &[Option<Value>],
+        mut local_value: impl FnMut(usize) -> Option<Value>,
         cells: &mut [Option<BindingCell>],
         env: &crate::context::Context<'_>,
     ) -> Self {
@@ -118,7 +118,7 @@ impl ArgumentsRecipe {
                                 bytecode
                                     .binding_meta(slot)
                                     .expect("mapped parameter metadata"),
-                                locals[slot].clone(),
+                                local_value(slot),
                             )
                         })
                         .clone(),

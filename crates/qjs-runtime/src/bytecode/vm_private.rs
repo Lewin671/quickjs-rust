@@ -333,11 +333,8 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         call_field_initializer(thunk, this_value, &mut env)
     }
 
-    /// Reads `obj.#name`: resolves the binding through the current home object's
-    /// private environment, checks the brand, and returns the field value, the
-    /// shared method, or the getter result.
-    pub(super) fn get_private(&mut self, name: &str) -> Result<Value, RuntimeError> {
-        let object = self.pop()?;
+    pub(super) fn get_private(&mut self, obj_reg: u16, name: &str) -> Result<Value, RuntimeError> {
+        let object = self.take_reg(obj_reg);
         let binding = self.resolve_private_binding(name)?;
         let storage = private_storage_of(&object).filter(|storage| storage.has(&binding.id));
         let Some(storage) = storage else {
@@ -361,11 +358,14 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         }
     }
 
-    /// Writes `obj.#name = value`: resolves the binding, checks the brand, and
-    /// either stores the field or runs the setter.
-    pub(super) fn set_private(&mut self, name: &str) -> Result<Value, RuntimeError> {
-        let value = self.pop()?;
-        let object = self.pop()?;
+    pub(super) fn set_private(
+        &mut self,
+        obj_reg: u16,
+        val_reg: u16,
+        name: &str,
+    ) -> Result<Value, RuntimeError> {
+        let value = self.take_reg(val_reg);
+        let object = self.take_reg(obj_reg);
         let binding = self.resolve_private_binding(name)?;
         let storage = private_storage_of(&object).filter(|storage| storage.has(&binding.id));
         let Some(storage) = storage else {
@@ -398,9 +398,8 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         }
     }
 
-    /// Evaluates `#name in obj`: a brand/slot presence check that never throws.
-    pub(super) fn private_in(&mut self, name: &str) -> Result<Value, RuntimeError> {
-        let object = self.pop()?;
+    pub(super) fn private_in(&mut self, obj_reg: u16, name: &str) -> Result<Value, RuntimeError> {
+        let object = self.take_reg(obj_reg);
         let binding = self.resolve_private_binding(name)?;
         // `#x in rval` throws a TypeError when rval is not an Object, before
         // testing for the private brand.

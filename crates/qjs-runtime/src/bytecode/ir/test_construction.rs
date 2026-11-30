@@ -20,7 +20,7 @@ impl Bytecode {
         parameter_slots: Vec<usize>,
         params: &FunctionParams,
     ) -> Self {
-        let mut bytecode = Self::with_scope_global_lexical_names_and_strict_with_parameter_slots(
+        let mut bytecode = Self::build_from_ops(
             constants,
             locals,
             code,
@@ -29,6 +29,7 @@ impl Bytecode {
             false,
             Some(parameter_slots),
             None,
+            |_, _| {},
         );
         bytecode.binding_plan.parameters =
             super::super::binding_plan::ParameterInfo::compile(&bytecode, params);
@@ -69,7 +70,7 @@ impl Bytecode {
         global_lexical_names: Vec<String>,
         strict: bool,
     ) -> Self {
-        Self::with_scope_global_lexical_names_and_strict_with_parameter_slots(
+        Self::build_from_ops(
             constants,
             locals,
             code,
@@ -78,6 +79,7 @@ impl Bytecode {
             strict,
             None,
             None,
+            |_, _| {},
         )
     }
 }

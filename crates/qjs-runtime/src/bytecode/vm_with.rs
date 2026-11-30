@@ -1,17 +1,22 @@
 //! With-aware opcodes use the ordered live scope resolver. Only the active
 //! frame's own object regions live on its stack; functions retain ScopeLeases.
 //! Explicit references are selected once and consumed without a fallback lookup.
-use super::{ir::Op, util::typeof_value, vm::Vm};
+use super::{
+    reg_code::{RegCode, RegInst, RegOp},
+    util::typeof_value,
+    vm::Vm,
+};
 use crate::{RuntimeError, Value, binding::ResolvedReference, object::boxed_primitive};
 
 impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
-    /// Executes a `with`-related opcode: scope push/pop and the with-aware
-    /// identifier load/store/typeof. Centralizing the stack interaction here
-    /// keeps the main bytecode loop terse.
-    pub(super) fn run_with_op(&mut self, op: Op) -> Result<(), RuntimeError> {
-        match op {
-            Op::EnterWith => {
-                let value = self.pop()?;
+    pub(super) fn run_with_op(
+        &mut self,
+        inst: RegInst,
+        reg_code: &RegCode,
+    ) -> Result<(), RuntimeError> {
+        match inst.op {
+            RegOp::EnterWith => {
+                let value = self.take_reg(inst.a);
                 let result: Result<Value, RuntimeError> = match value {
                     Value::Null | Value::Undefined => Err(RuntimeError {
                         thrown: None,
@@ -28,66 +33,66 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                     self.cold_mut().with_stack.push(object);
                 }
             }
-            Op::ExitWith => {
+            RegOp::ExitWith => {
                 if let Some(cold) = self.cold.as_deref_mut() {
                     cold.with_stack.pop();
                 }
             }
-            Op::LoadIdentWith {
-                name,
-                slot,
-                is_strict,
-            } => {
-                let result = self.load_ident_with(&name, slot, is_strict);
+            RegOp::LoadIdentWith => {
+                let site = &reg_code.with_sites[inst.imm as usize];
+                let result = self.load_ident_with(&site.name, site.slot, site.is_strict);
                 if let Some(value) = self.handle_runtime_result(result)? {
-                    self.stack.push(value);
+                    self.write_reg(inst.a, value);
                 }
             }
-            Op::ResolveIdentWith {
-                name, object_slot, ..
-            } => {
-                let result = self.resolve_ident_with(&name, object_slot);
+            RegOp::ResolveIdentWith => {
+                let site = &reg_code.with_sites[inst.imm as usize];
+                let result = self.resolve_ident_with(&site.name, site.object_slot);
                 self.handle_runtime_result(result)?;
             }
-            Op::LoadResolvedIdentWith {
-                name,
-                slot,
-                object_slot,
-                is_strict,
-            } => {
-                let result = self.load_resolved_ident_with(&name, slot, object_slot, is_strict);
+            RegOp::LoadResolvedIdentWith => {
+                let site = &reg_code.with_sites[inst.imm as usize];
+                let result = self.load_resolved_ident_with(
+                    &site.name,
+                    site.slot,
+                    site.object_slot,
+                    site.is_strict,
+                );
                 if let Some(value) = self.handle_runtime_result(result)? {
-                    self.stack.push(value);
+                    self.write_reg(inst.a, value);
                 }
             }
-            Op::StoreIdentWith {
-                name,
-                slot,
-                is_strict,
-            } => {
-                let value = self.pop()?;
-                let result = self.store_ident_with(&name, slot, is_strict, value);
+            RegOp::StoreIdentWith => {
+                let value = self.take_reg(inst.a);
+                let site = &reg_code.with_sites[inst.imm as usize];
+                let result = self.store_ident_with(&site.name, site.slot, site.is_strict, value);
                 self.handle_runtime_result(result)?;
             }
-            Op::StoreResolvedIdentWith {
-                name,
-                slot,
-                object_slot,
-                is_strict,
-            } => {
-                let value = self.pop()?;
-                let result =
-                    self.store_resolved_ident_with(&name, slot, object_slot, is_strict, value);
+            RegOp::StoreResolvedIdentWith => {
+                let value = self.take_reg(inst.a);
+                let site = &reg_code.with_sites[inst.imm as usize];
+                let result = self.store_resolved_ident_with(
+                    &site.name,
+                    site.slot,
+                    site.object_slot,
+                    site.is_strict,
+                    value,
+                );
                 self.handle_runtime_result(result)?;
             }
-            Op::TypeofIdentWith { name, slot } => {
-                let result = self.typeof_ident_with(&name, slot);
+            RegOp::TypeofIdentWith => {
+                let site = &reg_code.with_sites[inst.imm as usize];
+                let result = self.typeof_ident_with(&site.name, site.slot);
                 if let Some(value) = self.handle_runtime_result(result)? {
-                    self.stack.push(value);
+                    self.write_reg(inst.a, value);
                 }
             }
-            Op::DeleteIdentWith { name, slot } => {
-                self.delete_ident_with(&name, slot)?;
+            RegOp::DeleteIdentWith => {
+                let site = &reg_code.with_sites[inst.imm as usize];
+                let result = self.delete_ident_with_value(&site.name, site.slot);
+                if let Some(deleted) = self.handle_runtime_result(result)? {
+                    self.write_reg(inst.a, Value::Boolean(deleted));
+                }
             }
             _ => unreachable!("run_with_op received a non-with opcode"),
         }
@@ -206,19 +211,17 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         self.read_scope_binding(&reference)
             .map(|value| Value::String(typeof_value(value)))
     }
-    pub(super) fn delete_ident_with(
+    fn delete_ident_with_value(
         &mut self,
         name: &str,
         slot: Option<usize>,
-    ) -> Result<(), RuntimeError> {
-        let deleted = if self.with_name_needs_live_lookup(slot) {
+    ) -> Result<bool, RuntimeError> {
+        if self.with_name_needs_live_lookup(slot) {
             let reference = self.with_name_reference(name, false)?;
-            reference.delete(&mut self.context())?
+            reference.delete(&mut self.context())
         } else {
-            false
-        };
-        self.stack.push(Value::Boolean(deleted));
-        Ok(())
+            Ok(false)
+        }
     }
 }
 fn missing_reference(name: &str) -> RuntimeError {

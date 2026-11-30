@@ -60,7 +60,9 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         }
         (local_upvalues, Some(realm_binding_slots))
     }
+}
 
+impl super::vm::FrameState<'_> {
     /// Returns the live cell for a local slot. Ordinary frames own the
     /// local-sized option vector; a proven read-only direct frame instead
     /// resolves the same slot from the function it retains for its duration.

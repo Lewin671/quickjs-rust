@@ -1,260 +1,205 @@
-//! The dispatch loop's out-of-line opcode bodies.
-//!
-//! `Vm::run_current_activation` keeps only the opcodes that touch nothing but
-//! the operand stack, an authoritative local slot, or the program counter. Each
-//! of those is a handful of instructions and cannot observe `self.ip`, so the
-//! loop can hold the counter, the code pointer and the code length in machine
-//! registers across them.
-//!
-//! Everything else lands here. The split is not semantic: property access,
-//! calls and the slow halves of the arithmetic opcodes are hot, and they are
-//! out of line precisely *because* they are large. Inlined, they make the
-//! dispatch function spill `self`, the code pointer and the length across
-//! every dispatch. An opcode that already costs a property lookup or a call
-//! absorbs one extra call; an opcode that costs four instructions cannot,
-//! which is why the hottest opcodes each get their own `op_*` body instead
-//! of going through `run_general_op`.
-//!
-//! The split keeps the dispatch function small. Its measured effect on
-//! whole-program time was about one percent
-//! (`tasks/archive/T024-general-register-core.md`), so do not expect further
-//! gains from rearranging it.
-//!
-//! `self.ip` is authoritative on entry and on exit, so an opcode that jumps,
-//! calls, throws or suspends behaves exactly as it did inline.
+//! Out-of-line opcode bodies for the register VM dispatch loop.
 
-use super::{FrameExit, FrameProgramView, Vm};
+use super::{FrameExit, FrameProgramView, Vm, VmFrame};
 use crate::Bytecode;
-use crate::bytecode::ir::NamedPropertyCache;
-use crate::bytecode::ir::{Op, PropertyNameId};
-use crate::bytecode::util::{stack_underflow, typeof_value};
+use crate::bytecode::ir::{NamedPropertyCache, PropertyNameId};
+use crate::bytecode::reg_code::{RegInst, RegOp, decode_object_property_meta};
+use crate::bytecode::util::typeof_value;
 use crate::{RuntimeError, Value, is_truthy};
 use qjs_ast::{BinaryOp, UnaryOp, UpdateOp};
 
-impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
-    /// Runs one opcode the dispatch loop did not answer inline.
-    ///
-    /// `Ok(None)` continues the activation; `Ok(Some(exit))` is the exit the
-    /// dispatch loop returns.
+impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
     #[inline(never)]
     pub(super) fn run_general_op(
         &mut self,
-        op: &Op,
+        inst: RegInst,
         program: &FrameProgramView<'_>,
     ) -> Result<Option<FrameExit>, RuntimeError> {
         let bytecode = program.bytecode;
-        match op {
-            Op::BindingBoundary { event, cleanup } => {
+        let reg_code = program.reg_code;
+        match inst.op {
+            RegOp::BindingBoundary => {
+                let cleanup = (inst.flags & 1) != 0;
+                let event = ((inst.flags & 2) != 0).then_some(inst.imm as usize);
                 return self.run_binding_boundary(
                     program,
-                    *event,
-                    *cleanup,
+                    event,
+                    cleanup,
                     self.current.authoritative_slots,
                 );
             }
-            Op::LoadConst(index) => {
-                let Some(value) = bytecode.constants.get(*index) else {
+            RegOp::LoadConst => {
+                let Some(value) = bytecode.constants.get(inst.imm as usize) else {
                     return Err(RuntimeError {
                         thrown: None,
                         message: "bytecode constant index out of bounds".to_owned(),
                     });
                 };
-                let value = value.clone();
-                self.stack.push(value);
+                self.write_reg(inst.a, value.clone());
             }
-            Op::LoadLocalOrUndefined(slot) => {
-                let value = self.load_local_or_undefined(*slot)?;
-                self.stack.push(value);
+            RegOp::LoadLocalOrUndefined => {
+                let value = self.load_local_or_undefined(inst.b as usize)?;
+                self.write_reg(inst.a, value);
             }
-            op @ (Op::AppendStringLiteralLocal { .. } | Op::AppendStringLiteralGlobal { .. }) => {
-                self.run_string_append_op(op.clone())?
+            RegOp::AppendStringLiteralLocal | RegOp::AppendStringLiteralGlobal => {
+                self.run_string_append_op(inst, reg_code)?;
             }
-            Op::Pop => {
-                if self.current.stack.pop().is_none() {
-                    return Err(stack_underflow());
-                }
+            RegOp::ClearReg => {
+                self.write_reg(inst.a, Value::Undefined);
             }
-            Op::Dup => {
-                let stack = &mut *self.current.stack;
-                let Some(value) = stack.last() else {
-                    return Err(stack_underflow());
-                };
-                let value = crate::bytecode::vm_bindings::clone_local_value(value);
-                stack.push(value);
+            RegOp::Dup => {
+                let value = crate::bytecode::vm_bindings::clone_local_value(self.peek_reg(inst.b));
+                self.write_reg(inst.a, value);
             }
-            Op::NewArray { elements } => self.new_array(elements)?,
-            Op::NewObjectLiteral => self.new_object_literal(),
-            Op::NewObjectDataLiteral { shape } => self.new_object_data_literal(shape.clone())?,
-            Op::LoadVirtualNumber { value, skip } => {
-                self.stack.push(Value::Number(*value));
-                self.ip += *skip;
+            RegOp::NewArray => {
+                let elements = &reg_code.arrays[inst.imm as usize];
+                self.new_array(inst.a, inst.b as usize, elements)?;
             }
-            op @ (Op::InitVirtualObject { .. }
-            | Op::InitVirtualConstants { .. }
-            | Op::LoadVirtualValue { .. }
-            | Op::StoreVirtualValue { .. }
-            | Op::LoadVirtualLength { .. }
-            | Op::GuardVirtualObject
-            | Op::LoadVirtualBinary { .. }
-            | Op::BinaryAssignLocals { .. }
-            | Op::IncrementLocal { .. }
-            | Op::CopyLocal { .. }
-            | Op::CompareLocalsJumpFalse { .. }
-            | Op::InitVirtualFunction { .. }
-            | Op::CallVirtualFunction { .. }) => self.run_virtual_object_op(program, op)?,
-            Op::DefineObjectProperty(meta) => self.define_object_property(*meta)?,
-            Op::EnumerateKeys { cache } => self.enumerate_keys(cache)?,
-            Op::ForInKeyIsEnumerable => self.for_in_key_is_enumerable()?,
-            Op::Typeof => {
-                let value = self.pop()?;
-                self.stack.push(Value::String(typeof_value(value)));
+            RegOp::NewObjectLiteral => self.new_object_literal(inst.a),
+            RegOp::NewObjectDataLiteral => {
+                let shape = reg_code.object_shapes[inst.imm as usize].clone();
+                self.new_object_data_literal(inst.a, inst.b as usize, shape)?;
             }
-            Op::FreshIterationScope(slots) => self.fresh_iteration_scope(slots),
-            Op::JumpIfFalse(target) => {
-                if !is_truthy(self.stack.last().ok_or_else(stack_underflow)?) {
-                    if *target < self.ip {
-                        self.runtime.stack_policy.poll_interrupt()?;
-                    }
-                    self.ip = *target;
-                }
+            RegOp::DefineObjectProperty => {
+                self.define_object_property(
+                    inst.a,
+                    inst.b,
+                    inst.c,
+                    decode_object_property_meta(inst.flags),
+                )?;
             }
-            Op::JumpIfTrue(target) => {
-                if is_truthy(self.stack.last().ok_or_else(stack_underflow)?) {
-                    if *target < self.ip {
-                        self.runtime.stack_policy.poll_interrupt()?;
-                    }
-                    self.ip = *target;
-                }
+            RegOp::EnumerateKeys => {
+                let cache = &reg_code.enum_caches[inst.imm as usize];
+                self.enumerate_keys(inst.a, inst.b, cache)?;
             }
-            Op::JumpIfNotNullish(target) => {
-                if !matches!(self.stack.last(), Some(Value::Null | Value::Undefined)) {
-                    if *target < self.ip {
-                        self.runtime.stack_policy.poll_interrupt()?;
-                    }
-                    self.ip = *target;
-                }
+            RegOp::ForInKeyIsEnumerable => {
+                self.for_in_key_is_enumerable(inst.a, inst.b, inst.c)?;
             }
-            // Everything a benchmark reaches at most once per closure,
-            // class, `with` block, iterator step or suspension. Listing the
-            // variants keeps this match exhaustive, so a new opcode is a
-            // compile error here rather than a silent arrival on the cold
-            // path; see `rare_ops` for why they are not inline.
-            // Answered by the dispatch loop itself, which calls the matching
-            // `op_*` body directly rather than routing through this match.
-            Op::LoadLocal(_)
-            | Op::StoreLocal(_)
-            | Op::AssignLocal(_)
-            | Op::LoadGlobal(_)
-            | Op::StoreGlobalStrict(_)
-            | Op::StoreGlobalSloppy { .. }
-            | Op::GetPropNamed { .. }
-            | Op::GetPropIndex(_)
-            | Op::GetProp
-            | Op::SetProp { .. }
-            | Op::SetPropIndex { .. }
-            | Op::SetPropNamed { .. }
-            | Op::Call(_)
-            | Op::CallResolved(_)
-            | Op::CallResolvedGuardedMathUnary
-            | Op::New(_)
-            | Op::ToNumeric
-            | Op::Unary(_)
-            | Op::Update(_)
-            | Op::Binary(_)
-            | Op::Jump(_)
-            | Op::Return => {
+            RegOp::Typeof => {
+                let value = self.take_reg(inst.b);
+                self.write_reg(inst.a, Value::String(typeof_value(value)));
+            }
+            RegOp::FreshIterationScope => {
+                let slots = &reg_code.iter_scopes[inst.imm as usize];
+                self.fresh_iteration_scope(slots);
+            }
+            RegOp::LoadLocal
+            | RegOp::StoreLocal
+            | RegOp::AssignLocal
+            | RegOp::LoadGlobal
+            | RegOp::StoreGlobalStrict
+            | RegOp::StoreGlobalSloppy
+            | RegOp::GetPropNamed
+            | RegOp::GetPropIndex
+            | RegOp::GetProp
+            | RegOp::SetProp
+            | RegOp::SetPropIndex
+            | RegOp::SetPropNamed
+            | RegOp::Call
+            | RegOp::CallResolved
+            | RegOp::CallResolvedGuardedMathUnary
+            | RegOp::New
+            | RegOp::ToNumeric
+            | RegOp::Unary
+            | RegOp::Update
+            | RegOp::Binary
+            | RegOp::CompareJumpFalse
+            | RegOp::Jump
+            | RegOp::JumpIfFalse
+            | RegOp::JumpIfTrue
+            | RegOp::JumpIfNotNullish
+            | RegOp::Return => {
                 return Err(RuntimeError {
                     thrown: None,
                     message: "bytecode opcode is dispatched inline, not generally".to_owned(),
                 });
             }
-            op @ (Op::LoadNewTarget
-            | Op::ClearLocal(_)
-            | Op::DefineGlobalVar(_)
-            | Op::StoreLocalOrGlobalSloppy { .. }
-            | Op::TypeofGlobal(_)
-            | Op::EnterWith
-            | Op::ExitWith
-            | Op::LoadIdentWith { .. }
-            | Op::ResolveIdentWith { .. }
-            | Op::LoadResolvedIdentWith { .. }
-            | Op::StoreIdentWith { .. }
-            | Op::StoreResolvedIdentWith { .. }
-            | Op::TypeofIdentWith { .. }
-            | Op::DeleteIdentWith { .. }
-            | Op::NewTemplateObject { .. }
-            | Op::EnterDisposableScope
-            | Op::RegisterDisposable
-            | Op::RegisterAsyncDisposable
-            | Op::DisposeScope
-            | Op::DisposeAsyncStep
-            | Op::DisposeAsyncRejected
-            | Op::SetComputedFunctionName(_)
-            | Op::CopyObjectSpread
-            | Op::GetIterator
-            | Op::GetAsyncIterator
-            | Op::AsyncIteratorComplete { .. }
-            | Op::IteratorStep { .. }
-            | Op::IteratorRest { .. }
-            | Op::ObjectRestExcluding { .. }
-            | Op::RequireObjectCoercible
-            | Op::GetPrivate(_)
-            | Op::SetPrivate(_)
-            | Op::PrivateIn(_)
-            | Op::DeleteProp { .. }
-            | Op::DeleteIdent(_)
-            | Op::RequireCallable
-            | Op::CallDirectEval { .. }
-            | Op::CallSpread
-            | Op::CallDirectEvalSpread { .. }
-            | Op::IteratorClose { .. }
-            | Op::NewSpread
-            | Op::NewFunction { .. }
-            | Op::NewClass { .. }
-            | Op::BeginClass
-            | Op::DefineClassElement { .. }
-            | Op::FinishClass
-            | Op::SuperGet { .. }
-            | Op::SuperReference
-            | Op::SuperGetComputed
-            | Op::SuperSet { .. }
-            | Op::SuperSetComputed { .. }
-            | Op::SuperMethod { .. }
-            | Op::SuperMethodComputed
-            | Op::CallResolvedSpread
-            | Op::SuperCall(_)
-            | Op::SuperCallSpread
-            | Op::ToString
-            | Op::ToPropertyKey
-            | Op::ToPropertyKeyForAccess
-            | Op::AbruptJump(_)
-            | Op::EnterTry { .. }
-            | Op::ExitTry
-            | Op::BeginFinally(_)
-            | Op::EndFinally
-            | Op::Throw
-            | Op::ThrowReferenceError(_)
-            | Op::FunctionPrologueEnd
-            | Op::Yield
-            | Op::Await
-            | Op::YieldDelegate { .. }
-            | Op::ImportCall { .. }
-            | Op::ImportMeta) => {
-                return self.run_rare_op(op);
+            RegOp::LoadNewTarget
+            | RegOp::ClearLocal
+            | RegOp::DefineGlobalVar
+            | RegOp::StoreLocalOrGlobalSloppy
+            | RegOp::TypeofGlobal
+            | RegOp::EnterWith
+            | RegOp::ExitWith
+            | RegOp::LoadIdentWith
+            | RegOp::ResolveIdentWith
+            | RegOp::LoadResolvedIdentWith
+            | RegOp::StoreIdentWith
+            | RegOp::StoreResolvedIdentWith
+            | RegOp::TypeofIdentWith
+            | RegOp::DeleteIdentWith
+            | RegOp::NewTemplateObject
+            | RegOp::EnterDisposableScope
+            | RegOp::RegisterDisposable
+            | RegOp::RegisterAsyncDisposable
+            | RegOp::DisposeScope
+            | RegOp::DisposeAsyncStep
+            | RegOp::DisposeAsyncRejected
+            | RegOp::SetComputedFunctionName
+            | RegOp::CopyObjectSpread
+            | RegOp::GetIterator
+            | RegOp::GetAsyncIterator
+            | RegOp::AsyncIteratorComplete
+            | RegOp::IteratorStep
+            | RegOp::IteratorRest
+            | RegOp::ObjectRestExcluding
+            | RegOp::RequireObjectCoercible
+            | RegOp::GetPrivate
+            | RegOp::SetPrivate
+            | RegOp::PrivateIn
+            | RegOp::DeleteProp
+            | RegOp::DeleteIdent
+            | RegOp::RequireCallable
+            | RegOp::CallDirectEval
+            | RegOp::CallSpread
+            | RegOp::CallDirectEvalSpread
+            | RegOp::IteratorClose
+            | RegOp::NewSpread
+            | RegOp::NewFunction
+            | RegOp::NewClass
+            | RegOp::BeginClass
+            | RegOp::DefineClassElement
+            | RegOp::FinishClass
+            | RegOp::SuperGet
+            | RegOp::SuperReference
+            | RegOp::SuperGetComputed
+            | RegOp::SuperSet
+            | RegOp::SuperSetComputed
+            | RegOp::SuperMethod
+            | RegOp::SuperMethodComputed
+            | RegOp::CallResolvedSpread
+            | RegOp::SuperCall
+            | RegOp::SuperCallSpread
+            | RegOp::ToString
+            | RegOp::ToPropertyKey
+            | RegOp::ToPropertyKeyForAccess
+            | RegOp::AbruptJump
+            | RegOp::EnterTry
+            | RegOp::ExitTry
+            | RegOp::BeginFinally
+            | RegOp::EndFinally
+            | RegOp::Throw
+            | RegOp::ThrowReferenceError
+            | RegOp::FunctionPrologueEnd
+            | RegOp::Yield
+            | RegOp::Await
+            | RegOp::YieldDelegate
+            | RegOp::ImportCall
+            | RegOp::ImportMeta => {
+                return self.run_rare_op(inst, reg_code);
+            }
+            RegOp::Unreachable => {
+                return Err(RuntimeError {
+                    thrown: None,
+                    message: "executed unreachable bytecode instruction".to_owned(),
+                });
             }
         }
         Ok(None)
     }
 
-    // One out-of-line body per opcode the dispatch loop dispatches directly.
-    // Inlining these is what made the dispatch function 25,020 instructions
-    // long and cost every opcode a spilled program counter; calling them costs
-    // one branch on top of work that already runs into the tens of
-    // nanoseconds. `self.ip` is authoritative across each call.
-
-    /// A local the dispatch loop could not read from an authoritative slot.
     #[inline(never)]
-    pub(super) fn op_load_local(&mut self, slot: usize) -> Result<(), RuntimeError> {
+    pub(super) fn op_load_local(&mut self, dst: u16, slot: usize) -> Result<(), RuntimeError> {
         let result = if self.direct_eval_with_stack && self.bytecode.local_is_from_env(slot) {
             let name = self.bytecode.locals[slot].name.clone();
             self.load_ident_with(&name, Some(slot), self.bytecode.is_strict())
@@ -262,24 +207,22 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             self.load_local(slot)
         };
         if let Some(value) = self.handle_runtime_result(result)? {
-            self.stack.push(value);
+            self.write_reg(dst, value);
         }
         Ok(())
     }
 
-    /// A local the dispatch loop could not write to an authoritative slot.
     #[inline(never)]
-    pub(super) fn op_store_local(&mut self, slot: usize) -> Result<(), RuntimeError> {
-        let value = self.pop()?;
+    pub(super) fn op_store_local(&mut self, slot: usize, src: u16) -> Result<(), RuntimeError> {
+        let value = self.take_reg(src);
         let result = self.store_local(slot, value);
         self.handle_runtime_result(result)?;
         Ok(())
     }
 
-    /// An assignment the dispatch loop could not make to an initialized slot.
     #[inline(never)]
-    pub(super) fn op_assign_local(&mut self, slot: usize) -> Result<(), RuntimeError> {
-        let value = self.pop()?;
+    pub(super) fn op_assign_local(&mut self, slot: usize, src: u16) -> Result<(), RuntimeError> {
+        let value = self.take_reg(src);
         let result = if self.direct_eval_with_stack && self.bytecode.local_is_from_env(slot) {
             let name = self.bytecode.locals[slot].name.clone();
             self.store_ident_with(&name, Some(slot), self.bytecode.is_strict(), value)
@@ -290,24 +233,26 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         Ok(())
     }
 
-    /// Reads a free name that resolved to the global environment.
     #[inline(never)]
-    pub(super) fn op_load_global(&mut self, name: &str) -> Result<(), RuntimeError> {
+    pub(super) fn op_load_global(&mut self, dst: u16, name: &str) -> Result<(), RuntimeError> {
         let result = if self.direct_eval_with_stack {
             self.load_ident_with(name, None, self.bytecode.is_strict())
         } else {
             self.load_global(name)
         };
         if let Some(value) = self.handle_runtime_result(result)? {
-            self.stack.push(value);
+            self.write_reg(dst, value);
         }
         Ok(())
     }
 
-    /// Writes a free name in strict code, where an unresolvable name throws.
     #[inline(never)]
-    pub(super) fn op_store_global_strict(&mut self, name: &str) -> Result<(), RuntimeError> {
-        let value = self.pop()?;
+    pub(super) fn op_store_global_strict(
+        &mut self,
+        src: u16,
+        name: &str,
+    ) -> Result<(), RuntimeError> {
+        let value = self.take_reg(src);
         let result = if self.direct_eval_with_stack {
             self.store_ident_with(name, None, true, value)
         } else {
@@ -317,14 +262,14 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         Ok(())
     }
 
-    /// Writes a free name in sloppy code, creating the global when absent.
     #[inline(never)]
     pub(super) fn op_store_global_sloppy(
         &mut self,
         slot: usize,
+        src: u16,
         name: &str,
     ) -> Result<(), RuntimeError> {
-        let value = self.pop()?;
+        let value = self.take_reg(src);
         let result = if self.direct_eval_with_stack {
             self.store_ident_with(name, None, false, value)
         } else {
@@ -334,147 +279,180 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         Ok(())
     }
 
-    /// `obj.key`, through the site's inline cache. The key is the operand's
-    /// atom in this frame's domain, linked once per body and domain.
     #[inline(never)]
     pub(super) fn op_get_prop_named(
         &mut self,
         code: &Bytecode,
+        dst: u16,
+        obj_reg: u16,
         name: PropertyNameId,
         cache: &NamedPropertyCache,
     ) -> Result<(), RuntimeError> {
-        crate::diagnostics::count!(named_property_reads);
         let result = code
             .linked_property_name(self.current.realm.atoms(), name)
-            .and_then(|atom| self.get_named_prop(&atom, cache));
+            .and_then(|atom| self.get_named_prop(dst, obj_reg, &atom, cache));
         self.handle_runtime_result(result)?;
         Ok(())
     }
 
-    /// `obj[0]`, with the constant index fused into the opcode.
     #[inline(never)]
-    pub(super) fn op_get_prop_index(&mut self, index: usize) -> Result<(), RuntimeError> {
-        crate::diagnostics::count!(computed_property_reads);
-        let result = self.get_index_prop(index);
+    pub(super) fn op_get_prop_index(
+        &mut self,
+        dst: u16,
+        obj_reg: u16,
+        local_slot_reg: u16,
+        index: usize,
+    ) -> Result<(), RuntimeError> {
+        let result = self.get_index_prop(dst, obj_reg, local_slot_reg, index);
         self.handle_runtime_result(result)?;
         Ok(())
     }
 
-    /// `obj[key]` with a computed key.
     #[inline(never)]
-    pub(super) fn op_get_prop(&mut self) -> Result<(), RuntimeError> {
-        crate::diagnostics::count!(computed_property_reads);
-        let result = self.get_prop();
+    pub(super) fn op_get_prop(
+        &mut self,
+        dst: u16,
+        obj_reg: u16,
+        key_reg: u16,
+    ) -> Result<(), RuntimeError> {
+        let result = self.get_prop(dst, obj_reg, key_reg);
         self.handle_runtime_result(result)?;
         Ok(())
     }
 
-    /// `obj[key] = value` with a computed key.
     #[inline(never)]
-    pub(super) fn op_set_prop(&mut self, is_strict: bool) -> Result<(), RuntimeError> {
-        crate::diagnostics::count!(computed_property_writes);
-        let result = self.set_prop(is_strict);
+    pub(super) fn op_set_prop(
+        &mut self,
+        dst: u16,
+        obj_reg: u16,
+        key_reg: u16,
+        val_reg: u16,
+        is_strict: bool,
+    ) -> Result<(), RuntimeError> {
+        let result = self.set_prop(dst, obj_reg, key_reg, val_reg, is_strict);
         self.handle_runtime_result(result)?;
         Ok(())
     }
 
-    /// `obj[0] = value`, with the constant index fused into the opcode.
     #[inline(never)]
     pub(super) fn op_set_prop_index(
         &mut self,
+        dst: u16,
+        obj_reg: u16,
+        val_reg: u16,
         index: usize,
         is_strict: bool,
     ) -> Result<(), RuntimeError> {
-        crate::diagnostics::count!(computed_property_writes);
-        let result = self.set_index_prop(index, is_strict);
+        let result = self.set_index_prop(dst, obj_reg, val_reg, index, is_strict);
         self.handle_runtime_result(result)?;
         Ok(())
     }
 
-    /// `obj.key = value`, through the site's inline cache, keyed like
-    /// [`Self::op_get_prop_named`].
+    #[allow(clippy::too_many_arguments)]
     #[inline(never)]
     pub(super) fn op_set_prop_named(
         &mut self,
         code: &Bytecode,
+        dst: u16,
+        obj_reg: u16,
+        val_reg: u16,
         name: PropertyNameId,
         cache: Option<&NamedPropertyCache>,
         is_strict: bool,
     ) -> Result<(), RuntimeError> {
-        crate::diagnostics::count!(named_property_writes);
+        let value = self.take_reg(val_reg);
+        let object = self.take_reg(obj_reg);
         let result = code
             .linked_property_name(self.current.realm.atoms(), name)
-            .and_then(|atom| self.set_named_prop(&atom, cache, is_strict));
-        self.handle_runtime_result(result)?;
-        Ok(())
-    }
-
-    /// Coerces a non-number operand; the dispatch loop answers numbers.
-    #[inline(never)]
-    pub(super) fn op_to_numeric(&mut self) -> Result<(), RuntimeError> {
-        let result = self.eval_to_numeric();
-        if let Some(value) = self.handle_runtime_result(result)? {
-            self.stack.push(value);
+            .and_then(|atom| self.set_named_prop(object, value, &atom, cache, is_strict));
+        if let Some(written) = self.handle_runtime_result(result)? {
+            self.write_reg(dst, written);
         }
         Ok(())
     }
 
-    /// A unary operator on any operand.
     #[inline(never)]
-    pub(super) fn op_unary(&mut self, op: UnaryOp) -> Result<(), RuntimeError> {
-        let result = self.eval_unary(op);
+    pub(super) fn op_to_numeric(&mut self, dst: u16, src: u16) -> Result<(), RuntimeError> {
+        let value = self.take_reg(src);
+        let result = self.eval_to_numeric_value(value);
         if let Some(value) = self.handle_runtime_result(result)? {
-            self.stack.push(value);
+            self.write_reg(dst, value);
         }
         Ok(())
     }
 
-    /// `++`/`--` on a non-number operand.
     #[inline(never)]
-    pub(super) fn op_update(&mut self, op: UpdateOp) -> Result<(), RuntimeError> {
-        let result = self.eval_update(op);
+    pub(super) fn op_unary(&mut self, dst: u16, src: u16, op: UnaryOp) -> Result<(), RuntimeError> {
+        let value = self.take_reg(src);
+        let result = self.eval_unary_value(op, value);
         if let Some(value) = self.handle_runtime_result(result)? {
-            self.stack.push(value);
+            self.write_reg(dst, value);
         }
         Ok(())
     }
 
-    /// A binary operator the number-number form in the dispatch loop declined.
     #[inline(never)]
-    pub(super) fn op_binary(&mut self, op: BinaryOp) -> Result<(), RuntimeError> {
-        let result = self.eval_binary(op);
-        if let Some(value) = self.handle_runtime_result(result)? {
-            self.stack.push(value);
-        }
-        Ok(())
-    }
-
-    /// A backward edge, which is where the loop accelerators are consulted.
-    /// A frame continuing a wide activation may stop here instead, to hand
-    /// a loop no accelerator claims back to the tier.
-    #[inline(never)]
-    pub(super) fn op_jump(
+    pub(super) fn op_update(
         &mut self,
-        program: &FrameProgramView<'_>,
-        target: usize,
-    ) -> Result<Option<FrameExit>, RuntimeError> {
-        self.runtime.stack_policy.poll_interrupt()?;
-        let backedge = self.ip - 1;
-        if self.jump_with_loop_plans(program.loop_plans(), target, backedge)
-            || self
-                .current
-                .cold()
-                .is_none_or(|cold| cold.wide_handback.is_none())
-        {
-            return Ok(None);
+        dst: u16,
+        src: u16,
+        op: UpdateOp,
+    ) -> Result<(), RuntimeError> {
+        let value = self.take_reg(src);
+        let result = self.eval_update_value(op, value);
+        if let Some(value) = self.handle_runtime_result(result)? {
+            self.write_reg(dst, value);
         }
-        Ok(self.hand_back_to_wide(backedge))
+        Ok(())
     }
 
-    /// Pops the return value and lets any `finally` claim it first.
     #[inline(never)]
-    pub(super) fn op_return(&mut self) -> Result<Option<Value>, RuntimeError> {
-        let value = self.stack.pop().unwrap_or(Value::Undefined);
+    pub(super) fn op_binary(
+        &mut self,
+        dst: u16,
+        left_reg: u16,
+        right_reg: u16,
+        op: BinaryOp,
+    ) -> Result<(), RuntimeError> {
+        let right = self.take_reg(right_reg);
+        let left = self.take_reg(left_reg);
+        let result = self.eval_binary_values(left, op, right);
+        if let Some(value) = self.handle_runtime_result(result)? {
+            self.write_reg(dst, value);
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    pub(super) fn op_compare_jump_false(
+        &mut self,
+        dst: u16,
+        left_reg: u16,
+        right_reg: u16,
+        op: BinaryOp,
+        target: usize,
+    ) -> Result<(), RuntimeError> {
+        let right = self.take_reg(right_reg);
+        let left = self.take_reg(left_reg);
+        let result = self.eval_binary_values(left, op, right);
+        let Some(value) = self.handle_runtime_result(result)? else {
+            return Ok(());
+        };
+        let cond = is_truthy(&value);
+        self.write_reg(dst, value);
+        if !cond {
+            if target < self.ip {
+                crate::diagnostics::count!(loop_backedges);
+                self.runtime.stack_policy.poll_interrupt()?;
+            }
+            self.ip = target;
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    pub(super) fn op_return(&mut self, reg: u16) -> Result<Option<Value>, RuntimeError> {
+        let value = self.take_reg(reg);
         self.return_value(value)
     }
 }

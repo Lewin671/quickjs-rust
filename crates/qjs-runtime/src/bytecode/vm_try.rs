@@ -25,7 +25,7 @@ pub(super) struct TryFrame {
     catch_scope: Option<CatchScope>,
     cleanup_slots: Vec<usize>,
     catch_scope_active: bool,
-    stack_depth: usize,
+    base_reg: u16,
     /// Depth of the with-object stack when this try region was entered, so an
     /// exception unwinds any `with` scopes opened inside the protected region.
     with_depth: usize,
@@ -48,6 +48,7 @@ pub(super) struct FinallyFrame {
 impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
     pub(super) fn enter_try(
         &mut self,
+        base_reg: u16,
         catch: Option<usize>,
         finally: Option<usize>,
         end: usize,
@@ -56,7 +57,6 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
     ) {
         debug_assert!(end != usize::MAX, "unpatched protected region");
         let start = self.ip;
-        let stack_depth = self.stack.len();
         let cold = self.cold_mut();
         let with_depth = cold.with_stack.len();
         let class_depth = cold.class_regions.len();
@@ -67,7 +67,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             catch_scope,
             cleanup_slots,
             catch_scope_active: false,
-            stack_depth,
+            base_reg,
             with_depth,
             class_depth,
         });
@@ -75,17 +75,6 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
 
     pub(super) fn exit_try(&mut self) -> Result<(), RuntimeError> {
         if let Some(frame) = self.cold_mut().try_stack.pop() {
-            // Statements leave nothing on the operand stack, so a region
-            // exits at the depth it was entered with. The one exception is a
-            // handler that leaves its region to rethrow: for-of's iterator
-            // close keeps the caught value to throw after `ExitTry`.
-            debug_assert!(
-                self.stack.len() == frame.stack_depth
-                    || (frame.catch_scope_active && self.stack.len() == frame.stack_depth + 1),
-                "protected region exits at operand-stack depth {} (entered at {})",
-                self.stack.len(),
-                frame.stack_depth
-            );
             self.cleanup_catch_scope(frame.catch_scope_active, frame.catch_scope)?;
         }
         Ok(())
@@ -106,7 +95,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         // Fresh abrupt state is staged separately from active finalizers;
         // only routing outside a finalizer discards its saved completion.
         if !self.try_stack_is_empty() {
-            let (stack_depth, with_depth, class_depth, catch, cleanup_slots) = {
+            let (base_reg, with_depth, class_depth, catch, cleanup_slots) = {
                 let frame = self
                     .cold_mut()
                     .try_stack
@@ -118,14 +107,14 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                 }
                 let cleanup_slots = catch.is_some().then(|| frame.cleanup_slots.clone());
                 (
-                    frame.stack_depth,
+                    frame.base_reg,
                     frame.with_depth,
                     frame.class_depth,
                     catch,
                     cleanup_slots,
                 )
             };
-            self.stack.truncate(stack_depth);
+            self.clear_regs_from(base_reg as usize);
             self.restore_class_depth(class_depth);
             if let Some(catch) = catch {
                 self.cold_mut().with_stack.truncate(with_depth);
@@ -134,7 +123,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                         .as_deref()
                         .expect("catch frames must retain their cleanup slots"),
                 )?;
-                self.stack.push(value);
+                self.write_reg(base_reg, value);
                 self.unwind_finalizers(catch);
                 self.ip = catch;
                 return Ok(());
@@ -142,7 +131,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         }
 
         if let Some(frame) = self.cold_mut().try_stack.pop() {
-            self.stack.truncate(frame.stack_depth);
+            self.clear_regs_from(frame.base_reg as usize);
             self.cold_mut().with_stack.truncate(frame.with_depth);
             self.restore_class_depth(frame.class_depth);
             self.cleanup_slots(&frame.cleanup_slots)?;
@@ -156,6 +145,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             }
             return Ok(());
         }
+        self.clear_temp_regs();
         self.discard_finalizers();
         Err(RuntimeError {
             thrown: Some(Box::new(value.clone())),
@@ -169,7 +159,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             .as_deref_mut()
             .and_then(|cold| cold.try_stack.pop())
         {
-            self.stack.truncate(frame.stack_depth);
+            self.clear_regs_from(frame.base_reg as usize);
             self.cold_mut().with_stack.truncate(frame.with_depth);
             self.restore_class_depth(frame.class_depth);
             self.cleanup_slots(&frame.cleanup_slots)?;
@@ -181,6 +171,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                 return Ok(None);
             }
         }
+        self.clear_temp_regs();
         self.discard_finalizers();
         Ok(Some(value))
     }
@@ -198,14 +189,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                 break;
             }
             let frame = self.cold_mut().try_stack.pop().expect("exited region");
-            // A jump (break/continue) leaves from statement level, where the
-            // operand stack is back at each enclosing region's entry depth;
-            // unlike a throw or return it has no stack to truncate.
-            debug_assert_eq!(
-                self.stack.len(),
-                frame.stack_depth,
-                "abrupt jump leaves a protected region at a different operand-stack depth"
-            );
+            self.clear_regs_from(frame.base_reg as usize);
             self.cold_mut().with_stack.truncate(frame.with_depth);
             self.restore_class_depth(frame.class_depth);
             self.cleanup_slots(&frame.cleanup_slots)?;

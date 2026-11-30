@@ -144,7 +144,7 @@ fn dropping_unresumed_owner_releases_its_private_values() {
     let (_runtime, mut owner, _code) = prepared();
     let object = ObjectRef::new(Default::default(), owner.frame.env.realm().atoms());
     let weak = object.downgrade();
-    owner.frame.stack.push(Value::Object(object));
+    owner.frame.write_reg(0, Value::Object(object));
     assert!(weak.upgrade().is_some());
     drop(owner);
     assert!(weak.upgrade().is_none());
@@ -161,7 +161,7 @@ fn abrupt_completion_before_start_drops_the_prepared_frame() {
         let generator = ObjectRef::new(Default::default(), owner.frame.env.realm().atoms());
         let object = ObjectRef::new(Default::default(), owner.frame.env.realm().atoms());
         let weak = object.downgrade();
-        owner.frame.stack.push(Value::Object(object));
+        owner.frame.write_reg(0, Value::Object(object));
         *generator.generator_state().borrow_mut() = Some(GeneratorState::SuspendedStart(owner));
         let throwing = matches!(resume, Resume::Throw(_));
         let result = resume_generator(
@@ -191,16 +191,14 @@ fn segment_resume_clears_declines_without_losing_semantic_state() {
         None,
     )
     .into_suspendable();
-    vm.declined_typed_loop_programs = u128::MAX;
-    vm.cold_mut().wide_handback = Some(Some(10));
+    vm.current.slow_flags = crate::bytecode::vm::SLOW_SCOPES;
     vm.cold_mut().pending_abrupt = Some(super::super::vm_try::PendingAbrupt::Return(
         Value::Number(42.0),
     ));
     vm.begin_finally(100);
     let address = &*vm.current as *const _ as usize;
     vm.reset_segment();
-    assert_eq!(vm.declined_typed_loop_programs, 0);
-    assert!(vm.cold().unwrap().wide_handback.is_none());
+    assert_eq!(vm.current.slow_flags, 0);
     assert_eq!(
         vm.cold().unwrap().finally_stack.last().unwrap().completion,
         Some(super::super::vm_try::PendingAbrupt::Return(Value::Number(

@@ -138,18 +138,11 @@ impl Compiler {
 #[cfg(test)]
 mod tests {
     use super::super::{compiler::compile_script, ir::Bytecode};
-    use super::*;
 
     fn function(source: &str) -> std::rc::Rc<Bytecode> {
         let script = qjs_parser::parse_script(source).unwrap();
         let top = compile_script(&script).unwrap();
-        top.code
-            .iter()
-            .find_map(|op| match op {
-                Op::NewFunction { bytecode, .. } => Some(bytecode.clone()),
-                _ => None,
-            })
-            .unwrap()
+        top.reg_code.functions[0].bytecode.clone()
     }
 
     #[test]

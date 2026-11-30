@@ -1,5 +1,5 @@
 //! Prove admission exclusions and shared-cell behavior, not just opcode shape.
-use super::{compiler, ir::Op};
+use super::compiler;
 use crate::{Value, eval};
 
 fn closure(source: &str) -> crate::Function {
@@ -36,24 +36,8 @@ fn initialized_mutable_requires_static_provenance_at_link() {
     let ast =
         qjs_parser::parse_script("function make(){var x=0;return function(){x=1}}").expect("parse");
     let script = compiler::compile_script(&ast).expect("compile");
-    let Op::NewFunction { bytecode: make, .. } = script
-        .code
-        .iter()
-        .find(|op| matches!(op, Op::NewFunction { .. }))
-        .unwrap()
-    else {
-        unreachable!()
-    };
-    let Op::NewFunction {
-        bytecode: inner, ..
-    } = make
-        .code
-        .iter()
-        .find(|op| matches!(op, Op::NewFunction { .. }))
-        .unwrap()
-    else {
-        unreachable!()
-    };
+    let make = &script.reg_code.functions[0].bytecode;
+    let inner = &make.reg_code.functions[0].bytecode;
     // Same name and initialized value cannot bless a dynamically created cell.
     let cell = crate::binding::BindingCell::with_metadata(
         crate::binding::BindingMetaRef::dynamic("x".into(), true, false),

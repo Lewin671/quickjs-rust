@@ -62,8 +62,8 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                         }
                         // A released private slot has no observer. Escaped
                         // cells and leases retain their own storage untouched.
-                        self.locals[slot] = Some(crate::Value::Number(f64::NAN));
-                        self.locals[slot] = None;
+                        self.set_local(slot, crate::Value::Number(f64::NAN));
+                        self.clear_local_slot(slot);
                         if let Some(route) = self.local_upvalues.get_mut(slot) {
                             *route = None;
                         }
@@ -110,7 +110,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                 if owner.locals[slot].from_env || owner.locals[slot].compiler_temporary {
                     continue;
                 }
-                self.locals[slot] = None;
+                self.clear_local_slot(slot);
                 if let Some(route) = self.local_upvalues.get_mut(slot) {
                     *route = None;
                 }
@@ -119,6 +119,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                 }
             }
         }
+        self.recompute_fast_local_masks();
         self.binding_scope = Some(next);
         self.slow_flags |= super::vm::SLOW_SCOPES;
         if self.authoritative_slots != authority_before {

@@ -33,7 +33,7 @@
 //! is handled separately by the direct-eval/`with` deopt bindings
 //! (`function/env.rs`).
 
-use super::ir::{Bytecode, Local, Op};
+use super::ir::{Local, Op};
 
 /// Where a nested function reads one captured binding from, resolved against the
 /// enclosing frame at closure-creation time.
@@ -66,9 +66,8 @@ pub(super) struct UpvaluePlan {
 /// Classifies the upvalue plan for a compiled frame. Pure; depends only on the
 /// frame's `locals` flags and its nested functions' `lexical_captures`.
 #[allow(dead_code)] // Partly test-only; see module docs.
-pub(super) fn resolve_upvalues(bytecode: &Bytecode) -> UpvaluePlan {
-    let children: Vec<&[(String, usize)]> = bytecode
-        .code
+pub(super) fn resolve_upvalues(locals: &[Local], code: &[Op]) -> UpvaluePlan {
+    let children: Vec<&[(String, usize)]> = code
         .iter()
         .filter_map(|op| match op {
             Op::NewFunction {
@@ -77,7 +76,7 @@ pub(super) fn resolve_upvalues(bytecode: &Bytecode) -> UpvaluePlan {
             _ => None,
         })
         .collect();
-    resolve_from_parts(&bytecode.locals, &children)
+    resolve_from_parts(locals, &children)
 }
 
 /// Core classification, factored out of [`resolve_upvalues`] so it can be tested

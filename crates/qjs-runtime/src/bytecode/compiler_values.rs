@@ -815,13 +815,13 @@ fn is_guarded_math_unary_call(callee: &Expr, arguments: &[CallArgument]) -> bool
 mod tests {
     use super::super::{
         compiler,
-        ir::{Op, decode_index_receiver},
         vm_call::{guarded_math_unary_hits, reset_guarded_math_unary_hits},
     };
     use crate::{Value, eval};
 
     #[test]
     fn direct_unary_math_calls_use_guarded_opcode() {
+        use super::super::reg_code::RegOp;
         let script = qjs_parser::parse_script(
             "Math.abs(-1); Math.sqrt(4); Math.abs(); Math.abs(1, 2); Math['abs'](1); other.abs(1); Math.pow(2, 3); Math.abs(...[1]);",
         )
@@ -830,13 +830,14 @@ mod tests {
 
         assert_eq!(
             bytecode
-                .code
+                .reg_code
+                .insts
                 .iter()
-                .filter(|op| matches!(op, Op::CallResolvedGuardedMathUnary))
+                .filter(|inst| inst.op == RegOp::CallResolvedGuardedMathUnary)
                 .count(),
             2,
             "{:?}",
-            bytecode.code
+            bytecode.reg_code.insts
         );
     }
 
@@ -867,6 +868,7 @@ mod tests {
 
     #[test]
     fn static_member_reads_use_named_property_op() {
+        use super::super::reg_code::RegOp;
         let script = qjs_parser::parse_script(
             "let object = { value: 1 }; let key = 'value'; object.value; ({ value: 2 }).value; object[key];",
         )
@@ -875,29 +877,32 @@ mod tests {
 
         assert_eq!(
             bytecode
-                .code
+                .reg_code
+                .named_get_sites
                 .iter()
-                .filter(|op| {
-                    matches!(op, Op::GetPropNamed { key, cache, .. } if key.as_ref() == "value" && cache.local_slot().is_some())
+                .filter(|site| {
+                    site.key.as_ref() == "value" && site.cache.local_slot().is_some()
                 })
                 .count(),
             1
         );
         assert_eq!(
             bytecode
-                .code
+                .reg_code
+                .named_get_sites
                 .iter()
-                .filter(|op| {
-                    matches!(op, Op::GetPropNamed { key, cache, .. } if key.as_ref() == "value" && cache.local_slot().is_none())
+                .filter(|site| {
+                    site.key.as_ref() == "value" && site.cache.local_slot().is_none()
                 })
                 .count(),
             1
         );
         assert_eq!(
             bytecode
-                .code
+                .reg_code
+                .insts
                 .iter()
-                .filter(|op| matches!(op, Op::GetProp))
+                .filter(|inst| inst.op == RegOp::GetProp)
                 .count(),
             1
         );
@@ -905,6 +910,7 @@ mod tests {
 
     #[test]
     fn numeric_literal_member_reads_use_index_property_op() {
+        use super::super::reg_code::{NO_REG, RegOp};
         let script = qjs_parser::parse_script(
             "let value = [1]; value[0]; value[0x1]; value[1.5]; value[-0]; value[key];",
         )
@@ -913,29 +919,30 @@ mod tests {
 
         assert_eq!(
             bytecode
-                .code
+                .reg_code
+                .insts
                 .iter()
-                .filter(|op| matches!(op, Op::GetPropIndex(encoded) if decode_index_receiver(*encoded).0 <= 1))
+                .filter(|inst| inst.op == RegOp::GetPropIndex && inst.imm <= 1)
                 .count(),
             2
         );
         if usize::BITS > u32::BITS {
             assert_eq!(
                 bytecode
-                .code
-                .iter()
-                .filter(|op| {
-                    matches!(op, Op::GetPropIndex(encoded) if decode_index_receiver(*encoded).1.is_some())
-                })
-                .count(),
+                    .reg_code
+                    .insts
+                    .iter()
+                    .filter(|inst| inst.op == RegOp::GetPropIndex && inst.c != NO_REG)
+                    .count(),
                 2
             );
         }
         assert_eq!(
             bytecode
-                .code
+                .reg_code
+                .insts
                 .iter()
-                .filter(|op| matches!(op, Op::GetProp))
+                .filter(|inst| inst.op == RegOp::GetProp)
                 .count(),
             3
         );
@@ -943,6 +950,7 @@ mod tests {
 
     #[test]
     fn static_data_object_literals_use_bulk_allocation_op() {
+        use super::super::reg_code::RegOp;
         let script = qjs_parser::parse_script(
             "({ a: side(1), b: 2, a: 3 }); ({ [key]: 1 }); ({ __proto__: value }); ({ get x() {} }); ({ ...source });",
         )
@@ -951,19 +959,19 @@ mod tests {
 
         assert_eq!(
             bytecode
-                .code
+                .reg_code
+                .object_shapes
                 .iter()
-                .filter(|op| {
-                    matches!(op, Op::NewObjectDataLiteral { shape } if shape.input_len() == 3)
-                })
+                .filter(|shape| shape.input_len() == 3)
                 .count(),
             1
         );
         assert_eq!(
             bytecode
-                .code
+                .reg_code
+                .insts
                 .iter()
-                .filter(|op| matches!(op, Op::NewObjectLiteral))
+                .filter(|inst| inst.op == RegOp::NewObjectLiteral)
                 .count(),
             4
         );

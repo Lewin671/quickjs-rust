@@ -20,13 +20,6 @@ impl Function {
     ) -> Option<ObjectRef> {
         self.linked_instance_receiver(domain, true)
     }
-    /// Wide construction retains its ordinary-object prototype admission.
-    pub(crate) fn wide_instance_receiver(
-        &self,
-        domain: &crate::property::atom::AtomDomain,
-    ) -> Option<ObjectRef> {
-        self.linked_instance_receiver(domain, false)
-    }
     /// Own constructor data only. The caller retains full Get for lazy misses/accessors.
     #[inline(always)]
     pub(crate) fn constructor_prototype_data(&self) -> Option<Value> {

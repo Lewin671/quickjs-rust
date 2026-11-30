@@ -4,46 +4,88 @@
 //! realm/module/dynamic identities. Positional inputs are seeded before cells
 //! are created, so declaring frames and every escaping closure share one cell.
 
-use super::{
-    binding_plan::InitialSlot,
-    ir::Bytecode,
-    vm::{Slot, Vm},
-};
+use super::{binding_plan::InitialSlot, frame_bank::store_slot, ir::Bytecode, vm::Vm};
 use crate::{Value, function::BindingCell};
 
-impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
-    pub(super) fn indexed_receiver(&self) -> Option<&Value> {
-        self.indexed_call
-            .then(|| self.env.initialized_receiver())
-            .flatten()
+#[inline(always)]
+pub(super) fn mark_local_initialized(
+    slot: usize,
+    local_init_mask: &mut u128,
+    local_init_extra: &mut [bool],
+) {
+    if slot < 128 {
+        *local_init_mask |= 1_u128 << slot;
+    } else {
+        local_init_extra[slot - 128] = true;
     }
+}
 
+#[inline(always)]
+pub(super) fn clear_local_initialized(
+    slot: usize,
+    local_init_mask: &mut u128,
+    local_init_extra: &mut [bool],
+) {
+    if slot < 128 {
+        *local_init_mask &= !(1_u128 << slot);
+    } else if let Some(flag) = local_init_extra.get_mut(slot - 128) {
+        *flag = false;
+    }
+}
+
+#[inline(always)]
+pub(super) fn is_slot_initialized(
+    slot: usize,
+    local_init_mask: u128,
+    local_init_extra: &[bool],
+) -> bool {
+    if slot < 128 {
+        (local_init_mask & (1_u128 << slot)) != 0
+    } else {
+        local_init_extra.get(slot - 128).copied().unwrap_or(false)
+    }
+}
+
+impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
     pub(super) fn initial_slots(
         bytecode: &Bytecode,
         env: &crate::context::ActivationContext,
-        pool: &super::frame_pool::GeneralPool,
-    ) -> Vec<Slot> {
-        let mut locals = pool.take_locals(bytecode.locals.len());
+        regs: &mut [Value],
+        local_init_mask: &mut u128,
+        local_init_extra: &mut [bool],
+    ) {
         for (slot, route) in bytecode.binding_plan.initial_slots.iter().enumerate() {
             let name = &bytecode.locals[slot].name;
-            locals[slot] = match route {
-                InitialSlot::Empty => None,
-                InitialSlot::Undefined => Some(Value::Undefined),
-                InitialSlot::Receiver => env.receiver_seed(),
-                InitialSlot::Arguments => None,
-                InitialSlot::ReceiverOrUndefined => {
-                    Some(env.receiver_seed().unwrap_or(Value::Undefined))
+            match route {
+                InitialSlot::Empty | InitialSlot::Arguments => {}
+                InitialSlot::Undefined | InitialSlot::IncomingOrUndefined => {
+                    mark_local_initialized(slot, local_init_mask, local_init_extra);
                 }
-                InitialSlot::IncomingOrUndefined => Some(Value::Undefined),
-                InitialSlot::IncomingOrRealm => env.get_realm(name),
-            };
+                InitialSlot::Receiver => {
+                    if let Some(val) = env.receiver_seed() {
+                        store_slot(&mut regs[slot], val);
+                        mark_local_initialized(slot, local_init_mask, local_init_extra);
+                    }
+                }
+                InitialSlot::ReceiverOrUndefined => {
+                    if let Some(val) = env.receiver_seed() {
+                        store_slot(&mut regs[slot], val);
+                    }
+                    mark_local_initialized(slot, local_init_mask, local_init_extra);
+                }
+                InitialSlot::IncomingOrRealm => {
+                    if let Some(val) = env.get_realm(name) {
+                        store_slot(&mut regs[slot], val);
+                        mark_local_initialized(slot, local_init_mask, local_init_extra);
+                    }
+                }
+            }
         }
-        locals
     }
 
     pub(super) fn initial_local_upvalues(
         bytecode: &Bytecode,
-        _locals: &[Slot],
+        mut slot_value: impl FnMut(usize) -> Option<Value>,
         upvalues: &[BindingCell],
         env: &crate::context::ActivationContext,
     ) -> Vec<Option<BindingCell>> {
@@ -204,7 +246,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                 local_upvalues[slot] = Some(upvalue);
                 continue;
             }
-            let value = _locals.get(slot).and_then(Option::as_ref).cloned();
+            let value = slot_value(slot);
             local_upvalues[slot] = Some(BindingCell::with_metadata(
                 bytecode.binding_meta(slot).expect("entry binding metadata"),
                 value,
@@ -244,10 +286,6 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                 })
                 .fold(0, |mask, slot| mask | slot);
         }
-        // A frame with no cells and an environment that supplies no name answers
-        // the whole mask from the bytecode. Asking the environment about every
-        // local's name, as the general path must, is what made building a frame
-        // scale with its local count.
         if env.indexed_bindings_only() {
             let occupied = local_upvalues
                 .iter()

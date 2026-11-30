@@ -77,18 +77,22 @@ pub(super) fn eval_bytecode_in_agent_context(
 }
 
 impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
-    /// Evaluates `Op::ImportCall`: the options argument is on top of the stack
-    /// (when `has_options`) with the specifier below it. Builds the import
-    /// promise (coercion failures reject it rather than throwing) and pushes it.
-    pub(super) fn import_call(&mut self, has_options: bool) -> Result<(), RuntimeError> {
-        // The second (options/attributes) argument is validated per spec
-        // (EvaluateImportCall): a non-object or a non-string `with` attribute
-        // rejects the import promise. Attributes do not affect resolution here.
-        let options = if has_options { Some(self.pop()?) } else { None };
-        let specifier = self.pop()?;
+    pub(super) fn import_call(
+        &mut self,
+        dst: u16,
+        spec_reg: u16,
+        opt_reg: u16,
+        has_options: bool,
+    ) -> Result<(), RuntimeError> {
+        let options = if has_options {
+            Some(self.take_reg(opt_reg))
+        } else {
+            None
+        };
+        let specifier = self.take_reg(spec_reg);
         let mut env = self.context();
         let promise = crate::promise::dynamic_import(specifier, options, &mut env);
-        self.stack.push(promise);
+        self.write_reg(dst, promise);
         Ok(())
     }
 }

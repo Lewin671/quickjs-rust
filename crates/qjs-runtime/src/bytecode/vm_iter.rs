@@ -14,51 +14,42 @@ use super::vm_result::ResumeMode;
 
 /// The outcome of one pass through the `yield*` delegation op.
 pub(super) enum DelegateStep {
-    /// The outer generator must suspend, yielding the inner result object
-    /// unwrapped. The `Op::YieldDelegate` ip has been rewound so the resume
-    /// re-enters the same op.
     Suspend(Value),
-    /// The delegation produced a return completion (an outer `return(v)` was
-    /// forwarded into an inner iterator with no `return`, or the inner
-    /// `return` reported done): the outer body's enclosing `finally` blocks
-    /// have already run and this value is the body's return value.
     Return(Value),
-    /// Async delegation must await the inner iterator method result before it
-    /// can inspect `done`/`value`.
     Await(Value),
     AwaitReturn(Value),
     AwaitReturnValue(Value),
-    /// The delegation finished normally: the `yield*` expression value is on
-    /// the stack and execution continues past the op.
     Continue,
 }
 
 impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
-    pub(super) fn get_iterator(&mut self) -> Result<(), RuntimeError> {
-        let value = self.pop()?;
+    pub(super) fn get_iterator(&mut self, dst: u16, src: u16) -> Result<(), RuntimeError> {
+        let value = self.take_reg(src);
         let mut env = self.context();
         let result = iterator_for_value(value, &mut env);
         if let Some(iterator) = self.handle_runtime_result(result)? {
-            self.stack.push(iterator);
+            self.write_reg(dst, iterator);
         }
         Ok(())
     }
 
-    pub(super) fn get_async_iterator(&mut self) -> Result<(), RuntimeError> {
-        let value = self.pop()?;
+    pub(super) fn get_async_iterator(&mut self, dst: u16, src: u16) -> Result<(), RuntimeError> {
+        let value = self.take_reg(src);
         let mut env = self.context();
         let result = crate::async_generator::get_async_iterator(value, &mut env);
         if let Some(iterator) = self.handle_runtime_result(result)? {
-            self.stack.push(iterator);
+            self.write_reg(dst, iterator);
         }
         Ok(())
     }
 
-    /// Processes the awaited result of an async iterator `next()` (`for await`):
-    /// the result object is on top of the stack. Validates it is an object,
-    /// records `done`, and replaces it with the `value`.
-    pub(super) fn async_iterator_complete(&mut self, done_slot: usize) -> Result<(), RuntimeError> {
-        let result = self.pop()?;
+    pub(super) fn async_iterator_complete(
+        &mut self,
+        dst: u16,
+        src: u16,
+        done_slot: usize,
+    ) -> Result<(), RuntimeError> {
+        let result = self.take_reg(src);
         self.store_local(done_slot, Value::Boolean(true))?;
         if !is_object_value(&result) {
             let error: Result<(), RuntimeError> = Err(RuntimeError {
@@ -75,30 +66,34 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         };
         self.store_local(done_slot, Value::Boolean(done))?;
         if done {
-            self.stack.push(Value::Undefined);
+            self.write_reg(dst, Value::Undefined);
             return Ok(());
         }
         let mut env = self.context();
         let value = property_value(result, "value", &mut env);
         if let Some(value) = self.handle_runtime_result(value)? {
-            self.stack.push(value);
+            self.write_reg(dst, value);
         }
         Ok(())
     }
 
-    pub(super) fn iterator_step(&mut self, done_slot: usize) -> Result<(), RuntimeError> {
-        let next = self.pop()?;
-        let iterator = self.pop()?;
-        // Pessimistically mark the iterator done: errors raised by the step
-        // itself must not trigger a close on the abrupt path.
+    pub(super) fn iterator_step(
+        &mut self,
+        dst: u16,
+        iter_reg: u16,
+        next_reg: u16,
+        done_slot: usize,
+    ) -> Result<(), RuntimeError> {
+        let next = self.take_reg(next_reg);
+        let iterator = self.take_reg(iter_reg);
         self.store_local(done_slot, Value::Boolean(true))?;
         let result = self.iterator_step_value(&iterator, &next);
         match self.handle_runtime_result(result)? {
             Some(Some(value)) => {
                 self.store_local(done_slot, Value::Boolean(false))?;
-                self.stack.push(value);
+                self.write_reg(dst, value);
             }
-            Some(None) => self.stack.push(Value::Undefined),
+            Some(None) => self.write_reg(dst, Value::Undefined),
             None => {}
         }
         Ok(())
@@ -116,8 +111,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             Vec::new(),
             &mut call_env,
             false,
-        );
-        let result = result?;
+        )?;
         if !is_iterator_result_object(&result) {
             return Err(RuntimeError {
                 thrown: None,
@@ -134,24 +128,32 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         Ok(Some(value?))
     }
 
-    pub(super) fn iterator_rest(&mut self, done_slot: usize) -> Result<(), RuntimeError> {
-        let next = self.pop()?;
-        let iterator = self.pop()?;
+    pub(super) fn iterator_rest(
+        &mut self,
+        dst: u16,
+        iter_reg: u16,
+        next_reg: u16,
+        done_slot: usize,
+    ) -> Result<(), RuntimeError> {
+        let next = self.take_reg(next_reg);
+        let iterator = self.take_reg(iter_reg);
         if matches!(self.load_local(done_slot)?, Value::Boolean(true)) {
-            self.push_array_literal(ArrayRef::new(self.env.realm(), Vec::new()));
+            let array = ArrayRef::new(self.env.realm(), Vec::new());
+            self.write_reg(dst, Value::Array(array));
             return Ok(());
         }
         self.store_local(done_slot, Value::Boolean(true))?;
         let mut env = self.context();
         let result = iterator_rest_values(&iterator, &next, &mut env);
         if let Some(values) = self.handle_runtime_result(result)? {
-            self.push_array_literal(ArrayRef::new(self.env.realm(), values));
+            let array = ArrayRef::new(self.env.realm(), values);
+            self.write_reg(dst, Value::Array(array));
         }
         Ok(())
     }
 
-    pub(super) fn iterator_close(&mut self, swallow: bool) -> Result<(), RuntimeError> {
-        let iterator = self.pop()?;
+    pub(super) fn iterator_close(&mut self, src: u16, swallow: bool) -> Result<(), RuntimeError> {
+        let iterator = self.take_reg(src);
         let mut env = self.context();
         let result = close_iterator(&iterator, &mut env);
         if swallow {
@@ -163,9 +165,11 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
 
     pub(super) fn object_rest_excluding(
         &mut self,
+        dst: u16,
+        src: u16,
         excluded: &[ObjectRestExclusion],
     ) -> Result<(), RuntimeError> {
-        let value = self.pop()?;
+        let value = self.take_reg(src);
         let mut excluded_keys = Vec::with_capacity(excluded.len());
         for exclusion in excluded {
             match exclusion {
@@ -179,8 +183,6 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             }
         }
         let mut env = self.context();
-        // Excluded keys are filtered before `[[GetOwnProperty]]` is observed, so
-        // a Proxy/accessor trap never runs for a destructured-away key.
         let result = object::enumerable_property_entries_excluding(value, &excluded_keys, &mut env);
         let Some(entries) = self.handle_runtime_result(result)? else {
             return Ok(());
@@ -195,39 +197,24 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                 }
             }
         }
-        self.stack.push(Value::Object(rest));
+        self.write_reg(dst, Value::Object(rest));
         Ok(())
     }
 
-    /// Runs one pass of the `yield*` delegation algorithm (ES2023 14.4.14).
-    ///
-    /// On first entry the iterable is on top of the stack: it is resolved to an
-    /// iterator and its `next` method, both stored in the op's slots so they
-    /// survive a suspension. Each subsequent entry is a resume carrying a
-    /// `next`/`return`/`throw` in [`Vm::resume_mode`], which is forwarded to the
-    /// inner iterator. The loop runs until the inner iterator is done (returning
-    /// [`DelegateStep::Continue`] with the result value on the stack), the
-    /// delegation becomes a return completion ([`DelegateStep::Return`]), an
-    /// error is routed into the body's try/finally (returns `Continue` after the
-    /// ip is redirected), async delegation awaits an inner method result, or
-    /// the inner iterator yields again ([`DelegateStep::Suspend`]).
     pub(super) fn yield_delegate(
         &mut self,
+        reg: u16,
         iterator_slot: usize,
         next_slot: usize,
         async_delegate: bool,
     ) -> Result<DelegateStep, RuntimeError> {
-        // Resolve the inner iterator on first entry; on a resume the iterator
-        // and its `next` method are restored from the slots and `resume_mode`
-        // carries the forwarded completion.
         let mode = match self.take_resume_mode() {
             Some(mode) => mode,
             None => {
-                let iterable = self.pop()?;
+                let iterable = self.take_reg(reg);
                 let mut env = self.context();
                 let resolved = resolve_delegate_iterator(iterable, async_delegate, &mut env);
                 let Some((iterator, next)) = self.handle_runtime_result(resolved)? else {
-                    // The GetIterator failure was routed into a try/finally.
                     return Ok(DelegateStep::Continue);
                 };
                 self.store_local(iterator_slot, iterator)?;
@@ -237,11 +224,8 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         };
         let iterator = self.load_local(iterator_slot)?;
 
-        // Each pass forwards one completion to the inner iterator. Throw and
-        // return have their own close/complete handling; `next` validates the
-        // result and either continues, suspends, or routes an error.
         match mode {
-            ResumeMode::Throw(value) => self.delegate_throw(&iterator, value, async_delegate),
+            ResumeMode::Throw(value) => self.delegate_throw(reg, &iterator, value, async_delegate),
             ResumeMode::Return(value) => self.delegate_return(&iterator, value, async_delegate),
             ResumeMode::Next(value) => {
                 let next = self.load_local(next_slot)?;
@@ -252,17 +236,16 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                 match self.classify_inner(outcome, false)? {
                     Some(InnerStep::Suspend(result)) => Ok(self.suspend_delegate(result)),
                     Some(InnerStep::Done(value)) => {
-                        self.stack.push(value);
+                        self.write_reg(reg, value);
                         Ok(DelegateStep::Continue)
                     }
-                    // The call's error was routed into the body's try/finally.
                     None => Ok(DelegateStep::Continue),
                 }
             }
             ResumeMode::Awaited(value) => match self.classify_inner(Ok(value), async_delegate)? {
                 Some(InnerStep::Suspend(result)) => Ok(self.suspend_delegate(result)),
                 Some(InnerStep::Done(value)) => {
-                    self.stack.push(value);
+                    self.write_reg(reg, value);
                     Ok(DelegateStep::Continue)
                 }
                 None => Ok(DelegateStep::Continue),
@@ -301,10 +284,9 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         Ok(DelegateStep::Await(value))
     }
 
-    /// Forwards an outer `throw(v)` into the inner iterator's `throw` method, or
-    /// closes the inner iterator and throws a TypeError when it has none.
     fn delegate_throw(
         &mut self,
+        reg: u16,
         iterator: &Value,
         value: Value,
         async_delegate: bool,
@@ -315,9 +297,6 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             return Ok(DelegateStep::Continue);
         };
         if matches!(method, Value::Undefined | Value::Null) {
-            // No inner `throw`: close the inner iterator first. If `return`
-            // itself completes abruptly, that completion is delivered to the
-            // `yield*` site; otherwise the missing `throw` becomes a TypeError.
             let mut env = self.context();
             let close_result = close_iterator(iterator, &mut env);
             if self.handle_runtime_result(close_result)?.is_none() {
@@ -337,16 +316,13 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         match self.classify_inner(outcome, false)? {
             Some(InnerStep::Suspend(result)) => Ok(self.suspend_delegate(result)),
             Some(InnerStep::Done(value)) => {
-                self.stack.push(value);
+                self.write_reg(reg, value);
                 Ok(DelegateStep::Continue)
             }
             None => Ok(DelegateStep::Continue),
         }
     }
 
-    /// Forwards an outer `return(v)` into the inner iterator's `return` method,
-    /// or completes the outer generator with a return completion when it has
-    /// none (running the body's enclosing `finally` blocks).
     fn delegate_return(
         &mut self,
         iterator: &Value,
@@ -359,7 +335,6 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             return Ok(DelegateStep::Continue);
         };
         if matches!(method, Value::Undefined | Value::Null) {
-            // No inner `return`: the `yield*` is itself a return completion.
             if async_delegate {
                 self.ip -= 1;
                 return Ok(DelegateStep::AwaitReturnValue(value));
@@ -376,24 +351,18 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         }
         match self.classify_inner(outcome, false)? {
             Some(InnerStep::Suspend(result)) => Ok(self.suspend_delegate(result)),
-            // A done inner `return` makes the `yield*` a return completion
-            // carrying the inner result's value.
             Some(InnerStep::Done(value)) => self.complete_delegate_return(value),
             None => Ok(DelegateStep::Continue),
         }
     }
 
-    /// Turns a delegating return completion into either a body return (when no
-    /// enclosing `finally` intervenes) or a redirected ip into a `finally`.
     fn complete_delegate_return(&mut self, value: Value) -> Result<DelegateStep, RuntimeError> {
         match self.return_value(value)? {
             Some(returned) => Ok(DelegateStep::Return(returned)),
-            // `return_value` redirected the ip into an enclosing `finally`.
             None => Ok(DelegateStep::Continue),
         }
     }
 
-    /// Calls an inner iterator method, returning the (validated-later) result.
     fn call_inner(
         &mut self,
         method: &Value,
@@ -401,7 +370,6 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         argument: Value,
     ) -> Result<Value, RuntimeError> {
         let mut env = self.context();
-
         call_function(
             method.clone(),
             iterator.clone(),
@@ -411,8 +379,6 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         )
     }
 
-    /// Validates an inner iterator result, classifying it as done or not, and
-    /// routes a failing call into the body's try/finally (returning `None`).
     fn classify_inner(
         &mut self,
         outcome: Result<Value, RuntimeError>,
@@ -457,15 +423,13 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         }
     }
 
-    /// Rewinds the ip to the `Op::YieldDelegate` so the resume re-enters it,
-    /// then yields the inner result object unwrapped.
     fn suspend_delegate(&mut self, result: Value) -> DelegateStep {
         self.ip -= 1;
         DelegateStep::Suspend(result)
     }
 
-    pub(super) fn require_object_coercible(&mut self) -> Result<(), RuntimeError> {
-        if matches!(self.stack.last(), Some(Value::Undefined | Value::Null)) {
+    pub(super) fn require_object_coercible(&mut self, reg: u16) -> Result<(), RuntimeError> {
+        if matches!(self.peek_reg(reg), Value::Undefined | Value::Null) {
             let result: Result<(), RuntimeError> = Err(RuntimeError {
                 thrown: None,
                 message: "TypeError: cannot destructure undefined or null".to_owned(),
@@ -491,17 +455,11 @@ fn iterator_result(
     Value::Object(object)
 }
 
-/// One inner-iterator step, classified by its `done` flag.
 enum InnerStep {
-    /// `{ done: false }`: suspend the outer generator yielding this result.
     Suspend(Value),
-    /// `{ done: true, value }`: the inner iterator finished with `value`.
     Done(Value),
 }
 
-/// Resolves `yield*`'s operand to an inner iterator and its `next` method,
-/// mirroring GetIterator(value, sync) plus the `next` lookup that ES2023
-/// 14.4.14 performs once up front.
 fn resolve_delegate_iterator(
     value: Value,
     async_delegate: bool,
@@ -516,8 +474,6 @@ fn resolve_delegate_iterator(
     Ok((iterator, next))
 }
 
-/// Reads a named method off an iterator, normalizing `undefined`/`null` (no
-/// such method) and erroring when present but not callable.
 fn get_iterator_method(
     iterator: &Value,
     name: &str,
@@ -536,8 +492,6 @@ fn get_iterator_method(
     Ok(method)
 }
 
-/// Public wrapper around the sync `GetIterator(value)` algorithm, reused by the
-/// async-from-sync iterator path (`for await` over a non-async iterable).
 pub(crate) fn sync_iterator_for_value(
     value: Value,
     env: &mut crate::context::Context<'_>,
@@ -578,11 +532,6 @@ fn iterator_for_value(
     Ok(iterator)
 }
 
-/// Whether an iterator-protocol result is an Object per spec. Symbols are
-/// modeled as `Value::Object` wrappers in this engine, so `is_object_value`
-/// alone accepts a symbol-primitive `next()` result; the spec requires
-/// `Type(result) is Object`, so a bare symbol primitive must be rejected (a
-/// boxed `Object(symbol)` wrapper stays a valid object).
 fn is_iterator_result_object(value: &Value) -> bool {
     is_object_value(value)
         && !matches!(value, Value::Object(object) if crate::symbol::is_symbol_primitive(object))

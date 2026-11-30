@@ -1,19 +1,7 @@
-//! Opcodes the dispatch loop keeps out of its own machine code.
-//!
-//! `NewFunction`, `TypeofGlobal`, the `super` family, the generator
-//! suspensions and the like each have a large body. Inlined into
-//! `Vm::run_current_activation` they compete with the hot opcodes for
-//! registers and force spills on every dispatch, although a typical loop
-//! never executes them.
-//!
-//! Everything here is reached at most once per closure, class, `with` block,
-//! iterator protocol step or suspension, so one extra call is not measurable on
-//! it; what matters is that its registers are not the dispatch loop's
-//! problem. The split is by *dispatch frequency*, not by semantic family, which
-//! is why this module reads as a list rather than as a subsystem.
+//! Cold and infrequent register opcodes kept out of `Vm::dispatch`.
 
-use super::{FrameExit, Vm};
-use crate::bytecode::ir::Op;
+use super::{FrameExit, Vm, VmFrame};
+use crate::bytecode::reg_code::{RegCode, RegInst, RegOp, decode_computed_name_kind};
 use crate::bytecode::util::typeof_value;
 use crate::bytecode::vm_iter::DelegateStep;
 use crate::bytecode::vm_props::array_index_from_number;
@@ -24,32 +12,34 @@ use crate::{
 };
 use std::rc::Rc;
 
-impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
-    /// Runs one opcode the dispatch loop routed here.
-    ///
-    /// `Ok(None)` continues the activation; `Ok(Some(exit))` is the exit the
-    /// dispatch loop returns. `self.ip` is authoritative on entry and on exit,
-    /// so an opcode that jumps or suspends behaves exactly as it did inline.
+impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
     #[cold]
     #[inline(never)]
-    pub(super) fn run_rare_op(&mut self, op: &Op) -> Result<Option<FrameExit>, RuntimeError> {
-        match op {
-            Op::LoadNewTarget => {
+    pub(super) fn run_rare_op(
+        &mut self,
+        inst: RegInst,
+        reg_code: &RegCode,
+    ) -> Result<Option<FrameExit>, RuntimeError> {
+        match inst.op {
+            RegOp::LoadNewTarget => {
                 let value = self.load_new_target();
-                self.stack.push(value);
+                self.write_reg(inst.a, value);
             }
-            Op::ClearLocal(slot) => self.clear_local(*slot)?,
-            Op::DefineGlobalVar(name) => {
-                let value = self.pop()?;
-                let result = self.define_global_var(name.clone(), value);
+            RegOp::ClearLocal => self.clear_local(inst.a as usize)?,
+            RegOp::DefineGlobalVar => {
+                let name = reg_code.strings[inst.imm as usize].to_string();
+                let value = self.take_reg(inst.a);
+                let result = self.define_global_var(name, value);
                 self.handle_runtime_result(result)?;
             }
-            Op::StoreLocalOrGlobalSloppy { slot, name } => {
-                let value = self.pop()?;
-                let result = self.store_local_or_global_sloppy(*slot, name, value);
+            RegOp::StoreLocalOrGlobalSloppy => {
+                let name = &reg_code.strings[inst.imm as usize];
+                let value = self.take_reg(inst.a);
+                let result = self.store_local_or_global_sloppy(inst.b as usize, name, value);
                 self.handle_runtime_result(result)?;
             }
-            Op::TypeofGlobal(name) => {
+            RegOp::TypeofGlobal => {
+                let name = &reg_code.strings[inst.imm as usize];
                 let result: Result<Value, RuntimeError> = (|| {
                     if let Some(reference) = self.resolve_scope_binding(name, false)? {
                         return Ok(Value::String(typeof_value(
@@ -73,336 +63,368 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                     } else if let Some(value) = self.env.get(name) {
                         value
                     } else {
-                        // A bare global name may resolve to a property on
-                        // globalThis added via assignment or defineProperty;
-                        // reading it invokes any getter. typeof yields
-                        // "undefined" only when the reference is genuinely
-                        // unresolvable.
                         self.global_this_property_value(name)?
                             .unwrap_or(Value::Undefined)
                     };
                     Ok(Value::String(typeof_value(value)))
                 })();
                 if let Some(value) = self.handle_runtime_result(result)? {
-                    self.stack.push(value);
+                    self.write_reg(inst.a, value);
                 }
             }
-            op @ (Op::EnterWith
-            | Op::ExitWith
-            | Op::LoadIdentWith { .. }
-            | Op::ResolveIdentWith { .. }
-            | Op::LoadResolvedIdentWith { .. }
-            | Op::StoreIdentWith { .. }
-            | Op::StoreResolvedIdentWith { .. }
-            | Op::TypeofIdentWith { .. }
-            | Op::DeleteIdentWith { .. }) => {
-                self.run_with_op(op.clone())?;
+            RegOp::EnterWith
+            | RegOp::ExitWith
+            | RegOp::LoadIdentWith
+            | RegOp::ResolveIdentWith
+            | RegOp::LoadResolvedIdentWith
+            | RegOp::StoreIdentWith
+            | RegOp::StoreResolvedIdentWith
+            | RegOp::TypeofIdentWith
+            | RegOp::DeleteIdentWith => {
+                self.run_with_op(inst, reg_code)?;
             }
-            Op::NewTemplateObject { site, cooked, raw } => {
-                self.new_template_object(*site, cooked, raw)
+            RegOp::NewTemplateObject => {
+                let site = &reg_code.templates[inst.imm as usize];
+                self.new_template_object(inst.a, site.site, &site.cooked, &site.raw);
             }
-            op @ (Op::EnterDisposableScope
-            | Op::RegisterDisposable
-            | Op::RegisterAsyncDisposable
-            | Op::DisposeScope
-            | Op::DisposeAsyncStep
-            | Op::DisposeAsyncRejected) => {
-                self.run_disposal_op(op)?;
+            RegOp::EnterDisposableScope
+            | RegOp::RegisterDisposable
+            | RegOp::RegisterAsyncDisposable
+            | RegOp::DisposeScope
+            | RegOp::DisposeAsyncStep
+            | RegOp::DisposeAsyncRejected => {
+                self.run_disposal_op(inst)?;
             }
-            Op::SetComputedFunctionName(kind) => self.set_computed_function_name(*kind)?,
-            Op::CopyObjectSpread => self.copy_object_spread()?,
-            Op::GetIterator => self.get_iterator()?,
-            Op::GetAsyncIterator => self.get_async_iterator()?,
-            Op::AsyncIteratorComplete { done_slot } => self.async_iterator_complete(*done_slot)?,
-            Op::IteratorStep { done_slot } => self.iterator_step(*done_slot)?,
-            Op::IteratorRest { done_slot } => self.iterator_rest(*done_slot)?,
-            Op::ObjectRestExcluding { excluded } => self.object_rest_excluding(excluded)?,
-            Op::RequireObjectCoercible => self.require_object_coercible()?,
-            Op::GetPrivate(name) => {
-                let result = self.get_private(name);
+            RegOp::SetComputedFunctionName => {
+                self.set_computed_function_name(
+                    inst.a,
+                    inst.b,
+                    decode_computed_name_kind(inst.flags),
+                )?;
+            }
+            RegOp::CopyObjectSpread => self.copy_object_spread(inst.a, inst.b)?,
+            RegOp::GetIterator => self.get_iterator(inst.a, inst.b)?,
+            RegOp::GetAsyncIterator => self.get_async_iterator(inst.a, inst.b)?,
+            RegOp::AsyncIteratorComplete => {
+                self.async_iterator_complete(inst.a, inst.b, inst.c as usize)?;
+            }
+            RegOp::IteratorStep => {
+                self.iterator_step(inst.a, inst.b, inst.c, inst.imm as usize)?;
+            }
+            RegOp::IteratorRest => {
+                self.iterator_rest(inst.a, inst.b, inst.c, inst.imm as usize)?;
+            }
+            RegOp::ObjectRestExcluding => {
+                let excluded = &reg_code.object_rests[inst.imm as usize];
+                self.object_rest_excluding(inst.a, inst.b, excluded)?;
+            }
+            RegOp::RequireObjectCoercible => self.require_object_coercible(inst.a)?,
+            RegOp::GetPrivate => {
+                let name = &reg_code.strings[inst.imm as usize];
+                let result = self.get_private(inst.b, name);
                 if let Some(value) = self.handle_runtime_result(result)? {
-                    self.stack.push(value);
+                    self.write_reg(inst.a, value);
                 }
             }
-            Op::SetPrivate(name) => {
-                let result = self.set_private(name);
+            RegOp::SetPrivate => {
+                let name = &reg_code.strings[inst.imm as usize];
+                let result = self.set_private(inst.b, inst.c, name);
                 if let Some(value) = self.handle_runtime_result(result)? {
-                    self.stack.push(value);
+                    self.write_reg(inst.a, value);
                 }
             }
-            Op::PrivateIn(name) => {
-                let result = self.private_in(name);
+            RegOp::PrivateIn => {
+                let name = &reg_code.strings[inst.imm as usize];
+                let result = self.private_in(inst.b, name);
                 if let Some(value) = self.handle_runtime_result(result)? {
-                    self.stack.push(value);
+                    self.write_reg(inst.a, value);
                 }
             }
-            Op::DeleteProp { is_strict } => {
-                let result = self.delete_prop(*is_strict);
-                self.handle_runtime_result(result)?;
+            RegOp::DeleteProp => {
+                let result = self.delete_prop(inst.b, inst.c, inst.flags != 0);
+                if let Some(value) = self.handle_runtime_result(result)? {
+                    self.write_reg(inst.a, value);
+                }
             }
-            Op::DeleteIdent(name) => {
+            RegOp::DeleteIdent => {
+                let name = &reg_code.strings[inst.imm as usize];
                 let result = self.delete_ident(name);
                 if let Some(deleted) = self.handle_runtime_result(result)? {
-                    self.stack.push(Value::Boolean(deleted));
+                    self.write_reg(inst.a, Value::Boolean(deleted));
                 }
             }
-            Op::RequireCallable => {
-                let result = self.require_callable();
+            RegOp::RequireCallable => {
+                let result = self.require_callable(inst.a);
                 self.handle_runtime_result(result)?;
             }
-            Op::CallDirectEval { argc, is_strict } => self.call_direct_eval(*argc, *is_strict)?,
-            Op::CallSpread => self.call_spread()?,
-            Op::CallDirectEvalSpread { is_strict } => self.call_direct_eval_spread(*is_strict)?,
-            Op::IteratorClose { swallow } => self.iterator_close(*swallow)?,
-            Op::NewSpread => self.construct_spread()?,
-            Op::NewFunction {
-                name,
-                has_name_binding,
-                params,
-                local_names,
-                lexical_captures,
-                bytecode,
-                constructable,
-                is_strict,
-                lexical_this,
-                lexical_arguments,
-                is_generator,
-                is_async,
-                source_text,
-            } => {
-                let lexical_call = if *lexical_this && bytecode.needs_lexical_owner() {
+            RegOp::CallDirectEval => {
+                return self.call_direct_eval(inst.a, inst.b, inst.imm as usize, inst.flags != 0);
+            }
+            RegOp::CallSpread => {
+                return self.call_spread(inst.a, inst.b, inst.c);
+            }
+            RegOp::CallDirectEvalSpread => {
+                return self.call_direct_eval_spread(inst.a, inst.b, inst.c, inst.flags != 0);
+            }
+            RegOp::IteratorClose => self.iterator_close(inst.a, inst.flags != 0)?,
+            RegOp::NewSpread => {
+                return self.construct_spread(inst.a, inst.b, inst.c);
+            }
+            RegOp::NewFunction => {
+                let tpl = &reg_code.functions[inst.imm as usize];
+                let lexical_call = if tpl.lexical_this && tpl.bytecode.needs_lexical_owner() {
                     self.env.capture_call_owner()
                 } else {
                     None
                 };
-                let upvalues = self.captured_upvalues_for_function(bytecode, lexical_captures);
+                let upvalues =
+                    self.captured_upvalues_for_function(&tpl.bytecode, &tpl.lexical_captures);
                 let function = Function::new_user_compiled(CompiledUserFunction {
-                    name: name.clone(),
-                    has_name_binding: *has_name_binding,
-                    params: Rc::clone(params),
+                    name: tpl.name.clone(),
+                    has_name_binding: tpl.has_name_binding,
+                    params: Rc::clone(&tpl.params),
                     creation: self.current_creation_context(),
-                    bytecode: Rc::clone(bytecode),
-                    source_text: source_text.clone(),
-                    local_names: Rc::clone(local_names),
-                    constructable: *constructable,
-                    is_strict: *is_strict,
-                    lexical_this: *lexical_this,
-                    lexical_arguments: *lexical_arguments,
+                    bytecode: Rc::clone(&tpl.bytecode),
+                    source_text: tpl.source_text.clone(),
+                    local_names: Rc::clone(&tpl.local_names),
+                    constructable: tpl.constructable,
+                    is_strict: tpl.is_strict,
+                    lexical_this: tpl.lexical_this,
+                    lexical_arguments: tpl.lexical_arguments,
                     lexical_call,
-                    is_generator: *is_generator,
-                    is_async: *is_async,
+                    is_generator: tpl.is_generator,
+                    is_async: tpl.is_async,
                     is_class_constructor: false,
                     is_derived_constructor: false,
                     owner_kind: crate::context::OwnerKind::Function,
                     home_object: None,
                     super_constructor: None,
-                    lexical_scope: self.closure_scope_cursor(bytecode),
+                    lexical_scope: self.closure_scope_cursor(&tpl.bytecode),
                     upvalues,
                 });
-                if *is_generator && *is_async {
+                if tpl.is_generator && tpl.is_async {
                     crate::async_generator::wire_async_generator_function_intrinsics(
                         &function,
                         &self.context(),
                     );
-                } else if *is_generator {
+                } else if tpl.is_generator {
                     self.wire_generator_function_intrinsics(&function);
-                } else if *is_async {
+                } else if tpl.is_async {
                     self.wire_async_function_intrinsics(&function);
                 }
-                self.stack.push(Value::Function(function));
+                self.write_reg(inst.a, Value::Function(function));
             }
-            Op::NewClass { definition } => {
-                self.enter_class(definition.clone());
+            RegOp::NewClass => {
+                let definition = reg_code.classes[inst.imm as usize].clone();
+                self.enter_class(definition);
             }
-            Op::BeginClass => {
-                let result = self.begin_class();
+            RegOp::BeginClass => {
+                let result = self.begin_class(inst.a);
                 self.handle_runtime_result(result)?;
             }
-            Op::DefineClassElement { index } => {
-                let result = self.define_class_element(*index);
+            RegOp::DefineClassElement => {
+                let result = self.define_class_element(inst.imm as usize, inst.a);
                 self.handle_runtime_result(result)?;
             }
-            Op::FinishClass => {
+            RegOp::FinishClass => {
                 let result = self.finish_class();
                 if let Some(value) = self.handle_runtime_result(result)? {
-                    self.stack.push(value);
+                    self.write_reg(inst.a, value);
                 }
             }
-            Op::SuperGet { key } => {
-                let result = self.super_get(&PropertyKey::String(key.clone()));
+            RegOp::SuperGet => {
+                let key = reg_code.strings[inst.imm as usize].to_string();
+                let result = self.super_get(&PropertyKey::String(key));
                 if let Some(value) = self.handle_runtime_result(result)? {
-                    self.stack.push(value);
+                    self.write_reg(inst.a, value);
                 }
             }
-            Op::SuperReference => {
+            RegOp::SuperReference => {
                 let result = self.super_reference();
                 if let Some((receiver, lookup_base)) = self.handle_runtime_result(result)? {
-                    self.stack.push(receiver);
-                    self.stack.push(lookup_base);
+                    self.write_reg(inst.a, receiver);
+                    self.write_reg(inst.a + 1, lookup_base);
                 }
             }
-            Op::SuperGetComputed => {
-                let key_value = self.pop()?;
+            RegOp::SuperGetComputed => {
+                let key_value = self.take_reg(inst.a + 2);
                 let key = self.coerce_property_key(key_value);
                 if let Some(key) = self.handle_runtime_result(key)? {
-                    let lookup_base = self.pop()?;
-                    let receiver = self.pop()?;
+                    let lookup_base = self.take_reg(inst.a + 1);
+                    let receiver = self.take_reg(inst.a);
                     let result = self.super_get_from(lookup_base, receiver, &key);
                     if let Some(value) = self.handle_runtime_result(result)? {
-                        self.stack.push(value);
+                        self.write_reg(inst.a, value);
                     }
                 }
             }
-            Op::SuperSet { key, is_strict } => {
-                let result = self.super_set(&PropertyKey::String(key.clone()), *is_strict);
+            RegOp::SuperSet => {
+                let key = reg_code.strings[inst.imm as usize].to_string();
+                let result = self.super_set(inst.b, &PropertyKey::String(key), inst.flags != 0);
                 if let Some(value) = self.handle_runtime_result(result)? {
-                    self.stack.push(value);
+                    self.write_reg(inst.a, value);
                 }
             }
-            Op::SuperSetComputed { is_strict } => {
-                let value = self.pop()?;
-                let key_value = self.pop()?;
+            RegOp::SuperSetComputed => {
+                let value = self.take_reg(inst.a + 3);
+                let key_value = self.take_reg(inst.a + 2);
                 let key = self.coerce_property_key(key_value);
                 if let Some(key) = self.handle_runtime_result(key)? {
-                    let lookup_base = self.pop()?;
-                    let receiver = self.pop()?;
-                    let result =
-                        self.super_set_value_from(lookup_base, receiver, key, value, *is_strict);
+                    let lookup_base = self.take_reg(inst.a + 1);
+                    let receiver = self.take_reg(inst.a);
+                    let result = self.super_set_value_from(
+                        lookup_base,
+                        receiver,
+                        key,
+                        value,
+                        inst.flags != 0,
+                    );
                     if let Some(value) = self.handle_runtime_result(result)? {
-                        self.stack.push(value);
+                        self.write_reg(inst.a, value);
                     }
                 }
             }
-            Op::SuperMethod { key } => {
-                let result = self.super_method(PropertyKey::String(key.clone()));
+            RegOp::SuperMethod => {
+                let key = reg_code.strings[inst.imm as usize].to_string();
+                let result = self.super_method(inst.a, PropertyKey::String(key));
                 self.handle_runtime_result(result)?;
             }
-            Op::SuperMethodComputed => {
-                let key_value = self.pop()?;
+            RegOp::SuperMethodComputed => {
+                let key_value = self.take_reg(inst.a + 2);
                 let key = self.coerce_property_key(key_value);
                 if let Some(key) = self.handle_runtime_result(key)? {
-                    let lookup_base = self.pop()?;
-                    let receiver = self.pop()?;
-                    let result = self.super_method_from(lookup_base, receiver, key);
+                    let lookup_base = self.take_reg(inst.a + 1);
+                    let receiver = self.take_reg(inst.a);
+                    let result = self.super_method_from(inst.a, lookup_base, receiver, key);
                     self.handle_runtime_result(result)?;
                 }
             }
-            Op::CallResolvedSpread => self.call_resolved_spread()?,
-            Op::SuperCall(argc) => {
-                let arguments = self.pop_arguments(*argc)?;
-                self.super_call(arguments)?;
+            RegOp::CallResolvedSpread => {
+                return self.call_resolved_spread(inst.a, inst.b, inst.c);
             }
-            Op::SuperCallSpread => {
-                let arguments = self.pop_argument_array("super call spread")?;
-                self.super_call(arguments)?;
+            RegOp::SuperCall => {
+                let arguments = self.pop_argument_regs(inst.b, inst.imm as usize);
+                self.super_call(inst.a, arguments)?;
             }
-            Op::ToString => {
-                let value = self.pop()?;
+            RegOp::SuperCallSpread => {
+                let arguments = self.pop_argument_array(inst.b, "super call spread")?;
+                self.super_call(inst.a, arguments)?;
+            }
+            RegOp::ToString => {
+                let value = self.take_reg(inst.b);
                 let mut env = self.context();
                 let result = to_js_string_with_env(value, &mut env);
-                // Route a throwing toString/Symbol.toPrimitive through the
-                // try-handler stack so `` `${bad}` `` is catchable, instead of
-                // escaping the VM loop.
                 if let Some(string) = self.handle_runtime_result(result)? {
-                    self.stack.push(Value::String(string.into()));
+                    self.write_reg(inst.a, Value::String(string.into()));
                 }
             }
-            Op::ToPropertyKey => {
-                let value = self.pop()?;
-                let key = self.coerce_property_key(value)?;
-                self.stack.push(key.into_value());
+            RegOp::ToPropertyKey => {
+                let value = self.take_reg(inst.b);
+                let result = self.coerce_property_key(value);
+                if let Some(key) = self.handle_runtime_result(result)? {
+                    self.write_reg(inst.a, key.into_value());
+                }
             }
-            Op::ToPropertyKeyForAccess => {
-                let value = self.pop()?;
-                if matches!(&value, Value::Number(number) if array_index_from_number(*number).is_some())
-                {
-                    self.stack.push(value);
+            RegOp::ToPropertyKeyForAccess => {
+                let value = self.take_reg(inst.b);
+                if matches!(
+                    &value,
+                    Value::Number(number) if array_index_from_number(*number).is_some()
+                ) {
+                    self.write_reg(inst.a, value);
                 } else {
-                    let key = self.coerce_property_key(value)?;
-                    self.stack.push(key.into_value());
+                    let result = self.coerce_property_key(value);
+                    if let Some(key) = self.handle_runtime_result(result)? {
+                        self.write_reg(inst.a, key.into_value());
+                    }
                 }
             }
-            Op::AbruptJump(target) => self.abrupt_jump(*target)?,
-            Op::EnterTry {
-                catch,
-                finally,
-                end,
-                catch_scope,
-                cleanup_slots,
-            } => self.enter_try(
-                *catch,
-                *finally,
-                *end,
-                catch_scope.clone(),
-                cleanup_slots.clone(),
-            ),
-            Op::ExitTry => self.exit_try()?,
-            Op::BeginFinally(end) => self.begin_finally(*end),
-            Op::EndFinally => {
+            RegOp::AbruptJump => self.abrupt_jump(inst.imm as usize)?,
+            RegOp::EnterTry => {
+                let handler = &reg_code.try_handlers[inst.imm as usize];
+                self.enter_try(
+                    inst.a,
+                    handler.catch,
+                    handler.finally,
+                    handler.end,
+                    handler.catch_scope.clone(),
+                    handler.cleanup_slots.to_vec(),
+                );
+            }
+            RegOp::ExitTry => self.exit_try()?,
+            RegOp::BeginFinally => self.begin_finally(inst.imm as usize),
+            RegOp::EndFinally => {
                 if let Some(value) = self.end_finally()? {
                     return Ok(Some(FrameExit::Completed(Completion::Return(value))));
                 }
             }
-            Op::Throw => {
-                let value = self.pop()?;
+            RegOp::Throw => {
+                let value = self.take_reg(inst.a);
                 self.throw_value(value)?;
             }
-            Op::ThrowReferenceError(message) => {
-                return Err(RuntimeError {
+            RegOp::ThrowReferenceError => {
+                let message = &reg_code.strings[inst.imm as usize];
+                let err = RuntimeError {
                     thrown: None,
                     message: format!("ReferenceError: {message}"),
-                });
+                };
+                self.raise_in_current_frame(err)?;
             }
-            Op::FunctionPrologueEnd => {
+            RegOp::FunctionPrologueEnd => {
                 self.enter_function_body();
                 if self.stop_at_prologue {
                     self.stop_at_prologue = false;
                     return Ok(Some(FrameExit::Completed(Completion::PrologueEnd)));
                 }
             }
-            Op::Yield => {
-                let value = self.pop()?;
+            RegOp::Yield => {
+                let value = self.take_reg(inst.a);
+                self.cold_mut().resume_dst = inst.a;
                 return Ok(Some(FrameExit::Completed(Completion::Yield(value))));
             }
-            Op::Await => {
-                let value = self.pop()?;
+            RegOp::Await => {
+                let value = self.take_reg(inst.a);
+                self.cold_mut().resume_dst = inst.a;
                 return Ok(Some(FrameExit::Completed(Completion::Await(value))));
             }
-            Op::YieldDelegate {
-                iterator_slot,
-                next_slot,
-                async_delegate,
-            } => match self.yield_delegate(*iterator_slot, *next_slot, *async_delegate)? {
-                DelegateStep::Suspend(value) if *async_delegate => {
-                    return Ok(Some(FrameExit::Completed(Completion::YieldDelegateAsync(
-                        value,
-                    ))));
+            RegOp::YieldDelegate => {
+                match self.yield_delegate(
+                    inst.a,
+                    inst.b as usize,
+                    inst.c as usize,
+                    inst.flags != 0,
+                )? {
+                    DelegateStep::Suspend(value) if inst.flags != 0 => {
+                        return Ok(Some(FrameExit::Completed(Completion::YieldDelegateAsync(
+                            value,
+                        ))));
+                    }
+                    DelegateStep::Suspend(value) => {
+                        return Ok(Some(FrameExit::Completed(Completion::YieldDelegate(value))));
+                    }
+                    DelegateStep::Await(value) => {
+                        return Ok(Some(FrameExit::Completed(Completion::YieldDelegateAwait(
+                            value,
+                        ))));
+                    }
+                    DelegateStep::AwaitReturn(value) => {
+                        return Ok(Some(FrameExit::Completed(
+                            Completion::YieldDelegateAwaitReturn(value),
+                        )));
+                    }
+                    DelegateStep::AwaitReturnValue(value) => {
+                        return Ok(Some(FrameExit::Completed(
+                            Completion::YieldDelegateAwaitReturnValue(value),
+                        )));
+                    }
+                    DelegateStep::Return(value) => {
+                        return Ok(Some(FrameExit::Completed(Completion::Return(value))));
+                    }
+                    DelegateStep::Continue => {}
                 }
-                DelegateStep::Suspend(value) => {
-                    return Ok(Some(FrameExit::Completed(Completion::YieldDelegate(value))));
-                }
-                DelegateStep::Await(value) => {
-                    return Ok(Some(FrameExit::Completed(Completion::YieldDelegateAwait(
-                        value,
-                    ))));
-                }
-                DelegateStep::AwaitReturn(value) => {
-                    return Ok(Some(FrameExit::Completed(
-                        Completion::YieldDelegateAwaitReturn(value),
-                    )));
-                }
-                DelegateStep::AwaitReturnValue(value) => {
-                    return Ok(Some(FrameExit::Completed(
-                        Completion::YieldDelegateAwaitReturnValue(value),
-                    )));
-                }
-                DelegateStep::Return(value) => {
-                    return Ok(Some(FrameExit::Completed(Completion::Return(value))));
-                }
-                DelegateStep::Continue => {}
-            },
-            Op::ImportCall { has_options } => self.import_call(*has_options)?,
-            Op::ImportMeta => {
+            }
+            RegOp::ImportCall => self.import_call(inst.a, inst.a, inst.b, inst.flags != 0)?,
+            RegOp::ImportMeta => {
                 let Some(host) = self.current.module_host.as_ref() else {
                     return Err(RuntimeError {
                         thrown: None,
@@ -410,15 +432,12 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                     });
                 };
                 let import_meta = host.borrow_mut().import_meta(self.env.realm().atoms());
-                self.current.stack.push(Value::Object(import_meta));
+                self.write_reg(inst.a, Value::Object(import_meta));
             }
-            // The dispatch loop routes exactly the variants above; its own match
-            // stays exhaustive, so a new opcode is a compile error there rather
-            // than a silent arrival here.
-            op => {
+            other => {
                 return Err(RuntimeError {
                     thrown: None,
-                    message: format!("bytecode opcode is not routed to the rare path: {op:?}"),
+                    message: format!("bytecode opcode is not routed to the rare path: {other:?}"),
                 });
             }
         }

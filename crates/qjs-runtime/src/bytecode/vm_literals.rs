@@ -1,8 +1,4 @@
 //! Array, template, and object literal construction for the bytecode VM.
-//!
-//! These ops pop their element/property values off the operand stack and push
-//! the constructed literal. They live apart from the main dispatch loop in
-//! `vm.rs` to keep that file focused on opcode dispatch and control flow.
 
 use std::collections::HashMap;
 
@@ -19,23 +15,25 @@ use super::vm::Vm;
 use super::vm_class::function_name_from_property_key;
 
 impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
-    pub(super) fn new_array(&mut self, elements: &[ArrayElementKind]) -> Result<(), RuntimeError> {
-        let value_count = elements
-            .iter()
-            .filter(|element| !matches!(element, ArrayElementKind::Elision))
-            .count();
-        let mut element_values = Vec::with_capacity(value_count);
-        for _ in 0..value_count {
-            element_values.push(self.pop()?);
+    pub(super) fn new_array(
+        &mut self,
+        dst: u16,
+        count: usize,
+        elements: &[ArrayElementKind],
+    ) -> Result<(), RuntimeError> {
+        let base = dst as usize;
+        let mut element_values = Vec::with_capacity(count);
+        for index in 0..count {
+            element_values.push(self.take_reg((base + index) as u16));
         }
-        element_values.reverse();
 
-        if value_count == elements.len()
+        if count == elements.len()
             && elements
                 .iter()
                 .all(|element| matches!(element, ArrayElementKind::Expr))
         {
-            self.push_array_literal(ArrayRef::new(self.env.realm(), element_values));
+            let array = ArrayRef::new(self.env.realm(), element_values);
+            self.write_reg(dst, Value::Array(array));
             return Ok(());
         }
 
@@ -55,10 +53,6 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                     let value = next_value.next().ok_or_else(stack_underflow)?;
                     let mut env = self.context();
                     let result = iterable_values_with_env(value, "array spread", &mut env);
-                    // Route an iterator error through the try-handler stack so a
-                    // throw during `[...iterable]` is catchable, instead of
-                    // escaping the VM loop. On a handled throw, stop building the
-                    // array; the catch handler resets the stack.
                     match self.handle_runtime_result(result)? {
                         Some(spread_values) => values.extend(spread_values),
                         None => return Ok(()),
@@ -66,23 +60,21 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                 }
             }
         }
-        self.push_array_literal(ArrayRef::new_sparse(self.env.realm(), values, holes));
+        let array = ArrayRef::new_sparse(self.env.realm(), values, holes);
+        self.write_reg(dst, Value::Array(array));
         Ok(())
-    }
-
-    pub(super) fn push_array_literal(&mut self, array: ArrayRef) {
-        self.stack.push(Value::Array(array));
     }
 
     pub(super) fn new_template_object(
         &mut self,
+        dst: u16,
         site: usize,
         cooked: &[Option<String>],
         raw: &[String],
     ) {
         let cached = self.bytecode.template_objects.borrow().get(&site).cloned();
         if let Some(value) = cached {
-            self.stack.push(value);
+            self.write_reg(dst, value);
             return;
         }
 
@@ -112,22 +104,24 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             .template_objects
             .borrow_mut()
             .insert(site, template_object.clone());
-        self.stack.push(template_object);
+        self.write_reg(dst, template_object);
     }
 
-    pub(super) fn new_object_literal(&mut self) {
+    pub(super) fn new_object_literal(&mut self, dst: u16) {
         let prototype = self.cached_object_prototype();
         let object = ObjectRef::with_prototype(HashMap::new(), prototype, self.env.realm().atoms());
-        self.stack.push(Value::Object(object));
+        self.write_reg(dst, Value::Object(object));
     }
 
     pub(super) fn new_object_data_literal(
         &mut self,
+        dst: u16,
+        count: usize,
         shape: std::rc::Rc<ObjectLiteralShape>,
     ) -> Result<(), RuntimeError> {
-        if shape.input_len() == 2 && shape.unique_len() == 2 {
-            let second = self.pop()?;
-            let first = self.pop()?;
+        if count == 2 && shape.unique_len() == 2 {
+            let first = self.take_reg(dst);
+            let second = self.take_reg(dst + 1);
             let home_functions = [&first, &second].map(|value| match value {
                 Value::Function(function) if !function.constructable => Some(function.clone()),
                 _ => None,
@@ -142,15 +136,15 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             for function in home_functions.into_iter().flatten() {
                 function.set_home_object(Value::Object(object.clone()));
             }
-            self.stack.push(Value::Object(object));
+            self.write_reg(dst, Value::Object(object));
             return Ok(());
         }
 
-        let mut values = Vec::with_capacity(shape.input_len());
-        for _ in 0..shape.input_len() {
-            values.push(self.pop()?);
+        let base = dst as usize;
+        let mut values = Vec::with_capacity(count);
+        for index in 0..count {
+            values.push(self.take_reg((base + index) as u16));
         }
-        values.reverse();
         let home_functions = values
             .iter()
             .filter_map(|value| match value {
@@ -164,21 +158,18 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         for function in home_functions {
             function.set_home_object(Value::Object(object.clone()));
         }
-        self.stack.push(Value::Object(object));
+        self.write_reg(dst, Value::Object(object));
         Ok(())
     }
 
-    /// Names an anonymous object-literal function/accessor from its computed
-    /// key (`[k]() {}`, `get [k]() {}`, `{ [k]: () => {} }`). The key is
-    /// converted to a property key once here and the normalized primitive is
-    /// pushed back so the following `DefineObjectProperty` does not re-run any
-    /// key coercion side effects.
     pub(super) fn set_computed_function_name(
         &mut self,
+        key_reg: u16,
+        fn_reg: u16,
         kind: ComputedNameKind,
     ) -> Result<(), RuntimeError> {
-        let value = self.pop()?;
-        let key_value = self.pop()?;
+        let value = self.take_reg(fn_reg);
+        let key_value = self.take_reg(key_reg);
         let mut key_env = self.context();
         let key = to_property_key_value(key_value, &mut key_env)?;
         if let Value::Function(ref function) = value {
@@ -193,24 +184,25 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                 Property::data(Value::String(name.into()), false, false, true),
             );
         }
-        self.stack.push(key.into_value());
-        self.stack.push(value);
+        self.write_reg(key_reg, key.into_value());
+        self.write_reg(fn_reg, value);
         Ok(())
     }
 
     pub(super) fn define_object_property(
         &mut self,
+        obj_reg: u16,
+        key_reg: u16,
+        val_reg: u16,
         meta: ObjectPropertyMeta,
     ) -> Result<(), RuntimeError> {
-        let value = self.pop()?;
-        let key_value = self.pop()?;
-        let object = self.object_literal_target()?;
+        let value = self.take_reg(val_reg);
+        let key_value = self.take_reg(key_reg);
+        let object = self.object_literal_target(obj_reg)?;
         if meta.is_proto_setter {
             apply_object_literal_proto(&object, value, &self.context())?;
             return Ok(());
         }
-        // Methods defined on object literals need their home object set so
-        // that `super.x` resolves the prototype chain correctly.
         if let Value::Function(ref function) = value {
             if !function.constructable {
                 function.set_home_object(Value::Object(object.clone()));
@@ -222,17 +214,19 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         define_object_literal_property(&object, key, descriptor, &mut self.context())
     }
 
-    pub(super) fn copy_object_spread(&mut self) -> Result<(), RuntimeError> {
-        let source = self.pop()?;
+    pub(super) fn copy_object_spread(
+        &mut self,
+        obj_reg: u16,
+        src_reg: u16,
+    ) -> Result<(), RuntimeError> {
+        let source = self.take_reg(src_reg);
         if matches!(source, Value::Null | Value::Undefined) {
-            self.object_literal_target()?;
+            self.object_literal_target(obj_reg)?;
             return Ok(());
         }
-        let object = self.object_literal_target()?;
+        let object = self.object_literal_target(obj_reg)?;
         let mut env = self.context();
         let result = object::enumerable_property_entries_with_symbols(source, &mut env);
-        // A getter invoked while gathering `{...source}` properties may throw;
-        // route it through the try-handler stack so it is catchable.
         let Some(entries) = self.handle_runtime_result(result)? else {
             return Ok(());
         };
@@ -247,9 +241,9 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         Ok(())
     }
 
-    fn object_literal_target(&self) -> Result<ObjectRef, RuntimeError> {
-        match self.stack.last() {
-            Some(Value::Object(object)) => Ok(object.clone()),
+    fn object_literal_target(&self, obj_reg: u16) -> Result<ObjectRef, RuntimeError> {
+        match self.peek_reg(obj_reg) {
+            Value::Object(object) => Ok(object.clone()),
             _ => Err(RuntimeError {
                 thrown: None,
                 message: "object literal target missing".to_owned(),
@@ -286,7 +280,6 @@ fn apply_object_literal_proto(
         Value::Array(array) => Some(Some(crate::array_as_prototype_slot(&array, env))),
         Value::Map(map) => Some(Some(Prototype::Object(map.object()))),
         Value::Set(set) => Some(Some(Prototype::Object(set.object()))),
-        // Proxy and primitive proto values are ignored by the special form.
         _ => None,
     };
     if let Some(prototype) = prototype {

@@ -251,10 +251,11 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
     /// home object [[Prototype]] and uses current `this` as the receiver.
     pub(super) fn super_set(
         &mut self,
+        val_reg: u16,
         key: &PropertyKey,
         is_strict: bool,
     ) -> Result<Value, RuntimeError> {
-        let value = self.pop()?;
+        let value = self.take_reg(val_reg);
         self.super_set_value(key.clone(), value, is_strict)
     }
 
@@ -296,23 +297,24 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         Ok(value)
     }
 
-    /// Resolves `super.<key>` as a method call target, pushing `[this, callee]`
-    /// for a following `CallResolved`.
-    pub(super) fn super_method(&mut self, key: PropertyKey) -> Result<(), RuntimeError> {
+    /// Resolves `super.<key>` as a method call target, writing `[this, callee]`
+    /// to `dst` and `dst + 1` for a following `CallResolved`.
+    pub(super) fn super_method(&mut self, dst: u16, key: PropertyKey) -> Result<(), RuntimeError> {
         let receiver = self.current_this()?;
         let lookup_base = self.super_lookup_base()?;
-        self.super_method_from(lookup_base, receiver, key)
+        self.super_method_from(dst, lookup_base, receiver, key)
     }
 
     pub(super) fn super_method_from(
         &mut self,
+        dst: u16,
         lookup_base: Value,
         receiver: Value,
         key: PropertyKey,
     ) -> Result<(), RuntimeError> {
         let callee = self.super_get_from(lookup_base, receiver.clone(), &key)?;
-        self.stack.push(receiver);
-        self.stack.push(callee);
+        self.write_reg(dst, receiver);
+        self.write_reg(dst + 1, callee);
         Ok(())
     }
 
@@ -322,23 +324,21 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         Ok((receiver, lookup_base))
     }
 
-    /// Evaluates `super(...)` in a derived constructor: constructs the parent
-    /// with the current `new.target`, binds the result as `this`, and pushes
-    /// it. Calling `super(...)` after `this` is already bound is a
-    /// ReferenceError.
-    pub(super) fn super_call(&mut self, arguments: Vec<Value>) -> Result<(), RuntimeError> {
+    pub(super) fn super_call(
+        &mut self,
+        dst: u16,
+        arguments: Vec<Value>,
+    ) -> Result<(), RuntimeError> {
         let result = self.super_call_inner(arguments);
         if let Some(this_value) = self.handle_runtime_result(result)? {
             if let Some(cell) = self.env.derived_this_cell() {
                 cell.initialize(this_value.clone())?;
             }
-            // The instance fields of the derived class initialize immediately
-            // after `super(...)` binds `this`, before the rest of the body.
             let field_result = self.initialize_derived_instance_fields(&this_value);
             if self.handle_runtime_result(field_result)?.is_none() {
                 return Ok(());
             }
-            self.stack.push(this_value);
+            self.write_reg(dst, this_value);
         }
         Ok(())
     }
