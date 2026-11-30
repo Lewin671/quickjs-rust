@@ -105,6 +105,7 @@ fn ordinary_set_with_descriptor(
         let Some(setter) = setter else {
             return Ok(false);
         };
+        env.check_call_entry()?;
         call_function(setter, receiver, vec![value], env, false)?;
         return Ok(true);
     }

@@ -48,4 +48,10 @@ impl Context<'_> {
             native: Some(site),
         }
     }
+    #[inline]
+    pub(crate) fn check_call_entry(&self) -> Result<(), crate::RuntimeError> {
+        self.runtime
+            .stack_policy
+            .check_call_entry(self.creation_context_ref())
+    }
 }

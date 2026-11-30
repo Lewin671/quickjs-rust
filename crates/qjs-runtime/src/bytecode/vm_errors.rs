@@ -40,6 +40,10 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
     #[cold]
     #[inline(never)]
     fn handle_runtime_error(&mut self, error: RuntimeError) -> Result<(), RuntimeError> {
+        if error.is_interrupted() || self.runtime.stack_policy.is_interrupted() {
+            self.discard_finalizers();
+            return Err(RuntimeError::interrupted());
+        }
         let error = crate::error::capture_error_origin(error, &self.context());
         if self.try_stack_is_empty() {
             return Err(error);

@@ -178,10 +178,10 @@ impl Parser {
 
     pub(crate) fn binding_pattern(&mut self) -> Result<BindingPattern, ParseError> {
         if self.at(&TokenKind::LeftBracket) {
-            return self.array_binding_pattern();
+            return self.with_depth(Self::array_binding_pattern);
         }
         if self.at(&TokenKind::LeftBrace) {
-            return self.object_binding_pattern();
+            return self.with_depth(Self::object_binding_pattern);
         }
 
         let token = self.advance();

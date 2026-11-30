@@ -2,6 +2,12 @@ use qjs_lexer::{Token, TokenKind};
 
 use crate::{ParseError, Parser};
 
+#[inline(never)]
+fn current_stack_addr() -> usize {
+    let marker = 0u8;
+    std::hint::black_box(std::ptr::from_ref(&marker) as usize)
+}
+
 impl Parser {
     pub(crate) fn new(tokens: Vec<Token>, source: String, source_is_wtf16: bool) -> Self {
         let closers = matching_closers(&tokens);
@@ -12,6 +18,9 @@ impl Parser {
             tokens,
             closers,
             cursor: 0,
+            stack_anchor: current_stack_addr(),
+            depth: 0,
+            depth_exceeded: false,
             goal: crate::Goal::Script,
             strict: false,
             allow_in: true,
@@ -106,6 +115,30 @@ impl Parser {
             .clone();
         self.cursor += 1;
         token
+    }
+
+    #[inline]
+    pub(crate) fn with_depth<T>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Result<T, ParseError>,
+    ) -> Result<T, ParseError> {
+        let stack_exhausted = self.depth >= 64
+            && (self.depth & 7) == 0
+            && self.stack_anchor.abs_diff(current_stack_addr()) >= crate::MAX_PARSER_STACK_BYTES;
+        if self.depth >= crate::MAX_PARSE_DEPTH || stack_exhausted {
+            self.depth_exceeded = true;
+            let span = self
+                .peek()
+                .map_or_else(|| qjs_ast::Span::new(0, 0), |token| token.span);
+            return Err(ParseError {
+                message: "maximum parser nesting depth exceeded".to_owned(),
+                span,
+            });
+        }
+        self.depth += 1;
+        let result = f(self);
+        self.depth -= 1;
+        result
     }
 }
 

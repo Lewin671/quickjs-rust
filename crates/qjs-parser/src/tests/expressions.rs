@@ -668,3 +668,36 @@ fn nested_literals_parse_once_and_patterns_still_need_their_equals() {
         Stmt::Expr(Expr::Binary { .. })
     ));
 }
+
+#[test]
+fn pathological_nesting_returns_parse_error_without_stack_overflow() {
+    let cases = [
+        format!("{}1{}", "(".repeat(5000), ")".repeat(5000)),
+        format!("{}{}", "[".repeat(5000), "]".repeat(5000)),
+        format!("{}{}", "{".repeat(5000), "}".repeat(5000)),
+        format!("({}1{})", "{a:".repeat(5000), "}".repeat(5000)),
+        format!("{}0", "!".repeat(10000)),
+        format!("{}1", "()=>".repeat(2000)),
+        format!("let {}x{} = 1;", "[".repeat(2000), "]".repeat(2000)),
+        format!("let {} = 1;", "{a:".repeat(2000) + "x" + &"}".repeat(2000)),
+        format!("{}x{} = 1;", "[".repeat(2000), "]".repeat(2000)),
+        format!("({} = 1);", "{a:".repeat(2000) + "x" + &"}".repeat(2000)),
+        format!("({}{} => 1)", "[".repeat(2000), "]".repeat(2000)),
+        format!("for ({}x{} of y) {{}}", "[".repeat(2000), "]".repeat(2000)),
+        format!("{}1", "2**".repeat(2000)),
+        format!("{};", "if(1)".repeat(2000)),
+        format!("{}`x`{}", "`${".repeat(1500), "}`".repeat(1500)),
+    ];
+
+    for source in &cases {
+        let error = parse_script(source).expect_err("deep nesting must fail cleanly");
+        assert!(
+            error.message.contains("nesting depth"),
+            "unexpected error message: {}",
+            error.message
+        );
+        assert!(crate::parse_eval_script(source).is_err());
+        assert!(crate::parse_dynamic_function_script(source).is_err());
+        assert!(crate::parse_module(source).is_err());
+    }
+}

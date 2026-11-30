@@ -61,18 +61,27 @@ pub(crate) fn call_native_function(
     direct_eval: Option<&crate::context::DirectEvalSite<'_>>,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
+    let stack_policy = std::rc::Rc::clone(&env.runtime.stack_policy);
+    let _host = stack_policy.enter_host();
     let native_site = crate::context::NativeSite {
         info: &info,
         target,
         direct_eval,
     };
     let mut native = env.with_native(&native_site);
-    entry(&mut native, info, argument_values).map_err(|error| {
+    if info.callee.native_kind() != Some(NativeFunction::UninitializedLexical) {
+        native.check_call_entry()?;
+    }
+    let result = entry(&mut native, info, argument_values).map_err(|error| {
         // The private wide-register TDZ sentinel has no callable realm.
         // Its installed rejecting entry belongs to the active activation.
         if info.callee.native_kind() == Some(NativeFunction::UninitializedLexical) {
             native.native = None;
         }
         crate::error::capture_error_origin(error, &native)
-    })
+    });
+    if stack_policy.is_interrupted() {
+        return Err(RuntimeError::interrupted());
+    }
+    result
 }

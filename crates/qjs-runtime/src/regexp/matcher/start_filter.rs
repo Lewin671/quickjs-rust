@@ -46,7 +46,7 @@ impl StartFilter {
             ascii: 0,
         };
         for &(start, end) in alternatives {
-            if !filter.add_sequence(pattern, start, end, properties, options) {
+            if !filter.add_sequence(pattern, start, end, properties, options, 0) {
                 return None;
             }
         }
@@ -72,7 +72,11 @@ impl StartFilter {
         end: usize,
         properties: &PropertyCache,
         options: MatchOptions,
+        depth: usize,
     ) -> bool {
+        if depth > super::MAX_MATCHER_RECURSION {
+            return false;
+        }
         while pc < end {
             match pattern[pc] {
                 '^' => {
@@ -98,7 +102,7 @@ impl StartFilter {
                         return false;
                     }
                     return group_alternatives(pattern, body, close).all(|(start, end)| {
-                        self.add_sequence(pattern, start, end, properties, options)
+                        self.add_sequence(pattern, start, end, properties, options, depth + 1)
                     });
                 }
                 '\\' if matches!(pattern.get(pc + 1), Some('b' | 'B')) => return false,

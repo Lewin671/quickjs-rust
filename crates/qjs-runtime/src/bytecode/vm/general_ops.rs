@@ -112,16 +112,25 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             Op::FreshIterationScope(slots) => self.fresh_iteration_scope(slots),
             Op::JumpIfFalse(target) => {
                 if !is_truthy(self.stack.last().ok_or_else(stack_underflow)?) {
+                    if *target < self.ip {
+                        self.runtime.stack_policy.poll_interrupt()?;
+                    }
                     self.ip = *target;
                 }
             }
             Op::JumpIfTrue(target) => {
                 if is_truthy(self.stack.last().ok_or_else(stack_underflow)?) {
+                    if *target < self.ip {
+                        self.runtime.stack_policy.poll_interrupt()?;
+                    }
                     self.ip = *target;
                 }
             }
             Op::JumpIfNotNullish(target) => {
                 if !matches!(self.stack.last(), Some(Value::Null | Value::Undefined)) {
+                    if *target < self.ip {
+                        self.runtime.stack_policy.poll_interrupt()?;
+                    }
                     self.ip = *target;
                 }
             }
@@ -448,7 +457,8 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         &mut self,
         program: &FrameProgramView<'_>,
         target: usize,
-    ) -> Option<FrameExit> {
+    ) -> Result<Option<FrameExit>, RuntimeError> {
+        self.runtime.stack_policy.poll_interrupt()?;
         let backedge = self.ip - 1;
         if self.jump_with_loop_plans(program.loop_plans(), target, backedge)
             || self
@@ -456,9 +466,9 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                 .cold()
                 .is_none_or(|cold| cold.wide_handback.is_none())
         {
-            return None;
+            return Ok(None);
         }
-        self.hand_back_to_wide(backedge)
+        Ok(self.hand_back_to_wide(backedge))
     }
 
     /// Pops the return value and lets any `finally` claim it first.

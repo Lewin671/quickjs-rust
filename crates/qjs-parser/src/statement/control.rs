@@ -482,7 +482,7 @@ impl Parser {
                 let kind = var_kind(&kind_token.kind).expect("token should be declaration kind");
                 (kind, kind_token.kind == TokenKind::Let)
             };
-            if let Some(binding) = self.for_head_binding(kind) {
+            if let Some(binding) = self.for_head_binding(kind)? {
                 let init = if (kind == VarKind::Var || kind.is_using())
                     && matches!(binding, BindingPattern::Identifier { .. })
                     && self.match_kind(&TokenKind::Equal)
@@ -532,7 +532,36 @@ impl Parser {
             self.cursor = var_head_start;
             if is_let_token && !self.strict && !self.at(&TokenKind::Semicolon) {
                 let cursor = self.cursor;
-                if let Ok(left) = self.assignment_pattern() {
+                match self.assignment_pattern() {
+                    Ok(left) => {
+                        if self.match_kind(&TokenKind::In) {
+                            return self.finish_for_in_of(
+                                start,
+                                ForInLeft::Target(left),
+                                ForKind::In,
+                                is_await,
+                            );
+                        }
+                        if self.match_contextual_keyword("of") {
+                            reject_for_of_lhs_keyword(&left, "let", false)?;
+                            return self.finish_for_in_of(
+                                start,
+                                ForInLeft::Target(left),
+                                ForKind::Of,
+                                is_await,
+                            );
+                        }
+                    }
+                    Err(err) if self.depth_exceeded => return Err(err),
+                    Err(_) => {}
+                }
+                self.cursor = cursor;
+            }
+        } else if !self.at(&TokenKind::Semicolon) {
+            let cursor = self.cursor;
+            let lhs_had_escape = self.peek().is_some_and(|token| token.had_escape);
+            match self.assignment_pattern() {
+                Ok(left) => {
                     if self.match_kind(&TokenKind::In) {
                         return self.finish_for_in_of(
                             start,
@@ -541,8 +570,15 @@ impl Parser {
                             is_await,
                         );
                     }
-                    if self.match_contextual_keyword("of") {
-                        reject_for_of_lhs_keyword(&left, "let", false)?;
+                    if !self.at_async_of_arrow_after_lhs(&left)
+                        && self.match_contextual_keyword("of")
+                    {
+                        // The leading-`async` restriction is `for-of` only; `for
+                        // await (async of x)` is valid (the for-await grammar has no
+                        // such lookahead restriction).
+                        if is_await.is_none() {
+                            reject_for_of_lhs_keyword(&left, "async", lhs_had_escape)?;
+                        }
                         return self.finish_for_in_of(
                             start,
                             ForInLeft::Target(left),
@@ -551,34 +587,8 @@ impl Parser {
                         );
                     }
                 }
-                self.cursor = cursor;
-            }
-        } else if !self.at(&TokenKind::Semicolon) {
-            let cursor = self.cursor;
-            let lhs_had_escape = self.peek().is_some_and(|token| token.had_escape);
-            if let Ok(left) = self.assignment_pattern() {
-                if self.match_kind(&TokenKind::In) {
-                    return self.finish_for_in_of(
-                        start,
-                        ForInLeft::Target(left),
-                        ForKind::In,
-                        is_await,
-                    );
-                }
-                if !self.at_async_of_arrow_after_lhs(&left) && self.match_contextual_keyword("of") {
-                    // The leading-`async` restriction is `for-of` only; `for
-                    // await (async of x)` is valid (the for-await grammar has no
-                    // such lookahead restriction).
-                    if is_await.is_none() {
-                        reject_for_of_lhs_keyword(&left, "async", lhs_had_escape)?;
-                    }
-                    return self.finish_for_in_of(
-                        start,
-                        ForInLeft::Target(left),
-                        ForKind::Of,
-                        is_await,
-                    );
-                }
+                Err(err) if self.depth_exceeded => return Err(err),
+                Err(_) => {}
             }
             self.cursor = cursor;
         }
@@ -867,29 +877,32 @@ impl Parser {
 
     /// Parses a for-in/for-of declaration binding, returning `None` (with
     /// the cursor rewound) when the tokens do not form a binding pattern.
-    fn for_head_binding(&mut self, kind: VarKind) -> Option<BindingPattern> {
+    fn for_head_binding(&mut self, kind: VarKind) -> Result<Option<BindingPattern>, ParseError> {
         let cursor = self.cursor;
         if self.at(&TokenKind::LeftBracket) || self.at(&TokenKind::LeftBrace) {
             match self.binding_pattern() {
-                Ok(pattern) => return Some(pattern),
+                Ok(pattern) => return Ok(Some(pattern)),
+                Err(err) if self.depth_exceeded => return Err(err),
                 Err(_) => {
                     self.cursor = cursor;
-                    return None;
+                    return Ok(None);
                 }
             }
         }
-        let token = self.peek()?;
+        let Some(token) = self.peek() else {
+            return Ok(None);
+        };
         let name = match &token.kind {
             TokenKind::Identifier(name) => name.clone(),
             TokenKind::Let if kind == VarKind::Var && !self.strict => "let".to_owned(),
-            _ => return None,
+            _ => return Ok(None),
         };
         if self.strict && matches!(name.as_str(), "eval" | "arguments") {
-            return None;
+            return Ok(None);
         }
         let span = token.span;
         self.advance();
-        Some(BindingPattern::Identifier { name, span })
+        Ok(Some(BindingPattern::Identifier { name, span }))
     }
 
     fn finish_for_in_of(

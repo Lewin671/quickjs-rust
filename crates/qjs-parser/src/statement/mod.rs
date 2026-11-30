@@ -83,6 +83,15 @@ impl Parser {
         &mut self,
         allow_lexical_declarations: bool,
     ) -> Result<Stmt, ParseError> {
+        self.with_depth(|parser| {
+            parser.statement_with_lexical_declarations_inner(allow_lexical_declarations)
+        })
+    }
+
+    fn statement_with_lexical_declarations_inner(
+        &mut self,
+        allow_lexical_declarations: bool,
+    ) -> Result<Stmt, ParseError> {
         if self.match_kind(&TokenKind::Semicolon) {
             return Ok(Stmt::Empty);
         }
@@ -294,6 +303,10 @@ impl Parser {
     }
 
     pub(super) fn block_statement(&mut self) -> Result<Stmt, ParseError> {
+        self.with_depth(Self::block_statement_inner)
+    }
+
+    fn block_statement_inner(&mut self) -> Result<Stmt, ParseError> {
         let start = self
             .peek()
             .expect("parser should always have eof token")
@@ -318,6 +331,10 @@ impl Parser {
     }
 
     pub(crate) fn block_body(&mut self) -> Result<Vec<Stmt>, ParseError> {
+        self.with_depth(Self::block_body_inner)
+    }
+
+    fn block_body_inner(&mut self) -> Result<Vec<Stmt>, ParseError> {
         self.expect(&TokenKind::LeftBrace)?;
         let previous_strict = self.strict;
         self.strict = self.strict || self.directive_prologue_is_strict(self.cursor);
@@ -337,6 +354,10 @@ impl Parser {
     /// Parses a braced block without validating labels. Used for try/catch/finally
     /// blocks where labels from enclosing scopes remain visible.
     pub(crate) fn block_statements(&mut self) -> Result<Vec<Stmt>, ParseError> {
+        self.with_depth(Self::block_statements_inner)
+    }
+
+    fn block_statements_inner(&mut self) -> Result<Vec<Stmt>, ParseError> {
         self.expect(&TokenKind::LeftBrace)?;
         let mut body = Vec::new();
         while !self.at(&TokenKind::RightBrace) && !self.at(&TokenKind::Eof) {

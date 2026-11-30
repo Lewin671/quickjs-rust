@@ -71,6 +71,10 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             self.ip = target;
             return false;
         }
+        if self.runtime.stack_policy.has_interrupt() {
+            self.ip = target;
+            return false;
+        }
         // Count each reason a backward edge never reaches the accelerators,
         // so a declined loop cannot hide outside `loop_backedges`.
         if self.env.scope_cursor().is_some() {

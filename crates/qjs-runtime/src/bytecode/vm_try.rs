@@ -238,7 +238,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
 
     /// Drops every running finalizer's saved completion: the abrupt
     /// completion leaves the frame.
-    fn discard_finalizers(&mut self) {
+    pub(super) fn discard_finalizers(&mut self) {
         if let Some(cold) = self.cold.as_deref_mut() {
             cold.finally_stack.clear();
         }

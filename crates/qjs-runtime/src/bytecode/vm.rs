@@ -53,6 +53,8 @@ use super::operand_stack::OperandStack;
 
 pub(super) fn eval_bytecode(bytecode: &Bytecode) -> Result<Value, RuntimeError> {
     let (mut runtime, activation) = crate::context::HostRoot::script().into_parts();
+    let stack_policy = std::rc::Rc::clone(&runtime.stack_policy);
+    let _host = stack_policy.enter_host();
     let mut vm = Vm::new(bytecode, &mut runtime, activation)?;
     let value = vm.run()?;
     vm.drain_promise_jobs()?;
@@ -65,6 +67,8 @@ pub(super) fn eval_bytecode_in_realm(
     runtime: &mut crate::context::RuntimeServices,
     module_host: Option<crate::module::ModuleHostRef>,
 ) -> Result<Value, RuntimeError> {
+    let stack_policy = std::rc::Rc::clone(&runtime.stack_policy);
+    let _host = stack_policy.enter_host();
     realm.refresh_dynamic_function_realm_global();
     let mut activation = crate::context::ActivationContext::new(
         crate::context::CreationContext::root(realm.clone()),
@@ -806,12 +810,18 @@ impl<'a, 's, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, 's, F> {
                         // A forward jump is the `if`/`else` and loop-exit shape and
                         // carries no accelerator; only a backward edge consults the
                         // loop plans, and that decision is out of line.
-                        if *target >= pc - 1 {
+                        if *target >= pc {
+                            pc = *target;
+                            continue 'dispatch;
+                        }
+                        if *target == pc - 1 {
+                            self.current.ip = pc;
+                            self.runtime.stack_policy.poll_interrupt()?;
                             pc = *target;
                             continue 'dispatch;
                         }
                         self.current.ip = pc;
-                        if let Some(exit) = self.op_jump(&program, *target) {
+                        if let Some(exit) = self.op_jump(&program, *target)? {
                             return Ok(exit);
                         }
                         pc = self.current.ip;
@@ -824,6 +834,10 @@ impl<'a, 's, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, 's, F> {
                             return Err(stack_underflow());
                         };
                         if !is_truthy(value) {
+                            if *target < pc {
+                                self.current.ip = pc;
+                                self.runtime.stack_policy.poll_interrupt()?;
+                            }
                             pc = *target;
                         }
                         continue 'dispatch;
@@ -835,6 +849,10 @@ impl<'a, 's, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, 's, F> {
                             return Err(stack_underflow());
                         };
                         if is_truthy(value) {
+                            if *target < pc {
+                                self.current.ip = pc;
+                                self.runtime.stack_policy.poll_interrupt()?;
+                            }
                             pc = *target;
                         }
                         continue 'dispatch;
@@ -845,6 +863,10 @@ impl<'a, 's, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, 's, F> {
                             self.current.stack.last(),
                             Some(Value::Null | Value::Undefined)
                         ) {
+                            if *target < pc {
+                                self.current.ip = pc;
+                                self.runtime.stack_policy.poll_interrupt()?;
+                            }
                             pc = *target;
                         }
                         continue 'dispatch;

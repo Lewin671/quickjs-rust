@@ -93,6 +93,10 @@ impl Parser {
     }
 
     fn class_body(&mut self, heritage: Option<Box<Expr>>) -> Result<ClassBody, ParseError> {
+        self.with_depth(|parser| parser.class_body_inner(heritage))
+    }
+
+    fn class_body_inner(&mut self, heritage: Option<Box<Expr>>) -> Result<ClassBody, ParseError> {
         let open = self
             .peek()
             .expect("parser should always have eof token")

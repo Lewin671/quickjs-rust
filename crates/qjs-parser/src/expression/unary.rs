@@ -24,11 +24,12 @@ impl Parser {
                     span: token.span,
                 });
             }
-            return self.await_expression(token.span);
+            return self.with_depth(|parser| parser.await_expression(token.span));
         }
         if token.kind == TokenKind::PlusPlus || token.kind == TokenKind::MinusMinus {
             self.advance();
-            let target = assignment_target(self.unary()?, false, self.strict, true)?;
+            let operand = self.with_depth(Self::unary)?;
+            let target = assignment_target(operand, false, self.strict, true)?;
             if self.strict {
                 if let AssignmentTarget::Identifier { name, span, .. } = &target {
                     if matches!(name.as_str(), "eval" | "arguments") {
@@ -62,7 +63,9 @@ impl Parser {
             TokenKind::Typeof => UnaryOp::Typeof,
             TokenKind::Void => UnaryOp::Void,
             TokenKind::Delete => UnaryOp::Delete,
-            TokenKind::New => return self.new_expression(token.span.start),
+            TokenKind::New => {
+                return self.with_depth(|parser| parser.new_expression(token.span.start));
+            }
             _ => return self.postfix(),
         };
         if op == UnaryOp::Typeof
@@ -79,7 +82,7 @@ impl Parser {
             });
         }
         self.advance();
-        let argument = self.unary()?;
+        let argument = self.with_depth(Self::unary)?;
         if op == UnaryOp::Delete {
             // `delete obj.#x` (a private member reference) is a syntax error.
             if matches!(
@@ -242,7 +245,7 @@ impl Parser {
         // MemberExpression primary. Any `(args)` binds to the inner `new`.
         let callee = if self.at(&TokenKind::New) {
             let nested_start = self.peek().map_or(start, |token| token.span.start);
-            self.new_expression(nested_start)?
+            self.with_depth(|parser| parser.new_expression(nested_start))?
         } else {
             let mut callee = self.member_chain()?;
             while self.at_template_literal() {

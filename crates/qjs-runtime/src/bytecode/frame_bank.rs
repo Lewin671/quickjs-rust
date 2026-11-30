@@ -257,6 +257,14 @@ impl FrameContext {
 }
 
 impl RootActivation<'_> {
+    #[inline]
+    pub(in crate::bytecode) fn realm(&self) -> &crate::function::Realm {
+        match self {
+            Self::Full(activation) => activation.realm(),
+            Self::Indexed { function } => function.creation_realm(),
+        }
+    }
+
     /// A non-lexical indexed receiver is the immutable owning prefix slot.
     /// Full/lexical receivers remain selected through the semantic Context.
     pub(in crate::bytecode) fn indexed_receiver<'p>(

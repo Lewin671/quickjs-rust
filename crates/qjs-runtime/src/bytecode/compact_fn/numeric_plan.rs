@@ -34,6 +34,7 @@ const MAX_OPTIMIZED_REGISTERS: usize =
 
 /// How deep a plan's own frame stack may grow before the call is handed back.
 const MAX_DEPTH: usize = 10_000;
+pub(in crate::bytecode) const MAX_NUMERIC_PLAN_DEPTH: usize = MAX_DEPTH;
 
 const NUMBER: u8 = 1;
 const BOOLEAN: u8 = 1 << 1;

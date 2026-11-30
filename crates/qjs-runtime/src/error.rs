@@ -417,6 +417,9 @@ pub(crate) fn capture_error_origin(
     mut error: RuntimeError,
     context: &crate::context::Context<'_>,
 ) -> RuntimeError {
+    if error.is_interrupted() || context.runtime.stack_policy.is_interrupted() {
+        return RuntimeError::interrupted();
+    }
     if error.thrown.is_none() {
         let value = runtime_error_to_value(
             RuntimeError {

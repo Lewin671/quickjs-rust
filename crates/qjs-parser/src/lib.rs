@@ -215,6 +215,12 @@ pub(crate) enum Goal {
     Module,
 }
 
+/// Maximum recursive nesting depth before returning a deterministic `ParseError`.
+pub(crate) const MAX_PARSE_DEPTH: u32 = 512;
+/// Native stack ceiling per parse invocation so unoptimized debug builds on
+/// 2 MiB worker threads also return `ParseError` well before the guard page.
+pub(crate) const MAX_PARSER_STACK_BYTES: usize = 768 * 1024;
+
 struct Parser {
     source: String,
     source_is_wtf16: bool,
@@ -223,6 +229,13 @@ struct Parser {
     /// (`NO_CLOSER` for any other token or an unbalanced opener).
     closers: Vec<u32>,
     cursor: usize,
+    /// Approximate stack address captured at `Parser::new`.
+    stack_anchor: usize,
+    /// Current recursive descent depth across statements, expressions, and patterns.
+    depth: u32,
+    /// Sticky flag once `MAX_PARSE_DEPTH` is hit so cover-grammar speculative
+    /// parses abort immediately instead of rewinding and retrying exponentially.
+    depth_exceeded: bool,
     /// The grammar goal symbol: script or module. Module source allows
     /// top-level `import`/`export` declarations.
     goal: Goal,

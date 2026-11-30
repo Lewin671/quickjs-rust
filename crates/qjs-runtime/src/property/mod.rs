@@ -564,12 +564,15 @@ fn ordinary_object_property_value(
         return property_descriptor_value(Some(property), receiver, env);
     }
     match object.prototype_slot() {
-        Some(prototype) => property_value_key_with_receiver(
-            prototype.to_value(),
-            &PropertyKey::String(key.to_owned()),
-            receiver,
-            env,
-        ),
+        Some(prototype) => {
+            env.check_call_entry()?;
+            property_value_key_with_receiver(
+                prototype.to_value(),
+                &PropertyKey::String(key.to_owned()),
+                receiver,
+                env,
+            )
+        }
         None => Ok(Value::Undefined),
     }
 }
@@ -588,6 +591,7 @@ fn ordinary_object_symbol_value(
     }
     match object.prototype_slot() {
         Some(prototype) => {
+            env.check_call_entry()?;
             symbol_property_value_with_receiver(prototype.to_value(), key, receiver, env)
         }
         None => Ok(Value::Undefined),
@@ -607,7 +611,10 @@ pub(crate) fn property_descriptor_value(
             .into_accessor_parts()
             .expect("accessor properties have accessor state");
         return match get {
-            Some(getter) => call_function(getter, receiver, Vec::new(), env, false),
+            Some(getter) => {
+                env.check_call_entry()?;
+                call_function(getter, receiver, Vec::new(), env, false)
+            }
             None => Ok(Value::Undefined),
         };
     }

@@ -284,9 +284,17 @@ fn run_root(
     arguments: &[Value],
 ) -> Result<Value, RuntimeError> {
     crate::diagnostics::count!(compact_standalone_activations);
+    let stack_policy = std::rc::Rc::clone(&runtime.stack_policy);
+    let _host = stack_policy.enter_host();
+    let _frames_reset = stack_policy.scoped_js_frames();
+    {
+        let realm = root.realm();
+        stack_policy.check_call_entry_in_realm(realm)?;
+        stack_policy.try_push_js_frame(realm)?;
+    }
     let poison = runtime.binding_debug.poisoning_activations() || runtime.binding_debug.poisoning();
     let mut storage = runtime.frame_stacks.take(poison);
-    storage.push(
+    if let Err(error) = storage.push(
         Value::Undefined,
         receiver,
         target,
@@ -294,7 +302,15 @@ fn run_root(
         arguments.len(),
         0,
         0,
-    )?;
+    ) {
+        let realm = root.realm();
+        runtime.frame_stacks.put(storage);
+        return Err(if error.message.starts_with("RangeError:") {
+            stack_policy.stack_overflow_error_in_realm(realm)
+        } else {
+            error
+        });
+    }
     for (index, &slot) in parameter_slots.iter().enumerate() {
         if slot < entry.program.register_count
             && let Some(value) = arguments.get(index)
@@ -417,10 +433,26 @@ fn run_frames(
                                 other => !crate::is_truthy(other),
                             };
                             if falsy {
-                                pc = target as usize;
+                                let next_pc = target as usize;
+                                if next_pc < pc
+                                    && let Err(error) =
+                                        activation.env.runtime.stack_policy.poll_interrupt()
+                                {
+                                    break Err(error);
+                                }
+                                pc = next_pc;
                             }
                         }
-                        CompactOp::Jump { target } => pc = target as usize,
+                        CompactOp::Jump { target } => {
+                            let next_pc = target as usize;
+                            if next_pc < pc
+                                && let Err(error) =
+                                    activation.env.runtime.stack_policy.poll_interrupt()
+                            {
+                                break Err(error);
+                            }
+                            pc = next_pc;
+                        }
                         CompactOp::Call { dst, base, argc } => {
                             break Ok(Action::Call {
                                 dst,
@@ -469,6 +501,9 @@ fn run_frames(
                         let args = &window[index + 1..index + 1 + argc as usize];
                         match call_from_activation(&mut activation, callee, args) {
                             Ok(value) => {
+                                if activation.env.runtime.stack_policy.is_interrupted() {
+                                    return Err(RuntimeError::interrupted());
+                                }
                                 execute::store(&mut window[dst as usize], value);
                                 pc = resume_pc;
                             }
@@ -485,6 +520,7 @@ fn run_frames(
         };
         match boundary {
             Boundary::Return(value) => {
+                runtime.stack_policy.pop_js_frame();
                 let dst = storage.pop();
                 let Some(caller) = storage.frames.last() else {
                     return Ok(value);
@@ -548,7 +584,7 @@ pub(in crate::bytecode) fn try_run_standalone(
         trace_reference_decline(bytecode, "reference sites need selection");
         return None;
     }
-    if let Some(value) = run_numeric_plan(bytecode, slots) {
+    if let Some(value) = run_numeric_plan(bytecode, slots, runtime) {
         return Some(Ok(value));
     }
     // Borrow the actual prepared callee in place; do not move a second
@@ -581,7 +617,17 @@ pub(in crate::bytecode) fn trace_reference_decline(bytecode: &Bytecode, reason: 
 /// Runs an admitted body's numeric plan (`numeric_plan`), when it has one
 /// and every argument is a number; `None` leaves the call to the tier.
 #[inline(never)]
-fn run_numeric_plan(bytecode: &Bytecode, slots: &DirectCallSlots<'_>) -> Option<Value> {
+fn run_numeric_plan(
+    bytecode: &Bytecode,
+    slots: &DirectCallSlots<'_>,
+    runtime: &crate::context::RuntimeServices,
+) -> Option<Value> {
+    if !runtime
+        .stack_policy
+        .can_run_numeric_plan(super::numeric_plan::MAX_NUMERIC_PLAN_DEPTH)
+    {
+        return None;
+    }
     let plan = super::numeric_plan::plan_for(bytecode)?;
     let mut numbers = [0.0; super::compile::MAX_CALL_ARITY];
     if slots.arguments.len() > numbers.len() {
@@ -657,7 +703,7 @@ pub(in crate::bytecode) fn try_run_indexed(
             upvalues,
             realm_upvalue_slots: function.realm_upvalue_slots,
         };
-        if let Some(value) = run_numeric_plan(bytecode, &slots) {
+        if let Some(value) = run_numeric_plan(bytecode, &slots, runtime) {
             if let Some(value) = receiver.take() {
                 crate::bytecode::frame_bank::discard(value);
             }
@@ -710,18 +756,33 @@ fn enter_boundary(
     dst: u16,
     resume_pc: usize,
     storage: &mut FrameStorage,
-    _runtime: &mut crate::context::RuntimeServices,
+    runtime: &mut crate::context::RuntimeServices,
 ) -> Result<(), RuntimeError> {
+    let Value::Function(function) = &callee else {
+        unreachable!("admitted inline callee");
+    };
+    let callee_realm = function.creation_realm();
+    runtime.stack_policy.try_push_js_frame(callee_realm)?;
     storage.frames.last_mut().expect("caller header").pc = resume_pc as u32;
-    storage.push(
-        Value::Undefined,
-        Value::Undefined,
-        None,
-        inline.register_count,
-        argc,
-        dst,
-        0,
-    )?;
+    storage
+        .push(
+            Value::Undefined,
+            Value::Undefined,
+            None,
+            inline.register_count,
+            argc,
+            dst,
+            0,
+        )
+        .map_err(|error| {
+            if error.message.starts_with("RangeError:") {
+                runtime
+                    .stack_policy
+                    .stack_overflow_error_in_realm(callee_realm)
+            } else {
+                error
+            }
+        })?;
     storage.move_arguments(&callee, arguments, argc);
     storage.install_callee(callee);
     crate::diagnostics::count!(ordinary_call_attempts);

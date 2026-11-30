@@ -57,6 +57,9 @@ struct Quantifier {
     greedy: bool,
 }
 
+pub(super) const MAX_MATCHER_RECURSION: usize = 512;
+pub(super) const MAX_MATCHER_STACK_BYTES: usize = 768 * 1024;
+
 #[derive(Clone, Copy)]
 struct MatchOptions {
     ignore_case: bool,
@@ -64,6 +67,28 @@ struct MatchOptions {
     dot_all: bool,
     multiline: bool,
     reverse_captures: bool,
+    depth: u16,
+    stack_anchor: usize,
+}
+
+impl MatchOptions {
+    fn enter_nested(mut self) -> Option<Self> {
+        let next_depth = usize::from(self.depth) + 1;
+        if next_depth > MAX_MATCHER_RECURSION {
+            return None;
+        }
+        if self.stack_anchor != 0
+            && (next_depth & 7) == 0
+            && self
+                .stack_anchor
+                .abs_diff(crate::stack_policy::current_stack_addr())
+                >= MAX_MATCHER_STACK_BYTES
+        {
+            return None;
+        }
+        self.depth = next_depth as u16;
+        Some(self)
+    }
 }
 
 /// Pattern-side state that is invariant across the repeated `exec` calls made
@@ -116,6 +141,8 @@ impl PreparedRegexp {
             dot_all,
             multiline,
             reverse_captures: false,
+            depth: 0,
+            stack_anchor: 0,
         };
         let group_indices = capture_group_indices(&pattern);
         let properties = PropertyCache::build(&pattern);
@@ -184,12 +211,16 @@ impl PreparedRegexp {
             return None;
         }
         let final_start = if exact_start { start_index } else { text.len() };
+        let run_options = MatchOptions {
+            stack_anchor: crate::stack_policy::current_stack_addr(),
+            ..self.options
+        };
         let mut matcher = FirstMatcher::new(
             &self.pattern,
             text,
             &self.group_indices,
             &self.properties,
-            self.options,
+            run_options,
         );
         let mut state = MatchState {
             index: start_index,
@@ -422,99 +453,59 @@ fn capture_group_indices(pattern: &[char]) -> HashMap<usize, usize> {
 fn match_pattern(
     pattern: &[char],
     text: &[char],
-    pc: usize,
+    mut pc: usize,
     end_pc: usize,
     state: MatchState,
     group_indices: &HashMap<usize, usize>,
     properties: &PropertyCache,
     options: MatchOptions,
 ) -> Vec<MatchState> {
-    if pc == end_pc {
-        return vec![state];
-    }
-    match pattern[pc] {
-        '^' => {
-            if at_line_start(text, state.index, options.multiline) {
-                match_pattern(
-                    pattern,
-                    text,
-                    pc + 1,
-                    end_pc,
-                    state,
-                    group_indices,
-                    properties,
-                    options,
-                )
-            } else {
-                Vec::new()
+    let mut states = vec![state];
+    while pc < end_pc && !states.is_empty() {
+        match pattern[pc] {
+            '^' => {
+                states.retain(|s| at_line_start(text, s.index, options.multiline));
+                pc += 1;
             }
-        }
-        '$' => {
-            if at_line_end(text, state.index, options.multiline) {
-                match_pattern(
-                    pattern,
-                    text,
-                    pc + 1,
-                    end_pc,
-                    state,
-                    group_indices,
-                    properties,
-                    options,
-                )
-            } else {
-                Vec::new()
+            '$' => {
+                states.retain(|s| at_line_end(text, s.index, options.multiline));
+                pc += 1;
             }
-        }
-        // `\b` / `\B` are zero-width word-boundary assertions, not literal atoms.
-        '\\' if matches!(pattern.get(pc + 1), Some('b' | 'B')) => {
-            let before = state.index > 0 && regexp_word_char(text[state.index - 1]);
-            let after = text.get(state.index).copied().is_some_and(regexp_word_char);
-            let want_boundary = pattern[pc + 1] == 'b';
-            if (before != after) == want_boundary {
-                match_pattern(
-                    pattern,
-                    text,
-                    pc + 2,
-                    end_pc,
-                    state,
-                    group_indices,
-                    properties,
-                    options,
-                )
-            } else {
-                Vec::new()
+            // `\b` / `\B` are zero-width word-boundary assertions, not literal atoms.
+            '\\' if matches!(pattern.get(pc + 1), Some('b' | 'B')) => {
+                let want_boundary = pattern[pc + 1] == 'b';
+                states.retain(|s| {
+                    let before = s.index > 0 && regexp_word_char(text[s.index - 1]);
+                    let after = text.get(s.index).copied().is_some_and(regexp_word_char);
+                    (before != after) == want_boundary
+                });
+                pc += 2;
             }
-        }
-        _ => atom_end(pattern, pc, properties, options.unicode)
-            .into_iter()
-            .flat_map(|atom_end| {
+            _ => {
+                let Some(atom_end) = atom_end(pattern, pc, properties, options.unicode) else {
+                    return Vec::new();
+                };
                 let quantifier = quantifier(pattern, atom_end);
-                repeat_atom(
-                    pattern,
-                    text,
-                    pc,
-                    quantifier,
-                    state.clone(),
-                    group_indices,
-                    properties,
-                    options,
-                )
-                .into_iter()
-                .flat_map(move |state| {
-                    match_pattern(
-                        pattern,
-                        text,
-                        quantifier.next_pc,
-                        end_pc,
-                        state,
-                        group_indices,
-                        properties,
-                        options,
-                    )
-                })
-            })
-            .collect(),
+                states = states
+                    .into_iter()
+                    .flat_map(|s| {
+                        repeat_atom(
+                            pattern,
+                            text,
+                            pc,
+                            quantifier,
+                            s,
+                            group_indices,
+                            properties,
+                            options,
+                        )
+                    })
+                    .collect();
+                pc = quantifier.next_pc;
+            }
+        }
     }
+    states
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -533,7 +524,6 @@ fn match_pattern_reverse(
     };
     match_reverse_steps(
         &steps,
-        steps.len(),
         pattern,
         text,
         state,
@@ -567,7 +557,6 @@ fn reverse_atom_steps(
 #[allow(clippy::too_many_arguments)]
 fn match_reverse_steps(
     steps: &[AtomStep],
-    count: usize,
     pattern: &[char],
     text: &[char],
     state: MatchState,
@@ -575,34 +564,28 @@ fn match_reverse_steps(
     properties: &PropertyCache,
     options: MatchOptions,
 ) -> Vec<MatchState> {
-    if count == 0 {
-        return vec![state];
+    let mut states = vec![state];
+    for step in steps.iter().rev() {
+        if states.is_empty() {
+            break;
+        }
+        states = states
+            .into_iter()
+            .flat_map(|s| {
+                repeat_atom_reverse(
+                    pattern,
+                    text,
+                    step.pc,
+                    step.quantifier,
+                    s,
+                    group_indices,
+                    properties,
+                    options,
+                )
+            })
+            .collect();
     }
-    let step = steps[count - 1];
-    repeat_atom_reverse(
-        pattern,
-        text,
-        step.pc,
-        step.quantifier,
-        state,
-        group_indices,
-        properties,
-        options,
-    )
-    .into_iter()
-    .flat_map(|state| {
-        match_reverse_steps(
-            steps,
-            count - 1,
-            pattern,
-            text,
-            state,
-            group_indices,
-            properties,
-            options,
-        )
-    })
-    .collect()
+    states
 }
 
 fn atom_end(
@@ -1804,6 +1787,9 @@ fn match_group(
     properties: &PropertyCache,
     options: MatchOptions,
 ) -> Vec<(usize, MatchState)> {
+    let Some(nested_options) = options.enter_nested() else {
+        return Vec::new();
+    };
     let Some(end) = closing_group(pattern, pc) else {
         return Vec::new();
     };
@@ -1817,7 +1803,7 @@ fn match_group(
             state,
             group_indices,
             properties,
-            options,
+            nested_options,
             negative,
             false,
         );
@@ -1831,7 +1817,7 @@ fn match_group(
             state,
             group_indices,
             properties,
-            options,
+            nested_options,
             negative,
             true,
         );
@@ -1852,7 +1838,7 @@ fn match_group(
             state.clone(),
             group_indices,
             properties,
-            options,
+            nested_options,
         ));
     }
     matches
@@ -1883,6 +1869,9 @@ fn match_group_reverse(
     properties: &PropertyCache,
     options: MatchOptions,
 ) -> Vec<MatchState> {
+    let Some(nested_options) = options.enter_nested() else {
+        return Vec::new();
+    };
     let Some(end) = closing_group(pattern, pc) else {
         return Vec::new();
     };
@@ -1910,7 +1899,7 @@ fn match_group_reverse(
             state.clone(),
             group_indices,
             properties,
-            options,
+            nested_options,
         ));
     }
     matches
