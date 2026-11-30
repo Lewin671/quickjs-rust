@@ -87,7 +87,7 @@ CallEnv names. Static closures retain indexed cells; eval-capable closures retai
 all transitively visible cells plus scope descriptors and with objects, including
 bindings absent from static free-name lists. Eval-added var holders are shared.
 Scope leases outlive frames and cannot point at recyclable register blocks.
-T074's [eval requirements](../../tasks/T074-direct-eval-scope-model.md) must be
+T074's [eval requirements](../../tasks/archive/T074-direct-eval-scope-model.md) must be
 resolved into these contracts before S3 implementation, not bypassed by a cohort.
 
 JS→JS call/construct, bound forwarding and bytecode getter/setter invocation push
