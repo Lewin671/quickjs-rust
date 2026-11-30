@@ -31,8 +31,8 @@ source text -> qjs-lexer (tokens with spans) -> qjs-parser (qjs-ast)
   evaluates AST nodes, and re-parses (for `eval`, `Function`) only through
   the parser's public API. `value` holds values, objects and property
   descriptors; `function` owns function identity, calls and typed native captures.
-  `context` owns creation/activation metadata, lexical owners and borrowed services;
-  `bytecode` holds the compiler, IR and executors. Other modules are builtins.
+  `host` exposes persistent `Runtime`/`Realm` handles; `context` owns creation and
+  activation metadata; `bytecode` holds the compiler, IR and executors.
 - `qjs-cli`: thin command-line wrapper; no engine semantics.
 
 `third_party/quickjs-ng` (behavioural oracle and reference) and

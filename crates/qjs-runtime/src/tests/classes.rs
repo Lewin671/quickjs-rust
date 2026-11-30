@@ -940,7 +940,7 @@ fn extends_null_keeps_constructor_callable_and_null_prototype() {
 #[test]
 fn superclass_html_dda_prototype_is_an_object_for_heritage() {
     assert_eq!(
-        eval(
+        crate::eval_test262(
             "function Superclass() {} \
              Superclass.prototype = __quickjsRustIsHTMLDDA; \
              class C extends Superclass {} \

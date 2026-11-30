@@ -7,9 +7,9 @@ update the resume block in the commit that lands it. When a task closes, move it
 ## Active
 | Task | Status | What it is |
 | --- | --- | --- |
-| [T077](T077-core-rebuild.md) core rebuild | active | Authorized rebuild; S3a, S1+S2, S2 follow-up, S3b (enabling stage) and S3c (payoff stage, contiguous register stack) integrated; cumulative vs baseline development 0.870, external 1.011, selection 0.939, held-out 0.870; S3d (explicit JS stack, external recovery, RangeError on native overflow) next. |
+| [T078](T078-clean-core-architecture.md) clean core | active | Consolidate onto true internal slots, public `Runtime`/`Realm` API, de-shimmed Test262, real multi-Realm, recursion guards, and a single register VM. |
+| [T077](T077-core-rebuild.md) core rebuild | active | Authorized rebuild; S3a, S1+S2, S2 follow-up, S3b and S3c integrated; S3d–S7 sequenced with [T078](T078-clean-core-architecture.md). |
 | [T073](T073-local-read-bimodal.md) local-read bimodality | active | Diagnosis complete: candidate text-layout CPU tails; T017 adopts case-health containment only. |
-| [T074](T074-direct-eval-scope-model.md) direct eval scope model | implementation (owner branch) | Approved model is being implemented under T077 S3b; context/suspension and verification cuts remain. |
 | [T057](T057-string-code-units.md) string code units | active | Stage 1 and UTF-16 correctness extraction integrated; stage 2 abandoned (0 attempts); linear-search follow-up awaits screening. |
 | [T018](T018-broad-performance.md) broad performance | active | The performance campaign contract and its targets against QuickJS-NG. Start performance work here, then follow [the workflow](../docs/performance-workflow.md). |
 | [T040](T040-imac-general-performance.md) x86_64 general optimization | active | Fresh current-main comparison and exact-binary profiles, followed by independent general runtime units. |
@@ -34,6 +34,7 @@ Each file is under `archive/` with a resume block; outcomes record what happened
 
 | Task | Outcome |
 | --- | --- |
+| [T074 direct eval scope](archive/T074-direct-eval-scope-model.md) | Implemented and verified on main via T077 S3b; T043/T074 direct-eval repros pass at `9d1a4bb5`. |
 | [T076 executor bundle](archive/T076-executor-bundle.md) | Lead review: all three units missed frozen gates; closed, candidates preserved on their branches, no retry. |
 | [T075 executor anatomy](archive/T075-executor-anatomy.md) | Diagnosis retained; incremental proposal queue superseded by T077. |
 | [T068 post-T066 profiles](archive/T068-post-t066-profile.md) | Revision-bound attribution retained; incremental proposal queue superseded by T077. |
@@ -105,16 +106,9 @@ Each file is under `archive/` with a resume block; outcomes record what happened
 - Executable launch controls: `T017-launch-preflight-diagnostic.md`; resource-lane launch admission: [T017-resource-launch-admission](archive/T017-resource-launch-admission.md); loaded-host test failures: [T017-test-wall-timeouts](archive/T017-test-wall-timeouts.md) and [follow-up](archive/T017-git-lock-and-race-tests.md).
 - Design measurement record: [T036-mixed-call-execution-measurements.md](archive/T036-mixed-call-execution-measurements.md).
 - Case-level formal standing: `T018-af4d0d3c-case-standing.md`; prior formal standing: `T018-e54e33eb-standing.md`; batch 1 leaf handoffs: `T018-batch-1-leaf-screens.md`.
-- Experiment logs split out of task files: `T017-performance-benchmark-system-log.md`,
-  `T018-broad-performance-log.md`, `T033-screen-log.md`.
-- Plans and measurements moved out of current documents:
-  `design-env-model-migration.md`, `design-generator-suspension-plan.md`,
-  `design-object-layout-plan.md`, `design-realm-object-arena-plan.md`,
-  `benchmarking-history.md`, `performance-observations.md`,
-  `source-comment-measurements.md`, `harness-convergence-risks.md`,
-  `task-index-2026-10-09.md`.
-- Frozen unit plans and their outcomes are indexed in
-  [performance-units/README.md](performance-units/README.md).
+- Experiment logs split out of task files: `T017-performance-benchmark-system-log.md`, `T018-broad-performance-log.md`, `T033-screen-log.md`.
+- Plans and measurements moved out of current documents: `design-env-model-migration.md`, `design-generator-suspension-plan.md`, `design-object-layout-plan.md`, `design-realm-object-arena-plan.md`, `benchmarking-history.md`, `performance-observations.md`, `source-comment-measurements.md`, `harness-convergence-risks.md`, `task-index-2026-10-09.md`.
+- Frozen unit plans and their outcomes are indexed in [performance-units/README.md](performance-units/README.md).
 
 Search before repeating an experiment: `grep -rn -i "<mechanism>" tasks/`. Records describe their named revisions and never establish current priority.
 Historical S3a submission: [initial report](archive/T077-s3a-initial-results.md) (rejected by independent review; current evidence stays in T077).

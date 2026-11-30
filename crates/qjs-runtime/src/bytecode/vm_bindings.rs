@@ -84,23 +84,66 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         bytecode: &Bytecode,
         realm: &crate::function::Realm,
     ) -> Result<(), RuntimeError> {
+        let is_module = bytecode
+            .binding_plan
+            .scopes
+            .first()
+            .is_some_and(|scope| scope.kind == crate::binding::ScopeKind::Module);
         let global_this = realm
             .get_value(GLOBAL_THIS_BINDING)
             .and_then(|value| match value {
                 Value::Object(object) => Some(object),
                 _ => None,
             });
-        if let Some(global_this) = &global_this {
+        if !is_module {
             for name in bytecode.global_lexical_names() {
-                if global_this
-                    .own_property(name)
-                    .is_some_and(|property| !property.configurable)
+                if name.starts_with('\0') {
+                    continue;
+                }
+                if realm.cell(name).is_some_and(|cell| {
+                    cell.metadata().kind == crate::binding::BindingKind::Lexical
+                }) {
+                    return Err(RuntimeError {
+                        thrown: None,
+                        message: format!(
+                            "SyntaxError: global lexical declaration `{name}` conflicts with an existing lexical binding"
+                        ),
+                    });
+                }
+                if let Some(global_this) = &global_this
+                    && global_this
+                        .own_property(name)
+                        .is_some_and(|property| !property.configurable)
                 {
                     return Err(RuntimeError {
                         thrown: None,
                         message: format!(
                             "SyntaxError: global lexical declaration `{name}` conflicts with an existing var binding"
                         ),
+                    });
+                }
+            }
+            for name in bytecode.hoisted_local_names() {
+                if name.starts_with('\0') {
+                    continue;
+                }
+                if realm.cell(name).is_some_and(|cell| {
+                    cell.metadata().kind == crate::binding::BindingKind::Lexical
+                }) {
+                    return Err(RuntimeError {
+                        thrown: None,
+                        message: format!(
+                            "SyntaxError: global var declaration `{name}` conflicts with a global lexical binding"
+                        ),
+                    });
+                }
+                if let Some(global_this) = &global_this
+                    && !global_this.has_own_property(name)
+                    && !global_this.is_extensible()
+                {
+                    return Err(RuntimeError {
+                        thrown: None,
+                        message: format!("TypeError: cannot declare global binding `{name}`"),
                     });
                 }
             }

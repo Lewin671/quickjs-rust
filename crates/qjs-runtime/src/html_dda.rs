@@ -29,7 +29,7 @@ pub(crate) fn is_html_dda(value: &Value) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use crate::{Value, eval};
+    use crate::{Value, eval_test262 as eval};
 
     #[test]
     fn is_html_dda_uses_annex_b_undefined_emulation() {

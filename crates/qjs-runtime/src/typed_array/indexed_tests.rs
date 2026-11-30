@@ -198,7 +198,7 @@ fn mutable_typed_array_integrity_accounts_for_virtual_indices_after_failure() {
 #[test]
 fn typed_array_integrity_tracks_empty_and_detached_views() {
     assert_eq!(
-        eval(
+        crate::eval_test262(
             "function state(value) { return [Object.isExtensible(value), Object.isSealed(value), Object.isFrozen(value)].join(':'); } \
              let emptySeal = new Uint8Array(0); Object.seal(emptySeal); \
              let emptyFreeze = new Uint8Array(0); Object.freeze(emptyFreeze); \

@@ -102,6 +102,7 @@ struct Resolution {
     first_holder: bool,
 }
 impl Resolution {
+    #[cfg(any(test, debug_assertions))]
     fn identity(&self) -> Option<(u8, usize)> {
         if self.inherited {
             self.holder.as_ref().map(WeakTarget::identity)

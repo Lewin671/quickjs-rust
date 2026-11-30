@@ -514,13 +514,13 @@ fn array_destructuring_closes_iterator_on_abrupt_binding_completion() {
 #[test]
 fn destructuring_defaults_do_not_treat_html_dda_as_undefined() {
     assert_eq!(
-        eval(
+        crate::eval_test262(
             "let initCount = 0; const counter = function() { initCount += 1; }; const [x = counter()] = [__quickjsRustIsHTMLDDA]; (x === __quickjsRustIsHTMLDDA) + ':' + initCount;"
         ),
         Ok(Value::String("true:0".to_owned().into()))
     );
     assert_eq!(
-        eval(
+        crate::eval_test262(
             "let initCount = 0; const counter = function() { initCount += 1; }; const {x = counter()} = {x: __quickjsRustIsHTMLDDA}; (x === __quickjsRustIsHTMLDDA) + ':' + initCount;"
         ),
         Ok(Value::String("true:0".to_owned().into()))
@@ -794,7 +794,7 @@ fn evaluates_for_of_statements() {
         Ok(Value::Boolean(true))
     );
     assert_eq!(
-        eval(
+        crate::eval_test262(
             "let iter = { next: function() { return { done: false, value: 1 }; }, return: __quickjsRustIsHTMLDDA }; iter[Symbol.iterator] = function() { return iter; }; let caught = false; try { for (var value of iter) { break; } } catch (error) { caught = error instanceof TypeError; } caught;"
         ),
         Ok(Value::Boolean(true))

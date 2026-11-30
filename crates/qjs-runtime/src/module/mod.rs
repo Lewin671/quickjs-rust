@@ -90,14 +90,29 @@ pub fn eval_module_with_prelude(
     specifier: &str,
     resolver: Box<dyn ModuleResolver>,
 ) -> Result<Value, EvalError> {
+    eval_module_in_realm(
+        crate::bytecode::new_module_realm(),
+        prelude,
+        source,
+        specifier,
+        resolver,
+    )
+}
+
+pub(crate) fn eval_module_in_realm(
+    realm: crate::bytecode::ModuleRealm,
+    prelude: Option<&str>,
+    source: &str,
+    specifier: &str,
+    resolver: Box<dyn ModuleResolver>,
+) -> Result<Value, EvalError> {
     use std::{cell::RefCell, rc::Rc};
 
-    let mut graph = link::ModuleGraph::new();
+    let mut graph = link::ModuleGraph::with_realm(realm);
     if let Some(prelude) = prelude {
-        graph.eval_prelude(prelude).map_err(|error| EvalError {
-            kind: EvalErrorKind::Runtime,
-            message: error.message,
-        })?;
+        graph
+            .eval_prelude(prelude)
+            .map_err(EvalError::from_runtime)?;
     }
     // Share the graph behind a cell so both the static root evaluation here and
     // any later dynamic `import()` (which runs as a microtask through the host)
@@ -115,10 +130,7 @@ pub fn eval_module_with_prelude(
         let mut graph_mut = graph.borrow_mut();
         let root = graph_mut.load_root(specifier, source).map_err(link_error)?;
         graph_mut.link(&root).map_err(link_error)?;
-        graph_mut.evaluate(&root).map_err(|error| EvalError {
-            kind: EvalErrorKind::Runtime,
-            message: error.message,
-        })?;
+        graph_mut.evaluate(&root).map_err(EvalError::from_runtime)?;
         let realm = graph_mut.realm();
         (root, realm)
     };
@@ -127,15 +139,9 @@ pub fn eval_module_with_prelude(
     let mut service_root = crate::context::HostRoot::new(realm);
     let mut drain_env = service_root.context();
     drain_env.set_module_host(host);
-    crate::promise::drain_promise_jobs(&mut drain_env).map_err(|error| EvalError {
-        kind: EvalErrorKind::Runtime,
-        message: error.message,
-    })?;
-    if let Some(message) = graph.borrow().async_module_rejection() {
-        return Err(EvalError {
-            kind: EvalErrorKind::Runtime,
-            message,
-        });
+    crate::promise::drain_promise_jobs(&mut drain_env).map_err(EvalError::from_runtime)?;
+    if let Some(error) = graph.borrow().async_module_rejection_error_top() {
+        return Err(EvalError::from_runtime(error));
     }
     Ok(graph.borrow_mut().namespace(&root))
 }
@@ -161,17 +167,22 @@ pub(crate) fn new_script_module_host(
 }
 
 fn link_error(error: link::LinkError) -> EvalError {
+    if matches!(error.kind, link::LinkErrorKind::Runtime) {
+        return EvalError::from_runtime(crate::RuntimeError {
+            thrown: error.thrown,
+            message: error.message,
+        });
+    }
     EvalError {
         kind: match error.kind {
             link::LinkErrorKind::Parse => EvalErrorKind::Parse,
             // Unresolvable imports and ambiguous star exports are early
             // (link-phase) SyntaxErrors per 16.2.1.5.
             link::LinkErrorKind::Syntax => EvalErrorKind::Early,
-            // A runtime module-evaluation failure should not reach the static
-            // top-level path (it uses `evaluate`, which surfaces RuntimeError
-            // directly); treat it as a runtime error defensively.
             link::LinkErrorKind::Runtime => EvalErrorKind::Runtime,
         },
+        error_name: Some("SyntaxError".to_owned()),
+        thrown: None,
         message: error.message,
     }
 }

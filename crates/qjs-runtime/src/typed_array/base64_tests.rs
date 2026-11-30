@@ -150,7 +150,7 @@ fn uint8_array_set_from_base64_target_size_and_error_writes() {
         Ok(Value::String("true:50,54,50,255,255".to_owned().into()))
     );
     assert_eq!(
-        eval(
+        crate::eval_test262(
             "let a = new Uint8Array([255,255,255]); \
              let r = a.setFromBase64('aaaa#', { lastChunkHandling: 'strict' }); \
              r.read + ':' + r.written + ':' + a.join(',');"
@@ -171,7 +171,7 @@ fn uint8_array_set_from_base64_validation_order() {
         Ok(Value::String("true:0:0".to_owned().into()))
     );
     assert_eq!(
-        eval(
+        crate::eval_test262(
             "let a = new Uint8Array([255,255,255]); \
              let calls = 0; \
              let options = {}; \

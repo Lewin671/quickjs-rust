@@ -35,6 +35,7 @@ mod global;
 mod global_cell_routes;
 mod global_references;
 mod global_store_semantics;
+mod host_api;
 mod iterator_helpers;
 mod json;
 mod maps;

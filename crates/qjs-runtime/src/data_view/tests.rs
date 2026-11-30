@@ -125,7 +125,7 @@ fn data_view_constructor_propagates_custom_new_target_prototype_throw() {
 #[test]
 fn data_view_constructor_rechecks_detached_buffer_after_custom_prototype_access() {
     assert_eq!(
-        eval(
+        crate::eval_test262(
             "let buffer = new ArrayBuffer(8); \
              let newTarget = (function() {}).bind(null); \
              Object.defineProperty(newTarget, 'prototype', { \

@@ -116,7 +116,7 @@ fn a_tier_releases_a_selected_reference_at_its_explicit_end() {
 #[test]
 fn a_global_reference_keeps_its_selected_base_across_yield() {
     assert_eq!(
-        eval(
+        crate::eval_test262(
             "var ES=__quickjsRustEvalScript;function* g(){__boundaryName=(yield 1,ES('let __boundaryName=0;'),9);}var it=g();it.next();it.next();''+globalThis.__boundaryName+':'+__boundaryName"
         ),
         Ok(Value::String("9:0".into()))

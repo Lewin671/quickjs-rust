@@ -1260,7 +1260,7 @@ fn evaluates_sloppy_undeclared_global_assignment() {
 #[test]
 fn evaluates_arrow_functions_with_lexical_this() {
     assert_eq!(
-        eval(
+        crate::eval_test262(
             "var same = __quickjsRustAssertSameValue; \
              class C { \
                *#m() { return 42; } \

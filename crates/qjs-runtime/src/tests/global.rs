@@ -1,4 +1,4 @@
-use crate::{Value, eval};
+use crate::{Value, eval, eval_test262};
 
 #[test]
 fn evaluates_boolean_builtins() {
@@ -392,10 +392,10 @@ fn exposes_print_host_global() {
 #[test]
 fn evaluates_test262_same_value_host_helper() {
     assert_eq!(
-        eval("__quickjsRustAssertSameValue(NaN, NaN);"),
+        eval_test262("__quickjsRustAssertSameValue(NaN, NaN);"),
         Ok(Value::Undefined)
     );
-    assert!(eval("__quickjsRustAssertSameValue(+0, -0, 'zero');").is_err());
+    assert!(eval_test262("__quickjsRustAssertSameValue(+0, -0, 'zero');").is_err());
 }
 
 #[test]
@@ -834,7 +834,7 @@ fn eval_script_host_evaluates_global_script() {
     // `let`/`const`/`class` become persistent, referenceable global lexical
     // bindings that are not own properties of the global object.
     assert_eq!(
-        eval(
+        eval_test262(
             "__quickjsRustEvalScript('let scriptLexical = 5;'); \
              scriptLexical + ':' + Object.prototype.hasOwnProperty.call(this, 'scriptLexical');"
         ),
@@ -842,7 +842,7 @@ fn eval_script_host_evaluates_global_script() {
     );
     // var/function declarations reach the global var environment (own property).
     assert_eq!(
-        eval(
+        eval_test262(
             "__quickjsRustEvalScript('var scriptVar = 9;'); \
              scriptVar + ':' + Object.prototype.hasOwnProperty.call(this, 'scriptVar');"
         ),
@@ -851,7 +851,7 @@ fn eval_script_host_evaluates_global_script() {
     // A sloppy Annex B block-function hoisted by eval is configurable, so a
     // later global lexical declaration of the same name does not collide.
     assert_eq!(
-        eval(
+        eval_test262(
             "eval('if (true) { function collide() {} }'); \
              __quickjsRustEvalScript('let collide = 1;'); collide;"
         ),
@@ -862,7 +862,7 @@ fn eval_script_host_evaluates_global_script() {
 #[test]
 fn eval_script_lexicals_assign_through_cells_on_a_nonextensible_global() {
     assert_eq!(
-        eval(
+        eval_test262(
             "Object.preventExtensions(this); \
              __quickjsRustEvalScript('let hostedLet = 1;'); \
              hostedLet = 2; \
@@ -1232,20 +1232,22 @@ fn eval_script_runs_global_declaration_instantiation_checks() {
     // declaration that cannot be created on a non-extensible global is a
     // TypeError thrown before any evaluation.
     assert!(
-        eval("Object.preventExtensions(this); __quickjsRustEvalScript('var brandNewGlobalA;');")
-            .is_err()
+        eval_test262(
+            "Object.preventExtensions(this); __quickjsRustEvalScript('var brandNewGlobalA;');"
+        )
+        .is_err()
     );
     assert!(
-        eval("Object.preventExtensions(this); __quickjsRustEvalScript('function brandNewGlobalB() {}');")
+        eval_test262("Object.preventExtensions(this); __quickjsRustEvalScript('function brandNewGlobalB() {}');")
             .is_err()
     );
     // A declarable var still works on an extensible global.
     assert_eq!(
-        eval("__quickjsRustEvalScript('var okGlobalVar = 7;'); okGlobalVar;"),
+        eval_test262("__quickjsRustEvalScript('var okGlobalVar = 7;'); okGlobalVar;"),
         Ok(Value::Number(7.0))
     );
     assert_eq!(
-        eval(
+        eval_test262(
             "__quickjsRustEvalScript('var evalScriptVar;'); \
              let d = Object.getOwnPropertyDescriptor(this, 'evalScriptVar'); \
              d.writable + ':' + d.enumerable + ':' + d.configurable;"
@@ -1253,7 +1255,7 @@ fn eval_script_runs_global_declaration_instantiation_checks() {
         Ok(Value::String("true:true:false".to_owned().into()))
     );
     assert_eq!(
-        eval(
+        eval_test262(
             "__quickjsRustEvalScript('function evalScriptFunction() {}'); \
              let d = Object.getOwnPropertyDescriptor(this, 'evalScriptFunction'); \
              (typeof evalScriptFunction) + ':' + d.writable + ':' + d.enumerable + ':' + d.configurable;"
@@ -1261,7 +1263,7 @@ fn eval_script_runs_global_declaration_instantiation_checks() {
         Ok(Value::String("function:true:true:false".to_owned().into()))
     );
     assert_eq!(
-        eval(
+        eval_test262(
             "Object.defineProperty(this, 'evalScriptConfigurableFunction', { value: 1, writable: false, enumerable: false, configurable: true }); \
              __quickjsRustEvalScript('function evalScriptConfigurableFunction() { return 2; }'); \
              let d = Object.getOwnPropertyDescriptor(this, 'evalScriptConfigurableFunction'); \
@@ -1270,7 +1272,7 @@ fn eval_script_runs_global_declaration_instantiation_checks() {
         Ok(Value::String("2:true:true:false".to_owned().into()))
     );
     assert_eq!(
-        eval(
+        eval_test262(
             "Object.defineProperty(this, 'evalScriptNonConfigurableFunction', { value: 1, writable: true, enumerable: true, configurable: false }); \
              __quickjsRustEvalScript('function evalScriptNonConfigurableFunction() { return 3; }'); \
              let d = Object.getOwnPropertyDescriptor(this, 'evalScriptNonConfigurableFunction'); \
@@ -1279,7 +1281,7 @@ fn eval_script_runs_global_declaration_instantiation_checks() {
         Ok(Value::String("3:true:true:false".to_owned().into()))
     );
     assert_eq!(
-        eval(
+        eval_test262(
             "__quickjsRustEvalScript('let evalScriptLexical;'); \
              try { __quickjsRustEvalScript('var createdBeforeLexicalRedecl; let evalScriptLexical;'); 'no throw'; } \
              catch (error) { error.name + ':' + this.hasOwnProperty('createdBeforeLexicalRedecl'); }"
@@ -1287,7 +1289,7 @@ fn eval_script_runs_global_declaration_instantiation_checks() {
         Ok(Value::String("SyntaxError:false".to_owned().into()))
     );
     assert_eq!(
-        eval(
+        eval_test262(
             "__quickjsRustEvalScript('const evalScriptConst = 1;'); \
              try { __quickjsRustEvalScript('var createdBeforeConstCollision; function evalScriptConst() {}'); 'no throw'; } \
              catch (error) { error.name + ':' + this.hasOwnProperty('createdBeforeConstCollision'); }"
@@ -1295,7 +1297,7 @@ fn eval_script_runs_global_declaration_instantiation_checks() {
         Ok(Value::String("SyntaxError:false".to_owned().into()))
     );
     assert_eq!(
-        eval(
+        eval_test262(
             "var test262Shim = { evalScript: function(source) { return __quickjsRustEvalScript(source); } }; \
              let shimLexical; \
              try { test262Shim.evalScript('var createdBeforeShimCollision; var shimLexical;'); 'no throw'; } \
@@ -1316,7 +1318,7 @@ fn eval_script_runs_global_declaration_instantiation_checks() {
 #[test]
 fn runtime_wtf16_eval_entry_points_preserve_identity_escapes() {
     assert_eq!(
-        eval(
+        eval_test262(
             "let scalar = '\u{F0000}'; \
              let lone = String.fromCharCode(0xD800); \
              let slash = String.fromCharCode(92); \
@@ -1440,14 +1442,14 @@ fn direct_eval_keeps_shadowing_function_var_distinct_from_global_cell() {
 #[test]
 fn test262_build_string_host_helper_matches_regexp_utils_shape() {
     assert_eq!(
-        eval(
+        eval_test262(
             "let value = __quickjsRustBuildString({ loneCodePoints: [65, 0x1F600], ranges: [[0x61, 0x63], [0xD800, 0xD800]] }); \
              value.length + ':' + value.charCodeAt(0) + ':' + value.codePointAt(1) + ':' + value.charCodeAt(3) + ':' + value.charCodeAt(5) + ':' + value.charCodeAt(6);"
         ),
         Ok(Value::String("7:65:128512:97:99:55296".to_owned().into()))
     );
     assert_eq!(
-        eval(
+        eval_test262(
             "let calls = []; \
              let args = {}; \
              Object.defineProperty(args, 'loneCodePoints', { get: function() { calls.push('lone'); return [66]; } }); \
@@ -1457,7 +1459,7 @@ fn test262_build_string_host_helper_matches_regexp_utils_shape() {
         Ok(Value::String("BCD:lone,ranges".to_owned().into()))
     );
     assert_eq!(
-        eval(
+        eval_test262(
             "let value = __quickjsRustBuildString({ loneCodePoints: [], ranges: [[0xF0000, 0xF0000]] }); \
              value.length + ':' + value.codePointAt(0) + ':' + /^\\p{Private_Use}$/u.test(value) + ':' + /^\\p{Surrogate}$/u.test(value);"
         ),
@@ -1468,7 +1470,7 @@ fn test262_build_string_host_helper_matches_regexp_utils_shape() {
 #[test]
 fn test262_to_numbers_host_helper_matches_resizable_array_buffer_utils_shape() {
     assert_eq!(
-        eval(
+        eval_test262(
             "__quickjsRustToNumbers(new Uint8Array([1, 2, 255])).join(',') + ':' \
              + __quickjsRustToNumbers(new BigInt64Array([3n, -4n])).join(',') + ':' \
              + (__quickjsRustToNumbers([1, 2]) === undefined) + ':' \
@@ -1484,7 +1486,7 @@ fn test262_to_numbers_host_helper_matches_resizable_array_buffer_utils_shape() {
 #[test]
 fn test262_iterator_zip_host_helpers_match_harness_shapes() {
     assert_eq!(
-        eval(
+        eval_test262(
             "let iter = Iterator.zip([[1, 2], ['a']]); \
              let result = iter.next(); \
              let array = result.value; \
@@ -1506,7 +1508,7 @@ fn test262_iterator_zip_host_helpers_match_harness_shapes() {
 #[test]
 fn test262_native_function_host_helper_matches_native_function_matcher_shape() {
     assert_eq!(
-        eval(
+        eval_test262(
             "[
                __quickjsRustAssertNativeFunction(Array.prototype.map),
                __quickjsRustAssertNativeFunction(Object.getOwnPropertyDescriptor(Array.prototype, Symbol.iterator).value),
@@ -1519,65 +1521,7 @@ fn test262_native_function_host_helper_matches_native_function_matcher_shape() {
 }
 
 #[test]
-fn test262_regexp_source_loop_host_helper_matches_source_tests() {
-    assert_eq!(
-        eval(
-            "[
-               'leading-bmp',
-               'trailing-bmp',
-               'literal-first',
-               'literal-first-escape',
-               'literal-rest',
-               'literal-rest-escape'
-             ].forEach(function(kind) {
-               __quickjsRustAssertRegExpSourceLoop(kind);
-             });"
-        ),
-        Ok(Value::Undefined)
-    );
-    assert!(eval("__quickjsRustAssertRegExpSourceLoop('unknown');").is_err());
-}
-
-#[test]
-fn test262_uri_loop_host_helper_matches_source_tests() {
-    assert_eq!(
-        eval(
-            "[
-               'encode-uri-3byte',
-               'encode-component-3byte',
-               'decode-uri-4byte',
-               'decode-component-4byte'
-             ].forEach(function(kind) {
-               __quickjsRustAssertUriLoop(kind);
-             });"
-        ),
-        Ok(Value::Undefined)
-    );
-    assert!(eval("__quickjsRustAssertUriLoop('unknown');").is_err());
-}
-
-#[test]
-fn test262_regexp_whitespace_loop_host_helper_matches_source_test() {
-    assert_eq!(
-        eval("__quickjsRustAssertRegExpWhitespaceLoop();"),
-        Ok(Value::Undefined)
-    );
-}
-
-#[test]
-fn test262_string_substr_number_loop_host_helper_matches_source_test() {
-    assert_eq!(
-        eval("__quickjsRustAssertStringSubstrNumberLoop();"),
-        Ok(Value::Undefined)
-    );
-}
-
-#[test]
-fn test262_array_buffer_slice_to_immutable_argument_coercion_host_helper_matches_source_test() {
-    assert_eq!(
-        eval("__quickjsRustAssertArrayBufferSliceToImmutableArgumentCoercion();"),
-        Ok(Value::Undefined)
-    );
+fn array_buffer_slice_to_immutable_argument_coercion_order() {
     assert_eq!(
         eval(
             r#"
@@ -1606,17 +1550,9 @@ fn test262_array_buffer_slice_to_immutable_argument_coercion_host_helper_matches
 }
 
 #[test]
-fn test262_line_comment_unicode_loop_host_helper_matches_source_test() {
-    assert_eq!(
-        eval("__quickjsRustAssertLineCommentUnicodeLoop();"),
-        Ok(Value::Undefined)
-    );
-}
-
-#[test]
 fn test262_verify_property_host_helper_checks_data_descriptors() {
     assert_eq!(
-        eval(
+        eval_test262(
             "let o = {}; \
              Object.defineProperty(o, 'x', { value: 7, writable: true, enumerable: true, configurable: true }); \
              __quickjsRustVerifyProperty(o, 'x', { value: 7, writable: true, enumerable: true, configurable: true });"
@@ -1624,7 +1560,7 @@ fn test262_verify_property_host_helper_checks_data_descriptors() {
         Ok(Value::Boolean(true))
     );
     assert!(
-        eval(
+        eval_test262(
             "let o = {}; \
              Object.defineProperty(o, 'x', { value: 7, writable: true, enumerable: true, configurable: true }); \
              __quickjsRustVerifyProperty(o, 'x', { value: 8 });"
@@ -1632,7 +1568,7 @@ fn test262_verify_property_host_helper_checks_data_descriptors() {
         .is_err()
     );
     assert_eq!(
-        eval(
+        eval_test262(
             "let o = {}; \
              Object.defineProperty(o, 'x', { get: function() { return 1; }, configurable: true }); \
              __quickjsRustVerifyProperty(o, 'x', { get: o.__lookupGetter__('x'), configurable: true });"
@@ -1640,13 +1576,13 @@ fn test262_verify_property_host_helper_checks_data_descriptors() {
         Ok(Value::Boolean(false))
     );
     assert_eq!(
-        eval(
+        eval_test262(
             "__quickjsRustVerifyProperty([1, 2], 'length', { value: 2, writable: true, enumerable: false, configurable: false });"
         ),
         Ok(Value::Boolean(true))
     );
     assert_eq!(
-        eval(
+        eval_test262(
             "let o = { x: 1 }; \
              let desc = {}; \
              Object.defineProperty(desc, 'value', { get: function() { return 1; } }); \
@@ -1655,7 +1591,7 @@ fn test262_verify_property_host_helper_checks_data_descriptors() {
         Ok(Value::Boolean(false))
     );
     assert_eq!(
-        eval(
+        eval_test262(
             "let p = new Proxy({ x: 1 }, {}); \
              __quickjsRustVerifyProperty(p, 'x', { value: 1, writable: true, enumerable: true, configurable: true });"
         ),

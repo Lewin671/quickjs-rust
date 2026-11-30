@@ -50,18 +50,6 @@ pub(super) fn install_globals(env: &mut crate::context::Context<'_>, global_this
             "globalThis".to_owned(),
             Property::data(global_this.clone(), false, true, true),
         );
-        global_object.define_property(
-            "NaN".to_owned(),
-            Property::data(Value::Number(f64::NAN), false, false, false),
-        );
-        global_object.define_property(
-            "Infinity".to_owned(),
-            Property::data(Value::Number(f64::INFINITY), false, false, false),
-        );
-        global_object.define_property(
-            "undefined".to_owned(),
-            Property::data(Value::Undefined, false, false, false),
-        );
     }
 
     define_global_function(
@@ -90,22 +78,15 @@ pub(super) fn install_globals(env: &mut crate::context::Context<'_>, global_this
     );
     define_global_function(env, global_this, "eval", 1, NativeFunction::Eval);
     define_global_function(env, global_this, "print", 1, NativeFunction::Print);
-    define_global_function(
-        env,
-        global_this,
-        "__quickjsRustAssertSameValue",
-        3,
-        NativeFunction::Test262AssertSameValue,
-    );
-    define_global_function(
-        env,
-        global_this,
-        "__quickjsRustVerifyProperty",
-        4,
-        NativeFunction::Test262VerifyProperty,
-    );
     define_global_function(env, global_this, "escape", 1, NativeFunction::Escape);
     define_global_function(env, global_this, "unescape", 1, NativeFunction::Unescape);
+}
+
+/// Installs the non-standard `__quickjsRust*` Test262 host hooks on `global_this`.
+///
+/// Production realms never call this; only the Test262 harness (`--test262-host`
+/// or [`crate::Realm::install_test262_host`]) opts into these bindings.
+pub(crate) fn install_test262_host(env: &mut crate::context::Context<'_>, global_this: &Value) {
     define_is_html_dda(env, global_this);
     define_global_function(
         env,
@@ -120,6 +101,20 @@ pub(super) fn install_globals(env: &mut crate::context::Context<'_>, global_this
         "__quickjsRustEvalScript",
         1,
         NativeFunction::EvalScript,
+    );
+    define_global_function(
+        env,
+        global_this,
+        "__quickjsRustAssertSameValue",
+        3,
+        NativeFunction::Test262AssertSameValue,
+    );
+    define_global_function(
+        env,
+        global_this,
+        "__quickjsRustVerifyProperty",
+        4,
+        NativeFunction::Test262VerifyProperty,
     );
     define_global_function(
         env,
@@ -169,48 +164,6 @@ pub(super) fn install_globals(env: &mut crate::context::Context<'_>, global_this
         "__quickjsRustAssertNativeFunction",
         1,
         NativeFunction::Test262AssertNativeFn,
-    );
-    define_global_function(
-        env,
-        global_this,
-        "__quickjsRustAssertRegExpSourceLoop",
-        1,
-        NativeFunction::Test262AssertRegExpSourceLoop,
-    );
-    define_global_function(
-        env,
-        global_this,
-        "__quickjsRustAssertRegExpWhitespaceLoop",
-        0,
-        NativeFunction::Test262AssertRegExpWhitespaceLoop,
-    );
-    define_global_function(
-        env,
-        global_this,
-        "__quickjsRustAssertUriLoop",
-        1,
-        NativeFunction::Test262AssertUriLoop,
-    );
-    define_global_function(
-        env,
-        global_this,
-        "__quickjsRustAssertStringSubstrNumberLoop",
-        0,
-        NativeFunction::Test262AssertStringSubstrNumberLoop,
-    );
-    define_global_function(
-        env,
-        global_this,
-        "__quickjsRustAssertArrayBufferSliceToImmutableArgumentCoercion",
-        0,
-        NativeFunction::Test262AssertArrayBufferSliceToImmutableArgumentCoercion,
-    );
-    define_global_function(
-        env,
-        global_this,
-        "__quickjsRustAssertLineCommentUnicodeLoop",
-        0,
-        NativeFunction::Test262AssertLineCommentUnicodeLoop,
     );
     #[cfg(feature = "agents")]
     install_agent_globals(env, global_this);

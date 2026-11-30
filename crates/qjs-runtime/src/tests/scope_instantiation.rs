@@ -149,7 +149,7 @@ fn separate_scripts_reject_lexical_redeclaration_over_an_independent_property() 
             r+':'+p+':'+globalThis.p+':'+Object.prototype.hasOwnProperty.call(globalThis,'side');"
         );
         assert_eq!(
-            eval(&source),
+            crate::eval_test262(&source),
             Ok(Value::String("SyntaxError:10:1:false".into())),
             "{source}"
         );

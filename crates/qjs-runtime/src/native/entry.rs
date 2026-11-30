@@ -517,20 +517,6 @@ pub(super) fn bind(native: NativeFunction) -> NativeEntry {
             core::test262_assert_null_proto_mutable_object
         }
         NativeFunction::Test262AssertNativeFn => core::test262_assert_native_fn,
-        NativeFunction::Test262AssertRegExpSourceLoop => core::test262_assert_reg_exp_source_loop,
-        NativeFunction::Test262AssertRegExpWhitespaceLoop => {
-            core::test262_assert_reg_exp_whitespace_loop
-        }
-        NativeFunction::Test262AssertUriLoop => core::test262_assert_uri_loop,
-        NativeFunction::Test262AssertStringSubstrNumberLoop => {
-            core::test262_assert_string_substr_number_loop
-        }
-        NativeFunction::Test262AssertArrayBufferSliceToImmutableArgumentCoercion => {
-            core::test262_assert_array_buffer_slice_to_immutable_argument_coercion
-        }
-        NativeFunction::Test262AssertLineCommentUnicodeLoop => {
-            core::test262_assert_line_comment_unicode_loop
-        }
         NativeFunction::Print => core::print,
         NativeFunction::Function => core::function,
         NativeFunction::FunctionPrototypeApply => core::function_prototype_apply,

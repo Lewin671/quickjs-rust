@@ -2,7 +2,7 @@
 
 Part of the [frozen brief](T077-s3b-brief.md). This freezes obligations, not test
 results. Audit source `71294a20`; rebind to accepted S2 before coding. All 13
-independent [T074 snippets](../T074-direct-eval-scope-model.md) are additional
+independent [T074 snippets](../archive/T074-direct-eval-scope-model.md) are additional
 acceptance cases; configured Test262 standing alone does not establish them.
 
 ## T074 permanent discriminators

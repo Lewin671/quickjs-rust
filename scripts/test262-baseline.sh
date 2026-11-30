@@ -957,67 +957,6 @@ includes_property_helper() {
   local includes="$1"
   [[ "$includes" == *"propertyHelper.js"* ]]
 }
-emit_quickjs_rust_case_source() {
-  local regexp_source_loop_kind
-  regexp_source_loop_kind="$(regexp_source_loop_kind "$1")"
-  if [ -n "$regexp_source_loop_kind" ]; then
-    printf '__quickjsRustAssertRegExpSourceLoop("%s");\n' "$regexp_source_loop_kind"
-    return
-  fi
-  if is_regexp_whitespace_loop "$1"; then
-    printf '__quickjsRustAssertRegExpWhitespaceLoop();\n'
-    return
-  fi
-  local uri_loop_kind
-  uri_loop_kind="$(uri_loop_kind "$1")"
-  if [ -n "$uri_loop_kind" ]; then
-    printf '__quickjsRustAssertUriLoop("%s");\n' "$uri_loop_kind"
-    return
-  fi
-  if is_string_substr_number_loop "$1"; then
-    printf '__quickjsRustAssertStringSubstrNumberLoop();\n'
-    return
-  fi
-  if is_array_buffer_slice_to_immutable_argument_coercion "$1"; then
-    printf '__quickjsRustAssertArrayBufferSliceToImmutableArgumentCoercion();\n'
-    return
-  fi
-  if is_line_comment_unicode_loop "$1"; then
-    printf '__quickjsRustAssertLineCommentUnicodeLoop();\n'
-    return
-  fi
-  cat "$1"
-}
-regexp_source_loop_kind() {
-  case "$1" in
-    "$TEST262_DIR/test/annexB/built-ins/RegExp/RegExp-leading-escape-BMP.js") echo "leading-bmp" ;;
-    "$TEST262_DIR/test/annexB/built-ins/RegExp/RegExp-trailing-escape-BMP.js") echo "trailing-bmp" ;;
-    "$TEST262_DIR/test/language/literals/regexp/S7.8.5_A1.1_T2.js") echo "literal-first" ;;
-    "$TEST262_DIR/test/language/literals/regexp/S7.8.5_A1.4_T2.js") echo "literal-first-escape" ;;
-    "$TEST262_DIR/test/language/literals/regexp/S7.8.5_A2.1_T2.js") echo "literal-rest" ;;
-    "$TEST262_DIR/test/language/literals/regexp/S7.8.5_A2.4_T2.js") echo "literal-rest-escape" ;;
-  esac
-}
-is_regexp_whitespace_loop() {
-  [ "$1" = "$TEST262_DIR/test/built-ins/RegExp/character-class-escape-non-whitespace.js" ]
-}
-uri_loop_kind() {
-  case "$1" in
-    "$TEST262_DIR/test/built-ins/encodeURI/S15.1.3.3_A2.3_T1.js") echo "encode-uri-3byte" ;;
-    "$TEST262_DIR/test/built-ins/encodeURIComponent/S15.1.3.4_A2.3_T1.js") echo "encode-component-3byte" ;;
-    "$TEST262_DIR/test/built-ins/decodeURI/S15.1.3.1_A2.5_T1.js") echo "decode-uri-4byte" ;;
-    "$TEST262_DIR/test/built-ins/decodeURIComponent/S15.1.3.2_A2.5_T1.js") echo "decode-component-4byte" ;;
-  esac
-}
-is_string_substr_number_loop() {
-  [ "$1" = "$TEST262_DIR/test/annexB/built-ins/String/prototype/substr/start-and-length-as-numbers.js" ]
-}
-is_array_buffer_slice_to_immutable_argument_coercion() {
-  [ "$1" = "$TEST262_DIR/test/built-ins/ArrayBuffer/prototype/sliceToImmutable/argument-coercion.js" ]
-}
-is_line_comment_unicode_loop() {
-  [ "$1" = "$TEST262_DIR/test/language/comments/S7.4_A5.js" ]
-}
 harness_include_uses() {
   local includes="$1" pattern="$2" include
   split_entries "$includes"
@@ -1119,7 +1058,7 @@ make_case() {
   local include
   {
     if [[ "$flags" == *raw* ]]; then
-      emit_quickjs_rust_case_source "$source"
+      cat "$source"
     else
       if [[ "$flags" == *onlyStrict* ]]; then
         printf '"use strict";\n'
@@ -1174,7 +1113,7 @@ make_case() {
         printf '\n'
       fi
       emit_test262_upstream_metadata_amendments "$source"
-      emit_quickjs_rust_case_source "$source"
+      cat "$source"
     fi
   } >"$output"
 }
@@ -1296,9 +1235,9 @@ run_engine_case() {
           # Module-flagged case: run the test file under the Module goal with the
           # harness includes installed as a script prelude. The engine reads the
           # original test file so relative imports resolve against its directory.
-          output="$("$RUN_WITH_TIMEOUT" "$timeout_seconds" "$QJS_CLI_BIN" --error-format=test262 --module --prelude "$module_prelude" "$source" 2>&1)"
+          output="$("$RUN_WITH_TIMEOUT" "$timeout_seconds" "$QJS_CLI_BIN" --test262-host --error-format=test262 --module --prelude "$module_prelude" "$source" 2>&1)"
         else
-          output="$("$RUN_WITH_TIMEOUT" "$timeout_seconds" "$QJS_CLI_BIN" --error-format=test262 $agent_flags "$temp" 2>&1)"
+          output="$("$RUN_WITH_TIMEOUT" "$timeout_seconds" "$QJS_CLI_BIN" --test262-host --error-format=test262 $agent_flags "$temp" 2>&1)"
         fi
         ;;
       quickjs-ng) output="$("$RUN_WITH_TIMEOUT" "$CASE_TIMEOUT_SECONDS" "$QUICKJS_NG_RUNNER" -c "$QUICKJS_NG_CONF" -t 1 -f "$source" 2>&1)" ;;
@@ -1681,13 +1620,6 @@ if [ "$run" -gt 0 ]; then
   export -f includes_property_helper
   export -f emit_test262_host_shim
   export -f emit_test262_upstream_metadata_amendments
-  export -f emit_quickjs_rust_case_source
-  export -f regexp_source_loop_kind
-  export -f is_regexp_whitespace_loop
-  export -f uri_loop_kind
-  export -f is_string_substr_number_loop
-  export -f is_array_buffer_slice_to_immutable_argument_coercion
-  export -f is_line_comment_unicode_loop
   export -f format_case_result
   export -f harness_include_uses
   export -f json_escape
