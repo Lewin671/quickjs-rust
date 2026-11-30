@@ -115,6 +115,10 @@ pub(crate) fn install_map(
         NativeFunction::MapPrototypeValues,
     );
     symbol::define_well_known_iterator_alias(env, &map_prototype, "entries");
+    env.realm().initialize_constructor_prototype(
+        crate::context::ConstructorIntrinsic::Map,
+        map_prototype.clone(),
+    );
     map_function.define_property(
         "prototype".to_owned(),
         Property::fixed_non_enumerable(Value::Object(map_prototype)),
@@ -473,10 +477,12 @@ fn append_map_group(realm: &crate::function::Realm, map: &MapRef, key: Value, va
 }
 
 fn map_prototype(env: &crate::context::Context<'_>) -> Option<ObjectRef> {
-    match env.get("Map") {
-        Some(Value::Function(function)) => crate::function_prototype(&function),
-        _ => None,
-    }
+    env.realm()
+        .constructor_prototype(crate::context::ConstructorIntrinsic::Map)
+        .or_else(|| match env.get("Map") {
+            Some(Value::Function(function)) => crate::function_prototype(&function),
+            _ => None,
+        })
 }
 
 fn define_map_function(function: &Function, key: &str, length: usize, native: NativeFunction) {

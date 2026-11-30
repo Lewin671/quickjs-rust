@@ -150,6 +150,10 @@ pub(crate) fn install_array_buffer(
             env.realm(),
         )),
     );
+    env.realm().initialize_constructor_prototype(
+        crate::context::ConstructorIntrinsic::ArrayBuffer,
+        array_buffer_prototype.clone(),
+    );
     array_buffer_function.define_property(
         "prototype".to_owned(),
         Property::fixed_non_enumerable(Value::Object(array_buffer_prototype)),

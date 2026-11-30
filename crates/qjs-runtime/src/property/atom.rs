@@ -199,6 +199,8 @@ struct DomainState {
     /// loses a binding (`binding::VarHolder`); scope proofs cache it.
     holder_epoch: Cell<u64>,
     runtime_group: RefCell<Weak<crate::context::GroupState>>,
+    well_known_symbols: RefCell<Vec<crate::value::ObjectWeakRef>>,
+    symbol_registry: RefCell<Option<crate::value::ObjectWeakRef>>,
     ic_policy: IcPolicy,
     table: RefCell<AtomTable>,
     free_ids: RefCell<Vec<KeyId>>,
@@ -249,6 +251,8 @@ impl AtomDomain {
             next_variable: Cell::new(1),
             holder_epoch: Cell::new(0),
             runtime_group: RefCell::new(Weak::new()),
+            well_known_symbols: RefCell::new(Vec::new()),
+            symbol_registry: RefCell::new(None),
             ic_policy: IcPolicy {
                 enabled: std::env::var_os("QJS_DISABLE_IC").is_none(),
                 verify: cfg!(debug_assertions) && std::env::var_os("QJS_VERIFY_IC").is_some(),
@@ -391,6 +395,34 @@ impl AtomDomain {
     }
     pub(crate) fn runtime_group(&self) -> &RefCell<Weak<crate::context::GroupState>> {
         &self.0.runtime_group
+    }
+
+    pub(crate) fn shared_well_known_symbols(&self, expected_len: usize) -> Option<Vec<ObjectRef>> {
+        let guard = self.0.well_known_symbols.borrow();
+        if guard.len() != expected_len {
+            return None;
+        }
+        guard
+            .iter()
+            .map(crate::value::ObjectWeakRef::upgrade)
+            .collect()
+    }
+
+    pub(crate) fn set_shared_well_known_symbols(&self, symbols: &[ObjectRef]) {
+        *self.0.well_known_symbols.borrow_mut() =
+            symbols.iter().map(ObjectRef::downgrade).collect();
+    }
+
+    pub(crate) fn shared_symbol_registry(&self) -> Option<ObjectRef> {
+        self.0
+            .symbol_registry
+            .borrow()
+            .as_ref()
+            .and_then(crate::value::ObjectWeakRef::upgrade)
+    }
+
+    pub(crate) fn set_shared_symbol_registry(&self, registry: &ObjectRef) {
+        *self.0.symbol_registry.borrow_mut() = Some(registry.downgrade());
     }
 
     pub(crate) fn shape_owner(&self) -> &RefCell<Weak<crate::value::layout::OwnerState>> {

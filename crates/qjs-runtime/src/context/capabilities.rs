@@ -10,9 +10,7 @@ use std::rc::Rc;
 impl Context<'_> {
     pub(crate) fn primitive_prototype(&self, name: &str) -> Option<ObjectRef> {
         let kind = crate::context::PrimitiveIntrinsic::from_name(name)?;
-        self.creation_context_ref().intrinsics.primitive[kind.index()]
-            .clone()
-            .or_else(|| self.realm().primitive_prototype(kind))
+        self.realm().primitive_prototype(kind)
     }
 
     pub(crate) fn creation_context(&self) -> Rc<crate::context::CreationContext> {
@@ -37,14 +35,6 @@ impl Context<'_> {
 
     pub(crate) fn owner_kind(&self) -> Option<crate::context::OwnerKind> {
         self.activation.owner_kind()
-    }
-
-    pub(crate) fn explicit_global_selection_value(&self) -> Option<Value> {
-        self.activation.explicit_global_selection_value()
-    }
-
-    pub(crate) fn dynamic_function_realm_value(&self) -> Option<Value> {
-        self.activation.dynamic_function_realm_value()
     }
 
     pub(crate) fn module_host(&self) -> Option<crate::module::ModuleHostRef> {
@@ -72,7 +62,7 @@ impl Context<'_> {
     }
 
     pub(crate) fn realm_rc(&self) -> Realm {
-        self.activation.realm_rc()
+        Rc::clone(self.realm())
     }
 
     pub(crate) fn is_global_lexical_binding(&self, name: &str) -> bool {
@@ -101,22 +91,11 @@ impl Context<'_> {
     }
 
     pub(crate) fn selected_global_this(&self) -> Option<Value> {
-        match &self.creation_context_ref().global {
-            crate::context::GlobalSelection::Override(global) => {
-                Some(Value::Object(global.clone()))
-            }
-            crate::context::GlobalSelection::Default
-            | crate::context::GlobalSelection::Disabled => self.realm().global_this(),
-        }
+        self.realm().global_this()
     }
 
     pub(crate) fn can_cache_realm_globals(&self) -> bool {
-        match &self.creation_context_ref().global {
-            crate::context::GlobalSelection::Override(global) => {
-                self.realm().is_global_object(global)
-            }
-            _ => true,
-        }
+        true
     }
 
     pub(crate) fn has_global_binding_root(&self) -> bool {
@@ -147,34 +126,11 @@ impl Context<'_> {
     }
 
     pub(crate) fn realm_read_layer(&self) -> Option<&DynamicBindings> {
-        if !self.can_cache_realm_globals() {
-            return None;
-        }
         Some(self.creation_context_ref().realm.binding_cells())
     }
 
     pub(crate) fn get_realm(&self, name: &str) -> Option<Value> {
         self.creation_context_ref().realm.get_value(name)
-    }
-
-    pub(crate) fn dynamic_function_realm_global(&self) -> Option<ObjectRef> {
-        match &self.creation_context_ref().global {
-            crate::context::GlobalSelection::Override(global) => Some(global.clone()),
-            crate::context::GlobalSelection::Disabled => None,
-            crate::context::GlobalSelection::Default => {
-                self.realm().dynamic_function_realm_global()
-            }
-        }
-    }
-
-    pub(crate) fn has_dynamic_function_realm_global(&self) -> bool {
-        match &self.creation_context_ref().global {
-            crate::context::GlobalSelection::Override(_) => true,
-            crate::context::GlobalSelection::Disabled => false,
-            crate::context::GlobalSelection::Default => {
-                self.realm().has_dynamic_function_realm_global()
-            }
-        }
     }
 
     pub(crate) fn cached_direct_eval_bytecode(
@@ -203,14 +159,6 @@ impl Context<'_> {
         self.creation_context_ref().realm.direct_eval_cache_len()
     }
 
-    pub(crate) fn object_prototype_intrinsic_override(&self) -> Option<ObjectRef> {
-        self.creation_context_ref().intrinsics.object.clone()
-    }
-
-    pub(crate) fn array_prototype_intrinsic_override(&self) -> Option<ObjectRef> {
-        self.creation_context_ref().intrinsics.array.clone()
-    }
-
     pub(crate) fn global_this(&self) -> Option<Value> {
         self.selected_global_this()
     }
@@ -230,32 +178,20 @@ impl Context<'_> {
             cell.invalidate_object_route();
         }
         self.creation_context_ref().realm.remove_value(name);
-        self.creation_context_ref()
-            .realm
-            .sync_dynamic_function_realm_binding(name, None);
         removed
     }
 
     pub(crate) fn insert_realm(&self, name: String, value: Value) -> Option<Value> {
-        self.creation_context_ref()
-            .realm
-            .sync_dynamic_function_realm_binding(&name, Some(&value));
         self.creation_context_ref().realm.insert_value(name, value)
     }
 
     pub(crate) fn replace_existing_realm_with_cell(
         &self,
-        name: &str,
+        _name: &str,
         value: Value,
         cell: &BindingCell,
     ) -> bool {
-        if !cell.publish_object_value(value.clone()) {
-            return false;
-        }
-        self.creation_context_ref()
-            .realm
-            .sync_dynamic_function_realm_binding(name, Some(&value));
-        true
+        cell.publish_object_value(value)
     }
 
     pub(crate) fn is_realm_global_object(&self, object: &ObjectRef) -> bool {
@@ -266,6 +202,9 @@ impl Context<'_> {
                 && self.runtime.group.global_realm(object).is_some()
     }
     pub(crate) fn sync_realm_global_object_property(&self, object: &ObjectRef, name: &str) {
+        if name.starts_with('\0') || name.starts_with('%') {
+            return;
+        }
         let Some(realm) = self
             .realm()
             .group()
@@ -291,6 +230,9 @@ impl Context<'_> {
         }
     }
     pub(crate) fn forget_deleted_global_object_property(&self, object: &ObjectRef, name: &str) {
+        if name.starts_with('\0') || name.starts_with('%') {
+            return;
+        }
         let Some(realm) = self
             .realm()
             .group()

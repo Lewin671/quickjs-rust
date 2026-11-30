@@ -1,8 +1,7 @@
 use std::collections::HashMap;
 
 use crate::{
-    Function, NativeFunction, ObjectRef, Property, RuntimeError, Value, function_prototype,
-    to_js_string_with_env,
+    Function, NativeFunction, ObjectRef, Property, RuntimeError, Value, to_js_string_with_env,
 };
 
 pub(crate) const SYMBOL_REGISTRY_BINDING: &str = "\0SymbolRegistry";
@@ -39,14 +38,8 @@ pub(crate) fn install_symbol(
 
     let symbol_function =
         Function::new_native(Some("Symbol"), 0, NativeFunction::Symbol, true, env.realm());
-    install_well_known_symbols(&symbol_function, &symbol_prototype);
-    if let Some(symbols) = WELL_KNOWN_SYMBOL_NAMES
-        .iter()
-        .map(|name| well_known_symbol_from_function(&symbol_function, name))
-        .collect()
-    {
-        env.realm().initialize_well_known_symbols(symbols);
-    }
+    let symbols = install_well_known_symbols(&symbol_function, env.realm().atoms());
+    env.realm().initialize_well_known_symbols(symbols);
     install_function_has_instance(env, &symbol_function);
     if let Some(to_string_tag) = well_known_symbol_from_function(&symbol_function, "toStringTag") {
         define_to_string_tag_property(&symbol_prototype, to_string_tag, "Symbol");
@@ -139,22 +132,31 @@ pub(crate) fn install_symbol(
     }
 }
 
-fn install_well_known_symbols(symbol_function: &Function, symbol_prototype: &ObjectRef) {
-    for name in WELL_KNOWN_SYMBOL_NAMES {
-        let symbol = Value::Object(symbol_object(
-            Some(symbol_prototype.clone()),
-            Some(format!("Symbol.{name}").into()),
-            &symbol_prototype.domain(),
-        ));
+fn install_well_known_symbols(
+    symbol_function: &Function,
+    domain: &crate::property::atom::AtomDomain,
+) -> Vec<ObjectRef> {
+    let symbols = domain
+        .shared_well_known_symbols(WELL_KNOWN_SYMBOL_NAMES.len())
+        .unwrap_or_else(|| {
+            let fresh: Vec<ObjectRef> = WELL_KNOWN_SYMBOL_NAMES
+                .iter()
+                .map(|name| symbol_object(None, Some(format!("Symbol.{name}").into()), domain))
+                .collect();
+            domain.set_shared_well_known_symbols(&fresh);
+            fresh
+        });
+    for (name, symbol) in WELL_KNOWN_SYMBOL_NAMES.iter().zip(&symbols) {
         symbol_function.define_property(
-            name.to_string(),
-            Property::data(symbol, false, false, false),
+            (*name).to_owned(),
+            Property::data(Value::Object(symbol.clone()), false, false, false),
         );
     }
+    symbols
 }
 
 pub(crate) fn native_symbol(
-    function: &Function,
+    _function: &Function,
     argument_values: &[Value],
     is_construct: bool,
     env: &mut crate::context::Context<'_>,
@@ -171,7 +173,7 @@ pub(crate) fn native_symbol(
         value => Some(to_js_string_with_env(value, env)?.into()),
     };
     Ok(Value::Object(symbol_object(
-        function_prototype(function),
+        None,
         description,
         env.realm().atoms(),
     )))
@@ -191,7 +193,7 @@ pub(crate) fn native_symbol_for(
     }
 
     let symbol = Value::Object(symbol_object(
-        symbol_prototype(env),
+        None,
         Some(key.clone().into()),
         env.realm().atoms(),
     ));
@@ -232,7 +234,13 @@ pub(crate) fn is_symbol_primitive(object: &ObjectRef) -> bool {
 }
 
 pub(crate) fn is_registered_symbol(object: &ObjectRef, env: &crate::context::Context<'_>) -> bool {
-    let Some(Value::Object(registry)) = env.get(SYMBOL_REGISTRY_BINDING) else {
+    let registry = env.realm().atoms().shared_symbol_registry().or_else(|| {
+        match env.get(SYMBOL_REGISTRY_BINDING) {
+            Some(Value::Object(registry)) => Some(registry),
+            _ => None,
+        }
+    });
+    let Some(registry) = registry else {
         return false;
     };
     registry.own_property_names().into_iter().any(|key| {
@@ -544,9 +552,17 @@ fn symbol_prototype(env: &crate::context::Context<'_>) -> Option<ObjectRef> {
 
 fn symbol_registry(env: &mut crate::context::Context<'_>) -> ObjectRef {
     if let Some(Value::Object(registry)) = env.get(SYMBOL_REGISTRY_BINDING) {
-        return registry.clone();
+        return registry;
     }
-    let registry = ObjectRef::new(HashMap::new(), env.realm().atoms());
+    let registry = env
+        .realm()
+        .atoms()
+        .shared_symbol_registry()
+        .unwrap_or_else(|| {
+            let fresh = ObjectRef::new(HashMap::new(), env.realm().atoms());
+            env.realm().atoms().set_shared_symbol_registry(&fresh);
+            fresh
+        });
     env.insert_realm(
         SYMBOL_REGISTRY_BINDING.to_owned(),
         Value::Object(registry.clone()),

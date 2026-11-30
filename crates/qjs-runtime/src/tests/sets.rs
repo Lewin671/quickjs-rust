@@ -24,11 +24,12 @@ fn evaluates_set_constructor_and_prototype() {
 #[test]
 fn set_constructor_uses_new_target_realm_default_prototype() {
     assert_eq!(
-        eval(
-            "let realmPrototype = {}; \
-             function C() {} \
-             Object.defineProperty(C, '__quickjsRustRealmSetPrototype', { value: realmPrototype }); \
+        crate::eval_test262(
+            "let other = __quickjsRustCreateRealm().global; \
+             let realmPrototype = other.Set.prototype; \
+             let C = other.eval('(function() {})'); \
              C.prototype = null; \
+             delete other.Set; \
              Object.getPrototypeOf(Reflect.construct(Set, [], C)) === realmPrototype;"
         ),
         Ok(Value::Boolean(true))

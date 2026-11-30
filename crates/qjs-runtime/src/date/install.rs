@@ -351,6 +351,10 @@ pub(crate) fn install_date(
         NativeFunction::DatePrototypeValueOf,
     );
 
+    env.realm().initialize_constructor_prototype(
+        crate::context::ConstructorIntrinsic::Date,
+        date_prototype.clone(),
+    );
     date_function.define_property(
         "prototype".to_owned(),
         Property::fixed_non_enumerable(Value::Object(date_prototype)),

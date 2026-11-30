@@ -67,6 +67,10 @@ pub(crate) fn install_weak_map(
         2,
         NativeFunction::WeakMapPrototypeSet,
     );
+    env.realm().initialize_constructor_prototype(
+        crate::context::ConstructorIntrinsic::WeakMap,
+        weak_map_prototype.clone(),
+    );
     weak_map_function.define_property(
         "prototype".to_owned(),
         crate::Property::fixed_non_enumerable(Value::Object(weak_map_prototype)),

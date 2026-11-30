@@ -14,7 +14,6 @@ use crate::{
 };
 
 use super::array_like::{array_like_length, array_like_values_with_env};
-use super::constructor_realm::{array_constructor_prototype_slot, array_with_prototype};
 
 enum ArrayFromAsyncSource {
     Uninitialized,
@@ -39,7 +38,11 @@ pub(crate) fn native_array(
     is_construct: bool,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let prototype = array_constructor_prototype_slot(function, is_construct, env)?;
+    let prototype = if is_construct {
+        crate::native_construct_prototype_slot(function, env)?
+    } else {
+        None
+    };
     if let [Value::Number(length)] = argument_values {
         let length = array_length_from_descriptor_value(Value::Number(*length), env)?;
         return Ok(Value::Array(array_with_prototype(
@@ -52,6 +55,13 @@ pub(crate) fn native_array(
         ArrayRef::new(env.realm(), argument_values.to_vec()),
         prototype,
     )))
+}
+
+fn array_with_prototype(array: ArrayRef, prototype: Option<crate::Prototype>) -> ArrayRef {
+    if let Some(prototype) = prototype {
+        let _ = array.set_prototype_slot(Some(prototype));
+    }
+    array
 }
 
 pub(crate) fn native_array_from(
@@ -754,10 +764,7 @@ fn promise_constructor(env: &crate::context::Context<'_>) -> Result<Value, Runti
 }
 
 fn array_from_constructor(value: Value) -> Option<Value> {
-    match &value {
-        Value::Function(function) if function.constructable => Some(value),
-        _ => None,
-    }
+    crate::ensure_constructor(&value).is_ok().then_some(value)
 }
 
 fn create_data_property_or_throw(
@@ -948,7 +955,7 @@ pub(crate) fn native_array_of(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let length = argument_values.len();
-    let result = if matches!(&this_value, Value::Function(function) if function.constructable) {
+    let result = if crate::ensure_constructor(&this_value).is_ok() {
         construct_function(
             this_value.clone(),
             this_value,

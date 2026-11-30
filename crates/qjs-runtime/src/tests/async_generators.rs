@@ -523,13 +523,13 @@ fn async_generator_function_constructor_creates_async_generators() {
 }
 
 #[test]
-fn async_generator_function_constructor_uses_marked_new_target_realm_prototype() {
+fn async_generator_function_constructor_uses_new_target_realm_prototype() {
     assert_eq!(
-        eval(
-            "var AsyncGeneratorFunction = Object.getPrototypeOf(async function* () {}).constructor; \
-             var realmPrototype = {}; \
-             function C() {} \
-             Object.defineProperty(C, '__quickjsRustRealmAsyncGeneratorFunctionPrototype', { value: realmPrototype }); \
+        crate::eval_test262(
+            "var other = __quickjsRustCreateRealm().global; \
+             var AsyncGeneratorFunction = Object.getPrototypeOf(async function* () {}).constructor; \
+             var realmPrototype = Object.getPrototypeOf(other.eval('(async function* () {})')); \
+             var C = other.eval('(function() {})'); \
              C.prototype = Symbol(); \
              Object.getPrototypeOf(Reflect.construct(AsyncGeneratorFunction, [], C)) === realmPrototype;"
         )
@@ -539,12 +539,12 @@ fn async_generator_function_constructor_uses_marked_new_target_realm_prototype()
 }
 
 #[test]
-fn async_generator_call_uses_marked_function_realm_default_prototype() {
+fn async_generator_call_uses_function_realm_default_prototype() {
     assert_eq!(
-        eval(
-            "async function* g() {} \
-             var realmPrototype = {}; \
-             Object.defineProperty(g, '__quickjsRustRealmAsyncGeneratorFunctionPrototype', { value: realmPrototype }); \
+        crate::eval_test262(
+            "var other = __quickjsRustCreateRealm().global; \
+             var realmPrototype = Object.getPrototypeOf(other.eval('(async function* () {})')).prototype; \
+             var g = other.eval('(async function* g() {})'); \
              g.prototype = undefined; \
              Object.getPrototypeOf(g()) === realmPrototype;"
         )

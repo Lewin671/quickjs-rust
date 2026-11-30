@@ -50,21 +50,18 @@ fn evaluates_boolean_builtins() {
 
 #[test]
 fn primitive_wrapper_constructors_use_new_target_realm_default_prototype() {
-    for (name, marker) in [
-        ("Boolean", "__quickjsRustRealmBooleanPrototype"),
-        ("Number", "__quickjsRustRealmNumberPrototype"),
-        ("String", "__quickjsRustRealmStringPrototype"),
-    ] {
+    for name in ["Boolean", "Number", "String"] {
         assert_eq!(
-            eval(&format!(
-                "let realmPrototype = {{}}; \
-                 function C() {{}} \
-                 Object.defineProperty(C, '{marker}', {{ value: realmPrototype }}); \
+            crate::eval_test262(&format!(
+                "let other = __quickjsRustCreateRealm().global; \
+                 let realmPrototype = other.{name}.prototype; \
+                 let C = other.eval('(function() {{}})'); \
                  C.prototype = null; \
+                 delete other.{name}; \
                  Object.getPrototypeOf(Reflect.construct({name}, [], C)) === realmPrototype;"
             )),
             Ok(Value::Boolean(true)),
-            "{name} should use the marked newTarget realm prototype"
+            "{name} should use newTarget's realm prototype"
         );
     }
 }
@@ -247,21 +244,10 @@ fn evaluates_global_this_binding() {
 }
 
 #[test]
-fn indirect_eval_uses_marked_dynamic_realm_global() {
+fn indirect_eval_uses_callee_creation_realm_global() {
     assert_eq!(
-        eval(
-            "var __quickjsRustDynamicFunctionRealm; \
-             var other = Object.create(globalThis); \
-             other.eval = function(source) { \
-               var previousRealm = __quickjsRustDynamicFunctionRealm; \
-               __quickjsRustDynamicFunctionRealm = other; \
-               globalThis.__quickjsRustDynamicFunctionRealm = other; \
-               try { return (0, eval)(source); } \
-               finally { \
-                 __quickjsRustDynamicFunctionRealm = previousRealm; \
-                 globalThis.__quickjsRustDynamicFunctionRealm = previousRealm; \
-               } \
-             }; \
+        crate::eval_test262(
+            "var other = __quickjsRustCreateRealm().global; \
              var otherEval = other.eval; \
              other.value = 7; \
              var read = otherEval('value'); \
@@ -275,19 +261,8 @@ fn indirect_eval_uses_marked_dynamic_realm_global() {
 #[test]
 fn cross_realm_eval_binding_is_not_direct_eval() {
     assert_eq!(
-        eval(
-            "var __quickjsRustDynamicFunctionRealm; \
-             var other = Object.create(globalThis); \
-             other.eval = function(source) { \
-               var previousRealm = __quickjsRustDynamicFunctionRealm; \
-               __quickjsRustDynamicFunctionRealm = other; \
-               globalThis.__quickjsRustDynamicFunctionRealm = other; \
-               try { return (0, eval)(source); } \
-               finally { \
-                 __quickjsRustDynamicFunctionRealm = previousRealm; \
-                 globalThis.__quickjsRustDynamicFunctionRealm = previousRealm; \
-               } \
-             }; \
+        crate::eval_test262(
+            "var other = __quickjsRustCreateRealm().global; \
              var x = 'outside'; \
              var result; \
              (function() { \
@@ -302,31 +277,18 @@ fn cross_realm_eval_binding_is_not_direct_eval() {
 }
 
 #[test]
-fn indirect_eval_uses_marked_realm_for_primitive_prototypes() {
+fn indirect_eval_uses_callee_realm_for_primitive_prototypes() {
     assert_eq!(
-        eval(
-            "var __quickjsRustDynamicFunctionRealm; \
-             var other = Object.create(globalThis); \
-             other.eval = function(source) { \
-               var previousRealm = __quickjsRustDynamicFunctionRealm; \
-               __quickjsRustDynamicFunctionRealm = other; \
-               globalThis.__quickjsRustDynamicFunctionRealm = other; \
-               try { return (0, eval)(source); } \
-               finally { \
-                 __quickjsRustDynamicFunctionRealm = previousRealm; \
-                 globalThis.__quickjsRustDynamicFunctionRealm = previousRealm; \
-               } \
-             }; \
-             other.Number = function Number() {}; \
-             other.Number.prototype = Object.create(Number.prototype); \
+        crate::eval_test262(
+            "var other = __quickjsRustCreateRealm().global; \
              other.Number.prototype.test262 = 'number prototype'; \
-             other.String = function String() {}; \
-             other.String.prototype = Object.create(String.prototype); \
              other.String.prototype.test262 = 'string prototype'; \
              var writes = 0; \
              Object.setPrototypeOf(other.Number.prototype, new Proxy({}, { \
                set: function() { writes += 1; return true; } \
              })); \
+             other.Number = function ReplacementNumber() {}; \
+             other.String = function ReplacementString() {}; \
              other.value = 1; \
              var read = other.eval('value.test262'); \
              var stringRead = other.eval('\"value\".test262'); \
@@ -340,24 +302,10 @@ fn indirect_eval_uses_marked_realm_for_primitive_prototypes() {
 }
 
 #[test]
-fn indirect_eval_uses_marked_realm_for_symbol_primitive_set() {
+fn indirect_eval_uses_callee_realm_for_symbol_primitive_set() {
     assert_eq!(
-        eval(
-            "var __quickjsRustDynamicFunctionRealm; \
-             var other = Object.create(globalThis); \
-             other.eval = function(source) { \
-               var previousRealm = __quickjsRustDynamicFunctionRealm; \
-               __quickjsRustDynamicFunctionRealm = other; \
-               globalThis.__quickjsRustDynamicFunctionRealm = other; \
-               try { return (0, eval)(source); } \
-               finally { \
-                 __quickjsRustDynamicFunctionRealm = previousRealm; \
-                 globalThis.__quickjsRustDynamicFunctionRealm = previousRealm; \
-               } \
-             }; \
-             var intrinsicSymbol = Symbol; \
-             other.Symbol = function Symbol(description) { return intrinsicSymbol(description); }; \
-             other.Symbol.prototype = Object.create(Symbol.prototype); \
+        crate::eval_test262(
+            "var other = __quickjsRustCreateRealm().global; \
              var count = 0; \
              var spy = new Proxy({}, { set: function() { count += 1; return true; } }); \
              Object.setPrototypeOf(other.Symbol.prototype, spy); \

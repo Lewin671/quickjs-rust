@@ -26,12 +26,23 @@ var evalAsyncGenerator = other.eval(
   functionStrict,
   functionNonSimple,
   evalStrict,
-  evalNonSimple,
+  evalNonSimple
+].forEach(function(fn) {
+  if (Object.getPrototypeOf(fn) !== originalFunctionPrototype) {
+    throw new Error('function lost its stable Realm Function.prototype');
+  }
+});
+
+[
   evalGenerator,
   evalAsyncGenerator
 ].forEach(function(fn) {
-  if (fn.__quickjsRustRealmFunctionPrototype !== originalFunctionPrototype) {
-    throw new Error('function lost its stable Realm Function prototype marker');
+  var immediateProto = Object.getPrototypeOf(fn);
+  if (
+    immediateProto === localFunctionPrototype ||
+    Object.getPrototypeOf(immediateProto) !== originalFunctionPrototype
+  ) {
+    throw new Error('generator/async-generator function lost its stable Realm Function.prototype');
   }
 });
 

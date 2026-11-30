@@ -59,7 +59,7 @@ impl NamedStore {
             return None;
         }
         let name = keys[slot].as_str();
-        if name == "globalThis" || name == "__quickjsRustDynamicFunctionRealm" {
+        if name == "globalThis" {
             return None;
         }
         Some(AppendRecipe {

@@ -285,6 +285,9 @@ pub(crate) fn install_array(
     // Share %Array.prototype.values% so an arguments object's
     // `[Symbol.iterator]` is the same function object (spec %ArrayProto_values%).
     if let Some(values) = array_prototype.own_property("values") {
+        if let Value::Function(values_fn) = &values.value {
+            env.realm().initialize_array_proto_values(values_fn.clone());
+        }
         env.insert_realm(
             crate::function::ARRAY_PROTO_VALUES_INTRINSIC.to_owned(),
             values.value.clone(),

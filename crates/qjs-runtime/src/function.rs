@@ -25,17 +25,6 @@ pub(crate) const THROW_TYPE_ERROR_INTRINSIC: &str = "%ThrowTypeError%";
 /// `Array.prototype.values` / `Array.prototype[Symbol.iterator]`.
 pub(crate) const ARRAY_PROTO_VALUES_INTRINSIC: &str = "%ArrayProto_values%";
 
-/// Synthetic-Realm handoff for that Realm's original
-/// `%Array.prototype.values%` intrinsic. The Test262 host attaches the stable
-/// function identity to dynamically created functions because the temporary
-/// Realm shim otherwise executes on the caller's native Realm state.
-pub(crate) const CROSS_REALM_ARRAY_PROTO_VALUES_INTRINSIC: &str =
-    "__quickjsRustRealmArrayProtoValues";
-
-pub(crate) const CROSS_REALM_TYPE_ERROR_PROTOTYPE: &str = "__quickjsRustRealmTypeErrorPrototype";
-
-pub(crate) const CROSS_REALM_THROW_TYPE_ERROR_INTRINSIC: &str = "__quickjsRustRealmThrowTypeError";
-
 pub(crate) use arguments::{native_mapped_argument_get, native_mapped_argument_set};
 pub(crate) use call::{
     call_direct_function_literal, call_direct_leaf_function, call_field_initializer, call_function,
@@ -64,12 +53,11 @@ pub(crate) use local_names::{
 };
 pub(crate) use native_kind::NativeFunction;
 pub(crate) use prototype::{
-    ASYNC_GENERATOR_FUNCTION_REALM_PROTOTYPE, GENERATOR_FUNCTION_REALM_PROTOTYPE,
     apply_dense_native_fast_path, function_call_this, native_async_function_constructor,
     native_async_generator_function_constructor, native_function, native_function_prototype_apply,
     native_function_prototype_bind, native_function_prototype_call,
     native_function_prototype_has_instance, native_function_prototype_to_string,
-    native_generator_function, native_realm_throw_type_error, native_throw_type_error,
+    native_generator_function, native_throw_type_error,
 };
 pub(crate) use strict::is_strict_function_body;
 pub(crate) use value::{

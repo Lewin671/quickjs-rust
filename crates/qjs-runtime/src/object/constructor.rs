@@ -48,17 +48,23 @@ pub(crate) fn native_object(
     this_value: Value,
     argument_values: &[Value],
     is_construct: bool,
-    env: &crate::context::Context<'_>,
+    env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    // Object([value]) step 1: when NewTarget is a subclass (not the active
-    // Object constructor), return OrdinaryCreateFromConstructor(NewTarget,
-    // "%Object.prototype%") and ignore `value`. The receiver was already
-    // allocated from NewTarget.prototype, so return it as-is.
+    // Object([value]) step 1: when NewTarget is neither undefined nor the active
+    // Object constructor, return OrdinaryCreateFromConstructor(NewTarget,
+    // "%Object.prototype%") and ignore `value`.
     if is_construct
-        && let Some(Value::Function(new_target)) = env.construct_target()
-        && !new_target.ptr_eq(function)
+        && let Some(new_target) = env.new_target()
+        && !matches!(new_target, Value::Function(target) if target.ptr_eq(function))
     {
-        return Ok(this_value);
+        return match this_value {
+            Value::Object(_) => Ok(this_value),
+            _ => Ok(Value::Object(ObjectRef::with_prototype_slot(
+                HashMap::new(),
+                crate::native_construct_prototype_slot(function, env)?,
+                env.realm().atoms(),
+            ))),
+        };
     }
     match argument_values.first() {
         Some(Value::Object(object)) if symbol::is_symbol_primitive(object) => {
@@ -76,10 +82,11 @@ pub(crate) fn native_object(
         Some(Value::BigInt(value)) => Ok(boxed_bigint(value.as_ref().clone(), env)),
         Some(Value::Number(value)) => Ok(boxed_number(*value, env)),
         Some(Value::String(value)) => Ok(boxed_string(value, env)),
-        _ if is_construct => Ok(this_value),
         _ => Ok(Value::Object(ObjectRef::with_prototype(
             HashMap::new(),
-            function_prototype(function),
+            env.realm()
+                .object_prototype()
+                .or_else(|| function_prototype(function)),
             env.realm().atoms(),
         ))),
     }

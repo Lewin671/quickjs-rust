@@ -54,13 +54,10 @@ impl Function {
         if self.realm().is_none() {
             return;
         }
-        let prototype = self.creation.as_ref().and_then(|creation| {
-            creation
-                .intrinsics
-                .function
-                .clone()
-                .or_else(|| creation.realm.function_prototype())
-        });
+        let prototype = self
+            .creation
+            .as_ref()
+            .and_then(|creation| creation.realm.function_prototype());
         self.initialize_named_with_prototype(prototype);
     }
 
@@ -144,13 +141,9 @@ impl Function {
         self.refresh_named_flavor();
         let prototype = ObjectRef::with_prototype(
             HashMap::new(),
-            self.creation.as_ref().and_then(|creation| {
-                creation
-                    .intrinsics
-                    .object
-                    .clone()
-                    .or_else(|| creation.realm.object_prototype())
-            }),
+            self.creation
+                .as_ref()
+                .and_then(|creation| creation.realm.object_prototype()),
             self.property_domain(),
         );
         prototype.define_non_enumerable("constructor".to_owned(), Value::Function(self.clone()));
@@ -222,13 +215,6 @@ impl Function {
         self.with_named_mut(|store| {
             store.insert_text(&key, property);
         });
-        self.refresh_dynamic_function_realm_override(&key);
-    }
-    fn refresh_dynamic_function_realm_override(&self, key: &str) {
-        if key == DYNAMIC_FUNCTION_REALM_GLOBAL {
-            self.has_dynamic_function_realm_override
-                .set(self.with_named(|s| s.and_then(|s| s.get_text(key)).is_some()));
-        }
     }
     pub(crate) fn own_property(&self, key: &str) -> Option<Property> {
         if key == "length" && self.auxiliary.implicit_length_property.get() {
@@ -281,9 +267,6 @@ impl Function {
                 s.remove(&key).expect("own domain");
             }
         });
-        if key == DYNAMIC_FUNCTION_REALM_GLOBAL {
-            self.has_dynamic_function_realm_override.set(false);
-        }
     }
     pub(crate) fn define_symbol_property(&self, symbol: ObjectRef, property: Property) {
         self.materialize_default_data_properties();

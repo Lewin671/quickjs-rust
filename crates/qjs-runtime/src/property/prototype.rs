@@ -1,12 +1,6 @@
 use crate::{ArrayRef, Function, ObjectRef, Property, Value, symbol};
 use crate::{NativeFunction, RuntimeError};
 
-const CROSS_REALM_MAP_PROTOTYPE: &str = "__quickjsRustRealmMapPrototype";
-const CROSS_REALM_OBJECT_PROTOTYPE: &str = "__quickjsRustRealmObjectPrototype";
-const CROSS_REALM_SET_PROTOTYPE: &str = "__quickjsRustRealmSetPrototype";
-const CROSS_REALM_WEAK_MAP_PROTOTYPE: &str = "__quickjsRustRealmWeakMapPrototype";
-const CROSS_REALM_WEAK_SET_PROTOTYPE: &str = "__quickjsRustRealmWeakSetPrototype";
-
 pub(crate) fn constructor_prototype(
     callee: &Value,
     env: &crate::context::Context<'_>,
@@ -14,53 +8,79 @@ pub(crate) fn constructor_prototype(
     constructor_prototype_slot(callee, env)
 }
 
+/// ECMA-262 `GetFunctionRealm ( obj )`.
+pub(crate) fn get_function_realm(
+    value: &Value,
+    env: &crate::context::Context<'_>,
+) -> Result<crate::context::Realm, RuntimeError> {
+    match value {
+        Value::Function(function) => {
+            if let Some(bound) = &function.bound {
+                return get_function_realm(&bound.target, env);
+            }
+            Ok(function
+                .creation
+                .as_ref()
+                .map(|creation| creation.realm.clone())
+                .unwrap_or_else(|| env.realm().clone()))
+        }
+        Value::Proxy(proxy) => {
+            let target = proxy.target_result()?;
+            get_function_realm(&target, env)
+        }
+        _ => Ok(env.realm().clone()),
+    }
+}
+
+/// ECMA-262 `GetPrototypeFromConstructor ( constructor, intrinsicDefaultProto )`.
+///
+/// 1. `let proto = Get(new_target, "prototype")?;`
+/// 2. If `proto` is an Object, return `Some(proto)` immediately without
+///    inspecting `GetFunctionRealm(new_target)`.
+/// 3. Otherwise, `let realm = GetFunctionRealm(new_target, env)?;` and return
+///    `realm`'s intrinsic default prototype for `target_native`.
+pub(crate) fn get_prototype_from_constructor(
+    new_target: &Value,
+    target_native: Option<NativeFunction>,
+    fallback_function: Option<&Function>,
+    env: &mut crate::context::Context<'_>,
+) -> Result<Option<crate::Prototype>, RuntimeError> {
+    let cached = match new_target {
+        Value::Function(function) => function.constructor_prototype_data(),
+        _ => None,
+    };
+    let proto = match cached {
+        Some(value) => value,
+        None => crate::property_value(new_target.clone(), "prototype", env)?,
+    };
+    if let Some(slot) = prototype_value_to_slot(proto, env) {
+        return Ok(Some(slot));
+    }
+    let realm = get_function_realm(new_target, env)?;
+    Ok(realm
+        .intrinsic_default_prototype(target_native)
+        .or_else(|| fallback_function.and_then(function_own_prototype_slot)))
+}
+
 pub(crate) fn native_construct_prototype_slot(
     function: &Function,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Option<crate::Prototype>, RuntimeError> {
-    let fallback = function_prototype(function).map(crate::Prototype::Object);
     let Some(new_target) = env.construct_target() else {
-        return Ok(fallback);
+        return Ok(function
+            .creation_realm()
+            .intrinsic_default_prototype(function.native)
+            .or_else(|| function_own_prototype_slot(function)));
     };
-    let prototype = prototype_value_to_slot(
-        crate::property_value(new_target.clone(), "prototype", env)?,
-        env,
-    );
-    if prototype.is_some() {
-        return Ok(prototype);
-    }
-    if let Some(marker) = native_construct_realm_prototype_marker(function.native)
-        && let Some(prototype) = marked_realm_prototype_slot(&new_target, marker, env)
-    {
-        return Ok(Some(prototype));
-    }
-    Ok(fallback)
+    get_prototype_from_constructor(&new_target, function.native, Some(function), env)
 }
 
-fn native_construct_realm_prototype_marker(native: Option<NativeFunction>) -> Option<&'static str> {
-    Some(match native? {
-        NativeFunction::Object => CROSS_REALM_OBJECT_PROTOTYPE,
-        NativeFunction::Map => CROSS_REALM_MAP_PROTOTYPE,
-        NativeFunction::Set => CROSS_REALM_SET_PROTOTYPE,
-        NativeFunction::WeakMap => CROSS_REALM_WEAK_MAP_PROTOTYPE,
-        NativeFunction::WeakSet => CROSS_REALM_WEAK_SET_PROTOTYPE,
-        _ => return None,
-    })
-}
-
-fn marked_realm_prototype_slot(
-    new_target: &Value,
-    marker: &str,
-    env: &crate::context::Context<'_>,
-) -> Option<crate::Prototype> {
-    match new_target {
-        Value::Function(function) => function
-            .own_property(marker)
-            .and_then(|property| prototype_value_to_slot(property.value, env)),
-        Value::Proxy(proxy) => proxy
-            .target_result()
-            .ok()
-            .and_then(|target| marked_realm_prototype_slot(&target, marker, env)),
+fn function_own_prototype_slot(function: &Function) -> Option<crate::Prototype> {
+    match function.own_property("prototype")?.value {
+        Value::Object(prototype) if !symbol::is_symbol_primitive(&prototype) => {
+            Some(crate::Prototype::Object(prototype))
+        }
+        Value::Function(prototype) => Some(crate::Prototype::Function(prototype)),
         _ => None,
     }
 }
@@ -94,7 +114,7 @@ pub(crate) fn constructor_prototype_slot(
     }
 }
 
-fn prototype_value_to_slot(
+pub(crate) fn prototype_value_to_slot(
     value: Value,
     env: &crate::context::Context<'_>,
 ) -> Option<crate::Prototype> {
@@ -112,17 +132,6 @@ fn prototype_value_to_slot(
 }
 
 pub(crate) fn object_prototype(env: &crate::context::Context<'_>) -> Option<ObjectRef> {
-    if let Some(prototype) = env.object_prototype_intrinsic_override() {
-        return Some(prototype);
-    }
-    if let Some(global) = env.dynamic_function_realm_global() {
-        if let Some((prototype, _)) = global.realm_intrinsic_prototype_identity() {
-            return Some(prototype);
-        }
-        if let Some(prototype) = marked_global_constructor_prototype(&global, "Object") {
-            return Some(prototype);
-        }
-    }
     if let Some(prototype) = env.realm().object_prototype() {
         return Some(prototype);
     }
@@ -133,17 +142,6 @@ pub(crate) fn object_prototype(env: &crate::context::Context<'_>) -> Option<Obje
 }
 
 pub(crate) fn array_prototype(env: &crate::context::Context<'_>) -> Option<ObjectRef> {
-    if let Some(prototype) = env.array_prototype_intrinsic_override() {
-        return Some(prototype);
-    }
-    if let Some(global) = env.dynamic_function_realm_global() {
-        if let Some((_, prototype)) = global.realm_intrinsic_prototype_identity() {
-            return Some(prototype);
-        }
-        if let Some(prototype) = marked_global_constructor_prototype(&global, "Array") {
-            return Some(prototype);
-        }
-    }
     if let Some(prototype) = env.realm().array_prototype() {
         return Some(prototype);
     }
@@ -151,13 +149,6 @@ pub(crate) fn array_prototype(env: &crate::context::Context<'_>) -> Option<Objec
         return None;
     };
     function_prototype(&array_function)
-}
-
-fn marked_global_constructor_prototype(global: &ObjectRef, name: &str) -> Option<ObjectRef> {
-    let Value::Function(constructor) = global.own_property(name)?.value else {
-        return None;
-    };
-    function_prototype(&constructor)
 }
 
 pub(crate) fn string_prototype(env: &crate::context::Context<'_>) -> Option<ObjectRef> {

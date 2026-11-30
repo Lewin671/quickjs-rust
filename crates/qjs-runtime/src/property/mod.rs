@@ -20,8 +20,9 @@ pub(crate) use prototype::{
     array_as_prototype_slot, array_prototype, constructor_named_prototype, constructor_prototype,
     constructor_prototype_slot, function_constructor_as_prototype_slot,
     function_intrinsic_prototype_slot, function_prototype, function_prototype_chain_descriptor,
-    inherited_primitive_prototype_descriptor, inherited_primitive_prototype_symbol_descriptor,
-    native_construct_prototype_slot, object_prototype, string_prototype, value_prototype_slot,
+    get_function_realm, get_prototype_from_constructor, inherited_primitive_prototype_descriptor,
+    inherited_primitive_prototype_symbol_descriptor, native_construct_prototype_slot,
+    object_prototype, prototype_value_to_slot, string_prototype, value_prototype_slot,
 };
 
 pub(crate) fn has_property(
@@ -369,6 +370,17 @@ pub(crate) fn property_value_key_with_receiver(
         return symbol_property_value_with_receiver(target, key, receiver, env);
     };
     match target {
+        Value::Object(object) if crate::symbol::is_symbol_primitive(&object) => {
+            match env.primitive_prototype("Symbol") {
+                Some(prototype) => property_value_key_with_receiver(
+                    Value::Object(prototype),
+                    &PropertyKey::String(key.to_owned()),
+                    receiver,
+                    env,
+                ),
+                None => Ok(Value::Undefined),
+            }
+        }
         Value::Object(object) => {
             if crate::typed_array::is_typed_array_object(&object) {
                 match crate::typed_array::indexed_element_value(&object, key) {
@@ -484,6 +496,17 @@ fn symbol_property_value_with_receiver(
         unreachable!("symbol property helper should only receive symbol keys");
     };
     match target {
+        Value::Object(object) if crate::symbol::is_symbol_primitive(&object) => {
+            match env.primitive_prototype("Symbol") {
+                Some(prototype) => symbol_property_value_with_receiver(
+                    Value::Object(prototype),
+                    key,
+                    receiver,
+                    env,
+                ),
+                None => Ok(Value::Undefined),
+            }
+        }
         Value::Object(object) => {
             // OrdinaryGet for a symbol key, walking the [[Prototype]] chain one
             // slot at a time so a Proxy in the chain dispatches its `get` trap.

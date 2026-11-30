@@ -5,11 +5,9 @@ pub(crate) use call_owner::{CallOwner, LexicalCallContext, OwnerKind, ThisBindin
 mod activation;
 mod creation;
 pub(crate) use activation::{ActivationContext, ExecutionMode};
-pub(crate) use creation::{CreationContext, GlobalSelection, IntrinsicOverrides, ScriptOrModule};
+pub(crate) use creation::{CreationContext, ScriptOrModule};
 mod intrinsics;
-pub(crate) use intrinsics::{
-    ErrorKind, PrimitiveIntrinsic, constructor_function_prototype, constructor_object_prototype,
-};
+pub(crate) use intrinsics::{ConstructorIntrinsic, ErrorKind, PrimitiveIntrinsic};
 mod eval_cache;
 mod realm;
 pub(crate) use realm::{Realm, RealmState, new_realm_sharing_atoms};

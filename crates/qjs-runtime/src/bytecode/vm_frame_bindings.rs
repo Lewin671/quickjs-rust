@@ -101,9 +101,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                     && local.hoisted
                     && !local.parameter
                 {
-                    if env.can_cache_realm_globals() {
-                        local_upvalues[slot] = env.realm_binding_cell(&local.name);
-                    }
+                    local_upvalues[slot] = env.realm_binding_cell(&local.name);
                     continue;
                 }
                 if bytecode.is_direct_eval_code()

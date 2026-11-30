@@ -117,14 +117,7 @@ pub(crate) fn native_error(
     is_construct: bool,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let object = match (is_construct, this_value) {
-        (true, Value::Object(object)) => object,
-        _ => ObjectRef::with_prototype(
-            HashMap::new(),
-            function_prototype(function),
-            env.realm().atoms(),
-        ),
-    };
+    let object = allocate_error_receiver(function, this_value, is_construct, env)?;
     ensure_default_error_prototype(&object, function);
     define_error_data(&object);
     if let Some(message) = argument_values.first() {
@@ -151,14 +144,7 @@ pub(crate) fn native_aggregate_error(
     is_construct: bool,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let object = match (is_construct, this_value) {
-        (true, Value::Object(object)) => object,
-        _ => ObjectRef::with_prototype(
-            HashMap::new(),
-            function_prototype(function),
-            env.realm().atoms(),
-        ),
-    };
+    let object = allocate_error_receiver(function, this_value, is_construct, env)?;
     ensure_default_error_prototype(&object, function);
     define_error_data(&object);
     if let Some(message) = argument_values.get(1) {
@@ -174,12 +160,12 @@ pub(crate) fn native_aggregate_error(
             );
         }
     }
+    install_error_cause(&object, argument_values.get(2).cloned(), env)?;
     let errors = aggregate_error_errors(argument_values.first().cloned(), env)?;
     object.define_property(
         "errors".to_owned(),
         Property::data(errors, false, true, true),
     );
-    install_error_cause(&object, argument_values.get(2).cloned(), env)?;
     Ok(Value::Object(object))
 }
 
@@ -190,14 +176,7 @@ pub(crate) fn native_suppressed_error(
     is_construct: bool,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let object = match (is_construct, this_value) {
-        (true, Value::Object(object)) => object,
-        _ => ObjectRef::with_prototype(
-            HashMap::new(),
-            function_prototype(function),
-            env.realm().atoms(),
-        ),
-    };
+    let object = allocate_error_receiver(function, this_value, is_construct, env)?;
     ensure_default_error_prototype(&object, function);
     define_error_data(&object);
     if let Some(message) = argument_values.get(2) {
@@ -232,6 +211,33 @@ pub(crate) fn native_suppressed_error(
         ),
     );
     Ok(Value::Object(object))
+}
+
+fn allocate_error_receiver(
+    function: &Function,
+    this_value: Value,
+    is_construct: bool,
+    env: &mut crate::context::Context<'_>,
+) -> Result<ObjectRef, RuntimeError> {
+    if is_construct {
+        match this_value {
+            Value::Object(object) => Ok(object),
+            _ => Ok(ObjectRef::with_prototype_slot(
+                HashMap::new(),
+                crate::native_construct_prototype_slot(function, env)?,
+                env.realm().atoms(),
+            )),
+        }
+    } else {
+        Ok(ObjectRef::with_prototype_slot(
+            HashMap::new(),
+            function
+                .creation_realm()
+                .intrinsic_default_prototype(function.native)
+                .or_else(|| function_prototype(function).map(crate::Prototype::Object)),
+            env.realm().atoms(),
+        ))
+    }
 }
 
 pub(crate) fn create_suppressed_error(
@@ -440,9 +446,7 @@ pub(crate) fn intrinsic_error_from_creation(
     kind: crate::context::ErrorKind,
     message: &str,
 ) -> Option<Value> {
-    let prototype = creation.intrinsics.errors[kind.index()]
-        .clone()
-        .or_else(|| creation.realm.error_prototype(kind))?;
+    let prototype = creation.realm.error_prototype(kind)?;
     Some(error_value_with_prototype(prototype, message))
 }
 

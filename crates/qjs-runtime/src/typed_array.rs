@@ -136,6 +136,10 @@ pub(crate) fn install_typed_arrays(
         true,
         env.realm(),
     );
+    env.realm().initialize_constructor_prototype(
+        crate::context::ConstructorIntrinsic::TypedArray,
+        typed_array_prototype.clone(),
+    );
     typed_array_intrinsic.define_property(
         "prototype".to_owned(),
         Property::fixed_non_enumerable(Value::Object(typed_array_prototype.clone())),
@@ -389,6 +393,10 @@ fn install_typed_array_constructor(
         "BYTES_PER_ELEMENT".to_owned(),
         Property::fixed_non_enumerable(Value::Number(bytes)),
     );
+    if let Some(kind) = crate::context::ConstructorIntrinsic::from_native(native) {
+        env.realm()
+            .initialize_constructor_prototype(kind, prototype.clone());
+    }
     constructor.define_property(
         "prototype".to_owned(),
         Property::fixed_non_enumerable(Value::Object(prototype)),

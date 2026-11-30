@@ -3,10 +3,7 @@ use std::collections::HashMap;
 use num_bigint::BigInt;
 use num_traits::ToPrimitive;
 
-use crate::{
-    Function, ObjectRef, RuntimeError, Value, function_prototype, to_int32_with_env,
-    to_number_with_env,
-};
+use crate::{Function, ObjectRef, RuntimeError, Value, to_int32_with_env, to_number_with_env};
 
 use super::formatting::number_to_js_string;
 
@@ -34,9 +31,9 @@ pub(crate) fn native_number(
 
     let object = match this_value {
         Value::Object(object) => object,
-        _ => ObjectRef::with_prototype(
+        _ => ObjectRef::with_prototype_slot(
             HashMap::new(),
-            function_prototype(function),
+            crate::native_construct_prototype_slot(function, env)?,
             env.realm().atoms(),
         ),
     };

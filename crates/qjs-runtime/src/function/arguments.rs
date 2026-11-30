@@ -7,8 +7,6 @@ use crate::{
 
 use super::BindingCell;
 
-const CROSS_REALM_FUNCTION_PROTOTYPE: &str = "__quickjsRustRealmFunctionPrototype";
-
 /// One implicit arguments binding's unmaterialized value. Captures are typed,
 /// positional and fixed at entry; materialization cannot execute JavaScript.
 pub(crate) struct ArgumentsRecipe {
@@ -217,86 +215,35 @@ fn mapped_argument_setter(
 }
 
 fn restricted_callee_value(function: &Function, env: &crate::context::Context<'_>) -> Value {
-    // Reuse the realm's shared %ThrowTypeError% so the strict `callee` poison
-    // getter is the same object as `Function.prototype.arguments`/`caller`'s.
-    cross_realm_throw_type_error(function).unwrap_or_else(|| {
-        env.get_realm(super::THROW_TYPE_ERROR_INTRINSIC)
-            .unwrap_or_else(|| {
-                Value::Function(Function::new_native(
-                    Some("ThrowTypeError"),
-                    0,
-                    NativeFunction::ThrowTypeError,
-                    false,
-                    env.realm(),
-                ))
-            })
-    })
-}
-
-fn cross_realm_throw_type_error(function: &Function) -> Option<Value> {
-    let crate::Property {
-        value: Value::Object(prototype),
-        ..
-    } = function.own_property(super::CROSS_REALM_TYPE_ERROR_PROTOTYPE)?
-    else {
-        return None;
-    };
-    if let Some(crate::Property {
-        value: Value::Function(throw_type_error),
-        ..
-    }) = prototype.own_property(super::CROSS_REALM_THROW_TYPE_ERROR_INTRINSIC)
-    {
-        return Some(Value::Function(throw_type_error));
-    }
-
-    let target = Value::Function(Function::new_native(
-        Some(""),
-        0,
-        NativeFunction::RealmThrowTypeError,
-        false,
-        function.creation_realm(),
-    ));
-    let throw_type_error = Function::new_bound(
-        target,
-        Value::Undefined,
-        vec![Value::Object(prototype.clone())],
-        0,
-        function.property_domain(),
-    );
-    if let Some(property) = function.own_property(CROSS_REALM_FUNCTION_PROTOTYPE) {
-        if let Some(function_prototype) = cross_realm_function_prototype(&property.value) {
-            // The host's synthetic Realm functions execute on the caller's
-            // native Realm. Preserve the creation Realm's %Function.prototype%
-            // on the synthesized %ThrowTypeError% instead of letting its
-            // implicit prototype resolve through that caller Realm.
-            let _ = throw_type_error.set_internal_prototype_slot(Some(function_prototype));
-        }
-    }
-    throw_type_error.freeze();
-    let value = Value::Function(throw_type_error);
-    prototype.define_property(
-        super::CROSS_REALM_THROW_TYPE_ERROR_INTRINSIC.to_owned(),
-        Property::fixed_non_enumerable(value.clone()),
-    );
-    Some(value)
-}
-
-fn cross_realm_function_prototype(value: &Value) -> Option<Prototype> {
-    let Value::Function(prototype) = value else {
-        return None;
-    };
-    Some(Prototype::Function(prototype.clone()))
+    // Reuse the function creation realm's shared %ThrowTypeError% so the strict
+    // `callee` poison getter is the same object as `Function.prototype.arguments`/`caller`'s.
+    function
+        .realm()
+        .and_then(|realm| realm.throw_type_error())
+        .map(Value::Function)
+        .or_else(|| env.get_realm(super::THROW_TYPE_ERROR_INTRINSIC))
+        .unwrap_or_else(|| {
+            Value::Function(Function::new_native(
+                Some("ThrowTypeError"),
+                0,
+                NativeFunction::ThrowTypeError,
+                false,
+                env.realm(),
+            ))
+        })
 }
 
 fn arguments_iterator_property(function: &Function, env: &crate::context::Context<'_>) -> Property {
     // Reuse the shared %Array.prototype.values% so `arguments[Symbol.iterator]`
     // has the same identity as `Array.prototype.values`, falling back to a fresh
     // native if the realm intrinsic is somehow absent.
-    let values = cross_realm_array_proto_values(function)
-        .or_else(|| {
-            function
-                .realm()
-                .and_then(|realm| realm.get_value(super::ARRAY_PROTO_VALUES_INTRINSIC))
+    let values = function
+        .realm()
+        .and_then(|realm| {
+            realm
+                .array_proto_values()
+                .map(Value::Function)
+                .or_else(|| realm.get_value(super::ARRAY_PROTO_VALUES_INTRINSIC))
         })
         .or_else(|| env.get_realm(super::ARRAY_PROTO_VALUES_INTRINSIC))
         .unwrap_or_else(|| {
@@ -309,19 +256,6 @@ fn arguments_iterator_property(function: &Function, env: &crate::context::Contex
             ))
         });
     Property::non_enumerable(values)
-}
-
-fn cross_realm_array_proto_values(function: &Function) -> Option<Value> {
-    if !function.has_dynamic_function_realm && !function.has_dynamic_function_realm_override.get() {
-        return None;
-    }
-    match function
-        .own_property(super::CROSS_REALM_ARRAY_PROTO_VALUES_INTRINSIC)?
-        .value
-    {
-        Value::Function(values) => Some(Value::Function(values)),
-        _ => None,
-    }
 }
 
 pub(crate) fn native_mapped_argument_get(function: &Function) -> Result<Value, RuntimeError> {

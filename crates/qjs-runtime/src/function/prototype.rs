@@ -1,45 +1,14 @@
-use std::{collections::HashMap, rc::Rc};
+use std::rc::Rc;
 
 use qjs_ast::Stmt;
 use qjs_parser::parse_dynamic_function_wtf16_script;
 
 use crate::function::CompiledUserFunction;
 use crate::{
-    Function, NativeFunction, Property, Prototype, RuntimeError, Value,
-    array::array_like_values_with_env, object::boxed_primitive, property_value, symbol,
+    Function, NativeFunction, Property, PropertyKey, Prototype, RuntimeError, Value,
+    array::array_like_values_with_env, object::boxed_primitive, property_value,
     to_js_string_with_env, to_length_with_env,
 };
-
-const FUNCTION_REALM_PROTOTYPE: &str = "__quickjsRustRealmFunctionPrototype";
-pub(crate) const GENERATOR_FUNCTION_REALM_PROTOTYPE: &str =
-    "__quickjsRustRealmGeneratorFunctionPrototype";
-pub(crate) const ASYNC_GENERATOR_FUNCTION_REALM_PROTOTYPE: &str =
-    "__quickjsRustRealmAsyncGeneratorFunctionPrototype";
-const CROSS_REALM_FUNCTION_MARKERS: &[&str] = &[
-    "__quickjsRustRealmObjectPrototype",
-    "__quickjsRustRealmFunctionPrototype",
-    "__quickjsRustRealmArrayPrototype",
-    super::CROSS_REALM_ARRAY_PROTO_VALUES_INTRINSIC,
-    "__quickjsRustRealmRegExpPrototype",
-    "__quickjsRustRealmBooleanPrototype",
-    "__quickjsRustRealmNumberPrototype",
-    "__quickjsRustRealmStringPrototype",
-    "__quickjsRustRealmDatePrototype",
-    "__quickjsRustRealmMapPrototype",
-    "__quickjsRustRealmSetPrototype",
-    "__quickjsRustRealmWeakMapPrototype",
-    "__quickjsRustRealmWeakSetPrototype",
-    "__quickjsRustRealmErrorPrototype",
-    "__quickjsRustRealmEvalErrorPrototype",
-    "__quickjsRustRealmRangeErrorPrototype",
-    "__quickjsRustRealmReferenceErrorPrototype",
-    "__quickjsRustRealmSyntaxErrorPrototype",
-    "__quickjsRustRealmTypeErrorPrototype",
-    "__quickjsRustRealmURIErrorPrototype",
-    "__quickjsRustRealmSuppressedErrorPrototype",
-    "__quickjsRustRealmGeneratorFunctionPrototype",
-    "__quickjsRustRealmAsyncGeneratorFunctionPrototype",
-];
 
 pub(crate) fn native_function(
     constructor: &Function,
@@ -60,11 +29,7 @@ pub(crate) fn native_function(
     // `new Function(...)` derives the [[Prototype]] from new.target, but a plain
     // `Function(...)` call must ignore the ambient new.target (e.g. when invoked
     // inside another constructor's body) and use %Function.prototype%.
-    let prototype_slot = if is_construct {
-        dynamic_function_construct_prototype_slot(constructor, env)?
-    } else {
-        constructor.creation_realm().function_prototype()
-    };
+    let prototype_slot = dynamic_function_prototype_slot(constructor, is_construct, env)?;
     created
         .set_internal_prototype_slot(prototype_slot)
         .map_err(|_| RuntimeError {
@@ -77,6 +42,7 @@ pub(crate) fn native_function(
 pub(crate) fn native_generator_function(
     constructor: &Function,
     argument_values: &[Value],
+    is_construct: bool,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let created = build_dynamic_function(
@@ -88,9 +54,10 @@ pub(crate) fn native_generator_function(
         argument_values,
         env,
     )?;
+    let prototype_slot = dynamic_function_prototype_slot(constructor, is_construct, env)?;
     crate::generator::wire_generator_function_intrinsics(&created, env);
     created
-        .set_internal_prototype_slot(generator_construct_prototype_slot(constructor, env)?)
+        .set_internal_prototype_slot(prototype_slot)
         .map_err(|_| RuntimeError {
             thrown: None,
             message: "TypeError: dynamic generator function prototype could not be set".to_owned(),
@@ -101,6 +68,7 @@ pub(crate) fn native_generator_function(
 pub(crate) fn native_async_function_constructor(
     constructor: &Function,
     argument_values: &[Value],
+    is_construct: bool,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let created = build_dynamic_function(
@@ -112,9 +80,10 @@ pub(crate) fn native_async_function_constructor(
         argument_values,
         env,
     )?;
+    let prototype_slot = dynamic_function_prototype_slot(constructor, is_construct, env)?;
     crate::async_function::wire_async_function_intrinsics(&created, env);
     created
-        .set_internal_prototype_slot(crate::native_construct_prototype_slot(constructor, env)?)
+        .set_internal_prototype_slot(prototype_slot)
         .map_err(|_| RuntimeError {
             thrown: None,
             message: "TypeError: dynamic async function prototype could not be set".to_owned(),
@@ -125,6 +94,7 @@ pub(crate) fn native_async_function_constructor(
 pub(crate) fn native_async_generator_function_constructor(
     constructor: &Function,
     argument_values: &[Value],
+    is_construct: bool,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let created = build_dynamic_function(
@@ -136,15 +106,30 @@ pub(crate) fn native_async_generator_function_constructor(
         argument_values,
         env,
     )?;
+    let prototype_slot = dynamic_function_prototype_slot(constructor, is_construct, env)?;
     crate::async_generator::wire_async_generator_function_intrinsics(&created, env);
     created
-        .set_internal_prototype_slot(async_generator_construct_prototype_slot(constructor, env)?)
+        .set_internal_prototype_slot(prototype_slot)
         .map_err(|_| RuntimeError {
             thrown: None,
             message: "TypeError: dynamic async generator function prototype could not be set"
                 .to_owned(),
         })?;
     Ok(Value::Function(created))
+}
+
+fn dynamic_function_prototype_slot(
+    constructor: &Function,
+    is_construct: bool,
+    env: &mut crate::context::Context<'_>,
+) -> Result<Option<Prototype>, RuntimeError> {
+    if is_construct {
+        crate::native_construct_prototype_slot(constructor, env)
+    } else {
+        Ok(constructor
+            .creation_realm()
+            .intrinsic_default_prototype(constructor.native))
+    }
 }
 
 fn build_dynamic_function(
@@ -229,112 +214,26 @@ fn build_dynamic_function(
     Ok(created)
 }
 
-fn generator_construct_prototype_slot(
-    constructor: &Function,
-    env: &mut crate::context::Context<'_>,
-) -> Result<Option<Prototype>, RuntimeError> {
-    construct_prototype_slot_with_realm_marker(constructor, env, GENERATOR_FUNCTION_REALM_PROTOTYPE)
-}
-
-fn async_generator_construct_prototype_slot(
-    constructor: &Function,
-    env: &mut crate::context::Context<'_>,
-) -> Result<Option<Prototype>, RuntimeError> {
-    construct_prototype_slot_with_realm_marker(
-        constructor,
-        env,
-        ASYNC_GENERATOR_FUNCTION_REALM_PROTOTYPE,
-    )
-}
-
-fn construct_prototype_slot_with_realm_marker(
-    constructor: &Function,
-    env: &mut crate::context::Context<'_>,
-    marker: &str,
-) -> Result<Option<Prototype>, RuntimeError> {
-    if let Some(Value::Function(new_target)) = env.construct_target()
-        && let Some(Value::Object(realm_prototype)) = new_target
-            .own_property(marker)
-            .map(|property| property.value)
-    {
-        let prototype = property_value(Value::Function(new_target), "prototype", env)?;
-        if !is_construct_prototype_value(&prototype) {
-            return Ok(Some(Prototype::Object(realm_prototype)));
-        }
-    }
-    crate::native_construct_prototype_slot(constructor, env)
-}
-
-fn is_construct_prototype_value(value: &Value) -> bool {
-    match value {
-        Value::Object(prototype) => !symbol::is_symbol_primitive(prototype),
-        Value::Function(_) | Value::Array(_) | Value::Proxy(_) => true,
-        _ => false,
-    }
-}
-
-fn dynamic_function_construct_prototype_slot(
-    constructor: &Function,
-    env: &mut crate::context::Context<'_>,
-) -> Result<Option<Prototype>, RuntimeError> {
-    if let Some(Value::Function(new_target)) = env.construct_target()
-        && let Some(realm_prototype) = new_target
-            .own_property(FUNCTION_REALM_PROTOTYPE)
-            .and_then(|property| dynamic_prototype_slot_from_value(property.value, env))
-    {
-        let prototype = property_value(Value::Function(new_target), "prototype", env)?;
-        if !matches!(
-            prototype,
-            Value::Object(_) | Value::Function(_) | Value::Array(_) | Value::Proxy(_)
-        ) {
-            return Ok(Some(realm_prototype));
-        }
-    }
-    crate::native_construct_prototype_slot(constructor, env)
-}
-
-fn dynamic_prototype_slot_from_value(
-    value: Value,
-    env: &crate::context::Context<'_>,
-) -> Option<Prototype> {
-    match value {
-        Value::Object(prototype) => Some(Prototype::Object(prototype)),
-        Value::Function(prototype) => Some(Prototype::Function(prototype)),
-        Value::Array(array) => Some(crate::array_as_prototype_slot(&array, env)),
-        Value::Proxy(prototype) => Some(Prototype::Proxy(prototype)),
-        _ => None,
-    }
-}
-
 fn dynamic_function_creation(
     constructor: &Function,
     env: &crate::context::Context<'_>,
 ) -> Rc<crate::context::CreationContext> {
     let mut creation = crate::context::CreationContext::root(constructor.creation_realm().clone());
-    let global = env.dynamic_function_realm_global();
-    if global.is_some()
-        || env.module_host_ref().is_some()
-        || env.explicit_global_selection_value().is_some()
-    {
+    if env.module_host_ref().is_some() {
         let selected = Rc::make_mut(&mut creation);
-        selected.referrer = env.creation_context_ref().referrer.clone();
+        selected.referrer = env.caller().creation.referrer.clone();
         selected.module = None;
         selected.private = None;
-        selected.global = global.clone().map_or_else(
-            || {
-                if env.explicit_global_selection_value().is_some() {
-                    crate::context::GlobalSelection::Disabled
-                } else {
-                    crate::context::GlobalSelection::Default
-                }
-            },
-            crate::context::GlobalSelection::Override,
-        );
-        if let Some(global) = &global {
-            selected.intrinsics = crate::context::IntrinsicOverrides::for_marked_global(global);
-        }
     }
     creation
+}
+
+fn is_callable_value(value: &Value) -> bool {
+    match value {
+        Value::Function(_) => true,
+        Value::Proxy(proxy) => crate::proxy::proxy_is_callable(proxy),
+        _ => false,
+    }
 }
 
 fn function_source_parts(
@@ -360,10 +259,10 @@ pub(crate) fn native_function_prototype_apply(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    if !matches!(this_value, Value::Function(_) | Value::Proxy(_)) {
+    if !is_callable_value(&this_value) {
         return Err(RuntimeError {
             thrown: None,
-            message: "Function.prototype.apply target is not callable".to_owned(),
+            message: "TypeError: Function.prototype.apply target is not callable".to_owned(),
         });
     }
 
@@ -426,7 +325,7 @@ fn apply_argument_list(
                 .map(|index| property_value(receiver.clone(), &index.to_string(), env))
                 .collect()
         }
-        Value::Object(object) if object.to_string_tag().as_deref() == Some("Symbol") => {
+        Value::Object(object) if crate::symbol::is_symbol_primitive(&object) => {
             Err(apply_argument_list_type_error())
         }
         Value::Object(_) | Value::Proxy(_) => {
@@ -460,10 +359,10 @@ pub(crate) fn native_function_prototype_call(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    if !matches!(this_value, Value::Function(_) | Value::Proxy(_)) {
+    if !is_callable_value(&this_value) {
         return Err(RuntimeError {
             thrown: None,
-            message: "Function.prototype.call target is not callable".to_owned(),
+            message: "TypeError: Function.prototype.call target is not callable".to_owned(),
         });
     }
 
@@ -481,16 +380,24 @@ pub(crate) fn native_function_prototype_bind(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    if !matches!(this_value, Value::Function(_)) {
+    if !is_callable_value(&this_value) {
         return Err(RuntimeError {
             thrown: None,
-            message: "Function.prototype.bind target is not callable".to_owned(),
+            message: "TypeError: Function.prototype.bind target is not callable".to_owned(),
         });
-    };
+    }
 
     let bound_this = argument_values.first().cloned().unwrap_or(Value::Undefined);
     let bound_arguments = argument_values.iter().skip(1).cloned().collect::<Vec<_>>();
     let arg_count = bound_arguments.len() as f64;
+
+    // BoundFunctionCreate step 1: `let proto = ? targetFunction.[[GetPrototypeOf]]();`
+    let proto_value =
+        crate::object::native_object_get_prototype_of(std::slice::from_ref(&this_value), env)?;
+    let proto_slot = match proto_value {
+        Value::Null => None,
+        other => crate::property::prototype_value_to_slot(other, env),
+    };
 
     // SetFunctionLength: when the target has an own `length`, derive the bound
     // length from Get(Target, "length") through ToIntegerOrInfinity, clamped to
@@ -498,10 +405,18 @@ pub(crate) fn native_function_prototype_bind(
     // non-Number length yields 0. When the target has no *own* `length` (e.g. it
     // was deleted, leaving only an inherited one), the spec uses 0 directly
     // rather than reading the inherited value.
-    let has_own_length = matches!(
-        &this_value,
-        Value::Function(function) if function.own_property("length").is_some()
-    );
+    let length_key = PropertyKey::String("length".to_owned());
+    let has_own_length = match &this_value {
+        Value::Function(function) => function.own_property("length").is_some(),
+        Value::Proxy(proxy) => crate::proxy::proxy_get_own_property_descriptor(
+            proxy.clone(),
+            &length_key,
+            env,
+            |target, env| crate::object::own_property_descriptor_key(target, &length_key, env),
+        )?
+        .is_some(),
+        _ => false,
+    };
     let target_length = if has_own_length {
         property_value(this_value.clone(), "length", env)?
     } else {
@@ -525,14 +440,8 @@ pub(crate) fn native_function_prototype_bind(
         _ => "bound ".to_owned(),
     };
 
-    let target = this_value.clone();
-    let bound = Function::new_bound(
-        this_value,
-        bound_this,
-        bound_arguments,
-        0,
-        env.realm().atoms(),
-    );
+    let bound = Function::new_bound(this_value, bound_this, bound_arguments, 0, env.realm());
+    let _ = bound.set_internal_prototype_slot(proto_slot);
     bound.define_property(
         "length".to_owned(),
         Property::data(Value::Number(bound_length), false, false, true),
@@ -541,19 +450,7 @@ pub(crate) fn native_function_prototype_bind(
         "name".to_owned(),
         Property::data(Value::String(bound_name.into()), false, false, true),
     );
-    copy_cross_realm_function_markers(&target, &bound);
     Ok(Value::Function(bound))
-}
-
-fn copy_cross_realm_function_markers(source: &Value, target: &Function) {
-    let Value::Function(source) = source else {
-        return;
-    };
-    for name in CROSS_REALM_FUNCTION_MARKERS {
-        if let Some(property) = source.own_property(name) {
-            target.define_property(name.to_string(), property);
-        }
-    }
 }
 
 pub(crate) fn native_function_prototype_has_instance(
@@ -561,7 +458,7 @@ pub(crate) fn native_function_prototype_has_instance(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    if !matches!(this_value, Value::Function(_)) {
+    if !is_callable_value(&this_value) {
         return Ok(Value::Boolean(false));
     }
     let value = argument_values.first().cloned().unwrap_or(Value::Undefined);
@@ -620,27 +517,6 @@ pub(crate) fn native_throw_type_error() -> Result<Value, RuntimeError> {
     Err(RuntimeError {
         thrown: None,
         message: "TypeError: restricted function property access".to_owned(),
-    })
-}
-
-pub(crate) fn native_realm_throw_type_error(
-    argument_values: &[Value],
-) -> Result<Value, RuntimeError> {
-    let message = "TypeError: restricted function property access".to_owned();
-    if let Some(Value::Object(prototype)) = argument_values.first() {
-        let error = crate::ObjectRef::with_prototype(
-            HashMap::new(),
-            Some(prototype.clone()),
-            &prototype.domain(),
-        );
-        return Err(RuntimeError {
-            thrown: Some(Box::new(Value::Object(error))),
-            message,
-        });
-    }
-    Err(RuntimeError {
-        thrown: None,
-        message,
     })
 }
 

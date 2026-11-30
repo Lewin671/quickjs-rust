@@ -71,27 +71,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
     }
 
     pub(super) fn push_array_literal(&mut self, array: ArrayRef) {
-        self.apply_array_literal_prototype_override(&array);
         self.stack.push(Value::Array(array));
-    }
-
-    fn apply_array_literal_prototype_override(&self, array: &ArrayRef) {
-        // Ordinary arrays keep the compact implicit-default slot. A synthetic
-        // cross-realm array must carry its creation realm's intrinsic
-        // explicitly so observing it later from another realm cannot reinterpret
-        // the default as the caller's Array.prototype.
-        if let Some(prototype) = self
-            .cold()
-            .and_then(|cold| cold.array_literal_prototype_override.as_ref())
-        {
-            let initialized = array
-                .set_prototype_slot(Some(Prototype::Object(prototype.clone())))
-                .is_ok();
-            debug_assert!(
-                initialized,
-                "new array literal rejected its realm prototype"
-            );
-        }
     }
 
     pub(super) fn new_template_object(
@@ -121,8 +101,6 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             .collect::<Vec<_>>();
         let cooked_array = ArrayRef::new(self.env.realm(), cooked_values);
         let raw_array = ArrayRef::new(self.env.realm(), raw_values);
-        self.apply_array_literal_prototype_override(&cooked_array);
-        self.apply_array_literal_prototype_override(&raw_array);
         raw_array.freeze();
         cooked_array.define_property(
             "raw".to_owned(),

@@ -143,16 +143,6 @@ impl<'a, 's> Vm<'a, 's> {
         }
         let realm = env.realm_rc();
         let module_host = env.module_host();
-        let array_literal_prototype_override = env
-            .has_dynamic_function_realm_global()
-            .then(|| {
-                crate::array_prototype(&crate::context::Context {
-                    runtime,
-                    activation: (&mut env).into(),
-                    native: None,
-                })
-            })
-            .flatten();
         let is_direct_call = direct_call_slots.is_some();
         let pool = runtime.frame_stacks.general();
         #[cfg(debug_assertions)]
@@ -174,17 +164,6 @@ impl<'a, 's> Vm<'a, 's> {
                         .cloned()
                         .collect(),
                 );
-                if env.has_dynamic_function_realm_global()
-                    && let Some(prototype) = crate::array_prototype(&crate::context::Context {
-                        runtime,
-                        activation: (&mut env).into(),
-                        native: None,
-                    })
-                {
-                    array
-                        .set_prototype_slot(Some(crate::Prototype::Object(prototype)))
-                        .expect("fresh rest array accepts its realm prototype");
-                }
                 locals[slot] = Some(Value::Array(array));
             }
         }
@@ -269,13 +248,11 @@ impl<'a, 's> Vm<'a, 's> {
         // initializer grows this bank only as far as the candidate needs.
         let virtual_values = Vec::new();
         let stack = OperandStack::new(pool);
-        let cold =
-            (!with_stack.is_empty() || array_literal_prototype_override.is_some()).then(|| {
-                let mut cold = stack.pool().take_cold();
-                cold.with_stack = with_stack;
-                cold.array_literal_prototype_override = array_literal_prototype_override;
-                cold
-            });
+        let cold = (!with_stack.is_empty()).then(|| {
+            let mut cold = stack.pool().take_cold();
+            cold.with_stack = with_stack;
+            cold
+        });
         let (indexed_cell_slots, initialized_mutable_slots) = if env.has_global_binding_root() {
             (0, 0)
         } else {

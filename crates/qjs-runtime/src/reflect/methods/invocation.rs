@@ -34,14 +34,14 @@ pub(crate) fn native_reflect_construct(
     let target = argument_values.first().cloned().unwrap_or(Value::Undefined);
     ensure_reflect_constructor(&target, "target")?;
 
-    let arguments_list = argument_values.get(1).cloned().unwrap_or(Value::Undefined);
-    let arguments = reflect_argument_list(arguments_list, "Reflect.construct", env)?;
-
     let new_target = argument_values
         .get(2)
         .cloned()
         .unwrap_or_else(|| target.clone());
     ensure_reflect_constructor(&new_target, "newTarget")?;
+
+    let arguments_list = argument_values.get(1).cloned().unwrap_or(Value::Undefined);
+    let arguments = reflect_argument_list(arguments_list, "Reflect.construct", env)?;
 
     construct_function(target, new_target, arguments, env)
 }

@@ -82,11 +82,12 @@ fn map_constructor_uses_prototype_set_adder() {
 #[test]
 fn map_constructor_uses_new_target_realm_default_prototype() {
     assert_eq!(
-        eval(
-            "let realmPrototype = {}; \
-             function C() {} \
-             Object.defineProperty(C, '__quickjsRustRealmMapPrototype', { value: realmPrototype }); \
+        crate::eval_test262(
+            "let other = __quickjsRustCreateRealm().global; \
+             let realmPrototype = other.Map.prototype; \
+             let C = other.eval('(function() {})'); \
              C.prototype = null; \
+             delete other.Map; \
              Object.getPrototypeOf(Reflect.construct(Map, [], C)) === realmPrototype;"
         ),
         Ok(Value::Boolean(true))

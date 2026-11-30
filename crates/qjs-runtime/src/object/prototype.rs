@@ -17,6 +17,9 @@ pub(crate) fn native_object_get_prototype_of(
         return crate::proxy::proxy_get_prototype_of(proxy.clone(), env);
     }
     match argument_values.first() {
+        Some(Value::Object(object)) if symbol::is_symbol_primitive(object) => {
+            Ok(constructor_prototype_value("Symbol", env))
+        }
         Some(Value::Object(object)) => Ok(object
             .prototype_slot()
             .map(|prototype| prototype.to_value())

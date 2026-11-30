@@ -213,14 +213,13 @@ fn calling_class_without_new_throws_type_error() {
 }
 
 #[test]
-fn calling_realm_marked_class_without_new_uses_marked_type_error_prototype() {
+fn calling_cross_realm_class_without_new_uses_class_realm_type_error_prototype() {
     assert_eq!(
-        eval(
-            "class C {}
-             let realmTypeErrorPrototype = {};
-             Object.defineProperty(C, '__quickjsRustRealmTypeErrorPrototype', {
-               value: realmTypeErrorPrototype
-             });
+        crate::eval_test262(
+            "let other = __quickjsRustCreateRealm().global;
+             let realmTypeErrorPrototype = other.TypeError.prototype;
+             let C = other.eval('(class C {})');
+             delete other.TypeError;
              try { C(); false; } catch (e) {
                Object.getPrototypeOf(e) === realmTypeErrorPrototype;
              }"

@@ -273,6 +273,5 @@ fn build_initialized_realm(atoms: &AtomDomain) -> crate::function::Realm {
         },
         &global,
     );
-    realm.refresh_dynamic_function_realm_global();
     realm
 }

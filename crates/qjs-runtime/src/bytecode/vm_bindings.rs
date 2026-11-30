@@ -180,25 +180,11 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         self.refresh_virtual_object_execution();
     }
 
-    /// Own lexical/import/arguments routes precede the selected global object.
-    pub(super) fn uses_selected_object_binding(&self, name: &str) -> bool {
-        !(self.env.can_cache_realm_globals() || self.env.has_module_import(name))
-    }
-
     pub(super) fn load_global(&mut self, name: &str) -> Result<Value, RuntimeError> {
         if name != "this"
             && let Some(reference) = self.resolve_scope_binding(name, self.execution_is_strict())?
         {
             return self.read_scope_binding(&reference);
-        }
-        if name != "this" && !self.env.can_cache_realm_globals() {
-            if let Some(value) = self.env.module_import_value(name) {
-                return value;
-            }
-            return self.read_global_binding(name)?.ok_or_else(|| RuntimeError {
-                thrown: None,
-                message: format!("ReferenceError: undefined identifier `{name}`"),
-            });
         }
         if name != "this" && self.env.has_global_binding_root() {
             return self.read_global_binding(name)?.ok_or_else(|| RuntimeError {
@@ -521,7 +507,6 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             || self.bytecode.contains_direct_eval()
             || self.bytecode.contains_with()
             || self.env.has_module_imports()
-            || self.env.has_dynamic_function_realm_global()
             || self.env.has_module_import(name)
             || self.env.is_global_lexical_binding(name)
             || self.env.is_immutable_lexical_binding(name)
@@ -573,12 +558,10 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         {
             return None;
         }
-        // `globalThis` itself and the dynamic-function realm marker have
-        // effects beyond the value (`write_existing_own_data_property`,
-        // `replace_existing_realm_with_cell`); they keep the named path.
-        let property_slot = (name != "globalThis"
-            && name != "__quickjsRustDynamicFunctionRealm"
-            && self.env.realm().atoms().ic_policy().enabled)
+        // `globalThis` itself has effects beyond the value
+        // (`write_existing_own_data_property`, `replace_existing_realm_with_cell`);
+        // it keeps the named path.
+        let property_slot = (name != "globalThis" && self.env.realm().atoms().ic_policy().enabled)
             .then(|| global_this.any_storage_data_slot(name))
             .flatten()
             .map(|slot| (slot, global_this.layout_revision()));
@@ -729,9 +712,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                     ),
                 };
                 global.define_property(name.clone(), property);
-                if self.env.can_cache_realm_globals() {
-                    self.env.insert_realm(name, value);
-                }
+                self.env.insert_realm(name, value);
                 return Ok(());
             }
             return self.store_global_binding(&name, value, self.execution_is_strict());
@@ -956,9 +937,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         // Host script entry can add a global lexical after this bytecode was
         // compiled. Its canonical cell wins over the sloppy fallback slot;
         // publishing an object-cache value cannot assign a declarative.
-        if self.uses_selected_object_binding(name)
-            || (self.env.can_cache_realm_globals() && self.env.is_global_lexical_binding(name))
-        {
+        if self.env.is_global_lexical_binding(name) {
             return self.store_global_binding(name, value, false);
         }
 
@@ -983,7 +962,6 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                         self.env.insert_realm(name.to_owned(), value.clone());
                     }
                     self.locals[slot] = self.local_upvalue_cell(slot).is_none().then_some(value);
-                    self.sync_marked_dynamic_global(name);
                     return Ok(());
                 }
                 OwnDataPropertyWrite::ReadOnly => return Ok(()),
@@ -997,7 +975,6 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             Some(Some(_)) => {
                 if self.has_realm_or_global_this_binding(name) {
                     self.store_global_binding(name, value.clone(), false)?;
-                    self.sync_marked_dynamic_global(name);
                     self.mirror_global_write_in_slot(slot, value)?;
                 } else {
                     self.store_local(slot, value)?;
@@ -1149,16 +1126,6 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             })
         {
             return Ok(false);
-        }
-        if self.uses_selected_object_binding(name) {
-            let Some(base) = self.env.selected_global_this() else {
-                return Ok(true);
-            };
-            return crate::bytecode::delete_object_property(
-                base,
-                &crate::PropertyKey::String(name.to_owned()),
-                &mut self.context(),
-            );
         }
         let deleted = (|| {
             let is_sloppy_global = self

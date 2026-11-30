@@ -275,46 +275,46 @@ fn for_in_walks_native_error_constructor_parent() {
 #[test]
 fn error_constructors_use_new_target_realm_default_prototype() {
     assert_eq!(
-        eval(
-            "let realmPrototype = {}; \
-             function C() {} \
-             Object.defineProperty(C, '__quickjsRustRealmErrorPrototype', { value: realmPrototype }); \
+        crate::eval_test262(
+            "let other = __quickjsRustCreateRealm().global; \
+             let realmPrototype = other.Error.prototype; \
+             let C = other.eval('(function() {})'); \
              C.prototype = undefined; \
+             delete other.Error; \
              Object.getPrototypeOf(Reflect.construct(Error, [], C)) === realmPrototype;"
         ),
         Ok(Value::Boolean(true))
     );
     assert_eq!(
-        eval(
-            "let realmPrototype = {}; \
-             function C() {} \
-             Object.defineProperty(C, '__quickjsRustRealmSuppressedErrorPrototype', { value: realmPrototype }); \
+        crate::eval_test262(
+            "let other = __quickjsRustCreateRealm().global; \
+             let realmPrototype = other.SuppressedError.prototype; \
+             let C = other.eval('(function() {})'); \
              C.prototype = null; \
+             delete other.SuppressedError; \
              Object.getPrototypeOf(Reflect.construct(SuppressedError, ['error', 'suppressed'], C)) === realmPrototype;"
         ),
         Ok(Value::Boolean(true))
     );
-    for (name, marker) in [
-        ("EvalError", "__quickjsRustRealmEvalErrorPrototype"),
-        ("RangeError", "__quickjsRustRealmRangeErrorPrototype"),
-        (
-            "ReferenceError",
-            "__quickjsRustRealmReferenceErrorPrototype",
-        ),
-        ("SyntaxError", "__quickjsRustRealmSyntaxErrorPrototype"),
-        ("TypeError", "__quickjsRustRealmTypeErrorPrototype"),
-        ("URIError", "__quickjsRustRealmURIErrorPrototype"),
+    for name in [
+        "EvalError",
+        "RangeError",
+        "ReferenceError",
+        "SyntaxError",
+        "TypeError",
+        "URIError",
     ] {
         assert_eq!(
-            eval(&format!(
-                "let realmPrototype = {{}}; \
-                 function C() {{}} \
-                 Object.defineProperty(C, '{marker}', {{ value: realmPrototype }}); \
+            crate::eval_test262(&format!(
+                "let other = __quickjsRustCreateRealm().global; \
+                 let realmPrototype = other.{name}.prototype; \
+                 let C = other.eval('(function() {{}})'); \
                  C.prototype = null; \
+                 delete other.{name}; \
                  Object.getPrototypeOf(Reflect.construct({name}, [], C)) === realmPrototype;"
             )),
             Ok(Value::Boolean(true)),
-            "{name} should use the marked newTarget realm prototype"
+            "{name} should use newTarget's realm prototype"
         );
     }
 }
@@ -441,11 +441,12 @@ fn aggregate_error_uses_new_target_prototype() {
         Ok(Value::Boolean(true))
     );
     assert_eq!(
-        eval(
-            "let realmPrototype = {}; \
-             function C() {} \
-             Object.defineProperty(C, '__quickjsRustRealmAggregateErrorPrototype', { value: realmPrototype }); \
+        crate::eval_test262(
+            "let other = __quickjsRustCreateRealm().global; \
+             let realmPrototype = other.AggregateError.prototype; \
+             let C = other.eval('(function() {})'); \
              C.prototype = undefined; \
+             delete other.AggregateError; \
              Object.getPrototypeOf(Reflect.construct(AggregateError, [[]], C)) === realmPrototype;"
         ),
         Ok(Value::Boolean(true))

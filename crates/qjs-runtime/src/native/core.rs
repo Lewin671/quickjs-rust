@@ -4,7 +4,7 @@ use super::CallInfo;
 use crate::{RuntimeError, Value, bigint, boolean, global, symbol};
 
 pub(super) fn boolean(
-    _env: &mut crate::context::Context<'_>,
+    env: &mut crate::context::Context<'_>,
     info: CallInfo<'_>,
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
@@ -13,6 +13,7 @@ pub(super) fn boolean(
         info.this_value.clone(),
         argument_values,
         info.is_construct,
+        env,
     )
 }
 
@@ -150,6 +151,22 @@ pub(super) fn test262_assert_native_fn(
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
     crate::test262_host::native_assert_native_function(argument_values)
+}
+
+pub(super) fn test262_create_realm(
+    env: &mut crate::context::Context<'_>,
+    _info: CallInfo<'_>,
+    _argument_values: &[Value],
+) -> Result<Value, RuntimeError> {
+    crate::test262_host::native_create_realm(env)
+}
+
+pub(super) fn test262_gc(
+    _env: &mut crate::context::Context<'_>,
+    _info: CallInfo<'_>,
+    _argument_values: &[Value],
+) -> Result<Value, RuntimeError> {
+    crate::test262_host::native_gc()
 }
 
 pub(super) fn print(
@@ -355,7 +372,7 @@ pub(super) fn generator_function(
     info: CallInfo<'_>,
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
-    crate::function::native_generator_function(info.callee, argument_values, env)
+    crate::function::native_generator_function(info.callee, argument_values, info.is_construct, env)
 }
 
 pub(super) fn async_function(
@@ -363,7 +380,12 @@ pub(super) fn async_function(
     info: CallInfo<'_>,
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
-    crate::function::native_async_function_constructor(info.callee, argument_values, env)
+    crate::function::native_async_function_constructor(
+        info.callee,
+        argument_values,
+        info.is_construct,
+        env,
+    )
 }
 
 pub(super) fn async_generator_function(
@@ -371,7 +393,12 @@ pub(super) fn async_generator_function(
     info: CallInfo<'_>,
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
-    crate::function::native_async_generator_function_constructor(info.callee, argument_values, env)
+    crate::function::native_async_generator_function_constructor(
+        info.callee,
+        argument_values,
+        info.is_construct,
+        env,
+    )
 }
 
 pub(super) fn function_prototype_apply(
@@ -456,12 +483,4 @@ pub(super) fn throw_type_error(
     _argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
     crate::function::native_throw_type_error()
-}
-
-pub(super) fn realm_throw_type_error(
-    _env: &mut crate::context::Context<'_>,
-    _info: CallInfo<'_>,
-    argument_values: &[Value],
-) -> Result<Value, RuntimeError> {
-    crate::function::native_realm_throw_type_error(argument_values)
 }

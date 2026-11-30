@@ -99,17 +99,6 @@ impl ReferencePlan {
         if !self.has_checked {
             return true;
         }
-        if !env.can_cache_realm_globals() {
-            let skip = self
-                .sites
-                .iter()
-                .filter(|site| site.checked)
-                .all(|site| uncached_immutable(&site.name, env));
-            if !skip {
-                crate::diagnostics::count!(reference_admission_checkpoints);
-            }
-            return skip;
-        }
         {
             let cache = self.admission.borrow();
             if let Some(cache) = cache.as_ref()
@@ -255,9 +244,6 @@ impl ReferencePlan {
     }
 
     fn name_bound(&self, index: usize, env: &ActivationContext) -> bool {
-        if !env.can_cache_realm_globals() {
-            return uncached_immutable(&self.sites[index].name, env);
-        }
         {
             let cache = self.admission.borrow();
             if let Some(cache) = cache.as_ref()
@@ -329,12 +315,4 @@ impl ReferencePlan {
             cache.as_ref().expect("admission proof just stored")
         })
     }
-}
-
-/// A selected non-realm global object: only a non-configurable own property
-/// is a proof that holds for the whole activation without a cache.
-fn uncached_immutable(name: &str, env: &ActivationContext) -> bool {
-    env.has_module_import(name)
-        || matches!(env.selected_global_this(), Some(crate::Value::Object(object))
-            if object.own_property(name).is_some_and(|property| !property.configurable))
 }

@@ -36,6 +36,10 @@ pub(crate) fn install_finalization_registry(
         1,
         NativeFunction::FinalizationRegistryPrototypeUnregister,
     );
+    env.realm().initialize_constructor_prototype(
+        crate::context::ConstructorIntrinsic::FinalizationRegistry,
+        prototype.clone(),
+    );
     function.define_property(
         "prototype".to_owned(),
         Property::fixed_non_enumerable(Value::Object(prototype)),

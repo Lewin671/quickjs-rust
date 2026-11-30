@@ -63,6 +63,10 @@ pub(crate) fn install_async_function(
         "constructor".to_owned(),
         Property::data(Value::Function(async_function), false, false, true),
     );
+    env.realm().initialize_constructor_prototype(
+        crate::context::ConstructorIntrinsic::AsyncFunction,
+        async_function_prototype.clone(),
+    );
     env.insert_realm(
         ASYNC_FUNCTION_PROTOTYPE_BINDING.to_owned(),
         Value::Object(async_function_prototype),
@@ -104,7 +108,7 @@ pub(crate) fn call_async_function(
         ),
     ));
 
-    let result_promise = promise::new_pending_promise(env);
+    let result_promise = promise::new_pending_promise_in_realm(function.creation_realm());
     let outcome = resume_generator(&context, Resume::Next(Value::Undefined), env);
     settle_outcome(outcome, &context, &result_promise, env);
     Value::Object(result_promise)

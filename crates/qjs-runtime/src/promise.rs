@@ -152,6 +152,10 @@ pub(crate) fn install_promise(
     // Expose `%Promise.prototype%` as an internal realm binding so internal
     // promises (e.g. the one returned by `import(...)`) keep using the intrinsic
     // prototype even after `globalThis.Promise` is reassigned.
+    env.realm().initialize_constructor_prototype(
+        crate::context::ConstructorIntrinsic::Promise,
+        promise_prototype.clone(),
+    );
     env.insert_realm(
         PROMISE_PROTOTYPE.to_owned(),
         Value::Object(promise_prototype.clone()),
@@ -533,11 +537,17 @@ pub(crate) fn is_promise_object(object: &ObjectRef) -> bool {
 /// `[[Prototype]]` is `%Promise.prototype%`. Used by the async-function driver
 /// for the promise it returns to the caller.
 pub(crate) fn new_pending_promise(env: &crate::context::Context<'_>) -> ObjectRef {
-    let promise = ObjectRef::with_prototype(
-        HashMap::new(),
-        promise_prototype_from_env(env),
-        env.realm().atoms(),
-    );
+    new_pending_promise_in_realm(env.realm())
+}
+
+pub(crate) fn new_pending_promise_in_realm(realm: &crate::function::Realm) -> ObjectRef {
+    let prototype = realm
+        .constructor_prototype(crate::context::ConstructorIntrinsic::Promise)
+        .or_else(|| match realm.get_value(PROMISE_PROTOTYPE) {
+            Some(Value::Object(object)) => Some(object),
+            _ => None,
+        });
+    let promise = ObjectRef::with_prototype(HashMap::new(), prototype, realm.atoms());
     initialize_promise(&promise);
     promise
 }
@@ -643,24 +653,6 @@ fn import_options_type_error(message: &str) -> RuntimeError {
     RuntimeError {
         thrown: None,
         message: format!("TypeError: {message}"),
-    }
-}
-
-/// Resolves `%Promise.prototype%` from the realm: prefer the internal binding,
-/// otherwise read it off the global `Promise` constructor's `prototype`.
-fn promise_prototype_from_env(env: &crate::context::Context<'_>) -> Option<ObjectRef> {
-    if let Some(Value::Object(prototype)) = env.get(PROMISE_PROTOTYPE) {
-        return Some(prototype.clone());
-    }
-    match env.get("Promise") {
-        Some(Value::Function(promise)) => match promise.own_property("prototype") {
-            Some(property) => match property.value {
-                Value::Object(prototype) => Some(prototype),
-                _ => None,
-            },
-            None => None,
-        },
-        _ => None,
     }
 }
 

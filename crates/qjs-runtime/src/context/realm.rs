@@ -3,7 +3,7 @@
 mod construction;
 use super::eval_cache::DirectEvalCache;
 use crate::{
-    Bytecode, Function, JsString, ObjectRef, Value,
+    Bytecode, Function, JsString, NativeFunction, ObjectRef, Value,
     function::{BindingCell, DynamicBindings},
     property::atom::AtomDomain,
 };
@@ -14,7 +14,6 @@ use std::{
     fmt,
     rc::Rc,
 };
-const DYNAMIC_FUNCTION_REALM_GLOBAL: &str = "__quickjsRustDynamicFunctionRealm";
 
 /// Shared realm state: intrinsics, true globals, and captured-global cells.
 ///
@@ -48,15 +47,15 @@ pub(crate) struct RealmState {
     number_prototype: OnceCell<ObjectRef>,
     other_primitive_prototypes: [OnceCell<ObjectRef>; 3],
     errors: [OnceCell<super::intrinsics::ErrorIntrinsic>; 9],
+    constructors: [OnceCell<ObjectRef>; super::ConstructorIntrinsic::COUNT],
+    throw_type_error: OnceCell<Function>,
+    array_proto_values: OnceCell<Function>,
     /// The realm's well-known symbols, in `symbol::WELL_KNOWN_SYMBOL_NAMES`
     /// order.
     well_known_symbols: OnceCell<Vec<ObjectRef>>,
     /// Property keys every boxed String installs, shared instead of allocated.
     string_object_keys: crate::string::StringObjectKeys,
-    /// Canonical empty copy-on-write name set for ordinary frames. Sharing it
-    /// avoids allocating catch/eval metadata that most calls never mutate.
     global_this: Option<Value>,
-    dynamic_function_realm_global: RefCell<Option<ObjectRef>>,
     /// Parsed/compiled blueprints for small, declaration-free direct eval
     /// sources. Entries share only immutable bytecode; each invocation still
     /// receives an independent VM frame and runtime values.
@@ -129,13 +128,6 @@ impl RealmState {
 
     fn new(bindings: HashMap<String, Value>, atoms: AtomDomain) -> Self {
         let global_this = bindings.get(crate::GLOBAL_THIS_BINDING).cloned();
-        let dynamic_function_realm_global =
-            bindings
-                .get(DYNAMIC_FUNCTION_REALM_GLOBAL)
-                .and_then(|value| match value {
-                    Value::Object(global) => Some(global.clone()),
-                    _ => None,
-                });
         Self {
             bindings: DynamicBindings::from_values(bindings),
             group: super::RuntimeGroup::for_atoms(&atoms),
@@ -151,13 +143,88 @@ impl RealmState {
             number_prototype: OnceCell::new(),
             other_primitive_prototypes: std::array::from_fn(|_| OnceCell::new()),
             errors: std::array::from_fn(|_| OnceCell::new()),
+            constructors: std::array::from_fn(|_| OnceCell::new()),
+            throw_type_error: OnceCell::new(),
+            array_proto_values: OnceCell::new(),
             well_known_symbols: OnceCell::new(),
             string_object_keys: crate::string::StringObjectKeys::default(),
             global_this,
-            dynamic_function_realm_global: RefCell::new(dynamic_function_realm_global),
             direct_eval_cache: RefCell::new(DirectEvalCache::default()),
             regexp_programs: RefCell::default(),
             property_owner: crate::value::layout::PropertyOwner::new(atoms.clone()),
+        }
+    }
+
+    pub(crate) fn initialize_constructor_prototype(
+        &self,
+        kind: super::ConstructorIntrinsic,
+        prototype: ObjectRef,
+    ) {
+        assert!(
+            self.constructors[kind.index()].set(prototype).is_ok(),
+            "constructor intrinsic {kind:?} initialized twice"
+        );
+    }
+
+    pub(crate) fn constructor_prototype(
+        &self,
+        kind: super::ConstructorIntrinsic,
+    ) -> Option<ObjectRef> {
+        self.constructors[kind.index()].get().cloned()
+    }
+
+    pub(crate) fn initialize_throw_type_error(&self, function: Function) {
+        assert!(
+            self.throw_type_error.set(function).is_ok(),
+            "realm %ThrowTypeError% initialized twice"
+        );
+    }
+
+    pub(crate) fn throw_type_error(&self) -> Option<Function> {
+        self.throw_type_error.get().cloned()
+    }
+
+    pub(crate) fn initialize_array_proto_values(&self, function: Function) {
+        assert!(
+            self.array_proto_values.set(function).is_ok(),
+            "realm %Array.prototype.values% initialized twice"
+        );
+    }
+
+    pub(crate) fn array_proto_values(&self) -> Option<Function> {
+        self.array_proto_values.get().cloned()
+    }
+
+    /// Resolves this realm's stable intrinsic default prototype for a
+    /// constructor `target_native` (`None` = user JS constructor ->
+    /// `%Object.prototype%`).
+    pub(crate) fn intrinsic_default_prototype(
+        &self,
+        target_native: Option<NativeFunction>,
+    ) -> Option<crate::Prototype> {
+        let Some(native) = target_native else {
+            return self.object_prototype().map(crate::Prototype::Object);
+        };
+        match native {
+            NativeFunction::Object => self.object_prototype().map(crate::Prototype::Object),
+            NativeFunction::Array => self.array_prototype().map(crate::Prototype::Object),
+            NativeFunction::Function => self.function_prototype(),
+            NativeFunction::Boolean => self
+                .primitive_prototype(super::PrimitiveIntrinsic::Boolean)
+                .map(crate::Prototype::Object),
+            NativeFunction::Number => self.number_prototype().map(crate::Prototype::Object),
+            NativeFunction::String => self.string_prototype().map(crate::Prototype::Object),
+            other => {
+                if let Some(kind) = super::ErrorKind::from_native(other) {
+                    return self.error_prototype(kind).map(crate::Prototype::Object);
+                }
+                if let Some(kind) = super::ConstructorIntrinsic::from_native(other) {
+                    return self
+                        .constructor_prototype(kind)
+                        .map(crate::Prototype::Object);
+                }
+                self.object_prototype().map(crate::Prototype::Object)
+            }
         }
     }
 
@@ -326,16 +393,6 @@ impl RealmState {
         matches!(&self.global_this, Some(Value::Object(global)) if global.ptr_eq(object))
     }
 
-    /// Returns the internal global object used by dynamically constructed
-    /// functions without hashing its private binding name for every closure.
-    pub(crate) fn dynamic_function_realm_global(&self) -> Option<ObjectRef> {
-        self.dynamic_function_realm_global.borrow().clone()
-    }
-
-    pub(crate) fn has_dynamic_function_realm_global(&self) -> bool {
-        self.dynamic_function_realm_global.borrow().is_some()
-    }
-
     pub(crate) fn cached_direct_eval_bytecode(
         &self,
         source: &JsString,
@@ -358,29 +415,6 @@ impl RealmState {
     #[cfg(test)]
     pub(crate) fn direct_eval_cache_len(&self) -> usize {
         self.direct_eval_cache.borrow().len()
-    }
-
-    pub(crate) fn sync_dynamic_function_realm_binding(&self, name: &str, value: Option<&Value>) {
-        if name != DYNAMIC_FUNCTION_REALM_GLOBAL {
-            return;
-        }
-        *self.dynamic_function_realm_global.borrow_mut() = value.and_then(|value| match value {
-            Value::Object(global) => Some(global.clone()),
-            _ => None,
-        });
-    }
-
-    /// Rebuilds cached internal metadata after a bulk initialization path has
-    /// edited the binding map directly.
-    pub(crate) fn refresh_dynamic_function_realm_global(&self) {
-        let global =
-            self.bindings
-                .get(DYNAMIC_FUNCTION_REALM_GLOBAL)
-                .and_then(|value| match value {
-                    Value::Object(global) => Some(global.clone()),
-                    _ => None,
-                });
-        *self.dynamic_function_realm_global.borrow_mut() = global;
     }
 
     pub(crate) fn is_binding_cell(&self, name: &str, cell: &BindingCell) -> bool {

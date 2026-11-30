@@ -56,11 +56,6 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                             self.read_scope_binding(&reference)?,
                         )));
                     }
-                    if self.uses_selected_object_binding(name) {
-                        return Ok(Value::String(typeof_value(
-                            self.read_global_binding(name)?.unwrap_or(Value::Undefined),
-                        )));
-                    }
                     if self.env.has_global_binding_root() {
                         return Ok(Value::String(typeof_value(
                             self.read_global_binding(name)?.unwrap_or(Value::Undefined),

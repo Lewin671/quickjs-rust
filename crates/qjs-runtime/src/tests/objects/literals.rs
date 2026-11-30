@@ -88,46 +88,16 @@ fn default_object_prototypes_are_stable_after_global_rebinding() {
 #[test]
 fn cross_realm_dynamic_function_keeps_intrinsics_after_target_global_rebinding() {
     assert_eq!(
-        eval(
-            "var __quickjsRustDynamicFunctionRealm; \
-             var getPrototypeOf = Object.getPrototypeOf; \
+        crate::eval_test262(
+            "var getPrototypeOf = Object.getPrototypeOf; \
              var create = Object.create; \
-             var realmGlobal = create(globalThis); \
-             var realmObject = function RealmObject(value) { return globalThis.Object(value); }; \
-             realmObject.prototype = create(Object.prototype); \
-             var realmArray = function RealmArray() {}; \
-             realmArray.prototype = create(Array.prototype); \
-             var realmFunction = function RealmFunction() { \
-               var previousRealm = __quickjsRustDynamicFunctionRealm; \
-               __quickjsRustDynamicFunctionRealm = realmGlobal; \
-               globalThis.__quickjsRustDynamicFunctionRealm = realmGlobal; \
-               try { return globalThis.Function.apply(null, arguments); } \
-               finally { \
-                 __quickjsRustDynamicFunctionRealm = previousRealm; \
-                 globalThis.__quickjsRustDynamicFunctionRealm = previousRealm; \
-               } \
-             }; \
-             realmGlobal.Object = realmObject; \
-             realmGlobal.Array = realmArray; \
-             realmGlobal.Function = realmFunction; \
-             realmGlobal.globalThis = realmGlobal; \
-             realmGlobal.eval = function(source) { \
-               var previousRealm = __quickjsRustDynamicFunctionRealm; \
-               __quickjsRustDynamicFunctionRealm = realmGlobal; \
-               globalThis.__quickjsRustDynamicFunctionRealm = realmGlobal; \
-               try { return (0, eval)(source); } \
-               finally { \
-                 __quickjsRustDynamicFunctionRealm = previousRealm; \
-                 globalThis.__quickjsRustDynamicFunctionRealm = previousRealm; \
-               } \
-             }; \
-             var expectedObjectPrototype = realmObject.prototype; \
-             var expectedArrayPrototype = realmArray.prototype; \
+             var realmGlobal = __quickjsRustCreateRealm().global; \
+             var expectedObjectPrototype = realmGlobal.Object.prototype; \
+             var expectedArrayPrototype = realmGlobal.Array.prototype; \
              realmGlobal.Object = function ReplacementObject() {}; \
              realmGlobal.Object.prototype = create(null); \
              realmGlobal.Array = function ReplacementArray() {}; \
              realmGlobal.Array.prototype = create(null); \
-             realmGlobal.globalThis = realmGlobal; \
              var make = realmGlobal.eval(\"Function('return [{}, []];')\"); \
              var values = make(); \
              var makeTemplate = realmGlobal.eval(\
@@ -146,16 +116,7 @@ fn cross_realm_dynamic_function_keeps_intrinsics_after_target_global_rebinding()
                \"Function('return arguments;')\"\
              ); \
              var args = makeArguments(1, 2); \
-             var directEvalArray = (function() { \
-               var previousRealm = __quickjsRustDynamicFunctionRealm; \
-               __quickjsRustDynamicFunctionRealm = realmGlobal; \
-               globalThis.__quickjsRustDynamicFunctionRealm = realmGlobal; \
-               try { return eval('[]'); } \
-               finally { \
-                 __quickjsRustDynamicFunctionRealm = previousRealm; \
-                 globalThis.__quickjsRustDynamicFunctionRealm = previousRealm; \
-               } \
-             })(); \
+             var directEvalArray = realmGlobal.eval('(function() { return eval(\"[]\"); })()'); \
              var parameterSentinel = {}; \
              var echoObject = realmGlobal.eval(\
                \"Function('Object', 'return Object === arguments[0] ? Object : null;')\"\
@@ -169,8 +130,7 @@ fn cross_realm_dynamic_function_keeps_intrinsics_after_target_global_rebinding()
                && getPrototypeOf(restParameter) === expectedArrayPrototype \
                && getPrototypeOf(args) === expectedObjectPrototype \
                && getPrototypeOf(directEvalArray) === expectedArrayPrototype \
-               && echoObject(parameterSentinel) === parameterSentinel \
-               && Object.getOwnPropertyNames(realmGlobal).length === 5;"
+               && echoObject(parameterSentinel) === parameterSentinel;"
         ),
         Ok(Value::Boolean(true))
     );

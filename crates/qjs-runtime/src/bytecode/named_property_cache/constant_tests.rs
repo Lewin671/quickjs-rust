@@ -170,16 +170,12 @@ fn warmed_prototype_methods_observe_javascript_write_routes_and_string_append() 
 }
 
 #[test]
-fn marked_foreign_realm_method_updates_invalidate_warmed_sites() {
+fn foreign_realm_method_updates_invalidate_warmed_sites() {
     assert_eq!(
-        crate::eval(
+        crate::eval_test262(
             r#"
-      var realm = Object.create(globalThis); realm.globalThis=realm;
-      var __quickjsRustDynamicFunctionRealm=realm;
-      globalThis.__quickjsRustDynamicFunctionRealm=realm;
-      var make=Function('return {m:function(){return 1}}');
-      __quickjsRustDynamicFunctionRealm=undefined;
-      globalThis.__quickjsRustDynamicFunctionRealm=undefined;
+      var other = __quickjsRustCreateRealm().global;
+      var make = other.Function('return {m:function(){return 1}}');
       var p=make(), o=Object.create(p); function read(){return o.m()};
       for(var i=0;i<100;i++) read();
       p.m=function(){return 2}; read()===2;
