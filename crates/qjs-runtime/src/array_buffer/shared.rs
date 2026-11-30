@@ -76,6 +76,10 @@ pub(crate) fn install_shared_array_buffer(
             env.realm(),
         )),
     );
+    env.realm().initialize_constructor_prototype(
+        crate::context::ConstructorIntrinsic::SharedArrayBuffer,
+        prototype.clone(),
+    );
     function.define_property(
         "prototype".to_owned(),
         Property::fixed_non_enumerable(Value::Object(prototype)),

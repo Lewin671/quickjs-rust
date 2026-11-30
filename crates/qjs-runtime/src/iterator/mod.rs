@@ -271,12 +271,12 @@ pub(crate) fn install_iterator(
         true,
         env.realm(),
     );
-    iterator_function.define_property(
-        "prototype".to_owned(),
-        Property::fixed_non_enumerable(Value::Object(iterator_prototype.clone())),
+    env.realm().initialize_constructor_prototype(
+        crate::context::ConstructorIntrinsic::Iterator,
+        iterator_prototype.clone(),
     );
     iterator_function.define_property(
-        "__quickjsRustRealmIteratorPrototype".to_owned(),
+        "prototype".to_owned(),
         Property::fixed_non_enumerable(Value::Object(iterator_prototype.clone())),
     );
     iterator_function.define_property(
@@ -385,7 +385,7 @@ pub(crate) fn iterator(
     info: CallInfo<'_>,
     _argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
-    native_iterator_constructor(info.is_construct, env)
+    native_iterator_constructor(info.callee, info.this_value.clone(), info.is_construct, env)
 }
 
 pub(crate) fn iterator_from(
@@ -666,8 +666,10 @@ fn native_iterator_dispose(
 /// constructor (different `new.target`) receives its ordinary `this` object,
 /// already created with the correct prototype, so it is returned unchanged.
 fn native_iterator_constructor(
+    function: &Function,
+    this_value: Value,
     is_construct: bool,
-    env: &crate::context::Context<'_>,
+    env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     if !is_construct {
         return Err(RuntimeError {
@@ -675,12 +677,9 @@ fn native_iterator_constructor(
             message: "TypeError: Iterator is not directly constructable".to_owned(),
         });
     }
-    let new_target = env.construct_target();
-    let directly = match (new_target, env.get("Iterator")) {
-        (Some(Value::Function(target)), Some(Value::Function(iterator))) => {
-            target.ptr_eq(&iterator)
-        }
-        (None, _) | (Some(Value::Undefined), _) => true,
+    let directly = match env.new_target() {
+        None | Some(Value::Undefined) => true,
+        Some(Value::Function(target)) => target.ptr_eq(function),
         _ => false,
     };
     if directly {
@@ -691,9 +690,14 @@ fn native_iterator_constructor(
                 .to_owned(),
         });
     }
-    // The subclass instance was created by `construct_function` from
-    // `new.target.prototype`; native constructors return `this`, so yield it.
-    Ok(Value::Undefined)
+    match this_value {
+        Value::Object(_) => Ok(this_value),
+        _ => Ok(Value::Object(ObjectRef::with_prototype_slot(
+            HashMap::new(),
+            crate::native_construct_prototype_slot(function, env)?,
+            env.realm().atoms(),
+        ))),
+    }
 }
 
 /// Property key targeted by the validating accessor setters.

@@ -29,9 +29,9 @@ pub(crate) fn native_string(
 
     let object = match this_value {
         Value::Object(object) => object,
-        _ => ObjectRef::with_prototype(
+        _ => ObjectRef::with_prototype_slot(
             HashMap::new(),
-            function_prototype(function),
+            crate::native_construct_prototype_slot(function, env)?,
             env.realm().atoms(),
         ),
     };
@@ -45,7 +45,7 @@ pub(crate) fn native_string(
 pub(crate) fn construct_string_wrapper(
     function: &Function,
     argument_values: &[Value],
-    env: &crate::context::Context<'_>,
+    _env: &crate::context::Context<'_>,
 ) -> Option<Value> {
     let text = match argument_values.first()? {
         Value::String(text) => text.clone(),
@@ -53,9 +53,13 @@ pub(crate) fn construct_string_wrapper(
         _ => return None,
     };
     let length = crate::string::js_string_code_unit_len(&text) as f64;
-    let properties = env
-        .realm()
-        .string_wrapper_store(function_prototype(function), length);
+    let realm = function.creation_realm();
+    let properties = realm.string_wrapper_store(
+        realm
+            .string_prototype()
+            .or_else(|| function_prototype(function)),
+        length,
+    );
     let object = ObjectRef::from_string_named(properties, text);
     Some(Value::Object(object))
 }

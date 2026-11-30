@@ -38,7 +38,7 @@ fn ordinary(object: &ObjectRef) -> bool {
     object.named_kind() == Some(0) && object.is_extensible()
 }
 fn special(key: &str) -> bool {
-    key == "globalThis" || key == "__quickjsRustDynamicFunctionRealm"
+    key == "globalThis"
 }
 impl ObjectRef {
     /// One initialized field is published only after its initializer completes.

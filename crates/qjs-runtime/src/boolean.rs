@@ -1,9 +1,6 @@
 use std::collections::HashMap;
 
-use crate::{
-    Function, NativeFunction, ObjectRef, Property, RuntimeError, Value, function_prototype,
-    is_truthy,
-};
+use crate::{Function, NativeFunction, ObjectRef, Property, RuntimeError, Value, is_truthy};
 
 pub(super) fn install_boolean(
     env: &mut crate::context::Context<'_>,
@@ -64,6 +61,7 @@ pub(super) fn native_boolean(
     this_value: Value,
     argument_values: &[Value],
     is_construct: bool,
+    env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let value = argument_values.first().is_some_and(is_truthy);
     if !is_construct {
@@ -72,10 +70,10 @@ pub(super) fn native_boolean(
 
     let object = match this_value {
         Value::Object(object) => object,
-        _ => ObjectRef::with_prototype(
+        _ => ObjectRef::with_prototype_slot(
             HashMap::new(),
-            function_prototype(function),
-            function.property_domain(),
+            crate::native_construct_prototype_slot(function, env)?,
+            env.realm().atoms(),
         ),
     };
     object.set_boolean_data(value);

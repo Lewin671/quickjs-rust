@@ -279,40 +279,8 @@ fn primitive_constructor_prototype(
     constructor_name: &str,
 ) -> Option<ObjectRef> {
     // A primitive's wrapper prototype belongs to the active execution realm,
-    // not to a same-named lexical binding in the current frame. In particular,
-    // Test262's cross-realm eval host installs the realm intrinsics on its
-    // marked global object while the bytecode frame still retains the caller's
-    // ordinary realm bindings. This applies to every boxed primitive, not only
-    // Symbol.
-    marked_global_constructor_prototype(env, constructor_name)
-        .or_else(|| crate::constructor_named_prototype(env, constructor_name))
-}
-
-fn marked_global_constructor_prototype(
-    env: &crate::context::Context<'_>,
-    constructor_name: &str,
-) -> Option<ObjectRef> {
-    let global = env
-        .get("__quickjsRustDynamicFunctionRealm")
-        .and_then(|value| match value {
-            Value::Object(global) => Some(global),
-            _ => None,
-        })
-        .or_else(|| {
-            env.get(crate::GLOBAL_THIS_BINDING)
-                .and_then(|value| match value {
-                    Value::Object(global) => Some(global),
-                    _ => None,
-                })
-        })?;
-    let Some(Property {
-        value: Value::Function(constructor),
-        ..
-    }) = global.own_property(constructor_name)
-    else {
-        return None;
-    };
-    crate::function_prototype(&constructor)
+    // not to a same-named lexical binding in the current frame.
+    crate::constructor_named_prototype(env, constructor_name)
 }
 
 pub(super) fn set_property_key(

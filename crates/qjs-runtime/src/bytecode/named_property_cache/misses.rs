@@ -137,7 +137,7 @@ impl CacheData {
             }
             Probe::Exotic => return,
         };
-        if name == "globalThis" || name == "__quickjsRustDynamicFunctionRealm" {
+        if name == "globalThis" {
             flags |= WRITE_FORBIDDEN
         }
         if policy.verify {

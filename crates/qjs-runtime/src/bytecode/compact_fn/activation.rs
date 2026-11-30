@@ -170,10 +170,7 @@ fn inline_callee(callee: &Value) -> Option<InlineCallee> {
         return None;
     };
     let facts = fixed_inline_facts(callee, function);
-    if facts & FACTS_ELIGIBLE == 0
-        || function.has_dynamic_function_realm_override.get()
-        || function.has_cold_lexical_state()
-    {
+    if facts & FACTS_ELIGIBLE == 0 || function.has_cold_lexical_state() {
         return None;
     }
     // This tier has no reference checkpoints; its fresh indexed activation
@@ -196,9 +193,7 @@ fn inline_callee(callee: &Value) -> Option<InlineCallee> {
 /// that let this tier inline it, less the caller-environment agreement a
 /// plan does not need -- its body reads nothing but its cells.
 pub(super) fn admits_numeric_callee(callee: &Value, function: &Function) -> bool {
-    fixed_inline_facts(callee, function) & FACTS_ELIGIBLE != 0
-        && !function.has_dynamic_function_realm_override.get()
-        && !function.has_cold_lexical_state()
+    fixed_inline_facts(callee, function) & FACTS_ELIGIBLE != 0 && !function.has_cold_lexical_state()
 }
 
 /// `Function::compact_inline_facts`: computed, and admitted as far as the
@@ -230,7 +225,6 @@ fn compute_fixed_inline_facts(callee: &Value, function: &Function) -> u32 {
     };
     if !crate::function::is_direct_leaf_shape(callee)
         || bytecode.uses_lexical_this()
-        || function.has_dynamic_function_realm
         || function.has_module_imports()
     {
         return FACTS_KNOWN;
@@ -636,14 +630,7 @@ pub(in crate::bytecode) fn try_run_indexed(
     arguments: &[Value],
     runtime: &mut crate::context::RuntimeServices,
 ) -> Option<Result<Value, RuntimeError>> {
-    if function.has_dynamic_function_realm
-        || function.has_dynamic_function_realm_override.get()
-        || !matches!(
-            function.creation_context().global,
-            crate::context::GlobalSelection::Default
-        )
-        || !function.creation_context().imports().is_empty()
-    {
+    if !function.creation_context().imports().is_empty() {
         return None;
     }
     let bytecode = function.bytecode.as_ref()?;

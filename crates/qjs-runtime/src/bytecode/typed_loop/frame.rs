@@ -46,8 +46,7 @@ pub(in crate::bytecode) trait LoopFrame {
     /// decline unless a separate pure proof exists; ordinary globals stay fast.
     fn global_read_is_pure(&self, name: &str) -> bool {
         name == "this"
-            || self.loop_activation().can_cache_realm_globals()
-                && self.loop_activation().is_global_lexical_binding(name)
+            || self.loop_activation().is_global_lexical_binding(name)
             || self
                 .global_this_own_property(name)
                 .is_some_and(|p| !p.is_accessor())

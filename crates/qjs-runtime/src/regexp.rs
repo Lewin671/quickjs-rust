@@ -60,6 +60,10 @@ pub(crate) fn install_regexp(
         "constructor".to_owned(),
         Value::Function(regexp_function.clone()),
     );
+    env.realm().initialize_constructor_prototype(
+        crate::context::ConstructorIntrinsic::RegExp,
+        regexp_prototype.clone(),
+    );
     env.insert_realm(
         REGEXP_PROTOTYPE_BINDING.to_owned(),
         Value::Object(regexp_prototype.clone()),
@@ -235,26 +239,58 @@ pub(crate) fn native_regexp(
         }
     }
 
-    let source = regexp_source(pattern.clone(), pattern_is_regexp, env)?;
-    let flags = regexp_flags(pattern.clone(), pattern_is_regexp, flags_value, env)?;
-    validate_regexp_init_cached(&source, &flags, env)?;
-
-    if !is_construct {
-        let object = ObjectRef::with_prototype(
-            HashMap::new(),
-            function_prototype(function),
-            env.realm().atoms(),
-        );
-        define_regexp_data(&object, &source, &flags);
-        return Ok(Value::Object(object));
-    }
-
-    let Value::Object(object) = this_value else {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "RegExp constructor requires an object receiver".to_owned(),
-        });
+    let (raw_p, raw_f) = if let Value::Object(re_obj) = &pattern
+        && let Some((orig_source, orig_flags)) = re_obj.regexp_slots()
+    {
+        let f = if matches!(flags_value, Value::Undefined) {
+            Value::String(orig_flags)
+        } else {
+            flags_value
+        };
+        (Value::String(orig_source), f)
+    } else if pattern_is_regexp {
+        let p = property_value(pattern.clone(), "source", env)?;
+        let f = if matches!(flags_value, Value::Undefined) {
+            property_value(pattern, "flags", env)?
+        } else {
+            flags_value
+        };
+        (p, f)
+    } else {
+        (pattern, flags_value)
     };
+
+    let object = if is_construct {
+        match this_value {
+            Value::Object(object) => object,
+            _ => ObjectRef::with_prototype_slot(
+                HashMap::new(),
+                crate::native_construct_prototype_slot(function, env)?,
+                env.realm().atoms(),
+            ),
+        }
+    } else {
+        ObjectRef::with_prototype_slot(
+            HashMap::new(),
+            function
+                .creation_realm()
+                .intrinsic_default_prototype(function.native)
+                .or_else(|| function_prototype(function).map(crate::Prototype::Object)),
+            env.realm().atoms(),
+        )
+    };
+
+    let source = if matches!(raw_p, Value::Undefined) {
+        String::new()
+    } else {
+        to_js_string_with_env(raw_p, env)?
+    };
+    let flags = if matches!(raw_f, Value::Undefined) {
+        String::new()
+    } else {
+        to_js_string_with_env(raw_f, env)?
+    };
+    validate_regexp_init_cached(&source, &flags, env)?;
     define_regexp_data(&object, &source, &flags);
     Ok(Value::Object(object))
 }
@@ -282,23 +318,26 @@ pub(crate) fn construct_regexp_from_strings(
         None | Some(Value::Undefined) => JsString::default(),
         Some(_) => return None,
     };
-    let validated = env
-        .realm()
+    let realm = function.creation_realm();
+    let validated = realm
         .regexp_programs()
         .borrow_mut()
         .is_validated_strings(source, &flags);
     if !validated && let Err(error) = validate_regexp_init_cached(source, &flags, env) {
         return Some(Err(error));
     }
-    let mut builder =
-        crate::value::OrderedDataPropertyBuilder::with_capacity(1, env.realm().atoms());
+    let mut builder = crate::value::OrderedDataPropertyBuilder::with_capacity(1, realm.atoms());
     LAST_INDEX_KEY.with(|last_index_key| {
         builder.insert_property(
             last_index_key.clone(),
             Property::data(Value::Number(0.0), false, true, false),
         );
     });
-    let object = builder.finish(function_prototype(function));
+    let object = builder.finish(
+        realm
+            .constructor_prototype(crate::context::ConstructorIntrinsic::RegExp)
+            .or_else(|| function_prototype(function)),
+    );
     object.set_regexp_slots(source.clone(), flags);
     Some(Ok(Value::Object(object)))
 }

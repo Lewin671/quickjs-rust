@@ -1,4 +1,85 @@
-use crate::{RuntimeError, Value};
+use std::collections::HashMap;
+
+use crate::{GLOBAL_THIS_BINDING, ObjectRef, Property, RuntimeError, Value};
+
+pub(crate) fn native_gc() -> Result<Value, RuntimeError> {
+    Ok(Value::Undefined)
+}
+
+pub(crate) fn native_create_realm(
+    env: &mut crate::context::Context<'_>,
+) -> Result<Value, RuntimeError> {
+    let atoms = env.realm().atoms().clone();
+    let global_object = ObjectRef::new(HashMap::new(), &atoms);
+    let global = Value::Object(global_object.clone());
+    let mut values = HashMap::new();
+    values.insert(GLOBAL_THIS_BINDING.to_owned(), global.clone());
+    values.insert("undefined".to_owned(), Value::Undefined);
+    let new_realm = crate::context::new_realm_sharing_atoms(values, atoms);
+
+    let mut activation = crate::context::ActivationContext::new(
+        crate::context::CreationContext::root(new_realm.clone()),
+        crate::context::ExecutionMode::Script,
+    );
+    {
+        let mut new_ctx = crate::context::Context {
+            runtime: env.runtime,
+            activation: (&mut activation).into(),
+            native: None,
+        };
+        crate::initialize_builtins(&mut new_ctx, &global);
+        crate::global::install_test262_host(&mut new_ctx, &global);
+    }
+
+    let obj_262 = ObjectRef::with_prototype(
+        HashMap::new(),
+        new_realm.object_prototype(),
+        new_realm.atoms(),
+    );
+    obj_262.define_property("global".to_owned(), Property::enumerable(global.clone()));
+    for (prop, host_key) in [
+        ("IsHTMLDDA", "__quickjsRustIsHTMLDDA"),
+        ("detachArrayBuffer", "__quickjsRustDetachArrayBuffer"),
+        ("evalScript", "__quickjsRustEvalScript"),
+        ("createRealm", "__quickjsRustCreateRealm"),
+        ("gc", "__quickjsRustGc"),
+    ] {
+        if let Some(value) = new_realm.get_value(host_key) {
+            obj_262.define_property(prop.to_owned(), Property::enumerable(value));
+        }
+    }
+    #[cfg(feature = "agents")]
+    if env.agent_context().is_some() {
+        let agent = ObjectRef::with_prototype(
+            HashMap::new(),
+            new_realm.object_prototype(),
+            new_realm.atoms(),
+        );
+        for (prop, host_key) in [
+            ("start", "__quickjsRustAgentStart"),
+            ("broadcast", "__quickjsRustAgentBroadcast"),
+            ("getReport", "__quickjsRustAgentGetReport"),
+            ("report", "__quickjsRustAgentReport"),
+            ("sleep", "__quickjsRustAgentSleep"),
+            ("monotonicNow", "__quickjsRustAgentMonotonicNow"),
+            ("receiveBroadcast", "__quickjsRustAgentReceiveBroadcast"),
+            ("leaving", "__quickjsRustAgentLeaving"),
+        ] {
+            if let Some(value) = new_realm.get_value(host_key) {
+                agent.define_property(prop.to_owned(), Property::enumerable(value));
+            }
+        }
+        obj_262.define_property(
+            "agent".to_owned(),
+            Property::enumerable(Value::Object(agent)),
+        );
+    }
+
+    let value_262 = Value::Object(obj_262);
+    new_realm.insert_value("$262".to_owned(), value_262.clone());
+    global_object.define_non_enumerable("$262".to_owned(), value_262.clone());
+    Ok(value_262)
+}
 
 pub(crate) fn native_assert_native_function(
     argument_values: &[Value],

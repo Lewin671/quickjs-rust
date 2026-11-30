@@ -876,31 +876,36 @@ fn generator_function_constructor_realm_surface() {
         ),
         "false:false:false"
     );
-    assert!(boolean(
-        "let GeneratorFunction = Object.getPrototypeOf(function* () {}).constructor; \
-         let realmPrototype = {}; \
-         function C() {} \
-         Object.defineProperty(C, '__quickjsRustRealmGeneratorFunctionPrototype', { value: realmPrototype }); \
-         C.prototype = null; \
-         Object.getPrototypeOf(Reflect.construct(GeneratorFunction, [], C)) === realmPrototype;"
-    ));
-    assert!(boolean(
-        "function* g() {} \
-         let realmPrototype = {}; \
-         Object.defineProperty(g, '__quickjsRustRealmGeneratorFunctionPrototype', { value: realmPrototype }); \
-         g.prototype = null; \
-         Object.getPrototypeOf(g()) === realmPrototype;"
-    ));
     assert_eq!(
-        number(
-            "let GeneratorFunction = Object.getPrototypeOf(function* () {}).constructor; \
-             let realm = { calls: 0 }; \
-             __quickjsRustDynamicFunctionRealm = realm; \
-             let g = GeneratorFunction('calls += 1;'); \
-             __quickjsRustDynamicFunctionRealm = undefined; \
-             g().next(); realm.calls;"
+        crate::eval_test262(
+            "let other = __quickjsRustCreateRealm().global; \
+             let GeneratorFunction = Object.getPrototypeOf(function* () {}).constructor; \
+             let otherGeneratorFunctionPrototype = Object.getPrototypeOf(other.eval('(function*() {})')); \
+             let C = other.eval('(function() {})'); \
+             C.prototype = null; \
+             Object.getPrototypeOf(Reflect.construct(GeneratorFunction, [], C)) === otherGeneratorFunctionPrototype;"
         ),
-        1.0
+        Ok(Value::Boolean(true))
+    );
+    assert_eq!(
+        crate::eval_test262(
+            "let other = __quickjsRustCreateRealm().global; \
+             let otherGeneratorPrototype = Object.getPrototypeOf(other.eval('(function*() {})')).prototype; \
+             let g = other.eval('(function* g() {})'); \
+             g.prototype = null; \
+             Object.getPrototypeOf(g()) === otherGeneratorPrototype;"
+        ),
+        Ok(Value::Boolean(true))
+    );
+    assert_eq!(
+        crate::eval_test262(
+            "let other = __quickjsRustCreateRealm().global; \
+             other.calls = 0; \
+             let OtherGeneratorFunction = Object.getPrototypeOf(other.eval('(function*() {})')).constructor; \
+             let g = OtherGeneratorFunction('calls += 1;'); \
+             g().next(); other.calls;"
+        ),
+        Ok(Value::Number(1.0))
     );
 }
 

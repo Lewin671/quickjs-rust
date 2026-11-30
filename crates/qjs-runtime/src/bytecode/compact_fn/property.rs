@@ -104,17 +104,9 @@ fn prototype_receiver_named_value(
             if let Some(value) = crate::string::string_property(text, key) {
                 return Some(value);
             }
-            if env.has_dynamic_function_realm_global() {
-                return None;
-            }
             env.realm().string_prototype()?
         }
-        Value::Number(_) => {
-            if env.has_dynamic_function_realm_global() {
-                return None;
-            }
-            env.realm().number_prototype()?
-        }
+        Value::Number(_) => env.realm().number_prototype()?,
         Value::Array(array) => {
             if &**key == "length" {
                 return Some(Value::Number(array.len() as f64));

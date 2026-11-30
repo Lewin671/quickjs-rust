@@ -408,12 +408,6 @@ struct ObjectColdData {
     /// Built-in internal slots when general cold metadata was already allocated
     /// before branding (e.g. `to_string_tag` or private fields).
     builtin_slot: RefCell<Option<internal_slots::BuiltinSlot>>,
-    /// Stable intrinsic identity for a synthetic realm global. The Test262
-    /// host represents additional realms as ordinary self-referential
-    /// `globalThis` objects; capture their Object/Array prototypes once when
-    /// that identity is established so later global rebinding cannot change
-    /// the realm intrinsics used by dynamic code.
-    realm_intrinsic_identity: OnceCell<RealmIntrinsicIdentity>,
     /// Cross-thread backing for a `SharedArrayBuffer` under the Test262
     /// `$262.agent` harness. When present, the buffer's bytes live in this
     /// `Arc`-shared store (so a worker agent on another OS thread observes the
@@ -421,11 +415,6 @@ struct ObjectColdData {
     /// object layout is unchanged.
     #[cfg(feature = "agents")]
     shared_backing: RefCell<Option<crate::array_buffer::SharedBackingRef>>,
-}
-
-struct RealmIntrinsicIdentity {
-    object_prototype: ObjectRef,
-    array_prototype: ObjectRef,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -895,51 +884,6 @@ impl ObjectRef {
         }
         self.0.properties.borrow_mut().set_prototype(prototype);
         Ok(())
-    }
-
-    /// Returns the stable Object/Array prototype identity captured for a
-    /// synthetic realm global. This metadata is an internal slot: it never
-    /// participates in property reflection, enumeration, or snapshots.
-    pub(crate) fn realm_intrinsic_prototype_identity(&self) -> Option<(ObjectRef, ObjectRef)> {
-        let identity = &self.0.cold_if_present()?.realm_intrinsic_identity;
-        let identity = identity.get()?;
-        Some((
-            identity.object_prototype.clone(),
-            identity.array_prototype.clone(),
-        ))
-    }
-
-    fn capture_realm_intrinsic_identity(&self) {
-        if self
-            .0
-            .cold_if_present()
-            .is_some_and(|cold| cold.realm_intrinsic_identity.get().is_some())
-        {
-            return;
-        }
-        let object_prototype = self.own_constructor_prototype("Object");
-        let array_prototype = self.own_constructor_prototype("Array");
-        let (Some(object_prototype), Some(array_prototype)) = (object_prototype, array_prototype)
-        else {
-            return;
-        };
-        let initialized = self
-            .0
-            .cold()
-            .realm_intrinsic_identity
-            .set(RealmIntrinsicIdentity {
-                object_prototype,
-                array_prototype,
-            })
-            .is_ok();
-        debug_assert!(initialized, "realm intrinsic identity initialized twice");
-    }
-
-    fn own_constructor_prototype(&self, name: &str) -> Option<ObjectRef> {
-        let Value::Function(constructor) = self.own_property(name)?.value else {
-            return None;
-        };
-        crate::function_prototype(&constructor)
     }
 
     pub(crate) fn module_namespace_export_property(

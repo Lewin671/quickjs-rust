@@ -145,10 +145,16 @@ fn evaluates_array_sequence_builtins() {
         Ok(Value::String("1:0:true".to_owned().into()))
     );
     assert_eq!(
-        eval(
-            "let calls = 0; function C() {} Object.defineProperty(C, '__quickjsRustCrossRealmArray', { value: true }); Object.defineProperty(C, Symbol.species, { get: function() { calls = calls + 1; } }); let a = []; a.constructor = C; let out = a.concat(); Array.isArray(out) + ':' + calls + ':' + out.length;"
+        crate::eval_test262(
+            "let calls = 0; \
+             let other = __quickjsRustCreateRealm().global; \
+             let C = other.Array; \
+             Object.defineProperty(C, Symbol.species, { get: function() { calls = calls + 1; } }); \
+             delete other.Array; \
+             let a = []; a.constructor = C; let out = a.concat(); \
+             Array.isArray(out) + ':' + calls + ':' + (Object.getPrototypeOf(out) === Array.prototype) + ':' + out.length;"
         ),
-        Ok(Value::String("true:0:0".to_owned().into()))
+        Ok(Value::String("true:0:true:0".to_owned().into()))
     );
     assert_eq!(
         eval(

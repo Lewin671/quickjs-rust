@@ -278,11 +278,7 @@ fn compute_fixed_inline_facts(callee: &Value, function: &Function, bytecode: &By
     } else {
         crate::function::is_direct_leaf_shape(callee)
     };
-    if !shape_admitted
-        || inherits_lexical_this
-        || function.has_dynamic_function_realm
-        || function.has_module_imports()
-    {
+    if !shape_admitted || inherits_lexical_this || function.has_module_imports() {
         return FACTS_KNOWN;
     }
     // `admit`'s checks that do not change once the function exists; its
@@ -420,10 +416,7 @@ fn inline_entry(callee: &Value) -> Option<(InlineCallee, bool)> {
     };
     let bytecode = function.bytecode.as_ref()?;
     let facts = fixed_inline_facts(callee, function, bytecode);
-    if facts & FACTS_ELIGIBLE == 0
-        || function.has_dynamic_function_realm_override.get()
-        || !crate::function::lexical_scope_admits_entry(function)
-    {
+    if facts & FACTS_ELIGIBLE == 0 || !crate::function::lexical_scope_admits_entry(function) {
         return None;
     }
     if !super::program_for(bytecode)?.admit_activation() {
@@ -1268,11 +1261,7 @@ fn construct_plain_array(
     let Value::Function(function) = callee else {
         return None;
     };
-    if function.native != Some(crate::NativeFunction::Array)
-        || function.bound.is_some()
-        || env.array_prototype_intrinsic_override().is_some()
-        || env.has_dynamic_function_realm_global()
-    {
+    if function.native != Some(crate::NativeFunction::Array) || function.bound.is_some() {
         return None;
     }
     let realm_prototype = env.realm().array_prototype()?;

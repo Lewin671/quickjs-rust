@@ -132,9 +132,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         &mut self,
         name: &str,
     ) -> Result<Option<crate::Value>, crate::RuntimeError> {
-        if self.env.can_cache_realm_globals()
-            && let Some(cell) = self.env.realm_binding_cell(name)
-        {
+        if let Some(cell) = self.env.realm_binding_cell(name) {
             if cell.metadata().kind == crate::binding::BindingKind::Lexical {
                 return cell.read().map(Some);
             }
@@ -146,12 +144,6 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             return Ok(None);
         };
         if name == "this" {
-            return Ok(Some(base));
-        }
-        if name == "globalThis"
-            && !self.env.can_cache_realm_globals()
-            && matches!(&base, crate::Value::Object(global) if !global.has_own_property(name))
-        {
             return Ok(Some(base));
         }
         let mut env = self.context();

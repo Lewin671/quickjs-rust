@@ -26,9 +26,6 @@ impl HostRoot {
         values.insert("undefined".into(), Value::Undefined);
         let mut root = Self::new(super::new_realm_sharing_atoms(values, atoms));
         crate::initialize_builtins(&mut root.context(), &global);
-        root.activation
-            .realm()
-            .refresh_dynamic_function_realm_global();
         root
     }
     pub(crate) fn context(&mut self) -> Context<'_> {

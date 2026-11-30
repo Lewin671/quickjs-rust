@@ -440,113 +440,15 @@ fn fresh_identity_per_class_evaluation() {
 }
 
 #[test]
-fn private_brand_error_uses_dynamic_realm_type_error_prototype() {
+fn private_brand_error_uses_class_method_creation_realm_type_error() {
     assert_eq!(
-        eval(
-            "let realmTypeErrorPrototype = {};
-             function RealmTypeError() {}
-             RealmTypeError.prototype = realmTypeErrorPrototype;
-             var __quickjsRustDynamicFunctionRealm = { TypeError: RealmTypeError };
-             class C {
-               #m() { return 1; }
-               access(other) { return other.#m(); }
-             }
-             __quickjsRustDynamicFunctionRealm = undefined;
-             let c = new C();
-             try { c.access({}); false; } catch (error) {
-               Object.getPrototypeOf(error) === realmTypeErrorPrototype;
-             }"
-        ),
-        Ok(Value::Boolean(true))
-    );
-}
-
-#[test]
-fn private_brand_error_uses_marked_function_call_realm() {
-    assert_eq!(
-        eval(
-            "let realmTypeErrorPrototype = {};
-             function RealmTypeError() {}
-             RealmTypeError.prototype = realmTypeErrorPrototype;
-             let realmGlobal = { TypeError: RealmTypeError };
-             let factory = Function(`
-               return class C {
-                 #m() { return 1; }
-                 access(other) { return other.#m(); }
-               }
-             `);
-             Object.defineProperty(factory, '__quickjsRustDynamicFunctionRealm', {
-               value: realmGlobal
-             });
-             let C = factory();
-             let c = new C();
-             try { c.access({}); false; } catch (error) {
-               Object.getPrototypeOf(error) === realmTypeErrorPrototype;
-             }"
-        ),
-        Ok(Value::Boolean(true))
-    );
-}
-
-#[test]
-fn marked_function_call_realm_tracks_property_updates() {
-    assert_eq!(
-        eval(
-            "let realmTypeErrorPrototype = {};
-             function RealmTypeError() {}
-             RealmTypeError.prototype = realmTypeErrorPrototype;
-             let realmGlobal = { TypeError: RealmTypeError };
-             let factory = Function(`
-               return class C {
-                 #m() { return 1; }
-                 access(other) { return other.#m(); }
-               }
-             `);
-             function usesMarkedRealm(C) {
-               let c = new C();
-               try { c.access({}); return false; } catch (error) {
-                 return Object.getPrototypeOf(error) === realmTypeErrorPrototype;
-               }
-             }
-             factory.__quickjsRustDynamicFunctionRealm = realmGlobal;
-             let assignmentMarked = usesMarkedRealm(factory());
-             factory.__quickjsRustDynamicFunctionRealm = undefined;
-             let assignmentCleared = !usesMarkedRealm(factory());
-             factory.__quickjsRustDynamicFunctionRealm = realmGlobal;
-             delete factory.__quickjsRustDynamicFunctionRealm;
-             let deletionCleared = !usesMarkedRealm(factory());
-             assignmentMarked && assignmentCleared && deletionCleared;"
-        ),
-        Ok(Value::Boolean(true))
-    );
-}
-
-#[test]
-fn temporary_realm_markers_do_not_persist_on_class_methods() {
-    assert_eq!(
-        eval(
-            "var __quickjsRustDynamicFunctionRealm;
-             function makeRealm(RealmTypeError) {
-               let realm = Object.create(globalThis);
-               realm.TypeError = RealmTypeError;
-               realm.eval = function(source) {
-                 let previous = __quickjsRustDynamicFunctionRealm;
-                 __quickjsRustDynamicFunctionRealm = realm;
-                 globalThis.__quickjsRustDynamicFunctionRealm = realm;
-                 try { return (0, eval)(source); }
-                 finally {
-                   __quickjsRustDynamicFunctionRealm = previous;
-                   globalThis.__quickjsRustDynamicFunctionRealm = previous;
-                 }
-               };
-               return realm;
-             }
-             function RealmOneTypeError() {}
-             RealmOneTypeError.prototype = Object.create(TypeError.prototype);
-             function RealmTwoTypeError() {}
-             RealmTwoTypeError.prototype = Object.create(TypeError.prototype);
-             let realm1 = makeRealm(RealmOneTypeError);
-             let realm2 = makeRealm(RealmTwoTypeError);
+        crate::eval_test262(
+            "let realm1 = __quickjsRustCreateRealm().global;
+             let realm2 = __quickjsRustCreateRealm().global;
+             let realm1TypeErrorPrototype = realm1.TypeError.prototype;
+             let realm2TypeErrorPrototype = realm2.TypeError.prototype;
+             delete realm1.TypeError;
+             delete realm2.TypeError;
              let source = `(class {
                static set #m(value) { this.value = value; }
                static access() { this.#m = 'ok'; }
@@ -558,9 +460,9 @@ fn temporary_realm_markers_do_not_persist_on_class_methods() {
              let cross1 = false;
              let cross2 = false;
              try { C1.access.call(C2); }
-             catch (error) { cross1 = error instanceof RealmOneTypeError; }
+             catch (error) { cross1 = Object.getPrototypeOf(error) === realm1TypeErrorPrototype; }
              try { C2.access.call(C1); }
-             catch (error) { cross2 = error instanceof RealmTwoTypeError; }
+             catch (error) { cross2 = Object.getPrototypeOf(error) === realm2TypeErrorPrototype; }
              C1.value === 'ok' && C2.value === 'ok' && cross1 && cross2;"
         ),
         Ok(Value::Boolean(true))

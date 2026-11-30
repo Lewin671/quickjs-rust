@@ -21,9 +21,21 @@ pub(super) fn array_species_create(
     }
 
     let mut constructor = property_value(receiver, "constructor", env)?;
-    if is_cross_realm_array_constructor(constructor.clone(), env)? {
-        constructor = Value::Undefined;
-    } else if is_object_like(&constructor) {
+    if ensure_constructor(&constructor).is_ok() {
+        let realm_c = crate::property::get_function_realm(&constructor, env)?;
+        if !std::rc::Rc::ptr_eq(&realm_c, env.realm())
+            && matches!(
+                &constructor,
+                Value::Function(function)
+                    if function.native == Some(crate::NativeFunction::Array)
+                        && function.bound.is_none()
+                        && std::rc::Rc::ptr_eq(function.creation_realm(), &realm_c)
+            )
+        {
+            constructor = Value::Undefined;
+        }
+    }
+    if is_object_like(&constructor) {
         if let Some(species_symbol) = symbol::species_symbol(env) {
             constructor =
                 property_value_key(constructor, &PropertyKey::Symbol(species_symbol), env)?;
@@ -57,10 +69,7 @@ pub(super) fn species_is_intrinsic_array(
     array: &ArrayRef,
     env: &crate::context::Context<'_>,
 ) -> bool {
-    if !array.has_no_own_named_properties()
-        || env.array_prototype_intrinsic_override().is_some()
-        || env.has_dynamic_function_realm_global()
-    {
+    if !array.has_no_own_named_properties() {
         return false;
     }
     let Some(prototype) = env.realm().array_prototype() else {
@@ -184,17 +193,4 @@ fn is_object_like(value: &Value) -> bool {
         value,
         Value::Object(_) | Value::Function(_) | Value::Array(_) | Value::Map(_) | Value::Set(_)
     ) || matches!(value, Value::Proxy(_))
-}
-
-fn is_cross_realm_array_constructor(
-    constructor: Value,
-    env: &mut crate::context::Context<'_>,
-) -> Result<bool, RuntimeError> {
-    if !is_object_like(&constructor) {
-        return Ok(false);
-    }
-    Ok(matches!(
-        property_value(constructor, "__quickjsRustCrossRealmArray", env)?,
-        Value::Boolean(true)
-    ))
 }

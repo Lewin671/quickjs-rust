@@ -373,13 +373,14 @@ fn evaluates_object_definition_and_creation_builtins() {
         Ok(Value::Boolean(true))
     );
     assert_eq!(
-        eval(
-            "let realmPrototype = { realm: 'other-object' }; \
-             function C() {} \
-             Object.defineProperty(C, '__quickjsRustRealmObjectPrototype', { value: realmPrototype }); \
+        crate::eval_test262(
+            "let other = __quickjsRustCreateRealm().global; \
+             let realmPrototype = other.Object.prototype; \
+             let C = other.eval('(function() {})'); \
              C.prototype = 1; \
              let bound = C.bind(null); \
              let rebound = bound.bind(null); \
+             delete other.Object; \
              Object.getPrototypeOf(Reflect.construct(Object, [], rebound)) === realmPrototype;"
         ),
         Ok(Value::Boolean(true))

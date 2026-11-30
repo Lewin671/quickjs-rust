@@ -43,14 +43,29 @@ fn array_constructor_uses_new_target_array_prototype() {
         Ok(Value::Boolean(true))
     );
     assert_eq!(
-        eval(
-            "let realmArrayPrototype = { realm: 'other' }; function C() {} Object.defineProperty(C, '__quickjsRustRealmArrayPrototype', { value: realmArrayPrototype }); C.prototype = undefined; let a0 = Reflect.construct(Array, [], C); C.prototype = null; let a1 = Reflect.construct(Array, [1], C); C.prototype = 0; let a2 = Reflect.construct(Array, ['x', 'y'], C); Object.getPrototypeOf(a0) === realmArrayPrototype && Object.getPrototypeOf(a1) === realmArrayPrototype && Object.getPrototypeOf(a2) === realmArrayPrototype && a0.length === 0 && a1.length === 1 && a2[1] === 'y';"
+        crate::eval_test262(
+            "let other = __quickjsRustCreateRealm().global; \
+             let realmArrayPrototype = other.Array.prototype; \
+             let C = other.eval('(function() {})'); \
+             delete other.Array; \
+             C.prototype = undefined; let a0 = Reflect.construct(Array, [], C); \
+             C.prototype = null; let a1 = Reflect.construct(Array, [1], C); \
+             C.prototype = 0; let a2 = Reflect.construct(Array, ['x', 'y'], C); \
+             Object.getPrototypeOf(a0) === realmArrayPrototype \
+               && Object.getPrototypeOf(a1) === realmArrayPrototype \
+               && Object.getPrototypeOf(a2) === realmArrayPrototype \
+               && a0.length === 0 && a1.length === 1 && a2[1] === 'y';"
         ),
         Ok(Value::Boolean(true))
     );
     assert_eq!(
-        eval(
-            "let realmArrayPrototype = { realm: 'proxy-target' }; function C() {} Object.defineProperty(C, '__quickjsRustRealmArrayPrototype', { value: realmArrayPrototype }); C.prototype = false; let proxy = new Proxy(C, {}); Object.getPrototypeOf(Reflect.construct(Array, [], proxy)) === realmArrayPrototype;"
+        crate::eval_test262(
+            "let other = __quickjsRustCreateRealm().global; \
+             let realmArrayPrototype = other.Array.prototype; \
+             let C = other.eval('(function() {})'); \
+             C.prototype = false; \
+             let proxy = new Proxy(C, {}); \
+             Object.getPrototypeOf(Reflect.construct(Array, [], proxy)) === realmArrayPrototype;"
         ),
         Ok(Value::Boolean(true))
     );
@@ -94,22 +109,15 @@ fn ordinary_array_literal_stores_its_explicit_intrinsic_prototype() {
 }
 
 #[test]
-fn marked_dynamic_function_array_literal_uses_legacy_constructor_fallback() {
+fn cross_realm_dynamic_function_array_literal_uses_creation_realm_prototype() {
     assert_eq!(
-        eval(
-            "var __quickjsRustDynamicFunctionRealm; \
-             var realmGlobal = Object.create(null); \
-             var realmArray = function Array() {}; \
-             realmArray.prototype = Object.create(Array.prototype); \
-             realmGlobal.Object = Object; \
-             realmGlobal.Array = realmArray; \
-             realmGlobal.Function = Function; \
-             __quickjsRustDynamicFunctionRealm = realmGlobal; \
-             globalThis.__quickjsRustDynamicFunctionRealm = realmGlobal; \
-             var make = Function('return [];'); \
-             __quickjsRustDynamicFunctionRealm = undefined; \
-             globalThis.__quickjsRustDynamicFunctionRealm = undefined; \
-             Object.getPrototypeOf(make()) === realmArray.prototype;"
+        crate::eval_test262(
+            "var other = __quickjsRustCreateRealm().global; \
+             var expected = other.Array.prototype; \
+             other.Array = function ReplacementArray() {}; \
+             var make = other.Function('return [];'); \
+             Object.getPrototypeOf(make()) === expected \
+               && Object.getPrototypeOf(make()) !== Array.prototype;"
         ),
         Ok(Value::Boolean(true))
     );
@@ -224,42 +232,18 @@ fn evaluates_array_from_static_constructor() {
 }
 
 #[test]
-fn array_from_and_of_use_dynamic_function_realm_object_prototype() {
+fn array_from_and_of_use_constructor_realm_object_prototype() {
     assert_eq!(
-        eval(
-            "var __quickjsRustDynamicFunctionRealm; \
-             var realmGlobal = Object.create(globalThis); \
-             var crossRealmObject = function Object(value) { return globalThis.Object(value); }; \
-             var crossRealmObjectPrototype = Object.create(globalThis.Object.prototype); \
-             crossRealmObject.prototype = crossRealmObjectPrototype; \
-             var crossRealmFunction = function Function() { \
-               var previousRealm = __quickjsRustDynamicFunctionRealm; \
-               __quickjsRustDynamicFunctionRealm = realmGlobal; \
-               globalThis.__quickjsRustDynamicFunctionRealm = realmGlobal; \
-               try { var fn = globalThis.Function.apply(null, arguments); } \
-               finally { \
-                 __quickjsRustDynamicFunctionRealm = previousRealm; \
-                 globalThis.__quickjsRustDynamicFunctionRealm = previousRealm; \
-               } \
-               Object.setPrototypeOf(fn.prototype, crossRealmObject.prototype); \
-               var prototype = (new.target || crossRealmFunction).prototype; \
-               if (prototype !== null && (typeof prototype === 'object' || typeof prototype === 'function')) { \
-                 Object.setPrototypeOf(fn, prototype); \
-               } \
-               Object.defineProperty(fn, '__quickjsRustRealmObjectPrototype', { value: crossRealmObject.prototype }); \
-               return fn; \
-             }; \
-             var crossRealmFunctionPrototype = function() {}; \
-             crossRealmFunction.prototype = crossRealmFunctionPrototype; \
-             realmGlobal.Object = crossRealmObject; \
-             realmGlobal.Function = crossRealmFunction; \
-             realmGlobal.globalThis = realmGlobal; \
+        crate::eval_test262(
+            "var realmGlobal = __quickjsRustCreateRealm().global; \
+             var expected = realmGlobal.Object.prototype; \
              var C = new realmGlobal.Function(); \
              C.prototype = null; \
+             realmGlobal.Object = function ReplacementObject() {}; \
              var ofResult = Array.of.call(C, 1, 2, 3); \
              var fromResult = Array.from.call(C, []); \
-             Object.getPrototypeOf(ofResult) === realmGlobal.Object.prototype \
-               && Object.getPrototypeOf(fromResult) === realmGlobal.Object.prototype;"
+             Object.getPrototypeOf(ofResult) === expected \
+               && Object.getPrototypeOf(fromResult) === expected;"
         ),
         Ok(Value::Boolean(true))
     );

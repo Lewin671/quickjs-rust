@@ -1,9 +1,7 @@
 //! Canonical typed activation queries and declaration services. No factory here
 //! copies lexical names/values or manufactures another execution environment.
 use super::{ActivationContext, Realm};
-use crate::{
-    ObjectRef, Value, binding::DynamicBindings, function::BindingCell, private::PrivateEnvironment,
-};
+use crate::{Value, binding::DynamicBindings, function::BindingCell, private::PrivateEnvironment};
 use std::rc::Rc;
 
 impl ActivationContext {
@@ -77,27 +75,6 @@ impl ActivationContext {
 
     pub(crate) fn owner_kind(&self) -> Option<crate::context::OwnerKind> {
         self.call.owner().map(|owner| owner.kind)
-    }
-
-    pub(crate) fn set_global_selection(&mut self, value: Value) {
-        let selected = Rc::make_mut(&mut self.creation);
-        selected.intrinsics = match &value {
-            Value::Object(global) => crate::context::IntrinsicOverrides::for_marked_global(global),
-            _ => Default::default(),
-        };
-        selected.global = crate::context::GlobalSelection::from_control(value);
-    }
-
-    pub(crate) fn explicit_global_selection_value(&self) -> Option<Value> {
-        self.creation.global.explicit_value()
-    }
-
-    pub(crate) fn dynamic_function_realm_value(&self) -> Option<Value> {
-        self.explicit_global_selection_value().or_else(|| {
-            self.realm()
-                .dynamic_function_realm_global()
-                .map(Value::Object)
-        })
     }
 
     pub(crate) fn execution_state(&self) -> (crate::context::ExecutionMode, bool) {
@@ -251,22 +228,7 @@ impl ActivationContext {
     }
 
     pub(crate) fn selected_global_this(&self) -> Option<Value> {
-        match &self.creation.global {
-            crate::context::GlobalSelection::Override(global) => {
-                Some(Value::Object(global.clone()))
-            }
-            crate::context::GlobalSelection::Default
-            | crate::context::GlobalSelection::Disabled => self.realm().global_this(),
-        }
-    }
-
-    pub(crate) fn can_cache_realm_globals(&self) -> bool {
-        match &self.creation.global {
-            crate::context::GlobalSelection::Override(global) => {
-                self.realm().is_global_object(global)
-            }
-            _ => true,
-        }
+        self.realm().global_this()
     }
 
     pub(crate) fn has_global_binding_root(&self) -> bool {
@@ -312,26 +274,6 @@ impl ActivationContext {
         self.creation.realm.get_value(name)
     }
 
-    pub(crate) fn dynamic_function_realm_global(&self) -> Option<ObjectRef> {
-        match &self.creation.global {
-            crate::context::GlobalSelection::Override(global) => Some(global.clone()),
-            crate::context::GlobalSelection::Disabled => None,
-            crate::context::GlobalSelection::Default => {
-                self.realm().dynamic_function_realm_global()
-            }
-        }
-    }
-
-    pub(crate) fn has_dynamic_function_realm_global(&self) -> bool {
-        match &self.creation.global {
-            crate::context::GlobalSelection::Override(_) => true,
-            crate::context::GlobalSelection::Disabled => false,
-            crate::context::GlobalSelection::Default => {
-                self.realm().has_dynamic_function_realm_global()
-            }
-        }
-    }
-
     pub(crate) fn global_this(&self) -> Option<Value> {
         self.selected_global_this()
     }
@@ -351,9 +293,6 @@ impl ActivationContext {
             cell.invalidate_object_route();
         }
         self.creation.realm.remove_value(name);
-        self.creation
-            .realm
-            .sync_dynamic_function_realm_binding(name, None);
         removed
     }
 
@@ -362,9 +301,6 @@ impl ActivationContext {
     }
 
     pub(crate) fn insert_realm(&self, name: String, value: Value) -> Option<Value> {
-        self.creation
-            .realm
-            .sync_dynamic_function_realm_binding(&name, Some(&value));
         self.creation.realm.insert_value(name, value)
     }
 
@@ -372,28 +308,16 @@ impl ActivationContext {
         let Some(cell) = self.creation.realm.cell(name) else {
             return false;
         };
-        if !cell.publish_object_value(value.clone()) {
-            return false;
-        }
-        self.creation
-            .realm
-            .sync_dynamic_function_realm_binding(name, Some(&value));
-        true
+        cell.publish_object_value(value)
     }
 
     pub(crate) fn replace_existing_realm_with_cell(
         &self,
-        name: &str,
+        _name: &str,
         value: Value,
         cell: &BindingCell,
     ) -> bool {
-        if !cell.publish_object_value(value.clone()) {
-            return false;
-        }
-        self.creation
-            .realm
-            .sync_dynamic_function_realm_binding(name, Some(&value));
-        true
+        cell.publish_object_value(value)
     }
 
     #[cfg(test)]
@@ -407,8 +331,7 @@ impl ActivationContext {
     }
 
     pub(crate) fn indexed_bindings_only(&self) -> bool {
-        matches!(self.creation.global, super::GlobalSelection::Default)
-            && self.scopes.cursor.is_none()
+        self.scopes.cursor.is_none()
             && self.creation.imports().is_empty()
             && !self.has_module_live_bindings()
     }

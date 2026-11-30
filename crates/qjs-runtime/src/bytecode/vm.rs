@@ -65,7 +65,6 @@ pub(super) fn eval_bytecode_in_realm(
     runtime: &mut crate::context::RuntimeServices,
     module_host: Option<crate::module::ModuleHostRef>,
 ) -> Result<Value, RuntimeError> {
-    realm.refresh_dynamic_function_realm_global();
     let mut activation = crate::context::ActivationContext::new(
         crate::context::CreationContext::root(realm.clone()),
         crate::context::ExecutionMode::Script,
@@ -290,9 +289,6 @@ pub(super) struct ColdFrame {
     pub(super) pending_abrupt: Option<super::vm_try::PendingAbrupt>,
     /// Staged resume for a generator body suspended inside `yield*`.
     pub(super) resume_mode: Option<ResumeMode>,
-    /// Explicit prototype required only for arrays created in a synthetic
-    /// cross-realm VM, so ordinary `[]` stays on a cheap `None` branch.
-    pub(super) array_literal_prototype_override: Option<ObjectRef>,
     /// Enclosing `with` object-environment records, innermost last.
     pub(super) with_stack: Vec<Value>,
     /// Active `using` disposal scopes (innermost last); each block's resources,
@@ -340,7 +336,6 @@ impl ColdFrame {
         self.finally_stack.clear();
         self.pending_abrupt = None;
         self.resume_mode = None;
-        self.array_literal_prototype_override = None;
         self.with_stack.clear();
         self.disposable_scopes.clear();
         self.wide_handback = None;

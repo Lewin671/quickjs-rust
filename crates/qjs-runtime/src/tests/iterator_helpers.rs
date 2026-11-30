@@ -92,11 +92,12 @@ fn iterator_helper_next_rejects_reentry() {
 #[test]
 fn iterator_constructor_uses_new_target_realm_default_prototype() {
     assert_eq!(
-        eval(
-            "let realmPrototype = {}; \
-             function C() {} \
-             Object.defineProperty(C, '__quickjsRustRealmIteratorPrototype', { value: realmPrototype }); \
+        crate::eval_test262(
+            "let other = __quickjsRustCreateRealm().global; \
+             let realmPrototype = other.Iterator.prototype; \
+             let C = other.eval('(function() {})'); \
              C.prototype = null; \
+             delete other.Iterator; \
              Object.getPrototypeOf(Reflect.construct(Iterator, [], C)) === realmPrototype;"
         ),
         Ok(Value::Boolean(true))

@@ -29,6 +29,10 @@ pub(crate) fn install_weak_ref(
             env.realm(),
         )),
     );
+    env.realm().initialize_constructor_prototype(
+        crate::context::ConstructorIntrinsic::WeakRef,
+        prototype.clone(),
+    );
     function.define_property(
         "prototype".to_owned(),
         Property::fixed_non_enumerable(Value::Object(prototype)),

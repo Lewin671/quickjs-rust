@@ -1397,13 +1397,14 @@ fn bound_function_construct_substitutes_new_target() {
 }
 
 #[test]
-fn construct_falls_back_to_marked_object_realm_prototype() {
+fn construct_falls_back_to_new_target_realm_object_prototype() {
     assert_eq!(
-        eval(
-            "let realmPrototype = { realm: 'other-object' }; \
-             function C() { return this; } \
-             Object.defineProperty(C, '__quickjsRustRealmObjectPrototype', { value: realmPrototype }); \
+        crate::eval_test262(
+            "let other = __quickjsRustCreateRealm().global; \
+             let realmPrototype = other.Object.prototype; \
+             let C = other.eval('(function() { return this; })'); \
              C.prototype = null; \
+             delete other.Object; \
              Object.getPrototypeOf(new C()) === realmPrototype;"
         ),
         Ok(Value::Boolean(true))
@@ -1424,13 +1425,14 @@ fn dynamic_function_reads_live_global_bindings() {
 }
 
 #[test]
-fn dynamic_function_construct_uses_marked_function_realm_prototype() {
+fn dynamic_function_construct_uses_new_target_realm_function_prototype() {
     assert_eq!(
-        eval(
-            "let realmFunctionPrototype = function() {}; \
-             function C() {} \
-             Object.defineProperty(C, '__quickjsRustRealmFunctionPrototype', { value: realmFunctionPrototype }); \
+        crate::eval_test262(
+            "let other = __quickjsRustCreateRealm().global; \
+             let realmFunctionPrototype = other.Function.prototype; \
+             let C = other.eval('(function() {})'); \
              C.prototype = null; \
+             other.Function = null; \
              Object.getPrototypeOf(Reflect.construct(Function, [], C)) === realmFunctionPrototype;"
         ),
         Ok(Value::Boolean(true))

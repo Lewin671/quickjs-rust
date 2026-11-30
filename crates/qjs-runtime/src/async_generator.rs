@@ -194,6 +194,10 @@ pub(crate) fn install_async_generator(
         ),
     );
 
+    env.realm().initialize_constructor_prototype(
+        crate::context::ConstructorIntrinsic::AsyncGeneratorFunction,
+        async_generator_function_prototype.clone(),
+    );
     env.insert_realm(
         ASYNC_ITERATOR_PROTOTYPE_BINDING.to_owned(),
         Value::Object(async_iterator_prototype),
@@ -238,8 +242,8 @@ pub(crate) fn make_async_generator_object(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let state = crate::bytecode::start_suspended_at_body(start, env.runtime)?;
-    let prototype = async_generator_object_prototype(function, env);
-    let generator = ObjectRef::with_prototype(HashMap::new(), prototype, env.realm().atoms());
+    let prototype = async_generator_object_prototype_slot(function, env)?;
+    let generator = ObjectRef::with_prototype_slot(HashMap::new(), prototype, env.realm().atoms());
     *generator.generator_state().borrow_mut() = Some(state);
     *generator.async_generator_state().borrow_mut() = Some(AsyncGeneratorInternal {
         queue: Vec::new(),
@@ -248,24 +252,22 @@ pub(crate) fn make_async_generator_object(
     Ok(Value::Object(generator))
 }
 
-fn async_generator_object_prototype(
+fn async_generator_object_prototype_slot(
     function: &Function,
-    env: &crate::context::Context<'_>,
-) -> Option<ObjectRef> {
-    if let Some(Value::Object(prototype)) = function
-        .own_property("prototype")
-        .map(|property| property.value)
-        && !symbol::is_symbol_primitive(&prototype)
-    {
-        return Some(prototype);
+    env: &mut crate::context::Context<'_>,
+) -> Result<Option<crate::Prototype>, RuntimeError> {
+    let proto_value = crate::property_value(Value::Function(function.clone()), "prototype", env)?;
+    if let Some(slot) = crate::property::prototype_value_to_slot(proto_value, env) {
+        return Ok(Some(slot));
     }
-    if let Some(Value::Object(prototype)) = function
-        .own_property(crate::function::ASYNC_GENERATOR_FUNCTION_REALM_PROTOTYPE)
-        .map(|property| property.value)
+    let fallback = match function
+        .creation_realm()
+        .get_value(ASYNC_GENERATOR_PROTOTYPE_BINDING)
     {
-        return Some(prototype);
-    }
-    async_generator_prototype(env)
+        Some(Value::Object(object)) => Some(object),
+        _ => async_generator_prototype(env),
+    };
+    Ok(fallback.map(crate::Prototype::Object))
 }
 
 /// Operation entries for `%AsyncGeneratorPrototype%`; each method enqueues a request

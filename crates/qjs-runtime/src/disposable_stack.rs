@@ -83,6 +83,10 @@ pub(crate) fn install_disposable_stack(
         NativeFunction::DisposableStackPrototypeUse,
     );
 
+    env.realm().initialize_constructor_prototype(
+        crate::context::ConstructorIntrinsic::DisposableStack,
+        prototype.clone(),
+    );
     function.define_property(
         "prototype".to_owned(),
         Property::fixed_non_enumerable(Value::Object(prototype)),
@@ -170,6 +174,10 @@ fn install_async_disposable_stack(
         "use",
         1,
         NativeFunction::AsyncDisposableStackPrototypeUse,
+    );
+    env.realm().initialize_constructor_prototype(
+        crate::context::ConstructorIntrinsic::AsyncDisposableStack,
+        prototype.clone(),
     );
     function.define_property(
         "prototype".to_owned(),

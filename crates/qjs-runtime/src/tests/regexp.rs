@@ -126,11 +126,12 @@ fn evaluates_regexp_constructor_identity() {
         Ok(Value::String("source text:i".to_owned().into()))
     );
     assert_eq!(
-        eval(
-            "let realmPrototype = {}; \
-             function C() {} \
-             Object.defineProperty(C, '__quickjsRustRealmRegExpPrototype', { value: realmPrototype }); \
+        crate::eval_test262(
+            "let other = __quickjsRustCreateRealm().global; \
+             let realmPrototype = other.RegExp.prototype; \
+             let C = other.eval('(function() {})'); \
              C.prototype = null; \
+             delete other.RegExp; \
              Object.getPrototypeOf(Reflect.construct(RegExp, [], C)) === realmPrototype;"
         ),
         Ok(Value::Boolean(true))

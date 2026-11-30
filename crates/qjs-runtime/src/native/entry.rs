@@ -517,6 +517,8 @@ pub(super) fn bind(native: NativeFunction) -> NativeEntry {
             core::test262_assert_null_proto_mutable_object
         }
         NativeFunction::Test262AssertNativeFn => core::test262_assert_native_fn,
+        NativeFunction::Test262CreateRealm => core::test262_create_realm,
+        NativeFunction::Test262Gc => core::test262_gc,
         NativeFunction::Print => core::print,
         NativeFunction::Function => core::function,
         NativeFunction::FunctionPrototypeApply => core::function_prototype_apply,
@@ -527,7 +529,6 @@ pub(super) fn bind(native: NativeFunction) -> NativeEntry {
         NativeFunction::MappedArgumentGet => core::mapped_argument_get,
         NativeFunction::MappedArgumentSet => core::mapped_argument_set,
         NativeFunction::ThrowTypeError => core::throw_type_error,
-        NativeFunction::RealmThrowTypeError => core::realm_throw_type_error,
         NativeFunction::JsonParse => json::json_parse,
         NativeFunction::JsonRawJson => json::json_raw_json,
         NativeFunction::JsonIsRawJson => json::json_is_raw_json,

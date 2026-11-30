@@ -296,60 +296,29 @@ fn arguments_symbol_iterator_is_array_prototype_values() {
 }
 
 #[test]
-fn realm_marked_arguments_use_creation_realm_array_values() {
+fn cross_realm_arguments_use_creation_realm_array_values() {
     assert_eq!(
-        eval(
-            "var __quickjsRustDynamicFunctionRealm; \
-             var localValues = Array.prototype.values; \
-             var realmGlobal = Object.create(globalThis); \
-             var realmObject = function RealmObject(value) { return globalThis.Object(value); }; \
-             realmObject.prototype = Object.create(Object.prototype); \
-             var realmArray = function RealmArray() {}; \
-             realmArray.prototype = Object.create(Array.prototype); \
-             var realmValues = function values() { \
-               return globalThis.Array.prototype.values.call(this); \
-             }; \
-             Object.defineProperty(realmArray.prototype, 'values', { \
-               value: realmValues, writable: true, enumerable: false, configurable: true \
-             }); \
-             Object.defineProperty(realmArray.prototype, Symbol.iterator, { \
-               value: realmValues, writable: true, enumerable: false, configurable: true \
-             }); \
-             var realmFunction = function RealmFunction() { \
-               var previousRealm = __quickjsRustDynamicFunctionRealm; \
-               __quickjsRustDynamicFunctionRealm = realmGlobal; \
-               globalThis.__quickjsRustDynamicFunctionRealm = realmGlobal; \
-               try { var fn = globalThis.Function.apply(null, arguments); } \
-               finally { \
-                 __quickjsRustDynamicFunctionRealm = previousRealm; \
-                 globalThis.__quickjsRustDynamicFunctionRealm = previousRealm; \
-               } \
-               Object.defineProperty(fn, '__quickjsRustRealmArrayProtoValues', { \
-                 value: realmValues \
-               }); \
-               return fn; \
-             }; \
-             realmGlobal.Object = realmObject; \
-             realmGlobal.Array = realmArray; \
-             realmGlobal.Function = realmFunction; \
-             realmGlobal.globalThis = realmGlobal; \
-             var mapped = realmGlobal.Function('return arguments[Symbol.iterator];'); \
-             var unmapped = realmGlobal.Function(\
+        crate::eval_test262(
+            "var localValues = Array.prototype.values; \
+             var realmGlobal = __quickjsRustCreateRealm().global; \
+             var realmValues = realmGlobal.Array.prototype.values; \
+             var realmFunction = realmGlobal.Function; \
+             var mapped = realmFunction('return arguments[Symbol.iterator];'); \
+             var unmapped = realmFunction(\
                '\"use strict\"; return arguments[Symbol.iterator];'\
              ); \
              var mappedValues = mapped(1); \
              var unmappedValues = unmapped(1); \
              var iterator = mappedValues.call({ 0: 7, length: 1 }); \
-             var initial = typeof realmGlobal.Array.prototype.values === 'function' \
-               && realmGlobal.Array.prototype.values === realmValues \
+             var initial = typeof realmValues === 'function' \
                && realmGlobal.Array.prototype[Symbol.iterator] === realmValues \
                && mappedValues === realmValues \
                && unmappedValues === realmValues \
                && mappedValues !== localValues \
                && iterator.next().value === 7; \
-             realmArray.prototype.values = function replacement() {}; \
+             realmGlobal.Array.prototype.values = function replacement() {}; \
              realmGlobal.Array = function ReplacementArray() {}; \
-             var later = realmGlobal.Function('return arguments[Symbol.iterator];'); \
+             var later = realmFunction('return arguments[Symbol.iterator];'); \
              initial && later(2) === realmValues;"
         ),
         Ok(Value::Boolean(true))
@@ -373,14 +342,13 @@ fn throw_type_error_poison_is_a_single_shared_intrinsic() {
 }
 
 #[test]
-fn realm_marked_strict_arguments_use_realm_throw_type_error() {
+fn cross_realm_strict_arguments_use_realm_throw_type_error() {
     assert_eq!(
-        eval(
-            "var prototype = {}; \
-             var f = Function('\"use strict\"; return arguments;'); \
-             var g = Function('\"use strict\"; return arguments;'); \
-             Object.defineProperty(f, '__quickjsRustRealmTypeErrorPrototype', { value: prototype }); \
-             Object.defineProperty(g, '__quickjsRustRealmTypeErrorPrototype', { value: prototype }); \
+        crate::eval_test262(
+            "var other = __quickjsRustCreateRealm().global; \
+             var prototype = other.TypeError.prototype; \
+             var f = other.Function('\"use strict\"; return arguments;'); \
+             var g = other.Function('\"use strict\"; return arguments;'); \
              var local = (function() { 'use strict'; return arguments; })(); \
              var localThrow = Object.getOwnPropertyDescriptor(local, 'callee').get; \
              var first = Object.getOwnPropertyDescriptor(f(), 'callee').get; \
@@ -394,27 +362,17 @@ fn realm_marked_strict_arguments_use_realm_throw_type_error() {
 }
 
 #[test]
-fn realm_marked_restricted_arguments_thrower_uses_realm_function_prototype() {
+fn cross_realm_restricted_arguments_thrower_uses_realm_function_prototype() {
     assert_eq!(
-        eval(
+        crate::eval_test262(
             "var localFunctionPrototype = Function.prototype; \
-             var originalFunctionPrototype = function RealmFunctionPrototype() {}; \
+             var realmGlobal = __quickjsRustCreateRealm().global; \
+             var originalFunctionPrototype = realmGlobal.Function.prototype; \
              var replacementFunctionPrototype = function ReplacementFunctionPrototype() {}; \
-             var typeErrorPrototype = {}; \
-             var realmGlobal = { Function: function RealmFunction() {} }; \
-             realmGlobal.Function.prototype = originalFunctionPrototype; \
-             function markRealm(functionObject) { \
-               Object.defineProperty(functionObject, '__quickjsRustRealmFunctionPrototype', { \
-                 value: realmGlobal.Function.prototype \
-               }); \
-               Object.defineProperty(functionObject, '__quickjsRustRealmTypeErrorPrototype', { \
-                 value: typeErrorPrototype \
-               }); \
-               return functionObject; \
-             } \
-             var strict = markRealm(Function('\"use strict\"; return arguments;')); \
-             var nonSimple = markRealm(Function('value = 1', 'return arguments;')); \
-             var mapped = markRealm(Function('return arguments;')); \
+             var typeErrorPrototype = realmGlobal.TypeError.prototype; \
+             var strict = realmGlobal.Function('\"use strict\"; return arguments;'); \
+             var nonSimple = realmGlobal.Function('value = 1', 'return arguments;'); \
+             var mapped = realmGlobal.Function('return arguments;'); \
              realmGlobal.Function.prototype = replacementFunctionPrototype; \
              realmGlobal.Function = function ReplacementFunction() {}; \
              var strictDescriptor = Object.getOwnPropertyDescriptor(strict(), 'callee'); \

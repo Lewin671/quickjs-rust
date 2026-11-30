@@ -9,11 +9,11 @@ use crate::{
             parse_date_string, time_clip, time_from_components,
         },
     },
-    object_prototype, property_value, to_number_with_env, to_primitive_with_hint,
+    to_number_with_env, to_primitive_with_hint,
 };
 
 pub(crate) fn native_date(
-    _function: &Function,
+    function: &Function,
     this_value: Value,
     argument_values: &[Value],
     is_construct: bool,
@@ -25,13 +25,15 @@ pub(crate) fn native_date(
         ));
     }
 
-    let Value::Object(object) = this_value else {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "Date constructor requires an object receiver".to_owned(),
-        });
-    };
     let date_value = construct_date_value(argument_values, env)?;
+    let object = match this_value {
+        Value::Object(object) => object,
+        _ => ObjectRef::with_prototype_slot(
+            HashMap::new(),
+            crate::native_construct_prototype_slot(function, env)?,
+            env.realm().atoms(),
+        ),
+    };
     define_date_value(&object, date_value);
     Ok(Value::Object(object))
 }
@@ -41,11 +43,16 @@ pub(crate) fn fast_construct_date_from_number(
     date_value: f64,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let prototype = match property_value(constructor, "prototype", env)? {
-        Value::Object(prototype) => Some(prototype),
-        _ => object_prototype(env),
-    };
-    let object = ObjectRef::with_prototype(HashMap::new(), prototype, env.realm().atoms());
+    let prototype = crate::property::get_prototype_from_constructor(
+        &constructor,
+        Some(crate::NativeFunction::Date),
+        match &constructor {
+            Value::Function(function) => Some(function),
+            _ => None,
+        },
+        env,
+    )?;
+    let object = ObjectRef::with_prototype_slot(HashMap::new(), prototype, env.realm().atoms());
     define_date_value(&object, time_clip(date_value));
     Ok(Value::Object(object))
 }

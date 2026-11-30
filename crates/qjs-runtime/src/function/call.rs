@@ -16,30 +16,11 @@ use crate::{
         DirectCallSlots, DirectCallUpvalues, eval_call_bytecode, eval_direct_call_bytecode,
         eval_function_bytecode, try_eval_numeric_leaf, try_eval_this_property_leaf,
     },
-    function_prototype,
     native::call_native_function,
-    object_prototype, symbol,
 };
 
 use super::call_frame::{CallCompletionPolicy, PreparedBytecodeCall, missing_bytecode_body};
-use super::{CROSS_REALM_TYPE_ERROR_PROTOTYPE, InstanceElementInitializer, function_call_this};
-
-const CROSS_REALM_OBJECT_PROTOTYPE: &str = "__quickjsRustRealmObjectPrototype";
-const CROSS_REALM_BOOLEAN_PROTOTYPE: &str = "__quickjsRustRealmBooleanPrototype";
-const CROSS_REALM_NUMBER_PROTOTYPE: &str = "__quickjsRustRealmNumberPrototype";
-const CROSS_REALM_STRING_PROTOTYPE: &str = "__quickjsRustRealmStringPrototype";
-const CROSS_REALM_DATE_PROTOTYPE: &str = "__quickjsRustRealmDatePrototype";
-const CROSS_REALM_REGEXP_PROTOTYPE: &str = "__quickjsRustRealmRegExpPrototype";
-const CROSS_REALM_ERROR_PROTOTYPE: &str = "__quickjsRustRealmErrorPrototype";
-const CROSS_REALM_EVAL_ERROR_PROTOTYPE: &str = "__quickjsRustRealmEvalErrorPrototype";
-const CROSS_REALM_RANGE_ERROR_PROTOTYPE: &str = "__quickjsRustRealmRangeErrorPrototype";
-const CROSS_REALM_REFERENCE_ERROR_PROTOTYPE: &str = "__quickjsRustRealmReferenceErrorPrototype";
-const CROSS_REALM_SYNTAX_ERROR_PROTOTYPE: &str = "__quickjsRustRealmSyntaxErrorPrototype";
-const CROSS_REALM_URI_ERROR_PROTOTYPE: &str = "__quickjsRustRealmURIErrorPrototype";
-const CROSS_REALM_AGGREGATE_ERROR_PROTOTYPE: &str = "__quickjsRustRealmAggregateErrorPrototype";
-const CROSS_REALM_SUPPRESSED_ERROR_PROTOTYPE: &str = "__quickjsRustRealmSuppressedErrorPrototype";
-const CROSS_REALM_ITERATOR_PROTOTYPE: &str = "__quickjsRustRealmIteratorPrototype";
-const DYNAMIC_FUNCTION_REALM_GLOBAL: &str = "__quickjsRustDynamicFunctionRealm";
+use super::{InstanceElementInitializer, function_call_this};
 
 pub(crate) fn call_function(
     callee: Value,
@@ -771,23 +752,13 @@ fn prove_lexical_scope(
 }
 
 fn class_constructor_call_error(function: &Function) -> RuntimeError {
-    let message = "TypeError: class constructor cannot be invoked without 'new'".to_owned();
-    if let Some(crate::Property {
-        value: Value::Object(prototype),
-        ..
-    }) = function.own_property(CROSS_REALM_TYPE_ERROR_PROTOTYPE)
-    {
-        let error =
-            ObjectRef::with_prototype(HashMap::new(), Some(prototype.clone()), &prototype.domain());
-        return RuntimeError {
-            thrown: Some(Box::new(Value::Object(error))),
-            message,
-        };
-    }
-    RuntimeError {
-        thrown: None,
-        message,
-    }
+    let detail = "class constructor cannot be invoked without 'new'";
+    let message = format!("TypeError: {detail}");
+    let thrown = function
+        .realm()
+        .and_then(|realm| realm.error_prototype(crate::context::ErrorKind::TypeError))
+        .map(|prototype| Box::new(crate::error::error_value_with_prototype(prototype, detail)));
+    RuntimeError { thrown, message }
 }
 
 /// Runs a class constructor's instance-field initializers, in definition
@@ -1116,158 +1087,15 @@ pub(crate) fn construct_function_slice(
 }
 
 fn native_constructs_receiver_lazily(target: &Value) -> bool {
-    matches!(
-        target,
-        Value::Function(function)
-            if matches!(
-                function.native,
-                Some(
-                    NativeFunction::Promise
-                        | NativeFunction::ArrayBuffer
-                        | NativeFunction::DataView
-                        | NativeFunction::SharedArrayBuffer
-                        | NativeFunction::Uint8Array
-                        | NativeFunction::Int8Array
-                        | NativeFunction::Uint8ClampedArray
-                        | NativeFunction::Uint16Array
-                        | NativeFunction::Int16Array
-                        | NativeFunction::Uint32Array
-                        | NativeFunction::Int32Array
-                        | NativeFunction::Float32Array
-                        | NativeFunction::Float64Array
-                        | NativeFunction::BigInt64Array
-                        | NativeFunction::BigUint64Array
-                )
-            )
-    )
+    matches!(target, Value::Function(function) if function.native.is_some())
 }
 
 fn construct_prototype_slot(
-    target: &Value,
+    _target: &Value,
     new_target: &Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Option<crate::Prototype>, RuntimeError> {
-    let cached = match new_target {
-        Value::Function(function) => function.constructor_prototype_data(),
-        _ => None,
-    };
-    let value = match cached {
-        Some(value) => value,
-        None => crate::property_value(new_target.clone(), "prototype", env)?,
-    };
-    let prototype = prototype_value_to_slot(value, env);
-    if prototype.is_none()
-        && let Some(prototype) = cross_realm_construct_prototype_slot(target, new_target, env)?
-    {
-        return Ok(Some(prototype));
-    }
-    Ok(prototype.or_else(|| default_construct_prototype_slot(target, env)))
-}
-
-fn cross_realm_construct_prototype_slot(
-    target: &Value,
-    new_target: &Value,
-    env: &mut crate::context::Context<'_>,
-) -> Result<Option<crate::Prototype>, RuntimeError> {
-    let marker = match target {
-        Value::Function(function) if function.native == Some(NativeFunction::Boolean) => {
-            CROSS_REALM_BOOLEAN_PROTOTYPE
-        }
-        Value::Function(function) if function.native == Some(NativeFunction::Number) => {
-            CROSS_REALM_NUMBER_PROTOTYPE
-        }
-        Value::Function(function) if function.native == Some(NativeFunction::String) => {
-            CROSS_REALM_STRING_PROTOTYPE
-        }
-        Value::Function(function) if function.native == Some(NativeFunction::Date) => {
-            CROSS_REALM_DATE_PROTOTYPE
-        }
-        Value::Function(function) if function.native == Some(NativeFunction::Error) => {
-            CROSS_REALM_ERROR_PROTOTYPE
-        }
-        Value::Function(function) if function.native == Some(NativeFunction::EvalError) => {
-            CROSS_REALM_EVAL_ERROR_PROTOTYPE
-        }
-        Value::Function(function) if function.native == Some(NativeFunction::RangeError) => {
-            CROSS_REALM_RANGE_ERROR_PROTOTYPE
-        }
-        Value::Function(function) if function.native == Some(NativeFunction::ReferenceError) => {
-            CROSS_REALM_REFERENCE_ERROR_PROTOTYPE
-        }
-        Value::Function(function) if function.native == Some(NativeFunction::SyntaxError) => {
-            CROSS_REALM_SYNTAX_ERROR_PROTOTYPE
-        }
-        Value::Function(function) if function.native == Some(NativeFunction::TypeError) => {
-            CROSS_REALM_TYPE_ERROR_PROTOTYPE
-        }
-        Value::Function(function) if function.native == Some(NativeFunction::UriError) => {
-            CROSS_REALM_URI_ERROR_PROTOTYPE
-        }
-        Value::Function(function) if function.native == Some(NativeFunction::AggregateError) => {
-            CROSS_REALM_AGGREGATE_ERROR_PROTOTYPE
-        }
-        Value::Function(function) if function.native == Some(NativeFunction::SuppressedError) => {
-            CROSS_REALM_SUPPRESSED_ERROR_PROTOTYPE
-        }
-        Value::Function(function) if function.native == Some(NativeFunction::RegExp) => {
-            CROSS_REALM_REGEXP_PROTOTYPE
-        }
-        Value::Function(function) if function.native == Some(NativeFunction::Iterator) => {
-            CROSS_REALM_ITERATOR_PROTOTYPE
-        }
-        Value::Function(_) => CROSS_REALM_OBJECT_PROTOTYPE,
-        Value::Proxy(proxy) => {
-            return cross_realm_construct_prototype_slot(&proxy.target_result()?, new_target, env);
-        }
-        _ => CROSS_REALM_OBJECT_PROTOTYPE,
-    };
-    marked_realm_prototype_slot(new_target, marker, env)
-}
-
-fn marked_realm_prototype_slot(
-    new_target: &Value,
-    marker: &str,
-    env: &mut crate::context::Context<'_>,
-) -> Result<Option<crate::Prototype>, RuntimeError> {
-    match new_target {
-        Value::Function(function) => Ok(function
-            .own_property(marker)
-            .and_then(|property| prototype_value_to_slot(property.value, env))),
-        Value::Proxy(proxy) => marked_realm_prototype_slot(&proxy.target_result()?, marker, env),
-        _ => Ok(None),
-    }
-}
-
-fn prototype_value_to_slot(
-    value: Value,
-    env: &mut crate::context::Context<'_>,
-) -> Option<crate::Prototype> {
-    match value {
-        Value::Object(prototype) if !symbol::is_symbol_primitive(&prototype) => {
-            Some(crate::Prototype::Object(prototype))
-        }
-        Value::Function(prototype) => Some(crate::Prototype::Function(prototype)),
-        Value::Array(array) => Some(crate::array_as_prototype_slot(&array, env)),
-        Value::Proxy(prototype) => Some(crate::Prototype::Proxy(prototype)),
-        _ => None,
-    }
-}
-
-fn default_construct_prototype_slot(
-    target: &Value,
-    env: &mut crate::context::Context<'_>,
-) -> Option<crate::Prototype> {
-    match target {
-        Value::Function(function) if function.native.is_some() => {
-            function_prototype(function).map(crate::Prototype::Object)
-        }
-        Value::Function(_) => object_prototype(env).map(crate::Prototype::Object),
-        Value::Proxy(proxy) => proxy
-            .target_result()
-            .ok()
-            .and_then(|target| default_construct_prototype_slot(&target, env)),
-        _ => object_prototype(env).map(crate::Prototype::Object),
-    }
+    crate::property::get_prototype_from_constructor(new_target, None, None, env)
 }
 
 pub(crate) fn ensure_constructor(value: &Value) -> Result<(), RuntimeError> {
@@ -1449,30 +1277,9 @@ fn can_seed_slot_backed_call(function: &Function, bytecode: &Bytecode) -> bool {
         && (!bytecode.creates_closures() || function.lexical_scope().is_none())
 }
 
-/// A function owns its immutable creation metadata. An explicit host override
-/// selects a live object, never a copied namespace. The default entry only
-/// retains the existing creation handle.
+/// A function owns its immutable creation metadata.
 fn selected_function_creation(function: &Function) -> Rc<crate::context::CreationContext> {
-    let mut creation = function.creation_context().clone();
-    if function.has_dynamic_function_realm_override.get() {
-        let value = function
-            .own_property(DYNAMIC_FUNCTION_REALM_GLOBAL)
-            .map_or(Value::Undefined, |property| property.value);
-        let selected = Rc::make_mut(&mut creation);
-        selected.intrinsics = match &value {
-            Value::Object(global) => crate::context::IntrinsicOverrides::for_marked_global(global),
-            _ => Default::default(),
-        };
-        selected.global = crate::context::GlobalSelection::from_control(value);
-    } else if function.has_dynamic_function_realm
-        && matches!(creation.global, crate::context::GlobalSelection::Default)
-        && let Some(global) = creation.realm.dynamic_function_realm_global()
-    {
-        let selected = Rc::make_mut(&mut creation);
-        selected.intrinsics = crate::context::IntrinsicOverrides::for_marked_global(&global);
-        selected.global = crate::context::GlobalSelection::Override(global);
-    }
-    creation
+    function.creation_context().clone()
 }
 
 #[cfg(test)]

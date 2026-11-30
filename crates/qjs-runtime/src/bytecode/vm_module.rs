@@ -25,7 +25,6 @@ use super::{ModuleBindings, ModuleEvaluation};
 /// evaluation.
 pub(super) fn eval_prelude_script(bytecode: &Bytecode, realm: &Realm) -> Result<(), RuntimeError> {
     Vm::<super::vm::InlineFrame<'_>>::initialize_script_global_bindings(bytecode, realm)?;
-    realm.refresh_dynamic_function_realm_global();
     let env = crate::context::ActivationContext::new(
         crate::context::CreationContext::root(realm.clone()),
         crate::context::ExecutionMode::Module,
@@ -77,7 +76,6 @@ pub(super) fn eval_module_body(
     if bytecode.is_global_scope() {
         Vm::<super::vm::InlineFrame<'_>>::initialize_script_global_bindings(bytecode, realm)?;
     }
-    realm.refresh_dynamic_function_realm_global();
     let mut env = crate::context::ActivationContext::new(
         crate::context::CreationContext::root(realm.clone()),
         crate::context::ExecutionMode::Module,

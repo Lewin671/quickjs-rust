@@ -140,6 +140,10 @@ pub(crate) fn install_set(
     );
     set_prototype.define_non_enumerable("values".to_owned(), values_function);
     symbol::define_well_known_iterator_alias(env, &set_prototype, "values");
+    env.realm().initialize_constructor_prototype(
+        crate::context::ConstructorIntrinsic::Set,
+        set_prototype.clone(),
+    );
     set_function.define_property(
         "prototype".to_owned(),
         Property::fixed_non_enumerable(Value::Object(set_prototype)),
@@ -483,10 +487,14 @@ fn new_composition_result_set(env: &crate::context::Context<'_>) -> SetRef {
 }
 
 fn set_prototype(env: &crate::context::Context<'_>) -> Option<ObjectRef> {
-    let Some(Value::Function(set_function)) = env.get("Set") else {
-        return None;
-    };
-    crate::function_prototype(&set_function)
+    env.realm()
+        .constructor_prototype(crate::context::ConstructorIntrinsic::Set)
+        .or_else(|| {
+            let Some(Value::Function(set_function)) = env.get("Set") else {
+                return None;
+            };
+            crate::function_prototype(&set_function)
+        })
 }
 
 fn for_each_live_set_value<F>(set: &SetRef, mut visit: F) -> Result<bool, RuntimeError>

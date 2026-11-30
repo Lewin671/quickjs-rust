@@ -25,8 +25,6 @@ impl ObjectRef {
         if self.virtual_index_property(&key).is_some() {
             return;
         }
-        let identity = key.as_ref() == "globalThis"
-            && matches!(&value, Value::Object(global) if self.ptr_eq(global));
         let domain = self.domain();
         let lease = domain.find(&key).unwrap_or_else(|| domain.intern(&key));
         let mut store = self.0.properties.borrow_mut();
@@ -52,24 +50,13 @@ impl ObjectRef {
             }
         };
         lookup.define(property);
-        drop(store);
-
-        if identity {
-            self.capture_realm_intrinsic_identity();
-        }
     }
     pub(crate) fn define_property(&self, key: String, property: Property) {
-        let realm_identity = key == "globalThis"
-            && !property.is_accessor()
-            && matches!(&property.value, Value::Object(global) if self.ptr_eq(global));
         let lease = self
             .domain()
             .find(&key)
             .unwrap_or_else(|| self.domain().intern(&key));
         self.define_key(&lease, property);
-        if realm_identity {
-            self.capture_realm_intrinsic_identity();
-        }
     }
     pub(crate) fn define_shared_property(&self, key: Rc<str>, property: Property) {
         let lease = self
@@ -175,17 +162,10 @@ impl ObjectRef {
         if self.0.flag(super::flags::STRING_INDICES) && self.virtual_index_property(key).is_some() {
             return OwnDataPropertyWrite::ReadOnly;
         }
-        let identity =
-            key == "globalThis" && matches!(value, Value::Object(global) if self.ptr_eq(global));
-        let result = self
-            .0
+        self.0
             .properties
             .borrow_mut()
-            .write_existing_data(key, value, guard);
-        if matches!(result, OwnDataPropertyWrite::Written) && identity {
-            self.capture_realm_intrinsic_identity();
-        }
-        result
+            .write_existing_data(key, value, guard)
     }
     pub(crate) fn own_symbol_property(&self, symbol: &ObjectRef) -> Option<Property> {
         let store = self.0.properties.borrow();

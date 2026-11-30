@@ -140,6 +140,10 @@ pub(crate) fn install_data_view(
     // { value: "DataView", writable: false, enumerable: false, configurable: true }.
     symbol::define_well_known_to_string_tag(env, &prototype, "DataView");
 
+    env.realm().initialize_constructor_prototype(
+        crate::context::ConstructorIntrinsic::DataView,
+        prototype.clone(),
+    );
     constructor.define_property(
         "prototype".to_owned(),
         Property::fixed_non_enumerable(Value::Object(prototype)),

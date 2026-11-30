@@ -81,13 +81,6 @@ impl ObjectRef {
         let lookup = store.lookup(key).expect("normalized receiver key");
         let lookup = match lookup.write_existing(value) {
             Ok((result, slot)) => {
-                drop(store);
-                if matches!(result, OwnDataPropertyWrite::Written)
-                    && key.as_str() == "globalThis"
-                    && matches!(value, Value::Object(global) if self.ptr_eq(global))
-                {
-                    self.capture_realm_intrinsic_identity();
-                }
                 return OrdinaryDataWrite {
                     cache_slot: matches!(result, OwnDataPropertyWrite::Written).then_some(slot),
                     result,
@@ -144,11 +137,6 @@ impl ObjectRef {
         }
         drop(store);
 
-        if key.as_str() == "globalThis"
-            && matches!(value, Value::Object(global) if self.ptr_eq(global))
-        {
-            self.capture_realm_intrinsic_identity();
-        }
         OrdinaryDataWrite {
             result: OwnDataPropertyWrite::Written,
             cache_slot: Some(slot),

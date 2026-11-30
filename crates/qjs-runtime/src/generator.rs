@@ -135,6 +135,10 @@ pub(crate) fn install_generator(
         ),
     );
 
+    env.realm().initialize_constructor_prototype(
+        crate::context::ConstructorIntrinsic::GeneratorFunction,
+        generator_function_prototype.clone(),
+    );
     env.insert_realm(
         GENERATOR_PROTOTYPE_BINDING.to_owned(),
         Value::Object(generator_prototype),
@@ -206,32 +210,30 @@ pub(crate) fn make_generator_object(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let state = crate::bytecode::start_suspended_at_body(start, env.runtime)?;
-    let prototype = generator_object_prototype(function, env);
-    let generator = ObjectRef::with_prototype(HashMap::new(), prototype, env.realm().atoms());
+    let prototype = generator_object_prototype_slot(function, env)?;
+    let generator = ObjectRef::with_prototype_slot(HashMap::new(), prototype, env.realm().atoms());
     *generator.generator_state().borrow_mut() = Some(state);
     Ok(Value::Object(generator))
 }
 
-/// Resolves the [[Prototype]] for a generator object: the function's own
-/// `prototype` property when it is an object, otherwise `%GeneratorPrototype%`.
-fn generator_object_prototype(
+/// Resolves the [[Prototype]] for a generator object per
+/// `OrdinaryCreateFromConstructor(functionObject, "%GeneratorFunction.prototype.prototype%")`.
+fn generator_object_prototype_slot(
     function: &Function,
-    env: &crate::context::Context<'_>,
-) -> Option<ObjectRef> {
-    if let Some(Value::Object(prototype)) = function
-        .own_property("prototype")
-        .map(|property| property.value)
-        && !crate::symbol::is_symbol_primitive(&prototype)
-    {
-        return Some(prototype);
+    env: &mut crate::context::Context<'_>,
+) -> Result<Option<crate::Prototype>, RuntimeError> {
+    let proto_value = crate::property_value(Value::Function(function.clone()), "prototype", env)?;
+    if let Some(slot) = crate::property::prototype_value_to_slot(proto_value, env) {
+        return Ok(Some(slot));
     }
-    if let Some(Value::Object(prototype)) = function
-        .own_property(crate::function::GENERATOR_FUNCTION_REALM_PROTOTYPE)
-        .map(|property| property.value)
+    let fallback = match function
+        .creation_realm()
+        .get_value(GENERATOR_PROTOTYPE_BINDING)
     {
-        return Some(prototype);
-    }
-    generator_prototype(env)
+        Some(Value::Object(object)) => Some(object),
+        _ => generator_prototype(env),
+    };
+    Ok(fallback.map(crate::Prototype::Object))
 }
 
 /// Dispatches the `%GeneratorPrototype%` `next`/`return`/`throw` natives.

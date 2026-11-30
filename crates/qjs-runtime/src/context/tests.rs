@@ -134,35 +134,22 @@ fn typed_call_metadata_keeps_indexed_binding_authority() {
 }
 
 #[test]
-fn marked_global_cache_tracks_initial_replacement_and_deletion() {
-    let atoms = crate::property::atom::AtomDomain::new();
-    let first = ObjectRef::new(HashMap::new(), &atoms);
-    let key = "__quickjsRustDynamicFunctionRealm";
-    let realm = new_realm_sharing_atoms(
-        HashMap::from([(key.into(), Value::Object(first.clone()))]),
-        atoms.clone(),
+fn multi_realm_shares_atom_domain_while_isolating_intrinsics() {
+    let runtime = crate::Runtime::new();
+    let other_realm = runtime.create_realm();
+    assert_eq!(
+        runtime
+            .main_realm()
+            .eval("globalThis.marker = 'main'; globalThis.marker"),
+        Ok(Value::String("main".into()))
     );
-    assert!(
-        realm
-            .dynamic_function_realm_global()
-            .unwrap()
-            .ptr_eq(&first)
+    assert_eq!(
+        other_realm.eval("typeof globalThis.marker"),
+        Ok(Value::String("undefined".into()))
     );
-    realm.insert_value(key.into(), Value::Undefined);
-    realm.refresh_dynamic_function_realm_global();
-    assert!(realm.dynamic_function_realm_global().is_none());
-    let second = ObjectRef::new(HashMap::new(), &atoms);
-    let mut root = HostRoot::new(realm.clone());
-    root.context()
-        .insert_realm(key.into(), Value::Object(second.clone()));
-    assert!(
-        realm
-            .dynamic_function_realm_global()
-            .unwrap()
-            .ptr_eq(&second)
-    );
-    root.context().remove_realm(key);
-    assert!(realm.dynamic_function_realm_global().is_none());
+    let main_obj_proto = runtime.main_realm().eval("Object.prototype").unwrap();
+    let other_obj_proto = other_realm.eval("Object.prototype").unwrap();
+    assert!(!main_obj_proto.same_value(&other_obj_proto));
 }
 
 #[cfg(feature = "perf-counters")]

@@ -540,20 +540,8 @@ fn private_storage_of(value: &Value) -> Option<PrivateStorage> {
 }
 
 fn private_error_prototype(env: &crate::context::ActivationContext) -> Option<ObjectRef> {
-    let kind = crate::context::ErrorKind::TypeError;
-    env.creation_context_ref().intrinsics.errors[kind.index()]
-        .clone()
-        .or_else(|| {
-            env.dynamic_function_realm_global().and_then(|global| {
-                if env.realm().is_global_object(&global) {
-                    return None;
-                }
-                global
-                    .get(kind.name())
-                    .and_then(crate::context::constructor_object_prototype)
-            })
-        })
-        .or_else(|| env.realm().error_prototype(kind))
+    env.realm()
+        .error_prototype(crate::context::ErrorKind::TypeError)
 }
 
 fn foreign_private_error(name: &str, type_error_prototype: Option<&ObjectRef>) -> RuntimeError {

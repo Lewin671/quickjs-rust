@@ -26,8 +26,6 @@ mod scoped_eval;
 mod uri;
 use uri::{UriDecodeKind, UriEncodeKind, decode_uri, encode_uri};
 
-const DYNAMIC_FUNCTION_REALM_GLOBAL: &str = "__quickjsRustDynamicFunctionRealm";
-
 pub(super) fn install_globals(env: &mut crate::context::Context<'_>, global_this: &Value) {
     env.insert_realm("NaN".to_owned(), Value::Number(f64::NAN));
     env.insert_realm("Infinity".to_owned(), Value::Number(f64::INFINITY));
@@ -101,6 +99,20 @@ pub(crate) fn install_test262_host(env: &mut crate::context::Context<'_>, global
         "__quickjsRustEvalScript",
         1,
         NativeFunction::EvalScript,
+    );
+    define_global_function(
+        env,
+        global_this,
+        "__quickjsRustCreateRealm",
+        0,
+        NativeFunction::Test262CreateRealm,
+    );
+    define_global_function(
+        env,
+        global_this,
+        "__quickjsRustGc",
+        0,
+        NativeFunction::Test262Gc,
     );
     define_global_function(
         env,
@@ -899,36 +911,13 @@ fn enter_indirect_eval(env: &crate::context::Context<'_>) -> crate::context::Act
     let mut eval_env =
         crate::context::ActivationContext::new(creation, crate::context::ExecutionMode::Eval);
     eval_env.select_global_bindings(true);
-    let Some(global) = marked_dynamic_realm_global(env) else {
-        return eval_env;
-    };
-    eval_env.set_global_selection(Value::Object(global.clone()));
-    eval_env.set_call_owner(crate::context::CallOwner::root(
-        Value::Object(global.clone()),
-        crate::context::OwnerKind::Script,
-    ));
-    eval_env
-}
-
-fn marked_dynamic_realm_global(env: &crate::context::Context<'_>) -> Option<ObjectRef> {
-    env.dynamic_function_realm_value()
-        .and_then(object_value)
-        .or_else(|| {
-            env.get(GLOBAL_THIS_BINDING)
-                .and_then(object_value)
-                .and_then(|global_this| {
-                    global_this
-                        .own_property(DYNAMIC_FUNCTION_REALM_GLOBAL)
-                        .and_then(|property| object_value(property.value))
-                })
-        })
-}
-
-fn object_value(value: Value) -> Option<ObjectRef> {
-    match value {
-        Value::Object(object) => Some(object),
-        _ => None,
+    if let Some(global) = env.realm().global_this() {
+        eval_env.set_call_owner(crate::context::CallOwner::root(
+            global,
+            crate::context::OwnerKind::Script,
+        ));
     }
+    eval_env
 }
 
 /// Host `$262.evalScript`: evaluates `source` as a global script in the current
@@ -1177,9 +1166,6 @@ fn has_global_lexical_binding(
     name: &str,
     _include_captured_global_lexicals: bool,
 ) -> bool {
-    if is_marked_dynamic_realm_global(env, global_this) {
-        return false;
-    }
     // Declarative and object records may contain the same name. An own
     // global property cannot hide a canonical lexical declaration conflict.
     env.is_global_lexical_binding(name)
@@ -1258,19 +1244,6 @@ fn create_eval_script_global_var_binding(
         );
     }
     env.insert_realm(name.to_owned(), value);
-}
-
-fn is_marked_dynamic_realm_global(
-    env: &crate::context::Context<'_>,
-    global_this: &ObjectRef,
-) -> bool {
-    env.explicit_global_selection_value()
-        .is_some_and(|value| matches!(value, Value::Object(global) if global.ptr_eq(global_this)))
-        || global_this
-            .own_property(DYNAMIC_FUNCTION_REALM_GLOBAL)
-            .is_some_and(|property| {
-                matches!(property.value, Value::Object(global) if global.ptr_eq(global_this))
-            })
 }
 
 pub(super) fn native_global_escape(

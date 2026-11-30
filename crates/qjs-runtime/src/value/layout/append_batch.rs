@@ -66,12 +66,7 @@ impl NamedStore {
             return None;
         }
         let added = &keys[start..];
-        if added.iter().any(|key| {
-            matches!(
-                key.as_str(),
-                "globalThis" | "__quickjsRustDynamicFunctionRealm"
-            )
-        }) {
+        if added.iter().any(|key| key.as_str() == "globalThis") {
             return None;
         }
         Some(AppendBatchRecipe {

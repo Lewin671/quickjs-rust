@@ -30,11 +30,12 @@ fn evaluates_weak_set_constructor_and_prototype() {
 #[test]
 fn weak_set_constructor_uses_new_target_realm_default_prototype() {
     assert_eq!(
-        eval(
-            "let realmPrototype = {}; \
-             function C() {} \
-             Object.defineProperty(C, '__quickjsRustRealmWeakSetPrototype', { value: realmPrototype }); \
+        crate::eval_test262(
+            "let other = __quickjsRustCreateRealm().global; \
+             let realmPrototype = other.WeakSet.prototype; \
+             let C = other.eval('(function() {})'); \
              C.prototype = null; \
+             delete other.WeakSet; \
              Object.getPrototypeOf(Reflect.construct(WeakSet, [], C)) === realmPrototype;"
         ),
         Ok(Value::Boolean(true))

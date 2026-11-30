@@ -11,8 +11,8 @@ use qjs_ast::{BinaryOp, UnaryOp};
 
 use crate::value::{OwnDataPropertyRead, OwnDataPropertyWrite};
 use crate::{
-    GLOBAL_THIS_BINDING, NativeFunction, ObjectRef, Property, PropertyKey, RuntimeError, Value,
-    array_prototype, function_delete_own_property, function_delete_own_symbol_property,
+    NativeFunction, ObjectRef, Property, PropertyKey, RuntimeError, Value, array_prototype,
+    function_delete_own_property, function_delete_own_symbol_property,
     function_own_property_descriptor, function_own_property_names,
     inherited_primitive_prototype_descriptor, property_value, property_value_key,
     property_value_key_with_receiver, string, symbol, to_int32_number, to_uint32_number,
@@ -105,7 +105,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         value: &Value,
         is_strict: bool,
     ) -> Option<Result<(), RuntimeError>> {
-        if !self.slot_is_realm_binding(slot) || !self.env.can_cache_realm_globals() {
+        if !self.slot_is_realm_binding(slot) {
             return None;
         }
         let cell = self.local_upvalue_cell(slot)?.clone();
@@ -400,9 +400,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                 // rebuild a crate::context::ActivationContext and rediscover the mutable String binding
                 // on every iteration. Accessors, Proxies, and exotic links
                 // decline before observable work and replay the generic path.
-                if !self.env.has_dynamic_function_realm_global()
-                    && let Some(prototype) = self.realm.string_prototype()
-                {
+                if let Some(prototype) = self.realm.string_prototype() {
                     return match ordinary_chain_data_value(&prototype, key) {
                         Ok(DirectPropertyRead::Data(value)) => Some(value),
                         Ok(DirectPropertyRead::Missing) => Some(Value::Undefined),
@@ -568,9 +566,6 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         if let Some(reference) = self.resolve_scope_binding(name, true)? {
             return self.assign_scope_binding(&reference, value, true);
         }
-        if !self.env.can_cache_realm_globals() && !self.env.has_module_import(name) {
-            return self.store_global_binding(name, value, true);
-        }
         if self.env.has_global_binding_root() {
             return self.store_global_binding(name, value, true);
         }
@@ -608,14 +603,12 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             if let Some(local) = self.locals.get_mut(slot) {
                 *local = None;
             }
-            self.sync_marked_dynamic_global(name);
             return result;
         }
         let result = self.store_global_binding(name, value, strict);
         if let Some(slot) = slot {
             self.refresh_global_slot_copy(slot, name);
         }
-        self.sync_marked_dynamic_global(name);
         result
     }
 
@@ -657,9 +650,6 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         if let Some(reference) = self.resolve_scope_binding(name, false)? {
             return self.assign_scope_binding(&reference, value, false);
         }
-        if self.uses_selected_object_binding(name) {
-            return self.store_global_binding(name, value, false);
-        }
         if self.env.has_global_binding_root() {
             if let Some(slot) = slot
                 && let Some(result) = self.try_store_realm_var_cell(slot, name, &value, false)
@@ -676,27 +666,6 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         }
         let slot = slot.filter(|&slot| self.is_global_mirror_slot(slot));
         self.store_bound_global(slot, name, value, false)
-    }
-
-    /// Dynamic Function constructors can be evaluated against an explicitly
-    /// marked realm object while the engine's intrinsic realm remains shared.
-    /// Keep that object's existing globals live at the write site; generator
-    /// suspension no longer performs a later name-based writeback pass.
-    pub(super) fn sync_marked_dynamic_global(&mut self, name: &str) {
-        // Typed selection names the actual global object. Never enumerate its
-        // values into an activation before/after callbacks.
-        let Some(global) = self.env.dynamic_function_realm_global() else {
-            return;
-        };
-        let Some(Value::Object(global_this)) = self.env.get(GLOBAL_THIS_BINDING) else {
-            return;
-        };
-        if !global.ptr_eq(&global_this) || !global.has_own_property(name) {
-            return;
-        }
-        if let Some(value) = self.env.get(name) {
-            global.set(name.to_owned(), value);
-        }
     }
 }
 

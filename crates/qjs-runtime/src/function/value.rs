@@ -15,8 +15,6 @@ use qjs_ast::FunctionParams;
 use crate::function::{BindingCell, Realm};
 use crate::{Bytecode, NativeFunction, ObjectRef, Property, PropertyKey, Prototype, Value};
 
-const DYNAMIC_FUNCTION_REALM_GLOBAL: &str = "__quickjsRustDynamicFunctionRealm";
-
 /// A compiled instance-field initializer attached to a class constructor. It
 /// runs at construction time with `this` bound to the new instance.
 #[derive(Clone)]
@@ -181,14 +179,6 @@ pub struct FunctionData {
     /// Stable creation realm for bytecode and native functions; intrinsic
     /// prototypes never resolve through mutable global constructor bindings.
     pub(crate) creation: Option<Rc<crate::context::CreationContext>>,
-    /// Whether this function was created while the host's temporary dynamic
-    /// realm marker was active. The marker object remains live realm state;
-    /// this bit only keeps ordinary calls off that cold lookup path.
-    pub(crate) has_dynamic_function_realm: bool,
-    /// Whether this function currently has an own object-valued override for
-    /// the internal dynamic-realm marker. Property mutation keeps this bit in
-    /// sync so ordinary calls need not hash the hidden property name.
-    pub(crate) has_dynamic_function_realm_override: Cell<bool>,
     /// Memoized result of `can_seed_direct_leaf_call`: every input it checks
     /// (function flags, parameter simplicity, bytecode analysis bits) is
     /// fixed once this function is created, so recomputing it — including an
@@ -529,8 +519,6 @@ impl Function {
             })
             .map(|(slot, _)| 1_u128 << *slot)
             .fold(0, |slots, slot| slots | slot);
-        let has_dynamic_function_realm = realm.has_dynamic_function_realm_global()
-            || !matches!(creation.global, crate::context::GlobalSelection::Default);
         let auxiliary = FunctionAuxiliaryState::new(home_object, super_constructor);
         let function = Self(Rc::new(FunctionData {
             has_name_binding,
@@ -538,8 +526,6 @@ impl Function {
             params,
             native_captures: None,
             creation: Some(creation),
-            has_dynamic_function_realm,
-            has_dynamic_function_realm_override: Cell::new(false),
             direct_leaf_call_eligible: Cell::new(None),
             lexical_scope_proof: Cell::new(u64::from(needs_scope_proof)),
             direct_construct_eligible: Cell::new(None),
@@ -700,25 +686,22 @@ impl Function {
         this_value: Value,
         arguments: Vec<Value>,
         length: usize,
-        _domain: &crate::property::atom::AtomDomain,
+        fallback_realm: &Realm,
     ) -> Self {
-        let constructable = match &target {
-            Value::Function(function) => function.constructable,
-            _ => false,
-        };
+        let constructable = crate::ensure_constructor(&target).is_ok();
         let name = bound_function_name(&target);
         let auxiliary = FunctionAuxiliaryState::new(None, None);
+        let creation = callable_creation(&target).or_else(|| {
+            Some(crate::context::CreationContext::root(
+                fallback_realm.clone(),
+            ))
+        });
         let function = Self(Rc::new(FunctionData {
             name: Some(name),
             has_name_binding: false,
             params: Rc::new(FunctionParams::positional(vec![String::new(); length])),
             native_captures: None,
-            creation: callable_creation(&target),
-            has_dynamic_function_realm: match &target {
-                Value::Function(function) => function.has_dynamic_function_realm,
-                _ => false,
-            },
-            has_dynamic_function_realm_override: Cell::new(false),
+            creation,
             direct_leaf_call_eligible: Cell::new(None),
             lexical_scope_proof: Cell::new(0),
             direct_construct_eligible: Cell::new(None),
@@ -776,8 +759,6 @@ impl Function {
             params: Rc::new(FunctionParams::positional(params)),
             native_captures: None,
             creation: creation_realm.map(crate::context::CreationContext::root),
-            has_dynamic_function_realm: false,
-            has_dynamic_function_realm_override: Cell::new(false),
             direct_leaf_call_eligible: Cell::new(None),
             lexical_scope_proof: Cell::new(0),
             direct_construct_eligible: Cell::new(None),
