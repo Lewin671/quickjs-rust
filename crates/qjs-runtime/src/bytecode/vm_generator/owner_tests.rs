@@ -3,7 +3,7 @@ use super::*;
 use crate::bytecode::frame_bank::PREFIX;
 
 fn cold_address_of_record(suspended: &SuspendedActivation) -> usize {
-    suspended.storage.frames[0]
+    suspended.0.storage.frames[0]
         .cold
         .as_deref()
         .expect("suspended record owns ColdFrame") as *const super::super::vm::ColdFrame
@@ -66,12 +66,14 @@ fn prepared() -> (
 fn every_suspension_kind_keeps_one_box_and_one_code_handle() {
     let (mut runtime, mut owner, code) = prepared();
     let address = cold_address_of_record(&owner);
-    let mut vm = owner.attach(&mut runtime);
-    vm.cold_mut().pending_abrupt = Some(super::super::vm_try::PendingAbrupt::Return(
-        Value::Number(42.0),
-    ));
-    vm.begin_finally(100);
-    owner = vm.into_record(SuspensionKind::Ordinary);
+    {
+        let (mut vm, slot) = owner.attach(&mut runtime);
+        vm.cold_mut().pending_abrupt = Some(super::super::vm_try::PendingAbrupt::Return(
+            Value::Number(42.0),
+        ));
+        vm.begin_finally(100);
+        owner = vm.detach_into_record(Some(slot), SuspensionKind::Ordinary);
+    }
     for (completion, kind) in [
         (
             Completion::Yield(Value::Undefined),
@@ -102,17 +104,19 @@ fn every_suspension_kind_keeps_one_box_and_one_code_handle() {
             SuspensionKind::DelegateYieldAsync,
         ),
     ] {
-        let vm = owner.attach(&mut runtime);
-        let (GeneratorState::SuspendedYield(record), _) = drive(Ok(completion), vm).unwrap() else {
+        let (mut vm, slot) = owner.attach(&mut runtime);
+        let (GeneratorState::SuspendedYield(record), _) =
+            drive(Ok(completion), &mut vm, slot).unwrap()
+        else {
             panic!("suspended owner")
         };
         assert_eq!(cold_address_of_record(&record), address);
         assert_eq!(
-            std::mem::discriminant(&record.suspension),
+            std::mem::discriminant(&record.0.suspension),
             std::mem::discriminant(&kind)
         );
         assert_eq!(
-            record.storage.frames[0]
+            record.0.storage.frames[0]
                 .cold
                 .as_deref()
                 .unwrap()
@@ -141,7 +145,7 @@ fn every_suspension_kind_keeps_one_box_and_one_code_handle() {
         GeneratorOutcome::Await(Value::Number(9.0))
     ));
     assert!(matches!(
-        record.suspension,
+        record.0.suspension,
         SuspensionKind::DelegateYieldReturnAwait
     ));
     assert_eq!(cold_address_of_record(&record), address);
@@ -153,10 +157,10 @@ fn dropping_unresumed_owner_releases_its_private_values() {
     let (_runtime, mut owner, _code) = prepared();
     let object = ObjectRef::new(
         Default::default(),
-        owner.root_env.as_ref().unwrap().realm().atoms(),
+        owner.0.root_env.as_ref().unwrap().realm().atoms(),
     );
     let weak = object.downgrade();
-    owner.storage.registers[PREFIX] = Value::Object(object);
+    owner.0.storage.registers[PREFIX] = Value::Object(object);
     assert!(weak.upgrade().is_some());
     drop(owner);
     assert!(weak.upgrade().is_none());
@@ -170,11 +174,11 @@ fn abrupt_completion_before_start_drops_the_prepared_frame() {
         Resume::Throw(Value::Number(3.0)),
     ] {
         let (_runtime, mut owner, _code) = prepared();
-        let atoms = owner.root_env.as_ref().unwrap().realm().atoms();
+        let atoms = owner.0.root_env.as_ref().unwrap().realm().atoms();
         let generator = ObjectRef::new(Default::default(), atoms);
         let object = ObjectRef::new(Default::default(), atoms);
         let weak = object.downgrade();
-        owner.storage.registers[PREFIX] = Value::Object(object);
+        owner.0.storage.registers[PREFIX] = Value::Object(object);
         *generator.generator_state().borrow_mut() = Some(GeneratorState::SuspendedStart(owner));
         let throwing = matches!(resume, Resume::Throw(_));
         let result = resume_generator(
@@ -255,7 +259,7 @@ fn attach_detach_across_nested_sync_js_calls_preserves_owner_and_stack_depth() {
         let Some(GeneratorState::SuspendedYield(rec)) = state.as_ref() else {
             panic!("suspended");
         };
-        assert_eq!(rec.storage.frames.len(), 1);
+        assert_eq!(rec.0.storage.frames.len(), 1);
     }
 
     // Second yield: mid(33 + 2) = leaf(36) + leaf(37) = 108 + 111 = 219

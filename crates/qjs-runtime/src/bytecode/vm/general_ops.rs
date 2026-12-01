@@ -141,6 +141,7 @@ impl Vm<'_, '_> {
                     message: "bytecode opcode is dispatched inline, not generally".to_owned(),
                 });
             }
+            RegOp::YieldDelegate => return self.op_yield_delegate(inst),
             RegOp::LoadNewTarget
             | RegOp::DefineGlobalVar
             | RegOp::TypeofGlobal
@@ -207,7 +208,6 @@ impl Vm<'_, '_> {
             | RegOp::FunctionPrologueEnd
             | RegOp::Yield
             | RegOp::Await
-            | RegOp::YieldDelegate
             | RegOp::ImportCall
             | RegOp::ImportMeta => {
                 return self.run_rare_op(inst, reg_code);

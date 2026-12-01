@@ -12,6 +12,37 @@ use crate::{
 use std::rc::Rc;
 
 impl Vm<'_, '_> {
+    /// Dedicated `yield*` handler kept out of `run_rare_op` so recursive
+    /// `yield*` chains do not carry unrelated rare-opcode stack slots per level.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn op_yield_delegate(
+        &mut self,
+        inst: RegInst,
+    ) -> Result<Option<FrameExit>, RuntimeError> {
+        match self.yield_delegate(inst.a, inst.b as usize, inst.c as usize, inst.flags != 0)? {
+            DelegateStep::Suspend(value) if inst.flags != 0 => Ok(Some(FrameExit::Completed(
+                Completion::YieldDelegateAsync(value),
+            ))),
+            DelegateStep::Suspend(value) => {
+                Ok(Some(FrameExit::Completed(Completion::YieldDelegate(value))))
+            }
+            DelegateStep::Await(value) => Ok(Some(FrameExit::Completed(
+                Completion::YieldDelegateAwait(value),
+            ))),
+            DelegateStep::AwaitReturn(value) => Ok(Some(FrameExit::Completed(
+                Completion::YieldDelegateAwaitReturn(value),
+            ))),
+            DelegateStep::AwaitReturnValue(value) => Ok(Some(FrameExit::Completed(
+                Completion::YieldDelegateAwaitReturnValue(value),
+            ))),
+            DelegateStep::Return(value) => {
+                Ok(Some(FrameExit::Completed(Completion::Return(value))))
+            }
+            DelegateStep::Continue => Ok(None),
+        }
+    }
+
     #[cold]
     #[inline(never)]
     pub(super) fn run_rare_op(
@@ -364,42 +395,6 @@ impl Vm<'_, '_> {
                 let value = self.take_reg(inst.a);
                 self.cold_mut().resume_dst = inst.a;
                 return Ok(Some(FrameExit::Completed(Completion::Await(value))));
-            }
-            RegOp::YieldDelegate => {
-                match self.yield_delegate(
-                    inst.a,
-                    inst.b as usize,
-                    inst.c as usize,
-                    inst.flags != 0,
-                )? {
-                    DelegateStep::Suspend(value) if inst.flags != 0 => {
-                        return Ok(Some(FrameExit::Completed(Completion::YieldDelegateAsync(
-                            value,
-                        ))));
-                    }
-                    DelegateStep::Suspend(value) => {
-                        return Ok(Some(FrameExit::Completed(Completion::YieldDelegate(value))));
-                    }
-                    DelegateStep::Await(value) => {
-                        return Ok(Some(FrameExit::Completed(Completion::YieldDelegateAwait(
-                            value,
-                        ))));
-                    }
-                    DelegateStep::AwaitReturn(value) => {
-                        return Ok(Some(FrameExit::Completed(
-                            Completion::YieldDelegateAwaitReturn(value),
-                        )));
-                    }
-                    DelegateStep::AwaitReturnValue(value) => {
-                        return Ok(Some(FrameExit::Completed(
-                            Completion::YieldDelegateAwaitReturnValue(value),
-                        )));
-                    }
-                    DelegateStep::Return(value) => {
-                        return Ok(Some(FrameExit::Completed(Completion::Return(value))));
-                    }
-                    DelegateStep::Continue => {}
-                }
             }
             RegOp::ImportCall => self.import_call(inst.a, inst.a, inst.b, inst.flags != 0)?,
             RegOp::ImportMeta => {
