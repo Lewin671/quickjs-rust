@@ -122,10 +122,12 @@ impl Vm<'_, '_> {
             );
             stack_policy.try_push_js_frame(realm)?;
         }
-        if self.stop_at_prologue() && self.current_bytecode().binding_plan.prologue_end.is_none() {
-            self.set_stop_at_prologue(false);
-            return Ok(Completion::PrologueEnd);
-        }
+        // Only generators stop at the prologue, and their bodies always keep
+        // `FunctionPrologueEnd` (reg_lower elides it only for non-generators).
+        debug_assert!(
+            !self.stop_at_prologue() || self.current_bytecode().binding_plan.prologue_end.is_some(),
+            "stop_at_prologue requires an emitted FunctionPrologueEnd"
+        );
         loop {
             let exit = self.run_current_activation();
             match exit {

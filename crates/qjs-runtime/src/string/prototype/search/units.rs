@@ -45,7 +45,9 @@ fn find_latin1_bytes(hay: &[u8], needle: &[u8]) -> Option<usize> {
     let last = needle[n - 1];
     let mid = &needle[1..n - 1];
     let limit = hay.len() - n + 1;
-    let budget = hay.len();
+    // Verification work is bounded by the distance scanned so far, not by the
+    // haystack length: repeated calls over one haystack (split, replaceAll)
+    // then stay linear in total, with KMP taking over for periodic inputs.
     let mut work = 0usize;
     let mut pos = 0;
     while let Some(rel) = hay[pos..limit].iter().position(|&b| b == first) {
@@ -55,7 +57,7 @@ fn find_latin1_bytes(hay: &[u8], needle: &[u8]) -> Option<usize> {
                 return Some(idx);
             }
             work = work.saturating_add(n - 2);
-            if work > budget {
+            if work > idx + n {
                 let units: Vec<u16> = needle.iter().map(|&b| u16::from(b)).collect();
                 return UnitPattern::from_units(units).find_in_units(
                     StringUnits::Latin1(hay),
