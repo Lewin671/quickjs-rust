@@ -47,7 +47,7 @@ fn run_counting_atoms(source: &str) -> (Value, u64) {
     let (mut vm_services, vm_activation) = crate::context::HostRoot::script().into_parts();
     let mut vm = Vm::new(&bytecode, &mut vm_services, vm_activation).expect("root frame");
     let value = vm.run().expect("runs");
-    let created = vm.realm.atoms().created_count();
+    let created = vm.realm().atoms().created_count();
     (value, created)
 }
 
@@ -244,9 +244,9 @@ fn one_body_runs_under_two_independent_roots() {
     let (_, name) = named_operands(&bytecode)[0].clone();
     assert!(
         bytecode
-            .linked_property_name(second.realm.atoms(), name)
+            .linked_property_name(second.realm().atoms(), name)
             .expect("links")
-            .belongs_to(second.realm.atoms())
+            .belongs_to(second.realm().atoms())
     );
 }
 
@@ -260,8 +260,8 @@ fn a_dynamic_function_reuses_its_creators_realm_and_domain() {
     };
     let creation_realm = created.realm().expect("a user function has a realm");
     assert!(
-        Rc::ptr_eq(creation_realm, &vm.realm),
+        Rc::ptr_eq(creation_realm, vm.realm()),
         "dynamic functions retain the callee creation realm"
     );
-    assert!(creation_realm.atoms().ptr_eq(vm.realm.atoms()));
+    assert!(creation_realm.atoms().ptr_eq(vm.realm().atoms()));
 }

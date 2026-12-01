@@ -123,6 +123,38 @@ impl BindingCell {
         crate::diagnostics::count!(initialized_mutable_writes);
     }
 
+    /// Fast single-borrow write for an already-initialized mutable `let` capture.
+    /// Declines without mutating state when in TDZ, `const`, or non-lexical so
+    /// the caller falls back to the checked diagnostic error path.
+    #[inline]
+    pub(crate) fn try_replace_initialized_lexical(&self, value: Value) -> Result<(), Value> {
+        let meta = self.metadata();
+        if meta.kind != BindingKind::Lexical
+            || meta.strict_write != WritePolicy::Mutable
+            || meta.deletable
+            || !meta.mutable
+        {
+            return Err(value);
+        }
+        let mut state = self.0.state.borrow_mut();
+        match &*state {
+            BindingState::Initialized(
+                Value::Number(_) | Value::Boolean(_) | Value::Null | Value::Undefined,
+            ) => {
+                let old = std::mem::replace(&mut *state, BindingState::Initialized(value));
+                std::mem::forget(old);
+                Ok(())
+            }
+            BindingState::Initialized(_) => {
+                let old = std::mem::replace(&mut *state, BindingState::Initialized(value));
+                drop(state);
+                drop_owned_state(old);
+                Ok(())
+            }
+            _ => Err(value),
+        }
+    }
+
     pub(crate) fn fresh_uninitialized(&self) -> Self {
         Self::with_metadata(self.0.meta.clone(), None)
     }

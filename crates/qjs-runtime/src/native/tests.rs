@@ -142,7 +142,7 @@ fn native_constructor_slice_preserves_a_cross_realm_new_target() {
     ));
     let mut owner =
         crate::context::CallOwner::root(Value::Undefined, crate::context::OwnerKind::Function);
-    owner.new_target = Some(previous.clone());
+    owner.set_new_target(Some(previous.clone()));
     env.set_call_owner(owner);
     let result = construct_function_slice(
         target,

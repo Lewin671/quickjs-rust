@@ -148,11 +148,11 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
     }
 
     pub(super) fn refresh_authoritative_slots(&mut self) {
+        let ro_slots = self.direct_readonly_upvalue_slots();
         self.authoritative_slots =
             Self::initial_authoritative_slots(&self.bytecode, &self.local_upvalues, &self.env)
-                & !self.direct_readonly_upvalue_slots;
-        let direct_realm_binding_slots =
-            self.realm_binding_slots & self.direct_readonly_upvalue_slots;
+                & !ro_slots;
+        let direct_realm_binding_slots = self.realm_binding_slots & ro_slots;
         self.realm_binding_generation = self.env.realm().binding_cells().generation();
         self.realm_binding_slots =
             Self::initial_realm_binding_slots(&self.bytecode, &self.local_upvalues, &self.env)
@@ -256,7 +256,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
     }
 
     fn has_realm_or_global_this_binding(&self, name: &str) -> bool {
-        self.realm.contains(name) || self.global_this_property(name).is_some()
+        self.realm().contains(name) || self.global_this_property(name).is_some()
     }
 
     /// Whether `slot` can hold this frame's view of the global binding of its
@@ -374,7 +374,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
     #[inline(never)]
     fn load_local_slow(&mut self, slot: usize) -> Result<Value, RuntimeError> {
         if slot < 128
-            && self.indexed_cell_slots & (1_u128 << slot) != 0
+            && self.indexed_cell_slots() & (1_u128 << slot) != 0
             && let Some(cell) = self.local_upvalues.get(slot).and_then(Option::as_ref)
         {
             crate::diagnostics::count!(indexed_cell_reads);
@@ -618,7 +618,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             {
                 OwnDataPropertyWrite::Written => {
                     let name = self.bytecode.locals[slot].name.clone();
-                    if self.realm.contains(&name) {
+                    if self.realm().contains(&name) {
                         self.env.insert_realm(name.clone(), value.clone());
                     }
                 }
@@ -627,7 +627,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                     if global_this.has_own_property(&self.bytecode.locals[slot].name) {
                         let name = self.bytecode.locals[slot].name.clone();
                         global_this.set(name.clone(), value.clone());
-                        if self.realm.contains(&name) {
+                        if self.realm().contains(&name) {
                             self.env.insert_realm(name.clone(), value.clone());
                         }
                     }
@@ -949,7 +949,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             if !global_this.has_own_property(name) {
                 // Name exists in realm but not on globalThis — it's a lexical
                 // binding from a script-level `let`/`const`; undeletable.
-                if self.realm.contains(name) {
+                if self.realm().contains(name) {
                     return false;
                 }
                 return true;

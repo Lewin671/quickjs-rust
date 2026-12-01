@@ -110,12 +110,14 @@ impl SuspendedActivation {
         self.frame
             .pool
             .set_poison(runtime.binding_debug.poisoning());
+        let local_regs = super::frame_pool::LocalRegPool::new(std::rc::Rc::clone(&self.frame.pool));
         let mut vm = Vm {
             runtime,
             current: self.frame,
             callers: Vec::new(),
             pending_frame_entry: None,
             frame_lifetime: std::marker::PhantomData,
+            local_regs,
         };
         vm.reset_segment();
         vm.stop_at_prologue = false;

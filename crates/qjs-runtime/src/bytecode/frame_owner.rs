@@ -40,6 +40,7 @@ impl<'a, 's> Vm<'a, 's> {
             callers: Vec::new(),
             pending_frame_entry: None,
             frame_lifetime: std::marker::PhantomData,
+            local_regs: self.local_regs,
         }
     }
 }

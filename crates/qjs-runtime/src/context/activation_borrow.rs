@@ -147,11 +147,11 @@ impl ActivationBorrow<'_> {
     }
     pub(crate) fn has_saved_references(&self) -> bool {
         match self {
-            Self::Full(ctx) => ctx.saved_references.is_some(),
+            Self::Full(ctx) => ctx.has_saved_references(),
             Self::Indexed { state, .. } => state
                 .owner
                 .get()
-                .is_some_and(|ctx| ctx.saved_references.is_some()),
+                .is_some_and(|ctx| ctx.has_saved_references()),
         }
     }
     pub(crate) fn has_module_import(&self, name: &str) -> bool {

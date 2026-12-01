@@ -21,9 +21,8 @@ pub(super) fn eval_bytecode_with_module_resolver(
 ) -> Result<Value, RuntimeError> {
     let (mut runtime, activation) = crate::context::HostRoot::script().into_parts();
     let mut vm = Vm::new(bytecode, &mut runtime, activation)?;
-    let host = crate::module::new_script_module_host(referrer, resolver, vm.realm.clone());
-    vm.env.set_module_host(host.clone());
-    vm.module_host = Some(host);
+    let host = crate::module::new_script_module_host(referrer, resolver, vm.realm().clone());
+    vm.env.set_module_host(host);
     let value = vm.run()?;
     vm.drain_promise_jobs()?;
     Ok(value)
@@ -46,9 +45,8 @@ pub(super) fn eval_bytecode_with_module_resolver_in_agent(
     }
     let (mut runtime, activation) = root.into_parts();
     let mut vm = Vm::new(bytecode, &mut runtime, activation)?;
-    let host = crate::module::new_script_module_host(referrer, resolver, vm.realm.clone());
-    vm.env.set_module_host(host.clone());
-    vm.module_host = Some(host);
+    let host = crate::module::new_script_module_host(referrer, resolver, vm.realm().clone());
+    vm.env.set_module_host(host);
     vm.runtime.agent = Some(crate::agent::AgentContext::main(can_block));
     let value = vm.run()?;
     vm.drain_promise_jobs()?;

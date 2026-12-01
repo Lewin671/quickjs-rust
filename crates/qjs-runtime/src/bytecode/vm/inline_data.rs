@@ -7,7 +7,7 @@ use crate::bytecode::reg_code::{NamedGetSite, NamedSetSite};
 impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
     #[inline(always)]
     fn fast_global_guards(&self) -> bool {
-        self.current.binding_scope.is_none()
+        !self.current.has_binding_scope()
             && self.current.active_reference_count == 0
             && !self.current.direct_eval_with_stack
             && self.current.env.scope_cursor().is_none()
@@ -32,7 +32,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                 return false;
             }
         }
-        if let Some(value) = cache.try_load(&self.current.realm) {
+        if let Some(value) = cache.try_load(self.current.realm()) {
             self.current.write_reg(dst, value);
             return true;
         }
@@ -94,8 +94,33 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                 crate::diagnostics::count!(authoritative_load_local_hits);
                 return true;
             }
-            if !self.current.direct_eval_with_stack {
-                if (self.current.indexed_cell_slots & bit) != 0 {
+            return self.try_captured_cell_load(dst, slot);
+        }
+        false
+    }
+
+    #[inline(never)]
+    fn try_captured_cell_load(&mut self, dst: u16, slot: usize) -> bool {
+        let bit = 1_u128 << slot;
+        if !self.current.direct_eval_with_stack {
+            if (self.current.indexed_cell_slots() & bit) != 0 {
+                if let Some(cell) = self
+                    .current
+                    .local_upvalues
+                    .get(slot)
+                    .and_then(Option::as_ref)
+                    && let Some(value) =
+                        cell.with_value(crate::bytecode::vm_bindings::clone_local_value)
+                {
+                    crate::diagnostics::count!(indexed_cell_reads);
+                    self.current.write_reg(dst, value);
+                    return true;
+                }
+            } else if !self.current.has_binding_scope()
+                && !self.current.bytecode.contains_direct_eval()
+                && self.current.env.scope_cursor().is_none()
+            {
+                if (self.current.initialized_mutable_slots & bit) != 0 {
                     if let Some(cell) = self
                         .current
                         .local_upvalues
@@ -104,39 +129,35 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                         && let Some(value) =
                             cell.with_value(crate::bytecode::vm_bindings::clone_local_value)
                     {
-                        crate::diagnostics::count!(indexed_cell_reads);
                         self.current.write_reg(dst, value);
                         return true;
                     }
-                } else if self.current.binding_scope.is_none()
-                    && !self.current.bytecode.contains_direct_eval()
-                    && self.current.env.scope_cursor().is_none()
+                } else if let Some(owner) = &self.current.direct_readonly_upvalue_owner
+                    && let Some(index) = self
+                        .current
+                        .bytecode
+                        .direct_readonly_received_upvalue_index(slot)
+                    && let Some(cell) = owner.upvalues.get(index)
+                    && let Some(value) =
+                        cell.with_value(crate::bytecode::vm_bindings::clone_local_value)
                 {
-                    if (self.current.initialized_mutable_slots & bit) != 0 {
-                        if let Some(cell) = self
-                            .current
-                            .local_upvalues
-                            .get(slot)
-                            .and_then(Option::as_ref)
-                            && let Some(value) =
-                                cell.with_value(crate::bytecode::vm_bindings::clone_local_value)
-                        {
-                            self.current.write_reg(dst, value);
-                            return true;
-                        }
-                    } else if (self.current.direct_readonly_upvalue_slots & bit) != 0
-                        && let Some(owner) = &self.current.direct_readonly_upvalue_owner
-                        && let Some(index) = self
-                            .current
-                            .bytecode
-                            .direct_readonly_received_upvalue_index(slot)
-                        && let Some(cell) = owner.upvalues.get(index)
-                        && let Some(value) =
-                            cell.with_value(crate::bytecode::vm_bindings::clone_local_value)
-                    {
-                        self.current.write_reg(dst, value);
-                        return true;
-                    }
+                    self.current.write_reg(dst, value);
+                    return true;
+                } else if !self.current.env.has_global_binding_root()
+                    && !self.current.bytecode.is_direct_eval_code()
+                    && let Some(cell) = self
+                        .current
+                        .local_upvalues
+                        .get(slot)
+                        .and_then(Option::as_ref)
+                    && let Some(local) = self.current.bytecode.locals.get(slot)
+                    && !local.sloppy_global_fallback
+                    && local.name != "this"
+                    && let Some(value) =
+                        cell.with_value(crate::bytecode::vm_bindings::clone_local_value)
+                {
+                    self.current.write_reg(dst, value);
+                    return true;
                 }
             }
         }
@@ -157,23 +178,47 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                 crate::diagnostics::count!(authoritative_assign_local_hits);
                 return true;
             }
-            if !self.current.direct_eval_with_stack
-                && (self.current.initialized_mutable_slots & bit) != 0
-                && self.current.binding_scope.is_none()
-                && self.current.env.scope_cursor().is_none()
-            {
+            return self.try_captured_cell_assign(slot, src);
+        }
+        if (self.current.fast_store_locals & bit) != 0 {
+            let value = self.current.take_reg(src);
+            self.current.set_local(slot, value);
+            crate::diagnostics::count!(authoritative_store_local_hits);
+            return true;
+        }
+        false
+    }
+
+    #[inline(never)]
+    fn try_captured_cell_assign(&mut self, slot: usize, src: u16) -> bool {
+        let bit = 1_u128 << slot;
+        if !self.current.direct_eval_with_stack
+            && !self.current.has_binding_scope()
+            && self.current.env.scope_cursor().is_none()
+        {
+            if (self.current.initialized_mutable_slots & bit) != 0 {
                 let frame = &mut *self.current;
                 if let Some(cell) = frame.local_upvalues.get(slot).and_then(Option::as_ref) {
                     let value = std::mem::replace(&mut frame.regs[src as usize], Value::Undefined);
                     cell.replace_initialized_mutable(value);
                     return true;
                 }
+            } else if !self.current.bytecode.contains_direct_eval()
+                && !self.current.env.has_global_binding_root()
+                && !self.current.env.has_module_imports()
+                && !self.current.bytecode.is_direct_eval_code()
+            {
+                let frame = &mut *self.current;
+                if let Some(cell) = frame.local_upvalues.get(slot).and_then(Option::as_ref) {
+                    let value = std::mem::replace(&mut frame.regs[src as usize], Value::Undefined);
+                    match cell.try_replace_initialized_lexical(value) {
+                        Ok(()) => return true,
+                        Err(restored) => {
+                            frame.regs[src as usize] = restored;
+                        }
+                    }
+                }
             }
-        } else if (self.current.fast_store_locals & bit) != 0 {
-            let value = self.current.take_reg(src);
-            self.current.set_local(slot, value);
-            crate::diagnostics::count!(authoritative_store_local_hits);
-            return true;
         }
         false
     }
@@ -198,11 +243,47 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                 crate::diagnostics::count!(authoritative_assign_local_hits);
                 return true;
             }
-            if !self.current.direct_eval_with_stack
-                && (self.current.initialized_mutable_slots & bit) != 0
-                && self.current.binding_scope.is_none()
-                && self.current.env.scope_cursor().is_none()
-                && let Some(constant) = constants.get(const_idx)
+            return self.try_store_const_captured_cell(constants, slot, const_idx);
+        }
+        if (self.current.fast_store_locals & bit) != 0
+            && let Some(constant) = constants.get(const_idx)
+        {
+            let value = crate::bytecode::vm_bindings::clone_local_value(constant);
+            self.current.set_local(slot, value);
+            crate::diagnostics::count!(authoritative_store_local_hits);
+            return true;
+        }
+        false
+    }
+
+    #[inline(never)]
+    fn try_store_const_captured_cell(
+        &mut self,
+        constants: &[Value],
+        slot: usize,
+        const_idx: usize,
+    ) -> bool {
+        let bit = 1_u128 << slot;
+        if !self.current.direct_eval_with_stack
+            && !self.current.has_binding_scope()
+            && self.current.env.scope_cursor().is_none()
+            && let Some(constant) = constants.get(const_idx)
+        {
+            if (self.current.initialized_mutable_slots & bit) != 0 {
+                if let Some(cell) = self
+                    .current
+                    .local_upvalues
+                    .get(slot)
+                    .and_then(Option::as_ref)
+                {
+                    let value = crate::bytecode::vm_bindings::clone_local_value(constant);
+                    cell.replace_initialized_mutable(value);
+                    return true;
+                }
+            } else if !self.current.bytecode.contains_direct_eval()
+                && !self.current.env.has_global_binding_root()
+                && !self.current.env.has_module_imports()
+                && !self.current.bytecode.is_direct_eval_code()
                 && let Some(cell) = self
                     .current
                     .local_upvalues
@@ -210,16 +291,10 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                     .and_then(Option::as_ref)
             {
                 let value = crate::bytecode::vm_bindings::clone_local_value(constant);
-                cell.replace_initialized_mutable(value);
-                return true;
+                if cell.try_replace_initialized_lexical(value).is_ok() {
+                    return true;
+                }
             }
-        } else if (self.current.fast_store_locals & bit) != 0
-            && let Some(constant) = constants.get(const_idx)
-        {
-            let value = crate::bytecode::vm_bindings::clone_local_value(constant);
-            self.current.set_local(slot, value);
-            crate::diagnostics::count!(authoritative_store_local_hits);
-            return true;
         }
         false
     }
@@ -448,7 +523,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                 return false;
             }
             if let Some(value) =
-                fast_get_named_from_value(&self.current.realm, &self.current.regs[slot], site)
+                fast_get_named_from_value(self.current.realm(), &self.current.regs[slot], site)
             {
                 self.current.write_reg(dst, value);
                 return true;
@@ -456,7 +531,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             return false;
         }
         if let Some(value) =
-            fast_get_named_from_value(&self.current.realm, self.current.peek_reg(obj_reg), site)
+            fast_get_named_from_value(self.current.realm(), self.current.peek_reg(obj_reg), site)
         {
             if dst != obj_reg {
                 let _ = self.current.take_reg(obj_reg);
@@ -476,7 +551,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         let Some(receiver) = self.current.env.initialized_receiver() else {
             return false;
         };
-        if let Some(value) = fast_get_named_from_value(&self.current.realm, receiver, site) {
+        if let Some(value) = fast_get_named_from_value(self.current.realm(), receiver, site) {
             self.current.write_reg(dst, value);
             return true;
         }
@@ -610,13 +685,13 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
     ) {
         if SLOW
             && !matches!(code.get(pc), Some(inst) if inst.op == RegOp::BindingBoundary)
-            && let Some(active) = self.current.binding_scope
+            && let Some(active) = self.current.binding_scope()
             && let Some(expected) = self.current.bytecode.binding_plan.pc_scopes.get(pc)
         {
             debug_assert_eq!(active, *expected, "missing binding checkpoint at pc {pc}");
         }
         debug_assert!(
-            SLOW || (self.current.binding_scope.is_none()
+            SLOW || (!self.current.has_binding_scope()
                 && !self.current.reference_hooks
                 && self.current.authoritative_slots == authority_at_entry),
             "the fast dispatch loop outlived a slow-path change"
@@ -634,13 +709,28 @@ fn fast_get_named_from_value(realm: &Realm, object: &Value, site: &NamedGetSite)
         }
     }
     match object {
-        Value::Object(receiver) if !receiver.is_typed_array_exotic() => site.cache.get(receiver),
+        Value::Object(receiver)
+            if !receiver.is_typed_array_exotic()
+                && !crate::symbol::is_symbol_primitive(receiver) =>
+        {
+            site.cache.get(receiver)
+        }
+        Value::Array(_) | Value::Function(_) | Value::Map(_) | Value::Set(_) | Value::String(_) => {
+            fast_get_named_non_object(realm, object, site)
+        }
+        _ => None,
+    }
+}
+
+#[inline(never)]
+fn fast_get_named_non_object(realm: &Realm, object: &Value, site: &NamedGetSite) -> Option<Value> {
+    match object {
         Value::Array(_) | Value::Function(_) | Value::Map(_) | Value::Set(_) => {
             site.cache.get_value(object, None)
         }
         Value::String(_) if site.is_non_index => {
-            let proto = realm.string_prototype()?;
-            site.cache.get(&proto)
+            let proto = realm.string_prototype_ref()?;
+            site.cache.get(proto)
         }
         _ => None,
     }
@@ -659,10 +749,30 @@ fn eval_number_compare(l: f64, r: f64, op: qjs_ast::BinaryOp) -> Option<bool> {
     })
 }
 
-#[cfg(all(test, debug_assertions))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn symbol_primitive_does_not_hit_null_prototype_missing_property_ic() {
+        assert_eq!(
+            crate::eval(
+                "const f = x => x.toString;\
+                 const g = (o) => { const y = o; return y.valueOf; };\
+                 function readThis() { 'use strict'; return this.toString; }\
+                 const a = f(Object.create(null)) === undefined;\
+                 const b = f(Symbol('s')) === Symbol.prototype.toString;\
+                 const c = g(Object.create(null)) === undefined;\
+                 const d = g(Symbol('t')) === Symbol.prototype.valueOf;\
+                 const e = readThis.call(Object.create(null)) === undefined;\
+                 const h = readThis.call(Symbol('u')) === Symbol.prototype.toString;\
+                 a && b && c && d && e && h;"
+            ),
+            Ok(Value::Boolean(true))
+        );
+    }
+
+    #[cfg(debug_assertions)]
     #[test]
     #[should_panic(expected = "missing binding checkpoint")]
     fn dispatch_verifier_rejects_a_scope_transfer_without_a_checkpoint() {
@@ -680,7 +790,8 @@ mod tests {
             })
             .map(|(pc, _)| pc)
             .expect("nested binding scope");
-        vm.current.binding_scope = Some(crate::binding::ScopeId(0));
+        vm.current
+            .set_binding_scope(Some(crate::binding::ScopeId(0)));
         vm.verify_dispatch_interval::<true>(
             vm.current.authoritative_slots,
             pc,

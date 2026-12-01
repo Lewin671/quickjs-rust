@@ -54,7 +54,9 @@ impl ActivationContext {
     }
 
     pub(crate) fn lexical_new_target(&self) -> Option<Value> {
-        self.call.owner().and_then(|owner| owner.new_target.clone())
+        self.call
+            .owner()
+            .and_then(|owner| owner.new_target().cloned())
     }
 
     pub(crate) fn home_object(&self) -> Option<Value> {
@@ -149,12 +151,12 @@ impl ActivationContext {
 
     pub(crate) fn set_module_live_bindings(&mut self, bindings: DynamicBindings) {
         self.mode = crate::context::ExecutionMode::Module;
-        self.scopes.module_root = true;
+        self.scopes_mut().module_root = true;
         Rc::make_mut(&mut self.creation).module_mut().live = Some(bindings);
     }
 
     pub(crate) fn has_module_live_bindings(&self) -> bool {
-        self.scopes.module_root
+        self.scopes.as_ref().is_some_and(|s| s.module_root)
             && self
                 .creation
                 .module
@@ -171,10 +173,6 @@ impl ActivationContext {
 
     pub(crate) fn realm(&self) -> &Realm {
         &self.creation.realm
-    }
-
-    pub(crate) fn realm_rc(&self) -> Realm {
-        Rc::clone(&self.creation.realm)
     }
 
     pub(crate) fn declare_global_lexical(
@@ -214,48 +212,63 @@ impl ActivationContext {
     }
 
     pub(crate) fn select_global_bindings(&mut self, global: bool) {
-        self.scopes.global = global.then_some(super::activation::GlobalCodeMode::Eval);
-        self.scopes.entry = None;
+        if global {
+            let scopes = self.scopes_mut();
+            scopes.global = Some(super::activation::GlobalCodeMode::Eval);
+            scopes.entry = None;
+        } else if let Some(scopes) = self.scopes.as_mut() {
+            scopes.global = None;
+            scopes.entry = None;
+        }
     }
 
     pub(crate) fn select_script_bindings(&mut self) {
-        self.select_global_bindings(true);
-        self.scopes.global = Some(super::activation::GlobalCodeMode::Script);
+        let scopes = self.scopes_mut();
+        scopes.global = Some(super::activation::GlobalCodeMode::Script);
+        scopes.entry = None;
     }
 
     pub(crate) fn global_function_configurable(&self) -> bool {
-        self.scopes.global != Some(super::activation::GlobalCodeMode::Script)
+        self.scopes.as_ref().and_then(|s| s.global)
+            != Some(super::activation::GlobalCodeMode::Script)
     }
 
     pub(crate) fn selected_global_this(&self) -> Option<Value> {
         self.realm().global_this()
     }
 
+    #[inline(always)]
     pub(crate) fn has_global_binding_root(&self) -> bool {
-        self.scopes.global.is_some()
+        self.scopes.as_ref().is_some_and(|s| s.global.is_some())
     }
 
     pub(crate) fn entry_scope(&self) -> Option<&Rc<crate::binding::ScopeLease>> {
-        self.scopes.entry.as_ref()
+        self.scopes.as_ref()?.entry.as_ref()
     }
 
     pub(crate) fn set_eval_scope(&mut self, cursor: crate::binding::ScopeCursor, global: bool) {
         self.mode = crate::context::ExecutionMode::Eval;
-        self.scopes.module_root = false;
         if let Some(holder) = &cursor.variable.own_vars {
             self.adopt_variable_identity(holder.identity);
         }
-        self.scopes.entry = Some(cursor.head.clone());
-        self.scopes.cursor = Some(cursor);
-        self.scopes.global = global.then_some(super::activation::GlobalCodeMode::Eval);
+        let scopes = self.scopes_mut();
+        scopes.module_root = false;
+        scopes.entry = Some(cursor.head.clone());
+        scopes.cursor = Some(cursor);
+        scopes.global = global.then_some(super::activation::GlobalCodeMode::Eval);
     }
 
+    #[inline(always)]
     pub(crate) fn scope_cursor(&self) -> Option<&crate::binding::ScopeCursor> {
-        self.scopes.cursor.as_ref()
+        self.scopes.as_ref()?.cursor.as_ref()
     }
 
     pub(crate) fn set_scope_cursor(&mut self, cursor: Option<crate::binding::ScopeCursor>) {
-        self.scopes.cursor = cursor;
+        if let Some(cursor) = cursor {
+            self.scopes_mut().cursor = Some(cursor);
+        } else if let Some(scopes) = self.scopes.as_mut() {
+            scopes.cursor = None;
+        }
     }
 
     pub(crate) fn get(&self, name: &str) -> Option<Value> {
@@ -331,7 +344,7 @@ impl ActivationContext {
     }
 
     pub(crate) fn indexed_bindings_only(&self) -> bool {
-        self.scopes.cursor.is_none()
+        self.scope_cursor().is_none()
             && self.creation.imports().is_empty()
             && !self.has_module_live_bindings()
     }

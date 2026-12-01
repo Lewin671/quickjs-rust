@@ -109,6 +109,8 @@ impl<'a, 's, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, 's, F> {
                     if let Some(caller) = self.callers.pop() {
                         stack_policy.pop_js_frame();
                         if let FrameContinuation::PushResult { dst } = caller.continuation {
+                            let regs = std::mem::take(&mut self.current.regs);
+                            self.local_regs.recycle(regs);
                             self.current = caller.frame;
                             self.write_reg(dst, value);
                             continue;

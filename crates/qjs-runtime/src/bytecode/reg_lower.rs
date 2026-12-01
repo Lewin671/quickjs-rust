@@ -532,6 +532,12 @@ pub(super) fn verify_and_lower(
     }
 
     // Decide verified multi-op peepholes before computing final PC map.
+    let can_fast_local = |slot: usize| -> bool {
+        slot < 128
+            && locals
+                .get(slot)
+                .is_some_and(|l| !l.is_received_upvalue() && !l.sloppy_global_fallback)
+    };
     let mut peephole = vec![FusedPeephole::None; len];
     let mut skip_op = vec![false; len];
     let mut fused_this_gets: Vec<Option<NamedGetSite>> = Vec::new();
@@ -549,7 +555,7 @@ pub(super) fn verify_and_lower(
             && let (Op::LoadLocal(lhs), Op::ToNumeric, Op::Update(uop), Op::AssignLocal(dst_slot)) =
                 (&code[pc], &code[pc + 1], &code[pc + 2], &code[pc + 3])
             && lhs == dst_slot
-            && *lhs < 128
+            && can_fast_local(*lhs)
         {
             peephole[pc] = FusedPeephole::UpdateLocal {
                 slot: *lhs as u16,
@@ -580,8 +586,8 @@ pub(super) fn verify_and_lower(
                 &code[pc + 3],
                 &code[pc + 4],
             )
-            && *lhs < 128
-            && *rhs < 128
+            && can_fast_local(*lhs)
+            && can_fast_local(*rhs)
             && is_fusable_compare(*binop)
         {
             peephole[pc] = FusedPeephole::CompareLocalsJumpFalse {
@@ -616,7 +622,7 @@ pub(super) fn verify_and_lower(
                 &code[pc + 3],
                 &code[pc + 4],
             )
-            && *lhs < 128
+            && can_fast_local(*lhs)
             && *c_idx <= u16::MAX as usize
             && is_fusable_compare(*binop)
         {
@@ -639,13 +645,13 @@ pub(super) fn verify_and_lower(
             && !pinned[pc + 2]
             && let (Op::LoadLocal(lhs), Op::LoadLocal(rhs), Op::Binary(binop)) =
                 (&code[pc], &code[pc + 1], &code[pc + 2])
-            && *lhs < 128
-            && *rhs < 128
+            && can_fast_local(*lhs)
+            && can_fast_local(*rhs)
         {
             if pc + 3 < len
                 && !pinned[pc + 3]
                 && let Op::AssignLocal(dst_slot) = &code[pc + 3]
-                && *dst_slot < 128
+                && can_fast_local(*dst_slot)
             {
                 peephole[pc] = FusedPeephole::BinaryLocals {
                     dst: *dst_slot as u16,
@@ -678,13 +684,13 @@ pub(super) fn verify_and_lower(
             && !pinned[pc + 2]
             && let (Op::LoadLocal(lhs), Op::LoadConst(c_idx), Op::Binary(binop)) =
                 (&code[pc], &code[pc + 1], &code[pc + 2])
-            && *lhs < 128
+            && can_fast_local(*lhs)
             && *c_idx <= u16::MAX as usize
         {
             if pc + 3 < len
                 && !pinned[pc + 3]
                 && let Op::AssignLocal(dst_slot) = &code[pc + 3]
-                && *dst_slot < 128
+                && can_fast_local(*dst_slot)
             {
                 peephole[pc] = FusedPeephole::BinaryLocalConst {
                     dst: *dst_slot as u16,
@@ -713,7 +719,7 @@ pub(super) fn verify_and_lower(
         }
         if pc + 1 < len && !has_reference_event[pc] && !pinned[pc + 1] {
             match (&code[pc], &code[pc + 1]) {
-                (Op::LoadConst(c_idx), Op::StoreLocal(slot)) if *slot < 128 => {
+                (Op::LoadConst(c_idx), Op::StoreLocal(slot)) if can_fast_local(*slot) => {
                     peephole[pc] = FusedPeephole::StoreConstLocal {
                         slot: *slot as u16,
                         const_idx: *c_idx as u32,
@@ -723,7 +729,7 @@ pub(super) fn verify_and_lower(
                     pc += 2;
                     continue;
                 }
-                (Op::LoadConst(c_idx), Op::AssignLocal(slot)) if *slot < 128 => {
+                (Op::LoadConst(c_idx), Op::AssignLocal(slot)) if can_fast_local(*slot) => {
                     peephole[pc] = FusedPeephole::StoreConstLocal {
                         slot: *slot as u16,
                         const_idx: *c_idx as u32,

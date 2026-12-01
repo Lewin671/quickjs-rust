@@ -419,7 +419,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             }
             RegOp::ImportCall => self.import_call(inst.a, inst.a, inst.b, inst.flags != 0)?,
             RegOp::ImportMeta => {
-                let Some(host) = self.current.module_host.as_ref() else {
+                let Some(host) = self.current.env.module_host() else {
                     return Err(RuntimeError {
                         thrown: None,
                         message: "SyntaxError: 'import.meta' is only valid in a module".to_owned(),

@@ -381,7 +381,7 @@ fn nested_arrow_new_target_demand_retains_the_original_owner() {
         panic!("outer arrow");
     };
     let owner = function.lexical_call().expect("nested new.target owner");
-    assert!(matches!(owner.new_target, Some(Value::Function(_))));
+    assert!(matches!(owner.new_target(), Some(Value::Function(_))));
 }
 
 #[test]

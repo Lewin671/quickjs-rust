@@ -167,7 +167,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         {
             return false;
         }
-        let realm_matches = self.realm.get_value(name).is_some_and(|value| {
+        let realm_matches = self.realm().get_value(name).is_some_and(|value| {
             matches!(value, Value::String(current) if crate::JsString::ptr_eq(&current, expected))
         });
         if !realm_matches {
@@ -314,7 +314,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             return self.append_string_literal_global_via_store(name, suffix, is_strict);
         }
         {
-            let cell = self.realm.cell(name);
+            let cell = self.realm().cell(name);
             let lexical = cell
                 .as_ref()
                 .is_some_and(|cell| cell.metadata().kind == crate::binding::BindingKind::Lexical);

@@ -43,21 +43,18 @@ pub(crate) struct ScopeRoots {
     pub(crate) cursor: Option<ScopeCursor>,
     pub(crate) entry: Option<Rc<ScopeLease>>,
     pub(crate) global: Option<GlobalCodeMode>,
+    pub(crate) saved_references: Option<SavedReferences>,
 }
 
 pub(crate) struct ActivationContext {
     pub(crate) creation: Rc<CreationContext>,
     pub(crate) call: LexicalCallContext,
-    pub(crate) scopes: ScopeRoots,
+    pub(crate) scopes: Option<Box<ScopeRoots>>,
     /// Zero until first demanded (`variable_identity`); realms mint from one.
     variable_activation: Cell<u64>,
-    variable_boundary: ScopeId,
+    variable_boundary_raw: u32,
     pub(crate) mode: ExecutionMode,
     pub(crate) strict: bool,
-    /// References a tier without a VM frame selected before an RHS, by plan
-    /// lifetime (`reference_admission`). Normally `None`; an interpreter
-    /// continuation of the activation adopts them.
-    pub(crate) saved_references: Option<Box<SavedReferences>>,
 }
 pub(crate) type SavedReferences = Vec<(usize, crate::binding::ResolvedReference)>;
 
@@ -66,12 +63,11 @@ impl ActivationContext {
         Self {
             creation,
             call: LexicalCallContext::default(),
-            scopes: ScopeRoots::default(),
+            scopes: None,
             variable_activation: Cell::new(0),
-            variable_boundary: ScopeId(0),
+            variable_boundary_raw: 0,
             mode,
             strict: false,
-            saved_references: None,
         }
     }
 
@@ -96,13 +92,24 @@ impl ActivationContext {
         Self {
             creation,
             call,
-            scopes: ScopeRoots::default(),
+            scopes: None,
             variable_activation: Cell::new(0),
-            variable_boundary: ScopeId(0),
+            variable_boundary_raw: 0,
             mode,
             strict,
-            saved_references: None,
         }
+    }
+
+    #[inline]
+    pub(crate) fn scopes_mut(&mut self) -> &mut ScopeRoots {
+        self.scopes.get_or_insert_with(Box::default)
+    }
+
+    #[inline]
+    pub(crate) fn has_saved_references(&self) -> bool {
+        self.scopes
+            .as_ref()
+            .is_some_and(|s| s.saved_references.as_ref().is_some_and(|r| !r.is_empty()))
     }
 
     /// This activation's variable identity, minted on first demand so an
@@ -115,31 +122,34 @@ impl ActivationContext {
         }
         VariableEnvIdentity {
             activation,
-            boundary: self.variable_boundary,
+            boundary: ScopeId(self.variable_boundary_raw as usize),
         }
     }
 
     pub(crate) fn select_variable_boundary(&mut self, scope: ScopeId) {
-        self.variable_boundary = scope;
+        self.variable_boundary_raw = scope.0 as u32;
     }
 
     pub(crate) fn adopt_variable_identity(&mut self, identity: VariableEnvIdentity) {
         self.variable_activation.set(identity.activation);
-        self.variable_boundary = identity.boundary;
+        self.variable_boundary_raw = identity.boundary.0 as u32;
     }
 
     pub(crate) fn retain_continuation(&mut self) -> Self {
         // A view shares this activation's identity, so mint it first.
         let identity = self.variable_identity();
+        let mut scopes = self.scopes.clone();
+        if let Some(s) = scopes.as_mut() {
+            s.saved_references = None;
+        }
         Self {
             creation: self.creation.clone(),
             call: self.call.shared_view(),
-            scopes: self.scopes.clone(),
+            scopes,
             variable_activation: Cell::new(identity.activation),
-            variable_boundary: identity.boundary,
+            variable_boundary_raw: identity.boundary.0 as u32,
             mode: self.mode,
             strict: self.strict,
-            saved_references: None,
         }
     }
 }
@@ -158,8 +168,8 @@ mod tests {
         let first = ActivationContext::new(root.creation.clone(), ExecutionMode::Function);
         let second = ActivationContext::new(root.creation.clone(), ExecutionMode::Function);
         assert_ne!(first.variable_identity(), second.variable_identity());
-        assert!(first.scopes.cursor.is_none());
-        assert!(second.scopes.cursor.is_none());
+        assert!(first.scope_cursor().is_none());
+        assert!(second.scope_cursor().is_none());
         let other_realm = new_realm_sharing_atoms(HashMap::new(), atoms);
         let other =
             ActivationContext::new(CreationContext::root(other_realm), ExecutionMode::Function);

@@ -142,19 +142,32 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
     /// Rebinding the mutable `Array` or `Object` global does not change these
     /// stable realm intrinsics.
     pub(super) fn array_prototype_chain_has_index_hazard(&mut self) -> Option<bool> {
-        if self.array_prototype_cache.is_none() {
-            self.array_prototype_cache = array_prototype(&self.context());
+        if let (Some(array_prototype), Some(object_prototype)) = (
+            self.env.realm().array_prototype_ref(),
+            self.env.realm().object_prototype_ref(),
+        ) {
+            if matches!(
+                array_prototype.prototype_slot(),
+                Some(crate::Prototype::Object(ref prototype))
+                    if prototype.ptr_eq(object_prototype)
+            ) && object_prototype.prototype_slot().is_none()
+            {
+                return Some(
+                    array_prototype.has_own_index_property()
+                        || object_prototype.has_own_index_property(),
+                );
+            }
+            return Some(prototype_chain_has_index_hazard(Some(
+                crate::Prototype::Object(array_prototype.clone()),
+            )));
         }
-        if self.object_prototype_cache.is_none() {
-            self.object_prototype_cache = crate::object_prototype(&self.context());
-        }
-        let array_prototype = self.array_prototype_cache.as_ref()?;
-        let object_prototype = self.object_prototype_cache.as_ref()?;
 
+        let array_prototype = array_prototype(&self.context())?;
+        let object_prototype = crate::object_prototype(&self.context())?;
         if matches!(
             array_prototype.prototype_slot(),
             Some(crate::Prototype::Object(ref prototype))
-                if prototype.ptr_eq(object_prototype)
+                if prototype.ptr_eq(&object_prototype)
         ) && object_prototype.prototype_slot().is_none()
         {
             return Some(
@@ -164,7 +177,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         }
 
         Some(prototype_chain_has_index_hazard(Some(
-            crate::Prototype::Object(array_prototype.clone()),
+            crate::Prototype::Object(array_prototype),
         )))
     }
 
@@ -172,22 +185,21 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
     /// the implicit literal-array slot or the explicit slot installed by the
     /// intrinsic `new Array(...)` constructor.
     pub(super) fn array_uses_realm_prototype(&mut self, array: &crate::ArrayRef) -> bool {
-        if self.array_prototype_cache.is_none() {
-            self.array_prototype_cache = array_prototype(&self.context());
+        if let Some(prototype) = self.env.realm().array_prototype_ref() {
+            return array.uses_prototype_object(prototype);
         }
-        self.array_prototype_cache
-            .as_ref()
-            .is_some_and(|prototype| array.uses_prototype_object(prototype))
+        array_prototype(&self.context())
+            .is_some_and(|prototype| array.uses_prototype_object(&prototype))
     }
 
-    /// Returns the realm's intrinsic Object.prototype while keeping literal
-    /// allocation on the existing per-VM cached path. The stable realm slot is
-    /// resolved once and never invalidated by mutable global rebinding.
+    /// Returns the realm's intrinsic Object.prototype in O(1) from the realm's
+    /// OnceCell, falling back to context resolution only in bare unit-test realms.
     pub(super) fn cached_object_prototype(&mut self) -> Option<ObjectRef> {
-        if self.object_prototype_cache.is_none() {
-            self.object_prototype_cache = crate::object_prototype(&self.context());
-        }
-        self.object_prototype_cache.clone()
+        self.env
+            .realm()
+            .object_prototype_ref()
+            .cloned()
+            .or_else(|| crate::object_prototype(&self.context()))
     }
 
     pub(super) fn symbol_primitive_set_fails(
@@ -407,8 +419,8 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                 // rebuild a crate::context::ActivationContext and rediscover the mutable String binding
                 // on every iteration. Accessors, Proxies, and exotic links
                 // decline before observable work and replay the generic path.
-                if let Some(prototype) = self.realm.string_prototype() {
-                    return match ordinary_chain_data_value(&prototype, key) {
+                if let Some(prototype) = self.realm().string_prototype_ref() {
+                    return match ordinary_chain_data_value(prototype, key) {
                         Ok(DirectPropertyRead::Data(value)) => Some(value),
                         Ok(DirectPropertyRead::Missing) => Some(Value::Undefined),
                         Err(ProxyInChain) | Ok(DirectPropertyRead::NeedsSlowPath) => None,
@@ -510,9 +522,9 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                     .as_ascii()
                     .and_then(crate::string::canonical_string_index)
                     .is_none()
-                && let Some(proto) = self.realm.string_prototype()
-                && cache.record_existing_data(&proto, key)
-                && let Some(value) = cache.get(&proto)
+                && let Some(proto) = self.realm().string_prototype_ref()
+                && cache.record_existing_data(proto, key)
+                && let Some(value) = cache.get(proto)
             {
                 return Some(value);
             }

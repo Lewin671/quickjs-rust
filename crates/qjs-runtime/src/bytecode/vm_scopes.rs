@@ -27,7 +27,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         let Some(next) = self.bytecode.binding_plan.pc_scopes.get(pc).copied() else {
             return;
         };
-        let Some(previous) = self.binding_scope else {
+        let Some(previous) = self.binding_scope() else {
             return;
         };
         if previous == next {
@@ -71,7 +71,9 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                             self.authoritative_slots |= 1_u128 << slot;
                         }
                     }
-                    if let Some(instances) = self.scope_instances.borrow_mut().as_mut() {
+                    if let Some(ext) = self.ext.as_ref()
+                        && let Some(instances) = ext.scope_instances.borrow_mut().as_mut()
+                    {
                         if let Some(lease) = instances.leases.get_mut(id.0) {
                             *lease = None;
                         }
@@ -120,7 +122,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             }
         }
         self.recompute_fast_local_masks();
-        self.binding_scope = Some(next);
+        self.set_binding_scope(Some(next));
         self.slow_flags |= super::vm::SLOW_SCOPES;
         if self.authoritative_slots != authority_before {
             self.slow_flags |= super::vm::SLOW_AUTHORITY;
@@ -331,7 +333,8 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             }
             scope = descriptor.parent;
         }
-        let mut storage = self.scope_instances.borrow_mut();
+        let _ = self.ext_mut();
+        let mut storage = self.ext.as_ref().expect("ext").scope_instances.borrow_mut();
         let instances = storage.get_or_insert_with(|| {
             Box::new(ScopeInstances {
                 activation: self.env.variable_identity().activation,

@@ -177,6 +177,7 @@ impl ReferencePlan {
             debug_assert!(site.checked && self.simple_context(&env.activation));
             let reference = crate::binding::GlobalReference::select(&site.name, site.strict, env)?;
             env.activation
+                .scopes_mut()
                 .saved_references
                 .get_or_insert_with(Default::default)
                 .push((
@@ -193,14 +194,15 @@ impl ReferencePlan {
             return;
         }
         crate::diagnostics::count!(reference_cleanup_boundaries);
-        let saved = &mut env.activation.saved_references;
-        if let Some(entries) = saved {
+        if let Some(scopes) = env.activation.scopes.as_mut()
+            && let Some(entries) = &mut scopes.saved_references
+        {
             entries.retain(|(index, _)| {
                 let life = &self.lifetimes[*index];
                 pc >= life.start && pc < life.end
             });
             if entries.is_empty() {
-                *saved = None;
+                scopes.saved_references = None;
             }
         }
     }

@@ -281,7 +281,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
     #[inline(always)]
     fn can_populate_global_cache(&self) -> bool {
         !self.direct_eval_with_stack
-            && self.binding_scope.is_none()
+            && !self.has_binding_scope()
             && self.active_reference_count == 0
             && self.env.scope_cursor().is_none()
             && !self.env.has_module_imports()
@@ -312,7 +312,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             if self.can_populate_global_cache()
                 && (self.env.has_global_binding_root() || !cache.has_global_hoist_slot)
             {
-                cache.populate_load(&self.realm, name);
+                cache.populate_load(self.realm(), name);
             }
             self.write_reg(dst, value);
         }
@@ -333,7 +333,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             self.store_global_strict(name, value)
         };
         if self.handle_runtime_result(result)?.is_some() && self.can_populate_global_cache() {
-            cache.populate_store(&self.realm, name);
+            cache.populate_store(self.realm(), name);
         }
         Ok(())
     }
@@ -353,7 +353,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             self.store_global_sloppy_at_slot(slot, name, value)
         };
         if self.handle_runtime_result(result)?.is_some() && self.can_populate_global_cache() {
-            cache.populate_store(&self.realm, name);
+            cache.populate_store(self.realm(), name);
         }
         Ok(())
     }
@@ -373,7 +373,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             && !self.is_local_initialized(slot)
             && self.can_populate_global_cache()
         {
-            cache.populate_store(&self.realm, name);
+            cache.populate_store(self.realm(), name);
         }
         Ok(())
     }
@@ -387,7 +387,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         site: &NamedGetSite,
     ) -> Result<(), RuntimeError> {
         let result = code
-            .linked_property_name(self.current.realm.atoms(), site.name)
+            .linked_property_name(self.current.realm().atoms(), site.name)
             .and_then(|atom| {
                 debug_assert_eq!(atom.js_string(), &site.js_key);
                 self.get_named_prop(dst, obj_reg, &atom, &site.cache)
@@ -409,14 +409,14 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         };
         if matches!(&object, Value::String(_))
             && site.is_non_index
-            && let Some(proto) = self.realm.string_prototype()
-            && let Some(value) = site.cache.get(&proto)
+            && let Some(proto) = self.realm().string_prototype_ref()
+            && let Some(value) = site.cache.get(proto)
         {
             self.write_reg(dst, value);
             return Ok(());
         }
         let result = code
-            .linked_property_name(self.current.realm.atoms(), site.name)
+            .linked_property_name(self.current.realm().atoms(), site.name)
             .and_then(|atom| {
                 let _ = &site.js_key;
                 self.get_named_prop_of_value(dst, object, &atom, &site.cache)
@@ -494,7 +494,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         let value = self.take_reg(val_reg);
         let object = self.take_reg(obj_reg);
         let result = code
-            .linked_property_name(self.current.realm.atoms(), name)
+            .linked_property_name(self.current.realm().atoms(), name)
             .and_then(|atom| self.set_named_prop(object, value, key_str, &atom, cache, is_strict));
         if let Some(written) = self.handle_runtime_result(result)? {
             self.write_reg(dst, written);

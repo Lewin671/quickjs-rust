@@ -40,8 +40,8 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                 Some(r) => &head[r as usize],
                 None => &Value::Undefined,
             };
-            let Some(result) = eval_fast_native_in_place(native, &frame.realm, this_val, args)
-            else {
+            let realm = frame.env.realm();
+            let Some(result) = eval_fast_native_in_place(native, realm, this_val, args) else {
                 return false;
             };
             if let Some(r) = this_reg {

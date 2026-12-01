@@ -334,12 +334,27 @@ impl RealmState {
         self.object_prototype.get().cloned()
     }
 
+    #[inline(always)]
+    pub(crate) fn object_prototype_ref(&self) -> Option<&ObjectRef> {
+        self.object_prototype.get()
+    }
+
     pub(crate) fn array_prototype(&self) -> Option<ObjectRef> {
         self.array_prototype.get().cloned()
     }
 
+    #[inline(always)]
+    pub(crate) fn array_prototype_ref(&self) -> Option<&ObjectRef> {
+        self.array_prototype.get()
+    }
+
     pub(crate) fn string_prototype(&self) -> Option<ObjectRef> {
         self.string_prototype.get().cloned()
+    }
+
+    #[inline(always)]
+    pub(crate) fn string_prototype_ref(&self) -> Option<&ObjectRef> {
+        self.string_prototype.get()
     }
 
     pub(crate) fn get_value(&self, name: &str) -> Option<Value> {

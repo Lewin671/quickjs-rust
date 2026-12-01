@@ -14,8 +14,74 @@ pub(super) const MAX_RECORDS: usize = 64;
 pub(super) const MAX_BYTES: usize = 256 * 1024;
 pub(super) const MAX_RECORD_BYTES: usize = 16 * 1024;
 const MAX_VECTORS: usize = 48;
+const MAX_LOCAL_VECTORS: usize = 16;
 const MAX_COLD: usize = 8;
 const MAX_CAPACITY: usize = 256;
+
+pub(super) struct LocalRegPool {
+    buffers: Vec<Vec<Value>>,
+    pool: std::rc::Rc<GeneralPool>,
+}
+
+impl LocalRegPool {
+    #[inline]
+    pub(super) fn new(pool: std::rc::Rc<GeneralPool>) -> Self {
+        Self {
+            buffers: Vec::new(),
+            pool,
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn pool_rc(&self) -> std::rc::Rc<GeneralPool> {
+        std::rc::Rc::clone(&self.pool)
+    }
+
+    #[inline(always)]
+    pub(super) fn take(&mut self, len: usize) -> Vec<Value> {
+        if !self.pool.is_poisoning()
+            && let Some(mut values) = self.buffers.pop()
+        {
+            crate::diagnostics::count!(local_slot_pool_requests);
+            if values.len() != len {
+                if values.capacity() < len {
+                    crate::diagnostics::count!(local_slot_allocations);
+                }
+                values.resize(len, Value::Undefined);
+            }
+            return values;
+        }
+        self.pool.take_registers(len)
+    }
+
+    #[inline(always)]
+    pub(super) fn recycle(&mut self, mut values: Vec<Value>) {
+        let cap = values.capacity();
+        if cap == 0 || cap > MAX_CAPACITY {
+            return;
+        }
+        if self.pool.is_poisoning() {
+            self.pool.put_registers(values);
+            return;
+        }
+        for slot in &mut values {
+            store_slot(slot, Value::Undefined);
+        }
+        if self.buffers.len() < MAX_LOCAL_VECTORS {
+            self.buffers.push(values);
+        } else {
+            self.pool.put_registers_cleared(values);
+        }
+    }
+}
+
+impl Drop for LocalRegPool {
+    fn drop(&mut self) {
+        for values in self.buffers.drain(..) {
+            self.pool.put_registers_cleared(values);
+        }
+    }
+}
 
 struct FreeRegisters {
     values: Vec<Value>,
@@ -54,6 +120,10 @@ impl GeneralPool {
     #[cfg(debug_assertions)]
     pub(super) fn set_poison(&self, poison: bool) {
         self.poison.set(poison);
+    }
+    #[inline(always)]
+    pub(super) fn is_poisoning(&self) -> bool {
+        cfg!(debug_assertions) && self.poison.get()
     }
     pub(super) fn reserve(&self, bytes: usize) -> bool {
         let total = self.bytes.get().saturating_add(bytes);
@@ -136,6 +206,22 @@ impl GeneralPool {
             });
         }
     }
+    fn put_registers_cleared(&self, values: Vec<Value>) {
+        if values.capacity() == 0 || values.capacity() > MAX_CAPACITY {
+            return;
+        }
+        if self.is_poisoning() {
+            self.put_registers(values);
+            return;
+        }
+        let mut bin = self.registers.borrow_mut();
+        if bin.len() < MAX_VECTORS && self.reserve(values.capacity() * size_of::<Value>()) {
+            bin.push(FreeRegisters {
+                values,
+                poisoned: false,
+            });
+        }
+    }
     pub(super) fn take_cold(&self) -> Box<ColdFrame> {
         crate::diagnostics::count!(cold_frame_pool_requests);
         let storage = self.cold.borrow_mut().pop();
@@ -174,12 +260,22 @@ impl GeneralPool {
     }
 }
 
-impl Drop for FrameState<'_> {
+impl FrameState<'_> {
+    #[cold]
     #[inline(never)]
-    fn drop(&mut self) {
+    fn drop_slow(&mut self) {
         self.pool.put_registers(std::mem::take(&mut self.regs));
         if let Some(cold) = self.cold.take() {
             self.pool.put_cold(cold);
+        }
+    }
+}
+
+impl Drop for FrameState<'_> {
+    #[inline]
+    fn drop(&mut self) {
+        if self.regs.capacity() != 0 || self.cold.is_some() {
+            self.drop_slow();
         }
     }
 }

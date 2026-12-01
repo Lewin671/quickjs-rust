@@ -72,8 +72,6 @@ impl super::vm::FrameState<'_> {
             .and_then(Option::as_ref)
             .or_else(|| {
                 let owner = self.direct_readonly_upvalue_owner.as_ref()?;
-                let slot_bit = (slot < u128::BITS as usize).then(|| 1_u128 << slot)?;
-                (self.direct_readonly_upvalue_slots & slot_bit != 0).then_some(())?;
                 let index = self.bytecode.direct_readonly_received_upvalue_index(slot)?;
                 owner.upvalues.get(index)
             })

@@ -108,7 +108,16 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         arg_start: u16,
         argc: usize,
     ) -> Result<Option<Option<FrameExit>>, RuntimeError> {
-        let (ro_slots, realm_binding_slots) = {
+        enum DirectUpvaluePlan {
+            None,
+            Readonly {
+                ro_slots: u128,
+                realm_binding_slots: u128,
+            },
+            Mutable,
+        }
+
+        let plan = {
             let Value::Function(func) = self.peek_reg(callee_reg) else {
                 return Ok(None);
             };
@@ -124,17 +133,25 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             let Some(bytecode) = &func.bytecode else {
                 return Ok(None);
             };
-            if bytecode.direct_leaf_template().is_none()
-                || !func.creation_context().imports().is_empty()
-            {
+            let Some(tpl) = bytecode.direct_leaf_template() else {
+                return Ok(None);
+            };
+            if !func.creation_context().imports().is_empty() {
                 return Ok(None);
             }
             if !bytecode.has_direct_local_upvalue_routes() {
-                (0_u128, 0_u128)
+                DirectUpvaluePlan::None
             } else if let Some(ro_slots) = bytecode.direct_readonly_received_upvalue_slots()
-                && func.upvalues.len() == bytecode.received_upvalue_slots().len()
+                && func.upvalues.len() == tpl.received_upvalues.len()
             {
-                (ro_slots, func.realm_upvalue_slots & ro_slots)
+                DirectUpvaluePlan::Readonly {
+                    ro_slots,
+                    realm_binding_slots: func.realm_upvalue_slots & ro_slots,
+                }
+            } else if !tpl.has_sloppy_global_fallback
+                && func.upvalues.len() == tpl.received_upvalues.len()
+            {
+                DirectUpvaluePlan::Mutable
             } else {
                 return Ok(None);
             }
@@ -177,10 +194,12 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             None => Value::Undefined,
         };
 
-        let pool = self.runtime.frame_stacks.general();
         #[cfg(debug_assertions)]
-        pool.set_poison(self.runtime.binding_debug.poisoning());
-        let mut callee_regs = pool.take_registers(usize::from(tpl.num_registers));
+        self.current
+            .pool
+            .set_poison(self.runtime.binding_debug.poisoning());
+        let mut callee_regs = self.local_regs.take(usize::from(tpl.num_registers));
+        let pool = self.local_regs.pool_rc();
 
         let param_slots = &tpl.param_slots;
         let copy_count = argc.min(param_slots.len());
@@ -202,53 +221,75 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             this_value,
             self.runtime,
         );
-        let realm = env.realm_rc();
-        let module_host = env.module_host();
-        let realm_binding_generation = realm.binding_cells().generation();
+        let realm_binding_generation = env.realm().binding_cells().generation();
         let reference_hooks =
             !tpl.can_skip_references && !bytecode_rc.binding_plan.references.can_skip(&env);
-        let local_init_mask = tpl.hoisted_mask | tpl.all_param_mask;
+        let (
+            local_upvalues,
+            ro_slots,
+            realm_binding_slots,
+            initialized_mutable_slots,
+            direct_readonly_upvalue_owner,
+        ) = match plan {
+            DirectUpvaluePlan::None => (Box::default(), 0, 0, 0, None),
+            DirectUpvaluePlan::Readonly {
+                ro_slots,
+                realm_binding_slots,
+            } => (Box::default(), ro_slots, realm_binding_slots, 0, Some(func)),
+            DirectUpvaluePlan::Mutable => {
+                let mut local_upvalues =
+                    vec![None; usize::from(bytecode_rc.reg_code.num_locals)].into_boxed_slice();
+                for &(slot, idx) in &tpl.received_upvalues {
+                    local_upvalues[slot as usize] = Some(func.upvalues[idx as usize].clone());
+                }
+                let realm_binding_slots = func.realm_upvalue_slots & tpl.received_upvalue_mask;
+                let initialized_mutable_slots =
+                    bytecode_rc.link_frame_write_capabilities(&local_upvalues);
+                #[cfg(feature = "perf-counters")]
+                crate::diagnostics::update(|c| {
+                    c.initialized_mutable_frame_routes +=
+                        u64::from(initialized_mutable_slots.count_ones())
+                });
+                (
+                    local_upvalues,
+                    0,
+                    realm_binding_slots,
+                    initialized_mutable_slots,
+                    None,
+                )
+            }
+        };
+        let local_init_mask = (tpl.hoisted_mask | tpl.all_param_mask) & !tpl.received_upvalue_mask;
         debug_assert_eq!(local_init_mask & ro_slots, 0);
         let authoritative_slots = tpl.base_authoritative_slots & !ro_slots;
         let fast_store_locals = authoritative_slots & tpl.mutable_mask;
         let fast_read_locals = authoritative_slots & local_init_mask;
         let fast_assign_locals = fast_store_locals & local_init_mask;
-        let indexed_cell_slots = tpl.indexed_cell_slots;
-        let direct_readonly_upvalue_owner = (ro_slots != 0).then_some(func);
 
         let mut callee_frame = super::vm::FrameState {
             slow_flags: 0,
             reference_hooks,
+            stop_at_prologue: false,
+            direct_eval_with_stack: false,
             active_reference_count: 0,
-            binding_scope: None,
-            scope_instances: Default::default(),
-            bytecode: FrameBytecode::Shared(bytecode_rc),
+            binding_scope_raw: super::vm::NO_BINDING_SCOPE,
             ip: 0,
+            bytecode: FrameBytecode::Shared(bytecode_rc),
             pool,
             regs: callee_regs,
             local_init_mask,
-            local_init_extra: Vec::new(),
             fast_read_locals,
             fast_store_locals,
             fast_assign_locals,
-            local_upvalues: Vec::new(),
-            indexed_cell_slots,
-            initialized_mutable_slots: 0,
+            local_upvalues,
+            initialized_mutable_slots,
             direct_readonly_upvalue_owner,
-            direct_readonly_upvalue_slots: ro_slots,
             authoritative_slots,
             realm_binding_slots,
             realm_binding_generation,
-            upvalues: Vec::new(),
             env,
-            realm,
-            module_host,
-            array_prototype_cache: None,
-            object_prototype_cache: None,
-            stop_at_prologue: false,
+            ext: None,
             cold: None,
-            direct_eval_with_stack: false,
-            persist_global_lexicals: true,
         };
         if self.runtime.binding_debug.forcing() {
             let scope = callee_frame
@@ -661,7 +702,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                     &mut self.context(),
                     None,
                 );
-                let mut frame = super::vm_frame_init::build_frame_state(
+                super::vm_frame_init::build_frame_state(
                     FrameBytecode::Shared(Rc::clone(bytecode)),
                     self.runtime,
                     prepared.env,
@@ -669,9 +710,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                     Vec::new(),
                     prepared.direct_call_slots,
                     prepared.call_inputs,
-                );
-                frame.persist_global_lexicals = true;
-                frame
+                )
             };
             self.pending_frame_entry = Some((
                 F::from_callee_frame(callee_frame),
@@ -780,13 +819,17 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                         if self.handle_runtime_result(init_res)?.is_none() {
                             return Ok(None);
                         }
+                        let new_target_arg = (bytecode.reads_new_target()
+                            || bytecode.creates_closures()
+                            || bytecode.has_dynamic_scope_tree())
+                        .then(|| target.clone());
                         let prepared = crate::function::enter_indexed_function_activation(
                             func,
                             bytecode,
                             Value::Object(receiver.clone()),
                             args,
                             &mut self.context(),
-                            Some(target.clone()),
+                            new_target_arg,
                         );
                         let callee_frame = super::vm_frame_init::build_frame_state(
                             FrameBytecode::Shared(Rc::clone(bytecode)),
@@ -811,13 +854,17 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                 {
                     crate::diagnostics::count!(ordinary_call_attempts);
                     crate::diagnostics::count!(direct_leaf_frames);
+                    let new_target_arg = (bytecode.reads_new_target()
+                        || bytecode.creates_closures()
+                        || bytecode.has_dynamic_scope_tree())
+                    .then(|| target.clone());
                     let prepared = crate::function::enter_indexed_function_activation(
                         func,
                         bytecode,
                         Value::Object(receiver.clone()),
                         args,
                         &mut self.context(),
-                        Some(target.clone()),
+                        new_target_arg,
                     );
                     let callee_frame = super::vm_frame_init::build_frame_state(
                         FrameBytecode::Shared(Rc::clone(bytecode)),
@@ -855,7 +902,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                     .env
                     .derived_this_cell()
                     .expect("derived constructor activation provides derived_this_cell");
-                let mut callee_frame = super::vm_frame_init::build_frame_state(
+                let callee_frame = super::vm_frame_init::build_frame_state(
                     FrameBytecode::Shared(Rc::clone(bytecode)),
                     self.runtime,
                     prepared.env,
@@ -864,7 +911,6 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                     prepared.direct_call_slots,
                     prepared.call_inputs,
                 );
-                callee_frame.persist_global_lexicals = true;
                 self.pending_frame_entry = Some((
                     F::from_callee_frame(callee_frame),
                     FrameContinuation::DerivedClassConstruct {
@@ -915,7 +961,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                 &mut self.context(),
                 Some(&new_target),
             );
-            let mut callee_frame = super::vm_frame_init::build_frame_state(
+            let callee_frame = super::vm_frame_init::build_frame_state(
                 FrameBytecode::Shared(Rc::clone(bytecode)),
                 self.runtime,
                 prepared.env,
@@ -924,7 +970,6 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                 prepared.direct_call_slots,
                 prepared.call_inputs,
             );
-            callee_frame.persist_global_lexicals = true;
             let continuation = if func.is_class_constructor {
                 FrameContinuation::BaseClassConstruct {
                     dst,
@@ -1414,5 +1459,108 @@ mod tests {
             );
             pool.put_registers(buffer);
         }
+    }
+
+    #[test]
+    fn mutable_upvalue_direct_leaf_closures_update_shared_cells_and_preserve_errors() {
+        assert_eq!(
+            crate::eval(
+                "function runLet() {\
+                     let acc = 0;\
+                     const add = (x, y) => { acc += x + y; return acc; };\
+                     let last = 0;\
+                     for (let i = 0; i < 1000; i++) { last = add(i, 1); }\
+                     return acc + ':' + last;\
+                 }\
+                 function runVarAndMethod() {\
+                     var total = 0;\
+                     var obj = { step: 2, bump(v) { total += v + this.step; return total; } };\
+                     for (var i = 0; i < 1000; i++) { obj.bump(i); }\
+                     return total;\
+                 }\
+                 runLet() + '|' + runVarAndMethod();"
+            ),
+            Ok(crate::Value::String("500500:500500|501500".into()))
+        );
+
+        // TDZ on uninitialized outer `let` capture (both read and write).
+        assert_eq!(
+            crate::eval(
+                "function checkTdz() {\
+                     const readUninit = () => late;\
+                     const writeUninit = () => { late = 9; };\
+                     let rErr = false, wErr = false;\
+                     try { readUninit(); } catch (e) { rErr = e instanceof ReferenceError; }\
+                     try { writeUninit(); } catch (e) { wErr = e instanceof ReferenceError; }\
+                     let late = 4;\
+                     writeUninit();\
+                     return rErr + ':' + wErr + ':' + readUninit();\
+                 }\
+                 checkTdz();"
+            ),
+            Ok(crate::Value::String("true:true:9".into()))
+        );
+
+        // `const` capture throws TypeError on write while leaving binding intact.
+        assert_eq!(
+            crate::eval(
+                "function checkConst() {\
+                     const fixed = 42;\
+                     const mutate = (v) => { fixed = v; };\
+                     let threw = false;\
+                     try { mutate(99); } catch (e) { threw = e instanceof TypeError; }\
+                     return threw + ':' + fixed;\
+                 }\
+                 checkConst();"
+            ),
+            Ok(crate::Value::String("true:42".into()))
+        );
+
+        // Stack-overflow unwinds cleanly and leaves subsequent calls functional.
+        assert_eq!(
+            crate::eval(
+                "function checkOverflow() {\
+                     let depth = 0;\
+                     const dive = (a, b) => { depth += 1; return dive(a, b) + 1; };\
+                     let caught = false;\
+                     try { dive({ a: 1 }, { b: 2 }); } catch (e) { caught = e instanceof RangeError; }\
+                     const after = ((x) => { depth += x; return depth; })(5);\
+                     return caught && depth > 100 && after === depth;\
+                 }\
+                 checkOverflow();"
+            ),
+            Ok(crate::Value::Boolean(true))
+        );
+    }
+
+    #[cfg(feature = "perf-counters")]
+    #[test]
+    fn mutable_upvalue_closures_take_direct_leaf_frames_and_local_reg_pool() {
+        crate::reset_counters();
+        let val = crate::eval(
+            "function driver() {\
+                 let acc = 0;\
+                 const add = (x, y) => { acc += x + y; return acc; };\
+                 for (let i = 0; i < 1000; i++) { add(i, 1); }\
+                 return acc;\
+             }\
+             driver();",
+        )
+        .unwrap();
+        assert_eq!(val, crate::Value::Number(500_500.0));
+        let c = crate::counters().unwrap();
+        // `driver` creates a capturing closure (1 generic frame); all 1,000 `add`
+        // invocations enter as mutable-upvalue direct-leaf frames.
+        assert_eq!(
+            c.generic_call_frames, 1,
+            "expected only driver generic: {c:?}"
+        );
+        assert_eq!(c.direct_leaf_frames, 1000);
+        assert_eq!(c.local_slot_pool_requests, 1002);
+        assert!(
+            c.local_slot_allocations <= 3,
+            "LocalRegPool should reuse register buffers without re-allocating: {}",
+            c.local_slot_allocations
+        );
     }
 }

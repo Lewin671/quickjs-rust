@@ -47,29 +47,43 @@ impl ThisBinding {
 #[derive(Debug)]
 pub(crate) struct CallOwner {
     pub(crate) this: ThisBinding,
-    pub(crate) new_target: Option<Value>,
-    pub(crate) kind: OwnerKind,
-    /// Method/class state, absent for ordinary calls so their owner stays
-    /// small to build, move and drop.
+    /// Constructor/method/class state, absent for ordinary calls so their owner
+    /// stays small to build, move and drop.
     pub(crate) class: Option<Box<ClassOwner>>,
+    pub(crate) kind: OwnerKind,
 }
 
-/// The method home object, the class heritage and the derived constructor an
-/// owner carries only when one of them exists.
+/// The `new.target`, method home object, class heritage and derived constructor
+/// an owner carries only when one of them exists.
 #[derive(Debug, Default)]
 pub(crate) struct ClassOwner {
+    pub(crate) new_target: Option<Value>,
     pub(crate) home: Option<Value>,
     pub(crate) super_constructor: Option<Value>,
     pub(crate) active_constructor: Option<Value>,
 }
 
 impl CallOwner {
+    #[inline]
     pub(crate) fn root(this: Value, kind: OwnerKind) -> Self {
         Self {
             this: ThisBinding::Initialized(this),
-            new_target: None,
-            kind,
             class: None,
+            kind,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn new_target(&self) -> Option<&Value> {
+        self.class.as_ref()?.new_target.as_ref()
+    }
+
+    #[inline]
+    pub(crate) fn set_new_target(&mut self, new_target: Option<Value>) {
+        if let Some(target) = new_target {
+            self.class.get_or_insert_with(Box::default).new_target = Some(target);
+        } else if let Some(class) = self.class.as_mut() {
+            class.new_target = None;
         }
     }
 
@@ -80,16 +94,16 @@ impl CallOwner {
         super_constructor: Option<Value>,
         active_constructor: Option<Value>,
     ) {
-        self.class = (home.is_some()
-            || super_constructor.is_some()
-            || active_constructor.is_some())
-        .then(|| {
-            Box::new(ClassOwner {
-                home,
-                super_constructor,
-                active_constructor,
-            })
-        });
+        if home.is_some() || super_constructor.is_some() || active_constructor.is_some() {
+            let class = self.class.get_or_insert_with(Box::default);
+            class.home = home;
+            class.super_constructor = super_constructor;
+            class.active_constructor = active_constructor;
+        } else if let Some(class) = self.class.as_mut() {
+            class.home = None;
+            class.super_constructor = None;
+            class.active_constructor = None;
+        }
     }
 
     pub(crate) fn home(&self) -> Option<&Value> {
@@ -109,10 +123,10 @@ impl CallOwner {
             ThisBinding::Initialized(value) => visitor.visit_value(value),
             ThisBinding::Derived(cell) => visitor.visit_binding_cell(cell),
         }
-        if let Some(target) = &self.new_target {
-            visitor.visit_value(target);
-        }
         if let Some(class) = &self.class {
+            if let Some(target) = &class.new_target {
+                visitor.visit_value(target);
+            }
             if let Some(home) = &class.home {
                 visitor.visit_value(home);
             }

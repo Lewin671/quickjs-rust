@@ -71,8 +71,6 @@ pub(super) fn build_frame_state<'a>(
             }
         }
     }
-    let realm = env.realm_rc();
-    let module_host = env.module_host();
     let is_direct_call = direct_call_slots.is_some();
     let pool = runtime.frame_stacks.general();
     #[cfg(debug_assertions)]
@@ -83,9 +81,9 @@ pub(super) fn build_frame_state<'a>(
     let mut regs = pool.take_registers(num_registers);
     let mut local_init_mask = 0_u128;
     let mut local_init_extra = if num_locals > 128 {
-        vec![false; num_locals - 128]
+        vec![false; num_locals - 128].into_boxed_slice()
     } else {
-        Vec::new()
+        Box::default()
     };
 
     if is_direct_call {
@@ -227,51 +225,46 @@ pub(super) fn build_frame_state<'a>(
         cold.with_stack = with_stack;
         cold
     });
-    let (indexed_cell_slots, initialized_mutable_slots) = if env.has_global_binding_root() {
-        (0, 0)
+    let initialized_mutable_slots = if env.has_global_binding_root() {
+        0
     } else {
-        (
-            bytecode.binding_plan.indexed_cells,
-            bytecode.link_frame_write_capabilities(&local_upvalues),
-        )
+        bytecode.link_frame_write_capabilities(&local_upvalues)
     };
     #[cfg(feature = "perf-counters")]
     crate::diagnostics::update(|c| {
         c.initialized_mutable_frame_routes += u64::from(initialized_mutable_slots.count_ones())
     });
+    let ext = (!local_init_extra.is_empty() || !upvalues.is_empty()).then(|| {
+        Box::new(super::vm::ExtendedFrameState {
+            scope_instances: Default::default(),
+            local_init_extra,
+            upvalues: upvalues.into_boxed_slice(),
+        })
+    });
     let mut frame = FrameState {
         slow_flags: 0,
         reference_hooks: !handle.binding_plan.references.can_skip(&env),
+        stop_at_prologue: false,
+        direct_eval_with_stack: false,
         active_reference_count: 0,
-        binding_scope: None,
-        scope_instances: Default::default(),
-        bytecode: handle,
+        binding_scope_raw: super::vm::NO_BINDING_SCOPE,
         ip: 0,
+        bytecode: handle,
         pool,
         regs,
         local_init_mask,
-        local_init_extra,
         fast_read_locals: 0,
         fast_store_locals: 0,
         fast_assign_locals: 0,
-        local_upvalues,
-        indexed_cell_slots,
+        local_upvalues: local_upvalues.into_boxed_slice(),
         initialized_mutable_slots,
         direct_readonly_upvalue_owner,
-        direct_readonly_upvalue_slots,
         authoritative_slots,
         realm_binding_slots,
         realm_binding_generation,
-        upvalues,
         env,
-        realm,
-        module_host,
-        stop_at_prologue: false,
-        array_prototype_cache: None,
-        object_prototype_cache: None,
+        ext,
         cold,
-        direct_eval_with_stack: false,
-        persist_global_lexicals: true,
     };
     frame.recompute_fast_local_masks();
     let scope = frame
@@ -387,12 +380,14 @@ impl<'a, 's> Vm<'a, 's> {
             direct_call_slots,
             call_inputs,
         );
+        let local_regs = super::frame_pool::LocalRegPool::new(std::rc::Rc::clone(&frame.pool));
         Self {
             runtime,
             current: super::vm::InlineFrame(frame),
             frame_lifetime: std::marker::PhantomData,
             callers: Vec::new(),
             pending_frame_entry: None,
+            local_regs,
         }
     }
 }
@@ -539,7 +534,7 @@ mod tests {
         );
 
         assert!(vm.local_upvalues.is_empty());
-        assert_eq!(vm.direct_readonly_upvalue_slots, 1_u128 << slot);
+        assert_eq!(vm.direct_readonly_upvalue_slots(), 1_u128 << slot);
         assert!(
             vm.direct_readonly_upvalue_owner
                 .as_ref()
@@ -641,5 +636,20 @@ mod tests {
             assert!(vm.local_upvalues.get(slot).is_none_or(Option::is_none));
             assert_eq!(vm.get_local(slot), Some(&Value::Undefined));
         }
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn frame_state_and_activation_context_stay_compact() {
+        let env_size = std::mem::size_of::<crate::context::ActivationContext>();
+        let frame_size = std::mem::size_of::<FrameState<'_>>();
+        assert!(
+            env_size <= 64,
+            "ActivationContext grew unexpectedly to {env_size} bytes"
+        );
+        assert!(
+            frame_size <= 288,
+            "FrameState grew unexpectedly to {frame_size} bytes"
+        );
     }
 }

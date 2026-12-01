@@ -195,8 +195,8 @@ impl GlobalBindingCache {
         src_reg: u16,
         mirror_slot: u16,
     ) -> bool {
-        let realm_addr = Rc::as_ptr(&frame.realm) as usize;
-        let realm_generation = frame.realm.binding_cells().generation();
+        let realm_addr = Rc::as_ptr(frame.realm()) as usize;
+        let realm_generation = frame.realm().binding_cells().generation();
         let state = self.state.borrow();
         match &state.store {
             GlobalStoreEntry::Empty => false,
@@ -213,7 +213,7 @@ impl GlobalBindingCache {
                 {
                     return false;
                 }
-                let Some(global_this) = frame.realm.global_object() else {
+                let Some(global_this) = frame.realm().global_object() else {
                     return false;
                 };
                 if global_this.named_kind() != Some(0) {

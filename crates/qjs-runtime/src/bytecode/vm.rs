@@ -56,11 +56,10 @@ pub(super) fn eval_bytecode_in_realm(
         crate::context::CreationContext::root(realm.clone()),
         crate::context::ExecutionMode::Script,
     );
-    if let Some(host) = &module_host {
-        activation.set_module_host(host.clone());
+    if let Some(host) = module_host {
+        activation.set_module_host(host);
     }
     let mut vm = Vm::new(bytecode, runtime, activation)?;
-    vm.module_host = module_host;
     let value = vm.run()?;
     vm.drain_promise_jobs()?;
     Ok(value)
@@ -76,6 +75,7 @@ pub(super) fn eval_function_bytecode(
     persist_global_lexicals: bool,
     call_inputs: Option<crate::function::CallInputs<'_>>,
 ) -> FunctionBytecodeResult {
+    let _ = persist_global_lexicals;
     let mut vm = Vm::with_frame_bytecode(
         FrameBytecode::Borrowed(bytecode),
         runtime,
@@ -85,7 +85,6 @@ pub(super) fn eval_function_bytecode(
         None,
         call_inputs,
     );
-    vm.persist_global_lexicals = persist_global_lexicals;
     vm.direct_eval_with_stack = false;
     let value = vm.run();
     let bound_this = vm.env.derived_this_cell().and_then(|cell| cell.read().ok());
@@ -109,7 +108,6 @@ pub(super) fn eval_call_bytecode(
         None,
         call_inputs,
     );
-    vm.persist_global_lexicals = true;
     vm.direct_eval_with_stack = false;
     vm.run()
 }
@@ -146,40 +144,39 @@ fn eval_direct_call_fallback(
 
 pub(super) const SLOW_SCOPES: u8 = 1;
 pub(super) const SLOW_AUTHORITY: u8 = 1 << 1;
+pub(super) const NO_BINDING_SCOPE: u16 = u16::MAX;
+
+#[derive(Default)]
+pub(super) struct ExtendedFrameState {
+    pub(super) scope_instances: RefCell<Option<Box<super::vm_scopes::ScopeInstances>>>,
+    pub(super) local_init_extra: Box<[bool]>,
+    pub(super) upvalues: Box<[BindingCell]>,
+}
 
 pub(super) struct FrameState<'a> {
     pub(super) slow_flags: u8,
     pub(super) reference_hooks: bool,
-    pub(super) active_reference_count: usize,
-    pub(super) binding_scope: Option<crate::binding::ScopeId>,
-    pub(super) scope_instances: RefCell<Option<Box<super::vm_scopes::ScopeInstances>>>,
-    pub(super) bytecode: FrameBytecode<'a>,
+    pub(super) stop_at_prologue: bool,
+    pub(super) direct_eval_with_stack: bool,
+    pub(super) active_reference_count: u16,
+    pub(super) binding_scope_raw: u16,
     pub(super) ip: usize,
+    pub(super) bytecode: FrameBytecode<'a>,
     pub(super) pool: std::rc::Rc<super::frame_pool::GeneralPool>,
     pub(super) regs: Vec<Value>,
     pub(super) local_init_mask: u128,
-    pub(super) local_init_extra: Vec<bool>,
     pub(super) fast_read_locals: u128,
     pub(super) fast_store_locals: u128,
     pub(super) fast_assign_locals: u128,
-    pub(super) local_upvalues: Vec<Option<BindingCell>>,
-    pub(super) indexed_cell_slots: u128,
+    pub(super) local_upvalues: Box<[Option<BindingCell>]>,
     pub(super) initialized_mutable_slots: u128,
     pub(super) direct_readonly_upvalue_owner: Option<Function>,
-    pub(super) direct_readonly_upvalue_slots: u128,
     pub(super) authoritative_slots: u128,
     pub(super) realm_binding_slots: u128,
     pub(super) realm_binding_generation: u64,
-    pub(super) upvalues: Vec<BindingCell>,
     pub(super) env: crate::context::ActivationContext,
-    pub(super) realm: Realm,
-    pub(super) module_host: Option<crate::module::ModuleHostRef>,
-    pub(super) array_prototype_cache: Option<ObjectRef>,
-    pub(super) object_prototype_cache: Option<ObjectRef>,
-    pub(super) stop_at_prologue: bool,
+    pub(super) ext: Option<Box<ExtendedFrameState>>,
     pub(super) cold: Option<Box<ColdFrame>>,
-    pub(super) direct_eval_with_stack: bool,
-    pub(super) persist_global_lexicals: bool,
 }
 
 #[derive(Default)]
@@ -236,6 +233,71 @@ impl ColdFrame {
 }
 
 impl<'a> FrameState<'a> {
+    #[inline(always)]
+    pub(super) fn realm(&self) -> &Realm {
+        self.env.realm()
+    }
+
+    #[inline(always)]
+    pub(super) fn has_binding_scope(&self) -> bool {
+        self.binding_scope_raw != NO_BINDING_SCOPE
+    }
+
+    #[inline(always)]
+    pub(super) fn binding_scope(&self) -> Option<crate::binding::ScopeId> {
+        (self.binding_scope_raw != NO_BINDING_SCOPE)
+            .then_some(crate::binding::ScopeId(self.binding_scope_raw as usize))
+    }
+
+    #[inline(always)]
+    pub(super) fn set_binding_scope(&mut self, scope: Option<crate::binding::ScopeId>) {
+        self.binding_scope_raw = scope.map_or(NO_BINDING_SCOPE, |s| {
+            u16::try_from(s.0).expect("scope id fits in u16")
+        });
+    }
+
+    #[inline(always)]
+    pub(super) fn indexed_cell_slots(&self) -> u128 {
+        if self.env.has_global_binding_root() {
+            0
+        } else {
+            self.bytecode.binding_plan.indexed_cells
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn direct_readonly_upvalue_slots(&self) -> u128 {
+        if self.direct_readonly_upvalue_owner.is_some() {
+            self.bytecode
+                .direct_readonly_received_upvalue_slots()
+                .unwrap_or(0)
+        } else {
+            0
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn local_init_extra(&self) -> &[bool] {
+        self.ext.as_deref().map_or(&[], |ext| &ext.local_init_extra)
+    }
+
+    #[inline(always)]
+    pub(super) fn local_init_extra_mut(&mut self) -> &mut [bool] {
+        self.ext
+            .as_deref_mut()
+            .map_or(&mut [], |ext| &mut ext.local_init_extra)
+    }
+
+    #[inline(always)]
+    pub(super) fn upvalues(&self) -> &[BindingCell] {
+        self.ext.as_deref().map_or(&[], |ext| &ext.upvalues)
+    }
+
+    #[inline]
+    pub(super) fn ext_mut(&mut self) -> &mut ExtendedFrameState {
+        self.ext.get_or_insert_with(Box::default)
+    }
+
     #[inline]
     pub(super) fn cold(&self) -> Option<&ColdFrame> {
         self.cold.as_deref()
@@ -312,11 +374,14 @@ impl<'a> FrameState<'a> {
 
     #[inline(always)]
     pub(super) fn is_local_initialized(&self, slot: usize) -> bool {
-        super::vm_frame_bindings::is_slot_initialized(
-            slot,
-            self.local_init_mask,
-            &self.local_init_extra,
-        )
+        if slot < 128 {
+            (self.local_init_mask & (1_u128 << slot)) != 0
+        } else {
+            self.local_init_extra()
+                .get(slot - 128)
+                .copied()
+                .unwrap_or(false)
+        }
     }
 
     #[inline(always)]
@@ -341,14 +406,14 @@ impl<'a> FrameState<'a> {
     pub(super) fn set_local(&mut self, slot: usize, value: Value) {
         debug_assert!(slot < self.num_locals());
         super::frame_bank::store_slot(&mut self.regs[slot], value);
-        let prev_mask = self.local_init_mask;
-        super::vm_frame_bindings::mark_local_initialized(
-            slot,
-            &mut self.local_init_mask,
-            &mut self.local_init_extra,
-        );
-        if self.local_init_mask != prev_mask {
-            self.recompute_fast_local_masks();
+        if slot < 128 {
+            let bit = 1_u128 << slot;
+            if (self.local_init_mask & bit) == 0 {
+                self.local_init_mask |= bit;
+                self.recompute_fast_local_masks();
+            }
+        } else {
+            self.local_init_extra_mut()[slot - 128] = true;
         }
     }
 
@@ -364,14 +429,14 @@ impl<'a> FrameState<'a> {
     pub(super) fn clear_local_slot(&mut self, slot: usize) {
         debug_assert!(slot < self.num_locals());
         super::frame_bank::store_slot(&mut self.regs[slot], Value::Undefined);
-        let prev_mask = self.local_init_mask;
-        super::vm_frame_bindings::clear_local_initialized(
-            slot,
-            &mut self.local_init_mask,
-            &mut self.local_init_extra,
-        );
-        if self.local_init_mask != prev_mask {
-            self.recompute_fast_local_masks();
+        if slot < 128 {
+            let bit = 1_u128 << slot;
+            if (self.local_init_mask & bit) != 0 {
+                self.local_init_mask &= !bit;
+                self.recompute_fast_local_masks();
+            }
+        } else if let Some(flag) = self.local_init_extra_mut().get_mut(slot - 128) {
+            *flag = false;
         }
     }
 
@@ -379,14 +444,11 @@ impl<'a> FrameState<'a> {
     pub(super) fn take_local_slot(&mut self, slot: usize) -> Option<Value> {
         if slot < self.num_locals() && self.is_local_initialized(slot) {
             let value = std::mem::replace(&mut self.regs[slot], Value::Undefined);
-            let prev_mask = self.local_init_mask;
-            super::vm_frame_bindings::clear_local_initialized(
-                slot,
-                &mut self.local_init_mask,
-                &mut self.local_init_extra,
-            );
-            if self.local_init_mask != prev_mask {
+            if slot < 128 {
+                self.local_init_mask &= !(1_u128 << slot);
                 self.recompute_fast_local_masks();
+            } else if let Some(flag) = self.local_init_extra_mut().get_mut(slot - 128) {
+                *flag = false;
             }
             Some(value)
         } else {
@@ -433,6 +495,7 @@ pub(super) struct Vm<'a, 's, F: VmFrame<'a> = InlineFrame<'a>> {
     pub(super) frame_lifetime: std::marker::PhantomData<&'a ()>,
     pub(super) callers: Vec<super::frame_stack::SuspendedFrame<F>>,
     pub(super) pending_frame_entry: Option<(F, super::frame_stack::FrameContinuation)>,
+    pub(super) local_regs: super::frame_pool::LocalRegPool,
 }
 
 impl<'a, 's, F: VmFrame<'a>> Vm<'a, 's, F> {
@@ -485,7 +548,7 @@ impl<'a, 's, F: VmFrame<'a>> Vm<'a, 's, F> {
     #[inline(never)]
     pub(super) fn run_current_activation(&mut self) -> Result<FrameExit, RuntimeError> {
         self.current.slow_flags = 0;
-        if self.current.binding_scope.is_some() || self.current.reference_hooks {
+        if self.current.has_binding_scope() || self.current.reference_hooks {
             self.dispatch::<true>()
         } else {
             self.dispatch::<false>()
@@ -521,7 +584,7 @@ impl<'a, 's, F: VmFrame<'a>> Vm<'a, 's, F> {
                         crate::diagnostics::count!(binding_boundary_events);
                         crate::diagnostics::count!(dispatched_general_ops);
                         if SLOW {
-                            if self.current.binding_scope.is_none()
+                            if !self.current.has_binding_scope()
                                 && self.current.active_reference_count == 0
                                 && ((inst.flags & 2) == 0
                                     || program
@@ -1137,7 +1200,7 @@ impl<'a, 's, F: VmFrame<'a>> Vm<'a, 's, F> {
                 }
             }
             if !SLOW && self.current.slow_flags != 0 {
-                if self.current.binding_scope.is_some()
+                if self.current.has_binding_scope()
                     || self.current.authoritative_slots != authority_at_entry
                 {
                     self.current.ip = pc;

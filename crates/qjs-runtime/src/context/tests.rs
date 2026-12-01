@@ -19,7 +19,7 @@ fn native_borrow_preserves_derived_cell_and_does_not_inherit_construct_target() 
     ));
     let mut owner = CallOwner::root(Value::Undefined, OwnerKind::Function);
     owner.this = ThisBinding::Derived(cell.clone());
-    owner.new_target = Some(token.clone());
+    owner.set_new_target(Some(token.clone()));
     root.activation.set_call_owner(owner);
     let native = Function::new_native(
         None,
@@ -206,7 +206,7 @@ fn native_realm_target_and_parked_caller_are_distinct_borrows() {
     ));
     let mut root = HostRoot::new(caller_realm.clone());
     let mut owner = CallOwner::root(Value::Undefined, OwnerKind::Function);
-    owner.new_target = Some(lexical.clone());
+    owner.set_new_target(Some(lexical.clone()));
     root.activation.set_call_owner(owner);
     let identity = root.activation.variable_identity();
     let receiver = Value::Undefined;

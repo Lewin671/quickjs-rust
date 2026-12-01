@@ -22,7 +22,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         let boundary_pc = self.current.ip - 1;
         let original_pc = self.current.ip;
         let plan = &program.bytecode.binding_plan;
-        if let Some(active) = self.current.binding_scope
+        if let Some(active) = self.current.binding_scope()
             && plan
                 .pc_scopes
                 .get(boundary_pc)
@@ -82,7 +82,8 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             .cold()
             .expect("reference bank")
             .active_reference_lifetimes
-            .len();
+            .len()
+            .min(u16::MAX as usize) as u16;
     }
 
     pub(super) fn prune_references(&mut self, plan: &ReferencePlan, pc: usize) {
@@ -111,7 +112,8 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                 }
                 live
             });
-            frame.active_reference_count = cold.active_reference_lifetimes.len();
+            frame.active_reference_count =
+                cold.active_reference_lifetimes.len().min(u16::MAX as usize) as u16;
         }
         for slot in clear_slots {
             frame.set_local(slot, Value::Undefined);

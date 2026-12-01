@@ -18,7 +18,7 @@ impl FrameState<'_> {
         {
             let index = self.bytecode.binding_plan.received_indices[slot]
                 .expect("received slot has a positional route");
-            if let Some(upvalue) = self.upvalues.get(index) {
+            if let Some(upvalue) = self.upvalues().get(index) {
                 return upvalue.clone();
             }
         }
@@ -30,7 +30,9 @@ impl FrameState<'_> {
             value,
         );
         if self.local_upvalues.len() <= slot {
-            self.local_upvalues.resize_with(slot + 1, || None);
+            let mut vec = std::mem::take(&mut self.local_upvalues).into_vec();
+            vec.resize_with(slot + 1, || None);
+            self.local_upvalues = vec.into_boxed_slice();
         }
         self.local_upvalues[slot] = Some(upvalue.clone());
         // Promotion links the compiler-selected own route exactly once. A
@@ -46,16 +48,17 @@ impl FrameState<'_> {
             self.authoritative_slots &= !(1_u128 << slot);
         }
         self.recompute_fast_local_masks();
-        if self.binding_scope.is_none() {
-            self.binding_scope = self
-                .bytecode
-                .binding_plan
-                .pc_scopes
-                .get(self.ip.saturating_sub(1))
-                .copied();
+        if !self.has_binding_scope() {
+            self.set_binding_scope(
+                self.bytecode
+                    .binding_plan
+                    .pc_scopes
+                    .get(self.ip.saturating_sub(1))
+                    .copied(),
+            );
         }
         self.slow_flags |= super::vm::SLOW_AUTHORITY
-            | if self.binding_scope.is_some() {
+            | if self.has_binding_scope() {
                 super::vm::SLOW_SCOPES
             } else {
                 0

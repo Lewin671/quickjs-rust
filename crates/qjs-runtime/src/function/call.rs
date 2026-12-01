@@ -1139,14 +1139,12 @@ pub(crate) fn enter_function_activation<'a>(
         };
         let mut owner = crate::context::CallOwner {
             this,
-            new_target: if is_construct {
-                new_target.cloned()
-            } else {
-                None
-            },
-            kind: function.owner_kind,
             class: None,
+            kind: function.owner_kind,
         };
+        if is_construct {
+            owner.set_new_target(new_target.cloned());
+        }
         owner.set_class_state(
             function.home_object(),
             function.super_constructor(),
@@ -1333,7 +1331,7 @@ pub(crate) fn bind_indexed_call_owner(
     match &mut activation.call {
         crate::context::LexicalCallContext::Inline(owner) => {
             owner.this = crate::context::ThisBinding::Initialized(receiver);
-            owner.new_target = new_target;
+            owner.set_new_target(new_target);
         }
         crate::context::LexicalCallContext::Shared(_) => {
             debug_assert!(function.lexical_this && new_target.is_none());

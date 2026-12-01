@@ -577,12 +577,14 @@ impl Local {
 pub(super) struct DirectLeafTemplate {
     pub(super) num_registers: u16,
     pub(super) uses_this: bool,
+    pub(super) has_sloppy_global_fallback: bool,
     pub(super) hoisted_mask: u128,
     pub(super) all_param_mask: u128,
     pub(super) param_slots: Box<[u16]>,
+    pub(super) received_upvalues: Box<[(u16, u16)]>,
+    pub(super) received_upvalue_mask: u128,
     pub(super) mutable_mask: u128,
     pub(super) base_authoritative_slots: u128,
-    pub(super) indexed_cell_slots: u128,
     pub(super) can_skip_references: bool,
 }
 
@@ -850,7 +852,12 @@ impl Bytecode {
     fn compute_direct_leaf_template(&self) -> Option<Box<DirectLeafTemplate>> {
         if self.global_scope
             || self.locals.len() > u128::BITS as usize
+            || usize::from(self.reg_code.num_locals) != self.locals.len()
             || self.binding_plan.has_realm_lexicals
+            || self
+                .locals
+                .iter()
+                .any(|local| local.compiler_temporary && local.is_received_upvalue())
         {
             return None;
         }
@@ -866,6 +873,20 @@ impl Bytecode {
             }
             all_param_mask |= bit;
             param_slots.push(slot as u16);
+        }
+        let has_sloppy_global_fallback =
+            self.locals.iter().any(|local| local.sloppy_global_fallback);
+        let mut received_upvalue_mask = 0_u128;
+        let mut received_upvalues = Vec::with_capacity(self.received_upvalue_slots.len());
+        for (idx, &slot) in self.received_upvalue_slots.iter().enumerate() {
+            if slot >= u128::BITS as usize || idx > u16::MAX as usize {
+                return None;
+            }
+            received_upvalue_mask |= 1_u128 << slot;
+            received_upvalues.push((slot as u16, idx as u16));
+        }
+        if ((self.cached_hoisted_mask | all_param_mask) & received_upvalue_mask) != 0 {
+            return None;
         }
         let base_authoritative_slots =
             self.locals
@@ -883,12 +904,14 @@ impl Bytecode {
         Some(Box::new(DirectLeafTemplate {
             num_registers: self.reg_code.num_registers,
             uses_this: self.cached_uses_lexical_this,
+            has_sloppy_global_fallback,
             hoisted_mask: self.cached_hoisted_mask,
             all_param_mask,
             param_slots: param_slots.into_boxed_slice(),
+            received_upvalues: received_upvalues.into_boxed_slice(),
+            received_upvalue_mask,
             mutable_mask: self.cached_mutable_mask,
             base_authoritative_slots,
-            indexed_cell_slots: self.binding_plan.indexed_cells,
             can_skip_references,
         }))
     }

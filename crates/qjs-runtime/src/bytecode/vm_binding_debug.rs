@@ -29,7 +29,7 @@ impl FrameState<'_> {
             }
             current = descriptor.parent;
         }
-        self.binding_scope = Some(id);
+        self.set_binding_scope(Some(id));
         self.slow_flags |= super::vm::SLOW_SCOPES;
     }
 
@@ -72,7 +72,7 @@ impl FrameState<'_> {
                 local.name
             );
             if let Some(index) = self.bytecode.binding_plan.received_indices[slot]
-                && let Some(source) = self.upvalues.get(index).or_else(|| {
+                && let Some(source) = self.upvalues().get(index).or_else(|| {
                     self.direct_readonly_upvalue_owner
                         .as_ref()?
                         .upvalues
