@@ -7,7 +7,7 @@ update the resume block in the commit that lands it. When a task closes, move it
 ## Active
 | Task | Status | What it is |
 | --- | --- | --- |
-| [T077](T077-core-rebuild.md) core rebuild | active | Clean single-VM core consolidated via [T078](archive/T078-clean-core-architecture.md) (`22e8f8a6`); formal iMac 30-block standing, `RegCode` scalar optimization, and optional 8-byte `Value` remain. |
+| [T077](T077-core-rebuild.md) core rebuild | active | Clean single-VM core ([T078](archive/T078-clean-core-architecture.md)) + 5 `RegCode` opt commits landed (`427b8714`, 3-block preview dev 2.65× NG / ext 1.70× NG); formal 30-block standing, contiguous stack/`FrameHeader`, `Int32`/scalar opts, and optional S5 `Value` remain. |
 | [T073](T073-local-read-bimodal.md) local-read bimodality | active | Diagnosis complete: candidate text-layout CPU tails; T017 adopts case-health containment only. |
 | [T057](T057-string-code-units.md) string code units | active | Stage 1 and UTF-16 correctness extraction integrated; stage 2 abandoned (0 attempts); linear-search follow-up awaits screening. |
 | [T018](T018-broad-performance.md) broad performance | active | The performance campaign contract and its targets against QuickJS-NG. Start performance work here, then follow [the workflow](../docs/performance-workflow.md). |

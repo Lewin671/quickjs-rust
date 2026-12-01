@@ -40,19 +40,25 @@ Paths are relative to `crates/qjs-runtime/src/`.
 
 **Pipeline.** `bytecode/compiler*.rs` compile a parsed script, module or
 function into transient stack `Op`s and immediately verify and lower them in
-`bytecode/reg_lower.rs` into immutable `RegCode` (`bytecode/reg_code.rs`): flat
-12-byte `RegInst` instructions (`regs[0..num_locals]` for locals and
-`regs[num_locals..num_registers]` for expression temporaries) plus compact side
-tables for cold payloads. `Vm` (`bytecode/vm.rs`) is the sole bytecode executor;
-all legacy leaf/compact/wide/loop/virtual-object sidecar tiers are retired.
+`bytecode/reg_lower.rs` (and `reg_lower/single_op.rs`) into immutable `RegCode`
+(`bytecode/reg_code.rs`): flat 12-byte `RegInst` instructions (`regs[0..num_locals]`
+for locals and `regs[num_locals..num_registers]` for expression temporaries,
+including 3-address local/const/global arithmetic, fused compare-branch, and
+fused subscript/call opcodes) plus compact side tables for cold payloads. `Vm`
+(`bytecode/vm.rs`, with inline fast paths in `vm/inline_data.rs`, `vm/prop_ops.rs`,
+`vm_call_fast.rs`, and `vm_fast_native.rs`) is the sole bytecode executor; all
+legacy leaf/compact/wide/loop/virtual-object sidecar tiers are retired.
 
 **Explicit JS activation stack & stack guards.** Synchronous JS→JS calls,
 method calls, bound forwarding, `Function.prototype.{call,apply}`,
 `Reflect.{apply,construct}`, and plain/base/derived constructors push
-`SuspendedFrame` records with typed `FrameContinuation` policies onto
-`Vm::callers` (`bytecode/frame_stack.rs`), executing in $O(1)$ Rust stack up to
-`RuntimeOptions::max_js_frames`. Register storage is recycled across frames via
-`bytecode/frame_pool.rs`. Native/Proxy/getter/JSON/RegExp re-entry and loop
+`SuspendedFrame` records (wrapping `FrameState` and typed `FrameContinuation`
+policies) onto `Vm::callers` (`bytecode/frame_stack.rs`), executing in $O(1)$
+Rust stack up to `RuntimeOptions::max_js_frames`. Direct leaf calls and
+constructs enter via `bytecode/vm_call_fast.rs`, and register `Vec<Value>`
+buffers are recycled across frames via `LocalRegPool` (`bytecode/frame_pool.rs`);
+the contiguous `FrameStorage`/`FrameHeader` prototype in `bytecode/frame_bank.rs`
+is not yet wired into `Vm`. Native/Proxy/getter/JSON/RegExp re-entry and loop
 backedges check `stack_policy.rs` (`StackPolicy` anchor + optional host
 interrupt callback), raising catchable intrinsic `RangeError` before touching
 the OS guard page.
@@ -60,8 +66,10 @@ the OS guard page.
 **Native entries.** `native/entry.rs` binds each operation at installation.
 `CallInfo` borrows callee/receiver and records construct mode;
 `Context`/`NativeSite` switch to the callee's owning `Realm` and construct
-errors from that realm's intrinsics. Constructible built-ins resolve prototypes
-via `GetPrototypeFromConstructor` and `GetFunctionRealm` (`property/prototype.rs`).
+errors from that realm's intrinsics. Hot native calls from `Vm` take the
+zero-copy slice fast path in `bytecode/vm_fast_native.rs`. Constructible
+built-ins resolve prototypes via `GetPrototypeFromConstructor` and
+`GetFunctionRealm` (`property/prototype.rs`).
 
 **In-place string append.** Before a compound string assignment the VM detaches
 its own extra references to the target so a uniquely held `JsString` buffer
@@ -72,8 +80,10 @@ immutable (`bytecode/vm_string_append.rs`).
 link once per `AtomDomain` (`bytecode/linked_code.rs`). ASCII keys probe an
 inline `&str` table without allocation; non-ASCII keys probe canonical UTF-16
 `JsString` entries (`property/atom.rs`). `bytecode/named_property_cache.rs`
-caches reads and writes per site keyed by receiver layout and validity
-generations; see [object contract](design/core-rebuild-objects.md).
+caches reads, writes, and appends per site (mono, 4-way poly, shared-own poly)
+keyed by receiver layout and validity generations; `bytecode/global_binding_cache.rs`
+caches global identifier loads, stores, and numeric updates per site; see
+[object contract](design/core-rebuild-objects.md).
 
 ## State
 
