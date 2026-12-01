@@ -507,11 +507,34 @@ pub(super) fn verify_and_lower(
             op: BinaryOp,
             target_old_pc: usize,
         },
+        BinaryLocals {
+            dst: u16,
+            lhs: u16,
+            rhs: u16,
+            op: BinaryOp,
+            assign_dst: bool,
+        },
+        BinaryLocalConst {
+            dst: u16,
+            lhs: u16,
+            const_idx: u16,
+            op: BinaryOp,
+            assign_dst: bool,
+        },
+        StoreConstLocal {
+            slot: u16,
+            const_idx: u32,
+            assign: bool,
+        },
+        GetThisPropNamed {
+            fused_idx: u32,
+        },
     }
 
     // Decide verified multi-op peepholes before computing final PC map.
     let mut peephole = vec![FusedPeephole::None; len];
     let mut skip_op = vec![false; len];
+    let mut fused_this_gets: Vec<Option<NamedGetSite>> = Vec::new();
     let mut pc = 0_usize;
     while pc < len {
         if depths[pc].is_none() {
@@ -609,6 +632,124 @@ pub(super) fn verify_and_lower(
             skip_op[pc + 4] = true;
             pc += 5;
             continue;
+        }
+        if pc + 2 < len
+            && !has_reference_event[pc]
+            && !pinned[pc + 1]
+            && !pinned[pc + 2]
+            && let (Op::LoadLocal(lhs), Op::LoadLocal(rhs), Op::Binary(binop)) =
+                (&code[pc], &code[pc + 1], &code[pc + 2])
+            && *lhs < 128
+            && *rhs < 128
+        {
+            if pc + 3 < len
+                && !pinned[pc + 3]
+                && let Op::AssignLocal(dst_slot) = &code[pc + 3]
+                && *dst_slot < 128
+            {
+                peephole[pc] = FusedPeephole::BinaryLocals {
+                    dst: *dst_slot as u16,
+                    lhs: *lhs as u16,
+                    rhs: *rhs as u16,
+                    op: *binop,
+                    assign_dst: true,
+                };
+                skip_op[pc + 1] = true;
+                skip_op[pc + 2] = true;
+                skip_op[pc + 3] = true;
+                pc += 4;
+            } else {
+                peephole[pc] = FusedPeephole::BinaryLocals {
+                    dst: 0,
+                    lhs: *lhs as u16,
+                    rhs: *rhs as u16,
+                    op: *binop,
+                    assign_dst: false,
+                };
+                skip_op[pc + 1] = true;
+                skip_op[pc + 2] = true;
+                pc += 3;
+            }
+            continue;
+        }
+        if pc + 2 < len
+            && !has_reference_event[pc]
+            && !pinned[pc + 1]
+            && !pinned[pc + 2]
+            && let (Op::LoadLocal(lhs), Op::LoadConst(c_idx), Op::Binary(binop)) =
+                (&code[pc], &code[pc + 1], &code[pc + 2])
+            && *lhs < 128
+            && *c_idx <= u16::MAX as usize
+        {
+            if pc + 3 < len
+                && !pinned[pc + 3]
+                && let Op::AssignLocal(dst_slot) = &code[pc + 3]
+                && *dst_slot < 128
+            {
+                peephole[pc] = FusedPeephole::BinaryLocalConst {
+                    dst: *dst_slot as u16,
+                    lhs: *lhs as u16,
+                    const_idx: *c_idx as u16,
+                    op: *binop,
+                    assign_dst: true,
+                };
+                skip_op[pc + 1] = true;
+                skip_op[pc + 2] = true;
+                skip_op[pc + 3] = true;
+                pc += 4;
+            } else {
+                peephole[pc] = FusedPeephole::BinaryLocalConst {
+                    dst: 0,
+                    lhs: *lhs as u16,
+                    const_idx: *c_idx as u16,
+                    op: *binop,
+                    assign_dst: false,
+                };
+                skip_op[pc + 1] = true;
+                skip_op[pc + 2] = true;
+                pc += 3;
+            }
+            continue;
+        }
+        if pc + 1 < len && !has_reference_event[pc] && !pinned[pc + 1] {
+            match (&code[pc], &code[pc + 1]) {
+                (Op::LoadConst(c_idx), Op::StoreLocal(slot)) if *slot < 128 => {
+                    peephole[pc] = FusedPeephole::StoreConstLocal {
+                        slot: *slot as u16,
+                        const_idx: *c_idx as u32,
+                        assign: false,
+                    };
+                    skip_op[pc + 1] = true;
+                    pc += 2;
+                    continue;
+                }
+                (Op::LoadConst(c_idx), Op::AssignLocal(slot)) if *slot < 128 => {
+                    peephole[pc] = FusedPeephole::StoreConstLocal {
+                        slot: *slot as u16,
+                        const_idx: *c_idx as u32,
+                        assign: true,
+                    };
+                    skip_op[pc + 1] = true;
+                    pc += 2;
+                    continue;
+                }
+                (Op::LoadThis, Op::GetPropNamed { key, name, cache })
+                    if cache.local_slot().is_none() =>
+                {
+                    let fused_idx = u32::try_from(fused_this_gets.len())
+                        .expect("fused this get table overflow");
+                    fused_this_gets.push(Some(NamedGetSite::new(
+                        Rc::clone(key),
+                        *name,
+                        cache.clone(),
+                    )));
+                    peephole[pc] = FusedPeephole::GetThisPropNamed { fused_idx };
+                    skip_op[pc + 1] = true;
+                    pc += 2;
+                    continue;
+                }
+                _ => {}
+            }
         }
         if pc + 1 < len
             && !has_reference_event[pc]
@@ -735,6 +876,55 @@ pub(super) fn verify_and_lower(
                     c: const_idx,
                     imm: u32::try_from(target).expect("jump target u32"),
                 }
+            }
+            FusedPeephole::BinaryLocals {
+                dst,
+                lhs,
+                rhs,
+                op,
+                assign_dst,
+            } => RegInst {
+                op: RegOp::BinaryLocals,
+                flags: encode_binary_op(op) | if assign_dst { 0x80 } else { 0 },
+                a: if assign_dst { dst } else { temp(d) },
+                b: lhs,
+                c: rhs,
+                imm: 0,
+            },
+            FusedPeephole::BinaryLocalConst {
+                dst,
+                lhs,
+                const_idx,
+                op,
+                assign_dst,
+            } => RegInst {
+                op: RegOp::BinaryLocalConst,
+                flags: encode_binary_op(op) | if assign_dst { 0x80 } else { 0 },
+                a: if assign_dst { dst } else { temp(d) },
+                b: lhs,
+                c: const_idx,
+                imm: 0,
+            },
+            FusedPeephole::StoreConstLocal {
+                slot,
+                const_idx,
+                assign,
+            } => RegInst::full(
+                RegOp::StoreConstLocal,
+                u8::from(assign),
+                slot,
+                0,
+                0,
+                const_idx,
+            ),
+            FusedPeephole::GetThisPropNamed { fused_idx } => {
+                let site = fused_this_gets[fused_idx as usize]
+                    .take()
+                    .expect("fused this get site");
+                let site_idx =
+                    u32::try_from(tables.named_get_sites.len()).expect("named get table overflow");
+                tables.named_get_sites.push(site);
+                RegInst::op_a_imm(RegOp::GetThisPropNamed, temp(d), site_idx)
             }
             FusedPeephole::None => {
                 if !dummy_safe
@@ -1069,7 +1259,7 @@ fn lower_single_op(
                 u32::try_from(tables.named_get_sites.len()).expect("named get table overflow");
             tables
                 .named_get_sites
-                .push(NamedGetSite { key, name, cache });
+                .push(NamedGetSite::new(key, name, cache));
             RegInst::op_ab_imm(
                 RegOp::GetPropNamed,
                 if fused_local { t(d) } else { t(d - 1) },
@@ -1553,6 +1743,123 @@ mod tests {
                 probe();"
             ),
             Ok(Value::String("2:10:5:true:true:true:false:false".into()))
+        );
+    }
+
+    #[test]
+    fn fuses_three_address_local_ops_and_this_named_reads() {
+        let script = qjs_parser::parse_script(
+            "function compute(a, b) { let c = 10; c = a + b; let d = c * 3; return (a - b) + d + this.scale; }",
+        )
+        .unwrap();
+        let compiled = crate::bytecode::compile_script(&script).unwrap();
+        let insts = &compiled.reg_code.functions[0].bytecode.reg_code.insts;
+        assert!(
+            insts
+                .iter()
+                .any(|i| i.op == RegOp::StoreConstLocal && i.flags == 0)
+        );
+        assert!(
+            insts
+                .iter()
+                .any(|i| i.op == RegOp::BinaryLocals && (i.flags & 0x80) != 0)
+        );
+        assert!(
+            insts
+                .iter()
+                .any(|i| i.op == RegOp::BinaryLocals && (i.flags & 0x80) == 0)
+        );
+        assert!(insts.iter().any(|i| i.op == RegOp::BinaryLocalConst));
+        assert!(insts.iter().any(|i| i.op == RegOp::GetThisPropNamed));
+    }
+
+    #[test]
+    fn three_address_local_ops_preserve_nan_neg_zero_bigint_valueof_tdz_and_const() {
+        assert_eq!(
+            crate::eval(
+                "function run() {\
+                    let pz = 0, nz = -0;\
+                    let sumNegZero = 1 / (nz + nz);\
+                    let mulNegZero = 1 / (nz * 1);\
+                    let nan = NaN, one = 1;\
+                    let nanChecks = [nan < one, nan <= one, nan > one, nan >= one, nan === nan, nan !== nan].join(',');\
+                    let biA = 10n, biB = 25n;\
+                    biA = biA + biB;\
+                    let mixErr = false;\
+                    try { let m = biA + one; } catch (e) { mixErr = e instanceof TypeError; }\
+                    let x = 10;\
+                    let mutator = { valueOf() { x = 99; return 5; } };\
+                    let y = x + mutator;\
+                    let z = 10;\
+                    let mut2 = { valueOf() { z = 77; return 4; } };\
+                    z = z + mut2;\
+                    let tdzSrc = false;\
+                    try { let r = uninit + 1; let uninit = 2; } catch (e) { tdzSrc = e instanceof ReferenceError; }\
+                    let tdzConstAssign = false;\
+                    try { uninit2 = 5; let uninit2 = 2; } catch (e) { tdzConstAssign = e instanceof ReferenceError; }\
+                    let rhsRan = 0, constErr = false;\
+                    try { const k = 1; let side = { valueOf() { rhsRan++; return 2; } }; k = k + side; } catch (e) { constErr = e instanceof TypeError; }\
+                    let constLitErr = false;\
+                    try { const k2 = 1; k2 = 9; } catch (e) { constLitErr = e instanceof TypeError; }\
+                    return [sumNegZero, mulNegZero, nanChecks, biA.toString(), mixErr, x, y, z, tdzSrc, tdzConstAssign, rhsRan, constErr, constLitErr].join('|');\
+                }\
+                run();"
+            ),
+            Ok(Value::String(
+                "-Infinity|-Infinity|false,false,false,false,false,true|35|true|99|15|14|true|true|1|true|true".into()
+            ))
+        );
+    }
+
+    #[test]
+    fn inline_upvalues_and_this_named_ic_handle_tdz_sloppy_boxing_and_string_proto_mutation() {
+        assert_eq!(
+            crate::eval(
+                "function upvalueSuite() {\
+                    let x = 0;\
+                    const incLet = () => { x = x + 1; return x; };\
+                    var v = 10;\
+                    const incVar = () => { v = v + 2; v = 50; return v; };\
+                    const k = 7;\
+                    function addReadonly(n) { return n + k; }\
+                    const readBefore = () => late;\
+                    let tdzCaught = false;\
+                    try { readBefore(); } catch (e) { tdzCaught = e instanceof ReferenceError; }\
+                    let late = 33;\
+                    return [incLet(), incLet(), incVar(), addReadonly(5), tdzCaught, readBefore()].join(':');\
+                }\
+                function sloppyThis() { return (typeof this) + ':' + (this instanceof Number) + ':' + this.valueOf(); }\
+                class Base {}\
+                class Sub extends Base {\
+                    constructor() {\
+                        let preSuperTdz = false;\
+                        try { void this.prop; } catch (e) { preSuperTdz = e instanceof ReferenceError; }\
+                        super();\
+                        this.prop = 19;\
+                        this.ok = preSuperTdz && this.prop === 19;\
+                    }\
+                }\
+                const origSlice = String.prototype.slice;\
+                function callSlice(s) { return s.slice(1, 3); }\
+                const before = callSlice('abcd') + ',' + callSlice('wxyz');\
+                String.prototype.slice = function() { 'use strict'; return 'patched:' + (typeof this) + ':' + this; };\
+                const patched = callSlice('hi');\
+                Object.defineProperty(String.prototype, 'slice', {\
+                    configurable: true,\
+                    get() { 'use strict'; return () => 'getter:' + (typeof this) + ':' + this; }\
+                });\
+                const viaGetter = callSlice('yo');\
+                delete String.prototype.slice;\
+                const afterDelete = typeof ('abc'.slice);\
+                Object.defineProperty(String.prototype, 'slice', {\
+                    value: origSlice, writable: true, enumerable: false, configurable: true\
+                });\
+                const restored = callSlice('abcd');\
+                [upvalueSuite(), sloppyThis.call(7), new Sub().ok, before, patched, viaGetter, afterDelete, restored].join('|');"
+            ),
+            Ok(Value::String(
+                "1:2:50:12:true:33|object:true:7|true|bc,xy|patched:string:hi|getter:string:yo|undefined|bc".into()
+            ))
         );
     }
 }

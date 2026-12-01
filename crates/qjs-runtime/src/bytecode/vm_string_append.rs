@@ -54,6 +54,17 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         }
     }
 
+    pub(super) fn prepare_fused_local_string_reuse(
+        &mut self,
+        slot: usize,
+        expected: &crate::JsString,
+    ) -> bool {
+        if self.active_reference_count != 0 {
+            return false;
+        }
+        self.detach_matching_local_string(slot, expected)
+    }
+
     fn detach_matching_local_string(&mut self, slot: usize, expected: &crate::JsString) -> bool {
         if self.direct_eval_with_stack && self.bytecode.local_is_from_env(slot) {
             return false;
@@ -677,6 +688,70 @@ mod tests {
                 localBuild();",
             ),
             Ok(Value::String(format!("\n0\n1\n2|{expected_len}").into()))
+        );
+    }
+
+    #[test]
+    fn fused_binary_locals_and_local_const_string_append_reuse_unique_buffer_and_protect_aliases() {
+        let rt = crate::Runtime::new();
+        let realm = rt.main_realm();
+        let Value::Array(addrs) = realm
+            .eval(
+                "function probeFusedLocal() {\
+                    let s = 'prefix_' + 0;\
+                    let part = 'p';\
+                    let alias = '';\
+                    let beforeAlias = '';\
+                    for (let i = 0; i < 2000; i++) {\
+                        if (i === 1000) { alias = s; }\
+                        s += part;\
+                        s = s + 'q';\
+                        if (i === 999) { beforeAlias = s; }\
+                    }\
+                    let selfAppend = 'aa';\
+                    selfAppend += selfAppend;\
+                    return [beforeAlias === alias, alias.length, s.length, selfAppend];\
+                }\
+                probeFusedLocal();",
+            )
+            .unwrap()
+        else {
+            panic!("expected array");
+        };
+        let items = addrs.to_vec();
+        assert_eq!(items[0], Value::Boolean(true));
+        assert_eq!(items[1], Value::Number((8 + 1000 * 2) as f64));
+        assert_eq!(items[2], Value::Number((8 + 2000 * 2) as f64));
+        assert_eq!(items[3], Value::String("aaaa".into()));
+
+        // Verify allocation_addr stays identical across 2,000 fused `buf += part` upvalue appends
+        realm
+            .eval(
+                "function makeFusedAcc() {\
+                    let buf = 'init_' + 1;\
+                    return {\
+                        appendVar(p) { buf += p; },\
+                        read() { return buf; }\
+                    };\
+                }\
+                const fusedAcc = makeFusedAcc();\
+                fusedAcc.appendVar('a');",
+            )
+            .unwrap();
+        let addr_1 = match realm.eval("fusedAcc.read();").unwrap() {
+            Value::String(s) => s.allocation_addr(),
+            other => panic!("expected string, got {other:?}"),
+        };
+        realm
+            .eval("for (let i = 0; i < 2000; i++) { fusedAcc.appendVar('b'); }")
+            .unwrap();
+        let addr_2000 = match realm.eval("fusedAcc.read();").unwrap() {
+            Value::String(s) => s.allocation_addr(),
+            other => panic!("expected string, got {other:?}"),
+        };
+        assert_eq!(
+            addr_1, addr_2000,
+            "fused BinaryLocals `buf += p` must extend unique JsString in place"
         );
     }
 }

@@ -4,7 +4,7 @@ use super::{FrameExit, FrameProgramView, Vm, VmFrame};
 use crate::Bytecode;
 use crate::bytecode::global_binding_cache::GlobalBindingCache;
 use crate::bytecode::ir::{NamedPropertyCache, PropertyNameId};
-use crate::bytecode::reg_code::{RegInst, RegOp, decode_object_property_meta};
+use crate::bytecode::reg_code::{NamedGetSite, RegInst, RegOp, decode_object_property_meta};
 use crate::bytecode::util::typeof_value;
 use crate::{RuntimeError, Value, is_truthy};
 use qjs_ast::{BinaryOp, UnaryOp, UpdateOp};
@@ -95,7 +95,9 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             RegOp::LoadLocal
             | RegOp::StoreLocal
             | RegOp::AssignLocal
+            | RegOp::StoreConstLocal
             | RegOp::LoadThis
+            | RegOp::GetThisPropNamed
             | RegOp::LoadGlobal
             | RegOp::StoreGlobalStrict
             | RegOp::StoreGlobalSloppy
@@ -115,6 +117,8 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             | RegOp::Update
             | RegOp::UpdateLocal
             | RegOp::Binary
+            | RegOp::BinaryLocals
+            | RegOp::BinaryLocalConst
             | RegOp::CompareJumpFalse
             | RegOp::CompareLocalsJumpFalse
             | RegOp::CompareLocalConstJumpFalse
@@ -246,6 +250,34 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         Ok(())
     }
 
+    #[inline(never)]
+    pub(super) fn op_store_const_local(
+        &mut self,
+        constants: &[Value],
+        slot: usize,
+        const_idx: usize,
+        assign: bool,
+    ) -> Result<(), RuntimeError> {
+        let Some(value) = constants.get(const_idx).cloned() else {
+            return Err(RuntimeError {
+                thrown: None,
+                message: "bytecode constant index out of bounds".to_owned(),
+            });
+        };
+        let result = if assign {
+            if self.direct_eval_with_stack && self.bytecode.local_is_from_env(slot) {
+                let name = self.bytecode.locals[slot].name.clone();
+                self.store_ident_with(&name, Some(slot), self.bytecode.is_strict(), value)
+            } else {
+                self.assign_local(slot, value)
+            }
+        } else {
+            self.store_local(slot, value)
+        };
+        self.handle_runtime_result(result)?;
+        Ok(())
+    }
+
     #[inline(always)]
     fn can_populate_global_cache(&self) -> bool {
         !self.direct_eval_with_stack
@@ -352,12 +384,43 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         code: &Bytecode,
         dst: u16,
         obj_reg: u16,
-        name: PropertyNameId,
-        cache: &NamedPropertyCache,
+        site: &NamedGetSite,
     ) -> Result<(), RuntimeError> {
         let result = code
-            .linked_property_name(self.current.realm.atoms(), name)
-            .and_then(|atom| self.get_named_prop(dst, obj_reg, &atom, cache));
+            .linked_property_name(self.current.realm.atoms(), site.name)
+            .and_then(|atom| {
+                debug_assert_eq!(atom.js_string(), &site.js_key);
+                self.get_named_prop(dst, obj_reg, &atom, &site.cache)
+            });
+        self.handle_runtime_result(result)?;
+        Ok(())
+    }
+
+    #[inline(never)]
+    pub(super) fn op_get_this_prop_named(
+        &mut self,
+        code: &Bytecode,
+        dst: u16,
+        site: &NamedGetSite,
+    ) -> Result<(), RuntimeError> {
+        let this_res = self.env.this_value();
+        let Some(object) = self.handle_runtime_result(this_res)? else {
+            return Ok(());
+        };
+        if matches!(&object, Value::String(_))
+            && site.is_non_index
+            && let Some(proto) = self.realm.string_prototype()
+            && let Some(value) = site.cache.get(&proto)
+        {
+            self.write_reg(dst, value);
+            return Ok(());
+        }
+        let result = code
+            .linked_property_name(self.current.realm.atoms(), site.name)
+            .and_then(|atom| {
+                let _ = &site.js_key;
+                self.get_named_prop_of_value(dst, object, &atom, &site.cache)
+            });
         self.handle_runtime_result(result)?;
         Ok(())
     }
@@ -486,6 +549,102 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         let left = self.take_reg(left_reg);
         let result = self.eval_binary_values(left, op, right);
         if let Some(value) = self.handle_runtime_result(result)? {
+            self.write_reg(dst, value);
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    pub(super) fn op_binary_locals(
+        &mut self,
+        dst: u16,
+        lhs_slot: usize,
+        rhs_slot: usize,
+        op: BinaryOp,
+        assign_dst: bool,
+    ) -> Result<(), RuntimeError> {
+        let result = (|| {
+            let left = if self.direct_eval_with_stack && self.bytecode.local_is_from_env(lhs_slot) {
+                let name = self.bytecode.locals[lhs_slot].name.clone();
+                self.load_ident_with(&name, Some(lhs_slot), self.bytecode.is_strict())?
+            } else {
+                self.load_local(lhs_slot)?
+            };
+            let right = if self.direct_eval_with_stack && self.bytecode.local_is_from_env(rhs_slot)
+            {
+                let name = self.bytecode.locals[rhs_slot].name.clone();
+                self.load_ident_with(&name, Some(rhs_slot), self.bytecode.is_strict())?
+            } else {
+                self.load_local(rhs_slot)?
+            };
+            let value = self.eval_binary_values_with_fused_target(
+                left,
+                op,
+                right,
+                assign_dst.then_some(dst as usize),
+            )?;
+            if assign_dst {
+                let slot = dst as usize;
+                if self.direct_eval_with_stack && self.bytecode.local_is_from_env(slot) {
+                    let name = self.bytecode.locals[slot].name.clone();
+                    self.store_ident_with(&name, Some(slot), self.bytecode.is_strict(), value)?;
+                } else {
+                    self.assign_local(slot, value)?;
+                }
+                Ok(None)
+            } else {
+                Ok(Some(value))
+            }
+        })();
+        if let Some(Some(value)) = self.handle_runtime_result(result)? {
+            self.write_reg(dst, value);
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    pub(super) fn op_binary_local_const(
+        &mut self,
+        constants: &[Value],
+        dst: u16,
+        lhs_slot: usize,
+        const_idx: usize,
+        op: BinaryOp,
+        assign_dst: bool,
+    ) -> Result<(), RuntimeError> {
+        let result = (|| {
+            let left = if self.direct_eval_with_stack && self.bytecode.local_is_from_env(lhs_slot) {
+                let name = self.bytecode.locals[lhs_slot].name.clone();
+                self.load_ident_with(&name, Some(lhs_slot), self.bytecode.is_strict())?
+            } else {
+                self.load_local(lhs_slot)?
+            };
+            let Some(right) = constants.get(const_idx).cloned() else {
+                return Err(RuntimeError {
+                    thrown: None,
+                    message: "bytecode constant index out of bounds".to_owned(),
+                });
+            };
+            let value = self.eval_binary_values_with_fused_target(
+                left,
+                op,
+                right,
+                assign_dst.then_some(dst as usize),
+            )?;
+            if assign_dst {
+                let slot = dst as usize;
+                if self.direct_eval_with_stack && self.bytecode.local_is_from_env(slot) {
+                    let name = self.bytecode.locals[slot].name.clone();
+                    self.store_ident_with(&name, Some(slot), self.bytecode.is_strict(), value)?;
+                } else {
+                    self.assign_local(slot, value)?;
+                }
+                Ok(None)
+            } else {
+                Ok(Some(value))
+            }
+        })();
+        if let Some(Some(value)) = self.handle_runtime_result(result)? {
             self.write_reg(dst, value);
         }
         Ok(())

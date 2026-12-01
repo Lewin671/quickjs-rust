@@ -63,18 +63,6 @@ impl Value {
     /// These own exotic properties cannot be replaced by a JS descriptor.
     /// Conditional/accessor hooks retain their guarded semantic path.
     #[inline(always)]
-    pub(crate) fn unconditional_named_hook(&self, name: &str) -> Option<Value> {
-        if name != "length" {
-            return None;
-        }
-        match self {
-            Self::Array(array) => Some(Self::Number(array.len() as f64)),
-            Self::String(text) => Some(Self::Number(text.len_units() as f64)),
-            _ => None,
-        }
-    }
-
-    #[inline(always)]
     pub(crate) fn unconditional_named_js_hook(&self, name: &crate::JsString) -> Option<Value> {
         if !name.eq_str("length") {
             return None;

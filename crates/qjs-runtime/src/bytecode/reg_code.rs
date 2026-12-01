@@ -36,8 +36,10 @@ pub(super) enum RegOp {
     LoadLocalOrUndefined,
     StoreLocal,
     AssignLocal,
+    StoreConstLocal,
     ClearLocal,
     LoadThis,
+    GetThisPropNamed,
     LoadNewTarget,
     AppendStringLiteralLocal,
     AppendStringLiteralGlobal,
@@ -125,6 +127,8 @@ pub(super) enum RegOp {
     Update,
     UpdateLocal,
     Binary,
+    BinaryLocals,
+    BinaryLocalConst,
     Jump,
     JumpIfFalse,
     JumpIfTrue,
@@ -219,9 +223,32 @@ impl RegInst {
 
 #[derive(Clone, Debug)]
 pub(super) struct NamedGetSite {
+    #[cfg(test)]
     pub(super) key: Rc<str>,
+    pub(super) js_key: JsString,
     pub(super) name: PropertyNameId,
     pub(super) cache: NamedPropertyCache,
+    pub(super) is_length: bool,
+    pub(super) is_non_index: bool,
+}
+
+impl NamedGetSite {
+    pub(super) fn new(key: Rc<str>, name: PropertyNameId, cache: NamedPropertyCache) -> Self {
+        let is_length = &*key == "length";
+        let is_non_index = !is_length
+            && crate::string::canonical_string_index(&key).is_none()
+            && crate::array_index_property_key(&key).is_none();
+        let js_key = JsString::from(&*key);
+        Self {
+            #[cfg(test)]
+            key,
+            js_key,
+            name,
+            cache,
+            is_length,
+            is_non_index,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]

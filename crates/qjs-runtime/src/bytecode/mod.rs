@@ -65,6 +65,7 @@ mod vm_context;
 mod vm_direct_upvalues;
 mod vm_dispose;
 mod vm_errors;
+mod vm_fast_native;
 mod vm_frame_bindings;
 mod vm_frame_init;
 mod vm_generator;

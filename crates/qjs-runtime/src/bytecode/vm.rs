@@ -603,6 +603,24 @@ impl<'a, 's, F: VmFrame<'a>> Vm<'a, 's, F> {
                         pc = self.current.ip;
                         break 'out_of_line;
                     }
+                    RegOp::StoreConstLocal => {
+                        crate::diagnostics::count!(dispatched_local_binding_ops);
+                        let assign = inst.flags != 0;
+                        if assign {
+                            crate::diagnostics::count!(dispatched_assign_local_ops);
+                        } else {
+                            crate::diagnostics::count!(dispatched_store_local_ops);
+                        }
+                        let slot = inst.a as usize;
+                        let const_idx = inst.imm as usize;
+                        if self.try_store_const_local(constants, slot, const_idx, assign) {
+                            continue 'dispatch;
+                        }
+                        self.current.ip = pc;
+                        self.op_store_const_local(constants, slot, const_idx, assign)?;
+                        pc = self.current.ip;
+                        break 'out_of_line;
+                    }
                     RegOp::LoadThis => {
                         crate::diagnostics::count!(dispatched_global_binding_ops);
                         if !self.current.direct_eval_with_stack
@@ -695,13 +713,19 @@ impl<'a, 's, F: VmFrame<'a>> Vm<'a, 's, F> {
                             continue 'dispatch;
                         }
                         self.current.ip = pc;
-                        self.op_get_prop_named(
-                            program.bytecode,
-                            inst.a,
-                            inst.b,
-                            site.name,
-                            &site.cache,
-                        )?;
+                        self.op_get_prop_named(program.bytecode, inst.a, inst.b, site)?;
+                        pc = self.current.ip;
+                        break 'out_of_line;
+                    }
+                    RegOp::GetThisPropNamed => {
+                        crate::diagnostics::count!(dispatched_named_property_ops);
+                        crate::diagnostics::count!(named_property_reads);
+                        let site = &reg_code.named_get_sites[inst.imm as usize];
+                        if self.try_fast_get_this_named(inst.a, site) {
+                            continue 'dispatch;
+                        }
+                        self.current.ip = pc;
+                        self.op_get_this_prop_named(program.bytecode, inst.a, site)?;
                         pc = self.current.ip;
                         break 'out_of_line;
                     }
@@ -773,29 +797,55 @@ impl<'a, 's, F: VmFrame<'a>> Vm<'a, 's, F> {
                     }
                     RegOp::Call => {
                         crate::diagnostics::count!(dispatched_call_construct_ops);
+                        let argc = inst.imm as usize;
+                        if self.try_fast_native_slice_call(inst.a, None, inst.b, inst.b + 1, argc) {
+                            continue 'dispatch;
+                        }
                         self.current.ip = pc;
-                        if let Some(exit) = self.call(inst.a, inst.b, inst.imm as usize)? {
+                        if let Some(exit) = self.call(inst.a, inst.b, argc)? {
                             return Ok(exit);
                         }
                         pc = self.current.ip;
+                        if !SLOW && self.current.slow_flags == 0 {
+                            continue 'dispatch;
+                        }
                         break 'out_of_line;
                     }
                     RegOp::CallResolved => {
                         crate::diagnostics::count!(dispatched_call_construct_ops);
+                        let argc = inst.imm as usize;
+                        if self.try_fast_native_slice_call(
+                            inst.a,
+                            Some(inst.b),
+                            inst.b + 1,
+                            inst.b + 2,
+                            argc,
+                        ) {
+                            continue 'dispatch;
+                        }
                         self.current.ip = pc;
-                        if let Some(exit) = self.call_resolved(inst.a, inst.b, inst.imm as usize)? {
+                        if let Some(exit) = self.call_resolved(inst.a, inst.b, argc)? {
                             return Ok(exit);
                         }
                         pc = self.current.ip;
+                        if !SLOW && self.current.slow_flags == 0 {
+                            continue 'dispatch;
+                        }
                         break 'out_of_line;
                     }
                     RegOp::CallResolvedGuardedMathUnary => {
                         crate::diagnostics::count!(dispatched_call_construct_ops);
+                        if self.try_guarded_math_unary(inst.a, inst.b) {
+                            continue 'dispatch;
+                        }
                         self.current.ip = pc;
                         if let Some(exit) = self.call_resolved_guarded_math_unary(inst.a, inst.b)? {
                             return Ok(exit);
                         }
                         pc = self.current.ip;
+                        if !SLOW && self.current.slow_flags == 0 {
+                            continue 'dispatch;
+                        }
                         break 'out_of_line;
                     }
                     RegOp::New => {
@@ -873,6 +923,56 @@ impl<'a, 's, F: VmFrame<'a>> Vm<'a, 's, F> {
                         }
                         self.current.ip = pc;
                         self.op_binary(inst.a, inst.b, inst.c, op)?;
+                        pc = self.current.ip;
+                        break 'out_of_line;
+                    }
+                    RegOp::BinaryLocals => {
+                        crate::diagnostics::count!(dispatched_numeric_ops);
+                        let assign_dst = (inst.flags & 0x80) != 0;
+                        let op = decode_binary_op(inst.flags & 0x7f);
+                        if self.try_binary_locals(
+                            inst.a,
+                            inst.b as usize,
+                            inst.c as usize,
+                            op,
+                            assign_dst,
+                        ) {
+                            continue 'dispatch;
+                        }
+                        self.current.ip = pc;
+                        self.op_binary_locals(
+                            inst.a,
+                            inst.b as usize,
+                            inst.c as usize,
+                            op,
+                            assign_dst,
+                        )?;
+                        pc = self.current.ip;
+                        break 'out_of_line;
+                    }
+                    RegOp::BinaryLocalConst => {
+                        crate::diagnostics::count!(dispatched_numeric_ops);
+                        let assign_dst = (inst.flags & 0x80) != 0;
+                        let op = decode_binary_op(inst.flags & 0x7f);
+                        if self.try_binary_local_const(
+                            constants,
+                            inst.a,
+                            inst.b as usize,
+                            inst.c as usize,
+                            op,
+                            assign_dst,
+                        ) {
+                            continue 'dispatch;
+                        }
+                        self.current.ip = pc;
+                        self.op_binary_local_const(
+                            constants,
+                            inst.a,
+                            inst.b as usize,
+                            inst.c as usize,
+                            op,
+                            assign_dst,
+                        )?;
                         pc = self.current.ip;
                         break 'out_of_line;
                     }
@@ -1175,6 +1275,17 @@ impl<'a, 's, F: VmFrame<'a>> Vm<'a, 's, F> {
         } else {
             self.take_reg(obj_reg)
         };
+        self.get_named_prop_of_value(dst, object, name, cache)
+    }
+
+    pub(super) fn get_named_prop_of_value(
+        &mut self,
+        dst: u16,
+        object: Value,
+        name: &crate::property::atom::Atom,
+        cache: &NamedPropertyCache,
+    ) -> Result<(), RuntimeError> {
+        let key = name.js_string();
         if matches!(object, Value::Null | Value::Undefined) {
             let object_name = if matches!(object, Value::Null) {
                 "null"

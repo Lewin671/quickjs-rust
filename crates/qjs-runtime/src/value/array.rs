@@ -602,6 +602,28 @@ impl ArrayRef {
         growth: usize,
         mutate: impl FnOnce(&mut Vec<Value>) -> R,
     ) -> Option<R> {
+        self.with_plain_dense_mutation_with_prototype(
+            || crate::array_prototype(env),
+            growth,
+            mutate,
+        )
+    }
+
+    pub(crate) fn with_plain_dense_mutation_in_realm<R>(
+        &self,
+        realm: &crate::function::Realm,
+        growth: usize,
+        mutate: impl FnOnce(&mut Vec<Value>) -> R,
+    ) -> Option<R> {
+        self.with_plain_dense_mutation_with_prototype(|| realm.array_prototype(), growth, mutate)
+    }
+
+    fn with_plain_dense_mutation_with_prototype<R>(
+        &self,
+        fallback_prototype: impl FnOnce() -> Option<ObjectRef>,
+        growth: usize,
+        mutate: impl FnOnce(&mut Vec<Value>) -> R,
+    ) -> Option<R> {
         if self.0.state.frozen()
             || self.0.state.sealed()
             || !self.0.state.extensible()
@@ -621,7 +643,7 @@ impl ArrayRef {
                 Some(Some(_)) => return None,
                 Some(None) => {}
                 None => {
-                    if crate::array_prototype(env)
+                    if fallback_prototype()
                         .is_none_or(|prototype| prototype.chain_intercepts_index_write())
                     {
                         return None;

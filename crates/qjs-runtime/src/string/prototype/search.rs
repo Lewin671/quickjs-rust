@@ -23,6 +23,11 @@ use symbol_method::{
 };
 pub(super) use units::split_code_units;
 
+#[inline]
+pub(crate) fn find_code_units(input: &JsString, search: &JsString, start: usize) -> Option<usize> {
+    units::find(input, search, start)
+}
+
 use super::MAX_STRING_LENGTH;
 
 pub(crate) fn native_string_prototype_ends_with(

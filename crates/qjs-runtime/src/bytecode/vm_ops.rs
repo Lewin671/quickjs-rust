@@ -20,13 +20,27 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         op: BinaryOp,
         right: Value,
     ) -> Result<Value, RuntimeError> {
+        self.eval_binary_values_with_fused_target(left, op, right, None)
+    }
+
+    pub(super) fn eval_binary_values_with_fused_target(
+        &mut self,
+        left: Value,
+        op: BinaryOp,
+        right: Value,
+        fused_assign_slot: Option<usize>,
+    ) -> Result<Value, RuntimeError> {
         if let Some(value) = fast_number_binary(&left, op, &right) {
             return Ok(value);
         }
         let (left, right) = if op == BinaryOp::Add {
             match (left, right) {
                 (Value::String(left), right) if super::vm_string_append::is_appendable(&right) => {
-                    self.prepare_compound_string_reuse(&left);
+                    if let Some(slot) = fused_assign_slot {
+                        self.prepare_fused_local_string_reuse(slot, &left);
+                    } else {
+                        self.prepare_compound_string_reuse(&left);
+                    }
                     match super::vm_string_append::concat_primitives(Value::String(left), right) {
                         Ok(value) => return Ok(value),
                         Err(operands) => operands,

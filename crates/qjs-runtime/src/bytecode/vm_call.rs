@@ -56,6 +56,9 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         if let Some(exit) = self.try_fast_direct_leaf_call(dst, None, base, base + 1, argc)? {
             return Ok(exit);
         }
+        if self.try_fast_native_slice_call(dst, None, base, base + 1, argc) {
+            return Ok(None);
+        }
         let callee = self.take_reg(base);
         if argc <= 8 {
             let mut buf = [const { Value::Undefined }; 8];
@@ -79,6 +82,9 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             self.try_fast_direct_leaf_call(dst, Some(base), base + 1, base + 2, argc)?
         {
             return Ok(exit);
+        }
+        if self.try_fast_native_slice_call(dst, Some(base), base + 1, base + 2, argc) {
+            return Ok(None);
         }
         let this_value = self.take_reg(base);
         let callee = self.take_reg(base + 1);
@@ -263,11 +269,8 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         Ok(Some(Some(FrameExit::EnterPushedFrame)))
     }
 
-    pub(super) fn call_resolved_guarded_math_unary(
-        &mut self,
-        dst: u16,
-        base: u16,
-    ) -> Result<Option<FrameExit>, RuntimeError> {
+    #[inline]
+    pub(super) fn try_guarded_math_unary(&mut self, dst: u16, base: u16) -> bool {
         if let Value::Function(function) = self.peek_reg(base + 1)
             && let Some(native) = function.native_kind()
             && let Value::Number(argument) = self.peek_reg(base + 2)
@@ -279,6 +282,17 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             self.write_reg(dst, Value::Number(result));
             #[cfg(test)]
             GUARDED_MATH_UNARY_HITS.with(|hits| hits.set(hits.get() + 1));
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn call_resolved_guarded_math_unary(
+        &mut self,
+        dst: u16,
+        base: u16,
+    ) -> Result<Option<FrameExit>, RuntimeError> {
+        if self.try_guarded_math_unary(dst, base) {
             return Ok(None);
         }
         self.call_resolved(dst, base, 1)
@@ -1330,7 +1344,7 @@ fn fast_string_from_char_code_numbers(arguments: &[Value]) -> crate::JsString {
     result.finish()
 }
 
-fn fast_string_from_char_code_primitives(
+pub(super) fn fast_string_from_char_code_primitives(
     arguments: &[Value],
 ) -> Option<Result<crate::JsString, RuntimeError>> {
     if arguments

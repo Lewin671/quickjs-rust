@@ -503,6 +503,20 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         name: &crate::property::atom::Atom,
         cache: &NamedPropertyCache,
     ) -> Option<Value> {
+        if let Value::String(_) = object {
+            let key = name.js_string();
+            if !key.eq_str("length")
+                && key
+                    .as_ascii()
+                    .and_then(crate::string::canonical_string_index)
+                    .is_none()
+                && let Some(proto) = self.realm.string_prototype()
+                && cache.record_existing_data(&proto, key)
+                && let Some(value) = cache.get(&proto)
+            {
+                return Some(value);
+            }
+        }
         cache
             .read_value(object, name, Some(&self.context()))
             .or_else(|| self.try_direct_get_string(object, name.js_string()))
