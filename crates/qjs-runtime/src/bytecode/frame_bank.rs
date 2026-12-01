@@ -12,7 +12,18 @@ use std::rc::Rc;
 pub(in crate::bytecode) const PREFIX: usize = 4;
 pub(in crate::bytecode) const CONSTRUCT: u32 = 1;
 pub(in crate::bytecode) const TARGET: u32 = 2;
-const RECEIVER: u32 = 4;
+pub(in crate::bytecode) const RECEIVER: u32 = 4;
+pub(in crate::bytecode) const CONSTRUCT_DERIVED: u32 = 1 << 3;
+pub(in crate::bytecode) const CLEAN_SIMPLE: u32 = 1 << 4;
+pub(in crate::bytecode) const READONLY_UPVALUES: u32 = 1 << 5;
+pub(in crate::bytecode) const DIRECT_MUTABLE_UPVALUES: u32 = 1 << 6;
+pub(in crate::bytecode) const REFERENCE_HOOKS: u32 = 1 << 7;
+pub(in crate::bytecode) const STOP_AT_PROLOGUE: u32 = 1 << 8;
+pub(in crate::bytecode) const DIRECT_EVAL_WITH_STACK: u32 = 1 << 9;
+pub(in crate::bytecode) const ROOT_FULL_ENV: u32 = 1 << 10;
+pub(in crate::bytecode) const HAS_GLOBAL_ROOT: u32 = 1 << 11;
+pub(in crate::bytecode) const HAS_MODULE_IMPORTS: u32 = 1 << 12;
+pub(in crate::bytecode) const STRICT: u32 = 1 << 13;
 /// The borrowed Context capability; base fills the header's alignment gap.
 #[repr(C)]
 pub(crate) struct FrameContext {
@@ -81,7 +92,7 @@ impl FrameStorage {
     }
     #[inline]
     pub(in crate::bytecode) fn reserve(&mut self, needed: usize) -> Result<(), RuntimeError> {
-        if needed > u32::MAX as usize || self.frames.len() >= 200_000 {
+        if needed > u32::MAX as usize {
             return Err(RuntimeError {
                 thrown: None,
                 message: "RangeError: Maximum call stack size exceeded".into(),

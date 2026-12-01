@@ -318,6 +318,8 @@ pub(super) struct RegCode {
     pub(super) insts: Box<[RegInst]>,
     pub(super) num_locals: u16,
     pub(super) num_registers: u16,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) written_ranges: Box<[std::ops::Range<u16>]>,
     pub(super) strings: Box<[String]>,
     pub(super) global_caches: Box<[GlobalBindingCache]>,
     pub(super) local_global_caches: Box<[Option<GlobalBindingCache>]>,

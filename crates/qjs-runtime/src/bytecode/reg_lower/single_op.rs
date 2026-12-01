@@ -676,3 +676,207 @@ pub(super) fn lower_single_op(
         Op::ImportMeta => RegInst::op_a(RegOp::ImportMeta, t(d)),
     }
 }
+
+/// Computes compact contiguous register ranges that can ever be written during
+/// execution of `insts` (including non-received-upvalue local slots, input
+/// parameters, and multi-register temporary destinations), excluding untouched
+/// received-cell holes.
+pub(super) fn compute_written_ranges(
+    locals: &[crate::bytecode::ir::Local],
+    plan: &crate::bytecode::binding_plan::BindingPlan,
+    insts: &[RegInst],
+    tables: &SideTables,
+    num_registers: u16,
+) -> Box<[std::ops::Range<u16>]> {
+    let total = usize::from(num_registers);
+    let mut marks = vec![false; total];
+    let mut mark = |reg: u16| {
+        if reg != NO_REG && usize::from(reg) < total {
+            marks[usize::from(reg)] = true;
+        }
+    };
+
+    for (slot, local) in locals.iter().enumerate() {
+        let initial_writes_slot = matches!(
+            plan.initial_slots.get(slot),
+            Some(
+                crate::bytecode::binding_plan::InitialSlot::Receiver
+                    | crate::bytecode::binding_plan::InitialSlot::ReceiverOrUndefined
+            )
+        );
+        if !local.is_received_upvalue() || local.sloppy_global_fallback || initial_writes_slot {
+            mark(slot as u16);
+        }
+    }
+
+    for &inst in insts {
+        match inst.op {
+            RegOp::BindingBoundary
+            | RegOp::ClearReg
+            | RegOp::ClearLocal
+            | RegOp::DefineGlobalVar
+            | RegOp::StoreGlobalStrict
+            | RegOp::EnterWith
+            | RegOp::ExitWith
+            | RegOp::ResolveIdentWith
+            | RegOp::ExtendArray
+            | RegOp::EnterDisposableScope
+            | RegOp::RegisterDisposable
+            | RegOp::RegisterAsyncDisposable
+            | RegOp::DisposeScope
+            | RegOp::DisposeAsyncRejected
+            | RegOp::SetComputedFunctionName
+            | RegOp::DefineObjectProperty
+            | RegOp::CopyObjectSpread
+            | RegOp::IteratorClose
+            | RegOp::RequireObjectCoercible
+            | RegOp::RequireCallable
+            | RegOp::NewClass
+            | RegOp::BeginClass
+            | RegOp::DefineClassElement
+            | RegOp::Jump
+            | RegOp::JumpIfFalse
+            | RegOp::JumpIfTrue
+            | RegOp::JumpIfNotNullish
+            | RegOp::AbruptJump
+            | RegOp::FreshIterationScope
+            | RegOp::ExitTry
+            | RegOp::BeginFinally
+            | RegOp::EndFinally
+            | RegOp::Return
+            | RegOp::Throw
+            | RegOp::ThrowReferenceError
+            | RegOp::FunctionPrologueEnd
+            | RegOp::Unreachable => {}
+            RegOp::StoreIdentWith | RegOp::StoreResolvedIdentWith => {
+                if let Some(site) = tables.with_sites.get(inst.imm as usize)
+                    && let Some(slot) = site.slot
+                {
+                    mark(slot as u16);
+                }
+            }
+            RegOp::StoreGlobalSloppy | RegOp::StoreLocalOrGlobalSloppy | RegOp::UpdateGlobal => {
+                mark(inst.b);
+            }
+            RegOp::AppendStringLiteralLocal => {
+                mark(inst.a);
+                mark(inst.b);
+            }
+            RegOp::DisposeAsyncStep
+            | RegOp::GetThisMethodNamed
+            | RegOp::SuperReference
+            | RegOp::SuperMethod
+            | RegOp::SuperMethodComputed => {
+                mark(inst.a);
+                mark(inst.a.saturating_add(1));
+            }
+            RegOp::GetMethodNamed => {
+                mark(inst.a);
+                if inst.c != NO_REG {
+                    mark(inst.a.saturating_add(1));
+                }
+            }
+            RegOp::CallLocal | RegOp::CallGlobal => {
+                let argc = u16::from(inst.flags & 0x03);
+                for offset in 0..=argc {
+                    mark(inst.a.saturating_add(offset));
+                }
+            }
+            RegOp::AsyncIteratorComplete => {
+                mark(inst.a);
+                mark(inst.c);
+            }
+            RegOp::IteratorStep | RegOp::IteratorRest => {
+                mark(inst.a);
+                mark(inst.imm as u16);
+            }
+            RegOp::YieldDelegate => {
+                mark(inst.a);
+                mark(inst.b);
+                mark(inst.c);
+            }
+            RegOp::EnterTry => {
+                mark(inst.a);
+            }
+            RegOp::LoadConst
+            | RegOp::Dup
+            | RegOp::LoadLocal
+            | RegOp::LoadLocalOrUndefined
+            | RegOp::StoreLocal
+            | RegOp::AssignLocal
+            | RegOp::StoreConstLocal
+            | RegOp::LoadThis
+            | RegOp::GetThisPropNamed
+            | RegOp::LoadNewTarget
+            | RegOp::AppendStringLiteralGlobal
+            | RegOp::LoadGlobal
+            | RegOp::TypeofGlobal
+            | RegOp::DeleteIdent
+            | RegOp::LoadIdentWith
+            | RegOp::LoadResolvedIdentWith
+            | RegOp::TypeofIdentWith
+            | RegOp::DeleteIdentWith
+            | RegOp::NewArray
+            | RegOp::NewConstArray
+            | RegOp::NewTemplateObject
+            | RegOp::NewObjectLiteral
+            | RegOp::NewObjectDataLiteral
+            | RegOp::EnumerateKeys
+            | RegOp::ForInKeyIsEnumerable
+            | RegOp::GetPropNamed
+            | RegOp::GetPropIndex
+            | RegOp::GetProp
+            | RegOp::SetProp
+            | RegOp::SetPropNamed
+            | RegOp::SetPropIndex
+            | RegOp::GetPrivate
+            | RegOp::SetPrivate
+            | RegOp::PrivateIn
+            | RegOp::DeleteProp
+            | RegOp::GetIterator
+            | RegOp::GetAsyncIterator
+            | RegOp::ObjectRestExcluding
+            | RegOp::Call
+            | RegOp::CallDirectEval
+            | RegOp::CallSpread
+            | RegOp::CallDirectEvalSpread
+            | RegOp::CallResolved
+            | RegOp::CallResolvedGuardedMathUnary
+            | RegOp::CallResolvedSpread
+            | RegOp::New
+            | RegOp::NewSpread
+            | RegOp::SuperCall
+            | RegOp::SuperCallSpread
+            | RegOp::NewFunction
+            | RegOp::FinishClass
+            | RegOp::SuperGet
+            | RegOp::SuperGetComputed
+            | RegOp::SuperSet
+            | RegOp::SuperSetComputed
+            | RegOp::Typeof
+            | RegOp::ToString
+            | RegOp::ToPropertyKey
+            | RegOp::ToPropertyKeyForAccess
+            | RegOp::ToNumeric
+            | RegOp::Unary
+            | RegOp::Update
+            | RegOp::UpdateLocal
+            | RegOp::Binary
+            | RegOp::BinaryLocals
+            | RegOp::BinaryLocalConst
+            | RegOp::BinaryGlobal
+            | RegOp::CompareJumpFalse
+            | RegOp::CompareLocalsJumpFalse
+            | RegOp::CompareLocalConstJumpFalse
+            | RegOp::CompareGlobalConstJumpFalse
+            | RegOp::Yield
+            | RegOp::Await
+            | RegOp::ImportCall
+            | RegOp::ImportMeta => {
+                mark(inst.a);
+            }
+        }
+    }
+
+    crate::bytecode::frame_bank::written_ranges(marks)
+}

@@ -502,3 +502,73 @@ fn to_property_key_for_access_and_clear_local_preserve_semantics() {
         ))
     );
 }
+
+#[test]
+fn written_ranges_cover_locals_multi_reg_temps_and_skip_received_upvalue_holes() {
+    let contains =
+        |ranges: &[std::ops::Range<u16>], reg: u16| ranges.iter().any(|r| r.contains(&reg));
+
+    let script = qjs_parser::parse_script(
+        "function outer(x) {\
+            let u1 = x + 1, u2 = x + 2;\
+            return function inner(a) {\
+                return u1 + u2 + a;\
+            };\
+         }\
+         function calls(f, a, b) {\
+            var r = f(a, b);\
+            return this.m(r) + a.m(b);\
+         }",
+    )
+    .unwrap();
+    let compiled = crate::bytecode::compile_script(&script).unwrap();
+
+    // Inner closure: received upvalues are omitted from written_ranges while parameter `a`
+    // and temporary destinations are included.
+    let outer_bc = &compiled.reg_code.functions[0].bytecode;
+    let inner_bc = &outer_bc.reg_code.functions[0].bytecode;
+    let inner_ranges = &inner_bc.reg_code.written_ranges;
+    for (slot, local) in inner_bc.locals.iter().enumerate() {
+        if local.is_received_upvalue() {
+            assert!(
+                !contains(inner_ranges, slot as u16),
+                "received upvalue slot {slot} ({}) should not be marked written",
+                local.name
+            );
+        } else if local.parameter {
+            assert!(
+                contains(inner_ranges, slot as u16),
+                "parameter slot {slot} ({}) must be marked written",
+                local.name
+            );
+        }
+    }
+
+    // Multi-register destinations (`CallLocal` scratch slots, `GetThisMethodNamed`,
+    // `GetMethodNamed` with fused local receiver) must all be covered.
+    let calls_bc = &compiled.reg_code.functions[1].bytecode;
+    let calls_ranges = &calls_bc.reg_code.written_ranges;
+    for &inst in &calls_bc.reg_code.insts {
+        match inst.op {
+            RegOp::CallLocal | RegOp::CallGlobal => {
+                let argc = u16::from(inst.flags & 0x03);
+                for offset in 0..=argc {
+                    assert!(
+                        contains(calls_ranges, inst.a + offset),
+                        "call scratch reg {} missing from written_ranges",
+                        inst.a + offset
+                    );
+                }
+            }
+            RegOp::GetThisMethodNamed => {
+                assert!(contains(calls_ranges, inst.a));
+                assert!(contains(calls_ranges, inst.a + 1));
+            }
+            RegOp::GetMethodNamed if inst.c != NO_REG => {
+                assert!(contains(calls_ranges, inst.a));
+                assert!(contains(calls_ranges, inst.a + 1));
+            }
+            _ => {}
+        }
+    }
+}
