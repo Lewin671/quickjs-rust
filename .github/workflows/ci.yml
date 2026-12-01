@@ -73,6 +73,8 @@ jobs:
           key: quickjs-ng-${{ runner.os }}-${{ steps.quickjs-ng.outputs.sha }}
 
       - name: QuickJS comparison smoke tests
+        env:
+          COMPARE_QJS_CASE_TIMEOUT_SECONDS: 30
         run: ./scripts/compare-qjs.sh
 
   test262-subset:

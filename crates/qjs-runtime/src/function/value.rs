@@ -280,7 +280,11 @@ struct FunctionColdState {
 }
 
 impl FunctionAuxiliaryState {
-    fn new(home_object: Option<Value>, super_constructor: Option<Value>) -> Self {
+    fn new(
+        home_object: Option<Value>,
+        super_constructor: Option<Value>,
+        lazy_default_prototype: bool,
+    ) -> Self {
         let cold = (home_object.is_some() || super_constructor.is_some())
             .then(|| Box::new(FunctionColdState::new(home_object, super_constructor)));
         Self {
@@ -289,7 +293,7 @@ impl FunctionAuxiliaryState {
             extensible: Cell::new(true),
             sealed: Cell::new(false),
             frozen: Cell::new(false),
-            lazy_default_prototype: Cell::new(false),
+            lazy_default_prototype: Cell::new(lazy_default_prototype),
             cold: RefCell::new(cold),
         }
     }
@@ -512,7 +516,9 @@ impl Function {
             })
             .map(|(slot, _)| 1_u128 << *slot)
             .fold(0, |slots, slot| slots | slot);
-        let auxiliary = FunctionAuxiliaryState::new(home_object, super_constructor);
+        let lazy_default_prototype = constructable && !is_class_constructor;
+        let auxiliary =
+            FunctionAuxiliaryState::new(home_object, super_constructor, lazy_default_prototype);
         let function = Self(Rc::new(FunctionData {
             has_name_binding,
             name,
@@ -561,14 +567,6 @@ impl Function {
         match prototype {
             Some(prototype) => function.initialize_named_with_prototype(prototype),
             None => function.initialize_named(),
-        }
-        function.define_length_property();
-        function.define_name_property();
-        // Class constructors receive their `prototype` wiring from the class
-        // builder so the property attributes and prototype object can match the
-        // class semantics; ordinary functions get the default prototype here.
-        if constructable && !is_class_constructor {
-            function.mark_lazy_default_prototype();
         }
         function
     }
@@ -676,7 +674,7 @@ impl Function {
     ) -> Self {
         let constructable = crate::ensure_constructor(&target).is_ok();
         let name = bound_function_name(&target);
-        let auxiliary = FunctionAuxiliaryState::new(None, None);
+        let auxiliary = FunctionAuxiliaryState::new(None, None, false);
         let creation = callable_creation(&target).or_else(|| {
             Some(crate::context::CreationContext::root(
                 fallback_realm.clone(),
@@ -736,7 +734,7 @@ impl Function {
                 domain.expect("constructors require an explicit domain"),
             )
         });
-        let auxiliary = FunctionAuxiliaryState::new(None, None);
+        let auxiliary = FunctionAuxiliaryState::new(None, None, false);
         let function = Self(Rc::new(FunctionData {
             has_name_binding: false,
             name,

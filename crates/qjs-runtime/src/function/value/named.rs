@@ -114,10 +114,28 @@ impl Function {
         let length = self.auxiliary.implicit_length_property.replace(false);
         let name = self.auxiliary.implicit_name_property.replace(false);
         let prototype = self.auxiliary.lazy_default_prototype.get();
-        self.refresh_named_flavor();
         if !length && !name && !prototype {
             return;
         }
+        let flavor = self.named_shape_flavor();
+        if length && name {
+            let length_value = Value::Number(self.params.length() as f64);
+            let name_value = Value::String(self.name.clone().unwrap_or_default());
+            if self.named.borrow_mut().materialize_function_defaults(
+                flavor,
+                length_value,
+                name_value,
+                prototype,
+            ) {
+                if self.native.is_some()
+                    && let Some(realm) = self.realm()
+                {
+                    realm.atoms().gc().register_function(self);
+                }
+                return;
+            }
+        }
+        self.refresh_named_flavor();
         self.with_named_mut(|store| {
             if length {
                 store.insert_text("length", self.default_length_property());
@@ -134,11 +152,6 @@ impl Function {
                 );
             }
         });
-    }
-
-    pub(super) fn mark_lazy_default_prototype(&self) {
-        self.auxiliary.lazy_default_prototype.set(true);
-        self.refresh_named_flavor();
     }
 
     fn ensure_default_prototype(&self) {

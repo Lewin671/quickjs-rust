@@ -124,9 +124,12 @@ pub(crate) struct Layout {
     append_misses: std::cell::Cell<u8>,
 }
 
+type FnDefaultKey = (u8, usize, u16, bool);
+
 pub(crate) struct OwnerState {
     root: Rc<Layout>,
     roots: RefCell<crate::value::name_hash::NameMap<(u8, usize, u16), Weak<Layout>>>,
+    fn_defaults: RefCell<crate::value::name_hash::NameMap<FnDefaultKey, Weak<Layout>>>,
     roots_until_sweep: std::cell::Cell<usize>,
     seeds: RefCell<crate::value::name_hash::NameMap<u16, Rc<Layout>>>,
     tiny_data:
@@ -178,6 +181,7 @@ impl PropertyOwner {
                 append_misses: std::cell::Cell::new(0),
             }),
             roots: RefCell::default(),
+            fn_defaults: RefCell::default(),
             roots_until_sweep: std::cell::Cell::new(64),
             seeds: RefCell::default(),
             tiny_data: RefCell::default(),

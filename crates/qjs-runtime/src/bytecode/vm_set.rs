@@ -88,10 +88,17 @@ pub(crate) fn set_js_property(
                 );
             }
             let inherited = function_property_for_set(&function, env, &key);
+            let is_new = inherited.is_none();
             match apply_set_step(inherited, receiver, value.clone(), env)? {
                 SetStep::Done(ok) => Ok(ok),
                 SetStep::WriteData => {
-                    function.set_js_property(&key, value);
+                    if is_new {
+                        if function.is_extensible() {
+                            function.define_js_property(&key, Property::enumerable(value));
+                        }
+                    } else {
+                        function.set_js_property(&key, value);
+                    }
                     Ok(true)
                 }
             }

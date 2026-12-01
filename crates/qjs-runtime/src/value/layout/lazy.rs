@@ -119,6 +119,71 @@ impl NamedStorage {
         let p = self.prototype();
         self.set_prototype(p, flavor)
     }
+    pub(crate) fn materialize_function_defaults(
+        &mut self,
+        flavor: u16,
+        length_value: Value,
+        name_value: Value,
+        reserve_prototype: bool,
+    ) -> bool {
+        let Self::Empty { layout, prototype } = self else {
+            return false;
+        };
+        let owner = PropertyOwner::new(layout.domain.clone());
+        let proto = prototype.as_deref().cloned();
+        let (kind, address) = proto.as_ref().map(Prototype::identity).unwrap_or((0, 0));
+        let cache_key = (kind, address, flavor, reserve_prototype);
+        if let Some(target_layout) = owner
+            .0
+            .fn_defaults
+            .borrow()
+            .get(&cache_key)
+            .and_then(Weak::upgrade)
+            && target_layout
+                .prototype
+                .as_ref()
+                .is_none_or(|wp| wp.upgrade().is_some())
+        {
+            let values = if reserve_prototype {
+                let mut slots = Vec::with_capacity(4);
+                slots.push(length_value);
+                slots.push(name_value);
+                slots.push(Value::Undefined);
+                ValueSlots::Heap(slots)
+            } else {
+                ValueSlots::Two([length_value, name_value])
+            };
+            *self = Self::Full(Box::new(NamedStore {
+                layout: target_layout,
+                prototype: proto,
+                values,
+                cold: ColdStorage::default(),
+            }));
+            return true;
+        }
+        let next_root = owner.root_for(proto.as_ref(), flavor);
+        let mut store = NamedStore {
+            layout: next_root,
+            prototype: proto,
+            values: ValueSlots::Empty,
+            cold: ColdStorage::default(),
+        };
+        store.insert_text("length", Property::data(length_value, false, false, true));
+        store.insert_text("name", Property::data(name_value, false, false, true));
+        if reserve_prototype {
+            store.insert_text(
+                "prototype",
+                Property::data(Value::Undefined, false, true, false),
+            );
+        }
+        owner
+            .0
+            .fn_defaults
+            .borrow_mut()
+            .insert(cache_key, Rc::downgrade(&store.layout));
+        *self = Self::Full(Box::new(store));
+        true
+    }
     pub(crate) fn defer_children(&mut self, pending: &mut Vec<Value>) {
         match self {
             Self::Full(s) => s.defer_children(pending),

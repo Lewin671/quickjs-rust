@@ -53,6 +53,10 @@ impl PropertyOwner {
         let mut roots = self.0.roots.borrow_mut();
         roots.retain(|_, root| root.strong_count() > 0);
         self.0
+            .fn_defaults
+            .borrow_mut()
+            .retain(|_, layout| layout.strong_count() > 0);
+        self.0
             .roots_until_sweep
             .set(roots.len().saturating_mul(2).saturating_add(64));
     }
