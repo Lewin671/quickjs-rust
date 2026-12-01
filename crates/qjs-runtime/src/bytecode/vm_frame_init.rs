@@ -547,15 +547,18 @@ impl<'a, 's> Vm<'a, 's> {
     /// Keeps the `CLEAN_SIMPLE` path tiny and inline; delegates boxed/cold cases
     /// to [`Self::finalize_direct_leaf_push_cold`].
     #[inline(always)]
-    pub(super) fn finalize_direct_leaf_push_from_top(&mut self, kind: u8) {
+    pub(super) fn finalize_direct_leaf_push_from_top(&mut self, raw_kind: u8) {
         use super::vm_call_fast::{
-            FAST_CALL_DIRECT_MUTABLE_UPVALUES, FAST_CALL_NO_UPVALUES, FAST_CALL_READONLY_UPVALUES,
+            FAST_CALL_DIRECT_MUTABLE_UPVALUES, FAST_CALL_KIND_MASK, FAST_CALL_NEEDS_REF_HOOKS,
+            FAST_CALL_NO_UPVALUES, FAST_CALL_READONLY_UPVALUES,
         };
         let top = self.storage.frames.len() - 1;
         let base = self.storage.frames[top].service.base as usize;
         let forcing = self.runtime.binding_debug.forcing();
+        let kind = raw_kind & FAST_CALL_KIND_MASK;
+        let needs_ref_hooks = (raw_kind & FAST_CALL_NEEDS_REF_HOOKS) != 0;
 
-        let fast_clean = if !forcing {
+        let fast_clean = if !forcing && !needs_ref_hooks {
             let Value::Function(func) = &self.storage.registers[base - PREFIX] else {
                 unreachable!("direct-leaf frame carries callee function in prefix[0]");
             };
@@ -563,28 +566,32 @@ impl<'a, 's> Vm<'a, 's> {
             let tpl = bytecode
                 .direct_leaf_template()
                 .expect("checked direct leaf template");
-            let num_locals = usize::from(bytecode.reg_code.num_locals);
-            if tpl.can_skip_references && num_locals <= 32 {
+            if !tpl.has_dynamic_high_locals {
                 let extra = match kind {
-                    FAST_CALL_NO_UPVALUES => Some((0_u32, 0_u128)),
-                    FAST_CALL_READONLY_UPVALUES
-                        if (func.realm_upvalue_slots & tpl.received_upvalue_mask) == 0 =>
-                    {
-                        Some((READONLY_UPVALUES, 0_u128))
+                    FAST_CALL_NO_UPVALUES => Some((0_u32, 0_u128, 0_u128)),
+                    FAST_CALL_READONLY_UPVALUES => {
+                        let rbs = func.realm_upvalue_slots & tpl.received_upvalue_mask;
+                        Some((READONLY_UPVALUES, 0_u128, rbs))
                     }
                     FAST_CALL_DIRECT_MUTABLE_UPVALUES
-                        if func.has_initialized_mutable_upvalues() =>
+                        if func.has_initialized_mutable_upvalues()
+                            || tpl.initialized_mutable_cells == 0 =>
                     {
+                        let ims = if func.has_initialized_mutable_upvalues() {
+                            tpl.initialized_mutable_cells
+                        } else {
+                            0_u128
+                        };
                         #[cfg(feature = "perf-counters")]
                         crate::diagnostics::update(|c| {
-                            c.initialized_mutable_frame_routes +=
-                                u64::from(tpl.initialized_mutable_cells.count_ones())
+                            c.initialized_mutable_frame_routes += u64::from(ims.count_ones())
                         });
-                        Some((DIRECT_MUTABLE_UPVALUES, tpl.initialized_mutable_cells))
+                        let rbs = func.realm_upvalue_slots & tpl.received_upvalue_mask;
+                        Some((DIRECT_MUTABLE_UPVALUES, ims, rbs))
                     }
                     _ => None,
                 };
-                extra.map(|(kind_flag, init_mutable)| {
+                extra.map(|(kind_flag, init_mutable, realm_binding_slots)| {
                     let strict_flag = if func.is_strict { STRICT } else { 0 };
                     (
                         kind_flag | strict_flag | CLEAN_SIMPLE,
@@ -598,8 +605,8 @@ impl<'a, 's> Vm<'a, 's> {
                             fast_assign_locals: tpl.fast_assign_locals,
                             authoritative_slots: tpl.base_authoritative_slots,
                             initialized_mutable_slots: init_mutable,
-                            realm_binding_slots: 0,
-                            realm_binding_generation: 0,
+                            realm_binding_slots,
+                            realm_binding_generation: u64::MAX,
                         },
                     )
                 })
@@ -619,16 +626,18 @@ impl<'a, 's> Vm<'a, 's> {
             return;
         }
 
-        self.finalize_direct_leaf_push_cold(kind);
+        self.finalize_direct_leaf_push_cold(raw_kind);
     }
 
     #[cold]
     #[inline(never)]
-    fn finalize_direct_leaf_push_cold(&mut self, kind: u8) {
+    fn finalize_direct_leaf_push_cold(&mut self, raw_kind: u8) {
         use super::vm_call_fast::{
-            FAST_CALL_BOXED_MUTABLE_UPVALUES, FAST_CALL_DIRECT_MUTABLE_UPVALUES,
+            FAST_CALL_DIRECT_MUTABLE_UPVALUES, FAST_CALL_KIND_MASK, FAST_CALL_NEEDS_REF_HOOKS,
             FAST_CALL_NO_UPVALUES, FAST_CALL_READONLY_UPVALUES,
         };
+        let kind = raw_kind & FAST_CALL_KIND_MASK;
+        let reference_hooks = (raw_kind & FAST_CALL_NEEDS_REF_HOOKS) != 0;
         let top = self.storage.frames.len() - 1;
         let base = self.storage.frames[top].service.base as usize;
         let forcing = self.runtime.binding_debug.forcing();
@@ -644,7 +653,6 @@ impl<'a, 's> Vm<'a, 's> {
             init_mutable,
             realm_binding_slots,
             realm_gen,
-            local_upvalues,
             first_scope,
         ) = {
             let Value::Function(func) = &self.storage.registers[base - PREFIX] else {
@@ -657,37 +665,19 @@ impl<'a, 's> Vm<'a, 's> {
             if func.is_strict {
                 flags |= STRICT;
             }
-            let reference_hooks = !tpl.can_skip_references
-                && !bytecode.binding_plan.references.can_skip(
-                    super::reference_admission::AdmissionContext {
-                        creation: func.creation_context(),
-                        has_scope_cursor: false,
-                        has_global_root: false,
-                    },
-                );
             if reference_hooks {
                 flags |= REFERENCE_HOOKS;
             }
-            let num_locals = usize::from(bytecode.reg_code.num_locals);
-            let (clean, ims, rbs, lu) = match kind {
-                FAST_CALL_NO_UPVALUES => (
-                    num_locals <= 32 && !reference_hooks && !forcing,
-                    0_u128,
-                    0_u128,
-                    None,
-                ),
+            let clean_eligible = !tpl.has_dynamic_high_locals && !reference_hooks && !forcing;
+            let (clean, ims, rbs) = match kind {
+                FAST_CALL_NO_UPVALUES => (clean_eligible, 0_u128, 0_u128),
                 FAST_CALL_READONLY_UPVALUES => {
                     flags |= READONLY_UPVALUES;
                     let ro_slots = bytecode
                         .direct_readonly_received_upvalue_slots()
                         .expect("verified readonly upvalue slots");
                     let rbs = func.realm_upvalue_slots & ro_slots;
-                    (
-                        num_locals <= 32 && !reference_hooks && !forcing && rbs == 0,
-                        0_u128,
-                        rbs,
-                        None,
-                    )
+                    (clean_eligible, 0_u128, rbs)
                 }
                 FAST_CALL_DIRECT_MUTABLE_UPVALUES => {
                     flags |= DIRECT_MUTABLE_UPVALUES;
@@ -706,37 +696,16 @@ impl<'a, 's> Vm<'a, 's> {
                     crate::diagnostics::update(|c| {
                         c.initialized_mutable_frame_routes += u64::from(ims.count_ones())
                     });
+                    let rbs = func.realm_upvalue_slots & tpl.received_upvalue_mask;
                     (
-                        num_locals <= 32 && !reference_hooks && !forcing && has_all_init,
+                        clean_eligible && (has_all_init || tpl.initialized_mutable_cells == 0),
                         ims,
-                        0_u128,
-                        None,
-                    )
-                }
-                FAST_CALL_BOXED_MUTABLE_UPVALUES => {
-                    let mut lu = vec![None; num_locals].into_boxed_slice();
-                    for &(slot, idx) in &tpl.received_upvalues {
-                        lu[slot as usize] = Some(func.upvalues[idx as usize].clone());
-                    }
-                    let ims = bytecode.link_frame_write_capabilities(&lu);
-                    #[cfg(feature = "perf-counters")]
-                    crate::diagnostics::update(|c| {
-                        c.initialized_mutable_frame_routes += u64::from(ims.count_ones())
-                    });
-                    (
-                        false,
-                        ims,
-                        func.realm_upvalue_slots & tpl.received_upvalue_mask,
-                        Some(lu),
+                        rbs,
                     )
                 }
                 _ => unreachable!("verified fast call kind"),
             };
-            let realm_gen = if rbs != 0 {
-                func.creation_realm().binding_cells().generation()
-            } else {
-                0
-            };
+            let realm_gen = u64::MAX;
             let first_scope = if forcing {
                 bytecode
                     .binding_plan
@@ -757,7 +726,6 @@ impl<'a, 's> Vm<'a, 's> {
                 ims,
                 rbs,
                 realm_gen,
-                lu,
                 first_scope,
             )
         };
@@ -776,9 +744,6 @@ impl<'a, 's> Vm<'a, 's> {
             cold.realm_binding_generation = realm_gen;
             cold.active_reference_count = 0;
             cold.binding_scope_raw = NO_BINDING_SCOPE;
-            if let Some(lu) = local_upvalues {
-                cold.local_upvalues = lu;
-            }
             let header = &mut self.storage.frames[top];
             header.flags = flags;
             header.cold = Some(cold);

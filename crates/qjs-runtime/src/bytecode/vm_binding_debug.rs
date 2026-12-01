@@ -56,6 +56,15 @@ impl Vm<'_, '_> {
                 self.top_header().cold.is_none(),
                 "CLEAN_SIMPLE flag must match cold.is_none()"
             );
+            if (self.top_header().flags & super::frame_bank::CLEAN_SIMPLE) != 0
+                && let Some(tpl) = bc.direct_leaf_template()
+            {
+                debug_assert_eq!(
+                    self.active.local_init_mask >> 32,
+                    tpl.local_init_mask >> 32,
+                    "CLEAN_SIMPLE high local_init_mask bits must match template"
+                );
+            }
         }
         if !self.runtime.binding_debug.verifying() {
             return;
@@ -211,5 +220,71 @@ mod tests {
         for cell in retained {
             assert_eq!(cell.read(), Ok(Value::Number(4.0)));
         }
+    }
+
+    #[test]
+    fn direct_leaf_template_tracks_propagated_initialized_mutable_cells() {
+        let Value::Function(inc) = crate::eval(
+            "(function () { var count = 0; return function () { count = count + 1; return count; }; })()",
+        )
+        .unwrap() else {
+            panic!("expected closure");
+        };
+        let bc = inc.bytecode.as_ref().expect("closure bytecode");
+        let tpl = bc.direct_leaf_template().expect("direct-leaf template");
+        assert_ne!(
+            tpl.initialized_mutable_cells, 0,
+            "propagated initialized_mutable_cells must be reflected in DirectLeafTemplate"
+        );
+        assert_eq!(
+            eval_with_policy(
+                "var inc = (function () { var count = 0; return function () { count = count + 1; return count; }; })(); inc() + inc() + inc();",
+                false,
+            ),
+            Ok(Value::Number(6.0))
+        );
+    }
+
+    #[test]
+    fn clean_simple_admits_realm_upvalues_and_high_hoisted_locals() {
+        // Recursive top-level function capturing itself via a realm upvalue,
+        // plus configurable global deletion and redefinition across calls.
+        assert_eq!(
+            eval_with_policy(
+                "function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2); } fib(8);",
+                false,
+            ),
+            Ok(Value::Number(21.0))
+        );
+        assert_eq!(
+            eval_with_policy(
+                "g = 10; function readAndMutate() { let r = g; g = r + 1; return r; } var a = readAndMutate(); delete g; g = 40; var b = readAndMutate(); a + b + g;",
+                false,
+            ),
+            Ok(Value::Number(91.0))
+        );
+        // Function with >32 hoisted var locals and nested calls preserves high slots.
+        let mut vars = String::new();
+        let mut sum = String::from("0");
+        for i in 0..40 {
+            vars.push_str(&format!("var v{i} = {i}; "));
+            sum.push_str(&format!(" + v{i}"));
+        }
+        let source = format!(
+            "function leaf(x) {{ return x + 1; }} function wide(n) {{ {vars} var inner = n > 0 ? wide(n - 1) : leaf(0); return inner + ({sum}); }} wide(2);"
+        );
+        // sum(0..40) = 780; 3 calls * 780 + 1 = 2341
+        assert_eq!(eval_with_policy(&source, false), Ok(Value::Number(2341.0)));
+        // Function with a lexical let at slot >= 32 enforces TDZ and tracks initialization.
+        let mut high_tdz = String::new();
+        for i in 0..35 {
+            high_tdz.push_str(&format!("var v{i} = {i}; "));
+        }
+        high_tdz.push_str("var err = ''; try { err = typeof late; } catch (e) { err = e.name; } let late = v34 + 1; return err + ':' + late;");
+        let tdz_source = format!("function checkHighTdz() {{ {high_tdz} }} checkHighTdz();");
+        assert_eq!(
+            eval_with_policy(&tdz_source, false),
+            Ok(Value::String("ReferenceError:35".into()))
+        );
     }
 }

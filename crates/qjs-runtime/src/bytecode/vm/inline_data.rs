@@ -111,6 +111,10 @@ impl SegmentFrame<'_> {
         store_slot(&mut self.regs[slot], value);
         let bit = 1_u128 << slot;
         if (self.active.local_init_mask & bit) == 0 {
+            debug_assert!(
+                slot < 32 || (self.header.flags & crate::bytecode::frame_bank::CLEAN_SIMPLE) == 0,
+                "CLEAN_SIMPLE frame must not dynamically initialize slot >= 32"
+            );
             self.active.local_init_mask |= bit;
             self.active.recompute_fast_local_masks(
                 self.bytecode.mutable_mask(),

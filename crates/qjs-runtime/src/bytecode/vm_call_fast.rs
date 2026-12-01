@@ -19,7 +19,8 @@ pub(super) const FAST_CALL_INELIGIBLE: u8 = 1;
 pub(super) const FAST_CALL_NO_UPVALUES: u8 = 2;
 pub(super) const FAST_CALL_READONLY_UPVALUES: u8 = 3;
 pub(super) const FAST_CALL_DIRECT_MUTABLE_UPVALUES: u8 = 4;
-pub(super) const FAST_CALL_BOXED_MUTABLE_UPVALUES: u8 = 5;
+pub(super) const FAST_CALL_KIND_MASK: u8 = 0x7f;
+pub(super) const FAST_CALL_NEEDS_REF_HOOKS: u8 = 0x80;
 
 #[cold]
 #[inline(never)]
@@ -46,7 +47,7 @@ pub(super) fn resolve_fast_call_kind(func: &Function) -> u8 {
         if !func.creation_context().imports().is_empty() {
             break 'classify FAST_CALL_INELIGIBLE;
         }
-        if !bytecode.has_direct_local_upvalue_routes() {
+        let base_kind = if !bytecode.has_direct_local_upvalue_routes() {
             FAST_CALL_NO_UPVALUES
         } else if bytecode.direct_readonly_received_upvalue_slots().is_some()
             && func.upvalues.len() == tpl.received_upvalues.len()
@@ -55,13 +56,24 @@ pub(super) fn resolve_fast_call_kind(func: &Function) -> u8 {
         } else if !tpl.has_sloppy_global_fallback
             && func.upvalues.len() == tpl.received_upvalues.len()
         {
-            if (func.realm_upvalue_slots & tpl.received_upvalue_mask) == 0 {
-                FAST_CALL_DIRECT_MUTABLE_UPVALUES
-            } else {
-                FAST_CALL_BOXED_MUTABLE_UPVALUES
-            }
+            FAST_CALL_DIRECT_MUTABLE_UPVALUES
         } else {
-            FAST_CALL_INELIGIBLE
+            break 'classify FAST_CALL_INELIGIBLE;
+        };
+        // `func.creation_context()` is immutable for the function's lifetime,
+        // so reference-hook eligibility is memoized once per function instance.
+        let needs_ref_hooks = !tpl.can_skip_references
+            && !bytecode.binding_plan.references.can_skip(
+                super::reference_admission::AdmissionContext {
+                    creation: func.creation_context(),
+                    has_scope_cursor: false,
+                    has_global_root: false,
+                },
+            );
+        if needs_ref_hooks {
+            base_kind | FAST_CALL_NEEDS_REF_HOOKS
+        } else {
+            base_kind
         }
     };
     func.fast_call_kind.set(kind);
@@ -70,12 +82,12 @@ pub(super) fn resolve_fast_call_kind(func: &Function) -> u8 {
 
 #[inline(always)]
 pub(super) fn fast_call_kind_if_admitted(func: &Function) -> Option<u8> {
-    let kind = match func.fast_call_kind.get() {
+    let raw = match func.fast_call_kind.get() {
         FAST_CALL_UNKNOWN => resolve_fast_call_kind(func),
         cached => cached,
     };
-    if kind >= FAST_CALL_NO_UPVALUES && lexical_scope_admits_entry(func) {
-        Some(kind)
+    if (raw & FAST_CALL_KIND_MASK) >= FAST_CALL_NO_UPVALUES && lexical_scope_admits_entry(func) {
+        Some(raw)
     } else {
         None
     }
@@ -418,13 +430,22 @@ impl Vm<'_, '_> {
             } else if !tpl.has_sloppy_global_fallback
                 && func.upvalues.len() == tpl.received_upvalues.len()
             {
-                if (func.realm_upvalue_slots & tpl.received_upvalue_mask) == 0 {
-                    FAST_CALL_DIRECT_MUTABLE_UPVALUES
-                } else {
-                    FAST_CALL_BOXED_MUTABLE_UPVALUES
-                }
+                FAST_CALL_DIRECT_MUTABLE_UPVALUES
             } else {
                 return Ok(None);
+            };
+            let needs_ref_hooks = !tpl.can_skip_references
+                && !bytecode.binding_plan.references.can_skip(
+                    super::reference_admission::AdmissionContext {
+                        creation: func.creation_context(),
+                        has_scope_cursor: false,
+                        has_global_root: false,
+                    },
+                );
+            let upv_kind = if needs_ref_hooks {
+                upv_kind | FAST_CALL_NEEDS_REF_HOOKS
+            } else {
+                upv_kind
             };
             (
                 func.is_class_constructor && func.has_instance_elements(),

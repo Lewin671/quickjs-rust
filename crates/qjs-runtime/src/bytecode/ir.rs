@@ -581,6 +581,7 @@ pub(super) struct DirectLeafTemplate {
     pub(super) creates_closures: bool,
     pub(super) has_sloppy_global_fallback: bool,
     pub(super) param_slots_are_identity: bool,
+    pub(super) has_dynamic_high_locals: bool,
     pub(super) param_slots: Box<[u16]>,
     pub(super) received_upvalues: Box<[(u16, u16)]>,
     pub(super) received_upvalue_mask: u128,
@@ -885,6 +886,13 @@ impl Bytecode {
         self.direct_leaf_template.as_deref()
     }
 
+    pub(super) fn refresh_direct_leaf_write_capabilities(&mut self) {
+        if let Some(tpl) = self.direct_leaf_template.as_deref_mut() {
+            tpl.initialized_mutable_cells =
+                self.binding_plan.initialized_mutable_cells & tpl.received_upvalue_mask;
+        }
+    }
+
     fn compute_direct_leaf_template(&self) -> Option<Box<DirectLeafTemplate>> {
         if self.global_scope
             || self.locals.len() > u128::BITS as usize
@@ -947,6 +955,10 @@ impl Bytecode {
             .iter()
             .enumerate()
             .all(|(idx, &slot)| usize::from(slot) == idx);
+        let has_dynamic_high_locals = (32..self.locals.len()).any(|slot| {
+            (base_authoritative_slots & (1_u128 << slot)) != 0
+                && (local_init_mask & (1_u128 << slot)) == 0
+        });
         Some(Box::new(DirectLeafTemplate {
             num_registers: self.reg_code.num_registers,
             uses_this: self.cached_uses_lexical_this,
@@ -954,6 +966,7 @@ impl Bytecode {
             creates_closures,
             has_sloppy_global_fallback,
             param_slots_are_identity,
+            has_dynamic_high_locals,
             param_slots: param_slots.into_boxed_slice(),
             received_upvalues: received_upvalues.into_boxed_slice(),
             received_upvalue_mask,

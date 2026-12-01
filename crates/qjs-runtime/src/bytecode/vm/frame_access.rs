@@ -812,16 +812,14 @@ impl<'a> Vm<'a, '_> {
         if (header.flags & CLEAN_SIMPLE) != 0 {
             debug_assert!(header.cold.is_none());
             let base = header.service.base as usize;
-            let bc = resolve_frame_bytecode(
-                top == 0,
-                self.root_bytecode,
-                &self.storage.registers[base - PREFIX..base],
-                header.program.as_deref(),
-            );
+            let Value::Function(func) = &self.storage.registers[base - PREFIX] else {
+                unreachable!("CLEAN_SIMPLE frame carries callee function in prefix[0]");
+            };
+            let bc = func.bytecode.as_deref().expect("active callee bytecode");
             let tpl = bc
                 .direct_leaf_template()
                 .expect("CLEAN_SIMPLE frame has DirectLeafTemplate");
-            let init = u128::from(header.written);
+            let init = (tpl.local_init_mask & !0xffff_ffff_u128) | u128::from(header.written);
             let auth = tpl.base_authoritative_slots;
             let fast_store = tpl.fast_store_locals;
             self.active = ActiveFrameCache {
@@ -833,13 +831,22 @@ impl<'a> Vm<'a, '_> {
                 fast_store_locals: fast_store,
                 fast_assign_locals: fast_store & init,
                 authoritative_slots: auth,
-                initialized_mutable_slots: if (header.flags & DIRECT_MUTABLE_UPVALUES) != 0 {
+                initialized_mutable_slots: if (header.flags & DIRECT_MUTABLE_UPVALUES) != 0
+                    && func.has_initialized_mutable_upvalues()
+                {
                     tpl.initialized_mutable_cells
                 } else {
                     0
                 },
-                realm_binding_slots: 0,
-                realm_binding_generation: 0,
+                realm_binding_slots: if (header.flags
+                    & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES))
+                    != 0
+                {
+                    func.realm_upvalue_slots & tpl.received_upvalue_mask
+                } else {
+                    0
+                },
+                realm_binding_generation: u64::MAX,
             };
         } else {
             self.load_active_from_cold();
@@ -925,6 +932,9 @@ impl<'a> Vm<'a, '_> {
         if slot < 128 {
             let bit = 1_u128 << slot;
             if (self.active.local_init_mask & bit) == 0 {
+                if slot >= 32 && (self.top_header().flags & CLEAN_SIMPLE) != 0 {
+                    self.demote_clean_simple_to_cold();
+                }
                 self.active.local_init_mask |= bit;
                 self.recompute_fast_local_masks();
             }
@@ -949,6 +959,9 @@ impl<'a> Vm<'a, '_> {
         if slot < 128 {
             let bit = 1_u128 << slot;
             if (self.active.local_init_mask & bit) != 0 {
+                if slot >= 32 && (self.top_header().flags & CLEAN_SIMPLE) != 0 {
+                    self.demote_clean_simple_to_cold();
+                }
                 self.active.local_init_mask &= !bit;
                 self.recompute_fast_local_masks();
             }
@@ -966,6 +979,9 @@ impl<'a> Vm<'a, '_> {
             let value =
                 std::mem::replace(&mut self.storage.registers[base + slot], Value::Undefined);
             if slot < 128 {
+                if slot >= 32 && (self.top_header().flags & CLEAN_SIMPLE) != 0 {
+                    self.demote_clean_simple_to_cold();
+                }
                 self.active.local_init_mask &= !(1_u128 << slot);
                 self.recompute_fast_local_masks();
             } else if let Some(cold) = self.top_header_mut().cold.as_deref_mut()

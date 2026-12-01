@@ -9,7 +9,7 @@ use super::{frame_bank::FrameStorage, vm::ColdFrame};
 pub(super) const MAX_RECORDS: usize = 64;
 pub(super) const MAX_BYTES: usize = 256 * 1024;
 pub(super) const MAX_RECORD_BYTES: usize = 16 * 1024;
-const MAX_COLD: usize = 8;
+const MAX_COLD: usize = 32;
 
 pub(super) struct GeneralPool {
     bytes: Cell<usize>,

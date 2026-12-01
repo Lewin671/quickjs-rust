@@ -98,6 +98,7 @@ fn propagate(parent: &mut Bytecode) {
                 .filter(|&(index, &slot)| slot < 128 && writes & (1_u128 << index) != 0)
                 .fold(0, |mask, (_, &slot)| mask | (1_u128 << slot));
             child.binding_plan.initialized_mutable_cells |= received_cells;
+            child.refresh_direct_leaf_write_capabilities();
             propagate(child);
         }
     });
