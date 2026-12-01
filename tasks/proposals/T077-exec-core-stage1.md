@@ -83,14 +83,16 @@ On a `CLEAN_SIMPLE` direct-leaf call (`FAST_CALL_NO_UPVALUES` or `FAST_CALL_READ
 - `SuspendedActivation::attach(runtime)` constructs the single concrete `Vm<'a, 's>` by moving that `FrameStorage` directly into `Vm.storage` (24-byte `Vec` move; zero register copying, zero mask reconstruction, zero second `Vm` monomorphization).
 - Synchronous JS calls made from inside a generator/async body push and pop `FrameHeader`s above `storage.frames[0]` identically to any other call.
 - On `Yield` / `Await` / `PrologueEnd`, `storage.frames.len() == 1`; `Vm::into_record` detaches `Vm.storage` back into `SuspendedActivation`, preserving cells, `ColdFrame` try/finally/disposal/resume state, and `pc`.
+- Stop-at-prologue, generator, and async paths preserve Stage 0's `FunctionPrologueEnd` elision contract (`is_generator` bodies retain `RegOp::FunctionPrologueEnd`; non-generator bodies without `enter_function_body` work omit it, with `stop_at_prologue` returning `Completion::PrologueEnd` at entry when `prologue_end.is_none()`).
 - Abandonment drops `SuspendedActivation` cleanly, unwinding `storage.registers` and releasing `ColdFrame` without running `finally`.
+- Targeted §4.2 ownership tests verify attach/detach of a suspended record across synchronous JS calls made inside the generator, `throw`/`return` injected during suspension, and abandonment without running `finally`.
 
 ### 4.3 Native Callbacks Re-entering JS
 
 - Before invoking any native entry (leaf or re-entrant), the active `'frame` dispatch segment has already ended its `regs: &mut [Value]` borrow and flushed `pc`/`written` into `storage.frames.last_mut()`.
-- Arguments are staged into an inline stack buffer (`<= 8` args) or owned `Vec<Value>` (or pinned immutable slice when the native is proven non-reentrant in `vm_fast_native.rs`) before calling the native entry, so no `&mut [Value]` borrow of `Vm.storage.registers` survives into native code.
-- `Context` borrows `(&mut self.runtime, ActivationBorrow::Indexed { state: &mut header.service, seed })` (with `seed.prefix` referencing the pinned immutable caller prefix slice in `self.storage.registers[base - PREFIX..base]`).
-- Because Stage 1 keeps native→JS callbacks entering a separate `Vm` whose `FrameStorage` is taken from `runtime.frame_stacks: StackPool` (shared-stack callback reuse is Stage 5a), the caller's `Vm.storage` is never resized or mutated during the callback, no `RefCell` borrow of `FrameStorage` is held across JS, and the caller's prefix slice remains valid until the native returns or throws.
+- **Zero-copy native argument slices are preserved** (matching `5cdc7652`): because Stage 1 runs any native→JS callback in a separate `Vm` with its own `FrameStorage` taken from `runtime.frame_stacks: StackPool`, the caller's `storage.registers` is neither resized nor mutated during the callback. Both in-place fast natives (`vm_fast_native.rs`) and general native entries (`vm_call.rs`) borrow `&storage.registers[arg_start..arg_start + argc]` immutably while `Context` borrows `&mut self.runtime` mutably (disjoint fields of `Vm`), clearing the caller's temporary argument registers after the native returns.
+- Copying arguments into a buffer or `Vec` is allowed **only** where the borrow checker or language semantics genuinely require it (e.g., spread iterator materialization, bound-function prepended argument concatenation, or when `callee`/`this` values must be moved out of overlapping slots), and every such site is documented in its module header.
+- `Context` borrows `(&mut self.runtime, ActivationBorrow::Indexed { state: &mut header.service, seed })` (with `seed.prefix` referencing the pinned immutable caller prefix slice in `self.storage.registers[base - PREFIX..base]`). No `RefCell` borrow of `FrameStorage` is held across JS.
 
 ### 4.4 Direct `eval`, `with`, and Binding Authority
 
@@ -107,8 +109,19 @@ On a `CLEAN_SIMPLE` direct-leaf call (`FAST_CALL_NO_UPVALUES` or `FAST_CALL_READ
 
 ### 4.6 Stack-Depth Guards
 
-- `StackPolicy::try_push_js_frame` / `pop_js_frame` continues to enforce `max_js_frames` on every JS frame push/pop, `StackPolicy::enter_host` keeps the runtime-wide native stack-pointer anchor across native→JS→native boundaries, and `FrameStorage::reserve` enforces `needed <= u32::MAX` and `frames.len() < 200_000` with a structured `RangeError: Maximum call stack size exceeded`.
+- `StackPolicy::try_push_js_frame` / `pop_js_frame` exclusively owns JS frame depth (`max_js_frames`), and `StackPolicy::enter_host` keeps the runtime-wide native stack-pointer anchor across native→JS→native boundaries.
+- `FrameStorage::reserve` drops the magic `frames.len() < 200_000` cap and keeps only the `u32` register-index overflow check (`needed <= u32::MAX`) returning a structured `RangeError: Maximum call stack size exceeded`.
 - Qualified in both debug and release on the default CLI main-thread stack using `tasks/diagnostics/T077-s3a-depth-probe.py --baseline` (0 `stack-abort`, 0 lost depth across all 14 cases × 2 profiles = 28 probes).
+
+### 4.7 Sub-Step Landing Sequence
+
+Stage 1 lands as compiling, `./scripts/check-touched.sh`-passing commits on `agent/t077-exec-core-s1/agy` (temporary coexistence between sub-steps is allowed only inside branch history; zero dual paths remain at stage exit):
+
+1. Proposal amendments (`tasks/proposals/T077-exec-core-stage1.md`).
+2. De-monomorphize `Vm<'a, 's>` (delete `VmFrame<'a>`, `InlineFrame<'a>`, `frame_owner.rs`, and the `Box<FrameState>` `Vm` instantiation) + compute `RegCode::written_ranges` + drop magic `200_000` cap in `frame_bank.rs`.
+3. Wire contiguous `FrameStorage` + 64-byte `FrameHeader` + bound `regs: &mut [Value]` dispatch window into `Vm` for synchronous calls, constructs, returns, and unwinds, deleting `Vm::callers`, `SuspendedFrame`, `FrameContinuation`, and `LocalRegPool` while preserving zero-copy native slice calls.
+4. Move suspendable records (`SuspendedActivation` in `vm_generator.rs`) onto owned `FrameStorage`, delete `FrameState` and `#![allow(dead_code)]` on `frame_bank.rs`, and add §4.2 ownership tests.
+5. Disassembly verification, Stage 1 gates, Test262 burndown, and T077 resume block update.
 
 ---
 
@@ -122,7 +135,7 @@ Stage 1 enforces three structural rules to prevent T021's regression:
 2. **Zero large-aggregate swaps**: Call/return writes only `pc: u32` and `written: u32` (8 bytes) into the caller's 64-byte `FrameHeader` and pushes/pops a 64-byte header — zero 288 B / 304 B `FrameState`/`SuspendedFrame` `memcpy` or `rep movsq`.
 3. **De-monomorphization**: Eliminating `Vm<Box<FrameState>>` halves `Vm::dispatch` code size immediately, improving instruction-cache locality before Stage 2 shrinks the body further.
 
-**Mandatory release x86_64 disassembly checks (must pass on canonical iMac release build before formal timing)**:
+**Mandatory release x86_64 disassembly checks (must pass before formal timing, produced via a no-timing iMac job `scripts/imac-bench.sh run --ref <sha> --name ... -- <cmd>` without `--timing` or via local `--target x86_64-apple-darwin` build using the exact canonical perf recipe)**:
 
 | Check | Tool / Artifact | Required Condition |
 | --- | --- | --- |
