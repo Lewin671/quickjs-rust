@@ -1,0 +1,1044 @@
+//! Active-frame cache, cold-frame storage, and uniform frame accessors on [`Vm`].
+//!
+//! Invariant: `(header.flags & CLEAN_SIMPLE != 0) == header.cold.is_none()`.
+//! Clean-simple frames (`<= 32` locals, no mutable upvalue map, no scopes/try/with/eval)
+//! keep their live `local_init_mask` in `header.written: u32` across calls and store
+//! zero heap allocations; any promotion or cold feature demotes the frame into a
+//! pooled `Box<ColdFrame>`.
+
+use std::{cell::RefCell, rc::Rc};
+
+use crate::{
+    Bytecode, Function, Value,
+    binding::BindingCell,
+    context::{ActivationContext, CallSlotRef, CreationContext},
+    function::Realm,
+};
+
+use super::super::frame_bank::{
+    CLEAN_SIMPLE, DIRECT_EVAL_WITH_STACK, DIRECT_MUTABLE_UPVALUES, FrameHeader, HAS_GLOBAL_ROOT,
+    HAS_MODULE_IMPORTS, PREFIX, READONLY_UPVALUES, REFERENCE_HOOKS, ROOT_FULL_ENV,
+    STOP_AT_PROLOGUE, STRICT, store_slot,
+};
+use super::super::frame_program::FrameBytecode;
+use super::super::reference_admission::AdmissionContext;
+use super::super::vm_result::ResumeMode;
+use super::super::vm_try::TryFrame;
+use super::{NO_BINDING_SCOPE, Vm};
+
+/// Hot-frame binding masks cached inline on [`Vm`] for the active top frame.
+/// Never copied onto a caller stack for `CLEAN_SIMPLE` calls: only `pc` and
+/// `local_init_mask as u32` are flushed to the caller's 64-byte `FrameHeader`.
+#[derive(Clone, Copy)]
+pub(in crate::bytecode) struct ActiveFrameCache {
+    pub(in crate::bytecode) slow_flags: u8,
+    pub(in crate::bytecode) active_reference_count: u16,
+    pub(in crate::bytecode) binding_scope_raw: u16,
+    pub(in crate::bytecode) local_init_mask: u128,
+    pub(in crate::bytecode) fast_read_locals: u128,
+    pub(in crate::bytecode) fast_store_locals: u128,
+    pub(in crate::bytecode) fast_assign_locals: u128,
+    pub(in crate::bytecode) authoritative_slots: u128,
+    pub(in crate::bytecode) initialized_mutable_slots: u128,
+    pub(in crate::bytecode) realm_binding_slots: u128,
+    pub(in crate::bytecode) realm_binding_generation: u64,
+}
+
+impl Default for ActiveFrameCache {
+    fn default() -> Self {
+        Self {
+            slow_flags: 0,
+            active_reference_count: 0,
+            binding_scope_raw: NO_BINDING_SCOPE,
+            local_init_mask: 0,
+            fast_read_locals: 0,
+            fast_store_locals: 0,
+            fast_assign_locals: 0,
+            authoritative_slots: 0,
+            initialized_mutable_slots: 0,
+            realm_binding_slots: 0,
+            realm_binding_generation: 0,
+        }
+    }
+}
+
+impl ActiveFrameCache {
+    #[inline(always)]
+    pub(in crate::bytecode) fn has_binding_scope(&self) -> bool {
+        self.binding_scope_raw != NO_BINDING_SCOPE
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn binding_scope(&self) -> Option<crate::binding::ScopeId> {
+        (self.binding_scope_raw != NO_BINDING_SCOPE)
+            .then_some(crate::binding::ScopeId(self.binding_scope_raw as usize))
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn set_binding_scope(
+        &mut self,
+        scope: Option<crate::binding::ScopeId>,
+    ) {
+        self.binding_scope_raw = scope.map_or(NO_BINDING_SCOPE, |s| {
+            u16::try_from(s.0).expect("scope id fits in u16")
+        });
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn slot_is_authoritative(&self, slot: usize) -> bool {
+        slot < u128::BITS as usize && self.authoritative_slots & (1_u128 << slot) != 0
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn recompute_fast_local_masks(
+        &mut self,
+        mutable_mask: u128,
+        direct_eval_with_stack: bool,
+    ) {
+        let auth = self.authoritative_slots;
+        let init = self.local_init_mask;
+        self.fast_store_locals = auth & mutable_mask;
+        if direct_eval_with_stack {
+            self.fast_read_locals = 0;
+            self.fast_assign_locals = 0;
+        } else {
+            self.fast_read_locals = auth & init;
+            self.fast_assign_locals = auth & mutable_mask & init;
+        }
+    }
+}
+
+/// Pooled cold state attached to any frame that is not `CLEAN_SIMPLE`
+/// (generic/eval/root/generator frames, >32 locals, captured cells, `try`,
+/// `with`, `using`, class regions, or live reference banks).
+pub(in crate::bytecode) struct ColdFrame {
+    pub(in crate::bytecode) local_init_mask: u128,
+    pub(in crate::bytecode) authoritative_slots: u128,
+    pub(in crate::bytecode) initialized_mutable_slots: u128,
+    pub(in crate::bytecode) realm_binding_slots: u128,
+    pub(in crate::bytecode) realm_binding_generation: u64,
+    pub(in crate::bytecode) active_reference_count: u16,
+    pub(in crate::bytecode) binding_scope_raw: u16,
+    pub(in crate::bytecode) local_upvalues: Box<[Option<BindingCell>]>,
+    pub(in crate::bytecode) local_init_extra: Box<[bool]>,
+    pub(in crate::bytecode) upvalues: Box<[BindingCell]>,
+    pub(in crate::bytecode) scope_instances:
+        RefCell<Option<Box<super::super::vm_scopes::ScopeInstances>>>,
+    pub(in crate::bytecode) derived_this_cell: Option<BindingCell>,
+    pub(in crate::bytecode) class_regions: Vec<super::super::vm_class_region::ClassKeyContinuation>,
+    pub(in crate::bytecode) active_reference_lifetimes: Vec<usize>,
+    pub(in crate::bytecode) resolved_bindings: Vec<Option<crate::binding::ResolvedReference>>,
+    pub(in crate::bytecode) sloppy_global_names: Vec<String>,
+    pub(in crate::bytecode) try_stack: Vec<TryFrame>,
+    pub(in crate::bytecode) finally_stack: Vec<super::super::vm_try::FinallyFrame>,
+    pub(in crate::bytecode) pending_abrupt: Option<super::super::vm_try::PendingAbrupt>,
+    pub(in crate::bytecode) resume_mode: Option<ResumeMode>,
+    pub(in crate::bytecode) resume_dst: u16,
+    pub(in crate::bytecode) with_stack: Vec<Value>,
+    pub(in crate::bytecode) disposable_scopes: Vec<super::super::vm_dispose::DisposableScope>,
+}
+
+impl Default for ColdFrame {
+    fn default() -> Self {
+        Self {
+            local_init_mask: 0,
+            authoritative_slots: 0,
+            initialized_mutable_slots: 0,
+            realm_binding_slots: 0,
+            realm_binding_generation: 0,
+            active_reference_count: 0,
+            binding_scope_raw: NO_BINDING_SCOPE,
+            local_upvalues: Box::default(),
+            local_init_extra: Box::default(),
+            upvalues: Box::default(),
+            scope_instances: RefCell::new(None),
+            derived_this_cell: None,
+            class_regions: Vec::new(),
+            active_reference_lifetimes: Vec::new(),
+            resolved_bindings: Vec::new(),
+            sloppy_global_names: Vec::new(),
+            try_stack: Vec::new(),
+            finally_stack: Vec::new(),
+            pending_abrupt: None,
+            resume_mode: None,
+            resume_dst: 0,
+            with_stack: Vec::new(),
+            disposable_scopes: Vec::new(),
+        }
+    }
+}
+
+impl ColdFrame {
+    pub(in crate::bytecode) fn retained_bytes(&self) -> usize {
+        size_of::<Self>()
+            .saturating_add(
+                self.class_regions.capacity()
+                    * size_of::<super::super::vm_class_region::ClassKeyContinuation>(),
+            )
+            .saturating_add(self.active_reference_lifetimes.capacity() * size_of::<usize>())
+            .saturating_add(
+                self.resolved_bindings.capacity()
+                    * size_of::<Option<crate::binding::ResolvedReference>>(),
+            )
+            .saturating_add(self.sloppy_global_names.capacity() * size_of::<String>())
+            .saturating_add(self.try_stack.capacity() * size_of::<TryFrame>())
+            .saturating_add(
+                self.finally_stack.capacity() * size_of::<super::super::vm_try::FinallyFrame>(),
+            )
+            .saturating_add(self.with_stack.capacity() * size_of::<Value>())
+            .saturating_add(
+                self.disposable_scopes.capacity()
+                    * size_of::<super::super::vm_dispose::DisposableScope>(),
+            )
+    }
+
+    pub(in crate::bytecode) fn reset(&mut self) {
+        self.local_init_mask = 0;
+        self.authoritative_slots = 0;
+        self.initialized_mutable_slots = 0;
+        self.realm_binding_slots = 0;
+        self.realm_binding_generation = 0;
+        self.active_reference_count = 0;
+        self.binding_scope_raw = NO_BINDING_SCOPE;
+        self.local_upvalues = Box::default();
+        self.local_init_extra = Box::default();
+        self.upvalues = Box::default();
+        *self.scope_instances.borrow_mut() = None;
+        self.derived_this_cell = None;
+        self.class_regions.clear();
+        self.resolved_bindings.clear();
+        self.active_reference_lifetimes.clear();
+        self.sloppy_global_names.clear();
+        self.try_stack.clear();
+        self.finally_stack.clear();
+        self.pending_abrupt = None;
+        self.resume_mode = None;
+        self.resume_dst = 0;
+        self.with_stack.clear();
+        self.disposable_scopes.clear();
+    }
+}
+
+#[inline(always)]
+pub(in crate::bytecode) fn resolve_frame_bytecode<'a>(
+    is_root: bool,
+    root_bytecode: Option<&'a Bytecode>,
+    prefix: &'a [Value],
+    program: Option<&'a Bytecode>,
+) -> &'a Bytecode {
+    if is_root && let Some(bc) = root_bytecode {
+        return bc;
+    }
+    if let Some(bc) = program {
+        return bc;
+    }
+    match &prefix[0] {
+        Value::Function(f) => f.bytecode.as_deref().expect("active callee bytecode"),
+        _ => unreachable!("active frame must carry bytecode"),
+    }
+}
+
+#[inline(always)]
+pub(in crate::bytecode) fn resolve_frame_realm<'a>(
+    is_root: bool,
+    flags: u32,
+    root_env: Option<&'a ActivationContext>,
+    prefix: &'a [Value],
+    owner: Option<&'a ActivationContext>,
+) -> &'a Realm {
+    if is_root && (flags & ROOT_FULL_ENV) != 0 {
+        return root_env.expect("root activation").realm();
+    }
+    if let Some(env) = owner {
+        return env.realm();
+    }
+    match &prefix[0] {
+        Value::Function(f) => f.creation_realm(),
+        _ => unreachable!("indexed frame must carry callee function"),
+    }
+}
+
+#[inline(always)]
+pub(in crate::bytecode) fn resolve_frame_creation<'a>(
+    is_root: bool,
+    flags: u32,
+    root_env: Option<&'a ActivationContext>,
+    prefix: &'a [Value],
+    owner: Option<&'a ActivationContext>,
+) -> &'a Rc<CreationContext> {
+    if is_root && (flags & ROOT_FULL_ENV) != 0 {
+        return root_env.expect("root activation").creation_context_ref();
+    }
+    if let Some(env) = owner {
+        return env.creation_context_ref();
+    }
+    match &prefix[0] {
+        Value::Function(f) => f.creation_context(),
+        _ => unreachable!("indexed frame must carry callee function"),
+    }
+}
+
+#[inline(always)]
+pub(in crate::bytecode) fn resolve_frame_initialized_receiver<'a>(
+    is_root: bool,
+    flags: u32,
+    root_env: Option<&'a ActivationContext>,
+    prefix: &'a [Value],
+    header: &'a FrameHeader,
+) -> Option<&'a Value> {
+    if is_root && (flags & ROOT_FULL_ENV) != 0 {
+        return root_env.expect("root activation").initialized_receiver();
+    }
+    if let Some(env) = header.service.owner.get() {
+        return env.initialized_receiver();
+    }
+    if header.service.routes.receiver.get() == CallSlotRef::PREFIX {
+        Some(&prefix[1])
+    } else {
+        None
+    }
+}
+
+#[inline(always)]
+pub(in crate::bytecode) fn resolve_frame_scope_cursor<'a>(
+    is_root: bool,
+    flags: u32,
+    root_env: Option<&'a ActivationContext>,
+    header: &'a FrameHeader,
+) -> Option<&'a crate::binding::ScopeCursor> {
+    if is_root && (flags & ROOT_FULL_ENV) != 0 {
+        return root_env.expect("root activation").scope_cursor();
+    }
+    header
+        .service
+        .owner
+        .get()
+        .and_then(|env| env.scope_cursor())
+}
+
+#[inline(always)]
+pub(in crate::bytecode) fn resolve_local_upvalue_cell<'a>(
+    prefix: &'a [Value],
+    header: &'a FrameHeader,
+    bytecode: &Bytecode,
+    slot: usize,
+) -> Option<&'a BindingCell> {
+    if (header.flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0
+        && let Value::Function(owner) = &prefix[0]
+    {
+        if slot < 32 {
+            let idx = bytecode.fast_received_index[slot];
+            if idx != u8::MAX {
+                return owner.upvalues.get(idx as usize);
+            }
+        } else if let Some(&Some(index)) = bytecode.binding_plan.received_indices.get(slot) {
+            return owner.upvalues.get(index);
+        }
+    }
+    header
+        .cold
+        .as_deref()
+        .and_then(|cold| cold.local_upvalues.get(slot))
+        .and_then(Option::as_ref)
+}
+
+#[inline(always)]
+pub(in crate::bytecode) fn resolve_is_local_initialized(
+    active: &ActiveFrameCache,
+    header: &FrameHeader,
+    slot: usize,
+) -> bool {
+    if slot < 128 {
+        (active.local_init_mask & (1_u128 << slot)) != 0
+    } else {
+        header
+            .cold
+            .as_deref()
+            .and_then(|cold| cold.local_init_extra.get(slot - 128))
+            .copied()
+            .unwrap_or(false)
+    }
+}
+
+impl<'a> Vm<'a, '_> {
+    #[inline(always)]
+    pub(in crate::bytecode) fn top_index(&self) -> usize {
+        self.storage.frames.len() - 1
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn top_header(&self) -> &FrameHeader {
+        self.storage.frames.last().expect("active frame header")
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn top_header_mut(&mut self) -> &mut FrameHeader {
+        self.storage.frames.last_mut().expect("active frame header")
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn top_base(&self) -> usize {
+        self.top_header().service.base as usize
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn top_prefix(&self) -> &[Value] {
+        let base = self.top_base();
+        &self.storage.registers[base - PREFIX..base]
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn regs(&self) -> &[Value] {
+        let h = self.top_header();
+        let base = h.service.base as usize;
+        let width = h.width as usize;
+        &self.storage.registers[base..base + width]
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn regs_mut(&mut self) -> &mut [Value] {
+        let h = self.top_header();
+        let base = h.service.base as usize;
+        let width = h.width as usize;
+        &mut self.storage.registers[base..base + width]
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn ip(&self) -> usize {
+        self.top_header().pc as usize
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn set_ip(&mut self, pc: usize) {
+        self.top_header_mut().pc = pc as u32;
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn current_bytecode(&self) -> &Bytecode {
+        let top = self.top_index();
+        let header = &self.storage.frames[top];
+        let base = header.service.base as usize;
+        resolve_frame_bytecode(
+            top == 0,
+            self.root_bytecode,
+            &self.storage.registers[base - PREFIX..base],
+            header.program.as_deref(),
+        )
+    }
+
+    #[inline]
+    pub(in crate::bytecode) fn clone_current_bytecode(&self) -> FrameBytecode<'a> {
+        let top = self.top_index();
+        let header = &self.storage.frames[top];
+        if top == 0
+            && let Some(bc) = self.root_bytecode
+        {
+            return FrameBytecode::Borrowed(bc);
+        }
+        if let Some(bc) = &header.program {
+            return FrameBytecode::Shared(Rc::clone(bc));
+        }
+        let base = header.service.base as usize;
+        match &self.storage.registers[base - PREFIX] {
+            Value::Function(f) => FrameBytecode::Shared(Rc::clone(
+                f.bytecode.as_ref().expect("active callee bytecode"),
+            )),
+            _ => unreachable!("active frame must carry bytecode"),
+        }
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn num_locals(&self) -> usize {
+        usize::from(self.current_bytecode().reg_code.num_locals)
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn realm(&self) -> &Realm {
+        let top = self.top_index();
+        let header = &self.storage.frames[top];
+        let base = header.service.base as usize;
+        resolve_frame_realm(
+            top == 0,
+            header.flags,
+            self.root_env.as_ref(),
+            &self.storage.registers[base - PREFIX..base],
+            header.service.owner.get().map(|b| &**b),
+        )
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn creation_context_ref(&self) -> &Rc<CreationContext> {
+        let top = self.top_index();
+        let header = &self.storage.frames[top];
+        let base = header.service.base as usize;
+        resolve_frame_creation(
+            top == 0,
+            header.flags,
+            self.root_env.as_ref(),
+            &self.storage.registers[base - PREFIX..base],
+            header.service.owner.get().map(|b| &**b),
+        )
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn admission_context(&self) -> AdmissionContext<'_> {
+        AdmissionContext {
+            creation: self.creation_context_ref(),
+            has_scope_cursor: self.scope_cursor().is_some(),
+            has_global_root: self.has_global_binding_root(),
+        }
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn has_global_binding_root(&self) -> bool {
+        (self.top_header().flags & HAS_GLOBAL_ROOT) != 0
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn has_module_imports(&self) -> bool {
+        (self.top_header().flags & HAS_MODULE_IMPORTS) != 0
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn is_strict(&self) -> bool {
+        (self.top_header().flags & STRICT) != 0
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn reference_hooks(&self) -> bool {
+        (self.top_header().flags & REFERENCE_HOOKS) != 0
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn stop_at_prologue(&self) -> bool {
+        (self.top_header().flags & STOP_AT_PROLOGUE) != 0
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn set_stop_at_prologue(&mut self, value: bool) {
+        let flags = &mut self.top_header_mut().flags;
+        if value {
+            *flags |= STOP_AT_PROLOGUE;
+        } else {
+            *flags &= !STOP_AT_PROLOGUE;
+        }
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn direct_eval_with_stack(&self) -> bool {
+        (self.top_header().flags & DIRECT_EVAL_WITH_STACK) != 0
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn set_direct_eval_with_stack(&mut self, value: bool) {
+        if value && (self.top_header().flags & CLEAN_SIMPLE) != 0 {
+            self.demote_clean_simple_to_cold();
+        }
+        let flags = &mut self.top_header_mut().flags;
+        if value {
+            *flags |= DIRECT_EVAL_WITH_STACK;
+        } else {
+            *flags &= !DIRECT_EVAL_WITH_STACK;
+        }
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn scope_cursor(&self) -> Option<&crate::binding::ScopeCursor> {
+        let top = self.top_index();
+        let header = &self.storage.frames[top];
+        resolve_frame_scope_cursor(top == 0, header.flags, self.root_env.as_ref(), header)
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn owner_env_ref(&self) -> Option<&ActivationContext> {
+        let top = self.top_index();
+        let header = &self.storage.frames[top];
+        if top == 0 && (header.flags & ROOT_FULL_ENV) != 0 {
+            self.root_env.as_ref()
+        } else {
+            header.service.owner.get().map(|b| &**b)
+        }
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn derived_this_cell(&self) -> Option<BindingCell> {
+        self.owner_env_ref().and_then(|env| env.derived_this_cell())
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn entry_scope(&self) -> Option<&Rc<crate::binding::ScopeLease>> {
+        self.owner_env_ref().and_then(|env| env.entry_scope())
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn private_environment(
+        &self,
+    ) -> Option<crate::private::PrivateEnvironment> {
+        if let Some(env) = self.owner_env_ref() {
+            return env.private_environment();
+        }
+        match &self.top_prefix()[0] {
+            Value::Function(f) => f.private_environment(),
+            _ => None,
+        }
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn home_object(&self) -> Option<Value> {
+        if let Some(env) = self.owner_env_ref() {
+            return env.home_object();
+        }
+        match &self.top_prefix()[0] {
+            Value::Function(f) => f.home_object(),
+            _ => None,
+        }
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn has_module_import(&self, name: &str) -> bool {
+        self.creation_context_ref().imports().contains_key(name)
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn module_import_cell(&self, name: &str) -> Option<BindingCell> {
+        let (bindings, exported) = self.creation_context_ref().imports().get(name)?;
+        bindings.cell(exported)
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn module_live_binding_cell(&self, name: &str) -> Option<BindingCell> {
+        self.owner_env_ref()
+            .and_then(|env| env.module_live_binding_cell(name))
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn realm_binding_cell(&self, name: &str) -> Option<BindingCell> {
+        self.realm().cell(name)
+    }
+
+    #[inline]
+    pub(in crate::bytecode) fn this_value(&self) -> Result<Value, crate::RuntimeError> {
+        if let Some(env) = self.owner_env_ref() {
+            return env.this_value();
+        }
+        let prefix = self.top_prefix();
+        match &prefix[0] {
+            Value::Function(f) => match f.lexical_call() {
+                Some(owner) => owner.this.read(),
+                None => Ok(prefix[1].clone()),
+            },
+            _ => Ok(prefix[1].clone()),
+        }
+    }
+
+    #[inline]
+    pub(in crate::bytecode) fn env_mut(&mut self) -> &mut ActivationContext {
+        let top = self.storage.frames.len() - 1;
+        let header = &mut self.storage.frames[top];
+        if top == 0 && (header.flags & ROOT_FULL_ENV) != 0 {
+            return self.root_env.as_mut().expect("root activation");
+        }
+        if header.service.owner.get().is_none() {
+            let base = header.service.base as usize;
+            let prefix = &self.storage.registers[base - PREFIX..base];
+            let Value::Function(function) = &prefix[0] else {
+                unreachable!("indexed frame must carry callee function");
+            };
+            let _ = header.service.owner.get_or_init(|| {
+                crate::diagnostics::count!(indexed_context_materializations);
+                let mut context = crate::function::enter_indexed_activation_with_creation(
+                    function,
+                    function.creation_context().clone(),
+                );
+                crate::function::bind_indexed_call_owner(
+                    function,
+                    &mut context,
+                    prefix[1].clone(),
+                    (!matches!(prefix[2], Value::Undefined)).then(|| prefix[2].clone()),
+                );
+                header.service.routes.receiver.set(CallSlotRef::CONTEXT);
+                header.service.routes.target.set(CallSlotRef::CONTEXT);
+                header.service.routes.home.set(CallSlotRef::CONTEXT);
+                Box::new(context)
+            });
+        }
+        header
+            .service
+            .owner
+            .get_mut()
+            .expect("materialized activation")
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn has_binding_scope(&self) -> bool {
+        self.active.has_binding_scope()
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn binding_scope(&self) -> Option<crate::binding::ScopeId> {
+        self.active.binding_scope()
+    }
+
+    #[inline]
+    pub(in crate::bytecode) fn set_binding_scope(
+        &mut self,
+        scope: Option<crate::binding::ScopeId>,
+    ) {
+        if scope.is_some() && (self.top_header().flags & CLEAN_SIMPLE) != 0 {
+            self.demote_clean_simple_to_cold();
+        }
+        self.active.set_binding_scope(scope);
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn indexed_cell_slots(&self) -> u128 {
+        if self.has_global_binding_root() {
+            0
+        } else {
+            self.current_bytecode().binding_plan.indexed_cells
+        }
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn direct_readonly_upvalue_owner(&self) -> Option<&Function> {
+        if (self.top_header().flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0
+            && let Value::Function(f) = &self.top_prefix()[0]
+        {
+            Some(f)
+        } else {
+            None
+        }
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn direct_readonly_upvalue_slots(&self) -> u128 {
+        if (self.top_header().flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0 {
+            let bc = self.current_bytecode();
+            bc.direct_leaf_template().map_or_else(
+                || bc.direct_readonly_received_upvalue_slots().unwrap_or(0),
+                |tpl| tpl.received_upvalue_mask,
+            )
+        } else {
+            0
+        }
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn local_upvalue_cell(&self, slot: usize) -> Option<&BindingCell> {
+        let top = self.top_index();
+        let header = &self.storage.frames[top];
+        let base = header.service.base as usize;
+        let prefix = &self.storage.registers[base - PREFIX..base];
+        let bytecode = resolve_frame_bytecode(
+            top == 0,
+            self.root_bytecode,
+            prefix,
+            header.program.as_deref(),
+        );
+        resolve_local_upvalue_cell(prefix, header, bytecode, slot)
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn upvalues(&self) -> &[BindingCell] {
+        self.cold().map_or(&[], |cold| &cold.upvalues)
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn cold(&self) -> Option<&ColdFrame> {
+        self.top_header().cold.as_deref()
+    }
+
+    #[inline]
+    pub(in crate::bytecode) fn cold_mut(&mut self) -> &mut ColdFrame {
+        if self.top_header().cold.is_none() {
+            self.demote_clean_simple_to_cold();
+        }
+        self.top_header_mut()
+            .cold
+            .as_deref_mut()
+            .unwrap_or_else(|| unreachable!("cold frame just materialized"))
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(in crate::bytecode) fn demote_clean_simple_to_cold(&mut self) {
+        let mut cold = self.runtime.frame_stacks.general().take_cold();
+        cold.local_init_mask = self.active.local_init_mask;
+        cold.authoritative_slots = self.active.authoritative_slots;
+        cold.initialized_mutable_slots = self.active.initialized_mutable_slots;
+        cold.realm_binding_slots = self.active.realm_binding_slots;
+        cold.realm_binding_generation = self.active.realm_binding_generation;
+        cold.active_reference_count = self.active.active_reference_count;
+        cold.binding_scope_raw = self.active.binding_scope_raw;
+        let num_locals = self.num_locals();
+        if num_locals > 128 {
+            cold.local_init_extra = vec![false; num_locals - 128].into_boxed_slice();
+        }
+        let header = self.top_header_mut();
+        header.flags &= !CLEAN_SIMPLE;
+        header.cold = Some(cold);
+    }
+
+    /// Saves hot `self.active` state back into the active top frame's header or
+    /// `ColdFrame` before pushing a callee or detaching a suspended generator.
+    #[inline(always)]
+    pub(in crate::bytecode) fn flush_active_to_top(&mut self) {
+        let active = self.active;
+        let header = self.top_header_mut();
+        if (header.flags & CLEAN_SIMPLE) != 0 {
+            debug_assert!(header.cold.is_none());
+            header.written = active.local_init_mask as u32;
+        } else {
+            let cold = header
+                .cold
+                .as_deref_mut()
+                .expect("non-clean frame has ColdFrame");
+            cold.local_init_mask = active.local_init_mask;
+            cold.authoritative_slots = active.authoritative_slots;
+            cold.initialized_mutable_slots = active.initialized_mutable_slots;
+            cold.realm_binding_slots = active.realm_binding_slots;
+            cold.realm_binding_generation = active.realm_binding_generation;
+            cold.active_reference_count = active.active_reference_count;
+            cold.binding_scope_raw = active.binding_scope_raw;
+        }
+    }
+
+    /// Restores `self.active` from the now-top frame after popping a callee or
+    /// attaching a suspended generator.
+    #[inline(always)]
+    pub(in crate::bytecode) fn load_active_from_top(&mut self) {
+        let top = self.storage.frames.len() - 1;
+        let header = &self.storage.frames[top];
+        if (header.flags & CLEAN_SIMPLE) != 0 {
+            debug_assert!(header.cold.is_none());
+            let base = header.service.base as usize;
+            let bc = resolve_frame_bytecode(
+                top == 0,
+                self.root_bytecode,
+                &self.storage.registers[base - PREFIX..base],
+                header.program.as_deref(),
+            );
+            let tpl = bc
+                .direct_leaf_template()
+                .expect("CLEAN_SIMPLE frame has DirectLeafTemplate");
+            let init = u128::from(header.written);
+            let auth = tpl.base_authoritative_slots;
+            let fast_store = tpl.fast_store_locals;
+            self.active = ActiveFrameCache {
+                slow_flags: 0,
+                active_reference_count: 0,
+                binding_scope_raw: NO_BINDING_SCOPE,
+                local_init_mask: init,
+                fast_read_locals: auth & init,
+                fast_store_locals: fast_store,
+                fast_assign_locals: fast_store & init,
+                authoritative_slots: auth,
+                initialized_mutable_slots: if (header.flags & DIRECT_MUTABLE_UPVALUES) != 0 {
+                    tpl.initialized_mutable_cells
+                } else {
+                    0
+                },
+                realm_binding_slots: 0,
+                realm_binding_generation: 0,
+            };
+        } else {
+            self.load_active_from_cold();
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn load_active_from_cold(&mut self) {
+        let top = self.storage.frames.len() - 1;
+        let header = &self.storage.frames[top];
+        let base = header.service.base as usize;
+        let bc = resolve_frame_bytecode(
+            top == 0,
+            self.root_bytecode,
+            &self.storage.registers[base - PREFIX..base],
+            header.program.as_deref(),
+        );
+        let mutable_mask = bc.mutable_mask();
+        let direct_eval_with = (header.flags & DIRECT_EVAL_WITH_STACK) != 0;
+        let cold = header
+            .cold
+            .as_deref()
+            .expect("non-clean frame has ColdFrame");
+        let mut active = ActiveFrameCache {
+            slow_flags: 0,
+            active_reference_count: cold.active_reference_count,
+            binding_scope_raw: cold.binding_scope_raw,
+            local_init_mask: cold.local_init_mask,
+            fast_read_locals: 0,
+            fast_store_locals: 0,
+            fast_assign_locals: 0,
+            authoritative_slots: cold.authoritative_slots,
+            initialized_mutable_slots: cold.initialized_mutable_slots,
+            realm_binding_slots: cold.realm_binding_slots,
+            realm_binding_generation: cold.realm_binding_generation,
+        };
+        active.recompute_fast_local_masks(mutable_mask, direct_eval_with);
+        self.active = active;
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn recompute_fast_local_masks(&mut self) {
+        let mutable = self.current_bytecode().mutable_mask();
+        let direct_eval_with = self.direct_eval_with_stack();
+        self.active
+            .recompute_fast_local_masks(mutable, direct_eval_with);
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn slot_is_authoritative(&self, slot: usize) -> bool {
+        self.active.slot_is_authoritative(slot)
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn is_local_initialized(&self, slot: usize) -> bool {
+        resolve_is_local_initialized(&self.active, self.top_header(), slot)
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn get_local(&self, slot: usize) -> Option<&Value> {
+        if slot < self.num_locals() && self.is_local_initialized(slot) {
+            self.regs().get(slot)
+        } else {
+            None
+        }
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn get_local_mut(&mut self, slot: usize) -> Option<&mut Value> {
+        if slot < self.num_locals() && self.is_local_initialized(slot) {
+            self.regs_mut().get_mut(slot)
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    pub(in crate::bytecode) fn set_local(&mut self, slot: usize, value: Value) {
+        debug_assert!(slot < self.num_locals());
+        let base = self.top_base();
+        store_slot(&mut self.storage.registers[base + slot], value);
+        if slot < 128 {
+            let bit = 1_u128 << slot;
+            if (self.active.local_init_mask & bit) == 0 {
+                self.active.local_init_mask |= bit;
+                self.recompute_fast_local_masks();
+            }
+        } else {
+            self.cold_mut().local_init_extra[slot - 128] = true;
+        }
+    }
+
+    #[inline]
+    pub(in crate::bytecode) fn set_local_opt(&mut self, slot: usize, value: Option<Value>) {
+        match value {
+            Some(value) => self.set_local(slot, value),
+            None => self.clear_local_slot(slot),
+        }
+    }
+
+    #[inline]
+    pub(in crate::bytecode) fn clear_local_slot(&mut self, slot: usize) {
+        debug_assert!(slot < self.num_locals());
+        let base = self.top_base();
+        store_slot(&mut self.storage.registers[base + slot], Value::Undefined);
+        if slot < 128 {
+            let bit = 1_u128 << slot;
+            if (self.active.local_init_mask & bit) != 0 {
+                self.active.local_init_mask &= !bit;
+                self.recompute_fast_local_masks();
+            }
+        } else if let Some(cold) = self.top_header_mut().cold.as_deref_mut()
+            && let Some(flag) = cold.local_init_extra.get_mut(slot - 128)
+        {
+            *flag = false;
+        }
+    }
+
+    #[inline]
+    pub(in crate::bytecode) fn take_local_slot(&mut self, slot: usize) -> Option<Value> {
+        if slot < self.num_locals() && self.is_local_initialized(slot) {
+            let base = self.top_base();
+            let value =
+                std::mem::replace(&mut self.storage.registers[base + slot], Value::Undefined);
+            if slot < 128 {
+                self.active.local_init_mask &= !(1_u128 << slot);
+                self.recompute_fast_local_masks();
+            } else if let Some(cold) = self.top_header_mut().cold.as_deref_mut()
+                && let Some(flag) = cold.local_init_extra.get_mut(slot - 128)
+            {
+                *flag = false;
+            }
+            Some(value)
+        } else {
+            None
+        }
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn take_reg(&mut self, reg: u16) -> Value {
+        let base = self.top_base();
+        std::mem::replace(
+            &mut self.storage.registers[base + reg as usize],
+            Value::Undefined,
+        )
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn peek_reg(&self, reg: u16) -> &Value {
+        let base = self.top_base();
+        &self.storage.registers[base + reg as usize]
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn write_reg(&mut self, reg: u16, value: Value) {
+        let base = self.top_base();
+        store_slot(&mut self.storage.registers[base + reg as usize], value);
+    }
+
+    #[inline]
+    pub(in crate::bytecode) fn clear_regs_from(&mut self, start_reg: usize) {
+        let h = self.top_header();
+        let base = h.service.base as usize;
+        let width = h.width as usize;
+        if let Some(slice) = self.storage.registers[base..base + width].get_mut(start_reg..) {
+            for slot in slice {
+                store_slot(slot, Value::Undefined);
+            }
+        }
+    }
+
+    #[inline]
+    pub(in crate::bytecode) fn clear_temp_regs(&mut self) {
+        let nl = self.num_locals();
+        self.clear_regs_from(nl);
+    }
+
+    #[inline]
+    pub(in crate::bytecode) fn with_stack(&self) -> &[Value] {
+        self.cold().map_or(&[], |cold| cold.with_stack.as_slice())
+    }
+
+    #[inline]
+    pub(in crate::bytecode) fn sloppy_global_names(&self) -> &[String] {
+        self.cold()
+            .map_or(&[], |cold| cold.sloppy_global_names.as_slice())
+    }
+
+    #[inline]
+    pub(in crate::bytecode) fn try_stack_is_empty(&self) -> bool {
+        self.cold().is_none_or(|cold| cold.try_stack.is_empty())
+    }
+
+    #[inline]
+    pub(in crate::bytecode) fn take_resume_mode(&mut self) -> Option<ResumeMode> {
+        self.top_header_mut()
+            .cold
+            .as_deref_mut()
+            .and_then(|cold| cold.resume_mode.take())
+    }
+}

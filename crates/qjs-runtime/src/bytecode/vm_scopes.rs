@@ -18,13 +18,19 @@ pub(super) struct ScopeInstances {
     with_base: usize,
 }
 
-impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
+impl Vm<'_, '_> {
     /// Re-entry creates new private lexical locations even when the previous
     /// instance escaped while still in TDZ. Declaration Init does not replace
     /// a cell already captured in this same scope instance.
     #[inline(never)]
     pub(super) fn update_binding_scope(&mut self, pc: usize) {
-        let Some(next) = self.bytecode.binding_plan.pc_scopes.get(pc).copied() else {
+        let Some(next) = self
+            .current_bytecode()
+            .binding_plan
+            .pc_scopes
+            .get(pc)
+            .copied()
+        else {
             return;
         };
         let Some(previous) = self.binding_scope() else {
@@ -33,8 +39,8 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         if previous == next {
             return;
         }
-        let authority_before = self.authoritative_slots;
-        let owner = self.bytecode.clone();
+        let authority_before = self.active.authoritative_slots;
+        let owner = self.current_bytecode().clone();
         let scopes = &owner.binding_plan.scopes;
         if self.runtime.binding_debug.poisoning() {
             let mut exited = Some(previous);
@@ -64,15 +70,17 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                         // cells and leases retain their own storage untouched.
                         self.set_local(slot, crate::Value::Number(f64::NAN));
                         self.clear_local_slot(slot);
-                        if let Some(route) = self.local_upvalues.get_mut(slot) {
+                        if let Some(cold) = self.top_header_mut().cold.as_deref_mut()
+                            && let Some(route) = cold.local_upvalues.get_mut(slot)
+                        {
                             *route = None;
                         }
                         if slot < u128::BITS as usize {
-                            self.authoritative_slots |= 1_u128 << slot;
+                            self.active.authoritative_slots |= 1_u128 << slot;
                         }
                     }
-                    if let Some(ext) = self.ext.as_ref()
-                        && let Some(instances) = ext.scope_instances.borrow_mut().as_mut()
+                    if let Some(cold) = self.cold()
+                        && let Some(instances) = cold.scope_instances.borrow_mut().as_mut()
                     {
                         if let Some(lease) = instances.leases.get_mut(id.0) {
                             *lease = None;
@@ -113,19 +121,21 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                     continue;
                 }
                 self.clear_local_slot(slot);
-                if let Some(route) = self.local_upvalues.get_mut(slot) {
+                if let Some(cold) = self.top_header_mut().cold.as_deref_mut()
+                    && let Some(route) = cold.local_upvalues.get_mut(slot)
+                {
                     *route = None;
                 }
                 if slot < u128::BITS as usize {
-                    self.authoritative_slots |= 1_u128 << slot;
+                    self.active.authoritative_slots |= 1_u128 << slot;
                 }
             }
         }
         self.recompute_fast_local_masks();
         self.set_binding_scope(Some(next));
-        self.slow_flags |= super::vm::SLOW_SCOPES;
-        if self.authoritative_slots != authority_before {
-            self.slow_flags |= super::vm::SLOW_AUTHORITY;
+        self.active.slow_flags |= super::vm::SLOW_SCOPES;
+        if self.active.authoritative_slots != authority_before {
+            self.active.slow_flags |= super::vm::SLOW_AUTHORITY;
         }
         self.force_binding_exposure(next);
         self.verify_binding_authority();
@@ -135,7 +145,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         &mut self,
         name: &str,
     ) -> Result<Option<crate::Value>, crate::RuntimeError> {
-        if let Some(cell) = self.env.realm_binding_cell(name) {
+        if let Some(cell) = self.realm_binding_cell(name) {
             if cell.metadata().kind == crate::binding::BindingKind::Lexical {
                 return cell.read().map(Some);
             }
@@ -143,7 +153,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                 return Ok(Some(value));
             }
         }
-        let Some(base) = self.env.selected_global_this() else {
+        let Some(base) = self.realm().global_this() else {
             return Ok(None);
         };
         if name == "this" {
@@ -184,8 +194,8 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         if let Some(binding) = self.received_binding_reference(name) {
             return Ok(Some(crate::binding::ResolvedReference::Cell { binding }));
         }
-        if !self.env.has_global_binding_root()
-            && let Some(cell) = self.env.module_import_cell(name)
+        if !self.has_global_binding_root()
+            && let Some(cell) = self.module_import_cell(name)
         {
             return Ok(Some(crate::binding::ResolvedReference::Cell {
                 binding: CellReference {
@@ -204,11 +214,11 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
     /// realm. Their declaration need not have required an escaping scope lease.
     fn received_binding_reference(&self, name: &str) -> Option<CellReference> {
         let slot = *self
-            .bytecode
+            .current_bytecode()
             .received_upvalue_slots()
             .iter()
             .find(|&&slot| {
-                self.bytecode
+                self.current_bytecode()
                     .binding_meta(slot)
                     .is_some_and(|meta| meta.name == name)
             })?;
@@ -220,7 +230,6 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             return None;
         }
         let access = if self
-            .env
             .module_import_cell(name)
             .is_some_and(|import| import.ptr_eq(&cell))
         {
@@ -281,33 +290,33 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
 
     pub(super) fn prepare_scope_cursor(&mut self) -> Option<ScopeCursor> {
         let id = self
-            .bytecode
+            .current_bytecode()
             .binding_plan
             .pc_scopes
-            .get(self.ip.saturating_sub(1))
+            .get(self.ip().saturating_sub(1))
             .copied()
             .unwrap_or(ScopeId(0));
         self.prepare_scope_cursor_at(id)
     }
 
     pub(super) fn prepare_scope_cursor_at(&mut self, id: ScopeId) -> Option<ScopeCursor> {
-        if !self.bytecode.has_dynamic_scope_tree()
-            && self.env.scope_cursor().is_none()
+        if !self.current_bytecode().has_dynamic_scope_tree()
+            && self.scope_cursor().is_none()
             && self.with_stack().is_empty()
         {
             return None;
         }
 
-        if self.env.has_global_binding_root()
+        if self.has_global_binding_root()
             && id.0 == 0
-            && self.env.scope_cursor().is_none()
-            && !self.bytecode.binding_plan.scopes[0]
+            && self.scope_cursor().is_none()
+            && !self.current_bytecode().binding_plan.scopes[0]
                 .declarations
                 .iter()
                 .any(|id| {
-                    let meta = &self.bytecode.binding_plan.bindings[id.0];
+                    let meta = &self.current_bytecode().binding_plan.bindings[id.0];
                     meta.kind == crate::binding::BindingKind::Lexical
-                        && !self.bytecode.binding_plan.realm_lexical_slots[meta.slot.0]
+                        && !self.current_bytecode().binding_plan.realm_lexical_slots[meta.slot.0]
                 })
         {
             return None;
@@ -316,7 +325,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         // no pointer into the declaring frame can escape.
         let mut scope = Some(id);
         while let Some(id) = scope {
-            let owner = self.bytecode.clone();
+            let owner = self.current_bytecode().clone();
             let descriptor = &owner.binding_plan.scopes[id.0];
             for binding in &descriptor.declarations {
                 let meta = &owner.binding_plan.bindings[binding.0];
@@ -333,27 +342,31 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             }
             scope = descriptor.parent;
         }
-        let _ = self.ext_mut();
-        let mut storage = self.ext.as_ref().expect("ext").scope_instances.borrow_mut();
+        let activation_id = self.env_mut().variable_identity().activation;
+        let _ = self.cold_mut();
+        let mut storage = self
+            .cold()
+            .expect("cold frame")
+            .scope_instances
+            .borrow_mut();
         let instances = storage.get_or_insert_with(|| {
             Box::new(ScopeInstances {
-                activation: self.env.variable_identity().activation,
+                activation: activation_id,
                 ..ScopeInstances::default()
             })
         });
         let mut current = Some(id);
         let mut with_depth = 0;
         while let Some(scope) = current {
-            let descriptor = &self.bytecode.binding_plan.scopes[scope.0];
+            let descriptor = &self.current_bytecode().binding_plan.scopes[scope.0];
             with_depth += usize::from(descriptor.kind == ScopeKind::With);
             current = descriptor.parent;
         }
         instances.with_base = self.with_stack().len().saturating_sub(with_depth);
         let head = self.instantiate_scope(id, instances);
-        let variable_id = self.bytecode.binding_plan.scopes[id.0].variable_target;
-        let variable = if self.bytecode.is_direct_eval_code() {
-            self.env
-                .scope_cursor()
+        let variable_id = self.current_bytecode().binding_plan.scopes[id.0].variable_target;
+        let variable = if self.current_bytecode().is_direct_eval_code() {
+            self.scope_cursor()
                 .map(|cursor| cursor.variable.clone())
                 .unwrap_or_else(|| self.instantiate_scope(variable_id, instances))
         } else {
@@ -367,11 +380,12 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         child: &super::ir::Bytecode,
     ) -> Option<ScopeCursor> {
         if child.has_dynamic_scope_tree()
-            || self.env.scope_cursor().is_some_and(|cursor| {
+            || self.scope_cursor().is_some_and(|cursor| {
                 cursor.needs_crossing_lookup(|name| child.references_free_name_tree(name))
             })
             || !self.with_stack().is_empty()
-            || !self.bytecode.global_scope && self.bytecode.contains_direct_eval()
+            || !self.current_bytecode().global_scope
+                && self.current_bytecode().contains_direct_eval()
         {
             self.prepare_scope_cursor()
         } else {
@@ -380,16 +394,16 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
     }
 
     fn instantiate_scope(&self, id: ScopeId, instances: &mut ScopeInstances) -> Rc<ScopeLease> {
-        let descriptor = &self.bytecode.binding_plan.scopes[id.0];
+        let descriptor = &self.current_bytecode().binding_plan.scopes[id.0];
         if id.0 == 0
-            && let Some(root) = self.env.entry_scope()
+            && let Some(root) = self.entry_scope()
         {
             return root.clone();
         }
         let parent = descriptor
             .parent
             .map(|id| self.instantiate_scope(id, instances))
-            .or_else(|| self.env.scope_cursor().map(|cursor| cursor.head.clone()));
+            .or_else(|| self.scope_cursor().map(|cursor| cursor.head.clone()));
         if let Some(lease) = instances.leases.get(id.0).and_then(Option::as_ref) {
             let same_parent = match (&lease.parent, &parent) {
                 (None, None) => true,
@@ -403,7 +417,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                     .iter()
                     .zip(&descriptor.declarations)
                     .all(|(binding, id)| {
-                        let slot = self.bytecode.binding_plan.bindings[id.0].slot.0;
+                        let slot = self.current_bytecode().binding_plan.bindings[id.0].slot.0;
                         self.local_upvalue_cell(slot)
                             .is_some_and(|cell| cell.ptr_eq(&binding.cell))
                     })
@@ -415,13 +429,13 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             .declarations
             .iter()
             .map(|id| {
-                let meta = &self.bytecode.binding_plan.bindings[id.0];
+                let meta = &self.current_bytecode().binding_plan.bindings[id.0];
                 let cell = self
                     .local_upvalue_cell(meta.slot.0)
                     .cloned()
                     .or_else(|| {
                         (meta.name == "this")
-                            .then(|| self.env.derived_this_cell())
+                            .then(|| self.derived_this_cell())
                             .flatten()
                     })
                     .unwrap_or_else(|| {
@@ -433,7 +447,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                             )
                         {
                             crate::binding::BindingCell::with_metadata(
-                                self.bytecode
+                                self.current_bytecode()
                                     .binding_meta(meta.slot.0)
                                     .expect("binding metadata"),
                                 None,
@@ -441,12 +455,14 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                         } else {
                             panic!(
                                 "exposure missing cell: {} slot {} pc {} scope {}",
-                                meta.name, meta.slot.0, self.ip, id.0
+                                meta.name,
+                                meta.slot.0,
+                                self.ip(),
+                                id.0
                             )
                         }
                     });
                 let access = if self
-                    .env
                     .module_import_cell(&meta.name)
                     .is_some_and(|import| import.ptr_eq(&cell))
                 {
@@ -458,8 +474,8 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             })
             .collect();
         let own_vars = (descriptor.variable_target == id
-            && !self.env.has_global_binding_root()
-            && self.bytecode.contains_direct_eval())
+            && !self.has_global_binding_root()
+            && self.current_bytecode().contains_direct_eval())
         .then(|| {
             if instances.holders.len() <= id.0 {
                 instances.holders.resize_with(id.0 + 1, || None);
@@ -471,8 +487,8 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                             activation: instances.activation,
                             boundary: id,
                         },
-                        self.env.realm().atoms().clone(),
-                        self.bytecode.can_suspend(),
+                        self.realm().atoms().clone(),
+                        self.current_bytecode().can_suspend(),
                     ))
                 })
                 .clone()
@@ -481,7 +497,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             let mut current = Some(id);
             let mut depth = 0;
             while let Some(id) = current {
-                let scope = &self.bytecode.binding_plan.scopes[id.0];
+                let scope = &self.current_bytecode().binding_plan.scopes[id.0];
                 depth += usize::from(scope.kind == ScopeKind::With);
                 current = scope.parent;
             }
@@ -496,7 +512,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         crate::diagnostics::count!(scope_lease_allocations);
         let lease = Rc::new(ScopeLease {
             descriptor: ScopeDescriptorRef {
-                owner: self.bytecode.binding_plan.scopes.clone(),
+                owner: self.current_bytecode().binding_plan.scopes.clone(),
                 id,
             },
             parent,

@@ -1,39 +1,50 @@
-//! Single register-bytecode VM: `Vm`, `FrameState`, and the dispatch loop.
+//! Single register-bytecode VM: concrete `Vm<'a, 's>` backed by contiguous
+//! [`FrameStorage`] and 64-byte [`FrameHeader`]s, and the single register
+//! dispatch loop (`Vm::dispatch::<false>` and `Vm::dispatch::<true>`).
 //!
-//! `Bytecode` lowers to verified `RegCode` at compile time, and synchronous
-//! JS->JS calls push `SuspendedFrame` activations onto `Vm::callers` so pure
-//! JS recursion uses O(1) Rust stack space.
+//! Synchronous JS->JS calls push 64-byte `FrameHeader`s and register windows
+//! directly onto `Vm::storage` in O(1) Rust stack space with zero per-call
+//! `FrameState` copying or `LocalRegPool` traffic. Within each non-reentrant
+//! segment, `Vm::dispatch` binds `regs: &mut [Value]` once so hot opcode arms
+//! address `regs[r]` directly without recomputing `base + r` or reloading
+//! `storage.frames.last()`.
 
 use super::DirectCallSlots;
+use super::frame_bank::{
+    DIRECT_EVAL_WITH_STACK, FrameStorage, HAS_GLOBAL_ROOT, PREFIX, REFERENCE_HOOKS,
+};
 use super::frame_program::{FrameBytecode, FrameProgramView};
 use super::frame_stack::FrameExit;
 use super::ir::{Bytecode, NamedPropertyCache};
+use super::reference_admission::AdmissionContext;
 use super::reg_code::{
     NO_REG, RegInst, RegOp, decode_binary_op, decode_unary_op, decode_update_op,
 };
 use super::vm_props::{
     array_index_from_number, array_index_from_string, get_property, get_property_key,
 };
-use super::vm_result::{Completion, FunctionBytecodeResult, ResumeMode};
+use super::vm_result::{Completion, FunctionBytecodeResult};
 use super::vm_set::set_property_key;
-use super::vm_try::TryFrame;
 use crate::{
-    Function, ObjectRef, PropertyKey, RuntimeError, Value,
+    ObjectRef, PropertyKey, RuntimeError, Value,
     function::{BindingCell, Realm},
     is_truthy,
     property::try_to_property_key_without_coercion,
     to_property_key_value,
     value::OwnDataPropertyWrite,
 };
-use std::{
-    cell::RefCell,
-    ops::{Deref, DerefMut},
-};
 
+pub(super) mod frame_access;
 mod general_ops;
 mod inline_data;
 mod prop_ops;
 mod rare_ops;
+
+pub(in crate::bytecode) use frame_access::{ActiveFrameCache, ColdFrame};
+use frame_access::{
+    resolve_frame_bytecode, resolve_frame_creation, resolve_frame_realm, resolve_frame_scope_cursor,
+};
+use inline_data::SegmentFrame;
 
 pub(super) fn eval_bytecode(bytecode: &Bytecode) -> Result<Value, RuntimeError> {
     let (mut runtime, activation) = crate::context::HostRoot::script().into_parts();
@@ -86,9 +97,9 @@ pub(super) fn eval_function_bytecode(
         None,
         call_inputs,
     );
-    vm.direct_eval_with_stack = false;
+    vm.set_direct_eval_with_stack(false);
     let value = vm.run();
-    let bound_this = vm.env.derived_this_cell().and_then(|cell| cell.read().ok());
+    let bound_this = vm.derived_this_cell().and_then(|cell| cell.read().ok());
     FunctionBytecodeResult { value, bound_this }
 }
 
@@ -109,7 +120,7 @@ pub(super) fn eval_call_bytecode(
         None,
         call_inputs,
     );
-    vm.direct_eval_with_stack = false;
+    vm.set_direct_eval_with_stack(false);
     vm.run()
 }
 
@@ -147,392 +158,36 @@ pub(super) const SLOW_SCOPES: u8 = 1;
 pub(super) const SLOW_AUTHORITY: u8 = 1 << 1;
 pub(super) const NO_BINDING_SCOPE: u16 = u16::MAX;
 
-#[derive(Default)]
-pub(super) struct ExtendedFrameState {
-    pub(super) scope_instances: RefCell<Option<Box<super::vm_scopes::ScopeInstances>>>,
-    pub(super) local_init_extra: Box<[bool]>,
-    pub(super) upvalues: Box<[BindingCell]>,
-}
-
-pub(super) struct FrameState<'a> {
-    pub(super) slow_flags: u8,
-    pub(super) reference_hooks: bool,
-    pub(super) stop_at_prologue: bool,
-    pub(super) direct_eval_with_stack: bool,
-    pub(super) active_reference_count: u16,
-    pub(super) binding_scope_raw: u16,
-    pub(super) ip: usize,
-    pub(super) bytecode: FrameBytecode<'a>,
-    pub(super) pool: Option<std::rc::Rc<super::frame_pool::GeneralPool>>,
-    pub(super) regs: Vec<Value>,
-    pub(super) local_init_mask: u128,
-    pub(super) fast_read_locals: u128,
-    pub(super) fast_store_locals: u128,
-    pub(super) fast_assign_locals: u128,
-    pub(super) local_upvalues: Box<[Option<BindingCell>]>,
-    pub(super) initialized_mutable_slots: u128,
-    pub(super) direct_readonly_upvalue_owner: Option<Function>,
-    pub(super) authoritative_slots: u128,
-    pub(super) realm_binding_slots: u128,
-    pub(super) realm_binding_generation: u64,
-    pub(super) env: crate::context::ActivationContext,
-    pub(super) ext: Option<Box<ExtendedFrameState>>,
-    pub(super) cold: Option<Box<ColdFrame>>,
-}
-
-#[derive(Default)]
-pub(super) struct ColdFrame {
-    pub(super) class_regions: Vec<super::vm_class_region::ClassKeyContinuation>,
-    pub(super) active_reference_lifetimes: Vec<usize>,
-    pub(super) resolved_bindings: Vec<Option<crate::binding::ResolvedReference>>,
-    pub(super) sloppy_global_names: Vec<String>,
-    pub(super) try_stack: Vec<TryFrame>,
-    pub(super) finally_stack: Vec<super::vm_try::FinallyFrame>,
-    pub(super) pending_abrupt: Option<super::vm_try::PendingAbrupt>,
-    pub(super) resume_mode: Option<ResumeMode>,
-    pub(super) resume_dst: u16,
-    pub(super) with_stack: Vec<Value>,
-    pub(super) disposable_scopes: Vec<super::vm_dispose::DisposableScope>,
-}
-
-impl ColdFrame {
-    pub(super) fn retained_bytes(&self) -> usize {
-        size_of::<Self>()
-            .saturating_add(
-                self.class_regions.capacity()
-                    * size_of::<super::vm_class_region::ClassKeyContinuation>(),
-            )
-            .saturating_add(self.active_reference_lifetimes.capacity() * size_of::<usize>())
-            .saturating_add(
-                self.resolved_bindings.capacity()
-                    * size_of::<Option<crate::binding::ResolvedReference>>(),
-            )
-            .saturating_add(self.sloppy_global_names.capacity() * size_of::<String>())
-            .saturating_add(self.try_stack.capacity() * size_of::<TryFrame>())
-            .saturating_add(
-                self.finally_stack.capacity() * size_of::<super::vm_try::FinallyFrame>(),
-            )
-            .saturating_add(self.with_stack.capacity() * size_of::<Value>())
-            .saturating_add(
-                self.disposable_scopes.capacity() * size_of::<super::vm_dispose::DisposableScope>(),
-            )
-    }
-
-    pub(super) fn reset(&mut self) {
-        self.class_regions.clear();
-        self.resolved_bindings.clear();
-        self.active_reference_lifetimes.clear();
-        self.sloppy_global_names.clear();
-        self.try_stack.clear();
-        self.finally_stack.clear();
-        self.pending_abrupt = None;
-        self.resume_mode = None;
-        self.resume_dst = 0;
-        self.with_stack.clear();
-        self.disposable_scopes.clear();
-    }
-}
-
-impl<'a> FrameState<'a> {
-    #[inline(always)]
-    pub(super) fn realm(&self) -> &Realm {
-        self.env.realm()
-    }
-
-    #[inline(always)]
-    pub(super) fn has_binding_scope(&self) -> bool {
-        self.binding_scope_raw != NO_BINDING_SCOPE
-    }
-
-    #[inline(always)]
-    pub(super) fn binding_scope(&self) -> Option<crate::binding::ScopeId> {
-        (self.binding_scope_raw != NO_BINDING_SCOPE)
-            .then_some(crate::binding::ScopeId(self.binding_scope_raw as usize))
-    }
-
-    #[inline(always)]
-    pub(super) fn set_binding_scope(&mut self, scope: Option<crate::binding::ScopeId>) {
-        self.binding_scope_raw = scope.map_or(NO_BINDING_SCOPE, |s| {
-            u16::try_from(s.0).expect("scope id fits in u16")
-        });
-    }
-
-    #[inline(always)]
-    pub(super) fn indexed_cell_slots(&self) -> u128 {
-        if self.env.has_global_binding_root() {
-            0
-        } else {
-            self.bytecode.binding_plan.indexed_cells
-        }
-    }
-
-    #[inline(always)]
-    pub(super) fn direct_readonly_upvalue_slots(&self) -> u128 {
-        if self.direct_readonly_upvalue_owner.is_some() {
-            self.bytecode.direct_leaf_template().map_or_else(
-                || {
-                    self.bytecode
-                        .direct_readonly_received_upvalue_slots()
-                        .unwrap_or(0)
-                },
-                |tpl| tpl.received_upvalue_mask,
-            )
-        } else {
-            0
-        }
-    }
-
-    #[inline(always)]
-    pub(super) fn local_init_extra(&self) -> &[bool] {
-        self.ext.as_deref().map_or(&[], |ext| &ext.local_init_extra)
-    }
-
-    #[inline(always)]
-    pub(super) fn local_init_extra_mut(&mut self) -> &mut [bool] {
-        self.ext
-            .as_deref_mut()
-            .map_or(&mut [], |ext| &mut ext.local_init_extra)
-    }
-
-    #[inline(always)]
-    pub(super) fn upvalues(&self) -> &[BindingCell] {
-        self.ext.as_deref().map_or(&[], |ext| &ext.upvalues)
-    }
-
-    #[inline]
-    pub(super) fn ext_mut(&mut self) -> &mut ExtendedFrameState {
-        self.ext.get_or_insert_with(Box::default)
-    }
-
-    #[inline]
-    pub(super) fn cold(&self) -> Option<&ColdFrame> {
-        self.cold.as_deref()
-    }
-
-    #[inline]
-    pub(super) fn cold_mut(&mut self) -> &mut ColdFrame {
-        if self.cold.is_none() {
-            self.materialize_cold();
-        }
-        self.cold
-            .as_deref_mut()
-            .unwrap_or_else(|| unreachable!("cold frame was just materialized"))
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn materialize_cold(&mut self) {
-        self.cold = Some(
-            self.pool
-                .as_ref()
-                .map_or_else(Box::default, |pool| pool.take_cold()),
-        );
-    }
-
-    #[inline]
-    pub(super) fn with_stack(&self) -> &[Value] {
-        self.cold
-            .as_deref()
-            .map_or(&[], |cold| cold.with_stack.as_slice())
-    }
-
-    #[inline]
-    pub(super) fn sloppy_global_names(&self) -> &[String] {
-        self.cold
-            .as_deref()
-            .map_or(&[], |cold| cold.sloppy_global_names.as_slice())
-    }
-
-    #[inline]
-    pub(super) fn try_stack_is_empty(&self) -> bool {
-        self.cold
-            .as_deref()
-            .is_none_or(|cold| cold.try_stack.is_empty())
-    }
-
-    #[inline]
-    pub(super) fn take_resume_mode(&mut self) -> Option<ResumeMode> {
-        self.cold
-            .as_deref_mut()
-            .and_then(|cold| cold.resume_mode.take())
-    }
-
-    #[inline(always)]
-    pub(super) fn num_locals(&self) -> usize {
-        usize::from(self.bytecode.reg_code.num_locals)
-    }
-
-    #[inline(always)]
-    pub(super) fn slot_is_authoritative(&self, slot: usize) -> bool {
-        slot < u128::BITS as usize && self.authoritative_slots & (1_u128 << slot) != 0
-    }
-
-    #[inline(always)]
-    pub(super) fn recompute_fast_local_masks(&mut self) {
-        let auth = self.authoritative_slots;
-        let init = self.local_init_mask;
-        let mutable = self.bytecode.mutable_mask();
-        self.fast_store_locals = auth & mutable;
-        if self.direct_eval_with_stack {
-            self.fast_read_locals = 0;
-            self.fast_assign_locals = 0;
-        } else {
-            self.fast_read_locals = auth & init;
-            self.fast_assign_locals = auth & mutable & init;
-        }
-    }
-
-    #[inline(always)]
-    pub(super) fn is_local_initialized(&self, slot: usize) -> bool {
-        if slot < 128 {
-            (self.local_init_mask & (1_u128 << slot)) != 0
-        } else {
-            self.local_init_extra()
-                .get(slot - 128)
-                .copied()
-                .unwrap_or(false)
-        }
-    }
-
-    #[inline(always)]
-    pub(super) fn get_local(&self, slot: usize) -> Option<&Value> {
-        if slot < self.num_locals() && self.is_local_initialized(slot) {
-            self.regs.get(slot)
-        } else {
-            None
-        }
-    }
-
-    #[inline(always)]
-    pub(super) fn get_local_mut(&mut self, slot: usize) -> Option<&mut Value> {
-        if slot < self.num_locals() && self.is_local_initialized(slot) {
-            self.regs.get_mut(slot)
-        } else {
-            None
-        }
-    }
-
-    #[inline]
-    pub(super) fn set_local(&mut self, slot: usize, value: Value) {
-        debug_assert!(slot < self.num_locals());
-        super::frame_bank::store_slot(&mut self.regs[slot], value);
-        if slot < 128 {
-            let bit = 1_u128 << slot;
-            if (self.local_init_mask & bit) == 0 {
-                self.local_init_mask |= bit;
-                self.recompute_fast_local_masks();
-            }
-        } else {
-            self.local_init_extra_mut()[slot - 128] = true;
-        }
-    }
-
-    #[inline]
-    pub(super) fn set_local_opt(&mut self, slot: usize, value: Option<Value>) {
-        match value {
-            Some(value) => self.set_local(slot, value),
-            None => self.clear_local_slot(slot),
-        }
-    }
-
-    #[inline]
-    pub(super) fn clear_local_slot(&mut self, slot: usize) {
-        debug_assert!(slot < self.num_locals());
-        super::frame_bank::store_slot(&mut self.regs[slot], Value::Undefined);
-        if slot < 128 {
-            let bit = 1_u128 << slot;
-            if (self.local_init_mask & bit) != 0 {
-                self.local_init_mask &= !bit;
-                self.recompute_fast_local_masks();
-            }
-        } else if let Some(flag) = self.local_init_extra_mut().get_mut(slot - 128) {
-            *flag = false;
-        }
-    }
-
-    #[inline]
-    pub(super) fn take_local_slot(&mut self, slot: usize) -> Option<Value> {
-        if slot < self.num_locals() && self.is_local_initialized(slot) {
-            let value = std::mem::replace(&mut self.regs[slot], Value::Undefined);
-            if slot < 128 {
-                self.local_init_mask &= !(1_u128 << slot);
-                self.recompute_fast_local_masks();
-            } else if let Some(flag) = self.local_init_extra_mut().get_mut(slot - 128) {
-                *flag = false;
-            }
-            Some(value)
-        } else {
-            None
-        }
-    }
-
-    #[inline(always)]
-    pub(super) fn take_reg(&mut self, reg: u16) -> Value {
-        std::mem::replace(&mut self.regs[reg as usize], Value::Undefined)
-    }
-
-    #[inline(always)]
-    pub(super) fn peek_reg(&self, reg: u16) -> &Value {
-        &self.regs[reg as usize]
-    }
-
-    #[inline(always)]
-    pub(super) fn write_reg(&mut self, reg: u16, value: Value) {
-        super::frame_bank::store_slot(&mut self.regs[reg as usize], value);
-    }
-
-    #[inline]
-    pub(super) fn clear_regs_from(&mut self, start_reg: usize) {
-        if let Some(slice) = self.regs.get_mut(start_reg..) {
-            for slot in slice {
-                super::frame_bank::store_slot(slot, Value::Undefined);
-            }
-        }
-    }
-
-    #[inline]
-    pub(super) fn clear_temp_regs(&mut self) {
-        let nl = self.num_locals();
-        self.clear_regs_from(nl);
-    }
-}
-
-pub(super) use super::frame_owner::{InlineFrame, VmFrame};
-
-pub(super) struct Vm<'a, 's, F: VmFrame<'a> = InlineFrame<'a>> {
+/// Single concrete register VM driving contiguous [`FrameStorage`].
+pub(super) struct Vm<'a, 's> {
     pub(super) runtime: &'s mut crate::context::RuntimeServices,
-    pub(super) current: F,
-    pub(super) frame_lifetime: std::marker::PhantomData<&'a ()>,
-    pub(super) callers: Vec<super::frame_stack::SuspendedFrame<F>>,
-    pub(super) pending_frame_entry: Option<(F, super::frame_stack::FrameContinuation)>,
-    pub(super) local_regs: super::frame_pool::LocalRegPool,
+    pub(super) storage: FrameStorage,
+    pub(super) root_bytecode: Option<&'a Bytecode>,
+    pub(super) root_env: Option<crate::context::ActivationContext>,
+    pub(super) active: ActiveFrameCache,
 }
 
-impl<'a, 's, F: VmFrame<'a>> Vm<'a, 's, F> {
+impl Drop for Vm<'_, '_> {
+    fn drop(&mut self) {
+        if self.storage.registers.capacity() == 0 && self.storage.frames.capacity() == 0 {
+            return;
+        }
+        let general = self.runtime.frame_stacks.general();
+        for header in &mut self.storage.frames {
+            if let Some(cold) = header.cold.take() {
+                general.put_cold(cold);
+            }
+        }
+        let storage = std::mem::take(&mut self.storage);
+        self.runtime.frame_stacks.put(storage);
+    }
+}
+
+impl Vm<'_, '_> {
     pub(super) fn reset_segment(&mut self) {
-        self.current.slow_flags = 0;
+        self.active.slow_flags = 0;
     }
 
-    pub(super) fn into_frame(self) -> F {
-        self.current
-    }
-}
-
-impl<'a, 's, F: VmFrame<'a>> Deref for Vm<'a, 's, F> {
-    type Target = FrameState<'a>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.current
-    }
-}
-
-impl<'a, F: VmFrame<'a>> DerefMut for Vm<'a, '_, F> {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.current
-    }
-}
-
-impl<'a, 's, F: VmFrame<'a>> Vm<'a, 's, F> {
     pub(super) fn coerce_property_key(
         &mut self,
         value: Value,
@@ -557,8 +212,8 @@ impl<'a, 's, F: VmFrame<'a>> Vm<'a, 's, F> {
 
     #[inline(never)]
     pub(super) fn run_current_activation(&mut self) -> Result<FrameExit, RuntimeError> {
-        self.current.slow_flags = 0;
-        if self.current.has_binding_scope() || self.current.reference_hooks {
+        self.active.slow_flags = 0;
+        if self.active.has_binding_scope() || self.reference_hooks() {
             self.dispatch::<true>()
         } else {
             self.dispatch::<false>()
@@ -568,125 +223,158 @@ impl<'a, 's, F: VmFrame<'a>> Vm<'a, 's, F> {
     #[inline(never)]
     fn dispatch<const SLOW: bool>(&mut self) -> Result<FrameExit, RuntimeError> {
         'frame: loop {
-            self.current.slow_flags = 0;
-            if (self.current.has_binding_scope() || self.current.reference_hooks) != SLOW {
+            self.active.slow_flags = 0;
+            let top_idx = self.storage.frames.len() - 1;
+            let flags = self.storage.frames[top_idx].flags;
+            if (self.active.has_binding_scope() || (flags & REFERENCE_HOOKS) != 0) != SLOW {
                 return Ok(FrameExit::SwitchMode);
             }
             self.verify_binding_authority();
-            let owner = self.current.bytecode.clone();
-            let authority_at_entry = self.current.authoritative_slots;
-            let program = FrameProgramView::new(&owner);
-            let code: &[RegInst] = program.insts;
-            let reg_code = program.reg_code;
-            let constants: &[Value] = &program.bytecode.constants;
-            let mut pc = self.current.ip;
-            'dispatch: loop {
-                #[cfg(debug_assertions)]
-                self.verify_dispatch_interval::<SLOW>(authority_at_entry, pc, code);
-                let Some(&inst) = code.get(pc) else {
-                    self.current.ip = pc;
-                    return Err(RuntimeError {
-                        thrown: None,
-                        message: "bytecode instruction pointer out of bounds".to_owned(),
-                    });
+            let authority_at_entry = self.active.authoritative_slots;
+            let base = self.storage.frames[top_idx].service.base as usize;
+            let width = self.storage.frames[top_idx].width as usize;
+            let mut pc = self.storage.frames[top_idx].pc as usize;
+
+            let slow_inst: RegInst = 'segment: {
+                let (before_frame, frame_tail) = self.storage.registers.split_at_mut(base);
+                let prefix: &[Value] = &before_frame[base - PREFIX..base];
+                let regs: &mut [Value] = &mut frame_tail[..width];
+                let header = &self.storage.frames[top_idx];
+                let is_root = top_idx == 0;
+                let root_env = self.root_env.as_ref();
+                let bytecode = resolve_frame_bytecode(
+                    is_root,
+                    self.root_bytecode,
+                    prefix,
+                    header.program.as_deref(),
+                );
+                let realm = resolve_frame_realm(
+                    is_root,
+                    header.flags,
+                    root_env,
+                    prefix,
+                    header.service.owner.get().map(|b| &**b),
+                );
+                let stack_policy = &self.runtime.stack_policy;
+                let reg_code = &bytecode.reg_code;
+                let code: &[RegInst] = &reg_code.insts;
+                let constants: &[Value] = &bytecode.constants;
+                let mut seg = SegmentFrame {
+                    regs,
+                    prefix,
+                    header,
+                    active: &mut self.active,
+                    bytecode,
+                    realm,
+                    root_env,
+                    is_root,
                 };
-                pc += 1;
-                #[cfg(feature = "perf-counters")]
-                crate::diagnostics::update(|c| c.executed_ops += 1);
-                'out_of_line: {
+
+                'dispatch: loop {
+                    #[cfg(debug_assertions)]
+                    inline_data::verify_dispatch_interval_inner::<SLOW>(
+                        seg.active,
+                        seg.header,
+                        seg.bytecode,
+                        authority_at_entry,
+                        pc,
+                        code,
+                    );
+                    let Some(&inst) = code.get(pc) else {
+                        self.storage.frames[top_idx].pc = pc as u32;
+                        return Err(RuntimeError {
+                            thrown: None,
+                            message: "bytecode instruction pointer out of bounds".to_owned(),
+                        });
+                    };
+                    pc += 1;
+                    #[cfg(feature = "perf-counters")]
+                    crate::diagnostics::update(|c| c.executed_ops += 1);
+
                     match inst.op {
                         RegOp::BindingBoundary => {
                             crate::diagnostics::count!(binding_boundary_events);
                             crate::diagnostics::count!(dispatched_general_ops);
                             if SLOW {
-                                if !self.current.has_binding_scope()
-                                    && self.current.active_reference_count == 0
+                                let admission = AdmissionContext {
+                                    creation: resolve_frame_creation(
+                                        is_root,
+                                        seg.header.flags,
+                                        root_env,
+                                        seg.prefix,
+                                        seg.header.service.owner.get().map(|b| &**b),
+                                    ),
+                                    has_scope_cursor: resolve_frame_scope_cursor(
+                                        is_root,
+                                        seg.header.flags,
+                                        root_env,
+                                        seg.header,
+                                    )
+                                    .is_some(),
+                                    has_global_root: (seg.header.flags & HAS_GLOBAL_ROOT) != 0,
+                                };
+                                if !seg.active.has_binding_scope()
+                                    && seg.active.active_reference_count == 0
                                     && ((inst.flags & 2) == 0
-                                        || program
-                                            .bytecode
+                                        || bytecode
                                             .binding_plan
                                             .references
-                                            .try_elide_event_inline(
-                                                inst.imm as usize,
-                                                &self.current.env,
-                                            ))
+                                            .try_elide_event_inline(inst.imm as usize, admission))
                                 {
                                     continue 'dispatch;
                                 }
-                                self.current.ip = pc;
-                                let cleanup = (inst.flags & 1) != 0;
-                                let event = ((inst.flags & 2) != 0).then_some(inst.imm as usize);
-                                if let Some(exit) = self.run_binding_boundary(
-                                    &program,
-                                    event,
-                                    cleanup,
-                                    authority_at_entry,
-                                )? {
-                                    return Ok(exit);
-                                }
-                                pc = self.current.ip;
+                                break 'segment inst;
                             }
                             continue 'dispatch;
                         }
                         RegOp::LoadConst => {
                             crate::diagnostics::count!(dispatched_load_const_ops);
                             let index = inst.imm as usize;
-                            if self.try_constant(constants, inst.a, index) {
+                            if seg.try_constant(constants, inst.a, index) {
                                 continue 'dispatch;
                             }
+                            break 'segment inst;
                         }
                         RegOp::Dup => {
                             crate::diagnostics::count!(dispatched_stack_ops);
-                            self.inline_dup(inst.a, inst.b);
+                            seg.inline_dup(inst.a, inst.b);
                             continue 'dispatch;
                         }
                         RegOp::ClearReg => {
                             crate::diagnostics::count!(dispatched_stack_ops);
-                            self.current.write_reg(inst.a, Value::Undefined);
+                            seg.write_reg(inst.a, Value::Undefined);
                             continue 'dispatch;
                         }
                         RegOp::ClearLocal => {
                             crate::diagnostics::count!(dispatched_general_ops);
-                            self.current.ip = pc;
-                            self.op_clear_local(inst.a as usize)?;
-                            pc = self.current.ip;
-                            break 'out_of_line;
+                            break 'segment inst;
                         }
                         RegOp::LoadLocal => {
                             crate::diagnostics::count!(dispatched_local_binding_ops);
                             crate::diagnostics::count!(dispatched_load_local_ops);
                             let slot = inst.b as usize;
-                            if self.try_private_load(inst.a, slot) {
+                            if seg.try_private_load(inst.a, slot) {
                                 continue 'dispatch;
                             }
-                            self.current.ip = pc;
-                            self.op_load_local(inst.a, slot)?;
-                            pc = self.current.ip;
-                            break 'out_of_line;
+                            break 'segment inst;
                         }
                         RegOp::StoreLocal => {
                             crate::diagnostics::count!(dispatched_local_binding_ops);
                             crate::diagnostics::count!(dispatched_store_local_ops);
                             let slot = inst.a as usize;
-                            if self.try_private_store(slot, inst.b, false) {
+                            if seg.try_private_store(slot, inst.b, false) {
                                 continue 'dispatch;
                             }
-                            self.current.ip = pc;
-                            self.op_store_local(slot, inst.b)?;
-                            pc = self.current.ip;
-                            break 'out_of_line;
+                            break 'segment inst;
                         }
                         RegOp::AssignLocal => {
                             crate::diagnostics::count!(dispatched_local_binding_ops);
                             crate::diagnostics::count!(dispatched_assign_local_ops);
                             let slot = inst.a as usize;
-                            if self.try_private_store(slot, inst.b, true) {
+                            if seg.try_private_store(slot, inst.b, true) {
                                 continue 'dispatch;
                             }
-                            self.current.ip = pc;
-                            self.op_assign_local(slot, inst.b)?;
-                            pc = self.current.ip;
-                            break 'out_of_line;
+                            break 'segment inst;
                         }
                         RegOp::StoreConstLocal => {
                             crate::diagnostics::count!(dispatched_local_binding_ops);
@@ -698,100 +386,64 @@ impl<'a, 's, F: VmFrame<'a>> Vm<'a, 's, F> {
                             }
                             let slot = inst.a as usize;
                             let const_idx = inst.imm as usize;
-                            if self.try_store_const_local(constants, slot, const_idx, assign) {
+                            if seg.try_store_const_local(constants, slot, const_idx, assign) {
                                 continue 'dispatch;
                             }
-                            self.current.ip = pc;
-                            self.op_store_const_local(constants, slot, const_idx, assign)?;
-                            pc = self.current.ip;
-                            break 'out_of_line;
+                            break 'segment inst;
                         }
                         RegOp::LoadThis => {
                             crate::diagnostics::count!(dispatched_global_binding_ops);
-                            if !self.current.direct_eval_with_stack
-                                && let Some(receiver) = self.current.env.initialized_receiver()
+                            if (seg.header.flags & DIRECT_EVAL_WITH_STACK) == 0
+                                && let Some(receiver) = seg.initialized_receiver()
                             {
                                 let value =
                                     crate::bytecode::vm_bindings::clone_local_value(receiver);
-                                self.current.write_reg(inst.a, value);
+                                seg.write_reg(inst.a, value);
                                 continue 'dispatch;
                             }
-                            self.current.ip = pc;
-                            self.op_load_this(inst.a)?;
-                            pc = self.current.ip;
-                            break 'out_of_line;
+                            break 'segment inst;
                         }
                         RegOp::LoadGlobal => {
                             crate::diagnostics::count!(dispatched_global_binding_ops);
                             let idx = inst.imm as usize;
-                            if self.try_fast_load_global(inst.a, &reg_code.global_caches[idx]) {
+                            if seg.try_fast_load_global(inst.a, &reg_code.global_caches[idx]) {
                                 continue 'dispatch;
                             }
-                            self.current.ip = pc;
-                            self.op_load_global(
-                                inst.a,
-                                &reg_code.strings[idx],
-                                &reg_code.global_caches[idx],
-                            )?;
-                            pc = self.current.ip;
-                            break 'out_of_line;
+                            break 'segment inst;
                         }
                         RegOp::StoreGlobalStrict => {
                             crate::diagnostics::count!(dispatched_global_binding_ops);
                             let idx = inst.imm as usize;
-                            if self
+                            if seg
                                 .try_fast_store_global_strict(inst.a, &reg_code.global_caches[idx])
                             {
                                 continue 'dispatch;
                             }
-                            self.current.ip = pc;
-                            self.op_store_global_strict(
-                                inst.a,
-                                &reg_code.strings[idx],
-                                &reg_code.global_caches[idx],
-                            )?;
-                            pc = self.current.ip;
-                            break 'out_of_line;
+                            break 'segment inst;
                         }
                         RegOp::StoreGlobalSloppy => {
                             crate::diagnostics::count!(dispatched_global_binding_ops);
                             let idx = inst.imm as usize;
-                            if self.try_fast_store_global_sloppy(
+                            if seg.try_fast_store_global_sloppy(
                                 inst.b,
                                 inst.a,
                                 &reg_code.global_caches[idx],
                             ) {
                                 continue 'dispatch;
                             }
-                            self.current.ip = pc;
-                            self.op_store_global_sloppy(
-                                inst.b as usize,
-                                inst.a,
-                                &reg_code.strings[idx],
-                                &reg_code.global_caches[idx],
-                            )?;
-                            pc = self.current.ip;
-                            break 'out_of_line;
+                            break 'segment inst;
                         }
                         RegOp::StoreLocalOrGlobalSloppy => {
                             crate::diagnostics::count!(dispatched_global_binding_ops);
                             let idx = inst.imm as usize;
-                            if self.try_fast_store_local_or_global_sloppy(
+                            if seg.try_fast_store_local_or_global_sloppy(
                                 inst.b,
                                 inst.a,
                                 &reg_code.global_caches[idx],
                             ) {
                                 continue 'dispatch;
                             }
-                            self.current.ip = pc;
-                            self.op_store_local_or_global_sloppy(
-                                inst.b as usize,
-                                inst.a,
-                                &reg_code.strings[idx],
-                                &reg_code.global_caches[idx],
-                            )?;
-                            pc = self.current.ip;
-                            break 'out_of_line;
+                            break 'segment inst;
                         }
                         RegOp::UpdateGlobal => {
                             crate::diagnostics::count!(dispatched_global_binding_ops);
@@ -799,7 +451,7 @@ impl<'a, 's, F: VmFrame<'a>> Vm<'a, 's, F> {
                             let idx = inst.imm as usize;
                             let op = decode_update_op(inst.flags & 0x03);
                             let kind = inst.flags >> 2;
-                            if self.try_fast_update_global(
+                            if seg.try_fast_update_global(
                                 kind,
                                 inst.b,
                                 op,
@@ -807,146 +459,87 @@ impl<'a, 's, F: VmFrame<'a>> Vm<'a, 's, F> {
                             ) {
                                 continue 'dispatch;
                             }
-                            self.current.ip = pc;
-                            self.op_update_global(
-                                kind,
-                                inst.b as usize,
-                                op,
-                                &reg_code.strings[idx],
-                                &reg_code.global_caches[idx],
-                            )?;
-                            pc = self.current.ip;
-                            break 'out_of_line;
+                            break 'segment inst;
                         }
                         RegOp::GetPropNamed => {
                             crate::diagnostics::count!(dispatched_named_property_ops);
                             crate::diagnostics::count!(named_property_reads);
                             let site = &reg_code.named_get_sites[inst.imm as usize];
-                            if self.try_fast_get_named(inst.a, inst.b, site) {
+                            if seg.try_fast_get_named(inst.a, inst.b, site) {
                                 continue 'dispatch;
                             }
-                            self.current.ip = pc;
-                            self.op_get_prop_named(program.bytecode, inst.a, inst.b, site)?;
-                            pc = self.current.ip;
-                            break 'out_of_line;
+                            break 'segment inst;
                         }
                         RegOp::GetThisPropNamed => {
                             crate::diagnostics::count!(dispatched_named_property_ops);
                             crate::diagnostics::count!(named_property_reads);
                             let site = &reg_code.named_get_sites[inst.imm as usize];
-                            if self.try_fast_get_this_named(inst.a, site) {
+                            if seg.try_fast_get_this_named(inst.a, site) {
                                 continue 'dispatch;
                             }
-                            self.current.ip = pc;
-                            self.op_get_this_prop_named(program.bytecode, inst.a, site)?;
-                            pc = self.current.ip;
-                            break 'out_of_line;
+                            break 'segment inst;
                         }
                         RegOp::GetThisMethodNamed => {
                             crate::diagnostics::count!(dispatched_named_property_ops);
                             crate::diagnostics::count!(named_property_reads);
                             let site = &reg_code.named_get_sites[inst.imm as usize];
-                            if self.try_fast_get_this_method_named(inst.a, site) {
+                            if seg.try_fast_get_this_method_named(inst.a, site) {
                                 continue 'dispatch;
                             }
-                            self.current.ip = pc;
-                            self.op_get_this_method_named(program.bytecode, inst.a, site)?;
-                            pc = self.current.ip;
-                            break 'out_of_line;
+                            break 'segment inst;
                         }
                         RegOp::GetMethodNamed => {
                             crate::diagnostics::count!(dispatched_named_property_ops);
                             crate::diagnostics::count!(named_property_reads);
                             let site = &reg_code.named_get_sites[inst.imm as usize];
-                            if self.try_fast_get_method_named(inst.a, inst.b, inst.c, site) {
+                            if seg.try_fast_get_method_named(inst.a, inst.b, inst.c, site) {
                                 continue 'dispatch;
                             }
-                            self.current.ip = pc;
-                            self.op_get_method_named(
-                                program.bytecode,
-                                inst.a,
-                                inst.b,
-                                inst.c,
-                                site,
-                            )?;
-                            pc = self.current.ip;
-                            break 'out_of_line;
+                            break 'segment inst;
                         }
                         RegOp::SetPropNamed => {
                             crate::diagnostics::count!(dispatched_named_property_ops);
                             crate::diagnostics::count!(named_property_writes);
                             let site = &reg_code.named_set_sites[inst.imm as usize];
-                            if self.try_fast_set_named(inst.a, inst.b, inst.c, site, inst.flags) {
+                            if seg.try_fast_set_named(inst.a, inst.b, inst.c, site, inst.flags) {
                                 continue 'dispatch;
                             }
-                            self.current.ip = pc;
-                            self.op_set_prop_named(
-                                program.bytecode,
-                                inst.a,
-                                inst.b,
-                                inst.c,
-                                &site.key,
-                                site.name,
-                                site.cache.as_ref(),
-                                inst.flags,
-                            )?;
-                            pc = self.current.ip;
-                            break 'out_of_line;
+                            break 'segment inst;
                         }
                         RegOp::GetPropIndex => {
                             crate::diagnostics::count!(dispatched_computed_property_ops);
                             crate::diagnostics::count!(computed_property_reads);
                             let index = inst.imm as usize;
-                            if self.try_fast_get_index(inst.a, inst.b, inst.c, index) {
+                            if seg.try_fast_get_index(inst.a, inst.b, inst.c, index) {
                                 continue 'dispatch;
                             }
-                            self.current.ip = pc;
-                            self.op_get_prop_index(inst.a, inst.b, inst.c, index)?;
-                            pc = self.current.ip;
-                            break 'out_of_line;
+                            break 'segment inst;
                         }
                         RegOp::GetProp => {
                             crate::diagnostics::count!(dispatched_computed_property_ops);
                             crate::diagnostics::count!(computed_property_reads);
-                            if self.try_fast_get_prop(inst.a, inst.b, inst.c, inst.flags) {
+                            if seg.try_fast_get_prop(inst.a, inst.b, inst.c, inst.flags) {
                                 continue 'dispatch;
                             }
-                            self.current.ip = pc;
-                            self.op_get_prop(inst.a, inst.b, inst.c, inst.flags)?;
-                            pc = self.current.ip;
-                            break 'out_of_line;
+                            break 'segment inst;
                         }
                         RegOp::SetProp => {
                             crate::diagnostics::count!(dispatched_computed_property_ops);
                             crate::diagnostics::count!(computed_property_writes);
-                            if self.try_fast_set_prop(inst.a, inst.b, inst.c, inst.imm, inst.flags)
-                            {
+                            if seg.try_fast_set_prop(inst.a, inst.b, inst.c, inst.imm, inst.flags) {
                                 continue 'dispatch;
                             }
-                            self.current.ip = pc;
-                            self.op_set_prop(inst.a, inst.b, inst.c, inst.imm, inst.flags)?;
-                            pc = self.current.ip;
-                            break 'out_of_line;
+                            break 'segment inst;
                         }
                         RegOp::SetPropIndex => {
                             crate::diagnostics::count!(dispatched_computed_property_ops);
                             crate::diagnostics::count!(computed_property_writes);
                             let discard = (inst.flags & 0x80) != 0;
                             let index = inst.imm as usize;
-                            if self.try_fast_set_index(inst.a, inst.b, inst.c, index, discard) {
+                            if seg.try_fast_set_index(inst.a, inst.b, inst.c, index, discard) {
                                 continue 'dispatch;
                             }
-                            self.current.ip = pc;
-                            self.op_set_prop_index(
-                                inst.a,
-                                inst.b,
-                                inst.c,
-                                index,
-                                (inst.flags & 0x01) != 0,
-                                discard,
-                            )?;
-                            pc = self.current.ip;
-                            break 'out_of_line;
+                            break 'segment inst;
                         }
                         RegOp::Call => {
                             crate::diagnostics::count!(dispatched_call_construct_ops);
@@ -954,9 +547,11 @@ impl<'a, 's, F: VmFrame<'a>> Vm<'a, 's, F> {
                             let discard = (inst.flags & 0x40) != 0;
                             let eff_dst = if discard { NO_REG } else { inst.a };
                             if matches!(
-                                self.current.peek_reg(inst.b),
+                                seg.peek_reg(inst.b),
                                 Value::Function(f) if f.native_entry.is_some()
-                            ) && self.try_fast_native_slice_call(
+                            ) && super::vm_fast_native::try_fast_native_slice_call_in_regs(
+                                seg.regs,
+                                seg.realm,
                                 eff_dst,
                                 None,
                                 inst.b,
@@ -965,99 +560,11 @@ impl<'a, 's, F: VmFrame<'a>> Vm<'a, 's, F> {
                             ) {
                                 continue 'dispatch;
                             }
-                            self.current.ip = pc;
-                            if let Some(exit) =
-                                self.call_with_discard(inst.a, inst.b, argc, discard)?
-                            {
-                                if matches!(exit, FrameExit::PushedFrame) {
-                                    continue 'frame;
-                                }
-                                return Ok(exit);
-                            }
-                            pc = self.current.ip;
-                            if !SLOW && self.current.slow_flags == 0 {
-                                continue 'dispatch;
-                            }
-                            break 'out_of_line;
+                            break 'segment inst;
                         }
-                        RegOp::CallLocal => {
+                        RegOp::CallLocal | RegOp::CallGlobal | RegOp::New => {
                             crate::diagnostics::count!(dispatched_call_construct_ops);
-                            let argc = (inst.flags & 0x03) as usize;
-                            let discard = (inst.flags & 0x40) != 0;
-                            self.current.ip = pc;
-                            match self.try_fast_call_local(
-                                inst.a,
-                                inst.b,
-                                inst.c,
-                                inst.imm as u16,
-                                argc,
-                                discard,
-                            )? {
-                                Some(Some(FrameExit::PushedFrame)) => continue 'frame,
-                                Some(Some(exit)) => return Ok(exit),
-                                Some(None) => {
-                                    pc = self.current.ip;
-                                    if !SLOW && self.current.slow_flags == 0 {
-                                        continue 'dispatch;
-                                    }
-                                    break 'out_of_line;
-                                }
-                                None => {}
-                            }
-                            if let Some(exit) = self.op_call_local(
-                                inst.a,
-                                inst.b,
-                                inst.c,
-                                inst.imm as u16,
-                                argc,
-                                discard,
-                            )? {
-                                if matches!(exit, FrameExit::PushedFrame) {
-                                    continue 'frame;
-                                }
-                                return Ok(exit);
-                            }
-                            pc = self.current.ip;
-                            if !SLOW && self.current.slow_flags == 0 {
-                                continue 'dispatch;
-                            }
-                            break 'out_of_line;
-                        }
-                        RegOp::CallGlobal => {
-                            crate::diagnostics::count!(dispatched_call_construct_ops);
-                            let argc = (inst.flags & 0x03) as usize;
-                            let discard = (inst.flags & 0x40) != 0;
-                            let str_idx = inst.imm as usize;
-                            let cache = &reg_code.global_caches[str_idx];
-                            self.current.ip = pc;
-                            match self.try_fast_call_global(
-                                inst.a, cache, inst.b, inst.c, argc, discard,
-                            )? {
-                                Some(Some(FrameExit::PushedFrame)) => continue 'frame,
-                                Some(Some(exit)) => return Ok(exit),
-                                Some(None) => {
-                                    pc = self.current.ip;
-                                    if !SLOW && self.current.slow_flags == 0 {
-                                        continue 'dispatch;
-                                    }
-                                    break 'out_of_line;
-                                }
-                                None => {}
-                            }
-                            let name = &reg_code.strings[str_idx];
-                            if let Some(exit) = self.op_call_global(
-                                inst.a, name, cache, inst.b, inst.c, argc, discard,
-                            )? {
-                                if matches!(exit, FrameExit::PushedFrame) {
-                                    continue 'frame;
-                                }
-                                return Ok(exit);
-                            }
-                            pc = self.current.ip;
-                            if !SLOW && self.current.slow_flags == 0 {
-                                continue 'dispatch;
-                            }
-                            break 'out_of_line;
+                            break 'segment inst;
                         }
                         RegOp::CallResolved => {
                             crate::diagnostics::count!(dispatched_call_construct_ops);
@@ -1065,9 +572,11 @@ impl<'a, 's, F: VmFrame<'a>> Vm<'a, 's, F> {
                             let discard = (inst.flags & 0x40) != 0;
                             let eff_dst = if discard { NO_REG } else { inst.a };
                             if matches!(
-                                self.current.peek_reg(inst.b + 1),
+                                seg.peek_reg(inst.b + 1),
                                 Value::Function(f) if f.native_entry.is_some()
-                            ) && self.try_fast_native_slice_call(
+                            ) && super::vm_fast_native::try_fast_native_slice_call_in_regs(
+                                seg.regs,
+                                seg.realm,
                                 eff_dst,
                                 Some(inst.b),
                                 inst.b + 1,
@@ -1076,144 +585,81 @@ impl<'a, 's, F: VmFrame<'a>> Vm<'a, 's, F> {
                             ) {
                                 continue 'dispatch;
                             }
-                            self.current.ip = pc;
-                            if let Some(exit) =
-                                self.call_resolved_with_discard(inst.a, inst.b, argc, discard)?
-                            {
-                                if matches!(exit, FrameExit::PushedFrame) {
-                                    continue 'frame;
-                                }
-                                return Ok(exit);
-                            }
-                            pc = self.current.ip;
-                            if !SLOW && self.current.slow_flags == 0 {
-                                continue 'dispatch;
-                            }
-                            break 'out_of_line;
+                            break 'segment inst;
                         }
                         RegOp::CallResolvedGuardedMathUnary => {
                             crate::diagnostics::count!(dispatched_call_construct_ops);
-                            if self.try_guarded_math_unary(inst.a, inst.b) {
+                            if super::vm_call::try_guarded_math_unary_in_regs(
+                                seg.regs, inst.a, inst.b,
+                            ) {
                                 continue 'dispatch;
                             }
-                            self.current.ip = pc;
-                            if let Some(exit) =
-                                self.call_resolved_guarded_math_unary(inst.a, inst.b)?
-                            {
-                                if matches!(exit, FrameExit::PushedFrame) {
-                                    continue 'frame;
-                                }
-                                return Ok(exit);
-                            }
-                            pc = self.current.ip;
-                            if !SLOW && self.current.slow_flags == 0 {
-                                continue 'dispatch;
-                            }
-                            break 'out_of_line;
-                        }
-                        RegOp::New => {
-                            crate::diagnostics::count!(dispatched_call_construct_ops);
-                            let discard = (inst.flags & 0x40) != 0;
-                            self.current.ip = pc;
-                            if let Some(exit) = self.construct_with_discard(
-                                inst.a,
-                                inst.b,
-                                inst.imm as usize,
-                                discard,
-                            )? {
-                                if matches!(exit, FrameExit::PushedFrame) {
-                                    continue 'frame;
-                                }
-                                return Ok(exit);
-                            }
-                            pc = self.current.ip;
-                            if !SLOW && self.current.slow_flags == 0 {
-                                continue 'dispatch;
-                            }
-                            break 'out_of_line;
+                            break 'segment inst;
                         }
                         RegOp::Unary => {
                             crate::diagnostics::count!(dispatched_numeric_ops);
                             let op = decode_unary_op(inst.flags);
-                            if self.try_number_unary(inst.a, inst.b, op) {
+                            if seg.try_number_unary(inst.a, inst.b, op) {
                                 continue 'dispatch;
                             }
-                            self.current.ip = pc;
-                            self.op_unary(inst.a, inst.b, op)?;
-                            pc = self.current.ip;
-                            break 'out_of_line;
+                            break 'segment inst;
                         }
                         RegOp::ToPropertyKeyForAccess => {
                             crate::diagnostics::count!(dispatched_computed_property_ops);
-                            self.current.ip = pc;
-                            self.op_to_property_key_for_access(inst.a, inst.b)?;
-                            pc = self.current.ip;
-                            break 'out_of_line;
+                            break 'segment inst;
                         }
                         RegOp::ToNumeric => {
                             crate::diagnostics::count!(dispatched_numeric_ops);
-                            if matches!(self.current.peek_reg(inst.b), Value::Number(_)) {
+                            if matches!(seg.peek_reg(inst.b), Value::Number(_)) {
                                 if inst.a != inst.b {
-                                    let v = self.current.take_reg(inst.b);
-                                    self.current.write_reg(inst.a, v);
+                                    let v = seg.take_reg(inst.b);
+                                    seg.write_reg(inst.a, v);
                                 }
                                 continue 'dispatch;
                             }
-                            self.current.ip = pc;
-                            self.op_to_numeric(inst.a, inst.b)?;
-                            pc = self.current.ip;
-                            break 'out_of_line;
+                            break 'segment inst;
                         }
                         RegOp::Update => {
                             crate::diagnostics::count!(dispatched_numeric_ops);
                             let op = decode_update_op(inst.flags);
-                            if let Value::Number(number) = self.current.peek_reg(inst.b) {
+                            if let Value::Number(number) = seg.peek_reg(inst.b) {
                                 let next = match op {
                                     qjs_ast::UpdateOp::Increment => *number + 1.0,
                                     qjs_ast::UpdateOp::Decrement => *number - 1.0,
                                 };
                                 if inst.a != inst.b {
-                                    let _ = self.current.take_reg(inst.b);
+                                    let _ = seg.take_reg(inst.b);
                                 }
-                                self.current.write_reg(inst.a, Value::Number(next));
+                                seg.write_reg(inst.a, Value::Number(next));
                                 continue 'dispatch;
                             }
-                            self.current.ip = pc;
-                            self.op_update(inst.a, inst.b, op)?;
-                            pc = self.current.ip;
-                            break 'out_of_line;
+                            break 'segment inst;
                         }
                         RegOp::UpdateLocal => {
                             crate::diagnostics::count!(dispatched_numeric_ops);
                             let slot = inst.a as usize;
                             let op = decode_update_op(inst.flags);
-                            if self.current.active_reference_count == 0
-                                && self.try_update_local_number(slot, op)
+                            if seg.active.active_reference_count == 0
+                                && seg.try_update_local_number(slot, op)
                             {
                                 continue 'dispatch;
                             }
-                            self.current.ip = pc;
-                            self.op_update_local(slot, op)?;
-                            pc = self.current.ip;
-                            break 'out_of_line;
+                            break 'segment inst;
                         }
                         RegOp::Binary => {
                             crate::diagnostics::count!(dispatched_numeric_ops);
                             let assign_dst = (inst.flags & 0x80) != 0;
                             let op = decode_binary_op(inst.flags & 0x7f);
-                            if self.try_number_binary(inst.a, inst.b, inst.c, op, assign_dst) {
+                            if seg.try_number_binary(inst.a, inst.b, inst.c, op, assign_dst) {
                                 continue 'dispatch;
                             }
-                            self.current.ip = pc;
-                            self.op_binary(inst.a, inst.b, inst.c, op, assign_dst)?;
-                            pc = self.current.ip;
-                            break 'out_of_line;
+                            break 'segment inst;
                         }
                         RegOp::BinaryLocals => {
                             crate::diagnostics::count!(dispatched_numeric_ops);
                             let assign_dst = (inst.flags & 0x80) != 0;
                             let op = decode_binary_op(inst.flags & 0x7f);
-                            if self.try_binary_locals(
+                            if seg.try_binary_locals(
                                 inst.a,
                                 inst.b as usize,
                                 inst.c as usize,
@@ -1222,22 +668,13 @@ impl<'a, 's, F: VmFrame<'a>> Vm<'a, 's, F> {
                             ) {
                                 continue 'dispatch;
                             }
-                            self.current.ip = pc;
-                            self.op_binary_locals(
-                                inst.a,
-                                inst.b as usize,
-                                inst.c as usize,
-                                op,
-                                assign_dst,
-                            )?;
-                            pc = self.current.ip;
-                            break 'out_of_line;
+                            break 'segment inst;
                         }
                         RegOp::BinaryLocalConst => {
                             crate::diagnostics::count!(dispatched_numeric_ops);
                             let assign_dst = (inst.flags & 0x80) != 0;
                             let op = decode_binary_op(inst.flags & 0x7f);
-                            if self.try_binary_local_const(
+                            if seg.try_binary_local_const(
                                 constants,
                                 inst.a,
                                 inst.b as usize,
@@ -1247,23 +684,13 @@ impl<'a, 's, F: VmFrame<'a>> Vm<'a, 's, F> {
                             ) {
                                 continue 'dispatch;
                             }
-                            self.current.ip = pc;
-                            self.op_binary_local_const(
-                                constants,
-                                inst.a,
-                                inst.b as usize,
-                                inst.c as usize,
-                                op,
-                                assign_dst,
-                            )?;
-                            pc = self.current.ip;
-                            break 'out_of_line;
+                            break 'segment inst;
                         }
                         RegOp::BinaryGlobal => {
                             crate::diagnostics::count!(dispatched_numeric_ops);
                             let op = decode_binary_op(inst.flags & 0x1f);
                             let rhs_kind = inst.flags >> 5;
-                            if self.try_binary_global(
+                            if seg.try_binary_global(
                                 constants,
                                 &reg_code.global_caches,
                                 inst.a,
@@ -1274,139 +701,99 @@ impl<'a, 's, F: VmFrame<'a>> Vm<'a, 's, F> {
                             ) {
                                 continue 'dispatch;
                             }
-                            self.current.ip = pc;
-                            self.op_binary_global(
-                                constants,
-                                &reg_code.strings,
-                                &reg_code.global_caches,
-                                inst.a,
-                                inst.b as usize,
-                                inst.c as usize,
-                                rhs_kind,
-                                op,
-                            )?;
-                            pc = self.current.ip;
-                            break 'out_of_line;
+                            break 'segment inst;
                         }
                         RegOp::CompareJumpFalse => {
                             crate::diagnostics::count!(dispatched_branch_return_ops);
                             let op = decode_binary_op(inst.flags);
                             let target = inst.imm as usize;
-                            if let Some(cond) = self.try_number_compare(inst.a, inst.b, inst.c, op)
-                            {
+                            if let Some(cond) = seg.try_number_compare(inst.a, inst.b, inst.c, op) {
                                 if !cond {
                                     if target < pc {
                                         crate::diagnostics::count!(loop_backedges);
-                                        self.current.ip = pc;
-                                        self.runtime.stack_policy.poll_interrupt()?;
+                                        if let Err(err) = stack_policy.poll_interrupt() {
+                                            self.storage.frames[top_idx].pc = pc as u32;
+                                            return Err(err);
+                                        }
                                     }
                                     pc = target;
                                 }
                                 continue 'dispatch;
                             }
-                            self.current.ip = pc;
-                            self.op_compare_jump_false(inst.a, inst.b, inst.c, op, target)?;
-                            pc = self.current.ip;
-                            break 'out_of_line;
+                            break 'segment inst;
                         }
                         RegOp::CompareLocalsJumpFalse => {
                             crate::diagnostics::count!(dispatched_branch_return_ops);
                             let op = decode_binary_op(inst.flags);
                             let target = inst.imm as usize;
-                            if let Some(cond) = self.try_compare_locals_numbers(
-                                inst.b as usize,
-                                inst.c as usize,
-                                op,
-                            ) {
+                            if let Some(cond) =
+                                seg.try_compare_locals_numbers(inst.b as usize, inst.c as usize, op)
+                            {
                                 if !cond {
-                                    self.current.write_reg(inst.a, Value::Boolean(false));
+                                    seg.write_reg(inst.a, Value::Boolean(false));
                                     if target < pc {
                                         crate::diagnostics::count!(loop_backedges);
-                                        self.current.ip = pc;
-                                        self.runtime.stack_policy.poll_interrupt()?;
+                                        if let Err(err) = stack_policy.poll_interrupt() {
+                                            self.storage.frames[top_idx].pc = pc as u32;
+                                            return Err(err);
+                                        }
                                     }
                                     pc = target;
                                 }
                                 continue 'dispatch;
                             }
-                            self.current.ip = pc;
-                            self.op_compare_locals_jump_false(
-                                inst.a,
-                                inst.b as usize,
-                                inst.c as usize,
-                                op,
-                                target,
-                            )?;
-                            pc = self.current.ip;
-                            break 'out_of_line;
+                            break 'segment inst;
                         }
                         RegOp::CompareLocalConstJumpFalse => {
                             crate::diagnostics::count!(dispatched_branch_return_ops);
                             let op = decode_binary_op(inst.flags);
                             let target = inst.imm as usize;
-                            if let Some(cond) = self.try_compare_local_const_numbers(
+                            if let Some(cond) = seg.try_compare_local_const_numbers(
                                 constants,
                                 inst.b as usize,
                                 inst.c as usize,
                                 op,
                             ) {
                                 if !cond {
-                                    self.current.write_reg(inst.a, Value::Boolean(false));
+                                    seg.write_reg(inst.a, Value::Boolean(false));
                                     if target < pc {
                                         crate::diagnostics::count!(loop_backedges);
-                                        self.current.ip = pc;
-                                        self.runtime.stack_policy.poll_interrupt()?;
+                                        if let Err(err) = stack_policy.poll_interrupt() {
+                                            self.storage.frames[top_idx].pc = pc as u32;
+                                            return Err(err);
+                                        }
                                     }
                                     pc = target;
                                 }
                                 continue 'dispatch;
                             }
-                            self.current.ip = pc;
-                            self.op_compare_local_const_jump_false(
-                                constants,
-                                inst.a,
-                                inst.b as usize,
-                                inst.c as usize,
-                                op,
-                                target,
-                            )?;
-                            pc = self.current.ip;
-                            break 'out_of_line;
+                            break 'segment inst;
                         }
                         RegOp::CompareGlobalConstJumpFalse => {
                             crate::diagnostics::count!(dispatched_branch_return_ops);
                             let op = decode_binary_op(inst.flags);
                             let target = inst.imm as usize;
                             let str_idx = inst.b as usize;
-                            if let Some(cond) = self.try_compare_global_const_numbers(
+                            if let Some(cond) = seg.try_compare_global_const_numbers(
                                 constants,
                                 &reg_code.global_caches[str_idx],
                                 inst.c as usize,
                                 op,
                             ) {
                                 if !cond {
-                                    self.current.write_reg(inst.a, Value::Boolean(false));
+                                    seg.write_reg(inst.a, Value::Boolean(false));
                                     if target < pc {
                                         crate::diagnostics::count!(loop_backedges);
-                                        self.current.ip = pc;
-                                        self.runtime.stack_policy.poll_interrupt()?;
+                                        if let Err(err) = stack_policy.poll_interrupt() {
+                                            self.storage.frames[top_idx].pc = pc as u32;
+                                            return Err(err);
+                                        }
                                     }
                                     pc = target;
                                 }
                                 continue 'dispatch;
                             }
-                            self.current.ip = pc;
-                            self.op_compare_global_const_jump_false(
-                                constants,
-                                inst.a,
-                                &reg_code.strings[str_idx],
-                                &reg_code.global_caches[str_idx],
-                                inst.c as usize,
-                                op,
-                                target,
-                            )?;
-                            pc = self.current.ip;
-                            break 'out_of_line;
+                            break 'segment inst;
                         }
                         RegOp::Jump => {
                             crate::diagnostics::count!(dispatched_branch_return_ops);
@@ -1416,19 +803,23 @@ impl<'a, 's, F: VmFrame<'a>> Vm<'a, 's, F> {
                                 continue 'dispatch;
                             }
                             crate::diagnostics::count!(loop_backedges);
-                            self.current.ip = pc;
-                            self.runtime.stack_policy.poll_interrupt()?;
+                            if let Err(err) = stack_policy.poll_interrupt() {
+                                self.storage.frames[top_idx].pc = pc as u32;
+                                return Err(err);
+                            }
                             pc = target;
                             continue 'dispatch;
                         }
                         RegOp::JumpIfFalse => {
                             crate::diagnostics::count!(dispatched_branch_return_ops);
-                            if !is_truthy(self.current.peek_reg(inst.a)) {
+                            if !is_truthy(seg.peek_reg(inst.a)) {
                                 let target = inst.imm as usize;
                                 if target < pc {
                                     crate::diagnostics::count!(loop_backedges);
-                                    self.current.ip = pc;
-                                    self.runtime.stack_policy.poll_interrupt()?;
+                                    if let Err(err) = stack_policy.poll_interrupt() {
+                                        self.storage.frames[top_idx].pc = pc as u32;
+                                        return Err(err);
+                                    }
                                 }
                                 pc = target;
                             }
@@ -1436,12 +827,14 @@ impl<'a, 's, F: VmFrame<'a>> Vm<'a, 's, F> {
                         }
                         RegOp::JumpIfTrue => {
                             crate::diagnostics::count!(dispatched_branch_return_ops);
-                            if is_truthy(self.current.peek_reg(inst.a)) {
+                            if is_truthy(seg.peek_reg(inst.a)) {
                                 let target = inst.imm as usize;
                                 if target < pc {
                                     crate::diagnostics::count!(loop_backedges);
-                                    self.current.ip = pc;
-                                    self.runtime.stack_policy.poll_interrupt()?;
+                                    if let Err(err) = stack_policy.poll_interrupt() {
+                                        self.storage.frames[top_idx].pc = pc as u32;
+                                        return Err(err);
+                                    }
                                 }
                                 pc = target;
                             }
@@ -1449,15 +842,14 @@ impl<'a, 's, F: VmFrame<'a>> Vm<'a, 's, F> {
                         }
                         RegOp::JumpIfNotNullish => {
                             crate::diagnostics::count!(dispatched_branch_return_ops);
-                            if !matches!(
-                                self.current.peek_reg(inst.a),
-                                Value::Null | Value::Undefined
-                            ) {
+                            if !matches!(seg.peek_reg(inst.a), Value::Null | Value::Undefined) {
                                 let target = inst.imm as usize;
                                 if target < pc {
                                     crate::diagnostics::count!(loop_backedges);
-                                    self.current.ip = pc;
-                                    self.runtime.stack_policy.poll_interrupt()?;
+                                    if let Err(err) = stack_policy.poll_interrupt() {
+                                        self.storage.frames[top_idx].pc = pc as u32;
+                                        return Err(err);
+                                    }
                                 }
                                 pc = target;
                             }
@@ -1465,41 +857,407 @@ impl<'a, 's, F: VmFrame<'a>> Vm<'a, 's, F> {
                         }
                         RegOp::Return => {
                             crate::diagnostics::count!(dispatched_branch_return_ops);
-                            if self.try_fast_return_to_caller(inst.a) {
-                                continue 'frame;
-                            }
-                            self.current.ip = pc;
-                            if let Some(exit) = self.inline_return(inst.a)? {
-                                return Ok(exit);
-                            }
-                            pc = self.current.ip;
-                            break 'out_of_line;
+                            break 'segment inst;
                         }
                         _ => {
                             crate::diagnostics::count!(dispatched_general_ops);
+                            break 'segment inst;
                         }
                     }
-                    self.current.ip = pc;
-                    match self.run_general_op(inst, &program)? {
-                        Some(exit) => return Ok(exit),
-                        None => pc = self.current.ip,
+                }
+            };
+
+            // Outside `'segment`: `regs` borrow is ended; handle fast frame
+            // transitions inline and route cold misses out-of-line so the
+            // dispatch frame stays compact.
+            self.storage.frames[top_idx].pc = pc as u32;
+            match slow_inst.op {
+                RegOp::Return => {
+                    if self.try_fast_return_to_caller(slow_inst.a) {
+                        continue 'frame;
                     }
-                    self.verify_binding_authority();
-                    if SLOW && self.current.authoritative_slots != authority_at_entry {
-                        return Ok(FrameExit::RefreshBindings);
+                    if let Some(exit) = self.inline_return(slow_inst.a)? {
+                        return Ok(exit);
                     }
                 }
-                if !SLOW && self.current.slow_flags != 0 {
-                    if self.current.has_binding_scope()
-                        || self.current.authoritative_slots != authority_at_entry
-                    {
-                        self.current.ip = pc;
-                        return Ok(FrameExit::RefreshBindings);
+                RegOp::CallLocal => {
+                    let argc = (slow_inst.flags & 0x03) as usize;
+                    let discard = (slow_inst.flags & 0x40) != 0;
+                    if let Some(exit) = self.try_fast_call_local(
+                        slow_inst.a,
+                        slow_inst.b,
+                        slow_inst.c,
+                        slow_inst.imm as u16,
+                        argc,
+                        discard,
+                    )? {
+                        match exit {
+                            Some(FrameExit::PushedFrame) => continue 'frame,
+                            Some(other) => return Ok(other),
+                            None => {}
+                        }
+                    } else if let Some(exit) = self.op_call_local(
+                        slow_inst.a,
+                        slow_inst.b,
+                        slow_inst.c,
+                        slow_inst.imm as u16,
+                        argc,
+                        discard,
+                    )? {
+                        match exit {
+                            FrameExit::PushedFrame => continue 'frame,
+                            other => return Ok(other),
+                        }
                     }
-                    self.current.slow_flags = 0;
+                }
+                RegOp::CallGlobal => {
+                    let argc = (slow_inst.flags & 0x03) as usize;
+                    let discard = (slow_inst.flags & 0x40) != 0;
+                    let str_idx = slow_inst.imm as usize;
+                    if let Some(exit) = self.handle_call_global(
+                        slow_inst.a,
+                        str_idx,
+                        slow_inst.b,
+                        slow_inst.c,
+                        argc,
+                        discard,
+                    )? {
+                        match exit {
+                            FrameExit::PushedFrame => continue 'frame,
+                            other => return Ok(other),
+                        }
+                    }
+                }
+                RegOp::Call => {
+                    let argc = slow_inst.imm as usize;
+                    let discard = (slow_inst.flags & 0x40) != 0;
+                    if let Some(exit) =
+                        self.call_with_discard(slow_inst.a, slow_inst.b, argc, discard)?
+                    {
+                        match exit {
+                            FrameExit::PushedFrame => continue 'frame,
+                            other => return Ok(other),
+                        }
+                    }
+                }
+                RegOp::CallResolved => {
+                    let argc = slow_inst.imm as usize;
+                    let discard = (slow_inst.flags & 0x40) != 0;
+                    if let Some(exit) =
+                        self.call_resolved_with_discard(slow_inst.a, slow_inst.b, argc, discard)?
+                    {
+                        match exit {
+                            FrameExit::PushedFrame => continue 'frame,
+                            other => return Ok(other),
+                        }
+                    }
+                }
+                RegOp::New => {
+                    let discard = (slow_inst.flags & 0x40) != 0;
+                    if let Some(exit) = self.construct_with_discard(
+                        slow_inst.a,
+                        slow_inst.b,
+                        slow_inst.imm as usize,
+                        discard,
+                    )? {
+                        match exit {
+                            FrameExit::PushedFrame => continue 'frame,
+                            other => return Ok(other),
+                        }
+                    }
+                }
+                _ => {
+                    if let Some(exit) =
+                        self.handle_segment_miss::<SLOW>(slow_inst, authority_at_entry)?
+                    {
+                        match exit {
+                            FrameExit::PushedFrame => continue 'frame,
+                            other => return Ok(other),
+                        }
+                    }
                 }
             }
+
+            if !SLOW && self.active.slow_flags != 0 {
+                if self.active.has_binding_scope()
+                    || self.active.authoritative_slots != authority_at_entry
+                {
+                    return Ok(FrameExit::RefreshBindings);
+                }
+                self.active.slow_flags = 0;
+            }
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn handle_segment_miss<const SLOW: bool>(
+        &mut self,
+        inst: RegInst,
+        authority_at_entry: u128,
+    ) -> Result<Option<FrameExit>, RuntimeError> {
+        let owner = self.clone_current_bytecode();
+        let program = FrameProgramView::new(&owner);
+        let reg_code = program.reg_code;
+        let constants = &program.bytecode.constants;
+        match inst.op {
+            RegOp::BindingBoundary => {
+                let cleanup = (inst.flags & 1) != 0;
+                let event = ((inst.flags & 2) != 0).then_some(inst.imm as usize);
+                return self.run_binding_boundary(&program, event, cleanup, authority_at_entry);
+            }
+            RegOp::ClearLocal => {
+                self.op_clear_local(inst.a as usize)?;
+                return Ok(None);
+            }
+            RegOp::LoadLocal => {
+                self.op_load_local(inst.a, inst.b as usize)?;
+                return Ok(None);
+            }
+            RegOp::StoreLocal => {
+                self.op_store_local(inst.a as usize, inst.b)?;
+                return Ok(None);
+            }
+            RegOp::AssignLocal => {
+                self.op_assign_local(inst.a as usize, inst.b)?;
+                return Ok(None);
+            }
+            RegOp::StoreConstLocal => {
+                self.op_store_const_local(
+                    constants,
+                    inst.a as usize,
+                    inst.imm as usize,
+                    inst.flags != 0,
+                )?;
+                return Ok(None);
+            }
+            RegOp::LoadThis => {
+                self.op_load_this(inst.a)?;
+                return Ok(None);
+            }
+            RegOp::LoadGlobal => {
+                let idx = inst.imm as usize;
+                self.op_load_global(inst.a, &reg_code.strings[idx], &reg_code.global_caches[idx])?;
+                return Ok(None);
+            }
+            RegOp::StoreGlobalStrict => {
+                let idx = inst.imm as usize;
+                self.op_store_global_strict(
+                    inst.a,
+                    &reg_code.strings[idx],
+                    &reg_code.global_caches[idx],
+                )?;
+                return Ok(None);
+            }
+            RegOp::StoreGlobalSloppy => {
+                let idx = inst.imm as usize;
+                self.op_store_global_sloppy(
+                    inst.b as usize,
+                    inst.a,
+                    &reg_code.strings[idx],
+                    &reg_code.global_caches[idx],
+                )?;
+                return Ok(None);
+            }
+            RegOp::StoreLocalOrGlobalSloppy => {
+                let idx = inst.imm as usize;
+                self.op_store_local_or_global_sloppy(
+                    inst.b as usize,
+                    inst.a,
+                    &reg_code.strings[idx],
+                    &reg_code.global_caches[idx],
+                )?;
+                return Ok(None);
+            }
+            RegOp::UpdateGlobal => {
+                let idx = inst.imm as usize;
+                let op = decode_update_op(inst.flags & 0x03);
+                let kind = inst.flags >> 2;
+                self.op_update_global(
+                    kind,
+                    inst.b as usize,
+                    op,
+                    &reg_code.strings[idx],
+                    &reg_code.global_caches[idx],
+                )?;
+                return Ok(None);
+            }
+            RegOp::GetPropNamed => {
+                let site = &reg_code.named_get_sites[inst.imm as usize];
+                self.op_get_prop_named(program.bytecode, inst.a, inst.b, site)?;
+                return Ok(None);
+            }
+            RegOp::GetThisPropNamed => {
+                let site = &reg_code.named_get_sites[inst.imm as usize];
+                self.op_get_this_prop_named(program.bytecode, inst.a, site)?;
+                return Ok(None);
+            }
+            RegOp::GetThisMethodNamed => {
+                let site = &reg_code.named_get_sites[inst.imm as usize];
+                self.op_get_this_method_named(program.bytecode, inst.a, site)?;
+                return Ok(None);
+            }
+            RegOp::GetMethodNamed => {
+                let site = &reg_code.named_get_sites[inst.imm as usize];
+                self.op_get_method_named(program.bytecode, inst.a, inst.b, inst.c, site)?;
+                return Ok(None);
+            }
+            RegOp::SetPropNamed => {
+                let site = &reg_code.named_set_sites[inst.imm as usize];
+                self.op_set_prop_named(
+                    program.bytecode,
+                    inst.a,
+                    inst.b,
+                    inst.c,
+                    &site.key,
+                    site.name,
+                    site.cache.as_ref(),
+                    inst.flags,
+                )?;
+                return Ok(None);
+            }
+            RegOp::GetPropIndex => {
+                self.op_get_prop_index(inst.a, inst.b, inst.c, inst.imm as usize)?;
+                return Ok(None);
+            }
+            RegOp::GetProp => {
+                self.op_get_prop(inst.a, inst.b, inst.c, inst.flags)?;
+                return Ok(None);
+            }
+            RegOp::SetProp => {
+                self.op_set_prop(inst.a, inst.b, inst.c, inst.imm, inst.flags)?;
+                return Ok(None);
+            }
+            RegOp::SetPropIndex => {
+                let discard = (inst.flags & 0x80) != 0;
+                self.op_set_prop_index(
+                    inst.a,
+                    inst.b,
+                    inst.c,
+                    inst.imm as usize,
+                    (inst.flags & 0x01) != 0,
+                    discard,
+                )?;
+                return Ok(None);
+            }
+            RegOp::CallResolvedGuardedMathUnary => {
+                return self.call_resolved_guarded_math_unary(inst.a, inst.b);
+            }
+            RegOp::Unary => {
+                self.op_unary(inst.a, inst.b, decode_unary_op(inst.flags))?;
+                return Ok(None);
+            }
+            RegOp::ToPropertyKeyForAccess => {
+                self.op_to_property_key_for_access(inst.a, inst.b)?;
+                return Ok(None);
+            }
+            RegOp::ToNumeric => {
+                self.op_to_numeric(inst.a, inst.b)?;
+                return Ok(None);
+            }
+            RegOp::Update => {
+                self.op_update(inst.a, inst.b, decode_update_op(inst.flags))?;
+                return Ok(None);
+            }
+            RegOp::UpdateLocal => {
+                self.op_update_local(inst.a as usize, decode_update_op(inst.flags))?;
+                return Ok(None);
+            }
+            RegOp::Binary => {
+                let assign_dst = (inst.flags & 0x80) != 0;
+                let op = decode_binary_op(inst.flags & 0x7f);
+                self.op_binary(inst.a, inst.b, inst.c, op, assign_dst)?;
+                return Ok(None);
+            }
+            RegOp::BinaryLocals => {
+                let assign_dst = (inst.flags & 0x80) != 0;
+                let op = decode_binary_op(inst.flags & 0x7f);
+                self.op_binary_locals(inst.a, inst.b as usize, inst.c as usize, op, assign_dst)?;
+                return Ok(None);
+            }
+            RegOp::BinaryLocalConst => {
+                let assign_dst = (inst.flags & 0x80) != 0;
+                let op = decode_binary_op(inst.flags & 0x7f);
+                self.op_binary_local_const(
+                    constants,
+                    inst.a,
+                    inst.b as usize,
+                    inst.c as usize,
+                    op,
+                    assign_dst,
+                )?;
+                return Ok(None);
+            }
+            RegOp::BinaryGlobal => {
+                let op = decode_binary_op(inst.flags & 0x1f);
+                let rhs_kind = inst.flags >> 5;
+                self.op_binary_global(
+                    constants,
+                    &reg_code.strings,
+                    &reg_code.global_caches,
+                    inst.a,
+                    inst.b as usize,
+                    inst.c as usize,
+                    rhs_kind,
+                    op,
+                )?;
+                return Ok(None);
+            }
+            RegOp::CompareJumpFalse => {
+                self.op_compare_jump_false(
+                    inst.a,
+                    inst.b,
+                    inst.c,
+                    decode_binary_op(inst.flags),
+                    inst.imm as usize,
+                )?;
+                return Ok(None);
+            }
+            RegOp::CompareLocalsJumpFalse => {
+                self.op_compare_locals_jump_false(
+                    inst.a,
+                    inst.b as usize,
+                    inst.c as usize,
+                    decode_binary_op(inst.flags),
+                    inst.imm as usize,
+                )?;
+                return Ok(None);
+            }
+            RegOp::CompareLocalConstJumpFalse => {
+                self.op_compare_local_const_jump_false(
+                    constants,
+                    inst.a,
+                    inst.b as usize,
+                    inst.c as usize,
+                    decode_binary_op(inst.flags),
+                    inst.imm as usize,
+                )?;
+                return Ok(None);
+            }
+            RegOp::CompareGlobalConstJumpFalse => {
+                let str_idx = inst.b as usize;
+                self.op_compare_global_const_jump_false(
+                    constants,
+                    inst.a,
+                    &reg_code.strings[str_idx],
+                    &reg_code.global_caches[str_idx],
+                    inst.c as usize,
+                    decode_binary_op(inst.flags),
+                    inst.imm as usize,
+                )?;
+                return Ok(None);
+            }
+            _ => {}
+        }
+        let exit = self.run_general_op(inst, &program)?;
+        if exit.is_some() {
+            return Ok(exit);
+        }
+        self.verify_binding_authority();
+        if SLOW && self.active.authoritative_slots != authority_at_entry {
+            return Ok(Some(FrameExit::RefreshBindings));
+        }
+        Ok(None)
     }
 
     pub(super) fn pop_argument_regs(&mut self, base: u16, argc: usize) -> Vec<Value> {

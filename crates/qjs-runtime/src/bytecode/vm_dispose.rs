@@ -52,7 +52,7 @@ pub(super) struct DisposableScope {
     deferred_error: Option<Value>,
 }
 
-impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
+impl Vm<'_, '_> {
     /// Dispatches the `using` disposal ops, routing register/dispose failures
     /// through the throw machinery so a `try` can catch them.
     pub(super) fn run_disposal_op(&mut self, inst: RegInst) -> Result<(), RuntimeError> {
@@ -155,6 +155,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
     /// Disposes a sync scope's resources LIFO without suspending.
     fn dispose_scope(&mut self) -> Result<(), RuntimeError> {
         let resources = self
+            .top_header_mut()
             .cold
             .as_deref_mut()
             .and_then(|cold| cold.disposable_scopes.pop())

@@ -1,16 +1,17 @@
 //! Binding stress hooks never retain or mutate escaped storage. Force mode
 //! exercises indexed cell routes through the existing VM; production paths
 //! and their admission remain unchanged when the debug mode is off.
-use super::vm::{FrameState, Vm};
-use crate::binding::{BindingDebug, BindingKind, ScopeId, WritePolicy};
+use super::vm::Vm;
+use crate::binding::{BindingKind, ScopeId, WritePolicy};
 
-impl FrameState<'_> {
+impl Vm<'_, '_> {
     #[inline]
-    pub(super) fn force_binding_exposure(&mut self, debug: &BindingDebug, id: ScopeId) {
-        if !debug.forcing() {
+    pub(super) fn force_binding_exposure(&mut self, id: ScopeId) {
+        if !self.runtime.binding_debug.forcing() {
             return;
         }
-        let owner = self.bytecode.clone();
+        let owner = self.clone_current_bytecode();
+        let has_global_root = self.has_global_binding_root();
         let mut current = Some(id);
         while let Some(id) = current {
             let descriptor = &owner.binding_plan.scopes[id.0];
@@ -21,7 +22,7 @@ impl FrameState<'_> {
                 if meta.kind == BindingKind::Received
                     || local.compiler_temporary
                     || local.sloppy_global_fallback
-                    || self.env.has_global_binding_root() && local.hoisted && !local.parameter
+                    || has_global_root && local.hoisted && !local.parameter
                 {
                     continue;
                 }
@@ -30,30 +31,37 @@ impl FrameState<'_> {
             current = descriptor.parent;
         }
         self.set_binding_scope(Some(id));
-        self.slow_flags |= super::vm::SLOW_SCOPES;
+        self.active.slow_flags |= super::vm::SLOW_SCOPES;
     }
 
     #[inline]
-    pub(super) fn verify_binding_authority(&self, debug: &BindingDebug) {
+    pub(super) fn verify_binding_authority(&self) {
         #[cfg(debug_assertions)]
         {
-            let expected_store = self.authoritative_slots & self.bytecode.mutable_mask();
-            let (expected_read, expected_assign) = if self.direct_eval_with_stack {
+            let bc = self.current_bytecode();
+            let expected_store = self.active.authoritative_slots & bc.mutable_mask();
+            let (expected_read, expected_assign) = if self.direct_eval_with_stack() {
                 (0, 0)
             } else {
                 (
-                    self.authoritative_slots & self.local_init_mask,
-                    expected_store & self.local_init_mask,
+                    self.active.authoritative_slots & self.active.local_init_mask,
+                    expected_store & self.active.local_init_mask,
                 )
             };
-            debug_assert_eq!(self.fast_store_locals, expected_store);
-            debug_assert_eq!(self.fast_read_locals, expected_read);
-            debug_assert_eq!(self.fast_assign_locals, expected_assign);
+            debug_assert_eq!(self.active.fast_store_locals, expected_store);
+            debug_assert_eq!(self.active.fast_read_locals, expected_read);
+            debug_assert_eq!(self.active.fast_assign_locals, expected_assign);
+            debug_assert_eq!(
+                (self.top_header().flags & super::frame_bank::CLEAN_SIMPLE) != 0,
+                self.top_header().cold.is_none(),
+                "CLEAN_SIMPLE flag must match cold.is_none()"
+            );
         }
-        if !debug.verifying() {
+        if !self.runtime.binding_debug.verifying() {
             return;
         }
-        for (slot, local) in self.bytecode.locals.iter().enumerate() {
+        let bc = self.current_bytecode();
+        for (slot, local) in bc.locals.iter().enumerate() {
             let Some(cell) = self.local_upvalue_cell(slot) else {
                 continue;
             };
@@ -71,13 +79,11 @@ impl FrameState<'_> {
                 "cell and slot both authoritative: {}",
                 local.name
             );
-            if let Some(index) = self.bytecode.binding_plan.received_indices[slot]
-                && let Some(source) = self.upvalues().get(index).or_else(|| {
-                    self.direct_readonly_upvalue_owner
-                        .as_ref()?
-                        .upvalues
-                        .get(index)
-                })
+            if let Some(index) = bc.binding_plan.received_indices[slot]
+                && let Some(source) = self
+                    .upvalues()
+                    .get(index)
+                    .or_else(|| self.direct_readonly_upvalue_owner()?.upvalues.get(index))
             {
                 assert!(
                     source.ptr_eq(cell),
@@ -88,16 +94,15 @@ impl FrameState<'_> {
             if local.is_received_upvalue()
                 || cell.metadata().kind == BindingKind::ObjectStorage
                 || self
-                    .env
                     .realm_binding_cell(&local.name)
                     .is_some_and(|canonical| canonical.ptr_eq(cell))
-                || self.env.has_module_import(&local.name)
-                || self.env.entry_scope().is_some()
+                || self.has_module_import(&local.name)
+                || self.entry_scope().is_some()
                 || local.name == "this"
             {
                 continue;
             }
-            if let Some(meta) = self.bytecode.binding_meta(slot) {
+            if let Some(meta) = bc.binding_meta(slot) {
                 assert_eq!(cell.metadata().name, meta.name, "metadata name: {slot}");
                 let semantic_policy = |policy| match policy {
                     WritePolicy::InitializedMutable => WritePolicy::Mutable,
@@ -110,20 +115,6 @@ impl FrameState<'_> {
                 );
             }
         }
-    }
-}
-
-impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
-    #[inline]
-    pub(super) fn force_binding_exposure(&mut self, id: ScopeId) {
-        self.current
-            .force_binding_exposure(&self.runtime.binding_debug, id);
-    }
-
-    #[inline]
-    pub(super) fn verify_binding_authority(&self) {
-        self.current
-            .verify_binding_authority(&self.runtime.binding_debug);
     }
 }
 
@@ -201,13 +192,13 @@ mod tests {
                 poison: true,
             };
             let mut vm = Vm::new_with_globals(bytecode, &mut runtime, activation);
-            vm.stop_at_prologue = true;
+            vm.set_stop_at_prologue(true);
             assert!(matches!(
                 vm.run_completion().unwrap(),
                 super::super::vm_result::Completion::PrologueEnd
             ));
-            vm.stop_at_prologue = false;
-            let body_scope = vm.bytecode.binding_plan.pc_scopes[vm.ip];
+            vm.set_stop_at_prologue(false);
+            let body_scope = vm.current_bytecode().binding_plan.pc_scopes[vm.ip()];
             vm.force_binding_exposure(body_scope);
             assert_eq!(vm.local_upvalue_cell(slot).is_some(), force);
             let Value::Function(read) = vm.run().unwrap() else {

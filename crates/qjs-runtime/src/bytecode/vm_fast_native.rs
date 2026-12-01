@@ -8,9 +8,57 @@ use crate::function::Realm;
 use crate::{JsString, NativeFunction, Value};
 
 use super::frame_bank::store_slot;
-use super::vm::{Vm, VmFrame};
+use super::vm::Vm;
 
-impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
+#[inline]
+pub(super) fn try_fast_native_slice_call_in_regs(
+    regs: &mut [Value],
+    realm: &Realm,
+    dst: u16,
+    this_reg: Option<u16>,
+    callee_reg: u16,
+    arg_start: u16,
+    argc: usize,
+) -> bool {
+    let result = {
+        let start = arg_start as usize;
+        let (head, tail) = regs.split_at_mut(start);
+        let Some(args) = tail.get_mut(..argc) else {
+            return false;
+        };
+        let Value::Function(func) = &head[callee_reg as usize] else {
+            return false;
+        };
+        if func.bound.is_some() || func.is_class_constructor || func.native_entry.is_none() {
+            return false;
+        }
+        let Some(native) = func.native else {
+            return false;
+        };
+        let this_val: &Value = match this_reg {
+            Some(r) => &head[r as usize],
+            None => &Value::Undefined,
+        };
+        let Some(result) = eval_fast_native_in_place(native, realm, this_val, args) else {
+            return false;
+        };
+        if let Some(r) = this_reg {
+            store_slot(&mut head[r as usize], Value::Undefined);
+        }
+        store_slot(&mut head[callee_reg as usize], Value::Undefined);
+        for slot in args {
+            store_slot(slot, Value::Undefined);
+        }
+        result
+    };
+    crate::diagnostics::count!(native_calls);
+    if dst != super::reg_code::NO_REG {
+        store_slot(&mut regs[dst as usize], result);
+    }
+    true
+}
+
+impl Vm<'_, '_> {
     #[inline]
     pub(super) fn try_fast_native_slice_call(
         &mut self,
@@ -20,44 +68,28 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         arg_start: u16,
         argc: usize,
     ) -> bool {
-        let result = {
-            let frame = &mut *self.current;
-            let start = arg_start as usize;
-            let (head, tail) = frame.regs.split_at_mut(start);
-            let Some(args) = tail.get_mut(..argc) else {
-                return false;
-            };
-            let Value::Function(func) = &head[callee_reg as usize] else {
-                return false;
-            };
-            if func.bound.is_some() || func.is_class_constructor || func.native_entry.is_none() {
-                return false;
-            }
-            let Some(native) = func.native else {
-                return false;
-            };
-            let this_val: &Value = match this_reg {
-                Some(r) => &head[r as usize],
-                None => &Value::Undefined,
-            };
-            let realm = frame.env.realm();
-            let Some(result) = eval_fast_native_in_place(native, realm, this_val, args) else {
-                return false;
-            };
-            if let Some(r) = this_reg {
-                store_slot(&mut head[r as usize], Value::Undefined);
-            }
-            store_slot(&mut head[callee_reg as usize], Value::Undefined);
-            for slot in args {
-                store_slot(slot, Value::Undefined);
-            }
-            result
-        };
-        crate::diagnostics::count!(native_calls);
-        if dst != super::reg_code::NO_REG {
-            self.current.write_reg(dst, result);
-        }
-        true
+        let top = self.storage.frames.len() - 1;
+        let base = self.storage.frames[top].service.base as usize;
+        let width = self.storage.frames[top].width as usize;
+        let (before_frame, frame_tail) = self.storage.registers.split_at_mut(base);
+        let prefix = &before_frame[base - super::frame_bank::PREFIX..base];
+        let header = &self.storage.frames[top];
+        let realm = super::vm::frame_access::resolve_frame_realm(
+            top == 0,
+            header.flags,
+            self.root_env.as_ref(),
+            prefix,
+            header.service.owner.get().map(|b| &**b),
+        );
+        try_fast_native_slice_call_in_regs(
+            &mut frame_tail[..width],
+            realm,
+            dst,
+            this_reg,
+            callee_reg,
+            arg_start,
+            argc,
+        )
     }
 
     #[inline]
@@ -77,25 +109,22 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         };
         let mut buf = [Value::Undefined, Value::Undefined];
         {
-            let frame = &*self.current;
+            let regs = self.regs();
             if argc >= 1 {
-                buf[0] = super::vm_bindings::clone_local_value(&frame.regs[arg0_slot as usize]);
+                buf[0] = super::vm_bindings::clone_local_value(&regs[arg0_slot as usize]);
             }
             if argc >= 2 {
-                buf[1] = super::vm_bindings::clone_local_value(&frame.regs[arg1_slot as usize]);
+                buf[1] = super::vm_bindings::clone_local_value(&regs[arg1_slot as usize]);
             }
         }
-        let Some(result) = eval_fast_native_in_place(
-            native,
-            self.current.env.realm(),
-            &Value::Undefined,
-            &mut buf[..argc],
-        ) else {
+        let Some(result) =
+            eval_fast_native_in_place(native, self.realm(), &Value::Undefined, &mut buf[..argc])
+        else {
             return false;
         };
         crate::diagnostics::count!(native_calls);
         if dst != super::reg_code::NO_REG {
-            self.current.write_reg(dst, result);
+            self.write_reg(dst, result);
         }
         true
     }

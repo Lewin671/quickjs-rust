@@ -23,7 +23,7 @@ use super::vm::Vm;
 use super::ir::NamedPropertyCache;
 use super::vm_set::property_set_uses_setter;
 
-impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
+impl Vm<'_, '_> {
     /// Stores a statically named property, reusing the paired read cache only
     /// after it has proved an ordinary own data-property slot.
     pub(super) fn set_named_prop(
@@ -104,18 +104,19 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         }
         let cell = self.local_upvalue_cell(slot)?.clone();
         if cell.metadata().kind != crate::binding::BindingKind::ObjectStorage
-            || self.env.realm().binding_cells().generation() != self.realm_binding_generation
-                && !self.env.is_realm_binding_cell(name, &cell)
+            || self.realm().binding_cells().generation() != self.active.realm_binding_generation
+                && !self
+                    .realm_binding_cell(name)
+                    .is_some_and(|canonical| canonical.ptr_eq(&cell))
         {
             return None;
         }
-        let Some(Value::Object(global_this)) = self.env.selected_global_this() else {
+        let Some(Value::Object(global_this)) = self.realm().global_this() else {
             return None;
         };
         match global_this.write_existing_own_data_property(name, value) {
             OwnDataPropertyWrite::Written => {
-                self.env
-                    .replace_existing_realm_with_cell(name, value.clone(), &cell);
+                cell.publish_object_value(value.clone());
                 Some(Ok(()))
             }
             OwnDataPropertyWrite::ReadOnly if is_strict => Some(Err(RuntimeError {
@@ -143,8 +144,8 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
     /// stable realm intrinsics.
     pub(super) fn array_prototype_chain_has_index_hazard(&mut self) -> Option<bool> {
         if let (Some(array_prototype), Some(object_prototype)) = (
-            self.env.realm().array_prototype_ref(),
-            self.env.realm().object_prototype_ref(),
+            self.realm().array_prototype_ref(),
+            self.realm().object_prototype_ref(),
         ) {
             if matches!(
                 array_prototype.prototype_slot(),
@@ -185,7 +186,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
     /// the implicit literal-array slot or the explicit slot installed by the
     /// intrinsic `new Array(...)` constructor.
     pub(super) fn array_uses_realm_prototype(&mut self, array: &crate::ArrayRef) -> bool {
-        if let Some(prototype) = self.env.realm().array_prototype_ref() {
+        if let Some(prototype) = self.realm().array_prototype_ref() {
             return array.uses_prototype_object(prototype);
         }
         array_prototype(&self.context())
@@ -195,8 +196,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
     /// Returns the realm's intrinsic Object.prototype in O(1) from the realm's
     /// OnceCell, falling back to context resolution only in bare unit-test realms.
     pub(super) fn cached_object_prototype(&mut self) -> Option<ObjectRef> {
-        self.env
-            .realm()
+        self.realm()
             .object_prototype_ref()
             .cloned()
             .or_else(|| crate::object_prototype(&self.context()))
@@ -234,7 +234,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         let Value::Object(object) = value else {
             return false;
         };
-        self.current.realm().is_global_object(object)
+        self.realm().is_global_object(object)
     }
 
     pub(super) fn delete_prop(
@@ -601,17 +601,17 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         if let Some(reference) = self.resolve_scope_binding(name, true)? {
             return self.assign_scope_binding(&reference, value, true);
         }
-        if self.env.has_global_binding_root() {
+        if self.has_global_binding_root() {
             return self.store_global_binding(name, value, true);
         }
-        if self.env.has_module_import(name) {
+        if self.has_module_import(name) {
             return Err(RuntimeError {
                 thrown: None,
                 message: "TypeError: assignment to constant variable".to_owned(),
             });
         }
         let slot = self
-            .bytecode
+            .current_bytecode()
             .local_slot(name)
             .filter(|&slot| self.is_global_mirror_slot(slot));
         self.store_bound_global(slot, name, value, true)
@@ -655,7 +655,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         name: &str,
         value: Value,
     ) -> Result<(), RuntimeError> {
-        let slot = self.bytecode.local_slot(name);
+        let slot = self.current_bytecode().local_slot(name);
         self.store_global_sloppy_with_slot(slot, name, value)
     }
 
@@ -683,7 +683,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         if let Some(reference) = self.resolve_scope_binding(name, false)? {
             return self.assign_scope_binding(&reference, value, false);
         }
-        if self.env.has_global_binding_root() {
+        if self.has_global_binding_root() {
             if let Some(slot) = slot
                 && let Some(result) = self.try_store_realm_var_cell(slot, name, &value, false)
             {
@@ -691,7 +691,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             }
             return self.store_global_binding(name, value, false);
         }
-        if self.env.has_module_import(name) {
+        if self.has_module_import(name) {
             return Err(RuntimeError {
                 thrown: None,
                 message: "TypeError: assignment to constant variable".to_owned(),

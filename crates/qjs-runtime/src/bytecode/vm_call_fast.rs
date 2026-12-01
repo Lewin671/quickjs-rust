@@ -1,20 +1,16 @@
-//! Cached direct-leaf JS call, local/global fused call, and in-dispatch construct fast paths.
-
-use std::rc::Rc;
+//! Cached direct-leaf JS call, local/global fused call, and in-dispatch construct
+//! fast paths pushing 64-byte [`FrameHeader`]s directly onto [`FrameStorage`].
 
 use crate::{
-    Bytecode, Function, RuntimeError, Value,
-    binding::BindingCell,
+    Function, RuntimeError, Value,
     function::{is_direct_construct_class, is_direct_leaf_fn, lexical_scope_admits_entry},
 };
 
 use super::{
-    frame_bank::store_slot,
-    frame_program::FrameBytecode,
-    frame_stack::{FrameContinuation, FrameExit},
-    global_binding_cache::GlobalBindingCache,
+    frame_bank::{CONSTRUCT, DIRECT_MUTABLE_UPVALUES, READONLY_UPVALUES, receiver, store_slot},
+    frame_stack::FrameExit,
     reg_code::NO_REG,
-    vm::{FrameState, NO_BINDING_SCOPE, Vm, VmFrame},
+    vm::Vm,
     vm_bindings::clone_local_value,
 };
 
@@ -85,123 +81,10 @@ pub(super) fn fast_call_kind_if_admitted(func: &Function) -> Option<u8> {
     }
 }
 
-pub(super) struct PreparedUpvalueState {
-    pub(super) local_upvalues: Box<[Option<BindingCell>]>,
-    pub(super) realm_binding_slots: u128,
-    pub(super) initialized_mutable_slots: u128,
-    pub(super) direct_readonly_upvalue_owner: Option<Function>,
-}
-
-pub(super) enum CalleeHandle<'f> {
-    Borrowed(&'f Function),
-    Owned(Function),
-}
-
-impl CalleeHandle<'_> {
-    #[inline(always)]
-    fn as_ref(&self) -> &Function {
-        match self {
-            Self::Borrowed(f) => f,
-            Self::Owned(f) => f,
-        }
-    }
-
-    #[inline(always)]
-    fn into_owned(self) -> Function {
-        match self {
-            Self::Borrowed(f) => f.clone(),
-            Self::Owned(f) => f,
-        }
-    }
-}
-
-#[inline(always)]
-pub(super) fn prepare_upvalues(
-    kind: u8,
-    handle: CalleeHandle<'_>,
-    bytecode: &Bytecode,
-    tpl: &super::ir::DirectLeafTemplate,
-) -> PreparedUpvalueState {
-    let func = handle.as_ref();
-    match kind {
-        FAST_CALL_NO_UPVALUES => PreparedUpvalueState {
-            local_upvalues: Box::default(),
-            realm_binding_slots: 0,
-            initialized_mutable_slots: 0,
-            direct_readonly_upvalue_owner: None,
-        },
-        FAST_CALL_READONLY_UPVALUES => {
-            let ro_slots = bytecode
-                .direct_readonly_received_upvalue_slots()
-                .expect("verified readonly upvalue slots");
-            let realm_binding_slots = func.realm_upvalue_slots & ro_slots;
-            PreparedUpvalueState {
-                local_upvalues: Box::default(),
-                realm_binding_slots,
-                initialized_mutable_slots: 0,
-                direct_readonly_upvalue_owner: Some(handle.into_owned()),
-            }
-        }
-        FAST_CALL_DIRECT_MUTABLE_UPVALUES => {
-            let initialized_mutable_slots = if func.has_initialized_mutable_upvalues() {
-                tpl.initialized_mutable_cells
-            } else if tpl.initialized_mutable_cells != 0 {
-                bytecode.link_direct_upvalue_write_capabilities(
-                    &func.upvalues,
-                    tpl.received_upvalue_mask,
-                )
-            } else {
-                0
-            };
-            #[cfg(feature = "perf-counters")]
-            crate::diagnostics::update(|c| {
-                c.initialized_mutable_frame_routes +=
-                    u64::from(initialized_mutable_slots.count_ones())
-            });
-            PreparedUpvalueState {
-                local_upvalues: Box::default(),
-                realm_binding_slots: 0,
-                initialized_mutable_slots,
-                direct_readonly_upvalue_owner: Some(handle.into_owned()),
-            }
-        }
-        FAST_CALL_BOXED_MUTABLE_UPVALUES => {
-            let mut local_upvalues =
-                vec![None; usize::from(bytecode.reg_code.num_locals)].into_boxed_slice();
-            for &(slot, idx) in &tpl.received_upvalues {
-                local_upvalues[slot as usize] = Some(func.upvalues[idx as usize].clone());
-            }
-            let initialized_mutable_slots = bytecode.link_frame_write_capabilities(&local_upvalues);
-            #[cfg(feature = "perf-counters")]
-            crate::diagnostics::update(|c| {
-                c.initialized_mutable_frame_routes +=
-                    u64::from(initialized_mutable_slots.count_ones())
-            });
-            PreparedUpvalueState {
-                local_upvalues,
-                realm_binding_slots: func.realm_upvalue_slots & tpl.received_upvalue_mask,
-                initialized_mutable_slots,
-                direct_readonly_upvalue_owner: None,
-            }
-        }
-        _ => unreachable!("verified fast call kind"),
-    }
-}
-
 enum BorrowedCalleeAction {
     NotFast,
     Native(Function),
-    JsLeaf {
-        bytecode_rc: Rc<Bytecode>,
-        realm_rc: crate::function::Realm,
-        env_func: Option<Function>,
-        upv: PreparedUpvalueState,
-        non_full_creation: Option<(
-            Rc<crate::context::CreationContext>,
-            crate::context::OwnerKind,
-            bool,
-        )>,
-    },
+    JsLeaf { func: Function, kind: u8 },
 }
 
 #[inline(always)]
@@ -218,36 +101,13 @@ fn classify_borrowed_callee(callee: &Value) -> BorrowedCalleeAction {
     let Some(kind) = fast_call_kind_if_admitted(func) else {
         return BorrowedCalleeAction::NotFast;
     };
-    let bytecode_rc = Rc::clone(func.bytecode.as_ref().expect("checked bytecode"));
-    let tpl = bytecode_rc
-        .direct_leaf_template()
-        .expect("checked direct leaf template");
-    let realm_rc = Rc::clone(func.creation_realm());
-    let upv = prepare_upvalues(kind, CalleeHandle::Borrowed(func), &bytecode_rc, tpl);
-    if tpl.needs_full_owner {
-        BorrowedCalleeAction::JsLeaf {
-            bytecode_rc,
-            realm_rc,
-            env_func: Some(func.clone()),
-            upv,
-            non_full_creation: None,
-        }
-    } else {
-        BorrowedCalleeAction::JsLeaf {
-            bytecode_rc,
-            realm_rc,
-            env_func: None,
-            upv,
-            non_full_creation: Some((
-                func.creation_context().clone(),
-                func.owner_kind,
-                func.is_strict,
-            )),
-        }
+    BorrowedCalleeAction::JsLeaf {
+        func: func.clone(),
+        kind,
     }
 }
 
-impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
+impl Vm<'_, '_> {
     #[inline]
     pub(super) fn try_fast_call_local(
         &mut self,
@@ -271,88 +131,35 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             }
             arg_mask |= 1_u128 << arg1_slot;
         }
-        if (self.current.fast_read_locals & arg_mask) != arg_mask {
+        if (self.active.fast_read_locals & arg_mask) != arg_mask {
             return Ok(None);
         }
 
         let effective_dst = if discard { NO_REG } else { dst };
 
-        // Fast case 1: callee is an authoritative local in `self.current.regs` (zero `Function` Rc clone!).
-        if callee_slot < 128 && (self.current.fast_read_locals & (1_u128 << callee_slot)) != 0 {
-            let is_native = matches!(
-                &self.current.regs[callee_slot as usize],
-                Value::Function(f) if f.native_entry.is_some()
+        // Fast case 1: callee is an authoritative local in caller's register window.
+        if callee_slot < 128 && (self.active.fast_read_locals & (1_u128 << callee_slot)) != 0 {
+            let caller_base = self.top_base();
+            let action = classify_borrowed_callee(
+                &self.storage.registers[caller_base + callee_slot as usize],
             );
-            if is_native {
-                let Value::Function(func) = self.current.regs[callee_slot as usize].clone() else {
-                    unreachable!()
-                };
-                if self.try_fast_native_borrowed_args(
-                    effective_dst,
-                    &func,
-                    arg0_slot,
-                    arg1_slot,
-                    argc,
-                ) {
-                    return Ok(Some(None));
-                }
-                return Ok(None);
-            }
-
-            let kind = {
-                let Value::Function(func) = &self.current.regs[callee_slot as usize] else {
-                    return Ok(None);
-                };
-                let Some(k) = fast_call_kind_if_admitted(func) else {
-                    return Ok(None);
-                };
-                k
-            };
-
-            let (bytecode_rc, env, upv) = {
-                let Value::Function(func) = &self.current.regs[callee_slot as usize] else {
-                    unreachable!()
-                };
-                if let Err(overflow_error) = self
-                    .runtime
-                    .stack_policy
-                    .try_push_js_frame(func.creation_realm())
-                {
-                    self.raise_in_current_frame(overflow_error)?;
-                    return Ok(Some(None));
-                }
-                let bytecode_rc = Rc::clone(func.bytecode.as_ref().expect("checked bytecode"));
-                let tpl = bytecode_rc
-                    .direct_leaf_template()
-                    .expect("checked direct leaf template");
-                let env = crate::function::enter_fast_direct_leaf_activation(
-                    func,
-                    tpl.needs_full_owner,
-                    tpl.uses_this,
-                    Value::Undefined,
-                    self.runtime,
-                );
-                let upv = prepare_upvalues(kind, CalleeHandle::Borrowed(func), &bytecode_rc, tpl);
-                (bytecode_rc, env, upv)
-            };
-
-            let exit = self.finish_borrowed_leaf_frame(
+            return self.execute_borrowed_callee_action(
                 effective_dst,
-                bytecode_rc,
-                env,
-                upv,
+                action,
                 arg0_slot,
                 arg1_slot,
                 argc,
             );
-            return Ok(Some(Some(exit)));
         }
 
-        // Fast case 2: callee is a direct received upvalue in `direct_readonly_upvalue_owner`.
-        let action = if !self.current.direct_eval_with_stack && (callee_slot as usize) < 32 {
-            let idx = self.current.bytecode.fast_received_index[callee_slot as usize];
+        // Fast case 2: callee is a direct received upvalue in `prefix[0]`.
+        let action = if !self.direct_eval_with_stack()
+            && (callee_slot as usize) < 32
+            && (self.top_header().flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0
+        {
+            let idx = self.current_bytecode().fast_received_index[callee_slot as usize];
             if idx != u8::MAX
-                && let Some(owner) = &self.current.direct_readonly_upvalue_owner
+                && let Some(owner) = self.direct_readonly_upvalue_owner()
                 && let Some(cell) = owner.upvalues.get(idx as usize)
             {
                 cell.with_value(classify_borrowed_callee)
@@ -368,44 +175,74 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
     }
 
     #[inline]
-    pub(super) fn try_fast_call_global(
+    pub(super) fn handle_call_global(
         &mut self,
         dst: u16,
-        cache: &GlobalBindingCache,
+        str_idx: usize,
         arg0_slot: u16,
         arg1_slot: u16,
         argc: usize,
         discard: bool,
-    ) -> Result<Option<Option<FrameExit>>, RuntimeError> {
-        if !self.can_fast_read_global(cache) {
-            return Ok(None);
-        }
+    ) -> Result<Option<FrameExit>, RuntimeError> {
         let mut arg_mask = 0_u128;
-        if argc >= 1 {
+        let args_fast = if argc >= 1 {
             if arg0_slot >= 128 {
-                return Ok(None);
+                false
+            } else {
+                arg_mask |= 1_u128 << arg0_slot;
+                if argc >= 2 {
+                    if arg1_slot >= 128 {
+                        false
+                    } else {
+                        arg_mask |= 1_u128 << arg1_slot;
+                        (self.active.fast_read_locals & arg_mask) == arg_mask
+                    }
+                } else {
+                    (self.active.fast_read_locals & arg_mask) == arg_mask
+                }
             }
-            arg_mask |= 1_u128 << arg0_slot;
-        }
-        if argc >= 2 {
-            if arg1_slot >= 128 {
-                return Ok(None);
+        } else {
+            true
+        };
+
+        if args_fast {
+            let action = {
+                let bc = self.current_bytecode();
+                let cache = &bc.reg_code.global_caches[str_idx];
+                if self.can_fast_read_global(cache) {
+                    cache.with_loaded_value(self.realm(), classify_borrowed_callee)
+                } else {
+                    None
+                }
+            };
+            if let Some(action) = action {
+                let effective_dst = if discard { NO_REG } else { dst };
+                if let Some(exit) = self.execute_borrowed_callee_action(
+                    effective_dst,
+                    action,
+                    arg0_slot,
+                    arg1_slot,
+                    argc,
+                )? {
+                    return Ok(exit);
+                }
             }
-            arg_mask |= 1_u128 << arg1_slot;
-        }
-        if (self.current.fast_read_locals & arg_mask) != arg_mask {
-            return Ok(None);
         }
 
-        let Some(action) = cache.with_loaded_value(self.current.realm(), classify_borrowed_callee)
-        else {
-            return Ok(None);
-        };
-        let effective_dst = if discard { NO_REG } else { dst };
-        self.execute_borrowed_callee_action(effective_dst, action, arg0_slot, arg1_slot, argc)
+        let owner = self.clone_current_bytecode();
+        let reg_code = &owner.reg_code;
+        self.op_call_global(
+            dst,
+            &reg_code.strings[str_idx],
+            &reg_code.global_caches[str_idx],
+            arg0_slot,
+            arg1_slot,
+            argc,
+            discard,
+        )
     }
 
-    #[inline]
+    #[inline(always)]
     fn execute_borrowed_callee_action(
         &mut self,
         effective_dst: u16,
@@ -429,147 +266,107 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                     Ok(None)
                 }
             }
-            BorrowedCalleeAction::JsLeaf {
-                bytecode_rc,
-                realm_rc,
-                env_func,
-                upv,
-                non_full_creation,
-            } => {
-                if let Err(overflow_error) = self.runtime.stack_policy.try_push_js_frame(&realm_rc)
+            BorrowedCalleeAction::JsLeaf { func, kind } => {
+                if let Err(overflow_error) = self
+                    .runtime
+                    .stack_policy
+                    .try_push_js_frame(func.creation_realm())
                 {
-                    drop(env_func);
-                    drop(upv);
+                    drop(func);
                     self.raise_in_current_frame(overflow_error)?;
                     return Ok(Some(None));
                 }
-                let tpl = bytecode_rc
-                    .direct_leaf_template()
-                    .expect("checked direct leaf template");
-                let env = if let Some((creation, owner_kind, is_strict)) = non_full_creation {
-                    crate::context::ActivationContext::for_call(
-                        creation,
-                        crate::context::LexicalCallContext::Inline(
-                            crate::context::CallOwner::root(Value::Undefined, owner_kind),
-                        ),
-                        is_strict,
-                    )
-                } else {
-                    let func = env_func.as_ref().expect("full owner func");
-                    crate::function::enter_fast_direct_leaf_activation(
-                        func,
-                        true,
-                        tpl.uses_this,
-                        Value::Undefined,
-                        self.runtime,
-                    )
-                };
-                let exit = self.finish_borrowed_leaf_frame(
+                let exit = self.push_borrowed_leaf_frame(
                     effective_dst,
-                    bytecode_rc,
-                    env,
-                    upv,
+                    func,
+                    kind,
                     arg0_slot,
                     arg1_slot,
                     argc,
-                );
-                Ok(Some(Some(exit)))
+                )?;
+                Ok(Some(exit))
             }
         }
     }
 
     #[allow(clippy::too_many_arguments)]
     #[inline(always)]
-    fn finish_borrowed_leaf_frame(
+    fn push_borrowed_leaf_frame(
         &mut self,
         effective_dst: u16,
-        bytecode_rc: Rc<Bytecode>,
-        env: crate::context::ActivationContext,
-        upv: PreparedUpvalueState,
+        func: Function,
+        kind: u8,
         arg0_slot: u16,
         arg1_slot: u16,
         argc: usize,
-    ) -> FrameExit {
+    ) -> Result<Option<FrameExit>, RuntimeError> {
         crate::diagnostics::count!(ordinary_call_attempts);
         crate::diagnostics::count!(direct_leaf_frames);
-        let tpl = bytecode_rc
-            .direct_leaf_template()
-            .expect("checked direct leaf template");
-        #[cfg(debug_assertions)]
-        self.local_regs
-            .set_poison(self.runtime.binding_debug.poisoning());
-        let mut callee_regs = self.local_regs.take(usize::from(tpl.num_registers));
-        let copy_count = argc.min(tpl.param_slots.len());
-        if copy_count >= 1 {
-            let val0 = clone_local_value(&self.current.regs[arg0_slot as usize]);
-            let dst0 = if tpl.param_slots_are_identity {
+        let (width, uses_this, copy_count, dst0, dst1) = {
+            let bc = func.bytecode.as_deref().expect("checked bytecode");
+            let tpl = bc
+                .direct_leaf_template()
+                .expect("checked direct leaf template");
+            let copy_count = argc.min(tpl.param_slots.len());
+            let d0 = if copy_count >= 1 {
+                if tpl.param_slots_are_identity {
+                    0
+                } else {
+                    tpl.param_slots[0] as usize
+                }
+            } else {
                 0
-            } else {
-                tpl.param_slots[0] as usize
             };
-            store_slot(&mut callee_regs[dst0], val0);
-        }
-        if copy_count >= 2 {
-            let val1 = clone_local_value(&self.current.regs[arg1_slot as usize]);
-            let dst1 = if tpl.param_slots_are_identity {
-                1
+            let d1 = if copy_count >= 2 {
+                if tpl.param_slots_are_identity {
+                    1
+                } else {
+                    tpl.param_slots[1] as usize
+                }
             } else {
-                tpl.param_slots[1] as usize
+                0
             };
-            store_slot(&mut callee_regs[dst1], val1);
-        }
-
-        let realm_binding_generation = env.realm().binding_cells().generation();
-        let reference_hooks =
-            !tpl.can_skip_references && !bytecode_rc.binding_plan.references.can_skip(&env);
-        let local_init_mask = tpl.local_init_mask;
-        let fast_read_locals = tpl.fast_read_locals;
-        let fast_store_locals = tpl.fast_store_locals;
-        let fast_assign_locals = tpl.fast_assign_locals;
-        let authoritative_slots = tpl.base_authoritative_slots;
-        let mut callee_frame = FrameState {
-            slow_flags: 0,
-            reference_hooks,
-            stop_at_prologue: false,
-            direct_eval_with_stack: false,
-            active_reference_count: 0,
-            binding_scope_raw: NO_BINDING_SCOPE,
-            ip: 0,
-            bytecode: FrameBytecode::Shared(bytecode_rc),
-            pool: None,
-            regs: callee_regs,
-            local_init_mask,
-            fast_read_locals,
-            fast_store_locals,
-            fast_assign_locals,
-            local_upvalues: upv.local_upvalues,
-            initialized_mutable_slots: upv.initialized_mutable_slots,
-            direct_readonly_upvalue_owner: upv.direct_readonly_upvalue_owner,
-            authoritative_slots,
-            realm_binding_slots: upv.realm_binding_slots,
-            realm_binding_generation,
-            env,
-            ext: None,
-            cold: None,
+            (
+                usize::from(tpl.num_registers),
+                tpl.uses_this,
+                copy_count,
+                d0,
+                d1,
+            )
         };
-        if self.runtime.binding_debug.forcing() {
-            let scope = callee_frame
-                .bytecode
-                .binding_plan
-                .pc_scopes
-                .first()
-                .copied()
-                .unwrap_or(crate::binding::ScopeId(0));
-            callee_frame.force_binding_exposure(&self.runtime.binding_debug, scope);
-        }
-        callee_frame.verify_binding_authority(&self.runtime.binding_debug);
 
+        let recv = receiver(&func, None, uses_this, self.runtime);
+        let caller_base = self.top_base();
+        self.flush_active_to_top();
+
+        if let Err(err) = self.storage.push(
+            Value::Function(func),
+            recv,
+            None,
+            width,
+            argc,
+            effective_dst,
+            0,
+        ) {
+            self.runtime.stack_policy.pop_js_frame();
+            self.raise_in_current_frame(err)?;
+            return Ok(None);
+        }
+
+        let callee_base = self.top_base();
+        if copy_count >= 1 {
+            let (callers, callee_tail) = self.storage.registers.split_at_mut(callee_base);
+            let val0 = clone_local_value(&callers[caller_base + arg0_slot as usize]);
+            store_slot(&mut callee_tail[dst0], val0);
+            if copy_count >= 2 {
+                let val1 = clone_local_value(&callers[caller_base + arg1_slot as usize]);
+                store_slot(&mut callee_tail[dst1], val1);
+            }
+        }
+
+        self.finalize_direct_leaf_push_from_top(kind);
         crate::diagnostics::count!(same_vm_frame_entries);
-        self.push_frame(
-            F::from_callee_frame(callee_frame),
-            FrameContinuation::PushResult { dst: effective_dst },
-        );
-        FrameExit::PushedFrame
+        Ok(Some(FrameExit::PushedFrame))
     }
 
     pub(super) fn try_fast_direct_construct(
@@ -579,7 +376,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         argc: usize,
         discard: bool,
     ) -> Result<Option<Option<FrameExit>>, RuntimeError> {
-        let (is_class, has_fields, kind) = {
+        let (has_fields, kind) = {
             let Value::Function(func) = self.peek_reg(base) else {
                 return Ok(None);
             };
@@ -630,17 +427,17 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                 return Ok(None);
             };
             (
-                func.is_class_constructor,
                 func.is_class_constructor && func.has_instance_elements(),
                 upv_kind,
             )
         };
 
-        let Some(receiver) = ({
+        let Some(instance) = ({
+            let atoms = self.realm().atoms();
             let Value::Function(func) = self.peek_reg(base) else {
                 unreachable!()
             };
-            func.direct_instance_receiver(self.current.env.realm().atoms())
+            func.direct_instance_receiver(atoms)
         }) else {
             return Ok(None);
         };
@@ -653,12 +450,13 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             let elements = func.instance_elements();
             let init_res = crate::function::initialize_direct_instance_fields(
                 &elements,
-                &receiver,
+                &instance,
                 &mut self.context(),
             );
             if let Err(err) = init_res {
-                let start = (base + 1) as usize;
-                for slot in &mut self.current.regs[start..start + argc] {
+                let caller_base = self.top_base();
+                let start = caller_base + (base + 1) as usize;
+                for slot in &mut self.storage.registers[start..start + argc] {
                     store_slot(slot, Value::Undefined);
                 }
                 drop(func);
@@ -672,8 +470,9 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             .stack_policy
             .try_push_js_frame(func.creation_realm())
         {
-            let start = (base + 1) as usize;
-            for slot in &mut self.current.regs[start..start + argc] {
+            let caller_base = self.top_base();
+            let start = caller_base + (base + 1) as usize;
+            for slot in &mut self.storage.registers[start..start + argc] {
                 store_slot(slot, Value::Undefined);
             }
             drop(func);
@@ -684,108 +483,75 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         crate::diagnostics::count!(ordinary_call_attempts);
         crate::diagnostics::count!(direct_leaf_frames);
 
-        let bytecode_rc = Rc::clone(func.bytecode.as_ref().expect("checked bytecode"));
-        let tpl = bytecode_rc
-            .direct_leaf_template()
-            .expect("checked direct leaf template");
+        let width = {
+            let bc = func.bytecode.as_deref().expect("checked bytecode");
+            usize::from(
+                bc.direct_leaf_template()
+                    .expect("checked direct leaf template")
+                    .num_registers,
+            )
+        };
 
-        #[cfg(debug_assertions)]
-        self.local_regs
-            .set_poison(self.runtime.binding_debug.poisoning());
-        let mut callee_regs = self.local_regs.take(usize::from(tpl.num_registers));
-        let copy_count = argc.min(tpl.param_slots.len());
-        let start = (base + 1) as usize;
+        let caller_base = self.top_base();
+        let effective_dst = if discard { NO_REG } else { dst };
+        self.flush_active_to_top();
+
+        // Store `Value::Object(instance)` directly in `prefix[1]` with `CONSTRUCT`:
+        // it serves as both `this` and the fallback return instance (zero ObjectRef clone).
+        if let Err(err) = self.storage.push(
+            Value::Function(func),
+            Value::Object(instance),
+            None,
+            width,
+            argc,
+            effective_dst,
+            CONSTRUCT,
+        ) {
+            self.runtime.stack_policy.pop_js_frame();
+            let start = caller_base + (base + 1) as usize;
+            for slot in &mut self.storage.registers[start..start + argc] {
+                store_slot(slot, Value::Undefined);
+            }
+            self.raise_in_current_frame(err)?;
+            return Ok(Some(None));
+        }
+
+        let callee_base = self.top_base();
         {
-            let caller_regs = &mut self.current.regs;
+            let (callers, callee_region) = self
+                .storage
+                .registers
+                .split_at_mut(callee_base - super::frame_bank::PREFIX);
+            let (prefix, callee_tail) = callee_region.split_at_mut(super::frame_bank::PREFIX);
+            let Value::Function(callee_fn) = &prefix[0] else {
+                unreachable!("pushed construct callee");
+            };
+            let tpl = callee_fn
+                .bytecode
+                .as_deref()
+                .expect("checked bytecode")
+                .direct_leaf_template()
+                .expect("checked template");
+            let copy_count = argc.min(tpl.param_slots.len());
+            let start = caller_base + (base + 1) as usize;
             if tpl.param_slots_are_identity {
-                for (i, dst_slot) in callee_regs.iter_mut().take(copy_count).enumerate() {
-                    let val = std::mem::replace(&mut caller_regs[start + i], Value::Undefined);
+                for (i, dst_slot) in callee_tail.iter_mut().take(copy_count).enumerate() {
+                    let val = std::mem::replace(&mut callers[start + i], Value::Undefined);
                     store_slot(dst_slot, val);
                 }
             } else {
                 for i in 0..copy_count {
-                    let val = std::mem::replace(&mut caller_regs[start + i], Value::Undefined);
-                    store_slot(&mut callee_regs[tpl.param_slots[i] as usize], val);
+                    let val = std::mem::replace(&mut callers[start + i], Value::Undefined);
+                    store_slot(&mut callee_tail[tpl.param_slots[i] as usize], val);
                 }
             }
-            for slot in &mut caller_regs[start + copy_count..start + argc] {
+            for slot in &mut callers[start + copy_count..start + argc] {
                 store_slot(slot, Value::Undefined);
             }
         }
 
-        let this_value = if tpl.uses_this {
-            Value::Object(receiver.clone())
-        } else {
-            Value::Undefined
-        };
-        let env = crate::function::enter_fast_direct_leaf_activation(
-            &func,
-            tpl.needs_full_owner,
-            tpl.uses_this,
-            this_value,
-            self.runtime,
-        );
-        let realm_binding_generation = env.realm().binding_cells().generation();
-        let reference_hooks =
-            !tpl.can_skip_references && !bytecode_rc.binding_plan.references.can_skip(&env);
-        let local_init_mask = tpl.local_init_mask;
-        let fast_read_locals = tpl.fast_read_locals;
-        let fast_store_locals = tpl.fast_store_locals;
-        let fast_assign_locals = tpl.fast_assign_locals;
-        let authoritative_slots = tpl.base_authoritative_slots;
-        let upv = prepare_upvalues(kind, CalleeHandle::Owned(func), &bytecode_rc, tpl);
-
-        let mut callee_frame = FrameState {
-            slow_flags: 0,
-            reference_hooks,
-            stop_at_prologue: false,
-            direct_eval_with_stack: false,
-            active_reference_count: 0,
-            binding_scope_raw: NO_BINDING_SCOPE,
-            ip: 0,
-            bytecode: FrameBytecode::Shared(bytecode_rc),
-            pool: None,
-            regs: callee_regs,
-            local_init_mask,
-            fast_read_locals,
-            fast_store_locals,
-            fast_assign_locals,
-            local_upvalues: upv.local_upvalues,
-            initialized_mutable_slots: upv.initialized_mutable_slots,
-            direct_readonly_upvalue_owner: upv.direct_readonly_upvalue_owner,
-            authoritative_slots,
-            realm_binding_slots: upv.realm_binding_slots,
-            realm_binding_generation,
-            env,
-            ext: None,
-            cold: None,
-        };
-        if self.runtime.binding_debug.forcing() {
-            let scope = callee_frame
-                .bytecode
-                .binding_plan
-                .pc_scopes
-                .first()
-                .copied()
-                .unwrap_or(crate::binding::ScopeId(0));
-            callee_frame.force_binding_exposure(&self.runtime.binding_debug, scope);
-        }
-        callee_frame.verify_binding_authority(&self.runtime.binding_debug);
-
-        let effective_dst = if discard { NO_REG } else { dst };
-        let continuation = if is_class {
-            FrameContinuation::BaseClassConstruct {
-                dst: effective_dst,
-                instance: receiver,
-            }
-        } else {
-            FrameContinuation::PlainConstruct {
-                dst: effective_dst,
-                instance: receiver,
-            }
-        };
+        self.finalize_direct_leaf_push_from_top(kind);
         crate::diagnostics::count!(same_vm_frame_entries);
-        self.push_frame(F::from_callee_frame(callee_frame), continuation);
         Ok(Some(Some(FrameExit::PushedFrame)))
     }
 }

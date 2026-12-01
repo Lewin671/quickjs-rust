@@ -1,67 +1,18 @@
-//! Cross-body register storage reuse, owner teardown and common capacity limits.
+//! Cross-body cold-frame and stack storage reuse, teardown, and capacity limits.
 use super::*;
-use crate::{ObjectRef, bytecode::frame_bank::StackPool};
-
-#[test]
-fn register_capacity_is_cleared_reused_and_bounded() {
-    let pool = GeneralPool::new(false);
-    let mut first = pool.take_registers(4);
-    first[0] = Value::Number(1.0);
-    let address = first.as_ptr();
-    pool.put_registers(first);
-    let next = pool.take_registers(4);
-    assert!(next.iter().all(|v| matches!(v, Value::Undefined)));
-    assert_eq!(next.as_ptr(), address);
-    pool.put_registers(next);
-    pool.put_registers(Vec::with_capacity(MAX_CAPACITY + 1));
-    assert_eq!(pool.registers.borrow().len(), 1);
-    let active: Vec<_> = (0..MAX_VECTORS + 2)
-        .map(|_| pool.take_registers(4))
-        .collect();
-    for values in active {
-        pool.put_registers(values);
-    }
-    assert_eq!(pool.registers.borrow().len(), MAX_VECTORS);
-}
-
-#[test]
-fn register_poison_is_checked_and_cleared_across_slot_counts() {
-    let pool = GeneralPool::new(true);
-    let mut values = pool.take_registers(8);
-    values[0] = Value::Number(42.0);
-    let address = values.as_ptr();
-    pool.put_registers(values);
-    let small = pool.take_registers(2);
-    assert_eq!(small.as_ptr(), address);
-    assert!(small.iter().all(|v| matches!(v, Value::Undefined)));
-    pool.put_registers(small);
-    let large = pool.take_registers(7);
-    assert_eq!(large.as_ptr(), address);
-    assert!(large.iter().all(|v| matches!(v, Value::Undefined)));
-}
-
-#[test]
-#[should_panic(expected = "released register poison changed")]
-fn modification_of_released_register_poison_is_detected() {
-    let pool = GeneralPool::new(true);
-    pool.put_registers(vec![Value::Undefined; 4]);
-    pool.registers.borrow_mut()[0].values[0] = Value::Number(2.0);
-    pool.take_registers(3);
-}
+use crate::{ObjectRef, Value, bytecode::frame_bank::StackPool};
 
 #[test]
 fn all_storage_families_share_the_record_budget() {
     let mut owner = StackPool::new(true);
     let pool = owner.general();
     for index in 0..200 {
-        match index % 3 {
-            0 => {
-                let mut storage = FrameStorage::default();
-                storage.reserve(128).unwrap();
-                owner.put(storage);
-            }
-            1 => pool.put_registers(vec![Value::Undefined; 128]),
-            _ => pool.put_cold(Box::default()),
+        if index % 2 == 0 {
+            let mut storage = FrameStorage::default();
+            storage.reserve(128).unwrap();
+            owner.put(storage);
+        } else {
+            pool.put_cold(Box::default());
         }
     }
     assert_eq!(pool.count.get(), MAX_RECORDS);
@@ -86,7 +37,7 @@ fn payload_and_directory_capacity_share_the_byte_budget() {
 
 #[test]
 fn cold_reuse_releases_values_and_charges_inner_capacity() {
-    let pool = GeneralPool::new(false);
+    let pool = GeneralPool::new();
     let root = crate::context::HostRoot::script();
     let object = ObjectRef::new(Default::default(), root.activation.realm().atoms());
     let weak = object.downgrade();
@@ -118,12 +69,12 @@ fn a_retained_handle_outlives_services_without_retaining_free_capacity() {
     let retained = {
         let owner = StackPool::default();
         let pool = owner.general();
-        pool.put_registers(pool.take_registers(8));
+        pool.put_cold(pool.take_cold());
         pool
     };
     assert_eq!(retained.count.get(), 0);
-    let values = retained.take_registers(8);
-    retained.put_registers(values);
+    let cold = retained.take_cold();
+    retained.put_cold(cold);
     assert_eq!(retained.count.get(), 1);
 }
 
@@ -145,10 +96,12 @@ fn releasing_a_value_can_drop_another_frame_using_the_same_pool() {
     );
     *holder.generator_state().borrow_mut() =
         Some(crate::bytecode::GeneratorState::SuspendedStart(record));
-    runtime
-        .frame_stacks
-        .general()
-        .put_registers(vec![Value::Object(holder)]);
+    let mut storage = runtime.frame_stacks.take(false);
+    storage
+        .push(Value::Undefined, Value::Undefined, None, 1, 0, 0, 0)
+        .unwrap();
+    storage.registers[crate::bytecode::frame_bank::PREFIX] = Value::Object(holder);
+    runtime.frame_stacks.put(storage);
     assert!(
         weak.upgrade().is_none(),
         "nested teardown must not borrow a bin recursively"

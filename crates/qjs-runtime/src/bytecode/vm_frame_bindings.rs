@@ -46,7 +46,7 @@ pub(super) fn is_slot_initialized(
     }
 }
 
-impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
+impl Vm<'_, '_> {
     pub(super) fn initial_slots(
         bytecode: &Bytecode,
         env: &crate::context::ActivationContext,

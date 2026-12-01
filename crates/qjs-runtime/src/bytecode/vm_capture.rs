@@ -3,61 +3,64 @@
 use crate::function::BindingCell;
 
 use super::ir::Bytecode;
-use super::vm::{FrameState, Vm};
+use super::vm::Vm;
 
-impl FrameState<'_> {
+impl Vm<'_, '_> {
     pub(super) fn ensure_upvalue_for_parent_slot(&mut self, slot: usize) -> BindingCell {
         if let Some(upvalue) = self.local_upvalue_cell(slot) {
             return upvalue.clone();
         }
-        if self
-            .bytecode
+        let is_received = self
+            .current_bytecode()
             .locals
             .get(slot)
-            .is_some_and(|local| local.is_received_upvalue())
-        {
-            let index = self.bytecode.binding_plan.received_indices[slot]
+            .is_some_and(|local| local.is_received_upvalue());
+        if is_received {
+            let index = self.current_bytecode().binding_plan.received_indices[slot]
                 .expect("received slot has a positional route");
             if let Some(upvalue) = self.upvalues().get(index) {
                 return upvalue.clone();
             }
         }
         let value = self.take_local_slot(slot);
-        let upvalue = crate::binding::BindingCell::with_metadata(
-            self.bytecode
-                .binding_meta(slot)
-                .expect("exposed declaration metadata"),
-            value,
-        );
-        if self.local_upvalues.len() <= slot {
-            let mut vec = std::mem::take(&mut self.local_upvalues).into_vec();
-            vec.resize_with(slot + 1, || None);
-            self.local_upvalues = vec.into_boxed_slice();
+        let meta = self
+            .current_bytecode()
+            .binding_meta(slot)
+            .expect("exposed declaration metadata");
+        let upvalue = crate::binding::BindingCell::with_metadata(meta, value);
+        {
+            let cold = self.cold_mut();
+            if cold.local_upvalues.len() <= slot {
+                let mut vec = std::mem::take(&mut cold.local_upvalues).into_vec();
+                vec.resize_with(slot + 1, || None);
+                cold.local_upvalues = vec.into_boxed_slice();
+            }
+            cold.local_upvalues[slot] = Some(upvalue.clone());
         }
-        self.local_upvalues[slot] = Some(upvalue.clone());
         // Promotion links the compiler-selected own route exactly once. A
         // later read/write uses this slot's cell, never a name or value cache.
         if slot < 128
-            && !self.env.has_global_binding_root()
-            && upvalue.validates_initialized_mutable(&self.bytecode.locals[slot].name)
+            && !self.has_global_binding_root()
+            && upvalue.validates_initialized_mutable(&self.current_bytecode().locals[slot].name)
         {
-            self.initialized_mutable_slots |= 1_u128 << slot;
+            self.active.initialized_mutable_slots |= 1_u128 << slot;
             crate::diagnostics::count!(initialized_mutable_frame_routes);
         }
         if slot < u128::BITS as usize {
-            self.authoritative_slots &= !(1_u128 << slot);
+            self.active.authoritative_slots &= !(1_u128 << slot);
         }
         self.recompute_fast_local_masks();
         if !self.has_binding_scope() {
-            self.set_binding_scope(
-                self.bytecode
-                    .binding_plan
-                    .pc_scopes
-                    .get(self.ip.saturating_sub(1))
-                    .copied(),
-            );
+            let ip = self.ip();
+            let scope = self
+                .current_bytecode()
+                .binding_plan
+                .pc_scopes
+                .get(ip.saturating_sub(1))
+                .copied();
+            self.set_binding_scope(scope);
         }
-        self.slow_flags |= super::vm::SLOW_AUTHORITY
+        self.active.slow_flags |= super::vm::SLOW_AUTHORITY
             | if self.has_binding_scope() {
                 super::vm::SLOW_SCOPES
             } else {
@@ -66,9 +69,7 @@ impl FrameState<'_> {
         crate::diagnostics::count!(binding_promotions);
         upvalue
     }
-}
 
-impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
     pub(super) fn captured_upvalues_for_function(
         &mut self,
         function_bytecode: &Bytecode,
@@ -95,7 +96,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             .enumerate()
             .filter_map(|(received, local)| {
                 if local.name == "this"
-                    && let Some(cell) = self.env.derived_this_cell()
+                    && let Some(cell) = self.derived_this_cell()
                 {
                     return Some(cell);
                 }
@@ -106,32 +107,32 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                 }
                 match function_bytecode.binding_plan.received[received] {
                     super::binding_captures::CaptureRoute::ParentLocal(slot) => {
-                        if self.bytecode.is_global_scope()
-                            && self.bytecode.local_is_body_hoist_only(slot.0)
+                        if self.current_bytecode().is_global_scope()
+                            && self.current_bytecode().local_is_body_hoist_only(slot.0)
                         {
-                            return self.env.realm_binding_cell(&local.name);
+                            return self.realm_binding_cell(&local.name);
                         }
-                        let cell = self.current.ensure_upvalue_for_parent_slot(slot.0);
+                        let cell = self.ensure_upvalue_for_parent_slot(slot.0);
                         self.verify_binding_authority();
                         return Some(cell);
                     }
                     super::binding_captures::CaptureRoute::ParentUpvalue(index) => {
-                        let slot = self.bytecode.received_upvalue_slots()[index];
-                        let cell = self.current.ensure_upvalue_for_parent_slot(slot);
+                        let slot = self.current_bytecode().received_upvalue_slots()[index];
+                        let cell = self.ensure_upvalue_for_parent_slot(slot);
                         self.verify_binding_authority();
                         return Some(cell);
                     }
                     super::binding_captures::CaptureRoute::Named => {}
                 }
-                if let Some(upvalue) = self.env.module_import_cell(&local.name) {
+                if let Some(upvalue) = self.module_import_cell(&local.name) {
                     return Some(upvalue);
                 }
-                if self.bytecode.is_global_scope() {
-                    return self.env.realm_binding_cell(&local.name);
+                if self.current_bytecode().is_global_scope() {
+                    return self.realm_binding_cell(&local.name);
                 }
-                self.env.module_live_binding_cell(&local.name).or_else(|| {
+                self.module_live_binding_cell(&local.name).or_else(|| {
                     (local.name == "this")
-                        .then(|| self.env.derived_this_cell())
+                        .then(|| self.derived_this_cell())
                         .flatten()
                 })
             })
@@ -139,10 +140,10 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
     }
 
     pub(super) fn in_parameter_prologue(&self) -> bool {
-        self.bytecode
+        self.current_bytecode()
             .binding_plan
             .prologue_end
-            .is_some_and(|end| self.ip <= end)
+            .is_some_and(|end| self.ip() <= end)
     }
 }
 

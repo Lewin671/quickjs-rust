@@ -8,8 +8,9 @@
 //! - IR & Register Code (`ir*.rs`, `reg_code.rs`, `reg_lower.rs`): `Bytecode`
 //!   and its verified `RegCode` stream. `linked_code.rs` owns a body's
 //!   property-name pool and cached per-domain atom links.
-//! - Interpreter (`vm.rs`, `vm/`, `frame_stack.rs`): `Vm`, `FrameState`, the
-//!   explicit heap JS activation stack, and the single register dispatch loop.
+//! - Interpreter (`vm.rs`, `vm/`, `frame_bank.rs`, `frame_stack.rs`): single
+//!   concrete `Vm`, contiguous `FrameStorage` with 64-byte `FrameHeader`s, and
+//!   the single register dispatch loop.
 
 mod binding_boundaries;
 #[cfg(test)]
@@ -38,7 +39,6 @@ mod compiler_try;
 mod compiler_values;
 mod enumerate_keys_cache;
 pub(crate) mod frame_bank;
-mod frame_owner;
 mod frame_pool;
 mod frame_program;
 mod frame_stack;

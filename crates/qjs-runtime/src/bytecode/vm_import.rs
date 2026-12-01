@@ -22,7 +22,7 @@ pub(super) fn eval_bytecode_with_module_resolver(
     let (mut runtime, activation) = crate::context::HostRoot::script().into_parts();
     let mut vm = Vm::new(bytecode, &mut runtime, activation)?;
     let host = crate::module::new_script_module_host(referrer, resolver, vm.realm().clone());
-    vm.env.set_module_host(host);
+    vm.env_mut().set_module_host(host);
     let value = vm.run()?;
     vm.drain_promise_jobs()?;
     Ok(value)
@@ -46,7 +46,7 @@ pub(super) fn eval_bytecode_with_module_resolver_in_agent(
     let (mut runtime, activation) = root.into_parts();
     let mut vm = Vm::new(bytecode, &mut runtime, activation)?;
     let host = crate::module::new_script_module_host(referrer, resolver, vm.realm().clone());
-    vm.env.set_module_host(host);
+    vm.env_mut().set_module_host(host);
     vm.runtime.agent = Some(crate::agent::AgentContext::main(can_block));
     let value = vm.run()?;
     vm.drain_promise_jobs()?;
@@ -74,7 +74,7 @@ pub(super) fn eval_bytecode_in_agent_context(
     Ok(value)
 }
 
-impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
+impl Vm<'_, '_> {
     pub(super) fn import_call(
         &mut self,
         dst: u16,

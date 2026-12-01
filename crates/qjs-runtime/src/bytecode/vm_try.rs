@@ -45,7 +45,7 @@ pub(super) struct FinallyFrame {
     pub(super) completion: Option<PendingAbrupt>,
 }
 
-impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
+impl Vm<'_, '_> {
     pub(super) fn enter_try(
         &mut self,
         base_reg: u16,
@@ -56,7 +56,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         cleanup_slots: Vec<usize>,
     ) {
         debug_assert!(end != usize::MAX, "unpatched protected region");
-        let start = self.ip;
+        let start = self.ip();
         let cold = self.cold_mut();
         let with_depth = cold.with_stack.len();
         let class_depth = cold.class_regions.len();
@@ -125,7 +125,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                 )?;
                 self.write_reg(base_reg, value);
                 self.unwind_finalizers(catch);
-                self.ip = catch;
+                self.set_ip(catch);
                 return Ok(());
             }
         }
@@ -139,7 +139,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             if let Some(finally) = frame.finally {
                 self.stage_abrupt(PendingAbrupt::Throw(value));
                 self.unwind_finalizers(finally);
-                self.ip = finally;
+                self.set_ip(finally);
             } else {
                 self.throw_value(value)?;
             }
@@ -155,6 +155,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
 
     pub(super) fn return_value(&mut self, value: Value) -> Result<Option<Value>, RuntimeError> {
         while let Some(frame) = self
+            .top_header_mut()
             .cold
             .as_deref_mut()
             .and_then(|cold| cold.try_stack.pop())
@@ -167,7 +168,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             if let Some(finally) = frame.finally {
                 self.stage_abrupt(PendingAbrupt::Return(value));
                 self.unwind_finalizers(finally);
-                self.ip = finally;
+                self.set_ip(finally);
                 return Ok(None);
             }
         }
@@ -181,8 +182,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
     pub(super) fn abrupt_jump(&mut self, target: usize) -> Result<(), RuntimeError> {
         loop {
             let exits = self
-                .cold
-                .as_deref()
+                .cold()
                 .and_then(|cold| cold.try_stack.last())
                 .is_some_and(|frame| !frame.region.contains(target));
             if !exits {
@@ -197,19 +197,19 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             if let Some(finally) = frame.finally {
                 self.stage_abrupt(PendingAbrupt::Jump(target));
                 self.unwind_finalizers(finally);
-                self.ip = finally;
+                self.set_ip(finally);
                 return Ok(());
             }
         }
         self.unwind_finalizers(target);
-        self.ip = target;
+        self.set_ip(target);
         Ok(())
     }
 
     /// Drops the finalizers whose region does not contain `target`: their
     /// saved completions are superseded by the abrupt completion routed there.
     fn unwind_finalizers(&mut self, target: usize) {
-        if let Some(cold) = self.cold.as_deref_mut() {
+        if let Some(cold) = self.top_header_mut().cold.as_deref_mut() {
             while cold
                 .finally_stack
                 .last()
@@ -223,7 +223,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
     /// Drops every running finalizer's saved completion: the abrupt
     /// completion leaves the frame.
     pub(super) fn discard_finalizers(&mut self) {
-        if let Some(cold) = self.cold.as_deref_mut() {
+        if let Some(cold) = self.top_header_mut().cold.as_deref_mut() {
             cold.finally_stack.clear();
         }
     }
@@ -231,7 +231,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
     pub(super) fn begin_finally(&mut self, end: usize) {
         debug_assert!(end != usize::MAX, "unpatched finalizer region");
         let completion = self.cold_mut().pending_abrupt.take();
-        let start = self.ip;
+        let start = self.ip();
         self.cold_mut().finally_stack.push(FinallyFrame {
             region: CodeRegion { start, end },
             completion,

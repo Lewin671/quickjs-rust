@@ -1,6 +1,6 @@
 //! Out-of-line opcode bodies for the register VM dispatch loop.
 
-use super::{FrameExit, FrameProgramView, Vm, VmFrame};
+use super::{FrameExit, FrameProgramView, Vm};
 use crate::Bytecode;
 use crate::bytecode::global_binding_cache::GlobalBindingCache;
 use crate::bytecode::ir::{NamedPropertyCache, PropertyNameId};
@@ -9,7 +9,7 @@ use crate::bytecode::util::typeof_value;
 use crate::{RuntimeError, Value, is_truthy};
 use qjs_ast::{BinaryOp, UnaryOp, UpdateOp};
 
-impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
+impl Vm<'_, '_> {
     #[inline(never)]
     pub(super) fn run_general_op(
         &mut self,
@@ -26,7 +26,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                     program,
                     event,
                     cleanup,
-                    self.current.authoritative_slots,
+                    self.active.authoritative_slots,
                 );
             }
             RegOp::LoadConst => {
@@ -224,12 +224,13 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
 
     #[inline(never)]
     pub(super) fn op_load_local(&mut self, dst: u16, slot: usize) -> Result<(), RuntimeError> {
-        let result = if self.direct_eval_with_stack && self.bytecode.local_is_from_env(slot) {
-            let name = self.bytecode.locals[slot].name.clone();
-            self.load_ident_with(&name, Some(slot), self.bytecode.is_strict())
-        } else {
-            self.load_local(slot)
-        };
+        let result =
+            if self.direct_eval_with_stack() && self.current_bytecode().local_is_from_env(slot) {
+                let name = self.current_bytecode().locals[slot].name.clone();
+                self.load_ident_with(&name, Some(slot), self.current_bytecode().is_strict())
+            } else {
+                self.load_local(slot)
+            };
         if let Some(value) = self.handle_runtime_result(result)? {
             self.populate_local_global_load_cache(slot);
             self.write_reg(dst, value);
@@ -250,12 +251,18 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
     #[inline(never)]
     pub(super) fn op_assign_local(&mut self, slot: usize, src: u16) -> Result<(), RuntimeError> {
         let value = self.take_reg(src);
-        let result = if self.direct_eval_with_stack && self.bytecode.local_is_from_env(slot) {
-            let name = self.bytecode.locals[slot].name.clone();
-            self.store_ident_with(&name, Some(slot), self.bytecode.is_strict(), value)
-        } else {
-            self.assign_local(slot, value)
-        };
+        let result =
+            if self.direct_eval_with_stack() && self.current_bytecode().local_is_from_env(slot) {
+                let name = self.current_bytecode().locals[slot].name.clone();
+                self.store_ident_with(
+                    &name,
+                    Some(slot),
+                    self.current_bytecode().is_strict(),
+                    value,
+                )
+            } else {
+                self.assign_local(slot, value)
+            };
         if self.handle_runtime_result(result)?.is_some() {
             self.populate_local_global_store_cache(slot);
         }
@@ -277,9 +284,14 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             });
         };
         let result = if assign {
-            if self.direct_eval_with_stack && self.bytecode.local_is_from_env(slot) {
-                let name = self.bytecode.locals[slot].name.clone();
-                self.store_ident_with(&name, Some(slot), self.bytecode.is_strict(), value)
+            if self.direct_eval_with_stack() && self.current_bytecode().local_is_from_env(slot) {
+                let name = self.current_bytecode().locals[slot].name.clone();
+                self.store_ident_with(
+                    &name,
+                    Some(slot),
+                    self.current_bytecode().is_strict(),
+                    value,
+                )
             } else {
                 self.assign_local(slot, value)
             }
@@ -294,36 +306,44 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
 
     #[inline(always)]
     fn can_populate_global_cache(&self) -> bool {
-        !self.direct_eval_with_stack
+        !self.direct_eval_with_stack()
             && !self.has_binding_scope()
-            && self.active_reference_count == 0
-            && self.env.scope_cursor().is_none()
-            && !self.env.has_module_imports()
+            && self.active.active_reference_count == 0
+            && self.scope_cursor().is_none()
+            && !self.has_module_imports()
     }
 
     #[inline]
     fn populate_local_global_load_cache(&self, slot: usize) {
-        if self.env.has_global_binding_root()
+        if self.has_global_binding_root()
             && self.can_populate_global_cache()
-            && let Some(Some(cache)) = self.bytecode.reg_code.local_global_caches.get(slot)
+            && let Some(Some(cache)) = self
+                .current_bytecode()
+                .reg_code
+                .local_global_caches
+                .get(slot)
         {
-            cache.populate_load(self.realm(), &self.bytecode.locals[slot].name);
+            cache.populate_load(self.realm(), &self.current_bytecode().locals[slot].name);
         }
     }
 
     #[inline]
     fn populate_local_global_store_cache(&self, slot: usize) {
-        if self.env.has_global_binding_root()
+        if self.has_global_binding_root()
             && self.can_populate_global_cache()
-            && let Some(Some(cache)) = self.bytecode.reg_code.local_global_caches.get(slot)
+            && let Some(Some(cache)) = self
+                .current_bytecode()
+                .reg_code
+                .local_global_caches
+                .get(slot)
         {
-            cache.populate_store(self.realm(), &self.bytecode.locals[slot].name);
+            cache.populate_store(self.realm(), &self.current_bytecode().locals[slot].name);
         }
     }
 
     #[inline(never)]
     pub(super) fn op_load_this(&mut self, dst: u16) -> Result<(), RuntimeError> {
-        let result = self.env.this_value();
+        let result = self.this_value();
         if let Some(value) = self.handle_runtime_result(result)? {
             self.write_reg(dst, value);
         }
@@ -335,14 +355,14 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         name: &str,
         cache: &GlobalBindingCache,
     ) -> Result<Option<Value>, RuntimeError> {
-        let result = if self.direct_eval_with_stack {
-            self.load_ident_with(name, None, self.bytecode.is_strict())
+        let result = if self.direct_eval_with_stack() {
+            self.load_ident_with(name, None, self.current_bytecode().is_strict())
         } else {
             self.load_global(name)
         };
         if let Some(value) = self.handle_runtime_result(result)? {
             if self.can_populate_global_cache()
-                && (self.env.has_global_binding_root() || !cache.has_global_hoist_slot)
+                && (self.has_global_binding_root() || !cache.has_global_hoist_slot)
             {
                 cache.populate_load(self.realm(), name);
             }
@@ -414,7 +434,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
 
     #[allow(clippy::too_many_arguments)]
     #[inline(never)]
-    pub(super) fn op_call_global(
+    pub(in crate::bytecode) fn op_call_global(
         &mut self,
         scratch_base: u16,
         name: &str,
@@ -469,7 +489,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         cache: &GlobalBindingCache,
     ) -> Result<(), RuntimeError> {
         let value = self.take_reg(src);
-        let result = if self.direct_eval_with_stack {
+        let result = if self.direct_eval_with_stack() {
             self.store_ident_with(name, None, true, value)
         } else {
             self.store_global_strict(name, value)
@@ -489,7 +509,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         cache: &GlobalBindingCache,
     ) -> Result<(), RuntimeError> {
         let value = self.take_reg(src);
-        let result = if self.direct_eval_with_stack {
+        let result = if self.direct_eval_with_stack() {
             self.store_ident_with(name, None, false, value)
         } else {
             self.store_global_sloppy_at_slot(slot, name, value)
@@ -531,7 +551,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
     ) -> Result<(), RuntimeError> {
         let is_strict = kind == 0;
         let result = (|| {
-            let value = if self.direct_eval_with_stack {
+            let value = if self.direct_eval_with_stack() {
                 self.load_ident_with(name, None, is_strict)?
             } else {
                 self.load_global(name)?
@@ -540,14 +560,14 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             let updated = self.eval_update_value(op, numeric)?;
             match kind {
                 0 => {
-                    if self.direct_eval_with_stack {
+                    if self.direct_eval_with_stack() {
                         self.store_ident_with(name, None, true, updated)
                     } else {
                         self.store_global_strict(name, updated)
                     }
                 }
                 1 => {
-                    if self.direct_eval_with_stack {
+                    if self.direct_eval_with_stack() {
                         self.store_ident_with(name, None, false, updated)
                     } else {
                         self.store_global_sloppy_at_slot(slot, name, updated)
@@ -576,7 +596,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         site: &NamedGetSite,
     ) -> Result<(), RuntimeError> {
         let result = code
-            .linked_property_name(self.current.realm().atoms(), site.name)
+            .linked_property_name(self.realm().atoms(), site.name)
             .and_then(|atom| {
                 debug_assert_eq!(atom.js_string(), &site.js_key);
                 self.get_named_prop(dst, obj_reg, &atom, &site.cache)
@@ -592,7 +612,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         dst: u16,
         site: &NamedGetSite,
     ) -> Result<(), RuntimeError> {
-        let this_res = self.env.this_value();
+        let this_res = self.this_value();
         let Some(object) = self.handle_runtime_result(this_res)? else {
             return Ok(());
         };
@@ -605,7 +625,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             return Ok(());
         }
         let result = code
-            .linked_property_name(self.current.realm().atoms(), site.name)
+            .linked_property_name(self.realm().atoms(), site.name)
             .and_then(|atom| {
                 let _ = &site.js_key;
                 self.get_named_prop_of_value(dst, object, &atom, &site.cache)
@@ -621,7 +641,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         dst: u16,
         site: &NamedGetSite,
     ) -> Result<(), RuntimeError> {
-        let this_res = self.env.this_value();
+        let this_res = self.this_value();
         let Some(object) = self.handle_runtime_result(this_res)? else {
             return Ok(());
         };
@@ -636,7 +656,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             return Ok(());
         }
         let result = code
-            .linked_property_name(self.current.realm().atoms(), site.name)
+            .linked_property_name(self.realm().atoms(), site.name)
             .and_then(|atom| self.get_named_prop_of_value(dst + 1, object, &atom, &site.cache));
         self.handle_runtime_result(result)?;
         Ok(())
@@ -653,9 +673,11 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
     ) -> Result<(), RuntimeError> {
         let (object, callee_dst) = if local_slot_reg != crate::bytecode::reg_code::NO_REG {
             let slot = local_slot_reg as usize;
-            let load_res = if self.direct_eval_with_stack && self.bytecode.local_is_from_env(slot) {
-                let name = self.bytecode.locals[slot].name.clone();
-                self.load_ident_with(&name, Some(slot), self.bytecode.is_strict())
+            let load_res = if self.direct_eval_with_stack()
+                && self.current_bytecode().local_is_from_env(slot)
+            {
+                let name = self.current_bytecode().locals[slot].name.clone();
+                self.load_ident_with(&name, Some(slot), self.current_bytecode().is_strict())
             } else {
                 self.load_local(slot)
             };
@@ -680,7 +702,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             return Ok(());
         }
         let result = code
-            .linked_property_name(self.current.realm().atoms(), site.name)
+            .linked_property_name(self.realm().atoms(), site.name)
             .and_then(|atom| self.get_named_prop_of_value(callee_dst, object, &atom, &site.cache));
         self.handle_runtime_result(result)?;
         Ok(())
@@ -701,9 +723,9 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
 
     #[inline]
     fn eval_load_local_op(&mut self, slot: usize) -> Result<Value, RuntimeError> {
-        if self.direct_eval_with_stack && self.bytecode.local_is_from_env(slot) {
-            let name = self.bytecode.locals[slot].name.clone();
-            self.load_ident_with(&name, Some(slot), self.bytecode.is_strict())
+        if self.direct_eval_with_stack() && self.current_bytecode().local_is_from_env(slot) {
+            let name = self.current_bytecode().locals[slot].name.clone();
+            self.load_ident_with(&name, Some(slot), self.current_bytecode().is_strict())
         } else {
             self.load_local(slot)
         }
@@ -711,9 +733,14 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
 
     #[inline]
     fn eval_assign_local_op(&mut self, slot: usize, value: Value) -> Result<(), RuntimeError> {
-        if self.direct_eval_with_stack && self.bytecode.local_is_from_env(slot) {
-            let name = self.bytecode.locals[slot].name.clone();
-            self.store_ident_with(&name, Some(slot), self.bytecode.is_strict(), value)
+        if self.direct_eval_with_stack() && self.current_bytecode().local_is_from_env(slot) {
+            let name = self.current_bytecode().locals[slot].name.clone();
+            self.store_ident_with(
+                &name,
+                Some(slot),
+                self.current_bytecode().is_strict(),
+                value,
+            )
         } else {
             self.assign_local(slot, value)
         }
@@ -730,20 +757,19 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         let obj_is_local = (flags & 0x01) != 0;
         let key_is_local = (flags & 0x02) != 0;
         let assign_dst = (flags & 0x80) != 0;
-        let obj_fast_local =
-            obj_is_local && obj_reg < 128 && (self.fast_read_locals & (1_u128 << obj_reg)) != 0;
-        let key_fast_local =
-            key_is_local && key_reg < 128 && (self.fast_read_locals & (1_u128 << key_reg)) != 0;
+        let obj_fast_local = obj_is_local
+            && obj_reg < 128
+            && (self.active.fast_read_locals & (1_u128 << obj_reg)) != 0;
+        let key_fast_local = key_is_local
+            && key_reg < 128
+            && (self.active.fast_read_locals & (1_u128 << key_reg)) != 0;
         let temp_key = (!key_is_local).then(|| self.take_reg(key_reg));
         let temp_obj = (!obj_is_local).then(|| self.take_reg(obj_reg));
         if (!obj_is_local || obj_fast_local) && (!key_is_local || key_fast_local) {
             let direct = {
-                let obj_ref = temp_obj
-                    .as_ref()
-                    .unwrap_or_else(|| &self.regs[obj_reg as usize]);
-                let key_ref = temp_key
-                    .as_ref()
-                    .unwrap_or_else(|| &self.regs[key_reg as usize]);
+                let regs = self.regs();
+                let obj_ref = temp_obj.as_ref().unwrap_or_else(|| &regs[obj_reg as usize]);
+                let key_ref = temp_key.as_ref().unwrap_or_else(|| &regs[key_reg as usize]);
                 match (obj_ref, key_ref) {
                     (Value::Object(receiver), Value::String(name))
                         if !crate::symbol::is_symbol_primitive(receiver)
@@ -766,11 +792,8 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             };
             if let Some(value) = direct {
                 if assign_dst {
-                    if dst < 128 && (self.fast_assign_locals & (1_u128 << dst)) != 0 {
-                        crate::bytecode::frame_bank::store_slot(
-                            &mut self.regs[dst as usize],
-                            value,
-                        );
+                    if dst < 128 && (self.active.fast_assign_locals & (1_u128 << dst)) != 0 {
+                        self.write_reg(dst, value);
                         crate::diagnostics::count!(authoritative_assign_local_hits);
                     } else {
                         let res = self.eval_assign_local_op(dst as usize, value);
@@ -788,7 +811,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             let object = match temp_obj {
                 Some(v) => v,
                 None if obj_fast_local => {
-                    crate::bytecode::vm_bindings::clone_local_value(&self.regs[obj_reg as usize])
+                    crate::bytecode::vm_bindings::clone_local_value(self.peek_reg(obj_reg))
                 }
                 None => {
                     let v = self.eval_load_local_op(obj_reg as usize)?;
@@ -799,7 +822,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             let key_value = match temp_key {
                 Some(v) => v,
                 None if key_fast_local => {
-                    crate::bytecode::vm_bindings::clone_local_value(&self.regs[key_reg as usize])
+                    crate::bytecode::vm_bindings::clone_local_value(self.peek_reg(key_reg))
                 }
                 None => {
                     let v = self.eval_load_local_op(key_reg as usize)?;
@@ -809,8 +832,8 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             };
             let value = self.get_prop_values(object, key_value)?;
             if assign_dst {
-                if dst < 128 && (self.fast_assign_locals & (1_u128 << dst)) != 0 {
-                    crate::bytecode::frame_bank::store_slot(&mut self.regs[dst as usize], value);
+                if dst < 128 && (self.active.fast_assign_locals & (1_u128 << dst)) != 0 {
+                    self.write_reg(dst, value);
                     crate::diagnostics::count!(authoritative_assign_local_hits);
                 } else {
                     self.eval_assign_local_op(dst as usize, value)?;
@@ -902,7 +925,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         let temp_obj = (!obj_is_local && !obj_is_this).then(|| self.take_reg(obj_reg));
         let result = (|| {
             let object = if obj_is_this {
-                self.env.this_value()?
+                self.this_value()?
             } else if obj_is_local {
                 self.eval_load_local_op(obj_reg as usize)?
             } else {
@@ -912,7 +935,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                 Some(v) => v,
                 None => self.eval_load_local_op(val_reg as usize)?,
             };
-            let atom = code.linked_property_name(self.current.realm().atoms(), name)?;
+            let atom = code.linked_property_name(self.realm().atoms(), name)?;
             self.set_named_prop(object, value, key_str, &atom, cache, is_strict)
         })();
         if let Some(written) = self.handle_runtime_result(result)?
@@ -1020,9 +1043,15 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             )?;
             if assign_dst {
                 let slot = dst as usize;
-                if self.direct_eval_with_stack && self.bytecode.local_is_from_env(slot) {
-                    let name = self.bytecode.locals[slot].name.clone();
-                    self.store_ident_with(&name, Some(slot), self.bytecode.is_strict(), value)?;
+                if self.direct_eval_with_stack() && self.current_bytecode().local_is_from_env(slot)
+                {
+                    let name = self.current_bytecode().locals[slot].name.clone();
+                    self.store_ident_with(
+                        &name,
+                        Some(slot),
+                        self.current_bytecode().is_strict(),
+                        value,
+                    )?;
                 } else {
                     self.assign_local(slot, value)?;
                 }
@@ -1048,17 +1077,20 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         assign_dst: bool,
     ) -> Result<(), RuntimeError> {
         let result = (|| {
-            let left = if self.direct_eval_with_stack && self.bytecode.local_is_from_env(lhs_slot) {
-                let name = self.bytecode.locals[lhs_slot].name.clone();
-                self.load_ident_with(&name, Some(lhs_slot), self.bytecode.is_strict())?
+            let left = if self.direct_eval_with_stack()
+                && self.current_bytecode().local_is_from_env(lhs_slot)
+            {
+                let name = self.current_bytecode().locals[lhs_slot].name.clone();
+                self.load_ident_with(&name, Some(lhs_slot), self.current_bytecode().is_strict())?
             } else {
                 self.load_local(lhs_slot)?
             };
             self.populate_local_global_load_cache(lhs_slot);
-            let right = if self.direct_eval_with_stack && self.bytecode.local_is_from_env(rhs_slot)
+            let right = if self.direct_eval_with_stack()
+                && self.current_bytecode().local_is_from_env(rhs_slot)
             {
-                let name = self.bytecode.locals[rhs_slot].name.clone();
-                self.load_ident_with(&name, Some(rhs_slot), self.bytecode.is_strict())?
+                let name = self.current_bytecode().locals[rhs_slot].name.clone();
+                self.load_ident_with(&name, Some(rhs_slot), self.current_bytecode().is_strict())?
             } else {
                 self.load_local(rhs_slot)?
             };
@@ -1071,9 +1103,15 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             )?;
             if assign_dst {
                 let slot = dst as usize;
-                if self.direct_eval_with_stack && self.bytecode.local_is_from_env(slot) {
-                    let name = self.bytecode.locals[slot].name.clone();
-                    self.store_ident_with(&name, Some(slot), self.bytecode.is_strict(), value)?;
+                if self.direct_eval_with_stack() && self.current_bytecode().local_is_from_env(slot)
+                {
+                    let name = self.current_bytecode().locals[slot].name.clone();
+                    self.store_ident_with(
+                        &name,
+                        Some(slot),
+                        self.current_bytecode().is_strict(),
+                        value,
+                    )?;
                 } else {
                     self.assign_local(slot, value)?;
                 }
@@ -1100,9 +1138,11 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         assign_dst: bool,
     ) -> Result<(), RuntimeError> {
         let result = (|| {
-            let left = if self.direct_eval_with_stack && self.bytecode.local_is_from_env(lhs_slot) {
-                let name = self.bytecode.locals[lhs_slot].name.clone();
-                self.load_ident_with(&name, Some(lhs_slot), self.bytecode.is_strict())?
+            let left = if self.direct_eval_with_stack()
+                && self.current_bytecode().local_is_from_env(lhs_slot)
+            {
+                let name = self.current_bytecode().locals[lhs_slot].name.clone();
+                self.load_ident_with(&name, Some(lhs_slot), self.current_bytecode().is_strict())?
             } else {
                 self.load_local(lhs_slot)?
             };
@@ -1121,9 +1161,15 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             )?;
             if assign_dst {
                 let slot = dst as usize;
-                if self.direct_eval_with_stack && self.bytecode.local_is_from_env(slot) {
-                    let name = self.bytecode.locals[slot].name.clone();
-                    self.store_ident_with(&name, Some(slot), self.bytecode.is_strict(), value)?;
+                if self.direct_eval_with_stack() && self.current_bytecode().local_is_from_env(slot)
+                {
+                    let name = self.current_bytecode().locals[slot].name.clone();
+                    self.store_ident_with(
+                        &name,
+                        Some(slot),
+                        self.current_bytecode().is_strict(),
+                        value,
+                    )?;
                 } else {
                     self.assign_local(slot, value)?;
                 }
@@ -1157,11 +1203,11 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         let cond = is_truthy(&value);
         self.write_reg(dst, value);
         if !cond {
-            if target < self.ip {
+            if target < self.ip() {
                 crate::diagnostics::count!(loop_backedges);
                 self.runtime.stack_policy.poll_interrupt()?;
             }
-            self.ip = target;
+            self.set_ip(target);
         }
         Ok(())
     }
@@ -1172,24 +1218,31 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         slot: usize,
         op: UpdateOp,
     ) -> Result<(), RuntimeError> {
-        if self.current.active_reference_count == 0
+        if self.active.active_reference_count == 0
             && slot < 128
             && self.try_update_captured_number(slot, op)
         {
             return Ok(());
         }
         let result = (|| {
-            let value = if self.direct_eval_with_stack && self.bytecode.local_is_from_env(slot) {
-                let name = self.bytecode.locals[slot].name.clone();
-                self.load_ident_with(&name, Some(slot), self.bytecode.is_strict())?
+            let value = if self.direct_eval_with_stack()
+                && self.current_bytecode().local_is_from_env(slot)
+            {
+                let name = self.current_bytecode().locals[slot].name.clone();
+                self.load_ident_with(&name, Some(slot), self.current_bytecode().is_strict())?
             } else {
                 self.load_local(slot)?
             };
             let numeric = self.eval_to_numeric_value(value)?;
             let updated = self.eval_update_value(op, numeric)?;
-            if self.direct_eval_with_stack && self.bytecode.local_is_from_env(slot) {
-                let name = self.bytecode.locals[slot].name.clone();
-                self.store_ident_with(&name, Some(slot), self.bytecode.is_strict(), updated)
+            if self.direct_eval_with_stack() && self.current_bytecode().local_is_from_env(slot) {
+                let name = self.current_bytecode().locals[slot].name.clone();
+                self.store_ident_with(
+                    &name,
+                    Some(slot),
+                    self.current_bytecode().is_strict(),
+                    updated,
+                )
             } else {
                 self.assign_local(slot, updated)
             }
@@ -1210,17 +1263,20 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         target: usize,
     ) -> Result<(), RuntimeError> {
         let result = (|| {
-            let left = if self.direct_eval_with_stack && self.bytecode.local_is_from_env(lhs_slot) {
-                let name = self.bytecode.locals[lhs_slot].name.clone();
-                self.load_ident_with(&name, Some(lhs_slot), self.bytecode.is_strict())?
+            let left = if self.direct_eval_with_stack()
+                && self.current_bytecode().local_is_from_env(lhs_slot)
+            {
+                let name = self.current_bytecode().locals[lhs_slot].name.clone();
+                self.load_ident_with(&name, Some(lhs_slot), self.current_bytecode().is_strict())?
             } else {
                 self.load_local(lhs_slot)?
             };
             self.populate_local_global_load_cache(lhs_slot);
-            let right = if self.direct_eval_with_stack && self.bytecode.local_is_from_env(rhs_slot)
+            let right = if self.direct_eval_with_stack()
+                && self.current_bytecode().local_is_from_env(rhs_slot)
             {
-                let name = self.bytecode.locals[rhs_slot].name.clone();
-                self.load_ident_with(&name, Some(rhs_slot), self.bytecode.is_strict())?
+                let name = self.current_bytecode().locals[rhs_slot].name.clone();
+                self.load_ident_with(&name, Some(rhs_slot), self.current_bytecode().is_strict())?
             } else {
                 self.load_local(rhs_slot)?
             };
@@ -1232,11 +1288,11 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         };
         if !is_truthy(&value) {
             self.write_reg(dst, value);
-            if target < self.ip {
+            if target < self.ip() {
                 crate::diagnostics::count!(loop_backedges);
                 self.runtime.stack_policy.poll_interrupt()?;
             }
-            self.ip = target;
+            self.set_ip(target);
         }
         Ok(())
     }
@@ -1252,9 +1308,11 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         target: usize,
     ) -> Result<(), RuntimeError> {
         let result = (|| {
-            let left = if self.direct_eval_with_stack && self.bytecode.local_is_from_env(lhs_slot) {
-                let name = self.bytecode.locals[lhs_slot].name.clone();
-                self.load_ident_with(&name, Some(lhs_slot), self.bytecode.is_strict())?
+            let left = if self.direct_eval_with_stack()
+                && self.current_bytecode().local_is_from_env(lhs_slot)
+            {
+                let name = self.current_bytecode().locals[lhs_slot].name.clone();
+                self.load_ident_with(&name, Some(lhs_slot), self.current_bytecode().is_strict())?
             } else {
                 self.load_local(lhs_slot)?
             };
@@ -1272,11 +1330,11 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         };
         if !is_truthy(&value) {
             self.write_reg(dst, value);
-            if target < self.ip {
+            if target < self.ip() {
                 crate::diagnostics::count!(loop_backedges);
                 self.runtime.stack_policy.poll_interrupt()?;
             }
-            self.ip = target;
+            self.set_ip(target);
         }
         Ok(())
     }
@@ -1359,11 +1417,11 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         };
         if !is_truthy(&value) {
             self.write_reg(dst, value);
-            if target < self.ip {
+            if target < self.ip() {
                 crate::diagnostics::count!(loop_backedges);
                 self.runtime.stack_policy.poll_interrupt()?;
             }
-            self.ip = target;
+            self.set_ip(target);
         }
         Ok(())
     }

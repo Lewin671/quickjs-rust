@@ -22,7 +22,7 @@ pub(super) enum DelegateStep {
     Continue,
 }
 
-impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
+impl Vm<'_, '_> {
     pub(super) fn get_iterator(&mut self, dst: u16, src: u16) -> Result<(), RuntimeError> {
         let value = self.take_reg(src);
         let mut env = self.context();
@@ -138,7 +138,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         let next = self.take_reg(next_reg);
         let iterator = self.take_reg(iter_reg);
         if matches!(self.load_local(done_slot)?, Value::Boolean(true)) {
-            let array = ArrayRef::new(self.env.realm(), Vec::new());
+            let array = ArrayRef::new(self.realm(), Vec::new());
             self.write_reg(dst, Value::Array(array));
             return Ok(());
         }
@@ -146,7 +146,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         let mut env = self.context();
         let result = iterator_rest_values(&iterator, &next, &mut env);
         if let Some(values) = self.handle_runtime_result(result)? {
-            let array = ArrayRef::new(self.env.realm(), values);
+            let array = ArrayRef::new(self.realm(), values);
             self.write_reg(dst, Value::Array(array));
         }
         Ok(())
@@ -188,7 +188,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             return Ok(());
         };
         let prototype = self.cached_object_prototype();
-        let rest = ObjectRef::with_prototype(HashMap::new(), prototype, self.env.realm().atoms());
+        let rest = ObjectRef::with_prototype(HashMap::new(), prototype, self.realm().atoms());
         for (key, value) in entries {
             match key {
                 PropertyKey::String(key) => rest.set_js_string(&key, value),
@@ -280,7 +280,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         let Some(value) = self.handle_runtime_result(outcome)? else {
             return Ok(DelegateStep::Continue);
         };
-        self.ip -= 1;
+        self.set_ip(self.ip() - 1);
         Ok(DelegateStep::Await(value))
     }
 
@@ -336,7 +336,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         };
         if matches!(method, Value::Undefined | Value::Null) {
             if async_delegate {
-                self.ip -= 1;
+                self.set_ip(self.ip() - 1);
                 return Ok(DelegateStep::AwaitReturnValue(value));
             }
             return self.complete_delegate_return(value);
@@ -346,7 +346,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             let Some(value) = self.handle_runtime_result(outcome)? else {
                 return Ok(DelegateStep::Continue);
             };
-            self.ip -= 1;
+            self.set_ip(self.ip() - 1);
             return Ok(DelegateStep::AwaitReturn(value));
         }
         match self.classify_inner(outcome, false)? {
@@ -424,7 +424,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
     }
 
     fn suspend_delegate(&mut self, result: Value) -> DelegateStep {
-        self.ip -= 1;
+        self.set_ip(self.ip() - 1);
         DelegateStep::Suspend(result)
     }
 

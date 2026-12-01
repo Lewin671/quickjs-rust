@@ -1,6 +1,6 @@
 //! Cold and infrequent register opcodes kept out of `Vm::dispatch`.
 
-use super::{FrameExit, Vm, VmFrame};
+use super::{FrameExit, Vm};
 use crate::bytecode::reg_code::{RegCode, RegInst, RegOp, decode_computed_name_kind};
 use crate::bytecode::util::typeof_value;
 use crate::bytecode::vm_iter::DelegateStep;
@@ -11,7 +11,7 @@ use crate::{
 };
 use std::rc::Rc;
 
-impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
+impl Vm<'_, '_> {
     #[cold]
     #[inline(never)]
     pub(super) fn run_rare_op(
@@ -38,21 +38,21 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                             self.read_scope_binding(&reference)?,
                         )));
                     }
-                    if self.env.has_global_binding_root() {
+                    if self.has_global_binding_root() {
                         return Ok(Value::String(typeof_value(
                             self.read_global_binding(name)?.unwrap_or(Value::Undefined),
                         )));
                     }
-                    if self.direct_eval_with_stack {
+                    if self.direct_eval_with_stack() {
                         return self.typeof_ident_with(name, None);
                     }
-                    let value = if let Some(cell) = self.env.realm_binding_cell(name)
+                    let value = if let Some(cell) = self.realm_binding_cell(name)
                         && cell.metadata().kind == crate::binding::BindingKind::Lexical
                     {
                         cell.read()?
-                    } else if let Some(value) = self.env.module_import_value(name) {
-                        value?
-                    } else if let Some(value) = self.env.get(name) {
+                    } else if let Some(cell) = self.module_import_cell(name) {
+                        cell.read()?
+                    } else if let Some(value) = self.env_mut().get(name) {
                         value
                     } else {
                         self.global_this_property_value(name)?
@@ -165,7 +165,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             RegOp::NewFunction => {
                 let tpl = &reg_code.functions[inst.imm as usize];
                 let lexical_call = if tpl.lexical_this && tpl.bytecode.needs_lexical_owner() {
-                    self.env.capture_call_owner()
+                    self.env_mut().capture_call_owner()
                 } else {
                     None
                 };
@@ -350,8 +350,8 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             }
             RegOp::FunctionPrologueEnd => {
                 self.enter_function_body();
-                if self.stop_at_prologue {
-                    self.stop_at_prologue = false;
+                if self.stop_at_prologue() {
+                    self.set_stop_at_prologue(false);
                     return Ok(Some(FrameExit::Completed(Completion::PrologueEnd)));
                 }
             }
@@ -403,13 +403,13 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             }
             RegOp::ImportCall => self.import_call(inst.a, inst.a, inst.b, inst.flags != 0)?,
             RegOp::ImportMeta => {
-                let Some(host) = self.current.env.module_host() else {
+                let Some(host) = self.creation_context_ref().referrer.host().cloned() else {
                     return Err(RuntimeError {
                         thrown: None,
                         message: "SyntaxError: 'import.meta' is only valid in a module".to_owned(),
                     });
                 };
-                let import_meta = host.borrow_mut().import_meta(self.env.realm().atoms());
+                let import_meta = host.borrow_mut().import_meta(self.realm().atoms());
                 self.write_reg(inst.a, Value::Object(import_meta));
             }
             other => {

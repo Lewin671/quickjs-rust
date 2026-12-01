@@ -577,7 +577,6 @@ impl Local {
 pub(super) struct DirectLeafTemplate {
     pub(super) num_registers: u16,
     pub(super) uses_this: bool,
-    pub(super) needs_full_owner: bool,
     pub(super) reads_new_target: bool,
     pub(super) creates_closures: bool,
     pub(super) has_sloppy_global_fallback: bool,
@@ -937,8 +936,6 @@ impl Bytecode {
             !self.binding_plan.references.dynamic && self.binding_plan.references.sites.is_empty();
         let creates_closures = self.creates_closures();
         let reads_new_target = self.reads_new_target();
-        let needs_full_owner =
-            self.cached_uses_lexical_this || creates_closures || reads_new_target;
         let local_init_mask = self.cached_hoisted_mask | all_param_mask;
         let fast_store_locals = base_authoritative_slots & self.cached_mutable_mask;
         let fast_read_locals = base_authoritative_slots & local_init_mask;
@@ -950,7 +947,6 @@ impl Bytecode {
         Some(Box::new(DirectLeafTemplate {
             num_registers: self.reg_code.num_registers,
             uses_this: self.cached_uses_lexical_this,
-            needs_full_owner,
             reads_new_target,
             creates_closures,
             has_sloppy_global_fallback,
