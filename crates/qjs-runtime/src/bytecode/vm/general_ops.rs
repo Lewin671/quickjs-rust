@@ -231,37 +231,24 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             self.load_local(slot)
         };
         if let Some(value) = self.handle_runtime_result(result)? {
+            self.populate_local_global_load_cache(slot);
             self.write_reg(dst, value);
         }
         Ok(())
     }
 
     #[inline(never)]
-    pub(super) fn op_store_local(
-        &mut self,
-        local_global_caches: &[Option<GlobalBindingCache>],
-        slot: usize,
-        src: u16,
-    ) -> Result<(), RuntimeError> {
+    pub(super) fn op_store_local(&mut self, slot: usize, src: u16) -> Result<(), RuntimeError> {
         let value = self.take_reg(src);
         let result = self.store_local(slot, value);
-        if self.handle_runtime_result(result)?.is_some()
-            && self.env.has_global_binding_root()
-            && self.can_populate_global_cache()
-            && let Some(Some(cache)) = local_global_caches.get(slot)
-        {
-            cache.populate_store(self.realm(), &self.bytecode.locals[slot].name);
+        if self.handle_runtime_result(result)?.is_some() {
+            self.populate_local_global_store_cache(slot);
         }
         Ok(())
     }
 
     #[inline(never)]
-    pub(super) fn op_assign_local(
-        &mut self,
-        local_global_caches: &[Option<GlobalBindingCache>],
-        slot: usize,
-        src: u16,
-    ) -> Result<(), RuntimeError> {
+    pub(super) fn op_assign_local(&mut self, slot: usize, src: u16) -> Result<(), RuntimeError> {
         let value = self.take_reg(src);
         let result = if self.direct_eval_with_stack && self.bytecode.local_is_from_env(slot) {
             let name = self.bytecode.locals[slot].name.clone();
@@ -269,12 +256,8 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         } else {
             self.assign_local(slot, value)
         };
-        if self.handle_runtime_result(result)?.is_some()
-            && self.env.has_global_binding_root()
-            && self.can_populate_global_cache()
-            && let Some(Some(cache)) = local_global_caches.get(slot)
-        {
-            cache.populate_store(self.realm(), &self.bytecode.locals[slot].name);
+        if self.handle_runtime_result(result)?.is_some() {
+            self.populate_local_global_store_cache(slot);
         }
         Ok(())
     }
@@ -303,7 +286,9 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         } else {
             self.store_local(slot, value)
         };
-        self.handle_runtime_result(result)?;
+        if self.handle_runtime_result(result)?.is_some() {
+            self.populate_local_global_store_cache(slot);
+        }
         Ok(())
     }
 
@@ -314,6 +299,26 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             && self.active_reference_count == 0
             && self.env.scope_cursor().is_none()
             && !self.env.has_module_imports()
+    }
+
+    #[inline]
+    fn populate_local_global_load_cache(&self, slot: usize) {
+        if self.env.has_global_binding_root()
+            && self.can_populate_global_cache()
+            && let Some(Some(cache)) = self.bytecode.reg_code.local_global_caches.get(slot)
+        {
+            cache.populate_load(self.realm(), &self.bytecode.locals[slot].name);
+        }
+    }
+
+    #[inline]
+    fn populate_local_global_store_cache(&self, slot: usize) {
+        if self.env.has_global_binding_root()
+            && self.can_populate_global_cache()
+            && let Some(Some(cache)) = self.bytecode.reg_code.local_global_caches.get(slot)
+        {
+            cache.populate_store(self.realm(), &self.bytecode.locals[slot].name);
+        }
     }
 
     #[inline(never)]
@@ -725,20 +730,92 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         let obj_is_local = (flags & 0x01) != 0;
         let key_is_local = (flags & 0x02) != 0;
         let assign_dst = (flags & 0x80) != 0;
+        let obj_fast_local =
+            obj_is_local && obj_reg < 128 && (self.fast_read_locals & (1_u128 << obj_reg)) != 0;
+        let key_fast_local =
+            key_is_local && key_reg < 128 && (self.fast_read_locals & (1_u128 << key_reg)) != 0;
         let temp_key = (!key_is_local).then(|| self.take_reg(key_reg));
         let temp_obj = (!obj_is_local).then(|| self.take_reg(obj_reg));
+        if (!obj_is_local || obj_fast_local) && (!key_is_local || key_fast_local) {
+            let direct = {
+                let obj_ref = temp_obj
+                    .as_ref()
+                    .unwrap_or_else(|| &self.regs[obj_reg as usize]);
+                let key_ref = temp_key
+                    .as_ref()
+                    .unwrap_or_else(|| &self.regs[key_reg as usize]);
+                match (obj_ref, key_ref) {
+                    (Value::Object(receiver), Value::String(name))
+                        if !crate::symbol::is_symbol_primitive(receiver)
+                            && !receiver.is_typed_array_exotic()
+                            && !receiver.is_module_namespace_exotic() =>
+                    {
+                        match crate::bytecode::vm_props::ordinary_chain_data_value(receiver, name) {
+                            Ok(crate::bytecode::vm_props::DirectPropertyRead::Data(value)) => {
+                                Some(value)
+                            }
+                            Ok(crate::bytecode::vm_props::DirectPropertyRead::Missing) => {
+                                Some(Value::Undefined)
+                            }
+                            Ok(crate::bytecode::vm_props::DirectPropertyRead::NeedsSlowPath)
+                            | Err(_) => None,
+                        }
+                    }
+                    _ => None,
+                }
+            };
+            if let Some(value) = direct {
+                if assign_dst {
+                    if dst < 128 && (self.fast_assign_locals & (1_u128 << dst)) != 0 {
+                        crate::bytecode::frame_bank::store_slot(
+                            &mut self.regs[dst as usize],
+                            value,
+                        );
+                        crate::diagnostics::count!(authoritative_assign_local_hits);
+                    } else {
+                        let res = self.eval_assign_local_op(dst as usize, value);
+                        if self.handle_runtime_result(res)?.is_some() {
+                            self.populate_local_global_store_cache(dst as usize);
+                        }
+                    }
+                } else {
+                    self.write_reg(dst, value);
+                }
+                return Ok(());
+            }
+        }
         let result = (|| {
             let object = match temp_obj {
                 Some(v) => v,
-                None => self.eval_load_local_op(obj_reg as usize)?,
+                None if obj_fast_local => {
+                    crate::bytecode::vm_bindings::clone_local_value(&self.regs[obj_reg as usize])
+                }
+                None => {
+                    let v = self.eval_load_local_op(obj_reg as usize)?;
+                    self.populate_local_global_load_cache(obj_reg as usize);
+                    v
+                }
             };
             let key_value = match temp_key {
                 Some(v) => v,
-                None => self.eval_load_local_op(key_reg as usize)?,
+                None if key_fast_local => {
+                    crate::bytecode::vm_bindings::clone_local_value(&self.regs[key_reg as usize])
+                }
+                None => {
+                    let v = self.eval_load_local_op(key_reg as usize)?;
+                    self.populate_local_global_load_cache(key_reg as usize);
+                    v
+                }
             };
             let value = self.get_prop_values(object, key_value)?;
             if assign_dst {
-                self.eval_assign_local_op(dst as usize, value)?;
+                if dst < 128 && (self.fast_assign_locals & (1_u128 << dst)) != 0 {
+                    crate::bytecode::frame_bank::store_slot(&mut self.regs[dst as usize], value);
+                    crate::diagnostics::count!(authoritative_assign_local_hits);
+                } else {
+                    self.eval_assign_local_op(dst as usize, value)?;
+                    self.populate_local_global_store_cache(dst as usize);
+                }
             } else {
                 self.write_reg(dst, value);
             }
@@ -907,6 +984,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                 } else {
                     self.assign_local(slot, value)?;
                 }
+                self.populate_local_global_store_cache(slot);
                 Ok(None)
             } else {
                 Ok(Some(value))
@@ -934,6 +1012,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             } else {
                 self.load_local(lhs_slot)?
             };
+            self.populate_local_global_load_cache(lhs_slot);
             let right = if self.direct_eval_with_stack && self.bytecode.local_is_from_env(rhs_slot)
             {
                 let name = self.bytecode.locals[rhs_slot].name.clone();
@@ -941,6 +1020,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             } else {
                 self.load_local(rhs_slot)?
             };
+            self.populate_local_global_load_cache(rhs_slot);
             let value = self.eval_binary_values_with_fused_target(
                 left,
                 op,
@@ -955,6 +1035,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                 } else {
                     self.assign_local(slot, value)?;
                 }
+                self.populate_local_global_store_cache(slot);
                 Ok(None)
             } else {
                 Ok(Some(value))
@@ -983,6 +1064,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             } else {
                 self.load_local(lhs_slot)?
             };
+            self.populate_local_global_load_cache(lhs_slot);
             let Some(right) = constants.get(const_idx).cloned() else {
                 return Err(RuntimeError {
                     thrown: None,
@@ -1003,6 +1085,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                 } else {
                     self.assign_local(slot, value)?;
                 }
+                self.populate_local_global_store_cache(slot);
                 Ok(None)
             } else {
                 Ok(Some(value))
@@ -1044,10 +1127,15 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
     #[inline(never)]
     pub(super) fn op_update_local(
         &mut self,
-        local_global_caches: &[Option<GlobalBindingCache>],
         slot: usize,
         op: UpdateOp,
     ) -> Result<(), RuntimeError> {
+        if self.current.active_reference_count == 0
+            && slot < 128
+            && self.try_update_captured_number(slot, op)
+        {
+            return Ok(());
+        }
         let result = (|| {
             let value = if self.direct_eval_with_stack && self.bytecode.local_is_from_env(slot) {
                 let name = self.bytecode.locals[slot].name.clone();
@@ -1064,12 +1152,8 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                 self.assign_local(slot, updated)
             }
         })();
-        if self.handle_runtime_result(result)?.is_some()
-            && self.env.has_global_binding_root()
-            && self.can_populate_global_cache()
-            && let Some(Some(cache)) = local_global_caches.get(slot)
-        {
-            cache.populate_store(self.realm(), &self.bytecode.locals[slot].name);
+        if self.handle_runtime_result(result)?.is_some() {
+            self.populate_local_global_store_cache(slot);
         }
         Ok(())
     }
@@ -1090,6 +1174,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             } else {
                 self.load_local(lhs_slot)?
             };
+            self.populate_local_global_load_cache(lhs_slot);
             let right = if self.direct_eval_with_stack && self.bytecode.local_is_from_env(rhs_slot)
             {
                 let name = self.bytecode.locals[rhs_slot].name.clone();
@@ -1097,6 +1182,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             } else {
                 self.load_local(rhs_slot)?
             };
+            self.populate_local_global_load_cache(rhs_slot);
             self.eval_binary_values(left, op, right)
         })();
         let Some(value) = self.handle_runtime_result(result)? else {
@@ -1130,6 +1216,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             } else {
                 self.load_local(lhs_slot)?
             };
+            self.populate_local_global_load_cache(lhs_slot);
             let Some(right) = constants.get(const_idx).cloned() else {
                 return Err(RuntimeError {
                     thrown: None,
@@ -1183,6 +1270,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                 let Some(val) = self.handle_runtime_result(res)? else {
                     return Ok(());
                 };
+                self.populate_local_global_load_cache(rhs_idx);
                 val
             }
             _ => {

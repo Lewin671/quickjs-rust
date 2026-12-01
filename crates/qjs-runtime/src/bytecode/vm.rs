@@ -661,16 +661,11 @@ impl<'a, 's, F: VmFrame<'a>> Vm<'a, 's, F> {
                             crate::diagnostics::count!(dispatched_local_binding_ops);
                             crate::diagnostics::count!(dispatched_store_local_ops);
                             let slot = inst.a as usize;
-                            if self.try_private_store(
-                                &reg_code.local_global_caches,
-                                slot,
-                                inst.b,
-                                false,
-                            ) {
+                            if self.try_private_store(slot, inst.b, false) {
                                 continue 'dispatch;
                             }
                             self.current.ip = pc;
-                            self.op_store_local(&reg_code.local_global_caches, slot, inst.b)?;
+                            self.op_store_local(slot, inst.b)?;
                             pc = self.current.ip;
                             break 'out_of_line;
                         }
@@ -678,16 +673,11 @@ impl<'a, 's, F: VmFrame<'a>> Vm<'a, 's, F> {
                             crate::diagnostics::count!(dispatched_local_binding_ops);
                             crate::diagnostics::count!(dispatched_assign_local_ops);
                             let slot = inst.a as usize;
-                            if self.try_private_store(
-                                &reg_code.local_global_caches,
-                                slot,
-                                inst.b,
-                                true,
-                            ) {
+                            if self.try_private_store(slot, inst.b, true) {
                                 continue 'dispatch;
                             }
                             self.current.ip = pc;
-                            self.op_assign_local(&reg_code.local_global_caches, slot, inst.b)?;
+                            self.op_assign_local(slot, inst.b)?;
                             pc = self.current.ip;
                             break 'out_of_line;
                         }
@@ -1184,16 +1174,12 @@ impl<'a, 's, F: VmFrame<'a>> Vm<'a, 's, F> {
                             let slot = inst.a as usize;
                             let op = decode_update_op(inst.flags);
                             if self.current.active_reference_count == 0
-                                && self.try_update_local_number(
-                                    &reg_code.local_global_caches,
-                                    slot,
-                                    op,
-                                )
+                                && self.try_update_local_number(slot, op)
                             {
                                 continue 'dispatch;
                             }
                             self.current.ip = pc;
-                            self.op_update_local(&reg_code.local_global_caches, slot, op)?;
+                            self.op_update_local(slot, op)?;
                             pc = self.current.ip;
                             break 'out_of_line;
                         }
