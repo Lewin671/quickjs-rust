@@ -404,15 +404,22 @@ pub(crate) fn to_uint32_with_env(
     to_number_with_env(value, env).map(to_uint32_number)
 }
 
+#[inline(always)]
 pub(crate) fn to_int32_number(number: f64) -> i32 {
-    let int = to_uint32_number(number);
-    if int >= 0x8000_0000 {
-        (i64::from(int) - 0x1_0000_0000) as i32
-    } else {
-        int as i32
+    const TWO_32: f64 = 4_294_967_296.0;
+    if (-TWO_32..TWO_32).contains(&number) {
+        return number as i64 as i32;
     }
+    to_int32_number_slow(number)
 }
 
+#[cold]
+#[inline(never)]
+fn to_int32_number_slow(number: f64) -> i32 {
+    to_uint32_number_slow(number) as i32
+}
+
+#[inline(always)]
 pub(crate) fn to_uint32_number(number: f64) -> u32 {
     const TWO_32: f64 = 4_294_967_296.0;
     if (-TWO_32..TWO_32).contains(&number) {
@@ -421,9 +428,16 @@ pub(crate) fn to_uint32_number(number: f64) -> u32 {
         // bits, exactly matching the modulo step in ToUint32.
         return number as i64 as u32;
     }
+    to_uint32_number_slow(number)
+}
+
+#[cold]
+#[inline(never)]
+fn to_uint32_number_slow(number: f64) -> u32 {
     if !number.is_finite() || number == 0.0 {
         return 0;
     }
+    const TWO_32: f64 = 4_294_967_296.0;
     number.trunc().rem_euclid(TWO_32) as u32
 }
 

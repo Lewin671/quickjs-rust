@@ -285,3 +285,68 @@ fn update_global_discarded_sets_and_binary_assign_local_preserve_all_edge_semant
         ))
     );
 }
+
+#[test]
+fn fused_calls_construct_captured_updates_and_global_ops_preserve_semantics() {
+    let script = qjs_parser::parse_script(
+        "gA = 0; gB = 3; while (gA < 10) { gA = gA + gB; }\
+         function outer(n) {\
+             let cap = 0;\
+             const step = (d) => { cap++; cap = cap + d; return cap < n; };\
+             function Pair(x, y) { this.x = x; this.y = y; }\
+             let acc = 0;\
+             for (let i = 0; i < 4; i++) {\
+                 step(i);\
+                 let p = new Pair(i, cap);\
+                 acc += p.x + p.y;\
+             }\
+             return acc + ':' + cap;\
+         }",
+    )
+    .expect("script should parse");
+    let top = crate::bytecode::compiler::compile_script(&script).expect("script should compile");
+    assert!(
+        top.reg_code
+            .insts
+            .iter()
+            .any(|i| i.op == RegOp::CompareGlobalConstJumpFalse)
+    );
+    assert!(
+        top.reg_code
+            .insts
+            .iter()
+            .any(|i| i.op == RegOp::BinaryGlobal)
+    );
+    let outer = &top.reg_code.functions[0].bytecode.reg_code.insts;
+    assert!(outer.iter().any(|i| i.op == RegOp::CallLocal));
+
+    let rt = crate::Runtime::new();
+    let realm = rt.main_realm();
+    assert_eq!(
+        realm.eval(
+            "var gA = 0; var gB = 3;\
+             while (gA < 10) { gA = gA + gB; }\
+             function add2(a, b) { return a + b; }\
+             function outer(n) {\
+                 let cap = 0;\
+                 const step = (d) => { cap++; cap = cap + d; return cap < n; };\
+                 function Pair(x, y) { this.x = x; this.y = y; }\
+                 class Box { constructor(v) { this.v = v; } }\
+                 let acc = 0;\
+                 for (let i = 0; i < 4; i++) {\
+                     step(i);\
+                     let p = new Pair(i, cap);\
+                     let b = new Box(add2(p.x, p.y));\
+                     acc += b.v;\
+                 }\
+                 const constCap = 5;\
+                 let constThrew = false;\
+                 const badWrite = () => { constCap = constCap + 1; };\
+                 try { badWrite(); } catch (e) { constThrew = e instanceof TypeError; }\
+                 return [gA, acc, cap, constThrew].join(':');\
+             }\
+             outer(100);"
+        ),
+        Ok(Value::String("12:26:10:true".into()))
+    );
+}

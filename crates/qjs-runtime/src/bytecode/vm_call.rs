@@ -47,17 +47,29 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         })
     }
 
-    pub(super) fn call(
+    #[inline(always)]
+    fn write_call_dst(&mut self, dst: u16, value: Value) {
+        if dst != super::reg_code::NO_REG {
+            self.write_reg(dst, value);
+        }
+    }
+
+    pub(super) fn call_with_discard(
         &mut self,
         dst: u16,
         base: u16,
         argc: usize,
+        discard: bool,
     ) -> Result<Option<FrameExit>, RuntimeError> {
-        if let Some(exit) = self.try_fast_direct_leaf_call(dst, None, base, base + 1, argc)? {
+        let effective_dst = if discard {
+            super::reg_code::NO_REG
+        } else {
+            dst
+        };
+        if let Some(exit) =
+            self.try_fast_direct_leaf_call(effective_dst, None, base, base + 1, argc)?
+        {
             return Ok(exit);
-        }
-        if self.try_fast_native_slice_call(dst, None, base, base + 1, argc) {
-            return Ok(None);
         }
         let callee = self.take_reg(base);
         if argc <= 8 {
@@ -65,10 +77,10 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             for (i, slot) in buf.iter_mut().take(argc).enumerate() {
                 *slot = self.take_reg(base + 1 + i as u16);
             }
-            self.dispatch_call_slice(dst, callee, Value::Undefined, &buf[..argc])
+            self.dispatch_call_slice(effective_dst, callee, Value::Undefined, &buf[..argc])
         } else {
             let args = self.take_arg_vec(base + 1, argc);
-            self.dispatch_call_slice(dst, callee, Value::Undefined, &args)
+            self.dispatch_call_slice(effective_dst, callee, Value::Undefined, &args)
         }
     }
 
@@ -78,13 +90,73 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         base: u16,
         argc: usize,
     ) -> Result<Option<FrameExit>, RuntimeError> {
+        self.call_resolved_with_discard(dst, base, argc, false)
+    }
+
+    pub(super) fn call_resolved_with_discard(
+        &mut self,
+        dst: u16,
+        base: u16,
+        argc: usize,
+        discard: bool,
+    ) -> Result<Option<FrameExit>, RuntimeError> {
+        let effective_dst = if discard {
+            super::reg_code::NO_REG
+        } else {
+            dst
+        };
         if let Some(exit) =
-            self.try_fast_direct_leaf_call(dst, Some(base), base + 1, base + 2, argc)?
+            self.try_fast_direct_leaf_call(effective_dst, Some(base), base + 1, base + 2, argc)?
         {
             return Ok(exit);
         }
-        if self.try_fast_native_slice_call(dst, Some(base), base + 1, base + 2, argc) {
-            return Ok(None);
+        // Zero-alloc in-place forwarding for `fn.call(thisArg, a, b, ...)` (`argc >= 1`):
+        // `regs[base]` holds `fn`, `regs[base + 1]` holds `Function.prototype.call`,
+        // `regs[base + 2]` holds `thisArg`, and `regs[base + 3 ..]` holds `fn`'s args.
+        if argc >= 1
+            && matches!(
+                self.peek_reg(base + 1),
+                Value::Function(f)
+                    if f.bound.is_none()
+                        && f.native == Some(NativeFunction::FunctionPrototypeCall)
+                        && Rc::ptr_eq(f.creation_realm(), self.env.realm())
+            )
+            && matches!(self.peek_reg(base), Value::Function(_))
+        {
+            if self.try_fast_native_slice_call(
+                effective_dst,
+                Some(base + 2),
+                base,
+                base + 3,
+                argc - 1,
+            ) {
+                crate::diagnostics::count!(native_calls);
+                super::frame_bank::store_slot(
+                    &mut self.current.regs[(base + 1) as usize],
+                    Value::Undefined,
+                );
+                return Ok(None);
+            }
+            if let Some(exit) = self.try_fast_direct_leaf_call(
+                effective_dst,
+                Some(base + 2),
+                base,
+                base + 3,
+                argc - 1,
+            )? {
+                crate::diagnostics::count!(native_calls);
+                // When `exit` is `Some(PushedFrame)`, `self.current` is now the
+                // callee frame and the caller is on `self.callers.last_mut()`;
+                // when `None` (overflow caught in caller), `self.current` is still caller.
+                if matches!(exit, Some(FrameExit::PushedFrame)) {
+                    if let Some(caller) = self.callers.last_mut() {
+                        caller.frame.write_reg(base + 1, Value::Undefined);
+                    }
+                } else {
+                    self.write_reg(base + 1, Value::Undefined);
+                }
+                return Ok(exit);
+            }
         }
         let this_value = self.take_reg(base);
         let callee = self.take_reg(base + 1);
@@ -93,10 +165,10 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             for (i, slot) in buf.iter_mut().take(argc).enumerate() {
                 *slot = self.take_reg(base + 2 + i as u16);
             }
-            self.dispatch_call_slice(dst, callee, this_value, &buf[..argc])
+            self.dispatch_call_slice(effective_dst, callee, this_value, &buf[..argc])
         } else {
             let args = self.take_arg_vec(base + 2, argc);
-            self.dispatch_call_slice(dst, callee, this_value, &args)
+            self.dispatch_call_slice(effective_dst, callee, this_value, &args)
         }
     }
 
@@ -108,53 +180,14 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         arg_start: u16,
         argc: usize,
     ) -> Result<Option<Option<FrameExit>>, RuntimeError> {
-        enum DirectUpvaluePlan {
-            None,
-            Readonly {
-                ro_slots: u128,
-                realm_binding_slots: u128,
-            },
-            Mutable,
-        }
-
-        let plan = {
+        let kind = {
             let Value::Function(func) = self.peek_reg(callee_reg) else {
                 return Ok(None);
             };
-            if func.bound.is_some()
-                || func.is_class_constructor
-                || func.native_entry.is_some()
-                || func.is_generator
-                || func.is_async
-                || !crate::function::is_direct_leaf_fn(func)
-            {
-                return Ok(None);
-            }
-            let Some(bytecode) = &func.bytecode else {
+            let Some(k) = super::vm_call_fast::fast_call_kind_if_admitted(func) else {
                 return Ok(None);
             };
-            let Some(tpl) = bytecode.direct_leaf_template() else {
-                return Ok(None);
-            };
-            if !func.creation_context().imports().is_empty() {
-                return Ok(None);
-            }
-            if !bytecode.has_direct_local_upvalue_routes() {
-                DirectUpvaluePlan::None
-            } else if let Some(ro_slots) = bytecode.direct_readonly_received_upvalue_slots()
-                && func.upvalues.len() == tpl.received_upvalues.len()
-            {
-                DirectUpvaluePlan::Readonly {
-                    ro_slots,
-                    realm_binding_slots: func.realm_upvalue_slots & ro_slots,
-                }
-            } else if !tpl.has_sloppy_global_fallback
-                && func.upvalues.len() == tpl.received_upvalues.len()
-            {
-                DirectUpvaluePlan::Mutable
-            } else {
-                return Ok(None);
-            }
+            k
         };
 
         let Value::Function(func) = self.take_reg(callee_reg) else {
@@ -199,24 +232,32 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             .set_poison(self.runtime.binding_debug.poisoning());
         let mut callee_regs = self.local_regs.take(usize::from(tpl.num_registers));
 
-        let param_slots = &tpl.param_slots;
-        let copy_count = argc.min(param_slots.len());
+        let copy_count = argc.min(tpl.param_slots.len());
         let start = arg_start as usize;
         {
             let caller_regs = &mut self.current.regs;
-            for i in 0..copy_count {
-                let val = std::mem::replace(&mut caller_regs[start + i], Value::Undefined);
-                super::frame_bank::store_slot(&mut callee_regs[param_slots[i] as usize], val);
+            if tpl.param_slots_are_identity {
+                for (i, dst_slot) in callee_regs.iter_mut().take(copy_count).enumerate() {
+                    let val = std::mem::replace(&mut caller_regs[start + i], Value::Undefined);
+                    super::frame_bank::store_slot(dst_slot, val);
+                }
+            } else {
+                for i in 0..copy_count {
+                    let val = std::mem::replace(&mut caller_regs[start + i], Value::Undefined);
+                    super::frame_bank::store_slot(
+                        &mut callee_regs[tpl.param_slots[i] as usize],
+                        val,
+                    );
+                }
             }
             for slot in &mut caller_regs[start + copy_count..start + argc] {
                 super::frame_bank::store_slot(slot, Value::Undefined);
             }
         }
 
-        let needs_full_owner = tpl.uses_this || tpl.creates_closures || tpl.reads_new_target;
         let env = crate::function::enter_fast_direct_leaf_activation(
             &func,
-            needs_full_owner,
+            tpl.needs_full_owner,
             tpl.uses_this,
             this_value,
             self.runtime,
@@ -224,72 +265,17 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         let realm_binding_generation = env.realm().binding_cells().generation();
         let reference_hooks =
             !tpl.can_skip_references && !bytecode_rc.binding_plan.references.can_skip(&env);
-        let (
-            local_upvalues,
-            ro_slots,
-            realm_binding_slots,
-            initialized_mutable_slots,
-            direct_readonly_upvalue_owner,
-        ) = match plan {
-            DirectUpvaluePlan::None => (Box::default(), 0, 0, 0, None),
-            DirectUpvaluePlan::Readonly {
-                ro_slots,
-                realm_binding_slots,
-            } => (Box::default(), ro_slots, realm_binding_slots, 0, Some(func)),
-            DirectUpvaluePlan::Mutable => {
-                let realm_binding_slots = func.realm_upvalue_slots & tpl.received_upvalue_mask;
-                if realm_binding_slots == 0 {
-                    let initialized_mutable_slots = if func.has_initialized_mutable_upvalues() {
-                        tpl.initialized_mutable_cells
-                    } else if tpl.initialized_mutable_cells != 0 {
-                        bytecode_rc.link_direct_upvalue_write_capabilities(
-                            &func.upvalues,
-                            tpl.received_upvalue_mask,
-                        )
-                    } else {
-                        0
-                    };
-                    #[cfg(feature = "perf-counters")]
-                    crate::diagnostics::update(|c| {
-                        c.initialized_mutable_frame_routes +=
-                            u64::from(initialized_mutable_slots.count_ones())
-                    });
-                    (
-                        Box::default(),
-                        tpl.received_upvalue_mask,
-                        0,
-                        initialized_mutable_slots,
-                        Some(func),
-                    )
-                } else {
-                    let mut local_upvalues =
-                        vec![None; usize::from(bytecode_rc.reg_code.num_locals)].into_boxed_slice();
-                    for &(slot, idx) in &tpl.received_upvalues {
-                        local_upvalues[slot as usize] = Some(func.upvalues[idx as usize].clone());
-                    }
-                    let initialized_mutable_slots =
-                        bytecode_rc.link_frame_write_capabilities(&local_upvalues);
-                    #[cfg(feature = "perf-counters")]
-                    crate::diagnostics::update(|c| {
-                        c.initialized_mutable_frame_routes +=
-                            u64::from(initialized_mutable_slots.count_ones())
-                    });
-                    (
-                        local_upvalues,
-                        0,
-                        realm_binding_slots,
-                        initialized_mutable_slots,
-                        None,
-                    )
-                }
-            }
-        };
-        let local_init_mask = (tpl.hoisted_mask | tpl.all_param_mask) & !tpl.received_upvalue_mask;
-        debug_assert_eq!(local_init_mask & ro_slots, 0);
-        let authoritative_slots = tpl.base_authoritative_slots & !ro_slots;
-        let fast_store_locals = authoritative_slots & tpl.mutable_mask;
-        let fast_read_locals = authoritative_slots & local_init_mask;
-        let fast_assign_locals = fast_store_locals & local_init_mask;
+        let local_init_mask = tpl.local_init_mask;
+        let fast_read_locals = tpl.fast_read_locals;
+        let fast_store_locals = tpl.fast_store_locals;
+        let fast_assign_locals = tpl.fast_assign_locals;
+        let authoritative_slots = tpl.base_authoritative_slots;
+        let upv = super::vm_call_fast::prepare_upvalues(
+            kind,
+            super::vm_call_fast::CalleeHandle::Owned(func),
+            &bytecode_rc,
+            tpl,
+        );
 
         let mut callee_frame = super::vm::FrameState {
             slow_flags: 0,
@@ -306,11 +292,11 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             fast_read_locals,
             fast_store_locals,
             fast_assign_locals,
-            local_upvalues,
-            initialized_mutable_slots,
-            direct_readonly_upvalue_owner,
+            local_upvalues: upv.local_upvalues,
+            initialized_mutable_slots: upv.initialized_mutable_slots,
+            direct_readonly_upvalue_owner: upv.direct_readonly_upvalue_owner,
             authoritative_slots,
-            realm_binding_slots,
+            realm_binding_slots: upv.realm_binding_slots,
             realm_binding_generation,
             env,
             ext: None,
@@ -465,22 +451,31 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         Ok(None)
     }
 
-    pub(super) fn construct(
+    pub(super) fn construct_with_discard(
         &mut self,
         dst: u16,
         base: u16,
         argc: usize,
+        discard: bool,
     ) -> Result<Option<FrameExit>, RuntimeError> {
+        if let Some(exit) = self.try_fast_direct_construct(dst, base, argc, discard)? {
+            return Ok(exit);
+        }
+        let effective_dst = if discard {
+            super::reg_code::NO_REG
+        } else {
+            dst
+        };
         let callee = self.take_reg(base);
         if argc <= 8 {
             let mut buf = [const { Value::Undefined }; 8];
             for (i, slot) in buf.iter_mut().take(argc).enumerate() {
                 *slot = self.take_reg(base + 1 + i as u16);
             }
-            self.dispatch_construct_slice(dst, callee.clone(), callee, &buf[..argc])
+            self.dispatch_construct_slice(effective_dst, callee.clone(), callee, &buf[..argc])
         } else {
             let args = self.take_arg_vec(base + 1, argc);
-            self.dispatch_construct_slice(dst, callee.clone(), callee, &args)
+            self.dispatch_construct_slice(effective_dst, callee.clone(), callee, &args)
         }
     }
 
@@ -526,7 +521,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                     None,
                 );
                 if let Some(value) = self.handle_call_result(result)? {
-                    self.write_reg(dst, value);
+                    self.write_call_dst(dst, value);
                 }
                 return Ok(None);
             };
@@ -570,7 +565,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                     try_fast_global_native_call(&callee, &this_value, args, &mut self.context())
                 {
                     if let Some(value) = self.handle_call_result(result)? {
-                        self.write_reg(dst, value);
+                        self.write_call_dst(dst, value);
                     }
                     return Ok(None);
                 }
@@ -582,7 +577,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                     )
                 {
                     if let Some(value) = self.handle_call_result(result)? {
-                        self.write_reg(dst, value);
+                        self.write_call_dst(dst, value);
                     }
                     return Ok(None);
                 }
@@ -673,7 +668,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                     None,
                 );
                 if let Some(value) = self.handle_call_result(result)? {
-                    self.write_reg(dst, value);
+                    self.write_call_dst(dst, value);
                 }
                 return Ok(None);
             }
@@ -688,7 +683,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                     None,
                 );
                 if let Some(value) = self.handle_call_result(result)? {
-                    self.write_reg(dst, value);
+                    self.write_call_dst(dst, value);
                 }
                 return Ok(None);
             }
@@ -786,7 +781,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                     &mut self.context(),
                 );
                 if let Some(value) = self.handle_call_result(result)? {
-                    self.write_reg(dst, value);
+                    self.write_call_dst(dst, value);
                 }
                 return Ok(None);
             }
@@ -799,7 +794,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                     &mut self.context(),
                 );
                 if let Some(value) = self.handle_call_result(result)? {
-                    self.write_reg(dst, value);
+                    self.write_call_dst(dst, value);
                 }
                 return Ok(None);
             };
@@ -818,7 +813,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                     &mut self.context(),
                 );
                 if let Some(value) = self.handle_call_result(result)? {
-                    self.write_reg(dst, value);
+                    self.write_call_dst(dst, value);
                 }
                 return Ok(None);
             }

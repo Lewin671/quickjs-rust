@@ -121,6 +121,24 @@ impl ValueSlots {
             _ => 2,
         }
     }
+    #[inline(always)]
+    pub(super) fn get_slot(&self, index: usize) -> Option<&Value> {
+        match self {
+            Self::One(value) if index == 0 => Some(value),
+            Self::Two(values) => values.get(index),
+            Self::Heap(values) => values.get(index),
+            _ => None,
+        }
+    }
+    #[inline(always)]
+    pub(super) fn get_slot_mut(&mut self, index: usize) -> Option<&mut Value> {
+        match self {
+            Self::One(value) if index == 0 => Some(value),
+            Self::Two(values) => values.get_mut(index),
+            Self::Heap(values) => values.get_mut(index),
+            _ => None,
+        }
+    }
 }
 impl Deref for ValueSlots {
     type Target = [Value];

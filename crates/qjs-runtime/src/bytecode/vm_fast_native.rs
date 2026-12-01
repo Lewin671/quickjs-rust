@@ -54,7 +54,49 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             result
         };
         crate::diagnostics::count!(native_calls);
-        self.current.write_reg(dst, result);
+        if dst != super::reg_code::NO_REG {
+            self.current.write_reg(dst, result);
+        }
+        true
+    }
+
+    #[inline]
+    pub(super) fn try_fast_native_borrowed_args(
+        &mut self,
+        dst: u16,
+        func: &crate::Function,
+        arg0_slot: u16,
+        arg1_slot: u16,
+        argc: usize,
+    ) -> bool {
+        if func.bound.is_some() || func.is_class_constructor || func.native_entry.is_none() {
+            return false;
+        }
+        let Some(native) = func.native else {
+            return false;
+        };
+        let mut buf = [Value::Undefined, Value::Undefined];
+        {
+            let frame = &*self.current;
+            if argc >= 1 {
+                buf[0] = super::vm_bindings::clone_local_value(&frame.regs[arg0_slot as usize]);
+            }
+            if argc >= 2 {
+                buf[1] = super::vm_bindings::clone_local_value(&frame.regs[arg1_slot as usize]);
+            }
+        }
+        let Some(result) = eval_fast_native_in_place(
+            native,
+            self.current.env.realm(),
+            &Value::Undefined,
+            &mut buf[..argc],
+        ) else {
+            return false;
+        };
+        crate::diagnostics::count!(native_calls);
+        if dst != super::reg_code::NO_REG {
+            self.current.write_reg(dst, result);
+        }
         true
     }
 }
@@ -325,17 +367,289 @@ fn eval_fast_native_in_place(
                 return None;
             };
             let length = haystack.len_units();
-            let start = match args.get(1) {
-                None | Some(Value::Undefined) => 0,
-                Some(Value::Number(n)) if n.is_nan() || *n <= 0.0 => 0,
-                Some(Value::Number(n)) if n.is_infinite() => length,
-                Some(Value::Number(n)) => (n.trunc() as usize).min(length),
-                _ => return None,
-            };
+            let start = fast_substring_index(length, args.get(1), 0)?;
             Some(Value::Number(
                 crate::string::find_code_units(haystack, needle, start)
                     .map_or(-1.0, |idx| idx as f64),
             ))
+        }
+        NativeFunction::StringPrototypeIncludes => {
+            let Value::String(haystack) = this_val else {
+                return None;
+            };
+            let Some(Value::String(needle)) = args.first() else {
+                return None;
+            };
+            let length = haystack.len_units();
+            let start = fast_substring_index(length, args.get(1), 0)?;
+            Some(Value::Boolean(
+                crate::string::find_code_units(haystack, needle, start).is_some(),
+            ))
+        }
+        NativeFunction::StringPrototypeStartsWith => {
+            let Value::String(haystack) = this_val else {
+                return None;
+            };
+            let Some(Value::String(needle)) = args.first() else {
+                return None;
+            };
+            let length = haystack.len_units();
+            let start = fast_substring_index(length, args.get(1), 0)?;
+            Some(Value::Boolean(crate::string::starts_with_code_units(
+                haystack, needle, start,
+            )))
+        }
+        NativeFunction::StringPrototypeEndsWith => {
+            let Value::String(haystack) = this_val else {
+                return None;
+            };
+            let Some(Value::String(needle)) = args.first() else {
+                return None;
+            };
+            let length = haystack.len_units();
+            let end = fast_substring_index(length, args.get(1), length)?;
+            Some(Value::Boolean(crate::string::ends_with_code_units(
+                haystack, needle, end,
+            )))
+        }
+        NativeFunction::StringPrototypeCodePointAt => {
+            let Value::String(text) = this_val else {
+                return None;
+            };
+            let number = match args.first() {
+                Some(Value::Number(number)) => *number,
+                None | Some(Value::Undefined) => 0.0,
+                _ => return None,
+            };
+            let position = if number.is_nan() { 0.0 } else { number.trunc() };
+            if position < 0.0 || !position.is_finite() {
+                return Some(Value::Undefined);
+            }
+            Some(
+                text.code_point_at(position as usize)
+                    .map_or(Value::Undefined, |cp| Value::Number(f64::from(cp))),
+            )
+        }
+        NativeFunction::StringPrototypeAt => {
+            let Value::String(text) = this_val else {
+                return None;
+            };
+            let rel = match args.first() {
+                None | Some(Value::Undefined) => 0.0,
+                Some(Value::Number(n)) if n.is_nan() => 0.0,
+                Some(Value::Number(n)) => n.trunc(),
+                _ => return None,
+            };
+            let len = text.len_units() as f64;
+            let k = if rel < 0.0 { len + rel } else { rel };
+            if k < 0.0 || k >= len {
+                return Some(Value::Undefined);
+            }
+            Some(text.unit_at(k as usize).map_or(Value::Undefined, |u| {
+                Value::String(JsString::from_code_unit(u))
+            }))
+        }
+        NativeFunction::NumberIsFinite => Some(Value::Boolean(
+            matches!(args.first(), Some(Value::Number(n)) if n.is_finite()),
+        )),
+        NativeFunction::NumberIsNaN => Some(Value::Boolean(
+            matches!(args.first(), Some(Value::Number(n)) if n.is_nan()),
+        )),
+        NativeFunction::NumberIsInteger => Some(Value::Boolean(
+            matches!(args.first(), Some(Value::Number(n)) if n.is_finite() && n.trunc() == *n),
+        )),
+        NativeFunction::NumberIsSafeInteger => Some(Value::Boolean(matches!(
+            args.first(),
+            Some(Value::Number(n))
+                if n.is_finite() && n.trunc() == *n && n.abs() <= 9_007_199_254_740_991.0
+        ))),
+        NativeFunction::GlobalIsFinite => match args.first() {
+            Some(Value::Number(n)) => Some(Value::Boolean(n.is_finite())),
+            None | Some(Value::Undefined) => Some(Value::Boolean(false)),
+            _ => None,
+        },
+        NativeFunction::GlobalIsNaN => match args.first() {
+            Some(Value::Number(n)) => Some(Value::Boolean(n.is_nan())),
+            None | Some(Value::Undefined) => Some(Value::Boolean(true)),
+            _ => None,
+        },
+        NativeFunction::ObjectIs => {
+            let a = args.first().unwrap_or(&Value::Undefined);
+            let b = args.get(1).unwrap_or(&Value::Undefined);
+            Some(Value::Boolean(a.same_value(b)))
+        }
+        NativeFunction::ObjectPrototypeHasOwnProperty => {
+            let Value::Object(obj) = this_val else {
+                return None;
+            };
+            if obj.is_module_namespace_exotic() || obj.is_typed_array_exotic() {
+                return None;
+            }
+            let Some(Value::String(key)) = args.first() else {
+                return None;
+            };
+            Some(Value::Boolean(obj.has_own_property_js(key)))
+        }
+        NativeFunction::ObjectHasOwn => {
+            let Some(Value::Object(obj)) = args.first() else {
+                return None;
+            };
+            if obj.is_module_namespace_exotic() || obj.is_typed_array_exotic() {
+                return None;
+            }
+            let Some(Value::String(key)) = args.get(1) else {
+                return None;
+            };
+            Some(Value::Boolean(obj.has_own_property_js(key)))
+        }
+        NativeFunction::ArrayIsArray => match args.first() {
+            Some(Value::Proxy(_)) => None,
+            Some(Value::Array(_)) => Some(Value::Boolean(true)),
+            Some(Value::Object(object)) => realm
+                .array_prototype()
+                .map(|proto| Value::Boolean(object.ptr_eq(&proto))),
+            _ => Some(Value::Boolean(false)),
+        },
+        NativeFunction::ArrayPrototypeAt => {
+            let Value::Array(arr) = this_val else {
+                return None;
+            };
+            let rel = match args.first() {
+                None | Some(Value::Undefined) => 0.0,
+                Some(Value::Number(n)) if n.is_nan() => 0.0,
+                Some(Value::Number(n)) => n.trunc(),
+                _ => return None,
+            };
+            arr.with_dense_readable_elements(|elements| {
+                let len = elements.len() as f64;
+                let k = if rel < 0.0 { len + rel } else { rel };
+                if k < 0.0 || k >= len {
+                    Value::Undefined
+                } else {
+                    super::vm_bindings::clone_local_value(&elements[k as usize])
+                }
+            })
+        }
+        NativeFunction::ArrayPrototypeIndexOf => {
+            let Value::Array(arr) = this_val else {
+                return None;
+            };
+            let from_num = match args.get(1) {
+                None | Some(Value::Undefined) => 0.0,
+                Some(Value::Number(n)) if n.is_nan() => 0.0,
+                Some(Value::Number(n)) => n.trunc(),
+                _ => return None,
+            };
+            let search = args.first().unwrap_or(&Value::Undefined);
+            arr.with_dense_readable_elements(|elements| {
+                let len = elements.len();
+                if len == 0 || from_num >= len as f64 {
+                    return Value::Number(-1.0);
+                }
+                let start = if from_num >= 0.0 {
+                    from_num as usize
+                } else {
+                    ((len as f64) + from_num).max(0.0) as usize
+                };
+                elements[start..]
+                    .iter()
+                    .position(|el| el == search)
+                    .map_or(Value::Number(-1.0), |off| {
+                        Value::Number((start + off) as f64)
+                    })
+            })
+        }
+        NativeFunction::ArrayPrototypeIncludes => {
+            let Value::Array(arr) = this_val else {
+                return None;
+            };
+            let from_num = match args.get(1) {
+                None | Some(Value::Undefined) => 0.0,
+                Some(Value::Number(n)) if n.is_nan() => 0.0,
+                Some(Value::Number(n)) => n.trunc(),
+                _ => return None,
+            };
+            let search = args.first().unwrap_or(&Value::Undefined);
+            arr.with_dense_readable_elements(|elements| {
+                let len = elements.len();
+                if len == 0 || from_num >= len as f64 {
+                    return Value::Boolean(false);
+                }
+                let start = if from_num >= 0.0 {
+                    from_num as usize
+                } else {
+                    ((len as f64) + from_num).max(0.0) as usize
+                };
+                Value::Boolean(
+                    elements[start..]
+                        .iter()
+                        .any(|el| el.same_value_zero(search)),
+                )
+            })
+        }
+        NativeFunction::ArrayPrototypeLastIndexOf => {
+            let Value::Array(arr) = this_val else {
+                return None;
+            };
+            let explicit_from = if args.len() >= 2 {
+                match &args[1] {
+                    Value::Undefined | Value::Number(_) => Some(&args[1]),
+                    _ => return None,
+                }
+            } else {
+                None
+            };
+            let search = args.first().unwrap_or(&Value::Undefined);
+            arr.with_dense_readable_elements(|elements| {
+                let len = elements.len();
+                if len == 0 {
+                    return Value::Number(-1.0);
+                }
+                let end_inclusive = match explicit_from {
+                    None => len - 1,
+                    Some(Value::Undefined) => 0,
+                    Some(Value::Number(n)) if n.is_nan() => 0,
+                    Some(Value::Number(n)) => {
+                        let t = n.trunc();
+                        if t >= 0.0 {
+                            t.min((len - 1) as f64) as usize
+                        } else {
+                            let k = (len as f64) + t;
+                            if k < 0.0 {
+                                return Value::Number(-1.0);
+                            }
+                            k as usize
+                        }
+                    }
+                    _ => unreachable!("verified explicit_from"),
+                };
+                elements[..=end_inclusive]
+                    .iter()
+                    .rposition(|el| el == search)
+                    .map_or(Value::Number(-1.0), |idx| Value::Number(idx as f64))
+            })
+        }
+        NativeFunction::ArrayPrototypeSlice => {
+            let Value::Array(arr) = this_val else {
+                return None;
+            };
+            if !crate::array::species_is_intrinsic_array_in_realm(arr, realm) {
+                return None;
+            }
+            let sliced = arr.with_dense_readable_elements(|elements| {
+                let len = elements.len();
+                let start = fast_slice_index(len, args.first(), 0)?;
+                let end = fast_slice_index(len, args.get(1), len)?;
+                Some(if end <= start {
+                    Vec::new()
+                } else {
+                    elements[start..end]
+                        .iter()
+                        .map(super::vm_bindings::clone_local_value)
+                        .collect::<Vec<_>>()
+                })
+            })??;
+            Some(Value::Array(crate::ArrayRef::new(realm, sliced)))
         }
         NativeFunction::NumberPrototypeToString => {
             let Value::Number(number) = this_val else {
@@ -623,6 +937,83 @@ mod tests {
                  ].join(':');"
             ),
             Ok(Value::String("2:6:2:-1:10:-1:true:true:true".into()))
+        );
+    }
+
+    #[test]
+    fn fast_array_string_number_and_object_predicates_match_spec_edge_cases() {
+        assert_eq!(
+            eval(
+                "const dense = [10, NaN, -0, 30, 10];\
+                 const holey = [1, , 3];\
+                 Object.defineProperty(Array.prototype, '1', { value: 99, configurable: true });\
+                 const holeHas99 = holey.includes(99);\
+                 const holeIdx99 = holey.indexOf(99);\
+                 delete Array.prototype[1];\
+                 Object.defineProperty(Array.prototype, '1', { value: undefined, configurable: true });\
+                 const holeUndefInc = [1, , 3].includes(undefined);\
+                 delete Array.prototype[1];\
+                 let rxErr = false;\
+                 try { 'abc'.startsWith(/a/); } catch (e) { rxErr = e instanceof TypeError; }\
+                 const rev = Proxy.revocable([], {});\
+                 const proxyIsArr = Array.isArray(rev.proxy);\
+                 rev.revoke();\
+                 let revErr = false;\
+                 try { Array.isArray(rev.proxy); } catch (e) { revErr = e instanceof TypeError; }\
+                 let speciesLog = 0;\
+                 const spArr = [1, 2, 3];\
+                 spArr.constructor = { [Symbol.species]: function(n) { speciesLog = n; return new Array(n); } };\
+                 const spOut = spArr.slice(1);\
+                 const plainSlice = dense.slice(1, 4);\
+                 const obj = { own: 1 };\
+                 [\
+                     Array.isArray(dense),\
+                     Array.isArray({}),\
+                     proxyIsArr,\
+                     revErr,\
+                     dense.at(-2),\
+                     dense.at(99) === undefined,\
+                     [].at(NaN) === undefined,\
+                     dense.indexOf(NaN),\
+                     dense.includes(NaN),\
+                     dense.indexOf(+0),\
+                     dense.includes(+0),\
+                     dense.lastIndexOf(10),\
+                     dense.lastIndexOf(10, undefined),\
+                     dense.lastIndexOf(10, -2),\
+                     holeHas99,\
+                     holeIdx99,\
+                     holeUndefInc,\
+                     speciesLog,\
+                     spOut.join(','),\
+                     plainSlice.length,\
+                     'hello world'.startsWith('world', 6),\
+                     'hello world'.endsWith('hello', 5),\
+                     'hello world'.includes('lo wo'),\
+                     '😀'.codePointAt(0),\
+                     'abc'.at(-1),\
+                     rxErr,\
+                     Number.isInteger(42),\
+                     Number.isInteger(42.5),\
+                     Number.isInteger('42'),\
+                     Number.isSafeInteger(9007199254740991),\
+                     Number.isSafeInteger(9007199254740992),\
+                     Number.isNaN(NaN),\
+                     Number.isNaN('NaN'),\
+                     isNaN(),\
+                     isFinite(12),\
+                     Object.is(-0, +0),\
+                     Object.is(NaN, NaN),\
+                     obj.hasOwnProperty('own'),\
+                     obj.hasOwnProperty('toString'),\
+                     Object.hasOwn(obj, 'own'),\
+                     Object.hasOwn(obj, 'toString')\
+                 ].join(':');"
+            ),
+            Ok(Value::String(
+                "true:false:true:true:30:true:true:-1:true:2:true:4:0:0:true:1:true:2:2,3:3:true:true:true:128512:c:true:true:false:false:true:false:true:false:true:true:false:true:true:false:true:false"
+                    .into()
+            ))
         );
     }
 }

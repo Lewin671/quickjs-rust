@@ -365,11 +365,24 @@ impl BindingCell {
     }
 
     #[inline(always)]
+    pub(crate) fn try_update_initialized_mutable_number(&self, delta: f64) -> bool {
+        let mut state = self.0.state.borrow_mut();
+        if let BindingState::Initialized(Value::Number(n)) = &mut *state {
+            *n += delta;
+            crate::diagnostics::count!(initialized_mutable_writes);
+            true
+        } else {
+            false
+        }
+    }
+
+    #[inline(always)]
     pub(crate) fn try_update_lexical_number(&self, delta: f64) -> bool {
         let meta = self.metadata();
         if meta.kind != BindingKind::Lexical
             || !meta.mutable
-            || meta.strict_write == WritePolicy::Throw
+            || meta.deletable
+            || meta.strict_write != WritePolicy::Mutable
         {
             return false;
         }

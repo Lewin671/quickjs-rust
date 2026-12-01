@@ -63,5 +63,6 @@ pub(crate) use sequence::{
 };
 pub(crate) use shift::native_array_prototype_shift;
 pub(crate) use sort::{native_array_prototype_sort, native_array_prototype_to_sorted};
+pub(crate) use species::species_is_intrinsic_array_in_realm;
 pub(crate) use splice::native_array_prototype_splice;
 pub(crate) use unshift::native_array_prototype_unshift;

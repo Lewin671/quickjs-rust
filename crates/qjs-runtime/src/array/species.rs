@@ -69,10 +69,25 @@ pub(super) fn species_is_intrinsic_array(
     array: &ArrayRef,
     env: &crate::context::Context<'_>,
 ) -> bool {
+    species_is_intrinsic_array_with_species(array, env.realm(), || symbol::species_symbol(env))
+}
+
+pub(crate) fn species_is_intrinsic_array_in_realm(
+    array: &ArrayRef,
+    realm: &crate::function::Realm,
+) -> bool {
+    species_is_intrinsic_array_with_species(array, realm, || symbol::species_symbol_in_realm(realm))
+}
+
+fn species_is_intrinsic_array_with_species(
+    array: &ArrayRef,
+    realm: &crate::function::Realm,
+    lookup_species: impl FnOnce() -> Option<crate::ObjectRef>,
+) -> bool {
     if !array.has_no_own_named_properties() {
         return false;
     }
-    let Some(prototype) = env.realm().array_prototype() else {
+    let Some(prototype) = realm.array_prototype() else {
         return false;
     };
     if !(array.uses_prototype_object(&prototype)) {
@@ -86,7 +101,7 @@ pub(super) fn species_is_intrinsic_array(
     if constructor.native != Some(crate::NativeFunction::Array) || constructor.bound.is_some() {
         return false;
     }
-    let Some(species) = symbol::species_symbol(env) else {
+    let Some(species) = lookup_species() else {
         return false;
     };
     constructor

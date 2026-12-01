@@ -28,6 +28,16 @@ pub(crate) fn find_code_units(input: &JsString, search: &JsString, start: usize)
     units::find(input, search, start)
 }
 
+#[inline]
+pub(crate) fn starts_with_code_units(input: &JsString, search: &JsString, start: usize) -> bool {
+    units::starts_with(input, search, start)
+}
+
+#[inline]
+pub(crate) fn ends_with_code_units(input: &JsString, search: &JsString, end: usize) -> bool {
+    units::ends_with(input, search, end)
+}
+
 use super::MAX_STRING_LENGTH;
 
 pub(crate) fn native_string_prototype_ends_with(

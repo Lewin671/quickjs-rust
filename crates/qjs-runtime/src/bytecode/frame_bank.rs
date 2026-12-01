@@ -424,7 +424,7 @@ impl FrameStorage {
     }
 }
 #[inline(always)]
-pub(in crate::bytecode) fn store_slot(dst: &mut Value, value: Value) {
+pub(crate) fn store_slot(dst: &mut Value, value: Value) {
     if matches!(
         dst,
         Value::Number(_) | Value::Boolean(_) | Value::Null | Value::Undefined

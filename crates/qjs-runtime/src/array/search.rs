@@ -36,6 +36,16 @@ pub(crate) fn native_array_prototype_includes(
         argument_values.get(1).cloned().unwrap_or(Value::Undefined),
         env,
     )?;
+    if let Value::Array(array) = &source.receiver
+        && let Some(found) = array.with_dense_readable_elements(|elements| {
+            elements
+                .get(start..source.length)
+                .map(|slice| slice.iter().any(|el| same_value_zero(el, &search_element)))
+        })
+        && let Some(found) = found
+    {
+        return Ok(Value::Boolean(found));
+    }
     for index in start..source.length {
         let element = property_value(source.receiver.clone(), &index.to_string(), env)?;
         if same_value_zero(&element, &search_element) {
@@ -64,6 +74,18 @@ pub(crate) fn native_array_prototype_index_of(
         argument_values.get(1).cloned().unwrap_or(Value::Undefined),
         env,
     )?;
+    if let Value::Array(array) = &source.receiver
+        && let Some(Some(pos)) = array.with_dense_readable_elements(|elements| {
+            elements.get(start..source.length).map(|slice| {
+                slice
+                    .iter()
+                    .position(|el| el == &search_element)
+                    .map_or(-1.0, |off| (start + off) as f64)
+            })
+        })
+    {
+        return Ok(Value::Number(pos));
+    }
     for index in start..source.length {
         let key = index.to_string();
         if !has_property(source.receiver.clone(), env, &key)? {

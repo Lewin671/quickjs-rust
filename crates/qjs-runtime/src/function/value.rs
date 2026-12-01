@@ -194,6 +194,10 @@ pub struct FunctionData {
     /// loop. Resolved on the first construction, after class definition has
     /// recorded every instance element.
     pub(crate) direct_construct_eligible: Cell<Option<bool>>,
+    /// Memoized fast direct-leaf VM call classification (`0 = Unknown`,
+    /// `1 = Ineligible`, `2..=5 = Admitted`). Stored in existing alignment
+    /// padding so `FunctionData` size does not grow.
+    pub(crate) fast_call_kind: Cell<u8>,
     /// Enables the body's shared capture-write mask only after all selected
     /// routes validate. A failed link keeps the whole instance checked.
     #[cfg_attr(not(test), allow(dead_code))]
@@ -532,6 +536,7 @@ impl Function {
             direct_leaf_call_eligible: Cell::new(None),
             lexical_scope_proof: Cell::new(u64::from(needs_scope_proof)),
             direct_construct_eligible: Cell::new(None),
+            fast_call_kind: Cell::new(0),
             upvalues,
             initialized_mutable_upvalues,
             realm_upvalue_slots,
@@ -690,9 +695,10 @@ impl Function {
             params: Rc::new(FunctionParams::positional(vec![String::new(); length])),
             native_captures: None,
             creation,
-            direct_leaf_call_eligible: Cell::new(None),
+            direct_leaf_call_eligible: Cell::new(Some(false)),
             lexical_scope_proof: Cell::new(0),
-            direct_construct_eligible: Cell::new(None),
+            direct_construct_eligible: Cell::new(Some(false)),
+            fast_call_kind: Cell::new(1),
             upvalues: Vec::new(),
             initialized_mutable_upvalues: false,
             realm_upvalue_slots: 0,
@@ -745,9 +751,10 @@ impl Function {
             params: Rc::new(FunctionParams::positional(params)),
             native_captures: None,
             creation: creation_realm.map(crate::context::CreationContext::root),
-            direct_leaf_call_eligible: Cell::new(None),
+            direct_leaf_call_eligible: Cell::new(Some(false)),
             lexical_scope_proof: Cell::new(0),
-            direct_construct_eligible: Cell::new(None),
+            direct_construct_eligible: Cell::new(Some(false)),
+            fast_call_kind: Cell::new(1),
             upvalues: Vec::new(),
             initialized_mutable_upvalues: false,
             realm_upvalue_slots: 0,
@@ -946,6 +953,11 @@ impl Function {
     /// Returns this constructor's instance elements. The list is shared, so a
     /// construction borrows it for one reference-count increment instead of
     /// cloning every initializer thunk per instance.
+    pub(crate) fn has_instance_elements(&self) -> bool {
+        self.auxiliary
+            .with_cold(|cold| cold.is_some_and(|cold| !cold.instance_elements.is_empty()))
+    }
+
     pub(crate) fn instance_elements(&self) -> Rc<Vec<InstanceElementInitializer>> {
         self.auxiliary.with_cold(|cold| {
             cold.map_or_else(

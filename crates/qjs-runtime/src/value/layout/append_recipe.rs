@@ -25,9 +25,14 @@ impl AppendRecipe {
     pub(crate) fn is_index(&self) -> bool {
         self.index
     }
+    #[inline]
     pub(crate) fn apply(&self, store: &mut NamedStore, value: Value) -> bool {
+        self.apply_owned(store, value).is_ok()
+    }
+    #[inline]
+    pub(crate) fn apply_owned(&self, store: &mut NamedStore, value: Value) -> Result<(), Value> {
         if !store.matches_version(&self.before) || store.len() != self.slot {
-            return false;
+            return Err(value);
         }
         store.invalidate_dependencies();
         store.cold.clear_guard();
@@ -35,7 +40,7 @@ impl AppendRecipe {
         store.layout = self.after.clone();
         store.set_epoch(0);
         store.verify_slot(self.slot);
-        true
+        Ok(())
     }
 }
 impl NamedStore {

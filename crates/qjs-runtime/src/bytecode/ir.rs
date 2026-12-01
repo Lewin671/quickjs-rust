@@ -577,16 +577,19 @@ impl Local {
 pub(super) struct DirectLeafTemplate {
     pub(super) num_registers: u16,
     pub(super) uses_this: bool,
-    pub(super) creates_closures: bool,
+    pub(super) needs_full_owner: bool,
     pub(super) reads_new_target: bool,
+    pub(super) creates_closures: bool,
     pub(super) has_sloppy_global_fallback: bool,
-    pub(super) hoisted_mask: u128,
-    pub(super) all_param_mask: u128,
+    pub(super) param_slots_are_identity: bool,
     pub(super) param_slots: Box<[u16]>,
     pub(super) received_upvalues: Box<[(u16, u16)]>,
     pub(super) received_upvalue_mask: u128,
     pub(super) initialized_mutable_cells: u128,
-    pub(super) mutable_mask: u128,
+    pub(super) local_init_mask: u128,
+    pub(super) fast_read_locals: u128,
+    pub(super) fast_store_locals: u128,
+    pub(super) fast_assign_locals: u128,
     pub(super) base_authoritative_slots: u128,
     pub(super) can_skip_references: bool,
 }
@@ -912,20 +915,35 @@ impl Bytecode {
                 });
         let can_skip_references =
             !self.binding_plan.references.dynamic && self.binding_plan.references.sites.is_empty();
+        let creates_closures = self.creates_closures();
+        let reads_new_target = self.reads_new_target();
+        let needs_full_owner =
+            self.cached_uses_lexical_this || creates_closures || reads_new_target;
+        let local_init_mask = self.cached_hoisted_mask | all_param_mask;
+        let fast_store_locals = base_authoritative_slots & self.cached_mutable_mask;
+        let fast_read_locals = base_authoritative_slots & local_init_mask;
+        let fast_assign_locals = fast_store_locals & local_init_mask;
+        let param_slots_are_identity = param_slots
+            .iter()
+            .enumerate()
+            .all(|(idx, &slot)| usize::from(slot) == idx);
         Some(Box::new(DirectLeafTemplate {
             num_registers: self.reg_code.num_registers,
             uses_this: self.cached_uses_lexical_this,
-            creates_closures: self.creates_closures(),
-            reads_new_target: self.reads_new_target(),
+            needs_full_owner,
+            reads_new_target,
+            creates_closures,
             has_sloppy_global_fallback,
-            hoisted_mask: self.cached_hoisted_mask,
-            all_param_mask,
+            param_slots_are_identity,
             param_slots: param_slots.into_boxed_slice(),
             received_upvalues: received_upvalues.into_boxed_slice(),
             received_upvalue_mask,
             initialized_mutable_cells: self.binding_plan.initialized_mutable_cells
                 & received_upvalue_mask,
-            mutable_mask: self.cached_mutable_mask,
+            local_init_mask,
+            fast_read_locals,
+            fast_store_locals,
+            fast_assign_locals,
             base_authoritative_slots,
             can_skip_references,
         }))

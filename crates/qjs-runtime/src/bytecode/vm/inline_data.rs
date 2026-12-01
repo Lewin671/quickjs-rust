@@ -14,9 +14,8 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             && !self.current.env.has_module_imports()
     }
 
-    #[cfg_attr(debug_assertions, inline(never))]
-    #[cfg_attr(not(debug_assertions), inline(always))]
-    pub(super) fn try_fast_load_global(&mut self, dst: u16, cache: &GlobalBindingCache) -> bool {
+    #[inline(always)]
+    pub(in crate::bytecode) fn can_fast_read_global(&self, cache: &GlobalBindingCache) -> bool {
         if !self.fast_global_guards() {
             return false;
         }
@@ -31,6 +30,15 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             if cache.has_global_hoist_slot {
                 return false;
             }
+        }
+        true
+    }
+
+    #[cfg_attr(debug_assertions, inline(never))]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn try_fast_load_global(&mut self, dst: u16, cache: &GlobalBindingCache) -> bool {
+        if !self.can_fast_read_global(cache) {
+            return false;
         }
         if let Some(value) = cache.try_load(self.current.realm()) {
             self.current.write_reg(dst, value);
@@ -155,7 +163,12 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                 && !self.current.bytecode.contains_direct_eval()
                 && self.current.env.scope_cursor().is_none()
             {
-                if (self.current.initialized_mutable_slots & bit) != 0 {
+                if (self.current.initialized_mutable_slots & bit) != 0
+                    || self.current.direct_readonly_upvalue_owner.is_some()
+                    || ((self.current.realm_binding_slots & bit) != 0
+                        && self.current.realm().binding_cells().generation()
+                            == self.current.realm_binding_generation)
+                {
                     if let Some(cell) = self.current.local_upvalue_cell(slot)
                         && let Some(value) =
                             cell.with_value(crate::bytecode::vm_bindings::clone_local_value)
@@ -163,13 +176,6 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                         self.current.write_reg(dst, value);
                         return true;
                     }
-                } else if self.current.direct_readonly_upvalue_owner.is_some()
-                    && let Some(cell) = self.current.local_upvalue_cell(slot)
-                    && let Some(value) =
-                        cell.with_value(crate::bytecode::vm_bindings::clone_local_value)
-                {
-                    self.current.write_reg(dst, value);
-                    return true;
                 } else if !self.current.env.has_global_binding_root()
                     && !self.current.bytecode.is_direct_eval_code()
                     && let Some(cell) = self.current.local_upvalue_cell(slot)
@@ -189,7 +195,13 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
 
     #[cfg_attr(debug_assertions, inline(never))]
     #[cfg_attr(not(debug_assertions), inline(always))]
-    pub(super) fn try_private_store(&mut self, slot: usize, src: u16, assign: bool) -> bool {
+    pub(super) fn try_private_store(
+        &mut self,
+        local_global_caches: &[Option<GlobalBindingCache>],
+        slot: usize,
+        src: u16,
+        assign: bool,
+    ) -> bool {
         if slot >= 128 {
             return false;
         }
@@ -201,7 +213,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                 crate::diagnostics::count!(authoritative_assign_local_hits);
                 return true;
             }
-            return self.try_captured_cell_assign(slot, src);
+            return self.try_captured_cell_assign(local_global_caches, slot, src);
         }
         if (self.current.fast_store_locals & bit) != 0 {
             let value = self.current.take_reg(src);
@@ -209,11 +221,39 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             crate::diagnostics::count!(authoritative_store_local_hits);
             return true;
         }
+        self.try_store_local_global_cache(local_global_caches, slot, src)
+    }
+
+    #[inline(never)]
+    fn try_store_local_global_cache(
+        &mut self,
+        local_global_caches: &[Option<GlobalBindingCache>],
+        slot: usize,
+        src: u16,
+    ) -> bool {
+        if self.current.env.has_global_binding_root()
+            && self.fast_global_guards()
+            && let Some(Some(cache)) = local_global_caches.get(slot)
+        {
+            return cache.try_store(&mut self.current, src, NO_REG);
+        }
         false
     }
 
     #[inline(never)]
-    fn try_captured_cell_assign(&mut self, slot: usize, src: u16) -> bool {
+    fn try_captured_cell_assign(
+        &mut self,
+        local_global_caches: &[Option<GlobalBindingCache>],
+        slot: usize,
+        src: u16,
+    ) -> bool {
+        if self.current.env.has_global_binding_root()
+            && self.fast_global_guards()
+            && let Some(Some(cache)) = local_global_caches.get(slot)
+            && cache.try_store(&mut self.current, src, NO_REG)
+        {
+            return true;
+        }
         let bit = 1_u128 << slot;
         if !self.current.direct_eval_with_stack
             && !self.current.has_binding_scope()
@@ -316,6 +356,69 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         false
     }
 
+    #[inline(never)]
+    fn try_read_captured_number(&self, slot: usize) -> Option<f64> {
+        let bit = 1_u128 << slot;
+        if !self.current.direct_eval_with_stack {
+            if (self.current.indexed_cell_slots() & bit) != 0 {
+                return self
+                    .current
+                    .local_upvalue_cell(slot)
+                    .and_then(|cell| cell.number_if_active_object_route());
+            }
+            if !self.current.has_binding_scope()
+                && !self.current.bytecode.contains_direct_eval()
+                && self.current.env.scope_cursor().is_none()
+            {
+                if (self.current.initialized_mutable_slots & bit) != 0
+                    || self.current.direct_readonly_upvalue_owner.is_some()
+                    || ((self.current.realm_binding_slots & bit) != 0
+                        && self.current.realm().binding_cells().generation()
+                            == self.current.realm_binding_generation)
+                {
+                    return self
+                        .current
+                        .local_upvalue_cell(slot)
+                        .and_then(|cell| cell.number_if_active_object_route());
+                }
+                if !self.current.env.has_global_binding_root()
+                    && !self.current.bytecode.is_direct_eval_code()
+                    && let Some(cell) = self.current.local_upvalue_cell(slot)
+                    && let Some(local) = self.current.bytecode.locals.get(slot)
+                    && !local.sloppy_global_fallback
+                    && local.name != "this"
+                {
+                    return cell.number_if_active_object_route();
+                }
+            }
+        }
+        None
+    }
+
+    #[inline(never)]
+    fn try_assign_captured_value(&mut self, slot: usize, value: Value) -> bool {
+        let bit = 1_u128 << slot;
+        if !self.current.direct_eval_with_stack
+            && !self.current.has_binding_scope()
+            && self.current.env.scope_cursor().is_none()
+        {
+            if (self.current.initialized_mutable_slots & bit) != 0 {
+                if let Some(cell) = self.current.local_upvalue_cell(slot) {
+                    cell.replace_initialized_mutable(value);
+                    return true;
+                }
+            } else if !self.current.bytecode.contains_direct_eval()
+                && !self.current.env.has_global_binding_root()
+                && !self.current.env.has_module_imports()
+                && !self.current.bytecode.is_direct_eval_code()
+                && let Some(cell) = self.current.local_upvalue_cell(slot)
+            {
+                return cell.try_replace_initialized_lexical(value).is_ok();
+            }
+        }
+        false
+    }
+
     #[cfg_attr(debug_assertions, inline(never))]
     #[cfg_attr(not(debug_assertions), inline(always))]
     pub(super) fn try_binary_locals(
@@ -328,22 +431,67 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
     ) -> bool {
         debug_assert!(lhs_slot < 128 && rhs_slot < 128);
         let read_mask = (1_u128 << lhs_slot) | (1_u128 << rhs_slot);
-        if (self.current.fast_read_locals & read_mask) != read_mask {
-            return false;
+        if (self.current.fast_read_locals & read_mask) == read_mask
+            && (!assign_dst || (self.current.fast_assign_locals & (1_u128 << dst)) != 0)
+        {
+            let (Value::Number(left), Value::Number(right)) =
+                (&self.current.regs[lhs_slot], &self.current.regs[rhs_slot])
+            else {
+                return false;
+            };
+            let Some(value) =
+                crate::bytecode::vm_props::fast_number_binary_numbers(*left, op, *right)
+            else {
+                return false;
+            };
+            if assign_dst {
+                crate::diagnostics::count!(authoritative_assign_local_hits);
+            }
+            self.current.write_reg(dst, value);
+            return true;
         }
-        if assign_dst && (self.current.fast_assign_locals & (1_u128 << dst)) == 0 {
-            return false;
-        }
-        let (Value::Number(left), Value::Number(right)) =
-            (&self.current.regs[lhs_slot], &self.current.regs[rhs_slot])
-        else {
-            return false;
+        self.try_binary_locals_slow(dst, lhs_slot, rhs_slot, op, assign_dst)
+    }
+
+    #[inline(never)]
+    fn try_binary_locals_slow(
+        &mut self,
+        dst: u16,
+        lhs_slot: usize,
+        rhs_slot: usize,
+        op: qjs_ast::BinaryOp,
+        assign_dst: bool,
+    ) -> bool {
+        let left = if (self.current.fast_read_locals & (1_u128 << lhs_slot)) != 0 {
+            let Value::Number(n) = self.current.regs[lhs_slot] else {
+                return false;
+            };
+            n
+        } else {
+            let Some(n) = self.try_read_captured_number(lhs_slot) else {
+                return false;
+            };
+            n
         };
-        let Some(value) = crate::bytecode::vm_props::fast_number_binary_numbers(*left, op, *right)
+        let right = if (self.current.fast_read_locals & (1_u128 << rhs_slot)) != 0 {
+            let Value::Number(n) = self.current.regs[rhs_slot] else {
+                return false;
+            };
+            n
+        } else {
+            let Some(n) = self.try_read_captured_number(rhs_slot) else {
+                return false;
+            };
+            n
+        };
+        let Some(value) = crate::bytecode::vm_props::fast_number_binary_numbers(left, op, right)
         else {
             return false;
         };
         if assign_dst {
+            if (self.current.fast_assign_locals & (1_u128 << dst)) == 0 {
+                return self.try_assign_captured_value(dst as usize, value);
+            }
             crate::diagnostics::count!(authoritative_assign_local_hits);
         }
         self.current.write_reg(dst, value);
@@ -362,24 +510,120 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         assign_dst: bool,
     ) -> bool {
         debug_assert!(lhs_slot < 128);
-        if (self.current.fast_read_locals & (1_u128 << lhs_slot)) == 0 {
-            return false;
+        if (self.current.fast_read_locals & (1_u128 << lhs_slot)) != 0
+            && (!assign_dst || (self.current.fast_assign_locals & (1_u128 << dst)) != 0)
+        {
+            let (Value::Number(left), Some(Value::Number(right))) =
+                (&self.current.regs[lhs_slot], constants.get(const_idx))
+            else {
+                return false;
+            };
+            let Some(value) =
+                crate::bytecode::vm_props::fast_number_binary_numbers(*left, op, *right)
+            else {
+                return false;
+            };
+            if assign_dst {
+                crate::diagnostics::count!(authoritative_assign_local_hits);
+            }
+            self.current.write_reg(dst, value);
+            return true;
         }
-        if assign_dst && (self.current.fast_assign_locals & (1_u128 << dst)) == 0 {
-            return false;
-        }
-        let (Value::Number(left), Some(Value::Number(right))) =
-            (&self.current.regs[lhs_slot], constants.get(const_idx))
-        else {
+        self.try_binary_local_const_slow(constants, dst, lhs_slot, const_idx, op, assign_dst)
+    }
+
+    #[inline(never)]
+    fn try_binary_local_const_slow(
+        &mut self,
+        constants: &[Value],
+        dst: u16,
+        lhs_slot: usize,
+        const_idx: usize,
+        op: qjs_ast::BinaryOp,
+        assign_dst: bool,
+    ) -> bool {
+        let Some(Value::Number(right)) = constants.get(const_idx) else {
             return false;
         };
-        let Some(value) = crate::bytecode::vm_props::fast_number_binary_numbers(*left, op, *right)
+        let left = if (self.current.fast_read_locals & (1_u128 << lhs_slot)) != 0 {
+            let Value::Number(l) = self.current.regs[lhs_slot] else {
+                return false;
+            };
+            l
+        } else {
+            let Some(l) = self.try_read_captured_number(lhs_slot) else {
+                return false;
+            };
+            l
+        };
+        let Some(value) = crate::bytecode::vm_props::fast_number_binary_numbers(left, op, *right)
         else {
             return false;
         };
         if assign_dst {
+            if (self.current.fast_assign_locals & (1_u128 << dst)) == 0 {
+                return self.try_assign_captured_value(dst as usize, value);
+            }
             crate::diagnostics::count!(authoritative_assign_local_hits);
         }
+        self.current.write_reg(dst, value);
+        true
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
+    pub(super) fn try_binary_global(
+        &mut self,
+        constants: &[Value],
+        global_caches: &[GlobalBindingCache],
+        dst: u16,
+        lhs_idx: usize,
+        rhs_idx: usize,
+        rhs_kind: u8,
+        op: qjs_ast::BinaryOp,
+    ) -> bool {
+        let lhs_cache = &global_caches[lhs_idx];
+        if !self.can_fast_read_global(lhs_cache) {
+            return false;
+        }
+        let Some(left) = lhs_cache.try_load_number(self.current.realm()) else {
+            return false;
+        };
+        let right = match rhs_kind {
+            0 => {
+                let rhs_cache = &global_caches[rhs_idx];
+                if !self.can_fast_read_global(rhs_cache) {
+                    return false;
+                }
+                let Some(n) = rhs_cache.try_load_number(self.current.realm()) else {
+                    return false;
+                };
+                n
+            }
+            1 => {
+                if (self.current.fast_read_locals & (1_u128 << rhs_idx)) != 0 {
+                    let Value::Number(n) = self.current.regs[rhs_idx] else {
+                        return false;
+                    };
+                    n
+                } else {
+                    let Some(n) = self.try_read_captured_number(rhs_idx) else {
+                        return false;
+                    };
+                    n
+                }
+            }
+            _ => {
+                let Some(Value::Number(n)) = constants.get(rhs_idx) else {
+                    return false;
+                };
+                *n
+            }
+        };
+        let Some(value) = crate::bytecode::vm_props::fast_number_binary_numbers(left, op, right)
+        else {
+            return false;
+        };
         self.current.write_reg(dst, value);
         true
     }
@@ -394,21 +638,26 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         op: qjs_ast::BinaryOp,
         assign_dst: bool,
     ) -> bool {
-        if assign_dst && (self.current.fast_assign_locals & (1_u128 << dst)) == 0 {
-            return false;
-        }
         if let (Value::Number(left), Value::Number(right)) = (
             self.current.peek_reg(left_reg),
             self.current.peek_reg(right_reg),
         ) && let Some(value) =
             crate::bytecode::vm_props::fast_number_binary_numbers(*left, op, *right)
         {
+            if assign_dst {
+                if (self.current.fast_assign_locals & (1_u128 << dst)) == 0 {
+                    if !self.try_assign_captured_value(dst as usize, value) {
+                        return false;
+                    }
+                    self.current.regs[right_reg as usize] = Value::Undefined;
+                    self.current.regs[left_reg as usize] = Value::Undefined;
+                    return true;
+                }
+                crate::diagnostics::count!(authoritative_assign_local_hits);
+            }
             self.current.regs[right_reg as usize] = Value::Undefined;
             if dst != left_reg {
                 self.current.regs[left_reg as usize] = Value::Undefined;
-            }
-            if assign_dst {
-                crate::diagnostics::count!(authoritative_assign_local_hits);
             }
             self.current.write_reg(dst, value);
             return true;
@@ -442,16 +691,63 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
 
     #[cfg_attr(debug_assertions, inline(never))]
     #[cfg_attr(not(debug_assertions), inline(always))]
-    pub(super) fn try_update_local_number(&mut self, slot: usize, op: qjs_ast::UpdateOp) -> bool {
-        if slot < 128
-            && (self.current.fast_assign_locals & (1_u128 << slot)) != 0
-            && let Value::Number(number) = &mut self.current.regs[slot]
-        {
-            match op {
-                qjs_ast::UpdateOp::Increment => *number += 1.0,
-                qjs_ast::UpdateOp::Decrement => *number -= 1.0,
+    pub(super) fn try_update_local_number(
+        &mut self,
+        local_global_caches: &[Option<GlobalBindingCache>],
+        slot: usize,
+        op: qjs_ast::UpdateOp,
+    ) -> bool {
+        if slot < 128 {
+            if (self.current.fast_assign_locals & (1_u128 << slot)) != 0 {
+                if let Value::Number(number) = &mut self.current.regs[slot] {
+                    match op {
+                        qjs_ast::UpdateOp::Increment => *number += 1.0,
+                        qjs_ast::UpdateOp::Decrement => *number -= 1.0,
+                    }
+                    return true;
+                }
+                return false;
             }
+            return self.try_update_captured_number(local_global_caches, slot, op);
+        }
+        false
+    }
+
+    #[inline(never)]
+    fn try_update_captured_number(
+        &mut self,
+        local_global_caches: &[Option<GlobalBindingCache>],
+        slot: usize,
+        op: qjs_ast::UpdateOp,
+    ) -> bool {
+        if self.current.env.has_global_binding_root()
+            && self.fast_global_guards()
+            && let Some(Some(cache)) = local_global_caches.get(slot)
+            && cache.try_update_number(&mut self.current, op, NO_REG)
+        {
             return true;
+        }
+        let bit = 1_u128 << slot;
+        let delta = match op {
+            qjs_ast::UpdateOp::Increment => 1.0,
+            qjs_ast::UpdateOp::Decrement => -1.0,
+        };
+        if !self.current.direct_eval_with_stack
+            && !self.current.has_binding_scope()
+            && self.current.env.scope_cursor().is_none()
+        {
+            if (self.current.initialized_mutable_slots & bit) != 0 {
+                if let Some(cell) = self.current.local_upvalue_cell(slot) {
+                    return cell.try_update_initialized_mutable_number(delta);
+                }
+            } else if !self.current.bytecode.contains_direct_eval()
+                && !self.current.env.has_global_binding_root()
+                && !self.current.env.has_module_imports()
+                && !self.current.bytecode.is_direct_eval_code()
+                && let Some(cell) = self.current.local_upvalue_cell(slot)
+            {
+                return cell.try_update_lexical_number(delta);
+            }
         }
         false
     }
@@ -466,15 +762,41 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
     ) -> Option<bool> {
         debug_assert!(lhs_slot < 128 && rhs_slot < 128);
         let mask = (1_u128 << lhs_slot) | (1_u128 << rhs_slot);
-        if (self.current.fast_read_locals & mask) != mask {
-            return None;
+        if (self.current.fast_read_locals & mask) == mask {
+            let (Value::Number(left), Value::Number(right)) =
+                (&self.current.regs[lhs_slot], &self.current.regs[rhs_slot])
+            else {
+                return None;
+            };
+            return eval_number_compare(*left, *right, op);
         }
-        let (Value::Number(left), Value::Number(right)) =
-            (&self.current.regs[lhs_slot], &self.current.regs[rhs_slot])
-        else {
-            return None;
+        self.try_compare_locals_numbers_slow(lhs_slot, rhs_slot, op)
+    }
+
+    #[inline(never)]
+    fn try_compare_locals_numbers_slow(
+        &self,
+        lhs_slot: usize,
+        rhs_slot: usize,
+        op: qjs_ast::BinaryOp,
+    ) -> Option<bool> {
+        let left = if (self.current.fast_read_locals & (1_u128 << lhs_slot)) != 0 {
+            let Value::Number(n) = self.current.regs[lhs_slot] else {
+                return None;
+            };
+            n
+        } else {
+            self.try_read_captured_number(lhs_slot)?
         };
-        eval_number_compare(*left, *right, op)
+        let right = if (self.current.fast_read_locals & (1_u128 << rhs_slot)) != 0 {
+            let Value::Number(n) = self.current.regs[rhs_slot] else {
+                return None;
+            };
+            n
+        } else {
+            self.try_read_captured_number(rhs_slot)?
+        };
+        eval_number_compare(left, right, op)
     }
 
     #[cfg_attr(debug_assertions, inline(never))]
@@ -487,15 +809,48 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         op: qjs_ast::BinaryOp,
     ) -> Option<bool> {
         debug_assert!(lhs_slot < 128);
-        if (self.current.fast_read_locals & (1_u128 << lhs_slot)) == 0 {
-            return None;
+        if (self.current.fast_read_locals & (1_u128 << lhs_slot)) != 0 {
+            let (Value::Number(left), Some(Value::Number(right))) =
+                (&self.current.regs[lhs_slot], constants.get(const_idx))
+            else {
+                return None;
+            };
+            return eval_number_compare(*left, *right, op);
         }
-        let (Value::Number(left), Some(Value::Number(right))) =
-            (&self.current.regs[lhs_slot], constants.get(const_idx))
-        else {
+        self.try_compare_local_const_numbers_slow(constants, lhs_slot, const_idx, op)
+    }
+
+    #[inline(never)]
+    fn try_compare_local_const_numbers_slow(
+        &self,
+        constants: &[Value],
+        lhs_slot: usize,
+        const_idx: usize,
+        op: qjs_ast::BinaryOp,
+    ) -> Option<bool> {
+        let Some(Value::Number(right)) = constants.get(const_idx) else {
             return None;
         };
-        eval_number_compare(*left, *right, op)
+        let left = self.try_read_captured_number(lhs_slot)?;
+        eval_number_compare(left, *right, op)
+    }
+
+    #[inline(never)]
+    pub(super) fn try_compare_global_const_numbers(
+        &self,
+        constants: &[Value],
+        cache: &GlobalBindingCache,
+        const_idx: usize,
+        op: qjs_ast::BinaryOp,
+    ) -> Option<bool> {
+        if !self.can_fast_read_global(cache) {
+            return None;
+        }
+        let Some(Value::Number(right)) = constants.get(const_idx) else {
+            return None;
+        };
+        let left = cache.try_load_number(self.current.realm())?;
+        eval_number_compare(left, *right, op)
     }
 
     #[cfg_attr(debug_assertions, inline(never))]
@@ -642,11 +997,15 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         obj_reg: u16,
         val_reg: u16,
         site: &NamedSetSite,
-        discard: bool,
+        flags: u8,
     ) -> bool {
         let Some(cache) = site.cache.as_ref() else {
             return false;
         };
+        let discard = (flags & 0x80) != 0;
+        if (flags & 0x0e) != 0 {
+            return self.try_fast_set_named_fused(dst, obj_reg, val_reg, site, cache, flags);
+        }
         let object = self.current.peek_reg(obj_reg);
         if self.is_global_object(object) {
             return false;
@@ -681,6 +1040,131 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                 let _ = self.current.take_reg(obj_reg);
             }
             self.current.write_reg(dst, value);
+            return true;
+        }
+        false
+    }
+
+    #[inline(never)]
+    fn try_fast_set_named_fused(
+        &mut self,
+        dst: u16,
+        obj_reg: u16,
+        val_reg: u16,
+        site: &NamedSetSite,
+        cache: &crate::bytecode::ir::NamedPropertyCache,
+        flags: u8,
+    ) -> bool {
+        let obj_is_local = (flags & 0x02) != 0;
+        let obj_is_this = (flags & 0x04) != 0;
+        let val_is_local = (flags & 0x08) != 0;
+        let discard = (flags & 0x80) != 0;
+        if val_is_local
+            && (val_reg >= 128 || (self.current.fast_read_locals & (1_u128 << val_reg)) == 0)
+        {
+            return false;
+        }
+        if obj_is_this {
+            let frame = &mut *self.current;
+            if frame.direct_eval_with_stack {
+                return false;
+            }
+            let Some(receiver_val) = frame.env.initialized_receiver() else {
+                return false;
+            };
+            let Some(receiver) = receiver_val.as_ordinary_object() else {
+                return false;
+            };
+            if frame.env.realm().is_global_object(receiver) {
+                return false;
+            }
+            if discard && !val_is_local {
+                let value = std::mem::replace(&mut frame.regs[val_reg as usize], Value::Undefined);
+                match cache.write_owned(receiver, value) {
+                    Ok(OwnDataPropertyWrite::Written) => return true,
+                    Ok(_) => unreachable!("write_owned only returns Written"),
+                    Err(restored) => {
+                        frame.regs[val_reg as usize] = restored;
+                        return false;
+                    }
+                }
+            }
+            if let Some(OwnDataPropertyWrite::Written) =
+                cache.write(receiver, &site.key, &frame.regs[val_reg as usize])
+            {
+                if !discard {
+                    let out = if val_is_local {
+                        crate::bytecode::vm_bindings::clone_local_value(
+                            &frame.regs[val_reg as usize],
+                        )
+                    } else {
+                        std::mem::replace(&mut frame.regs[val_reg as usize], Value::Undefined)
+                    };
+                    frame.write_reg(dst, out);
+                } else if !val_is_local {
+                    crate::bytecode::frame_bank::store_slot(
+                        &mut frame.regs[val_reg as usize],
+                        Value::Undefined,
+                    );
+                }
+                return true;
+            }
+            return false;
+        }
+        if obj_is_local
+            && (obj_reg >= 128 || (self.current.fast_read_locals & (1_u128 << obj_reg)) == 0)
+        {
+            return false;
+        }
+        let object = self.current.peek_reg(obj_reg);
+        if self.is_global_object(object) {
+            return false;
+        }
+        if discard && !val_is_local && obj_reg < val_reg {
+            let (head, tail) = self.current.regs.split_at_mut(val_reg as usize);
+            let Some(receiver) = head[obj_reg as usize].as_ordinary_object() else {
+                return false;
+            };
+            let value = std::mem::replace(&mut tail[0], Value::Undefined);
+            match cache.write_owned(receiver, value) {
+                Ok(OwnDataPropertyWrite::Written) => {
+                    if !obj_is_local {
+                        crate::bytecode::frame_bank::store_slot(
+                            &mut head[obj_reg as usize],
+                            Value::Undefined,
+                        );
+                    }
+                    return true;
+                }
+                Ok(_) => unreachable!("write_owned only returns Written"),
+                Err(restored) => {
+                    tail[0] = restored;
+                    return false;
+                }
+            }
+        }
+        if let Some(receiver) = object.as_ordinary_object()
+            && let Some(OwnDataPropertyWrite::Written) =
+                cache.write(receiver, &site.key, self.current.peek_reg(val_reg))
+        {
+            if discard {
+                if !val_is_local {
+                    let _ = self.current.take_reg(val_reg);
+                }
+                if !obj_is_local {
+                    let _ = self.current.take_reg(obj_reg);
+                }
+            } else {
+                let out = if val_is_local {
+                    crate::bytecode::vm_bindings::clone_local_value(self.current.peek_reg(val_reg))
+                } else {
+                    self.current.take_reg(val_reg)
+                };
+                if !obj_is_local && dst != obj_reg {
+                    let _ = self.current.take_reg(obj_reg);
+                }
+                self.current.write_reg(dst, out);
+            }
             return true;
         }
         false
@@ -773,24 +1257,150 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         false
     }
 
-    #[cfg_attr(debug_assertions, inline(never))]
-    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[inline(never)]
     pub(super) fn try_fast_set_prop(
         &mut self,
         dst: u16,
-        obj_reg: u16,
-        key_reg: u16,
+        key_or_zero: u16,
         val_reg: u16,
-        discard: bool,
+        imm: u32,
+        flags: u8,
     ) -> bool {
+        let obj_key_locals = (flags & 0x02) != 0;
+        let val_is_local = (flags & 0x04) != 0;
+        let discard = (flags & 0x80) != 0;
+        let (obj_reg, key_reg) = if obj_key_locals {
+            let o = imm as u16;
+            let k = (imm >> 16) as u16;
+            if o >= 128 || k >= 128 {
+                return false;
+            }
+            let mask = (1_u128 << o) | (1_u128 << k);
+            if (self.current.fast_read_locals & mask) != mask {
+                return false;
+            }
+            (o, k)
+        } else {
+            (dst, key_or_zero)
+        };
+        if val_is_local
+            && (val_reg >= 128 || (self.current.fast_read_locals & (1_u128 << val_reg)) == 0)
+        {
+            return false;
+        }
         let Value::Number(number) = self.current.peek_reg(key_reg) else {
             return false;
         };
         let Some(index) = array_index_from_number(*number) else {
             return false;
         };
-        if self.try_fast_set_index(dst, obj_reg, val_reg, index, discard) {
-            self.current.regs[key_reg as usize] = Value::Undefined;
+        if index >= crate::value::MAX_DENSE_STORAGE_LENGTH {
+            return false;
+        }
+        if discard && !val_is_local && obj_reg < val_reg {
+            let (head, tail) = self.current.regs.split_at_mut(val_reg as usize);
+            if let Value::Array(elements) = &head[obj_reg as usize] {
+                let value = std::mem::replace(&mut tail[0], Value::Undefined);
+                match elements.try_overwrite_dense_index_owned(index, value) {
+                    Ok(()) => {
+                        if !obj_key_locals {
+                            crate::bytecode::frame_bank::store_slot(
+                                &mut head[obj_reg as usize],
+                                Value::Undefined,
+                            );
+                            self.current.regs[key_reg as usize] = Value::Undefined;
+                        }
+                        return true;
+                    }
+                    Err(restored) => {
+                        tail[0] = restored;
+                        return false;
+                    }
+                }
+            }
+        }
+        match self.current.peek_reg(obj_reg) {
+            Value::Array(elements) => {
+                if elements.try_overwrite_dense_index(index, self.current.peek_reg(val_reg)) {
+                    if discard {
+                        if !val_is_local {
+                            let _ = self.current.take_reg(val_reg);
+                        }
+                        if !obj_key_locals {
+                            self.current.regs[key_reg as usize] = Value::Undefined;
+                            let _ = self.current.take_reg(obj_reg);
+                        }
+                    } else {
+                        let out = if val_is_local {
+                            crate::bytecode::vm_bindings::clone_local_value(
+                                self.current.peek_reg(val_reg),
+                            )
+                        } else {
+                            self.current.take_reg(val_reg)
+                        };
+                        if !obj_key_locals {
+                            self.current.regs[key_reg as usize] = Value::Undefined;
+                            if dst != obj_reg {
+                                let _ = self.current.take_reg(obj_reg);
+                            }
+                        }
+                        self.current.write_reg(dst, out);
+                    }
+                    return true;
+                }
+                false
+            }
+            Value::Object(object) if object.is_typed_array_exotic() => {
+                self.try_fast_set_typed_array_prop(dst, obj_reg, key_reg, val_reg, index, flags)
+            }
+            _ => false,
+        }
+    }
+
+    #[inline(never)]
+    fn try_fast_set_typed_array_prop(
+        &mut self,
+        dst: u16,
+        obj_reg: u16,
+        key_reg: u16,
+        val_reg: u16,
+        index: usize,
+        flags: u8,
+    ) -> bool {
+        let Value::Object(object) = self.current.peek_reg(obj_reg) else {
+            return false;
+        };
+        if crate::typed_array::try_set_integer_indexed_primitive_element(
+            object,
+            index,
+            self.current.peek_reg(val_reg),
+        ) == Some(true)
+        {
+            let obj_key_locals = (flags & 0x02) != 0;
+            let val_is_local = (flags & 0x04) != 0;
+            let discard = (flags & 0x80) != 0;
+            if discard {
+                if !val_is_local {
+                    let _ = self.current.take_reg(val_reg);
+                }
+                if !obj_key_locals {
+                    self.current.regs[key_reg as usize] = Value::Undefined;
+                    let _ = self.current.take_reg(obj_reg);
+                }
+            } else {
+                let out = if val_is_local {
+                    crate::bytecode::vm_bindings::clone_local_value(self.current.peek_reg(val_reg))
+                } else {
+                    self.current.take_reg(val_reg)
+                };
+                if !obj_key_locals {
+                    self.current.regs[key_reg as usize] = Value::Undefined;
+                    if dst != obj_reg {
+                        let _ = self.current.take_reg(obj_reg);
+                    }
+                }
+                self.current.write_reg(dst, out);
+            }
             return true;
         }
         false
@@ -818,6 +1428,9 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                 Value::Object(object) if crate::typed_array::is_typed_array_object(object) => {
                     Some(crate::typed_array::integer_indexed_value(object, index))
                 }
+                Value::String(text) => text
+                    .unit_at(index)
+                    .map(|u| Value::String(crate::JsString::from_code_unit(u))),
                 _ => None,
             };
             if let Some(value) = value {
@@ -831,6 +1444,9 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             Value::Object(object) if crate::typed_array::is_typed_array_object(object) => {
                 Some(crate::typed_array::integer_indexed_value(object, index))
             }
+            Value::String(text) => text
+                .unit_at(index)
+                .map(|u| Value::String(crate::JsString::from_code_unit(u))),
             _ => None,
         };
         if let Some(value) = value {
@@ -843,9 +1459,30 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         false
     }
 
-    #[cfg_attr(debug_assertions, inline(never))]
-    #[cfg_attr(not(debug_assertions), inline(always))]
-    pub(super) fn try_fast_get_prop(&mut self, dst: u16, obj_reg: u16, key_reg: u16) -> bool {
+    #[inline(never)]
+    pub(super) fn try_fast_get_prop(
+        &mut self,
+        dst: u16,
+        obj_reg: u16,
+        key_reg: u16,
+        flags: u8,
+    ) -> bool {
+        let obj_is_local = (flags & 0x01) != 0;
+        let key_is_local = (flags & 0x02) != 0;
+        let assign_dst = (flags & 0x80) != 0;
+        if assign_dst && (dst >= 128 || (self.current.fast_assign_locals & (1_u128 << dst)) == 0) {
+            return false;
+        }
+        if key_is_local
+            && (key_reg >= 128 || (self.current.fast_read_locals & (1_u128 << key_reg)) == 0)
+        {
+            return false;
+        }
+        if obj_is_local
+            && (obj_reg >= 128 || (self.current.fast_read_locals & (1_u128 << obj_reg)) == 0)
+        {
+            return false;
+        }
         let Value::Number(number) = self.current.peek_reg(key_reg) else {
             return false;
         };
@@ -860,12 +1497,20 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             Value::Object(object) if crate::typed_array::is_typed_array_object(object) => {
                 Some(crate::typed_array::integer_indexed_value(object, index))
             }
+            Value::String(text) => text
+                .unit_at(index)
+                .map(|u| Value::String(crate::JsString::from_code_unit(u))),
             _ => None,
         };
         if let Some(value) = value {
-            self.current.regs[key_reg as usize] = Value::Undefined;
-            if dst != obj_reg {
+            if !key_is_local {
+                self.current.regs[key_reg as usize] = Value::Undefined;
+            }
+            if !obj_is_local && dst != obj_reg {
                 let _ = self.current.take_reg(obj_reg);
+            }
+            if assign_dst {
+                crate::diagnostics::count!(authoritative_assign_local_hits);
             }
             self.current.write_reg(dst, value);
             return true;

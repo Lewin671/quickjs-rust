@@ -178,6 +178,93 @@ impl GlobalBindingCache {
         self.try_load_slow(realm)
     }
 
+    #[inline(always)]
+    pub(super) fn try_load_number(&self, realm: &Realm) -> Option<f64> {
+        if self.hot_load_active.get()
+            && let Some(entry) = self.hot_load.get()
+        {
+            let realm_addr = Rc::as_ptr(realm) as usize;
+            let realm_generation = realm.binding_cells().generation();
+            return match entry {
+                GlobalLoadEntry::Empty => None,
+                GlobalLoadEntry::RealmCell {
+                    realm_addr: cached_addr,
+                    realm_generation: cached_gen,
+                    cell,
+                } => {
+                    if *cached_addr != realm_addr || *cached_gen != realm_generation {
+                        return None;
+                    }
+                    cell.number_if_active_object_route()
+                }
+                GlobalLoadEntry::GlobalObjectProp {
+                    realm_addr: cached_addr,
+                    realm_generation: cached_gen,
+                    prop_cache,
+                } => {
+                    if *cached_addr != realm_addr || *cached_gen != realm_generation {
+                        return None;
+                    }
+                    let global_this = realm.global_object()?;
+                    if global_this.is_typed_array_exotic() {
+                        return None;
+                    }
+                    match prop_cache.get(global_this)? {
+                        Value::Number(n) => Some(n),
+                        _ => None,
+                    }
+                }
+            };
+        }
+        match self.try_load_slow(realm)? {
+            Value::Number(n) => Some(n),
+            _ => None,
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn with_loaded_value<R>(
+        &self,
+        realm: &Realm,
+        f: impl FnOnce(&Value) -> R,
+    ) -> Option<R> {
+        if self.hot_load_active.get()
+            && let Some(entry) = self.hot_load.get()
+        {
+            let realm_addr = Rc::as_ptr(realm) as usize;
+            let realm_generation = realm.binding_cells().generation();
+            return match entry {
+                GlobalLoadEntry::Empty => None,
+                GlobalLoadEntry::RealmCell {
+                    realm_addr: cached_addr,
+                    realm_generation: cached_gen,
+                    cell,
+                } => {
+                    if *cached_addr != realm_addr || *cached_gen != realm_generation {
+                        return None;
+                    }
+                    cell.with_value(f)
+                }
+                GlobalLoadEntry::GlobalObjectProp {
+                    realm_addr: cached_addr,
+                    realm_generation: cached_gen,
+                    prop_cache,
+                } => {
+                    if *cached_addr != realm_addr || *cached_gen != realm_generation {
+                        return None;
+                    }
+                    let global_this = realm.global_object()?;
+                    if global_this.is_typed_array_exotic() {
+                        return None;
+                    }
+                    let val = prop_cache.get(global_this)?;
+                    Some(f(&val))
+                }
+            };
+        }
+        self.try_load_slow(realm).map(|val| f(&val))
+    }
+
     #[inline(never)]
     fn try_load_slow(&self, realm: &Realm) -> Option<Value> {
         let state = self.state.borrow();

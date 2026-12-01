@@ -58,7 +58,14 @@ impl CacheData {
             None
         };
         if let Some(recipe) = object.with_named(|s| s.append_recipe(before, slot)) {
-            self.state.borrow_mut().add = Some(Box::new(AddEntry { recipe, validity }));
+            let boxed = Box::new(AddEntry { recipe, validity });
+            if self.first_add.get().is_none() {
+                let _ = self.first_add.set(boxed);
+                self.first_add_active.set(true);
+            } else {
+                self.first_add_active.set(false);
+                self.state.borrow_mut().add = Some(boxed);
+            }
         }
     }
     #[cfg(test)]
@@ -114,7 +121,52 @@ impl CacheData {
             self.write_target(t, new, true)
         })?
     }
-    #[cold]
+    #[inline(always)]
+    pub(super) fn hot_add(&self) -> Option<&AddEntry> {
+        if self.first_add_active.get() {
+            self.first_add.get().map(Box::as_ref)
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    fn try_apply_hot_add_owned(
+        &self,
+        object: &ObjectRef,
+        value: Value,
+    ) -> Result<OwnDataPropertyWrite, Value> {
+        let Some(add) = self.hot_add() else {
+            return Err(value);
+        };
+        if object.named_kind() != Some(0)
+            || !object.is_extensible()
+            || !add
+                .validity
+                .as_ref()
+                .is_none_or(StructuralDependency::is_valid)
+        {
+            return Err(value);
+        }
+        let mut cell = Some(value);
+        let ok = object.with_named_mut(|store| {
+            let val = cell.take().expect("owned add value");
+            match add.recipe.apply_owned(store, val) {
+                Ok(()) => true,
+                Err(restored) => {
+                    cell = Some(restored);
+                    false
+                }
+            }
+        });
+        if ok {
+            object.note_cached_append(add.recipe.is_index());
+            Ok(OwnDataPropertyWrite::Written)
+        } else {
+            Err(cell.unwrap_or(Value::Undefined))
+        }
+    }
+
     #[inline(never)]
     fn write_target(
         &self,
@@ -147,7 +199,10 @@ impl CacheData {
                 if !allow_add {
                     return None;
                 }
-                let add = state.add.as_ref()?;
+                let add = state
+                    .add
+                    .as_deref()
+                    .or_else(|| self.first_add.get().map(Box::as_ref))?;
                 if object.named_kind() != Some(0)
                     || !object.is_extensible()
                     || !add
@@ -177,6 +232,72 @@ impl CacheData {
         }
         target.write_matched_data(&entry.version, entry.slot, value)
     }
+
+    #[inline(never)]
+    fn write_object_other_owned(
+        &self,
+        object: &ObjectRef,
+        value: Value,
+    ) -> Result<OwnDataPropertyWrite, Value> {
+        let state = self.state.borrow();
+        let mut appended = None;
+        let mut cell = Some(value);
+        let ok = object.with_named_mut(|store| {
+            let entry = match &state.entries {
+                Entries::MonoFirst | Entries::Mono(_) => state.entries.mono(&self.first),
+                Entries::Poly(es) | Entries::SharedOwnPoly(es) => {
+                    es.iter().find(|e| store.matches_own_version(&e.version))
+                }
+                _ => None,
+            };
+            if let Some(e) = entry
+                && e.flags & (7 | OWN | WRITABLE | WRITE_FORBIDDEN) == DATA | OWN | WRITABLE
+                && store.matches_own_version(&e.version)
+            {
+                let val = cell.take().expect("owned poly write value");
+                if store.overwrite_guarded_data(e.slot as usize, val) {
+                    return true;
+                }
+                return false;
+            }
+            let Some(add) = state
+                .add
+                .as_deref()
+                .or_else(|| self.first_add.get().map(Box::as_ref))
+            else {
+                return false;
+            };
+            if object.named_kind() != Some(0)
+                || !object.is_extensible()
+                || !add
+                    .validity
+                    .as_ref()
+                    .is_none_or(StructuralDependency::is_valid)
+            {
+                return false;
+            }
+            let val = cell.take().expect("owned add value");
+            match add.recipe.apply_owned(store, val) {
+                Ok(()) => {
+                    appended = Some(add.recipe.is_index());
+                    true
+                }
+                Err(restored) => {
+                    cell = Some(restored);
+                    false
+                }
+            }
+        });
+        if let Some(index) = appended {
+            object.note_cached_append(index);
+        }
+        if ok {
+            Ok(OwnDataPropertyWrite::Written)
+        } else {
+            Err(cell.unwrap_or(Value::Undefined))
+        }
+    }
+
     #[inline(always)]
     pub(in crate::bytecode) fn write(
         &self,
@@ -190,6 +311,14 @@ impl CacheData {
                 NamedTarget::Object(object).write_matched_data(&entry.version, entry.slot, value)
         {
             return Some(result);
+        }
+        if self.first_add_active.get()
+            && let Ok(written) = self.try_apply_hot_add_owned(
+                object,
+                crate::bytecode::vm_bindings::clone_local_value(value),
+            )
+        {
+            return Some(written);
         }
         self.write_target(NamedTarget::Object(object), value, true)
     }
@@ -215,10 +344,15 @@ impl CacheData {
         } else {
             value
         };
-        match self.write_target(NamedTarget::Object(object), &value, true) {
-            Some(OwnDataPropertyWrite::Written) => Ok(OwnDataPropertyWrite::Written),
-            _ => Err(value),
-        }
+        let value = if self.first_add_active.get() {
+            match self.try_apply_hot_add_owned(object, value) {
+                Ok(written) => return Ok(written),
+                Err(restored) => restored,
+            }
+        } else {
+            value
+        };
+        self.write_object_other_owned(object, value)
     }
     #[cfg(test)]
     pub(in crate::bytecode) fn write_hot(

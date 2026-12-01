@@ -19,6 +19,7 @@ impl LayoutVersion {
             epoch: 0,
         }
     }
+    #[inline(always)]
     pub(super) fn matches_layout(&self, layout: &Rc<Layout>, epoch: u64) -> bool {
         self.layout.as_ptr() == Rc::as_ptr(layout) && (self.epoch == 0 || self.epoch == epoch)
     }
@@ -28,9 +29,11 @@ impl LayoutVersion {
             epoch: 0,
         }
     }
+    #[inline(always)]
     pub(crate) fn is_shared(&self) -> bool {
         self.epoch == 0
     }
+    #[inline(always)]
     pub(super) fn matches_identity(&self, layout: &Rc<Layout>) -> bool {
         self.layout.as_ptr() == Rc::as_ptr(layout)
     }
@@ -58,7 +61,8 @@ impl NamedStore {
     /// A present own slot proves that its layout has already been published.
     #[inline(always)]
     pub(crate) fn matches_own_version(&self, expected: &LayoutVersion) -> bool {
-        expected.matches_layout(&self.layout, self.layout.epoch.get())
+        Rc::as_ptr(&self.layout) == expected.layout.as_ptr()
+            && (expected.epoch == 0 || expected.epoch == self.layout.epoch.get())
     }
     #[inline(always)]
     pub(crate) fn matches_version(&self, expected: &LayoutVersion) -> bool {

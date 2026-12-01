@@ -507,6 +507,16 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                 .get(slot)
                 .is_some_and(|local| local.hoisted && !local.parameter && !local.compiler_temporary)
         {
+            if !self.bytecode.locals[slot].hoisted_function {
+                let strict = self.execution_is_strict();
+                let res = {
+                    let name = self.bytecode.locals[slot].name.clone();
+                    self.try_store_realm_var_cell(slot, &name, &value, strict)
+                };
+                if let Some(result) = res {
+                    return result;
+                }
+            }
             let name = self.bytecode.locals[slot].name.clone();
             if self.bytecode.locals[slot].hoisted_function
                 && let Some(Value::Object(global)) = self.env.selected_global_this()

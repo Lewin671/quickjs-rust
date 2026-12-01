@@ -59,25 +59,28 @@ impl NamedStore {
             }
         }
     }
+    #[inline(always)]
     pub(crate) fn overwrite_guarded_data(&mut self, slot: usize, value: Value) -> bool {
-        if self.values.get(slot).is_none() {
+        if self.values.get_slot(slot).is_none() {
             return false;
         }
         self.before_value_write(true);
-        let Some(target) = self.values.get_mut(slot) else {
+        let Some(target) = self.values.get_slot_mut(slot) else {
             return false;
         };
-        *target = value;
+        crate::bytecode::frame_bank::store_slot(target, value);
         self.verify_slot(slot);
         true
     }
     #[inline(always)]
     pub(crate) fn load_guarded_data(&self, slot: usize) -> Option<Value> {
-        let value = self.values.get(slot)?;
+        let value = self.values.get_slot(slot)?;
         Some(match value {
             Value::Number(number) => Value::Number(*number),
-            Value::Function(function) => Value::Function(function.clone()),
-            _ => value.clone(),
+            Value::Boolean(b) => Value::Boolean(*b),
+            Value::Null => Value::Null,
+            Value::Undefined => Value::Undefined,
+            other => other.clone(),
         })
     }
     #[inline(always)]

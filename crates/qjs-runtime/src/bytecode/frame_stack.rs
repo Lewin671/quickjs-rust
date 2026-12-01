@@ -49,7 +49,7 @@ pub(super) enum FrameContinuation {
 
 /// A caller waiting for the frame above it to finish.
 pub(super) struct SuspendedFrame<F> {
-    frame: F,
+    pub(super) frame: F,
     continuation: FrameContinuation,
 }
 
@@ -90,19 +90,38 @@ impl<'a, 's, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, 's, F> {
         if self.current.cold.is_none()
             && matches!(
                 self.callers.last(),
-                Some(c) if matches!(c.continuation, FrameContinuation::PushResult { .. })
+                Some(c)
+                    if !matches!(
+                        c.continuation,
+                        FrameContinuation::DerivedClassConstruct { .. }
+                    )
             )
         {
             let value = self.current.take_reg(reg);
             let caller = self.callers.pop().expect("checked caller");
-            let FrameContinuation::PushResult { dst } = caller.continuation else {
-                unreachable!()
-            };
             self.runtime.stack_policy.pop_js_frame();
             let regs = std::mem::take(&mut self.current.regs);
             self.local_regs.recycle(regs);
             self.current = caller.frame;
-            self.current.write_reg(dst, value);
+            match caller.continuation {
+                FrameContinuation::PushResult { dst } => {
+                    if dst != super::reg_code::NO_REG {
+                        self.current.write_reg(dst, value);
+                    }
+                }
+                FrameContinuation::PlainConstruct { dst, instance }
+                | FrameContinuation::BaseClassConstruct { dst, instance } => {
+                    if dst != super::reg_code::NO_REG {
+                        let out = if is_constructor_return_object(&value) {
+                            value
+                        } else {
+                            Value::Object(instance)
+                        };
+                        self.current.write_reg(dst, out);
+                    }
+                }
+                FrameContinuation::DerivedClassConstruct { .. } => unreachable!(),
+            }
             return true;
         }
         false
@@ -142,7 +161,9 @@ impl<'a, 's, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, 's, F> {
                         if let FrameContinuation::PushResult { dst } = caller.continuation {
                             self.recycle_current_frame();
                             self.current = caller.frame;
-                            self.write_reg(dst, value);
+                            if dst != super::reg_code::NO_REG {
+                                self.write_reg(dst, value);
+                            }
                             continue;
                         }
                         self.settle_non_push_return(caller, value, &stack_policy)?;
@@ -273,15 +294,21 @@ impl<'a, 's, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, 's, F> {
         self.recycle_current_frame();
         self.current = frame;
         match continuation {
-            FrameContinuation::PushResult { dst } => self.write_reg(dst, value),
+            FrameContinuation::PushResult { dst } => {
+                if dst != super::reg_code::NO_REG {
+                    self.write_reg(dst, value);
+                }
+            }
             FrameContinuation::PlainConstruct { dst, instance }
             | FrameContinuation::BaseClassConstruct { dst, instance } => {
-                let out = if is_constructor_return_object(&value) {
-                    value
-                } else {
-                    Value::Object(instance)
-                };
-                self.write_reg(dst, out);
+                if dst != super::reg_code::NO_REG {
+                    let out = if is_constructor_return_object(&value) {
+                        value
+                    } else {
+                        Value::Object(instance)
+                    };
+                    self.write_reg(dst, out);
+                }
             }
             FrameContinuation::DerivedClassConstruct {
                 dst,

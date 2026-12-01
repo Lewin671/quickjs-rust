@@ -6,7 +6,6 @@
 //! without underflow, mapping stack depth `d` to contiguous register
 //! `num_locals + d`. No `Vec<Op>` interpreter remains at runtime.
 
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use qjs_ast::BinaryOp;
@@ -15,10 +14,11 @@ use super::binding_plan::BindingPlan;
 use super::global_binding_cache::GlobalBindingCache;
 use super::ir::{Local, Op, decode_index_receiver};
 use super::reg_code::{
-    AppendGlobalSite, FunctionTemplate, NO_REG, NamedGetSite, NamedSetSite, RegCode, RegInst,
-    RegOp, TemplateSite, TryHandlerDef, WithIdentSite, encode_binary_op, encode_computed_name_kind,
-    encode_object_property_meta, encode_unary_op, encode_update_op,
+    NO_REG, NamedGetSite, RegCode, RegInst, RegOp, encode_binary_op, encode_update_op,
 };
+
+mod single_op;
+use single_op::{SideTables, lower_single_op};
 
 struct OpStackEffect {
     pops: usize,
@@ -348,67 +348,6 @@ fn immediately_overwrites_temp(op: &Op) -> bool {
     )
 }
 
-#[derive(Default)]
-struct SideTables {
-    string_pool: HashMap<String, u32>,
-    strings: Vec<String>,
-    append_string_pool: HashMap<crate::JsString, u32>,
-    append_strings: Vec<crate::JsString>,
-    append_globals: Vec<AppendGlobalSite>,
-    with_sites: Vec<WithIdentSite>,
-    named_get_sites: Vec<NamedGetSite>,
-    named_set_sites: Vec<NamedSetSite>,
-    arrays: Vec<Box<[super::ir::ArrayElementKind]>>,
-    const_arrays: Vec<Rc<[crate::Value]>>,
-    templates: Vec<TemplateSite>,
-    object_shapes: Vec<Rc<crate::value::ObjectLiteralShape>>,
-    enum_caches: Vec<super::enumerate_keys_cache::EnumerateKeysCache>,
-    object_rests: Vec<Box<[super::ir::ObjectRestExclusion]>>,
-    functions: Vec<FunctionTemplate>,
-    classes: Vec<Rc<super::ir::ClassDefinition>>,
-    iter_scopes: Vec<Box<[usize]>>,
-    try_handlers: Vec<TryHandlerDef>,
-}
-
-impl SideTables {
-    fn intern_string(&mut self, text: String) -> u32 {
-        if let Some(&idx) = self.string_pool.get(&text) {
-            return idx;
-        }
-        let idx = u32::try_from(self.strings.len()).expect("string table overflow");
-        self.string_pool.insert(text.clone(), idx);
-        self.strings.push(text);
-        idx
-    }
-
-    fn intern_append_string(&mut self, text: crate::JsString) -> u32 {
-        if let Some(&idx) = self.append_string_pool.get(&text) {
-            return idx;
-        }
-        let idx = u32::try_from(self.append_strings.len()).expect("append string table overflow");
-        self.append_string_pool.insert(text.clone(), idx);
-        self.append_strings.push(text);
-        idx
-    }
-
-    fn push_with_site(
-        &mut self,
-        name: String,
-        slot: Option<usize>,
-        object_slot: usize,
-        is_strict: bool,
-    ) -> u32 {
-        let idx = u32::try_from(self.with_sites.len()).expect("with site table overflow");
-        self.with_sites.push(WithIdentSite {
-            name,
-            slot,
-            object_slot,
-            is_strict,
-        });
-        idx
-    }
-}
-
 pub(super) fn verify_and_lower(
     code: Vec<Op>,
     plan: &mut BindingPlan,
@@ -479,7 +418,7 @@ pub(super) fn verify_and_lower(
 
     let mut has_reference_event = vec![false; len];
     for event in &plan.references.events {
-        if event.pc < len {
+        if (event.read.is_some() || event.store.is_some()) && event.pc < len {
             has_reference_event[event.pc] = true;
         }
     }
@@ -501,6 +440,23 @@ pub(super) fn verify_and_lower(
             op: BinaryOp,
         },
         DiscardSetProp,
+        FusedGetProp {
+            flags: u8,
+            assign_dst: u16,
+            obj_local: u16,
+            key_local: u16,
+        },
+        FusedSetProp {
+            extra_flags: u8,
+            obj_local: u16,
+            key_local: u16,
+            val_local: u16,
+        },
+        FusedSetPropNamed {
+            extra_flags: u8,
+            obj_local: u16,
+            val_local: u16,
+        },
         CompareJumpFalse {
             op: BinaryOp,
             target_old_pc: usize,
@@ -513,6 +469,11 @@ pub(super) fn verify_and_lower(
         },
         CompareLocalConstJumpFalse {
             lhs: u16,
+            const_idx: u16,
+            op: BinaryOp,
+            target_old_pc: usize,
+        },
+        CompareGlobalConstJumpFalse {
             const_idx: u16,
             op: BinaryOp,
             target_old_pc: usize,
@@ -531,6 +492,11 @@ pub(super) fn verify_and_lower(
             op: BinaryOp,
             assign_dst: bool,
         },
+        BinaryGlobal {
+            rhs_kind: u8,
+            rhs_idx: u16,
+            op: BinaryOp,
+        },
         StoreConstLocal {
             slot: u16,
             const_idx: u32,
@@ -546,6 +512,18 @@ pub(super) fn verify_and_lower(
             local_slot: u16,
             fused_idx: u32,
         },
+        CallLocal {
+            flags: u8,
+            callee_slot: u16,
+            arg0_slot: u16,
+            arg1_slot: u16,
+        },
+        CallGlobal {
+            flags: u8,
+            arg0_slot: u16,
+            arg1_slot: u16,
+        },
+        DiscardCall,
     }
 
     // Decide verified multi-op peepholes before computing final PC map.
@@ -555,14 +533,112 @@ pub(super) fn verify_and_lower(
                 .get(slot)
                 .is_some_and(|l| !l.is_received_upvalue() && !l.sloppy_global_fallback)
     };
+    let can_non_sloppy_local = |slot: usize| -> bool {
+        slot < 128 && locals.get(slot).is_some_and(|l| !l.sloppy_global_fallback)
+    };
+    let can_call_local_callee = |slot: usize| -> bool {
+        can_fast_local(slot)
+            || (slot < 32 && locals.get(slot).is_some_and(|l| !l.sloppy_global_fallback))
+    };
+    let can_short_string_idx = len <= (u16::MAX as usize) / 2;
     let mut peephole = vec![FusedPeephole::None; len];
     let mut skip_op = vec![false; len];
     let mut fused_this_gets: Vec<Option<NamedGetSite>> = Vec::new();
+    let mut fused_global_rhs: Vec<String> = Vec::new();
     let mut pc = 0_usize;
     while pc < len {
         if depths[pc].is_none() {
             pc += 1;
             continue;
+        }
+        // `LoadLocal(callee) | LoadGlobal(name) + 0..=2 LoadLocal(arg) + Call(argc) [+ Pop]`
+        if matches!(code[pc], Op::LoadLocal(_) | Op::LoadGlobal(_)) && !has_reference_event[pc] {
+            let mut matched_call = false;
+            for argc in [2_usize, 1, 0] {
+                let call_pc = pc + 1 + argc;
+                if call_pc >= len {
+                    continue;
+                }
+                let Op::Call(c_argc) = &code[call_pc] else {
+                    continue;
+                };
+                if *c_argc != argc {
+                    continue;
+                }
+                if (1..=argc + 1).any(|off| pinned[pc + off])
+                    || (1..=argc).any(|off| has_reference_event[pc + off])
+                {
+                    continue;
+                }
+                let mut arg0 = NO_REG;
+                let mut arg1 = NO_REG;
+                let mut args_ok = true;
+                for k in 0..argc {
+                    if let Op::LoadLocal(a_slot) = &code[pc + 1 + k]
+                        && can_fast_local(*a_slot)
+                    {
+                        if k == 0 {
+                            arg0 = *a_slot as u16;
+                        } else {
+                            arg1 = *a_slot as u16;
+                        }
+                    } else {
+                        args_ok = false;
+                        break;
+                    }
+                }
+                if !args_ok {
+                    continue;
+                }
+                let discard = call_pc + 1 < len
+                    && !has_reference_event[call_pc]
+                    && !pinned[call_pc + 1]
+                    && matches!(code[call_pc + 1], Op::Pop);
+                let flags = (argc as u8) | if discard { 0x40 } else { 0 };
+                match &code[pc] {
+                    Op::LoadLocal(callee_slot) if can_call_local_callee(*callee_slot) => {
+                        peephole[pc] = FusedPeephole::CallLocal {
+                            flags,
+                            callee_slot: *callee_slot as u16,
+                            arg0_slot: arg0,
+                            arg1_slot: arg1,
+                        };
+                        for item in skip_op.iter_mut().take(call_pc + 1).skip(pc + 1) {
+                            *item = true;
+                        }
+                        if discard {
+                            skip_op[call_pc + 1] = true;
+                            pc = call_pc + 2;
+                        } else {
+                            pc = call_pc + 1;
+                        }
+                        matched_call = true;
+                        break;
+                    }
+                    Op::LoadGlobal(_) => {
+                        peephole[pc] = FusedPeephole::CallGlobal {
+                            flags,
+                            arg0_slot: arg0,
+                            arg1_slot: arg1,
+                        };
+                        for item in skip_op.iter_mut().take(call_pc + 1).skip(pc + 1) {
+                            *item = true;
+                        }
+                        if discard {
+                            skip_op[call_pc + 1] = true;
+                            pc = call_pc + 2;
+                        } else {
+                            pc = call_pc + 1;
+                        }
+                        matched_call = true;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            if matched_call {
+                continue;
+            }
         }
         if pc + 3 < len
             && !has_reference_event[pc]
@@ -572,7 +648,8 @@ pub(super) fn verify_and_lower(
             && let (Op::LoadLocal(lhs), Op::ToNumeric, Op::Update(uop), Op::AssignLocal(dst_slot)) =
                 (&code[pc], &code[pc + 1], &code[pc + 2], &code[pc + 3])
             && lhs == dst_slot
-            && can_fast_local(*lhs)
+            && !has_reference_event[pc + 3]
+            && can_non_sloppy_local(*lhs)
         {
             peephole[pc] = FusedPeephole::UpdateLocal {
                 slot: *lhs as u16,
@@ -619,8 +696,69 @@ pub(super) fn verify_and_lower(
                 continue;
             }
         }
+        // `LoadLocal(obj) + LoadLocal(key) + (LoadLocal(val) | LoadConst(c)) + SetProp [+ Pop]`
+        if pc + 3 < len
+            && !has_reference_event[pc]
+            && !has_reference_event[pc + 1]
+            && !has_reference_event[pc + 2]
+            && !pinned[pc + 1]
+            && !pinned[pc + 2]
+            && !pinned[pc + 3]
+            && let (Op::LoadLocal(obj_slot), Op::LoadLocal(key_slot), Op::SetProp { .. }) =
+                (&code[pc], &code[pc + 1], &code[pc + 3])
+            && can_fast_local(*obj_slot)
+            && can_fast_local(*key_slot)
+        {
+            match &code[pc + 2] {
+                Op::LoadLocal(val_slot) if can_fast_local(*val_slot) => {
+                    let discard = pc + 4 < len
+                        && !has_reference_event[pc + 3]
+                        && !pinned[pc + 4]
+                        && matches!(code[pc + 4], Op::Pop);
+                    skip_op[pc] = true;
+                    skip_op[pc + 1] = true;
+                    skip_op[pc + 2] = true;
+                    peephole[pc + 3] = FusedPeephole::FusedSetProp {
+                        extra_flags: 0x02 | 0x04 | if discard { 0x80 } else { 0 },
+                        obj_local: *obj_slot as u16,
+                        key_local: *key_slot as u16,
+                        val_local: *val_slot as u16,
+                    };
+                    if discard {
+                        skip_op[pc + 4] = true;
+                        pc += 5;
+                    } else {
+                        pc += 4;
+                    }
+                    continue;
+                }
+                Op::LoadConst(_) => {
+                    let discard = pc + 4 < len
+                        && !has_reference_event[pc + 3]
+                        && !pinned[pc + 4]
+                        && matches!(code[pc + 4], Op::Pop);
+                    skip_op[pc] = true;
+                    skip_op[pc + 1] = true;
+                    peephole[pc + 3] = FusedPeephole::FusedSetProp {
+                        extra_flags: 0x02 | if discard { 0x80 } else { 0 },
+                        obj_local: *obj_slot as u16,
+                        key_local: *key_slot as u16,
+                        val_local: NO_REG,
+                    };
+                    if discard {
+                        skip_op[pc + 4] = true;
+                        pc += 5;
+                    } else {
+                        pc += 4;
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+        }
         if pc + 4 < len
             && !has_reference_event[pc]
+            && !has_reference_event[pc + 1]
             && !pinned[pc + 1]
             && !pinned[pc + 2]
             && !pinned[pc + 3]
@@ -638,8 +776,8 @@ pub(super) fn verify_and_lower(
                 &code[pc + 3],
                 &code[pc + 4],
             )
-            && can_fast_local(*lhs)
-            && can_fast_local(*rhs)
+            && can_non_sloppy_local(*lhs)
+            && can_non_sloppy_local(*rhs)
             && is_fusable_compare(*binop)
         {
             peephole[pc] = FusedPeephole::CompareLocalsJumpFalse {
@@ -674,7 +812,7 @@ pub(super) fn verify_and_lower(
                 &code[pc + 3],
                 &code[pc + 4],
             )
-            && can_fast_local(*lhs)
+            && can_non_sloppy_local(*lhs)
             && *c_idx <= u16::MAX as usize
             && is_fusable_compare(*binop)
         {
@@ -691,19 +829,56 @@ pub(super) fn verify_and_lower(
             pc += 5;
             continue;
         }
+        if pc + 4 < len
+            && can_short_string_idx
+            && !has_reference_event[pc]
+            && !pinned[pc + 1]
+            && !pinned[pc + 2]
+            && !pinned[pc + 3]
+            && !pinned[pc + 4]
+            && let (
+                Op::LoadGlobal(_),
+                Op::LoadConst(c_idx),
+                Op::Binary(binop),
+                Op::JumpIfFalse(target),
+                Op::Pop,
+            ) = (
+                &code[pc],
+                &code[pc + 1],
+                &code[pc + 2],
+                &code[pc + 3],
+                &code[pc + 4],
+            )
+            && *c_idx <= u16::MAX as usize
+            && is_fusable_compare(*binop)
+        {
+            peephole[pc] = FusedPeephole::CompareGlobalConstJumpFalse {
+                const_idx: *c_idx as u16,
+                op: *binop,
+                target_old_pc: *target,
+            };
+            skip_op[pc + 1] = true;
+            skip_op[pc + 2] = true;
+            skip_op[pc + 3] = true;
+            skip_op[pc + 4] = true;
+            pc += 5;
+            continue;
+        }
         if pc + 2 < len
             && !has_reference_event[pc]
+            && !has_reference_event[pc + 1]
             && !pinned[pc + 1]
             && !pinned[pc + 2]
             && let (Op::LoadLocal(lhs), Op::LoadLocal(rhs), Op::Binary(binop)) =
                 (&code[pc], &code[pc + 1], &code[pc + 2])
-            && can_fast_local(*lhs)
-            && can_fast_local(*rhs)
+            && can_non_sloppy_local(*lhs)
+            && can_non_sloppy_local(*rhs)
         {
             if pc + 3 < len
+                && !has_reference_event[pc + 3]
                 && !pinned[pc + 3]
                 && let Op::AssignLocal(dst_slot) = &code[pc + 3]
-                && can_fast_local(*dst_slot)
+                && can_non_sloppy_local(*dst_slot)
             {
                 peephole[pc] = FusedPeephole::BinaryLocals {
                     dst: *dst_slot as u16,
@@ -736,13 +911,14 @@ pub(super) fn verify_and_lower(
             && !pinned[pc + 2]
             && let (Op::LoadLocal(lhs), Op::LoadConst(c_idx), Op::Binary(binop)) =
                 (&code[pc], &code[pc + 1], &code[pc + 2])
-            && can_fast_local(*lhs)
+            && can_non_sloppy_local(*lhs)
             && *c_idx <= u16::MAX as usize
         {
             if pc + 3 < len
+                && !has_reference_event[pc + 3]
                 && !pinned[pc + 3]
                 && let Op::AssignLocal(dst_slot) = &code[pc + 3]
-                && can_fast_local(*dst_slot)
+                && can_non_sloppy_local(*dst_slot)
             {
                 peephole[pc] = FusedPeephole::BinaryLocalConst {
                     dst: *dst_slot as u16,
@@ -770,12 +946,157 @@ pub(super) fn verify_and_lower(
             continue;
         }
         if pc + 2 < len
+            && can_short_string_idx
+            && !has_reference_event[pc]
+            && !has_reference_event[pc + 1]
+            && !pinned[pc + 1]
+            && !pinned[pc + 2]
+            && let (Op::LoadGlobal(_), Op::Binary(binop)) = (&code[pc], &code[pc + 2])
+        {
+            let rhs_match = match &code[pc + 1] {
+                Op::LoadGlobal(rhs_name) => {
+                    let idx = u16::try_from(fused_global_rhs.len()).expect("fused global rhs u16");
+                    fused_global_rhs.push(rhs_name.clone());
+                    Some((0_u8, idx))
+                }
+                Op::LoadLocal(rhs_slot) if can_non_sloppy_local(*rhs_slot) => {
+                    Some((1_u8, *rhs_slot as u16))
+                }
+                Op::LoadConst(c_idx) if *c_idx <= u16::MAX as usize => Some((2_u8, *c_idx as u16)),
+                _ => None,
+            };
+            if let Some((rhs_kind, rhs_idx)) = rhs_match {
+                peephole[pc] = FusedPeephole::BinaryGlobal {
+                    rhs_kind,
+                    rhs_idx,
+                    op: *binop,
+                };
+                skip_op[pc + 1] = true;
+                skip_op[pc + 2] = true;
+                pc += 3;
+                continue;
+            }
+        }
+        if pc + 2 < len
             && !has_reference_event[pc]
             && !has_reference_event[pc + 1]
             && !pinned[pc + 1]
             && !pinned[pc + 2]
         {
             match (&code[pc], &code[pc + 1], &code[pc + 2]) {
+                (Op::LoadLocal(obj_slot), Op::LoadLocal(key_slot), Op::GetProp)
+                    if can_fast_local(*obj_slot) && can_fast_local(*key_slot) =>
+                {
+                    let assign_dst = if pc + 3 < len
+                        && !has_reference_event[pc + 2]
+                        && !pinned[pc + 3]
+                        && let Op::AssignLocal(dst_slot) = &code[pc + 3]
+                        && can_fast_local(*dst_slot)
+                    {
+                        Some(*dst_slot as u16)
+                    } else {
+                        None
+                    };
+                    skip_op[pc] = true;
+                    skip_op[pc + 1] = true;
+                    peephole[pc + 2] = FusedPeephole::FusedGetProp {
+                        flags: 0x01 | 0x02 | if assign_dst.is_some() { 0x80 } else { 0 },
+                        assign_dst: assign_dst.unwrap_or(NO_REG),
+                        obj_local: *obj_slot as u16,
+                        key_local: *key_slot as u16,
+                    };
+                    if assign_dst.is_some() {
+                        skip_op[pc + 3] = true;
+                        pc += 4;
+                    } else {
+                        pc += 3;
+                    }
+                    continue;
+                }
+                (Op::LoadThis, Op::LoadLocal(val_slot), Op::SetPropNamed { .. })
+                    if can_fast_local(*val_slot) =>
+                {
+                    let discard = pc + 3 < len
+                        && !has_reference_event[pc + 2]
+                        && !pinned[pc + 3]
+                        && matches!(code[pc + 3], Op::Pop);
+                    skip_op[pc] = true;
+                    skip_op[pc + 1] = true;
+                    peephole[pc + 2] = FusedPeephole::FusedSetPropNamed {
+                        extra_flags: 0x04 | 0x08 | if discard { 0x80 } else { 0 },
+                        obj_local: NO_REG,
+                        val_local: *val_slot as u16,
+                    };
+                    if discard {
+                        skip_op[pc + 3] = true;
+                        pc += 4;
+                    } else {
+                        pc += 3;
+                    }
+                    continue;
+                }
+                (Op::LoadThis, Op::LoadConst(_), Op::SetPropNamed { .. }) => {
+                    let discard = pc + 3 < len
+                        && !has_reference_event[pc + 2]
+                        && !pinned[pc + 3]
+                        && matches!(code[pc + 3], Op::Pop);
+                    skip_op[pc] = true;
+                    peephole[pc + 2] = FusedPeephole::FusedSetPropNamed {
+                        extra_flags: 0x04 | if discard { 0x80 } else { 0 },
+                        obj_local: NO_REG,
+                        val_local: NO_REG,
+                    };
+                    if discard {
+                        skip_op[pc + 3] = true;
+                        pc += 4;
+                    } else {
+                        pc += 3;
+                    }
+                    continue;
+                }
+                (Op::LoadLocal(obj_slot), Op::LoadLocal(val_slot), Op::SetPropNamed { .. })
+                    if can_fast_local(*obj_slot) && can_fast_local(*val_slot) =>
+                {
+                    let discard = pc + 3 < len
+                        && !has_reference_event[pc + 2]
+                        && !pinned[pc + 3]
+                        && matches!(code[pc + 3], Op::Pop);
+                    skip_op[pc] = true;
+                    skip_op[pc + 1] = true;
+                    peephole[pc + 2] = FusedPeephole::FusedSetPropNamed {
+                        extra_flags: 0x02 | 0x08 | if discard { 0x80 } else { 0 },
+                        obj_local: *obj_slot as u16,
+                        val_local: *val_slot as u16,
+                    };
+                    if discard {
+                        skip_op[pc + 3] = true;
+                        pc += 4;
+                    } else {
+                        pc += 3;
+                    }
+                    continue;
+                }
+                (Op::LoadLocal(obj_slot), Op::LoadConst(_), Op::SetPropNamed { .. })
+                    if can_fast_local(*obj_slot) =>
+                {
+                    let discard = pc + 3 < len
+                        && !has_reference_event[pc + 2]
+                        && !pinned[pc + 3]
+                        && matches!(code[pc + 3], Op::Pop);
+                    skip_op[pc] = true;
+                    peephole[pc + 2] = FusedPeephole::FusedSetPropNamed {
+                        extra_flags: 0x02 | if discard { 0x80 } else { 0 },
+                        obj_local: *obj_slot as u16,
+                        val_local: NO_REG,
+                    };
+                    if discard {
+                        skip_op[pc + 3] = true;
+                        pc += 4;
+                    } else {
+                        pc += 3;
+                    }
+                    continue;
+                }
                 (Op::LoadThis, Op::Dup, Op::GetPropNamed { key, name, cache })
                     if cache.local_slot().is_none() =>
                 {
@@ -826,7 +1147,9 @@ pub(super) fn verify_and_lower(
                     pc += 2;
                     continue;
                 }
-                (Op::LoadConst(c_idx), Op::AssignLocal(slot)) if can_fast_local(*slot) => {
+                (Op::LoadConst(c_idx), Op::AssignLocal(slot))
+                    if !has_reference_event[pc + 1] && can_non_sloppy_local(*slot) =>
+                {
                     peephole[pc] = FusedPeephole::StoreConstLocal {
                         slot: *slot as u16,
                         const_idx: *c_idx as u32,
@@ -834,6 +1157,82 @@ pub(super) fn verify_and_lower(
                     };
                     skip_op[pc + 1] = true;
                     pc += 2;
+                    continue;
+                }
+                (Op::LoadLocal(key_slot), Op::GetProp) if can_fast_local(*key_slot) => {
+                    let assign_dst = if pc + 2 < len
+                        && !has_reference_event[pc + 1]
+                        && !pinned[pc + 2]
+                        && let Op::AssignLocal(dst_slot) = &code[pc + 2]
+                        && can_fast_local(*dst_slot)
+                    {
+                        Some(*dst_slot as u16)
+                    } else {
+                        None
+                    };
+                    skip_op[pc] = true;
+                    peephole[pc + 1] = FusedPeephole::FusedGetProp {
+                        flags: 0x02 | if assign_dst.is_some() { 0x80 } else { 0 },
+                        assign_dst: assign_dst.unwrap_or(NO_REG),
+                        obj_local: NO_REG,
+                        key_local: *key_slot as u16,
+                    };
+                    if assign_dst.is_some() {
+                        skip_op[pc + 2] = true;
+                        pc += 3;
+                    } else {
+                        pc += 2;
+                    }
+                    continue;
+                }
+                (Op::GetProp, Op::AssignLocal(dst_slot)) if can_fast_local(*dst_slot) => {
+                    peephole[pc] = FusedPeephole::FusedGetProp {
+                        flags: 0x80,
+                        assign_dst: *dst_slot as u16,
+                        obj_local: NO_REG,
+                        key_local: NO_REG,
+                    };
+                    skip_op[pc + 1] = true;
+                    pc += 2;
+                    continue;
+                }
+                (Op::LoadLocal(val_slot), Op::SetProp { .. }) if can_fast_local(*val_slot) => {
+                    let discard = pc + 2 < len
+                        && !has_reference_event[pc + 1]
+                        && !pinned[pc + 2]
+                        && matches!(code[pc + 2], Op::Pop);
+                    skip_op[pc] = true;
+                    peephole[pc + 1] = FusedPeephole::FusedSetProp {
+                        extra_flags: 0x04 | if discard { 0x80 } else { 0 },
+                        obj_local: NO_REG,
+                        key_local: NO_REG,
+                        val_local: *val_slot as u16,
+                    };
+                    if discard {
+                        skip_op[pc + 2] = true;
+                        pc += 3;
+                    } else {
+                        pc += 2;
+                    }
+                    continue;
+                }
+                (Op::LoadLocal(val_slot), Op::SetPropNamed { .. }) if can_fast_local(*val_slot) => {
+                    let discard = pc + 2 < len
+                        && !has_reference_event[pc + 1]
+                        && !pinned[pc + 2]
+                        && matches!(code[pc + 2], Op::Pop);
+                    skip_op[pc] = true;
+                    peephole[pc + 1] = FusedPeephole::FusedSetPropNamed {
+                        extra_flags: 0x08 | if discard { 0x80 } else { 0 },
+                        obj_local: NO_REG,
+                        val_local: *val_slot as u16,
+                    };
+                    if discard {
+                        skip_op[pc + 2] = true;
+                        pc += 3;
+                    } else {
+                        pc += 2;
+                    }
                     continue;
                 }
                 (Op::LoadThis, Op::GetPropNamed { key, name, cache })
@@ -869,7 +1268,9 @@ pub(super) fn verify_and_lower(
                     pc += 2;
                     continue;
                 }
-                (Op::Binary(binop), Op::AssignLocal(dst_slot)) if can_fast_local(*dst_slot) => {
+                (Op::Binary(binop), Op::AssignLocal(dst_slot))
+                    if !has_reference_event[pc + 1] && can_non_sloppy_local(*dst_slot) =>
+                {
                     peephole[pc] = FusedPeephole::BinaryAssignLocal {
                         dst: *dst_slot as u16,
                         op: *binop,
@@ -883,6 +1284,12 @@ pub(super) fn verify_and_lower(
                     Op::Pop,
                 ) => {
                     peephole[pc] = FusedPeephole::DiscardSetProp;
+                    skip_op[pc + 1] = true;
+                    pc += 2;
+                    continue;
+                }
+                (Op::Call(_) | Op::CallResolved(_) | Op::New(_), Op::Pop) => {
+                    peephole[pc] = FusedPeephole::DiscardCall;
                     skip_op[pc + 1] = true;
                     pc += 2;
                     continue;
@@ -901,8 +1308,6 @@ pub(super) fn verify_and_lower(
                 target_old_pc: *target,
             };
             skip_op[pc + 1] = true;
-            // Relational/equality operators always yield a Boolean primitive, so
-            // an unpinned Pop on the fallthrough arm holds no heap reference.
             if pc + 2 < len && !pinned[pc + 2] && matches!(code[pc + 2], Op::Pop) {
                 skip_op[pc + 2] = true;
                 pc += 3;
@@ -920,12 +1325,15 @@ pub(super) fn verify_and_lower(
         // Elide `ClearReg` when the popped temporary register is immediately
         // overwritten at the next instruction (or across an unconditional jump).
         if pc + 1 < len && !pinned[pc + 1] {
-            if immediately_overwrites_temp(&code[pc + 1])
+            if !skip_op[pc + 1]
+                && immediately_overwrites_temp(&code[pc + 1])
                 && matches!(peephole[pc + 1], FusedPeephole::None)
             {
                 skip_op[pc] = true;
-            } else if let Op::Jump(target) = code[pc + 1]
+            } else if !skip_op[pc + 1]
+                && let Op::Jump(target) = code[pc + 1]
                 && target < len
+                && !skip_op[target]
                 && immediately_overwrites_temp(&code[target])
                 && matches!(peephole[target], FusedPeephole::None)
             {
@@ -961,10 +1369,6 @@ pub(super) fn verify_and_lower(
         }
         let scope = old_scopes.get(old_pc).copied().unwrap_or(default_scope);
         let reachable = depths[old_pc];
-        // Unreachable instructions still lower nested functions/classes and
-        // exposure opcodes with safe dummy temporary registers (at depth
-        // `max_depth.max(4)` clamped or `effect.peek`), then guard execution
-        // if somehow jumped to.
         let effect = stack_effect(&op);
         let d = reachable.unwrap_or(effect.peek);
         let dummy_safe = reachable.is_some();
@@ -1001,6 +1405,104 @@ pub(super) fn verify_and_lower(
             FusedPeephole::DiscardSetProp => {
                 let mut lowered = lower_single_op(op, d, &temp, &pc_start, &mut tables);
                 lowered.flags |= 0x80;
+                lowered
+            }
+            FusedPeephole::DiscardCall => {
+                let mut lowered = lower_single_op(op, d, &temp, &pc_start, &mut tables);
+                lowered.flags |= 0x40;
+                lowered
+            }
+            FusedPeephole::CallLocal {
+                flags,
+                callee_slot,
+                arg0_slot,
+                arg1_slot,
+            } => RegInst::full(
+                RegOp::CallLocal,
+                flags,
+                temp(d),
+                callee_slot,
+                arg0_slot,
+                u32::from(arg1_slot),
+            ),
+            FusedPeephole::CallGlobal {
+                flags,
+                arg0_slot,
+                arg1_slot,
+            } => {
+                let Op::LoadGlobal(name) = op else {
+                    unreachable!("verified CallGlobal head")
+                };
+                RegInst::full(
+                    RegOp::CallGlobal,
+                    flags,
+                    temp(d),
+                    arg0_slot,
+                    arg1_slot,
+                    tables.intern_string(name),
+                )
+            }
+            FusedPeephole::FusedGetProp {
+                flags,
+                assign_dst,
+                obj_local,
+                key_local,
+            } => {
+                let dst = if (flags & 0x80) != 0 {
+                    assign_dst
+                } else {
+                    temp(d - 2)
+                };
+                let obj_reg = if (flags & 0x01) != 0 {
+                    obj_local
+                } else {
+                    temp(d - 2)
+                };
+                let key_reg = if (flags & 0x02) != 0 {
+                    key_local
+                } else {
+                    temp(d - 1)
+                };
+                RegInst::full(RegOp::GetProp, flags, dst, obj_reg, key_reg, 0)
+            }
+            FusedPeephole::FusedSetProp {
+                extra_flags,
+                obj_local,
+                key_local,
+                val_local,
+            } => {
+                let Op::SetProp { is_strict } = op else {
+                    unreachable!("verified FusedSetProp")
+                };
+                let flags = u8::from(is_strict) | extra_flags;
+                let dst = temp(d - 3);
+                let val_reg = if (extra_flags & 0x04) != 0 {
+                    val_local
+                } else {
+                    temp(d - 1)
+                };
+                if (extra_flags & 0x02) != 0 {
+                    let packed = u32::from(obj_local) | (u32::from(key_local) << 16);
+                    RegInst::full(RegOp::SetProp, flags, dst, 0, val_reg, packed)
+                } else {
+                    RegInst::full(RegOp::SetProp, flags, dst, temp(d - 2), val_reg, 0)
+                }
+            }
+            FusedPeephole::FusedSetPropNamed {
+                extra_flags,
+                obj_local,
+                val_local,
+            } => {
+                let mut lowered = lower_single_op(op, d, &temp, &pc_start, &mut tables);
+                lowered.flags |= extra_flags;
+                if (extra_flags & 0x02) != 0 {
+                    lowered.b = obj_local;
+                } else if (extra_flags & 0x04) != 0 {
+                    lowered.b = NO_REG;
+                }
+                if (extra_flags & 0x08) != 0 {
+                    lowered.c = val_local;
+                }
                 lowered
             }
             FusedPeephole::CompareJumpFalse { op, target_old_pc } => {
@@ -1046,6 +1548,25 @@ pub(super) fn verify_and_lower(
                     imm: u32::try_from(target).expect("jump target u32"),
                 }
             }
+            FusedPeephole::CompareGlobalConstJumpFalse {
+                const_idx,
+                op: binop,
+                target_old_pc,
+            } => {
+                let Op::LoadGlobal(name) = op else {
+                    unreachable!("verified CompareGlobalConstJumpFalse head")
+                };
+                let str_idx = u16::try_from(tables.intern_string(name)).expect("global str u16");
+                let target = pc_start[target_old_pc];
+                RegInst {
+                    op: RegOp::CompareGlobalConstJumpFalse,
+                    flags: encode_binary_op(binop),
+                    a: temp(d),
+                    b: str_idx,
+                    c: const_idx,
+                    imm: u32::try_from(target).expect("jump target u32"),
+                }
+            }
             FusedPeephole::BinaryLocals {
                 dst,
                 lhs,
@@ -1074,6 +1595,31 @@ pub(super) fn verify_and_lower(
                 c: const_idx,
                 imm: 0,
             },
+            FusedPeephole::BinaryGlobal {
+                rhs_kind,
+                rhs_idx,
+                op: binop,
+            } => {
+                let Op::LoadGlobal(lhs_name) = op else {
+                    unreachable!("verified BinaryGlobal head")
+                };
+                let lhs_str =
+                    u16::try_from(tables.intern_string(lhs_name)).expect("global lhs str u16");
+                let c_val = if rhs_kind == 0 {
+                    let rhs_name = std::mem::take(&mut fused_global_rhs[rhs_idx as usize]);
+                    u16::try_from(tables.intern_string(rhs_name)).expect("global rhs str u16")
+                } else {
+                    rhs_idx
+                };
+                RegInst {
+                    op: RegOp::BinaryGlobal,
+                    flags: encode_binary_op(binop) | (rhs_kind << 5),
+                    a: temp(d),
+                    b: lhs_str,
+                    c: c_val,
+                    imm: 0,
+                }
+            }
             FusedPeephole::StoreConstLocal {
                 slot,
                 const_idx,
@@ -1200,6 +1746,21 @@ pub(super) fn verify_and_lower(
         .map(|name| GlobalBindingCache::new(name, locals, global_scope))
         .collect::<Vec<_>>()
         .into_boxed_slice();
+    let local_global_caches: Box<[Option<GlobalBindingCache>]> = if global_scope {
+        locals
+            .iter()
+            .map(|local| {
+                (local.hoisted
+                    && !local.parameter
+                    && !local.compiler_temporary
+                    && !local.hoisted_function)
+                    .then(|| GlobalBindingCache::new(&local.name, locals, true))
+            })
+            .collect::<Vec<_>>()
+            .into_boxed_slice()
+    } else {
+        Box::default()
+    };
     let strings = tables.strings.into_boxed_slice();
     debug_assert_eq!(strings.len(), global_caches.len());
 
@@ -1209,6 +1770,7 @@ pub(super) fn verify_and_lower(
         num_registers,
         strings,
         global_caches,
+        local_global_caches,
         append_strings: tables.append_strings.into_boxed_slice(),
         append_globals: tables.append_globals.into_boxed_slice(),
         with_sites: tables.with_sites.into_boxed_slice(),
@@ -1224,609 +1786,6 @@ pub(super) fn verify_and_lower(
         classes: tables.classes.into_boxed_slice(),
         iter_scopes: tables.iter_scopes.into_boxed_slice(),
         try_handlers: tables.try_handlers.into_boxed_slice(),
-    }
-}
-
-fn lower_single_op(
-    op: Op,
-    d: usize,
-    t: &dyn Fn(usize) -> u16,
-    pc_start: &[usize],
-    tables: &mut SideTables,
-) -> RegInst {
-    match op {
-        Op::BindingBoundary { event, cleanup } => RegInst::full(
-            RegOp::BindingBoundary,
-            u8::from(cleanup) | (u8::from(event.is_some()) << 1),
-            0,
-            0,
-            0,
-            event.unwrap_or(0) as u32,
-        ),
-        Op::LoadConst(index) => RegInst::op_a_imm(RegOp::LoadConst, t(d), index as u32),
-        Op::Pop => RegInst::op_a(RegOp::ClearReg, t(d - 1)),
-        Op::Dup => RegInst::op_ab(RegOp::Dup, t(d), t(d - 1)),
-        Op::LoadLocal(slot) => RegInst::op_ab(RegOp::LoadLocal, t(d), slot as u16),
-        Op::LoadLocalOrUndefined(slot) => {
-            RegInst::op_ab(RegOp::LoadLocalOrUndefined, t(d), slot as u16)
-        }
-        Op::StoreLocal(slot) => RegInst::op_ab(RegOp::StoreLocal, slot as u16, t(d - 1)),
-        Op::AssignLocal(slot) => RegInst::op_ab(RegOp::AssignLocal, slot as u16, t(d - 1)),
-        Op::ClearLocal(slot) => RegInst::op_a(RegOp::ClearLocal, slot as u16),
-        Op::LoadThis => RegInst::op_a(RegOp::LoadThis, t(d)),
-        Op::LoadNewTarget => RegInst::op_a(RegOp::LoadNewTarget, t(d)),
-        Op::AppendStringLiteralLocal {
-            slot,
-            value,
-            discard,
-        } => {
-            let str_idx = tables.intern_append_string(value);
-            RegInst::full(
-                RegOp::AppendStringLiteralLocal,
-                u8::from(discard),
-                if discard { NO_REG } else { t(d) },
-                slot as u16,
-                0,
-                str_idx,
-            )
-        }
-        Op::AppendStringLiteralGlobal {
-            name,
-            value,
-            is_strict,
-            discard,
-        } => {
-            let idx =
-                u32::try_from(tables.append_globals.len()).expect("append global table overflow");
-            tables.append_globals.push(AppendGlobalSite { name, value });
-            RegInst::full(
-                RegOp::AppendStringLiteralGlobal,
-                u8::from(is_strict) | (u8::from(discard) << 1),
-                if discard { NO_REG } else { t(d) },
-                0,
-                0,
-                idx,
-            )
-        }
-        Op::DefineGlobalVar(name) => {
-            RegInst::op_a_imm(RegOp::DefineGlobalVar, t(d - 1), tables.intern_string(name))
-        }
-        Op::LoadGlobal(name) => {
-            RegInst::op_a_imm(RegOp::LoadGlobal, t(d), tables.intern_string(name))
-        }
-        Op::StoreGlobalStrict(name) => RegInst::op_a_imm(
-            RegOp::StoreGlobalStrict,
-            t(d - 1),
-            tables.intern_string(name),
-        ),
-        Op::StoreGlobalSloppy { slot, name } => RegInst::op_ab_imm(
-            RegOp::StoreGlobalSloppy,
-            t(d - 1),
-            slot as u16,
-            tables.intern_string(name),
-        ),
-        Op::StoreLocalOrGlobalSloppy { slot, name } => RegInst::op_ab_imm(
-            RegOp::StoreLocalOrGlobalSloppy,
-            t(d - 1),
-            slot as u16,
-            tables.intern_string(name),
-        ),
-        Op::TypeofGlobal(name) => {
-            RegInst::op_a_imm(RegOp::TypeofGlobal, t(d), tables.intern_string(name))
-        }
-        Op::DeleteIdent(name) => {
-            RegInst::op_a_imm(RegOp::DeleteIdent, t(d), tables.intern_string(name))
-        }
-        Op::EnterWith => RegInst::op_a(RegOp::EnterWith, t(d - 1)),
-        Op::ExitWith => RegInst::new(RegOp::ExitWith),
-        Op::LoadIdentWith {
-            name,
-            slot,
-            is_strict,
-        } => RegInst::op_a_imm(
-            RegOp::LoadIdentWith,
-            t(d),
-            tables.push_with_site(name, slot, 0, is_strict),
-        ),
-        Op::ResolveIdentWith {
-            name,
-            slot,
-            object_slot,
-        } => RegInst::op_imm(
-            RegOp::ResolveIdentWith,
-            tables.push_with_site(name, slot, object_slot, false),
-        ),
-        Op::LoadResolvedIdentWith {
-            name,
-            slot,
-            object_slot,
-            is_strict,
-        } => RegInst::op_a_imm(
-            RegOp::LoadResolvedIdentWith,
-            t(d),
-            tables.push_with_site(name, slot, object_slot, is_strict),
-        ),
-        Op::StoreIdentWith {
-            name,
-            slot,
-            is_strict,
-        } => RegInst::op_a_imm(
-            RegOp::StoreIdentWith,
-            t(d - 1),
-            tables.push_with_site(name, slot, 0, is_strict),
-        ),
-        Op::StoreResolvedIdentWith {
-            name,
-            slot,
-            object_slot,
-            is_strict,
-        } => RegInst::op_a_imm(
-            RegOp::StoreResolvedIdentWith,
-            t(d - 1),
-            tables.push_with_site(name, slot, object_slot, is_strict),
-        ),
-        Op::TypeofIdentWith { name, slot } => RegInst::op_a_imm(
-            RegOp::TypeofIdentWith,
-            t(d),
-            tables.push_with_site(name, slot, 0, false),
-        ),
-        Op::DeleteIdentWith { name, slot } => RegInst::op_a_imm(
-            RegOp::DeleteIdentWith,
-            t(d),
-            tables.push_with_site(name, slot, 0, false),
-        ),
-        Op::NewArray { elements } => {
-            let count = elements
-                .iter()
-                .filter(|el| !matches!(el, super::ir::ArrayElementKind::Elision))
-                .count();
-            let idx = u32::try_from(tables.arrays.len()).expect("array table overflow");
-            tables.arrays.push(elements.into_boxed_slice());
-            RegInst::op_ab_imm(
-                RegOp::NewArray,
-                t(d - count),
-                u16::try_from(count).expect("array element count u16"),
-                idx,
-            )
-        }
-        Op::NewConstArray(values) => {
-            let idx = u32::try_from(tables.const_arrays.len()).expect("const array table overflow");
-            tables.const_arrays.push(values);
-            RegInst::op_a_imm(RegOp::NewConstArray, t(d), idx)
-        }
-        Op::ExtendArray { elements } => {
-            let count = elements
-                .iter()
-                .filter(|el| !matches!(el, super::ir::ArrayElementKind::Elision))
-                .count();
-            let idx = u32::try_from(tables.arrays.len()).expect("array table overflow");
-            tables.arrays.push(elements.into_boxed_slice());
-            RegInst::op_ab_imm(
-                RegOp::ExtendArray,
-                t(d - 1 - count),
-                u16::try_from(count).expect("array element count u16"),
-                idx,
-            )
-        }
-        Op::NewTemplateObject { site, cooked, raw } => {
-            let idx = u32::try_from(tables.templates.len()).expect("template table overflow");
-            tables.templates.push(TemplateSite {
-                site,
-                cooked: cooked.into_boxed_slice(),
-                raw: raw.into_boxed_slice(),
-            });
-            RegInst::op_a_imm(RegOp::NewTemplateObject, t(d), idx)
-        }
-        Op::NewObjectLiteral => RegInst::op_a(RegOp::NewObjectLiteral, t(d)),
-        Op::NewObjectDataLiteral { shape } => {
-            let count = shape.input_len();
-            let idx =
-                u32::try_from(tables.object_shapes.len()).expect("object shape table overflow");
-            tables.object_shapes.push(shape);
-            RegInst::op_ab_imm(
-                RegOp::NewObjectDataLiteral,
-                t(d - count),
-                u16::try_from(count).expect("object shape count u16"),
-                idx,
-            )
-        }
-        Op::EnterDisposableScope => RegInst::new(RegOp::EnterDisposableScope),
-        Op::RegisterDisposable => RegInst::op_a(RegOp::RegisterDisposable, t(d - 1)),
-        Op::RegisterAsyncDisposable => RegInst::op_a(RegOp::RegisterAsyncDisposable, t(d - 1)),
-        Op::DisposeScope => RegInst::new(RegOp::DisposeScope),
-        Op::DisposeAsyncStep => RegInst::op_a(RegOp::DisposeAsyncStep, t(d)),
-        Op::DisposeAsyncRejected => RegInst::op_a(RegOp::DisposeAsyncRejected, t(d - 1)),
-        Op::SetComputedFunctionName(kind) => RegInst::full(
-            RegOp::SetComputedFunctionName,
-            encode_computed_name_kind(kind),
-            t(d - 2),
-            t(d - 1),
-            0,
-            0,
-        ),
-        Op::DefineObjectProperty(meta) => RegInst::full(
-            RegOp::DefineObjectProperty,
-            encode_object_property_meta(meta),
-            t(d - 3),
-            t(d - 2),
-            t(d - 1),
-            0,
-        ),
-        Op::CopyObjectSpread => RegInst::op_ab(RegOp::CopyObjectSpread, t(d - 2), t(d - 1)),
-        Op::EnumerateKeys { cache } => {
-            let idx = u32::try_from(tables.enum_caches.len()).expect("enum cache overflow");
-            tables.enum_caches.push(cache);
-            RegInst::op_ab_imm(RegOp::EnumerateKeys, t(d - 1), t(d - 1), idx)
-        }
-        Op::ForInKeyIsEnumerable => {
-            RegInst::op_abc(RegOp::ForInKeyIsEnumerable, t(d - 2), t(d - 2), t(d - 1))
-        }
-        Op::GetPropNamed { key, name, cache } => {
-            let fused_local = cache.local_slot().is_some();
-            let idx =
-                u32::try_from(tables.named_get_sites.len()).expect("named get table overflow");
-            tables
-                .named_get_sites
-                .push(NamedGetSite::new(key, name, cache));
-            RegInst::op_ab_imm(
-                RegOp::GetPropNamed,
-                if fused_local { t(d) } else { t(d - 1) },
-                if fused_local { NO_REG } else { t(d - 1) },
-                idx,
-            )
-        }
-        Op::GetPropIndex(encoded) => {
-            let (index, local_slot) = decode_index_receiver(encoded);
-            let fused = local_slot.map(|s| u16::try_from(s).expect("local receiver u16"));
-            RegInst::full(
-                RegOp::GetPropIndex,
-                0,
-                if fused.is_some() { t(d) } else { t(d - 1) },
-                if fused.is_some() { NO_REG } else { t(d - 1) },
-                fused.unwrap_or(NO_REG),
-                u32::try_from(index).expect("property index u32"),
-            )
-        }
-        Op::GetProp => RegInst::op_abc(RegOp::GetProp, t(d - 2), t(d - 2), t(d - 1)),
-        Op::SetProp { is_strict } => RegInst::full(
-            RegOp::SetProp,
-            u8::from(is_strict),
-            t(d - 3),
-            t(d - 2),
-            t(d - 1),
-            0,
-        ),
-        Op::SetPropNamed {
-            key,
-            name,
-            cache,
-            is_strict,
-        } => {
-            let idx =
-                u32::try_from(tables.named_set_sites.len()).expect("named set table overflow");
-            tables
-                .named_set_sites
-                .push(NamedSetSite { key, name, cache });
-            RegInst::full(
-                RegOp::SetPropNamed,
-                u8::from(is_strict),
-                t(d - 2),
-                t(d - 2),
-                t(d - 1),
-                idx,
-            )
-        }
-        Op::SetPropIndex { index, is_strict } => RegInst::full(
-            RegOp::SetPropIndex,
-            u8::from(is_strict),
-            t(d - 2),
-            t(d - 2),
-            t(d - 1),
-            u32::try_from(index).expect("property index u32"),
-        ),
-        Op::GetPrivate(name) => RegInst::op_ab_imm(
-            RegOp::GetPrivate,
-            t(d - 1),
-            t(d - 1),
-            tables.intern_string(name),
-        ),
-        Op::SetPrivate(name) => RegInst::full(
-            RegOp::SetPrivate,
-            0,
-            t(d - 2),
-            t(d - 2),
-            t(d - 1),
-            tables.intern_string(name),
-        ),
-        Op::PrivateIn(name) => RegInst::op_ab_imm(
-            RegOp::PrivateIn,
-            t(d - 1),
-            t(d - 1),
-            tables.intern_string(name),
-        ),
-        Op::DeleteProp { is_strict } => RegInst::full(
-            RegOp::DeleteProp,
-            u8::from(is_strict),
-            t(d - 2),
-            t(d - 2),
-            t(d - 1),
-            0,
-        ),
-        Op::GetIterator => RegInst::op_ab(RegOp::GetIterator, t(d - 1), t(d - 1)),
-        Op::GetAsyncIterator => RegInst::op_ab(RegOp::GetAsyncIterator, t(d - 1), t(d - 1)),
-        Op::AsyncIteratorComplete { done_slot } => RegInst::op_abc(
-            RegOp::AsyncIteratorComplete,
-            t(d - 1),
-            t(d - 1),
-            done_slot as u16,
-        ),
-        Op::IteratorStep { done_slot } => RegInst::full(
-            RegOp::IteratorStep,
-            0,
-            t(d - 2),
-            t(d - 2),
-            t(d - 1),
-            done_slot as u32,
-        ),
-        Op::IteratorRest { done_slot } => RegInst::full(
-            RegOp::IteratorRest,
-            0,
-            t(d - 2),
-            t(d - 2),
-            t(d - 1),
-            done_slot as u32,
-        ),
-        Op::IteratorClose { swallow } => {
-            RegInst::full(RegOp::IteratorClose, u8::from(swallow), t(d - 1), 0, 0, 0)
-        }
-        Op::ObjectRestExcluding { excluded } => {
-            let idx = u32::try_from(tables.object_rests.len()).expect("object rest table overflow");
-            tables.object_rests.push(excluded.into_boxed_slice());
-            RegInst::op_ab_imm(RegOp::ObjectRestExcluding, t(d - 1), t(d - 1), idx)
-        }
-        Op::RequireObjectCoercible => RegInst::op_a(RegOp::RequireObjectCoercible, t(d - 1)),
-        Op::RequireCallable => RegInst::op_a(RegOp::RequireCallable, t(d - 1)),
-        Op::Call(argc) => RegInst::op_ab_imm(
-            RegOp::Call,
-            t(d - argc - 1),
-            t(d - argc - 1),
-            u32::try_from(argc).expect("call argc u32"),
-        ),
-        Op::CallDirectEval { argc, is_strict } => RegInst::full(
-            RegOp::CallDirectEval,
-            u8::from(is_strict),
-            t(d - argc - 1),
-            t(d - argc - 1),
-            0,
-            u32::try_from(argc).expect("eval argc u32"),
-        ),
-        Op::CallSpread => RegInst::op_abc(RegOp::CallSpread, t(d - 2), t(d - 2), t(d - 1)),
-        Op::CallDirectEvalSpread { is_strict } => RegInst::full(
-            RegOp::CallDirectEvalSpread,
-            u8::from(is_strict),
-            t(d - 2),
-            t(d - 2),
-            t(d - 1),
-            0,
-        ),
-        Op::CallResolved(argc) => RegInst::op_ab_imm(
-            RegOp::CallResolved,
-            t(d - argc - 2),
-            t(d - argc - 2),
-            u32::try_from(argc).expect("call argc u32"),
-        ),
-        Op::CallResolvedGuardedMathUnary => {
-            RegInst::op_ab(RegOp::CallResolvedGuardedMathUnary, t(d - 3), t(d - 3))
-        }
-        Op::CallResolvedSpread => {
-            RegInst::op_abc(RegOp::CallResolvedSpread, t(d - 3), t(d - 3), t(d - 2))
-        }
-        Op::New(argc) => RegInst::op_ab_imm(
-            RegOp::New,
-            t(d - argc - 1),
-            t(d - argc - 1),
-            u32::try_from(argc).expect("construct argc u32"),
-        ),
-        Op::NewSpread => RegInst::op_abc(RegOp::NewSpread, t(d - 2), t(d - 2), t(d - 1)),
-        Op::SuperCall(argc) => RegInst::op_ab_imm(
-            RegOp::SuperCall,
-            t(d - argc),
-            t(d - argc),
-            u32::try_from(argc).expect("super call argc u32"),
-        ),
-        Op::SuperCallSpread => RegInst::op_ab(RegOp::SuperCallSpread, t(d - 1), t(d - 1)),
-        Op::NewFunction {
-            name,
-            has_name_binding,
-            params,
-            local_names,
-            lexical_captures,
-            bytecode,
-            constructable,
-            is_strict,
-            lexical_this,
-            lexical_arguments,
-            is_generator,
-            is_async,
-            source_text,
-        } => {
-            let idx = u32::try_from(tables.functions.len()).expect("function table overflow");
-            tables.functions.push(FunctionTemplate {
-                name,
-                has_name_binding,
-                params,
-                local_names,
-                lexical_captures: lexical_captures.into_boxed_slice(),
-                bytecode,
-                constructable,
-                is_strict,
-                lexical_this,
-                lexical_arguments,
-                is_generator,
-                is_async,
-                source_text,
-            });
-            RegInst::op_a_imm(RegOp::NewFunction, t(d), idx)
-        }
-        Op::NewClass { definition } => {
-            let idx = u32::try_from(tables.classes.len()).expect("class table overflow");
-            tables.classes.push(definition);
-            RegInst::op_imm(RegOp::NewClass, idx)
-        }
-        Op::BeginClass { has_heritage } => RegInst::full(
-            RegOp::BeginClass,
-            u8::from(has_heritage),
-            if has_heritage { t(d - 1) } else { NO_REG },
-            0,
-            0,
-            0,
-        ),
-        Op::DefineClassElement {
-            index,
-            computed_key,
-        } => RegInst::full(
-            RegOp::DefineClassElement,
-            u8::from(computed_key),
-            if computed_key { t(d - 1) } else { NO_REG },
-            0,
-            0,
-            u32::try_from(index).expect("class element index u32"),
-        ),
-        Op::FinishClass => RegInst::op_a(RegOp::FinishClass, t(d)),
-        Op::SuperGet { key } => RegInst::op_a_imm(RegOp::SuperGet, t(d), tables.intern_string(key)),
-        Op::SuperReference => RegInst::op_a(RegOp::SuperReference, t(d)),
-        Op::SuperGetComputed => RegInst::op_a(RegOp::SuperGetComputed, t(d - 3)),
-        Op::SuperSet { key, is_strict } => RegInst::full(
-            RegOp::SuperSet,
-            u8::from(is_strict),
-            t(d - 1),
-            t(d - 1),
-            0,
-            tables.intern_string(key),
-        ),
-        Op::SuperSetComputed { is_strict } => RegInst::full(
-            RegOp::SuperSetComputed,
-            u8::from(is_strict),
-            t(d - 4),
-            0,
-            0,
-            0,
-        ),
-        Op::SuperMethod { key } => {
-            RegInst::op_a_imm(RegOp::SuperMethod, t(d), tables.intern_string(key))
-        }
-        Op::SuperMethodComputed => RegInst::op_a(RegOp::SuperMethodComputed, t(d - 3)),
-        Op::Typeof => RegInst::op_ab(RegOp::Typeof, t(d - 1), t(d - 1)),
-        Op::ToString => RegInst::op_ab(RegOp::ToString, t(d - 1), t(d - 1)),
-        Op::ToPropertyKey => RegInst::op_ab(RegOp::ToPropertyKey, t(d - 1), t(d - 1)),
-        Op::ToPropertyKeyForAccess => {
-            RegInst::op_ab(RegOp::ToPropertyKeyForAccess, t(d - 1), t(d - 1))
-        }
-        Op::ToNumeric => RegInst::op_ab(RegOp::ToNumeric, t(d - 1), t(d - 1)),
-        Op::Unary(unary) => RegInst::full(
-            RegOp::Unary,
-            encode_unary_op(unary),
-            t(d - 1),
-            t(d - 1),
-            0,
-            0,
-        ),
-        Op::Update(update) => RegInst::full(
-            RegOp::Update,
-            encode_update_op(update),
-            t(d - 1),
-            t(d - 1),
-            0,
-            0,
-        ),
-        Op::Binary(binary) => RegInst::full(
-            RegOp::Binary,
-            encode_binary_op(binary),
-            t(d - 2),
-            t(d - 2),
-            t(d - 1),
-            0,
-        ),
-        Op::Jump(target) => RegInst::op_imm(
-            RegOp::Jump,
-            u32::try_from(pc_start[target]).expect("jump target u32"),
-        ),
-        Op::JumpIfFalse(target) => RegInst::op_a_imm(
-            RegOp::JumpIfFalse,
-            t(d - 1),
-            u32::try_from(pc_start[target]).expect("jump target u32"),
-        ),
-        Op::JumpIfTrue(target) => RegInst::op_a_imm(
-            RegOp::JumpIfTrue,
-            t(d - 1),
-            u32::try_from(pc_start[target]).expect("jump target u32"),
-        ),
-        Op::JumpIfNotNullish(target) => RegInst::op_a_imm(
-            RegOp::JumpIfNotNullish,
-            t(d - 1),
-            u32::try_from(pc_start[target]).expect("jump target u32"),
-        ),
-        Op::AbruptJump(target) => RegInst::op_imm(
-            RegOp::AbruptJump,
-            u32::try_from(pc_start[target]).expect("abrupt jump target u32"),
-        ),
-        Op::FreshIterationScope(slots) => {
-            let idx = u32::try_from(tables.iter_scopes.len()).expect("iter scope table overflow");
-            tables.iter_scopes.push(slots.into_boxed_slice());
-            RegInst::op_imm(RegOp::FreshIterationScope, idx)
-        }
-        Op::EnterTry {
-            catch,
-            finally,
-            end,
-            catch_scope,
-            cleanup_slots,
-        } => {
-            let idx = u32::try_from(tables.try_handlers.len()).expect("try handler table overflow");
-            tables.try_handlers.push(TryHandlerDef {
-                catch: catch.map(|pc| pc_start[pc]),
-                finally: finally.map(|pc| pc_start[pc]),
-                end: pc_start[end],
-                catch_scope,
-                cleanup_slots: cleanup_slots.into_boxed_slice(),
-            });
-            RegInst::op_a_imm(RegOp::EnterTry, t(d), idx)
-        }
-        Op::ExitTry => RegInst::new(RegOp::ExitTry),
-        Op::BeginFinally(end) => RegInst::op_imm(
-            RegOp::BeginFinally,
-            u32::try_from(pc_start[end]).expect("finally end u32"),
-        ),
-        Op::EndFinally => RegInst::new(RegOp::EndFinally),
-        Op::Return => RegInst::op_a(RegOp::Return, t(d - 1)),
-        Op::Throw => RegInst::op_a(RegOp::Throw, t(d - 1)),
-        Op::ThrowReferenceError(message) => {
-            RegInst::op_imm(RegOp::ThrowReferenceError, tables.intern_string(message))
-        }
-        Op::FunctionPrologueEnd => RegInst::new(RegOp::FunctionPrologueEnd),
-        Op::Yield => RegInst::op_a(RegOp::Yield, t(d - 1)),
-        Op::Await => RegInst::op_a(RegOp::Await, t(d - 1)),
-        Op::YieldDelegate {
-            iterator_slot,
-            next_slot,
-            async_delegate,
-        } => RegInst::full(
-            RegOp::YieldDelegate,
-            u8::from(async_delegate),
-            t(d - 1),
-            iterator_slot as u16,
-            next_slot as u16,
-            0,
-        ),
-        Op::ImportCall { has_options } => RegInst::full(
-            RegOp::ImportCall,
-            u8::from(has_options),
-            if has_options { t(d - 2) } else { t(d - 1) },
-            if has_options { t(d - 1) } else { NO_REG },
-            0,
-            0,
-        ),
-        Op::ImportMeta => RegInst::op_a(RegOp::ImportMeta, t(d)),
     }
 }
 

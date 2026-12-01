@@ -23,11 +23,12 @@ pub(crate) use code_units::{
 pub(crate) use html::{StringHtmlKind, native_string_prototype_html};
 pub(crate) use padding::{StringPadKind, native_string_prototype_pad};
 pub(crate) use search::{
-    find_code_units, native_string_prototype_ends_with, native_string_prototype_includes,
-    native_string_prototype_index_of, native_string_prototype_last_index_of,
-    native_string_prototype_match, native_string_prototype_match_all,
-    native_string_prototype_replace, native_string_prototype_replace_all,
-    native_string_prototype_search, native_string_prototype_starts_with,
+    ends_with_code_units, find_code_units, native_string_prototype_ends_with,
+    native_string_prototype_includes, native_string_prototype_index_of,
+    native_string_prototype_last_index_of, native_string_prototype_match,
+    native_string_prototype_match_all, native_string_prototype_replace,
+    native_string_prototype_replace_all, native_string_prototype_search,
+    native_string_prototype_starts_with, starts_with_code_units,
 };
 pub(crate) use sequence::{
     native_string_prototype_concat, native_string_prototype_repeat, native_string_prototype_slice,

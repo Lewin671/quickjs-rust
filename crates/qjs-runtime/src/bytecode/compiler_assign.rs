@@ -160,7 +160,7 @@ impl Compiler {
             }
             AssignmentTarget::Member {
                 object,
-                property: property @ qjs_ast::MemberProperty::Computed(index),
+                property: qjs_ast::MemberProperty::Computed(index),
                 ..
             } => {
                 if let Expr::Literal(Literal::Number { raw, .. }) = index.as_ref() {
@@ -180,13 +180,15 @@ impl Compiler {
                     }
                 }
 
-                let object_slot = self.temp_local("assign_object");
-                let key_slot = self.temp_local("assign_key");
-                self.compile_member_reference(object, property, object_slot, key_slot, false)?;
+                // Evaluate receiver, computed key, and RHS directly onto the
+                // operand stack so simple indexed writes allocate zero
+                // temporary local slots and admit direct `SetProp` fusions.
+                self.compile_expr(object)?;
+                self.compile_expr(index)?;
                 self.compile_expr(value)?;
-                let value_slot = self.temp_local("assign_value");
-                self.emit(Op::StoreLocal(value_slot));
-                self.emit_member_store(object_slot, key_slot, value_slot);
+                self.emit(Op::SetProp {
+                    is_strict: self.strict,
+                });
                 Ok(())
             }
             AssignmentTarget::ArrayPattern { .. } | AssignmentTarget::ObjectPattern { .. } => {

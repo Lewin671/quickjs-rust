@@ -325,6 +325,14 @@ pub(crate) fn species_symbol(env: &crate::context::Context<'_>) -> Option<Object
     well_known_symbol(env, "species")
 }
 
+#[inline]
+pub(crate) fn species_symbol_in_realm(realm: &crate::function::Realm) -> Option<ObjectRef> {
+    let index = WELL_KNOWN_SYMBOL_NAMES
+        .iter()
+        .position(|candidate| *candidate == "species")?;
+    realm.well_known_symbol(index)
+}
+
 pub(crate) fn split_symbol(env: &crate::context::Context<'_>) -> Option<ObjectRef> {
     well_known_symbol(env, "split")
 }

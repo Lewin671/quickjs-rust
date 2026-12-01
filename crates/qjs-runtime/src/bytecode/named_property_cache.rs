@@ -33,6 +33,8 @@ pub(super) struct NamedPropertyCache(Rc<CacheData>);
 pub(super) struct CacheData {
     first: OnceCell<Entry>,
     first_active: Cell<bool>,
+    first_add_active: Cell<bool>,
+    first_add: OnceCell<Box<AddEntry>>,
     state: RefCell<State>,
     local_slot: Option<usize>,
 }
@@ -80,7 +82,7 @@ const SHARED: u32 = 1 << 8;
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<Entry>() == 32);
 #[cfg(all(target_pointer_width = "64", not(debug_assertions)))]
-const _: () = assert!(std::mem::size_of::<CacheData>() == 96);
+const _: () = assert!(std::mem::size_of::<CacheData>() <= 112);
 #[derive(Debug)]
 pub(super) enum ReadOutcome {
     Value(Value),
@@ -444,6 +446,15 @@ impl CacheData {
                 );
                 return value;
             }
+            if entry.flags & (7 | FIRST_HOLDER) == DATA | FIRST_HOLDER
+                && entry.chain.as_ref().is_some_and(|c| c.validity.is_valid())
+                && let Some(value) = target.first_prototype_data(&entry.version, entry.slot)
+            {
+                #[cfg(debug_assertions)]
+                self.verify_hot(entry, target);
+                count_event(target, Event::Hit);
+                return Some(value);
+            }
         }
         self.data_value_other(target)
     }
@@ -464,7 +475,6 @@ impl CacheData {
         );
         value
     }
-    #[cold]
     #[inline(never)]
     fn data_value_other(&self, target: NamedTarget<'_>) -> Option<Value> {
         let state = self.state.borrow();
@@ -518,8 +528,7 @@ impl CacheData {
         }
         self.data_value_multiple(&state, target)
     }
-    #[cold]
-    #[inline(never)]
+    #[inline]
     fn data_value_multiple(&self, state: &State, target: NamedTarget<'_>) -> Option<Value> {
         if let Entries::SharedOwnPoly(entries) = &state.entries {
             let value = target
@@ -618,7 +627,7 @@ impl CacheData {
     }
     // Retain the same guards/hits for every family without multiplying their
     // receiver-specific borrows through the ordinary-object dispatch loop.
-    #[inline(never)]
+    #[inline(always)]
     fn get_non_object(&self, value: &Value) -> Option<Value> {
         value.with_named_target(|t| self.data_value(t))?
     }

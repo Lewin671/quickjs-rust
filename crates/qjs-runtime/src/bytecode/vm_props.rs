@@ -92,7 +92,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
     /// the cell is still the realm's for `name` (so no global lexical shares
     /// it). Never allocates the name. `None` leaves anything else to the
     /// by-name path.
-    fn try_store_realm_var_cell(
+    pub(super) fn try_store_realm_var_cell(
         &mut self,
         slot: usize,
         name: &str,
@@ -1541,6 +1541,7 @@ pub(super) fn fast_number_binary_numbers(left: f64, op: BinaryOp, right: f64) ->
     Some(value)
 }
 
+#[inline(always)]
 pub(super) fn fast_number_unary(op: UnaryOp, argument: &Value) -> Option<Value> {
     let Value::Number(number) = argument else {
         return None;
@@ -1557,11 +1558,14 @@ pub(super) fn fast_number_unary(op: UnaryOp, argument: &Value) -> Option<Value> 
 /// Returns the value as an array index when it is a non-negative integer that
 /// fits the array-index range (`< 2^32 - 1`). Used to take the dense-store fast
 /// path for `array[i] = x` without round-tripping the index through a string.
+#[inline(always)]
 pub(super) fn array_index_from_number(number: f64) -> Option<usize> {
-    if number < 0.0 || number.fract() != 0.0 || number > (u32::MAX - 1) as f64 {
-        return None;
+    let idx = number as i64;
+    if (idx as f64) == number && (idx as u64) < (u32::MAX as u64) {
+        Some(idx as usize)
+    } else {
+        None
     }
-    Some(number as usize)
 }
 
 /// Returns a canonical string array index (`"0"` through `"4294967294"`).
