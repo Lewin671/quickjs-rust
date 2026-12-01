@@ -544,8 +544,87 @@ impl<'a, 's> Vm<'a, 's> {
 
     /// Completes pushing a direct-leaf frame whose `FrameHeader`, `prefix[0]`
     /// (`Value::Function`), and arguments were already staged onto `self.storage`.
+    /// Keeps the `CLEAN_SIMPLE` path tiny and inline; delegates boxed/cold cases
+    /// to [`Self::finalize_direct_leaf_push_cold`].
     #[inline(always)]
     pub(super) fn finalize_direct_leaf_push_from_top(&mut self, kind: u8) {
+        use super::vm_call_fast::{
+            FAST_CALL_DIRECT_MUTABLE_UPVALUES, FAST_CALL_NO_UPVALUES, FAST_CALL_READONLY_UPVALUES,
+        };
+        let top = self.storage.frames.len() - 1;
+        let base = self.storage.frames[top].service.base as usize;
+        let forcing = self.runtime.binding_debug.forcing();
+
+        let fast_clean = if !forcing {
+            let Value::Function(func) = &self.storage.registers[base - PREFIX] else {
+                unreachable!("direct-leaf frame carries callee function in prefix[0]");
+            };
+            let bytecode = func.bytecode.as_deref().expect("checked bytecode");
+            let tpl = bytecode
+                .direct_leaf_template()
+                .expect("checked direct leaf template");
+            let num_locals = usize::from(bytecode.reg_code.num_locals);
+            if tpl.can_skip_references && num_locals <= 32 {
+                let extra = match kind {
+                    FAST_CALL_NO_UPVALUES => Some((0_u32, 0_u128)),
+                    FAST_CALL_READONLY_UPVALUES
+                        if (func.realm_upvalue_slots & tpl.received_upvalue_mask) == 0 =>
+                    {
+                        Some((READONLY_UPVALUES, 0_u128))
+                    }
+                    FAST_CALL_DIRECT_MUTABLE_UPVALUES
+                        if func.has_initialized_mutable_upvalues() =>
+                    {
+                        #[cfg(feature = "perf-counters")]
+                        crate::diagnostics::update(|c| {
+                            c.initialized_mutable_frame_routes +=
+                                u64::from(tpl.initialized_mutable_cells.count_ones())
+                        });
+                        Some((DIRECT_MUTABLE_UPVALUES, tpl.initialized_mutable_cells))
+                    }
+                    _ => None,
+                };
+                extra.map(|(kind_flag, init_mutable)| {
+                    let strict_flag = if func.is_strict { STRICT } else { 0 };
+                    (
+                        kind_flag | strict_flag | CLEAN_SIMPLE,
+                        ActiveFrameCache {
+                            slow_flags: 0,
+                            active_reference_count: 0,
+                            binding_scope_raw: NO_BINDING_SCOPE,
+                            local_init_mask: tpl.local_init_mask,
+                            fast_read_locals: tpl.fast_read_locals,
+                            fast_store_locals: tpl.fast_store_locals,
+                            fast_assign_locals: tpl.fast_assign_locals,
+                            authoritative_slots: tpl.base_authoritative_slots,
+                            initialized_mutable_slots: init_mutable,
+                            realm_binding_slots: 0,
+                            realm_binding_generation: 0,
+                        },
+                    )
+                })
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        if let Some((add_flags, active)) = fast_clean {
+            let header = &mut self.storage.frames[top];
+            header.flags |= add_flags;
+            header.written = active.local_init_mask as u32;
+            self.active = active;
+            self.verify_binding_authority();
+            return;
+        }
+
+        self.finalize_direct_leaf_push_cold(kind);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn finalize_direct_leaf_push_cold(&mut self, kind: u8) {
         use super::vm_call_fast::{
             FAST_CALL_BOXED_MUTABLE_UPVALUES, FAST_CALL_DIRECT_MUTABLE_UPVALUES,
             FAST_CALL_NO_UPVALUES, FAST_CALL_READONLY_UPVALUES,

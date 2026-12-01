@@ -97,9 +97,14 @@ impl FrameStorage {
             });
         }
         if self.registers.len() < needed {
-            self.registers.resize(needed, Value::Undefined);
+            self.grow_registers(needed);
         }
         Ok(())
+    }
+    #[cold]
+    #[inline(never)]
+    fn grow_registers(&mut self, needed: usize) {
+        self.registers.resize(needed, Value::Undefined);
     }
     #[cfg_attr(debug_assertions, inline(never))]
     #[cfg_attr(not(debug_assertions), inline(always))]
