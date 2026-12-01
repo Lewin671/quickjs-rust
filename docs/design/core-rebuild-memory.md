@@ -108,10 +108,10 @@ extension edge hooks explicitly. Debug edge verification compares trial counts
 to a test graph oracle and poisons dead payloads/generations. Stress collection
 at every permitted allocation boundary, with re-entry/borrow exclusion asserted.
 
-`weak_ref.rs` currently stores its target as a strong Property;
-`weak_map.rs` uses Map storage and `finalization_registry.rs` stores cell arrays.
-S6 replaces these with typed weak slots/ephemerons, deleting the strong stand-ins.
-Simply adding trial deletion while leaving them strong does not meet this stage.
+Safe-Rust trial-deletion cycle collection (`gc.rs`) and `WeakTarget` ephemeron/weak
+slots (`value/weak_target.rs`, `weak_ref.rs`, `weak_map.rs`, `weak_set.rs`,
+`finalization_registry.rs`) landed in [T078](../../tasks/archive/T078-clean-core-architecture.md)
+atop safe `Rc`/`Weak` handles; custom 8-byte `HeapHeader` packing (S5 above) remains optional.
 
 Required tests: self/mutual object cycles, closure↔cell, realm/code/template,
 prototype/symbol-key, suspended async/generator and native-context cycles; host

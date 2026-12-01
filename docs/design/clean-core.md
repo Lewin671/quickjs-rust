@@ -1,9 +1,9 @@
 # Clean core consolidation
 
-Target architecture for [T078](../../tasks/T078-clean-core-architecture.md). This
-consolidates and re-orders the remaining [core rebuild](core-rebuild.md) work
-around structural integrity, spec-sound encapsulation, and a genuinely
-embeddable single-VM runtime before further microbenchmark tuning.
+Implemented architecture for [T078](../../tasks/archive/T078-clean-core-architecture.md) (`22e8f8a6`). This
+consolidates and completes the structural [core rebuild](core-rebuild.md) work
+around spec-sound encapsulation, genuine multi-Realm isolation, safe cycle/weak
+semantics, Latin-1/UTF-16 strings, and a single verified register bytecode VM.
 
 ## Diagnosis at `9d1a4bb5`
 

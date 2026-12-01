@@ -7,8 +7,7 @@ update the resume block in the commit that lands it. When a task closes, move it
 ## Active
 | Task | Status | What it is |
 | --- | --- | --- |
-| [T078](T078-clean-core-architecture.md) clean core | active | Stages 1–2 integrated (`Runtime`/`Realm` API, de-shimmed Test262, true internal slots); Stages 3–5 next (real multi-Realm, recursion guards, single register VM). |
-| [T077](T077-core-rebuild.md) core rebuild | active | Authorized rebuild; S3a, S1+S2, S2 follow-up, S3b and S3c integrated; S3d–S7 sequenced with [T078](T078-clean-core-architecture.md). |
+| [T077](T077-core-rebuild.md) core rebuild | active | Clean single-VM core consolidated via [T078](archive/T078-clean-core-architecture.md) (`22e8f8a6`); formal iMac 30-block standing, `RegCode` scalar optimization, and optional 8-byte `Value` remain. |
 | [T073](T073-local-read-bimodal.md) local-read bimodality | active | Diagnosis complete: candidate text-layout CPU tails; T017 adopts case-health containment only. |
 | [T057](T057-string-code-units.md) string code units | active | Stage 1 and UTF-16 correctness extraction integrated; stage 2 abandoned (0 attempts); linear-search follow-up awaits screening. |
 | [T018](T018-broad-performance.md) broad performance | active | The performance campaign contract and its targets against QuickJS-NG. Start performance work here, then follow [the workflow](../docs/performance-workflow.md). |
@@ -34,6 +33,7 @@ Each file is under `archive/` with a resume block; outcomes record what happened
 
 | Task | Outcome |
 | --- | --- |
+| [T078 clean core](archive/T078-clean-core-architecture.md) | Completed on `main` (`22e8f8a6`): `Runtime`/`Realm` API, typed internal slots, real multi-Realm, recursion guards + single `RegCode` VM (-8 accelerators), safe-Rust cycle GC + weak tables, and `Latin1 \| Wide` `JsString`. |
 | [T074 direct eval scope](archive/T074-direct-eval-scope-model.md) | Implemented and verified on main via T077 S3b; T043/T074 direct-eval repros pass at `9d1a4bb5`. |
 | [T076 executor bundle](archive/T076-executor-bundle.md) | Lead review: all three units missed frozen gates; closed, candidates preserved on their branches, no retry. |
 | [T075 executor anatomy](archive/T075-executor-anatomy.md) | Diagnosis retained; incremental proposal queue superseded by T077. |
