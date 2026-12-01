@@ -136,12 +136,13 @@ impl<'a, 's, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, 's, F> {
         for caller in &self.callers {
             stack_policy.try_push_js_frame(caller.frame.env.realm())?;
         }
-        if self.current.stop_at_prologue
-            && self.current.bytecode.binding_plan.prologue_end.is_none()
-        {
-            self.current.stop_at_prologue = false;
-            return Ok(Completion::PrologueEnd);
-        }
+        // Only generators stop at the prologue, and their bodies always keep
+        // `FunctionPrologueEnd` (reg_lower elides it only for non-generators).
+        debug_assert!(
+            !self.current.stop_at_prologue
+                || self.current.bytecode.binding_plan.prologue_end.is_some(),
+            "stop_at_prologue requires an emitted FunctionPrologueEnd"
+        );
         loop {
             let exit = self.run_current_activation();
             match exit {

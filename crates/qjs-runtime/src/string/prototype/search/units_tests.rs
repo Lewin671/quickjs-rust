@@ -208,4 +208,34 @@ fn latin1_search_avoids_ascii_scans_and_handles_non_ascii_and_periodic_needles()
     assert_eq!(find(&big_str, &miss_str, 0), None);
     assert_eq!(rfind(&big_str, &miss_str, usize::MAX), None);
     assert_eq!(big_str.ascii_scan_count(), 0);
+
+    // Repeated searches over one periodic haystack (split, replaceAll) hit the
+    // KMP fallback on every call and still find every match.
+    let mut periodic_needle = vec![b'a'; 149];
+    periodic_needle.push(b'b');
+    periodic_needle.extend(std::iter::repeat_n(b'a', 150));
+    let mut periodic = Vec::new();
+    for _ in 0..40 {
+        periodic.extend_from_slice(&periodic_needle);
+        periodic.extend(std::iter::repeat_n(b'a', 50));
+    }
+    let periodic_str = JsString::from_latin1(periodic.clone());
+    let periodic_needle_str = JsString::from_latin1(periodic_needle.clone());
+    let expected: Vec<usize> = (0..=periodic.len() - periodic_needle.len())
+        .filter(|&i| periodic[i..].starts_with(&periodic_needle))
+        .fold(Vec::new(), |mut acc, i| {
+            if acc
+                .last()
+                .is_none_or(|&prev| i >= prev + periodic_needle.len())
+            {
+                acc.push(i);
+            }
+            acc
+        });
+    let found = match_positions(&periodic_str, &periodic_needle_str, false);
+    assert_eq!(found.iter().map(|m| m.start).collect::<Vec<_>>(), expected);
+    assert_eq!(
+        split_code_units(&periodic_str, &periodic_needle_str, usize::MAX).len(),
+        expected.len() + 1
+    );
 }

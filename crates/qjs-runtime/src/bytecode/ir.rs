@@ -679,7 +679,6 @@ pub struct Bytecode {
 
 impl Bytecode {
     #[allow(clippy::too_many_arguments)]
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn build_from_ops(
         constants: Vec<Value>,
         locals: Vec<Local>,
@@ -856,6 +855,10 @@ impl Bytecode {
                 .binding_plan
                 .prologue_end
                 .is_some_and(|prologue_pc| {
+                    // Decided on pre-lowering pcs while `enter_function_body`
+                    // reads the lowered pc. Safe because an unsplit body has
+                    // `variable_target == 0` in every scope, so a peephole that
+                    // skips the op after the prologue cannot change the answer.
                     let body_var_target_zero = bytecode
                         .binding_plan
                         .pc_scopes
