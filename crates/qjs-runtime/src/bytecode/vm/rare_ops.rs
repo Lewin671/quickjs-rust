@@ -32,12 +32,6 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                 let result = self.define_global_var(name, value);
                 self.handle_runtime_result(result)?;
             }
-            RegOp::StoreLocalOrGlobalSloppy => {
-                let name = &reg_code.strings[inst.imm as usize];
-                let value = self.take_reg(inst.a);
-                let result = self.store_local_or_global_sloppy(inst.b as usize, name, value);
-                self.handle_runtime_result(result)?;
-            }
             RegOp::TypeofGlobal => {
                 let name = &reg_code.strings[inst.imm as usize];
                 let result: Result<Value, RuntimeError> = (|| {

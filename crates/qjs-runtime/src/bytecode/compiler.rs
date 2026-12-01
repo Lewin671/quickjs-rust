@@ -1149,30 +1149,52 @@ impl Compiler {
     /// assignment -- the most frequent statement form in ordinary code --
     /// compiles to the store alone, dropping both the value duplication and
     /// the instruction that would discard it.
-    fn compile_discarded_expression(&mut self, expr: &qjs_ast::Expr) -> Result<bool, RuntimeError> {
-        let qjs_ast::Expr::Assignment {
-            target: target @ qjs_ast::AssignmentTarget::Identifier { .. },
-            op,
-            value,
-            ..
-        } = expr
-        else {
-            return Ok(false);
-        };
-        if *op == qjs_ast::AssignmentOp::Assign {
-            self.compile_assign_discarded(target, value)?;
-            return Ok(true);
+    pub(super) fn compile_discarded_expression(
+        &mut self,
+        expr: &qjs_ast::Expr,
+    ) -> Result<bool, RuntimeError> {
+        match expr {
+            qjs_ast::Expr::Assignment {
+                target: target @ qjs_ast::AssignmentTarget::Identifier { .. },
+                op,
+                value,
+                ..
+            } => {
+                if *op == qjs_ast::AssignmentOp::Assign {
+                    self.compile_assign_discarded(target, value)?;
+                    return Ok(true);
+                }
+                // A compound assignment in statement position is the shape of
+                // `sum += term` and `text += "literal"`. Producing its value costs a
+                // duplication plus the instruction that discards it, and -- worse --
+                // a held copy keeps a uniquely held string from being appended to in
+                // place, making repeated `+=` quadratic.
+                if Self::compound_assign_can_discard(target, *op) {
+                    self.compile_compound_assign_discarded(target, *op, value)?;
+                    return Ok(true);
+                }
+                Ok(false)
+            }
+            qjs_ast::Expr::Update {
+                target: target @ qjs_ast::AssignmentTarget::Identifier { .. },
+                op,
+                prefix,
+                ..
+            } => {
+                self.compile_update_discarded(target, *op, *prefix)?;
+                Ok(true)
+            }
+            qjs_ast::Expr::Sequence { expressions, .. } if !expressions.is_empty() => {
+                for sub in expressions {
+                    if !self.compile_discarded_expression(sub)? {
+                        self.compile_expr(sub)?;
+                        self.emit(Op::Pop);
+                    }
+                }
+                Ok(true)
+            }
+            _ => Ok(false),
         }
-        // A compound assignment in statement position is the shape of
-        // `sum += term` and `text += "literal"`. Producing its value costs a
-        // duplication plus the instruction that discards it, and -- worse --
-        // a held copy keeps a uniquely held string from being appended to in
-        // place, making repeated `+=` quadratic.
-        if Self::compound_assign_can_discard(target, *op) {
-            self.compile_compound_assign_discarded(target, *op, value)?;
-            return Ok(true);
-        }
-        Ok(false)
     }
 
     /// Whether the code currently being compiled is inside a `with` body, so

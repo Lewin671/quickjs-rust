@@ -336,8 +336,10 @@ impl Compiler {
             self.emit(Op::FreshIterationScope(Vec::new()));
         }
         if let Some(update) = update {
-            self.compile_expr(update)?;
-            self.emit(Op::Pop);
+            if !self.compile_discarded_expression(update)? {
+                self.compile_expr(update)?;
+                self.emit(Op::Pop);
+            }
         }
         self.emit(Op::Jump(loop_start));
         self.land_continues(&context, update_start);
@@ -437,7 +439,7 @@ impl Compiler {
                 Ok(())
             }
             Expr::This { .. } => {
-                self.emit(Op::LoadGlobal("this".to_owned()));
+                self.emit(Op::LoadThis);
                 Ok(())
             }
             Expr::Sequence { expressions, .. } => self.compile_sequence(expressions),
@@ -1101,9 +1103,13 @@ impl Compiler {
             return Ok(());
         }
         for (index, expression) in expressions.iter().enumerate() {
-            self.compile_expr(expression)?;
             if index + 1 != expressions.len() {
-                self.emit(Op::Pop);
+                if !self.compile_discarded_expression(expression)? {
+                    self.compile_expr(expression)?;
+                    self.emit(Op::Pop);
+                }
+            } else {
+                self.compile_expr(expression)?;
             }
         }
         Ok(())

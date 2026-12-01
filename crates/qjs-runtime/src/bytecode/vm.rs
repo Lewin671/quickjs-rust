@@ -521,6 +521,20 @@ impl<'a, 's, F: VmFrame<'a>> Vm<'a, 's, F> {
                         crate::diagnostics::count!(binding_boundary_events);
                         crate::diagnostics::count!(dispatched_general_ops);
                         if SLOW {
+                            if self.current.binding_scope.is_none()
+                                && self.current.active_reference_count == 0
+                                && ((inst.flags & 2) == 0
+                                    || program
+                                        .bytecode
+                                        .binding_plan
+                                        .references
+                                        .try_elide_event_inline(
+                                            inst.imm as usize,
+                                            &self.current.env,
+                                        ))
+                            {
+                                continue 'dispatch;
+                            }
                             self.current.ip = pc;
                             let cleanup = (inst.flags & 1) != 0;
                             let event = ((inst.flags & 2) != 0).then_some(inst.imm as usize);
@@ -589,27 +603,87 @@ impl<'a, 's, F: VmFrame<'a>> Vm<'a, 's, F> {
                         pc = self.current.ip;
                         break 'out_of_line;
                     }
+                    RegOp::LoadThis => {
+                        crate::diagnostics::count!(dispatched_global_binding_ops);
+                        if !self.current.direct_eval_with_stack
+                            && let Some(receiver) = self.current.env.initialized_receiver()
+                        {
+                            let value = crate::bytecode::vm_bindings::clone_local_value(receiver);
+                            self.current.write_reg(inst.a, value);
+                            continue 'dispatch;
+                        }
+                        self.current.ip = pc;
+                        self.op_load_this(inst.a)?;
+                        pc = self.current.ip;
+                        break 'out_of_line;
+                    }
                     RegOp::LoadGlobal => {
                         crate::diagnostics::count!(dispatched_global_binding_ops);
+                        let idx = inst.imm as usize;
+                        if self.try_fast_load_global(inst.a, &reg_code.global_caches[idx]) {
+                            continue 'dispatch;
+                        }
                         self.current.ip = pc;
-                        let name = &reg_code.strings[inst.imm as usize];
-                        self.op_load_global(inst.a, name)?;
+                        self.op_load_global(
+                            inst.a,
+                            &reg_code.strings[idx],
+                            &reg_code.global_caches[idx],
+                        )?;
                         pc = self.current.ip;
                         break 'out_of_line;
                     }
                     RegOp::StoreGlobalStrict => {
                         crate::diagnostics::count!(dispatched_global_binding_ops);
+                        let idx = inst.imm as usize;
+                        if self.try_fast_store_global_strict(inst.a, &reg_code.global_caches[idx]) {
+                            continue 'dispatch;
+                        }
                         self.current.ip = pc;
-                        let name = &reg_code.strings[inst.imm as usize];
-                        self.op_store_global_strict(inst.a, name)?;
+                        self.op_store_global_strict(
+                            inst.a,
+                            &reg_code.strings[idx],
+                            &reg_code.global_caches[idx],
+                        )?;
                         pc = self.current.ip;
                         break 'out_of_line;
                     }
                     RegOp::StoreGlobalSloppy => {
                         crate::diagnostics::count!(dispatched_global_binding_ops);
+                        let idx = inst.imm as usize;
+                        if self.try_fast_store_global_sloppy(
+                            inst.b,
+                            inst.a,
+                            &reg_code.global_caches[idx],
+                        ) {
+                            continue 'dispatch;
+                        }
                         self.current.ip = pc;
-                        let name = &reg_code.strings[inst.imm as usize];
-                        self.op_store_global_sloppy(inst.b as usize, inst.a, name)?;
+                        self.op_store_global_sloppy(
+                            inst.b as usize,
+                            inst.a,
+                            &reg_code.strings[idx],
+                            &reg_code.global_caches[idx],
+                        )?;
+                        pc = self.current.ip;
+                        break 'out_of_line;
+                    }
+                    RegOp::StoreLocalOrGlobalSloppy => {
+                        crate::diagnostics::count!(dispatched_global_binding_ops);
+                        let idx = inst.imm as usize;
+                        if self.try_fast_store_local_or_global_sloppy(
+                            inst.b,
+                            inst.a,
+                            &reg_code.global_caches[idx],
+                        ) {
+                            continue 'dispatch;
+                        }
+                        self.current.ip = pc;
+                        self.op_store_local_or_global_sloppy(
+                            inst.b as usize,
+                            inst.a,
+                            &reg_code.strings[idx],
+                            &reg_code.global_caches[idx],
+                        )?;
                         pc = self.current.ip;
                         break 'out_of_line;
                     }
@@ -777,6 +851,20 @@ impl<'a, 's, F: VmFrame<'a>> Vm<'a, 's, F> {
                         pc = self.current.ip;
                         break 'out_of_line;
                     }
+                    RegOp::UpdateLocal => {
+                        crate::diagnostics::count!(dispatched_numeric_ops);
+                        let slot = inst.a as usize;
+                        let op = decode_update_op(inst.flags);
+                        if self.current.active_reference_count == 0
+                            && self.try_update_local_number(slot, op)
+                        {
+                            continue 'dispatch;
+                        }
+                        self.current.ip = pc;
+                        self.op_update_local(slot, op)?;
+                        pc = self.current.ip;
+                        break 'out_of_line;
+                    }
                     RegOp::Binary => {
                         crate::diagnostics::count!(dispatched_numeric_ops);
                         let op = decode_binary_op(inst.flags);
@@ -805,6 +893,68 @@ impl<'a, 's, F: VmFrame<'a>> Vm<'a, 's, F> {
                         }
                         self.current.ip = pc;
                         self.op_compare_jump_false(inst.a, inst.b, inst.c, op, target)?;
+                        pc = self.current.ip;
+                        break 'out_of_line;
+                    }
+                    RegOp::CompareLocalsJumpFalse => {
+                        crate::diagnostics::count!(dispatched_branch_return_ops);
+                        let op = decode_binary_op(inst.flags);
+                        let target = inst.imm as usize;
+                        if let Some(cond) =
+                            self.try_compare_locals_numbers(inst.b as usize, inst.c as usize, op)
+                        {
+                            if !cond {
+                                self.current.write_reg(inst.a, Value::Boolean(false));
+                                if target < pc {
+                                    crate::diagnostics::count!(loop_backedges);
+                                    self.current.ip = pc;
+                                    self.runtime.stack_policy.poll_interrupt()?;
+                                }
+                                pc = target;
+                            }
+                            continue 'dispatch;
+                        }
+                        self.current.ip = pc;
+                        self.op_compare_locals_jump_false(
+                            inst.a,
+                            inst.b as usize,
+                            inst.c as usize,
+                            op,
+                            target,
+                        )?;
+                        pc = self.current.ip;
+                        break 'out_of_line;
+                    }
+                    RegOp::CompareLocalConstJumpFalse => {
+                        crate::diagnostics::count!(dispatched_branch_return_ops);
+                        let op = decode_binary_op(inst.flags);
+                        let target = inst.imm as usize;
+                        if let Some(cond) = self.try_compare_local_const_numbers(
+                            constants,
+                            inst.b as usize,
+                            inst.c as usize,
+                            op,
+                        ) {
+                            if !cond {
+                                self.current.write_reg(inst.a, Value::Boolean(false));
+                                if target < pc {
+                                    crate::diagnostics::count!(loop_backedges);
+                                    self.current.ip = pc;
+                                    self.runtime.stack_policy.poll_interrupt()?;
+                                }
+                                pc = target;
+                            }
+                            continue 'dispatch;
+                        }
+                        self.current.ip = pc;
+                        self.op_compare_local_const_jump_false(
+                            constants,
+                            inst.a,
+                            inst.b as usize,
+                            inst.c as usize,
+                            op,
+                            target,
+                        )?;
                         pc = self.current.ip;
                         break 'out_of_line;
                     }

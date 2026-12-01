@@ -2,6 +2,7 @@
 
 use super::{FrameExit, FrameProgramView, Vm, VmFrame};
 use crate::Bytecode;
+use crate::bytecode::global_binding_cache::GlobalBindingCache;
 use crate::bytecode::ir::{NamedPropertyCache, PropertyNameId};
 use crate::bytecode::reg_code::{RegInst, RegOp, decode_object_property_meta};
 use crate::bytecode::util::typeof_value;
@@ -94,9 +95,11 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             RegOp::LoadLocal
             | RegOp::StoreLocal
             | RegOp::AssignLocal
+            | RegOp::LoadThis
             | RegOp::LoadGlobal
             | RegOp::StoreGlobalStrict
             | RegOp::StoreGlobalSloppy
+            | RegOp::StoreLocalOrGlobalSloppy
             | RegOp::GetPropNamed
             | RegOp::GetPropIndex
             | RegOp::GetProp
@@ -110,8 +113,11 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             | RegOp::ToNumeric
             | RegOp::Unary
             | RegOp::Update
+            | RegOp::UpdateLocal
             | RegOp::Binary
             | RegOp::CompareJumpFalse
+            | RegOp::CompareLocalsJumpFalse
+            | RegOp::CompareLocalConstJumpFalse
             | RegOp::Jump
             | RegOp::JumpIfFalse
             | RegOp::JumpIfTrue
@@ -125,7 +131,6 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             RegOp::LoadNewTarget
             | RegOp::ClearLocal
             | RegOp::DefineGlobalVar
-            | RegOp::StoreLocalOrGlobalSloppy
             | RegOp::TypeofGlobal
             | RegOp::EnterWith
             | RegOp::ExitWith
@@ -241,14 +246,42 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         Ok(())
     }
 
+    #[inline(always)]
+    fn can_populate_global_cache(&self) -> bool {
+        !self.direct_eval_with_stack
+            && self.binding_scope.is_none()
+            && self.active_reference_count == 0
+            && self.env.scope_cursor().is_none()
+            && !self.env.has_module_imports()
+    }
+
     #[inline(never)]
-    pub(super) fn op_load_global(&mut self, dst: u16, name: &str) -> Result<(), RuntimeError> {
+    pub(super) fn op_load_this(&mut self, dst: u16) -> Result<(), RuntimeError> {
+        let result = self.env.this_value();
+        if let Some(value) = self.handle_runtime_result(result)? {
+            self.write_reg(dst, value);
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    pub(super) fn op_load_global(
+        &mut self,
+        dst: u16,
+        name: &str,
+        cache: &GlobalBindingCache,
+    ) -> Result<(), RuntimeError> {
         let result = if self.direct_eval_with_stack {
             self.load_ident_with(name, None, self.bytecode.is_strict())
         } else {
             self.load_global(name)
         };
         if let Some(value) = self.handle_runtime_result(result)? {
+            if self.can_populate_global_cache()
+                && (self.env.has_global_binding_root() || !cache.has_global_hoist_slot)
+            {
+                cache.populate_load(&self.realm, name);
+            }
             self.write_reg(dst, value);
         }
         Ok(())
@@ -259,6 +292,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         &mut self,
         src: u16,
         name: &str,
+        cache: &GlobalBindingCache,
     ) -> Result<(), RuntimeError> {
         let value = self.take_reg(src);
         let result = if self.direct_eval_with_stack {
@@ -266,7 +300,9 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         } else {
             self.store_global_strict(name, value)
         };
-        self.handle_runtime_result(result)?;
+        if self.handle_runtime_result(result)?.is_some() && self.can_populate_global_cache() {
+            cache.populate_store(&self.realm, name);
+        }
         Ok(())
     }
 
@@ -276,6 +312,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         slot: usize,
         src: u16,
         name: &str,
+        cache: &GlobalBindingCache,
     ) -> Result<(), RuntimeError> {
         let value = self.take_reg(src);
         let result = if self.direct_eval_with_stack {
@@ -283,7 +320,29 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         } else {
             self.store_global_sloppy_at_slot(slot, name, value)
         };
-        self.handle_runtime_result(result)?;
+        if self.handle_runtime_result(result)?.is_some() && self.can_populate_global_cache() {
+            cache.populate_store(&self.realm, name);
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    pub(super) fn op_store_local_or_global_sloppy(
+        &mut self,
+        slot: usize,
+        src: u16,
+        name: &str,
+        cache: &GlobalBindingCache,
+    ) -> Result<(), RuntimeError> {
+        let value = self.take_reg(src);
+        let result = self.store_local_or_global_sloppy(slot, name, value);
+        if self.handle_runtime_result(result)?.is_some()
+            && cache.sloppy_fallback_slot as usize == slot
+            && !self.is_local_initialized(slot)
+            && self.can_populate_global_cache()
+        {
+            cache.populate_store(&self.realm, name);
+        }
         Ok(())
     }
 
@@ -450,6 +509,110 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         let cond = is_truthy(&value);
         self.write_reg(dst, value);
         if !cond {
+            if target < self.ip {
+                crate::diagnostics::count!(loop_backedges);
+                self.runtime.stack_policy.poll_interrupt()?;
+            }
+            self.ip = target;
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    pub(super) fn op_update_local(
+        &mut self,
+        slot: usize,
+        op: UpdateOp,
+    ) -> Result<(), RuntimeError> {
+        let result = (|| {
+            let value = if self.direct_eval_with_stack && self.bytecode.local_is_from_env(slot) {
+                let name = self.bytecode.locals[slot].name.clone();
+                self.load_ident_with(&name, Some(slot), self.bytecode.is_strict())?
+            } else {
+                self.load_local(slot)?
+            };
+            let numeric = self.eval_to_numeric_value(value)?;
+            let updated = self.eval_update_value(op, numeric)?;
+            if self.direct_eval_with_stack && self.bytecode.local_is_from_env(slot) {
+                let name = self.bytecode.locals[slot].name.clone();
+                self.store_ident_with(&name, Some(slot), self.bytecode.is_strict(), updated)
+            } else {
+                self.assign_local(slot, updated)
+            }
+        })();
+        self.handle_runtime_result(result)?;
+        Ok(())
+    }
+
+    #[inline(never)]
+    pub(super) fn op_compare_locals_jump_false(
+        &mut self,
+        dst: u16,
+        lhs_slot: usize,
+        rhs_slot: usize,
+        op: BinaryOp,
+        target: usize,
+    ) -> Result<(), RuntimeError> {
+        let result = (|| {
+            let left = if self.direct_eval_with_stack && self.bytecode.local_is_from_env(lhs_slot) {
+                let name = self.bytecode.locals[lhs_slot].name.clone();
+                self.load_ident_with(&name, Some(lhs_slot), self.bytecode.is_strict())?
+            } else {
+                self.load_local(lhs_slot)?
+            };
+            let right = if self.direct_eval_with_stack && self.bytecode.local_is_from_env(rhs_slot)
+            {
+                let name = self.bytecode.locals[rhs_slot].name.clone();
+                self.load_ident_with(&name, Some(rhs_slot), self.bytecode.is_strict())?
+            } else {
+                self.load_local(rhs_slot)?
+            };
+            self.eval_binary_values(left, op, right)
+        })();
+        let Some(value) = self.handle_runtime_result(result)? else {
+            return Ok(());
+        };
+        if !is_truthy(&value) {
+            self.write_reg(dst, value);
+            if target < self.ip {
+                crate::diagnostics::count!(loop_backedges);
+                self.runtime.stack_policy.poll_interrupt()?;
+            }
+            self.ip = target;
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    pub(super) fn op_compare_local_const_jump_false(
+        &mut self,
+        constants: &[Value],
+        dst: u16,
+        lhs_slot: usize,
+        const_idx: usize,
+        op: BinaryOp,
+        target: usize,
+    ) -> Result<(), RuntimeError> {
+        let result = (|| {
+            let left = if self.direct_eval_with_stack && self.bytecode.local_is_from_env(lhs_slot) {
+                let name = self.bytecode.locals[lhs_slot].name.clone();
+                self.load_ident_with(&name, Some(lhs_slot), self.bytecode.is_strict())?
+            } else {
+                self.load_local(lhs_slot)?
+            };
+            let Some(right) = constants.get(const_idx).cloned() else {
+                return Err(RuntimeError {
+                    thrown: None,
+                    message: "bytecode constant index out of bounds".to_owned(),
+                });
+            };
+            self.eval_binary_values(left, op, right)
+        })();
+        let Some(value) = self.handle_runtime_result(result)? else {
+            return Ok(());
+        };
+        if !is_truthy(&value) {
+            self.write_reg(dst, value);
             if target < self.ip {
                 crate::diagnostics::count!(loop_backedges);
                 self.runtime.stack_policy.poll_interrupt()?;

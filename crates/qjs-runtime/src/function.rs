@@ -30,8 +30,9 @@ pub(crate) use call::{
     call_direct_leaf_function, call_field_initializer, call_function, call_function_slice,
     call_with_arguments, class_constructor_call_error, construct_function,
     construct_function_slice, construct_prototype_slot, ensure_constructor,
-    enter_function_activation, enter_indexed_function_activation,
-    initialize_direct_instance_fields, initialize_instance_fields, is_direct_construct_class,
+    enter_fast_direct_leaf_activation, enter_function_activation,
+    enter_indexed_function_activation, initialize_direct_instance_fields,
+    initialize_instance_fields, is_direct_construct_class, is_direct_leaf_fn,
     is_direct_leaf_function, lexical_scope_admits_entry,
 };
 pub(crate) use intrinsic_construct::construct_intrinsic_directly;

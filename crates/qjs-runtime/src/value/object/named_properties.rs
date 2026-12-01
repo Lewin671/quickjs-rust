@@ -19,8 +19,12 @@ impl ObjectRef {
         drop(store);
     }
     pub(crate) fn set(&self, key: String, value: Value) {
-        let js_key = crate::JsString::from(key);
-        self.set_js_string(&js_key, value);
+        if self.virtual_index_property(&key).is_some() {
+            return;
+        }
+        let domain = self.domain();
+        let lease = domain.find(&key).unwrap_or_else(|| domain.intern(&key));
+        self.set_lease(&lease, value);
     }
     #[cfg(test)]
     pub(crate) fn set_shared_key(&self, key: Rc<str>, value: Value) {
@@ -36,7 +40,9 @@ impl ObjectRef {
             return;
         }
         let domain = self.domain();
-        let lease = domain.intern_js_string(key);
+        let lease = domain
+            .find_js_string(key)
+            .unwrap_or_else(|| domain.intern_js_string(key));
         self.set_lease(&lease, value);
     }
     fn set_lease(&self, lease: &KeyLease, value: Value) {
@@ -72,7 +78,10 @@ impl ObjectRef {
         self.define_key(&lease, property);
     }
     pub(crate) fn define_js_property(&self, key: &crate::JsString, property: Property) {
-        let lease = self.domain().intern_js_string(key);
+        let domain = self.domain();
+        let lease = domain
+            .find_js_string(key)
+            .unwrap_or_else(|| domain.intern_js_string(key));
         self.define_key(&lease, property);
     }
     pub(crate) fn define_shared_property(&self, key: Rc<str>, property: Property) {

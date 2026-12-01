@@ -13,6 +13,7 @@ use qjs_ast::{BinaryOp, FunctionParams, ObjectPropertyKind, UnaryOp, UpdateOp};
 use crate::{JsString, value::ObjectLiteralShape};
 
 use super::enumerate_keys_cache::EnumerateKeysCache;
+use super::global_binding_cache::GlobalBindingCache;
 use super::ir::{
     ArrayElementKind, Bytecode, CatchScope, ClassDefinition, ComputedNameKind, ObjectPropertyMeta,
     ObjectRestExclusion, PropertyNameId,
@@ -36,6 +37,7 @@ pub(super) enum RegOp {
     StoreLocal,
     AssignLocal,
     ClearLocal,
+    LoadThis,
     LoadNewTarget,
     AppendStringLiteralLocal,
     AppendStringLiteralGlobal,
@@ -121,12 +123,15 @@ pub(super) enum RegOp {
     ToNumeric,
     Unary,
     Update,
+    UpdateLocal,
     Binary,
     Jump,
     JumpIfFalse,
     JumpIfTrue,
     JumpIfNotNullish,
     CompareJumpFalse,
+    CompareLocalsJumpFalse,
+    CompareLocalConstJumpFalse,
     AbruptJump,
     FreshIterationScope,
     EnterTry,
@@ -280,6 +285,7 @@ pub(super) struct RegCode {
     pub(super) num_locals: u16,
     pub(super) num_registers: u16,
     pub(super) strings: Box<[String]>,
+    pub(super) global_caches: Box<[GlobalBindingCache]>,
     pub(super) append_strings: Box<[JsString]>,
     pub(super) append_globals: Box<[AppendGlobalSite]>,
     pub(super) with_sites: Box<[WithIdentSite]>,

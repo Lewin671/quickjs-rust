@@ -54,6 +54,23 @@ impl CacheData {
     }
     #[cold]
     #[inline(never)]
+    pub(in crate::bytecode) fn record_existing_data(
+        &self,
+        object: &ObjectRef,
+        name: &crate::JsString,
+    ) -> bool {
+        let target = NamedTarget::Object(object);
+        let Some(resolution) = self.resolve_read(target, name, None) else {
+            return false;
+        };
+        if !matches!(resolution.probe, Probe::Data { .. } | Probe::Virtual(_)) {
+            return false;
+        }
+        self.record_resolution(target, name, &resolution);
+        true
+    }
+    #[cold]
+    #[inline(never)]
     pub(super) fn record_resolution(
         &self,
         target: NamedTarget<'_>,

@@ -18,16 +18,23 @@ use super::{
 
 impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
     /// Drops only engine-internal mirrors before a compound string assignment.
-    /// The following store bytecode restores the binding immediately, with an
-    /// optional preceding `Dup` when the assignment value remains observable.
-    /// Any real JavaScript alias keeps the Rc shared and therefore immutable.
+    /// The following store bytecode restores the binding immediately, across any
+    /// intervening `Dup` or `BindingBoundary` checkpoints. Any real JavaScript
+    /// alias keeps the Rc shared and therefore immutable.
     pub(super) fn prepare_compound_string_reuse(&mut self, expected: &crate::JsString) -> bool {
+        if self.active_reference_count != 0 {
+            return false;
+        }
         let bytecode = self.bytecode.clone();
         let reg_code = &bytecode.reg_code;
-        let store_ip = match reg_code.insts.get(self.ip) {
-            Some(inst) if inst.op == RegOp::Dup => self.ip + 1,
-            _ => self.ip,
-        };
+        let mut store_ip = self.ip;
+        while let Some(inst) = reg_code.insts.get(store_ip) {
+            if matches!(inst.op, RegOp::Dup | RegOp::BindingBoundary) {
+                store_ip += 1;
+            } else {
+                break;
+            }
+        }
         match reg_code.insts.get(store_ip) {
             Some(inst) if inst.op == RegOp::AssignLocal => {
                 self.detach_matching_local_string(inst.a as usize, expected)
@@ -91,21 +98,24 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             return false;
         }
 
-        let name = self.bytecode.locals[slot].name.clone();
-        let realm_cell = self.env.is_realm_binding_cell(&name, &cell);
-        let global_this =
-            if realm_cell && cell.metadata().kind != crate::binding::BindingKind::Lexical {
-                self.cached_global_this()
-            } else {
-                None
-            };
-        if let Some(property) = global_this
-            .as_ref()
-            .and_then(|global_this| global_this.own_property(&name))
-            && (property.is_accessor() || !property.writable)
-        {
-            return false;
-        }
+        let (realm_cell, global_this) = {
+            let name = self.bytecode.locals[slot].name.as_str();
+            let realm_cell = self.env.is_realm_binding_cell(name, &cell);
+            let global_this =
+                if realm_cell && cell.metadata().kind != crate::binding::BindingKind::Lexical {
+                    self.cached_global_this()
+                } else {
+                    None
+                };
+            if let Some(property) = global_this
+                .as_ref()
+                .and_then(|global_this| global_this.own_property(name))
+                && (property.is_accessor() || !property.writable)
+            {
+                return false;
+            }
+            (realm_cell, global_this)
+        };
 
         if cell.assign(Value::Undefined, false).is_err() {
             return false;
@@ -115,15 +125,23 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         {
             *local = Value::Undefined;
         }
-        if realm_cell
-            && let Some(global_this) = global_this
-            && global_this
-                .own_property(&name)
-                .is_some_and(|property| {
-                    matches!(property.value, Value::String(current) if crate::JsString::ptr_eq(&current, expected))
-                })
-        {
-            global_this.set(name, Value::Undefined);
+        if realm_cell && let Some(global_this) = global_this {
+            let name = self.bytecode.locals[slot].name.as_str();
+            match global_this.write_existing_own_data_property_if(
+                name,
+                &Value::Undefined,
+                |value| matches!(value, Value::String(current) if crate::JsString::ptr_eq(current, expected)),
+            ) {
+                crate::value::OwnDataPropertyWrite::Written
+                | crate::value::OwnDataPropertyWrite::ReadOnly => {}
+                crate::value::OwnDataPropertyWrite::NeedsSlowPath => {
+                    if global_this.own_property(name).is_some_and(|property| {
+                        matches!(property.value, Value::String(current) if crate::JsString::ptr_eq(&current, expected))
+                    }) {
+                        global_this.set(name.to_owned(), Value::Undefined);
+                    }
+                }
+            }
         }
         true
     }
@@ -163,20 +181,27 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         let lexical = cell
             .as_ref()
             .is_some_and(|cell| cell.metadata().kind == crate::binding::BindingKind::Lexical);
-        if let Some(cell) = cell {
-            if cell.assign(Value::Undefined, false).is_err() {
-                return false;
-            }
-        }
-        if !lexical
-            && let Some(global_this) = global_this
-            && global_this
-                .own_property(name)
-                .is_some_and(|property| {
-                    matches!(property.value, Value::String(current) if crate::JsString::ptr_eq(&current, expected))
-                })
+        if let Some(cell) = cell
+            && cell.assign(Value::Undefined, false).is_err()
         {
-            global_this.set(name.to_owned(), Value::Undefined);
+            return false;
+        }
+        if !lexical && let Some(global_this) = global_this {
+            match global_this.write_existing_own_data_property_if(
+                name,
+                &Value::Undefined,
+                |value| matches!(value, Value::String(current) if crate::JsString::ptr_eq(current, expected)),
+            ) {
+                crate::value::OwnDataPropertyWrite::Written
+                | crate::value::OwnDataPropertyWrite::ReadOnly => {}
+                crate::value::OwnDataPropertyWrite::NeedsSlowPath => {
+                    if global_this.own_property(name).is_some_and(|property| {
+                        matches!(property.value, Value::String(current) if crate::JsString::ptr_eq(&current, expected))
+                    }) {
+                        global_this.set(name.to_owned(), Value::Undefined);
+                    }
+                }
+            }
         }
         true
     }
@@ -369,11 +394,7 @@ fn is_plain_primitive(value: &Value) -> bool {
 fn append_primitive_in_place(left: &mut JsString, right: &Value) {
     match right {
         Value::String(right) => left.append_in_place(right),
-        Value::Number(number) => {
-            let mut formatted = String::new();
-            crate::number::push_number_js_string(&mut formatted, *number);
-            left.append_str_in_place(&formatted);
-        }
+        Value::Number(number) => crate::number::append_number_in_place(left, *number),
         Value::BigInt(value) => left.append_str_in_place(&value.to_string()),
         Value::Boolean(true) => left.append_str_in_place("true"),
         Value::Boolean(false) => left.append_str_in_place("false"),
@@ -562,6 +583,100 @@ mod tests {
                 collect(['a', 'bc', 'd']);",
             ),
             Ok(Value::String(":abcd:abcd".into()))
+        );
+    }
+
+    #[test]
+    fn compound_string_append_across_binding_boundary_reuses_unique_buffer_and_protects_aliases() {
+        let runtime = crate::Runtime::new();
+        let realm = runtime.main_realm();
+        realm
+            .eval("var out = ''; function add(s) { out += '\\n' + s; } add('0');")
+            .expect("setup and first append");
+        let addr_after_1 = match realm.eval("out;").expect("read out") {
+            Value::String(s) => s.allocation_addr(),
+            other => panic!("expected string, got {other:?}"),
+        };
+        realm
+            .eval("for (var i = 1; i < 5000; i++) { add('' + i); }")
+            .expect("5000 global var appends");
+        let (addr_after_5000, len_5000) = match realm.eval("out;").expect("read out") {
+            Value::String(s) => (s.allocation_addr(), s.len_units()),
+            other => panic!("expected string, got {other:?}"),
+        };
+        assert_eq!(
+            addr_after_1, addr_after_5000,
+            "unique global var string should extend in place across BindingBoundary"
+        );
+        let expected_len: usize = (0..5000).map(|i| 1 + i.to_string().len()).sum();
+        assert_eq!(len_5000, expected_len);
+
+        // Creating a JS-visible alias must force copy-on-write and leave `alias` unchanged.
+        realm
+            .eval("var alias = out; add('tail');")
+            .expect("append with live alias");
+        let addr_after_alias = match realm.eval("out;").expect("read out") {
+            Value::String(s) => s.allocation_addr(),
+            other => panic!("expected string, got {other:?}"),
+        };
+        assert_ne!(
+            addr_after_alias, addr_after_5000,
+            "live JS alias must force a fresh allocation"
+        );
+        assert_eq!(
+            realm.eval("alias.length + ':' + out.length + ':' + out.slice(-5);"),
+            Ok(Value::String(
+                format!("{expected_len}:{}:\ntail", expected_len + 5).into()
+            ))
+        );
+
+        // Also verify captured upvalue and local targets across 5,000 calls with numbers/strings.
+        let captured_rt = crate::Runtime::new();
+        let cap_realm = captured_rt.main_realm();
+        cap_realm
+            .eval(
+                "function makeAcc() {\
+                    let buf = '';\
+                    return {\
+                        add(s) { buf += '\\n' + s; },\
+                        read() { return buf; }\
+                    };\
+                }\
+                const acc = makeAcc();\
+                acc.add(0);",
+            )
+            .expect("captured setup");
+        let cap_addr_1 = match cap_realm.eval("acc.read();").unwrap() {
+            Value::String(s) => s.allocation_addr(),
+            other => panic!("expected string, got {other:?}"),
+        };
+        cap_realm
+            .eval("for (let i = 1; i < 5000; i++) { acc.add(i); }")
+            .expect("captured 5000 appends");
+        let (cap_addr_5000, cap_len) = match cap_realm.eval("acc.read();").unwrap() {
+            Value::String(s) => (s.allocation_addr(), s.len_units()),
+            other => panic!("expected string, got {other:?}"),
+        };
+        assert_eq!(
+            cap_addr_1, cap_addr_5000,
+            "captured upvalue string should extend in place across 5,000 calls"
+        );
+        assert_eq!(cap_len, expected_len);
+
+        assert_eq!(
+            eval(
+                "function localBuild() {\
+                    let out = '';\
+                    let snap = '';\
+                    for (let i = 0; i < 5000; i++) {\
+                        if (i === 3) snap = out;\
+                        out += '\\n' + i;\
+                    }\
+                    return snap + '|' + out.length;\
+                }\
+                localBuild();",
+            ),
+            Ok(Value::String(format!("\n0\n1\n2|{expected_len}").into()))
         );
     }
 }

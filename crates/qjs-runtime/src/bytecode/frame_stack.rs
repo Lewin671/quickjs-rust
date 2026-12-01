@@ -22,6 +22,8 @@ pub(super) enum FrameExit {
     RefreshBindings,
     /// The current frame asked to enter the frame recorded in `pending_frame_entry`.
     EnterFrame,
+    /// Like `EnterFrame`, with `stack_policy.try_push_js_frame` already accounted.
+    EnterPushedFrame,
 }
 
 /// How a caller settles the return value of the callee frame above it.
@@ -82,6 +84,43 @@ impl<'a, 's, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, 's, F> {
         loop {
             let exit = self.run_current_activation();
             match exit {
+                Ok(FrameExit::EnterPushedFrame) => {
+                    let (frame, continuation) = self
+                        .pending_frame_entry
+                        .take()
+                        .expect("an EnterPushedFrame exit records the frame it wants entered");
+                    crate::diagnostics::count!(same_vm_frame_entries);
+                    self.push_frame(frame, continuation);
+                }
+                Ok(FrameExit::EnterFrame) => {
+                    let (frame, continuation) = self
+                        .pending_frame_entry
+                        .take()
+                        .expect("an EnterFrame exit records the frame it wants entered");
+                    if let Err(overflow_error) = stack_policy.try_push_js_frame(frame.env.realm()) {
+                        drop(frame);
+                        self.settle_enter_overflow(overflow_error, &stack_policy)?;
+                        continue;
+                    }
+                    crate::diagnostics::count!(same_vm_frame_entries);
+                    self.push_frame(frame, continuation);
+                }
+                Ok(FrameExit::Completed(Completion::Return(value))) => {
+                    if let Some(caller) = self.callers.pop() {
+                        stack_policy.pop_js_frame();
+                        if let FrameContinuation::PushResult { dst } = caller.continuation {
+                            self.current = caller.frame;
+                            self.write_reg(dst, value);
+                            continue;
+                        }
+                        self.settle_non_push_return(caller, value, &stack_policy)?;
+                        continue;
+                    }
+                    if stack_policy.is_interrupted() {
+                        return Err(RuntimeError::interrupted());
+                    }
+                    return Ok(Completion::Return(value));
+                }
                 Ok(FrameExit::RefreshBindings) => continue,
                 Ok(FrameExit::Completed(completion)) if self.callers.is_empty() => {
                     if stack_policy.is_interrupted() {
@@ -100,6 +139,34 @@ impl<'a, 's, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, 's, F> {
         }
     }
 
+    #[cold]
+    #[inline(never)]
+    fn settle_enter_overflow(
+        &mut self,
+        overflow_error: RuntimeError,
+        stack_policy: &crate::stack_policy::StackPolicy,
+    ) -> Result<(), RuntimeError> {
+        if let Err(unhandled) = self.raise_in_current_frame(overflow_error) {
+            self.unwind_error(unhandled, stack_policy)?;
+        }
+        Ok(())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn settle_non_push_return(
+        &mut self,
+        caller: SuspendedFrame<F>,
+        value: Value,
+        stack_policy: &crate::stack_policy::StackPolicy,
+    ) -> Result<(), RuntimeError> {
+        if let Err(error) = self.resume_caller(caller, Completion::Return(value)) {
+            self.unwind_error(error, stack_policy)?;
+        }
+        Ok(())
+    }
+
+    #[cold]
     #[inline(never)]
     fn settle_stacked_exit(
         &mut self,
@@ -107,22 +174,9 @@ impl<'a, 's, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, 's, F> {
         stack_policy: &crate::stack_policy::StackPolicy,
     ) -> Result<(), RuntimeError> {
         match exit {
-            Ok(FrameExit::RefreshBindings) => {}
-            Ok(FrameExit::EnterFrame) => {
-                let (frame, continuation) = self
-                    .pending_frame_entry
-                    .take()
-                    .expect("an EnterFrame exit records the frame it wants entered");
-                if let Err(overflow_error) = stack_policy.try_push_js_frame(frame.env.realm()) {
-                    drop(frame);
-                    if let Err(unhandled) = self.raise_in_current_frame(overflow_error) {
-                        self.unwind_error(unhandled, stack_policy)?;
-                    }
-                    return Ok(());
-                }
-                crate::diagnostics::count!(same_vm_frame_entries);
-                self.push_frame(frame, continuation);
-            }
+            Ok(
+                FrameExit::RefreshBindings | FrameExit::EnterFrame | FrameExit::EnterPushedFrame,
+            ) => {}
             Ok(FrameExit::Completed(completion)) => {
                 let caller = self.callers.pop().expect("stacked completion has a caller");
                 stack_policy.pop_js_frame();

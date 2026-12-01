@@ -1,9 +1,87 @@
 //! Callback-free inline register, numeric, and IC fast paths for `Vm::dispatch`.
 
 use super::*;
+use crate::bytecode::global_binding_cache::GlobalBindingCache;
 use crate::bytecode::reg_code::{NamedGetSite, NamedSetSite};
 
 impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
+    #[inline(always)]
+    fn fast_global_guards(&self) -> bool {
+        self.current.binding_scope.is_none()
+            && self.current.active_reference_count == 0
+            && !self.current.direct_eval_with_stack
+            && self.current.env.scope_cursor().is_none()
+            && !self.current.env.has_module_imports()
+    }
+
+    #[cfg_attr(debug_assertions, inline(never))]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn try_fast_load_global(&mut self, dst: u16, cache: &GlobalBindingCache) -> bool {
+        if !self.fast_global_guards() {
+            return false;
+        }
+        if !self.current.env.has_global_binding_root() {
+            if cache.sloppy_fallback_slot != NO_REG
+                && self
+                    .current
+                    .is_local_initialized(cache.sloppy_fallback_slot as usize)
+            {
+                return false;
+            }
+            if cache.has_global_hoist_slot {
+                return false;
+            }
+        }
+        if let Some(value) = cache.try_load(&self.current.realm) {
+            self.current.write_reg(dst, value);
+            return true;
+        }
+        false
+    }
+
+    #[cfg_attr(debug_assertions, inline(never))]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn try_fast_store_global_strict(
+        &mut self,
+        src_reg: u16,
+        cache: &GlobalBindingCache,
+    ) -> bool {
+        if !self.fast_global_guards() {
+            return false;
+        }
+        cache.try_store(&mut self.current, src_reg, cache.mirror_slot)
+    }
+
+    #[cfg_attr(debug_assertions, inline(never))]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn try_fast_store_global_sloppy(
+        &mut self,
+        slot: u16,
+        src_reg: u16,
+        cache: &GlobalBindingCache,
+    ) -> bool {
+        if !self.fast_global_guards() {
+            return false;
+        }
+        cache.try_store(&mut self.current, src_reg, slot)
+    }
+
+    #[cfg_attr(debug_assertions, inline(never))]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn try_fast_store_local_or_global_sloppy(
+        &mut self,
+        slot: u16,
+        src_reg: u16,
+        cache: &GlobalBindingCache,
+    ) -> bool {
+        if !self.fast_global_guards()
+            || cache.sloppy_fallback_slot != slot
+            || self.current.is_local_initialized(slot as usize)
+        {
+            return false;
+        }
+        cache.try_store(&mut self.current, src_reg, NO_REG)
+    }
     #[cfg_attr(debug_assertions, inline(never))]
     #[cfg_attr(not(debug_assertions), inline(always))]
     pub(super) fn try_private_load(&mut self, dst: u16, slot: usize) -> bool {
@@ -75,23 +153,71 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         ) else {
             return None;
         };
-        let l = *left;
-        let r = *right;
-        let cond = match op {
-            qjs_ast::BinaryOp::Lt => l < r,
-            qjs_ast::BinaryOp::Le => l <= r,
-            qjs_ast::BinaryOp::Gt => l > r,
-            qjs_ast::BinaryOp::Ge => l >= r,
-            qjs_ast::BinaryOp::Eq | qjs_ast::BinaryOp::StrictEq => l == r,
-            qjs_ast::BinaryOp::Ne | qjs_ast::BinaryOp::StrictNe => l != r,
-            _ => return None,
-        };
+        let cond = eval_number_compare(*left, *right, op)?;
         self.current.regs[right_reg as usize] = Value::Undefined;
         if dst != left_reg {
             self.current.regs[left_reg as usize] = Value::Undefined;
         }
         self.current.write_reg(dst, Value::Boolean(cond));
         Some(cond)
+    }
+
+    #[cfg_attr(debug_assertions, inline(never))]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn try_update_local_number(&mut self, slot: usize, op: qjs_ast::UpdateOp) -> bool {
+        if slot < 128
+            && (self.current.fast_assign_locals & (1_u128 << slot)) != 0
+            && let Value::Number(number) = &mut self.current.regs[slot]
+        {
+            match op {
+                qjs_ast::UpdateOp::Increment => *number += 1.0,
+                qjs_ast::UpdateOp::Decrement => *number -= 1.0,
+            }
+            return true;
+        }
+        false
+    }
+
+    #[cfg_attr(debug_assertions, inline(never))]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn try_compare_locals_numbers(
+        &self,
+        lhs_slot: usize,
+        rhs_slot: usize,
+        op: qjs_ast::BinaryOp,
+    ) -> Option<bool> {
+        debug_assert!(lhs_slot < 128 && rhs_slot < 128);
+        let mask = (1_u128 << lhs_slot) | (1_u128 << rhs_slot);
+        if (self.current.fast_read_locals & mask) != mask {
+            return None;
+        }
+        let (Value::Number(left), Value::Number(right)) =
+            (&self.current.regs[lhs_slot], &self.current.regs[rhs_slot])
+        else {
+            return None;
+        };
+        eval_number_compare(*left, *right, op)
+    }
+
+    #[cfg_attr(debug_assertions, inline(never))]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn try_compare_local_const_numbers(
+        &self,
+        constants: &[Value],
+        lhs_slot: usize,
+        const_idx: usize,
+        op: qjs_ast::BinaryOp,
+    ) -> Option<bool> {
+        debug_assert!(lhs_slot < 128);
+        if (self.current.fast_read_locals & (1_u128 << lhs_slot)) == 0 {
+            return None;
+        }
+        let (Value::Number(left), Some(Value::Number(right))) =
+            (&self.current.regs[lhs_slot], constants.get(const_idx))
+        else {
+            return None;
+        };
+        eval_number_compare(*left, *right, op)
     }
 
     #[cfg_attr(debug_assertions, inline(never))]
@@ -316,6 +442,19 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             "the fast dispatch loop outlived a slow-path change"
         );
     }
+}
+
+#[inline(always)]
+fn eval_number_compare(l: f64, r: f64, op: qjs_ast::BinaryOp) -> Option<bool> {
+    Some(match op {
+        qjs_ast::BinaryOp::Lt => l < r,
+        qjs_ast::BinaryOp::Le => l <= r,
+        qjs_ast::BinaryOp::Gt => l > r,
+        qjs_ast::BinaryOp::Ge => l >= r,
+        qjs_ast::BinaryOp::Eq | qjs_ast::BinaryOp::StrictEq => l == r,
+        qjs_ast::BinaryOp::Ne | qjs_ast::BinaryOp::StrictNe => l != r,
+        _ => return None,
+    })
 }
 
 #[cfg(all(test, debug_assertions))]

@@ -42,6 +42,7 @@ mod frame_owner;
 mod frame_pool;
 mod frame_program;
 mod frame_stack;
+mod global_binding_cache;
 mod ir;
 mod ir_class;
 mod ir_names;

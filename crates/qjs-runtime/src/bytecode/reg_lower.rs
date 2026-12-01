@@ -12,7 +12,8 @@ use std::rc::Rc;
 use qjs_ast::BinaryOp;
 
 use super::binding_plan::BindingPlan;
-use super::ir::{Op, decode_index_receiver};
+use super::global_binding_cache::GlobalBindingCache;
+use super::ir::{Local, Op, decode_index_receiver};
 use super::reg_code::{
     AppendGlobalSite, FunctionTemplate, NO_REG, NamedGetSite, NamedSetSite, RegCode, RegInst,
     RegOp, TemplateSite, TryHandlerDef, WithIdentSite, encode_binary_op, encode_computed_name_kind,
@@ -45,6 +46,7 @@ fn stack_effect(op: &Op) -> OpStackEffect {
         Op::LoadConst(_)
         | Op::LoadLocal(_)
         | Op::LoadLocalOrUndefined(_)
+        | Op::LoadThis
         | Op::LoadNewTarget
         | Op::LoadGlobal(_)
         | Op::TypeofGlobal(_)
@@ -410,9 +412,11 @@ impl SideTables {
 pub(super) fn verify_and_lower(
     code: Vec<Op>,
     plan: &mut BindingPlan,
-    num_locals: usize,
+    locals: &[Local],
+    global_scope: bool,
     num_constants: usize,
 ) -> RegCode {
+    let num_locals = locals.len();
     let len = code.len();
     let (depths, max_depth) = verify_stack_depths(&code, num_locals, num_constants);
     let num_locals_u16 = u16::try_from(num_locals).expect("verified local count");
@@ -473,27 +477,161 @@ pub(super) fn verify_and_lower(
         pinned[pc] = true;
     }
 
-    // Decide 1-to-0 / 2-to-1 peepholes before computing final PC map.
-    let mut fused_compare = vec![false; len];
+    let mut has_reference_event = vec![false; len];
+    for event in &plan.references.events {
+        if event.pc < len {
+            has_reference_event[event.pc] = true;
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum FusedPeephole {
+        None,
+        UpdateLocal {
+            slot: u16,
+            op: qjs_ast::UpdateOp,
+        },
+        CompareJumpFalse {
+            op: BinaryOp,
+            target_old_pc: usize,
+        },
+        CompareLocalsJumpFalse {
+            lhs: u16,
+            rhs: u16,
+            op: BinaryOp,
+            target_old_pc: usize,
+        },
+        CompareLocalConstJumpFalse {
+            lhs: u16,
+            const_idx: u16,
+            op: BinaryOp,
+            target_old_pc: usize,
+        },
+    }
+
+    // Decide verified multi-op peepholes before computing final PC map.
+    let mut peephole = vec![FusedPeephole::None; len];
     let mut skip_op = vec![false; len];
-    for pc in 0..len {
+    let mut pc = 0_usize;
+    while pc < len {
         if depths[pc].is_none() {
+            pc += 1;
             continue;
         }
-        if let Op::Binary(binop) = &code[pc]
-            && is_fusable_compare(*binop)
-            && pc + 1 < len
+        if pc + 3 < len
+            && !has_reference_event[pc]
             && !pinned[pc + 1]
-            && matches!(code[pc + 1], Op::JumpIfFalse(_))
+            && !pinned[pc + 2]
+            && !pinned[pc + 3]
+            && let (Op::LoadLocal(lhs), Op::ToNumeric, Op::Update(uop), Op::AssignLocal(dst_slot)) =
+                (&code[pc], &code[pc + 1], &code[pc + 2], &code[pc + 3])
+            && lhs == dst_slot
+            && *lhs < 128
         {
-            fused_compare[pc] = true;
+            peephole[pc] = FusedPeephole::UpdateLocal {
+                slot: *lhs as u16,
+                op: *uop,
+            };
+            skip_op[pc + 1] = true;
+            skip_op[pc + 2] = true;
+            skip_op[pc + 3] = true;
+            pc += 4;
+            continue;
+        }
+        if pc + 4 < len
+            && !has_reference_event[pc]
+            && !pinned[pc + 1]
+            && !pinned[pc + 2]
+            && !pinned[pc + 3]
+            && !pinned[pc + 4]
+            && let (
+                Op::LoadLocal(lhs),
+                Op::LoadLocal(rhs),
+                Op::Binary(binop),
+                Op::JumpIfFalse(target),
+                Op::Pop,
+            ) = (
+                &code[pc],
+                &code[pc + 1],
+                &code[pc + 2],
+                &code[pc + 3],
+                &code[pc + 4],
+            )
+            && *lhs < 128
+            && *rhs < 128
+            && is_fusable_compare(*binop)
+        {
+            peephole[pc] = FusedPeephole::CompareLocalsJumpFalse {
+                lhs: *lhs as u16,
+                rhs: *rhs as u16,
+                op: *binop,
+                target_old_pc: *target,
+            };
+            skip_op[pc + 1] = true;
+            skip_op[pc + 2] = true;
+            skip_op[pc + 3] = true;
+            skip_op[pc + 4] = true;
+            pc += 5;
+            continue;
+        }
+        if pc + 4 < len
+            && !has_reference_event[pc]
+            && !pinned[pc + 1]
+            && !pinned[pc + 2]
+            && !pinned[pc + 3]
+            && !pinned[pc + 4]
+            && let (
+                Op::LoadLocal(lhs),
+                Op::LoadConst(c_idx),
+                Op::Binary(binop),
+                Op::JumpIfFalse(target),
+                Op::Pop,
+            ) = (
+                &code[pc],
+                &code[pc + 1],
+                &code[pc + 2],
+                &code[pc + 3],
+                &code[pc + 4],
+            )
+            && *lhs < 128
+            && *c_idx <= u16::MAX as usize
+            && is_fusable_compare(*binop)
+        {
+            peephole[pc] = FusedPeephole::CompareLocalConstJumpFalse {
+                lhs: *lhs as u16,
+                const_idx: *c_idx as u16,
+                op: *binop,
+                target_old_pc: *target,
+            };
+            skip_op[pc + 1] = true;
+            skip_op[pc + 2] = true;
+            skip_op[pc + 3] = true;
+            skip_op[pc + 4] = true;
+            pc += 5;
+            continue;
+        }
+        if pc + 1 < len
+            && !has_reference_event[pc]
+            && !pinned[pc + 1]
+            && let (Op::Binary(binop), Op::JumpIfFalse(target)) = (&code[pc], &code[pc + 1])
+            && is_fusable_compare(*binop)
+        {
+            peephole[pc] = FusedPeephole::CompareJumpFalse {
+                op: *binop,
+                target_old_pc: *target,
+            };
             skip_op[pc + 1] = true;
             // Relational/equality operators always yield a Boolean primitive, so
             // an unpinned Pop on the fallthrough arm holds no heap reference.
             if pc + 2 < len && !pinned[pc + 2] && matches!(code[pc + 2], Op::Pop) {
                 skip_op[pc + 2] = true;
+                pc += 3;
+            } else {
+                pc += 2;
             }
+            continue;
         }
+        pc += 1;
     }
     for pc in 0..len {
         if skip_op[pc] || depths[pc].is_none() || !matches!(code[pc], Op::Pop) {
@@ -502,11 +640,14 @@ pub(super) fn verify_and_lower(
         // Elide `ClearReg` when the popped temporary register is immediately
         // overwritten at the next instruction (or across an unconditional jump).
         if pc + 1 < len && !pinned[pc + 1] {
-            if immediately_overwrites_temp(&code[pc + 1]) {
+            if immediately_overwrites_temp(&code[pc + 1])
+                && matches!(peephole[pc + 1], FusedPeephole::None)
+            {
                 skip_op[pc] = true;
             } else if let Op::Jump(target) = code[pc + 1]
                 && target < len
                 && immediately_overwrites_temp(&code[target])
+                && matches!(peephole[target], FusedPeephole::None)
             {
                 skip_op[pc] = true;
             }
@@ -534,15 +675,6 @@ pub(super) fn verify_and_lower(
 
     let temp = |d: usize| -> u16 { (num_locals + d) as u16 };
 
-    // Extract jump targets for fused CompareJumpFalse ahead of consuming `code`.
-    let jump_targets: Vec<usize> = code
-        .iter()
-        .map(|op| match op {
-            Op::JumpIfFalse(target) => *target,
-            _ => 0,
-        })
-        .collect();
-
     for (old_pc, op) in code.into_iter().enumerate() {
         if skip_op[old_pc] {
             continue;
@@ -557,51 +689,88 @@ pub(super) fn verify_and_lower(
         let d = reachable.unwrap_or(effect.peek);
         let dummy_safe = reachable.is_some();
 
-        let inst = if fused_compare[old_pc] {
-            let Op::Binary(binop) = op else {
-                unreachable!("fused_compare only marks Op::Binary");
-            };
-            let target = pc_start[jump_targets[old_pc + 1]];
-            RegInst {
-                op: RegOp::CompareJumpFalse,
-                flags: encode_binary_op(binop),
-                a: temp(d - 2),
-                b: temp(d - 2),
-                c: temp(d - 1),
-                imm: u32::try_from(target).expect("jump target u32"),
+        let inst = match peephole[old_pc] {
+            FusedPeephole::UpdateLocal { slot, op } => {
+                RegInst::full(RegOp::UpdateLocal, encode_update_op(op), slot, 0, 0, 0)
             }
-        } else if !dummy_safe
-            && !matches!(
+            FusedPeephole::CompareJumpFalse { op, target_old_pc } => {
+                let target = pc_start[target_old_pc];
+                RegInst {
+                    op: RegOp::CompareJumpFalse,
+                    flags: encode_binary_op(op),
+                    a: temp(d - 2),
+                    b: temp(d - 2),
+                    c: temp(d - 1),
+                    imm: u32::try_from(target).expect("jump target u32"),
+                }
+            }
+            FusedPeephole::CompareLocalsJumpFalse {
+                lhs,
+                rhs,
                 op,
-                Op::NewFunction { .. }
-                    | Op::NewClass { .. }
-                    | Op::GetPropNamed { .. }
-                    | Op::SetPropNamed { .. }
-                    | Op::CallDirectEval { .. }
-                    | Op::CallDirectEvalSpread { .. }
-                    | Op::FunctionPrologueEnd
-                    | Op::BindingBoundary { .. }
-                    | Op::NewTemplateObject { .. }
-            )
-        {
-            RegInst::new(RegOp::Unreachable)
-        } else {
-            let safe_temp = |idx: usize| -> u16 {
-                let reg = num_locals + idx;
-                if reg < num_registers as usize {
-                    reg as u16
-                } else {
-                    0
+                target_old_pc,
+            } => {
+                let target = pc_start[target_old_pc];
+                RegInst {
+                    op: RegOp::CompareLocalsJumpFalse,
+                    flags: encode_binary_op(op),
+                    a: temp(d),
+                    b: lhs,
+                    c: rhs,
+                    imm: u32::try_from(target).expect("jump target u32"),
                 }
-            };
-            let t = |idx: usize| -> u16 {
-                if dummy_safe {
-                    temp(idx)
-                } else {
-                    safe_temp(idx)
+            }
+            FusedPeephole::CompareLocalConstJumpFalse {
+                lhs,
+                const_idx,
+                op,
+                target_old_pc,
+            } => {
+                let target = pc_start[target_old_pc];
+                RegInst {
+                    op: RegOp::CompareLocalConstJumpFalse,
+                    flags: encode_binary_op(op),
+                    a: temp(d),
+                    b: lhs,
+                    c: const_idx,
+                    imm: u32::try_from(target).expect("jump target u32"),
                 }
-            };
-            lower_single_op(op, d, &t, &pc_start, &mut tables)
+            }
+            FusedPeephole::None => {
+                if !dummy_safe
+                    && !matches!(
+                        op,
+                        Op::NewFunction { .. }
+                            | Op::NewClass { .. }
+                            | Op::GetPropNamed { .. }
+                            | Op::SetPropNamed { .. }
+                            | Op::CallDirectEval { .. }
+                            | Op::CallDirectEvalSpread { .. }
+                            | Op::FunctionPrologueEnd
+                            | Op::BindingBoundary { .. }
+                            | Op::NewTemplateObject { .. }
+                    )
+                {
+                    RegInst::new(RegOp::Unreachable)
+                } else {
+                    let safe_temp = |idx: usize| -> u16 {
+                        let reg = num_locals + idx;
+                        if reg < num_registers as usize {
+                            reg as u16
+                        } else {
+                            0
+                        }
+                    };
+                    let t = |idx: usize| -> u16 {
+                        if dummy_safe {
+                            temp(idx)
+                        } else {
+                            safe_temp(idx)
+                        }
+                    };
+                    lower_single_op(op, d, &t, &pc_start, &mut tables)
+                }
+            }
         };
 
         insts.push(inst);
@@ -627,11 +796,21 @@ pub(super) fn verify_and_lower(
     }
     plan.validate(num_locals, insts.len());
 
+    let global_caches: Box<[GlobalBindingCache]> = tables
+        .strings
+        .iter()
+        .map(|name| GlobalBindingCache::new(name, locals, global_scope))
+        .collect::<Vec<_>>()
+        .into_boxed_slice();
+    let strings = tables.strings.into_boxed_slice();
+    debug_assert_eq!(strings.len(), global_caches.len());
+
     RegCode {
         insts: insts.into_boxed_slice(),
         num_locals: num_locals_u16,
         num_registers,
-        strings: tables.strings.into_boxed_slice(),
+        strings,
+        global_caches,
         append_strings: tables.append_strings.into_boxed_slice(),
         append_globals: tables.append_globals.into_boxed_slice(),
         with_sites: tables.with_sites.into_boxed_slice(),
@@ -676,6 +855,7 @@ fn lower_single_op(
         Op::StoreLocal(slot) => RegInst::op_ab(RegOp::StoreLocal, slot as u16, t(d - 1)),
         Op::AssignLocal(slot) => RegInst::op_ab(RegOp::AssignLocal, slot as u16, t(d - 1)),
         Op::ClearLocal(slot) => RegInst::op_a(RegOp::ClearLocal, slot as u16),
+        Op::LoadThis => RegInst::op_a(RegOp::LoadThis, t(d)),
         Op::LoadNewTarget => RegInst::op_a(RegOp::LoadNewTarget, t(d)),
         Op::AppendStringLiteralLocal {
             slot,
@@ -1282,7 +1462,7 @@ mod tests {
     #[should_panic(expected = "bytecode stack underflow")]
     fn verifier_rejects_stack_underflow() {
         let mut plan = BindingPlan::default();
-        verify_and_lower(vec![Op::Return], &mut plan, 0, 0);
+        verify_and_lower(vec![Op::Return], &mut plan, &[], false, 0);
     }
 
     #[test]
@@ -1297,7 +1477,8 @@ mod tests {
                 Op::Return,
             ],
             &mut plan,
-            0,
+            &[],
+            false,
             1,
         );
     }
@@ -1305,7 +1486,8 @@ mod tests {
     #[test]
     fn verifier_maps_locals_and_temporaries_and_fuses_compare_jump() {
         let script = qjs_parser::parse_script(
-            "function sum(n) { var t = 0; for (var i = 0; i < n; i++) { t += i; } return t; }",
+            "function sum(n) { var t = 0; for (var i = 0; i < n; i++) { t += i; } return t; } \
+             function cmp(a, b) { if (a.x < b.y) return 1; return 0; }",
         )
         .unwrap();
         let compiled = crate::bytecode::compile_script(&script).unwrap();
@@ -1314,6 +1496,21 @@ mod tests {
         assert!(sum_bc.reg_code.num_registers >= sum_bc.reg_code.num_locals + 2);
         assert!(
             sum_bc
+                .reg_code
+                .insts
+                .iter()
+                .any(|inst| inst.op == RegOp::CompareLocalsJumpFalse)
+        );
+        assert!(
+            sum_bc
+                .reg_code
+                .insts
+                .iter()
+                .any(|inst| inst.op == RegOp::UpdateLocal)
+        );
+        let cmp_bc = &compiled.reg_code.functions[1].bytecode;
+        assert!(
+            cmp_bc
                 .reg_code
                 .insts
                 .iter()
@@ -1336,5 +1533,26 @@ mod tests {
         );
         let _ = test_local("unused");
         let _ = Value::Undefined;
+    }
+
+    #[test]
+    fn peephole_update_and_compare_preserve_tdz_bigint_valueof_and_short_circuit() {
+        assert_eq!(
+            crate::eval(
+                "function probe() {\
+                    let bi = 1n; bi++; ++bi; bi--;\
+                    let obj = { valueOf() { return 9; } }; obj++;\
+                    let captured = 5; const rd = () => captured; captured++; --captured;\
+                    let tdz = false; try { x++; let x = 1; } catch (e) { tdz = e instanceof ReferenceError; }\
+                    let cst = false; try { const c = 1; c++; } catch (e) { cst = e instanceof TypeError; }\
+                    let nan = NaN; let selfNe = (nan !== nan) && (bi > 1n);\
+                    let scFalse = (captured > 100) && 'unreachable';\
+                    let scLocalFalse = (captured < 2) && 'unreachable';\
+                    return [bi.toString(), obj, rd(), tdz, cst, selfNe, scFalse, scLocalFalse].join(':');\
+                }\
+                probe();"
+            ),
+            Ok(Value::String("2:10:5:true:true:true:false:false".into()))
+        );
     }
 }

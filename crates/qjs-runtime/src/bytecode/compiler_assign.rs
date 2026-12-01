@@ -369,8 +369,31 @@ impl Compiler {
         op: UpdateOp,
         prefix: bool,
     ) -> Result<(), RuntimeError> {
+        self.compile_update_with_value(target, op, prefix, true)
+    }
+
+    pub(super) fn compile_update_discarded(
+        &mut self,
+        target: &AssignmentTarget,
+        op: UpdateOp,
+        prefix: bool,
+    ) -> Result<(), RuntimeError> {
+        self.compile_update_with_value(target, op, prefix, false)
+    }
+
+    fn compile_update_with_value(
+        &mut self,
+        target: &AssignmentTarget,
+        op: UpdateOp,
+        prefix: bool,
+        produce_value: bool,
+    ) -> Result<(), RuntimeError> {
         let AssignmentTarget::Identifier { name, .. } = target else {
-            return self.compile_member_update(target, op, prefix);
+            self.compile_member_update(target, op, prefix)?;
+            if !produce_value {
+                self.emit(Op::Pop);
+            }
+            return Ok(());
         };
         let store_slot = self.resolve_local_slot(name);
         let load_slot = self.resolve_identifier_load_slot(name);
@@ -381,16 +404,14 @@ impl Compiler {
         let read = self.code.len();
         self.emit_load_identifier(name, load_slot, resolved_with_object_slot);
         self.emit(Op::ToNumeric);
-        if !prefix {
+        if produce_value && !prefix {
             self.emit(Op::Dup);
         }
         self.emit(Op::Update(op));
-        if prefix {
+        if produce_value && prefix {
             self.emit(Op::Dup);
-            self.emit_store_identifier(name, store_slot, resolved_with_object_slot);
-        } else {
-            self.emit_store_identifier(name, store_slot, resolved_with_object_slot);
         }
+        self.emit_store_identifier(name, store_slot, resolved_with_object_slot);
         if let Some(reference) = reference {
             self.finish_reference(reference, Some(read), self.code.len() - 1);
         }

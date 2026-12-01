@@ -53,6 +53,9 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         base: u16,
         argc: usize,
     ) -> Result<Option<FrameExit>, RuntimeError> {
+        if let Some(exit) = self.try_fast_direct_leaf_call(dst, None, base, base + 1, argc)? {
+            return Ok(exit);
+        }
         let callee = self.take_reg(base);
         if argc <= 8 {
             let mut buf = [const { Value::Undefined }; 8];
@@ -72,6 +75,11 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         base: u16,
         argc: usize,
     ) -> Result<Option<FrameExit>, RuntimeError> {
+        if let Some(exit) =
+            self.try_fast_direct_leaf_call(dst, Some(base), base + 1, base + 2, argc)?
+        {
+            return Ok(exit);
+        }
         let this_value = self.take_reg(base);
         let callee = self.take_reg(base + 1);
         if argc <= 8 {
@@ -84,6 +92,175 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             let args = self.take_arg_vec(base + 2, argc);
             self.dispatch_call_slice(dst, callee, this_value, &args)
         }
+    }
+
+    fn try_fast_direct_leaf_call(
+        &mut self,
+        dst: u16,
+        this_reg: Option<u16>,
+        callee_reg: u16,
+        arg_start: u16,
+        argc: usize,
+    ) -> Result<Option<Option<FrameExit>>, RuntimeError> {
+        let (ro_slots, realm_binding_slots) = {
+            let Value::Function(func) = self.peek_reg(callee_reg) else {
+                return Ok(None);
+            };
+            if func.bound.is_some()
+                || func.is_class_constructor
+                || func.native_entry.is_some()
+                || func.is_generator
+                || func.is_async
+                || !crate::function::is_direct_leaf_fn(func)
+            {
+                return Ok(None);
+            }
+            let Some(bytecode) = &func.bytecode else {
+                return Ok(None);
+            };
+            if bytecode.direct_leaf_template().is_none()
+                || !func.creation_context().imports().is_empty()
+            {
+                return Ok(None);
+            }
+            if !bytecode.has_direct_local_upvalue_routes() {
+                (0_u128, 0_u128)
+            } else if let Some(ro_slots) = bytecode.direct_readonly_received_upvalue_slots()
+                && func.upvalues.len() == bytecode.received_upvalue_slots().len()
+            {
+                (ro_slots, func.realm_upvalue_slots & ro_slots)
+            } else {
+                return Ok(None);
+            }
+        };
+
+        let Value::Function(func) = self.take_reg(callee_reg) else {
+            unreachable!("verified direct leaf function");
+        };
+        crate::diagnostics::count!(ordinary_call_attempts);
+        crate::diagnostics::count!(direct_leaf_frames);
+
+        if let Err(overflow_error) = self
+            .runtime
+            .stack_policy
+            .try_push_js_frame(func.creation_realm())
+        {
+            if let Some(r) = this_reg {
+                self.write_reg(r, Value::Undefined);
+            }
+            let start = arg_start as usize;
+            for slot in &mut self.current.regs[start..start + argc] {
+                super::frame_bank::store_slot(slot, Value::Undefined);
+            }
+            drop(func);
+            self.raise_in_current_frame(overflow_error)?;
+            return Ok(Some(None));
+        }
+
+        let bytecode_rc = Rc::clone(func.bytecode.as_ref().expect("checked bytecode"));
+        let tpl = bytecode_rc
+            .direct_leaf_template()
+            .expect("checked direct leaf template");
+
+        let this_value = match this_reg {
+            Some(r) if tpl.uses_this => self.take_reg(r),
+            Some(r) => {
+                self.write_reg(r, Value::Undefined);
+                Value::Undefined
+            }
+            None => Value::Undefined,
+        };
+
+        let pool = self.runtime.frame_stacks.general();
+        #[cfg(debug_assertions)]
+        pool.set_poison(self.runtime.binding_debug.poisoning());
+        let mut callee_regs = pool.take_registers(usize::from(tpl.num_registers));
+
+        let param_slots = &tpl.param_slots;
+        let copy_count = argc.min(param_slots.len());
+        let start = arg_start as usize;
+        {
+            let caller_regs = &mut self.current.regs;
+            for i in 0..copy_count {
+                let val = std::mem::replace(&mut caller_regs[start + i], Value::Undefined);
+                super::frame_bank::store_slot(&mut callee_regs[param_slots[i] as usize], val);
+            }
+            for slot in &mut caller_regs[start + copy_count..start + argc] {
+                super::frame_bank::store_slot(slot, Value::Undefined);
+            }
+        }
+
+        let env = crate::function::enter_fast_direct_leaf_activation(
+            &func,
+            tpl.uses_this,
+            this_value,
+            self.runtime,
+        );
+        let realm = env.realm_rc();
+        let module_host = env.module_host();
+        let realm_binding_generation = realm.binding_cells().generation();
+        let reference_hooks =
+            !tpl.can_skip_references && !bytecode_rc.binding_plan.references.can_skip(&env);
+        let local_init_mask = tpl.hoisted_mask | tpl.all_param_mask;
+        debug_assert_eq!(local_init_mask & ro_slots, 0);
+        let authoritative_slots = tpl.base_authoritative_slots & !ro_slots;
+        let fast_store_locals = authoritative_slots & tpl.mutable_mask;
+        let fast_read_locals = authoritative_slots & local_init_mask;
+        let fast_assign_locals = fast_store_locals & local_init_mask;
+        let indexed_cell_slots = tpl.indexed_cell_slots;
+        let direct_readonly_upvalue_owner = (ro_slots != 0).then_some(func);
+
+        let mut callee_frame = super::vm::FrameState {
+            slow_flags: 0,
+            reference_hooks,
+            active_reference_count: 0,
+            binding_scope: None,
+            scope_instances: Default::default(),
+            bytecode: FrameBytecode::Shared(bytecode_rc),
+            ip: 0,
+            pool,
+            regs: callee_regs,
+            local_init_mask,
+            local_init_extra: Vec::new(),
+            fast_read_locals,
+            fast_store_locals,
+            fast_assign_locals,
+            local_upvalues: Vec::new(),
+            indexed_cell_slots,
+            initialized_mutable_slots: 0,
+            direct_readonly_upvalue_owner,
+            direct_readonly_upvalue_slots: ro_slots,
+            authoritative_slots,
+            realm_binding_slots,
+            realm_binding_generation,
+            upvalues: Vec::new(),
+            env,
+            realm,
+            module_host,
+            array_prototype_cache: None,
+            object_prototype_cache: None,
+            stop_at_prologue: false,
+            cold: None,
+            direct_eval_with_stack: false,
+            persist_global_lexicals: true,
+        };
+        if self.runtime.binding_debug.forcing() {
+            let scope = callee_frame
+                .bytecode
+                .binding_plan
+                .pc_scopes
+                .first()
+                .copied()
+                .unwrap_or(crate::binding::ScopeId(0));
+            callee_frame.force_binding_exposure(&self.runtime.binding_debug, scope);
+        }
+        callee_frame.verify_binding_authority(&self.runtime.binding_debug);
+
+        self.pending_frame_entry = Some((
+            F::from_callee_frame(callee_frame),
+            FrameContinuation::PushResult { dst },
+        ));
+        Ok(Some(Some(FrameExit::EnterPushedFrame)))
     }
 
     pub(super) fn call_resolved_guarded_math_unary(

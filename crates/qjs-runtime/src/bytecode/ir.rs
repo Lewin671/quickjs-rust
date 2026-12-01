@@ -66,6 +66,7 @@ pub(super) enum Op {
     LoadConst(usize),
     LoadLocal(usize),
     LoadLocalOrUndefined(usize),
+    LoadThis,
     LoadNewTarget,
     AppendStringLiteralLocal {
         slot: usize,
@@ -572,6 +573,19 @@ impl Local {
     }
 }
 
+#[derive(Clone, Debug)]
+pub(super) struct DirectLeafTemplate {
+    pub(super) num_registers: u16,
+    pub(super) uses_this: bool,
+    pub(super) hoisted_mask: u128,
+    pub(super) all_param_mask: u128,
+    pub(super) param_slots: Box<[u16]>,
+    pub(super) mutable_mask: u128,
+    pub(super) base_authoritative_slots: u128,
+    pub(super) indexed_cell_slots: u128,
+    pub(super) can_skip_references: bool,
+}
+
 /// Compiled bytecode for a script.
 #[derive(Clone, Debug)]
 pub struct Bytecode {
@@ -649,6 +663,7 @@ pub struct Bytecode {
     /// name-keyed binding. Deciding this per local used to ask the environment
     /// about every name on every call.
     cached_authoritative_mask_clean: u128,
+    direct_leaf_template: Option<Box<DirectLeafTemplate>>,
     /// The top level of a direct eval's code (not a function inside it).
     direct_eval_code: bool,
 }
@@ -725,6 +740,7 @@ impl Bytecode {
             cached_hoisted_mask: 0,
             cached_mutable_mask: 0,
             cached_authoritative_mask_clean: 0,
+            direct_leaf_template: None,
             direct_eval_code: false,
         };
         bytecode.cached_closure_referenced_global_names =
@@ -818,10 +834,63 @@ impl Bytecode {
         bytecode.reg_code = super::reg_lower::verify_and_lower(
             code,
             &mut bytecode.binding_plan,
-            bytecode.locals.len(),
+            &bytecode.locals,
+            bytecode.global_scope,
             bytecode.constants.len(),
         );
+        bytecode.direct_leaf_template = bytecode.compute_direct_leaf_template();
         bytecode
+    }
+
+    #[inline(always)]
+    pub(super) fn direct_leaf_template(&self) -> Option<&DirectLeafTemplate> {
+        self.direct_leaf_template.as_deref()
+    }
+
+    fn compute_direct_leaf_template(&self) -> Option<Box<DirectLeafTemplate>> {
+        if self.global_scope
+            || self.locals.len() > u128::BITS as usize
+            || self.binding_plan.has_realm_lexicals
+        {
+            return None;
+        }
+        let mut all_param_mask = 0_u128;
+        let mut param_slots = Vec::with_capacity(self.parameter_slots.len());
+        for &slot in &self.parameter_slots {
+            if slot >= u128::BITS as usize {
+                return None;
+            }
+            let bit = 1_u128 << slot;
+            if all_param_mask & bit != 0 {
+                return None;
+            }
+            all_param_mask |= bit;
+            param_slots.push(slot as u16);
+        }
+        let base_authoritative_slots =
+            self.locals
+                .iter()
+                .enumerate()
+                .fold(0_u128, |mask, (slot, local)| {
+                    if local.sloppy_global_fallback || local.is_received_upvalue() {
+                        mask
+                    } else {
+                        mask | (1_u128 << slot)
+                    }
+                });
+        let can_skip_references =
+            !self.binding_plan.references.dynamic && self.binding_plan.references.sites.is_empty();
+        Some(Box::new(DirectLeafTemplate {
+            num_registers: self.reg_code.num_registers,
+            uses_this: self.cached_uses_lexical_this,
+            hoisted_mask: self.cached_hoisted_mask,
+            all_param_mask,
+            param_slots: param_slots.into_boxed_slice(),
+            mutable_mask: self.cached_mutable_mask,
+            base_authoritative_slots,
+            indexed_cell_slots: self.binding_plan.indexed_cells,
+            can_skip_references,
+        }))
     }
 
     pub(crate) fn self_name_binding(&self) -> Option<&crate::binding::FunctionNamePlan> {
@@ -1131,19 +1200,18 @@ impl Bytecode {
 
     fn compute_uses_lexical_this(&self, code: &[Op]) -> bool {
         code.iter().any(|op| {
-            matches!(
-                op,
-                Op::LoadGlobal(name) if name == "this"
-            ) || matches!(
-                op,
-                Op::SuperCall(_)
-                    | Op::SuperCallSpread
-                    | Op::SuperGet { .. }
-                    | Op::SuperReference
-                    | Op::SuperGetComputed
-                    | Op::SuperSet { .. }
-                    | Op::SuperSetComputed { .. }
-            )
+            matches!(op, Op::LoadThis)
+                || matches!(op, Op::LoadGlobal(name) if name == "this")
+                || matches!(
+                    op,
+                    Op::SuperCall(_)
+                        | Op::SuperCallSpread
+                        | Op::SuperGet { .. }
+                        | Op::SuperReference
+                        | Op::SuperGetComputed
+                        | Op::SuperSet { .. }
+                        | Op::SuperSetComputed { .. }
+                )
         })
     }
 
@@ -1158,6 +1226,7 @@ impl Bytecode {
 
     pub(super) fn mark_direct_eval_code(&mut self) {
         self.direct_eval_code = true;
+        self.direct_leaf_template = None;
     }
 
     /// Whether this is the top level of a direct eval's code.

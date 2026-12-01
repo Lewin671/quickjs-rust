@@ -1384,6 +1384,32 @@ impl JsString {
         }
     }
 
+    /// COW in-place append of known-ASCII bytes without scanning for UTF-8 validity.
+    pub(crate) fn append_ascii_bytes_in_place(&mut self, suffix: &[u8]) {
+        debug_assert!(suffix.is_ascii());
+        if suffix.is_empty() {
+            return;
+        }
+        let prev_ascii = self.0.ascii.get();
+        let data = Rc::make_mut(&mut self.0);
+        let next_ascii = match (&data.units, prev_ascii) {
+            (UnitStorage::Latin1(_), ASCII_YES) => ASCII_YES,
+            (UnitStorage::Latin1(_), ASCII_NO) => ASCII_NO,
+            (UnitStorage::Latin1(_), _) => ASCII_UNKNOWN,
+            (UnitStorage::Wide(_), _) => ASCII_NO,
+        };
+        data.invalidate_on_mutate(next_ascii);
+        match &mut data.units {
+            UnitStorage::Latin1(dst) => dst.extend_from_slice(suffix),
+            UnitStorage::Wide(dst) => dst.extend(suffix.iter().copied().map(u16::from)),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn allocation_addr(&self) -> usize {
+        Rc::as_ptr(&self.0) as usize
+    }
+
     /// Memoized non-owning lease for a computed string property key. Reads never
     /// intern or pin dead atoms; COW mutation clears this metadata and foreign
     /// domains cannot hit.

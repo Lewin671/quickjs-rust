@@ -59,25 +59,6 @@ fn push_integer(out: &mut String, value: i64) {
     }
 }
 
-/// Appends `number`'s ToString to `out`: an integer's digits and an ordinary
-/// fraction are written in place, with no string of their own -- string
-/// building and `JSON.stringify` format a number per value.
-pub(crate) fn push_number_js_string(out: &mut String, number: f64) {
-    if number.is_finite() && number != 0.0 {
-        let magnitude = number.abs();
-        if number.fract() == 0.0 && magnitude < 1e15 {
-            push_integer(out, number as i64);
-            return;
-        }
-        if (1e-6..1e21).contains(&magnitude) {
-            use std::fmt::Write;
-            let _ = write!(out, "{number}");
-            return;
-        }
-    }
-    out.push_str(&number_to_js_string(number));
-}
-
 pub(crate) fn push_number_to_builder(out: &mut crate::value::JsStringBuilder, number: f64) {
     if number.is_finite() && number != 0.0 {
         let magnitude = number.abs();
@@ -112,4 +93,90 @@ fn push_integer_to_builder(out: &mut crate::value::JsStringBuilder, value: i64) 
     for &digit in &digits[position..] {
         out.push_ascii_byte(digit);
     }
+}
+
+struct AsciiStackBuf {
+    bytes: [u8; 64],
+    len: usize,
+    overflowed: bool,
+}
+
+impl AsciiStackBuf {
+    #[inline]
+    fn new() -> Self {
+        Self {
+            bytes: [0; 64],
+            len: 0,
+            overflowed: false,
+        }
+    }
+}
+
+impl std::fmt::Write for AsciiStackBuf {
+    #[inline]
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        let bytes = s.as_bytes();
+        let Some(end) = self.len.checked_add(bytes.len()) else {
+            self.overflowed = true;
+            return Err(std::fmt::Error);
+        };
+        let Some(dst) = self.bytes.get_mut(self.len..end) else {
+            self.overflowed = true;
+            return Err(std::fmt::Error);
+        };
+        dst.copy_from_slice(bytes);
+        self.len = end;
+        Ok(())
+    }
+}
+
+/// Appends `number`'s ECMAScript `ToString` directly into `out` using stack
+/// buffers for common finite values, avoiding a temporary heap `String`.
+pub(crate) fn append_number_in_place(out: &mut crate::JsString, number: f64) {
+    if number.is_nan() {
+        out.append_ascii_bytes_in_place(b"NaN");
+        return;
+    }
+    if number == 0.0 {
+        out.append_ascii_bytes_in_place(b"0");
+        return;
+    }
+    if number == f64::INFINITY {
+        out.append_ascii_bytes_in_place(b"Infinity");
+        return;
+    }
+    if number == f64::NEG_INFINITY {
+        out.append_ascii_bytes_in_place(b"-Infinity");
+        return;
+    }
+    let magnitude = number.abs();
+    if number.fract() == 0.0 && magnitude < 1e15 {
+        let value = number as i64;
+        let mut digits = [0_u8; 21];
+        let mut position = digits.len();
+        let mut rest = value.unsigned_abs();
+        loop {
+            position -= 1;
+            digits[position] = b'0' + (rest % 10) as u8;
+            rest /= 10;
+            if rest == 0 {
+                break;
+            }
+        }
+        if value < 0 {
+            position -= 1;
+            digits[position] = b'-';
+        }
+        out.append_ascii_bytes_in_place(&digits[position..]);
+        return;
+    }
+    if (1e-6..1e21).contains(&magnitude) {
+        use std::fmt::Write;
+        let mut buf = AsciiStackBuf::new();
+        if write!(&mut buf, "{number}").is_ok() && !buf.overflowed {
+            out.append_ascii_bytes_in_place(&buf.bytes[..buf.len]);
+            return;
+        }
+    }
+    out.append_str_in_place(&number_to_js_string(number));
 }

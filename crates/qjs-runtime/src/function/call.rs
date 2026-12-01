@@ -558,26 +558,23 @@ pub(crate) fn initialize_direct_instance_fields(
     Ok(())
 }
 
-pub(crate) fn is_direct_leaf_function(callee: &Value) -> bool {
-    is_direct_leaf_shape(callee)
-        && matches!(callee, Value::Function(function) if lexical_scope_admits_entry(function))
+#[inline]
+pub(crate) fn is_direct_leaf_fn(function: &Function) -> bool {
+    let shape_ok = if let Some(eligible) = function.direct_leaf_call_eligible.get() {
+        eligible
+    } else {
+        let eligible = function
+            .bytecode
+            .as_ref()
+            .is_some_and(|bytecode| can_seed_direct_leaf_call(function, bytecode));
+        function.direct_leaf_call_eligible.set(Some(eligible));
+        eligible
+    };
+    shape_ok && lexical_scope_admits_entry(function)
 }
 
-/// The fixed part of `is_direct_leaf_function`: everything but the scope
-/// proof a closure over an extensible chain needs on each entry.
-fn is_direct_leaf_shape(callee: &Value) -> bool {
-    let Value::Function(function) = callee else {
-        return false;
-    };
-    if let Some(eligible) = function.direct_leaf_call_eligible.get() {
-        return eligible;
-    }
-    let eligible = function
-        .bytecode
-        .as_ref()
-        .is_some_and(|bytecode| can_seed_direct_leaf_call(function, bytecode));
-    function.direct_leaf_call_eligible.set(Some(eligible));
-    eligible
+pub(crate) fn is_direct_leaf_function(callee: &Value) -> bool {
+    matches!(callee, Value::Function(function) if is_direct_leaf_fn(function))
 }
 
 /// Whether an indexed entry of `function` may run without its retained
@@ -1016,6 +1013,45 @@ pub(crate) struct PreparedFunctionActivation<'a> {
     pub(crate) env: crate::context::ActivationContext,
     pub(crate) direct_call_slots: Option<DirectCallSlots<'a>>,
     pub(crate) call_inputs: Option<crate::function::CallInputs<'a>>,
+}
+
+#[inline]
+pub(crate) fn enter_fast_direct_leaf_activation(
+    function: &Function,
+    uses_this: bool,
+    this_value: Value,
+    runtime: &mut crate::context::RuntimeServices,
+) -> crate::context::ActivationContext {
+    let mut frame_env = enter_indexed_activation(function);
+    if !uses_this {
+        return frame_env;
+    }
+    let receiver = if function.is_strict {
+        this_value
+    } else {
+        match this_value {
+            Value::Null | Value::Undefined => {
+                frame_env.selected_global_this().unwrap_or(Value::Undefined)
+            }
+            Value::Array(_)
+            | Value::Function(_)
+            | Value::Map(_)
+            | Value::Set(_)
+            | Value::Proxy(_) => this_value,
+            Value::Object(ref object) if !crate::symbol::is_symbol_primitive(object) => this_value,
+            other => function_call_this(
+                Some(other),
+                &crate::context::Context {
+                    runtime,
+                    activation: (&mut frame_env).into(),
+                    native: None,
+                },
+                false,
+            ),
+        }
+    };
+    bind_indexed_call_owner(function, &mut frame_env, receiver, None);
+    frame_env
 }
 
 pub(crate) fn enter_indexed_function_activation<'a>(

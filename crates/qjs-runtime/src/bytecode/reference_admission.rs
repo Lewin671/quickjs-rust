@@ -38,6 +38,8 @@ pub(super) struct AdmissionCache {
     generation: u64,
     layout: crate::value::layout::LayoutVersion,
     sites: Box<[u8]>,
+    /// Every checked site is currently bound: starts elide while structure holds.
+    all_bound: bool,
     /// Every checked site is permanently bound: no activation needs events.
     skip: bool,
 }
@@ -104,6 +106,43 @@ impl ReferencePlan {
             crate::diagnostics::count!(reference_admission_checkpoints);
         }
         skip
+    }
+
+    /// Fast inline check for `RegOp::BindingBoundary` when `binding_scope` is
+    /// `None` and `active_reference_count == 0`: returns `true` when every
+    /// start in `event_index` is elidable under the current structural proof.
+    #[inline(always)]
+    pub(super) fn try_elide_event_inline(
+        &self,
+        event_index: usize,
+        env: &ActivationContext,
+    ) -> bool {
+        if self.dynamic || !self.simple_context(env) {
+            return false;
+        }
+        let starts_len = self.events[event_index].starts.len();
+        if starts_len == 0 {
+            return true;
+        }
+        if !self.has_checked {
+            #[cfg(feature = "perf-counters")]
+            crate::diagnostics::update(|c| c.reference_start_elisions += starts_len as u64);
+            return true;
+        }
+        let cache = self.admission.borrow();
+        let Some(cache) = cache.as_ref() else {
+            return false;
+        };
+        if cache.all_bound && cache.same_identity(env) && (cache.skip || cache.same_structure(env))
+        {
+            #[cfg(feature = "perf-counters")]
+            crate::diagnostics::update(|c| {
+                c.reference_admission_cache_hits += starts_len as u64;
+                c.reference_start_elisions += starts_len as u64;
+            });
+            return true;
+        }
+        false
     }
 
     /// Whether selection at `index`'s start may be elided now (see module
@@ -217,6 +256,11 @@ impl ReferencePlan {
                 _ => 0,
             })
             .collect();
+        let all_bound = self
+            .sites
+            .iter()
+            .zip(sites.iter())
+            .all(|(site, proof)| !site.checked || proof & BOUND != 0);
         let skip = self
             .sites
             .iter()
@@ -232,6 +276,7 @@ impl ReferencePlan {
                 crate::ObjectRef::layout_revision,
             ),
             sites,
+            all_bound,
             skip,
         });
         std::cell::Ref::map(self.admission.borrow(), |cache| {
