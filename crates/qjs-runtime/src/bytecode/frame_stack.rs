@@ -315,10 +315,16 @@ impl<'a, 's, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, 's, F> {
                 derived_this_cell,
             } => {
                 if is_constructor_return_object(&value) {
-                    self.write_reg(dst, value);
+                    if dst != super::reg_code::NO_REG {
+                        self.write_reg(dst, value);
+                    }
                 } else if matches!(value, Value::Undefined) {
                     match derived_this_cell.read().ok() {
-                        Some(this_value) => self.write_reg(dst, this_value),
+                        Some(this_value) => {
+                            if dst != super::reg_code::NO_REG {
+                                self.write_reg(dst, this_value);
+                            }
+                        }
                         None => {
                             return self.raise_in_current_frame(RuntimeError {
                                 thrown: None,

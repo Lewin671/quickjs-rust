@@ -343,10 +343,20 @@ fn fused_calls_construct_captured_updates_and_global_ops_preserve_semantics() {
                  let constThrew = false;\
                  const badWrite = () => { constCap = constCap + 1; };\
                  try { badWrite(); } catch (e) { constThrew = e instanceof TypeError; }\
-                 return [gA, acc, cap, constThrew].join(':');\
+                 class BaseC {}\
+                 class DerivedOk extends BaseC { constructor() { super(); } }\
+                 class DerivedObj extends BaseC { constructor() { return { custom: 1 }; } }\
+                 class DerivedNoSuper extends BaseC { constructor() {} }\
+                 class DerivedPrim extends BaseC { constructor() { return 42; } }\
+                 new DerivedOk();\
+                 new DerivedObj();\
+                 let noSuperErr = false, primErr = false;\
+                 try { new DerivedNoSuper(); } catch (e) { noSuperErr = e instanceof ReferenceError; }\
+                 try { new DerivedPrim(); } catch (e) { primErr = e instanceof TypeError; }\
+                 return [gA, acc, cap, constThrew, noSuperErr, primErr].join(':');\
              }\
              outer(100);"
         ),
-        Ok(Value::String("12:26:10:true".into()))
+        Ok(Value::String("12:26:10:true:true:true".into()))
     );
 }
