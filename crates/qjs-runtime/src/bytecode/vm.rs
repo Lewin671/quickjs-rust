@@ -645,6 +645,13 @@ impl<'a, 's, F: VmFrame<'a>> Vm<'a, 's, F> {
                             self.current.write_reg(inst.a, Value::Undefined);
                             continue 'dispatch;
                         }
+                        RegOp::ClearLocal => {
+                            crate::diagnostics::count!(dispatched_general_ops);
+                            self.current.ip = pc;
+                            self.op_clear_local(inst.a as usize)?;
+                            pc = self.current.ip;
+                            break 'out_of_line;
+                        }
                         RegOp::LoadLocal => {
                             crate::diagnostics::count!(dispatched_local_binding_ops);
                             crate::diagnostics::count!(dispatched_load_local_ops);
@@ -1133,6 +1140,13 @@ impl<'a, 's, F: VmFrame<'a>> Vm<'a, 's, F> {
                             }
                             self.current.ip = pc;
                             self.op_unary(inst.a, inst.b, op)?;
+                            pc = self.current.ip;
+                            break 'out_of_line;
+                        }
+                        RegOp::ToPropertyKeyForAccess => {
+                            crate::diagnostics::count!(dispatched_computed_property_ops);
+                            self.current.ip = pc;
+                            self.op_to_property_key_for_access(inst.a, inst.b)?;
                             pc = self.current.ip;
                             break 'out_of_line;
                         }

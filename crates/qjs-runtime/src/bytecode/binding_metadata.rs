@@ -25,6 +25,7 @@ impl Bytecode {
             compiler.global_scope,
             global_lexical_names,
             compiler.strict,
+            compiler.is_generator,
             slots,
             Some((compiler.scope_plan, compiler.direct_eval_source)),
             |bytecode, code| {

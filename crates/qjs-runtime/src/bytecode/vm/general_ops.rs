@@ -93,6 +93,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                 self.fresh_iteration_scope(slots);
             }
             RegOp::LoadLocal
+            | RegOp::ClearLocal
             | RegOp::StoreLocal
             | RegOp::AssignLocal
             | RegOp::StoreConstLocal
@@ -117,6 +118,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             | RegOp::CallResolved
             | RegOp::CallResolvedGuardedMathUnary
             | RegOp::New
+            | RegOp::ToPropertyKeyForAccess
             | RegOp::ToNumeric
             | RegOp::Unary
             | RegOp::Update
@@ -140,7 +142,6 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                 });
             }
             RegOp::LoadNewTarget
-            | RegOp::ClearLocal
             | RegOp::DefineGlobalVar
             | RegOp::TypeofGlobal
             | RegOp::EnterWith
@@ -196,7 +197,6 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             | RegOp::SuperCallSpread
             | RegOp::ToString
             | RegOp::ToPropertyKey
-            | RegOp::ToPropertyKeyForAccess
             | RegOp::AbruptJump
             | RegOp::EnterTry
             | RegOp::ExitTry
@@ -919,6 +919,48 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             && !discard
         {
             self.write_reg(dst, written);
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    pub(super) fn op_clear_local(&mut self, slot: usize) -> Result<(), RuntimeError> {
+        if slot < self.num_locals() && self.local_upvalue_cell(slot).is_none() {
+            self.clear_local_slot(slot);
+            return Ok(());
+        }
+        self.clear_local(slot)
+    }
+
+    #[inline(never)]
+    pub(super) fn op_to_property_key_for_access(
+        &mut self,
+        dst: u16,
+        src: u16,
+    ) -> Result<(), RuntimeError> {
+        match self.peek_reg(src) {
+            Value::Number(number)
+                if crate::bytecode::vm_props::array_index_from_number(*number).is_some() =>
+            {
+                if dst != src {
+                    let value = self.take_reg(src);
+                    self.write_reg(dst, value);
+                }
+                return Ok(());
+            }
+            Value::String(_) => {
+                if dst != src {
+                    let value = self.take_reg(src);
+                    self.write_reg(dst, value);
+                }
+                return Ok(());
+            }
+            _ => {}
+        }
+        let value = self.take_reg(src);
+        let result = self.coerce_property_key(value);
+        if let Some(key) = self.handle_runtime_result(result)? {
+            self.write_reg(dst, key.into_value());
         }
         Ok(())
     }

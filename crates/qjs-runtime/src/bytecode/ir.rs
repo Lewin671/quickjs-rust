@@ -679,6 +679,7 @@ pub struct Bytecode {
 
 impl Bytecode {
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn build_from_ops(
         constants: Vec<Value>,
         locals: Vec<Local>,
@@ -686,6 +687,7 @@ impl Bytecode {
         global_scope: bool,
         global_lexical_names: Vec<String>,
         strict: bool,
+        is_generator: bool,
         parameter_slots: Option<Vec<usize>>,
         scope_plan: Option<(crate::binding::ScopePlanBuilder, bool)>,
         finalize_ops: impl FnOnce(&mut Self, &mut Vec<Op>),
@@ -847,12 +849,30 @@ impl Bytecode {
         bytecode.install_scope_plan(scopes, eval, code.len());
         super::binding_captures::link_children(&mut code, &bytecode.locals, global_scope);
         finalize_ops(&mut bytecode, &mut code);
+        let elide_prologue_end = !is_generator
+            && (bytecode.parameter_slots.is_empty() || !bytecode.cached_creates_capturing_closures)
+            && bytecode.binding_plan.arguments_body_copy.is_none()
+            && bytecode
+                .binding_plan
+                .prologue_end
+                .is_some_and(|prologue_pc| {
+                    let body_var_target_zero = bytecode
+                        .binding_plan
+                        .pc_scopes
+                        .get(prologue_pc + 1)
+                        .is_none_or(|scope| {
+                            bytecode.binding_plan.scopes[scope.0].variable_target.0 == 0
+                        });
+                    body_var_target_zero
+                        && (!bytecode.cached_contains_direct_eval || prologue_pc == 0)
+                });
         bytecode.reg_code = super::reg_lower::verify_and_lower(
             code,
             &mut bytecode.binding_plan,
             &bytecode.locals,
             bytecode.global_scope,
             bytecode.constants.len(),
+            elide_prologue_end,
         );
         bytecode.direct_leaf_template = bytecode.compute_direct_leaf_template();
         bytecode

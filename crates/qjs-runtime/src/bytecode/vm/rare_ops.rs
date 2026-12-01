@@ -4,7 +4,6 @@ use super::{FrameExit, Vm, VmFrame};
 use crate::bytecode::reg_code::{RegCode, RegInst, RegOp, decode_computed_name_kind};
 use crate::bytecode::util::typeof_value;
 use crate::bytecode::vm_iter::DelegateStep;
-use crate::bytecode::vm_props::array_index_from_number;
 use crate::bytecode::vm_result::Completion;
 use crate::{
     Function, PropertyKey, RuntimeError, Value, function::CompiledUserFunction,
@@ -25,7 +24,6 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                 let value = self.load_new_target();
                 self.write_reg(inst.a, value);
             }
-            RegOp::ClearLocal => self.clear_local(inst.a as usize)?,
             RegOp::DefineGlobalVar => {
                 let name = reg_code.strings[inst.imm as usize].to_string();
                 let value = self.take_reg(inst.a);
@@ -317,20 +315,6 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                 let result = self.coerce_property_key(value);
                 if let Some(key) = self.handle_runtime_result(result)? {
                     self.write_reg(inst.a, key.into_value());
-                }
-            }
-            RegOp::ToPropertyKeyForAccess => {
-                let value = self.take_reg(inst.b);
-                if matches!(
-                    &value,
-                    Value::Number(number) if array_index_from_number(*number).is_some()
-                ) {
-                    self.write_reg(inst.a, value);
-                } else {
-                    let result = self.coerce_property_key(value);
-                    if let Some(key) = self.handle_runtime_result(result)? {
-                        self.write_reg(inst.a, key.into_value());
-                    }
                 }
             }
             RegOp::AbruptJump => self.abrupt_jump(inst.imm as usize)?,

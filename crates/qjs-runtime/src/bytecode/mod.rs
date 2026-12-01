@@ -177,6 +177,7 @@ pub(crate) fn compile_function_body_with_source(
     source_is_wtf16: bool,
 ) -> Result<Bytecode, RuntimeError> {
     let mut compiler = compiler::Compiler::function_compiler(strict, is_generator && is_async);
+    compiler.is_generator = is_generator;
     compiler.source = source.clone();
     compiler.source_is_wtf16 = source_is_wtf16;
     compiler.compile_function(params, body)
