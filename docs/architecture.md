@@ -48,14 +48,18 @@ all legacy leaf/compact/wide/loop/virtual-object sidecar tiers are retired.
 
 **Explicit JS activation stack & stack guards.** Synchronous JS→JS calls,
 method calls, bound forwarding, `Function.prototype.{call,apply}`,
-`Reflect.{apply,construct}`, and plain/base/derived constructors push
-`SuspendedFrame` records with typed `FrameContinuation` policies onto
-`Vm::callers` (`bytecode/frame_stack.rs`), executing in $O(1)$ Rust stack up to
-`RuntimeOptions::max_js_frames`. Register storage is recycled across frames via
-`bytecode/frame_pool.rs`. Native/Proxy/getter/JSON/RegExp re-entry and loop
-backedges check `stack_policy.rs` (`StackPolicy` anchor + optional host
-interrupt callback), raising catchable intrinsic `RangeError` before touching
-the OS guard page.
+`Reflect.{apply,construct}`, and plain/base/derived constructors push 64-byte
+`FrameHeader` records onto the VM's contiguous `FrameStorage` register bank
+(`bytecode/frame_bank.rs`, `bytecode/frame_stack.rs`), executing in $O(1)$ Rust
+stack up to `RuntimeOptions::max_js_frames`. Clean simple frames store zero
+heap state; cold frames (`try`/`with`/`using`/captured cells/generators) attach
+pooled `Box<ColdFrame>` records recycled alongside `FrameStorage` via
+`StackPool` and `GeneralPool` (`bytecode/frame_pool.rs`). Generators detach
+their owning `FrameStorage` into a boxed `SuspendedActivation` and re-attach to
+the single concrete `Vm` on resume. Native/Proxy/getter/JSON/RegExp re-entry
+and loop backedges check `stack_policy.rs` (`StackPolicy` anchor + optional
+host interrupt callback), raising catchable intrinsic `RangeError` before
+touching the OS guard page.
 
 **Native entries.** `native/entry.rs` binds each operation at installation.
 `CallInfo` borrows callee/receiver and records construct mode;
