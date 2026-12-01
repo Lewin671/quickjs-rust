@@ -244,6 +244,31 @@ impl ArrayRef {
     ) -> Self {
         Self::sparse_with_seed(realm.array_named_seed(), elements, holes)
     }
+    pub(crate) fn push_literal_value(&self, value: Value) {
+        let idx = self.0.state.length();
+        let mut elements = self.0.elements.borrow_mut();
+        if idx == elements.len() && idx < MAX_DENSE_STORAGE_LENGTH {
+            elements.push(value);
+            self.0.state.set_length(idx + 1);
+            return;
+        }
+        drop(elements);
+        self.set(idx, value);
+    }
+    pub(crate) fn push_literal_hole(&self) {
+        let idx = self.0.state.length();
+        let mut elements = self.0.elements.borrow_mut();
+        if idx == elements.len() && idx < MAX_DENSE_STORAGE_LENGTH {
+            elements.push(Value::Undefined);
+            self.0.cold().holes.borrow_mut().insert(idx);
+            self.0.state.set_length(idx + 1);
+            return;
+        }
+        drop(elements);
+        if idx < MAX_ARRAY_INDEX {
+            self.0.state.set_length(idx + 1);
+        }
+    }
     #[cfg(test)]
     pub(crate) fn new_in_domain(
         domain: &crate::property::atom::AtomDomain,

@@ -155,6 +155,10 @@ pub(super) enum Op {
     NewArray {
         elements: Vec<ArrayElementKind>,
     },
+    NewConstArray(Rc<[Value]>),
+    ExtendArray {
+        elements: Vec<ArrayElementKind>,
+    },
     NewTemplateObject {
         site: usize,
         cooked: Vec<Option<JsString>>,

@@ -54,6 +54,7 @@ fn stack_effect(op: &Op) -> OpStackEffect {
         | Op::TypeofIdentWith { .. }
         | Op::DeleteIdentWith { .. }
         | Op::NewTemplateObject { .. }
+        | Op::NewConstArray(_)
         | Op::NewObjectLiteral
         | Op::NewFunction { .. }
         | Op::FinishClass
@@ -98,6 +99,13 @@ fn stack_effect(op: &Op) -> OpStackEffect {
                 .filter(|el| !matches!(el, super::ir::ArrayElementKind::Elision))
                 .count();
             (count, count, 1, true)
+        }
+        Op::ExtendArray { elements } => {
+            let count = elements
+                .iter()
+                .filter(|el| !matches!(el, super::ir::ArrayElementKind::Elision))
+                .count();
+            (count, count + 1, 0, true)
         }
         Op::NewObjectDataLiteral { shape } => {
             let count = shape.input_len();
@@ -330,7 +338,11 @@ fn is_fusable_compare(op: BinaryOp) -> bool {
 fn immediately_overwrites_temp(op: &Op) -> bool {
     matches!(
         op,
-        Op::LoadConst(_) | Op::LoadLocal(_) | Op::LoadLocalOrUndefined(_) | Op::NewObjectLiteral
+        Op::LoadConst(_)
+            | Op::LoadLocal(_)
+            | Op::LoadLocalOrUndefined(_)
+            | Op::NewConstArray(_)
+            | Op::NewObjectLiteral
     )
 }
 
@@ -345,6 +357,7 @@ struct SideTables {
     named_get_sites: Vec<NamedGetSite>,
     named_set_sites: Vec<NamedSetSite>,
     arrays: Vec<Box<[super::ir::ArrayElementKind]>>,
+    const_arrays: Vec<Rc<[crate::Value]>>,
     templates: Vec<TemplateSite>,
     object_shapes: Vec<Rc<crate::value::ObjectLiteralShape>>,
     enum_caches: Vec<super::enumerate_keys_cache::EnumerateKeysCache>,
@@ -625,6 +638,7 @@ pub(super) fn verify_and_lower(
         named_get_sites: tables.named_get_sites.into_boxed_slice(),
         named_set_sites: tables.named_set_sites.into_boxed_slice(),
         arrays: tables.arrays.into_boxed_slice(),
+        const_arrays: tables.const_arrays.into_boxed_slice(),
         templates: tables.templates.into_boxed_slice(),
         object_shapes: tables.object_shapes.into_boxed_slice(),
         enum_caches: tables.enum_caches.into_boxed_slice(),
@@ -793,6 +807,25 @@ fn lower_single_op(
             RegInst::op_ab_imm(
                 RegOp::NewArray,
                 t(d - count),
+                u16::try_from(count).expect("array element count u16"),
+                idx,
+            )
+        }
+        Op::NewConstArray(values) => {
+            let idx = u32::try_from(tables.const_arrays.len()).expect("const array table overflow");
+            tables.const_arrays.push(values);
+            RegInst::op_a_imm(RegOp::NewConstArray, t(d), idx)
+        }
+        Op::ExtendArray { elements } => {
+            let count = elements
+                .iter()
+                .filter(|el| !matches!(el, super::ir::ArrayElementKind::Elision))
+                .count();
+            let idx = u32::try_from(tables.arrays.len()).expect("array table overflow");
+            tables.arrays.push(elements.into_boxed_slice());
+            RegInst::op_ab_imm(
+                RegOp::ExtendArray,
+                t(d - 1 - count),
                 u16::try_from(count).expect("array element count u16"),
                 idx,
             )

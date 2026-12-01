@@ -67,6 +67,52 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         Ok(())
     }
 
+    pub(super) fn new_const_array(&mut self, dst: u16, template: &[Value]) {
+        let array = ArrayRef::new(self.env.realm(), template.to_vec());
+        self.write_reg(dst, Value::Array(array));
+    }
+
+    pub(super) fn extend_array(
+        &mut self,
+        array_reg: u16,
+        count: usize,
+        elements: &[ArrayElementKind],
+    ) -> Result<(), RuntimeError> {
+        let base = array_reg as usize + 1;
+        let mut element_values = Vec::with_capacity(count);
+        for index in 0..count {
+            element_values.push(self.take_reg((base + index) as u16));
+        }
+        let Value::Array(array) = self.peek_reg(array_reg).clone() else {
+            return Err(stack_underflow());
+        };
+        let mut next_value = element_values.into_iter();
+        for element in elements {
+            match element {
+                ArrayElementKind::Expr => {
+                    array.push_literal_value(next_value.next().ok_or_else(stack_underflow)?);
+                }
+                ArrayElementKind::Elision => {
+                    array.push_literal_hole();
+                }
+                ArrayElementKind::Spread => {
+                    let value = next_value.next().ok_or_else(stack_underflow)?;
+                    let mut env = self.context();
+                    let result = iterable_values_with_env(value, "array spread", &mut env);
+                    match self.handle_runtime_result(result)? {
+                        Some(spread_values) => {
+                            for spread_value in spread_values {
+                                array.push_literal_value(spread_value);
+                            }
+                        }
+                        None => return Ok(()),
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn new_template_object(
         &mut self,
         dst: u16,

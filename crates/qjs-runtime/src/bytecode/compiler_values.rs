@@ -27,6 +27,51 @@ use super::ir::{
 use super::util::{parse_number_literal, unsupported_stmt};
 use super::vm_props::array_index_from_number;
 
+const ARRAY_LITERAL_CHUNK: usize = 512;
+const OBJECT_DATA_LITERAL_LIMIT: usize = 512;
+const MAX_INLINE_CALL_ARGUMENTS: usize = 32_767;
+
+fn try_const_array_element(element: &ArrayElement) -> Result<Option<Value>, RuntimeError> {
+    let ArrayElement::Expr(expr) = element else {
+        return Ok(None);
+    };
+    match expr {
+        Expr::Literal(Literal::Number { raw, .. }) => {
+            Ok(Some(Value::Number(parse_number_literal(raw)?)))
+        }
+        Expr::Literal(Literal::BigInt { raw, .. }) => Ok(Some(Value::bigint(
+            crate::bigint::parse_bigint_literal(raw)?,
+        ))),
+        Expr::Literal(Literal::String { value, .. }) => Ok(Some(Value::String(
+            super::util::typeof_name_atom(value)
+                .unwrap_or_else(|| JsString::from_lexer_wtf16(value)),
+        ))),
+        Expr::Literal(Literal::Boolean { value, .. }) => Ok(Some(Value::Boolean(*value))),
+        Expr::Literal(Literal::Null { .. }) => Ok(Some(Value::Null)),
+        Expr::Unary {
+            op: qjs_ast::UnaryOp::Minus,
+            argument,
+            ..
+        } if matches!(argument.as_ref(), Expr::Literal(Literal::Number { .. })) => {
+            let Expr::Literal(Literal::Number { raw, .. }) = argument.as_ref() else {
+                unreachable!("checked literal number");
+            };
+            Ok(Some(Value::Number(-parse_number_literal(raw)?)))
+        }
+        Expr::Unary {
+            op: qjs_ast::UnaryOp::Plus,
+            argument,
+            ..
+        } if matches!(argument.as_ref(), Expr::Literal(Literal::Number { .. })) => {
+            let Expr::Literal(Literal::Number { raw, .. }) = argument.as_ref() else {
+                unreachable!("checked literal number");
+            };
+            Ok(Some(Value::Number(parse_number_literal(raw)?)))
+        }
+        _ => Ok(None),
+    }
+}
+
 impl Compiler {
     pub(super) fn compile_hoisted_function_decls(
         &mut self,
@@ -41,6 +86,51 @@ impl Compiler {
     }
 
     pub(super) fn compile_array(&mut self, elements: &[ArrayElement]) -> Result<(), RuntimeError> {
+        if elements.len() >= 4 {
+            let mut const_values = Vec::with_capacity(elements.len());
+            let mut all_const = true;
+            for element in elements {
+                match try_const_array_element(element)? {
+                    Some(value) => const_values.push(value),
+                    None => {
+                        all_const = false;
+                        break;
+                    }
+                }
+            }
+            if all_const {
+                self.emit(Op::NewConstArray(Rc::from(const_values)));
+                return Ok(());
+            }
+        }
+
+        if elements.len() <= ARRAY_LITERAL_CHUNK {
+            let element_kinds = self.compile_array_chunk(elements)?;
+            self.emit(Op::NewArray {
+                elements: element_kinds,
+            });
+            return Ok(());
+        }
+
+        let mut chunks = elements.chunks(ARRAY_LITERAL_CHUNK);
+        let first = chunks.next().expect("non-empty array chunks");
+        let first_kinds = self.compile_array_chunk(first)?;
+        self.emit(Op::NewArray {
+            elements: first_kinds,
+        });
+        for chunk in chunks {
+            let chunk_kinds = self.compile_array_chunk(chunk)?;
+            self.emit(Op::ExtendArray {
+                elements: chunk_kinds,
+            });
+        }
+        Ok(())
+    }
+
+    fn compile_array_chunk(
+        &mut self,
+        elements: &[ArrayElement],
+    ) -> Result<Vec<ArrayElementKind>, RuntimeError> {
         let mut element_kinds = Vec::with_capacity(elements.len());
         for element in elements {
             match element {
@@ -57,21 +147,20 @@ impl Compiler {
                 }
             }
         }
-        self.emit(Op::NewArray {
-            elements: element_kinds,
-        });
-        Ok(())
+        Ok(element_kinds)
     }
 
     pub(super) fn compile_object(
         &mut self,
         properties: &[ObjectProperty],
     ) -> Result<(), RuntimeError> {
-        if properties.iter().all(|property| {
-            matches!(property.kind, ObjectPropertyKind::Data)
-                && !property.is_proto_setter
-                && matches!(property.key, ObjectPropertyKey::Literal(_))
-        }) {
+        if properties.len() <= OBJECT_DATA_LITERAL_LIMIT
+            && properties.iter().all(|property| {
+                matches!(property.kind, ObjectPropertyKind::Data)
+                    && !property.is_proto_setter
+                    && matches!(property.key, ObjectPropertyKey::Literal(_))
+            })
+        {
             let mut keys = Vec::with_capacity(properties.len());
             for property in properties {
                 let ObjectPropertyKey::Literal(key) = &property.key else {
@@ -356,6 +445,12 @@ impl Compiler {
         let has_spread = arguments
             .iter()
             .any(|argument| matches!(argument, CallArgument::Spread(_)));
+        if !has_spread && arguments.len() > MAX_INLINE_CALL_ARGUMENTS {
+            return Err(RuntimeError {
+                thrown: None,
+                message: "SyntaxError: too many call arguments".to_owned(),
+            });
+        }
 
         // `obj?.method(...)` / `a?.b.c(...)`: the callee is an optional member
         // chain, so the call must run inside that chain to short-circuit when a
@@ -526,6 +621,12 @@ impl Compiler {
             self.compile_argument_array(arguments)?;
             self.emit(Op::NewSpread);
             return Ok(());
+        }
+        if arguments.len() > MAX_INLINE_CALL_ARGUMENTS {
+            return Err(RuntimeError {
+                thrown: None,
+                message: "SyntaxError: too many constructor arguments".to_owned(),
+            });
         }
         for argument in arguments {
             let CallArgument::Expr(argument) = argument else {

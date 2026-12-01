@@ -55,6 +55,14 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                 let elements = &reg_code.arrays[inst.imm as usize];
                 self.new_array(inst.a, inst.b as usize, elements)?;
             }
+            RegOp::NewConstArray => {
+                let template = &reg_code.const_arrays[inst.imm as usize];
+                self.new_const_array(inst.a, template);
+            }
+            RegOp::ExtendArray => {
+                let elements = &reg_code.arrays[inst.imm as usize];
+                self.extend_array(inst.a, inst.b as usize, elements)?;
+            }
             RegOp::NewObjectLiteral => self.new_object_literal(inst.a),
             RegOp::NewObjectDataLiteral => {
                 let shape = reg_code.object_shapes[inst.imm as usize].clone();
