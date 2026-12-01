@@ -143,3 +143,69 @@ fn repeated_matches_advance_unit_offsets_and_split_boundaries() {
         }
     }
 }
+
+#[test]
+fn latin1_search_avoids_ascii_scans_and_handles_non_ascii_and_periodic_needles() {
+    // Non-ASCII Latin-1 (0x80..=0xFF) multi-byte needles for find, rfind, split, match_positions.
+    let hay = JsString::from_latin1(b"caf\xe9\xfffoo\xe9\xffbar\xe9\xff".to_vec());
+    let needle2 = JsString::from_latin1(b"\xe9\xff".to_vec());
+    let needle3 = JsString::from_latin1(b"\xe9\xffb".to_vec());
+    let needle4 = JsString::from_latin1(b"foo\xe9".to_vec());
+    assert_eq!(find(&hay, &needle2, 0), Some(3));
+    assert_eq!(find(&hay, &needle2, 4), Some(8));
+    assert_eq!(find(&hay, &needle2, 9), Some(13));
+    assert_eq!(find(&hay, &needle2, 14), None);
+    assert_eq!(rfind(&hay, &needle2, usize::MAX), Some(13));
+    assert_eq!(rfind(&hay, &needle2, 12), Some(8));
+    assert_eq!(rfind(&hay, &needle2, 7), Some(3));
+    assert_eq!(rfind(&hay, &needle2, 2), None);
+    assert_eq!(find(&hay, &needle3, 0), Some(8));
+    assert_eq!(rfind(&hay, &needle3, usize::MAX), Some(8));
+    assert_eq!(find(&hay, &needle4, 0), Some(5));
+    assert_eq!(rfind(&hay, &needle4, usize::MAX), Some(5));
+    assert_eq!(hay.ascii_scan_count(), 0);
+    assert_eq!(needle2.ascii_scan_count(), 0);
+
+    let split = split_code_units(&hay, &needle2, usize::MAX);
+    let split_strs: Vec<JsString> = split
+        .into_iter()
+        .map(|v| match v {
+            Value::String(s) => s,
+            _ => unreachable!(),
+        })
+        .collect();
+    assert_eq!(
+        split_strs,
+        vec![
+            JsString::from("caf"),
+            JsString::from("foo"),
+            JsString::from("bar"),
+            JsString::default(),
+        ]
+    );
+    let matches = match_positions(&hay, &needle2, false);
+    assert_eq!(
+        matches.iter().map(|m| (m.start, m.end)).collect::<Vec<_>>(),
+        vec![(3, 5), (8, 10), (13, 15)]
+    );
+    assert_eq!(hay.ascii_scan_count(), 0);
+
+    // Periodic adversarial inputs trigger the linear KMP fallback in both directions.
+    let mut big = vec![b'a'; 20_000];
+    big.push(b'b');
+    big.extend(std::iter::repeat_n(b'a', 20_000));
+    let big_str = JsString::from_latin1(big);
+    let mut fwd_needle = vec![b'a'; 400];
+    fwd_needle.push(b'b');
+    fwd_needle.push(b'a');
+    let fwd_str = JsString::from_latin1(fwd_needle);
+    assert_eq!(find(&big_str, &fwd_str, 0), Some(19_600));
+    assert_eq!(rfind(&big_str, &fwd_str, usize::MAX), Some(19_600));
+    let mut miss_needle = vec![b'a'; 400];
+    miss_needle.push(b'c');
+    miss_needle.push(b'a');
+    let miss_str = JsString::from_latin1(miss_needle);
+    assert_eq!(find(&big_str, &miss_str, 0), None);
+    assert_eq!(rfind(&big_str, &miss_str, usize::MAX), None);
+    assert_eq!(big_str.ascii_scan_count(), 0);
+}

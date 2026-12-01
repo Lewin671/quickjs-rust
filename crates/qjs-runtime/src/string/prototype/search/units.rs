@@ -1,9 +1,127 @@
 //! Direct UTF-16 code-unit search, split, and replacement over [`JsString`]
-//! (`Latin1(&[u8]) | Wide(&[u16])`) without allocating temporary subject buffers.
+//! (`Latin1(&[u8]) | Wide(&[u16])`) without allocating temporary subject buffers
+//! or running per-call whole-string UTF-8 validation.
+//!
+//! Invariant: Latin-1 × Latin-1 searches operate directly on `&[u8]` code units
+//! (using first/last byte scans with a linear mismatch budget that hands
+//! periodic inputs to KMP), so every search stays O(N) worst case with zero
+//! `as_ascii()` / `from_utf8` scans.
 
 use super::kmp::UnitPattern;
 use super::{JsString, Replacement, RuntimeError, StringMatch, Value};
 use crate::{StringUnits, value::JsStringBuilder};
+
+/// Searches `hay` forward for the first occurrence of non-empty `needle`.
+///
+/// Uses auto-vectorized byte scans on first/last bytes and hands periodic
+/// inputs to KMP once inner comparisons exceed `hay.len()`, keeping worst-case
+/// work linear in `hay.len() + needle.len()` with zero `from_utf8` validation.
+fn find_latin1_bytes(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    let n = needle.len();
+    if n == 0 {
+        return Some(0);
+    }
+    if n > hay.len() {
+        return None;
+    }
+    if n == 1 {
+        let b0 = needle[0];
+        return hay.iter().position(|&b| b == b0);
+    }
+    if n == 2 {
+        let (b0, b1) = (needle[0], needle[1]);
+        let limit = hay.len() - 1;
+        let mut pos = 0;
+        while let Some(rel) = hay[pos..limit].iter().position(|&b| b == b0) {
+            let idx = pos + rel;
+            if hay[idx + 1] == b1 {
+                return Some(idx);
+            }
+            pos = idx + 1;
+        }
+        return None;
+    }
+    let first = needle[0];
+    let last = needle[n - 1];
+    let mid = &needle[1..n - 1];
+    let limit = hay.len() - n + 1;
+    let budget = hay.len();
+    let mut work = 0usize;
+    let mut pos = 0;
+    while let Some(rel) = hay[pos..limit].iter().position(|&b| b == first) {
+        let idx = pos + rel;
+        if hay[idx + n - 1] == last {
+            if &hay[idx + 1..idx + n - 1] == mid {
+                return Some(idx);
+            }
+            work = work.saturating_add(n - 2);
+            if work > budget {
+                let units: Vec<u16> = needle.iter().map(|&b| u16::from(b)).collect();
+                return UnitPattern::from_units(units).find_in_units(
+                    StringUnits::Latin1(hay),
+                    idx + 1,
+                    false,
+                );
+            }
+        }
+        pos = idx + 1;
+    }
+    None
+}
+
+/// Searches `hay` backward for the last occurrence of non-empty `needle`.
+///
+/// Mirrors [`find_latin1_bytes`] with a linear KMP fallback for periodic inputs.
+fn rfind_latin1_bytes(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    let n = needle.len();
+    if n == 0 {
+        return Some(hay.len());
+    }
+    if n > hay.len() {
+        return None;
+    }
+    if n == 1 {
+        let b0 = needle[0];
+        return hay.iter().rposition(|&b| b == b0);
+    }
+    if n == 2 {
+        let (b0, b1) = (needle[0], needle[1]);
+        let mut end = hay.len();
+        while let Some(rel) = hay[1..end].iter().rposition(|&b| b == b1) {
+            let idx = rel;
+            if hay[idx] == b0 {
+                return Some(idx);
+            }
+            end = idx + 1;
+        }
+        return None;
+    }
+    let first = needle[0];
+    let last = needle[n - 1];
+    let mid = &needle[1..n - 1];
+    let budget = hay.len();
+    let mut work = 0usize;
+    let mut end = hay.len();
+    while let Some(rel) = hay[n - 1..end].iter().rposition(|&b| b == last) {
+        let idx = rel;
+        if hay[idx] == first {
+            if &hay[idx + 1..idx + n - 1] == mid {
+                return Some(idx);
+            }
+            work = work.saturating_add(n - 2);
+            if work > budget {
+                let units: Vec<u16> = needle.iter().map(|&b| u16::from(b)).collect();
+                return UnitPattern::from_units(units).find_in_units(
+                    StringUnits::Latin1(&hay[..idx + n - 1]),
+                    0,
+                    true,
+                );
+            }
+        }
+        end = idx + n - 1;
+    }
+    None
+}
 
 pub(super) fn starts_with(input: &JsString, search: &JsString, start: usize) -> bool {
     let search_len = search.len_units();
@@ -67,8 +185,9 @@ pub(super) fn find(input: &JsString, search: &JsString, start: usize) -> Option<
                 .map(|offset| start + offset),
         };
     }
-    if let (Some(hay), Some(needle)) = (input.as_ascii(), search.as_ascii()) {
-        return hay[start..].find(needle).map(|offset| start + offset);
+    if let (StringUnits::Latin1(hay), StringUnits::Latin1(needle)) = (input.units(), search.units())
+    {
+        return find_latin1_bytes(&hay[start..], needle).map(|offset| start + offset);
     }
     UnitPattern::from_js_string(search).find_in_units(input.units(), start, false)
 }
@@ -97,8 +216,9 @@ pub(super) fn rfind(input: &JsString, search: &JsString, position: usize) -> Opt
             StringUnits::Wide(hay) => hay[..end].iter().rposition(|&u| u == needle),
         };
     }
-    if let (Some(hay), Some(needle)) = (input.as_ascii(), search.as_ascii()) {
-        return hay[..end].rfind(needle);
+    if let (StringUnits::Latin1(hay), StringUnits::Latin1(needle)) = (input.units(), search.units())
+    {
+        return rfind_latin1_bytes(&hay[..end], needle);
     }
     UnitPattern::from_js_string(search).find_in_units(input.units().subslice(0, end), 0, true)
 }
@@ -118,12 +238,22 @@ pub(in super::super) fn split_code_units(
             .map(|unit| Value::String(JsString::from_code_unit(unit)))
             .collect();
     }
-    if let (Some(hay), Some(sep)) = (input.as_ascii(), separator.as_ascii()) {
-        return hay
-            .split(sep)
-            .take(limit)
-            .map(|part| Value::String(JsString::from(part)))
-            .collect();
+    if let (StringUnits::Latin1(hay), StringUnits::Latin1(sep)) = (input.units(), separator.units())
+    {
+        let mut parts = Vec::new();
+        let mut start = 0;
+        while parts.len() < limit {
+            let Some(offset) = find_latin1_bytes(&hay[start..], sep) else {
+                break;
+            };
+            let position = start + offset;
+            parts.push(Value::String(input.slice_units(start, position)));
+            start = position + sep.len();
+        }
+        if parts.len() < limit {
+            parts.push(Value::String(input.slice_units(start, hay.len())));
+        }
+        return parts;
     }
     if matches!(
         (input.units(), separator.units()),
@@ -182,16 +312,22 @@ pub(super) fn match_positions(
             .into_iter()
             .collect();
     }
-    if let (Some(hay), Some(needle)) = (input.as_ascii(), search.as_ascii()) {
-        return hay
-            .match_indices(needle)
-            .map(|(start, _)| StringMatch {
-                start,
-                end: start + needle.len(),
+    if let (StringUnits::Latin1(hay), StringUnits::Latin1(needle)) = (input.units(), search.units())
+    {
+        let mut matches = Vec::new();
+        let mut start = 0;
+        while let Some(offset) = find_latin1_bytes(&hay[start..], needle) {
+            let position = start + offset;
+            let end = position + needle.len();
+            matches.push(StringMatch {
+                start: position,
+                end,
                 matched: search.clone(),
                 captures: Vec::new(),
-            })
-            .collect();
+            });
+            start = end;
+        }
+        return matches;
     }
     let needle = UnitPattern::from_js_string(search);
     let mut matches = Vec::new();
