@@ -1,21 +1,19 @@
 use std::collections::HashMap;
 
-use crate::{ObjectRef, RuntimeError, Value, value::StringIteratorSlots};
-
-use super::{push_code_point, string_code_units, string_from_code_units};
+use crate::{JsString, ObjectRef, RuntimeError, Value, value::StringIteratorSlots};
 
 pub(crate) fn native_string_prototype_iterator(
     this_value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let source = super::indexing::this_string_value(this_value, env)?;
+    let source = super::indexing::this_js_string_value(this_value, env)?;
     let prototype = crate::iterator::builtin_iterator_prototype(
         env,
         crate::iterator::BuiltinIteratorKind::String,
     );
     let iterator = ObjectRef::with_prototype(HashMap::new(), prototype, env.realm().atoms());
     iterator.set_string_iterator_slots(StringIteratorSlots {
-        string: source.into(),
+        string: source,
         next_index: 0,
         done: false,
     });
@@ -40,29 +38,15 @@ pub(crate) fn native_string_iterator_next(this_value: Value) -> Result<Value, Ru
     }
 
     let index = slots.next_index;
-    let code_units = string_code_units(&slots.string);
-    if index >= code_units.len() {
+    let Some((code_point, next_index)) = slots.string.units().code_point_step_at(index) else {
         iterator.update_string_iterator_slots(|state| state.done = true);
         return Ok(iterator_result(Value::Undefined, true, &iterator.domain()));
-    }
+    };
 
-    let width = if is_leading_surrogate(code_units[index])
-        && code_units
-            .get(index + 1)
-            .is_some_and(|unit| is_trailing_surrogate(*unit))
-    {
-        2
-    } else {
-        1
-    };
-    iterator.update_string_iterator_slots(|state| state.next_index = index + width);
-    let value = if width == 2 {
-        string_from_surrogate_pair(code_units[index], code_units[index + 1])
-    } else {
-        string_from_code_units(&code_units[index..index + width])
-    };
+    iterator.update_string_iterator_slots(|state| state.next_index = next_index);
+    let value = JsString::from_code_point(code_point);
     Ok(iterator_result(
-        Value::String(value.into()),
+        Value::String(value),
         false,
         &iterator.domain(),
     ))
@@ -74,19 +58,4 @@ fn iterator_result(value: Value, done: bool, domain: &crate::property::atom::Ato
         ("done".to_owned(), Value::Boolean(done)),
     ];
     Value::Object(ObjectRef::new_ordered(properties, domain))
-}
-
-fn is_leading_surrogate(code_unit: u16) -> bool {
-    (0xD800..=0xDBFF).contains(&code_unit)
-}
-
-fn is_trailing_surrogate(code_unit: u16) -> bool {
-    (0xDC00..=0xDFFF).contains(&code_unit)
-}
-
-fn string_from_surrogate_pair(high: u16, low: u16) -> String {
-    let code_point = 0x10000 + ((u32::from(high) - 0xD800) << 10) + u32::from(low) - 0xDC00;
-    let mut result = String::new();
-    push_code_point(&mut result, code_point);
-    result
 }

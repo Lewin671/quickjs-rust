@@ -1,83 +1,62 @@
 //! Linear-scan fast path for quantified single-code-point regexp atoms.
-//!
-//! The generic backtracking matcher drives every quantifier through an
-//! explicit-stack DFS that clones a [`MatchState`](super::MatchState) per
-//! character and per backtrack point. For atoms that consume exactly one code
-//! point and capture nothing (`\p{X}`, `\d`, `[a-z]`, `.`, a literal,
-//! `\uXXXX`) the run of repetitions can instead be scanned once, recording the
-//! repetition boundaries, and accept states emitted in priority order. This
-//! keeps property-escape conformance cases such as `/^\p{L}+$/u` over ~1M code
-//! points inside the matcher's budget.
 
 use super::escapes::{
-    self, chars_equal, control_letter_escape, hex_escape, legacy_octal_escape,
-    regexp_control_escape, regexp_whitespace, regexp_word_char, unicode_escape,
+    self, chars_equal, control_letter_escape, hex_escape, is_ascii_digit, legacy_octal_escape,
+    regexp_control_escape, regexp_whitespace, regexp_word_char, to_digit, u, unicode_escape,
 };
 use super::groups::{named_backreference, named_group_index};
 use super::{
-    MatchOptions, MatchState, PropertyCache, Quantifier, class_end, class_match, code_unit_char,
-    is_line_terminator, pattern_literal, regexp_code_point_at, regexp_property_code_point_at,
+    MatchOptions, MatchState, PropertyCache, Quantifier, class_end, class_match,
+    is_line_terminator, regexp_step_at,
 };
-use crate::string::advance_string_index;
+use crate::value::StringUnits;
 
-/// A single-code-point atom whose repetition can be scanned linearly. Each
-/// variant tests the code point at one text position and reports the index just
-/// past a successful match (so unicode surrogate pairs advance by two units).
 pub(super) enum SimpleAtom<'a> {
-    /// `.` — any code point except (unless dot-all) a line terminator.
     AnyChar,
-    /// A bare literal character (`a`, `1`, ...).
-    Literal(char),
-    /// A character class `[...]` (the slice excludes the brackets).
-    Class { class: &'a [char], base: usize },
-    /// A `\` escape that consumes exactly one input code point: `\d`, `\w`,
-    /// `\s` (and negations) or a control escape.
-    Escape(char),
-    /// `\uXXXX` / `\u{...}` resolving to a concrete code point.
-    UnicodeEscape(char),
-    /// `\p{...}` / `\P{...}` property escape.
+    Literal(u32),
+    Class { class: &'a [u32], base: usize },
+    Escape(u32),
+    UnicodeEscape(u32),
     Property(escapes::ParsedPropertyEscape),
 }
 
-/// Classify the atom at `atom_pc` as a single-code-point matcher, or return
-/// `None` for atoms that need the generic machinery (groups, backreferences,
-/// anchors). The classification mirrors [`match_atom`](super::match_atom)
-/// exactly so the fast path produces identical matches.
 pub(super) fn simple_atom_matcher<'a>(
-    pattern: &'a [char],
+    pattern: &'a [u32],
     atom_pc: usize,
     properties: &PropertyCache,
     options: MatchOptions,
 ) -> Option<SimpleAtom<'a>> {
     match pattern[atom_pc] {
-        '.' => Some(SimpleAtom::AnyChar),
-        '[' => {
+        0x002E => Some(SimpleAtom::AnyChar),
+        0x005B => {
             let class_end = class_end(pattern, atom_pc)?;
             Some(SimpleAtom::Class {
                 class: &pattern[atom_pc + 1..class_end],
                 base: atom_pc + 1,
             })
         }
-        '\\' => {
+        0x005C => {
             let escaped = *pattern.get(atom_pc + 1)?;
-            // Numeric and named backreferences consume a variable width.
-            if escaped.to_digit(10).is_some_and(|value| value >= 1) {
+            if to_digit(escaped, 10).is_some_and(|value| value >= 1) {
                 return None;
             }
-            if escaped == 'k'
+            if escaped == u('k')
                 && named_backreference(pattern, atom_pc)
                     .as_ref()
                     .is_some_and(|(name, _)| named_group_index(pattern, name).is_some())
             {
                 return None;
             }
+            if matches!(escaped, 0x0062 | 0x0042) {
+                return None;
+            }
             if options.unicode
-                && matches!(escaped, 'p' | 'P')
+                && matches!(escaped, 0x0070 | 0x0050)
                 && let Some(escape) = properties.get(atom_pc)
             {
                 return Some(SimpleAtom::Property(escape));
             }
-            if escaped == 'u'
+            if escaped == u('u')
                 && let Some(escape) = unicode_escape(pattern, atom_pc, options.unicode)
             {
                 return Some(SimpleAtom::UnicodeEscape(escape.value));
@@ -89,117 +68,93 @@ pub(super) fn simple_atom_matcher<'a>(
                 return Some(SimpleAtom::UnicodeEscape(escape.value));
             }
             if !options.unicode
-                && escaped == '0'
+                && escaped == u('0')
                 && let Some(escape) = legacy_octal_escape(pattern, atom_pc)
             {
                 return Some(SimpleAtom::UnicodeEscape(escape.value));
             }
-            // In unicode mode `\0` (not followed by a decimal digit) is the NUL
-            // character escape, not the literal `0` the generic `Escape` arm
-            // would match. Mirrors `match_escape` in the parent module.
             if options.unicode
-                && escaped == '0'
-                && !pattern.get(atom_pc + 2).is_some_and(char::is_ascii_digit)
+                && escaped == u('0')
+                && !pattern
+                    .get(atom_pc + 2)
+                    .copied()
+                    .is_some_and(is_ascii_digit)
             {
-                return Some(SimpleAtom::UnicodeEscape('\u{0000}'));
+                return Some(SimpleAtom::UnicodeEscape(0));
             }
-            if !options.unicode && escaped == 'c' {
-                return Some(SimpleAtom::Literal('\\'));
+            if !options.unicode && escaped == u('c') {
+                return Some(SimpleAtom::Literal(u('\\')));
             }
             Some(SimpleAtom::Escape(escaped))
         }
-        // Groups and anchors need the generic machinery.
-        '(' | ')' | '^' | '$' | '|' => None,
-        _ => pattern_literal(pattern, atom_pc, options.unicode)
-            .map(|(literal, _)| SimpleAtom::Literal(literal)),
+        0x0028 | 0x0029 | 0x005E | 0x0024 | 0x007C => None,
+        literal => Some(SimpleAtom::Literal(literal)),
     }
 }
 
 impl SimpleAtom<'_> {
-    /// Whether every successful step consumes exactly one UTF-16 code unit.
-    ///
-    /// Non-Unicode matching advances one code unit for ordinary atoms. A
-    /// Unicode escape can still match a two-unit scalar through its legacy
-    /// fallback, while Unicode-mode atoms can advance across surrogate pairs.
     pub(super) fn has_fixed_width_one(&self, options: MatchOptions) -> bool {
-        !options.unicode && !matches!(self, Self::UnicodeEscape(_) | Self::Property(_))
+        !options.unicode && !matches!(self, Self::Property(_))
     }
 
-    /// Test the code point at `index`, returning the index just past a match.
     pub(super) fn step(
         &self,
-        text: &[char],
+        text: StringUnits<'_>,
         index: usize,
         properties: &PropertyCache,
         options: MatchOptions,
     ) -> Option<usize> {
         match self {
             SimpleAtom::AnyChar => {
-                let value = *text.get(index)?;
+                let (value, next_index) = regexp_step_at(text, index, options.unicode)?;
                 if !options.dot_all && is_line_terminator(value) {
                     return None;
                 }
-                Some(advance_string_index(text, index, options.unicode))
+                Some(next_index)
             }
             SimpleAtom::Literal(literal) => {
-                let (value, next_index) = regexp_code_point_at(text, index, options.unicode)?;
+                let (value, next_index) = regexp_step_at(text, index, options.unicode)?;
                 chars_equal(value, *literal, options.ignore_case, options.unicode)
                     .then_some(next_index)
             }
             SimpleAtom::Class { class, base } => {
-                let (value, next_index) = regexp_code_point_at(text, index, options.unicode)?;
+                let (value, next_index) = regexp_step_at(text, index, options.unicode)?;
                 class_match(class, *base, value, properties, options).then_some(next_index)
             }
             SimpleAtom::UnicodeEscape(value) => {
-                if options.unicode {
-                    let (current, next_index) = regexp_code_point_at(text, index, true)?;
-                    return chars_equal(current, *value, options.ignore_case, true)
-                        .then_some(next_index);
-                }
-                let current = *text.get(index)?;
-                if chars_equal(current, *value, options.ignore_case, options.unicode) {
-                    return Some(index + 1);
-                }
-                let mut buffer = [0u16; 2];
-                let code_units = value.encode_utf16(&mut buffer);
-                if code_units.len() == 2
-                    && text.get(index) == Some(&code_unit_char(code_units[0]))
-                    && text.get(index + 1) == Some(&code_unit_char(code_units[1]))
-                {
-                    return Some(index + 2);
-                }
-                None
+                let (current, next_index) = regexp_step_at(text, index, options.unicode)?;
+                chars_equal(current, *value, options.ignore_case, options.unicode)
+                    .then_some(next_index)
             }
             SimpleAtom::Property(escape) => {
-                let (code_point, next_index) = regexp_property_code_point_at(text, index)?;
+                let (code_point, next_index) = text.code_point_step_at(index)?;
                 (escape.set.contains(code_point) != escape.negated).then_some(next_index)
             }
             SimpleAtom::Escape(escaped) => {
-                let (matched, next_index) = match escaped {
-                    'd' | 'D' | 's' | 'S' | 'w' | 'W' => {
-                        let (value, next_index) =
-                            regexp_code_point_at(text, index, options.unicode)?;
-                        let matched = match escaped {
-                            'd' => value.is_ascii_digit(),
-                            'D' => !value.is_ascii_digit(),
-                            's' => regexp_whitespace(value),
-                            'S' => !regexp_whitespace(value),
-                            'w' => regexp_word_char(value),
-                            'W' => !regexp_word_char(value),
+                let (matched, next_index) = match *escaped {
+                    0x0064 | 0x0044 | 0x0073 | 0x0053 | 0x0077 | 0x0057 => {
+                        let (value, next_index) = regexp_step_at(text, index, options.unicode)?;
+                        let matched = match *escaped {
+                            0x0064 => is_ascii_digit(value),
+                            0x0044 => !is_ascii_digit(value),
+                            0x0073 => regexp_whitespace(value),
+                            0x0053 => !regexp_whitespace(value),
+                            0x0077 => regexp_word_char(value),
+                            0x0057 => !regexp_word_char(value),
                             _ => unreachable!(),
                         };
                         (matched, next_index)
                     }
                     other => {
-                        let value = *text.get(index)?;
+                        let (value, next_index) = regexp_step_at(text, index, options.unicode)?;
                         (
                             chars_equal(
                                 value,
-                                regexp_control_escape(*other),
+                                regexp_control_escape(other),
                                 options.ignore_case,
                                 options.unicode,
                             ),
-                            index + 1,
+                            next_index,
                         )
                     }
                 };
@@ -209,11 +164,8 @@ impl SimpleAtom<'_> {
     }
 }
 
-/// Scan a fixed-width simple atom and return its greatest reachable count.
-/// The caller reconstructs every retry boundary as `start + count`, avoiding
-/// boundary storage when successful steps are known to consume one code unit.
 pub(super) fn simple_atom_max_count(
-    text: &[char],
+    text: StringUnits<'_>,
     matcher: &SimpleAtom<'_>,
     quantifier: Quantifier,
     start: usize,
@@ -235,12 +187,8 @@ pub(super) fn simple_atom_max_count(
     (count >= quantifier.min).then_some(count)
 }
 
-/// Linear-scan repetition of a single-code-point atom. Walks forward recording
-/// each repetition boundary, then yields accept states in priority order
-/// (greedy: longest first; lazy: shortest first) by mutating one base state's
-/// index rather than cloning per character.
 pub(super) fn repeat_simple_atom(
-    text: &[char],
+    text: StringUnits<'_>,
     matcher: &SimpleAtom<'_>,
     quantifier: Quantifier,
     state: MatchState,
@@ -278,12 +226,8 @@ pub(super) fn repeat_simple_atom(
         .collect()
 }
 
-/// Scan a quantified simple atom once and return every reachable input
-/// boundary in ascending repetition-count order. The caller can then walk the
-/// boundaries greedily or lazily without materializing a `MatchState` for
-/// every position before it knows whether the rest of the pattern matches.
 pub(super) fn simple_atom_boundaries(
-    text: &[char],
+    text: StringUnits<'_>,
     matcher: &SimpleAtom<'_>,
     quantifier: Quantifier,
     start: usize,
@@ -303,12 +247,9 @@ pub(super) fn simple_atom_boundaries(
     .then_some(boundaries)
 }
 
-/// Fill reusable storage with every reachable boundary for one simple atom.
-/// The buffer must be empty on entry and remains populated only when the
-/// quantifier's minimum is reachable.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn simple_atom_boundaries_into(
-    text: &[char],
+    text: StringUnits<'_>,
     matcher: &SimpleAtom<'_>,
     quantifier: Quantifier,
     start: usize,

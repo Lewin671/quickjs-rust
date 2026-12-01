@@ -11,10 +11,10 @@ use qjs_ast::{BinaryOp, UnaryOp};
 
 use crate::value::{OwnDataPropertyRead, OwnDataPropertyWrite};
 use crate::{
-    NativeFunction, ObjectRef, Property, PropertyKey, RuntimeError, Value, array_prototype,
-    function_delete_own_property, function_delete_own_symbol_property,
-    function_own_property_descriptor, function_own_property_names,
-    inherited_primitive_prototype_descriptor, property_value, property_value_key,
+    JsString, NativeFunction, ObjectRef, Property, PropertyKey, RuntimeError, Value,
+    array_prototype, function_delete_own_js_property, function_delete_own_symbol_property,
+    function_own_js_property_descriptor, function_own_property_names,
+    inherited_primitive_prototype_js_descriptor, property_value_key,
     property_value_key_with_receiver, string, symbol, to_int32_number, to_uint32_number,
 };
 
@@ -22,7 +22,6 @@ use super::vm::Vm;
 
 use super::ir::NamedPropertyCache;
 use super::vm_set::property_set_uses_setter;
-use std::rc::Rc;
 
 impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
     /// Stores a statically named property, reusing the paired read cache only
@@ -31,6 +30,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         &mut self,
         object: Value,
         value: Value,
+        key_str: &str,
         key: &crate::property::atom::Atom,
         cache: Option<&NamedPropertyCache>,
         is_strict: bool,
@@ -38,9 +38,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         if !self.is_global_object(&object)
             && let Some(receiver) = object.as_ordinary_object()
         {
-            if let Some(result) =
-                cache.and_then(|cache| cache.write(receiver, key.as_str(), &value))
-            {
+            if let Some(result) = cache.and_then(|cache| cache.write(receiver, key_str, &value)) {
                 match result {
                     OwnDataPropertyWrite::Written => {
                         return Ok(value);
@@ -80,7 +78,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         }
         self.set_property_value(
             object,
-            PropertyKey::String(key.as_str().to_owned()),
+            PropertyKey::String(key.js_string().clone()),
             value,
             is_strict,
         )
@@ -265,27 +263,33 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         }
     }
 
-    pub(super) fn try_direct_get_string(&mut self, object: &Value, key: &str) -> Option<Value> {
+    pub(super) fn try_direct_get_string(
+        &mut self,
+        object: &Value,
+        key: &JsString,
+    ) -> Option<Value> {
         match object {
             Value::Object(object) => {
                 if symbol::is_symbol_primitive(object) {
                     let env = self.context();
-                    return data_property_value(inherited_primitive_prototype_descriptor(
+                    return data_property_value(inherited_primitive_prototype_js_descriptor(
                         &env, "Symbol", key,
                     ));
                 }
                 if crate::typed_array::is_typed_array_object(object) {
-                    match crate::typed_array::indexed_element_value(object, key) {
-                        crate::typed_array::IndexedRead::Present(value) => return Some(*value),
-                        crate::typed_array::IndexedRead::Missing => {
-                            return Some(Value::Undefined);
+                    if let Some(ascii) = key.as_ascii() {
+                        match crate::typed_array::indexed_element_value(object, ascii) {
+                            crate::typed_array::IndexedRead::Present(value) => return Some(*value),
+                            crate::typed_array::IndexedRead::Missing => {
+                                return Some(Value::Undefined);
+                            }
+                            crate::typed_array::IndexedRead::NotIndexed => {}
                         }
-                        crate::typed_array::IndexedRead::NotIndexed => {}
-                    }
-                    if key == "length" && typed_array_default_length_accessor(object) {
-                        return Some(Value::Number(
-                            crate::typed_array::typed_array_length(object) as f64,
-                        ));
+                        if ascii == "length" && typed_array_default_length_accessor(object) {
+                            return Some(Value::Number(
+                                crate::typed_array::typed_array_length(object) as f64,
+                            ));
+                        }
                     }
                 }
                 if object.is_module_namespace_exotic() {
@@ -295,13 +299,13 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                     Err(ProxyInChain) => None,
                     Ok(DirectPropertyRead::Data(value)) => Some(value),
                     Ok(DirectPropertyRead::Missing) => Some(Value::Undefined),
-                    Ok(DirectPropertyRead::NeedsSlowPath) => {
+                    Ok(DirectPropertyRead::NeedsSlowPath) => key.as_ascii().and_then(|ascii| {
                         crate::regexp::default_regexp_source_accessor_value(
                             object,
-                            key,
+                            ascii,
                             &self.context(),
                         )
-                    }
+                    }),
                 }
             }
             Value::Map(map) => match ordinary_chain_data_value(&map.object(), key) {
@@ -317,15 +321,17 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                 Ok(DirectPropertyRead::NeedsSlowPath) => None,
             },
             Value::Array(elements) => {
-                if key == "length" {
+                if key.eq_str("length") {
                     return Some(Value::Number(elements.len() as f64));
                 }
                 // Mirror the order in `property_value_key`: a present dense
                 // element wins, then an own (possibly accessor) descriptor, then
                 // the prototype chain. `data_property_value` bails on accessors.
-                let descriptor = crate::array_index_property_key(key)
+                let descriptor = key
+                    .as_ascii()
+                    .and_then(crate::array_index_property_key)
                     .and_then(|index| elements.get(index).map(Property::enumerable))
-                    .or_else(|| elements.property(key));
+                    .or_else(|| elements.property_js(key));
                 if descriptor.is_some() {
                     return data_property_value(descriptor);
                 }
@@ -367,7 +373,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             }
             Value::Function(function) => {
                 let descriptor =
-                    if let Some(property) = function_own_property_descriptor(function, key) {
+                    if let Some(property) = function_own_js_property_descriptor(function, key) {
                         Ok(Some(property))
                     } else {
                         let env = self.context();
@@ -388,10 +394,12 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                 }
             }
             Value::String(value) => {
-                if key == "length" {
-                    return Some(Value::Number(string::js_string_code_unit_len(value) as f64));
+                if key.eq_str("length") {
+                    return Some(Value::Number(value.len_units() as f64));
                 }
-                if let Some(value) = string::string_property(value, key) {
+                if let Some(ascii) = key.as_ascii()
+                    && let Some(value) = string::string_property(value, ascii)
+                {
                     return Some(value);
                 }
                 // Ordinary realms own a stable `%String.prototype%` slot. Walk
@@ -407,25 +415,25 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                     };
                 }
                 let env = self.context();
-                data_property_value(inherited_primitive_prototype_descriptor(
+                data_property_value(inherited_primitive_prototype_js_descriptor(
                     &env, "String", key,
                 ))
             }
             Value::Number(_) => {
                 let env = self.context();
-                data_property_value(inherited_primitive_prototype_descriptor(
+                data_property_value(inherited_primitive_prototype_js_descriptor(
                     &env, "Number", key,
                 ))
             }
             Value::Boolean(_) => {
                 let env = self.context();
-                data_property_value(inherited_primitive_prototype_descriptor(
+                data_property_value(inherited_primitive_prototype_js_descriptor(
                     &env, "Boolean", key,
                 ))
             }
             Value::BigInt(_) => {
                 let env = self.context();
-                data_property_value(inherited_primitive_prototype_descriptor(
+                data_property_value(inherited_primitive_prototype_js_descriptor(
                     &env, "BigInt", key,
                 ))
             }
@@ -443,7 +451,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
     pub(super) fn try_direct_leaf_getter(
         &mut self,
         receiver: &Value,
-        key: &str,
+        key: &JsString,
     ) -> Option<Result<Value, RuntimeError>> {
         direct_leaf_getter(receiver, key, &mut self.context())
     }
@@ -455,12 +463,12 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         name: &crate::property::atom::Atom,
         cache: &NamedPropertyCache,
     ) -> Option<Value> {
-        if let Some(value) = object.unconditional_named_hook(name.as_str()) {
+        if let Some(value) = object.unconditional_named_js_hook(name.js_string()) {
             return Some(value);
         }
         if let Value::Object(receiver) = object
             && receiver.is_typed_array_exotic()
-            && name.as_str() == "length"
+            && name.js_string().eq_str("length")
         {
             return Self::cached_typed_array_length(object, receiver, cache);
         }
@@ -497,7 +505,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
     ) -> Option<Value> {
         cache
             .read_value(object, name, Some(&self.context()))
-            .or_else(|| self.try_direct_get_string(object, name.as_str()))
+            .or_else(|| self.try_direct_get_string(object, name.js_string()))
     }
 
     fn try_direct_get_symbol(&mut self, object: &Value, symbol: &ObjectRef) -> Option<Value> {
@@ -678,7 +686,8 @@ fn data_property_value(property: Option<Property>) -> Option<Value> {
 }
 
 fn typed_array_default_length_accessor(object: &ObjectRef) -> bool {
-    let Ok(Some(property)) = ordinary_chain_property(object, "length") else {
+    let length_key = JsString::from("length");
+    let Ok(Some(property)) = ordinary_chain_property(object, &length_key) else {
         return false;
     };
     matches!(
@@ -704,12 +713,15 @@ pub(super) enum DirectPropertyRead {
 /// accessors and other observable special cases signal a slow-path fallback.
 pub(super) fn ordinary_chain_data_value(
     object: &ObjectRef,
-    key: &str,
+    key: &JsString,
 ) -> Result<DirectPropertyRead, ProxyInChain> {
+    let ascii = key.as_ascii();
     let mut current = object.clone();
     loop {
-        if current.is_typed_array_exotic() {
-            match crate::typed_array::indexed_element_value(&current, key) {
+        if current.is_typed_array_exotic()
+            && let Some(ascii_key) = ascii
+        {
+            match crate::typed_array::indexed_element_value(&current, ascii_key) {
                 crate::typed_array::IndexedRead::Present(v) => {
                     return Ok(DirectPropertyRead::Data(*v));
                 }
@@ -717,7 +729,7 @@ pub(super) fn ordinary_chain_data_value(
                 crate::typed_array::IndexedRead::NotIndexed => {}
             }
         }
-        match current.own_data_property_read(key) {
+        match current.own_data_property_read_string(key) {
             OwnDataPropertyRead::Data(value) => return Ok(DirectPropertyRead::Data(value)),
             OwnDataPropertyRead::NeedsSlowPath => {
                 return Ok(DirectPropertyRead::NeedsSlowPath);
@@ -753,7 +765,7 @@ pub(super) fn ordinary_chain_data_value(
 /// would install.
 pub(super) fn direct_leaf_getter(
     receiver: &Value,
-    key: &str,
+    key: &JsString,
     env: &mut crate::context::Context<'_>,
 ) -> Option<Result<Value, RuntimeError>> {
     let Value::Object(object) = receiver else {
@@ -788,7 +800,7 @@ pub(super) fn direct_leaf_getter(
 /// proxy-aware slow path.
 pub(super) fn ordinary_chain_property(
     object: &ObjectRef,
-    key: &str,
+    key: &JsString,
 ) -> Result<Option<Property>, ProxyInChain> {
     prototype_chain_property(Some(crate::Prototype::Object(object.clone())), key, None)
 }
@@ -798,9 +810,10 @@ pub(super) fn ordinary_chain_property(
 /// `%Function.prototype%` links when a function is the original receiver.
 fn prototype_chain_property(
     mut current: Option<crate::Prototype>,
-    key: &str,
+    key: &JsString,
     function_env: Option<&crate::context::Context<'_>>,
 ) -> Result<Option<Property>, ProxyInChain> {
+    let ascii = key.as_ascii();
     loop {
         match current {
             Some(crate::Prototype::Object(object)) => {
@@ -811,13 +824,14 @@ fn prototype_chain_property(
                     return Err(ProxyInChain);
                 }
                 if object.is_typed_array_exotic()
-                    && crate::typed_array::canonical_numeric_index(key).is_some()
+                    && let Some(ascii_key) = ascii
+                    && crate::typed_array::canonical_numeric_index(ascii_key).is_some()
                 {
                     return Ok(crate::typed_array::typed_array_own_property_descriptor(
-                        &object, key,
+                        &object, ascii_key,
                     ));
                 }
-                if let Some(property) = object.own_property(key) {
+                if let Some(property) = object.own_property_js(key) {
                     return Ok(Some(property));
                 }
                 current = object.prototype_slot();
@@ -830,13 +844,14 @@ fn prototype_chain_property(
                 if function_env.is_some() {
                     return Err(ProxyInChain);
                 }
-                if let Some(property) = crate::array_own_property_descriptor(&array.array(), key) {
+                if let Some(property) = crate::array_own_js_property_descriptor(&array.array(), key)
+                {
                     return Ok(Some(property));
                 }
                 current = array.effective_prototype_slot();
             }
             Some(crate::Prototype::Function(function)) => {
-                if let Some(property) = function_own_property_descriptor(&function, key) {
+                if let Some(property) = function_own_js_property_descriptor(&function, key) {
                     return Ok(Some(property));
                 }
                 current = match function.internal_prototype_slot() {
@@ -859,13 +874,14 @@ fn prototype_chain_property(
                     return Err(ProxyInChain);
                 }
                 if object.is_typed_array_exotic()
-                    && crate::typed_array::canonical_numeric_index(key).is_some()
+                    && let Some(ascii_key) = ascii
+                    && crate::typed_array::canonical_numeric_index(ascii_key).is_some()
                 {
                     return Ok(crate::typed_array::typed_array_own_property_descriptor(
-                        &object, key,
+                        &object, ascii_key,
                     ));
                 }
-                if let Some(property) = object.own_property(key) {
+                if let Some(property) = object.own_property_js(key) {
                     return Ok(Some(property));
                 }
                 current = object.prototype_slot();
@@ -881,13 +897,14 @@ fn prototype_chain_property(
                     return Err(ProxyInChain);
                 }
                 if object.is_typed_array_exotic()
-                    && crate::typed_array::canonical_numeric_index(key).is_some()
+                    && let Some(ascii_key) = ascii
+                    && crate::typed_array::canonical_numeric_index(ascii_key).is_some()
                 {
                     return Ok(crate::typed_array::typed_array_own_property_descriptor(
-                        &object, key,
+                        &object, ascii_key,
                     ));
                 }
-                if let Some(property) = object.own_property(key) {
+                if let Some(property) = object.own_property_js(key) {
                     return Ok(Some(property));
                 }
                 current = object.prototype_slot();
@@ -1125,38 +1142,46 @@ pub(super) fn ordinary_chain_symbol_property(
 
 pub(super) fn get_property(
     object: Value,
-    key: &str,
+    key: &JsString,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     match object {
-        Value::Array(elements) if key == "length" => Ok(Value::Number(elements.len() as f64)),
-        Value::Array(elements) => property_value(Value::Array(elements), key, env),
-        Value::Function(function) => property_value(Value::Function(function), key, env),
-        Value::String(value) if key == "length" => {
-            Ok(Value::Number(string::js_string_code_unit_len(&value) as f64))
-        }
-        Value::String(value) => match string::string_property(&value, key) {
-            Some(value) => Ok(value),
-            None => {
-                let receiver = Value::String(value);
-                property_value_key_with_receiver(
-                    receiver.clone(),
-                    &PropertyKey::String(key.to_owned()),
-                    receiver,
-                    env,
-                )
+        Value::Array(elements) if key.eq_str("length") => Ok(Value::Number(elements.len() as f64)),
+        Value::Array(elements) => property_value_key(
+            Value::Array(elements),
+            &PropertyKey::String(key.clone()),
+            env,
+        ),
+        Value::Function(function) => property_value_key(
+            Value::Function(function),
+            &PropertyKey::String(key.clone()),
+            env,
+        ),
+        Value::String(value) if key.eq_str("length") => Ok(Value::Number(value.len_units() as f64)),
+        Value::String(value) => {
+            if let Some(ascii) = key.as_ascii()
+                && let Some(value) = string::string_property(&value, ascii)
+            {
+                return Ok(value);
             }
-        },
+            let receiver = Value::String(value);
+            property_value_key_with_receiver(
+                receiver.clone(),
+                &PropertyKey::String(key.clone()),
+                receiver,
+                env,
+            )
+        }
         object @ (Value::Boolean(_) | Value::Number(_) | Value::BigInt(_)) => {
             property_value_key_with_receiver(
                 object.clone(),
-                &PropertyKey::String(key.to_owned()),
+                &PropertyKey::String(key.clone()),
                 object,
                 env,
             )
         }
         Value::Map(_) | Value::Set(_) | Value::Proxy(_) | Value::Object(_) => {
-            property_value(object, key, env)
+            property_value_key(object, &PropertyKey::String(key.clone()), env)
         }
         Value::Undefined => Err(RuntimeError {
             thrown: None,
@@ -1193,44 +1218,51 @@ pub(super) fn delete_property_key(
 
 fn delete_property(
     object: Value,
-    key: &str,
+    key: &JsString,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     match object {
         Value::Object(object) => {
             if crate::typed_array::is_typed_array_object(&object)
+                && let Some(ascii) = key.as_ascii()
                 && let crate::typed_array::IndexedDelete::Handled(success) =
-                    crate::typed_array::delete_indexed_element(&object, key)
+                    crate::typed_array::delete_indexed_element(&object, ascii)
             {
                 return Ok(Value::Boolean(success));
             }
-            let deleted = object.delete_own_property(key);
+            let deleted = object.delete_own_property_js(key);
             if deleted {
-                env.forget_deleted_global_object_property(&object, key);
+                env.forget_deleted_global_object_js_property(&object, key);
             }
             Ok(Value::Boolean(deleted))
         }
         Value::Proxy(proxy) => Ok(Value::Boolean(crate::proxy::proxy_delete_property(
             proxy,
-            &PropertyKey::String(key.to_owned()),
+            &PropertyKey::String(key.clone()),
             env,
         )?)),
-        Value::Map(map) => Ok(Value::Boolean(map.object().delete_own_property(key))),
-        Value::Set(set) => Ok(Value::Boolean(set.object().delete_own_property(key))),
+        Value::Map(map) => Ok(Value::Boolean(map.object().delete_own_property_js(key))),
+        Value::Set(set) => Ok(Value::Boolean(set.object().delete_own_property_js(key))),
         Value::Array(elements) => Ok(Value::Boolean(
-            if let Some(index) = crate::array_index_property_key(key) {
+            if let Some(index) = key.as_ascii().and_then(crate::array_index_property_key) {
                 elements.delete_index(index)
             } else {
-                elements.delete_property(key)
+                elements.delete_js_property(key)
             },
         )),
-        Value::Function(function) => {
-            Ok(Value::Boolean(function_delete_own_property(&function, key)))
-        }
+        Value::Function(function) => Ok(Value::Boolean(function_delete_own_js_property(
+            &function, key,
+        ))),
         Value::String(s) => {
             // String objects have non-configurable indexed character properties.
-            if let Ok(index) = key.parse::<usize>() {
-                Ok(Value::Boolean(index >= s.len()))
+            if let Some(index) = key.as_ascii().and_then(|ascii| {
+                (!ascii.is_empty()
+                    && ascii.bytes().all(|b| b.is_ascii_digit())
+                    && (ascii.len() == 1 || !ascii.starts_with('0')))
+                .then(|| ascii.parse::<usize>().ok())
+                .flatten()
+            }) {
+                Ok(Value::Boolean(index >= s.len_units()))
             } else {
                 Ok(Value::Boolean(true))
             }
@@ -1273,6 +1305,8 @@ fn delete_symbol_property(
     }
 }
 
+// JsString Eq/Hash depend solely on immutable code units, never on memoized caches.
+#[allow(clippy::mutable_key_type)]
 pub(super) fn enumerable_keys(
     value: Value,
     env: &mut crate::context::Context<'_>,
@@ -1281,11 +1315,11 @@ pub(super) fn enumerable_keys(
     // layer's enumerable own string keys (shadowing already-seen names). An
     // exotic Proxy in the chain is consulted through its ownKeys /
     // getOwnPropertyDescriptor / getPrototypeOf traps.
-    let mut keys: Vec<Rc<str>> = Vec::new();
+    let mut keys: Vec<JsString> = Vec::new();
     // Shadowing is decided per key, so the already-seen set is consulted once
     // per property of every layer. A linear scan made enumerating an object
     // quadratic in its property count.
-    let mut seen: crate::value::name_hash::NameSet<Rc<str>> = <_>::default();
+    let mut seen: crate::value::name_hash::NameSet<JsString> = <_>::default();
     // ForIn/OfHeadEvaluation applies ToObject to anything but null and
     // undefined: `for (i in "ab")` visits the wrapper's index keys.
     let mut current = match value {
@@ -1329,14 +1363,13 @@ pub(super) fn enumerable_keys(
             | Value::Map(_)
             | Value::Set(_) => {
                 for key in own_string_keys(&current) {
-                    if !seen.contains(key.as_str()) {
+                    if !seen.contains(&key) {
                         let property_key = PropertyKey::String(key.clone());
                         if let Some(property) = crate::object::own_property_descriptor_key(
                             current.clone(),
                             &property_key,
                             env,
                         )? {
-                            let key: Rc<str> = Rc::from(key);
                             if property.enumerable {
                                 keys.push(key.clone());
                             }
@@ -1361,16 +1394,13 @@ pub(super) fn enumerable_keys(
             next => current = next,
         }
     }
-    Ok(keys
-        .into_iter()
-        .map(|key| Value::String(crate::JsString::from(&*key)))
-        .collect())
+    Ok(keys.into_iter().map(Value::String).collect())
 }
 
 /// The ordinary own string key list for a prototype-chain layer. The caller
 /// observes each key through `[[GetOwnProperty]]`, which matters for module
 /// namespace TDZ bindings.
-fn own_string_keys(value: &Value) -> Vec<String> {
+fn own_string_keys(value: &Value) -> Vec<JsString> {
     match value {
         Value::Object(object) => {
             if crate::typed_array::is_typed_array_object(object) {
@@ -1382,7 +1412,7 @@ fn own_string_keys(value: &Value) -> Vec<String> {
         Value::Array(elements) => {
             let mut keys: Vec<_> = (0..elements.len())
                 .filter(|index| elements.has_index(*index))
-                .map(|index| index.to_string())
+                .map(|index| JsString::from(index.to_string()))
                 .collect();
             keys.extend(elements.property_keys());
             keys
@@ -1397,10 +1427,11 @@ fn own_string_keys(value: &Value) -> Vec<String> {
 /// Collects a Proxy layer's enumerable own string keys via its ownKeys and
 /// getOwnPropertyDescriptor traps, returning the proxy's [[GetPrototypeOf]] so
 /// the caller can continue up the chain.
+#[allow(clippy::mutable_key_type)]
 fn proxy_enumerable_layer(
     proxy: crate::proxy::ProxyRef,
-    keys: &mut Vec<Rc<str>>,
-    seen: &mut crate::value::name_hash::NameSet<Rc<str>>,
+    keys: &mut Vec<JsString>,
+    seen: &mut crate::value::name_hash::NameSet<JsString>,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     for key in crate::proxy::proxy_own_keys(proxy.clone(), env)? {
@@ -1415,8 +1446,7 @@ fn proxy_enumerable_layer(
             |target, env| crate::object::own_property_descriptor_key(target, &property_key, env),
         )?;
         if let Some(property) = descriptor {
-            if !seen.contains(name.as_str()) {
-                let name: Rc<str> = Rc::from(name);
+            if !seen.contains(&name) {
                 if property.enumerable {
                     keys.push(name.clone());
                 }

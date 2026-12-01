@@ -36,14 +36,14 @@ pub(crate) struct InstanceFieldInitializer {
 /// use the generic installation path.
 #[derive(Clone)]
 enum InstanceFieldKey {
-    String(Rc<str>),
+    String(crate::JsString),
     Symbol(ObjectRef),
 }
 
 impl InstanceFieldInitializer {
     pub(crate) fn new(key: PropertyKey, initializer: Option<Function>) -> Self {
         let key = match key {
-            PropertyKey::String(key) => InstanceFieldKey::String(key.into()),
+            PropertyKey::String(key) => InstanceFieldKey::String(key),
             PropertyKey::Symbol(symbol) => InstanceFieldKey::Symbol(symbol),
         };
         Self {
@@ -55,7 +55,7 @@ impl InstanceFieldInitializer {
 
     /// Returns the shareable public string key when the field can take the
     /// ordinary-object installation route.
-    pub(crate) fn shared_string_key(&self) -> Option<&Rc<str>> {
+    pub(crate) fn shared_string_key(&self) -> Option<&crate::JsString> {
         match &self.key {
             InstanceFieldKey::String(key) => Some(key),
             InstanceFieldKey::Symbol(_) => None,
@@ -66,7 +66,7 @@ impl InstanceFieldInitializer {
     /// fast path. This preserves the full symbol and exotic-receiver route.
     pub(crate) fn property_key(&self) -> PropertyKey {
         match &self.key {
-            InstanceFieldKey::String(key) => PropertyKey::String(key.to_string()),
+            InstanceFieldKey::String(key) => PropertyKey::String(key.clone()),
             InstanceFieldKey::Symbol(symbol) => PropertyKey::Symbol(symbol.clone()),
         }
     }
@@ -161,7 +161,7 @@ impl Drop for FunctionData {
 #[doc(hidden)]
 pub struct FunctionData {
     /// Optional internal function name.
-    pub name: Option<String>,
+    pub name: Option<crate::JsString>,
     /// Whether `name` also creates the function body's internal name binding.
     /// Method definitions have a name property but no inner binding.
     pub(crate) has_name_binding: bool,
@@ -208,7 +208,7 @@ pub struct FunctionData {
     /// Original source retained for `Function.prototype.toString`. Function
     /// source is fixed at creation, so it does not need a `RefCell` in the
     /// mutable auxiliary header.
-    pub(crate) source_text: Option<Rc<str>>,
+    pub(crate) source_text: Option<crate::JsString>,
     pub(crate) native: Option<NativeFunction>,
     /// Operation-specific entry bound at native installation, never on first call.
     pub(crate) native_entry: Option<crate::native::NativeEntry>,
@@ -347,12 +347,12 @@ pub(crate) struct BoundFunction {
 }
 
 pub(crate) struct CompiledUserFunction {
-    pub(crate) name: Option<String>,
+    pub(crate) name: Option<crate::JsString>,
     pub(crate) has_name_binding: bool,
     pub(crate) params: Rc<FunctionParams>,
     pub(crate) creation: Rc<crate::context::CreationContext>,
     pub(crate) bytecode: Rc<Bytecode>,
-    pub(crate) source_text: Option<Rc<str>>,
+    pub(crate) source_text: Option<crate::JsString>,
     pub(crate) local_names: Rc<Vec<String>>,
     pub(crate) constructable: bool,
     pub(crate) is_strict: bool,
@@ -597,7 +597,7 @@ impl Function {
         realm: &Realm,
     ) -> Self {
         Self::new(
-            name.map(str::to_owned),
+            name.map(crate::JsString::from),
             vec![String::new(); length],
             Some(native),
             constructable,
@@ -624,7 +624,7 @@ impl Function {
         domain: &crate::property::atom::AtomDomain,
     ) -> Self {
         Self::new(
-            name.map(str::to_owned),
+            name.map(crate::JsString::from),
             vec![String::new(); length],
             Some(native),
             constructable,
@@ -639,7 +639,7 @@ impl Function {
     #[cfg(test)]
     pub(crate) fn uninitialized_lexical_marker() -> Self {
         Self::new(
-            Some("\0\0uninitialized_lexical".to_owned()),
+            Some(crate::JsString::from("\0\0uninitialized_lexical")),
             Vec::new(),
             Some(NativeFunction::UninitializedLexical),
             false,
@@ -723,7 +723,7 @@ impl Function {
     }
 
     fn new(
-        name: Option<String>,
+        name: Option<crate::JsString>,
         params: Vec<String>,
         native: Option<NativeFunction>,
         constructable: bool,
@@ -803,7 +803,7 @@ impl Function {
 
     fn default_name_property(&self) -> Property {
         Property::data(
-            Value::String(self.name.clone().unwrap_or_default().into()),
+            Value::String(self.name.clone().unwrap_or_default()),
             false,
             false,
             true,
@@ -867,6 +867,21 @@ impl Function {
                     let prototype = _carrier.object();
                     prototype.property(key)
                 }
+            })
+    }
+
+    pub(crate) fn chain_property_js(&self, key: &crate::JsString) -> Option<Property> {
+        self.own_property_js(key)
+            .or_else(|| match self.effective_internal_prototype() {
+                Some(Prototype::Object(prototype)) => prototype.property_js(key),
+                Some(Prototype::Array(array)) => array.property_js(key),
+                Some(Prototype::Function(parent)) => parent.chain_property_js(key),
+                Some(Prototype::Proxy(proxy)) => proxy.target_result().ok().and_then(|target| {
+                    crate::property::own_or_inherited_js_descriptor(target, key)
+                }),
+                None => None,
+                Some(Prototype::Map(carrier)) => carrier.object().property_js(key),
+                Some(Prototype::Set(carrier)) => carrier.object().property_js(key),
             })
     }
 
@@ -944,7 +959,7 @@ impl Function {
     }
 
     /// The function's original source text, when retained.
-    pub(crate) fn source_text(&self) -> Option<Rc<str>> {
+    pub(crate) fn source_text(&self) -> Option<crate::JsString> {
         self.source_text.clone()
     }
 
@@ -1024,8 +1039,8 @@ impl Function {
     }
 
     #[cfg(test)]
-    fn property_order(&self) -> Vec<String> {
-        self.with_named(|s| s.map_or_else(Vec::new, |s| s.text_keys()))
+    fn property_order(&self) -> Vec<crate::JsString> {
+        self.with_named(|s| s.map_or_else(Vec::new, |s| s.js_string_keys()))
     }
 }
 
@@ -1040,19 +1055,25 @@ fn callable_creation(value: &Value) -> Option<Rc<crate::context::CreationContext
     }
 }
 
-fn bound_function_name(target: &Value) -> String {
+fn bound_function_name(target: &Value) -> crate::JsString {
     let target_name = match target {
         Value::Function(function) => function
             .own_property("name")
             .and_then(|property| match &property.value {
-                Value::String(name) => Some(name.to_string()),
+                Value::String(name) => Some(name.clone()),
                 _ => None,
             })
-            .or_else(|| function.name.clone())
-            .unwrap_or_default(),
-        _ => String::new(),
+            .or_else(|| function.name.clone()),
+        _ => None,
     };
-    format!("bound {target_name}")
+    let mut builder = crate::value::JsStringBuilder::with_capacity(
+        6 + target_name.as_ref().map_or(0, crate::JsString::len_units),
+    );
+    builder.push_str("bound ");
+    if let Some(name) = &target_name {
+        builder.push_js_string(name);
+    }
+    builder.finish()
 }
 
 impl PartialEq for Function {

@@ -5,8 +5,10 @@ use std::collections::HashMap;
 use qjs_ast::ObjectPropertyKind;
 
 use crate::{
-    ArrayRef, ObjectRef, Property, PropertyKey, Prototype, RuntimeError, Value,
-    array::iterable_values_with_env, object, to_property_key_value, value::ObjectLiteralShape,
+    ArrayRef, JsString, ObjectRef, Property, PropertyKey, Prototype, RuntimeError, Value,
+    array::iterable_values_with_env,
+    object, to_property_key_value,
+    value::{JsStringBuilder, ObjectLiteralShape},
 };
 
 use super::ir::{ArrayElementKind, ComputedNameKind, ObjectPropertyMeta};
@@ -69,8 +71,8 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         &mut self,
         dst: u16,
         site: usize,
-        cooked: &[Option<String>],
-        raw: &[String],
+        cooked: &[Option<JsString>],
+        raw: &[JsString],
     ) {
         let cached = self.bytecode.template_objects.borrow().get(&site).cloned();
         if let Some(value) = cached {
@@ -82,15 +84,11 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             .iter()
             .cloned()
             .map(|s| match s {
-                Some(s) => Value::String(s.into()),
+                Some(s) => Value::String(s),
                 None => Value::Undefined,
             })
             .collect::<Vec<_>>();
-        let raw_values = raw
-            .iter()
-            .cloned()
-            .map(|s| Value::String(s.into()))
-            .collect::<Vec<_>>();
+        let raw_values = raw.iter().cloned().map(Value::String).collect::<Vec<_>>();
         let cooked_array = ArrayRef::new(self.env.realm(), cooked_values);
         let raw_array = ArrayRef::new(self.env.realm(), raw_values);
         raw_array.freeze();
@@ -176,12 +174,22 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             let base = function_name_from_property_key(&key).unwrap_or_default();
             let name = match kind {
                 ComputedNameKind::Plain => base,
-                ComputedNameKind::Getter => format!("get {base}"),
-                ComputedNameKind::Setter => format!("set {base}"),
+                ComputedNameKind::Getter => {
+                    let mut out = JsStringBuilder::with_capacity(4 + base.len_units());
+                    out.push_str("get ");
+                    out.push_js_string(&base);
+                    out.finish()
+                }
+                ComputedNameKind::Setter => {
+                    let mut out = JsStringBuilder::with_capacity(4 + base.len_units());
+                    out.push_str("set ");
+                    out.push_js_string(&base);
+                    out.finish()
+                }
             };
             function.define_property(
                 "name".to_owned(),
-                Property::data(Value::String(name.into()), false, false, true),
+                Property::data(Value::String(name), false, false, true),
             );
         }
         self.write_reg(key_reg, key.into_value());
@@ -301,7 +309,7 @@ fn define_object_literal_property(
 ) -> Result<(), RuntimeError> {
     if descriptor.is_accessor()
         && let Some(existing) = match &key {
-            PropertyKey::String(key) => object.own_property(key),
+            PropertyKey::String(key) => object.own_property_js(key),
             PropertyKey::Symbol(symbol) => object.own_symbol_property(symbol),
         }
         && existing.is_accessor()

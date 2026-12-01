@@ -30,9 +30,10 @@ pub struct ResolvedModule {
 pub trait ModuleResolver {
     /// Resolves `specifier` as referenced from the module identified by
     /// `referrer` (the canonical key of the importing module). `specifier` is
-    /// a lossless, opaque WTF-16 key: use [`module_specifier_code_units`] when a
-    /// resolver must distinguish isolated surrogates, or
-    /// [`module_specifier_to_utf8_lossy`] only for display/file-system fallback.
+    /// an exact ECMAScript UTF-16 string: use [`module_specifier_code_units`]
+    /// or `specifier.units()` when a resolver must distinguish isolated
+    /// surrogates, or [`module_specifier_to_utf8_lossy`] only for
+    /// display/file-system fallback.
     ///
     /// # Errors
     ///
@@ -40,7 +41,7 @@ pub trait ModuleResolver {
     /// its source cannot be loaded.
     fn resolve(
         &mut self,
-        specifier: &str,
+        specifier: &crate::JsString,
         referrer: &str,
     ) -> Result<ResolvedModule, ModuleResolveError>;
 }
@@ -50,7 +51,7 @@ pub trait ModuleResolver {
 /// Used by unit tests and as a simple embedding default.
 #[derive(Clone, Debug, Default)]
 pub struct MapResolver {
-    sources: std::collections::HashMap<String, Vec<u8>>,
+    sources: std::collections::HashMap<crate::JsString, Vec<u8>>,
 }
 
 impl MapResolver {
@@ -64,7 +65,7 @@ impl MapResolver {
     #[must_use]
     pub fn with(mut self, key: &str, source: &str) -> Self {
         self.sources.insert(
-            crate::string::string_from_utf8_scalars(key),
+            crate::JsString::from_utf8_str(key),
             source.as_bytes().to_vec(),
         );
         self
@@ -74,10 +75,8 @@ impl MapResolver {
     /// isolated surrogate code units that cannot be represented by host UTF-8.
     #[must_use]
     pub fn with_utf16_key(mut self, key: &[u16], source: &str) -> Self {
-        self.sources.insert(
-            crate::string::string_from_code_units(key),
-            source.as_bytes().to_vec(),
-        );
+        self.sources
+            .insert(crate::JsString::from_units(key), source.as_bytes().to_vec());
         self
     }
 
@@ -85,7 +84,7 @@ impl MapResolver {
     #[must_use]
     pub fn with_bytes(mut self, key: &str, bytes: &[u8]) -> Self {
         self.sources
-            .insert(crate::string::string_from_utf8_scalars(key), bytes.to_vec());
+            .insert(crate::JsString::from_utf8_str(key), bytes.to_vec());
         self
     }
 
@@ -93,20 +92,34 @@ impl MapResolver {
     #[must_use]
     pub fn with_utf16_key_bytes(mut self, key: &[u16], bytes: &[u8]) -> Self {
         self.sources
-            .insert(crate::string::string_from_code_units(key), bytes.to_vec());
+            .insert(crate::JsString::from_units(key), bytes.to_vec());
         self
     }
+}
+
+fn canonical_map_module_key(specifier: &crate::JsString) -> String {
+    if let Ok(utf8) = specifier.to_utf8_strict()
+        && !utf8.starts_with("\0utf16:")
+    {
+        return utf8;
+    }
+    use std::fmt::Write as _;
+    let mut encoded = String::from("\0utf16:");
+    for unit in specifier.code_units_iter() {
+        let _ = write!(encoded, "{unit:04X}");
+    }
+    encoded
 }
 
 impl ModuleResolver for MapResolver {
     fn resolve(
         &mut self,
-        specifier: &str,
+        specifier: &crate::JsString,
         _referrer: &str,
     ) -> Result<ResolvedModule, ModuleResolveError> {
         match self.sources.get(specifier) {
             Some(bytes) => Ok(ResolvedModule {
-                key: specifier.to_owned(),
+                key: canonical_map_module_key(specifier),
                 source: String::from_utf8_lossy(bytes).into_owned(),
                 bytes: bytes.clone(),
             }),
@@ -120,16 +133,16 @@ impl ModuleResolver for MapResolver {
     }
 }
 
-/// Returns the exact ECMAScript UTF-16 code units of the opaque specifier key.
+/// Returns the exact ECMAScript UTF-16 code units of `specifier`.
 #[must_use]
-pub fn module_specifier_code_units(specifier: &str) -> Vec<u16> {
-    crate::string::string_code_units(specifier)
+pub fn module_specifier_code_units(specifier: &crate::JsString) -> Vec<u16> {
+    specifier.to_code_units()
 }
 
-/// Converts an opaque module specifier to host UTF-8 for display or a host API
+/// Converts a module specifier to host UTF-8 for display or a host API
 /// that cannot represent isolated surrogates. Do not use this as an identity
 /// key because isolated surrogates are replaced with U+FFFD.
 #[must_use]
-pub fn module_specifier_to_utf8_lossy(specifier: &str) -> String {
-    crate::string::string_to_utf8_lossy(specifier)
+pub fn module_specifier_to_utf8_lossy(specifier: &crate::JsString) -> String {
+    specifier.to_utf8_lossy()
 }

@@ -919,7 +919,7 @@ fn super_called_twice_is_reference_error() {
 fn extends_non_constructor_is_type_error() {
     let result = eval("try { new (class extends 5 {})(); 'no-throw'; } catch (e) { '' + e; }");
     assert!(
-        matches!(&result, Ok(Value::String(message)) if message.contains("TypeError")),
+        matches!(&result, Ok(Value::String(message)) if message.to_utf8_lossy().contains("TypeError")),
         "expected caught TypeError, got {result:?}"
     );
 }

@@ -95,7 +95,7 @@ pub(crate) fn native_object_from_entries(
 
         match key {
             PropertyKey::String(key) => {
-                result.define_property(key, Property::enumerable(value));
+                result.define_js_property(&key, Property::enumerable(value));
             }
             PropertyKey::Symbol(symbol) => {
                 result.define_symbol_property(symbol, Property::enumerable(value));

@@ -1,5 +1,5 @@
 use crate::{
-    PropertyKey, RuntimeError, Value, call_function, property_value, reflect, symbol,
+    JsString, PropertyKey, RuntimeError, Value, call_function, property_value, reflect, symbol,
     to_js_string_value_with_env,
 };
 
@@ -60,7 +60,7 @@ fn set_last_index(
 ) -> Result<(), RuntimeError> {
     if reflect::ordinary_set(
         receiver.clone(),
-        &PropertyKey::String("lastIndex".to_owned()),
+        &PropertyKey::String(JsString::from("lastIndex")),
         value,
         receiver,
         env,

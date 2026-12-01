@@ -66,7 +66,7 @@ impl NamedStore {
             return None;
         }
         let added = &keys[start..];
-        if added.iter().any(|key| key.as_str() == "globalThis") {
+        if added.iter().any(|key| key.eq_str("globalThis")) {
             return None;
         }
         Some(AppendBatchRecipe {

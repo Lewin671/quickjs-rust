@@ -45,17 +45,17 @@ impl Compiler {
     /// `span`, for `Function.prototype.toString`. Returns `None` when no source
     /// is available (synthesized bodies) or the span is out of range, falling
     /// back to the `[native code]` form.
-    pub(super) fn function_source_text(&self, span: qjs_ast::Span) -> Option<std::rc::Rc<str>> {
+    pub(super) fn function_source_text(&self, span: qjs_ast::Span) -> Option<crate::JsString> {
         self.source
             .get(span.start..span.end)
             .map(|source| self.canonical_function_source(source))
     }
 
-    pub(super) fn canonical_function_source(&self, source: &str) -> std::rc::Rc<str> {
+    pub(super) fn canonical_function_source(&self, source: &str) -> crate::JsString {
         if self.source_is_wtf16 {
-            std::rc::Rc::from(source)
+            crate::JsString::from_lexer_wtf16(source)
         } else {
-            std::rc::Rc::from(crate::string::string_from_utf8_scalars(source))
+            crate::JsString::from_utf8_str(source)
         }
     }
 

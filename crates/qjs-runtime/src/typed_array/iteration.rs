@@ -241,19 +241,23 @@ pub(crate) fn native_typed_array_prototype_join(
 ) -> Result<Value, RuntimeError> {
     let (object, length) = validate_typed_array(&this_value)?;
     let separator = match argument_values.first().cloned().unwrap_or(Value::Undefined) {
-        Value::Undefined => ",".to_owned(),
+        Value::Undefined => crate::JsString::from(","),
         value => to_js_string_with_env(value, env)?,
     };
-    let mut parts = Vec::with_capacity(length);
+    let mut builder = crate::value::JsStringBuilder::with_capacity(
+        length.saturating_mul(2 + separator.len_units()),
+    );
     for index in 0..length {
+        if index != 0 {
+            builder.push_js_string(&separator);
+        }
         let element = get_view_element(&object, index);
-        let part = match element {
-            Value::Undefined | Value::Null => String::new(),
-            value => to_js_string_with_env(value, env)?,
-        };
-        parts.push(part);
+        if !matches!(element, Value::Undefined | Value::Null) {
+            let part = to_js_string_with_env(element, env)?;
+            builder.push_js_string(&part);
+        }
     }
-    Ok(Value::String(parts.join(&separator).into()))
+    Ok(Value::String(builder.finish()))
 }
 
 pub(crate) fn native_typed_array_prototype_to_string(
@@ -272,25 +276,28 @@ pub(crate) fn native_typed_array_prototype_to_locale_string(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let (object, length) = validate_typed_array(&this_value)?;
-    let mut parts = Vec::with_capacity(length);
+    let mut builder = crate::value::JsStringBuilder::with_capacity(length.saturating_mul(3));
     for index in 0..length {
+        if index != 0 {
+            builder.push_ascii_byte(b',');
+        }
         let element = get_view_element(&object, index);
         let part = call_to_locale_string(element, env)?;
-        parts.push(part);
+        builder.push_js_string(&part);
     }
-    Ok(Value::String(parts.join(",").into()))
+    Ok(Value::String(builder.finish()))
 }
 
 fn call_to_locale_string(
     value: Value,
     env: &mut crate::context::Context<'_>,
-) -> Result<String, RuntimeError> {
+) -> Result<crate::JsString, RuntimeError> {
     // Per spec, Invoke the element's own `toLocaleString` (resolved through its
     // prototype, so a user-overridden Number.prototype.toLocaleString is
     // honored) and ToString the result. Elements that became out-of-bounds
     // during iteration read as `undefined` and contribute the empty string.
     if matches!(value, Value::Undefined | Value::Null) {
-        return Ok(String::new());
+        return Ok(crate::JsString::default());
     }
     let method = property_value(value.clone(), "toLocaleString", env)?;
     let localized = call_function(method, value, Vec::new(), env, false)?;

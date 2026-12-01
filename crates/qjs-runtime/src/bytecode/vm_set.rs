@@ -3,8 +3,8 @@
 //! setters found on the prototype chain.
 
 use crate::{
-    ObjectRef, Property, PropertyKey, RuntimeError, Value, array_prototype, call_function,
-    function_own_property_descriptor, function_prototype_chain_descriptor,
+    JsString, ObjectRef, Property, PropertyKey, RuntimeError, Value, array_prototype,
+    call_function, function_own_js_property_descriptor, function_prototype_chain_js_descriptor,
     object::define_array_length_value, value::OwnDataPropertyWrite,
 };
 
@@ -19,9 +19,18 @@ pub(crate) fn set_property(
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<bool, RuntimeError> {
+    set_js_property(object, JsString::from_utf8_string(key), value, env)
+}
+
+pub(crate) fn set_js_property(
+    object: Value,
+    key: JsString,
+    value: Value,
+    env: &mut crate::context::Context<'_>,
+) -> Result<bool, RuntimeError> {
     match object {
         Value::Object(object) => {
-            if object.is_array_prototype_exotic() && key == "length" {
+            if object.is_array_prototype_exotic() && key.eq_str("length") {
                 return crate::object::set_array_prototype_length(&object, value, env);
             }
             if crate::symbol::is_symbol_primitive(&object) {
@@ -30,14 +39,14 @@ pub(crate) fn set_property(
             // Integer-indexed writes on a typed array route through the
             // per-kind numeric conversion and the backing buffer
             // (IntegerIndexedElementSet) before the ordinary property path.
-            if crate::typed_array::is_typed_array_object(&object) {
-                if let crate::typed_array::IndexedWrite::Handled(written) =
-                    crate::typed_array::set_indexed_element(&object, &key, value.clone(), env)?
-                {
-                    return Ok(written);
-                }
+            if crate::typed_array::is_typed_array_object(&object)
+                && let Some(ascii) = key.as_ascii()
+                && let crate::typed_array::IndexedWrite::Handled(written) =
+                    crate::typed_array::set_indexed_element(&object, ascii, value.clone(), env)?
+            {
+                return Ok(written);
             }
-            match object.write_existing_own_data_property(&key, &value) {
+            match object.write_existing_own_data_property_js(&key, &value) {
                 OwnDataPropertyWrite::Written => return Ok(true),
                 OwnDataPropertyWrite::ReadOnly => return Ok(false),
                 OwnDataPropertyWrite::NeedsSlowPath => {}
@@ -55,7 +64,10 @@ pub(crate) fn set_property(
                 Some(prototype) => prototype,
                 None => crate::function_intrinsic_prototype_slot(env),
             };
-            if crate::typed_array::canonical_numeric_index(&key).is_some()
+            if key
+                .as_ascii()
+                .and_then(crate::typed_array::canonical_numeric_index)
+                .is_some()
                 && prototype_chain_has_typed_array(prototype.clone())
             {
                 return crate::reflect::ordinary_set(
@@ -79,13 +91,13 @@ pub(crate) fn set_property(
             match apply_set_step(inherited, receiver, value.clone(), env)? {
                 SetStep::Done(ok) => Ok(ok),
                 SetStep::WriteData => {
-                    function.set_property(key, value);
+                    function.set_js_property(&key, value);
                     Ok(true)
                 }
             }
         }
         Value::Array(elements) => {
-            if key == "length" {
+            if key.eq_str("length") {
                 // Assignment uses OrdinarySetWithOwnDescriptor semantics: an
                 // own non-writable length rejects before coercing the value,
                 // even when the requested numeric length would be unchanged.
@@ -95,7 +107,7 @@ pub(crate) fn set_property(
                 define_array_length_value(&elements, value, env)
             } else {
                 let receiver = Value::Array(elements.clone());
-                let property = match crate::array_own_property_descriptor(&elements, &key) {
+                let property = match crate::array_own_js_property_descriptor(&elements, &key) {
                     Some(property) => Some(property),
                     None => {
                         let prototype_slot = elements
@@ -105,7 +117,10 @@ pub(crate) fn set_property(
                         // numeric indices via its exotic [[Set]]; routing through
                         // recursive OrdinarySet stops an invalid index before the
                         // array's own [[DefineOwnProperty]] creates an element.
-                        if crate::typed_array::canonical_numeric_index(&key).is_some()
+                        if key
+                            .as_ascii()
+                            .and_then(crate::typed_array::canonical_numeric_index)
+                            .is_some()
                             && prototype_chain_has_typed_array(prototype_slot.clone())
                         {
                             return crate::reflect::ordinary_set(
@@ -198,15 +213,17 @@ pub(crate) fn set_property(
                         // Creating a brand-new own property requires an
                         // extensible array; an existing own writable element is
                         // overwritten as usual.
-                        if !crate::array_has_own_property(&elements, &key)
+                        if !crate::array_has_own_js_property(&elements, &key)
                             && !elements.is_extensible()
                         {
                             return Ok(false);
                         }
-                        if let Some(index) = crate::array_index_property_key(&key) {
+                        if let Some(index) =
+                            key.as_ascii().and_then(crate::array_index_property_key)
+                        {
                             elements.set(index, value);
                         } else {
-                            elements.set_property(key, value);
+                            elements.set_js_property(&key, value);
                         }
                         Ok(true)
                     }
@@ -252,7 +269,7 @@ pub(crate) fn set_property(
 fn set_primitive_property(
     constructor_name: &str,
     receiver: Value,
-    key: String,
+    key: JsString,
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<bool, RuntimeError> {
@@ -283,14 +300,14 @@ fn primitive_constructor_prototype(
     crate::constructor_named_prototype(env, constructor_name)
 }
 
-pub(super) fn set_property_key(
+pub(crate) fn set_property_key(
     object: Value,
     key: PropertyKey,
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<bool, RuntimeError> {
     match key {
-        PropertyKey::String(key) => set_property(object, key, value, env),
+        PropertyKey::String(key) => set_js_property(object, key, value, env),
         PropertyKey::Symbol(symbol) => set_symbol_property(object, symbol, value, env),
     }
 }
@@ -455,7 +472,7 @@ fn apply_set_step(
 fn ordinary_set_object(
     object: &ObjectRef,
     receiver: Value,
-    key: String,
+    key: JsString,
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<bool, RuntimeError> {
@@ -463,7 +480,10 @@ fn ordinary_set_object(
     // that array's exotic [[Set]] (an invalid index returns true without writing
     // or consulting the prototype); the flat descriptor walk below would instead
     // find an accessor further up the chain. Defer to the recursive OrdinarySet.
-    if crate::typed_array::canonical_numeric_index(&key).is_some()
+    if key
+        .as_ascii()
+        .and_then(crate::typed_array::canonical_numeric_index)
+        .is_some()
         && prototype_chain_has_typed_array(object.prototype_slot())
     {
         return crate::reflect::ordinary_set(
@@ -496,14 +516,14 @@ fn ordinary_set_object(
             // Creating an own property (the key is only inherited or absent)
             // requires an extensible receiver. An own writable data property is
             // overwritten in place regardless of extensibility.
-            if object.own_property(&key).is_none() && !object.is_extensible() {
+            if object.own_property_js(&key).is_none() && !object.is_extensible() {
                 return Ok(false);
             }
             if object.is_array_prototype_exotic() {
                 return crate::object::define_array_prototype_property(
                     object,
                     &key,
-                    if object.has_own_property(&key) {
+                    if object.has_own_property_js(&key) {
                         crate::object::PropertyDescriptor::data_value(value)
                     } else {
                         crate::object::PropertyDescriptor::data(value, true, true, true)
@@ -511,11 +531,11 @@ fn ordinary_set_object(
                     env,
                 );
             }
-            object.set(key.clone(), value);
+            object.set_js_string(&key, value);
             // A native [[Set]] on the global object (`Reflect.set`,
             // `Object.assign`) must be seen by the realm binding that the
             // name resolves through.
-            env.sync_realm_global_object_property(object, &key);
+            env.sync_realm_global_object_js_property(object, &key);
             Ok(true)
         }
     }
@@ -539,17 +559,17 @@ fn property_for_set(
     };
     match object {
         Value::Object(object) if crate::symbol::is_symbol_primitive(object) => {
-            crate::inherited_primitive_prototype_descriptor(env, "Symbol", key)
+            crate::inherited_primitive_prototype_js_descriptor(env, "Symbol", key)
         }
-        Value::Object(object) => object.property(key),
+        Value::Object(object) => object.property_js(key),
         Value::Function(function) => function_property_for_set(function, env, key),
-        Value::Array(elements) => elements.property(key).or_else(|| {
+        Value::Array(elements) => elements.property_js(key).or_else(|| {
             elements
                 .effective_prototype_slot(env)
-                .and_then(|prototype| prototype.property(key))
+                .and_then(|prototype| prototype.property_js(key))
         }),
-        Value::Map(map) => map.object().property(key),
-        Value::Set(set) => set.object().property(key),
+        Value::Map(map) => map.object().property_js(key),
+        Value::Set(set) => set.object().property_js(key),
         _ => None,
     }
 }
@@ -557,10 +577,10 @@ fn property_for_set(
 fn function_property_for_set(
     function: &crate::Function,
     env: &crate::context::Context<'_>,
-    key: &str,
+    key: &JsString,
 ) -> Option<Property> {
-    function_own_property_descriptor(function, key)
-        .or_else(|| function_prototype_chain_descriptor(function, env, key))
+    function_own_js_property_descriptor(function, key)
+        .or_else(|| function_prototype_chain_js_descriptor(function, env, key))
 }
 
 fn symbol_property_for_set(

@@ -338,6 +338,8 @@ fn immediately_overwrites_temp(op: &Op) -> bool {
 struct SideTables {
     string_pool: HashMap<String, u32>,
     strings: Vec<String>,
+    append_string_pool: HashMap<crate::JsString, u32>,
+    append_strings: Vec<crate::JsString>,
     append_globals: Vec<AppendGlobalSite>,
     with_sites: Vec<WithIdentSite>,
     named_get_sites: Vec<NamedGetSite>,
@@ -361,6 +363,16 @@ impl SideTables {
         let idx = u32::try_from(self.strings.len()).expect("string table overflow");
         self.string_pool.insert(text.clone(), idx);
         self.strings.push(text);
+        idx
+    }
+
+    fn intern_append_string(&mut self, text: crate::JsString) -> u32 {
+        if let Some(&idx) = self.append_string_pool.get(&text) {
+            return idx;
+        }
+        let idx = u32::try_from(self.append_strings.len()).expect("append string table overflow");
+        self.append_string_pool.insert(text.clone(), idx);
+        self.append_strings.push(text);
         idx
     }
 
@@ -607,6 +619,7 @@ pub(super) fn verify_and_lower(
         num_locals: num_locals_u16,
         num_registers,
         strings: tables.strings.into_boxed_slice(),
+        append_strings: tables.append_strings.into_boxed_slice(),
         append_globals: tables.append_globals.into_boxed_slice(),
         with_sites: tables.with_sites.into_boxed_slice(),
         named_get_sites: tables.named_get_sites.into_boxed_slice(),
@@ -655,7 +668,7 @@ fn lower_single_op(
             value,
             discard,
         } => {
-            let str_idx = tables.intern_string(value);
+            let str_idx = tables.intern_append_string(value);
             RegInst::full(
                 RegOp::AppendStringLiteralLocal,
                 u8::from(discard),

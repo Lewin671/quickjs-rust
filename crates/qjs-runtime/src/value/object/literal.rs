@@ -11,7 +11,7 @@ use std::{cell::RefCell, rc::Rc};
 
 #[derive(Debug)]
 pub(crate) struct ObjectLiteralShape {
-    pub(super) keys: Rc<[Rc<str>]>,
+    pub(super) keys: Rc<[crate::JsString]>,
     pub(super) input_slots: Rc<[usize]>,
     pub(super) index_property_count: usize,
     links: RefCell<Vec<LiteralLink>>,
@@ -26,13 +26,12 @@ impl std::fmt::Debug for LiteralLink {
     }
 }
 impl ObjectLiteralShape {
-    pub(crate) fn new(input_keys: Vec<Rc<str>>) -> Rc<Self> {
+    #[allow(clippy::mutable_key_type)]
+    pub(crate) fn new(input_keys: Vec<crate::JsString>) -> Rc<Self> {
         let mut keys = Vec::new();
         let mut slots = NameMap::default();
         let mut input_slots = Vec::with_capacity(input_keys.len());
         for key in input_keys {
-            let key: Rc<str> =
-                Rc::from(crate::property::atom::canonical_property_text(&key).as_ref());
             let slot = *slots.entry(key.clone()).or_insert_with(|| {
                 let slot = keys.len();
                 keys.push(key);
@@ -42,7 +41,7 @@ impl ObjectLiteralShape {
         }
         let index_property_count = keys
             .iter()
-            .filter(|key| super::is_array_index_key(key))
+            .filter(|key| super::is_js_array_index_key(key))
             .count();
         Rc::new(Self {
             keys: keys.into(),
@@ -61,7 +60,7 @@ impl ObjectLiteralShape {
         let slot = self
             .keys
             .iter()
-            .position(|candidate| candidate.as_ref() == key)?;
+            .position(|candidate| candidate.eq_str(key))?;
         self.input_slots
             .iter()
             .rposition(|input_slot| *input_slot == slot)
@@ -81,7 +80,10 @@ impl ObjectLiteralShape {
         let mut store = NamedStore::empty_with_prototype(domain, prototype.cloned(), 0);
         for key in self.keys.iter() {
             store
-                .define(&domain.intern(key), Property::enumerable(Value::Undefined))
+                .define(
+                    &domain.intern_js_string(key),
+                    Property::enumerable(Value::Undefined),
+                )
                 .expect("own domain");
         }
         let layout = store.layout().clone();

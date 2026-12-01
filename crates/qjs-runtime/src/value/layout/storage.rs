@@ -79,7 +79,12 @@ impl LayoutData {
             + self.key_bytes
     }
     fn key_bytes(key: &KeyLease) -> usize {
-        key.string_text().map_or(0, str::len) + 64
+        let string_bytes = match key.string().map(crate::JsString::units) {
+            Some(crate::StringUnits::Latin1(bytes)) => bytes.len(),
+            Some(crate::StringUnits::Wide(units)) => units.len() * 2,
+            None => 0,
+        };
+        string_bytes + 64
     }
     pub(super) fn probe(&self, key: KeyId, counted: bool) -> IdProbe {
         if counted {

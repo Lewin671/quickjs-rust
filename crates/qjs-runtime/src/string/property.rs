@@ -1,25 +1,27 @@
 use crate::{JsString, Property, Value};
 
-use super::{
-    indexing::canonical_string_index, js_string_code_unit_at, js_string_code_unit_len,
-    js_string_from_code_unit,
-};
+use super::indexing::canonical_string_index;
 
 pub(crate) fn string_property(value: &JsString, key: &str) -> Option<Value> {
     let index = canonical_string_index(key)?;
-    js_string_code_unit_at(value, index)
-        .map(|code_unit| Value::String(js_string_from_code_unit(code_unit)))
+    value
+        .unit_at(index)
+        .map(|code_unit| Value::String(JsString::from_code_unit(code_unit)))
 }
 
 pub(crate) fn string_has_own_property(value: &JsString, key: &str) -> bool {
-    key == "length"
-        || canonical_string_index(key).is_some_and(|index| index < js_string_code_unit_len(value))
+    key == "length" || canonical_string_index(key).is_some_and(|index| index < value.len_units())
+}
+
+pub(crate) fn string_has_own_js_property(value: &JsString, key: &JsString) -> bool {
+    key.as_ascii()
+        .is_some_and(|ascii| string_has_own_property(value, ascii))
 }
 
 pub(crate) fn string_own_property_descriptor(value: &JsString, key: &str) -> Option<Property> {
     if key == "length" {
         return Some(Property::data(
-            Value::Number(js_string_code_unit_len(value) as f64),
+            Value::Number(value.len_units() as f64),
             false,
             false,
             false,
@@ -28,14 +30,22 @@ pub(crate) fn string_own_property_descriptor(value: &JsString, key: &str) -> Opt
     string_property(value, key).map(|value| Property::data(value, true, false, false))
 }
 
-pub(crate) fn string_own_property_keys(value: &JsString) -> Vec<String> {
-    (0..js_string_code_unit_len(value))
-        .map(|index| index.to_string())
+pub(crate) fn string_own_js_property_descriptor(
+    value: &JsString,
+    key: &JsString,
+) -> Option<Property> {
+    key.as_ascii()
+        .and_then(|ascii| string_own_property_descriptor(value, ascii))
+}
+
+pub(crate) fn string_own_property_keys(value: &JsString) -> Vec<JsString> {
+    (0..value.len_units())
+        .map(|index| JsString::from(index.to_string()))
         .collect()
 }
 
-pub(crate) fn string_own_property_names(value: &JsString) -> Vec<String> {
+pub(crate) fn string_own_property_names(value: &JsString) -> Vec<JsString> {
     let mut names = string_own_property_keys(value);
-    names.push("length".to_owned());
+    names.push(JsString::from("length"));
     names
 }

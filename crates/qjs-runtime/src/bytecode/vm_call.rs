@@ -836,18 +836,18 @@ pub(super) fn try_fast_global_native_call(
                 }
                 _ => unreachable!("URI native matched above"),
             };
-            result.map(|s| Value::String(s.into()))
+            result.map(Value::String)
         }
         NativeFunction::StringFromCharCode => {
             if let [Value::Number(number)] = arguments {
                 let code_unit = crate::to_uint32_number(*number) as u16;
                 crate::diagnostics::count!(native_calls);
-                return Some(Ok(Value::String(crate::string::js_string_from_code_unit(
+                return Some(Ok(Value::String(crate::JsString::from_code_unit(
                     code_unit,
                 ))));
             }
             let result = fast_string_from_char_code_primitives(arguments)?;
-            result.map(|s| Value::String(s.into()))
+            result.map(Value::String)
         }
         NativeFunction::ParseInt => {
             let source = match arguments.first().cloned().unwrap_or(Value::Undefined) {
@@ -860,8 +860,9 @@ pub(super) fn try_fast_global_native_call(
                 Value::Number(number) => to_int32_number(number),
                 _ => return None,
             };
+            let prefix = source.units().trim_start_ecmascript().ascii_prefix_cow();
             Ok(Value::Number(crate::number::parse_int_string(
-                &source, radix,
+                &prefix, radix,
             )))
         }
         NativeFunction::ParseFloat => {
@@ -870,7 +871,8 @@ pub(super) fn try_fast_global_native_call(
                 Value::Undefined => "undefined".to_owned().into(),
                 _ => return None,
             };
-            Ok(Value::Number(crate::number::parse_float_string(&source)))
+            let prefix = source.units().trim_start_ecmascript().ascii_prefix_cow();
+            Ok(Value::Number(crate::number::parse_float_string(&prefix)))
         }
         NativeFunction::MathAbs
         | NativeFunction::MathAcos
@@ -999,10 +1001,10 @@ pub(super) fn try_fast_global_native_call(
             let code_unit = if position < 0.0 || position >= usize::MAX as f64 {
                 None
             } else {
-                crate::string::js_string_code_unit_at(text, position as usize)
+                text.unit_at(position as usize)
             };
             Ok(Value::String(match code_unit {
-                Some(code_unit) => crate::string::js_string_from_code_unit(code_unit),
+                Some(code_unit) => crate::JsString::from_code_unit(code_unit),
                 None => crate::JsString::default(),
             }))
         }
@@ -1100,7 +1102,7 @@ fn fast_primitive_string_char_code_at(this_value: &Value, arguments: &[Value]) -
     let code_unit = if position < 0.0 || !position.is_finite() {
         None
     } else {
-        crate::string::js_string_code_unit_at(value, position as usize)
+        value.unit_at(position as usize)
     };
     Some(Value::Number(code_unit.map_or(f64::NAN, f64::from)))
 }
@@ -1136,8 +1138,8 @@ fn fast_string_sequence_native(
     Some(result)
 }
 
-fn fast_string_from_char_code_numbers(arguments: &[Value]) -> String {
-    let mut result = String::with_capacity(arguments.len());
+fn fast_string_from_char_code_numbers(arguments: &[Value]) -> crate::JsString {
+    let mut result = crate::value::JsStringBuilder::with_capacity(arguments.len());
     for value in arguments {
         let code_unit = match value {
             Value::Number(number) if number.is_finite() && *number != 0.0 => {
@@ -1146,14 +1148,14 @@ fn fast_string_from_char_code_numbers(arguments: &[Value]) -> String {
             Value::Number(_) => 0,
             _ => unreachable!("fast path only accepts numeric arguments"),
         };
-        crate::string::push_code_unit(&mut result, code_unit);
+        result.push_unit(code_unit);
     }
-    result
+    result.finish()
 }
 
 fn fast_string_from_char_code_primitives(
     arguments: &[Value],
-) -> Option<Result<String, RuntimeError>> {
+) -> Option<Result<crate::JsString, RuntimeError>> {
     if arguments
         .iter()
         .all(|value| matches!(value, Value::Number(_)))
@@ -1161,11 +1163,11 @@ fn fast_string_from_char_code_primitives(
         return Some(Ok(fast_string_from_char_code_numbers(arguments)));
     }
 
-    let mut result = String::with_capacity(arguments.len());
+    let mut result = crate::value::JsStringBuilder::with_capacity(arguments.len());
     for value in arguments {
         let number = match value {
             Value::Number(number) => *number,
-            Value::String(source) => match crate::conversion::string_to_number(source) {
+            Value::String(source) => match crate::conversion::js_string_to_number(source) {
                 Ok(number) => number,
                 Err(error) => return Some(Err(error)),
             },
@@ -1190,9 +1192,9 @@ fn fast_string_from_char_code_primitives(
         } else {
             0
         };
-        crate::string::push_code_unit(&mut result, code_unit);
+        result.push_unit(code_unit);
     }
-    Some(Ok(result))
+    Some(Ok(result.finish()))
 }
 
 #[cfg(test)]

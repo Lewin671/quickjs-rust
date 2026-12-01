@@ -1,46 +1,40 @@
 use std::collections::HashMap;
 
-use crate::string::{string_from_code_unit, surrogate_escape_code_unit};
 use qjs_unicode::{self as unicode, PropertySet};
 
-pub(super) fn is_trailing_surrogate_position(text: &[char], index: usize) -> bool {
-    if index == 0 || index >= text.len() {
-        return false;
-    }
-    matches!(
-        (
-            surrogate_escape_code_unit(text[index - 1]),
-            surrogate_escape_code_unit(text[index])
-        ),
-        (Some(0xD800..=0xDBFF), Some(0xDC00..=0xDFFF))
-    )
+#[inline]
+pub(super) const fn u(ch: char) -> u32 {
+    ch as u32
+}
+
+#[inline]
+pub(super) fn to_digit(cp: u32, radix: u32) -> Option<u32> {
+    char::from_u32(cp)?.to_digit(radix)
+}
+
+#[inline]
+pub(super) fn is_ascii_digit(cp: u32) -> bool {
+    (u('0')..=u('9')).contains(&cp)
+}
+
+#[inline]
+pub(super) fn is_ascii_alphabetic(cp: u32) -> bool {
+    (u('a')..=u('z')).contains(&cp) || (u('A')..=u('Z')).contains(&cp)
 }
 
 /// Resolved `\p{...}` / `\P{...}` escapes for one pattern, keyed by the absolute
-/// position of the leading backslash in the pattern's `char` slice.
-///
-/// Property resolution allocates a body `String` and walks the generated alias
-/// and range tables, which is far too slow to repeat for every character of a
-/// property-escape match (those Test262 cases scan ~1M code points). The cache
-/// resolves each escape exactly once when matching begins, so the hot loop only
-/// performs an O(1) map lookup plus a binary search over the static range slice.
+/// position of the leading backslash in the pattern's `u32` slice.
 pub(super) struct PropertyCache {
     escapes: HashMap<usize, ParsedPropertyEscape>,
 }
 
 impl PropertyCache {
-    /// Resolve every property escape in `pattern` up front.
-    ///
-    /// Tracks character-class nesting so a `\p`/`\P` is treated the same way the
-    /// matcher does inside `[...]` and outside it; all other `\p`/`\P`-shaped
-    /// runs that fail to resolve are simply absent from the cache (validation has
-    /// already rejected genuinely malformed patterns).
-    pub(super) fn build(pattern: &[char]) -> Self {
+    pub(super) fn build(pattern: &[u32]) -> Self {
         let mut escapes = HashMap::new();
         let mut index = 0;
         while index < pattern.len() {
-            if pattern[index] == '\\' {
-                if matches!(pattern.get(index + 1), Some('p' | 'P'))
+            if pattern[index] == u('\\') {
+                if matches!(pattern.get(index + 1).copied(), Some(0x0070 | 0x0050))
                     && let Some(escape) = property_escape(pattern, index)
                 {
                     let next = escape.next_pc;
@@ -48,8 +42,6 @@ impl PropertyCache {
                     index = next;
                     continue;
                 }
-                // Skip the escaped character so an escaped brace or `p` inside a
-                // literal does not desynchronize the scan.
                 index += 2;
                 continue;
             }
@@ -58,17 +50,11 @@ impl PropertyCache {
         PropertyCache { escapes }
     }
 
-    /// Look up the escape whose backslash sits at absolute position `pc`.
     pub(super) fn get(&self, pc: usize) -> Option<ParsedPropertyEscape> {
         self.escapes.get(&pc).copied()
     }
 }
 
-/// A parsed `\p{...}` / `\P{...}` Unicode property escape.
-///
-/// `Copy` so a resolved escape can be cached once per match (keyed by pattern
-/// position) and looked up in the hot per-character loop without re-parsing the
-/// body or re-resolving the property table.
 #[derive(Clone, Copy)]
 pub(super) struct ParsedPropertyEscape {
     pub(super) set: PropertySet,
@@ -76,31 +62,29 @@ pub(super) struct ParsedPropertyEscape {
     pub(super) next_pc: usize,
 }
 
-/// Parse and resolve a property escape at `pc` (pointing at the backslash).
-///
-/// Returns `None` when the escape is not a `\p{...}`/`\P{...}` form; assumes the
-/// pattern has already passed validation so a well-formed body resolves.
-///
-/// This allocates a `String` for the body and resolves the property table, so
-/// callers in the per-character matching loop must go through a
-/// [`PropertyCache`] rather than calling this directly each character.
-pub(super) fn property_escape(pattern: &[char], pc: usize) -> Option<ParsedPropertyEscape> {
-    let negated = match pattern.get(pc + 1)? {
-        'p' => false,
-        'P' => true,
+pub(super) fn property_escape(pattern: &[u32], pc: usize) -> Option<ParsedPropertyEscape> {
+    let negated = match pattern.get(pc + 1).copied()? {
+        0x0070 => false,
+        0x0050 => true,
         _ => return None,
     };
-    if pattern.get(pc + 2) != Some(&'{') {
+    if pattern.get(pc + 2) != Some(&u('{')) {
         return None;
     }
     let mut index = pc + 3;
-    while pattern.get(index).is_some_and(|value| *value != '}') {
+    while pattern.get(index).is_some_and(|&value| value != u('}')) {
         index += 1;
     }
-    if pattern.get(index) != Some(&'}') {
+    if pattern.get(index) != Some(&u('}')) {
         return None;
     }
-    let body: String = pattern[pc + 3..index].iter().collect();
+    let mut body = String::with_capacity(index - (pc + 3));
+    for &cp in &pattern[pc + 3..index] {
+        if cp >= 0x80 {
+            return None;
+        }
+        body.push(cp as u8 as char);
+    }
     let set = unicode::resolve_property(&body)?;
     Some(ParsedPropertyEscape {
         set,
@@ -110,61 +94,55 @@ pub(super) fn property_escape(pattern: &[char], pc: usize) -> Option<ParsedPrope
 }
 
 pub(super) struct ParsedEscape {
-    pub(super) value: char,
+    pub(super) value: u32,
     pub(super) next_pc: usize,
 }
 
-pub(super) fn regexp_control_escape(escaped: char) -> char {
+pub(super) fn regexp_control_escape(escaped: u32) -> u32 {
     match escaped {
-        'f' => '\u{000c}',
-        'n' => '\n',
-        'r' => '\r',
-        't' => '\t',
-        'v' => '\u{000b}',
+        0x0066 => 0x000C,
+        0x006E => u('\n'),
+        0x0072 => u('\r'),
+        0x0074 => u('\t'),
+        0x0076 => 0x000B,
         _ => escaped,
     }
 }
 
-pub(super) fn control_letter_escape(pattern: &[char], pc: usize) -> Option<ParsedEscape> {
-    if pattern.get(pc + 1) != Some(&'c') {
+pub(super) fn control_letter_escape(pattern: &[u32], pc: usize) -> Option<ParsedEscape> {
+    if pattern.get(pc + 1) != Some(&u('c')) {
         return None;
     }
     let escaped = *pattern.get(pc + 2)?;
-    if !escaped.is_ascii_alphabetic() {
+    if !is_ascii_alphabetic(escaped) {
         return None;
     }
-    char::from_u32(u32::from(escaped) % 32).map(|value| ParsedEscape {
-        value,
+    Some(ParsedEscape {
+        value: escaped % 32,
         next_pc: pc + 3,
     })
 }
 
-/// Parse a `\xHH` hex escape at `pc` (pointing at the backslash).
-///
-/// Requires exactly two hexadecimal digits after `\x`; otherwise the escape is
-/// not a hex escape (in non-unicode mode the matcher then treats `\x` as the
-/// literal `x`, matching Annex B `IdentityEscape` semantics).
-pub(super) fn hex_escape(pattern: &[char], pc: usize) -> Option<ParsedEscape> {
-    if pattern.get(pc + 1) != Some(&'x') {
+pub(super) fn hex_escape(pattern: &[u32], pc: usize) -> Option<ParsedEscape> {
+    if pattern.get(pc + 1) != Some(&u('x')) {
         return None;
     }
-    let high = pattern.get(pc + 2)?.to_digit(16)?;
-    let low = pattern.get(pc + 3)?.to_digit(16)?;
-    let value = (high * 16 + low) as u16;
+    let high = to_digit(*pattern.get(pc + 2)?, 16)?;
+    let low = to_digit(*pattern.get(pc + 3)?, 16)?;
     Some(ParsedEscape {
-        value: char_from_code_unit(value),
+        value: high * 16 + low,
         next_pc: pc + 4,
     })
 }
 
-pub(super) fn legacy_octal_escape(pattern: &[char], pc: usize) -> Option<ParsedEscape> {
+pub(super) fn legacy_octal_escape(pattern: &[u32], pc: usize) -> Option<ParsedEscape> {
     let mut next_pc = pc + 1;
-    let first = pattern.get(next_pc)?.to_digit(8)?;
+    let first = to_digit(*pattern.get(next_pc)?, 8)?;
     let max_digits = if first <= 3 { 3 } else { 2 };
-    let mut value = 0;
+    let mut value = 0u32;
     let mut digit_count = 0;
     while digit_count < max_digits {
-        let Some(digit) = pattern.get(next_pc).and_then(|value| value.to_digit(8)) else {
+        let Some(digit) = pattern.get(next_pc).and_then(|&cp| to_digit(cp, 8)) else {
             break;
         };
         value = value * 8 + digit;
@@ -172,108 +150,120 @@ pub(super) fn legacy_octal_escape(pattern: &[char], pc: usize) -> Option<ParsedE
         next_pc += 1;
     }
 
-    char::from_u32(value).map(|value| ParsedEscape { value, next_pc })
+    Some(ParsedEscape { value, next_pc })
 }
 
-pub(super) fn chars_equal(left: char, right: char, ignore_case: bool, unicode: bool) -> bool {
-    if !ignore_case {
-        return left == right;
+#[inline]
+fn ascii_lowercase(value: u32) -> u32 {
+    if (u('A')..=u('Z')).contains(&value) {
+        value + 32
+    } else {
+        value
     }
-    if left.eq_ignore_ascii_case(&right) {
+}
+
+pub(super) fn chars_equal(left: u32, right: u32, ignore_case: bool, unicode: bool) -> bool {
+    if left == right {
+        return true;
+    }
+    if !ignore_case {
+        return false;
+    }
+    if ascii_lowercase(left) == ascii_lowercase(right) {
         return true;
     }
     unicode && unicode_canonicalize(left) == unicode_canonicalize(right)
 }
 
-fn unicode_canonicalize(value: char) -> char {
+fn unicode_canonicalize(value: u32) -> u32 {
     match value {
-        '\u{1fd3}' => '\u{0390}',
-        '\u{1fe3}' => '\u{03b0}',
-        '\u{212a}' => 'k',
-        '\u{fb05}' => '\u{fb06}',
-        _ => value.to_ascii_lowercase(),
+        0x1FD3 => 0x0390,
+        0x1FE3 => 0x03B0,
+        0x212A => u('k'),
+        0xFB05 => 0xFB06,
+        _ => ascii_lowercase(value),
     }
 }
 
-pub(super) fn class_range_contains(start: char, end: char, value: char, ignore_case: bool) -> bool {
+pub(super) fn class_range_contains(start: u32, end: u32, value: u32, ignore_case: bool) -> bool {
     if start <= value && value <= end {
         return true;
     }
     ignore_case && {
-        let value = value.to_ascii_lowercase();
-        start.to_ascii_lowercase() <= value && value <= end.to_ascii_lowercase()
+        let value = ascii_lowercase(value);
+        ascii_lowercase(start) <= value && value <= ascii_lowercase(end)
     }
 }
 
-pub(super) fn regexp_word_char(value: char) -> bool {
-    value.is_ascii_alphanumeric() || value == '_'
+pub(super) fn regexp_word_char(value: u32) -> bool {
+    is_ascii_alphabetic(value) || is_ascii_digit(value) || value == u('_')
 }
 
-pub(super) fn regexp_whitespace(value: char) -> bool {
+pub(super) fn regexp_whitespace(value: u32) -> bool {
     matches!(
-        value as u32,
+        value,
         0x0009 | 0x000a | 0x000b | 0x000c | 0x000d | 0x0020 | 0x00a0 | 0x1680 | 0x2000
             ..=0x200a | 0x2028 | 0x2029 | 0x202f | 0x205f | 0x3000 | 0xfeff
     )
 }
 
-pub(super) fn unicode_escape(pattern: &[char], pc: usize, unicode: bool) -> Option<ParsedEscape> {
-    if pattern.get(pc + 1) != Some(&'u') {
+pub(super) fn unicode_escape(pattern: &[u32], pc: usize, unicode: bool) -> Option<ParsedEscape> {
+    if pattern.get(pc + 1) != Some(&u('u')) {
         return None;
     }
-    if unicode && pattern.get(pc + 2) == Some(&'{') {
+    if unicode && pattern.get(pc + 2) == Some(&u('{')) {
         return braced_unicode_escape(pattern, pc);
     }
 
     let first = fixed_unicode_code_unit(pattern, pc + 2)?;
-    if unicode && (0xD800..=0xDBFF).contains(&first) && pattern.get(pc + 6) == Some(&'\\') {
-        if let Some(second) = fixed_unicode_code_unit(pattern, pc + 8) {
-            if (0xDC00..=0xDFFF).contains(&second) {
-                let code_point =
-                    (u32::from(first) - 0xD800) * 1024 + (u32::from(second) - 0xDC00) + 0x10000;
-                return char::from_u32(code_point).map(|value| ParsedEscape {
-                    value,
-                    next_pc: pc + 12,
-                });
-            }
-        }
+    if unicode
+        && (0xD800..=0xDBFF).contains(&first)
+        && pattern.get(pc + 6) == Some(&u('\\'))
+        && pattern.get(pc + 7) == Some(&u('u'))
+        && let Some(second) = fixed_unicode_code_unit(pattern, pc + 8)
+        && (0xDC00..=0xDFFF).contains(&second)
+    {
+        let code_point =
+            ((u32::from(first) - 0xD800) << 10) + (u32::from(second) - 0xDC00) + 0x10000;
+        return Some(ParsedEscape {
+            value: code_point,
+            next_pc: pc + 12,
+        });
     }
 
     Some(ParsedEscape {
-        value: char_from_code_unit(first),
+        value: u32::from(first),
         next_pc: pc + 6,
     })
 }
 
-fn braced_unicode_escape(pattern: &[char], pc: usize) -> Option<ParsedEscape> {
+fn braced_unicode_escape(pattern: &[u32], pc: usize) -> Option<ParsedEscape> {
     let mut value = 0u32;
     let mut index = pc + 3;
     let mut has_digit = false;
-    while pattern.get(index).is_some_and(|char| *char != '}') {
-        value = value.checked_mul(16)? + pattern.get(index)?.to_digit(16)?;
+    while pattern.get(index).is_some_and(|&cp| cp != u('}')) {
+        value = value
+            .checked_mul(16)?
+            .checked_add(to_digit(*pattern.get(index)?, 16)?)?;
+        if value > 0x10_FFFF {
+            return None;
+        }
         has_digit = true;
         index += 1;
     }
-    if !has_digit || pattern.get(index) != Some(&'}') {
+    if !has_digit || pattern.get(index) != Some(&u('}')) {
         return None;
     }
-    char::from_u32(value).map(|value| ParsedEscape {
+    Some(ParsedEscape {
         value,
         next_pc: index + 1,
     })
 }
 
-fn fixed_unicode_code_unit(pattern: &[char], start: usize) -> Option<u16> {
+fn fixed_unicode_code_unit(pattern: &[u32], start: usize) -> Option<u16> {
     let mut value = 0u32;
     for index in start..start + 4 {
-        value = value * 16 + pattern.get(index)?.to_digit(16)?;
+        value = value * 16 + to_digit(*pattern.get(index)?, 16)?;
     }
     u16::try_from(value).ok()
-}
-
-fn char_from_code_unit(code_unit: u16) -> char {
-    string_from_code_unit(code_unit)
-        .chars()
-        .next()
-        .unwrap_or(char::REPLACEMENT_CHARACTER)
 }

@@ -13,7 +13,7 @@ use qjs_parser::EvalParseContext;
 use crate::{Bytecode, JsString};
 
 const MAX_ENTRIES: usize = 32;
-const MAX_SOURCE_BYTES: usize = 4096;
+const MAX_SOURCE_UNITS: usize = 4096;
 
 #[derive(Clone)]
 struct Entry {
@@ -50,7 +50,7 @@ impl DirectEvalCache {
         context: EvalParseContext,
         bytecode: Rc<Bytecode>,
     ) {
-        if source.len() > MAX_SOURCE_BYTES {
+        if source.len_units() > MAX_SOURCE_UNITS {
             return;
         }
         if self.entries.len() >= MAX_ENTRIES {

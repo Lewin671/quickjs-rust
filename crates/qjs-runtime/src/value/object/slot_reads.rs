@@ -28,7 +28,7 @@ impl ObjectRef {
             return OwnDataPropertyRead::NeedsSlowPath;
         }
         if self.0.flag(super::flags::STRING_INDICES)
-            && let Some(property) = self.virtual_index_property(key.as_str())
+            && let Some(property) = self.virtual_index_property_js(key)
         {
             return OwnDataPropertyRead::Data(property.value);
         }

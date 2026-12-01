@@ -19,16 +19,29 @@ impl ObjectRef {
         drop(store);
     }
     pub(crate) fn set(&self, key: String, value: Value) {
-        self.set_shared_key(key.into(), value);
+        let js_key = crate::JsString::from(key);
+        self.set_js_string(&js_key, value);
     }
+    #[cfg(test)]
     pub(crate) fn set_shared_key(&self, key: Rc<str>, value: Value) {
         if self.virtual_index_property(&key).is_some() {
             return;
         }
         let domain = self.domain();
         let lease = domain.find(&key).unwrap_or_else(|| domain.intern(&key));
+        self.set_lease(&lease, value);
+    }
+    pub(crate) fn set_js_string(&self, key: &crate::JsString, value: Value) {
+        if self.virtual_index_property_js(key).is_some() {
+            return;
+        }
+        let domain = self.domain();
+        let lease = domain.intern_js_string(key);
+        self.set_lease(&lease, value);
+    }
+    fn set_lease(&self, lease: &KeyLease, value: Value) {
         let mut store = self.0.properties.borrow_mut();
-        let lookup = store.lookup(&lease).expect("own domain");
+        let lookup = store.lookup(lease).expect("own domain");
         let property = match lookup.descriptor() {
             Some(mut property) => {
                 if property.is_accessor() || !property.writable {
@@ -58,6 +71,10 @@ impl ObjectRef {
             .unwrap_or_else(|| self.domain().intern(&key));
         self.define_key(&lease, property);
     }
+    pub(crate) fn define_js_property(&self, key: &crate::JsString, property: Property) {
+        let lease = self.domain().intern_js_string(key);
+        self.define_key(&lease, property);
+    }
     pub(crate) fn define_shared_property(&self, key: Rc<str>, property: Property) {
         let lease = self
             .domain()
@@ -77,6 +94,9 @@ impl ObjectRef {
     }
     pub(crate) fn has_own_property(&self, key: &str) -> bool {
         self.own_property(key).is_some()
+    }
+    pub(crate) fn has_own_property_js(&self, key: &crate::JsString) -> bool {
+        self.own_property_js(key).is_some()
     }
     pub(crate) fn has_own_symbol_property(&self, symbol: &ObjectRef) -> bool {
         self.own_symbol_property(symbol).is_some()
@@ -113,7 +133,11 @@ impl ObjectRef {
                 .descriptors()
                 .all(|p| !p.configurable && !p.writable)
     }
-    pub(crate) fn append_string_property(&self, key: &str, suffix: &str) -> Option<Value> {
+    pub(crate) fn append_string_property(
+        &self,
+        key: &str,
+        suffix: &crate::JsString,
+    ) -> Option<Value> {
         if self.0.flag(super::flags::STRING_INDICES) && self.virtual_index_property(key).is_some() {
             return None;
         }
@@ -123,7 +147,7 @@ impl ObjectRef {
         let Value::String(text) = store.data_value_mut(slot)? else {
             return None;
         };
-        crate::string::push_js_str(text.make_mut(), suffix);
+        text.append_in_place(suffix);
         let result = Value::String(text.clone());
 
         Some(result)
@@ -132,6 +156,21 @@ impl ObjectRef {
         let mut property = self
             .virtual_index_property(key)
             .or_else(|| self.0.properties.borrow().get_text(key))?;
+        if self.0.flag(super::flags::MODULE_NAMESPACE)
+            && let Some(cold) = self.0.cold_if_present()
+            && let Some(bindings) = cold.module_namespace_bindings.borrow().as_ref()
+            && let Some(value) = bindings.value_for_export_str(key)
+        {
+            if let Ok(value) = value {
+                property.value = value;
+            }
+        }
+        Some(property)
+    }
+    pub(crate) fn own_property_js(&self, key: &crate::JsString) -> Option<Property> {
+        let mut property = self
+            .virtual_index_property_js(key)
+            .or_else(|| self.0.properties.borrow().get_js_string(key))?;
         if self.0.flag(super::flags::MODULE_NAMESPACE)
             && let Some(cold) = self.0.cold_if_present()
             && let Some(bindings) = cold.module_namespace_bindings.borrow().as_ref()
@@ -150,6 +189,13 @@ impl ObjectRef {
     ) -> OwnDataPropertyWrite {
         self.write_existing_own_data_property_if(key, value, |_| true)
     }
+    pub(crate) fn write_existing_own_data_property_js(
+        &self,
+        key: &crate::JsString,
+        value: &Value,
+    ) -> OwnDataPropertyWrite {
+        self.write_existing_own_data_property_js_if(key, value, |_| true)
+    }
     pub(crate) fn write_existing_own_data_property_if(
         &self,
         key: &str,
@@ -166,6 +212,25 @@ impl ObjectRef {
             .properties
             .borrow_mut()
             .write_existing_data(key, value, guard)
+    }
+    pub(crate) fn write_existing_own_data_property_js_if(
+        &self,
+        key: &crate::JsString,
+        value: &Value,
+        guard: impl FnOnce(&Value) -> bool,
+    ) -> OwnDataPropertyWrite {
+        if self.0.flag(super::flags::MODULE_NAMESPACE) || self.is_array_prototype_exotic() {
+            return OwnDataPropertyWrite::NeedsSlowPath;
+        }
+        if self.0.flag(super::flags::STRING_INDICES)
+            && self.virtual_index_property_js(key).is_some()
+        {
+            return OwnDataPropertyWrite::ReadOnly;
+        }
+        self.0
+            .properties
+            .borrow_mut()
+            .write_existing_js_data(key, value, guard)
     }
     pub(crate) fn own_symbol_property(&self, symbol: &ObjectRef) -> Option<Property> {
         let store = self.0.properties.borrow();
@@ -192,6 +257,17 @@ impl ObjectRef {
             return false;
         }
         let Some(lease) = self.domain().find(key) else {
+            return true;
+        };
+        self.delete_key(&lease)
+    }
+    pub(crate) fn delete_own_property_js(&self, key: &crate::JsString) -> bool {
+        if self.0.flag(super::flags::STRING_INDICES)
+            && self.virtual_index_property_js(key).is_some()
+        {
+            return false;
+        }
+        let Some(lease) = self.domain().find_js_string(key) else {
             return true;
         };
         self.delete_key(&lease)

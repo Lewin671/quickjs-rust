@@ -16,7 +16,7 @@ pub(crate) fn native_reflect_own_keys(
             env.realm(),
             keys.into_iter()
                 .map(|key| match key {
-                    PropertyKey::String(name) => Value::String(name.into()),
+                    PropertyKey::String(name) => Value::String(name),
                     PropertyKey::Symbol(symbol) => Value::Object(symbol),
                 })
                 .collect(),
@@ -63,7 +63,7 @@ pub(crate) fn native_reflect_own_keys(
         env.realm(),
         names
             .into_iter()
-            .map(|s| Value::String(s.into()))
+            .map(Value::String)
             .chain(symbols.into_iter().map(Value::Object))
             .collect(),
     )))

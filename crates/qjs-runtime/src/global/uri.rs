@@ -1,5 +1,6 @@
 //! URI code-unit conversion and validation; no property or callback state.
-use super::*;
+use crate::value::{JsStringBuilder, StringUnits};
+use crate::{JsString, RuntimeError};
 
 #[derive(Clone, Copy)]
 pub(super) enum UriEncodeKind {
@@ -13,149 +14,108 @@ pub(super) enum UriDecodeKind {
     Component,
 }
 
-pub(super) fn encode_uri(source: &str, kind: UriEncodeKind) -> Result<String, RuntimeError> {
-    let mut output = String::with_capacity(source.len());
-    let mut chars = source.chars().peekable();
-    while let Some(character) = chars.next() {
-        let Some(code_unit) = surrogate_escape_code_unit(character) else {
-            encode_uri_code_point(&mut output, character as u32, kind)?;
-            continue;
-        };
-        let code_point = if is_high_surrogate(code_unit) {
-            let Some(low) = chars.next().and_then(surrogate_escape_code_unit) else {
+pub(super) fn encode_uri(source: &JsString, kind: UriEncodeKind) -> Result<JsString, RuntimeError> {
+    let len = source.len_units();
+    let units = source.units();
+    let mut output = Vec::with_capacity(len);
+    let mut index = 0;
+    while index < len {
+        let unit = units.unit_at(index).expect("index < len");
+        if is_low_surrogate(unit) {
+            return malformed_uri();
+        }
+        let code_point = if is_high_surrogate(unit) {
+            let Some(low) = units.unit_at(index + 1).filter(|&lo| is_low_surrogate(lo)) else {
                 return malformed_uri();
             };
-            if !is_low_surrogate(low) {
-                return malformed_uri();
-            }
-            0x10000 + ((u32::from(code_unit) - 0xD800) << 10) + u32::from(low) - 0xDC00
-        } else if is_low_surrogate(code_unit) {
-            return malformed_uri();
+            index += 2;
+            0x10000 + ((u32::from(unit - 0xD800)) << 10) + u32::from(low - 0xDC00)
         } else {
-            u32::from(code_unit)
+            index += 1;
+            u32::from(unit)
         };
         encode_uri_code_point(&mut output, code_point, kind)?;
     }
-    Ok(output)
+    Ok(JsString::from_latin1(output))
 }
 
 fn encode_uri_code_point(
-    output: &mut String,
+    output: &mut Vec<u8>,
     code_point: u32,
     kind: UriEncodeKind,
 ) -> Result<(), RuntimeError> {
     let character = char::from_u32(code_point).ok_or_else(uri_error)?;
     if is_uri_unescaped(character, kind) {
-        output.push(character);
+        output.push(character as u8);
     } else {
         let mut buffer = [0; 4];
-        for byte in character.encode_utf8(&mut buffer).as_bytes() {
-            output.push('%');
-            output.push(hex_upper(byte >> 4));
-            output.push(hex_upper(byte & 0x0F));
+        for &byte in character.encode_utf8(&mut buffer).as_bytes() {
+            output.push(b'%');
+            output.push(hex_upper_byte(byte >> 4));
+            output.push(hex_upper_byte(byte & 0x0F));
         }
     }
     Ok(())
 }
 
-pub(super) fn decode_uri(source: &str, kind: UriDecodeKind) -> Result<String, RuntimeError> {
-    if !source.contains('%') {
-        return Ok(source.to_owned());
-    }
-    if source.is_ascii() {
-        return decode_ascii_uri(source, kind);
+pub(super) fn decode_uri(source: &JsString, kind: UriDecodeKind) -> Result<JsString, RuntimeError> {
+    if !source.contains_ascii(b'%') {
+        return Ok(source.clone());
     }
 
-    let mut output = String::new();
-    let chars: Vec<char> = source.chars().collect();
+    let units = source.units();
+    let len = units.len();
+    let mut output = JsStringBuilder::with_capacity(len);
     let mut index = 0;
-    while index < chars.len() {
-        if chars[index] != '%' {
-            output.push(chars[index]);
+    while index < len {
+        let unit = units.unit_at(index).expect("index < len");
+        if unit != u16::from(b'%') {
+            output.push_unit(unit);
             index += 1;
             continue;
         }
 
         let escape_start = index;
-        let first_byte = percent_byte(&chars, index)?;
-        index += 3;
-
-        let expected_len = utf8_sequence_len(first_byte)?;
-        let mut bytes = vec![first_byte];
-        for _ in 1..expected_len {
-            if index >= chars.len() || chars[index] != '%' {
-                return malformed_uri();
-            }
-            bytes.push(percent_byte(&chars, index)?);
-            index += 3;
-        }
-
-        let decoded = std::str::from_utf8(&bytes).map_err(|_| uri_error())?;
-        if matches!(kind, UriDecodeKind::Uri) && decoded.chars().all(is_uri_reserved) {
-            output.extend(chars[escape_start..index].iter());
-        } else {
-            for character in decoded.chars() {
-                push_code_point(&mut output, character as u32);
-            }
-        }
-    }
-    Ok(output)
-}
-
-fn decode_ascii_uri(source: &str, kind: UriDecodeKind) -> Result<String, RuntimeError> {
-    let bytes = source.as_bytes();
-    let mut output = String::with_capacity(source.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] != b'%' {
-            output.push(char::from(bytes[index]));
-            index += 1;
-            continue;
-        }
-
-        let escape_start = index;
-        let first_byte = ascii_percent_byte(bytes, index)?;
+        let first_byte = unit_percent_byte(units, index)?;
         index += 3;
 
         let expected_len = utf8_sequence_len(first_byte)?;
         let mut decoded_bytes = [0u8; 4];
         decoded_bytes[0] = first_byte;
         for slot in decoded_bytes.iter_mut().take(expected_len).skip(1) {
-            if index >= bytes.len() || bytes[index] != b'%' {
+            if units.unit_at(index) != Some(u16::from(b'%')) {
                 return malformed_uri();
             }
-            *slot = ascii_percent_byte(bytes, index)?;
+            *slot = unit_percent_byte(units, index)?;
             index += 3;
         }
 
         let decoded =
             std::str::from_utf8(&decoded_bytes[..expected_len]).map_err(|_| uri_error())?;
         if matches!(kind, UriDecodeKind::Uri) && decoded.chars().all(is_uri_reserved) {
-            crate::string::push_js_str(&mut output, &source[escape_start..index]);
+            output.push_units(units.subslice(escape_start, index));
         } else {
-            for character in decoded.chars() {
-                push_code_point(&mut output, character as u32);
-            }
+            output.push_str(decoded);
         }
     }
-    Ok(output)
+    Ok(output.finish())
 }
 
-fn ascii_percent_byte(bytes: &[u8], index: usize) -> Result<u8, RuntimeError> {
-    let Some(high) = bytes.get(index + 1).and_then(|byte| ascii_hex_digit(*byte)) else {
+fn unit_percent_byte(units: StringUnits<'_>, index: usize) -> Result<u8, RuntimeError> {
+    let Some(high) = units.unit_at(index + 1).and_then(unit_hex_digit) else {
         return malformed_uri();
     };
-    let Some(low) = bytes.get(index + 2).and_then(|byte| ascii_hex_digit(*byte)) else {
+    let Some(low) = units.unit_at(index + 2).and_then(unit_hex_digit) else {
         return malformed_uri();
     };
     Ok((high << 4) | low)
 }
 
-fn ascii_hex_digit(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
+fn unit_hex_digit(unit: u16) -> Option<u8> {
+    match unit {
+        0x30..=0x39 => Some((unit - 0x30) as u8),
+        0x61..=0x66 => Some((unit - 0x61 + 10) as u8),
+        0x41..=0x46 => Some((unit - 0x41 + 10) as u8),
         _ => None,
     }
 }
@@ -184,16 +144,6 @@ fn is_low_surrogate(code_unit: u16) -> bool {
     (0xDC00..=0xDFFF).contains(&code_unit)
 }
 
-fn percent_byte(chars: &[char], index: usize) -> Result<u8, RuntimeError> {
-    let Some(high) = chars.get(index + 1).and_then(|ch| ch.to_digit(16)) else {
-        return malformed_uri();
-    };
-    let Some(low) = chars.get(index + 2).and_then(|ch| ch.to_digit(16)) else {
-        return malformed_uri();
-    };
-    Ok(((high << 4) | low) as u8)
-}
-
 fn utf8_sequence_len(first_byte: u8) -> Result<usize, RuntimeError> {
     match first_byte {
         0x00..=0x7F => Ok(1),
@@ -204,10 +154,10 @@ fn utf8_sequence_len(first_byte: u8) -> Result<usize, RuntimeError> {
     }
 }
 
-fn hex_upper(nibble: u8) -> char {
+fn hex_upper_byte(nibble: u8) -> u8 {
     match nibble {
-        0..=9 => char::from(b'0' + nibble),
-        10..=15 => char::from(b'A' + nibble - 10),
+        0..=9 => b'0' + nibble,
+        10..=15 => b'A' + nibble - 10,
         _ => unreachable!("nibble must be in 0..16"),
     }
 }

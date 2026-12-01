@@ -191,7 +191,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         let rest = ObjectRef::with_prototype(HashMap::new(), prototype, self.env.realm().atoms());
         for (key, value) in entries {
             match key {
-                PropertyKey::String(key) => rest.set(key, value),
+                PropertyKey::String(key) => rest.set_js_string(&key, value),
                 PropertyKey::Symbol(symbol) => {
                     rest.define_symbol_property(symbol, Property::enumerable(value));
                 }

@@ -1,106 +1,120 @@
-//! Replacement substitutions count and select UTF-16 units, including half pairs.
+//! Replacement substitutions count and select UTF-16 code units directly,
+//! including half-surrogate matches and captures.
 
-use crate::{
-    Value,
-    string::{code_units, push_code_unit, string_code_unit_len},
-};
+use crate::{JsString, StringUnits, Value, value::JsStringBuilder};
 
 pub(super) fn substitution_length(
-    replacement: &str,
-    matched: &str,
+    replacement: &JsString,
+    matched: &JsString,
     position: usize,
     input_len: usize,
     captures: &[Value],
 ) -> Option<usize> {
     let mut length = 0usize;
-    let matched_len = string_code_unit_len(matched);
+    let matched_len = matched.len_units();
     let suffix_len = input_len.saturating_sub(position + matched_len);
     let capture_lengths: Vec<_> = captures
         .iter()
         .map(|capture| match capture {
-            Value::String(capture) => string_code_unit_len(capture),
+            Value::String(capture) => capture.len_units(),
             _ => 0,
         })
         .collect();
-    let mut chars = replacement.chars().peekable();
-    while let Some(character) = chars.next() {
-        if character != '$' {
-            length = length.checked_add(character_unit_len(character))?;
+    let rep_units = replacement.units();
+    let rep_len = rep_units.len();
+    let mut index = 0usize;
+    while index < rep_len {
+        let unit = rep_units.unit_at(index).unwrap();
+        index += 1;
+        if unit != u16::from(b'$') {
+            length = length.checked_add(1)?;
             continue;
         }
-        let Some(next) = chars.next() else {
+        let Some(next) = rep_units.unit_at(index) else {
             length = length.checked_add(1)?;
             break;
         };
+        index += 1;
         match next {
-            '$' => length = length.checked_add(1)?,
-            '&' => length = length.checked_add(matched_len)?,
-            '`' => length = length.checked_add(position)?,
-            '\'' => length = length.checked_add(suffix_len)?,
-            '0'..='9' => {
+            0x0024 /* '$' */ => length = length.checked_add(1)?,
+            0x0026 /* '&' */ => length = length.checked_add(matched_len)?,
+            0x0060 /* '`' */ => length = length.checked_add(position.min(input_len))?,
+            0x0027 /* '\'' */ => length = length.checked_add(suffix_len)?,
+            0x0030..=0x0039 => {
                 length = length.checked_add(capture_substitution_length(
-                    &mut chars,
+                    rep_units,
+                    &mut index,
                     &capture_lengths,
-                    next,
-                )?)?
+                    (next - 0x0030) as usize,
+                )?)?;
             }
-            _ => length = length.checked_add(1 + character_unit_len(next))?,
+            _ => length = length.checked_add(2)?,
         }
     }
     Some(length)
 }
 
-pub(super) fn get_substitution(
-    replacement: &str,
-    matched: &str,
+pub(super) fn push_substitution(
+    builder: &mut JsStringBuilder,
+    replacement: &JsString,
+    matched: &JsString,
     position: usize,
-    input: &str,
+    input_units: StringUnits<'_>,
     input_len: usize,
     captures: &[Value],
-) -> String {
-    let mut result = String::new();
-    let mut chars = replacement.chars().peekable();
-    while let Some(character) = chars.next() {
-        if character != '$' {
-            crate::string::push_js_char(&mut result, character);
+) {
+    let matched_len = matched.len_units();
+    let rep_units = replacement.units();
+    let rep_len = rep_units.len();
+    let mut index = 0usize;
+    while index < rep_len {
+        let unit = rep_units.unit_at(index).unwrap();
+        index += 1;
+        if unit != u16::from(b'$') {
+            builder.push_unit(unit);
             continue;
         }
-        let Some(next) = chars.next() else {
-            result.push('$');
+        let Some(next) = rep_units.unit_at(index) else {
+            builder.push_ascii_byte(b'$');
             break;
         };
+        index += 1;
         match next {
-            '$' => result.push('$'),
-            '&' => crate::string::push_js_str(&mut result, matched),
-            '`' => crate::string::push_js_str(&mut result, &input_char_slice(input, 0, position)),
-            '\'' => crate::string::push_js_str(
-                &mut result,
-                &input_char_slice(input, position + string_code_unit_len(matched), input_len),
-            ),
-            '0'..='9' => substitute_capture(&mut result, &mut chars, captures, next),
+            0x0024 /* '$' */ => builder.push_ascii_byte(b'$'),
+            0x0026 /* '&' */ => builder.push_js_string(matched),
+            0x0060 /* '`' */ => builder.push_units_slice(input_units, 0, position.min(input_len)),
+            0x0027 /* '\'' */ => {
+                let tail_start = position.saturating_add(matched_len).min(input_len);
+                builder.push_units_slice(input_units, tail_start, input_len);
+            }
+            0x0030..=0x0039 => {
+                substitute_capture(builder, rep_units, &mut index, captures, next);
+            }
             _ => {
-                result.push('$');
-                result.push(next);
+                builder.push_ascii_byte(b'$');
+                builder.push_unit(next);
             }
         }
     }
-    result
 }
 
 fn capture_substitution_length(
-    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    rep_units: StringUnits<'_>,
+    index: &mut usize,
     capture_lengths: &[usize],
-    first_digit: char,
+    first: usize,
 ) -> Option<usize> {
-    let first = first_digit.to_digit(10).unwrap() as usize;
-    if let Some(second) = chars.peek().and_then(|value| value.to_digit(10)) {
-        let two_digit = first * 10 + second as usize;
+    if let Some(second_unit) = rep_units.unit_at(*index)
+        && (0x0030..=0x0039).contains(&second_unit)
+    {
+        let second = (second_unit - 0x0030) as usize;
+        let two_digit = first * 10 + second;
         if (1..=capture_lengths.len()).contains(&two_digit) {
-            chars.next();
+            *index += 1;
             return capture_lengths.get(two_digit - 1).copied();
         }
         if first == 0 {
-            chars.next();
+            *index += 1;
             return Some(3);
         }
     }
@@ -112,65 +126,43 @@ fn capture_substitution_length(
 }
 
 fn substitute_capture(
-    result: &mut String,
-    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    builder: &mut JsStringBuilder,
+    rep_units: StringUnits<'_>,
+    index: &mut usize,
     captures: &[Value],
-    first_digit: char,
+    first_unit: u16,
 ) {
-    let first = first_digit.to_digit(10).unwrap() as usize;
-    if let Some(second) = chars.peek().and_then(|value| value.to_digit(10)) {
-        let two_digit = first * 10 + second as usize;
+    let first = (first_unit - 0x0030) as usize;
+    if let Some(second_unit) = rep_units.unit_at(*index)
+        && (0x0030..=0x0039).contains(&second_unit)
+    {
+        let second = (second_unit - 0x0030) as usize;
+        let two_digit = first * 10 + second;
         if (1..=captures.len()).contains(&two_digit) {
-            chars.next();
-            push_capture(result, captures, two_digit);
+            *index += 1;
+            push_capture(builder, captures, two_digit);
             return;
         }
         if first == 0 {
-            chars.next();
-            result.push('$');
-            result.push(first_digit);
-            result.push(char::from_digit(second, 10).unwrap());
+            *index += 1;
+            builder.push_ascii_byte(b'$');
+            builder.push_unit(first_unit);
+            builder.push_unit(second_unit);
             return;
         }
     }
     if (1..=captures.len()).contains(&first) {
-        push_capture(result, captures, first);
+        push_capture(builder, captures, first);
     } else {
-        result.push('$');
-        result.push(first_digit);
+        builder.push_ascii_byte(b'$');
+        builder.push_unit(first_unit);
     }
 }
 
-fn push_capture(result: &mut String, captures: &[Value], index: usize) {
+fn push_capture(builder: &mut JsStringBuilder, captures: &[Value], index: usize) {
     if let Some(Value::String(capture)) = captures.get(index - 1) {
-        crate::string::push_js_str(result, capture);
+        builder.push_js_string(capture);
     }
-}
-
-fn character_unit_len(character: char) -> usize {
-    if crate::string::surrogate_escape_code_unit(character).is_some() {
-        1
-    } else {
-        character.len_utf16()
-    }
-}
-
-fn input_char_slice(input: &str, start: usize, end: usize) -> String {
-    if input.is_ascii() {
-        return input
-            .chars()
-            .skip(start)
-            .take(end.saturating_sub(start))
-            .collect();
-    }
-    let mut result = String::new();
-    for unit in code_units(input)
-        .skip(start)
-        .take(end.saturating_sub(start))
-    {
-        push_code_unit(&mut result, unit);
-    }
-    result
 }
 
 #[cfg(test)]
@@ -179,18 +171,12 @@ mod tests {
 
     #[test]
     fn substitution_length_handles_large_capture_references_without_expansion() {
-        let matched = "1".repeat(1 << 15);
-        let replacement = "$1".repeat(1 << 16);
-        let captures = [Value::String(matched.clone().into())];
+        let matched = JsString::from("1".repeat(1 << 15));
+        let replacement = JsString::from("$1".repeat(1 << 16));
+        let captures = [Value::String(matched.clone())];
 
         assert_eq!(
-            substitution_length(
-                &replacement,
-                &matched,
-                0,
-                string_code_unit_len(&matched),
-                &captures
-            ),
+            substitution_length(&replacement, &matched, 0, matched.len_units(), &captures),
             Some(1usize << 31)
         );
     }

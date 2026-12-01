@@ -1,14 +1,6 @@
 use crate::{
-    JsString, RuntimeError, Value, string_prototype, to_js_string_value_with_env,
-    to_number_with_env,
+    JsString, RuntimeError, Value, string_prototype, to_js_string_with_env, to_number_with_env,
 };
-
-pub(super) fn this_string_value(
-    value: Value,
-    env: &mut crate::context::Context<'_>,
-) -> Result<String, RuntimeError> {
-    this_js_string_value(value, env).map(JsString::into_string)
-}
 
 /// The receiver coerced as String.prototype methods do, as a shared string
 /// value: a primitive or a String wrapper's data is the same handle, never a
@@ -25,14 +17,14 @@ pub(super) fn this_js_string_value(
             } else if string_prototype(env).is_some_and(|prototype| object.ptr_eq(&prototype)) {
                 Ok(JsString::default())
             } else {
-                to_js_string_value_with_env(Value::Object(object), env)
+                to_js_string_with_env(Value::Object(object), env)
             }
         }
         Value::Null | Value::Undefined => Err(RuntimeError {
             thrown: None,
             message: "String.prototype method called on null or undefined".to_owned(),
         }),
-        value => to_js_string_value_with_env(value, env),
+        value => to_js_string_with_env(value, env),
     }
 }
 
@@ -162,14 +154,12 @@ pub(super) fn string_substring_index(
 }
 
 pub(crate) fn canonical_string_index(key: &str) -> Option<usize> {
-    if key.is_empty() {
+    let bytes = key.as_bytes();
+    if bytes.is_empty() || (bytes[0] == b'0' && bytes.len() > 1) {
         return None;
     }
-
-    let index = key.parse::<usize>().ok()?;
-    if index.to_string() == key {
-        Some(index)
-    } else {
-        None
+    if !bytes.iter().all(u8::is_ascii_digit) {
+        return None;
     }
+    key.parse::<usize>().ok()
 }

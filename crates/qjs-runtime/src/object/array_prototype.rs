@@ -2,15 +2,15 @@
 //! Its indices remain in NamedStore; length/index algorithms run before named
 //! storage. No borrow crosses length coercion or another observable operation.
 use super::{PropertyDescriptor, descriptor_record::resolve_property_definition};
-use crate::{ObjectRef, RuntimeError, Value};
+use crate::{JsString, ObjectRef, RuntimeError, Value};
 
 pub(crate) fn define_array_prototype_property(
     object: &ObjectRef,
-    key: &str,
+    key: &JsString,
     mut descriptor: PropertyDescriptor,
     env: &mut crate::context::Context<'_>,
 ) -> Result<bool, RuntimeError> {
-    if key == "length" {
+    if key.eq_str("length") {
         let new_len = descriptor
             .value
             .clone()
@@ -38,7 +38,7 @@ pub(crate) fn define_array_prototype_property(
             let mut indices: Vec<_> = object
                 .own_property_names()
                 .into_iter()
-                .filter_map(|key| crate::array_index_property_key(&key))
+                .filter_map(|key| key.as_ascii().and_then(crate::array_index_property_key))
                 .filter(|&index| index >= length)
                 .collect();
             indices.sort_unstable_by(|a, b| b.cmp(a));
@@ -62,18 +62,18 @@ pub(crate) fn define_array_prototype_property(
         Value::Number(n) => n as usize,
         _ => unreachable!("array length is numeric"),
     };
-    let index = crate::array_index_property_key(key);
+    let index = key.as_ascii().and_then(crate::array_index_property_key);
     if index.is_some_and(|index| index >= old_len && !length.writable) {
         return Ok(false);
     }
-    let existing = object.own_property(key);
+    let existing = object.own_property_js(key);
     if existing.is_none() && !object.is_extensible() {
         return Ok(false);
     }
     let Some(property) = resolve_property_definition(existing, descriptor) else {
         return Ok(false);
     };
-    object.define_property(key.to_owned(), property);
+    object.define_js_property(key, property);
     if let Some(index) = index
         && index >= old_len
     {
@@ -96,5 +96,10 @@ pub(crate) fn set_array_prototype_length(
     {
         return Ok(false);
     }
-    define_array_prototype_property(object, "length", PropertyDescriptor::data_value(value), env)
+    define_array_prototype_property(
+        object,
+        &JsString::from("length"),
+        PropertyDescriptor::data_value(value),
+        env,
+    )
 }

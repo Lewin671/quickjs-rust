@@ -7,22 +7,23 @@ mod key;
 mod prototype;
 
 pub(crate) use array::{
-    array_has_own_property, array_own_property_descriptor, array_own_property_keys,
-    array_own_property_names,
+    array_has_own_js_property, array_own_js_property_descriptor, array_own_property_descriptor,
+    array_own_property_keys, array_own_property_names,
 };
 pub(crate) use function::{
-    function_delete_own_property, function_delete_own_symbol_property,
-    function_own_property_descriptor, function_own_property_keys, function_own_property_names,
+    function_delete_own_js_property, function_delete_own_symbol_property,
+    function_own_js_property_descriptor, function_own_property_keys, function_own_property_names,
     function_own_property_symbols, function_own_symbol_property_descriptor,
 };
 pub(crate) use key::{PropertyKey, to_property_key_value, try_to_property_key_without_coercion};
 pub(crate) use prototype::{
     array_as_prototype_slot, array_prototype, constructor_named_prototype, constructor_prototype,
     constructor_prototype_slot, function_constructor_as_prototype_slot,
-    function_intrinsic_prototype_slot, function_prototype, function_prototype_chain_descriptor,
-    get_function_realm, get_prototype_from_constructor, inherited_primitive_prototype_descriptor,
-    inherited_primitive_prototype_symbol_descriptor, native_construct_prototype_slot,
-    object_prototype, prototype_value_to_slot, string_prototype, value_prototype_slot,
+    function_intrinsic_prototype_slot, function_prototype, function_prototype_chain_js_descriptor,
+    get_function_realm, get_prototype_from_constructor,
+    inherited_primitive_prototype_js_descriptor, inherited_primitive_prototype_symbol_descriptor,
+    native_construct_prototype_slot, object_prototype, prototype_value_to_slot, string_prototype,
+    value_prototype_slot,
 };
 
 pub(crate) fn has_property(
@@ -30,16 +31,16 @@ pub(crate) fn has_property(
     env: &mut crate::context::Context<'_>,
     key: &str,
 ) -> Result<bool, RuntimeError> {
-    has_property_key(value, env, &PropertyKey::String(key.to_owned()))
+    has_property_key(value, env, &PropertyKey::String(crate::JsString::from(key)))
 }
 
 pub(crate) fn has_property_key(
     value: Value,
     env: &mut crate::context::Context<'_>,
-    key: &PropertyKey,
+    property_key: &PropertyKey,
 ) -> Result<bool, RuntimeError> {
-    let PropertyKey::String(key) = key else {
-        return has_symbol_property(value, env, key);
+    let PropertyKey::String(key) = property_key else {
+        return has_symbol_property(value, env, property_key);
     };
     match value {
         Value::Object(object) => object_has_property(&object, env, key),
@@ -47,10 +48,10 @@ pub(crate) fn has_property_key(
         Value::Set(set) => object_has_property(&set.object(), env, key),
         Value::Proxy(proxy) => {
             let proxy_env = &mut *env;
-            crate::proxy::proxy_has(proxy, &PropertyKey::String(key.to_owned()), proxy_env)
+            crate::proxy::proxy_has(proxy, property_key, proxy_env)
         }
         Value::Array(elements) => {
-            if array_has_own_property(&elements, key) {
+            if array_has_own_js_property(&elements, key) {
                 return Ok(true);
             }
             match elements.prototype_slot_override() {
@@ -78,14 +79,16 @@ pub(crate) fn has_property_key(
 fn object_has_property(
     object: &crate::ObjectRef,
     env: &mut crate::context::Context<'_>,
-    key: &str,
+    key: &crate::JsString,
 ) -> Result<bool, RuntimeError> {
-    if crate::typed_array::is_typed_array_object(object) {
-        return match crate::typed_array::indexed_element_value(object, key) {
+    if crate::typed_array::is_typed_array_object(object)
+        && let Some(ascii) = key.as_ascii()
+    {
+        return match crate::typed_array::indexed_element_value(object, ascii) {
             crate::typed_array::IndexedRead::Present(_) => Ok(true),
             crate::typed_array::IndexedRead::Missing => Ok(false),
             crate::typed_array::IndexedRead::NotIndexed => {
-                if object.has_own_property(key) {
+                if object.has_own_property_js(key) {
                     Ok(true)
                 } else {
                     prototype_has_property(object.prototype_slot(), env, key)
@@ -93,7 +96,7 @@ fn object_has_property(
             }
         };
     }
-    if object.has_own_property(key) {
+    if object.has_own_property_js(key) {
         return Ok(true);
     }
     prototype_has_property(object.prototype_slot(), env, key)
@@ -102,15 +105,19 @@ fn object_has_property(
 fn prototype_has_property(
     prototype: Option<crate::Prototype>,
     env: &mut crate::context::Context<'_>,
-    key: &str,
+    key: &crate::JsString,
 ) -> Result<bool, RuntimeError> {
     match prototype {
         Some(crate::Prototype::Object(object)) => object_has_property(&object, env, key),
-        Some(crate::Prototype::Array(array)) => has_property(Value::Array(array.array()), env, key),
+        Some(crate::Prototype::Array(array)) => has_property_key(
+            Value::Array(array.array()),
+            env,
+            &PropertyKey::String(key.clone()),
+        ),
         Some(crate::Prototype::Function(function)) => function_has_property(&function, env, key),
         Some(crate::Prototype::Proxy(proxy)) => {
             let proxy_env = &mut *env;
-            crate::proxy::proxy_has(proxy, &PropertyKey::String(key.to_owned()), proxy_env)
+            crate::proxy::proxy_has(proxy, &PropertyKey::String(key.clone()), proxy_env)
         }
         None => Ok(false),
 
@@ -129,9 +136,9 @@ fn prototype_has_property(
 fn function_has_property(
     function: &crate::Function,
     env: &mut crate::context::Context<'_>,
-    key: &str,
+    key: &crate::JsString,
 ) -> Result<bool, RuntimeError> {
-    if function_own_property_descriptor(function, key).is_some() {
+    if function_own_js_property_descriptor(function, key).is_some() {
         return Ok(true);
     }
     match function.internal_prototype_slot() {
@@ -141,31 +148,45 @@ fn function_has_property(
 }
 
 pub(crate) fn own_or_inherited_descriptor(value: Value, key: &str) -> Option<Property> {
+    own_or_inherited_js_descriptor(value, &crate::JsString::from(key))
+}
+
+pub(crate) fn own_or_inherited_js_descriptor(
+    value: Value,
+    key: &crate::JsString,
+) -> Option<Property> {
     match value {
         Value::Object(object) if crate::typed_array::is_typed_array_object(&object) => {
-            match crate::typed_array::typed_array_own_property_descriptor(&object, key) {
-                Some(property) => Some(property),
-                None if crate::typed_array::canonical_numeric_index(key).is_some() => None,
-                None => object.property(key),
+            if let Some(ascii) = key.as_ascii() {
+                match crate::typed_array::typed_array_own_property_descriptor(&object, ascii) {
+                    Some(property) => return Some(property),
+                    None if crate::typed_array::canonical_numeric_index(ascii).is_some() => {
+                        return None;
+                    }
+                    None => {}
+                }
             }
+            object.property_js(key)
         }
-        Value::Object(object) => object.property(key),
-        Value::Map(map) => map.object().property(key),
-        Value::Set(set) => set.object().property(key),
+        Value::Object(object) => object.property_js(key),
+        Value::Map(map) => map.object().property_js(key),
+        Value::Set(set) => set.object().property_js(key),
         Value::Array(elements) => {
-            crate::array_own_property_descriptor(&elements, key).or_else(|| {
+            crate::array_own_js_property_descriptor(&elements, key).or_else(|| {
                 elements
                     .prototype_slot_override()
                     .and_then(|slot| slot)
                     .and_then(|prototype| prototype_descriptor_without_traps(prototype, key))
             })
         }
-        Value::Function(function) => function.chain_property(key),
+        Value::Function(function) => function.chain_property_js(key),
         Value::Proxy(proxy) => proxy
             .target_result()
             .ok()
-            .and_then(|target| own_or_inherited_descriptor(target, key)),
-        Value::String(value) => crate::string::string_own_property_descriptor(&value, key),
+            .and_then(|target| own_or_inherited_js_descriptor(target, key)),
+        Value::String(value) => key
+            .as_ascii()
+            .and_then(|ascii| crate::string::string_own_property_descriptor(&value, ascii)),
         Value::Number(_)
         | Value::BigInt(_)
         | Value::Boolean(_)
@@ -174,24 +195,27 @@ pub(crate) fn own_or_inherited_descriptor(value: Value, key: &str) -> Option<Pro
     }
 }
 
-fn prototype_descriptor_without_traps(prototype: crate::Prototype, key: &str) -> Option<Property> {
+fn prototype_descriptor_without_traps(
+    prototype: crate::Prototype,
+    key: &crate::JsString,
+) -> Option<Property> {
     match prototype {
-        crate::Prototype::Object(object) => object.property(key),
-        crate::Prototype::Array(array) => array.property(key),
-        crate::Prototype::Function(function) => function.chain_property(key),
+        crate::Prototype::Object(object) => object.property_js(key),
+        crate::Prototype::Array(array) => array.property_js(key),
+        crate::Prototype::Function(function) => function.chain_property_js(key),
         crate::Prototype::Proxy(proxy) => proxy
             .target_result()
             .ok()
-            .and_then(|target| own_or_inherited_descriptor(target, key)),
+            .and_then(|target| own_or_inherited_js_descriptor(target, key)),
 
         crate::Prototype::Map(_carrier) => {
             let object = _carrier.object();
-            object.property(key)
+            object.property_js(key)
         }
 
         crate::Prototype::Set(_carrier) => {
             let object = _carrier.object();
-            object.property(key)
+            object.property_js(key)
         }
     }
 }
@@ -349,7 +373,11 @@ pub(crate) fn property_value(
     key: &str,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    property_value_key(receiver, &PropertyKey::String(key.to_owned()), env)
+    property_value_key(
+        receiver,
+        &PropertyKey::String(crate::JsString::from(key)),
+        env,
+    )
 }
 
 pub(crate) fn property_value_key(
@@ -362,19 +390,19 @@ pub(crate) fn property_value_key(
 
 pub(crate) fn property_value_key_with_receiver(
     target: Value,
-    key: &PropertyKey,
+    property_key: &PropertyKey,
     receiver: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let PropertyKey::String(key) = key else {
-        return symbol_property_value_with_receiver(target, key, receiver, env);
+    let PropertyKey::String(key) = property_key else {
+        return symbol_property_value_with_receiver(target, property_key, receiver, env);
     };
     match target {
         Value::Object(object) if crate::symbol::is_symbol_primitive(&object) => {
             match env.primitive_prototype("Symbol") {
                 Some(prototype) => property_value_key_with_receiver(
                     Value::Object(prototype),
-                    &PropertyKey::String(key.to_owned()),
+                    property_key,
                     receiver,
                     env,
                 ),
@@ -382,8 +410,10 @@ pub(crate) fn property_value_key_with_receiver(
             }
         }
         Value::Object(object) => {
-            if crate::typed_array::is_typed_array_object(&object) {
-                match crate::typed_array::indexed_element_value(&object, key) {
+            if crate::typed_array::is_typed_array_object(&object)
+                && let Some(ascii) = key.as_ascii()
+            {
+                match crate::typed_array::indexed_element_value(&object, ascii) {
                     crate::typed_array::IndexedRead::Present(value) => return Ok(*value),
                     crate::typed_array::IndexedRead::Missing => return Ok(Value::Undefined),
                     crate::typed_array::IndexedRead::NotIndexed => {}
@@ -397,26 +427,25 @@ pub(crate) fn property_value_key_with_receiver(
             // OrdinaryGet: resolve the own property, otherwise walk the
             // [[Prototype]] chain one slot at a time so a Proxy anywhere in the
             // chain dispatches its `get` trap with the original receiver.
-            if let Some(property) = object.own_property(key) {
+            if let Some(property) = object.own_property_js(key) {
                 return property_descriptor_value(Some(property), receiver, env);
             }
             match object.prototype_slot() {
-                Some(slot) => property_value_key_with_receiver(
-                    slot.to_value(),
-                    &PropertyKey::String(key.to_owned()),
-                    receiver,
-                    env,
-                ),
+                Some(slot) => {
+                    property_value_key_with_receiver(slot.to_value(), property_key, receiver, env)
+                }
                 None => Ok(Value::Undefined),
             }
         }
-        Value::Map(map) => ordinary_object_property_value(map.object(), key, receiver, env),
-        Value::Set(set) => ordinary_object_property_value(set.object(), key, receiver, env),
-        Value::Proxy(proxy) => {
-            crate::proxy::proxy_get(proxy, &PropertyKey::String(key.to_owned()), receiver, env)
+        Value::Map(map) => {
+            ordinary_object_property_value(map.object(), property_key, receiver, env)
         }
+        Value::Set(set) => {
+            ordinary_object_property_value(set.object(), property_key, receiver, env)
+        }
+        Value::Proxy(proxy) => crate::proxy::proxy_get(proxy, property_key, receiver, env),
         Value::Function(function) => {
-            if let Some(property) = function_own_property_descriptor(&function, key) {
+            if let Some(property) = function_own_js_property_descriptor(&function, key) {
                 return property_descriptor_value(Some(property), receiver, env);
             }
             let prototype = match function.internal_prototype_slot() {
@@ -426,7 +455,7 @@ pub(crate) fn property_value_key_with_receiver(
             match prototype {
                 Some(prototype) => property_value_key_with_receiver(
                     prototype.to_value(),
-                    &PropertyKey::String(key.to_owned()),
+                    property_key,
                     receiver,
                     env,
                 ),
@@ -434,19 +463,21 @@ pub(crate) fn property_value_key_with_receiver(
             }
         }
         Value::Array(elements) => {
-            if key == "length" {
+            if key.eq_str("length") {
                 Ok(Value::Number(elements.len() as f64))
             } else {
-                let descriptor = crate::array_index_property_key(key)
+                let descriptor = key
+                    .as_ascii()
+                    .and_then(crate::array_index_property_key)
                     .and_then(|index| elements.get(index).map(Property::enumerable))
-                    .or_else(|| elements.property(key));
+                    .or_else(|| elements.property_js(key));
                 if descriptor.is_some() {
                     property_descriptor_value(descriptor, receiver, env)
                 } else {
                     match elements.effective_prototype_slot(env) {
                         Some(prototype) => property_value_key_with_receiver(
                             prototype.to_value(),
-                            &PropertyKey::String(key.to_owned()),
+                            property_key,
                             receiver,
                             env,
                         ),
@@ -456,29 +487,29 @@ pub(crate) fn property_value_key_with_receiver(
             }
         }
         Value::String(value) => {
-            if key == "length" {
-                Ok(Value::Number(
-                    crate::string::js_string_code_unit_len(&value) as f64,
-                ))
+            if key.eq_str("length") {
+                Ok(Value::Number(value.len_units() as f64))
             } else {
-                let descriptor = crate::string::string_property(&value, key)
+                let descriptor = key
+                    .as_ascii()
+                    .and_then(|ascii| crate::string::string_property(&value, ascii))
                     .map(|value| Property::data(value, true, false, false))
-                    .or_else(|| inherited_primitive_prototype_descriptor(env, "String", key));
+                    .or_else(|| inherited_primitive_prototype_js_descriptor(env, "String", key));
                 property_descriptor_value(descriptor, receiver, env)
             }
         }
         Value::Boolean(_) => property_descriptor_value(
-            inherited_primitive_prototype_descriptor(env, "Boolean", key),
+            inherited_primitive_prototype_js_descriptor(env, "Boolean", key),
             receiver,
             env,
         ),
         Value::Number(_) => property_descriptor_value(
-            inherited_primitive_prototype_descriptor(env, "Number", key),
+            inherited_primitive_prototype_js_descriptor(env, "Number", key),
             receiver,
             env,
         ),
         Value::BigInt(_) => property_descriptor_value(
-            inherited_primitive_prototype_descriptor(env, "BigInt", key),
+            inherited_primitive_prototype_js_descriptor(env, "BigInt", key),
             receiver,
             env,
         ),
@@ -579,22 +610,20 @@ fn symbol_property_value_with_receiver(
 
 fn ordinary_object_property_value(
     object: crate::ObjectRef,
-    key: &str,
+    property_key: &PropertyKey,
     receiver: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    if let Some(property) = object.own_property(key) {
+    let PropertyKey::String(key) = property_key else {
+        unreachable!("string property helper should only receive string keys");
+    };
+    if let Some(property) = object.own_property_js(key) {
         return property_descriptor_value(Some(property), receiver, env);
     }
     match object.prototype_slot() {
         Some(prototype) => {
             env.check_call_entry()?;
-            property_value_key_with_receiver(
-                prototype.to_value(),
-                &PropertyKey::String(key.to_owned()),
-                receiver,
-                env,
-            )
+            property_value_key_with_receiver(prototype.to_value(), property_key, receiver, env)
         }
         None => Ok(Value::Undefined),
     }

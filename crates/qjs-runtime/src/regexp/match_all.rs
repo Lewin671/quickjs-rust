@@ -37,26 +37,20 @@ pub(crate) fn native_regexp_prototype_match_all(
         });
     }
 
-    // The iterator keeps this shared subject and passes the same handle to
-    // every exec, so the matcher view is built once per subject.
     let input = to_js_string_value_with_env(
         argument_values.first().cloned().unwrap_or(Value::Undefined),
         env,
     )?;
-    // C = SpeciesConstructor(R, %RegExp%) is resolved before reading R's flags,
-    // matching the spec's observable order (@@species lookup, then Get(R, flags)).
     let constructor = super::regexp_species_constructor(this_value.clone(), env)?;
     let flags = to_js_string_with_env(property_value(this_value.clone(), "flags", env)?, env)?;
-    let global = flags.contains('g');
-    let unicode = flags.contains('u') || flags.contains('v');
+    let global = flags.contains_ascii(b'g');
+    let unicode = flags.contains_ascii(b'u') || flags.contains_ascii(b'v');
     let matcher = construct_function(
         constructor.clone(),
         constructor,
-        vec![this_value.clone(), Value::String(flags.into())],
+        vec![this_value.clone(), Value::String(flags)],
         env,
     )?;
-    // lastIndex = ToLength(? Get(R, "lastIndex")) — the coercion is observable
-    // (a throwing valueOf must propagate) and runs before the matcher copy is set.
     let last_index = to_length_with_env(property_value(this_value, "lastIndex", env)?, env)?;
     set_last_index(matcher.clone(), Value::Number(last_index as f64), env)?;
 
@@ -156,7 +150,7 @@ fn set_last_index(
 ) -> Result<(), RuntimeError> {
     if reflect::ordinary_set(
         receiver.clone(),
-        &PropertyKey::String("lastIndex".to_owned()),
+        &PropertyKey::String(JsString::from("lastIndex")),
         value,
         receiver,
         env,

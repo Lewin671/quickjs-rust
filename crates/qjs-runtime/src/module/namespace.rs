@@ -21,14 +21,14 @@ pub(super) fn empty_namespace(
 
 pub(super) fn populate_namespace(
     namespace: &ObjectRef,
-    bindings: &mut Vec<(String, Value)>,
+    bindings: &mut Vec<(crate::JsString, Value)>,
     realm: &crate::function::Realm,
 ) {
     bindings.sort_by(|(left, _), (right, _)| left.cmp(right));
     for (name, value) in bindings.drain(..) {
         // Non-writable + non-configurable so reassignment and deletion of an
         // existing export fail, matching the sealed namespace behavior.
-        namespace.define_property(name, Property::data(value, true, false, false));
+        namespace.define_js_property(&name, Property::data(value, true, false, false));
     }
     // A module namespace carries an own `@@toStringTag` data property "Module"
     // (writable:false, enumerable:false, configurable:false) — unlike the

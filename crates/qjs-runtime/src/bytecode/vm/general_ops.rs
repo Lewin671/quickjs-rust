@@ -356,6 +356,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         dst: u16,
         obj_reg: u16,
         val_reg: u16,
+        key_str: &str,
         name: PropertyNameId,
         cache: Option<&NamedPropertyCache>,
         is_strict: bool,
@@ -364,7 +365,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         let object = self.take_reg(obj_reg);
         let result = code
             .linked_property_name(self.current.realm.atoms(), name)
-            .and_then(|atom| self.set_named_prop(object, value, &atom, cache, is_strict));
+            .and_then(|atom| self.set_named_prop(object, value, key_str, &atom, cache, is_strict));
         if let Some(written) = self.handle_runtime_result(result)? {
             self.write_reg(dst, written);
         }

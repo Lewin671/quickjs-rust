@@ -32,7 +32,7 @@ impl CacheData {
         let target = NamedTarget::Object(object);
         self.record_resolution(
             target,
-            key.as_str(),
+            key.js_string(),
             &Resolution {
                 probe: Probe::Data {
                     slot: slot as u32,

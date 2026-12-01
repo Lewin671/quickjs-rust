@@ -253,10 +253,10 @@ fn compare_values(
         // differs from Rust's code-point order once astral characters meet
         // U+E000..U+FFFF.
         if let (Value::String(left), Value::String(right)) = (left, right) {
-            return Ok(crate::string::string_utf16_cmp(left, right));
+            return Ok(left.cmp(right));
         }
         let left = to_js_string_with_env(left.clone(), env)?;
         let right = to_js_string_with_env(right.clone(), env)?;
-        Ok(crate::string::string_utf16_cmp(&left, &right))
+        Ok(left.cmp(&right))
     }
 }

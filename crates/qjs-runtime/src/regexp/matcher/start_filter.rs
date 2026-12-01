@@ -1,41 +1,20 @@
 //! The positions a match can begin at.
-//!
-//! A search tries every start position in turn, and each attempt interprets
-//! the pattern from its first atom. When every alternative must begin by
-//! consuming one code point through a simple atom (a literal, a class, an
-//! escape such as `\d`), or with a non-multiline `^`, a position where none
-//! of those atoms steps cannot begin a match, and the search skips it without
-//! entering the matcher. `/"[^"]*"|true|-?\d+/` begins only at `"`, `t`, `-`
-//! or a digit; `/^[a-z]+$/` begins only at position 0.
-//!
-//! The analysis is conservative: anything it does not model -- an alternative
-//! that can match empty, a lookaround, a backreference, `$`, `\b`, a group
-//! that may repeat zero times, a property escape -- leaves every position a
-//! candidate.
 
 use super::escapes::PropertyCache;
 use super::fast_scan::{SimpleAtom, simple_atom_matcher};
 use super::groups::{GroupKind, closing_group, group_alternatives, group_kind};
 use super::{MatchOptions, atom_end, quantifier};
+use crate::value::StringUnits;
 
-/// What the first step of every match must be.
 pub(super) struct StartFilter {
-    /// Pattern offsets of the atoms one of which a match consumes first.
     atom_pcs: Vec<usize>,
-    /// Whether a match may begin with a non-multiline `^`, that is, at 0.
     at_input_start: bool,
-    /// The ASCII code points one of the atoms steps over, one bit each. An
-    /// atom's answer for an ASCII code point depends on nothing else, so
-    /// the search tests those against this set and steps atoms only for the
-    /// rest.
     ascii: u128,
 }
 
 impl StartFilter {
-    /// The filter for a pattern whose top-level alternatives are
-    /// `alternatives`, or `None` when every position stays a candidate.
     pub(super) fn analyze(
-        pattern: &[char],
+        pattern: &[u32],
         alternatives: &[(usize, usize)],
         properties: &PropertyCache,
         options: MatchOptions,
@@ -52,10 +31,11 @@ impl StartFilter {
         }
         let atoms = filter.atoms(pattern, properties, options);
         for code in 0..128_u8 {
-            let text = [char::from(code)];
+            let buf = [code];
+            let text = StringUnits::Latin1(&buf);
             if atoms
                 .iter()
-                .any(|atom| atom.step(&text, 0, properties, options).is_some())
+                .any(|atom| atom.step(text, 0, properties, options).is_some())
             {
                 filter.ascii |= 1 << code;
             }
@@ -63,11 +43,9 @@ impl StartFilter {
         Some(filter)
     }
 
-    /// Adds the first steps of `pattern[pc..end]`; `false` when the sequence
-    /// can match without consuming or starts with something not modelled.
     fn add_sequence(
         &mut self,
-        pattern: &[char],
+        pattern: &[u32],
         mut pc: usize,
         end: usize,
         properties: &PropertyCache,
@@ -79,14 +57,14 @@ impl StartFilter {
         }
         while pc < end {
             match pattern[pc] {
-                '^' => {
+                0x005E => {
                     if options.multiline {
                         return false;
                     }
                     self.at_input_start = true;
                     return true;
                 }
-                '(' => {
+                0x0028 => {
                     let body = match group_kind(pattern, pc) {
                         GroupKind::Capturing => pc + 1,
                         GroupKind::NonCapturing => pc + 3,
@@ -105,7 +83,9 @@ impl StartFilter {
                         self.add_sequence(pattern, start, end, properties, options, depth + 1)
                     });
                 }
-                '\\' if matches!(pattern.get(pc + 1), Some('b' | 'B')) => return false,
+                0x005C if matches!(pattern.get(pc + 1).copied(), Some(0x0062 | 0x0042)) => {
+                    return false;
+                }
                 _ => {
                     let Some(next) = atom_end(pattern, pc, properties, options.unicode) else {
                         return false;
@@ -126,10 +106,9 @@ impl StartFilter {
         false
     }
 
-    /// The atoms, resolved against the pattern they were analyzed from.
     pub(super) fn atoms<'p>(
         &self,
-        pattern: &'p [char],
+        pattern: &'p [u32],
         properties: &PropertyCache,
         options: MatchOptions,
     ) -> Vec<SimpleAtom<'p>> {
@@ -139,14 +118,11 @@ impl StartFilter {
             .collect()
     }
 
-    /// Whether a match may begin at `start`, given the resolved `atoms`.
-    /// With no atoms only position 0 is admitted, so a search can stop at
-    /// the first position refused.
     #[inline]
     pub(super) fn admits(
         &self,
         atoms: &[SimpleAtom<'_>],
-        text: &[char],
+        text: StringUnits<'_>,
         start: usize,
         properties: &PropertyCache,
         options: MatchOptions,
@@ -154,8 +130,8 @@ impl StartFilter {
         if self.at_input_start && start == 0 {
             return true;
         }
-        match text.get(start) {
-            Some(&value) if value.is_ascii() => self.ascii & (1 << value as u32) != 0,
+        match text.unit_at(start) {
+            Some(unit) if unit < 128 => self.ascii & (1 << unit) != 0,
             Some(_) => atoms
                 .iter()
                 .any(|atom| atom.step(text, start, properties, options).is_some()),

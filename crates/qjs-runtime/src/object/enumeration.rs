@@ -1,7 +1,7 @@
 use crate::{
-    ArrayRef, Property, PropertyKey, RuntimeError, Value, array_own_property_keys,
+    ArrayRef, JsString, Property, PropertyKey, RuntimeError, Value, array_own_property_keys,
     array_own_property_names, function_own_property_keys, function_own_property_names,
-    function_own_property_symbols, property_value, property_value_key, to_property_key_value,
+    function_own_property_symbols, property_value_key, to_property_key_value,
 };
 
 use super::descriptor::own_property_descriptor_key;
@@ -21,7 +21,7 @@ pub(crate) fn native_object_keys(
     let keys = enumerable_property_keys(target, env)?;
     Ok(Value::Array(ArrayRef::new(
         env.realm(),
-        keys.into_iter().map(|s| Value::String(s.into())).collect(),
+        keys.into_iter().map(Value::String).collect(),
     )))
 }
 
@@ -62,10 +62,7 @@ pub(crate) fn native_object_entries(
         entries
             .into_iter()
             .map(|(key, value)| {
-                Value::Array(ArrayRef::new(
-                    env.realm(),
-                    vec![Value::String(key.into()), value],
-                ))
+                Value::Array(ArrayRef::new(env.realm(), vec![Value::String(key), value]))
             })
             .collect(),
     )))
@@ -88,14 +85,14 @@ pub(crate) fn native_object_get_own_property_names(
         crate::proxy::proxy_own_keys(proxy.clone(), env)?
             .into_iter()
             .filter_map(|key| match key {
-                PropertyKey::String(name) => Some(Value::String(name.into())),
+                PropertyKey::String(name) => Some(Value::String(name)),
                 PropertyKey::Symbol(_) => None,
             })
             .collect()
     } else {
         own_property_names(target)
             .into_iter()
-            .map(|s| Value::String(s.into()))
+            .map(Value::String)
             .collect()
     };
     Ok(Value::Array(ArrayRef::new(env.realm(), names)))
@@ -153,21 +150,19 @@ pub(crate) fn native_object_has_own(
 pub(crate) fn enumerable_property_entries(
     value: Value,
     env: &mut crate::context::Context<'_>,
-) -> Result<Vec<(String, Value)>, RuntimeError> {
+) -> Result<Vec<(JsString, Value)>, RuntimeError> {
     let keys = own_property_keys_for_enumeration(value.clone(), false, env)?;
     let mut entries = Vec::with_capacity(keys.len());
     for key in keys {
         let PropertyKey::String(name) = key else {
             continue;
         };
+        let prop_key = PropertyKey::String(name.clone());
         if let Some(Property {
             enumerable: true, ..
-        }) = observable_own_property_descriptor(
-            value.clone(),
-            &PropertyKey::String(name.clone()),
-            env,
-        )? {
-            let property = property_value(value.clone(), &name, env)?;
+        }) = observable_own_property_descriptor(value.clone(), &prop_key, env)?
+        {
+            let property = property_value_key(value.clone(), &prop_key, env)?;
             entries.push((name, property));
         }
     }
@@ -234,7 +229,7 @@ fn property_keys_equal(left: &PropertyKey, right: &PropertyKey) -> bool {
 fn enumerable_property_keys(
     value: Value,
     env: &mut crate::context::Context<'_>,
-) -> Result<Vec<String>, RuntimeError> {
+) -> Result<Vec<JsString>, RuntimeError> {
     let keys = own_property_keys_for_enumeration(value.clone(), false, env)?;
     let mut enumerable = Vec::with_capacity(keys.len());
     for key in keys {
@@ -299,7 +294,7 @@ pub(crate) fn observable_own_property_descriptor(
     own_property_descriptor_key(value, key, env)
 }
 
-pub(crate) fn own_property_keys(value: Value) -> Vec<String> {
+pub(crate) fn own_property_keys(value: Value) -> Vec<JsString> {
     match value {
         Value::Object(object) if crate::typed_array::is_typed_array_object(&object) => {
             crate::typed_array::typed_array_own_property_keys(&object)
@@ -319,7 +314,7 @@ pub(crate) fn own_property_keys(value: Value) -> Vec<String> {
     }
 }
 
-pub(crate) fn own_property_names(value: Value) -> Vec<String> {
+pub(crate) fn own_property_names(value: Value) -> Vec<JsString> {
     match value {
         Value::Object(object) if crate::typed_array::is_typed_array_object(&object) => {
             crate::typed_array::typed_array_own_property_names(&object)

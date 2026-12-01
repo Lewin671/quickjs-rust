@@ -1,21 +1,16 @@
 //! Lookahead and lookbehind assertion matching.
-//!
-//! Both forms are zero-width: on success the match index is left unchanged.
-//! Positive assertions keep any captures their body established; negative
-//! assertions capture nothing and succeed exactly when the body fails.
 
 use std::collections::HashMap;
 
-use super::escapes::is_trailing_surrogate_position;
+use super::escapes::{is_ascii_digit, u};
 use super::groups::group_alternatives;
 use super::{MatchOptions, MatchState, PropertyCache, match_pattern, match_pattern_reverse};
+use crate::value::StringUnits;
 
-/// Match a lookahead (`behind = false`) or lookbehind (`behind = true`)
-/// assertion. The assertion is zero-width: on success the index is unchanged.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn match_lookaround(
-    pattern: &[char],
-    text: &[char],
+    pattern: &[u32],
+    text: StringUnits<'_>,
     body_start: usize,
     body_end: usize,
     state: MatchState,
@@ -55,16 +50,12 @@ pub(super) fn match_lookaround(
     };
 
     if negative {
-        // Negative assertions succeed when the body fails to match, and they
-        // never capture (captures inside are reset to None on success).
         if inner.is_empty() {
             vec![(close_pc, state)]
         } else {
             Vec::new()
         }
     } else {
-        // Positive assertions keep the captures established by the body but
-        // restore the index to its position before the assertion.
         let inner: Vec<_> = inner.into_iter().take(1).collect();
         inner
             .into_iter()
@@ -76,13 +67,10 @@ pub(super) fn match_lookaround(
     }
 }
 
-/// Match the body of a lookbehind ending at `state.index`. The forward matcher
-/// still probes possible body starts from left to right, but capture writes
-/// inside the body use lookbehind's reverse-direction priority.
 #[allow(clippy::too_many_arguments)]
 fn match_lookbehind_body(
-    pattern: &[char],
-    text: &[char],
+    pattern: &[u32],
+    text: StringUnits<'_>,
     body_start: usize,
     body_end: usize,
     state: MatchState,
@@ -115,7 +103,7 @@ fn match_lookbehind_body(
     if !has_body_quantifier(pattern, body_start, body_end) {
         for (start, end) in group_alternatives(pattern, body_start, body_end) {
             for begin in (0..=target).rev() {
-                if options.unicode && is_trailing_surrogate_position(text, begin) {
+                if options.unicode && text.is_trailing_surrogate_at(begin) {
                     continue;
                 }
                 let probe = MatchState {
@@ -141,7 +129,7 @@ fn match_lookbehind_body(
         return results;
     }
     for begin in 0..=target {
-        if options.unicode && is_trailing_surrogate_position(text, begin) {
+        if options.unicode && text.is_trailing_surrogate_at(begin) {
             continue;
         }
         for (start, end) in group_alternatives(pattern, body_start, body_end) {
@@ -168,44 +156,42 @@ fn match_lookbehind_body(
     results
 }
 
-fn contains_backreference(pattern: &[char], start: usize, end: usize) -> bool {
+fn contains_backreference(pattern: &[u32], start: usize, end: usize) -> bool {
     let mut escaped = false;
     let mut in_class = false;
-    for char in pattern.iter().take(end).skip(start).copied() {
+    for cp in pattern.iter().take(end).skip(start).copied() {
         if escaped {
             escaped = false;
-            if !in_class && (char.is_ascii_digit() || char == 'k') {
+            if !in_class && (is_ascii_digit(cp) || cp == u('k')) {
                 return true;
             }
-        } else if char == '\\' {
+        } else if cp == u('\\') {
             escaped = true;
-        } else if char == '[' {
+        } else if cp == u('[') {
             in_class = true;
-        } else if char == ']' {
+        } else if cp == u(']') {
             in_class = false;
-        } else if in_class {
-            continue;
         }
     }
     false
 }
 
-fn has_body_quantifier(pattern: &[char], start: usize, end: usize) -> bool {
+fn has_body_quantifier(pattern: &[u32], start: usize, end: usize) -> bool {
     let mut escaped = false;
     let mut in_class = false;
     for index in start..end {
-        let char = pattern[index];
+        let cp = pattern[index];
         if escaped {
             escaped = false;
-        } else if char == '\\' {
+        } else if cp == u('\\') {
             escaped = true;
-        } else if char == '[' {
+        } else if cp == u('[') {
             in_class = true;
-        } else if char == ']' {
+        } else if cp == u(']') {
             in_class = false;
         } else if !in_class
-            && (matches!(char, '*' | '+' | '{')
-                || (char == '?' && index > start && pattern[index - 1] != '('))
+            && (matches!(cp, 0x002A | 0x002B | 0x007B)
+                || (cp == u('?') && index > start && pattern[index - 1] != u('(')))
         {
             return true;
         }

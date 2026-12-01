@@ -53,18 +53,20 @@ pub(crate) fn ordinary_set(
         // falls through to OrdinarySet (which redirects to the receiver) but an
         // *invalid* canonical index returns true without writing or consulting
         // the prototype/receiver.
-        if crate::typed_array::is_typed_array_object(object) {
-            if crate::typed_array::canonical_numeric_index(key).is_some()
+        if crate::typed_array::is_typed_array_object(object)
+            && let Some(ascii) = key.as_ascii()
+        {
+            if crate::typed_array::canonical_numeric_index(ascii).is_some()
                 && crate::typed_array::typed_array_buffer(object)
                     .is_some_and(|buffer| crate::array_buffer::is_immutable(&buffer))
             {
                 return Ok(false);
             }
-            if let Some(index_valid) = crate::typed_array::canonical_index_is_valid(object, key) {
+            if let Some(index_valid) = crate::typed_array::canonical_index_is_valid(object, ascii) {
                 let same_receiver = matches!(&receiver, Value::Object(r) if object.ptr_eq(r));
                 if same_receiver {
                     let crate::typed_array::IndexedWrite::Handled(written) =
-                        crate::typed_array::set_indexed_element(object, key, value.clone(), env)?
+                        crate::typed_array::set_indexed_element(object, ascii, value.clone(), env)?
                     else {
                         unreachable!("canonical numeric key must be handled");
                     };
@@ -117,24 +119,25 @@ fn ordinary_set_with_descriptor(
 
 fn set_receiver_data_property(
     receiver: Value,
-    key: &PropertyKey,
+    property_key: &PropertyKey,
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<bool, RuntimeError> {
-    let PropertyKey::String(key) = key else {
-        return set_receiver_symbol_data_property(receiver, key, value, env);
+    let PropertyKey::String(key) = property_key else {
+        return set_receiver_symbol_data_property(receiver, property_key, value, env);
     };
     match receiver {
         Value::Object(object) => {
             if object.is_module_namespace_exotic() {
-                let property_key = PropertyKey::String(key.to_owned());
-                let _ = own_property_descriptor_key(Value::Object(object), &property_key, env)?;
+                let _ = own_property_descriptor_key(Value::Object(object), property_key, env)?;
                 return Ok(false);
             }
-            if crate::typed_array::is_typed_array_object(&object) {
+            if crate::typed_array::is_typed_array_object(&object)
+                && let Some(ascii) = key.as_ascii()
+            {
                 match crate::typed_array::define_indexed_element_value(
                     &object,
-                    key,
+                    ascii,
                     value.clone(),
                     env,
                 )? {
@@ -144,7 +147,7 @@ fn set_receiver_data_property(
                 }
             }
             if object.is_array_prototype_exotic() {
-                let descriptor = match object.own_property(key) {
+                let descriptor = match object.own_property_js(key) {
                     Some(existing) if existing.is_accessor() || !existing.writable => {
                         return Ok(false);
                     }
@@ -155,7 +158,7 @@ fn set_receiver_data_property(
                     &object, key, descriptor, env,
                 );
             }
-            let descriptor = match object.own_property(key) {
+            let descriptor = match object.own_property_js(key) {
                 Some(existing) if !existing.writable => return Ok(false),
                 Some(existing) => Property::data(
                     value,
@@ -166,8 +169,8 @@ fn set_receiver_data_property(
                 None if !object.is_extensible() => return Ok(false),
                 None => Property::enumerable(value),
             };
-            object.define_property(key.to_owned(), descriptor);
-            env.sync_realm_global_object_property(&object, key);
+            object.define_js_property(key, descriptor);
+            env.sync_realm_global_object_js_property(&object, key);
             Ok(true)
         }
         Value::Array(elements) => {
@@ -178,24 +181,23 @@ fn set_receiver_data_property(
             // receiver. Route the accepted write through Array
             // [[DefineOwnProperty]] so index/length invariants remain intact.
             let receiver = Value::Array(elements);
-            let property_key = PropertyKey::String(key.to_owned());
-            let descriptor =
-                match own_property_descriptor_key(receiver.clone(), &property_key, env)? {
-                    Some(existing) if existing.is_accessor() || !existing.writable => {
-                        return Ok(false);
-                    }
-                    Some(existing) => PropertyDescriptor::data(
-                        value,
-                        existing.writable,
-                        existing.enumerable,
-                        existing.configurable,
-                    ),
-                    None => PropertyDescriptor::data(value, true, true, true),
-                };
-            define_property_descriptor_on_value_key(receiver, property_key, descriptor, env)
+            let descriptor = match own_property_descriptor_key(receiver.clone(), property_key, env)?
+            {
+                Some(existing) if existing.is_accessor() || !existing.writable => {
+                    return Ok(false);
+                }
+                Some(existing) => PropertyDescriptor::data(
+                    value,
+                    existing.writable,
+                    existing.enumerable,
+                    existing.configurable,
+                ),
+                None => PropertyDescriptor::data(value, true, true, true),
+            };
+            define_property_descriptor_on_value_key(receiver, property_key.clone(), descriptor, env)
         }
         Value::Function(function) => {
-            let descriptor = match crate::function_own_property_descriptor(&function, key) {
+            let descriptor = match crate::function_own_js_property_descriptor(&function, key) {
                 Some(existing) if !existing.writable => return Ok(false),
                 Some(existing) => Property::data(
                     value,
@@ -206,12 +208,12 @@ fn set_receiver_data_property(
                 None if !function.is_extensible() => return Ok(false),
                 None => Property::enumerable(value),
             };
-            function.define_property(key.to_owned(), descriptor);
+            function.define_js_property(key, descriptor);
             Ok(true)
         }
         Value::Map(map) => {
             let object = map.object();
-            let descriptor = match object.own_property(key) {
+            let descriptor = match object.own_property_js(key) {
                 Some(existing) if !existing.writable => return Ok(false),
                 Some(existing) => Property::data(
                     value,
@@ -222,12 +224,12 @@ fn set_receiver_data_property(
                 None if !object.is_extensible() => return Ok(false),
                 None => Property::enumerable(value),
             };
-            object.define_property(key.to_owned(), descriptor);
+            object.define_js_property(key, descriptor);
             Ok(true)
         }
         Value::Set(set) => {
             let object = set.object();
-            let descriptor = match object.own_property(key) {
+            let descriptor = match object.own_property_js(key) {
                 Some(existing) if !existing.writable => return Ok(false),
                 Some(existing) => Property::data(
                     value,
@@ -238,11 +240,11 @@ fn set_receiver_data_property(
                 None if !object.is_extensible() => return Ok(false),
                 None => Property::enumerable(value),
             };
-            object.define_property(key.to_owned(), descriptor);
+            object.define_js_property(key, descriptor);
             Ok(true)
         }
         Value::Proxy(proxy) => {
-            set_proxy_receiver_data_property(proxy, PropertyKey::String(key.to_owned()), value, env)
+            set_proxy_receiver_data_property(proxy, property_key.clone(), value, env)
         }
         Value::String(_)
         | Value::Number(_)

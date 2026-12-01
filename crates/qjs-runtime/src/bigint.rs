@@ -204,6 +204,12 @@ pub(crate) fn parse_bigint_string_value(raw: &str) -> Option<BigInt> {
     parse_bigint_text(raw, false)
 }
 
+pub(crate) fn parse_bigint_js_string(raw: &crate::JsString) -> Option<BigInt> {
+    let trimmed = raw.units().trim_ecmascript();
+    let ascii = trimmed.as_ascii_cow()?;
+    parse_bigint_text(&ascii, false)
+}
+
 pub(crate) fn is_bigint_object(object: &ObjectRef) -> bool {
     object.bigint_data().is_some()
 }
@@ -217,11 +223,9 @@ pub(crate) fn to_bigint(
         Value::BigInt(value) => Ok(std::rc::Rc::unwrap_or_clone(value)),
         Value::Boolean(value) => Ok(BigInt::from(if value { 1 } else { 0 })),
         Value::Number(_) => Err(invalid_bigint_conversion()),
-        Value::String(value) => {
-            parse_bigint_string_value(value.trim()).ok_or_else(invalid_bigint_string)
-        }
+        Value::String(value) => parse_bigint_js_string(&value).ok_or_else(invalid_bigint_string),
         Value::Null | Value::Undefined => Err(invalid_bigint_conversion()),
-        value => parse_bigint_string_value(&to_js_string_with_env(value, env)?)
+        value => parse_bigint_js_string(&to_js_string_with_env(value, env)?)
             .ok_or_else(invalid_bigint_string),
     }
 }

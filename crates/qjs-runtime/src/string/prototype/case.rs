@@ -1,12 +1,7 @@
-use std::borrow::Cow;
-
-use crate::{RuntimeError, Value, to_js_string_with_env};
+use crate::{JsString, RuntimeError, Value, to_js_string_with_env, value::JsStringBuilder};
 use unicode_normalization::UnicodeNormalization;
 
-use super::super::indexing::this_string_value;
-use super::super::{
-    push_code_unit, string_code_units, string_from_code_units, surrogate_escape_code_unit,
-};
+use super::super::indexing::this_js_string_value;
 
 /// Case-maps an ASCII string receiver without decoding it: an ASCII
 /// string maps to ASCII, and one with nothing to map is returned as it is.
@@ -14,9 +9,8 @@ fn ascii_case(this_value: &Value, upper: bool) -> Option<Value> {
     let Value::String(text) = this_value else {
         return None;
     };
-    if !text.is_ascii() {
-        return None;
-    }
+    let ascii = text.as_ascii()?;
+    let bytes = ascii.as_bytes();
     let changes = |byte: &u8| {
         if upper {
             byte.is_ascii_lowercase()
@@ -24,17 +18,15 @@ fn ascii_case(this_value: &Value, upper: bool) -> Option<Value> {
             byte.is_ascii_uppercase()
         }
     };
-    if !text.as_bytes().iter().any(changes) {
+    if !bytes.iter().any(changes) {
         return Some(this_value.clone());
     }
-    Some(Value::String(
-        if upper {
-            text.to_ascii_uppercase()
-        } else {
-            text.to_ascii_lowercase()
-        }
-        .into(),
-    ))
+    let mapped: Vec<u8> = if upper {
+        bytes.iter().map(u8::to_ascii_uppercase).collect()
+    } else {
+        bytes.iter().map(u8::to_ascii_lowercase).collect()
+    };
+    Some(Value::String(JsString::from_latin1(mapped)))
 }
 
 pub(crate) fn native_string_prototype_to_lower_case(
@@ -44,9 +36,11 @@ pub(crate) fn native_string_prototype_to_lower_case(
     if let Some(value) = ascii_case(&this_value, false) {
         return Ok(value);
     }
-    Ok(Value::String(
-        case_convert(&this_string_value(this_value, env)?, str::to_lowercase).into(),
-    ))
+    let text = this_js_string_value(this_value, env)?;
+    Ok(Value::String(transform_scalar_runs(
+        &text,
+        str::to_lowercase,
+    )))
 }
 
 pub(crate) fn native_string_prototype_to_upper_case(
@@ -56,9 +50,11 @@ pub(crate) fn native_string_prototype_to_upper_case(
     if let Some(value) = ascii_case(&this_value, true) {
         return Ok(value);
     }
-    Ok(Value::String(
-        case_convert(&this_string_value(this_value, env)?, str::to_uppercase).into(),
-    ))
+    let text = this_js_string_value(this_value, env)?;
+    Ok(Value::String(transform_scalar_runs(
+        &text,
+        str::to_uppercase,
+    )))
 }
 
 pub(crate) fn native_string_prototype_locale_compare(
@@ -66,15 +62,27 @@ pub(crate) fn native_string_prototype_locale_compare(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let value = this_string_value(this_value, env)?;
+    let value = this_js_string_value(this_value, env)?;
     let that = to_js_string_with_env(
         argument_values.first().cloned().unwrap_or(Value::Undefined),
         env,
     )?;
 
-    let value = canonical_locale_compare_key(&value);
-    let that = canonical_locale_compare_key(&that);
-    let result = match value.as_ref().cmp(that.as_ref()) {
+    if let (Some(left), Some(right)) = (value.as_ascii(), that.as_ascii()) {
+        let result = match left.cmp(right) {
+            std::cmp::Ordering::Less => -1.0,
+            std::cmp::Ordering::Equal => 0.0,
+            std::cmp::Ordering::Greater => 1.0,
+        };
+        return Ok(Value::Number(result));
+    }
+
+    let left = normalize_js_string(&value, |s| s.nfc().collect());
+    let right = normalize_js_string(&that, |s| s.nfc().collect());
+    // Compare by Unicode scalar / code point order on NFC-normalized sequences
+    // (preserving lone surrogates distinctly).
+    let ordering = iter_code_points(&left).cmp(iter_code_points(&right));
+    let result = match ordering {
         std::cmp::Ordering::Less => -1.0,
         std::cmp::Ordering::Equal => 0.0,
         std::cmp::Ordering::Greater => 1.0,
@@ -87,16 +95,16 @@ pub(crate) fn native_string_prototype_normalize(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let value = this_string_value(this_value, env)?;
+    let value = this_js_string_value(this_value, env)?;
     let form = match argument_values.first() {
-        None | Some(Value::Undefined) => "NFC".to_owned(),
+        None | Some(Value::Undefined) => JsString::from("NFC"),
         Some(value) => to_js_string_with_env(value.clone(), env)?,
     };
-    let normalized = match form.as_str() {
-        "NFC" => normalize_string(&value, |value| value.nfc().collect()),
-        "NFD" => normalize_string(&value, |value| value.nfd().collect()),
-        "NFKC" => normalize_string(&value, |value| value.nfkc().collect()),
-        "NFKD" => normalize_string(&value, |value| value.nfkd().collect()),
+    let normalized = match form.as_ascii() {
+        Some("NFC") => normalize_js_string(&value, |s| s.nfc().collect()),
+        Some("NFD") => normalize_js_string(&value, |s| s.nfd().collect()),
+        Some("NFKC") => normalize_js_string(&value, |s| s.nfkc().collect()),
+        Some("NFKD") => normalize_js_string(&value, |s| s.nfkd().collect()),
         _ => {
             return Err(RuntimeError {
                 thrown: None,
@@ -104,66 +112,52 @@ pub(crate) fn native_string_prototype_normalize(
             });
         }
     };
-    Ok(Value::String(normalized.into()))
+    Ok(Value::String(normalized))
 }
 
-fn canonical_locale_compare_key(value: &str) -> Cow<'_, str> {
+fn normalize_js_string(value: &JsString, normalize: impl Fn(&str) -> String) -> JsString {
     if value.is_ascii() {
-        Cow::Borrowed(value)
-    } else {
-        Cow::Owned(value.nfc().collect())
+        return value.clone();
     }
+    transform_scalar_runs(value, normalize)
 }
 
-fn normalize_string(value: &str, normalize: impl FnOnce(&str) -> String) -> String {
-    if value.is_ascii() {
-        value.to_owned()
-    } else {
-        normalize(value)
+/// Applies `transform` to each maximal run of well-formed Unicode scalar values
+/// in `value`, preserving unpaired UTF-16 surrogates verbatim.
+fn transform_scalar_runs(value: &JsString, transform: impl Fn(&str) -> String) -> JsString {
+    if let Ok(utf8) = value.to_utf8_strict() {
+        return JsString::from(transform(&utf8));
     }
-}
-
-fn case_convert(value: &str, convert: impl FnOnce(&str) -> String) -> String {
-    let code_points = decode_utf16_code_points(value);
-    encode_utf16_code_units(&convert(&code_points))
-}
-
-fn decode_utf16_code_points(value: &str) -> String {
-    let code_units = string_code_units(value);
-    let mut result = String::new();
+    let units = value.units();
+    let mut builder = JsStringBuilder::with_capacity(units.len());
+    let mut run = String::new();
     let mut index = 0;
-    while index < code_units.len() {
-        let first = code_units[index];
-        if (0xD800..=0xDBFF).contains(&first) && index + 1 < code_units.len() {
-            let second = code_units[index + 1];
-            if (0xDC00..=0xDFFF).contains(&second) {
-                let code_point =
-                    (u32::from(first) - 0xD800) * 1024 + (u32::from(second) - 0xDC00) + 0x10000;
-                if let Some(character) = char::from_u32(code_point) {
-                    // Preserve the canonical two-sentinel representation when
-                    // a real scalar overlaps the lone-surrogate sentinel
-                    // range. Private-use scalars have no case mapping, so the
-                    // case conversion does not need to combine this pair.
-                    if surrogate_escape_code_unit(character).is_some() {
-                        push_code_unit(&mut result, first);
-                        push_code_unit(&mut result, second);
-                    } else {
-                        result.push(character);
-                    }
-                    index += 2;
-                    continue;
-                }
+    while let Some((cp, next)) = units.code_point_step_at(index) {
+        if let Some(ch) = char::from_u32(cp) {
+            run.push(ch);
+        } else {
+            if !run.is_empty() {
+                builder.push_str(&transform(&run));
+                run.clear();
             }
+            builder.push_unit(cp as u16);
         }
-
-        push_code_unit(&mut result, first);
-        index += 1;
+        index = next;
     }
-    result
+    if !run.is_empty() {
+        builder.push_str(&transform(&run));
+    }
+    builder.finish()
 }
 
-fn encode_utf16_code_units(value: &str) -> String {
-    string_from_code_units(&string_code_units(value))
+fn iter_code_points(value: &JsString) -> impl Iterator<Item = u32> + '_ {
+    let units = value.units();
+    let mut index = 0;
+    std::iter::from_fn(move || {
+        let (cp, next) = units.code_point_step_at(index)?;
+        index = next;
+        Some(cp)
+    })
 }
 
 #[cfg(test)]

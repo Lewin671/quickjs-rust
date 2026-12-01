@@ -2,7 +2,7 @@ use num_bigint::BigInt;
 
 use crate::{
     NativeFunction, ObjectRef, RuntimeError, Value, array_buffer, bigint,
-    object::PropertyDescriptor, string_to_number, to_number_with_env,
+    object::PropertyDescriptor, to_number_with_env,
 };
 
 use super::{
@@ -358,7 +358,7 @@ pub(crate) fn try_set_integer_indexed_primitive_element(
         (false, Value::Null) => coerce_number_element(native, 0.0),
         (false, Value::Undefined) => coerce_number_element(native, f64::NAN),
         (false, Value::String(value)) => {
-            let Ok(number) = string_to_number(value) else {
+            let Ok(number) = crate::js_string_to_number(value) else {
                 return None;
             };
             coerce_number_element(native, number)

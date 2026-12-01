@@ -628,10 +628,14 @@ fn validate_import_options(
                 "import attribute value must be a string",
             ));
         }
-        if key == "type"
+        if key.eq_str("type")
             && let Value::String(value) = value
         {
-            module_type = Some(value.to_string());
+            module_type = Some(
+                value
+                    .to_utf8_strict()
+                    .unwrap_or_else(|_| "\0invalid-utf16-module-type".to_owned()),
+            );
         }
     }
     Ok(module_type)

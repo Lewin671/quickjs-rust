@@ -3,9 +3,9 @@
 //! method and call operations.
 
 use crate::{
-    Function, ObjectRef, Property, PropertyKey, RuntimeError, Value, array_as_prototype_slot,
-    function::CompiledUserFunction, object, property_value,
-    symbol::symbol_function_name_description,
+    Function, JsString, ObjectRef, Property, PropertyKey, RuntimeError, Value,
+    array_as_prototype_slot, function::CompiledUserFunction, function_own_js_property_descriptor,
+    object, property_value, symbol::symbol_function_name_description, value::JsStringBuilder,
 };
 use crate::{
     call_field_initializer, construct_function, property_value_key_with_receiver,
@@ -502,7 +502,7 @@ fn class_heritage_prototype_error() -> RuntimeError {
 pub(super) fn class_method_function_name(
     method: &ClassMethodDef,
     key: &PropertyKey,
-) -> Option<String> {
+) -> Option<JsString> {
     let base_name = method
         .name
         .clone()
@@ -512,21 +512,39 @@ pub(super) fn class_method_function_name(
 
 pub(super) fn class_method_function_name_with_base(
     kind: ClassMethodKind,
-    base_name: Option<String>,
-) -> Option<String> {
+    base_name: Option<JsString>,
+) -> Option<JsString> {
     match kind {
         ClassMethodKind::Method => base_name,
-        ClassMethodKind::Getter => Some(format!("get {}", base_name.unwrap_or_default())),
-        ClassMethodKind::Setter => Some(format!("set {}", base_name.unwrap_or_default())),
+        ClassMethodKind::Getter => {
+            let base = base_name.unwrap_or_default();
+            let mut out = JsStringBuilder::with_capacity(4 + base.len_units());
+            out.push_str("get ");
+            out.push_js_string(&base);
+            Some(out.finish())
+        }
+        ClassMethodKind::Setter => {
+            let base = base_name.unwrap_or_default();
+            let mut out = JsStringBuilder::with_capacity(4 + base.len_units());
+            out.push_str("set ");
+            out.push_js_string(&base);
+            Some(out.finish())
+        }
     }
 }
 
-pub(super) fn function_name_from_property_key(key: &PropertyKey) -> Option<String> {
+pub(super) fn function_name_from_property_key(key: &PropertyKey) -> Option<JsString> {
     match key {
         PropertyKey::String(name) => Some(name.clone()),
         PropertyKey::Symbol(symbol) => {
             let name = symbol_function_name_description(symbol)
-                .map(|description| format!("[{description}]"))
+                .map(|description| {
+                    let mut out = JsStringBuilder::with_capacity(2 + description.len_units());
+                    out.push_unit(u16::from(b'['));
+                    out.push_js_string(&description);
+                    out.push_unit(u16::from(b']'));
+                    out.finish()
+                })
                 .unwrap_or_default();
             Some(name)
         }
@@ -566,11 +584,13 @@ fn merge_accessor(target: &Value, key: &PropertyKey, mut descriptor: Property) -
 
 fn own_property_for_key(target: &Value, key: &PropertyKey) -> Option<Property> {
     match (target, key) {
-        (Value::Function(function), PropertyKey::String(key)) => function.own_property(key),
+        (Value::Function(function), PropertyKey::String(key)) => {
+            function_own_js_property_descriptor(function, key)
+        }
         (Value::Function(function), PropertyKey::Symbol(symbol)) => {
             function.own_symbol_property(symbol)
         }
-        (Value::Object(object), PropertyKey::String(key)) => object.own_property(key),
+        (Value::Object(object), PropertyKey::String(key)) => object.own_property_js(key),
         (Value::Object(object), PropertyKey::Symbol(symbol)) => object.own_symbol_property(symbol),
         _ => None,
     }

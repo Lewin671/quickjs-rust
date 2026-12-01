@@ -156,11 +156,11 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                 if site.append {
                     let (suffix, discard) = match inst.op {
                         RegOp::AppendStringLiteralLocal => (
-                            reg_code.strings[inst.imm as usize].as_str(),
+                            &reg_code.append_strings[inst.imm as usize],
                             inst.flags & 1 != 0,
                         ),
                         RegOp::AppendStringLiteralGlobal => (
-                            reg_code.append_globals[inst.imm as usize].value.as_str(),
+                            &reg_code.append_globals[inst.imm as usize].value,
                             inst.flags & 2 != 0,
                         ),
                         _ => unreachable!("append reference opcode: {:?}", inst.op),
@@ -169,7 +169,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                     let value = crate::operations::eval_binary(
                         left,
                         qjs_ast::BinaryOp::Add,
-                        Value::String(suffix.to_owned().into()),
+                        Value::String(suffix.clone()),
                         &mut self.context(),
                     )?;
                     self.assign_scope_binding(&reference, value.clone(), site.strict)?;

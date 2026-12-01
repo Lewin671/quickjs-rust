@@ -1,5 +1,5 @@
-use super::{AtomDomain, AtomDomainExhausted, canonical_property_text};
-use crate::string::{string_code_units, string_from_code_units};
+use super::{AtomDomain, AtomDomainExhausted};
+use crate::JsString;
 
 #[test]
 fn equal_keys_share_one_atom_and_distinct_keys_do_not() {
@@ -29,58 +29,50 @@ fn numeric_strings_keep_their_spelling() {
     assert_eq!(max.array_index(), None);
     assert_eq!(below_max.array_index(), Some(4_294_967_294));
     assert_eq!(negative.array_index(), None);
-    assert_eq!(padded.as_str(), "01");
+    assert_eq!(padded.as_ascii(), Some("01"));
 }
 
 #[test]
 fn lone_surrogates_are_exact_keys() {
     let domain = AtomDomain::new();
-    let high = string_from_code_units(&[0xD83D]);
-    let low = string_from_code_units(&[0xDE00]);
-    let lone_high = domain.intern(&high);
-    let lone_low = domain.intern(&low);
+    let high = JsString::from_code_unit(0xD83D);
+    let low = JsString::from_code_unit(0xDE00);
+    let lone_high = domain.intern_js_string(&high);
+    let lone_low = domain.intern_js_string(&low);
     let replacement = domain.intern("\u{FFFD}");
     assert_ne!(lone_high, lone_low);
     assert_ne!(lone_high, replacement);
-    assert_eq!(string_code_units(lone_high.as_str()), vec![0xD83D]);
+    assert_eq!(lone_high.js_string().to_code_units(), vec![0xD83D]);
 }
 
 #[test]
-fn a_pair_stored_as_escaped_halves_is_the_whole_pair() {
+fn a_pair_built_from_halves_is_the_whole_pair() {
     let domain = AtomDomain::new();
-    // Exercise the defensive untyped intern boundary with raw escaped halves.
-    // Runtime builders now merge these before they become JsString values.
-    let halves = format!(
-        "{}{}",
-        string_from_code_units(&[0xD83D]),
-        string_from_code_units(&[0xDE00])
-    );
-    assert_ne!(halves, "\u{1F600}");
-    let from_halves = domain.intern(&halves);
+    let mut halves = JsString::from_code_unit(0xD83D);
+    halves.append_in_place(&JsString::from_code_unit(0xDE00));
+    let from_halves = domain.intern_js_string(&halves);
     let from_scalar = domain.intern("\u{1F600}");
     assert_eq!(from_halves, from_scalar);
-    assert_eq!(from_halves.as_str(), "\u{1F600}");
+    assert_eq!(from_halves.js_string(), &JsString::from("\u{1F600}"));
     // Reversed halves are not a pair and stay distinct.
-    let reversed = domain.intern(&string_from_code_units(&[0xDE00, 0xD83D]));
+    let reversed = domain.intern_js_string(&JsString::from_units(&[0xDE00, 0xD83D]));
     assert_ne!(reversed, from_scalar);
 }
 
 #[test]
 fn sentinel_range_scalars_stay_distinct_from_lone_surrogates() {
     let domain = AtomDomain::new();
-    let scalar = crate::string::string_from_utf8_scalars("\u{F0000}");
-    let lone = string_from_code_units(&[0xD800]);
-    let scalar_atom = domain.intern(&scalar);
-    let lone_atom = domain.intern(&lone);
+    let scalar = JsString::from("\u{F0000}");
+    let lone = JsString::from_code_unit(0xD800);
+    let scalar_atom = domain.intern_js_string(&scalar);
+    let lone_atom = domain.intern_js_string(&lone);
     assert_ne!(scalar_atom, lone_atom);
     assert_eq!(
-        string_code_units(scalar_atom.as_str()),
+        scalar_atom.js_string().to_code_units(),
         vec![0xDB80, 0xDC00]
     );
-    assert!(matches!(
-        canonical_property_text(&scalar),
-        std::borrow::Cow::Borrowed(_)
-    ));
+    assert_eq!(domain.find("\u{F0000}"), Some(scalar_atom));
+    assert_eq!(domain.find_js_string(&lone), Some(lone_atom));
 }
 
 #[test]
@@ -138,7 +130,7 @@ fn symbols_share_the_namespace_but_only_alias_by_identity() {
     assert_ne!(a.id(), text.id());
     assert_ne!(b.id(), text.id());
     assert!(a.symbol().unwrap().ptr_eq(&first));
-    assert_eq!(a.string_text(), None);
+    assert_eq!(a.string(), None);
     assert_eq!(a.array_index(), None);
     assert_eq!(domain.lease(a.id()), Some(a.clone()));
     let id = a.id();

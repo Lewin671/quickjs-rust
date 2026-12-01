@@ -20,7 +20,7 @@ pub(crate) enum PromiseJob {
     DynamicImport {
         resolve: Value,
         reject: Value,
-        specifier: String,
+        specifier: crate::JsString,
         module_type: Option<String>,
     },
     AsyncDisposeSettle {
@@ -64,7 +64,7 @@ pub(super) fn enqueue_dynamic_import_job(
     env: &mut crate::context::Context<'_>,
     resolve: Value,
     reject: Value,
-    specifier: String,
+    specifier: crate::JsString,
     module_type: Option<String>,
 ) {
     env.runtime
@@ -186,7 +186,7 @@ fn drain_promise_jobs_with_mode(
 fn run_dynamic_import_job(
     resolve: Value,
     reject: Value,
-    specifier: &str,
+    specifier: &crate::JsString,
     module_type: Option<&str>,
     env: &mut crate::context::Context<'_>,
 ) -> Result<(), RuntimeError> {

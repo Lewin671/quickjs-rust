@@ -8,7 +8,7 @@ impl CacheData {
     pub(super) fn resolve_read(
         &self,
         target: NamedTarget<'_>,
-        name: &str,
+        name: &crate::JsString,
         key: Option<&KeyLease>,
     ) -> Option<Resolution> {
         if let Some(key) = key {
@@ -25,7 +25,7 @@ impl CacheData {
             Some(key)
         } else {
             count_event(target, Event::Hash);
-            let key = target.find_key(name);
+            let key = target.find_js_key(name);
             self.state.borrow_mut().key = key.as_ref().map(KeyLease::downgrade);
             key
         };
@@ -36,7 +36,7 @@ impl CacheData {
     pub(super) fn read_target(
         &self,
         target: NamedTarget<'_>,
-        name: &str,
+        name: &crate::JsString,
         key: Option<&KeyLease>,
     ) -> Option<ReadOutcome> {
         if matches!(self.state.borrow().entries, Entries::Mega) {
@@ -57,7 +57,7 @@ impl CacheData {
     pub(super) fn record_resolution(
         &self,
         target: NamedTarget<'_>,
-        name: &str,
+        name: &crate::JsString,
         resolution: &Resolution,
     ) {
         if matches!(self.state.borrow().entries, Entries::Mega) {
@@ -137,7 +137,7 @@ impl CacheData {
             }
             Probe::Exotic => return,
         };
-        if name == "globalThis" {
+        if name.eq_str("globalThis") {
             flags |= WRITE_FORBIDDEN
         }
         if policy.verify {
@@ -161,7 +161,7 @@ impl CacheData {
         let mut state = self.state.borrow_mut();
         #[cfg(debug_assertions)]
         if policy.verify {
-            state.name = Some(name.to_owned())
+            state.name = Some(name.clone())
         }
         self.first_active.set(false);
         state.entries.record(
@@ -181,8 +181,9 @@ impl CacheData {
     #[inline(never)]
     pub(in crate::bytecode) fn update(&self, object: &ObjectRef, name: &str, _value: &Value) {
         let target = NamedTarget::Object(object);
-        if let Some(r) = self.resolve_read(target, name, None) {
-            self.record_resolution(target, name, &r)
+        let name_js = crate::JsString::from(name);
+        if let Some(r) = self.resolve_read(target, &name_js, None) {
+            self.record_resolution(target, &name_js, &r)
         }
     }
 }

@@ -92,7 +92,7 @@ fn order_classifies_indices_and_appends_deleted_keys() {
         store
             .keys()
             .iter()
-            .map(KeyLease::as_str)
+            .map(|key| key.as_ascii().unwrap())
             .collect::<Vec<_>>(),
         ["2", "9", "01", "4294967295", "x"]
     );
@@ -102,7 +102,7 @@ fn order_classifies_indices_and_appends_deleted_keys() {
         store
             .keys()
             .iter()
-            .map(KeyLease::as_str)
+            .map(|key| key.as_ascii().unwrap())
             .collect::<Vec<_>>(),
         ["2", "9", "4294967295", "x", "01"]
     );
@@ -527,7 +527,12 @@ fn small_slot_growth_deletion_and_descriptors_preserve_values_and_order() {
         .define(&c, Property::enumerable(Value::Number(3.0)))
         .unwrap();
     store.remove(&b).unwrap();
-    assert_eq!(store.text_keys(), ["a", "c"]);
+    let remaining: Vec<_> = store
+        .keys()
+        .into_iter()
+        .filter_map(|k| k.string().cloned())
+        .collect();
+    assert_eq!(remaining, ["a", "c"]);
     assert_eq!(store.get(&a).unwrap().unwrap().value, Value::Number(1.0));
     assert_eq!(store.get(&c).unwrap().unwrap().value, Value::Number(3.0));
     store.remove(&c).unwrap();

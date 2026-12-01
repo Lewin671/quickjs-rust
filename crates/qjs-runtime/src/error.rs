@@ -125,7 +125,7 @@ pub(crate) fn native_error(
             object.define_property(
                 "message".to_owned(),
                 Property::data(
-                    Value::String(to_js_string_with_env(message.clone(), env)?.into()),
+                    Value::String(to_js_string_with_env(message.clone(), env)?),
                     false,
                     true,
                     true,
@@ -152,7 +152,7 @@ pub(crate) fn native_aggregate_error(
             object.define_property(
                 "message".to_owned(),
                 Property::data(
-                    Value::String(to_js_string_with_env(message.clone(), env)?.into()),
+                    Value::String(to_js_string_with_env(message.clone(), env)?),
                     false,
                     true,
                     true,
@@ -184,7 +184,7 @@ pub(crate) fn native_suppressed_error(
             object.define_property(
                 "message".to_owned(),
                 Property::data(
-                    Value::String(to_js_string_with_env(message.clone(), env)?.into()),
+                    Value::String(to_js_string_with_env(message.clone(), env)?),
                     false,
                     true,
                     true,
@@ -348,23 +348,28 @@ pub(crate) fn native_error_prototype_to_string(
     }
 
     let name = match property_value(this_value.clone(), "name", env)? {
-        Value::Undefined => "Error".to_owned(),
+        Value::Undefined => crate::JsString::from("Error"),
         value => to_js_string_with_env(value, env)?,
     };
     let message = match property_value(this_value, "message", env)? {
-        Value::Undefined => String::new(),
+        Value::Undefined => crate::JsString::default(),
         value => to_js_string_with_env(value, env)?,
     };
 
-    Ok(Value::String(
-        match (name.is_empty(), message.is_empty()) {
-            (true, true) => String::new(),
-            (true, false) => message,
-            (false, true) => name,
-            (false, false) => format!("{name}: {message}"),
+    Ok(Value::String(match (name.is_empty(), message.is_empty()) {
+        (true, true) => crate::JsString::default(),
+        (true, false) => message,
+        (false, true) => name,
+        (false, false) => {
+            let mut builder = crate::value::JsStringBuilder::with_capacity(
+                name.len_units() + 2 + message.len_units(),
+            );
+            builder.push_js_string(&name);
+            builder.push_str(": ");
+            builder.push_js_string(&message);
+            builder.finish()
         }
-        .into(),
-    ))
+    }))
 }
 
 fn is_error_to_string_receiver_object(value: &Value) -> bool {

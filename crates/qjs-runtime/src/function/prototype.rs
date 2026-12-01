@@ -4,8 +4,9 @@ use qjs_ast::Stmt;
 use qjs_parser::parse_dynamic_function_wtf16_script;
 
 use crate::function::CompiledUserFunction;
+use crate::value::JsStringBuilder;
 use crate::{
-    Function, NativeFunction, Property, PropertyKey, Prototype, RuntimeError, Value,
+    Function, JsString, NativeFunction, Property, PropertyKey, Prototype, RuntimeError, Value,
     array::array_like_values_with_env, object::boxed_primitive, property_value,
     to_js_string_with_env, to_length_with_env,
 };
@@ -142,14 +143,25 @@ fn build_dynamic_function(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Function, RuntimeError> {
     let (params, body) = function_source_parts(argument_values, env)?;
-    let source = format!("{function_prefix} anonymous({params}\n) {{\n{body}\n}}");
-    let script = parse_dynamic_function_wtf16_script(&source).map_err(|error| RuntimeError {
-        thrown: None,
-        message: format!(
-            "SyntaxError: invalid {constructor_name} constructor source: {}",
-            error.message
-        ),
-    })?;
+    let mut source_builder = JsStringBuilder::with_capacity(
+        function_prefix.len() + params.len_units() + body.len_units() + 18,
+    );
+    source_builder.push_str(function_prefix);
+    source_builder.push_str(" anonymous(");
+    source_builder.push_js_string(&params);
+    source_builder.push_str("\n) {\n");
+    source_builder.push_js_string(&body);
+    source_builder.push_str("\n}");
+    let source = source_builder.finish();
+    let wtf16_source = source.to_lexer_wtf16();
+    let script =
+        parse_dynamic_function_wtf16_script(&wtf16_source).map_err(|error| RuntimeError {
+            thrown: None,
+            message: format!(
+                "SyntaxError: invalid {constructor_name} constructor source: {}",
+                error.message
+            ),
+        })?;
 
     let body_source = script.source.clone();
     let source_is_wtf16 = script.source_is_wtf16;
@@ -189,12 +201,12 @@ fn build_dynamic_function(
     )?;
     let creation = dynamic_function_creation(constructor, env);
     let created = Function::new_user_compiled(CompiledUserFunction {
-        name: Some(name),
+        name: Some(JsString::from(name)),
         has_name_binding: false,
         params: Rc::new(params),
         creation,
         bytecode: Rc::new(bytecode),
-        source_text: Some(Rc::from(source)),
+        source_text: Some(source),
         local_names: local_names.into(),
         constructable: !is_generator && !is_async,
         is_strict,
@@ -239,19 +251,21 @@ pub(crate) fn is_callable_value(value: &Value) -> bool {
 fn function_source_parts(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
-) -> Result<(String, String), RuntimeError> {
+) -> Result<(JsString, JsString), RuntimeError> {
     let Some((body, params)) = argument_values.split_last() else {
-        return Ok((String::new(), String::new()));
+        return Ok((JsString::default(), JsString::default()));
     };
 
-    let params = params
-        .iter()
-        .cloned()
-        .map(|value| to_js_string_with_env(value, env))
-        .collect::<Result<Vec<_>, _>>()?
-        .join(",");
+    let mut params_builder = JsStringBuilder::new();
+    for (index, value) in params.iter().cloned().enumerate() {
+        if index > 0 {
+            params_builder.push_ascii_byte(b',');
+        }
+        let part = to_js_string_with_env(value, env)?;
+        params_builder.push_js_string(&part);
+    }
     let body = to_js_string_with_env(body.clone(), env)?;
-    Ok((params, body))
+    Ok((params_builder.finish(), body))
 }
 
 pub(crate) fn native_function_prototype_apply(
@@ -281,11 +295,7 @@ pub(crate) fn native_function_prototype_apply(
 /// The `fn.apply(this, denseArray)` fast path for self-contained native
 /// targets (currently `String.fromCodePoint`): reads the argument array
 /// straight out of dense element storage and computes the result without
-/// building a forwarding call environment. Exposed so the VM call site can
-/// take it before materializing (and deep-cloning) the caller's frame
-/// locals, which is what otherwise makes a repeated
-/// `String.fromCodePoint.apply` in a `buildString`-style loop quadratic in
-/// the accumulated string size.
+/// building a forwarding call environment.
 pub(crate) fn apply_dense_native_fast_path(
     target: &Value,
     argument_values: &[Value],
@@ -302,7 +312,7 @@ pub(crate) fn apply_dense_native_fast_path(
     };
     array.with_dense_argument_elements(env, |elements| {
         crate::string::string_from_code_point_numbers(elements)
-            .map(|result| result.map(|s| Value::String(s.into())))
+            .map(|result| result.map(Value::String))
     })?
 }
 
@@ -313,10 +323,6 @@ pub(crate) fn apply_argument_list(
     match arg_array {
         Value::Null | Value::Undefined => Ok(Vec::new()),
         Value::Array(array) => {
-            // A dense array with the default prototype and no exotic indexed
-            // properties reads straight out of element storage, skipping the
-            // per-index string-key allocation and prototype walk of the generic
-            // property lookup. This is the hot path for `fn.apply(this, bigArray)`.
             if let Some(values) = array.dense_argument_values(env) {
                 return Ok(values);
             }
@@ -391,7 +397,6 @@ pub(crate) fn native_function_prototype_bind(
     let bound_arguments = argument_values.iter().skip(1).cloned().collect::<Vec<_>>();
     let arg_count = bound_arguments.len() as f64;
 
-    // BoundFunctionCreate step 1: `let proto = ? targetFunction.[[GetPrototypeOf]]();`
     let proto_value =
         crate::object::native_object_get_prototype_of(std::slice::from_ref(&this_value), env)?;
     let proto_slot = match proto_value {
@@ -399,13 +404,7 @@ pub(crate) fn native_function_prototype_bind(
         other => crate::property::prototype_value_to_slot(other, env),
     };
 
-    // SetFunctionLength: when the target has an own `length`, derive the bound
-    // length from Get(Target, "length") through ToIntegerOrInfinity, clamped to
-    // >= 0 after subtracting the bound argument count. +Infinity is preserved; a
-    // non-Number length yields 0. When the target has no *own* `length` (e.g. it
-    // was deleted, leaving only an inherited one), the spec uses 0 directly
-    // rather than reading the inherited value.
-    let length_key = PropertyKey::String("length".to_owned());
+    let length_key = PropertyKey::String(JsString::from("length"));
     let has_own_length = match &this_value {
         Value::Function(function) => function.own_property("length").is_some(),
         Value::Proxy(proxy) => crate::proxy::proxy_get_own_property_descriptor(
@@ -432,12 +431,15 @@ pub(crate) fn native_function_prototype_bind(
         _ => 0.0,
     };
 
-    // SetFunctionName(F, Get(Target, "name"), "bound"): a throwing name getter
-    // propagates; a non-String name is treated as the empty string.
     let target_name = property_value(this_value.clone(), "name", env)?;
     let bound_name = match target_name {
-        Value::String(name) => format!("bound {name}"),
-        _ => "bound ".to_owned(),
+        Value::String(name) => {
+            let mut builder = JsStringBuilder::with_capacity(6 + name.len_units());
+            builder.push_str("bound ");
+            builder.push_js_string(&name);
+            builder.finish()
+        }
+        _ => JsString::from("bound "),
     };
 
     let bound = Function::new_bound(this_value, bound_this, bound_arguments, 0, env.realm());
@@ -448,7 +450,7 @@ pub(crate) fn native_function_prototype_bind(
     );
     bound.define_property(
         "name".to_owned(),
-        Property::data(Value::String(bound_name.into()), false, false, true),
+        Property::data(Value::String(bound_name), false, false, true),
     );
     Ok(Value::Function(bound))
 }
@@ -468,9 +470,6 @@ pub(crate) fn native_function_prototype_has_instance(
 pub(crate) fn native_function_prototype_to_string(
     this_value: Value,
 ) -> Result<Value, RuntimeError> {
-    // A user function with retained source returns its original source text
-    // verbatim. A callable Proxy receiver is handled below as a native-shaped
-    // callable object representation instead of exposing the target's source.
     let source_function = match &this_value {
         Value::Function(function) => Some(function.clone()),
         _ => None,
@@ -478,12 +477,10 @@ pub(crate) fn native_function_prototype_to_string(
     if let Some(function) = source_function
         && let Some(source) = function.source_text()
     {
-        return Ok(Value::String(source.to_string().into()));
+        return Ok(Value::String(source.clone()));
     }
     let name = match &this_value {
         Value::Function(function) => function.name.clone().unwrap_or_default(),
-        // A callable Proxy is an acceptable receiver: unwrap to the underlying
-        // function for the name and emit a NativeFunction-shaped string.
         Value::Proxy(proxy) if crate::proxy::proxy_is_callable(proxy) => {
             callable_proxy_target_name(proxy)
         }
@@ -495,20 +492,20 @@ pub(crate) fn native_function_prototype_to_string(
             });
         }
     };
-    Ok(Value::String(
-        format!("function {name}() {{ [native code] }}").into(),
-    ))
+    let mut out = JsStringBuilder::with_capacity(name.len_units() + 29);
+    out.push_str("function ");
+    out.push_js_string(&name);
+    out.push_str("() { [native code] }");
+    Ok(Value::String(out.finish()))
 }
 
-/// Resolves the name of the function wrapped (possibly through nested proxies)
-/// by a callable Proxy, defaulting to the empty string.
-fn callable_proxy_target_name(proxy: &crate::proxy::ProxyRef) -> String {
+fn callable_proxy_target_name(proxy: &crate::proxy::ProxyRef) -> JsString {
     let mut target = proxy.target();
     loop {
         match target {
             Value::Function(function) => return function.name.clone().unwrap_or_default(),
             Value::Proxy(inner) => target = inner.target(),
-            _ => return String::new(),
+            _ => return JsString::default(),
         }
     }
 }

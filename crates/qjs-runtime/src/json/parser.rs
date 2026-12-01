@@ -2,10 +2,10 @@
 mod objects;
 use std::{collections::HashMap, rc::Rc};
 
-use crate::value::OrderedDataPropertyBuilder;
+use crate::value::{JsStringBuilder, OrderedDataPropertyBuilder, StringUnits};
 use crate::{
-    ArrayRef, ObjectRef, Property, PropertyKey, RuntimeError, Value, object_prototype,
-    to_js_string_with_env, to_length_with_env,
+    ArrayRef, JsString, ObjectRef, Property, PropertyKey, RuntimeError, Value, object_prototype,
+    property_value, property_value_key, to_js_string_with_env, to_length_with_env,
 };
 
 pub(crate) fn native_json_parse(
@@ -28,7 +28,7 @@ pub(crate) fn native_json_parse(
         if let Value::Object(ref obj) = root {
             obj.define_property(String::new(), crate::Property::enumerable(value));
         }
-        internalize_json_property(&root, "", &node, &reviver, env)
+        internalize_json_property(&root, &JsString::default(), &node, &reviver, env)
     } else {
         parse_json_text(&source, env)
     }
@@ -39,7 +39,7 @@ pub(super) const MAX_JSON_DEPTH: usize = 1024;
 #[derive(Clone)]
 struct JsonNode {
     value: Value,
-    source: Option<String>,
+    source: Option<JsString>,
     children: JsonNodeChildren,
 }
 
@@ -47,7 +47,7 @@ struct JsonNode {
 enum JsonNodeChildren {
     None,
     Array(Vec<JsonNode>),
-    Object(Vec<(Rc<str>, JsonNode)>),
+    Object(Vec<(JsString, JsonNode)>),
 }
 
 impl Drop for JsonNodeChildren {
@@ -74,18 +74,18 @@ impl Drop for JsonNodeChildren {
 
 fn internalize_json_property(
     holder: &Value,
-    name: &str,
+    name: &JsString,
     node: &JsonNode,
     reviver: &Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let value = crate::property_value(holder.clone(), name, env)?;
+    let value = property_value_key(holder.clone(), &PropertyKey::String(name.clone()), env)?;
     internalize_json_property_with_value(holder, name, node, value, reviver, env, 0)
 }
 
 fn internalize_json_property_with_value(
     holder: &Value,
-    name: &str,
+    name: &JsString,
     node: &JsonNode,
     value: Value,
     reviver: &Value,
@@ -101,11 +101,11 @@ fn internalize_json_property_with_value(
     env.check_call_entry()?;
     if is_object_like(&value) {
         if is_array_object(&value)? {
-            let len =
-                to_length_with_env(crate::property_value(value.clone(), "length", env)?, env)?;
+            let len = to_length_with_env(property_value(value.clone(), "length", env)?, env)?;
             for i in 0..len {
-                let key = i.to_string();
-                let current = crate::property_value(value.clone(), &key, env)?;
+                let key = JsString::from(i.to_string());
+                let prop_key = PropertyKey::String(key.clone());
+                let current = property_value_key(value.clone(), &prop_key, env)?;
                 let child = array_child_node(node, i, &current);
                 let new_element = internalize_json_property_with_value(
                     &value,
@@ -117,20 +117,16 @@ fn internalize_json_property_with_value(
                     depth + 1,
                 )?;
                 if matches!(new_element, Value::Undefined) {
-                    delete_property(value.clone(), PropertyKey::String(key), env)?;
+                    delete_property(value.clone(), prop_key, env)?;
                 } else {
-                    create_data_property(
-                        value.clone(),
-                        PropertyKey::String(key),
-                        new_element,
-                        env,
-                    )?;
+                    create_data_property(value.clone(), prop_key, new_element, env)?;
                 }
             }
         } else {
             let keys = enumerable_own_string_keys(value.clone(), env)?;
             for key in keys {
-                let current = crate::property_value(value.clone(), &key, env)?;
+                let prop_key = PropertyKey::String(key.clone());
+                let current = property_value_key(value.clone(), &prop_key, env)?;
                 let child = object_child_node(node, &key, &current);
                 let new_element = internalize_json_property_with_value(
                     &value,
@@ -142,14 +138,9 @@ fn internalize_json_property_with_value(
                     depth + 1,
                 )?;
                 if matches!(new_element, Value::Undefined) {
-                    delete_property(value.clone(), PropertyKey::String(key), env)?;
+                    delete_property(value.clone(), prop_key, env)?;
                 } else {
-                    create_data_property(
-                        value.clone(),
-                        PropertyKey::String(key),
-                        new_element,
-                        env,
-                    )?;
+                    create_data_property(value.clone(), prop_key, new_element, env)?;
                 }
             }
         }
@@ -158,7 +149,7 @@ fn internalize_json_property_with_value(
         reviver.clone(),
         holder.clone(),
         vec![
-            Value::String(name.to_owned().into()),
+            Value::String(name.clone()),
             value,
             reviver_context(node, env),
         ],
@@ -204,12 +195,12 @@ fn array_child_node(node: &JsonNode, index: usize, current: &Value) -> JsonNode 
     empty_node(current.clone())
 }
 
-fn object_child_node(node: &JsonNode, key: &str, current: &Value) -> JsonNode {
+fn object_child_node(node: &JsonNode, key: &JsString, current: &Value) -> JsonNode {
     if let JsonNodeChildren::Object(children) = &node.children {
         if let Some((_, child)) = children
             .iter()
             .rev()
-            .find(|(child_key, _)| child_key.as_ref() == key)
+            .find(|(child_key, _)| child_key == key)
         {
             return child_for_current_value(child, current);
         }
@@ -239,7 +230,7 @@ fn reviver_context(node: &JsonNode, env: &crate::context::Context<'_>) -> Value 
     if let Some(source) = &node.source {
         context.define_property(
             "source".to_owned(),
-            Property::enumerable(Value::String(source.clone().into())),
+            Property::enumerable(Value::String(source.clone())),
         );
     }
     Value::Object(context)
@@ -248,7 +239,7 @@ fn reviver_context(node: &JsonNode, env: &crate::context::Context<'_>) -> Value 
 fn enumerable_own_string_keys(
     value: Value,
     env: &mut crate::context::Context<'_>,
-) -> Result<Vec<String>, RuntimeError> {
+) -> Result<Vec<JsString>, RuntimeError> {
     let keys = match value.clone() {
         Value::Proxy(proxy) => crate::proxy::proxy_own_keys(proxy, env)?,
         _ => crate::object::own_property_names(value.clone())
@@ -303,18 +294,21 @@ fn delete_property(
 ) -> Result<(), RuntimeError> {
     match target {
         Value::Object(object) => match key {
-            PropertyKey::String(key) => object.delete_own_property(&key),
+            PropertyKey::String(key) => object.delete_own_property_js(&key),
             PropertyKey::Symbol(symbol) => object.delete_own_symbol_property(&symbol),
         },
         Value::Array(elements) => match key {
-            PropertyKey::String(key) => match key.parse::<usize>() {
-                Ok(index) => elements.delete_index(index),
-                Err(_) => elements.delete_property(&key),
-            },
+            PropertyKey::String(key) => {
+                if let Some(index) = key.as_ascii().and_then(crate::array_index_property_key) {
+                    elements.delete_index(index)
+                } else {
+                    elements.delete_js_property(&key)
+                }
+            }
             PropertyKey::Symbol(symbol) => elements.delete_own_symbol_property(&symbol),
         },
         Value::Function(function) => match key {
-            PropertyKey::String(key) => crate::function_delete_own_property(&function, &key),
+            PropertyKey::String(key) => crate::function_delete_own_js_property(&function, &key),
             PropertyKey::Symbol(symbol) => {
                 crate::function_delete_own_symbol_property(&function, &symbol)
             }
@@ -339,10 +333,10 @@ fn delete_property(
 }
 
 pub(crate) fn parse_json_text(
-    source: &str,
+    source: &JsString,
     env: &crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    JsonParser::new(source, env, JsonSourceMode::RuntimeWtf16)
+    JsonParser::new(source.units(), env)
         .parse::<false>()
         .map(|node| node.value)
 }
@@ -351,22 +345,23 @@ pub(crate) fn parse_host_json_text(
     source: &str,
     env: &crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    JsonParser::new(source, env, JsonSourceMode::HostUtf8)
-        .parse::<false>()
-        .map(|node| node.value)
+    if source.is_ascii() {
+        JsonParser::new(StringUnits::Latin1(source.as_bytes()), env)
+            .parse::<false>()
+            .map(|node| node.value)
+    } else {
+        let js_source = JsString::from_utf8_str(source);
+        JsonParser::new(js_source.units(), env)
+            .parse::<false>()
+            .map(|node| node.value)
+    }
 }
 
 fn parse_json_node(
-    source: &str,
+    source: &JsString,
     env: &crate::context::Context<'_>,
 ) -> Result<JsonNode, RuntimeError> {
-    JsonParser::new(source, env, JsonSourceMode::RuntimeWtf16).parse::<true>()
-}
-
-#[derive(Clone, Copy)]
-enum JsonSourceMode {
-    RuntimeWtf16,
-    HostUtf8,
+    JsonParser::new(source.units(), env).parse::<true>()
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -375,31 +370,25 @@ enum JsonStringScan {
         start: usize,
         end: usize,
     },
-    /// Decode from `resume`, seeding the output with the source bytes between
-    /// `content_start` and `resume`. Confirmed Host sentinels set both offsets
-    /// to `content_start` so normalization covers the complete string.
+    /// Decode from `resume`, seeding the output with the source code units
+    /// between `content_start` and `resume`.
     Decode {
         content_start: usize,
         resume: usize,
-        potential_host_sentinel: bool,
     },
 }
 
 struct JsonParser<'a> {
-    source: &'a str,
+    source: StringUnits<'a>,
     cursor: usize,
     realm: &'a crate::function::Realm,
     stack_policy: &'a crate::stack_policy::StackPolicy,
     prototype: Option<ObjectRef>,
-    source_mode: JsonSourceMode,
     nesting_depth: usize,
     object_depth: usize,
     sequences: Vec<Option<Rc<crate::value::layout::Layout>>>,
-    /// Object keys seen so far, shared: records in a JSON array repeat the
-    /// same keys, and one `Rc<str>` per distinct key saves an allocation per
-    /// member -- and lets a read cache keyed by interned name serve every
-    /// record. Bounded by `MAX_INTERNED_KEYS`.
-    keys: crate::value::name_hash::NameSet<Rc<str>>,
+    /// Object keys seen so far, shared across sibling JSON records.
+    keys: crate::value::name_hash::NameSet<JsString>,
 }
 
 /// Distinct keys a parse shares; a dictionary with more unique keys stops
@@ -407,18 +396,13 @@ struct JsonParser<'a> {
 const MAX_INTERNED_KEYS: usize = 256;
 
 impl<'a> JsonParser<'a> {
-    fn new(
-        source: &'a str,
-        env: &'a crate::context::Context<'_>,
-        source_mode: JsonSourceMode,
-    ) -> Self {
+    fn new(source: StringUnits<'a>, env: &'a crate::context::Context<'_>) -> Self {
         Self {
             source,
             cursor: 0,
             realm: env.realm(),
             stack_policy: &env.runtime.stack_policy,
             prototype: object_prototype(env),
-            source_mode,
             nesting_depth: 0,
             object_depth: 0,
             sequences: Vec::new(),
@@ -456,13 +440,13 @@ impl<'a> JsonParser<'a> {
 
     fn value<const PRESERVE_METADATA: bool>(&mut self) -> Result<JsonNode, RuntimeError> {
         self.skip_whitespace();
-        match self.peek_byte() {
+        match self.peek_ascii() {
             Some(b'"') => self.string_node::<PRESERVE_METADATA>(),
             Some(b'[') => self.with_container_depth(|parser| parser.array::<PRESERVE_METADATA>()),
             Some(b'{') => self.with_container_depth(|parser| parser.object::<PRESERVE_METADATA>()),
-            Some(b't') => self.literal::<PRESERVE_METADATA>("true", Value::Boolean(true)),
-            Some(b'f') => self.literal::<PRESERVE_METADATA>("false", Value::Boolean(false)),
-            Some(b'n') => self.literal::<PRESERVE_METADATA>("null", Value::Null),
+            Some(b't') => self.literal::<PRESERVE_METADATA>(b"true", Value::Boolean(true)),
+            Some(b'f') => self.literal::<PRESERVE_METADATA>(b"false", Value::Boolean(false)),
+            Some(b'n') => self.literal::<PRESERVE_METADATA>(b"null", Value::Null),
             Some(b'-' | b'0'..=b'9') => self.number::<PRESERVE_METADATA>(),
             _ => Err(self.syntax_error()),
         }
@@ -530,18 +514,18 @@ impl<'a> JsonParser<'a> {
 
         loop {
             self.skip_whitespace();
-            if self.peek_byte() != Some(b'"') {
+            if self.peek_ascii() != Some(b'"') {
                 return Err(self.syntax_error());
             }
-            let key = self.string_rc()?;
+            let key = self.string_key()?;
             self.skip_whitespace();
             self.expect_byte(b':')?;
             let child = self.value::<PRESERVE_METADATA>()?;
             if let Some(children) = children.as_mut() {
-                properties.insert(key.clone(), child.value.clone());
+                properties.insert_js(&key, child.value.clone());
                 children.push((key, child));
             } else {
-                properties.insert(key, child.value);
+                properties.insert_js(&key, child.value);
             }
             self.skip_whitespace();
             if self.consume_byte(b'}') {
@@ -563,168 +547,157 @@ impl<'a> JsonParser<'a> {
         let value = self.string_value_rc()?;
         Ok(JsonNode {
             value: Value::String(value),
-            source: PRESERVE_METADATA.then(|| self.source[start..self.cursor].to_owned()),
+            source: PRESERVE_METADATA.then(|| self.source.slice_to_js_string(start, self.cursor)),
             children: JsonNodeChildren::None,
         })
     }
 
-    fn string_rc(&mut self) -> Result<Rc<str>, RuntimeError> {
+    fn string_key(&mut self) -> Result<JsString, RuntimeError> {
         match self.scan_string()? {
             JsonStringScan::Direct { start, end } => {
-                let text = &self.source[start..end];
-                let value = match self.keys.get(text) {
-                    Some(key) => Rc::clone(key),
-                    None => {
-                        let key: Rc<str> = Rc::from(text);
-                        if self.keys.len() < MAX_INTERNED_KEYS {
-                            self.keys.insert(Rc::clone(&key));
-                        }
-                        key
+                self.cursor = end + 1;
+                if let StringUnits::Latin1(bytes) = self.source
+                    && bytes[start..end].is_ascii()
+                {
+                    let text = std::str::from_utf8(&bytes[start..end]).expect("verified ASCII");
+                    if let Some(existing) = self.keys.iter().find(|k| k.eq_str(text)) {
+                        return Ok(existing.clone());
                     }
-                };
-                self.cursor = end + 1;
-                Ok(value)
+                    let key = JsString::from_latin1(bytes[start..end].to_vec());
+                    if self.keys.len() < MAX_INTERNED_KEYS {
+                        self.keys.insert(key.clone());
+                    }
+                    return Ok(key);
+                }
+                let candidate = self.source.slice_to_js_string(start, end);
+                if let Some(existing) = self.keys.get(&candidate) {
+                    return Ok(existing.clone());
+                }
+                if self.keys.len() < MAX_INTERNED_KEYS {
+                    self.keys.insert(candidate.clone());
+                }
+                Ok(candidate)
             }
             JsonStringScan::Decode {
                 content_start,
                 resume,
-                potential_host_sentinel,
-            } => self
-                .decode_string(content_start, resume, potential_host_sentinel)
-                .map(Rc::from),
+            } => self.decode_string(content_start, resume),
         }
     }
 
-    fn string_value_rc(&mut self) -> Result<crate::JsString, RuntimeError> {
+    fn string_value_rc(&mut self) -> Result<JsString, RuntimeError> {
         match self.scan_string()? {
             JsonStringScan::Direct { start, end } => {
-                let value = crate::JsString::from(self.source[start..end].to_owned());
+                let value = self.source.slice_to_js_string(start, end);
                 self.cursor = end + 1;
                 Ok(value)
             }
             JsonStringScan::Decode {
                 content_start,
                 resume,
-                potential_host_sentinel,
-            } => self
-                .decode_string(content_start, resume, potential_host_sentinel)
-                .map(crate::JsString::from),
+            } => self.decode_string(content_start, resume),
         }
     }
 
-    /// Scans to the first byte that requires decoding without changing the
-    /// cursor. UTF-8 continuation bytes cannot alias JSON's ASCII quote,
-    /// backslash, or control bytes, so a byte scan is sufficient except for
-    /// the runtime's narrow Host UTF-8 sentinel-overlap range.
+    /// Scans to the first code unit that requires escape decoding or control
+    /// rejection without advancing past it.
     fn scan_string(&mut self) -> Result<JsonStringScan, RuntimeError> {
         self.expect_byte(b'"')?;
-        let bytes = self.source.as_bytes();
         let content_start = self.cursor;
-        let check_host_sentinel = matches!(self.source_mode, JsonSourceMode::HostUtf8);
-        let mut possible_host_sentinel = false;
-        for (index, byte) in bytes.iter().copied().enumerate().skip(content_start) {
-            if check_host_sentinel && byte == 0xf3 && bytes.get(index + 1).copied() == Some(0xb0) {
-                possible_host_sentinel = true;
-            }
-
-            match byte {
-                b'"' => {
-                    if possible_host_sentinel {
-                        let contains_sentinel = self.source[content_start..index]
-                            .chars()
-                            .any(|ch| crate::string::surrogate_escape_code_unit(ch).is_some());
-                        if contains_sentinel {
-                            return Ok(JsonStringScan::Decode {
-                                content_start,
-                                resume: content_start,
-                                potential_host_sentinel: true,
+        match self.source {
+            StringUnits::Latin1(bytes) => {
+                for (offset, &byte) in bytes[content_start..].iter().enumerate() {
+                    let index = content_start + offset;
+                    match byte {
+                        b'"' => {
+                            return Ok(JsonStringScan::Direct {
+                                start: content_start,
+                                end: index,
                             });
                         }
-                        return Ok(JsonStringScan::Direct {
-                            start: content_start,
-                            end: index,
-                        });
+                        b'\\' | 0x00..=0x1f => {
+                            return Ok(JsonStringScan::Decode {
+                                content_start,
+                                resume: index,
+                            });
+                        }
+                        _ => {}
                     }
-                    return Ok(JsonStringScan::Direct {
-                        start: content_start,
-                        end: index,
-                    });
                 }
-                b'\\' => {
-                    let contains_sentinel = possible_host_sentinel
-                        && self.source[content_start..index]
-                            .chars()
-                            .any(|ch| crate::string::surrogate_escape_code_unit(ch).is_some());
-                    return Ok(JsonStringScan::Decode {
-                        content_start,
-                        resume: if contains_sentinel {
-                            content_start
-                        } else {
-                            index
-                        },
-                        potential_host_sentinel: contains_sentinel,
-                    });
+                Ok(JsonStringScan::Decode {
+                    content_start,
+                    resume: bytes.len(),
+                })
+            }
+            StringUnits::Wide(units) => {
+                for (offset, &unit) in units[content_start..].iter().enumerate() {
+                    let index = content_start + offset;
+                    match unit {
+                        0x0022 => {
+                            return Ok(JsonStringScan::Direct {
+                                start: content_start,
+                                end: index,
+                            });
+                        }
+                        0x005C | 0x0000..=0x001F => {
+                            return Ok(JsonStringScan::Decode {
+                                content_start,
+                                resume: index,
+                            });
+                        }
+                        _ => {}
+                    }
                 }
-                0x00..=0x1f => {
-                    return Ok(JsonStringScan::Decode {
-                        content_start,
-                        resume: index,
-                        potential_host_sentinel: false,
-                    });
-                }
-                _ => {}
+                Ok(JsonStringScan::Decode {
+                    content_start,
+                    resume: units.len(),
+                })
             }
         }
-        Ok(JsonStringScan::Decode {
-            content_start,
-            resume: bytes.len(),
-            potential_host_sentinel: false,
-        })
     }
 
     fn decode_string(
         &mut self,
         content_start: usize,
         resume: usize,
-        potential_host_sentinel: bool,
-    ) -> Result<String, RuntimeError> {
-        debug_assert!(!potential_host_sentinel || resume == content_start);
-        let output = self.source[content_start..resume].to_owned();
+    ) -> Result<JsString, RuntimeError> {
+        let mut output = JsStringBuilder::with_capacity(resume - content_start + 8);
+        if content_start < resume {
+            output.push_units(self.source.subslice(content_start, resume));
+        }
         self.cursor = resume;
         self.string_tail(output)
     }
 
-    fn string_tail(&mut self, mut output: String) -> Result<String, RuntimeError> {
+    fn string_tail(&mut self, mut output: JsStringBuilder) -> Result<JsString, RuntimeError> {
         loop {
-            let Some(ch) = self.next_char() else {
+            let Some(unit) = self.next_unit() else {
                 return Err(self.syntax_error());
             };
-            match ch {
-                '"' => return Ok(output),
-                '\\' => crate::string::push_code_unit(&mut output, self.escape()?),
-                ch if ch <= '\u{1f}' => return Err(self.syntax_error()),
-                ch => match self.source_mode {
-                    JsonSourceMode::RuntimeWtf16 => crate::string::push_js_char(&mut output, ch),
-                    JsonSourceMode::HostUtf8 => {
-                        crate::string::push_code_point(&mut output, ch as u32);
-                    }
-                },
+            match unit {
+                0x0022 => return Ok(output.finish()),
+                0x005C => {
+                    let escaped = self.escape()?;
+                    output.push_unit(escaped);
+                }
+                0x0000..=0x001F => return Err(self.syntax_error()),
+                other => output.push_unit(other),
             }
         }
     }
 
     fn escape(&mut self) -> Result<u16, RuntimeError> {
-        let Some(ch) = self.next_char() else {
+        let Some(unit) = self.next_unit() else {
             return Err(self.syntax_error());
         };
-        match ch {
-            '"' | '\\' | '/' => Ok(ch as u16),
-            'b' => Ok(0x08),
-            'f' => Ok(0x0c),
-            'n' => Ok(u16::from(b'\n')),
-            'r' => Ok(u16::from(b'\r')),
-            't' => Ok(u16::from(b'\t')),
-            'u' => self.unicode_escape(),
+        match unit {
+            0x0022 | 0x005C | 0x002F => Ok(unit),
+            0x0062 => Ok(0x0008),
+            0x0066 => Ok(0x000C),
+            0x006E => Ok(u16::from(b'\n')),
+            0x0072 => Ok(u16::from(b'\r')),
+            0x0074 => Ok(u16::from(b'\t')),
+            0x0075 => self.unicode_escape(),
             _ => Err(self.syntax_error()),
         }
     }
@@ -732,13 +705,16 @@ impl<'a> JsonParser<'a> {
     fn unicode_escape(&mut self) -> Result<u16, RuntimeError> {
         let mut value = 0u16;
         for _ in 0..4 {
-            let Some(ch) = self.next_char() else {
+            let Some(unit) = self.next_unit() else {
                 return Err(self.syntax_error());
             };
-            let Some(digit) = ch.to_digit(16) else {
-                return Err(self.syntax_error());
+            let digit = match unit {
+                0x0030..=0x0039 => unit - 0x0030,
+                0x0061..=0x0066 => unit - 0x0061 + 10,
+                0x0041..=0x0046 => unit - 0x0041 + 10,
+                _ => return Err(self.syntax_error()),
             };
-            value = value * 16 + digit as u16;
+            value = (value << 4) | digit;
         }
         Ok(value)
     }
@@ -746,16 +722,16 @@ impl<'a> JsonParser<'a> {
     fn number<const PRESERVE_METADATA: bool>(&mut self) -> Result<JsonNode, RuntimeError> {
         let start = self.cursor;
         self.consume_byte(b'-');
-        match self.peek_byte() {
+        match self.peek_ascii() {
             Some(b'0') => {
                 self.advance_ascii();
-                if matches!(self.peek_byte(), Some(b'0'..=b'9')) {
+                if matches!(self.peek_ascii(), Some(b'0'..=b'9')) {
                     return Err(self.syntax_error());
                 }
             }
             Some(b'1'..=b'9') => {
                 self.advance_ascii();
-                while matches!(self.peek_byte(), Some(b'0'..=b'9')) {
+                while matches!(self.peek_ascii(), Some(b'0'..=b'9')) {
                     self.advance_ascii();
                 }
             }
@@ -763,51 +739,61 @@ impl<'a> JsonParser<'a> {
         }
 
         if self.consume_byte(b'.') {
-            if !matches!(self.peek_byte(), Some(b'0'..=b'9')) {
+            if !matches!(self.peek_ascii(), Some(b'0'..=b'9')) {
                 return Err(self.syntax_error());
             }
-            while matches!(self.peek_byte(), Some(b'0'..=b'9')) {
+            while matches!(self.peek_ascii(), Some(b'0'..=b'9')) {
                 self.advance_ascii();
             }
         }
 
-        if matches!(self.peek_byte(), Some(b'e' | b'E')) {
+        if matches!(self.peek_ascii(), Some(b'e' | b'E')) {
             self.advance_ascii();
-            if matches!(self.peek_byte(), Some(b'+' | b'-')) {
+            if matches!(self.peek_ascii(), Some(b'+' | b'-')) {
                 self.advance_ascii();
             }
-            if !matches!(self.peek_byte(), Some(b'0'..=b'9')) {
+            if !matches!(self.peek_ascii(), Some(b'0'..=b'9')) {
                 return Err(self.syntax_error());
             }
-            while matches!(self.peek_byte(), Some(b'0'..=b'9')) {
+            while matches!(self.peek_ascii(), Some(b'0'..=b'9')) {
                 self.advance_ascii();
             }
         }
 
-        let source = &self.source[start..self.cursor];
-        let value = source.parse::<f64>().map_err(|_| self.syntax_error())?;
+        let end = self.cursor;
+        let ascii_span = self
+            .source
+            .subslice(start, end)
+            .as_ascii_cow()
+            .expect("JSON number grammar consists strictly of ASCII characters");
+        let value = ascii_span.parse::<f64>().map_err(|_| self.syntax_error())?;
         Ok(JsonNode {
             value: Value::Number(value),
-            source: PRESERVE_METADATA.then(|| source.to_owned()),
+            source: PRESERVE_METADATA.then(|| self.source.slice_to_js_string(start, end)),
             children: JsonNodeChildren::None,
         })
     }
 
     fn literal<const PRESERVE_METADATA: bool>(
         &mut self,
-        literal: &str,
+        literal: &[u8],
         value: Value,
     ) -> Result<JsonNode, RuntimeError> {
-        if self.source[self.cursor..].starts_with(literal) {
-            self.cursor += literal.len();
-            Ok(JsonNode {
-                value,
-                source: PRESERVE_METADATA.then(|| literal.to_owned()),
-                children: JsonNodeChildren::None,
-            })
-        } else {
-            Err(self.syntax_error())
+        if self.cursor + literal.len() > self.source.len() {
+            return Err(self.syntax_error());
         }
+        for (offset, &expected) in literal.iter().enumerate() {
+            if self.source.unit_at(self.cursor + offset) != Some(u16::from(expected)) {
+                return Err(self.syntax_error());
+            }
+        }
+        let start = self.cursor;
+        self.cursor += literal.len();
+        Ok(JsonNode {
+            value,
+            source: PRESERVE_METADATA.then(|| self.source.slice_to_js_string(start, self.cursor)),
+            children: JsonNodeChildren::None,
+        })
     }
 
     #[inline(always)]
@@ -822,7 +808,7 @@ impl<'a> JsonParser<'a> {
     #[inline(always)]
     fn consume_byte(&mut self, expected: u8) -> bool {
         debug_assert!(expected.is_ascii());
-        if self.peek_byte() == Some(expected) {
+        if self.peek_ascii() == Some(expected) {
             self.cursor += 1;
             true
         } else {
@@ -832,34 +818,28 @@ impl<'a> JsonParser<'a> {
 
     #[inline(always)]
     fn advance_ascii(&mut self) {
-        debug_assert!(self.peek_byte().is_some_and(|byte| byte.is_ascii()));
+        debug_assert!(self.peek_ascii().is_some());
         self.cursor += 1;
     }
 
-    /// JSON's structural syntax and number grammar are ASCII. Keeping those
-    /// scans in bytes avoids repeatedly constructing a UTF-8 character
-    /// iterator, while string decoding below remains Unicode-aware.
     #[inline(always)]
     fn skip_whitespace(&mut self) {
-        while matches!(self.peek_byte(), Some(b'\t' | b'\n' | b'\r' | b' ')) {
+        while matches!(self.peek_ascii(), Some(b'\t' | b'\n' | b'\r' | b' ')) {
             self.advance_ascii();
         }
     }
 
     #[inline(always)]
-    fn peek_byte(&self) -> Option<u8> {
-        self.source.as_bytes().get(self.cursor).copied()
+    fn peek_ascii(&self) -> Option<u8> {
+        let unit = self.source.unit_at(self.cursor)?;
+        (unit < 0x80).then_some(unit as u8)
     }
 
-    fn next_char(&mut self) -> Option<char> {
-        let byte = self.peek_byte()?;
-        if byte.is_ascii() {
-            self.cursor += 1;
-            return Some(char::from(byte));
-        }
-        let ch = self.source[self.cursor..].chars().next()?;
-        self.cursor += ch.len_utf8();
-        Some(ch)
+    #[inline(always)]
+    fn next_unit(&mut self) -> Option<u16> {
+        let unit = self.source.unit_at(self.cursor)?;
+        self.cursor += 1;
+        Some(unit)
     }
 
     fn syntax_error(&self) -> RuntimeError {
@@ -879,91 +859,73 @@ mod tests {
         crate::context::HostRoot::new(new_realm(HashMap::new()))
     }
 
-    fn scan(source: &str, mode: JsonSourceMode) -> JsonStringScan {
+    fn scan(source: &JsString) -> JsonStringScan {
         let mut root = test_root();
         let env = root.context();
-        JsonParser::new(source, &env, mode)
+        JsonParser::new(source.units(), &env)
             .scan_string()
             .expect("test source starts with a quote")
     }
 
     #[test]
     fn unescaped_string_fast_path_accepts_direct_runtime_content() {
-        let ascii = r#""plain ASCII""#;
+        let ascii = JsString::from(r#""plain ASCII""#);
         assert_eq!(
-            scan(ascii, JsonSourceMode::HostUtf8),
+            scan(&ascii),
             JsonStringScan::Direct {
                 start: 1,
-                end: ascii.len() - 1
+                end: ascii.len_units() - 1
             }
         );
-        let unicode = r#""文😀""#;
+        let unicode = JsString::from(r#""文😀""#);
         assert_eq!(
-            scan(unicode, JsonSourceMode::RuntimeWtf16),
+            scan(&unicode),
             JsonStringScan::Direct {
                 start: 1,
-                end: unicode.len() - 1
-            }
-        );
-
-        let sentinel = crate::string::char_from_code_unit(0xD800);
-        let source = format!("\"{sentinel}\"");
-        assert_eq!(
-            scan(&source, JsonSourceMode::RuntimeWtf16),
-            JsonStringScan::Direct {
-                start: 1,
-                end: source.len() - 1
+                end: unicode.len_units() - 1
             }
         );
 
-        // U+F0800 shares the two-byte candidate prefix but is outside the
-        // runtime sentinel range, so the rare character check returns Direct.
-        let host_non_sentinel = "\"\u{F0800}\"";
+        let lone_surrogate = JsString::from_units(&[0x0022, 0xD800, 0x0022]);
         assert_eq!(
-            scan(host_non_sentinel, JsonSourceMode::HostUtf8),
+            scan(&lone_surrogate),
+            JsonStringScan::Direct { start: 1, end: 2 }
+        );
+
+        let host_pua = JsString::from("\"\u{F0000}\"");
+        assert_eq!(
+            scan(&host_pua),
             JsonStringScan::Direct {
                 start: 1,
-                end: host_non_sentinel.len() - 1
+                end: host_pua.len_units() - 1
             }
         );
     }
 
     #[test]
     fn unescaped_string_fast_path_defers_to_the_existing_decoder() {
-        let escaped = r#""line\nfeed""#;
+        let escaped = JsString::from(r#""line\nfeed""#);
         assert_eq!(
-            scan(escaped, JsonSourceMode::RuntimeWtf16),
+            scan(&escaped),
             JsonStringScan::Decode {
                 content_start: 1,
-                resume: escaped.find('\\').unwrap(),
-                potential_host_sentinel: false
+                resume: 5,
             }
         );
-        let control = "\"bad\u{0001}\"";
+        let control = JsString::from("\"bad\u{0001}\"");
         assert_eq!(
-            scan(control, JsonSourceMode::RuntimeWtf16),
+            scan(&control),
             JsonStringScan::Decode {
                 content_start: 1,
-                resume: control.find('\u{0001}').unwrap(),
-                potential_host_sentinel: false
+                resume: 4,
             }
         );
-        let unterminated = "\"unterminated";
+        let unterminated = JsString::from("\"unterminated");
         assert_eq!(
-            scan(unterminated, JsonSourceMode::RuntimeWtf16),
+            scan(&unterminated),
             JsonStringScan::Decode {
                 content_start: 1,
-                resume: unterminated.len(),
-                potential_host_sentinel: false
-            }
-        );
-        let host_sentinel = "\"\u{F0000}\"";
-        assert_eq!(
-            scan(host_sentinel, JsonSourceMode::HostUtf8),
-            JsonStringScan::Decode {
-                content_start: 1,
-                resume: 1,
-                potential_host_sentinel: true
+                resume: unterminated.len_units(),
             }
         );
     }
@@ -972,64 +934,64 @@ mod tests {
     fn string_decoder_resumes_at_tail_errors_without_rescanning_prefix() {
         let mut root = test_root();
         let env = root.context();
-        let trailing_escape = "\"long scanned prefix\\";
-        let mut parser = JsonParser::new(trailing_escape, &env, JsonSourceMode::RuntimeWtf16);
+        let trailing_escape = JsString::from("\"long scanned prefix\\");
+        let mut parser = JsonParser::new(trailing_escape.units(), &env);
         assert!(parser.string_value_rc().is_err());
-        assert_eq!(parser.cursor, trailing_escape.len());
+        assert_eq!(parser.cursor, trailing_escape.len_units());
 
-        let unterminated = format!("\"{}", "x".repeat(4096));
+        let unterminated = JsString::from(format!("\"{}", "x".repeat(4096)));
         assert_eq!(
-            scan(&unterminated, JsonSourceMode::RuntimeWtf16),
+            scan(&unterminated),
             JsonStringScan::Decode {
                 content_start: 1,
-                resume: unterminated.len(),
-                potential_host_sentinel: false
+                resume: unterminated.len_units(),
             }
         );
-        let mut parser = JsonParser::new(&unterminated, &env, JsonSourceMode::RuntimeWtf16);
+        let mut parser = JsonParser::new(unterminated.units(), &env);
         assert!(parser.string_value_rc().is_err());
-        assert_eq!(parser.cursor, unterminated.len());
+        assert_eq!(parser.cursor, unterminated.len_units());
     }
 
     #[test]
     fn unescaped_string_fast_path_preserves_parsed_keys_and_values() {
         let mut root = test_root();
         let env = root.context();
-        let value =
-            parse_json_text(r#"{"文😀":"plain value"}"#, &env).expect("unescaped object parses");
+        let source = JsString::from(r#"{"文😀":"plain value"}"#);
+        let value = parse_json_text(&source, &env).expect("unescaped object parses");
         let Value::Object(value) = value else {
             panic!("object expected");
         };
         assert_eq!(
             value.get("文😀"),
-            Some(Value::String(crate::JsString::from("plain value")))
+            Some(Value::String(JsString::from("plain value")))
         );
     }
 
     #[test]
-    fn ascii_syntax_scanning_never_steps_into_utf8_content() {
+    fn ascii_syntax_scanning_never_steps_into_wide_content() {
         let mut root = test_root();
         let env = root.context();
-        assert!(parse_json_text(r#" { "文" : [ 12, "😀" ] } "#, &env).is_ok());
+        let source = JsString::from(r#" { "文" : [ 12, "😀" ] } "#);
+        assert!(parse_json_text(&source, &env).is_ok());
 
-        let mut parser = JsonParser::new("12文", &env, JsonSourceMode::RuntimeWtf16);
+        let wide_num = JsString::from("12文");
+        let mut parser = JsonParser::new(wide_num.units(), &env);
         assert!(parser.value::<false>().is_ok());
         assert_eq!(parser.cursor, 2);
-        assert!(parser.source.is_char_boundary(parser.cursor));
     }
 
     #[test]
     fn metadata_is_retained_only_for_the_reviver_parse_mode() {
-        let source = r#"{"items":[1,"x",true,null]}"#;
+        let source = JsString::from(r#"{"items":[1,"x",true,null]}"#);
         let mut root = test_root();
         let env = root.context();
 
-        let plain = JsonParser::new(source, &env, JsonSourceMode::RuntimeWtf16)
+        let plain = JsonParser::new(source.units(), &env)
             .parse::<false>()
             .unwrap();
         assert!(matches!(plain.children, JsonNodeChildren::None));
 
-        let reviver = JsonParser::new(source, &env, JsonSourceMode::RuntimeWtf16)
+        let reviver = JsonParser::new(source.units(), &env)
             .parse::<true>()
             .unwrap();
         let JsonNodeChildren::Object(properties) = &reviver.children else {
@@ -1038,36 +1000,36 @@ mod tests {
         let JsonNodeChildren::Array(items) = &properties[0].1.children else {
             panic!("reviver mode must retain array children");
         };
-        assert_eq!(items[0].source.as_deref(), Some("1"));
-        assert_eq!(items[1].source.as_deref(), Some("\"x\""));
-        assert_eq!(items[2].source.as_deref(), Some("true"));
-        assert_eq!(items[3].source.as_deref(), Some("null"));
+        assert_eq!(items[0].source.as_ref().map(|s| s.eq_str("1")), Some(true));
+        assert_eq!(
+            items[1].source.as_ref().map(|s| s.eq_str("\"x\"")),
+            Some(true)
+        );
+        assert_eq!(
+            items[2].source.as_ref().map(|s| s.eq_str("true")),
+            Some(true)
+        );
+        assert_eq!(
+            items[3].source.as_ref().map(|s| s.eq_str("null")),
+            Some(true)
+        );
     }
 
     #[test]
-    fn distinguishes_host_utf8_json_from_runtime_wtf16_json() {
+    fn preserves_pua_pairs_and_lone_surrogates_without_collision() {
         let mut root = test_root();
         let env = root.context();
         let host = parse_host_json_text("\"\u{F0000}\"", &env).expect("host JSON parses");
         let Value::String(host) = host else {
             panic!("host JSON string expected");
         };
-        assert_eq!(
-            crate::string::string_code_units(&host),
-            vec![0xDB80, 0xDC00]
-        );
+        assert_eq!(host.to_code_units(), vec![0xDB80, 0xDC00]);
 
-        let high = crate::string::char_from_code_unit(0xDB80);
-        let low = crate::string::char_from_code_unit(0xDC00);
-        let lone = crate::string::char_from_code_unit(0xD800);
-        let source = format!("\"{high}{low}{lone}\"");
+        let source = JsString::from_units(&[0x0022, 0xDB80, 0xDC00, 0xD800, 0x0022]);
         let runtime = parse_json_text(&source, &env).expect("runtime JSON parses");
         let Value::String(runtime) = runtime else {
             panic!("runtime JSON string expected");
         };
-        assert_eq!(
-            crate::string::string_code_units(&runtime),
-            vec![0xDB80, 0xDC00, 0xD800]
-        );
+        assert_eq!(runtime.to_code_units(), vec![0xDB80, 0xDC00, 0xD800]);
     }
 }

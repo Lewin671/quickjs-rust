@@ -66,7 +66,7 @@ thread_local! {
     /// The eight `typeof` results, built on first use and never mutated.
     /// Every `typeof` used to allocate its result; sharing is unobservable
     /// because strings are immutable (see `ASCII_CODE_UNIT_STRINGS`).
-    static TYPEOF_NAMES: [JsString; 8] = TYPEOF_TEXTS.map(JsString::atom);
+    static TYPEOF_NAMES: [JsString; 8] = TYPEOF_TEXTS.map(JsString::atom_from_str);
 }
 
 const TYPEOF_TEXTS: [&str; 8] = [

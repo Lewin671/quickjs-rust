@@ -27,7 +27,7 @@ impl Function {
         use crate::value::named::Virtual;
         Some(match hook {
             Virtual::FunctionLength => Value::Number(self.params.length() as f64),
-            Virtual::FunctionName => Value::String(self.name.clone().unwrap_or_default().into()),
+            Virtual::FunctionName => Value::String(self.name.clone().unwrap_or_default()),
             Virtual::FunctionPrototype => {
                 self.ensure_default_prototype();
                 self.own_property("prototype")?.value
@@ -206,23 +206,26 @@ impl Function {
             })
     }
 
-    pub(crate) fn set_property(&self, key: String, value: Value) {
-        if let Some(mut property) = self.own_property(&key) {
+    pub(crate) fn set_js_property(&self, key: &crate::JsString, value: Value) {
+        if let Some(mut property) = self.own_property_js(key) {
             if property.writable {
                 property.value = value;
-                self.define_property(key, property);
+                self.define_js_property(key, property);
             }
         } else if self.is_extensible() {
-            self.define_property(key, Property::enumerable(value));
+            self.define_js_property(key, Property::enumerable(value));
         }
     }
     pub(crate) fn define_property(&self, key: String, property: Property) {
+        self.define_js_property(&crate::JsString::from(key), property);
+    }
+    pub(crate) fn define_js_property(&self, key: &crate::JsString, property: Property) {
         self.materialize_default_data_properties();
-        if key == "prototype" {
+        if key.eq_str("prototype") {
             self.ensure_default_prototype();
         }
         self.with_named_mut(|store| {
-            store.insert_text(&key, property);
+            store.insert_js_string(key, property);
         });
     }
     pub(crate) fn own_property(&self, key: &str) -> Option<Property> {
@@ -237,13 +240,25 @@ impl Function {
         }
         self.with_named(|s| s.and_then(|s| s.get_text(key)))
     }
-    pub(crate) fn own_property_keys(&self) -> Vec<String> {
+    pub(crate) fn own_property_js(&self, key: &crate::JsString) -> Option<Property> {
+        if key.eq_str("length") && self.auxiliary.implicit_length_property.get() {
+            return Some(self.default_length_property());
+        }
+        if key.eq_str("name") && self.auxiliary.implicit_name_property.get() {
+            return Some(self.default_name_property());
+        }
+        if key.eq_str("prototype") {
+            self.ensure_default_prototype();
+        }
+        self.with_named(|s| s.and_then(|s| s.get_js_string(key)))
+    }
+    pub(crate) fn own_property_keys(&self) -> Vec<crate::JsString> {
         self.ordered_property_names(|p| p.enumerable)
     }
-    pub(crate) fn own_property_names(&self) -> Vec<String> {
+    pub(crate) fn own_property_names(&self) -> Vec<crate::JsString> {
         self.ordered_property_names(|_| true)
     }
-    fn ordered_property_names(&self, include: impl Fn(&Property) -> bool) -> Vec<String> {
+    fn ordered_property_names(&self, include: impl Fn(&Property) -> bool) -> Vec<crate::JsString> {
         self.materialize_default_data_properties();
         self.ensure_default_prototype();
         self.with_named(|s| {
@@ -254,16 +269,24 @@ impl Function {
                         k.symbol().is_none()
                             && include(&s.get(k).expect("own domain").expect("own key"))
                     })
-                    .map(|k| k.as_str().to_owned())
+                    .map(|k| k.js_string().clone())
                     .collect()
             })
         })
     }
+    #[cfg(test)]
     pub(crate) fn delete_own_property(&self, key: &str) -> bool {
         if self.own_property(key).is_some_and(|p| !p.configurable) {
             return false;
         }
         self.remove_own_property_unchecked(key);
+        true
+    }
+    pub(crate) fn delete_own_js_property(&self, key: &crate::JsString) -> bool {
+        if self.own_property_js(key).is_some_and(|p| !p.configurable) {
+            return false;
+        }
+        self.remove_own_js_property_unchecked(key);
         true
     }
     pub(crate) fn remove_own_property_unchecked(&self, key: &str) {
@@ -273,6 +296,17 @@ impl Function {
         }
         self.with_named_mut(|s| {
             if let Some(key) = s.domain().find(key) {
+                s.remove(&key).expect("own domain");
+            }
+        });
+    }
+    pub(crate) fn remove_own_js_property_unchecked(&self, key: &crate::JsString) {
+        self.materialize_default_data_properties();
+        if key.eq_str("prototype") {
+            self.ensure_default_prototype();
+        }
+        self.with_named_mut(|s| {
+            if let Some(key) = s.domain().find_js_string(key) {
                 s.remove(&key).expect("own domain");
             }
         });

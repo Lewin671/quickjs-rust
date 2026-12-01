@@ -1,4 +1,7 @@
-use crate::{RuntimeError, Value, call_function, object, property_value, to_js_string_with_env};
+use crate::{
+    JsString, RuntimeError, Value, call_function, object, property_value, to_js_string_with_env,
+    value::JsStringBuilder,
+};
 
 use super::array_like::{array_like_length, array_like_receiver};
 
@@ -9,12 +12,12 @@ pub(crate) fn native_array_prototype_join(
 ) -> Result<Value, RuntimeError> {
     let array_like = array_like_length(this_value, "Array.prototype.join", env)?;
     let separator = match argument_values.first().cloned().unwrap_or(Value::Undefined) {
-        Value::Undefined => ",".to_owned(),
+        Value::Undefined => JsString::from(","),
         value => to_js_string_with_env(value, env)?,
     };
-    Ok(Value::String(
-        array_join_array_like(array_like, &separator, env)?.into(),
-    ))
+    Ok(Value::String(array_join_array_like(
+        array_like, &separator, env,
+    )?))
 }
 
 pub(crate) fn native_array_prototype_to_string(
@@ -46,7 +49,7 @@ pub(crate) fn native_array_prototype_to_locale_string(
     for index in 0..array_like.length {
         let element = property_value(array_like.receiver.clone(), &index.to_string(), env)?;
         let part = match element {
-            Value::Null | Value::Undefined => String::new(),
+            Value::Null | Value::Undefined => JsString::default(),
             value => {
                 let method = property_value(value.clone(), "toLocaleString", env)?;
                 let localized = call_function(method, value, Vec::new(), env, false)?;
@@ -55,41 +58,46 @@ pub(crate) fn native_array_prototype_to_locale_string(
         };
         parts.push(part);
     }
-    Ok(Value::String(parts.join(",").into()))
+    Ok(Value::String(join_js_strings(&parts, &JsString::from(","))))
 }
 
 pub(crate) fn array_join(
     value: Value,
-    separator: &str,
+    separator: &JsString,
     env: &mut crate::context::Context<'_>,
-) -> Result<String, RuntimeError> {
+) -> Result<JsString, RuntimeError> {
     let array_like = array_like_length(value, "Array.prototype.join", env)?;
     array_join_array_like(array_like, separator, env)
 }
 
 fn array_join_array_like(
     array_like: super::array_like::ArrayLikeLength,
-    separator: &str,
+    separator: &JsString,
     env: &mut crate::context::Context<'_>,
-) -> Result<String, RuntimeError> {
+) -> Result<JsString, RuntimeError> {
+    let comma = JsString::from(",");
     let mut parts = Vec::with_capacity(array_like.length);
     for index in 0..array_like.length {
         let element = property_value(array_like.receiver.clone(), &index.to_string(), env)?;
         let part = match element {
-            Value::Null | Value::Undefined => String::new(),
-            Value::Array(_) => array_join(element, ",", env)?,
+            Value::Null | Value::Undefined => JsString::default(),
+            Value::Array(_) => array_join(element, &comma, env)?,
             value => to_js_string_with_env(value, env)?,
         };
         parts.push(part);
     }
-    let capacity = parts.iter().map(String::len).sum::<usize>()
-        + separator.len() * parts.len().saturating_sub(1);
-    let mut result = String::with_capacity(capacity);
+    Ok(join_js_strings(&parts, separator))
+}
+
+fn join_js_strings(parts: &[JsString], separator: &JsString) -> JsString {
+    let capacity = parts.iter().map(JsString::len_units).sum::<usize>()
+        + separator.len_units() * parts.len().saturating_sub(1);
+    let mut builder = JsStringBuilder::with_capacity(capacity);
     for (index, part) in parts.iter().enumerate() {
         if index != 0 {
-            crate::string::push_js_str(&mut result, separator);
+            builder.push_js_string(separator);
         }
-        crate::string::push_js_str(&mut result, part);
+        builder.push_js_string(part);
     }
-    Ok(result)
+    builder.finish()
 }

@@ -1,4 +1,5 @@
-//! String sequences; literal split decodes UTF-16 only for non-ASCII input.
+//! String sequence operations (`concat`, `repeat`, `slice`, `substring`,
+//! `substr`, `split`) operating directly on UTF-16 code-unit coordinates.
 
 use crate::JsString;
 use crate::{
@@ -7,10 +8,7 @@ use crate::{
     to_uint32_number, to_uint32_with_env,
 };
 
-use super::super::{
-    indexing::{string_slice_index, string_substring_index, this_string_value},
-    push_code_unit, string_code_unit_len, surrogate_escape_code_unit,
-};
+use super::super::indexing::{string_slice_index, string_substring_index, this_js_string_value};
 use super::MAX_STRING_LENGTH;
 
 pub(crate) fn native_string_prototype_concat(
@@ -18,11 +16,12 @@ pub(crate) fn native_string_prototype_concat(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let mut result = this_string_value(this_value, env)?;
+    let mut result = this_js_string_value(this_value, env)?;
     for value in argument_values.iter().cloned() {
-        crate::string::push_js_str(&mut result, &to_js_string_with_env(value, env)?);
+        let suffix = to_js_string_with_env(value, env)?;
+        result.append_in_place(&suffix);
     }
-    Ok(Value::String(result.into()))
+    Ok(Value::String(result))
 }
 
 pub(crate) fn native_string_prototype_repeat(
@@ -30,7 +29,7 @@ pub(crate) fn native_string_prototype_repeat(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let value = this_string_value(this_value, env)?;
+    let value = this_js_string_value(this_value, env)?;
     let count = to_number_with_env(
         argument_values.first().cloned().unwrap_or(Value::Undefined),
         env,
@@ -42,13 +41,12 @@ pub(crate) fn native_string_prototype_repeat(
         });
     }
     if count.is_nan() || count == 0.0 {
-        return Ok(Value::String(crate::JsString::default()));
+        return Ok(Value::String(JsString::default()));
     }
 
     let count = count.trunc() as usize;
-    // The result must not exceed the maximum string length, matching QuickJS-NG
-    // (2^30 - 1); otherwise repeat would attempt a multi-gigabyte allocation.
-    let too_long = string_code_unit_len(&value)
+    let too_long = value
+        .len_units()
         .checked_mul(count)
         .is_none_or(|len| len > MAX_STRING_LENGTH);
     if too_long {
@@ -57,9 +55,7 @@ pub(crate) fn native_string_prototype_repeat(
             message: "RangeError: invalid string length".to_owned(),
         });
     }
-    Ok(Value::String(
-        crate::string::repeat_js_str(&value, count).into(),
-    ))
+    Ok(Value::String(value.repeat_units(count)))
 }
 
 pub(crate) fn native_string_prototype_slice(
@@ -67,8 +63,8 @@ pub(crate) fn native_string_prototype_slice(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let value = string_sequence_value(this_value, env)?;
-    let length = value.code_unit_len();
+    let value = this_js_string_value(this_value, env)?;
+    let length = value.len_units();
     let start = string_slice_index(
         length,
         argument_values.first().cloned().unwrap_or(Value::Undefined),
@@ -82,11 +78,9 @@ pub(crate) fn native_string_prototype_slice(
         env,
     )?;
     if end <= start {
-        return Ok(Value::String(crate::JsString::default()));
+        return Ok(Value::String(JsString::default()));
     }
-    Ok(Value::String(string_slice_code_units(
-        &value, start, end, length,
-    )))
+    Ok(Value::String(value.slice_units(start, end)))
 }
 
 pub(crate) fn native_string_prototype_split(
@@ -115,7 +109,7 @@ pub(crate) fn native_string_prototype_split(
         }
     }
 
-    let value = this_string_value(this_value, env)?;
+    let value = this_js_string_value(this_value, env)?;
     let limit = string_split_limit(limit_value, env)?;
 
     if matches!(separator_value, Value::Undefined) {
@@ -124,7 +118,7 @@ pub(crate) fn native_string_prototype_split(
         }
         return Ok(Value::Array(ArrayRef::new(
             env.realm(),
-            vec![Value::String(value.into())],
+            vec![Value::String(value)],
         )));
     }
 
@@ -139,26 +133,10 @@ pub(crate) fn native_string_prototype_split(
     if limit == 0 {
         return Ok(Value::Array(ArrayRef::new(env.realm(), Vec::new())));
     }
-    if !value.is_ascii() {
-        return Ok(Value::Array(ArrayRef::new(
-            env.realm(),
-            super::search::split_code_units(&value, &separator, limit),
-        )));
-    }
-    let parts = if separator.is_empty() {
-        value
-            .chars()
-            .take(limit)
-            .map(|character| Value::String(character.to_string().into()))
-            .collect()
-    } else {
-        value
-            .split(&separator)
-            .take(limit)
-            .map(|part| Value::String(part.to_owned().into()))
-            .collect()
-    };
-    Ok(Value::Array(ArrayRef::new(env.realm(), parts)))
+    Ok(Value::Array(ArrayRef::new(
+        env.realm(),
+        super::search::split_code_units(&value, &separator, limit),
+    )))
 }
 
 fn symbol_split_method(
@@ -196,14 +174,14 @@ fn is_object_value(value: &Value) -> bool {
 }
 
 fn string_split_regexp(
-    input: String,
+    input: JsString,
     separator: Value,
     limit: usize,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let regexp = string_split_regexp_clone(separator, env)?;
     let mut parts = Vec::new();
-    let input_len = input.chars().count();
+    let input_len = input.len_units();
     let mut next_search = 0usize;
     let mut segment_start = 0usize;
     let mut trailing_empty = true;
@@ -214,7 +192,7 @@ fn string_split_regexp(
         let result = call_function(
             exec,
             regexp.clone(),
-            vec![Value::String(input.clone().into())],
+            vec![Value::String(input.clone())],
             env,
             false,
         )?;
@@ -225,7 +203,7 @@ fn string_split_regexp(
             break;
         };
         let match_start = regexp_match_index(&Value::Array(match_array.clone()), env)?;
-        let match_len = matched.chars().count();
+        let match_len = matched.len_units();
         let match_end = match_start + match_len;
         if match_start < next_search {
             next_search += 1;
@@ -239,7 +217,7 @@ fn string_split_regexp(
         }
 
         parts.push(Value::String(
-            input_char_slice(&input, segment_start, match_start).into(),
+            input.slice_units(segment_start, match_start.min(input_len)),
         ));
         if parts.len() == limit {
             return Ok(Value::Array(ArrayRef::new(env.realm(), parts)));
@@ -256,7 +234,7 @@ fn string_split_regexp(
 
     if segment_start < input_len || !trailing_empty {
         parts.push(Value::String(
-            input_char_slice(&input, segment_start, input_len).into(),
+            input.slice_units(segment_start.min(input_len), input_len),
         ));
     }
     Ok(Value::Array(ArrayRef::new(
@@ -276,7 +254,7 @@ fn string_split_regexp_clone(
     call_function(
         constructor,
         Value::Undefined,
-        vec![separator, Value::String("g".to_owned().into())],
+        vec![separator, Value::String(JsString::from("g"))],
         env,
         false,
     )
@@ -293,10 +271,6 @@ fn regexp_match_index(
     } else {
         Ok(number.trunc() as usize)
     }
-}
-
-fn input_char_slice(input: &str, start: usize, end: usize) -> String {
-    input.chars().skip(start).take(end - start).collect()
 }
 
 fn string_split_limit(
@@ -319,8 +293,8 @@ pub(crate) fn native_string_prototype_substr(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let value = string_sequence_value(this_value, env)?;
-    let length = value.code_unit_len();
+    let value = this_js_string_value(this_value, env)?;
+    let length = value.len_units();
     let start = string_substr_start(
         length,
         argument_values.first().cloned().unwrap_or(Value::Undefined),
@@ -332,12 +306,7 @@ pub(crate) fn native_string_prototype_substr(
         argument_values.get(1).cloned().unwrap_or(Value::Undefined),
         env,
     )?;
-    Ok(Value::String(string_slice_code_units(
-        &value,
-        start,
-        start + count,
-        length,
-    )))
+    Ok(Value::String(value.slice_units(start, start + count)))
 }
 
 pub(crate) fn native_string_prototype_substring(
@@ -345,8 +314,8 @@ pub(crate) fn native_string_prototype_substring(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let value = string_sequence_value(this_value, env)?;
-    let length = value.code_unit_len();
+    let value = this_js_string_value(this_value, env)?;
+    let length = value.len_units();
     let start = string_substring_index(
         length,
         argument_values.first().cloned().unwrap_or(Value::Undefined),
@@ -364,106 +333,7 @@ pub(crate) fn native_string_prototype_substring(
     } else {
         (end, start)
     };
-    Ok(Value::String(string_slice_code_units(
-        &value, from, to, length,
-    )))
-}
-
-enum StringSequenceValue {
-    Shared(JsString),
-    Owned(String),
-}
-
-impl StringSequenceValue {
-    fn as_str(&self) -> &str {
-        match self {
-            Self::Shared(value) => value.as_str(),
-            Self::Owned(value) => value.as_str(),
-        }
-    }
-
-    /// UTF-16 length, memoized where the receiver is a shared string value.
-    /// Recomputing it made every `slice`/`substring` linear in the receiver.
-    fn code_unit_len(&self) -> usize {
-        match self {
-            Self::Shared(value) => crate::string::js_string_code_unit_len(value),
-            Self::Owned(value) => string_code_unit_len(value),
-        }
-    }
-
-    /// Whether the buffer is ASCII, memoized where the receiver is shared.
-    fn is_ascii(&self) -> bool {
-        match self {
-            Self::Shared(value) => value.is_ascii(),
-            Self::Owned(value) => value.is_ascii(),
-        }
-    }
-}
-
-fn string_sequence_value(
-    value: Value,
-    env: &mut crate::context::Context<'_>,
-) -> Result<StringSequenceValue, RuntimeError> {
-    match value {
-        Value::String(value) => Ok(StringSequenceValue::Shared(value)),
-        value => this_string_value(value, env).map(StringSequenceValue::Owned),
-    }
-}
-
-fn string_slice_code_units(
-    value: &StringSequenceValue,
-    start: usize,
-    end: usize,
-    length: usize,
-) -> JsString {
-    if start >= end {
-        return JsString::default();
-    }
-    if start == 0
-        && end == length
-        && let StringSequenceValue::Shared(value) = value
-    {
-        return value.clone();
-    }
-    let ascii = value.is_ascii();
-    let value = value.as_str();
-    if ascii {
-        JsString::from(value[start..end].to_owned())
-    } else {
-        let mut result = String::with_capacity(value.len().min((end - start).saturating_mul(4)));
-        let mut index = 0usize;
-        for character in value.chars() {
-            let character_units = if surrogate_escape_code_unit(character).is_some() {
-                1
-            } else {
-                character.len_utf16()
-            };
-            let character_end = index + character_units;
-            if character_end <= start {
-                index = character_end;
-                continue;
-            }
-            if index >= end {
-                break;
-            }
-
-            let selected_start = start.saturating_sub(index);
-            let selected_end = end.min(character_end) - index;
-            if selected_start == 0 && selected_end == character_units {
-                result.push(character);
-            } else if let Some(code_unit) = surrogate_escape_code_unit(character) {
-                push_code_unit(&mut result, code_unit);
-            } else {
-                let mut buffer = [0; 2];
-                let encoded = character.encode_utf16(&mut buffer);
-                for code_unit in &encoded[selected_start..selected_end] {
-                    push_code_unit(&mut result, *code_unit);
-                }
-            }
-            index = character_end;
-        }
-        JsString::from(result)
-    }
+    Ok(Value::String(value.slice_units(from, to)))
 }
 
 fn string_substr_start(

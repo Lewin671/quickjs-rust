@@ -10,7 +10,6 @@
 use std::hash::{Hash, Hasher};
 
 use super::Value;
-use crate::string::surrogate_escape_code_unit;
 
 /// A `Map`/`Set` key compared and hashed by SameValueZero.
 #[derive(Clone, Debug)]
@@ -39,7 +38,6 @@ impl Hash for CollectionKey {
         match &self.0 {
             Value::Number(number) => {
                 0_u8.hash(state);
-                // Every NaN is one key, and the two zeroes are one key.
                 let bits = if number.is_nan() {
                     f64::NAN.to_bits()
                 } else if *number == 0.0 {
@@ -51,26 +49,7 @@ impl Hash for CollectionKey {
             }
             Value::String(value) => {
                 1_u8.hash(state);
-                // Two buffers that differ in UTF-8 can still be the same
-                // JavaScript string — an escaped surrogate pair and the scalar
-                // it encodes — so the hash runs over code units, matching
-                // `js_string_eq`.
-                if value.is_ascii() {
-                    state.write(value.as_bytes());
-                } else {
-                    for character in value.chars() {
-                        match surrogate_escape_code_unit(character) {
-                            Some(unit) => state.write_u16(unit),
-                            None => {
-                                let mut buffer = [0; 2];
-                                for unit in character.encode_utf16(&mut buffer) {
-                                    state.write_u16(*unit);
-                                }
-                            }
-                        }
-                    }
-                }
-                state.write_u8(0xff);
+                value.hash(state);
             }
             Value::Boolean(value) => {
                 2_u8.hash(state);
@@ -119,7 +98,7 @@ mod tests {
         );
         assert_eq!(
             CollectionKey::new(&Value::Number(f64::NAN)),
-            CollectionKey::new(&Value::Number(f64::NAN))
+            CollectionKey::new(&Value::Number(-f64::NAN))
         );
         assert_eq!(
             CollectionKey::new(&Value::Number(0.0)),
@@ -130,11 +109,16 @@ mod tests {
     #[test]
     fn strings_that_share_code_units_share_a_key() {
         let pair = Value::String(JsString::from("\u{1F600}"));
-        let halves = Value::String(JsString::from(crate::string::string_from_code_units(&[
-            0xD83D, 0xDE00,
-        ])));
+        let halves = Value::String(JsString::from_units(&[0xD83D, 0xDE00]));
         assert_eq!(CollectionKey::new(&pair), CollectionKey::new(&halves));
         assert_eq!(hash(&pair), hash(&halves));
+
+        let pua_scalar = Value::String(JsString::from("\u{F0000}"));
+        let lone_surrogate = Value::String(JsString::from_code_unit(0xD800));
+        assert_ne!(
+            CollectionKey::new(&pua_scalar),
+            CollectionKey::new(&lone_surrogate)
+        );
     }
 
     #[test]

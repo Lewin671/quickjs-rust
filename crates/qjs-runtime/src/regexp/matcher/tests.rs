@@ -1,14 +1,12 @@
 use super::{PreparedRegexp, RegexpMatch};
-use crate::string::{
-    string_code_units, string_from_code_unit, string_from_code_units, string_from_utf8_scalars,
-};
+use crate::JsString;
 
 /// Compiles `source` and matches it once, as `exec` does through the realm's
 /// program cache.
 #[allow(clippy::too_many_arguments)]
-fn prepared_match(
-    source: &str,
-    input: &crate::JsString,
+fn prepared_match_js(
+    source: &JsString,
+    input: &JsString,
     start_index: usize,
     ignore_case: bool,
     unicode: bool,
@@ -17,12 +15,34 @@ fn prepared_match(
     exact_start: bool,
 ) -> Option<RegexpMatch> {
     let program = PreparedRegexp::new(source, ignore_case, unicode, dot_all, multiline);
-    let prepared_input = program.prepare_input(input);
     if exact_start {
-        program.match_at(input, &prepared_input, start_index)
+        program.match_at(input, start_index)
     } else {
-        program.match_range(input, &prepared_input, start_index)
+        program.match_range(input, start_index)
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prepared_match(
+    source: &str,
+    input: &JsString,
+    start_index: usize,
+    ignore_case: bool,
+    unicode: bool,
+    dot_all: bool,
+    multiline: bool,
+    exact_start: bool,
+) -> Option<RegexpMatch> {
+    prepared_match_js(
+        &JsString::from(source),
+        input,
+        start_index,
+        ignore_case,
+        unicode,
+        dot_all,
+        multiline,
+        exact_start,
+    )
 }
 
 /// Test wrapper keeping the historical six-argument signature (multiline off).
@@ -118,10 +138,10 @@ fn fixed_width_simple_atoms_preserve_greedy_and_lazy_retries() {
 
     // Unicode mode retains explicit boundaries because one dot can consume a
     // surrogate pair; this also guards the fixed-width admission boundary.
-    let input = string_from_code_units(&[0xD83D, 0xDE00, 0x78]);
-    let unicode = regexp_match_range(r"^.+x$", &input, 0, false, true, false).unwrap();
-    // Unicode matcher coordinates count stored scalars.
-    assert_eq!((unicode.start, unicode.end), (0, 2));
+    let input = JsString::from_units(&[0xD83D, 0xDE00, 0x78]);
+    let unicode = regexp_match_range_inner(r"^.+x$", &input, 0, false, true, false, false).unwrap();
+    // Matcher coordinates are UTF-16 code-unit offsets.
+    assert_eq!((unicode.start, unicode.end), (0, 3));
 }
 
 #[test]
@@ -134,9 +154,9 @@ fn exact_simple_atoms_preserve_captures_and_unicode_advancement() {
 
     // In Unicode mode a direct `.` route must advance past the entire
     // surrogate pair, rather than accepting its high code-unit half.
-    let input = string_from_code_units(&[0xD83D, 0xDE00]);
-    let matched = regexp_match_range(r"^.$", &input, 0, false, true, false).unwrap();
-    assert_eq!((matched.start, matched.end), (0, 1));
+    let input = JsString::from_units(&[0xD83D, 0xDE00]);
+    let matched = regexp_match_range_inner(r"^.$", &input, 0, false, true, false, false).unwrap();
+    assert_eq!((matched.start, matched.end), (0, 2));
 }
 
 #[test]
@@ -285,40 +305,53 @@ fn optional_zero_width_group_uses_the_zero_count_capture_state() {
 }
 
 #[test]
-fn prepared_input_slices_reuse_unicode_and_code_unit_views() {
-    let unicode = PreparedRegexp::new(".", false, true, false, false)
-        .prepare_input(&crate::JsString::from("A😀B"));
-    assert_eq!(unicode.slice(1, 2), "😀");
-
-    let code_units = PreparedRegexp::new(".", false, false, false, false)
-        .prepare_input(&crate::JsString::from("A😀B"));
-    assert_eq!(string_code_units(&code_units.slice(1, 2)), vec![0xD83D]);
-    assert_eq!(string_code_units(&code_units.slice(2, 3)), vec![0xDE00]);
-    assert_eq!(
-        string_code_units(&code_units.slice(1, 3)),
-        vec![0xD83D, 0xDE00]
-    );
+fn js_string_slice_units_preserves_surrogate_pairs_and_halves() {
+    let text = JsString::from("A😀B");
+    assert_eq!(text.slice_units(1, 3), "😀");
+    assert_eq!(text.slice_units(1, 2).to_code_units(), vec![0xD83D]);
+    assert_eq!(text.slice_units(2, 3).to_code_units(), vec![0xDE00]);
+    assert_eq!(text.slice_units(1, 3).to_code_units(), vec![0xD83D, 0xDE00]);
 }
 
 #[test]
-fn unicode_bare_sentinel_scalar_is_one_quantified_atom() {
-    let scalar = string_from_utf8_scalars("\u{F0000}");
-    let input = scalar.repeat(2);
+fn unicode_pua_scalar_is_one_quantified_atom() {
+    let scalar = JsString::from_utf8_str("\u{F0000}");
+    let input = scalar.repeat_units(2);
 
-    let plus = regexp_match_range(&format!("{scalar}+"), &input, 0, false, true, false)
-        .expect("plus must consume both scalar values");
-    assert_eq!((plus.start, plus.end), (0, 4));
-
-    let counted = regexp_match_range(&format!("{scalar}{{2}}"), &input, 0, false, true, false)
-        .expect("counted repetition must consume both scalar values");
-    assert_eq!((counted.start, counted.end), (0, 4));
-
-    let lookbehind = regexp_match_range(
-        &format!("(?<={scalar}{{2}})$"),
+    let plus = prepared_match_js(
+        &JsString::concat_all(&[scalar.clone(), JsString::from("+")]),
         &input,
         0,
         false,
         true,
+        false,
+        false,
+        false,
+    )
+    .expect("plus must consume both scalar values");
+    assert_eq!((plus.start, plus.end), (0, 4));
+
+    let counted = prepared_match_js(
+        &JsString::concat_all(&[scalar.clone(), JsString::from("{2}")]),
+        &input,
+        0,
+        false,
+        true,
+        false,
+        false,
+        false,
+    )
+    .expect("counted repetition must consume both scalar values");
+    assert_eq!((counted.start, counted.end), (0, 4));
+
+    let lookbehind = prepared_match_js(
+        &JsString::concat_all(&[JsString::from("(?<="), scalar, JsString::from("{2})$")]),
+        &input,
+        0,
+        false,
+        true,
+        false,
+        false,
         false,
     )
     .expect("reverse matcher must treat the pair as one scalar atom");
@@ -326,53 +359,50 @@ fn unicode_bare_sentinel_scalar_is_one_quantified_atom() {
 }
 
 #[test]
-fn unicode_backreferences_compare_code_points_across_internal_representations() {
-    // A host scalar in the sentinel range and its canonical surrogate-pair
-    // representation denote the same ECMAScript code point. Backreferences in
-    // /u and /v mode (both use the matcher Unicode path) must compare the code
-    // point sequence, not the number or identity of Rust `char` slots.
-    let raw_scalar = "\u{F0000}";
-    let canonical_pair = string_from_utf8_scalars(raw_scalar);
+fn unicode_backreferences_compare_code_points_across_utf16_pairs() {
+    let from_utf8 = JsString::from_utf8_str("\u{F0000}");
+    let from_units = JsString::from_units(&[0xDB80, 0xDC00]);
     for input in [
-        format!("{raw_scalar}{canonical_pair}"),
-        format!("{canonical_pair}{raw_scalar}"),
+        JsString::concat_all(&[from_utf8.clone(), from_units.clone()]),
+        JsString::concat_all(&[from_units.clone(), from_utf8.clone()]),
     ] {
-        let matched = regexp_match_range(r"^(.)\1$", &input, 0, false, true, false)
+        let matched = regexp_match_range_inner(r"^(.)\1$", &input, 0, false, true, false, false)
             .expect("equivalent scalar representations must match a backreference");
-        assert_eq!((matched.start, matched.end), (0, 3));
+        assert_eq!((matched.start, matched.end), (0, 4));
     }
 
-    // The reverse matcher used by lookbehind must apply the same equivalence.
-    let reverse_input = format!("{canonical_pair}{raw_scalar}");
-    assert!(regexp_match_range(r"(?<=\1(.))$", &reverse_input, 0, false, true, false,).is_some());
+    let reverse_input = JsString::concat_all(&[from_units, from_utf8]);
+    assert!(
+        regexp_match_range_inner(r"(?<=\1(.))$", &reverse_input, 0, false, true, false, false)
+            .is_some()
+    );
 }
 
 #[test]
 fn unicode_backreferences_never_consume_half_a_canonical_pair() {
-    // U+10000's pair starts with D800. A captured lone D800 is not equal to the
-    // scalar U+10000 and must not let a forward backreference stop between the
-    // pair's two internal sentinel slots.
-    let canonical_pair = string_from_utf8_scalars("\u{10000}");
-    let lone_high = string_from_code_unit(0xD800);
-    let forward_input = format!("{lone_high}{canonical_pair}");
-    assert!(regexp_match_range(r"^(.)\1", &forward_input, 0, false, true, false).is_none());
+    let canonical_pair = JsString::from_utf8_str("\u{10000}");
+    let lone_high = JsString::from_code_unit(0xD800);
+    let forward_input = JsString::concat_all(&[lone_high, canonical_pair.clone()]);
+    assert!(
+        regexp_match_range_inner(r"^(.)\1", &forward_input, 0, false, true, false, false).is_none()
+    );
 
-    // The reverse analogue used to compare the captured lone DC00 with the
-    // low half of the preceding pair and leave the cursor inside that pair.
-    let lone_low = string_from_code_unit(0xDC00);
-    let reverse_input = format!("{canonical_pair}{lone_low}");
-    assert!(regexp_match_range(r"(?<=\1(.))$", &reverse_input, 0, false, true, false,).is_none());
+    let lone_low = JsString::from_code_unit(0xDC00);
+    let reverse_input = JsString::concat_all(&[canonical_pair, lone_low]);
+    assert!(
+        regexp_match_range_inner(r"(?<=\1(.))$", &reverse_input, 0, false, true, false, false)
+            .is_none()
+    );
 }
 
 #[test]
 fn unicode_code_unit_escape_does_not_match_a_pair_high_half() {
-    // U+F0000 encodes as DB80 DC00. A lone `\uDB80` atom is a surrogate code
-    // point, not U+F0000, and cannot match the first internal slot of the pair.
-    let scalar = string_from_utf8_scalars("\u{F0000}");
-    assert!(regexp_match_range(r"^\uDB80", &scalar, 0, false, true, false).is_none());
-    // Exercise the quantified-single-atom fast path as well as the generic one.
-    assert!(regexp_match_range(r"^\uDB80+", &scalar, 0, false, true, false).is_none());
-    assert!(regexp_match_range(r"^\u{F0000}$", &scalar, 0, false, true, false).is_some());
+    let scalar = JsString::from_utf8_str("\u{F0000}");
+    assert!(regexp_match_range_inner(r"^\uDB80", &scalar, 0, false, true, false, false).is_none());
+    assert!(regexp_match_range_inner(r"^\uDB80+", &scalar, 0, false, true, false, false).is_none());
+    assert!(
+        regexp_match_range_inner(r"^\u{F0000}$", &scalar, 0, false, true, false, false).is_some()
+    );
 }
 
 #[test]
@@ -416,29 +446,34 @@ fn matches_numbered_backreferences() {
 
 #[test]
 fn unicode_character_classes_match_surrogate_pairs_as_code_points() {
-    let high = string_from_code_unit(0xD834);
-    let low = string_from_code_unit(0xDF06);
-    let pattern = format!("[{high}{low}]");
-    let input = string_from_code_units(&[0xD834, 0xDF06]);
+    let high = JsString::from_code_unit(0xD834);
+    let low = JsString::from_code_unit(0xDF06);
+    let pattern = JsString::concat_all(&[
+        JsString::from("["),
+        high.clone(),
+        low.clone(),
+        JsString::from("]"),
+    ]);
+    let input = JsString::from_units(&[0xD834, 0xDF06]);
 
-    let matched = regexp_match_range(&pattern, &input, 0, false, true, false).unwrap();
-    assert_eq!((matched.start, matched.end), (0, 1));
-    assert!(regexp_match_range(&pattern, &high, 0, false, true, false).is_none());
-    assert!(regexp_match_range(&pattern, &low, 0, false, true, false).is_none());
+    let matched = prepared_match_js(&pattern, &input, 0, false, true, false, false, false).unwrap();
+    assert_eq!((matched.start, matched.end), (0, 2));
+    assert!(prepared_match_js(&pattern, &high, 0, false, true, false, false, false).is_none());
+    assert!(prepared_match_js(&pattern, &low, 0, false, true, false, false, false).is_none());
 }
 
 #[test]
 fn unicode_character_class_escapes_advance_over_surrogate_pairs() {
-    let input = string_from_code_units(&[0xD800, 0xDC00]);
+    let input = JsString::from_units(&[0xD800, 0xDC00]);
 
-    let matched = regexp_match_range(r"^\S$", &input, 0, false, true, false).unwrap();
-    assert_eq!((matched.start, matched.end), (0, 1));
-    let matched = regexp_match_range(r"^\D$", &input, 0, false, true, false).unwrap();
-    assert_eq!((matched.start, matched.end), (0, 1));
-    let matched = regexp_match_range(r"^\W$", &input, 0, false, true, false).unwrap();
-    assert_eq!((matched.start, matched.end), (0, 1));
+    let matched = regexp_match_range_inner(r"^\S$", &input, 0, false, true, false, false).unwrap();
+    assert_eq!((matched.start, matched.end), (0, 2));
+    let matched = regexp_match_range_inner(r"^\D$", &input, 0, false, true, false, false).unwrap();
+    assert_eq!((matched.start, matched.end), (0, 2));
+    let matched = regexp_match_range_inner(r"^\W$", &input, 0, false, true, false, false).unwrap();
+    assert_eq!((matched.start, matched.end), (0, 2));
 
-    assert!(regexp_match_range(r"^\S$", &input, 0, false, false, false).is_none());
+    assert!(regexp_match_range_inner(r"^\S$", &input, 0, false, false, false, false).is_none());
 }
 
 #[test]
@@ -631,14 +666,14 @@ fn lazy_simple_atom_continuations_keep_captures_backreferences_and_lookahead() {
 
 #[test]
 fn lazy_simple_atom_advances_by_code_point_in_unicode_mode() {
-    let pair = string_from_code_units(&[0xD83D, 0xDE00]);
-    let input = format!("{pair}{pair}x");
-    let matched = regexp_match_range(r"^(.+?)x$", &input, 0, false, true, false).unwrap();
-    assert_eq!(matched.end, input.chars().count());
-    assert_eq!(matched.captures, vec![Some((0, input.chars().count() - 1))]);
+    let input = JsString::from_units(&[0xD83D, 0xDE00, 0xD83D, 0xDE00, u16::from(b'x')]);
+    let matched =
+        regexp_match_range_inner(r"^(.+?)x$", &input, 0, false, true, false, false).unwrap();
+    assert_eq!(matched.end, input.len_units());
+    assert_eq!(matched.captures, vec![Some((0, input.len_units() - 1))]);
     // Without `u` the same lazy dot steps one code unit and stops after one
     // half of the first pair.
-    let matched = regexp_match_range(r"^.+?", &input, 0, false, false, false).unwrap();
+    let matched = regexp_match_range_inner(r"^.+?", &input, 0, false, false, false, false).unwrap();
     assert_eq!((matched.start, matched.end), (0, 1));
 }
 
@@ -744,10 +779,14 @@ fn unicode_property_escapes_match_code_points() {
     assert!(regexp_match_range(r"^\p{Script=Greek}$", "\u{03B1}", 0, false, true, false).is_some());
     // Astral code point matched as a single code point.
     assert!(regexp_match_range(r"^\p{Any}$", "\u{1F600}", 0, false, true, false).is_some());
-    let low = string_from_code_unit(0xDE00);
-    let pair = string_from_code_units(&[0xD83D, 0xDE00]);
-    assert!(regexp_match_range(r"^\p{Surrogate}$", &low, 0, false, true, false).is_some());
-    assert!(regexp_match_range(r"^\p{Surrogate}$", &pair, 0, false, true, false).is_none());
+    let low = JsString::from_code_unit(0xDE00);
+    let pair = JsString::from_units(&[0xD83D, 0xDE00]);
+    assert!(
+        regexp_match_range_inner(r"^\p{Surrogate}$", &low, 0, false, true, false, false).is_some()
+    );
+    assert!(
+        regexp_match_range_inner(r"^\p{Surrogate}$", &pair, 0, false, true, false, false).is_none()
+    );
     // Inside a character class, optionally combined with other atoms.
     assert!(regexp_match_range(r"^[\p{Nd}\p{Lu}]$", "5", 0, false, true, false).is_some());
     assert!(regexp_match_range(r"^[\p{Nd}A-F]$", "C", 0, false, true, false).is_some());
@@ -978,9 +1017,15 @@ fn lookbehind_backreferences_use_reverse_matching_order() {
 /// Whether the search skips start positions for `source` (see
 /// `start_filter`), so a test of skipped positions cannot pass vacuously.
 fn filters_starts(source: &str, ignore_case: bool, multiline: bool) -> bool {
-    PreparedRegexp::new(source, ignore_case, false, false, multiline)
-        .start_filter
-        .is_some()
+    PreparedRegexp::new(
+        &JsString::from(source),
+        ignore_case,
+        false,
+        false,
+        multiline,
+    )
+    .start_filter
+    .is_some()
 }
 
 #[test]

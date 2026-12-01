@@ -173,7 +173,7 @@ fn dynamic_iteration_indices(
                     prototype
                         .own_property_names()
                         .into_iter()
-                        .filter_map(|key| key.parse::<usize>().ok()),
+                        .filter_map(|key| key.as_ascii()?.parse::<usize>().ok()),
                 );
             }
             indices.retain(|index| *index < iteration.source_len);
@@ -191,10 +191,10 @@ fn dynamic_iteration_indices(
     }
 }
 
-fn numeric_indices_from_names(names: Vec<String>, length: usize) -> Vec<usize> {
+fn numeric_indices_from_names(names: Vec<crate::JsString>, length: usize) -> Vec<usize> {
     let mut indices: Vec<_> = names
         .into_iter()
-        .filter_map(|key| key.parse::<usize>().ok())
+        .filter_map(|key| key.as_ascii()?.parse::<usize>().ok())
         .filter(|index| *index < length)
         .collect();
     indices.sort_unstable();

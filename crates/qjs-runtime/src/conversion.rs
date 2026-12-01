@@ -13,15 +13,15 @@ pub(crate) enum PreferredType {
 pub(crate) fn to_js_string_with_env(
     value: Value,
     env: &mut crate::context::Context<'_>,
-) -> Result<String, RuntimeError> {
+) -> Result<crate::JsString, RuntimeError> {
     match value {
-        Value::Number(number) => Ok(number::number_to_js_string(number)),
-        Value::BigInt(value) => Ok(value.to_string()),
-        Value::String(value) => Ok(value.into_string()),
-        Value::Boolean(true) => Ok("true".to_owned()),
-        Value::Boolean(false) => Ok("false".to_owned()),
-        Value::Null => Ok("null".to_owned()),
-        Value::Undefined => Ok("undefined".to_owned()),
+        Value::Number(number) => Ok(crate::JsString::from(number::number_to_js_string(number))),
+        Value::BigInt(value) => Ok(crate::JsString::from(value.to_string())),
+        Value::String(value) => Ok(value),
+        Value::Boolean(true) => Ok(crate::JsString::from("true")),
+        Value::Boolean(false) => Ok(crate::JsString::from("false")),
+        Value::Null => Ok(crate::JsString::from("null")),
+        Value::Undefined => Ok(crate::JsString::from("undefined")),
         Value::Object(object) if symbol::is_symbol_primitive(&object) => {
             Err(symbol_to_string_error())
         }
@@ -35,30 +35,13 @@ pub(crate) fn to_js_string_with_env(
     }
 }
 
-/// ToString returning the shared string value. A string argument, or a string
-/// an object's ToPrimitive produces, is the same handle (a refcount bump),
-/// so its memoized metadata and matcher view stay with the subject. Every
-/// observable step is that of [`to_js_string_with_env`].
+/// Alias for [`to_js_string_with_env`], which returns [`crate::JsString`] directly.
+#[inline]
 pub(crate) fn to_js_string_value_with_env(
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<crate::JsString, RuntimeError> {
-    match value {
-        Value::String(value) => Ok(value),
-        Value::Object(object) if symbol::is_symbol_primitive(&object) => {
-            Err(symbol_to_string_error())
-        }
-        value @ (Value::Object(_)
-        | Value::Array(_)
-        | Value::Function(_)
-        | Value::Map(_)
-        | Value::Set(_)
-        | Value::Proxy(_)) => {
-            let primitive = to_primitive_with_hint(value, PreferredType::String, env)?;
-            to_js_string_value_with_env(primitive, env)
-        }
-        value => to_js_string_with_env(value, env).map(crate::JsString::from),
-    }
+    to_js_string_with_env(value, env)
 }
 
 fn symbol_to_string_error() -> RuntimeError {
@@ -97,7 +80,11 @@ fn object_constructor_name(object: &crate::ObjectRef) -> Option<String> {
     let Some(Value::Function(function)) = object.get("constructor") else {
         return None;
     };
-    function.name.clone().filter(|name| !name.is_empty())
+    function
+        .name
+        .as_ref()
+        .filter(|name| !name.is_empty())
+        .map(crate::JsString::to_utf8_lossy)
 }
 
 pub(crate) fn to_number_with_env(
@@ -112,7 +99,7 @@ pub(crate) fn to_number_with_env(
         }),
         Value::Boolean(true) => Ok(1.0),
         Value::Boolean(false) | Value::Null => Ok(0.0),
-        Value::String(value) => string_to_number(&value),
+        Value::String(value) => js_string_to_number(&value),
         Value::Undefined => Ok(f64::NAN),
         Value::Object(object) if symbol::is_symbol_primitive(&object) => {
             Err(symbol_to_number_error())
@@ -142,8 +129,23 @@ pub(crate) fn to_primitive_with_env(
     }
 }
 
+pub(crate) fn js_string_to_number(value: &crate::JsString) -> Result<f64, RuntimeError> {
+    let trimmed = value.units().trim_ecmascript();
+    if trimmed.is_empty() {
+        return Ok(0.0);
+    }
+    let Some(ascii) = trimmed.as_ascii_cow() else {
+        return Ok(f64::NAN);
+    };
+    string_to_number_trimmed(&ascii)
+}
+
+#[cfg(test)]
 pub(crate) fn string_to_number(value: &str) -> Result<f64, RuntimeError> {
-    let trimmed = value.trim_matches(is_ecmascript_trim_code_point);
+    js_string_to_number(&crate::JsString::from(value))
+}
+
+fn string_to_number_trimmed(trimmed: &str) -> Result<f64, RuntimeError> {
     if trimmed.is_empty() {
         return Ok(0.0);
     }
@@ -201,28 +203,6 @@ fn long_zero_fraction_number(trimmed: &str) -> Option<f64> {
         return None;
     }
     Some(sign * integer.parse::<f64>().ok()?)
-}
-
-fn is_ecmascript_trim_code_point(ch: char) -> bool {
-    matches!(
-        ch,
-        '\u{0009}'
-            | '\u{000A}'
-            | '\u{000B}'
-            | '\u{000C}'
-            | '\u{000D}'
-            | '\u{0020}'
-            | '\u{00A0}'
-            | '\u{1680}'
-            | '\u{2000}'
-            ..='\u{200A}'
-                | '\u{2028}'
-                | '\u{2029}'
-                | '\u{202F}'
-                | '\u{205F}'
-                | '\u{3000}'
-                | '\u{FEFF}'
-    )
 }
 
 fn parse_radix_string_number(digits: &str, radix: u32) -> f64 {
@@ -377,7 +357,7 @@ fn object_to_number(
 fn object_to_string(
     value: Value,
     env: &mut crate::context::Context<'_>,
-) -> Result<String, RuntimeError> {
+) -> Result<crate::JsString, RuntimeError> {
     let primitive = to_primitive_with_hint(value, PreferredType::String, env)?;
     to_js_string_with_env(primitive, env)
 }

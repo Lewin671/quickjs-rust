@@ -141,6 +141,10 @@ impl NamedStore {
     pub(crate) fn get_text(&self, key: &str) -> Option<Property> {
         self.get(&self.domain().find(key)?).expect("same domain")
     }
+    pub(crate) fn get_js_string(&self, key: &crate::JsString) -> Option<Property> {
+        self.get(&self.domain().find_js_string(key)?)
+            .expect("same domain")
+    }
     pub(crate) fn descriptors(&self) -> impl Iterator<Item = Property> + '_ {
         (0..self.len()).map(|slot| self.descriptor(slot))
     }

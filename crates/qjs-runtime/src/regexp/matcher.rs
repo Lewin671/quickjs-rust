@@ -1,9 +1,8 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
+use super::validation::pattern_units;
 use crate::JsString;
-use crate::string::{
-    advance_string_index, char_from_code_unit, string_code_units, surrogate_escape_code_unit,
-};
+use crate::value::StringUnits;
 
 mod backreferences;
 mod classes;
@@ -13,6 +12,7 @@ mod first;
 mod groups;
 mod lookaround;
 mod repeat_visited;
+mod repetition;
 mod start_filter;
 #[cfg(test)]
 mod tests;
@@ -21,17 +21,12 @@ use backreferences::{match_unicode_backreference_forward, match_unicode_backrefe
 use classes::class_match;
 use escapes::{
     ParsedEscape, ParsedPropertyEscape, PropertyCache, chars_equal, control_letter_escape,
-    hex_escape, is_trailing_surrogate_position, legacy_octal_escape, property_escape,
-    regexp_control_escape, regexp_whitespace, regexp_word_char, unicode_escape,
+    hex_escape, is_ascii_digit, legacy_octal_escape, property_escape, regexp_control_escape,
+    regexp_whitespace, regexp_word_char, to_digit, u, unicode_escape,
 };
-use fast_scan::{repeat_simple_atom, simple_atom_matcher};
 use first::FirstMatcher;
-use groups::{
-    GroupKind, closing_group, group_alternatives, group_kind, is_non_capturing_group,
-    named_backreference, named_group_index,
-};
-use lookaround::match_lookaround;
-use repeat_visited::RepeatVisited;
+use groups::{group_alternatives, is_non_capturing_group, named_backreference, named_group_index};
+use repetition::{match_group, match_group_reverse, repeat_atom, repeat_atom_reverse};
 use start_filter::StartFilter;
 
 pub(super) use groups::regexp_group_names;
@@ -91,12 +86,8 @@ impl MatchOptions {
     }
 }
 
-/// Pattern-side state that is invariant across the repeated `exec` calls made
-/// by global RegExp operations. Keeping it separate from the input lets native
-/// builtins prepare both sides once without changing the observable `exec`
-/// protocol for custom RegExp-like objects.
 pub(super) struct PreparedRegexp {
-    pattern: Vec<char>,
+    pattern: Vec<u32>,
     group_indices: HashMap<usize, usize>,
     properties: PropertyCache,
     alternatives: Vec<(usize, usize)>,
@@ -104,37 +95,15 @@ pub(super) struct PreparedRegexp {
     options: MatchOptions,
 }
 
-pub(super) struct PreparedInput {
-    text: std::rc::Rc<[char]>,
-}
-
-impl PreparedInput {
-    /// Materialize a matcher-indexed substring from the input view that was
-    /// already prepared for this RegExp execution. In non-Unicode mode every
-    /// entry represents one UTF-16 code unit (including surrogate sentinels);
-    /// in Unicode mode every entry represents one scalar value.
-    pub(super) fn slice(&self, start: usize, end: usize) -> String {
-        self.text[start..end].iter().collect()
-    }
-}
-
 impl PreparedRegexp {
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
-        source: &str,
+        source: &JsString,
         ignore_case: bool,
         unicode: bool,
         dot_all: bool,
         multiline: bool,
     ) -> Self {
-        let pattern: Vec<char> = if unicode {
-            source.chars().collect()
-        } else {
-            string_code_units(source)
-                .into_iter()
-                .map(char_from_code_unit)
-                .collect()
-        };
+        let pattern = pattern_units(source, unicode);
         let options = MatchOptions {
             ignore_case,
             unicode,
@@ -158,59 +127,30 @@ impl PreparedRegexp {
         }
     }
 
-    /// Builds the matcher-indexed view of `input`, reusing the one memoized on
-    /// the string value. A `/g` scan calls this once per match against the same
-    /// subject, so rebuilding it made scanning quadratic in the subject length.
-    pub(super) fn prepare_input(&self, input: &JsString) -> PreparedInput {
-        let unicode = self.options.unicode;
-        let text = input.matcher_view_with(unicode, |text| {
-            if unicode {
-                text.chars().collect()
-            } else {
-                string_code_units(text)
-                    .into_iter()
-                    .map(char_from_code_unit)
-                    .collect()
-            }
-        });
-        PreparedInput { text }
+    pub(super) fn match_range(&self, input: &JsString, start_index: usize) -> Option<RegexpMatch> {
+        self.match_input(input.units(), start_index, false)
     }
 
-    pub(super) fn match_range(
-        &self,
-        input: &str,
-        prepared_input: &PreparedInput,
-        start_index: usize,
-    ) -> Option<RegexpMatch> {
-        self.match_input(input, prepared_input, start_index, false)
-    }
-
-    pub(super) fn match_at(
-        &self,
-        input: &str,
-        prepared_input: &PreparedInput,
-        start_index: usize,
-    ) -> Option<RegexpMatch> {
-        self.match_input(input, prepared_input, start_index, true)
+    pub(super) fn match_at(&self, input: &JsString, start_index: usize) -> Option<RegexpMatch> {
+        self.match_input(input.units(), start_index, true)
     }
 
     fn match_input(
         &self,
-        input: &str,
-        prepared_input: &PreparedInput,
+        text: StringUnits<'_>,
         start_index: usize,
         exact_start: bool,
     ) -> Option<RegexpMatch> {
-        match match_anchored_property_repetition(&self.pattern, input, start_index, self.options) {
+        match match_anchored_property_repetition(&self.pattern, text, start_index, self.options) {
             AnchoredPropertyResult::Matched(match_result) => return Some(match_result),
             AnchoredPropertyResult::NoMatch => return None,
             AnchoredPropertyResult::NotAnchored => {}
         }
-        let text = &prepared_input.text;
-        if start_index > text.len() {
+        let text_len = text.len();
+        if start_index > text_len {
             return None;
         }
-        let final_start = if exact_start { start_index } else { text.len() };
+        let final_start = if exact_start { start_index } else { text_len };
         let run_options = MatchOptions {
             stack_anchor: crate::stack_policy::current_stack_addr(),
             ..self.options
@@ -231,7 +171,7 @@ impl PreparedRegexp {
             .as_ref()
             .map(|filter| filter.atoms(&self.pattern, &self.properties, self.options));
         for start in start_index..=final_start {
-            if self.options.unicode && is_trailing_surrogate_position(text, start) {
+            if self.options.unicode && text.is_trailing_surrogate_at(start) {
                 continue;
             }
             if let (Some(filter), Some(atoms)) = (&self.start_filter, &start_atoms)
@@ -242,13 +182,10 @@ impl PreparedRegexp {
                 }
                 continue;
             }
-            // Failed first matching is atomic, so the allocation can survive
-            // every candidate start. Reset explicitly as a defensive boundary
-            // before the next top-level attempt.
             state.index = start;
             state.captures.fill(None);
-            for (alternative_start, alternative_end) in &self.alternatives {
-                if matcher.match_pattern_first(*alternative_start, *alternative_end, &mut state) {
+            for &(alternative_start, alternative_end) in &self.alternatives {
+                if matcher.match_pattern_first(alternative_start, alternative_end, &mut state) {
                     return Some(RegexpMatch {
                         start,
                         end: state.index,
@@ -258,51 +195,6 @@ impl PreparedRegexp {
             }
         }
         None
-    }
-}
-
-struct RepeatAtom<'a> {
-    pattern: &'a [char],
-    text: &'a [char],
-    atom_pc: usize,
-    quantifier: Quantifier,
-    atom_captures: Vec<usize>,
-    group_indices: &'a HashMap<usize, usize>,
-    properties: &'a PropertyCache,
-    options: MatchOptions,
-}
-
-enum RepeatWork {
-    Expand(MatchState, usize),
-    Accept(MatchState, usize),
-}
-
-enum CaptureFreeRepeatWork {
-    Expand(usize, usize),
-    Accept(usize),
-}
-
-#[derive(Default)]
-struct RepeatScratch {
-    work: Vec<RepeatWork>,
-    expanded: RepeatVisited,
-}
-
-impl RepeatScratch {
-    fn is_empty(&self) -> bool {
-        self.work.is_empty() && self.expanded.is_empty()
-    }
-}
-
-#[derive(Default)]
-struct CaptureFreeRepeatScratch {
-    work: Vec<CaptureFreeRepeatWork>,
-    expanded: RepeatVisited,
-}
-
-impl CaptureFreeRepeatScratch {
-    fn is_empty(&self) -> bool {
-        self.work.is_empty() && self.expanded.is_empty()
     }
 }
 
@@ -319,8 +211,8 @@ enum AnchoredPropertyResult {
 }
 
 fn match_anchored_property_repetition(
-    pattern: &[char],
-    input: &str,
+    pattern: &[u32],
+    text: StringUnits<'_>,
     start_index: usize,
     options: MatchOptions,
 ) -> AnchoredPropertyResult {
@@ -331,10 +223,10 @@ fn match_anchored_property_repetition(
         return AnchoredPropertyResult::NotAnchored;
     };
     if matches!(escape, AnchoredPropertyRepetition::RgiEmoji) {
-        return if is_rgi_emoji_concatenation(input) {
+        return if is_rgi_emoji_concatenation(text) {
             AnchoredPropertyResult::Matched(RegexpMatch {
                 start: 0,
-                end: input.chars().count(),
+                end: text.len(),
                 captures: Vec::new(),
             })
         } else {
@@ -344,30 +236,13 @@ fn match_anchored_property_repetition(
     let AnchoredPropertyRepetition::CodePoint(escape) = escape else {
         return AnchoredPropertyResult::NotAnchored;
     };
-    let mut chars = input.chars().peekable();
     let mut index = 0;
     let mut matched = false;
-    while let Some(first) = chars.next() {
-        let mut code_point = u32::from(first);
-        index += 1;
-        if let Some(first_unit) = surrogate_escape_code_unit(first) {
-            code_point = u32::from(first_unit);
-            if (0xD800..=0xDBFF).contains(&first_unit)
-                && let Some(second_unit) = chars
-                    .peek()
-                    .and_then(|value| surrogate_escape_code_unit(*value))
-                && (0xDC00..=0xDFFF).contains(&second_unit)
-            {
-                chars.next();
-                index += 1;
-                code_point =
-                    0x10000 + ((u32::from(first_unit) - 0xD800) << 10) + u32::from(second_unit)
-                        - 0xDC00;
-            }
-        }
+    while let Some((code_point, next)) = text.code_point_step_at(index) {
         if escape.set.contains(code_point) == escape.negated {
             return AnchoredPropertyResult::NoMatch;
         }
+        index = next;
         matched = true;
     }
     if matched {
@@ -386,16 +261,16 @@ enum AnchoredPropertyRepetition {
     RgiEmoji,
 }
 
-fn anchored_property_repetition_escape(pattern: &[char]) -> Option<AnchoredPropertyRepetition> {
-    if pattern.first() != Some(&'^') {
+fn anchored_property_repetition_escape(pattern: &[u32]) -> Option<AnchoredPropertyRepetition> {
+    if pattern.first() != Some(&u('^')) {
         return None;
     }
     if matches_rgi_emoji_repetition(pattern) {
         return Some(AnchoredPropertyRepetition::RgiEmoji);
     }
     let escape = property_escape(pattern, 1)?;
-    if pattern.get(escape.next_pc) == Some(&'+')
-        && pattern.get(escape.next_pc + 1) == Some(&'$')
+    if pattern.get(escape.next_pc) == Some(&u('+'))
+        && pattern.get(escape.next_pc + 1) == Some(&u('$'))
         && escape.next_pc + 2 == pattern.len()
     {
         return Some(AnchoredPropertyRepetition::CodePoint(escape));
@@ -403,19 +278,43 @@ fn anchored_property_repetition_escape(pattern: &[char]) -> Option<AnchoredPrope
     None
 }
 
-fn matches_rgi_emoji_repetition(pattern: &[char]) -> bool {
-    let body = [
-        '^', '\\', 'p', '{', 'R', 'G', 'I', '_', 'E', 'm', 'o', 'j', 'i', '}', '+', '$',
+fn matches_rgi_emoji_repetition(pattern: &[u32]) -> bool {
+    const BODY: [u32; 16] = [
+        u('^'),
+        u('\\'),
+        u('p'),
+        u('{'),
+        u('R'),
+        u('G'),
+        u('I'),
+        u('_'),
+        u('E'),
+        u('m'),
+        u('o'),
+        u('j'),
+        u('i'),
+        u('}'),
+        u('+'),
+        u('$'),
     ];
-    pattern == body
+    pattern == BODY
 }
 
-fn is_rgi_emoji_concatenation(input: &str) -> bool {
-    !input.is_empty() && input.chars().all(is_rgi_emoji_component)
+fn is_rgi_emoji_concatenation(text: StringUnits<'_>) -> bool {
+    if text.is_empty() {
+        return false;
+    }
+    let mut index = 0;
+    while let Some((cp, next)) = text.code_point_step_at(index) {
+        if !is_rgi_emoji_component(cp) {
+            return false;
+        }
+        index = next;
+    }
+    true
 }
 
-fn is_rgi_emoji_component(ch: char) -> bool {
-    let code = u32::from(ch);
+fn is_rgi_emoji_component(code: u32) -> bool {
     matches!(
         code,
         0x200D
@@ -429,20 +328,20 @@ fn is_rgi_emoji_component(ch: char) -> bool {
     )
 }
 
-fn capture_group_indices(pattern: &[char]) -> HashMap<usize, usize> {
+fn capture_group_indices(pattern: &[u32]) -> HashMap<usize, usize> {
     let mut indices = HashMap::new();
     let mut escaped = false;
     let mut in_class = false;
-    for (index, char) in pattern.iter().enumerate() {
+    for (index, &cp) in pattern.iter().enumerate() {
         if escaped {
             escaped = false;
-        } else if *char == '\\' {
+        } else if cp == u('\\') {
             escaped = true;
-        } else if *char == '[' {
+        } else if cp == u('[') {
             in_class = true;
-        } else if *char == ']' {
+        } else if cp == u(']') {
             in_class = false;
-        } else if !in_class && *char == '(' && !is_non_capturing_group(pattern, index) {
+        } else if !in_class && cp == u('(') && !is_non_capturing_group(pattern, index) {
             indices.insert(index, indices.len());
         }
     }
@@ -451,8 +350,8 @@ fn capture_group_indices(pattern: &[char]) -> HashMap<usize, usize> {
 
 #[allow(clippy::too_many_arguments)]
 fn match_pattern(
-    pattern: &[char],
-    text: &[char],
+    pattern: &[u32],
+    text: StringUnits<'_>,
     mut pc: usize,
     end_pc: usize,
     state: MatchState,
@@ -463,20 +362,24 @@ fn match_pattern(
     let mut states = vec![state];
     while pc < end_pc && !states.is_empty() {
         match pattern[pc] {
-            '^' => {
+            0x005E => {
                 states.retain(|s| at_line_start(text, s.index, options.multiline));
                 pc += 1;
             }
-            '$' => {
+            0x0024 => {
                 states.retain(|s| at_line_end(text, s.index, options.multiline));
                 pc += 1;
             }
-            // `\b` / `\B` are zero-width word-boundary assertions, not literal atoms.
-            '\\' if matches!(pattern.get(pc + 1), Some('b' | 'B')) => {
-                let want_boundary = pattern[pc + 1] == 'b';
+            0x005C if matches!(pattern.get(pc + 1).copied(), Some(0x0062 | 0x0042)) => {
+                let want_boundary = pattern[pc + 1] == u('b');
                 states.retain(|s| {
-                    let before = s.index > 0 && regexp_word_char(text[s.index - 1]);
-                    let after = text.get(s.index).copied().is_some_and(regexp_word_char);
+                    let before = s.index > 0
+                        && text
+                            .unit_at(s.index - 1)
+                            .is_some_and(|unit| regexp_word_char(u32::from(unit)));
+                    let after = text
+                        .unit_at(s.index)
+                        .is_some_and(|unit| regexp_word_char(u32::from(unit)));
                     (before != after) == want_boundary
                 });
                 pc += 2;
@@ -510,8 +413,8 @@ fn match_pattern(
 
 #[allow(clippy::too_many_arguments)]
 fn match_pattern_reverse(
-    pattern: &[char],
-    text: &[char],
+    pattern: &[u32],
+    text: StringUnits<'_>,
     pc: usize,
     end_pc: usize,
     state: MatchState,
@@ -534,7 +437,7 @@ fn match_pattern_reverse(
 }
 
 fn reverse_atom_steps(
-    pattern: &[char],
+    pattern: &[u32],
     start_pc: usize,
     end_pc: usize,
     properties: &PropertyCache,
@@ -557,8 +460,8 @@ fn reverse_atom_steps(
 #[allow(clippy::too_many_arguments)]
 fn match_reverse_steps(
     steps: &[AtomStep],
-    pattern: &[char],
-    text: &[char],
+    pattern: &[u32],
+    text: StringUnits<'_>,
     state: MatchState,
     group_indices: &HashMap<usize, usize>,
     properties: &PropertyCache,
@@ -589,45 +492,46 @@ fn match_reverse_steps(
 }
 
 fn atom_end(
-    pattern: &[char],
+    pattern: &[u32],
     pc: usize,
     properties: &PropertyCache,
     unicode: bool,
 ) -> Option<usize> {
-    match pattern.get(pc)? {
-        '\\' if unicode_escape(pattern, pc, unicode).is_some() => {
+    match *pattern.get(pc)? {
+        0x005C if unicode_escape(pattern, pc, unicode).is_some() => {
             unicode_escape(pattern, pc, unicode).map(|escape| escape.next_pc)
         }
-        '\\' if unicode && properties.get(pc).is_some() => {
+        0x005C if unicode && properties.get(pc).is_some() => {
             properties.get(pc).map(|escape| escape.next_pc)
         }
-        '\\' if control_letter_escape(pattern, pc).is_some() => {
+        0x005C if control_letter_escape(pattern, pc).is_some() => {
             control_letter_escape(pattern, pc).map(|escape| escape.next_pc)
         }
-        '\\' if hex_escape(pattern, pc).is_some() => {
+        0x005C if hex_escape(pattern, pc).is_some() => {
             hex_escape(pattern, pc).map(|escape| escape.next_pc)
         }
-        '\\' if !unicode && pattern.get(pc + 1) == Some(&'c') => Some(pc + 1),
-        '\\' if !unicode && legacy_octal_escape(pattern, pc).is_some() => {
+        0x005C if !unicode && pattern.get(pc + 1) == Some(&u('c')) => Some(pc + 1),
+        0x005C if !unicode && legacy_octal_escape(pattern, pc).is_some() => {
             legacy_octal_escape(pattern, pc).map(|escape| escape.next_pc)
         }
-        '\\' if pattern.get(pc + 1) == Some(&'k')
-            && named_backreference(pattern, pc)
-                .as_ref()
-                .is_some_and(|(name, _)| named_group_index(pattern, name).is_some()) =>
+        0x005C
+            if pattern.get(pc + 1) == Some(&u('k'))
+                && named_backreference(pattern, pc)
+                    .as_ref()
+                    .is_some_and(|(name, _)| named_group_index(pattern, name).is_some()) =>
         {
             named_backreference(pattern, pc).map(|(_, next_pc)| next_pc)
         }
-        '\\' => Some(pc + 2),
-        '[' => class_end(pattern, pc).map(|end| end + 1),
-        '(' => closing_group(pattern, pc).map(|end| end + 1),
-        _ => pattern_literal(pattern, pc, unicode).map(|(_, next_pc)| next_pc),
+        0x005C => Some(pc + 2),
+        0x005B => class_end(pattern, pc).map(|end| end + 1),
+        0x0028 => groups::closing_group(pattern, pc).map(|end| end + 1),
+        _ => Some(pc + 1),
     }
 }
 
 fn match_atom(
-    pattern: &[char],
-    text: &[char],
+    pattern: &[u32],
+    text: StringUnits<'_>,
     pc: usize,
     state: MatchState,
     group_indices: &HashMap<usize, usize>,
@@ -635,30 +539,25 @@ fn match_atom(
     options: MatchOptions,
 ) -> Vec<(usize, MatchState)> {
     match pattern[pc] {
-        '\\' => match_escape(pattern, text, pc, state, properties, options),
-        '[' => match_class(pattern, text, pc, state, properties, options),
-        '(' => match_group(pattern, text, pc, state, group_indices, properties, options),
-        '.' => match_any(text, pc + 1, state, options),
-        _ => {
-            let Some((literal, next_pc)) = pattern_literal(pattern, pc, options.unicode) else {
-                return Vec::new();
-            };
-            match_literal(
-                text,
-                next_pc,
-                state,
-                literal,
-                options.ignore_case,
-                options.unicode,
-            )
-        }
+        0x005C => match_escape(pattern, text, pc, state, properties, options),
+        0x005B => match_class(pattern, text, pc, state, properties, options),
+        0x0028 => match_group(pattern, text, pc, state, group_indices, properties, options),
+        0x002E => match_any(text, pc + 1, state, options),
+        literal => match_literal(
+            text,
+            pc + 1,
+            state,
+            literal,
+            options.ignore_case,
+            options.unicode,
+        ),
     }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn match_atom_reverse(
-    pattern: &[char],
-    text: &[char],
+    pattern: &[u32],
+    text: StringUnits<'_>,
     pc: usize,
     state: MatchState,
     group_indices: &HashMap<usize, usize>,
@@ -666,65 +565,67 @@ fn match_atom_reverse(
     options: MatchOptions,
 ) -> Vec<MatchState> {
     match pattern[pc] {
-        '^' => {
+        0x005E => {
             if at_line_start(text, state.index, options.multiline) {
                 vec![state]
             } else {
                 Vec::new()
             }
         }
-        '$' => {
+        0x0024 => {
             if at_line_end(text, state.index, options.multiline) {
                 vec![state]
             } else {
                 Vec::new()
             }
         }
-        '\\' if matches!(pattern.get(pc + 1), Some('b' | 'B')) => {
-            let before = state.index > 0 && regexp_word_char(text[state.index - 1]);
-            let after = text.get(state.index).copied().is_some_and(regexp_word_char);
-            let want_boundary = pattern[pc + 1] == 'b';
+        0x005C if matches!(pattern.get(pc + 1).copied(), Some(0x0062 | 0x0042)) => {
+            let before = state.index > 0
+                && text
+                    .unit_at(state.index - 1)
+                    .is_some_and(|unit| regexp_word_char(u32::from(unit)));
+            let after = text
+                .unit_at(state.index)
+                .is_some_and(|unit| regexp_word_char(u32::from(unit)));
+            let want_boundary = pattern[pc + 1] == u('b');
             if (before != after) == want_boundary {
                 vec![state]
             } else {
                 Vec::new()
             }
         }
-        '\\' => match_escape_reverse(pattern, text, pc, state, properties, options),
-        '[' => match_class_reverse(pattern, text, pc, state, properties, options),
-        '(' => match_group_reverse(pattern, text, pc, state, group_indices, properties, options),
-        '.' => match_any_reverse(text, state, options),
-        _ => {
-            let Some((literal, _)) = pattern_literal(pattern, pc, options.unicode) else {
-                return Vec::new();
-            };
+        0x005C => match_escape_reverse(pattern, text, pc, state, properties, options),
+        0x005B => match_class_reverse(pattern, text, pc, state, properties, options),
+        0x0028 => match_group_reverse(pattern, text, pc, state, group_indices, properties, options),
+        0x002E => match_any_reverse(text, state, options),
+        literal => {
             match_literal_reverse(text, state, literal, options.ignore_case, options.unicode)
         }
     }
 }
 
 fn match_any(
-    text: &[char],
+    text: StringUnits<'_>,
     next_pc: usize,
     mut state: MatchState,
     options: MatchOptions,
 ) -> Vec<(usize, MatchState)> {
-    let Some(value) = text.get(state.index) else {
+    let Some((value, next_index)) = regexp_step_at(text, state.index, options.unicode) else {
         return Vec::new();
     };
-    if !options.dot_all && is_line_terminator(*value) {
+    if !options.dot_all && is_line_terminator(value) {
         return Vec::new();
     }
-    state.index = advance_string_index(text, state.index, options.unicode);
+    state.index = next_index;
     vec![(next_pc, state)]
 }
 
 fn match_any_reverse(
-    text: &[char],
+    text: StringUnits<'_>,
     mut state: MatchState,
     options: MatchOptions,
 ) -> Vec<MatchState> {
-    let Some((value, index)) = regexp_code_point_before(text, state.index, options.unicode) else {
+    let Some((value, index)) = regexp_step_before(text, state.index, options.unicode) else {
         return Vec::new();
     };
     if !options.dot_all && is_line_terminator(value) {
@@ -734,37 +635,39 @@ fn match_any_reverse(
     vec![state]
 }
 
-fn is_line_terminator(value: char) -> bool {
-    matches!(value, '\n' | '\r' | '\u{2028}' | '\u{2029}')
+fn is_line_terminator(value: u32) -> bool {
+    matches!(value, 0x000A | 0x000D | 0x2028 | 0x2029)
 }
 
-/// `^` assertion: matches at the start of input, or (in multiline mode) right
-/// after a line terminator.
-fn at_line_start(text: &[char], index: usize, multiline: bool) -> bool {
+fn at_line_start(text: StringUnits<'_>, index: usize, multiline: bool) -> bool {
     if index == 0 {
         return true;
     }
-    multiline && text.get(index - 1).copied().is_some_and(is_line_terminator)
+    multiline
+        && text
+            .unit_at(index - 1)
+            .is_some_and(|unit| is_line_terminator(u32::from(unit)))
 }
 
-/// `$` assertion: matches at the end of input, or (in multiline mode) right
-/// before a line terminator.
-fn at_line_end(text: &[char], index: usize, multiline: bool) -> bool {
+fn at_line_end(text: StringUnits<'_>, index: usize, multiline: bool) -> bool {
     if index == text.len() {
         return true;
     }
-    multiline && text.get(index).copied().is_some_and(is_line_terminator)
+    multiline
+        && text
+            .unit_at(index)
+            .is_some_and(|unit| is_line_terminator(u32::from(unit)))
 }
 
 fn match_literal(
-    text: &[char],
+    text: StringUnits<'_>,
     next_pc: usize,
     mut state: MatchState,
-    literal: char,
+    literal: u32,
     ignore_case: bool,
     unicode: bool,
 ) -> Vec<(usize, MatchState)> {
-    let Some((value, next_index)) = regexp_code_point_at(text, state.index, unicode) else {
+    let Some((value, next_index)) = regexp_step_at(text, state.index, unicode) else {
         return Vec::new();
     };
     if !chars_equal(value, literal, ignore_case, unicode) {
@@ -775,13 +678,13 @@ fn match_literal(
 }
 
 fn match_literal_reverse(
-    text: &[char],
+    text: StringUnits<'_>,
     mut state: MatchState,
-    literal: char,
+    literal: u32,
     ignore_case: bool,
     unicode: bool,
 ) -> Vec<MatchState> {
-    let Some((value, index)) = regexp_code_point_before(text, state.index, unicode) else {
+    let Some((value, index)) = regexp_step_before(text, state.index, unicode) else {
         return Vec::new();
     };
     if !chars_equal(value, literal, ignore_case, unicode) {
@@ -792,8 +695,8 @@ fn match_literal_reverse(
 }
 
 fn match_escape(
-    pattern: &[char],
-    text: &[char],
+    pattern: &[u32],
+    text: StringUnits<'_>,
     pc: usize,
     mut state: MatchState,
     properties: &PropertyCache,
@@ -802,14 +705,14 @@ fn match_escape(
     let Some(escaped) = pattern.get(pc + 1).copied() else {
         return Vec::new();
     };
-    if let Some(index) = escaped.to_digit(10).map(|value| value as usize)
+    if let Some(index) = to_digit(escaped, 10).map(|value| value as usize)
         && (1..=state.captures.len()).contains(&index)
     {
         let capture = state.captures[index - 1];
         return match_backreference(text, state, capture, pc + 2, options);
     }
     if !options.unicode
-        && escaped.is_ascii_digit()
+        && is_ascii_digit(escaped)
         && let Some(escape) = legacy_octal_escape(pattern, pc)
     {
         return match_unicode_escape(
@@ -822,19 +725,19 @@ fn match_escape(
         );
     }
     if options.unicode
-        && matches!(escaped, 'p' | 'P')
+        && matches!(escaped, 0x0070 | 0x0050)
         && let Some(escape) = properties.get(pc)
     {
         return match_property_escape(text, state, &escape);
     }
-    if escaped == 'k'
+    if escaped == u('k')
         && let Some((name, next_pc)) = named_backreference(pattern, pc)
         && let Some(group_index) = named_group_index(pattern, &name)
     {
         let capture = state.captures.get(group_index).copied().flatten();
         return match_backreference(text, state, capture, next_pc, options);
     }
-    if escaped == 'c' {
+    if escaped == u('c') {
         if let Some(escape) = control_letter_escape(pattern, pc) {
             return match_unicode_escape(
                 text,
@@ -849,68 +752,48 @@ fn match_escape(
             text,
             pc + 1,
             state,
-            '\\',
+            u('\\'),
             options.ignore_case,
             options.unicode,
         );
     }
-    let Some(value) = text.get(state.index).copied() else {
+    if escaped == u('u') {
+        let e = unicode_escape(pattern, pc, options.unicode);
+        return match_code_unit_escape(text, state, e, u('u'), pc, options);
+    }
+    if escaped == u('x') {
+        return match_code_unit_escape(text, state, hex_escape(pattern, pc), u('x'), pc, options);
+    }
+    let Some((value, next_index)) = regexp_step_at(text, state.index, options.unicode) else {
         return Vec::new();
     };
-    let (matched, next_pc, next_index) = match escaped {
-        'd' | 'D' | 's' | 'S' | 'w' | 'W' => {
-            let Some((value, next_index)) =
-                regexp_code_point_at(text, state.index, options.unicode)
-            else {
-                return Vec::new();
-            };
-            let matched = match escaped {
-                'd' => value.is_ascii_digit(),
-                'D' => !value.is_ascii_digit(),
-                's' => regexp_whitespace(value),
-                'S' => !regexp_whitespace(value),
-                'w' => regexp_word_char(value),
-                'W' => !regexp_word_char(value),
-                _ => unreachable!(),
-            };
-            (matched, pc + 2, next_index)
+    let matched = match escaped {
+        0x0064 => is_ascii_digit(value),
+        0x0044 => !is_ascii_digit(value),
+        0x0073 => regexp_whitespace(value),
+        0x0053 => !regexp_whitespace(value),
+        0x0077 => regexp_word_char(value),
+        0x0057 => !regexp_word_char(value),
+        0x0030 if options.unicode && !pattern.get(pc + 2).copied().is_some_and(is_ascii_digit) => {
+            chars_equal(value, 0, options.ignore_case, options.unicode)
         }
-        'u' => {
-            let e = unicode_escape(pattern, pc, options.unicode);
-            return match_code_unit_escape(text, state, e, 'u', pc, options);
-        }
-        'x' => {
-            return match_code_unit_escape(text, state, hex_escape(pattern, pc), 'x', pc, options);
-        }
-        // In unicode mode `\0` (not followed by a decimal digit) is the NUL
-        // character escape, not the literal `0`. Non-unicode `\0` is handled by
-        // the legacy-octal branch above.
-        '0' if options.unicode && !pattern.get(pc + 2).is_some_and(char::is_ascii_digit) => (
-            chars_equal(value, '\u{0000}', options.ignore_case, options.unicode),
-            pc + 2,
-            state.index + 1,
-        ),
-        literal => (
-            chars_equal(
-                value,
-                regexp_control_escape(literal),
-                options.ignore_case,
-                options.unicode,
-            ),
-            pc + 2,
-            state.index + 1,
+        literal => chars_equal(
+            value,
+            regexp_control_escape(literal),
+            options.ignore_case,
+            options.unicode,
         ),
     };
     if !matched {
         return Vec::new();
     }
     state.index = next_index;
-    vec![(next_pc, state)]
+    vec![(pc + 2, state)]
 }
 
 fn match_escape_reverse(
-    pattern: &[char],
-    text: &[char],
+    pattern: &[u32],
+    text: StringUnits<'_>,
     pc: usize,
     state: MatchState,
     properties: &PropertyCache,
@@ -919,13 +802,13 @@ fn match_escape_reverse(
     let Some(escaped) = pattern.get(pc + 1).copied() else {
         return Vec::new();
     };
-    if let Some(index) = escaped.to_digit(10).map(|value| value as usize)
+    if let Some(index) = to_digit(escaped, 10).map(|value| value as usize)
         && (1..=state.captures.len()).contains(&index)
     {
         let capture = state.captures[index - 1];
         return match_backreference_reverse(text, state, capture, options);
     }
-    if escaped == 'k'
+    if escaped == u('k')
         && let Some((name, _)) = named_backreference(pattern, pc)
         && let Some(group_index) = named_group_index(pattern, &name)
     {
@@ -933,12 +816,12 @@ fn match_escape_reverse(
         return match_backreference_reverse(text, state, capture, options);
     }
     if options.unicode
-        && matches!(escaped, 'p' | 'P')
+        && matches!(escaped, 0x0070 | 0x0050)
         && let Some(escape) = properties.get(pc)
     {
         return match_property_escape_reverse(text, state, &escape);
     }
-    if escaped == 'c'
+    if escaped == u('c')
         && let Some(escape) = control_letter_escape(pattern, pc)
     {
         return match_unicode_escape_reverse(
@@ -978,18 +861,18 @@ fn match_escape_reverse(
             options.unicode,
         );
     }
-    let Some((value, index)) = regexp_code_point_before(text, state.index, options.unicode) else {
+    let Some((value, index)) = regexp_step_before(text, state.index, options.unicode) else {
         return Vec::new();
     };
     let matched = match escaped {
-        'd' => value.is_ascii_digit(),
-        'D' => !value.is_ascii_digit(),
-        's' => regexp_whitespace(value),
-        'S' => !regexp_whitespace(value),
-        'w' => regexp_word_char(value),
-        'W' => !regexp_word_char(value),
-        '0' if options.unicode && !pattern.get(pc + 2).is_some_and(char::is_ascii_digit) => {
-            chars_equal(value, '\u{0000}', options.ignore_case, options.unicode)
+        0x0064 => is_ascii_digit(value),
+        0x0044 => !is_ascii_digit(value),
+        0x0073 => regexp_whitespace(value),
+        0x0053 => !regexp_whitespace(value),
+        0x0077 => regexp_word_char(value),
+        0x0057 => !regexp_word_char(value),
+        0x0030 if options.unicode && !pattern.get(pc + 2).copied().is_some_and(is_ascii_digit) => {
+            chars_equal(value, 0, options.ignore_case, options.unicode)
         }
         literal => chars_equal(
             value,
@@ -1006,13 +889,11 @@ fn match_escape_reverse(
     vec![matched]
 }
 
-/// Match a fixed code-unit escape (`\uHHHH` or `\xHH`); `literal` is the Annex B
-/// identity fallback when the escape did not parse.
 fn match_code_unit_escape(
-    text: &[char],
+    text: StringUnits<'_>,
     mut state: MatchState,
     escape: Option<ParsedEscape>,
-    literal: char,
+    literal: u32,
     pc: usize,
     options: MatchOptions,
 ) -> Vec<(usize, MatchState)> {
@@ -1026,9 +907,11 @@ fn match_code_unit_escape(
             options.unicode,
         );
     }
-    match text.get(state.index).copied() {
-        Some(value) if chars_equal(value, literal, options.ignore_case, options.unicode) => {
-            state.index += 1;
+    match regexp_step_at(text, state.index, options.unicode) {
+        Some((value, next_index))
+            if chars_equal(value, literal, options.ignore_case, options.unicode) =>
+        {
+            state.index = next_index;
             vec![(pc + 2, state)]
         }
         _ => Vec::new(),
@@ -1036,7 +919,7 @@ fn match_code_unit_escape(
 }
 
 fn match_backreference(
-    text: &[char],
+    text: StringUnits<'_>,
     mut state: MatchState,
     capture: Option<(usize, usize)>,
     next_pc: usize,
@@ -1059,12 +942,9 @@ fn match_backreference(
         return Vec::new();
     }
     let matched = (0..capture_len).all(|offset| {
-        chars_equal(
-            text[state.index + offset],
-            text[start + offset],
-            options.ignore_case,
-            options.unicode,
-        )
+        let left = u32::from(text.unit_at(state.index + offset).expect("checked bounds"));
+        let right = u32::from(text.unit_at(start + offset).expect("valid capture"));
+        chars_equal(left, right, options.ignore_case, false)
     });
     if !matched {
         return Vec::new();
@@ -1074,7 +954,7 @@ fn match_backreference(
 }
 
 fn match_backreference_reverse(
-    text: &[char],
+    text: StringUnits<'_>,
     mut state: MatchState,
     capture: Option<(usize, usize)>,
     options: MatchOptions,
@@ -1096,12 +976,9 @@ fn match_backreference_reverse(
         return Vec::new();
     };
     let matched = (0..capture_len).all(|offset| {
-        chars_equal(
-            text[begin + offset],
-            text[start + offset],
-            options.ignore_case,
-            options.unicode,
-        )
+        let left = u32::from(text.unit_at(begin + offset).expect("checked bounds"));
+        let right = u32::from(text.unit_at(start + offset).expect("valid capture"));
+        chars_equal(left, right, options.ignore_case, false)
     });
     if !matched {
         return Vec::new();
@@ -1111,54 +988,31 @@ fn match_backreference_reverse(
 }
 
 fn match_unicode_escape(
-    text: &[char],
-    state: MatchState,
-    value: char,
+    text: StringUnits<'_>,
+    mut state: MatchState,
+    value: u32,
     next_pc: usize,
     ignore_case: bool,
     unicode: bool,
 ) -> Vec<(usize, MatchState)> {
-    let mut matches = Vec::new();
-    if unicode {
-        if let Some((current, next_index)) = regexp_code_point_at(text, state.index, true)
-            && chars_equal(current, value, ignore_case, true)
-        {
-            let mut matched = state;
-            matched.index = next_index;
-            matches.push((next_pc, matched));
-        }
-        return matches;
+    let Some((current, next_index)) = regexp_step_at(text, state.index, unicode) else {
+        return Vec::new();
+    };
+    if !chars_equal(current, value, ignore_case, unicode) {
+        return Vec::new();
     }
-    if text
-        .get(state.index)
-        .is_some_and(|current| chars_equal(*current, value, ignore_case, unicode))
-    {
-        let mut matched = state.clone();
-        matched.index += 1;
-        matches.push((next_pc, matched));
-    }
-
-    let mut buffer = [0u16; 2];
-    let code_units = value.encode_utf16(&mut buffer);
-    if code_units.len() == 2
-        && text.get(state.index) == Some(&code_unit_char(code_units[0]))
-        && text.get(state.index + 1) == Some(&code_unit_char(code_units[1]))
-    {
-        let mut matched = state;
-        matched.index += 2;
-        matches.push((next_pc, matched));
-    }
-    matches
+    state.index = next_index;
+    vec![(next_pc, state)]
 }
 
 fn match_unicode_escape_reverse(
-    text: &[char],
+    text: StringUnits<'_>,
     mut state: MatchState,
-    value: char,
+    value: u32,
     ignore_case: bool,
     unicode: bool,
 ) -> Vec<MatchState> {
-    let Some((current, index)) = regexp_code_point_before(text, state.index, unicode) else {
+    let Some((current, index)) = regexp_step_before(text, state.index, unicode) else {
         return Vec::new();
     };
     if !chars_equal(current, value, ignore_case, unicode) {
@@ -1169,11 +1023,11 @@ fn match_unicode_escape_reverse(
 }
 
 fn match_property_escape(
-    text: &[char],
+    text: StringUnits<'_>,
     mut state: MatchState,
     escape: &escapes::ParsedPropertyEscape,
 ) -> Vec<(usize, MatchState)> {
-    let Some((code_point, next_index)) = regexp_property_code_point_at(text, state.index) else {
+    let Some((code_point, next_index)) = text.code_point_step_at(state.index) else {
         return Vec::new();
     };
     let matched = escape.set.contains(code_point);
@@ -1185,14 +1039,13 @@ fn match_property_escape(
 }
 
 fn match_property_escape_reverse(
-    text: &[char],
+    text: StringUnits<'_>,
     mut state: MatchState,
     escape: &escapes::ParsedPropertyEscape,
 ) -> Vec<MatchState> {
-    let Some((value, index)) = regexp_code_point_before(text, state.index, true) else {
+    let Some((code_point, index)) = text.code_point_step_before(state.index) else {
         return Vec::new();
     };
-    let code_point = u32::from(value);
     let matched = escape.set.contains(code_point);
     if matched == escape.negated {
         return Vec::new();
@@ -1201,13 +1054,9 @@ fn match_property_escape_reverse(
     vec![state]
 }
 
-fn code_unit_char(code_unit: u16) -> char {
-    char_from_code_unit(code_unit)
-}
-
 fn match_class(
-    pattern: &[char],
-    text: &[char],
+    pattern: &[u32],
+    text: StringUnits<'_>,
     pc: usize,
     mut state: MatchState,
     properties: &PropertyCache,
@@ -1217,7 +1066,7 @@ fn match_class(
         return Vec::new();
     };
     let class = &pattern[pc + 1..class_end];
-    let Some((value, next_index)) = regexp_code_point_at(text, state.index, options.unicode) else {
+    let Some((value, next_index)) = regexp_step_at(text, state.index, options.unicode) else {
         return Vec::new();
     };
     if !class_match(class, pc + 1, value, properties, options) {
@@ -1228,8 +1077,8 @@ fn match_class(
 }
 
 fn match_class_reverse(
-    pattern: &[char],
-    text: &[char],
+    pattern: &[u32],
+    text: StringUnits<'_>,
     pc: usize,
     mut state: MatchState,
     properties: &PropertyCache,
@@ -1238,7 +1087,7 @@ fn match_class_reverse(
     let Some(class_end) = class_end(pattern, pc) else {
         return Vec::new();
     };
-    let Some((value, index)) = regexp_code_point_before(text, state.index, options.unicode) else {
+    let Some((value, index)) = regexp_step_before(text, state.index, options.unicode) else {
         return Vec::new();
     };
     if !class_match(
@@ -1254,105 +1103,70 @@ fn match_class_reverse(
     vec![state]
 }
 
-pub(super) fn class_end(pattern: &[char], start: usize) -> Option<usize> {
+pub(super) fn class_end(pattern: &[u32], start: usize) -> Option<usize> {
     let mut index = start + 1;
     while index < pattern.len() {
         match pattern[index] {
-            '\\' => index += 2,
-            ']' => return Some(index),
+            0x005C => index += 2,
+            0x005D => return Some(index),
             _ => index += 1,
         }
     }
     None
 }
 
-fn regexp_code_point_at(text: &[char], index: usize, unicode: bool) -> Option<(char, usize)> {
-    let first = *text.get(index)?;
-    if unicode
-        && let Some(high) = surrogate_escape_code_unit(first)
-        && (0xD800..=0xDBFF).contains(&high)
-        && let Some(low) = text
-            .get(index + 1)
-            .and_then(|value| surrogate_escape_code_unit(*value))
-        && (0xDC00..=0xDFFF).contains(&low)
-    {
-        let code_point = 0x10000 + ((u32::from(high) - 0xD800) << 10) + u32::from(low) - 0xDC00;
-        if let Some(value) = char::from_u32(code_point) {
-            return Some((value, index + 2));
-        }
+#[inline]
+pub(super) fn regexp_step_at(
+    text: StringUnits<'_>,
+    index: usize,
+    unicode: bool,
+) -> Option<(u32, usize)> {
+    if unicode {
+        text.code_point_step_at(index)
+    } else {
+        text.unit_at(index).map(|unit| (u32::from(unit), index + 1))
     }
-    Some((first, index + 1))
 }
 
-fn regexp_code_point_before(text: &[char], index: usize, unicode: bool) -> Option<(char, usize)> {
-    let previous = index.checked_sub(1)?;
-    if unicode
-        && let Some(low) = text
-            .get(previous)
-            .and_then(|value| surrogate_escape_code_unit(*value))
-        && (0xDC00..=0xDFFF).contains(&low)
-        && let Some(high_index) = previous.checked_sub(1)
-        && let Some(high) = text
-            .get(high_index)
-            .and_then(|value| surrogate_escape_code_unit(*value))
-        && (0xD800..=0xDBFF).contains(&high)
-    {
-        let code_point = 0x10000 + ((u32::from(high) - 0xD800) << 10) + u32::from(low) - 0xDC00;
-        if let Some(value) = char::from_u32(code_point) {
-            return Some((value, high_index));
-        }
+#[inline]
+pub(super) fn regexp_step_before(
+    text: StringUnits<'_>,
+    index: usize,
+    unicode: bool,
+) -> Option<(u32, usize)> {
+    if unicode {
+        text.code_point_step_before(index)
+    } else {
+        let previous = index.checked_sub(1)?;
+        text.unit_at(previous)
+            .map(|unit| (u32::from(unit), previous))
     }
-    Some((*text.get(previous)?, previous))
 }
 
-fn pattern_literal(pattern: &[char], pc: usize, unicode: bool) -> Option<(char, usize)> {
-    regexp_code_point_at(pattern, pc, unicode)
-}
-
-pub(super) fn regexp_property_code_point_at(text: &[char], index: usize) -> Option<(u32, usize)> {
-    let first = *text.get(index)?;
-    if let Some(first_unit) = surrogate_escape_code_unit(first) {
-        if (0xD800..=0xDBFF).contains(&first_unit)
-            && let Some(second_unit) = text
-                .get(index + 1)
-                .and_then(|value| surrogate_escape_code_unit(*value))
-            && (0xDC00..=0xDFFF).contains(&second_unit)
-        {
-            return Some((
-                0x10000 + ((u32::from(first_unit) - 0xD800) << 10) + u32::from(second_unit)
-                    - 0xDC00,
-                index + 2,
-            ));
-        }
-        return Some((u32::from(first_unit), index + 1));
-    }
-    Some((u32::from(first), index + 1))
-}
-
-fn quantifier(pattern: &[char], pc: usize) -> Quantifier {
-    match pattern.get(pc) {
-        Some('?') => Quantifier {
+fn quantifier(pattern: &[u32], pc: usize) -> Quantifier {
+    match pattern.get(pc).copied() {
+        Some(0x003F) => Quantifier {
             min: 0,
             max: Some(1),
             next_pc: pc + 1,
             greedy: true,
         }
         .with_lazy_suffix(pattern),
-        Some('*') => Quantifier {
+        Some(0x002A) => Quantifier {
             min: 0,
             max: None,
             next_pc: pc + 1,
             greedy: true,
         }
         .with_lazy_suffix(pattern),
-        Some('+') => Quantifier {
+        Some(0x002B) => Quantifier {
             min: 1,
             max: None,
             next_pc: pc + 1,
             greedy: true,
         }
         .with_lazy_suffix(pattern),
-        Some('{') => counted_quantifier(pattern, pc).unwrap_or(Quantifier {
+        Some(0x007B) => counted_quantifier(pattern, pc).unwrap_or(Quantifier {
             min: 1,
             max: Some(1),
             next_pc: pc,
@@ -1372,8 +1186,8 @@ impl Quantifier {
         self.min == 1 && self.max == Some(1)
     }
 
-    fn with_lazy_suffix(mut self, pattern: &[char]) -> Self {
-        if pattern.get(self.next_pc) == Some(&'?') {
+    fn with_lazy_suffix(mut self, pattern: &[u32]) -> Self {
+        if pattern.get(self.next_pc) == Some(&u('?')) {
             self.greedy = false;
             self.next_pc += 1;
         }
@@ -1381,14 +1195,16 @@ impl Quantifier {
     }
 }
 
-fn counted_quantifier(pattern: &[char], pc: usize) -> Option<Quantifier> {
+fn counted_quantifier(pattern: &[u32], pc: usize) -> Option<Quantifier> {
     let mut index = pc + 1;
-    let mut min = 0;
-    while pattern.get(index).is_some_and(|char| char.is_ascii_digit()) {
-        min = min * 10 + pattern[index].to_digit(10)? as usize;
+    let mut min = 0usize;
+    while pattern.get(index).copied().is_some_and(is_ascii_digit) {
+        min = min
+            .checked_mul(10)?
+            .checked_add(to_digit(pattern[index], 10)? as usize)?;
         index += 1;
     }
-    if pattern.get(index) == Some(&'}') {
+    if pattern.get(index) == Some(&u('}')) {
         return Some(
             Quantifier {
                 min,
@@ -1399,18 +1215,20 @@ fn counted_quantifier(pattern: &[char], pc: usize) -> Option<Quantifier> {
             .with_lazy_suffix(pattern),
         );
     }
-    if pattern.get(index) != Some(&',') {
+    if pattern.get(index) != Some(&u(',')) {
         return None;
     }
     index += 1;
-    let mut max = 0;
+    let mut max = 0usize;
     let mut has_max = false;
-    while pattern.get(index).is_some_and(|char| char.is_ascii_digit()) {
-        max = max * 10 + pattern[index].to_digit(10)? as usize;
+    while pattern.get(index).copied().is_some_and(is_ascii_digit) {
+        max = max
+            .checked_mul(10)?
+            .checked_add(to_digit(pattern[index], 10)? as usize)?;
         has_max = true;
         index += 1;
     }
-    if pattern.get(index) != Some(&'}') {
+    if pattern.get(index) != Some(&u('}')) {
         return None;
     }
     Some(
@@ -1422,493 +1240,4 @@ fn counted_quantifier(pattern: &[char], pc: usize) -> Option<Quantifier> {
         }
         .with_lazy_suffix(pattern),
     )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn repeat_atom(
-    pattern: &[char],
-    text: &[char],
-    atom_pc: usize,
-    quantifier: Quantifier,
-    state: MatchState,
-    group_indices: &HashMap<usize, usize>,
-    properties: &PropertyCache,
-    options: MatchOptions,
-) -> Vec<MatchState> {
-    let atom_captures =
-        atom_capture_indices(pattern, atom_pc, group_indices, properties, options.unicode);
-
-    // Fast path: a quantified single-code-point atom with no captures (`\p{X}+`,
-    // `\d*`, `[a-z]{2,}`, `.`, a literal, ...) can be scanned linearly instead of
-    // driving the generic explicit-stack DFS, which clones a `MatchState` per
-    // character and per backtrack point. This keeps property-escape cases that
-    // match ~1M code points (`/^\p{L}+$/u`) inside the matcher's budget.
-    if atom_captures.is_empty()
-        && let Some(matcher) = simple_atom_matcher(pattern, atom_pc, properties, options)
-    {
-        return repeat_simple_atom(text, &matcher, quantifier, state, properties, options);
-    }
-
-    let mut current = vec![state];
-    for _ in 0..quantifier.min {
-        current = current
-            .into_iter()
-            .flat_map(|state| {
-                match_atom(
-                    pattern,
-                    text,
-                    atom_pc,
-                    state,
-                    group_indices,
-                    properties,
-                    options,
-                )
-            })
-            .map(|(_, state)| state)
-            .collect();
-        if current.is_empty() {
-            return Vec::new();
-        }
-    }
-
-    if quantifier.max == Some(quantifier.min) {
-        return current;
-    }
-
-    let repeat = RepeatAtom {
-        pattern,
-        text,
-        atom_pc,
-        quantifier,
-        atom_captures,
-        group_indices,
-        properties,
-        options,
-    };
-    let mut results = Vec::new();
-    for state in current {
-        repeat_atom_from(&repeat, state, quantifier.min, &mut results);
-    }
-    results
-}
-
-/// Stream repeated-atom accept states in backtracking priority order.
-///
-/// Unlike `repeat_atom`, this first-match bridge does not materialize the
-/// complete result graph before trying the surrounding continuation. Owned
-/// states remain a compatibility boundary until the capture journal absorbs
-/// these choices, but the work and visited allocations are invocation-local
-/// and reusable.
-#[allow(clippy::too_many_arguments)]
-#[inline(never)]
-fn match_repeated_atom_first(
-    pattern: &[char],
-    text: &[char],
-    atom_pc: usize,
-    quantifier: Quantifier,
-    state: MatchState,
-    group_indices: &HashMap<usize, usize>,
-    properties: &PropertyCache,
-    options: MatchOptions,
-    scratch: &mut RepeatScratch,
-    mut accept: impl FnMut(&mut MatchState) -> bool,
-) -> Option<MatchState> {
-    debug_assert!(scratch.is_empty());
-    if quantifier.is_exactly_one() {
-        for (_, mut candidate) in match_atom(
-            pattern,
-            text,
-            atom_pc,
-            state,
-            group_indices,
-            properties,
-            options,
-        ) {
-            if accept(&mut candidate) {
-                return Some(candidate);
-            }
-        }
-        return None;
-    }
-    let atom_captures =
-        atom_capture_indices(pattern, atom_pc, group_indices, properties, options.unicode);
-    let repeat = RepeatAtom {
-        pattern,
-        text,
-        atom_pc,
-        quantifier,
-        atom_captures,
-        group_indices,
-        properties,
-        options,
-    };
-    scratch.work.push(RepeatWork::Expand(state, 0));
-
-    let mut matched = None;
-    while let Some(work) = scratch.work.pop() {
-        match work {
-            RepeatWork::Accept(state, count) => {
-                let mut candidate = repeat_accept_state(state, count, &repeat.atom_captures);
-                if accept(&mut candidate) {
-                    matched = Some(candidate);
-                    break;
-                }
-            }
-            RepeatWork::Expand(state, count) => {
-                if count >= quantifier.min
-                    && !scratch.expanded.insert(state.index, count, &state.captures)
-                {
-                    continue;
-                }
-
-                if count >= quantifier.min {
-                    if quantifier.greedy {
-                        scratch.work.push(RepeatWork::Accept(state.clone(), count));
-                    } else {
-                        let mut candidate =
-                            repeat_accept_state(state.clone(), count, &repeat.atom_captures);
-                        if accept(&mut candidate) {
-                            matched = Some(candidate);
-                            break;
-                        }
-                    }
-                }
-
-                if quantifier.max.is_some_and(|max| count >= max) {
-                    continue;
-                }
-                let mut children: Vec<MatchState> = match_atom(
-                    pattern,
-                    text,
-                    atom_pc,
-                    state.clone(),
-                    group_indices,
-                    properties,
-                    options,
-                )
-                .into_iter()
-                .filter_map(|(_, next_state)| {
-                    (count < quantifier.min || next_state.index != state.index)
-                        .then_some(next_state)
-                })
-                .collect();
-                dedup_match_states(&mut children);
-                children.reverse();
-                for next_state in children {
-                    scratch.work.push(RepeatWork::Expand(next_state, count + 1));
-                }
-            }
-        }
-    }
-    scratch.work.clear();
-    scratch.expanded.clear();
-    matched
-}
-
-#[allow(clippy::too_many_arguments)]
-fn repeat_atom_reverse(
-    pattern: &[char],
-    text: &[char],
-    atom_pc: usize,
-    quantifier: Quantifier,
-    state: MatchState,
-    group_indices: &HashMap<usize, usize>,
-    properties: &PropertyCache,
-    options: MatchOptions,
-) -> Vec<MatchState> {
-    let max_count = quantifier.max.unwrap_or(text.len() + 1);
-    if quantifier.min == max_count {
-        let mut current = vec![state];
-        for _ in 0..quantifier.min {
-            current = current
-                .into_iter()
-                .flat_map(|state| {
-                    match_atom_reverse(
-                        pattern,
-                        text,
-                        atom_pc,
-                        state,
-                        group_indices,
-                        properties,
-                        options,
-                    )
-                })
-                .collect();
-            if current.is_empty() {
-                break;
-            }
-        }
-        return current;
-    }
-    let mut levels: Vec<Vec<MatchState>> = vec![vec![state]];
-    for count in 0..max_count {
-        let mut next = Vec::new();
-        for current in &levels[count] {
-            next.extend(
-                match_atom_reverse(
-                    pattern,
-                    text,
-                    atom_pc,
-                    current.clone(),
-                    group_indices,
-                    properties,
-                    options,
-                )
-                .into_iter()
-                .filter(|matched| matched.index != current.index),
-            );
-        }
-        if next.is_empty() {
-            break;
-        }
-        levels.push(next);
-    }
-
-    let mut counts: Vec<_> = (quantifier.min..levels.len()).collect();
-    if quantifier.greedy {
-        counts.reverse();
-    }
-    counts
-        .into_iter()
-        .flat_map(|count| {
-            levels[count]
-                .iter()
-                .cloned()
-                .map(move |state| repeat_accept_state(state, count, &[]))
-        })
-        .collect()
-}
-
-/// Explicit-stack DFS over repetitions of a quantified atom, producing accept
-/// states in the same priority order as the natural recursion (greedy: longest
-/// match first; lazy: shortest first). Using an explicit stack avoids native
-/// stack overflow on long inputs such as `^\p{Nd}+$` over thousands of chars.
-fn repeat_atom_from(
-    repeat: &RepeatAtom<'_>,
-    state: MatchState,
-    count: usize,
-    results: &mut Vec<MatchState>,
-) {
-    // Each frame is a state we are expanding at a given repetition count.
-    // For greedy matching we want to emit the accept state for a frame only
-    // after all of its descendants, so we expand children first (pushed in
-    // reverse so the first child is processed first) and defer the accept.
-    let mut stack = vec![RepeatWork::Expand(state, count)];
-    let mut expanded = HashSet::new();
-    while let Some(work) = stack.pop() {
-        match work {
-            RepeatWork::Accept(state, count) => {
-                results.push(repeat_accept_state(state, count, &repeat.atom_captures));
-            }
-            RepeatWork::Expand(state, count) => {
-                if !expanded.insert((state.index, count, state.captures.clone())) {
-                    continue;
-                }
-                if repeat.quantifier.greedy {
-                    // Defer this frame's own accept until after its children.
-                    stack.push(RepeatWork::Accept(state.clone(), count));
-                } else {
-                    results.push(repeat_accept_state(
-                        state.clone(),
-                        count,
-                        &repeat.atom_captures,
-                    ));
-                }
-
-                if repeat.quantifier.max.is_none_or(|max| count < max) {
-                    let mut children: Vec<MatchState> = match_atom(
-                        repeat.pattern,
-                        repeat.text,
-                        repeat.atom_pc,
-                        state.clone(),
-                        repeat.group_indices,
-                        repeat.properties,
-                        repeat.options,
-                    )
-                    .into_iter()
-                    .filter_map(|(_, next_state)| {
-                        (next_state.index != state.index).then_some(next_state)
-                    })
-                    .collect();
-                    dedup_match_states(&mut children);
-                    // Process children in order: push in reverse so the first
-                    // child is on top of the stack.
-                    children.reverse();
-                    for next_state in children {
-                        stack.push(RepeatWork::Expand(next_state, count + 1));
-                    }
-                }
-            }
-        }
-    }
-}
-
-fn dedup_match_states(states: &mut Vec<MatchState>) {
-    let mut seen = HashSet::new();
-    states.retain(|state| seen.insert((state.index, state.captures.clone())));
-}
-
-fn repeat_accept_state(mut state: MatchState, count: usize, atom_captures: &[usize]) -> MatchState {
-    if count == 0 {
-        for capture in atom_captures {
-            state.captures[*capture] = None;
-        }
-    }
-    state
-}
-
-fn atom_capture_indices(
-    pattern: &[char],
-    atom_pc: usize,
-    group_indices: &HashMap<usize, usize>,
-    properties: &PropertyCache,
-    unicode: bool,
-) -> Vec<usize> {
-    let Some(atom_end) = atom_end(pattern, atom_pc, properties, unicode) else {
-        return Vec::new();
-    };
-    let mut indices: Vec<_> = group_indices
-        .iter()
-        .filter_map(|(group_pc, index)| {
-            (atom_pc <= *group_pc && *group_pc < atom_end).then_some(*index)
-        })
-        .collect();
-    indices.sort_unstable();
-    indices
-}
-
-#[allow(clippy::too_many_arguments)]
-fn match_group(
-    pattern: &[char],
-    text: &[char],
-    pc: usize,
-    state: MatchState,
-    group_indices: &HashMap<usize, usize>,
-    properties: &PropertyCache,
-    options: MatchOptions,
-) -> Vec<(usize, MatchState)> {
-    let Some(nested_options) = options.enter_nested() else {
-        return Vec::new();
-    };
-    let Some(end) = closing_group(pattern, pc) else {
-        return Vec::new();
-    };
-    let kind = group_kind(pattern, pc);
-    if let GroupKind::Lookahead { negative } = kind {
-        return match_lookaround(
-            pattern,
-            text,
-            pc + 3,
-            end,
-            state,
-            group_indices,
-            properties,
-            nested_options,
-            negative,
-            false,
-        );
-    }
-    if let GroupKind::Lookbehind { negative } = kind {
-        return match_lookaround(
-            pattern,
-            text,
-            pc + 4,
-            end,
-            state,
-            group_indices,
-            properties,
-            nested_options,
-            negative,
-            true,
-        );
-    }
-    let group_index = group_indices.get(&pc).copied();
-    let group_start = match kind {
-        GroupKind::Named { body_offset } => pc + body_offset,
-        GroupKind::NonCapturing => pc + 3,
-        _ => pc + 1,
-    };
-    let mut matches = Vec::new();
-    for (start, end) in group_alternatives(pattern, group_start, end) {
-        matches.extend(match_pattern(
-            pattern,
-            text,
-            start,
-            end,
-            state.clone(),
-            group_indices,
-            properties,
-            nested_options,
-        ));
-    }
-    matches
-        .into_iter()
-        .map(|mut matched| {
-            if let Some(group_index) = group_index {
-                let capture = Some((state.index, matched.index));
-                let group_is_repeated = quantifier(pattern, end + 1).next_pc != end + 1;
-                if !options.reverse_captures
-                    || !group_is_repeated
-                    || matched.captures[group_index].is_none()
-                {
-                    matched.captures[group_index] = capture;
-                }
-            }
-            (end + 1, matched)
-        })
-        .collect()
-}
-
-#[allow(clippy::too_many_arguments)]
-fn match_group_reverse(
-    pattern: &[char],
-    text: &[char],
-    pc: usize,
-    state: MatchState,
-    group_indices: &HashMap<usize, usize>,
-    properties: &PropertyCache,
-    options: MatchOptions,
-) -> Vec<MatchState> {
-    let Some(nested_options) = options.enter_nested() else {
-        return Vec::new();
-    };
-    let Some(end) = closing_group(pattern, pc) else {
-        return Vec::new();
-    };
-    let kind = group_kind(pattern, pc);
-    if matches!(
-        kind,
-        GroupKind::Lookahead { .. } | GroupKind::Lookbehind { .. }
-    ) {
-        return Vec::new();
-    }
-
-    let group_index = group_indices.get(&pc).copied();
-    let group_start = match kind {
-        GroupKind::Named { body_offset } => pc + body_offset,
-        GroupKind::NonCapturing => pc + 3,
-        _ => pc + 1,
-    };
-    let mut matches = Vec::new();
-    for (start, end) in group_alternatives(pattern, group_start, end) {
-        matches.extend(match_pattern_reverse(
-            pattern,
-            text,
-            start,
-            end,
-            state.clone(),
-            group_indices,
-            properties,
-            nested_options,
-        ));
-    }
-    matches
-        .into_iter()
-        .map(|mut matched| {
-            if let Some(group_index) = group_index {
-                matched.captures[group_index] = Some((matched.index, state.index));
-            }
-            matched
-        })
-        .collect()
 }

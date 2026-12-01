@@ -205,7 +205,9 @@ impl Compiler {
         key: &ObjectBindingPropertyKey,
     ) -> Result<ObjectRestExclusion, RuntimeError> {
         match key {
-            ObjectBindingPropertyKey::Literal(key) => Ok(ObjectRestExclusion::Literal(key.clone())),
+            ObjectBindingPropertyKey::Literal(key) => Ok(ObjectRestExclusion::Literal(
+                crate::JsString::from_lexer_wtf16(key),
+            )),
             ObjectBindingPropertyKey::Computed(expr) => {
                 self.compile_expr(expr)?;
                 self.emit(Op::ToPropertyKey);
@@ -223,7 +225,7 @@ impl Compiler {
     ) {
         match key {
             ObjectBindingPropertyKey::Literal(key) => {
-                let key = self.const_slot(Value::String(key.clone().into()));
+                let key = self.const_slot(Value::String(crate::JsString::from_lexer_wtf16(key)));
                 self.emit(Op::LoadConst(key));
             }
             ObjectBindingPropertyKey::Computed(_) => {

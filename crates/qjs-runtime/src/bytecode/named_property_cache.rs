@@ -42,7 +42,7 @@ struct State {
     key: Option<WeakKeyLease>,
     add: Option<Box<AddEntry>>,
     #[cfg(debug_assertions)]
-    name: Option<String>,
+    name: Option<crate::JsString>,
 }
 #[derive(Debug, Default)]
 enum Entries {
@@ -375,7 +375,7 @@ impl CacheData {
         if entry.flags & VERIFY == 0 {
             return;
         }
-        let name = state.name.as_deref().expect("verified site name");
+        let name = state.name.as_ref().expect("verified site name");
         let expected = entry.resolution();
         let generic = resolve(target, name, None);
         assert!(
@@ -718,12 +718,13 @@ impl CacheData {
     #[inline(never)]
     fn read_key_slow(&self, value: &Value, key: &KeyLease) -> Option<Value> {
         value.with_named_target(|t| {
-            self.read_target(t, key.as_str(), Some(key))
+            self.read_target(t, key.js_string(), Some(key))
                 .and_then(ReadOutcome::value)
         })?
     }
     pub(super) fn read_outcome(&self, value: &Value, name: &str) -> Option<ReadOutcome> {
-        value.with_named_target(|t| self.read_target(t, name, None))?
+        let name_js = crate::JsString::from(name);
+        value.with_named_target(|t| self.read_target(t, &name_js, None))?
     }
     #[cfg(test)]
     pub(super) fn read_object(&self, object: &ObjectRef, name: &str) -> Option<Value> {
@@ -734,7 +735,8 @@ impl CacheData {
     #[cold]
     #[inline(never)]
     fn read_object_slow(&self, object: &ObjectRef, name: &str) -> Option<Value> {
-        self.read_target(NamedTarget::Object(object), name, None)
+        let name_js = crate::JsString::from(name);
+        self.read_target(NamedTarget::Object(object), &name_js, None)
             .and_then(ReadOutcome::value)
     }
     #[cfg(test)]
@@ -750,12 +752,16 @@ impl CacheData {
 /// coercion, lazy installation, storage allocation or interning is permitted.
 #[cold]
 #[inline(never)]
-fn resolve(target: NamedTarget<'_>, name: &str, key: Option<&KeyLease>) -> Option<Resolution> {
+fn resolve(
+    target: NamedTarget<'_>,
+    name: &crate::JsString,
+    key: Option<&KeyLease>,
+) -> Option<Resolution> {
     count_event(target, Event::Probe);
     if key.is_none() {
         count_event(target, Event::Hash)
     }
-    let probe = target.probe(name, key);
+    let probe = target.probe_js(name, key);
     if probe == Probe::Exotic {
         return None;
     }
@@ -779,7 +785,7 @@ fn resolve(target: NamedTarget<'_>, name: &str, key: Option<&KeyLease>) -> Optio
         let value = proto.to_value();
         let (probe, holder, next) = value.with_named_target(|t| {
             count_event(t, Event::Probe);
-            (t.probe(name, key), t.downgrade(), t.prototype())
+            (t.probe_js(name, key), t.downgrade(), t.prototype())
         })?;
         if probe == Probe::Exotic {
             return None;

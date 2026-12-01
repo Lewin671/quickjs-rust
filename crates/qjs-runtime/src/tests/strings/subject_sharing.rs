@@ -108,19 +108,18 @@ fn match_all_keeps_subject_across_next() {
     );
     assert_all_share_first(&handles, 5);
 
-    // The builtin iterator execs the subject itself, so the matcher view it
-    // indexes is memoized on that subject rather than on per-call copies.
+    // The builtin iterator execs the subject directly over its primary code units
+    // without allocating any auxiliary matcher view.
     let subject = string_completion(
         "var s = 'ab'.repeat(32); var n = 0; for (var m of s.matchAll(/b/g)) n++;\
          if (n !== 32) throw new Error('n ' + n); s;",
     );
-    subject.matcher_view_with(false, |_| {
-        panic!("matchAll did not exec the shared subject")
-    });
+    assert!(matches!(subject.units(), crate::StringUnits::Latin1(_)));
+    assert_eq!(subject.len_units(), 64);
 }
 
 #[test]
-fn regexp_protocols_build_the_subject_view_once() {
+fn regexp_protocols_borrow_primary_subject_units_directly() {
     for source in [
         "var s = 'ab'.repeat(32); if (s.match(/b/g).length !== 32) throw 0; s;",
         "var s = 'ab'.repeat(32); if (s.search(/b/) !== 1) throw 0; s;",
@@ -129,13 +128,19 @@ fn regexp_protocols_build_the_subject_view_once() {
         "var s = 'ab'.repeat(32); if (s.split(/b/).length !== 33) throw 0; s;",
     ] {
         let subject = string_completion(source);
-        subject.matcher_view_with(false, |_| panic!("the subject was copied: {source}"));
+        assert!(
+            matches!(subject.units(), crate::StringUnits::Latin1(_)),
+            "{source}"
+        );
     }
-    // Unicode mode keys the view by mode; a non-ASCII subject keeps its own.
-    let wide = string_completion(
+    let latin1 = string_completion(
         "var s = '\\u00e9b'.repeat(16); if (s.match(/b/gu).length !== 16) throw 0; s;",
     );
-    wide.matcher_view_with(true, |_| panic!("the wide subject was copied"));
+    assert!(matches!(latin1.units(), crate::StringUnits::Latin1(_)));
+    let wide = string_completion(
+        "var s = '😀b'.repeat(16); if (s.match(/b/gu).length !== 16) throw 0; s;",
+    );
+    assert!(matches!(wide.units(), crate::StringUnits::Wide(_)));
 }
 
 #[test]
@@ -213,7 +218,14 @@ fn ascii_search_offset_does_not_rescan_subject() {
            if (!s.includes(',', cursor - 1) || !s.endsWith(',', cursor)) throw 1; }\
          if (count !== 256) throw 2; s;",
     );
-    assert_eq!(subject.ascii_scan_count(), 1);
+    // Latin1 code-unit slices index offsets directly in O(1) without scanning,
+    // and unknown-ASCII Latin1 buffers memoize `is_ascii()` on first scan.
+    assert!(subject.ascii_scan_count() <= 1);
+    let unknown = JsString::from_latin1(b"field,".repeat(64));
+    assert_eq!(unknown.ascii_scan_count(), 0);
+    assert!(unknown.is_ascii());
+    assert!(unknown.is_ascii());
+    assert_eq!(unknown.ascii_scan_count(), 1);
     // Positions keep their existing coordinates on both branches.
     assert_eq!(
         eval(

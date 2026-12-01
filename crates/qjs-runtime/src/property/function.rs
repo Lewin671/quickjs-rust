@@ -1,11 +1,14 @@
-use crate::{Function, ObjectRef, Property, Value};
+use crate::{Function, JsString, ObjectRef, Property, Value};
 
-pub(crate) fn function_own_property_keys(function: &Function) -> Vec<String> {
+pub(crate) fn function_own_property_keys(function: &Function) -> Vec<JsString> {
     function.own_property_keys()
 }
 
-pub(crate) fn function_own_property_descriptor(function: &Function, key: &str) -> Option<Property> {
-    if let Some(prop) = function.own_property(key) {
+pub(crate) fn function_own_js_property_descriptor(
+    function: &Function,
+    key: &JsString,
+) -> Option<Property> {
+    if let Some(prop) = function.own_property_js(key) {
         return Some(prop);
     }
     // Only sloppy-mode constructable functions (traditional `function` declarations
@@ -17,9 +20,9 @@ pub(crate) fn function_own_property_descriptor(function: &Function, key: &str) -
         && function.bound.is_none()
         && !function.is_generator
         && !function.is_async
-        && (key == "caller" || key == "arguments")
+        && (key.eq_str("caller") || key.eq_str("arguments"))
     {
-        let value = if key == "caller" {
+        let value = if key.eq_str("caller") {
             Value::Undefined
         } else {
             Value::Null
@@ -29,8 +32,8 @@ pub(crate) fn function_own_property_descriptor(function: &Function, key: &str) -
     None
 }
 
-pub(crate) fn function_delete_own_property(function: &Function, key: &str) -> bool {
-    function.delete_own_property(key)
+pub(crate) fn function_delete_own_js_property(function: &Function, key: &JsString) -> bool {
+    function.delete_own_js_property(key)
 }
 
 pub(crate) fn function_own_symbol_property_descriptor(
@@ -44,7 +47,7 @@ pub(crate) fn function_delete_own_symbol_property(function: &Function, symbol: &
     function.delete_own_symbol_property(symbol)
 }
 
-pub(crate) fn function_own_property_names(function: &Function) -> Vec<String> {
+pub(crate) fn function_own_property_names(function: &Function) -> Vec<JsString> {
     function.own_property_names()
 }
 

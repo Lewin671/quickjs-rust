@@ -233,7 +233,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                 }
             }
             RegOp::SuperGet => {
-                let key = reg_code.strings[inst.imm as usize].to_string();
+                let key = crate::JsString::from(reg_code.strings[inst.imm as usize].as_str());
                 let result = self.super_get(&PropertyKey::String(key));
                 if let Some(value) = self.handle_runtime_result(result)? {
                     self.write_reg(inst.a, value);
@@ -259,7 +259,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                 }
             }
             RegOp::SuperSet => {
-                let key = reg_code.strings[inst.imm as usize].to_string();
+                let key = crate::JsString::from(reg_code.strings[inst.imm as usize].as_str());
                 let result = self.super_set(inst.b, &PropertyKey::String(key), inst.flags != 0);
                 if let Some(value) = self.handle_runtime_result(result)? {
                     self.write_reg(inst.a, value);
@@ -285,7 +285,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                 }
             }
             RegOp::SuperMethod => {
-                let key = reg_code.strings[inst.imm as usize].to_string();
+                let key = crate::JsString::from(reg_code.strings[inst.imm as usize].as_str());
                 let result = self.super_method(inst.a, PropertyKey::String(key));
                 self.handle_runtime_result(result)?;
             }
@@ -315,7 +315,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                 let mut env = self.context();
                 let result = to_js_string_with_env(value, &mut env);
                 if let Some(string) = self.handle_runtime_result(result)? {
-                    self.write_reg(inst.a, Value::String(string.into()));
+                    self.write_reg(inst.a, Value::String(string));
                 }
             }
             RegOp::ToPropertyKey => {

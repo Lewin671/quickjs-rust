@@ -773,7 +773,7 @@ fn create_data_property_or_throw(
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<(), RuntimeError> {
-    let key = PropertyKey::String(key);
+    let key = PropertyKey::from(key);
     let descriptor = PropertyDescriptor::data(value, true, true, true);
     if define_property_descriptor_on_value_key(target, key, descriptor, env)? {
         Ok(())
@@ -910,7 +910,7 @@ fn set_array_from_length(
         });
     }
 
-    let key = PropertyKey::String("length".to_owned());
+    let key = PropertyKey::from("length");
     let value = Value::Number(length as f64);
     if ordinary_set(target.clone(), &key, value, target, env)? {
         Ok(())
@@ -978,7 +978,7 @@ fn create_array_of_data_property(
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<(), RuntimeError> {
-    let key = PropertyKey::String(key);
+    let key = PropertyKey::from(key);
     let descriptor = PropertyDescriptor::data(value, true, true, true);
     if define_property_descriptor_on_value_key(target.clone(), key, descriptor, env)? {
         Ok(())

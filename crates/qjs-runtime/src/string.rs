@@ -1,17 +1,9 @@
-//! UTF-16 code-unit semantics over canonical WTF-16 sentinel text.
-//! Builders merge ordinary surrogate pairs; sentinel-range scalars stay escaped.
+//! ECMAScript String built-in constructor, prototype methods, and exotic
+//! index properties operating directly on [`JsString`] (`Latin1 | Wide`) code units.
 
 use crate::JsString;
 
 mod constructor;
-
-pub(crate) use qjs_unicode::wtf16::{
-    is_canonical, push_js_char, push_js_str, repeat_js_str, surrogate_escape_code_unit,
-};
-
-#[cfg(test)]
-#[path = "string/canonical/tests.rs"]
-mod canonical_tests;
 mod indexing;
 mod install;
 mod iterator;
@@ -21,19 +13,19 @@ mod prototype;
 
 pub(crate) use object_keys::StringObjectKeys;
 
-pub(crate) use constructor::{construct_string_wrapper, define_string_data};
-pub(super) use constructor::{
-    is_string_object, native_string, native_string_from_char_code, native_string_from_code_point,
-    native_string_raw, string_from_code_point_numbers, string_object_value,
+pub(crate) use constructor::{
+    construct_string_wrapper, define_string_data, is_string_object, native_string,
+    native_string_from_char_code, native_string_from_code_point, native_string_raw,
+    string_from_code_point_numbers, string_object_value,
 };
 pub(crate) use indexing::canonical_string_index;
 pub(crate) use install::{install_string, install_string_well_known_symbols};
 pub(crate) use iterator::{native_string_iterator_next, native_string_prototype_iterator};
-pub(super) use property::{
-    string_has_own_property, string_own_property_descriptor, string_own_property_keys,
-    string_own_property_names, string_property,
+pub(crate) use property::{
+    string_has_own_js_property, string_own_js_property_descriptor, string_own_property_descriptor,
+    string_own_property_keys, string_own_property_names, string_property,
 };
-pub(super) use prototype::{
+pub(crate) use prototype::{
     StringHtmlKind, StringPadKind, native_string_prototype_at, native_string_prototype_char_at,
     native_string_prototype_char_code_at, native_string_prototype_code_point_at,
     native_string_prototype_concat, native_string_prototype_ends_with,
@@ -51,387 +43,93 @@ pub(super) use prototype::{
     native_string_prototype_trim_end, native_string_prototype_trim_start,
 };
 
-const SURROGATE_ESCAPE_SENTINEL_BASE: u32 = 0xF0000;
-
-/// Iterates the UTF-16 code units of a stored string without allocating.
-pub(crate) fn code_units(value: &str) -> impl Iterator<Item = u16> + Clone + '_ {
-    value.chars().flat_map(|character| {
-        let mut buffer = [0_u16; 2];
-        let units: &[u16] = match surrogate_escape_code_unit(character) {
-            Some(code_unit) => {
-                buffer[0] = code_unit;
-                &buffer[..1]
-            }
-            None => character.encode_utf16(&mut buffer),
-        };
-        let (first, second) = (units[0], units.get(1).copied());
-        std::iter::once(first).chain(second)
-    })
-}
-
-/// Orders two stored strings by UTF-16 code units, as `<` on strings does.
-pub(crate) fn string_utf16_cmp(left: &str, right: &str) -> std::cmp::Ordering {
-    // An ASCII byte is its own code unit, so two ASCII strings order by bytes.
-    if left.is_ascii() && right.is_ascii() {
-        return left.as_bytes().cmp(right.as_bytes());
-    }
-    code_units(left).cmp(code_units(right))
-}
-
-pub(crate) fn string_code_units(value: &str) -> Vec<u16> {
-    if value.is_ascii() {
-        return value.bytes().map(u16::from).collect();
-    }
-
-    let mut code_units = Vec::with_capacity(string_code_unit_len(value));
-    for character in value.chars() {
-        if let Some(code_unit) = surrogate_escape_code_unit(character) {
-            code_units.push(code_unit);
-        } else {
-            let mut buffer = [0; 2];
-            code_units.extend_from_slice(character.encode_utf16(&mut buffer));
-        }
-    }
-    code_units
-}
-
-/// Reads one code unit from a shared string value.
-///
-/// Deciding whether the buffer is ASCII is linear in its length, so a loop that
-/// walks a string one code unit at a time is quadratic when the decision is
-/// repeated. [`JsString`] memoizes it, which keeps an ASCII read O(1).
+/// Reads one UTF-16 code unit from `value` in O(1).
+#[cfg(test)]
+#[inline]
 pub(crate) fn js_string_code_unit_at(value: &JsString, index: usize) -> Option<u16> {
-    if value.is_ascii() {
-        return value.as_bytes().get(index).copied().map(u16::from);
-    }
-    wide_string_code_unit_at(value, index)
+    value.unit_at(index)
 }
 
-/// Returns the UTF-16 length of a shared string value, memoized on the value.
+/// Returns the UTF-16 code-unit length of `value` in O(1).
+#[cfg(test)]
+#[inline]
 pub(crate) fn js_string_code_unit_len(value: &JsString) -> usize {
-    value.utf16_len_with(wide_string_code_unit_len)
+    value.len_units()
 }
 
-fn wide_string_code_unit_at(value: &str, index: usize) -> Option<u16> {
-    let mut current_index = 0;
-    for character in value.chars() {
-        if let Some(code_unit) = surrogate_escape_code_unit(character) {
-            if current_index == index {
-                return Some(code_unit);
-            }
-            current_index += 1;
-            continue;
-        }
-
-        let mut buffer = [0; 2];
-        let encoded = character.encode_utf16(&mut buffer);
-        if index < current_index + encoded.len() {
-            return encoded.get(index - current_index).copied();
-        }
-        current_index += encoded.len();
-    }
-    None
-}
-
-pub(crate) fn string_code_unit_len(value: &str) -> usize {
-    if value.is_ascii() {
-        return value.len();
-    }
-    wide_string_code_unit_len(value)
-}
-
-fn wide_string_code_unit_len(value: &str) -> usize {
-    value
-        .chars()
-        .map(|character| {
-            if surrogate_escape_code_unit(character).is_some() {
-                1
-            } else {
-                character.len_utf16()
-            }
-        })
-        .sum()
-}
-
-pub(crate) fn string_utf16_eq(left: &str, right: &str) -> bool {
-    // Identical bytes are identical code units. Different bytes can still be
-    // equal code units only when both sides hold non-ASCII text (a surrogate
-    // pair stored whole on one side and as two escaped halves on the other);
-    // an ASCII string's code units are its bytes, which nothing else matches.
-    if left == right {
-        return true;
-    }
-    if left.is_ascii() || right.is_ascii() {
-        return false;
-    }
-    code_units(left).eq(code_units(right))
-}
-
-/// Compares two shared string values by code unit.
-///
-/// Identical buffers and identical byte sequences are always equal, and an
-/// ASCII buffer's code units are its bytes, so the general comparison — which
-/// materializes both UTF-16 views — is only needed for two distinct non-ASCII
-/// buffers. Those are rare; string equality is otherwise a shared-pointer test
-/// or one `memcmp`.
-pub(crate) fn js_string_eq(left: &JsString, right: &JsString) -> bool {
-    if JsString::ptr_eq(left, right) {
-        return true;
-    }
-    // Two distinct atoms have distinct texts.
-    if left.is_atom() && right.is_atom() {
-        return false;
-    }
-    if left.as_str() == right.as_str() {
-        return true;
-    }
-    if left.is_ascii() || right.is_ascii() {
-        return false;
-    }
-    string_utf16_eq(left, right)
-}
-
-/// Orders two shared string values by code unit, avoiding the materialized
-/// UTF-16 views where both buffers are ASCII.
-pub(crate) fn js_string_cmp(left: &JsString, right: &JsString) -> std::cmp::Ordering {
-    if left.is_ascii() && right.is_ascii() {
-        return left.as_bytes().cmp(right.as_bytes());
-    }
-    string_code_units(left).cmp(&string_code_units(right))
-}
-
-/// Builds canonical runtime text from UTF-16 code units.
-pub(crate) fn string_from_code_units_canonical(code_units: &[u16]) -> String {
-    string_from_code_units(code_units)
-}
-
-pub(crate) fn string_from_code_units(code_units: &[u16]) -> String {
-    let mut result = String::with_capacity(code_units.len());
-    for &code_unit in code_units {
-        push_code_unit(&mut result, code_unit);
-    }
-    result
-}
-
-pub(crate) fn string_from_utf8_scalars(value: &str) -> String {
-    // Only a scalar at or above U+10000 -- four UTF-8 bytes, led by 0xF0 or
-    // above -- can fall in the surrogate-escape sentinel range; text without
-    // one is already canonical. Function source text is converted this way
-    // for every function a script declares, nested ones included.
-    if value.bytes().all(|byte| byte < 0xF0) {
-        return value.to_owned();
-    }
-    let mut result = String::with_capacity(value.len());
-    for character in value.chars() {
-        push_code_point(&mut result, character as u32);
-    }
-    result
-}
-
-/// Converts the runtime's canonical WTF-16 representation to host UTF-8.
-/// Valid surrogate pairs become their scalar value and isolated surrogates use
-/// U+FFFD, matching the lossless-where-possible boundary used by Rust strings.
-pub(crate) fn string_to_utf8_lossy(value: &str) -> String {
-    char::decode_utf16(string_code_units(value))
-        .map(|decoded| decoded.unwrap_or(char::REPLACEMENT_CHARACTER))
-        .collect()
-}
-
-/// AdvanceStringIndex over a shared subject. Without Unicode mode, or in
-/// ASCII text, the next index is always `index + 1`, so no view of the subject
-/// is built; otherwise this is [`advance_string_index`] over its characters.
-pub(crate) fn advance_js_string_index(input: &JsString, index: usize, unicode: bool) -> usize {
-    if !unicode || input.is_ascii() {
-        return index + 1;
-    }
-    let characters: Vec<_> = input.chars().collect();
-    advance_string_index(&characters, index, unicode)
-}
-
-pub(crate) fn advance_string_index(characters: &[char], index: usize, unicode: bool) -> usize {
-    if unicode
-        && matches!(
-            (
-                characters
-                    .get(index)
-                    .and_then(|ch| surrogate_escape_code_unit(*ch)),
-                characters
-                    .get(index + 1)
-                    .and_then(|ch| surrogate_escape_code_unit(*ch))
-            ),
-            (Some(0xD800..=0xDBFF), Some(0xDC00..=0xDFFF))
-        )
-    {
-        index + 2
-    } else {
-        index + 1
-    }
-}
-
-pub(crate) fn string_from_code_unit(code_unit: u16) -> String {
-    let mut result = String::new();
-    push_code_unit(&mut result, code_unit);
-    result
-}
-
-thread_local! {
-    /// The 128 one-code-unit ASCII strings, built on first use. Indexed reads,
-    /// `charAt`, and `fromCharCode` produce these constantly in
-    /// string-building loops, and each used to cost two allocations. The
-    /// table is filled once and never mutated afterwards; JavaScript cannot
-    /// observe sharing because strings are immutable, and an in-place append
-    /// only reclaims a buffer it holds uniquely, which a table entry never is.
-    static ASCII_CODE_UNIT_STRINGS: Vec<JsString> =
-        (0..128_u16).map(|code_unit| JsString::new(string_from_code_unit(code_unit))).collect();
-}
-
-/// Returns the one-code-unit string for `code_unit`, sharing a cached buffer
-/// for ASCII.
+/// Returns the one-code-unit [`JsString`] for `code_unit` (sharing the cached
+/// ASCII table for `code_unit < 128`).
+#[cfg(test)]
+#[inline]
 pub(crate) fn js_string_from_code_unit(code_unit: u16) -> JsString {
-    if code_unit < 128 {
-        return ASCII_CODE_UNIT_STRINGS.with(|table| table[usize::from(code_unit)].clone());
-    }
-    JsString::new(string_from_code_unit(code_unit))
+    JsString::from_code_unit(code_unit)
 }
 
-pub(crate) fn char_from_code_unit(code_unit: u16) -> char {
-    if (0xD800..=0xDFFF).contains(&code_unit) {
-        char::from_u32(SURROGATE_ESCAPE_SENTINEL_BASE + u32::from(code_unit) - 0xD800)
-            .unwrap_or(char::REPLACEMENT_CHARACTER)
-    } else {
-        char::from_u32(u32::from(code_unit)).unwrap_or(char::REPLACEMENT_CHARACTER)
-    }
-}
-
-#[inline(always)]
-pub(crate) fn push_code_unit(result: &mut String, code_unit: u16) {
-    if (0xD800..=0xDFFF).contains(&code_unit) {
-        push_surrogate_code_unit(result, code_unit);
-    } else {
-        // A non-surrogate BMP unit is already a scalar and cannot complete a
-        // seam pair. Keep its emission off the surrogate helper's call path.
-        result.push(char::from_u32(u32::from(code_unit)).expect("non-surrogate BMP unit"));
-    }
-}
-
-#[cold]
-#[inline(never)]
-fn push_surrogate_code_unit(result: &mut String, code_unit: u16) {
-    push_js_char(result, char_from_code_unit(code_unit));
-}
-
-/// Appends one validated Unicode code point using the runtime's WTF-16 string
-/// representation. Real scalar values that overlap the lone-surrogate
-/// sentinel range are expanded into their UTF-16 pair so they cannot be
-/// mistaken for one surrogate code unit.
-pub(crate) fn push_code_point(result: &mut String, code_point: u32) {
-    if (0xD800..=0xDFFF).contains(&code_point) {
-        push_code_unit(result, code_point as u16);
-        return;
-    }
-
-    let character = char::from_u32(code_point).expect("caller validates Unicode code points");
-    if surrogate_escape_code_unit(character).is_some() {
-        let mut buffer = [0; 2];
-        for code_unit in character.encode_utf16(&mut buffer) {
-            push_code_unit(result, *code_unit);
-        }
-    } else {
-        result.push(character);
-    }
+/// AdvanceStringIndex over `input` in UTF-16 code-unit coordinates.
+#[inline]
+pub(crate) fn advance_js_string_index(input: &JsString, index: usize, unicode: bool) -> usize {
+    input.units().advance_index(index, unicode)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        char_from_code_unit, js_string_code_unit_at, push_code_point, string_code_unit_len,
-        string_code_units, string_from_code_units, string_from_utf8_scalars, string_to_utf8_lossy,
-        surrogate_escape_code_unit,
-    };
+    use super::{js_string_code_unit_at, js_string_code_unit_len, js_string_from_code_unit};
     use crate::JsString;
 
     #[test]
-    fn code_unit_character_conversion_preserves_ascii_and_lone_surrogates() {
-        assert_eq!(char_from_code_unit(0x41), 'A');
-        for code_unit in [0xD800, 0xDC00, 0xDFFF] {
-            assert_eq!(
-                surrogate_escape_code_unit(char_from_code_unit(code_unit)),
-                Some(code_unit)
-            );
-        }
-    }
-
-    #[test]
-    fn code_unit_length_matches_materialized_utf16() {
-        let escaped_surrogates = string_from_code_units(&[0xD800, 0xDC00, 0xDFFF]);
-        for value in ["ascii", "A😀文", escaped_surrogates.as_str()] {
-            assert_eq!(string_code_unit_len(value), string_code_units(value).len());
-        }
-    }
-
-    #[test]
-    fn code_unit_at_matches_materialized_utf16() {
-        let escaped_surrogates = string_from_code_units(&[0xD800, 0xDC00, 0xDFFF]);
+    fn code_unit_len_and_at_preserve_bmp_astral_and_lone_surrogates() {
+        let lone_surrogates = JsString::from_units(&[0xD800, 0xDC00, 0xDFFF]);
         for (value, expected) in [
-            ("ascii", vec![0x61, 0x73, 0x63, 0x69, 0x69]),
-            ("A😀文", vec![0x41, 0xD83D, 0xDE00, 0x6587]),
-            (escaped_surrogates.as_str(), vec![0xD800, 0xDC00, 0xDFFF]),
+            (JsString::from("ascii"), vec![0x61, 0x73, 0x63, 0x69, 0x69]),
+            (JsString::from("café"), vec![0x63, 0x61, 0x66, 0xE9]),
+            (JsString::from("A😀文"), vec![0x41, 0xD83D, 0xDE00, 0x6587]),
+            (lone_surrogates, vec![0xD800, 0xDC00, 0xDFFF]),
+            (JsString::from("\u{F0000}"), vec![0xDB80, 0xDC00]),
         ] {
-            assert_eq!(string_code_units(value), expected);
+            assert_eq!(js_string_code_unit_len(&value), expected.len());
+            assert_eq!(value.to_code_units(), expected);
             for (index, code_unit) in expected.iter().enumerate() {
-                assert_eq!(
-                    js_string_code_unit_at(&JsString::from(value), index),
-                    Some(*code_unit)
-                );
+                assert_eq!(js_string_code_unit_at(&value, index), Some(*code_unit));
             }
-            assert_eq!(
-                js_string_code_unit_at(&JsString::from(value), expected.len()),
-                None
-            );
+            assert_eq!(js_string_code_unit_at(&value, expected.len()), None);
         }
     }
 
     #[test]
     fn host_utf8_egress_recombines_pairs_and_replaces_lone_surrogates() {
-        let canonical = string_from_code_units(&[0xDB80, 0xDC00, 0xD800, 0x41]);
-        assert_eq!(string_to_utf8_lossy(&canonical), "\u{F0000}\u{FFFD}A");
-        assert_eq!(
-            string_to_utf8_lossy(&string_from_utf8_scalars("\u{F07FF}")),
-            "\u{F07FF}"
-        );
+        let canonical = JsString::from_units(&[0xDB80, 0xDC00, 0xD800, 0x41]);
+        assert_eq!(canonical.to_utf8_lossy(), "\u{F0000}\u{FFFD}A");
+        assert_eq!(JsString::from("\u{F07FF}").to_utf8_lossy(), "\u{F07FF}");
     }
 
     #[test]
-    fn code_points_overlapping_the_surrogate_sentinel_expand_to_utf16() {
+    fn private_use_code_points_expand_to_exact_utf16_pairs() {
         for code_point in 0xF0000..0xF0800 {
-            let mut value = String::new();
-            push_code_point(&mut value, code_point);
-
+            let value = JsString::from_code_point(code_point);
             let mut buffer = [0; 2];
             let expected = char::from_u32(code_point)
-                .expect("sentinel-range code point is valid")
+                .expect("private-use code point is valid")
                 .encode_utf16(&mut buffer)
                 .to_vec();
-            assert_eq!(string_code_units(&value), expected, "U+{code_point:05X}");
-            assert_eq!(string_code_unit_len(&value), 2, "U+{code_point:05X}");
+            assert_eq!(value.to_code_units(), expected, "U+{code_point:05X}");
+            assert_eq!(value.len_units(), 2, "U+{code_point:05X}");
         }
     }
 
     #[test]
     fn one_code_unit_strings_share_ascii_buffers() {
-        let first = super::js_string_from_code_unit(b'a'.into());
-        let second = super::js_string_from_code_unit(b'a'.into());
+        let first = js_string_from_code_unit(b'a'.into());
+        let second = js_string_from_code_unit(b'a'.into());
         assert!(JsString::ptr_eq(&first, &second));
-        assert_eq!(first.as_str(), "a");
+        assert_eq!(first.as_ascii(), Some("a"));
         assert!(!first.is_unique());
-        let wide = super::js_string_from_code_unit(0xE9);
-        assert_eq!(wide.as_str(), "é");
+        let latin1 = js_string_from_code_unit(0xE9);
+        assert!(latin1.eq_str("é"));
+        assert!(latin1.as_latin1().is_some());
         assert_eq!(
-            js_string_code_unit_at(&super::js_string_from_code_unit(0xD800), 0),
+            js_string_code_unit_at(&js_string_from_code_unit(0xD800), 0),
             Some(0xD800)
         );
-        // Indexed reads, `charAt`, and `fromCharCode` all answer through it
-        // and still respect the string's own bounds and ToUint16.
         assert_eq!(
             crate::eval(
                 "var t = 'abc'; t[0] + t[2] + t[3] + t[-1] + 'é'[0] + t.charAt(1) + t.charAt(-1) + t.charAt(NaN) + t.charAt() + t.charAt(9) + String.fromCharCode(65) + String.fromCharCode(0x1F600) + String.fromCharCode(-1).charCodeAt(0);"

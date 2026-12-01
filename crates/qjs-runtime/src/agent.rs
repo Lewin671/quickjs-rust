@@ -38,7 +38,7 @@ pub(crate) struct BroadcastMessage {
 /// report queue the main agent drains and the broadcast senders, one per
 /// worker. A monotonic baseline backs `$262.agent.monotonicNow`.
 pub(crate) struct AgentCluster {
-    reports: Mutex<VecDeque<String>>,
+    reports: Mutex<VecDeque<Vec<u16>>>,
     senders: Mutex<Vec<Sender<BroadcastMessage>>>,
     start: Instant,
 }
@@ -63,12 +63,12 @@ impl AgentCluster {
     }
 
     /// Appends a worker's report; read FIFO by the main agent's `getReport`.
-    fn push_report(&self, report: String) {
+    fn push_report(&self, report: Vec<u16>) {
         lock(&self.reports).push_back(report);
     }
 
     /// Removes and returns the oldest report, or `None` when the queue is empty.
-    fn pop_report(&self) -> Option<String> {
+    fn pop_report(&self) -> Option<Vec<u16>> {
         lock(&self.reports).pop_front()
     }
 
@@ -151,11 +151,12 @@ pub(crate) fn native_agent_start(
         argument_values.first().cloned().unwrap_or(Value::Undefined),
         env,
     )?;
+    let worker_source = source.to_lexer_wtf16();
     let cluster = Arc::clone(&context.cluster);
     let inbox = cluster.register_worker();
     // The worker builds its own engine, values, and SharedArrayBuffer objects on
     // its thread; only the `Send` cluster, receiver, and source string cross.
-    std::thread::spawn(move || run_worker(&source, cluster, inbox));
+    std::thread::spawn(move || run_worker(&worker_source, cluster, inbox));
     Ok(Value::Undefined)
 }
 
@@ -192,7 +193,7 @@ pub(crate) fn native_agent_get_report(
 ) -> Result<Value, RuntimeError> {
     let context = agent_context(env)?;
     Ok(match context.cluster.pop_report() {
-        Some(report) => Value::String(report.into()),
+        Some(report) => Value::String(crate::JsString::from_u16_vec(report)),
         None => Value::Null,
     })
 }
@@ -207,7 +208,7 @@ pub(crate) fn native_agent_report(
         argument_values.first().cloned().unwrap_or(Value::Undefined),
         env,
     )?;
-    context.cluster.push_report(report.to_string());
+    context.cluster.push_report(report.to_code_units());
     Ok(Value::Undefined)
 }
 
