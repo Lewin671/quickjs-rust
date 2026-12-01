@@ -51,6 +51,14 @@ impl OrderedDataPropertyBuilder {
     pub(crate) fn insert(&mut self, key: Rc<str>, value: Value) {
         self.insert_property(key, Property::enumerable(value));
     }
+    pub(crate) fn insert_js_property(&mut self, key: &crate::JsString, property: Property) {
+        if self.properties.insert_js_string(key, property) && super::is_js_array_index_key(key) {
+            self.index_property_count += 1;
+        }
+    }
+    pub(crate) fn insert_js(&mut self, key: &crate::JsString, value: Value) {
+        self.insert_js_property(key, Property::enumerable(value));
+    }
     pub(crate) fn finish(self, prototype: Option<ObjectRef>) -> ObjectRef {
         self.finish_slot(prototype.map(Prototype::Object))
     }

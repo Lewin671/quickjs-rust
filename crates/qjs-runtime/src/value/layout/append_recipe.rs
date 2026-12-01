@@ -58,8 +58,7 @@ impl NamedStore {
         if keys.iter().any(|key| key.symbol().is_some()) {
             return None;
         }
-        let name = keys[slot].as_str();
-        if name == "globalThis" {
+        if keys[slot].eq_str("globalThis") {
             return None;
         }
         Some(AppendRecipe {

@@ -8,6 +8,8 @@ use std::rc::Rc;
 
 use qjs_ast::FunctionParams;
 
+use crate::JsString;
+
 use super::ir::Bytecode;
 
 /// Cold, immutable payload used when evaluating a class definition.
@@ -30,7 +32,7 @@ pub(super) struct ClassDefinition {
 /// Compiled definition of a class constructor.
 #[derive(Clone, Debug)]
 pub(super) struct ClassConstructorDef {
-    pub(super) name: Option<String>,
+    pub(super) name: Option<JsString>,
     pub(super) params: FunctionParams,
     pub(super) local_names: Vec<String>,
     pub(super) lexical_captures: Vec<(String, usize)>,
@@ -41,7 +43,7 @@ pub(super) struct ClassConstructorDef {
 #[derive(Clone, Debug)]
 pub(super) enum ClassMemberKeyDef {
     /// A statically known string key.
-    Literal(String),
+    Literal(JsString),
     /// A computed key evaluated by `NewClass` in class-element order.
     Computed,
 }
@@ -118,12 +120,12 @@ pub(super) struct ClassMethodDef {
     pub(super) is_static: bool,
     /// Function `name`, when statically known. Computed keys derive the name
     /// from the evaluated key at runtime.
-    pub(super) name: Option<String>,
+    pub(super) name: Option<JsString>,
     pub(super) params: FunctionParams,
     pub(super) local_names: Vec<String>,
     pub(super) lexical_captures: Vec<(String, usize)>,
     pub(super) bytecode: Rc<Bytecode>,
-    pub(super) source_text: Option<Rc<str>>,
+    pub(super) source_text: Option<JsString>,
     /// Whether the method is a generator method (`*m() {}`).
     pub(super) is_generator: bool,
     /// Whether the method is an async method (`async m() {}`).

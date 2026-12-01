@@ -200,10 +200,14 @@ fn zip_options(
     };
     let mode = match raw_mode {
         Value::Undefined => ZipMode::Shortest,
-        Value::String(mode) => ZipMode::from_tag(&mode).ok_or_else(|| RuntimeError {
-            thrown: None,
-            message: "TypeError: invalid Iterator.zip mode".to_owned(),
-        })?,
+        Value::String(mode) => {
+            mode.as_ascii()
+                .and_then(ZipMode::from_tag)
+                .ok_or_else(|| RuntimeError {
+                    thrown: None,
+                    message: "TypeError: invalid Iterator.zip mode".to_owned(),
+                })?
+        }
         _ => {
             return Err(RuntimeError {
                 thrown: None,
@@ -645,7 +649,9 @@ fn zip_result(
             continue;
         };
         match key {
-            PropertyKey::String(key) => result.define_property(key, Property::enumerable(value)),
+            PropertyKey::String(key) => {
+                result.define_js_property(&key, Property::enumerable(value));
+            }
             PropertyKey::Symbol(symbol) => {
                 result.define_symbol_property(symbol, Property::enumerable(value));
             }

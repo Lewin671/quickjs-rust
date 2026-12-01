@@ -1,8 +1,9 @@
-use crate::string::{string_code_units, string_from_code_units};
+use crate::string::advance_js_string_index;
+use crate::value::{JsStringBuilder, StringUnits};
 use crate::{
     Function, JsString, NativeFunction, ObjectRef, Property, PropertyKey, Prototype, RuntimeError,
-    Value, call_function, property_value, reflect, symbol, to_js_string_value_with_env,
-    to_js_string_with_env, to_length_with_env,
+    Value, call_function, property_value, property_value_key, reflect, symbol,
+    to_js_string_value_with_env, to_js_string_with_env, to_length_with_env,
 };
 
 const MAX_STRING_LENGTH: usize = (1 << 30) - 1;
@@ -38,8 +39,6 @@ pub(crate) fn native_regexp_prototype_replace(
         });
     }
 
-    // Keep the argument's own string value where it already is one, so the
-    // matcher's memoized character view survives the whole replace.
     let input = to_js_string_value_with_env(
         argument_values.first().cloned().unwrap_or(Value::Undefined),
         env,
@@ -52,8 +51,8 @@ pub(crate) fn native_regexp_prototype_replace(
     };
 
     let flags = to_js_string_with_env(property_value(this_value.clone(), "flags", env)?, env)?;
-    let global = flags.contains('g');
-    let unicode = flags.contains('u') || flags.contains('v');
+    let global = flags.contains_ascii(b'g');
+    let unicode = flags.contains_ascii(b'u') || flags.contains_ascii(b'v');
     if global {
         set_last_index(this_value.clone(), Value::Number(0.0), env)?;
     }
@@ -64,20 +63,20 @@ pub(crate) fn native_regexp_prototype_replace(
 
 enum Replacement {
     Function(Box<Value>),
-    String(String),
+    String(JsString),
 }
 
 struct MatchRecord {
     start: usize,
     end: usize,
-    matched: String,
+    matched: JsString,
     captures: Vec<Value>,
     groups: Value,
 }
 
 fn collect_matches(
     regexp: Value,
-    input: &crate::JsString,
+    input: &JsString,
     global: bool,
     unicode: bool,
     env: &mut crate::context::Context<'_>,
@@ -101,20 +100,16 @@ fn collect_matches(
         if empty {
             let last_index =
                 to_length_with_env(property_value(regexp.clone(), "lastIndex", env)?, env)?;
-            let next_index = advance_string_index(input, last_index, unicode);
+            let next_index = advance_js_string_index(input, last_index, unicode);
             set_last_index(regexp.clone(), Value::Number(next_index as f64), env)?;
         }
     }
     Ok(matches)
 }
 
-/// Runs the builtin global-exec loop without rebuilding its pattern, capture
-/// metadata, input code units, and temporary match array on every iteration.
-/// The exact-prototype checks are intentionally strict: custom `exec` methods
-/// and RegExp-like objects must keep the fully observable spec protocol above.
 fn prepared_native_global_matches(
     regexp: &Value,
-    input: &crate::JsString,
+    input: &JsString,
     global: bool,
     unicode: bool,
     env: &mut crate::context::Context<'_>,
@@ -125,14 +120,16 @@ fn prepared_native_global_matches(
     let Some((object, source, flags)) = original_native_regexp(regexp, env) else {
         return Ok(None);
     };
-    if flags.contains('g') != global || (flags.contains('u') || flags.contains('v')) != unicode {
+    if flags.contains_ascii(b'g') != global
+        || (flags.contains_ascii(b'u') || flags.contains_ascii(b'v')) != unicode
+    {
         return Ok(None);
     }
 
-    let ignore_case = flags.contains('i');
-    let dot_all = flags.contains('s');
-    let multiline = flags.contains('m');
-    let sticky = flags.contains('y');
+    let ignore_case = flags.contains_ascii(b'i');
+    let dot_all = flags.contains_ascii(b's');
+    let multiline = flags.contains_ascii(b'm');
+    let sticky = flags.contains_ascii(b'y');
     let matcher = env.realm().regexp_programs().borrow_mut().program(
         &source,
         ignore_case,
@@ -140,51 +137,37 @@ fn prepared_native_global_matches(
         dot_all,
         multiline,
     );
-    let prepared_input = matcher.prepare_input(input);
     let group_names = super::matcher::regexp_group_names(&source);
     let mut matches = Vec::new();
 
     loop {
-        let start_code_unit = super::regexp_last_index(regexp, env)?;
-        let start = if unicode {
-            super::char_index_from_code_unit_index(input, start_code_unit)
-        } else {
-            start_code_unit
-        };
+        let start = super::regexp_last_index(regexp, env)?;
         let match_result = if sticky {
-            matcher.match_at(input, &prepared_input, start)
+            matcher.match_at(input, start)
         } else {
-            matcher.match_range(input, &prepared_input, start)
+            matcher.match_range(input, start)
         };
         let Some(match_result) = match_result else {
             super::regexp_set_last_index_object(&object, 0, env)?;
             break;
         };
 
-        let match_start = if unicode {
-            super::code_unit_index_for_char_index(input, match_result.start)
-        } else {
-            match_result.start
-        };
-        let match_end = if unicode {
-            super::code_unit_index_for_char_index(input, match_result.end)
-        } else {
-            match_result.end
-        };
+        let match_start = match_result.start;
+        let match_end = match_result.end;
         super::regexp_set_last_index_object(&object, match_end, env)?;
 
-        let matched = prepared_input.slice(match_result.start, match_result.end);
+        let matched = input.slice_units(match_start, match_end);
         let captures = match_result
             .captures
             .iter()
             .map(|capture| {
                 capture
-                    .map(|(start, end)| Value::String(prepared_input.slice(start, end).into()))
+                    .map(|(start, end)| Value::String(input.slice_units(start, end)))
                     .unwrap_or(Value::Undefined)
             })
             .collect();
-        let groups = super::regexp_groups_object_prepared(
-            &prepared_input,
+        let groups = super::regexp_groups_object(
+            input,
             &match_result.captures,
             &group_names,
             env.realm().atoms(),
@@ -198,7 +181,7 @@ fn prepared_native_global_matches(
             groups,
         });
         if empty {
-            let next_index = advance_string_index(input, match_end, unicode);
+            let next_index = advance_js_string_index(input, match_end, unicode);
             super::regexp_set_last_index_object(&object, next_index, env)?;
         }
     }
@@ -208,7 +191,7 @@ fn prepared_native_global_matches(
 fn original_native_regexp(
     regexp: &Value,
     env: &crate::context::Context<'_>,
-) -> Option<(ObjectRef, String, String)> {
+) -> Option<(ObjectRef, JsString, JsString)> {
     let Value::Object(object) = regexp else {
         return None;
     };
@@ -268,23 +251,21 @@ fn match_record(
     env: &mut crate::context::Context<'_>,
 ) -> Result<MatchRecord, RuntimeError> {
     let matched = to_js_string_with_env(property_value(exec_result.clone(), "0", env)?, env)?;
-    // Clamp with the subject's memoized code-unit length; decoding the whole
-    // subject per exec result made a custom-exec loop quadratic.
     let position = to_length_with_env(property_value(exec_result.clone(), "index", env)?, env)?
-        .min(crate::string::js_string_code_unit_len(input));
+        .min(input.len_units());
     let length = to_length_with_env(property_value(exec_result.clone(), "length", env)?, env)?;
     let mut captures = Vec::new();
     for index in 1..length {
         let capture = property_value(exec_result.clone(), &index.to_string(), env)?;
         captures.push(match capture {
             Value::Undefined => Value::Undefined,
-            value => Value::String(to_js_string_with_env(value, env)?.into()),
+            value => Value::String(to_js_string_with_env(value, env)?),
         });
     }
     let groups = property_value(exec_result, "groups", env)?;
     Ok(MatchRecord {
         start: position,
-        end: position + crate::string::string_code_unit_len(&matched),
+        end: position + matched.len_units(),
         matched,
         captures,
         groups,
@@ -292,18 +273,14 @@ fn match_record(
 }
 
 fn replace_matches(
-    input: crate::JsString,
+    input: JsString,
     matches: Vec<MatchRecord>,
     replacement: Replacement,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let mut result = String::new();
+    let input_len = input.len_units();
+    let mut result = JsStringBuilder::with_capacity(input_len);
     let mut result_len = 0usize;
-    // Match positions are UTF-16 code-unit offsets. Prepare that view once so
-    // a global replacement does not decode the entire input again for every
-    // unmatched segment and every `$`` / `$'` substitution.
-    let input_code_units = string_code_units(&input);
-    let input_len = input_code_units.len();
     let replacement_is_function = matches!(&replacement, Replacement::Function(_));
     let mut copied_until = 0usize;
     for match_record in matches {
@@ -312,22 +289,12 @@ fn replace_matches(
         }
         result_len =
             checked_string_length(result_len, match_record.start.saturating_sub(copied_until))?;
-        crate::string::push_js_str(
-            &mut result,
-            &input_code_unit_slice(&input_code_units, copied_until, match_record.start),
-        );
+        result.push_slice(&input, copied_until, match_record.start.min(input_len));
         let replacement_string = match &replacement {
             Replacement::Function(function) => {
-                // JavaScript strings are immutable, so the callback can share
-                // the original subject instead of copying its full buffer for
-                // every match.
                 functional_replacement((**function).clone(), &match_record, input.clone(), env)?
             }
             Replacement::String(replacement) => {
-                // GetSubstitution's caller performs `ToObject(namedCaptures)`
-                // when groups is present (ES2023 22.2.6.11 step 14.l.i.1), so a
-                // non-functional replace with `groups: null` throws a TypeError
-                // eagerly — before, and regardless of, any `$<name>` reference.
                 let named_captures = coerce_named_captures(match_record.groups.clone())?;
                 let replacement_length = substitution_length(
                     replacement,
@@ -344,31 +311,26 @@ fn replace_matches(
                     replacement,
                     &match_record.matched,
                     match_record.start,
-                    &input_code_units,
+                    &input,
                     &match_record.captures,
                     &named_captures,
                     env,
                 )?;
                 if replacement_length.is_none() {
-                    result_len =
-                        checked_string_length(result_len, string_code_units(&substitution).len())?;
+                    result_len = checked_string_length(result_len, substitution.len_units())?;
                 }
                 substitution
             }
         };
         if replacement_is_function {
-            result_len =
-                checked_string_length(result_len, string_code_units(&replacement_string).len())?;
+            result_len = checked_string_length(result_len, replacement_string.len_units())?;
         }
-        crate::string::push_js_str(&mut result, &replacement_string);
+        result.push_js_string(&replacement_string);
         copied_until = match_record.end;
     }
     checked_string_length(result_len, input_len.saturating_sub(copied_until))?;
-    crate::string::push_js_str(
-        &mut result,
-        &input_code_unit_slice(&input_code_units, copied_until, input_len),
-    );
-    Ok(Value::String(result.into()))
+    result.push_slice(&input, copied_until.min(input_len), input_len);
+    Ok(Value::String(result.finish()))
 }
 
 fn checked_string_length(current: usize, added: usize) -> Result<usize, RuntimeError> {
@@ -388,11 +350,6 @@ fn invalid_string_length() -> RuntimeError {
     }
 }
 
-/// Applies `ToObject(namedCaptures)` for the string-replacement path. The
-/// caller only invokes this when groups were produced by `exec`; `undefined`
-/// (no groups) is left untouched, `null` throws a TypeError, and any other
-/// value is already object-coercible and passes through. The functional-replace
-/// path forwards groups unconverted, so it does not call this.
 fn coerce_named_captures(groups: Value) -> Result<Value, RuntimeError> {
     if matches!(groups, Value::Null) {
         return Err(RuntimeError {
@@ -406,11 +363,11 @@ fn coerce_named_captures(groups: Value) -> Result<Value, RuntimeError> {
 fn functional_replacement(
     function: Value,
     match_record: &MatchRecord,
-    input: crate::JsString,
+    input: JsString,
     env: &mut crate::context::Context<'_>,
-) -> Result<String, RuntimeError> {
+) -> Result<JsString, RuntimeError> {
     let mut arguments = Vec::with_capacity(4 + match_record.captures.len());
-    arguments.push(Value::String(match_record.matched.clone().into()));
+    arguments.push(Value::String(match_record.matched.clone()));
     arguments.extend(match_record.captures.iter().cloned());
     arguments.push(Value::Number(match_record.start as f64));
     arguments.push(Value::String(input));
@@ -423,186 +380,208 @@ fn functional_replacement(
 
 #[allow(clippy::too_many_arguments)]
 fn get_substitution(
-    replacement: &str,
-    matched: &str,
+    replacement: &JsString,
+    matched: &JsString,
     position: usize,
-    input_code_units: &[u16],
+    input: &JsString,
     captures: &[Value],
     named_captures: &Value,
     env: &mut crate::context::Context<'_>,
-) -> Result<String, RuntimeError> {
-    let mut result = String::new();
-    let mut chars = replacement.chars().peekable();
-    while let Some(character) = chars.next() {
-        if character != '$' {
-            crate::string::push_js_char(&mut result, character);
+) -> Result<JsString, RuntimeError> {
+    let units = replacement.units();
+    let len = units.len();
+    let input_len = input.len_units();
+    let mut result = JsStringBuilder::with_capacity(len);
+    let mut index = 0;
+    while index < len {
+        let unit = units.unit_at(index).expect("index < len");
+        index += 1;
+        if unit != u16::from(b'$') {
+            result.push_unit(unit);
             continue;
         }
-        let Some(next) = chars.next() else {
-            result.push('$');
+        let Some(next) = units.unit_at(index) else {
+            result.push_ascii_byte(b'$');
             break;
         };
+        index += 1;
         match next {
-            '$' => result.push('$'),
-            '&' => crate::string::push_js_str(&mut result, matched),
-            '`' => crate::string::push_js_str(
-                &mut result,
-                &input_code_unit_slice(input_code_units, 0, position),
+            0x0024 => result.push_ascii_byte(b'$'),
+            0x0026 => result.push_js_string(matched),
+            0x0060 => result.push_slice(input, 0, position.min(input_len)),
+            0x0027 => result.push_slice(
+                input,
+                (position + matched.len_units()).min(input_len),
+                input_len,
             ),
-            '\'' => crate::string::push_js_str(
-                &mut result,
-                &input_code_unit_slice(
-                    input_code_units,
-                    position + string_code_units(matched).len(),
-                    input_code_units.len(),
-                ),
-            ),
-            '0'..='9' => substitute_capture(&mut result, &mut chars, captures, next),
-            '<' if !matches!(named_captures, Value::Undefined) => {
-                substitute_named_capture(&mut result, &mut chars, named_captures, env)?;
+            0x0030..=0x0039 => {
+                index =
+                    substitute_capture(&mut result, units, index, captures, (next - 0x0030) as u8);
+            }
+            0x003C if !matches!(named_captures, Value::Undefined) => {
+                index =
+                    substitute_named_capture(&mut result, replacement, index, named_captures, env)?;
             }
             _ => {
-                result.push('$');
-                result.push(next);
+                result.push_ascii_byte(b'$');
+                result.push_unit(next);
             }
         }
     }
-    Ok(result)
+    Ok(result.finish())
 }
 
 fn substitution_length(
-    replacement: &str,
-    matched: &str,
+    replacement: &JsString,
+    matched: &JsString,
     position: usize,
     input_len: usize,
     captures: &[Value],
     named_captures: &Value,
 ) -> Option<usize> {
+    let units = replacement.units();
+    let len = units.len();
     let mut length = 0usize;
-    let matched_len = string_code_units(matched).len();
+    let matched_len = matched.len_units();
     let suffix_len = input_len.saturating_sub(position + matched_len);
     let capture_lengths: Vec<_> = captures
         .iter()
         .map(|capture| match capture {
-            Value::String(capture) => string_code_units(capture).len(),
+            Value::String(capture) => capture.len_units(),
             _ => 0,
         })
         .collect();
-    let mut chars = replacement.chars().peekable();
-    while let Some(character) = chars.next() {
-        if character != '$' {
-            length = length.checked_add(character.len_utf16())?;
+    let mut index = 0;
+    while index < len {
+        let unit = units.unit_at(index).expect("index < len");
+        index += 1;
+        if unit != u16::from(b'$') {
+            length = length.checked_add(1)?;
             continue;
         }
-        let Some(next) = chars.next() else {
+        let Some(next) = units.unit_at(index) else {
             length = length.checked_add(1)?;
             break;
         };
+        index += 1;
         match next {
-            '$' => length = length.checked_add(1)?,
-            '&' => length = length.checked_add(matched_len)?,
-            '`' => length = length.checked_add(position)?,
-            '\'' => length = length.checked_add(suffix_len)?,
-            '0'..='9' => {
-                length = length.checked_add(capture_substitution_length(
-                    &mut chars,
+            0x0024 => length = length.checked_add(1)?,
+            0x0026 => length = length.checked_add(matched_len)?,
+            0x0060 => length = length.checked_add(position.min(input_len))?,
+            0x0027 => length = length.checked_add(suffix_len)?,
+            0x0030..=0x0039 => {
+                let (added, next_index) = capture_substitution_length(
+                    units,
+                    index,
                     &capture_lengths,
-                    next,
-                )?)?
+                    (next - 0x0030) as usize,
+                )?;
+                index = next_index;
+                length = length.checked_add(added)?;
             }
-            '<' if !matches!(named_captures, Value::Undefined) => return None,
-            _ => length = length.checked_add(1 + next.len_utf16())?,
+            0x003C if !matches!(named_captures, Value::Undefined) => return None,
+            _ => length = length.checked_add(2)?,
         }
     }
     Some(length)
 }
 
 fn capture_substitution_length(
-    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    units: StringUnits<'_>,
+    index: usize,
     capture_lengths: &[usize],
-    first_digit: char,
-) -> Option<usize> {
-    let first = first_digit.to_digit(10).unwrap() as usize;
-    if let Some(second) = chars.peek().and_then(|value| value.to_digit(10)) {
-        let two_digit = first * 10 + second as usize;
+    first: usize,
+) -> Option<(usize, usize)> {
+    if let Some(second_unit) = units
+        .unit_at(index)
+        .filter(|&u| (0x0030..=0x0039).contains(&u))
+    {
+        let second = (second_unit - 0x0030) as usize;
+        let two_digit = first * 10 + second;
         if (1..=capture_lengths.len()).contains(&two_digit) {
-            chars.next();
-            return capture_lengths.get(two_digit - 1).copied();
+            return capture_lengths
+                .get(two_digit - 1)
+                .copied()
+                .map(|len| (len, index + 1));
         }
         if first == 0 {
-            chars.next();
-            return Some(3);
+            return Some((3, index + 1));
         }
     }
     if (1..=capture_lengths.len()).contains(&first) {
-        capture_lengths.get(first - 1).copied()
+        capture_lengths
+            .get(first - 1)
+            .copied()
+            .map(|len| (len, index))
     } else {
-        Some(2)
+        Some((2, index))
     }
 }
 
-/// Handle a `$<name>` substitution. `named_captures` is known to be defined.
-/// An unterminated `$<` (no closing `>`) is emitted literally per spec.
 fn substitute_named_capture(
-    result: &mut String,
-    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    result: &mut JsStringBuilder,
+    replacement: &JsString,
+    start: usize,
     named_captures: &Value,
     env: &mut crate::context::Context<'_>,
-) -> Result<(), RuntimeError> {
-    let mut name = String::new();
-    let mut closed = false;
-    for value in chars.by_ref() {
-        if value == '>' {
-            closed = true;
-            break;
+) -> Result<usize, RuntimeError> {
+    let units = replacement.units();
+    let len = units.len();
+    let mut cursor = start;
+    while cursor < len {
+        if units.unit_at(cursor) == Some(u16::from(b'>')) {
+            let name = replacement.slice_units(start, cursor);
+            let capture =
+                property_value_key(named_captures.clone(), &PropertyKey::String(name), env)?;
+            if !matches!(capture, Value::Undefined) {
+                result.push_js_string(&to_js_string_with_env(capture, env)?);
+            }
+            return Ok(cursor + 1);
         }
-        name.push(value);
+        cursor += 1;
     }
-    if !closed {
-        crate::string::push_js_str(result, "$<");
-        crate::string::push_js_str(result, &name);
-        return Ok(());
-    }
-    let capture = property_value(named_captures.clone(), &name, env)?;
-    if !matches!(capture, Value::Undefined) {
-        crate::string::push_js_str(result, &to_js_string_with_env(capture, env)?);
-    }
-    Ok(())
+    result.push_str("$<");
+    result.push_slice(replacement, start, len);
+    Ok(len)
 }
 
 fn substitute_capture(
-    result: &mut String,
-    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    result: &mut JsStringBuilder,
+    units: StringUnits<'_>,
+    index: usize,
     captures: &[Value],
-    first_digit: char,
-) {
-    let first = first_digit.to_digit(10).unwrap() as usize;
-    if let Some(second) = chars.peek().and_then(|value| value.to_digit(10)) {
-        let two_digit = first * 10 + second as usize;
+    first_digit: u8,
+) -> usize {
+    let first = usize::from(first_digit);
+    if let Some(second_unit) = units
+        .unit_at(index)
+        .filter(|&u| (0x0030..=0x0039).contains(&u))
+    {
+        let second = (second_unit - 0x0030) as usize;
+        let two_digit = first * 10 + second;
         if (1..=captures.len()).contains(&two_digit) {
-            chars.next();
             push_capture(result, captures, two_digit);
-            return;
+            return index + 1;
         }
         if first == 0 {
-            chars.next();
-            result.push('$');
-            result.push(first_digit);
-            result.push(char::from_digit(second, 10).unwrap());
-            return;
+            result.push_ascii_byte(b'$');
+            result.push_ascii_byte(b'0' + first_digit);
+            result.push_ascii_byte(b'0' + (second as u8));
+            return index + 1;
         }
     }
     if (1..=captures.len()).contains(&first) {
         push_capture(result, captures, first);
     } else {
-        result.push('$');
-        result.push(first_digit);
+        result.push_ascii_byte(b'$');
+        result.push_ascii_byte(b'0' + first_digit);
     }
+    index
 }
 
-fn push_capture(result: &mut String, captures: &[Value], index: usize) {
+fn push_capture(result: &mut JsStringBuilder, captures: &[Value], index: usize) {
     if let Some(Value::String(capture)) = captures.get(index - 1) {
-        crate::string::push_js_str(result, capture);
+        result.push_js_string(capture);
     }
 }
 
@@ -613,7 +592,7 @@ fn set_last_index(
 ) -> Result<(), RuntimeError> {
     if reflect::ordinary_set(
         receiver.clone(),
-        &PropertyKey::String("lastIndex".to_owned()),
+        &PropertyKey::String(JsString::from("lastIndex")),
         value,
         receiver,
         env,
@@ -625,29 +604,6 @@ fn set_last_index(
             message: "TypeError: RegExp.prototype[Symbol.replace] cannot set lastIndex".to_owned(),
         })
     }
-}
-
-fn advance_string_index(input: &JsString, index: usize, unicode: bool) -> usize {
-    if !unicode || input.is_ascii() {
-        return index + 1;
-    }
-    let code_units = string_code_units(input);
-    if unicode
-        && matches!(
-            (code_units.get(index), code_units.get(index + 1)),
-            (Some(0xD800..=0xDBFF), Some(0xDC00..=0xDFFF))
-        )
-    {
-        index + 2
-    } else {
-        index + 1
-    }
-}
-
-fn input_code_unit_slice(input_code_units: &[u16], start: usize, end: usize) -> String {
-    let start = start.min(input_code_units.len());
-    let end = end.min(input_code_units.len());
-    string_from_code_units(&input_code_units[start..end])
 }
 
 fn is_object_value(value: &Value) -> bool {

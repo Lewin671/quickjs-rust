@@ -21,6 +21,7 @@ enum Phase {
 #[derive(Clone, Copy)]
 enum Key<'a> {
     Text(&'a str),
+    Js(&'a crate::JsString),
     Symbol(&'a crate::ObjectRef),
 }
 impl DataSequence {
@@ -56,8 +57,14 @@ impl DataSequence {
     pub(crate) fn insert(&mut self, key: &str, value: Value) {
         self.insert_property(key, Property::enumerable(value));
     }
+    pub(crate) fn insert_js(&mut self, key: &crate::JsString, value: Value) {
+        self.insert_js_property(key, Property::enumerable(value));
+    }
     pub(crate) fn insert_property(&mut self, key: &str, property: Property) {
         self.define(Key::Text(key), property);
+    }
+    pub(crate) fn insert_js_property(&mut self, key: &crate::JsString, property: Property) {
+        self.define(Key::Js(key), property);
     }
     pub(crate) fn insert_symbol(&mut self, key: &crate::ObjectRef, property: Property) {
         self.define(Key::Symbol(key), property);
@@ -78,7 +85,10 @@ impl DataSequence {
                     .filter(|expected| {
                         position < layout.len
                             && match key {
-                                Key::Text(text) => expected.string_text() == Some(text),
+                                Key::Text(text) => {
+                                    expected.string().is_some_and(|s| s.eq_str(text))
+                                }
+                                Key::Js(js) => expected.string() == Some(js),
                                 Key::Symbol(symbol) => {
                                     expected.symbol().is_some_and(|s| s.ptr_eq(symbol))
                                 }
@@ -118,6 +128,12 @@ impl DataSequence {
             Key::Text(text) => (
                 store.insert_text(text, property),
                 crate::value::array_index_property_key(text).is_some(),
+            ),
+            Key::Js(js) => (
+                store.insert_js_string(js, property),
+                js.as_ascii()
+                    .and_then(crate::value::array_index_property_key)
+                    .is_some(),
             ),
             Key::Symbol(symbol) => {
                 let key = store.domain().intern_symbol(symbol);

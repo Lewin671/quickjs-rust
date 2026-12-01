@@ -6,8 +6,8 @@ use num_bigint::BigInt;
 use qjs_ast::{BinaryOp, UnaryOp, UpdateOp};
 
 use crate::{
-    ArrayRef, PreferredType, RuntimeError, Value, error, is_truthy, operations, to_number_with_env,
-    to_primitive_with_hint,
+    ArrayRef, JsString, PreferredType, RuntimeError, Value, error, is_truthy, operations,
+    to_number_with_env, to_primitive_with_hint, value::JsStringBuilder,
 };
 
 use super::vm_props::{enumerable_keys, fast_number_binary, fast_number_unary};
@@ -224,7 +224,7 @@ pub(in crate::bytecode) fn enumerate_keys_from_cache(
 /// environment. `None` at the first exotic layer.
 pub(in crate::bytecode) fn for_in_ordinary_property_is_enumerable(
     target: &Value,
-    key: &str,
+    key: &JsString,
 ) -> Option<bool> {
     let Value::Object(object) = target else {
         return None;
@@ -234,7 +234,7 @@ pub(in crate::bytecode) fn for_in_ordinary_property_is_enumerable(
         if current.is_module_namespace_exotic() || current.is_typed_array_exotic() {
             return None;
         }
-        if let Some(enumerable) = current.own_property_enumerable(key) {
+        if let Some(enumerable) = current.own_property_enumerable_js(key) {
             return Some(enumerable);
         }
         match current.prototype_slot() {
@@ -253,7 +253,7 @@ pub(in crate::bytecode) fn for_in_ordinary_property_is_enumerable(
 /// Proxy before the loop body observes it.
 pub(in crate::bytecode) fn for_in_property_is_enumerable(
     target: Value,
-    key: &str,
+    key: &JsString,
     env: &mut crate::context::Context<'_>,
 ) -> Result<bool, RuntimeError> {
     // Ordinary objects answer from their own storage: no owned key, no
@@ -277,7 +277,7 @@ pub(in crate::bytecode) fn for_in_property_is_enumerable(
             Value::Object(object)
                 if !object.is_module_namespace_exotic() && !object.is_typed_array_exotic() =>
             {
-                if let Some(enumerable) = object.own_property_enumerable(key) {
+                if let Some(enumerable) = object.own_property_enumerable_js(key) {
                     return Ok(enumerable);
                 }
                 match object.prototype_slot() {
@@ -298,7 +298,7 @@ pub(in crate::bytecode) fn for_in_property_is_enumerable(
             }
         }
     }
-    let property_key = crate::PropertyKey::String(key.to_owned());
+    let property_key = crate::PropertyKey::String(key.clone());
     loop {
         if matches!(current, Value::Null | Value::Undefined) {
             return Ok(false);
@@ -320,14 +320,10 @@ pub(in crate::bytecode) fn for_in_property_is_enumerable(
 fn fast_primitive_string_binary(left: &Value, op: BinaryOp, right: &Value) -> Option<Value> {
     if let (Value::String(left), Value::String(right)) = (left, right) {
         let value = match op {
-            BinaryOp::Eq | BinaryOp::StrictEq => {
-                Value::Boolean(crate::string::js_string_eq(left, right))
-            }
-            BinaryOp::Ne | BinaryOp::StrictNe => {
-                Value::Boolean(!crate::string::js_string_eq(left, right))
-            }
+            BinaryOp::Eq | BinaryOp::StrictEq => Value::Boolean(left == right),
+            BinaryOp::Ne | BinaryOp::StrictNe => Value::Boolean(left != right),
             BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => {
-                let ordering = crate::string::js_string_cmp(left, right);
+                let ordering = left.cmp(right);
                 Value::Boolean(match op {
                     BinaryOp::Lt => ordering.is_lt(),
                     BinaryOp::Le => ordering.is_le(),
@@ -337,10 +333,12 @@ fn fast_primitive_string_binary(left: &Value, op: BinaryOp, right: &Value) -> Op
                 })
             }
             BinaryOp::Add => {
-                let mut result = String::with_capacity(left.len().checked_add(right.len())?);
-                crate::string::push_js_str(&mut result, left);
-                crate::string::push_js_str(&mut result, right);
-                Value::String(result.into())
+                let mut result = JsStringBuilder::with_capacity(
+                    left.len_units().checked_add(right.len_units())?,
+                );
+                result.push_js_string(left);
+                result.push_js_string(right);
+                Value::String(result.finish())
             }
             _ => return None,
         };
@@ -359,20 +357,18 @@ fn fast_primitive_string_binary(left: &Value, op: BinaryOp, right: &Value) -> Op
         return None;
     }
     let estimate = |value: &Value| match value {
-        Value::String(text) => text.len(),
+        Value::String(text) => text.len_units(),
         _ => 24,
     };
-    let mut result = String::with_capacity(estimate(left).checked_add(estimate(right))?);
+    let mut result = JsStringBuilder::with_capacity(estimate(left).checked_add(estimate(right))?);
     super::vm_string_append::push_primitive(&mut result, left);
     super::vm_string_append::push_primitive(&mut result, right);
-    Some(Value::String(result.into()))
+    Some(Value::String(result.finish()))
 }
 
 pub(super) fn fast_strict_eq(left: &Value, right: &Value) -> Option<bool> {
     match (left, right) {
-        (Value::String(left), Value::String(right)) => {
-            Some(crate::string::js_string_eq(left, right))
-        }
+        (Value::String(left), Value::String(right)) => Some(left == right),
         (Value::Boolean(left), Value::Boolean(right)) => Some(left == right),
         (Value::Null, Value::Null) | (Value::Undefined, Value::Undefined) => Some(true),
         (Value::BigInt(left), Value::BigInt(right)) => Some(left == right),

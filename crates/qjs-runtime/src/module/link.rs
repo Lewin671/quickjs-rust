@@ -9,7 +9,9 @@
 
 use std::collections::HashMap;
 
-use crate::{ModuleNamespaceBindings, RuntimeError, Value, bytecode, function::DynamicBindings};
+use crate::{
+    JsString, ModuleNamespaceBindings, RuntimeError, Value, bytecode, function::DynamicBindings,
+};
 
 use super::namespace::{empty_namespace, populate_namespace};
 use super::records::{
@@ -17,6 +19,15 @@ use super::records::{
     NAMESPACE_BINDING, build_record,
 };
 use super::resolver::ModuleResolver;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ResolvedExport {
+    Binding {
+        module_key: String,
+        export_name: JsString,
+    },
+    Namespace(String),
+}
 
 /// A linking-phase failure: a parse error or a SyntaxError-class link error.
 #[derive(Clone, Debug)]
@@ -62,7 +73,7 @@ struct Module {
     status: Status,
     function_hoists_instantiated: bool,
     /// Resolved canonical key per requested specifier.
-    resolved_requests: HashMap<String, String>,
+    resolved_requests: HashMap<ModuleRequest, String>,
     /// Compiled once before linking creates any namespace or import routes.
     compiled: Option<std::rc::Rc<bytecode::Bytecode>>,
     /// Live lexical binding storage shared with closures created by this
@@ -132,7 +143,7 @@ impl ModuleGraph {
     /// own resolver, returning the requested module's namespace object.
     pub(super) fn import_dynamic_owned(
         &mut self,
-        specifier: &str,
+        specifier: &JsString,
         module_type: Option<&str>,
         referrer: &str,
     ) -> Result<Value, LinkError> {
@@ -154,22 +165,22 @@ impl ModuleGraph {
     /// This is the dynamic-`import()` entry point.
     pub(super) fn import_dynamic(
         &mut self,
-        specifier: &str,
+        specifier: &JsString,
         module_type: Option<&str>,
         referrer: &str,
         resolver: &mut dyn ModuleResolver,
     ) -> Result<Value, LinkError> {
         let resolved = resolver.resolve(specifier, referrer).map_err(|error| {
-            let display_specifier = crate::string::string_to_utf8_lossy(specifier);
+            let display_specifier = specifier.to_utf8_lossy();
             LinkError::syntax(format!(
                 "{} (importing '{display_specifier}' from '{referrer}')",
                 error.message
             ))
         })?;
-        let request = ModuleRequest::from_type(resolved.key.clone(), module_type);
-        let key = request.cache_key();
+        let kind = ModuleKind::from_type(module_type);
+        let key = kind.cache_key(&resolved.key);
         if !self.modules.contains_key(&key) {
-            match request.kind {
+            match kind {
                 ModuleKind::SourceText => {
                     let record = build_record(&resolved.source).map_err(|message| LinkError {
                         kind: LinkErrorKind::Parse,
@@ -272,23 +283,18 @@ impl ModuleGraph {
             let resolved = resolver
                 .resolve(&request.specifier, &key)
                 .map_err(|error| {
-                    let display_specifier = crate::string::string_to_utf8_lossy(&request.specifier);
+                    let display_specifier = request.specifier.to_utf8_lossy();
                     LinkError::syntax(format!(
                         "SyntaxError: {} (importing '{}' from '{key}')",
                         error.message, display_specifier
                     ))
                 })?;
-            let resolved_key = match request.kind {
-                ModuleKind::SourceText => resolved.key.clone(),
-                ModuleKind::Bytes => format!("{}\0bytes", resolved.key),
-                ModuleKind::Json => format!("{}\0json", resolved.key),
-                ModuleKind::Text => format!("{}\0text", resolved.key),
-            };
+            let resolved_key = request.kind.cache_key(&resolved.key);
             self.modules
                 .get_mut(&key)
                 .expect("module just inserted")
                 .resolved_requests
-                .insert(request.cache_key(), resolved_key.clone());
+                .insert(request.clone(), resolved_key.clone());
             if self.modules.contains_key(&resolved_key) {
                 continue;
             }
@@ -357,7 +363,7 @@ impl ModuleGraph {
                     requested_modules: Vec::new(),
                     import_entries: Vec::new(),
                     local_exports: vec![LocalExportEntry {
-                        export_name: "default".to_owned(),
+                        export_name: JsString::from("default"),
                         local_name: DEFAULT_BINDING.to_owned(),
                     }],
                     indirect_exports: Vec::new(),
@@ -415,7 +421,7 @@ impl ModuleGraph {
         // to nothing (a re-export cycle) or to two distinct bindings (ambiguous)
         // is a SyntaxError. `resolve_export` already reports the ambiguous case;
         // the cycle case surfaces here as an unresolved (`None`) result.
-        let indirect_export_names: Vec<String> = self.modules[key]
+        let indirect_export_names: Vec<JsString> = self.modules[key]
             .record
             .indirect_exports
             .iter()
@@ -433,16 +439,15 @@ impl ModuleGraph {
     }
 
     /// Resolves an export name against module `key` per ResolveExport,
-    /// following star re-exports. Returns the resolved `(module_key,
-    /// export_name)` binding, `None` when not found, or a SyntaxError on an
-    /// ambiguous star resolution.
+    /// following star re-exports. Returns the resolved binding or namespace,
+    /// `None` when not found, or a SyntaxError on an ambiguous star resolution.
     fn resolve_export(
         &self,
         key: &str,
-        name: &str,
-        visited: &mut Vec<(String, String)>,
-    ) -> Result<Option<(String, String)>, LinkError> {
-        let probe = (key.to_owned(), name.to_owned());
+        name: &JsString,
+        visited: &mut Vec<(String, JsString)>,
+    ) -> Result<Option<ResolvedExport>, LinkError> {
+        let probe = (key.to_owned(), name.clone());
         if visited.contains(&probe) {
             // A cycle in star resolution: this path contributes no binding.
             return Ok(None);
@@ -450,7 +455,7 @@ impl ModuleGraph {
         visited.push(probe);
         let module = &self.modules[key];
         for local in &module.record.local_exports {
-            if local.export_name == name {
+            if local.export_name == *name {
                 // `export {x}` where `x` is itself imported (`import {x} from "m";
                 // export {x}`) re-exports the original binding: resolve through
                 // the import so a binding re-exported along two `export *` paths
@@ -461,34 +466,37 @@ impl ModuleGraph {
                     .iter()
                     .find(|import| import.local_name == local.local_name)
                 {
-                    let target = self.resolved(key, &import.module_request.cache_key());
+                    let target = self.resolved(key, &import.module_request);
                     return match &import.import_name {
-                        ImportName::Namespace => Ok(Some((target, NAMESPACE_BINDING.to_owned()))),
+                        ImportName::Namespace => Ok(Some(ResolvedExport::Namespace(target))),
                         ImportName::Named(inner) => self.resolve_export(&target, inner, visited),
                     };
                 }
-                return Ok(Some((key.to_owned(), name.to_owned())));
+                return Ok(Some(ResolvedExport::Binding {
+                    module_key: key.to_owned(),
+                    export_name: name.clone(),
+                }));
             }
         }
         for indirect in &module.record.indirect_exports {
-            if indirect.export_name == name {
-                let target = self.resolved(key, &indirect.module_request);
+            if indirect.export_name == *name {
+                let target = self.resolved_source_text(key, &indirect.module_request);
                 return match &indirect.import_name {
-                    ImportName::Namespace => Ok(Some((target, NAMESPACE_BINDING.to_owned()))),
+                    ImportName::Namespace => Ok(Some(ResolvedExport::Namespace(target))),
                     ImportName::Named(inner) => self.resolve_export(&target, inner, visited),
                 };
             }
         }
-        if name == "default" {
+        if name.eq_str("default") {
             return Err(LinkError::syntax(format!(
                 "SyntaxError: module '{key}' has no default export"
             )));
         }
         // `export * from` aggregation: a name found in exactly one star target
         // resolves; found in two distinct bindings is ambiguous.
-        let mut found: Option<(String, String)> = None;
+        let mut found: Option<ResolvedExport> = None;
         for star in &module.record.star_exports {
-            let target = self.resolved(key, star);
+            let target = self.resolved_source_text(key, star);
             if let Some(resolution) = self.resolve_export(&target, name, visited)? {
                 match &found {
                     Some(existing) if *existing != resolution => {
@@ -650,7 +658,7 @@ impl ModuleGraph {
         let entries = self.modules[key].record.import_entries.to_vec();
         let mut imports = Vec::new();
         for entry in entries {
-            let target = self.resolved(key, &entry.module_request.cache_key());
+            let target = self.resolved(key, &entry.module_request);
             if matches!(entry.import_name, ImportName::Namespace) {
                 let mut bindings = HashMap::new();
                 bindings.insert(NAMESPACE_BINDING.to_owned(), self.namespace(&target));
@@ -664,21 +672,25 @@ impl ModuleGraph {
             let ImportName::Named(name) = &entry.import_name else {
                 continue;
             };
-            let Ok(Some((module_key, export_name))) =
-                self.resolve_export(&target, name, &mut Vec::new())
-            else {
+            let Ok(Some(resolved)) = self.resolve_export(&target, name, &mut Vec::new()) else {
                 continue;
             };
-            if export_name == NAMESPACE_BINDING {
-                let bindings = DynamicBindings::new();
-                bindings.insert(NAMESPACE_BINDING.to_owned(), self.namespace(&module_key));
-                imports.push(bytecode::ModuleLiveImport {
-                    local_name: entry.local_name,
-                    bindings,
-                    binding_name: NAMESPACE_BINDING.to_owned(),
-                });
-                continue;
-            }
+            let (module_key, export_name) = match resolved {
+                ResolvedExport::Namespace(module_key) => {
+                    let bindings = DynamicBindings::new();
+                    bindings.insert(NAMESPACE_BINDING.to_owned(), self.namespace(&module_key));
+                    imports.push(bytecode::ModuleLiveImport {
+                        local_name: entry.local_name,
+                        bindings,
+                        binding_name: NAMESPACE_BINDING.to_owned(),
+                    });
+                    continue;
+                }
+                ResolvedExport::Binding {
+                    module_key,
+                    export_name,
+                } => (module_key, export_name),
+            };
             let Some(binding_name) = self.modules[&module_key]
                 .record
                 .local_exports
@@ -699,27 +711,24 @@ impl ModuleGraph {
 
     /// Reads the value of `name` exported by `key`, following indirect/star
     /// resolution to the binding that actually holds it.
-    fn export_value(&mut self, key: &str, name: &str) -> Value {
+    fn export_value(&mut self, key: &str, name: &JsString) -> Value {
         match self.resolve_export(key, name, &mut Vec::new()) {
-            Ok(Some((module_key, export_name))) if export_name == NAMESPACE_BINDING => {
-                self.namespace(&module_key)
-            }
-            Ok(Some((module_key, export_name))) => {
-                self.live_export_value(&module_key, &export_name)
-            }
-            // A namespace-valued indirect export resolves to the target's
-            // namespace object.
+            Ok(Some(ResolvedExport::Namespace(module_key))) => self.namespace(&module_key),
+            Ok(Some(ResolvedExport::Binding {
+                module_key,
+                export_name,
+            })) => self.live_export_value(&module_key, &export_name),
             _ => Value::Undefined,
         }
     }
 
-    fn live_export_value(&self, key: &str, export_name: &str) -> Value {
+    fn live_export_value(&self, key: &str, export_name: &JsString) -> Value {
         let module = &self.modules[key];
         if let Some(local_name) = module
             .record
             .local_exports
             .iter()
-            .find(|local| local.export_name == export_name)
+            .find(|local| local.export_name == *export_name)
             .map(|local| local.local_name.as_str())
         {
             if let Some(value) = module.live_lexical.get(local_name) {
@@ -731,6 +740,7 @@ impl ModuleGraph {
 
     /// The module namespace object for `key`, built (and cached) lazily from its
     /// resolved export names.
+    #[allow(clippy::mutable_key_type)]
     pub(super) fn namespace(&mut self, key: &str) -> Value {
         if let Some(namespace) = &self.modules[key].namespace {
             return namespace.clone();
@@ -746,7 +756,7 @@ impl ModuleGraph {
         let mut aliases = HashMap::new();
         for name in names {
             // A namespace omits any name whose resolution is ambiguous.
-            if let Some((module_key, export_name)) = self
+            if let Some(resolved) = self
                 .resolve_export(key, &name, &mut Vec::new())
                 .ok()
                 .flatten()
@@ -754,7 +764,10 @@ impl ModuleGraph {
                 let namespace_name = name.clone();
                 let value = self.export_value(key, &name);
                 bindings.push((name, value));
-                if export_name != NAMESPACE_BINDING
+                if let ResolvedExport::Binding {
+                    module_key,
+                    export_name,
+                } = resolved
                     && let Some(local_name) = self.modules[&module_key]
                         .record
                         .local_exports
@@ -779,16 +792,16 @@ impl ModuleGraph {
     /// The exported names of `key` (GetExportedNames), including names
     /// contributed by `export * from` targets, excluding `default` from star
     /// aggregation.
-    fn export_names(&self, key: &str, visited: &mut Vec<String>) -> Vec<String> {
+    fn export_names(&self, key: &str, visited: &mut Vec<String>) -> Vec<JsString> {
         if visited.contains(&key.to_owned()) {
             return Vec::new();
         }
         visited.push(key.to_owned());
         let module = &self.modules[key];
         let mut names = Vec::new();
-        let push = |name: &str, names: &mut Vec<String>| {
+        let push = |name: &JsString, names: &mut Vec<JsString>| {
             if !names.iter().any(|existing| existing == name) {
-                names.push(name.to_owned());
+                names.push(name.clone());
             }
         };
         for local in &module.record.local_exports {
@@ -798,9 +811,9 @@ impl ModuleGraph {
             push(&indirect.export_name, &mut names);
         }
         for star in &module.record.star_exports {
-            let target = self.resolved(key, star);
+            let target = self.resolved_source_text(key, star);
             for name in self.export_names(&target, visited) {
-                if name != "default" {
+                if !name.eq_str("default") {
                     push(&name, &mut names);
                 }
             }
@@ -823,26 +836,30 @@ impl ModuleGraph {
             .record
             .requested_modules
             .iter()
-            .map(|request| self.resolved(key, &request.cache_key()))
+            .map(|request| self.resolved(key, request))
             .collect()
     }
 
-    fn resolved(&self, key: &str, specifier: &str) -> String {
+    fn resolved(&self, key: &str, request: &ModuleRequest) -> String {
         self.modules[key]
             .resolved_requests
-            .get(specifier)
+            .get(request)
             .cloned()
-            .unwrap_or_else(|| specifier.to_owned())
+            .unwrap_or_else(|| request.kind.cache_key(&request.specifier.to_utf8_lossy()))
     }
 
-    fn import_specs(&self, key: &str) -> Vec<(String, ImportName, String)> {
+    fn resolved_source_text(&self, key: &str, specifier: &JsString) -> String {
+        self.resolved(key, &ModuleRequest::source_text(specifier.clone()))
+    }
+
+    fn import_specs(&self, key: &str) -> Vec<(ModuleRequest, ImportName, String)> {
         self.modules[key]
             .record
             .import_entries
             .iter()
             .map(|entry| {
                 (
-                    entry.module_request.cache_key(),
+                    entry.module_request.clone(),
                     entry.import_name.clone(),
                     entry.local_name.clone(),
                 )

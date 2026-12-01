@@ -6,9 +6,9 @@ use qjs_ast::{BinaryOp, UnaryOp};
 
 use crate::{
     PreferredType, PropertyKey, RuntimeError, Value, call_function, error, has_property_key,
-    is_truthy, property_value, string, symbol, to_int32_number, to_js_string_with_env,
-    to_number_with_env, to_primitive_with_env, to_primitive_with_hint, to_property_key_value,
-    to_uint32_number, value_prototype_slot,
+    is_truthy, property_value, symbol, to_int32_number, to_js_string_with_env, to_number_with_env,
+    to_primitive_with_env, to_primitive_with_hint, to_property_key_value, to_uint32_number,
+    value_prototype_slot,
 };
 
 pub(crate) fn eval_unary(
@@ -66,15 +66,10 @@ pub(crate) fn eval_binary(
                 Err(operands) => operands,
             };
             if matches!(left, Value::String(_)) || matches!(right, Value::String(_)) {
-                // Reuse the left operand's allocation rather than building a
-                // fresh `len(left) + len(right)` buffer each time. This turns a
-                // `s += chunk` accumulation loop from O(n^2) copying into the
-                // amortized O(n) growth of a single owned `String`, because
-                // `to_js_string_with_env` returns a `Value::String`'s backing
-                // buffer by move (no copy).
                 let mut accumulator = to_js_string_with_env(left, env)?;
-                crate::string::push_js_str(&mut accumulator, &to_js_string_with_env(right, env)?);
-                return Ok(Value::String(accumulator.into()));
+                let suffix = to_js_string_with_env(right, env)?;
+                accumulator.append_in_place(&suffix);
+                return Ok(Value::String(accumulator));
             }
             if matches!(left, Value::BigInt(_)) || matches!(right, Value::BigInt(_)) {
                 return eval_bigint_binary(left, op, right);
@@ -306,7 +301,7 @@ fn eval_relational(
     let left = to_primitive_with_env(left, env)?;
     let right = to_primitive_with_env(right, env)?;
     if let (Value::String(left), Value::String(right)) = (&left, &right) {
-        let ordering = compare_utf16_code_units(left, right);
+        let ordering = left.cmp(right);
         let value = match op {
             BinaryOp::Lt => ordering == Ordering::Less,
             BinaryOp::Le => ordering != Ordering::Greater,
@@ -342,15 +337,8 @@ fn eval_relational(
     Ok(Value::Boolean(value))
 }
 
-fn compare_utf16_code_units(left: &str, right: &str) -> Ordering {
-    string::string_utf16_cmp(left, right)
-}
-
 fn strict_eq(left: &Value, right: &Value) -> bool {
-    match (left, right) {
-        (Value::String(left), Value::String(right)) => string::js_string_eq(left, right),
-        _ => left == right,
-    }
+    left == right
 }
 
 /// `left op right` for the operand pairs whose evaluation runs no user code
@@ -366,7 +354,7 @@ pub(crate) fn eval_binary_without_env(left: &Value, op: BinaryOp, right: &Value)
     ) = (op, left, right)
     {
         // Two strings compare by code units; no conversion can run.
-        let ordering = string::js_string_cmp(left, right);
+        let ordering = left.cmp(right);
         return Some(Value::Boolean(match op {
             BinaryOp::Lt => ordering.is_lt(),
             BinaryOp::Le => ordering.is_le(),
@@ -378,7 +366,7 @@ pub(crate) fn eval_binary_without_env(left: &Value, op: BinaryOp, right: &Value)
         BinaryOp::StrictEq => return Some(Value::Boolean(strict_eq(left, right))),
         BinaryOp::StrictNe => return Some(Value::Boolean(!strict_eq(left, right))),
         BinaryOp::Eq | BinaryOp::Ne => match (left, right) {
-            (Value::String(left), Value::String(right)) => string::js_string_eq(left, right),
+            (Value::String(left), Value::String(right)) => left == right,
             (Value::Boolean(left), Value::Boolean(right)) => left == right,
             (Value::Null | Value::Undefined, Value::Null | Value::Undefined) => true,
             _ => return None,
@@ -402,9 +390,9 @@ fn abstract_eq(
         (left, Value::Null | Value::Undefined) if crate::html_dda::is_html_dda(left) => Ok(true),
         (Value::Null | Value::Undefined, right) if crate::html_dda::is_html_dda(right) => Ok(true),
         (Value::BigInt(left), Value::String(right))
-        | (Value::String(right), Value::BigInt(left)) => Ok(
-            crate::bigint::parse_bigint_string_value(right).is_some_and(|value| value == **left),
-        ),
+        | (Value::String(right), Value::BigInt(left)) => {
+            Ok(crate::bigint::parse_bigint_js_string(right).is_some_and(|value| value == **left))
+        }
         (Value::BigInt(left), Value::Number(right))
         | (Value::Number(right), Value::BigInt(left)) => Ok(number_bigint_eq(*right, left)),
         (Value::Number(_), Value::String(value)) => {
@@ -486,7 +474,7 @@ fn bigint_relational_operand(
         // A String operand uses StringToBigInt: an integer literal compares
         // exactly as a BigInt (no f64 precision loss); any other string is
         // undefined, modelled here by NaN so every comparison yields false.
-        Value::String(value) => match crate::bigint::parse_bigint_string_value(value.trim()) {
+        Value::String(value) => match crate::bigint::parse_bigint_js_string(&value) {
             Some(parsed) => BigIntComparable::BigInt(Rc::new(parsed)),
             None => BigIntComparable::Number(f64::NAN),
         },

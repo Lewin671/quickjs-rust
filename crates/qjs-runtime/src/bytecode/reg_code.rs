@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use qjs_ast::{BinaryOp, FunctionParams, ObjectPropertyKind, UnaryOp, UpdateOp};
 
-use crate::value::ObjectLiteralShape;
+use crate::{JsString, value::ObjectLiteralShape};
 
 use super::enumerate_keys_cache::EnumerateKeysCache;
 use super::ir::{
@@ -227,7 +227,7 @@ pub(super) struct NamedSetSite {
 #[derive(Clone, Debug)]
 pub(super) struct AppendGlobalSite {
     pub(super) name: String,
-    pub(super) value: String,
+    pub(super) value: JsString,
 }
 
 #[derive(Clone, Debug)]
@@ -241,13 +241,13 @@ pub(super) struct WithIdentSite {
 #[derive(Clone, Debug)]
 pub(super) struct TemplateSite {
     pub(super) site: usize,
-    pub(super) cooked: Box<[Option<String>]>,
-    pub(super) raw: Box<[String]>,
+    pub(super) cooked: Box<[Option<JsString>]>,
+    pub(super) raw: Box<[JsString]>,
 }
 
 #[derive(Clone, Debug)]
 pub(super) struct FunctionTemplate {
-    pub(super) name: Option<String>,
+    pub(super) name: Option<JsString>,
     pub(super) has_name_binding: bool,
     pub(super) params: Rc<FunctionParams>,
     pub(super) local_names: Rc<Vec<String>>,
@@ -259,7 +259,7 @@ pub(super) struct FunctionTemplate {
     pub(super) lexical_arguments: bool,
     pub(super) is_generator: bool,
     pub(super) is_async: bool,
-    pub(super) source_text: Option<Rc<str>>,
+    pub(super) source_text: Option<JsString>,
 }
 
 #[derive(Clone, Debug)]
@@ -278,6 +278,7 @@ pub(super) struct RegCode {
     pub(super) num_locals: u16,
     pub(super) num_registers: u16,
     pub(super) strings: Box<[String]>,
+    pub(super) append_strings: Box<[JsString]>,
     pub(super) append_globals: Box<[AppendGlobalSite]>,
     pub(super) with_sites: Box<[WithIdentSite]>,
     pub(super) named_get_sites: Box<[NamedGetSite]>,

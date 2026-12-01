@@ -36,7 +36,7 @@ pub(crate) fn native_reflect_delete_property(
         Value::Object(object) => {
             let deleted = delete_object_property(object.clone(), &key);
             if deleted && let crate::PropertyKey::String(name) = &key {
-                env.forget_deleted_global_object_property(&object, name);
+                env.forget_deleted_global_object_js_property(&object, name);
             }
             deleted
         }
@@ -44,17 +44,20 @@ pub(crate) fn native_reflect_delete_property(
         Value::Map(map) => delete_object_property(map.object(), &key),
         Value::Set(set) => delete_object_property(set.object(), &key),
         Value::Function(function) => match key {
-            crate::PropertyKey::String(key) => crate::function_delete_own_property(&function, &key),
+            crate::PropertyKey::String(key) => {
+                crate::function_delete_own_js_property(&function, &key)
+            }
             crate::PropertyKey::Symbol(_) => true,
         },
         Value::Array(elements) => match key {
             crate::PropertyKey::String(key) => {
-                if key == "length" {
+                if key.eq_str("length") {
                     false
-                } else if let Some(index) = crate::array_index_property_key(&key) {
+                } else if let Some(index) = key.as_ascii().and_then(crate::array_index_property_key)
+                {
                     elements.delete_index(index)
                 } else {
-                    elements.delete_property(&key)
+                    elements.delete_js_property(&key)
                 }
             }
             crate::PropertyKey::Symbol(symbol) => elements.delete_own_symbol_property(&symbol),
@@ -74,12 +77,13 @@ fn delete_object_property(object: crate::ObjectRef, key: &crate::PropertyKey) ->
     match key {
         crate::PropertyKey::String(key) => {
             if crate::typed_array::is_typed_array_object(&object)
+                && let Some(ascii) = key.as_ascii()
                 && let crate::typed_array::IndexedDelete::Handled(success) =
-                    crate::typed_array::delete_indexed_element(&object, key)
+                    crate::typed_array::delete_indexed_element(&object, ascii)
             {
                 return success;
             }
-            object.delete_own_property(key)
+            object.delete_own_property_js(key)
         }
         crate::PropertyKey::Symbol(symbol) => object.delete_own_symbol_property(symbol),
     }

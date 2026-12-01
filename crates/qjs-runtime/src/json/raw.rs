@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::{ObjectRef, RuntimeError, Value, to_js_string_with_env};
+use crate::{JsString, ObjectRef, RuntimeError, Value, to_js_string_with_env};
 
 use super::parser::parse_json_text;
 
@@ -26,25 +26,26 @@ pub(crate) fn native_json_raw_json(
     }
 
     let object = ObjectRef::with_prototype(HashMap::new(), None, env.realm().atoms());
-    object.set(RAW_JSON_PROPERTY.to_owned(), Value::String(text.into()));
+    object.set(RAW_JSON_PROPERTY.to_owned(), Value::String(text));
     object.mark_raw_json();
     object.freeze();
     Ok(Value::Object(object))
 }
 
-fn reject_empty_or_padded_raw_json(text: &str) -> Result<(), RuntimeError> {
-    let mut chars = text.chars();
-    let Some(first) = chars.next() else {
+fn reject_empty_or_padded_raw_json(text: &JsString) -> Result<(), RuntimeError> {
+    let len = text.len_units();
+    let Some(first) = text.unit_at(0) else {
         return Err(raw_json_syntax_error());
     };
-    if is_forbidden_edge_char(first) || text.chars().last().is_some_and(is_forbidden_edge_char) {
+    let last = text.unit_at(len - 1).expect("non-empty text has last unit");
+    if is_forbidden_edge_unit(first) || is_forbidden_edge_unit(last) {
         return Err(raw_json_syntax_error());
     }
     Ok(())
 }
 
-fn is_forbidden_edge_char(ch: char) -> bool {
-    matches!(ch, '\t' | '\n' | '\r' | ' ')
+fn is_forbidden_edge_unit(unit: u16) -> bool {
+    matches!(unit, 0x09 | 0x0A | 0x0D | 0x20)
 }
 
 fn raw_json_syntax_error() -> RuntimeError {
@@ -61,13 +62,13 @@ pub(crate) fn native_json_is_raw_json(argument_values: &[Value]) -> Result<Value
     )))
 }
 
-pub(crate) fn raw_json_value(object: &ObjectRef) -> Option<String> {
+pub(crate) fn raw_json_value(object: &ObjectRef) -> Option<JsString> {
     if !object.is_raw_json() {
         return None;
     }
     match object.own_property(RAW_JSON_PROPERTY) {
         Some(property) => match property.value {
-            Value::String(value) => Some(value.to_string()),
+            Value::String(value) => Some(value),
             _ => None,
         },
         None => None,

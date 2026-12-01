@@ -116,8 +116,7 @@ pub(super) fn delete_array_like_property_with_error(
     env: &mut crate::context::Context<'_>,
     error: fn() -> RuntimeError,
 ) -> Result<(), RuntimeError> {
-    if crate::bytecode::delete_object_property(receiver, &PropertyKey::String(key.to_owned()), env)?
-    {
+    if crate::bytecode::delete_object_property(receiver, &PropertyKey::from(key), env)? {
         Ok(())
     } else {
         Err(error())

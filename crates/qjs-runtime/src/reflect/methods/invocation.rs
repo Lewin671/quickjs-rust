@@ -91,11 +91,7 @@ pub(crate) fn reflect_argument_list(
         | Value::Set(_)
         | Value::Proxy(_)) => {
             let length = to_length_with_env(
-                property_value_key(
-                    value.clone(),
-                    &PropertyKey::String("length".to_owned()),
-                    env,
-                )?,
+                property_value_key(value.clone(), &PropertyKey::String("length".into()), env)?,
                 env,
             )?;
             array_like_values_from_receiver(value, length, env)

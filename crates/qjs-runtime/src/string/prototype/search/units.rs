@@ -1,155 +1,211 @@
-//! Non-ASCII search/split and replacement ranges in UTF-16 coordinates.
-//! Sentinel-free needles use canonical byte search; only half-pair-capable needles
-//! decode temporary unit buffers. Repeated byte matches advance one unit cursor.
+//! Direct UTF-16 code-unit search, split, and replacement over [`JsString`]
+//! (`Latin1(&[u8]) | Wide(&[u16])`) without allocating temporary subject buffers.
 
 use super::kmp::UnitPattern;
 use super::{JsString, Replacement, RuntimeError, StringMatch, Value};
-use crate::string::{
-    code_units, string_code_unit_len, string_code_units, string_from_code_unit,
-    string_from_code_units, surrogate_escape_code_unit,
-};
+use crate::{StringUnits, value::JsStringBuilder};
 
-// A sentinel-free needle cannot start/end at half a scalar. Canonical storage
-// therefore makes byte and unit matches identical, even in a sentinel-bearing
-// subject. Actual U+F0000..F07FF scalars contain sentinels and use unit search.
-fn byte_searchable(search: &str) -> bool {
-    !search
-        .chars()
-        .any(|ch| surrogate_escape_code_unit(ch).is_some())
-}
-
-// Round a unit bound down to a stored character boundary. Forward search rounds
-// up when it lands inside a pair; reverse search bounds the match's end instead.
-fn byte_floor(input: &str, position: usize) -> (usize, usize) {
-    let mut units = 0;
-    for (byte, ch) in input.char_indices() {
-        let width = if surrogate_escape_code_unit(ch).is_some() {
-            1
-        } else {
-            ch.len_utf16()
-        };
-        if units + width > position {
-            return (byte, units);
+pub(super) fn starts_with(input: &JsString, search: &JsString, start: usize) -> bool {
+    let search_len = search.len_units();
+    if search_len == 0 {
+        return start <= input.len_units();
+    }
+    let Some(end) = start.checked_add(search_len) else {
+        return false;
+    };
+    match (input.units(), search.units()) {
+        (StringUnits::Latin1(hay), StringUnits::Latin1(needle)) => {
+            hay.get(start..end) == Some(needle)
         }
-        units += width;
-    }
-    (input.len(), units)
-}
-
-pub(super) fn find(input: &str, search: &str, start: usize) -> Option<usize> {
-    if !search.is_empty() && byte_searchable(search) {
-        let (mut byte, mut units) = byte_floor(input, start);
-        if units < start {
-            let ch = input[byte..].chars().next()?;
-            byte += ch.len_utf8();
-            units += ch.len_utf16();
+        // Canonical encoding invariant: Wide contains at least one unit > 0xFF.
+        (StringUnits::Latin1(_), StringUnits::Wide(_)) => false,
+        (StringUnits::Wide(hay), StringUnits::Wide(needle)) => hay.get(start..end) == Some(needle),
+        (StringUnits::Wide(hay), StringUnits::Latin1(needle)) => {
+            hay.get(start..end).is_some_and(|slice| {
+                slice
+                    .iter()
+                    .copied()
+                    .eq(needle.iter().map(|&b| u16::from(b)))
+            })
         }
-        let offset = input[byte..].find(search)?;
-        return Some(units + string_code_unit_len(&input[byte..byte + offset]));
     }
-    UnitPattern::new(search).find_in(&string_code_units(input), start, false)
 }
 
-pub(super) fn rfind(input: &str, search: &str, position: usize) -> Option<usize> {
-    if !search.is_empty() && byte_searchable(search) {
-        let end = position.saturating_add(string_code_unit_len(search));
-        let (byte, _) = byte_floor(input, end);
-        let offset = input[..byte].rfind(search)?;
-        return Some(string_code_unit_len(&input[..offset]));
-    }
-    let input = string_code_units(input);
-    let search = UnitPattern::new(search);
-    let end = position.saturating_add(search.units.len()).min(input.len());
-    search.find_in(&input[..end], 0, true)
-}
-
-pub(super) fn starts_with(input: &str, search: &str, start: usize) -> bool {
-    let mut input = code_units(input).skip(start);
-    code_units(search).all(|unit| input.next() == Some(unit))
-}
-
-pub(super) fn ends_with(input: &str, search: &str, end: usize) -> bool {
-    let length = crate::string::string_code_unit_len(search);
-    end.checked_sub(length)
+pub(super) fn ends_with(input: &JsString, search: &JsString, end: usize) -> bool {
+    end.checked_sub(search.len_units())
         .is_some_and(|start| starts_with(input, search, start))
 }
 
-pub(in super::super) fn split_code_units(input: &str, separator: &str, limit: usize) -> Vec<Value> {
+pub(super) fn find(input: &JsString, search: &JsString, start: usize) -> Option<usize> {
+    let input_len = input.len_units();
+    let search_len = search.len_units();
+    if search_len == 0 {
+        return (start <= input_len).then_some(start);
+    }
+    if start
+        .checked_add(search_len)
+        .is_none_or(|end| end > input_len)
+    {
+        return None;
+    }
+    if matches!(
+        (input.units(), search.units()),
+        (StringUnits::Latin1(_), StringUnits::Wide(_))
+    ) {
+        return None;
+    }
+    if search_len == 1 {
+        let needle = search.unit_at(0).expect("length 1");
+        return match input.units() {
+            StringUnits::Latin1(hay) => hay[start..]
+                .iter()
+                .position(|&b| u16::from(b) == needle)
+                .map(|offset| start + offset),
+            StringUnits::Wide(hay) => hay[start..]
+                .iter()
+                .position(|&u| u == needle)
+                .map(|offset| start + offset),
+        };
+    }
+    if let (Some(hay), Some(needle)) = (input.as_ascii(), search.as_ascii()) {
+        return hay[start..].find(needle).map(|offset| start + offset);
+    }
+    UnitPattern::from_js_string(search).find_in_units(input.units(), start, false)
+}
+
+pub(super) fn rfind(input: &JsString, search: &JsString, position: usize) -> Option<usize> {
+    let input_len = input.len_units();
+    let pos = position.min(input_len);
+    let search_len = search.len_units();
+    if search_len == 0 {
+        return Some(pos);
+    }
+    if search_len > input_len {
+        return None;
+    }
+    if matches!(
+        (input.units(), search.units()),
+        (StringUnits::Latin1(_), StringUnits::Wide(_))
+    ) {
+        return None;
+    }
+    let end = pos.saturating_add(search_len).min(input_len);
+    if search_len == 1 {
+        let needle = search.unit_at(0).expect("length 1");
+        return match input.units() {
+            StringUnits::Latin1(hay) => hay[..end].iter().rposition(|&b| u16::from(b) == needle),
+            StringUnits::Wide(hay) => hay[..end].iter().rposition(|&u| u == needle),
+        };
+    }
+    if let (Some(hay), Some(needle)) = (input.as_ascii(), search.as_ascii()) {
+        return hay[..end].rfind(needle);
+    }
+    UnitPattern::from_js_string(search).find_in_units(input.units().subslice(0, end), 0, true)
+}
+
+pub(in super::super) fn split_code_units(
+    input: &JsString,
+    separator: &JsString,
+    limit: usize,
+) -> Vec<Value> {
+    if limit == 0 {
+        return Vec::new();
+    }
     if separator.is_empty() {
-        return code_units(input)
-            .take(limit)
-            .map(|unit| Value::String(string_from_code_unit(unit).into()))
-            .collect();
-    }
-    if byte_searchable(separator) {
         return input
-            .split(separator)
+            .code_units_iter()
             .take(limit)
-            .map(|part| Value::String(part.to_owned().into()))
+            .map(|unit| Value::String(JsString::from_code_unit(unit)))
             .collect();
     }
-    let input = string_code_units(input);
-    let separator = UnitPattern::new(separator);
+    if let (Some(hay), Some(sep)) = (input.as_ascii(), separator.as_ascii()) {
+        return hay
+            .split(sep)
+            .take(limit)
+            .map(|part| Value::String(JsString::from(part)))
+            .collect();
+    }
+    if matches!(
+        (input.units(), separator.units()),
+        (StringUnits::Latin1(_), StringUnits::Wide(_))
+    ) {
+        return vec![Value::String(input.clone())];
+    }
+    let pattern = UnitPattern::from_js_string(separator);
     let mut parts = Vec::new();
     let mut start = 0;
+    let input_units = input.units();
     while parts.len() < limit {
-        let Some(position) = separator.find_in(&input, start, false) else {
+        let Some(position) = pattern.find_in_units(input_units, start, false) else {
             break;
         };
-        parts.push(Value::String(
-            string_from_code_units(&input[start..position]).into(),
-        ));
-        start = position + separator.units.len();
+        parts.push(Value::String(input.slice_units(start, position)));
+        start = position + pattern.units.len();
     }
     if parts.len() < limit {
-        parts.push(Value::String(
-            string_from_code_units(&input[start..]).into(),
-        ));
+        parts.push(Value::String(input.slice_units(start, input.len_units())));
     }
     parts
 }
 
-pub(super) fn match_positions(input: &str, search: &str, first_only: bool) -> Vec<StringMatch> {
-    if !search.is_empty() && byte_searchable(search) {
-        let length = string_code_unit_len(search);
-        let mut byte_cursor = 0;
-        let mut unit_cursor = 0;
-        return input
-            .match_indices(search)
-            .take(if first_only { 1 } else { usize::MAX })
-            .map(|(byte, _)| {
-                let start = unit_cursor + string_code_unit_len(&input[byte_cursor..byte]);
-                byte_cursor = byte + search.len();
-                unit_cursor = start + length;
-                StringMatch {
-                    start,
-                    end: unit_cursor,
-                    matched: search.to_owned(),
-                    captures: Vec::new(),
-                }
+pub(super) fn match_positions(
+    input: &JsString,
+    search: &JsString,
+    first_only: bool,
+) -> Vec<StringMatch> {
+    let input_len = input.len_units();
+    if search.is_empty() {
+        let count = if first_only { 1 } else { input_len + 1 };
+        return (0..count)
+            .map(|position| StringMatch {
+                start: position,
+                end: position,
+                matched: JsString::default(),
+                captures: Vec::new(),
             })
             .collect();
     }
-    let input = string_code_units(input);
-    let needle = UnitPattern::new(search);
+    if matches!(
+        (input.units(), search.units()),
+        (StringUnits::Latin1(_), StringUnits::Wide(_))
+    ) {
+        return Vec::new();
+    }
+    if first_only {
+        return find(input, search, 0)
+            .map(|start| StringMatch {
+                start,
+                end: start + search.len_units(),
+                matched: search.clone(),
+                captures: Vec::new(),
+            })
+            .into_iter()
+            .collect();
+    }
+    if let (Some(hay), Some(needle)) = (input.as_ascii(), search.as_ascii()) {
+        return hay
+            .match_indices(needle)
+            .map(|(start, _)| StringMatch {
+                start,
+                end: start + needle.len(),
+                matched: search.clone(),
+                captures: Vec::new(),
+            })
+            .collect();
+    }
+    let needle = UnitPattern::from_js_string(search);
     let mut matches = Vec::new();
     let mut start = 0;
-    while let Some(position) = needle.find_in(&input, start, false) {
+    let input_units = input.units();
+    while let Some(position) = needle.find_in_units(input_units, start, false) {
         let end = position + needle.units.len();
         matches.push(StringMatch {
             start: position,
             end,
-            matched: search.to_owned(),
+            matched: search.clone(),
             captures: Vec::new(),
         });
-        if first_only {
-            break;
-        }
-        start = if needle.units.is_empty() {
-            end + 1
-        } else {
-            end
-        };
+        start = end;
     }
     matches
 }
@@ -160,59 +216,74 @@ pub(super) fn replace_matches(
     replacement: Replacement,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let units = string_code_units(&input);
-    if let Replacement::String(replacement) = &replacement
-        && !replacement.contains('$')
-    {
-        super::preflight_literal_replacement_length(units.len(), &matches, replacement)?;
+    let input_len = input.len_units();
+    if matches.is_empty() {
+        return Ok(Value::String(input));
     }
-    let mut result = String::new();
-    let mut length = 0;
-    let mut copied_until = 0;
+    let replacement_is_function = matches!(&replacement, Replacement::Function(_));
+    if let Replacement::String(replacement) = &replacement
+        && !replacement.contains_ascii(b'$')
+    {
+        super::preflight_literal_replacement_length(input_len, &matches, replacement)?;
+    }
+    let mut builder = JsStringBuilder::with_capacity(input_len);
+    let mut length = 0usize;
+    let mut copied_until = 0usize;
+    let input_units = input.units();
     for matched in matches {
         // Generic exec results may report an out-of-range or overlapping index.
-        let start = matched.start.min(units.len());
-        let end = matched.end.min(units.len());
+        let start = matched.start.min(input_len);
+        let end = matched.end.min(input_len);
         if start < copied_until {
             continue;
         }
         length = super::checked_string_length(length, start - copied_until)?;
-        crate::string::push_js_str(
-            &mut result,
-            &string_from_code_units(&units[copied_until..start]),
-        );
-        let text = match &replacement {
+        builder.push_units_slice(input_units, copied_until, start);
+        match &replacement {
             Replacement::Function(function) => {
-                super::functional_replacement((**function).clone(), &matched, input.clone(), env)?
+                let text = super::functional_replacement(
+                    (**function).clone(),
+                    &matched,
+                    input.clone(),
+                    env,
+                )?;
+                if replacement_is_function {
+                    length = super::checked_string_length(length, text.len_units())?;
+                }
+                builder.push_js_string(&text);
             }
             Replacement::String(replacement) => {
-                let added = super::substitution_length(
-                    replacement,
-                    &matched.matched,
-                    matched.start,
-                    units.len(),
-                    &matched.captures,
-                )
-                .ok_or_else(super::invalid_string_length)?;
-                // Check before expanding potentially large prefix/suffix substitutions.
-                super::checked_string_length(length, added)?;
-                super::get_substitution(
-                    replacement,
-                    &matched.matched,
-                    matched.start,
-                    &input,
-                    units.len(),
-                    &matched.captures,
-                )
+                if !replacement.contains_ascii(b'$') {
+                    length = super::checked_string_length(length, replacement.len_units())?;
+                    builder.push_js_string(replacement);
+                } else {
+                    let added = super::substitution_length(
+                        replacement,
+                        &matched.matched,
+                        matched.start,
+                        input_len,
+                        &matched.captures,
+                    )
+                    .ok_or_else(super::invalid_string_length)?;
+                    // Check before expanding potentially large prefix/suffix substitutions.
+                    length = super::checked_string_length(length, added)?;
+                    super::push_substitution(
+                        &mut builder,
+                        replacement,
+                        &matched.matched,
+                        matched.start,
+                        input_units,
+                        input_len,
+                        &matched.captures,
+                    );
+                }
             }
-        };
-        length = super::checked_string_length(length, crate::string::string_code_unit_len(&text))?;
-        crate::string::push_js_str(&mut result, &text);
+        }
         copied_until = end;
     }
-    super::checked_string_length(length, units.len() - copied_until)?;
-    crate::string::push_js_str(&mut result, &string_from_code_units(&units[copied_until..]));
-    Ok(Value::String(result.into()))
+    super::checked_string_length(length, input_len - copied_until)?;
+    builder.push_units_slice(input_units, copied_until, input_len);
+    Ok(Value::String(builder.finish()))
 }
 
 #[cfg(test)]

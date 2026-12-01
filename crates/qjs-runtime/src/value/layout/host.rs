@@ -89,6 +89,13 @@ impl NamedStore {
         lookup.define(property);
         added
     }
+    pub(crate) fn insert_js_string(&mut self, key: &crate::JsString, property: Property) -> bool {
+        let key = self.domain().intern_js_string(key);
+        let lookup = self.lookup(&key).expect("own domain");
+        let added = lookup.position.is_none();
+        lookup.define(property);
+        added
+    }
     pub(crate) fn read_data_slot(&self, key: &KeyLease) -> (OwnDataPropertyRead, Option<usize>) {
         assert!(key.belongs_to(self.domain()), "own domain");
         let Some(entry) = self.layout.entry_for_key(key.id()) else {
@@ -117,6 +124,17 @@ impl NamedStore {
         guard: impl FnOnce(&Value) -> bool,
     ) -> OwnDataPropertyWrite {
         let Some(key) = self.domain().find(key) else {
+            return OwnDataPropertyWrite::NeedsSlowPath;
+        };
+        self.write_existing_key(&key, value, guard)
+    }
+    pub(crate) fn write_existing_js_data(
+        &mut self,
+        key: &crate::JsString,
+        value: &Value,
+        guard: impl FnOnce(&Value) -> bool,
+    ) -> OwnDataPropertyWrite {
+        let Some(key) = self.domain().find_js_string(key) else {
             return OwnDataPropertyWrite::NeedsSlowPath;
         };
         self.write_existing_key(&key, value, guard)
@@ -211,11 +229,15 @@ impl NamedStore {
         let key = self.domain().find(key)?;
         self.remove(&key).expect("own domain")
     }
-    pub(crate) fn text_keys(&self) -> Vec<String> {
+    pub(crate) fn remove_js_string(&mut self, key: &crate::JsString) -> Option<Property> {
+        let key = self.domain().find_js_string(key)?;
+        self.remove(&key).expect("own domain")
+    }
+    pub(crate) fn js_string_keys(&self) -> Vec<crate::JsString> {
         self.keys()
             .into_iter()
             .filter(|key| key.symbol().is_none())
-            .map(|key| key.as_str().to_owned())
+            .map(|key| key.js_string().clone())
             .collect()
     }
 }

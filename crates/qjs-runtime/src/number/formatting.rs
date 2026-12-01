@@ -77,3 +77,39 @@ pub(crate) fn push_number_js_string(out: &mut String, number: f64) {
     }
     out.push_str(&number_to_js_string(number));
 }
+
+pub(crate) fn push_number_to_builder(out: &mut crate::value::JsStringBuilder, number: f64) {
+    if number.is_finite() && number != 0.0 {
+        let magnitude = number.abs();
+        if number.fract() == 0.0 && magnitude < 1e15 {
+            push_integer_to_builder(out, number as i64);
+            return;
+        }
+        if (1e-6..1e21).contains(&magnitude) {
+            use std::fmt::Write;
+            let _ = write!(out, "{number}");
+            return;
+        }
+    }
+    out.push_str(&number_to_js_string(number));
+}
+
+fn push_integer_to_builder(out: &mut crate::value::JsStringBuilder, value: i64) {
+    let mut digits = [0_u8; 20];
+    let mut position = digits.len();
+    let mut rest = value.unsigned_abs();
+    loop {
+        position -= 1;
+        digits[position] = b'0' + (rest % 10) as u8;
+        rest /= 10;
+        if rest == 0 {
+            break;
+        }
+    }
+    if value < 0 {
+        out.push_ascii_byte(b'-');
+    }
+    for &digit in &digits[position..] {
+        out.push_ascii_byte(digit);
+    }
+}

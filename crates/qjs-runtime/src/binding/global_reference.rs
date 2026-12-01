@@ -225,7 +225,7 @@ impl GlobalReference {
         match &self.object {
             Some(object) => crate::bytecode::delete_object_property(
                 object.clone(),
-                &crate::PropertyKey::String(self.name.clone()),
+                &crate::PropertyKey::from(self.name.as_str()),
                 env,
             ),
             None => Ok(self.realm.remove_value(&self.name).is_some()),

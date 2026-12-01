@@ -10,7 +10,7 @@ use std::rc::Rc;
 use qjs_ast::{AssignmentOp, BinaryOp, Expr, ForInit, Literal, Stmt, UnaryOp, VarKind};
 
 use crate::{
-    RuntimeError, Value,
+    JsString, RuntimeError, Value,
     function::{collect_function_local_names, is_strict_function_body},
 };
 
@@ -542,7 +542,7 @@ impl Compiler {
                         .map(|name| crate::binding::FunctionNamePlan::compile(name.clone()));
                 }
                 self.emit(Op::NewFunction {
-                    name: name.clone(),
+                    name: name.as_deref().map(JsString::from),
                     has_name_binding: needs_name_binding,
                     params: Rc::new(params.clone()),
                     local_names: Rc::new(local_names),
@@ -667,6 +667,14 @@ impl Compiler {
         expr: &Expr,
         name: &str,
     ) -> Result<(), RuntimeError> {
+        self.compile_named_js_expr(expr, &JsString::from(name))
+    }
+
+    pub(super) fn compile_named_js_expr(
+        &mut self,
+        expr: &Expr,
+        name: &JsString,
+    ) -> Result<(), RuntimeError> {
         match expr {
             Expr::Function {
                 name: None,
@@ -696,7 +704,7 @@ impl Compiler {
                 )?;
 
                 self.emit(Op::NewFunction {
-                    name: Some(name.to_owned()),
+                    name: Some(name.clone()),
                     has_name_binding: false,
                     params: Rc::new(params.clone()),
                     local_names: Rc::new(local_names),
@@ -722,7 +730,7 @@ impl Compiler {
     pub(super) fn compile_function_without_name_binding(
         &mut self,
         expr: &Expr,
-        display_name: &str,
+        display_name: JsString,
     ) -> Result<(), RuntimeError> {
         let Expr::Function {
             params,
@@ -753,7 +761,7 @@ impl Compiler {
         )?;
 
         self.emit(Op::NewFunction {
-            name: Some(display_name.to_owned()),
+            name: Some(display_name),
             has_name_binding: false,
             params: Rc::new(params.clone()),
             local_names: Rc::new(local_names),
@@ -1076,7 +1084,8 @@ impl Compiler {
             Literal::Number { raw, .. } => Value::Number(parse_number_literal(raw)?),
             Literal::BigInt { raw, .. } => Value::bigint(crate::bigint::parse_bigint_literal(raw)?),
             Literal::String { value, .. } => Value::String(
-                super::util::typeof_name_atom(value).unwrap_or_else(|| value.clone().into()),
+                super::util::typeof_name_atom(value)
+                    .unwrap_or_else(|| JsString::from_lexer_wtf16(value)),
             ),
             Literal::Boolean { value, .. } => Value::Boolean(*value),
             Literal::Null { .. } => Value::Null,
@@ -1127,7 +1136,9 @@ impl Compiler {
         expressions: &[Expr],
     ) -> Result<(), RuntimeError> {
         let first = self.const_slot(Value::String(
-            parts.first().cloned().unwrap_or_default().into(),
+            parts
+                .first()
+                .map_or_else(JsString::default, |part| JsString::from_lexer_wtf16(part)),
         ));
         self.emit(Op::LoadConst(first));
         for (index, expression) in expressions.iter().enumerate() {
@@ -1135,7 +1146,9 @@ impl Compiler {
             self.emit(Op::ToString);
             self.emit(Op::Binary(BinaryOp::Add));
             let part = self.const_slot(Value::String(
-                parts.get(index + 1).cloned().unwrap_or_default().into(),
+                parts
+                    .get(index + 1)
+                    .map_or_else(JsString::default, |part| JsString::from_lexer_wtf16(part)),
             ));
             self.emit(Op::LoadConst(part));
             self.emit(Op::Binary(BinaryOp::Add));
@@ -1152,6 +1165,14 @@ impl Compiler {
     ) -> Result<(), RuntimeError> {
         let site = self.next_template_site;
         self.next_template_site += 1;
+        let cooked_js: Vec<Option<JsString>> = cooked
+            .iter()
+            .map(|part| part.as_deref().map(JsString::from_lexer_wtf16))
+            .collect();
+        let raw_js: Vec<JsString> = raw
+            .iter()
+            .map(|part| JsString::from_lexer_wtf16(part))
+            .collect();
         if let Expr::Member {
             object, property, ..
         } = tag
@@ -1162,8 +1183,8 @@ impl Compiler {
             self.emit(Op::RequireCallable);
             self.emit(Op::NewTemplateObject {
                 site,
-                cooked: cooked.to_vec(),
-                raw: raw.to_vec(),
+                cooked: cooked_js,
+                raw: raw_js,
             });
             for expression in expressions {
                 self.compile_expr(expression)?;
@@ -1179,8 +1200,8 @@ impl Compiler {
         self.emit(Op::RequireCallable);
         self.emit(Op::NewTemplateObject {
             site,
-            cooked: cooked.to_vec(),
-            raw: raw.to_vec(),
+            cooked: cooked_js,
+            raw: raw_js,
         });
         for expression in expressions {
             self.compile_expr(expression)?;

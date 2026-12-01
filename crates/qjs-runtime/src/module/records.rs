@@ -7,13 +7,23 @@
 //! wrappers are stripped, so the existing global-scope compiler can lower it.
 
 use qjs_ast::{
-    DefaultExport, ExportDecl, ImportAttributes, ImportSpecifier, ModuleDecl, Script, Stmt, VarKind,
+    DefaultExport, ExportDecl, ImportAttributes, ImportSpecifier, ModuleDecl, ModuleExportName,
+    Script, Stmt, VarKind,
 };
+
+use crate::JsString;
 
 /// The synthetic local-binding name holding a module's default export. It is
 /// not a valid identifier, so it never collides with a user binding.
 pub(crate) const DEFAULT_BINDING: &str = qjs_ast::DEFAULT_EXPORT_BINDING;
 pub(super) const NAMESPACE_BINDING: &str = "*namespace*";
+
+fn export_name_to_js(name: &ModuleExportName) -> JsString {
+    match name {
+        ModuleExportName::Identifier(ident) => JsString::from_utf8_str(ident),
+        ModuleExportName::String(literal) => JsString::from_lexer_wtf16(literal),
+    }
+}
 
 /// An `import` entry: a local binding fed from another module.
 #[derive(Clone, Debug)]
@@ -32,7 +42,7 @@ pub(super) struct ImportEntry {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum ImportName {
     /// A named (or default) export, by its export name.
-    Named(String),
+    Named(JsString),
     /// `import * as ns` — the module namespace object.
     Namespace,
 }
@@ -41,7 +51,7 @@ pub(super) enum ImportName {
 #[derive(Clone, Debug)]
 pub(super) struct LocalExportEntry {
     /// The name the binding is exported under.
-    pub(super) export_name: String,
+    pub(super) export_name: JsString,
     /// The local binding name within this module.
     pub(super) local_name: String,
 }
@@ -51,16 +61,16 @@ pub(super) struct LocalExportEntry {
 #[derive(Clone, Debug)]
 pub(super) struct IndirectExportEntry {
     /// The name this module exports the binding under.
-    pub(super) export_name: String,
+    pub(super) export_name: JsString,
     /// The module specifier the binding comes from.
-    pub(super) module_request: String,
+    pub(super) module_request: JsString,
     /// The name within the target module, or [`ImportName::Namespace`] for
     /// `export * as ns from`.
     pub(super) import_name: ImportName,
 }
 
 /// The host module type selected by static import attributes.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub(super) enum ModuleKind {
     SourceText,
     Bytes,
@@ -68,47 +78,48 @@ pub(super) enum ModuleKind {
     Text,
 }
 
+impl ModuleKind {
+    pub(super) fn from_type(module_type: Option<&str>) -> Self {
+        match module_type {
+            Some("bytes") => Self::Bytes,
+            Some("json") => Self::Json,
+            Some("text") => Self::Text,
+            _ => Self::SourceText,
+        }
+    }
+
+    pub(super) fn cache_key(self, resolved_key: &str) -> String {
+        match self {
+            Self::SourceText => resolved_key.to_owned(),
+            Self::Bytes => format!("{resolved_key}\0bytes"),
+            Self::Json => format!("{resolved_key}\0json"),
+            Self::Text => format!("{resolved_key}\0text"),
+        }
+    }
+}
+
 /// A module request plus its selected module kind.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub(super) struct ModuleRequest {
-    pub(super) specifier: String,
+    pub(super) specifier: JsString,
     pub(super) kind: ModuleKind,
 }
 
 impl ModuleRequest {
-    pub(super) fn source_text(specifier: impl Into<String>) -> Self {
+    pub(super) fn source_text(specifier: JsString) -> Self {
         Self {
-            specifier: specifier.into(),
+            specifier,
             kind: ModuleKind::SourceText,
         }
     }
 
     pub(super) fn from_import_attributes(
-        specifier: impl Into<String>,
+        specifier: JsString,
         attributes: &ImportAttributes,
     ) -> Self {
-        Self::from_type(specifier, attributes.module_type.as_deref())
-    }
-
-    pub(super) fn from_type(specifier: impl Into<String>, module_type: Option<&str>) -> Self {
-        let kind = match module_type {
-            Some("bytes") => ModuleKind::Bytes,
-            Some("json") => ModuleKind::Json,
-            Some("text") => ModuleKind::Text,
-            _ => ModuleKind::SourceText,
-        };
         Self {
-            specifier: specifier.into(),
-            kind,
-        }
-    }
-
-    pub(super) fn cache_key(&self) -> String {
-        match self.kind {
-            ModuleKind::SourceText => self.specifier.clone(),
-            ModuleKind::Bytes => format!("{}\0bytes", self.specifier),
-            ModuleKind::Json => format!("{}\0json", self.specifier),
-            ModuleKind::Text => format!("{}\0text", self.specifier),
+            specifier,
+            kind: ModuleKind::from_type(attributes.module_type.as_deref()),
         }
     }
 }
@@ -121,7 +132,7 @@ pub(super) struct ModuleRecord {
     pub(super) local_exports: Vec<LocalExportEntry>,
     pub(super) indirect_exports: Vec<IndirectExportEntry>,
     /// Specifiers of bare `export * from "m"` star re-exports.
-    pub(super) star_exports: Vec<String>,
+    pub(super) star_exports: Vec<JsString>,
     /// The module body with import/export wrappers stripped, ready to compile.
     pub(super) body: Script,
 }
@@ -145,7 +156,7 @@ pub(super) fn build_record(source: &str) -> Result<ModuleRecord, String> {
         match stmt {
             Stmt::ModuleDecl(ModuleDecl::Import(import)) => {
                 let request = ModuleRequest::from_import_attributes(
-                    import.source.clone(),
+                    JsString::from_lexer_wtf16(&import.source),
                     &import.attributes,
                 );
                 record.request(request.clone());
@@ -172,12 +183,12 @@ impl ModuleRecord {
     fn collect_import(&mut self, module_request: ModuleRequest, specifier: ImportSpecifier) {
         let (local_name, import_name) = match specifier {
             ImportSpecifier::Default { local, .. } => {
-                (local, ImportName::Named("default".to_owned()))
+                (local, ImportName::Named(JsString::from("default")))
             }
             ImportSpecifier::Namespace { local, .. } => (local, ImportName::Namespace),
             ImportSpecifier::Named {
                 imported, local, ..
-            } => (local, ImportName::Named(imported.as_str().to_owned())),
+            } => (local, ImportName::Named(export_name_to_js(&imported))),
         };
         self.import_entries.push(ImportEntry {
             module_request,
@@ -192,18 +203,19 @@ impl ModuleRecord {
                 specifiers, source, ..
             } => {
                 if let Some(source) = source {
+                    let source = JsString::from_lexer_wtf16(&source);
                     self.request(ModuleRequest::source_text(source.clone()));
                     for specifier in specifiers {
                         self.indirect_exports.push(IndirectExportEntry {
-                            export_name: specifier.exported.as_str().to_owned(),
+                            export_name: export_name_to_js(&specifier.exported),
                             module_request: source.clone(),
-                            import_name: ImportName::Named(specifier.local.as_str().to_owned()),
+                            import_name: ImportName::Named(export_name_to_js(&specifier.local)),
                         });
                     }
                 } else {
                     for specifier in specifiers {
                         self.local_exports.push(LocalExportEntry {
-                            export_name: specifier.exported.as_str().to_owned(),
+                            export_name: export_name_to_js(&specifier.exported),
                             local_name: specifier.local.as_str().to_owned(),
                         });
                     }
@@ -212,10 +224,11 @@ impl ModuleRecord {
             ExportDecl::All {
                 exported, source, ..
             } => {
+                let source = JsString::from_lexer_wtf16(&source);
                 self.request(ModuleRequest::source_text(source.clone()));
                 match exported {
                     Some(name) => self.indirect_exports.push(IndirectExportEntry {
-                        export_name: name.as_str().to_owned(),
+                        export_name: export_name_to_js(&name),
                         module_request: source,
                         import_name: ImportName::Namespace,
                     }),
@@ -224,7 +237,7 @@ impl ModuleRecord {
             }
             ExportDecl::Default { declaration, span } => {
                 self.local_exports.push(LocalExportEntry {
-                    export_name: "default".to_owned(),
+                    export_name: JsString::from("default"),
                     local_name: default_export_local_name(&declaration),
                 });
                 self.body
@@ -234,7 +247,7 @@ impl ModuleRecord {
             ExportDecl::Declaration { declaration, .. } => {
                 for name in declared_names(&declaration) {
                     self.local_exports.push(LocalExportEntry {
-                        export_name: name.clone(),
+                        export_name: JsString::from_utf8_str(&name),
                         local_name: name,
                     });
                 }

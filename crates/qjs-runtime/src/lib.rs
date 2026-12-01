@@ -64,7 +64,7 @@ pub use stack_policy::RuntimeOptions;
 
 use builtins::initialize_builtins;
 pub(crate) use conversion::{
-    PreferredType, error_value, is_truthy, ordinary_to_primitive, string_to_number,
+    PreferredType, error_value, is_truthy, js_string_to_number, ordinary_to_primitive,
     to_int32_number, to_int32_with_env, to_js_string_value_with_env, to_js_string_with_env,
     to_length_with_env, to_number_with_env, to_primitive_with_env, to_primitive_with_hint,
     to_uint16_with_env, to_uint32_number, to_uint32_with_env,
@@ -74,15 +74,16 @@ pub(crate) use function::{
     call_field_initializer, call_function, construct_function, ensure_constructor,
 };
 pub(crate) use property::{
-    PropertyKey, array_as_prototype_slot, array_has_own_property, array_own_property_descriptor,
-    array_own_property_keys, array_own_property_names, array_prototype,
-    constructor_named_prototype, constructor_prototype, constructor_prototype_slot,
-    function_constructor_as_prototype_slot, function_delete_own_property,
-    function_delete_own_symbol_property, function_intrinsic_prototype_slot,
-    function_own_property_descriptor, function_own_property_keys, function_own_property_names,
-    function_own_property_symbols, function_own_symbol_property_descriptor, function_prototype,
-    function_prototype_chain_descriptor, has_property, has_property_key,
-    inherited_primitive_prototype_descriptor, native_construct_prototype_slot, object_prototype,
+    PropertyKey, array_as_prototype_slot, array_has_own_js_property,
+    array_own_js_property_descriptor, array_own_property_descriptor, array_own_property_keys,
+    array_own_property_names, array_prototype, constructor_named_prototype, constructor_prototype,
+    constructor_prototype_slot, function_constructor_as_prototype_slot,
+    function_delete_own_js_property, function_delete_own_symbol_property,
+    function_intrinsic_prototype_slot, function_own_js_property_descriptor,
+    function_own_property_keys, function_own_property_names, function_own_property_symbols,
+    function_own_symbol_property_descriptor, function_prototype,
+    function_prototype_chain_js_descriptor, has_property, has_property_key,
+    inherited_primitive_prototype_js_descriptor, native_construct_prototype_slot, object_prototype,
     property_value, property_value_key, property_value_key_with_receiver, string_prototype,
     to_property_key_value, value_prototype_slot,
 };
@@ -91,7 +92,7 @@ use value::{
     ArrayRef, MapRef, ModuleNamespaceBindings, ObjectRef, Property, Prototype, SetRef,
     array_index_property_key,
 };
-pub use value::{JsString, Value, ValueKind};
+pub use value::{JsString, StringUnits, Value, ValueKind};
 
 #[cfg(feature = "perf-counters")]
 pub use diagnostics::reset_counters;
@@ -228,7 +229,7 @@ impl EvalError {
     /// surrogates become U+FFFD, the same boundary rule as String values.
     #[must_use]
     pub fn host_message(&self) -> String {
-        string::string_to_utf8_lossy(&self.message)
+        self.message.clone()
     }
 }
 
@@ -239,7 +240,7 @@ fn extract_runtime_error_name(error: &RuntimeError) -> Option<String> {
         && let Value::String(name) = prop.value
         && !name.is_empty()
     {
-        return Some(string::string_to_utf8_lossy(&name));
+        return Some(name.to_utf8_lossy());
     }
     let trimmed = error
         .message

@@ -766,12 +766,12 @@ pub(crate) fn typed_array_buffer_detached(object: &ObjectRef) -> bool {
 /// buffers can grow or shrink after the view was created; ordinary non-index
 /// string properties keep the object's stored insertion order after those
 /// indices.
-pub(crate) fn typed_array_own_property_names(object: &ObjectRef) -> Vec<String> {
+pub(crate) fn typed_array_own_property_names(object: &ObjectRef) -> Vec<crate::JsString> {
     typed_array_own_property_strings(object, false)
 }
 
 /// Enumerable string-keyed portion used by `Object.keys`/entries/values.
-pub(crate) fn typed_array_own_property_keys(object: &ObjectRef) -> Vec<String> {
+pub(crate) fn typed_array_own_property_keys(object: &ObjectRef) -> Vec<crate::JsString> {
     typed_array_own_property_strings(object, true)
 }
 
@@ -790,9 +790,22 @@ pub(crate) fn typed_array_own_property_descriptor(
     }
 }
 
-fn typed_array_own_property_strings(object: &ObjectRef, enumerable_only: bool) -> Vec<String> {
-    let mut keys: Vec<String> = (0..typed_array_length(object))
-        .map(|index| index.to_string())
+pub(crate) fn typed_array_own_js_property_descriptor(
+    object: &ObjectRef,
+    key: &crate::JsString,
+) -> Option<Property> {
+    if let Some(ascii) = key.as_ascii() {
+        return typed_array_own_property_descriptor(object, ascii);
+    }
+    object.own_property_js(key)
+}
+
+fn typed_array_own_property_strings(
+    object: &ObjectRef,
+    enumerable_only: bool,
+) -> Vec<crate::JsString> {
+    let mut keys: Vec<crate::JsString> = (0..typed_array_length(object))
+        .map(|index| crate::JsString::from(index.to_string()))
         .collect();
     let stored = if enumerable_only {
         object.own_property_keys()
@@ -802,7 +815,7 @@ fn typed_array_own_property_strings(object: &ObjectRef, enumerable_only: bool) -
     keys.extend(
         stored
             .into_iter()
-            .filter(|key| array_index_property_key(key).is_none()),
+            .filter(|key| key.as_ascii().and_then(array_index_property_key).is_none()),
     );
     keys
 }

@@ -3,7 +3,7 @@ use std::collections::HashMap;
 
 use crate::JsString;
 use crate::reflect::ordinary_set;
-use crate::string::string_code_units;
+use crate::value::JsStringBuilder;
 use crate::{
     ArrayRef, Function, NativeFunction, ObjectRef, Property, PropertyKey, RuntimeError, Value,
     ensure_constructor, error, function_prototype, is_truthy, property_value, property_value_key,
@@ -281,12 +281,12 @@ pub(crate) fn native_regexp(
     };
 
     let source = if matches!(raw_p, Value::Undefined) {
-        String::new()
+        JsString::default()
     } else {
         to_js_string_with_env(raw_p, env)?
     };
     let flags = if matches!(raw_f, Value::Undefined) {
-        String::new()
+        JsString::default()
     } else {
         to_js_string_with_env(raw_f, env)?
     };
@@ -300,11 +300,6 @@ thread_local! {
     static LAST_INDEX_KEY: std::rc::Rc<str> = "lastIndex".into();
 }
 
-/// `new RegExp(pattern, flags)` with `new.target` the constructor itself and
-/// string (or absent) arguments -- every regular-expression literal takes
-/// this shape. Neither argument can be a RegExp or run user code, and
-/// `RegExp.prototype` is non-writable and non-configurable, so the object is
-/// built directly from the argument strings. `None` for any other shape.
 pub(crate) fn construct_regexp_from_strings(
     function: &Function,
     argument_values: &[Value],
@@ -343,8 +338,8 @@ pub(crate) fn construct_regexp_from_strings(
 }
 
 pub(crate) fn regexp_literal_value(
-    source: &str,
-    flags: &str,
+    source: &JsString,
+    flags: &JsString,
     env: &crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     validate_regexp_init_cached(source, flags, env)?;
@@ -385,8 +380,7 @@ pub(crate) fn native_regexp_prototype_compile(
                     message: "TypeError: flags must be undefined".to_owned(),
                 });
             }
-            let (source, flags) = pattern_object.regexp_slots().unwrap_or_default();
-            (source.to_string(), flags.to_string())
+            pattern_object.regexp_slots().unwrap_or_default()
         }
         _ => {
             let source = regexp_source(pattern, false, env)?;
@@ -425,21 +419,13 @@ pub(crate) fn native_regexp_prototype_exec(
         thrown: None,
         message: "RegExp.prototype.exec requires a RegExp receiver".to_owned(),
     })?;
-    // Keep the argument's own string value where it already is one: the
-    // matcher memoizes its character view, so a `/g` scan reuses it instead of
-    // rebuilding it per match.
     let input = crate::to_js_string_value_with_env(
         argument_values.first().cloned().unwrap_or(Value::Undefined),
         env,
     )?;
     let stateful = global || sticky;
     let last_index = regexp_last_index(&this_value, env)?;
-    let start_code_unit = if stateful { last_index } else { 0 };
-    let start = if unicode {
-        char_index_from_code_unit_index(&input, start_code_unit)
-    } else {
-        start_code_unit
-    };
+    let start = if stateful { last_index } else { 0 };
 
     let program = env.realm().regexp_programs().borrow_mut().program(
         &source,
@@ -448,11 +434,10 @@ pub(crate) fn native_regexp_prototype_exec(
         dot_all,
         multiline,
     );
-    let prepared_input = program.prepare_input(&input);
     let match_result = if sticky {
-        program.match_at(&input, &prepared_input, start)
+        program.match_at(&input, start)
     } else {
-        program.match_range(&input, &prepared_input, start)
+        program.match_range(&input, start)
     };
 
     let Some(match_result) = match_result else {
@@ -462,19 +447,13 @@ pub(crate) fn native_regexp_prototype_exec(
         return Ok(Value::Null);
     };
     if stateful {
-        let last_index = if unicode {
-            code_unit_index_for_char_index(&input, match_result.end)
-        } else {
-            match_result.end
-        };
-        regexp_set_last_index_object(&object, last_index, env)?;
+        regexp_set_last_index_object(&object, match_result.end, env)?;
     }
     let group_names = matcher::regexp_group_names(&source);
     Ok(regexp_match_array(
         env.realm(),
         &input,
         match_result,
-        unicode,
         &group_names,
         has_indices,
         env.realm().atoms(),
@@ -496,8 +475,13 @@ pub(crate) fn native_regexp_prototype_to_string(this_value: Value) -> Result<Val
                 canonical_regexp_flags(&flags),
             )
         })
-        .unwrap_or_default();
-    Ok(Value::String(format!("/{source}/{flags}").into()))
+        .unwrap_or_else(|| (JsString::default(), JsString::default()));
+    let mut out = JsStringBuilder::with_capacity(source.len_units() + flags.len_units() + 2);
+    out.push_ascii_byte(b'/');
+    out.push_js_string(&source);
+    out.push_ascii_byte(b'/');
+    out.push_js_string(&flags);
+    Ok(Value::String(out.finish()))
 }
 
 pub(crate) fn native_regexp_prototype_test(
@@ -524,21 +508,13 @@ pub(crate) fn native_regexp_prototype_test(
         thrown: None,
         message: "RegExp.prototype.exec requires a RegExp receiver".to_owned(),
     })?;
-    // Keep the argument's own string value where it already is one: the
-    // matcher memoizes its character view, so a `/g` scan reuses it instead of
-    // rebuilding it per match.
     let input = crate::to_js_string_value_with_env(
         argument_values.first().cloned().unwrap_or(Value::Undefined),
         env,
     )?;
     let stateful = global || sticky;
     let last_index = regexp_last_index(&this_value, env)?;
-    let start_code_unit = if stateful { last_index } else { 0 };
-    let start = if unicode {
-        char_index_from_code_unit_index(&input, start_code_unit)
-    } else {
-        start_code_unit
-    };
+    let start = if stateful { last_index } else { 0 };
 
     let program = env.realm().regexp_programs().borrow_mut().program(
         &source,
@@ -547,11 +523,10 @@ pub(crate) fn native_regexp_prototype_test(
         dot_all,
         multiline,
     );
-    let prepared_input = program.prepare_input(&input);
     let match_result = if sticky {
-        program.match_at(&input, &prepared_input, start)
+        program.match_at(&input, start)
     } else {
-        program.match_range(&input, &prepared_input, start)
+        program.match_range(&input, start)
     };
 
     let Some(match_result) = match_result else {
@@ -561,12 +536,7 @@ pub(crate) fn native_regexp_prototype_test(
         return Ok(Value::Boolean(false));
     };
     if stateful {
-        let last_index = if unicode {
-            code_unit_index_for_char_index(&input, match_result.end)
-        } else {
-            match_result.end
-        };
-        regexp_set_last_index_object(&object, last_index, env)?;
+        regexp_set_last_index_object(&object, match_result.end, env)?;
     }
     Ok(Value::Boolean(true))
 }
@@ -583,7 +553,7 @@ pub(crate) fn native_regexp_prototype_source(
     env: &crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let source = regexp_accessor_data(function, &this_value, env, RegExpSlotField::Source, "(?:)")?;
-    Ok(Value::String(escape_regexp_source(&source).into()))
+    Ok(Value::String(escape_regexp_source(&source)))
 }
 
 pub(crate) fn native_regexp_prototype_flags(
@@ -594,22 +564,22 @@ pub(crate) fn native_regexp_prototype_flags(
     if !is_regexp_accessor_object_receiver(&this_value) {
         return Err(regexp_receiver_error(function));
     }
-    let mut flags = String::new();
+    let mut flags = Vec::with_capacity(8);
     for (name, flag) in [
-        ("hasIndices", 'd'),
-        ("global", 'g'),
-        ("ignoreCase", 'i'),
-        ("multiline", 'm'),
-        ("dotAll", 's'),
-        ("unicode", 'u'),
-        ("unicodeSets", 'v'),
-        ("sticky", 'y'),
+        ("hasIndices", b'd'),
+        ("global", b'g'),
+        ("ignoreCase", b'i'),
+        ("multiline", b'm'),
+        ("dotAll", b's'),
+        ("unicode", b'u'),
+        ("unicodeSets", b'v'),
+        ("sticky", b'y'),
     ] {
         if is_truthy(&property_value(this_value.clone(), name, env)?) {
             flags.push(flag);
         }
     }
-    Ok(Value::String(flags.into()))
+    Ok(Value::String(JsString::from_latin1(flags)))
 }
 
 pub(crate) fn native_regexp_prototype_flag(
@@ -622,7 +592,9 @@ pub(crate) fn native_regexp_prototype_flag(
     if flags.is_empty() && is_regexp_prototype_value_for_accessor(function, &this_value, env) {
         return Ok(Value::Undefined);
     }
-    Ok(Value::Boolean(flags.contains(flag)))
+    Ok(Value::Boolean(
+        flag.is_ascii() && flags.contains_ascii(flag as u8),
+    ))
 }
 
 pub(crate) fn default_regexp_source_accessor_value(
@@ -643,7 +615,7 @@ pub(crate) fn default_regexp_source_accessor_value(
         Some(Value::Function(getter))
             if getter.native_kind() == Some(NativeFunction::RegExpPrototypeSource) =>
         {
-            Some(Value::String(escape_regexp_source(&source).into()))
+            Some(Value::String(escape_regexp_source(&source)))
         }
         _ => None,
     }
@@ -655,7 +627,7 @@ fn regexp_accessor_data(
     env: &crate::context::Context<'_>,
     field: RegExpSlotField,
     prototype_value: &str,
-) -> Result<String, RuntimeError> {
+) -> Result<JsString, RuntimeError> {
     if !is_regexp_accessor_object_receiver(this_value) {
         return Err(regexp_receiver_error(function));
     };
@@ -664,12 +636,12 @@ fn regexp_accessor_data(
     };
     if let Some((source, flags)) = object.regexp_slots() {
         return Ok(match field {
-            RegExpSlotField::Source => source.to_string(),
-            RegExpSlotField::Flags => flags.to_string(),
+            RegExpSlotField::Source => source,
+            RegExpSlotField::Flags => flags,
         });
     }
     if is_regexp_prototype_value_for_accessor(function, this_value, env) {
-        return Ok(prototype_value.to_owned());
+        return Ok(JsString::from(prototype_value));
     }
     Err(regexp_receiver_error(function))
 }
@@ -720,7 +692,7 @@ fn regexp_receiver_error_value(function: &Function, message: &str) -> Option<Val
     )
 }
 
-fn define_regexp_data(object: &ObjectRef, source: &str, flags: &str) {
+fn define_regexp_data(object: &ObjectRef, source: &JsString, flags: &JsString) {
     define_regexp_data_without_last_index(object, source, flags);
     object.define_property(
         "lastIndex".to_owned(),
@@ -728,23 +700,23 @@ fn define_regexp_data(object: &ObjectRef, source: &str, flags: &str) {
     );
 }
 
-fn define_regexp_data_without_last_index(object: &ObjectRef, source: &str, flags: &str) {
-    object.set_regexp_slots(source.to_owned().into(), flags.to_owned().into());
+fn define_regexp_data_without_last_index(object: &ObjectRef, source: &JsString, flags: &JsString) {
+    object.set_regexp_slots(source.clone(), flags.clone());
 }
 
 fn regexp_source(
     pattern: Value,
     pattern_is_regexp: bool,
     env: &mut crate::context::Context<'_>,
-) -> Result<String, RuntimeError> {
+) -> Result<JsString, RuntimeError> {
     if pattern_is_regexp {
         return to_js_string_with_env(property_value(pattern, "source", env)?, env);
     }
     match pattern {
-        Value::Undefined => Ok("(?:)".to_owned()),
+        Value::Undefined => Ok(JsString::from("(?:)")),
         Value::Object(object) => {
             if let Some((source, _)) = object.regexp_slots() {
-                Ok(source.to_string())
+                Ok(source)
             } else {
                 to_js_string_with_env(Value::Object(object), env)
             }
@@ -758,29 +730,28 @@ fn regexp_flags(
     pattern_is_regexp: bool,
     flags_value: Value,
     env: &mut crate::context::Context<'_>,
-) -> Result<String, RuntimeError> {
+) -> Result<JsString, RuntimeError> {
     match flags_value {
         Value::Undefined if pattern_is_regexp => {
             to_js_string_with_env(property_value(pattern, "flags", env)?, env)
         }
-        Value::Undefined => Ok(String::new()),
+        Value::Undefined => Ok(JsString::default()),
         value => to_js_string_with_env(value, env),
     }
 }
 
-pub(crate) fn regexp_source_flags(value: &Value) -> Option<(String, String)> {
+pub(crate) fn regexp_source_flags(value: &Value) -> Option<(JsString, JsString)> {
     let Value::Object(object) = value else {
         return None;
     };
-    let (source, flags) = object.regexp_slots()?;
-    Some((source.to_string(), flags.to_string()))
+    object.regexp_slots()
 }
 
 pub(crate) fn regexp_is_global(value: &Value) -> bool {
     let Value::Object(object) = value else {
         return false;
     };
-    regexp_flags_contains(object, 'g')
+    regexp_flags_contains(object, b'g')
 }
 
 pub(crate) fn regexp_is_regexp(value: &Value) -> bool {
@@ -821,6 +792,7 @@ pub(crate) fn native_regexp_global_match(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     regexp_set_last_index(&regexp, 0);
+    let unicode = matches!(&regexp, Value::Object(obj) if regexp_flags_contains(obj, b'u') || regexp_flags_contains(obj, b'v'));
     let mut matches = Vec::new();
     loop {
         let result =
@@ -834,7 +806,8 @@ pub(crate) fn native_regexp_global_match(
         let empty = matched.is_empty();
         matches.push(Value::String(matched));
         if empty {
-            let next = regexp_last_index_value(&regexp, env)?.saturating_add(1);
+            let last = regexp_last_index_value(&regexp, env)?;
+            let next = crate::string::advance_js_string_index(input, last, unicode);
             regexp_set_last_index(&regexp, next);
         }
     }
@@ -846,8 +819,6 @@ pub(crate) fn native_regexp_global_match(
     }
 }
 
-/// A RegExp object's source and flags as the strings it holds, and the
-/// flags decoded once, for `exec` and `test`.
 struct RegexpData {
     source: JsString,
     global: bool,
@@ -861,28 +832,25 @@ struct RegexpData {
 
 fn regexp_data(object: &ObjectRef) -> Option<RegexpData> {
     let (source, flags) = object.regexp_slots()?;
-    let has = |flag: char| flags.contains(flag);
+    let has = |flag: u8| flags.contains_ascii(flag);
     Some(RegexpData {
-        global: has('g'),
-        sticky: has('y'),
-        ignore_case: has('i'),
-        unicode: has('u') || has('v'),
-        dot_all: has('s'),
-        multiline: has('m'),
-        has_indices: has('d'),
+        global: has(b'g'),
+        sticky: has(b'y'),
+        ignore_case: has(b'i'),
+        unicode: has(b'u') || has(b'v'),
+        dot_all: has(b's'),
+        multiline: has(b'm'),
+        has_indices: has(b'd'),
         source,
     })
 }
 
-fn regexp_flags_contains(object: &ObjectRef, flag: char) -> bool {
+fn regexp_flags_contains(object: &ObjectRef, flag: u8) -> bool {
     object
         .regexp_slots()
-        .is_some_and(|(_, flags)| flags.contains(flag))
+        .is_some_and(|(_, flags)| flags.contains_ascii(flag))
 }
 
-/// SpeciesConstructor(O, %RegExp%): resolves the constructor used by
-/// `@@split`/`@@matchAll` to clone `value` for iteration, honoring a
-/// `constructor[@@species]` override and falling back to the realm `%RegExp%`.
 pub(super) fn regexp_species_constructor(
     value: Value,
     env: &mut crate::context::Context<'_>,
@@ -895,8 +863,6 @@ pub(super) fn regexp_species_constructor(
     if matches!(constructor, Value::Undefined) {
         return Ok(default_constructor);
     }
-    // A Symbol primitive is an Object value in this engine but is not an Object
-    // per the spec, so it must be rejected like other non-objects.
     let is_object = match &constructor {
         Value::Object(object) => !symbol::is_symbol_primitive(object),
         Value::Array(_) | Value::Function(_) | Value::Map(_) | Value::Set(_) => true,
@@ -938,8 +904,6 @@ fn regexp_set_last_index_object(
     index: usize,
     env: &mut crate::context::Context<'_>,
 ) -> Result<(), RuntimeError> {
-    // A RegExp's own writable data property -- the case for every instance --
-    // is written in place; anything else takes the full [[Set]].
     if matches!(
         object.write_existing_own_data_property("lastIndex", &Value::Number(index as f64)),
         crate::value::OwnDataPropertyWrite::Written
@@ -947,7 +911,7 @@ fn regexp_set_last_index_object(
         return Ok(());
     }
     let receiver = Value::Object(object.clone());
-    let key = PropertyKey::String("lastIndex".to_owned());
+    let key = PropertyKey::String(JsString::from("lastIndex"));
     if !ordinary_set(
         receiver.clone(),
         &key,
@@ -967,42 +931,34 @@ fn regexp_match_array(
     realm: &crate::function::Realm,
     input: &JsString,
     match_result: matcher::RegexpMatch,
-    unicode: bool,
-    group_names: &[Option<String>],
+    group_names: &[Option<JsString>],
     has_indices: bool,
     domain: &crate::property::atom::AtomDomain,
 ) -> Value {
-    let captures = match_result.captures.clone();
+    let captures = match_result.captures;
     let mut values = Vec::with_capacity(1 + captures.len());
     values.push(Value::String(
-        input_slice(input, match_result.start, match_result.end, unicode).into(),
+        input.slice_units(match_result.start, match_result.end),
     ));
     values.extend(captures.iter().map(|capture| {
         capture
-            .map(|(start, end)| Value::String(input_slice(input, start, end, unicode).into()))
+            .map(|(start, end)| Value::String(input.slice_units(start, end)))
             .unwrap_or(Value::Undefined)
     }));
     let result = ArrayRef::new(realm, values);
-    let index = if unicode {
-        code_unit_index_for_char_index(input, match_result.start)
-    } else {
-        match_result.start
-    };
-    result.set_property("index".to_owned(), Value::Number(index as f64));
+    result.set_property("index".to_owned(), Value::Number(match_result.start as f64));
     result.set_property("input".to_owned(), Value::String(input.clone()));
     result.set_property(
         "groups".to_owned(),
-        regexp_groups_object(input, &captures, unicode, group_names, domain),
+        regexp_groups_object(input, &captures, group_names, domain),
     );
     if has_indices {
         result.set_property(
             "indices".to_owned(),
             regexp_indices_array(
                 realm,
-                input,
                 (match_result.start, match_result.end),
                 &captures,
-                unicode,
                 group_names,
                 domain,
             ),
@@ -1011,24 +967,19 @@ fn regexp_match_array(
     Value::Array(result)
 }
 
-/// Build the `indices` array for the `d` flag: a parallel array of
-/// `[startCodeUnit, endCodeUnit]` pairs (or `undefined` for unmatched groups),
-/// with a `groups` property mirroring the named captures.
 fn regexp_indices_array(
     realm: &crate::function::Realm,
-    input: &str,
     whole: (usize, usize),
     captures: &[Option<(usize, usize)>],
-    unicode: bool,
-    group_names: &[Option<String>],
+    group_names: &[Option<JsString>],
     domain: &crate::property::atom::AtomDomain,
 ) -> Value {
     let mut entries = Vec::with_capacity(1 + captures.len());
-    entries.push(index_pair_value(realm, input, Some(whole), unicode, domain));
+    entries.push(index_pair_value(realm, Some(whole)));
     entries.extend(
         captures
             .iter()
-            .map(|capture| index_pair_value(realm, input, *capture, unicode, domain)),
+            .map(|capture| index_pair_value(realm, *capture)),
     );
     let indices = ArrayRef::new(realm, entries);
 
@@ -1038,14 +989,8 @@ fn regexp_indices_array(
         let object = ObjectRef::with_prototype(HashMap::new(), None, domain);
         for (capture_index, name) in group_names.iter().enumerate() {
             let Some(name) = name else { continue };
-            let value = index_pair_value(
-                realm,
-                input,
-                captures.get(capture_index).copied().flatten(),
-                unicode,
-                domain,
-            );
-            object.set(name.clone(), value);
+            let value = index_pair_value(realm, captures.get(capture_index).copied().flatten());
+            object.define_js_property(name, Property::enumerable(value));
         }
         Value::Object(object)
     };
@@ -1053,67 +998,20 @@ fn regexp_indices_array(
     Value::Array(indices)
 }
 
-/// Convert a char-index range into a `[start, end]` array of code-unit
-/// positions, or `undefined` when the range is absent.
-fn index_pair_value(
-    realm: &crate::function::Realm,
-    input: &str,
-    range: Option<(usize, usize)>,
-    unicode: bool,
-    _domain: &crate::property::atom::AtomDomain,
-) -> Value {
+fn index_pair_value(realm: &crate::function::Realm, range: Option<(usize, usize)>) -> Value {
     let Some((start, end)) = range else {
         return Value::Undefined;
     };
-    let to_units = |char_index: usize| -> f64 {
-        if unicode {
-            code_unit_index_for_char_index(input, char_index) as f64
-        } else {
-            char_index as f64
-        }
-    };
     Value::Array(ArrayRef::new(
         realm,
-        vec![Value::Number(to_units(start)), Value::Number(to_units(end))],
+        vec![Value::Number(start as f64), Value::Number(end as f64)],
     ))
 }
 
-/// Build the `groups` property for a match result: `undefined` when the pattern
-/// has no named groups, otherwise a null-prototype object mapping each name to
-/// its captured substring (or `undefined` when the group did not participate).
-fn regexp_groups_object(
+pub(super) fn regexp_groups_object(
     input: &JsString,
     captures: &[Option<(usize, usize)>],
-    unicode: bool,
-    group_names: &[Option<String>],
-    domain: &crate::property::atom::AtomDomain,
-) -> Value {
-    regexp_groups_object_with(
-        captures,
-        group_names,
-        |start, end| input_slice(input, start, end, unicode),
-        domain,
-    )
-}
-
-fn regexp_groups_object_prepared(
-    input: &matcher::PreparedInput,
-    captures: &[Option<(usize, usize)>],
-    group_names: &[Option<String>],
-    domain: &crate::property::atom::AtomDomain,
-) -> Value {
-    regexp_groups_object_with(
-        captures,
-        group_names,
-        |start, end| input.slice(start, end),
-        domain,
-    )
-}
-
-fn regexp_groups_object_with(
-    captures: &[Option<(usize, usize)>],
-    group_names: &[Option<String>],
-    mut input_slice: impl FnMut(usize, usize) -> String,
+    group_names: &[Option<JsString>],
     domain: &crate::property::atom::AtomDomain,
 ) -> Value {
     if group_names.is_empty() {
@@ -1126,94 +1024,16 @@ fn regexp_groups_object_with(
             .get(capture_index)
             .copied()
             .flatten()
-            .map(|(start, end)| Value::String(input_slice(start, end).into()))
+            .map(|(start, end)| Value::String(input.slice_units(start, end)))
             .unwrap_or(Value::Undefined);
-        groups.set(name.clone(), value);
+        groups.define_js_property(name, Property::enumerable(value));
     }
     Value::Object(groups)
 }
 
-/// Materializes the matcher-indexed range `start..end` of `input`.
-///
-/// The matcher indexes scalar values in Unicode mode and code units otherwise,
-/// which is exactly the memoized view the match ran against — so slicing that
-/// view avoids rebuilding the whole index for each captured substring.
-/// The memoized one-element-per-code-unit view of a string, for algorithms
-/// specified in terms of UTF-16 indices.
-pub(super) fn matcher_code_unit_view(input: &JsString) -> std::rc::Rc<[char]> {
-    input.matcher_view_with(false, |text| {
-        string_code_units(text)
-            .into_iter()
-            .map(crate::string::char_from_code_unit)
-            .collect()
-    })
-}
-
-pub(super) fn input_slice(input: &JsString, start: usize, end: usize, unicode: bool) -> String {
-    let view = input.matcher_view_with(unicode, |text| {
-        if unicode {
-            text.chars().collect()
-        } else {
-            string_code_units(text)
-                .into_iter()
-                .map(crate::string::char_from_code_unit)
-                .collect()
-        }
-    });
-    let Some(range) = view.get(start..end) else {
-        return String::new();
-    };
-    if unicode {
-        return range.iter().collect();
-    }
-    // The view holds one element per code unit, so a surrogate pair inside the
-    // range is recombined into the scalar value it encodes; collecting the
-    // elements directly would leave the pair as two sentinel scalars, which
-    // reads back correctly but prints as private-use characters.
-    let units: Vec<u16> = range
-        .iter()
-        .map(|character| {
-            crate::string::surrogate_escape_code_unit(*character).unwrap_or(*character as u16)
-        })
-        .collect();
-    crate::string::string_from_code_units_canonical(&units)
-}
-
-fn code_unit_index_for_char_index(input: &str, char_index: usize) -> usize {
-    input.chars().take(char_index).map(char_code_unit_len).sum()
-}
-
-fn char_index_from_code_unit_index(input: &str, code_unit_index: usize) -> usize {
-    let mut units = 0usize;
-    let mut chars = 0usize;
-    for (char_index, character) in input.chars().enumerate() {
-        chars = char_index + 1;
-        if units >= code_unit_index {
-            return char_index;
-        }
-        units += char_code_unit_len(character);
-    }
-    if code_unit_index <= units {
-        chars
-    } else {
-        chars + 1
-    }
-}
-
-fn char_code_unit_len(character: char) -> usize {
-    if crate::string::surrogate_escape_code_unit(character).is_some() {
-        1
-    } else {
-        character.len_utf16()
-    }
-}
-
-/// Pattern validation for `new RegExp(source, flags)`, remembered per realm:
-/// a literal in a loop constructs a fresh object from the same text on every
-/// evaluation, and the result depends on nothing else.
 fn validate_regexp_init_cached(
-    source: &str,
-    flags: &str,
+    source: &JsString,
+    flags: &JsString,
     env: &crate::context::Context<'_>,
 ) -> Result<(), RuntimeError> {
     if env

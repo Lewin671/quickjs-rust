@@ -93,6 +93,9 @@ pub(crate) fn native_assert_native_function(
     else {
         return Ok(Value::Boolean(false));
     };
+    let Ok(source) = source.to_utf8_strict() else {
+        return Ok(Value::Boolean(false));
+    };
     Ok(Value::Boolean(is_native_function_source(&source)))
 }
 

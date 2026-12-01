@@ -135,13 +135,13 @@ fn boxed_number(value: f64, env: &crate::context::Context<'_>) -> Value {
     Value::Object(object)
 }
 
-fn boxed_string(value: &str, env: &crate::context::Context<'_>) -> Value {
+fn boxed_string(value: &crate::JsString, env: &crate::context::Context<'_>) -> Value {
     let object = ObjectRef::with_prototype(
         HashMap::new(),
         constructor_prototype("String", env),
         env.realm().atoms(),
     );
-    string::define_string_data(&object, &crate::JsString::from(value), env);
+    string::define_string_data(&object, value, env);
     Value::Object(object)
 }
 
@@ -221,7 +221,7 @@ fn assign_property(
         return Ok(());
     }
     let key = match key {
-        PropertyKey::String(key) => key,
+        PropertyKey::String(key) => key.to_utf8_lossy(),
         PropertyKey::Symbol(_) => "[symbol]".to_owned(),
     };
     Err(RuntimeError {

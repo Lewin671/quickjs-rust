@@ -59,7 +59,7 @@ impl ObjectRef {
             return decline();
         }
         if self.0.flag(super::flags::STRING_INDICES)
-            && self.virtual_index_property(key.as_str()).is_some()
+            && self.virtual_index_property_js(key.js_string()).is_some()
         {
             return OrdinaryDataWrite {
                 result: OwnDataPropertyWrite::ReadOnly,
@@ -71,10 +71,7 @@ impl ObjectRef {
         let key = if key.belongs_to(store.domain()) {
             key
         } else {
-            normalized = store
-                .domain()
-                .find(key.as_str())
-                .unwrap_or_else(|| store.domain().intern(key.as_str()));
+            normalized = store.domain().intern_js_string(key.js_string());
             &normalized
         };
         let append_slot = store.len();
@@ -105,7 +102,7 @@ impl ObjectRef {
                         {
                             return decline();
                         }
-                        if let Some(p) = parent.own_property(key.as_str()) {
+                        if let Some(p) = parent.own_property_js(key.js_string()) {
                             if p.is_accessor() || !p.writable {
                                 return decline();
                             }

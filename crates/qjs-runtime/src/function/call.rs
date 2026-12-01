@@ -671,7 +671,7 @@ pub(crate) fn initialize_instance_fields(
                 for element in &elements[next..next + installed] {
                     let (key, _, _) =
                         constant_public_field(element).expect("installed constant field");
-                    env.sync_realm_global_object_property(object, key);
+                    env.sync_realm_global_object_js_property(object, key);
                 }
                 next += installed;
                 continue;
@@ -690,7 +690,7 @@ pub(crate) fn initialize_instance_fields(
                     && is_ordinary_public_field_receiver(object)
                     && object.install_shared_class_field(key, &value, &field.definition_plan)
                 {
-                    env.sync_realm_global_object_property(object, key);
+                    env.sync_realm_global_object_js_property(object, key);
                 } else {
                     crate::bytecode::install_field_value(
                         this_value,
@@ -713,7 +713,7 @@ pub(crate) fn initialize_instance_fields(
 /// Returns only a resolved public string key and a proven primitive constant.
 /// The existing bytecode proof excludes code execution and per-instance identity.
 type ConstantPublicField<'a> = (
-    &'a Rc<str>,
+    &'a crate::JsString,
     &'a Value,
     &'a std::cell::RefCell<crate::value::layout::FieldPlans>,
 );
@@ -1209,7 +1209,7 @@ mod tests {
         for next in 0..elements.len() {
             assert_eq!(segments.install(&elements, next, &receiver), 0);
             let (key, value, _) = constant_public_field(&elements[next]).unwrap();
-            receiver.set_shared_key(key.clone(), value.clone());
+            receiver.define_js_property(key, Property::enumerable(value.clone()));
         }
         assert_eq!(segments.inspected, count);
         assert_eq!(receiver.get("p511"), Some(Value::Number(511.0)));

@@ -118,7 +118,7 @@ fn direct_readonly_received_upvalue_mask_requires_read_only_slots() {
         }],
         vec![Op::AppendStringLiteralLocal {
             slot: 0,
-            value: "x".to_owned(),
+            value: crate::JsString::from("x"),
             discard: true,
         }],
     );
@@ -165,7 +165,8 @@ fn a_sloppy_global_fallback_keeps_only_the_frame_independent_read_only_mask() {
 #[test]
 fn named_property_cache_reuses_literal_shape_across_objects() {
     let domain = crate::property::atom::AtomDomain::new();
-    let shape = ObjectLiteralShape::new(vec![Rc::from("a"), Rc::from("b")]);
+    let shape =
+        ObjectLiteralShape::new(vec![crate::JsString::from("a"), crate::JsString::from("b")]);
     let first = ObjectRef::with_literal_pair(
         shape.clone(),
         [Value::Number(1.0), Value::Number(2.0)],

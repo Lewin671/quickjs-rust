@@ -3,21 +3,18 @@
 //! harness helpers.
 
 use qjs_parser::{EvalParseContext, parse_direct_eval_wtf16_script, parse_eval_script};
+use std::fmt::Write as _;
 use std::{collections::HashSet, rc::Rc};
 
+use crate::value::{JsStringBuilder, StringUnits};
 use crate::{
-    ArrayRef, Function, GLOBAL_THIS_BINDING, NativeFunction, ObjectRef, Property, RuntimeError,
-    Value,
+    ArrayRef, Function, GLOBAL_THIS_BINDING, JsString, NativeFunction, ObjectRef, Property,
+    RuntimeError, Value,
     bytecode::{
         compile_direct_eval_script, direct_eval_bytecode_is_cacheable, eval_bytecode_with_env,
-        set_object_property,
     },
-    function_delete_own_property, function_own_property_descriptor,
+    function_delete_own_js_property, function_own_js_property_descriptor,
     object::define_property_on_value_key,
-    string::{
-        push_code_point, push_code_unit, string_code_units, string_from_code_unit,
-        string_to_utf8_lossy, surrogate_escape_code_unit,
-    },
     to_js_string_with_env, to_length_with_env, to_number_with_env,
 };
 use crate::{PropertyKey, property_value, property_value_key};
@@ -261,13 +258,9 @@ pub(super) fn native_global_print(
         if index > 0 {
             line.push(' ');
         }
-        crate::string::push_js_str(&mut line, &to_js_string_with_env(value.clone(), env)?);
+        line.push_str(&to_js_string_with_env(value.clone(), env)?.to_utf8_lossy());
     }
-    // `line` is the runtime's internal string form, which may hold each half
-    // of a surrogate pair as a separate escape sentinel (for example after
-    // `replace` or concatenation). Stdout is a host boundary: recombine pairs
-    // and replace lone surrogates, as the CLI does for its result value.
-    println!("{}", string_to_utf8_lossy(&line));
+    println!("{line}");
     Ok(Value::Undefined)
 }
 
@@ -302,7 +295,7 @@ pub(crate) fn native_test262_verify_property(
     }
     let target = argument_values.first().cloned().unwrap_or(Value::Undefined);
     let key = match argument_values.get(1) {
-        Some(Value::String(key)) => key.to_string(),
+        Some(Value::String(key)) => key.clone(),
         _ => return Ok(Value::Boolean(false)),
     };
     if !matches!(
@@ -349,15 +342,15 @@ pub(crate) fn native_test262_verify_property(
         return Ok(Value::Boolean(false));
     }
     for name in desc_object.own_property_names() {
-        let Some(desc_field) = desc_object.own_property(&name) else {
+        let Some(desc_field) = desc_object.own_property_js(&name) else {
             return Ok(Value::Boolean(false));
         };
         if desc_field.is_accessor() {
             return Ok(Value::Boolean(false));
         }
-        match name.as_str() {
-            "value" | "writable" | "enumerable" | "configurable" => {}
-            "get" | "set" => return Ok(Value::Boolean(false)),
+        match name.as_ascii() {
+            Some("value" | "writable" | "enumerable" | "configurable") => {}
+            Some("get" | "set") => return Ok(Value::Boolean(false)),
             _ => return verify_property_failure(&format!("Invalid descriptor field: {name}")),
         }
     }
@@ -521,7 +514,7 @@ pub(crate) fn native_test262_assert_null_proto_mutable_object(
     Ok(Value::Boolean(object.own_property_names().into_iter().all(
         |key| {
             object
-                .own_property(&key)
+                .own_property_js(&key)
                 .is_some_and(|property| is_default_enumerable_data_property(&property))
         },
     )))
@@ -562,14 +555,14 @@ fn verify_property_failure<T>(message: &str) -> Result<T, RuntimeError> {
     })
 }
 
-fn is_string_key_enumerable(target: &Value, key: &str) -> bool {
+fn is_string_key_enumerable(target: &Value, key: &JsString) -> bool {
     match target {
         Value::Object(object) => object
-            .own_property(key)
+            .property_js(key)
             .is_some_and(|property| property.enumerable),
-        Value::Array(elements) => crate::array_own_property_descriptor(elements, key)
+        Value::Array(elements) => crate::array_own_js_property_descriptor(elements, key)
             .is_some_and(|property| property.enumerable),
-        Value::Function(function) => function_own_property_descriptor(function, key)
+        Value::Function(function) => function_own_js_property_descriptor(function, key)
             .is_some_and(|property| property.enumerable),
         _ => false,
     }
@@ -577,31 +570,33 @@ fn is_string_key_enumerable(target: &Value, key: &str) -> bool {
 
 fn is_string_key_writable(
     target: &Value,
-    key: &str,
+    key: &JsString,
     env: &mut crate::context::Context<'_>,
 ) -> Result<bool, RuntimeError> {
-    let had_value = crate::object::own_property_descriptor_key(
-        target.clone(),
-        &PropertyKey::String(key.to_owned()),
-        env,
-    )?
-    .is_some();
-    let old_value = property_value_key(target.clone(), &PropertyKey::String(key.to_owned()), env)?;
-    let mut new_value = if matches!(target, Value::Array(_)) && key == "length" {
+    let prop_key = PropertyKey::String(key.clone());
+    let had_value =
+        crate::object::own_property_descriptor_key(target.clone(), &prop_key, env)?.is_some();
+    let old_value = property_value_key(target.clone(), &prop_key, env)?;
+    let mut new_value = if matches!(target, Value::Array(_)) && key.eq_str("length") {
         Value::Number((u32::MAX) as f64)
     } else {
-        Value::String("unlikelyValue".to_owned().into())
+        Value::String(JsString::from("unlikelyValue"))
     };
     if new_value.same_value(&old_value) {
-        new_value = Value::String("unlikelyValue2".to_owned().into());
+        new_value = Value::String(JsString::from("unlikelyValue2"));
     }
-    let _ = set_object_property(target.clone(), key.to_owned(), new_value.clone(), env);
+    let _ = crate::bytecode::set_object_property_key(
+        target.clone(),
+        prop_key.clone(),
+        new_value.clone(),
+        env,
+    );
     let write_succeeded =
-        property_value_key(target.clone(), &PropertyKey::String(key.to_owned()), env)?
-            .same_value(&new_value);
+        property_value_key(target.clone(), &prop_key, env)?.same_value(&new_value);
     if write_succeeded {
         if had_value {
-            let _ = set_object_property(target.clone(), key.to_owned(), old_value, env)?;
+            let _ =
+                crate::bytecode::set_object_property_key(target.clone(), prop_key, old_value, env)?;
         } else {
             delete_string_key(target, key);
         }
@@ -611,39 +606,31 @@ fn is_string_key_writable(
 
 fn is_string_key_configurable(
     target: &Value,
-    key: &str,
+    key: &JsString,
     original: &Property,
     env: &mut crate::context::Context<'_>,
 ) -> Result<bool, RuntimeError> {
+    let prop_key = PropertyKey::String(key.clone());
     let deleted = delete_string_key(target, key);
-    let configurable = crate::object::own_property_descriptor_key(
-        target.clone(),
-        &PropertyKey::String(key.to_owned()),
-        env,
-    )?
-    .is_none();
+    let configurable =
+        crate::object::own_property_descriptor_key(target.clone(), &prop_key, env)?.is_none();
     if deleted {
-        let _ = define_property_on_value_key(
-            target.clone(),
-            PropertyKey::String(key.to_owned()),
-            original.clone(),
-            env,
-        )?;
+        let _ = define_property_on_value_key(target.clone(), prop_key, original.clone(), env)?;
     }
     Ok(configurable)
 }
 
-fn delete_string_key(target: &Value, key: &str) -> bool {
+fn delete_string_key(target: &Value, key: &JsString) -> bool {
     match target {
-        Value::Object(object) => object.delete_own_property(key),
+        Value::Object(object) => object.delete_own_property_js(key),
         Value::Array(elements) => {
-            if let Some(index) = crate::array_index_property_key(key) {
+            if let Some(index) = key.as_ascii().and_then(crate::array_index_property_key) {
                 elements.delete_index(index)
             } else {
-                elements.delete_property(key)
+                elements.delete_js_property(key)
             }
         }
-        Value::Function(function) => function_delete_own_property(function, key),
+        Value::Function(function) => function_delete_own_js_property(function, key),
         _ => false,
     }
 }
@@ -655,38 +642,48 @@ pub(crate) fn native_test262_build_string(
     let args = argument_values.first().cloned().unwrap_or(Value::Undefined);
     let lone_code_points = property_value(args.clone(), "loneCodePoints", env)?;
     let ranges = property_value(args, "ranges", env)?;
-    let mut result = String::new();
+    let mut result = JsStringBuilder::new();
     append_code_point_list(&mut result, lone_code_points, env)?;
     let ranges_len = array_like_len(ranges.clone(), env)?;
     for index in 0..ranges_len {
-        let range =
-            property_value_key(ranges.clone(), &PropertyKey::String(index.to_string()), env)?;
+        let range = property_value_key(
+            ranges.clone(),
+            &PropertyKey::String(JsString::from(index.to_string())),
+            env,
+        )?;
         let start = code_point_from_value(
-            property_value_key(range.clone(), &PropertyKey::String("0".to_owned()), env)?,
+            property_value_key(
+                range.clone(),
+                &PropertyKey::String(JsString::from("0")),
+                env,
+            )?,
             env,
         )?;
         let end = code_point_from_value(
-            property_value_key(range, &PropertyKey::String("1".to_owned()), env)?,
+            property_value_key(range, &PropertyKey::String(JsString::from("1")), env)?,
             env,
         )?;
         for code_point in start..=end {
-            push_code_point(&mut result, code_point);
+            result.push_code_point(code_point);
         }
     }
-    Ok(Value::String(result.into()))
+    Ok(Value::String(result.finish()))
 }
 
 fn append_code_point_list(
-    result: &mut String,
+    result: &mut JsStringBuilder,
     values: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<(), RuntimeError> {
     let length = array_like_len(values.clone(), env)?;
     for index in 0..length {
-        let value =
-            property_value_key(values.clone(), &PropertyKey::String(index.to_string()), env)?;
+        let value = property_value_key(
+            values.clone(),
+            &PropertyKey::String(JsString::from(index.to_string())),
+            env,
+        )?;
         let code_point = code_point_from_value(value, env)?;
-        push_code_point(result, code_point);
+        result.push_code_point(code_point);
     }
     Ok(())
 }
@@ -739,7 +736,7 @@ pub(super) fn native_global_encode_uri(
 ) -> Result<Value, RuntimeError> {
     let value = argument_values.first().cloned().unwrap_or(Value::Undefined);
     let source = to_js_string_with_env(value, env)?;
-    encode_uri_string(&source).map(|s| Value::String(s.into()))
+    encode_uri_string(&source).map(Value::String)
 }
 
 pub(super) fn native_global_encode_uri_component(
@@ -748,7 +745,7 @@ pub(super) fn native_global_encode_uri_component(
 ) -> Result<Value, RuntimeError> {
     let value = argument_values.first().cloned().unwrap_or(Value::Undefined);
     let source = to_js_string_with_env(value, env)?;
-    encode_uri_component_string(&source).map(|s| Value::String(s.into()))
+    encode_uri_component_string(&source).map(Value::String)
 }
 
 pub(super) fn native_global_decode_uri(
@@ -757,7 +754,7 @@ pub(super) fn native_global_decode_uri(
 ) -> Result<Value, RuntimeError> {
     let value = argument_values.first().cloned().unwrap_or(Value::Undefined);
     let source = to_js_string_with_env(value, env)?;
-    decode_uri_string(&source).map(|s| Value::String(s.into()))
+    decode_uri_string(&source).map(Value::String)
 }
 
 pub(super) fn native_global_decode_uri_component(
@@ -766,22 +763,22 @@ pub(super) fn native_global_decode_uri_component(
 ) -> Result<Value, RuntimeError> {
     let value = argument_values.first().cloned().unwrap_or(Value::Undefined);
     let source = to_js_string_with_env(value, env)?;
-    decode_uri_component_string(&source).map(|s| Value::String(s.into()))
+    decode_uri_component_string(&source).map(Value::String)
 }
 
-pub(crate) fn decode_uri_string(source: &str) -> Result<String, RuntimeError> {
+pub(crate) fn decode_uri_string(source: &JsString) -> Result<JsString, RuntimeError> {
     decode_uri(source, UriDecodeKind::Uri)
 }
 
-pub(crate) fn decode_uri_component_string(source: &str) -> Result<String, RuntimeError> {
+pub(crate) fn decode_uri_component_string(source: &JsString) -> Result<JsString, RuntimeError> {
     decode_uri(source, UriDecodeKind::Component)
 }
 
-pub(crate) fn encode_uri_string(source: &str) -> Result<String, RuntimeError> {
+pub(crate) fn encode_uri_string(source: &JsString) -> Result<JsString, RuntimeError> {
     encode_uri(source, UriEncodeKind::Uri)
 }
 
-pub(crate) fn encode_uri_component_string(source: &str) -> Result<String, RuntimeError> {
+pub(crate) fn encode_uri_component_string(source: &JsString) -> Result<JsString, RuntimeError> {
     encode_uri(source, UriEncodeKind::Component)
 }
 
@@ -801,10 +798,6 @@ pub(super) fn native_global_eval(
         return Ok(Value::Undefined);
     }
     let direct_parse_context = direct_eval.then(|| direct_eval_parse_context(env));
-    // Direct eval inside strict code is itself strict even without its own
-    // "use strict" prologue; seed the compiler so Annex B block-function
-    // hoisting is correctly suppressed. Indirect eval is sloppy unless its own
-    // body opts in.
     let caller_strict = direct_eval && env.direct_eval_site().is_some_and(|site| site.strict);
     let bytecode = match direct_parse_context
         .as_ref()
@@ -812,9 +805,10 @@ pub(super) fn native_global_eval(
     {
         Some(bytecode) => bytecode,
         None => {
+            let wtf16_source = source.to_lexer_wtf16();
             let script = match &direct_parse_context {
-                Some(context) => parse_direct_eval_wtf16_script(&source, context.clone()),
-                None => parse_eval_script(&source),
+                Some(context) => parse_direct_eval_wtf16_script(&wtf16_source, context.clone()),
+                None => parse_eval_script(&wtf16_source),
             }
             .map_err(|error| RuntimeError {
                 thrown: None,
@@ -844,65 +838,50 @@ pub(super) fn native_global_eval(
     }
 }
 
-pub(crate) fn eval_source_is_only_comments_and_whitespace(source: &str) -> bool {
+pub(crate) fn eval_source_is_only_comments_and_whitespace(source: &JsString) -> bool {
+    let units = source.units();
+    let len = units.len();
     let mut index = 0;
-    while index < source.len() {
-        let Some(ch) = source[index..].chars().next() else {
-            break;
-        };
-        if is_js_whitespace_or_line_terminator(ch) {
-            index += ch.len_utf8();
+    while index < len {
+        let unit = units.unit_at(index).expect("index < len");
+        if StringUnits::is_ecmascript_whitespace(unit) {
+            index += 1;
             continue;
         }
-        let rest = &source[index..];
-        if let Some(line_comment) = rest.strip_prefix("//") {
-            return !line_comment.chars().any(is_js_line_terminator);
-        }
-        if let Some(block_comment) = rest.strip_prefix("/*") {
-            let Some(close) = block_comment.find("*/") else {
-                return false;
-            };
-            index += 2 + close + 2;
-            continue;
+        if unit == u16::from(b'/') {
+            match units.unit_at(index + 1) {
+                Some(0x002F) => {
+                    return !(index + 2..len)
+                        .any(|pos| units.unit_at(pos).is_some_and(is_js_line_terminator_unit));
+                }
+                Some(0x002A) => {
+                    index += 2;
+                    let mut closed = false;
+                    while index + 1 < len {
+                        if units.unit_at(index) == Some(u16::from(b'*'))
+                            && units.unit_at(index + 1) == Some(u16::from(b'/'))
+                        {
+                            index += 2;
+                            closed = true;
+                            break;
+                        }
+                        index += 1;
+                    }
+                    if !closed {
+                        return false;
+                    }
+                    continue;
+                }
+                _ => return false,
+            }
         }
         return false;
     }
     true
 }
 
-fn is_js_whitespace_or_line_terminator(ch: char) -> bool {
-    matches!(
-        ch,
-        '\u{0009}'
-            | '\u{000B}'
-            | '\u{000C}'
-            | '\u{0020}'
-            | '\u{00A0}'
-            | '\u{FEFF}'
-            | '\u{1680}'
-            | '\u{2000}'
-            | '\u{2001}'
-            | '\u{2002}'
-            | '\u{2003}'
-            | '\u{2004}'
-            | '\u{2005}'
-            | '\u{2006}'
-            | '\u{2007}'
-            | '\u{2008}'
-            | '\u{2009}'
-            | '\u{200A}'
-            | '\u{202F}'
-            | '\u{205F}'
-            | '\u{3000}'
-            | '\u{000A}'
-            | '\u{000D}'
-            | '\u{2028}'
-            | '\u{2029}'
-    )
-}
-
-fn is_js_line_terminator(ch: char) -> bool {
-    matches!(ch, '\u{000A}' | '\u{000D}' | '\u{2028}' | '\u{2029}')
+fn is_js_line_terminator_unit(unit: u16) -> bool {
+    matches!(unit, 0x000A | 0x000D | 0x2028 | 0x2029)
 }
 
 fn enter_indirect_eval(env: &crate::context::Context<'_>) -> crate::context::ActivationContext {
@@ -933,7 +912,8 @@ pub(super) fn native_eval_script(
     let Value::String(source) = value else {
         return Ok(value);
     };
-    let script = parse_eval_script(&source).map_err(|error| RuntimeError {
+    let wtf16_source = source.to_lexer_wtf16();
+    let script = parse_eval_script(&wtf16_source).map_err(|error| RuntimeError {
         thrown: None,
         message: format!("SyntaxError: {}", error.message),
     })?;
@@ -942,9 +922,6 @@ pub(super) fn native_eval_script(
     let mut eval_env = enter_indirect_eval(env);
     eval_env.select_script_bindings();
     validate_eval_global_lexical_bindings(&bytecode, env, true, true)?;
-    // $262.evalScript runs GlobalDeclarationInstantiation: a var/function
-    // declaration that cannot be created on a non-extensible global, or that
-    // collides with an existing global lexical, is rejected before evaluation.
     let hoisted_function_names = bytecode
         .hoisted_function_names()
         .map(str::to_owned)
@@ -970,34 +947,38 @@ pub(super) fn native_eval_script(
 }
 
 pub(crate) fn try_eval_regexp_literal_source(
-    source: &str,
+    source: &JsString,
     env: &crate::context::Context<'_>,
 ) -> Result<Option<Value>, RuntimeError> {
-    let source = source.trim();
-    if !source.starts_with('/') || source.starts_with("//") || source.starts_with("/*") {
+    let trimmed = source.units().trim_ecmascript();
+    let len = trimmed.len();
+    if trimmed.unit_at(0) != Some(u16::from(b'/'))
+        || matches!(trimmed.unit_at(1), Some(0x002F | 0x002A) | None)
+    {
         return Ok(None);
     }
 
     let mut in_class = false;
     let mut escaped = false;
     let mut close = None;
-    for (index, ch) in source.char_indices().skip(1) {
+    for index in 1..len {
+        let unit = trimmed.unit_at(index).expect("index < len");
         if escaped {
-            if is_line_terminator(ch) {
+            if is_js_line_terminator_unit(unit) {
                 return Ok(None);
             }
             escaped = false;
             continue;
         }
-        match ch {
-            '\\' => escaped = true,
-            '[' if !in_class => in_class = true,
-            ']' if in_class => in_class = false,
-            '/' if !in_class => {
+        match unit {
+            0x005C => escaped = true,
+            0x005B if !in_class => in_class = true,
+            0x005D if in_class => in_class = false,
+            0x002F if !in_class => {
                 close = Some(index);
                 break;
             }
-            ch if is_line_terminator(ch) => return Ok(None),
+            unit if is_js_line_terminator_unit(unit) => return Ok(None),
             _ => {}
         }
     }
@@ -1005,36 +986,36 @@ pub(crate) fn try_eval_regexp_literal_source(
         return Ok(None);
     };
 
-    let mut flags_end = source.len();
+    let mut flags_end = len;
     let mut semicolon = None;
-    for (index, ch) in source[close + 1..].char_indices() {
-        let absolute = close + 1 + index;
-        if ch == ';' {
+    for absolute in (close + 1)..len {
+        let unit = trimmed.unit_at(absolute).expect("absolute < len");
+        if unit == u16::from(b';') {
             flags_end = absolute;
             semicolon = Some(absolute);
             break;
         }
-        if ch.is_whitespace() {
+        if StringUnits::is_ecmascript_whitespace(unit) {
             flags_end = absolute;
             break;
         }
-        if !ch.is_alphabetic() {
+        if !(unit < 0x80 && (unit as u8).is_ascii_alphabetic()) {
             return Ok(None);
         }
     }
 
     let rest_start = semicolon.map_or(flags_end, |index| index + 1);
-    if !source[rest_start..].trim().is_empty() {
+    if !trimmed
+        .subslice(rest_start, len)
+        .trim_ecmascript()
+        .is_empty()
+    {
         return Ok(None);
     }
 
-    let pattern = &source[1..close];
-    let flags = &source[close + 1..flags_end];
-    crate::regexp::regexp_literal_value(pattern, flags, env).map(Some)
-}
-
-fn is_line_terminator(ch: char) -> bool {
-    matches!(ch, '\n' | '\r' | '\u{2028}' | '\u{2029}')
+    let pattern = trimmed.slice_to_js_string(1, close);
+    let flags = trimmed.slice_to_js_string(close + 1, flags_end);
+    crate::regexp::regexp_literal_value(&pattern, &flags, env).map(Some)
 }
 
 pub(crate) fn direct_eval_parse_context(env: &crate::context::Context<'_>) -> EvalParseContext {
@@ -1252,17 +1233,17 @@ pub(super) fn native_global_escape(
 ) -> Result<Value, RuntimeError> {
     let value = argument_values.first().cloned().unwrap_or(Value::Undefined);
     let source = to_js_string_with_env(value, env)?;
-    let mut escaped = String::new();
-    for code_unit in string_code_units(&source) {
+    let mut escaped = JsStringBuilder::with_capacity(source.len_units());
+    for code_unit in source.units().iter() {
         if is_escape_unescaped(code_unit) {
-            crate::string::push_js_str(&mut escaped, &string_from_code_unit(code_unit));
+            escaped.push_ascii_byte(code_unit as u8);
         } else if code_unit <= 0xFF {
-            escaped.push_str(&format!("%{code_unit:02X}"));
+            let _ = write!(escaped, "%{code_unit:02X}");
         } else {
-            escaped.push_str(&format!("%u{code_unit:04X}"));
+            let _ = write!(escaped, "%u{code_unit:04X}");
         }
     }
-    Ok(Value::String(escaped.into()))
+    Ok(Value::String(escaped.finish()))
 }
 
 fn is_escape_unescaped(code_unit: u16) -> bool {
@@ -1276,38 +1257,40 @@ pub(super) fn native_global_unescape(
 ) -> Result<Value, RuntimeError> {
     let value = argument_values.first().cloned().unwrap_or(Value::Undefined);
     let source = to_js_string_with_env(value, env)?;
-    let mut output = String::new();
-    let code_units = string_code_units(&source);
+    let units = source.units();
+    let len = units.len();
+    let mut output = JsStringBuilder::with_capacity(len);
     let mut index = 0;
-    while index < code_units.len() {
-        if code_units[index] == b'%' as u16 {
-            if let Some(code_unit) = parse_hex_escape(&code_units, index) {
-                push_code_unit(&mut output, code_unit);
-                index += if code_units.get(index + 1) == Some(&(b'u' as u16)) {
-                    6
-                } else {
-                    3
-                };
-                continue;
-            }
+    while index < len {
+        let unit = units.unit_at(index).expect("index < len");
+        if unit == u16::from(b'%')
+            && let Some((code_unit, step)) = parse_hex_escape(units, index)
+        {
+            output.push_unit(code_unit);
+            index += step;
+            continue;
         }
-        push_code_unit(&mut output, code_units[index]);
+        output.push_unit(unit);
         index += 1;
     }
-    Ok(Value::String(output.into()))
+    Ok(Value::String(output.finish()))
 }
 
-fn parse_hex_escape(code_units: &[u16], index: usize) -> Option<u16> {
-    if code_units.get(index + 1) == Some(&(b'u' as u16)) {
-        return parse_hex_digits(code_units.get(index + 2..index + 6)?);
+fn parse_hex_escape(units: StringUnits<'_>, index: usize) -> Option<(u16, usize)> {
+    if units.unit_at(index + 1) == Some(u16::from(b'u')) {
+        return parse_hex_digits(units, index + 2, 4).map(|unit| (unit, 6));
     }
-    parse_hex_digits(code_units.get(index + 1..index + 3)?)
+    parse_hex_digits(units, index + 1, 2).map(|unit| (unit, 3))
 }
 
-fn parse_hex_digits(digits: &[u16]) -> Option<u16> {
+fn parse_hex_digits(units: StringUnits<'_>, start: usize, count: usize) -> Option<u16> {
+    if start + count > units.len() {
+        return None;
+    }
     let mut value = 0u16;
-    for digit in digits {
-        value = value.checked_mul(16)? + u16::try_from(hex_digit(*digit)?).ok()?;
+    for offset in 0..count {
+        let digit = hex_digit(units.unit_at(start + offset)?)?;
+        value = (value << 4) | (digit as u16);
     }
     Some(value)
 }

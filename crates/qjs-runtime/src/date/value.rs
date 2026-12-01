@@ -17,12 +17,19 @@ pub(crate) fn is_date_object(object: &ObjectRef) -> bool {
     object.date_value().is_some()
 }
 
-pub(super) fn parse_date_string(source: &str) -> f64 {
-    parse_iso_string(source)
-        .or_else(|| parse_formatted_string(source))
-        .or_else(|| parse_legacy_string(source))
-        .map(time_clip)
-        .unwrap_or(f64::NAN)
+pub(super) fn parse_date_string(source: &crate::JsString) -> f64 {
+    let parse_str = |text: &str| {
+        parse_iso_string(text)
+            .or_else(|| parse_formatted_string(text))
+            .or_else(|| parse_legacy_string(text))
+            .map(time_clip)
+            .unwrap_or(f64::NAN)
+    };
+    if let Some(ascii) = source.as_ascii() {
+        parse_str(ascii)
+    } else {
+        parse_str(&source.to_utf8_lossy())
+    }
 }
 
 pub(super) fn date_value(this_value: Value) -> Result<f64, RuntimeError> {

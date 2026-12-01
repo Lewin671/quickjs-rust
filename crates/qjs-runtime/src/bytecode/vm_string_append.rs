@@ -9,7 +9,7 @@
 
 use qjs_ast::BinaryOp;
 
-use crate::{RuntimeError, Value, operations};
+use crate::{JsString, RuntimeError, Value, operations, value::JsStringBuilder};
 
 use super::{
     reg_code::{RegCode, RegInst, RegOp},
@@ -188,7 +188,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
     ) -> Result<(), RuntimeError> {
         let (result, discard) = match inst.op {
             RegOp::AppendStringLiteralLocal => {
-                let suffix = &reg_code.strings[inst.imm as usize];
+                let suffix = &reg_code.append_strings[inst.imm as usize];
                 let discard = inst.flags & 1 != 0;
                 (
                     self.append_string_literal_local(inst.b as usize, suffix),
@@ -217,7 +217,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
     fn append_string_literal_local(
         &mut self,
         slot: usize,
-        suffix: &str,
+        suffix: &JsString,
     ) -> Result<Value, RuntimeError> {
         let local_meta = self
             .bytecode
@@ -238,7 +238,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                     let Value::String(string) = value else {
                         unreachable!("admitted string")
                     };
-                    crate::string::push_js_str(string.make_mut(), suffix);
+                    string.append_in_place(suffix);
                     value.clone()
                 },
             )?
@@ -247,7 +247,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         }
         if local_meta.mutable && self.slot_is_authoritative(slot) {
             if let Some(Value::String(string)) = self.get_local_mut(slot) {
-                crate::string::push_js_str(string.make_mut(), suffix);
+                string.append_in_place(suffix);
                 return Ok(Value::String(string.clone()));
             }
         }
@@ -256,7 +256,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         let result = operations::eval_binary(
             left,
             BinaryOp::Add,
-            Value::String(suffix.to_owned().into()),
+            Value::String(suffix.clone()),
             &mut context,
         )?;
         self.assign_local(slot, result.clone())?;
@@ -266,7 +266,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
     fn append_string_literal_global(
         &mut self,
         name: &str,
-        suffix: &str,
+        suffix: &JsString,
         is_strict: bool,
     ) -> Result<Value, RuntimeError> {
         if !self.env.is_global_lexical_binding(name)
@@ -290,7 +290,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                         let Value::String(string) = value else {
                             unreachable!("admitted string")
                         };
-                        crate::string::push_js_str(string.make_mut(), suffix);
+                        string.append_in_place(suffix);
                         value.clone()
                     },
                 )?
@@ -320,17 +320,13 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
     fn append_string_literal_global_via_store(
         &mut self,
         name: &str,
-        suffix: &str,
+        suffix: &JsString,
         is_strict: bool,
     ) -> Result<Value, RuntimeError> {
         let left = self.load_global(name)?;
         let mut env = self.context();
-        let result = operations::eval_binary(
-            left,
-            BinaryOp::Add,
-            Value::String(suffix.to_owned().into()),
-            &mut env,
-        )?;
+        let result =
+            operations::eval_binary(left, BinaryOp::Add, Value::String(suffix.clone()), &mut env)?;
         if is_strict {
             self.store_global_strict(name, result.clone())?;
         } else {
@@ -340,10 +336,10 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
     }
 }
 
-pub(super) fn push_primitive(out: &mut String, value: &Value) -> bool {
+pub(super) fn push_primitive(out: &mut JsStringBuilder, value: &Value) -> bool {
     match value {
-        Value::String(value) => crate::string::push_js_str(out, value),
-        Value::Number(number) => crate::number::push_number_js_string(out, *number),
+        Value::String(value) => out.push_js_string(value),
+        Value::Number(number) => crate::number::push_number_to_builder(out, *number),
         Value::BigInt(value) => out.push_str(&value.to_string()),
         Value::Boolean(true) => out.push_str("true"),
         Value::Boolean(false) => out.push_str("false"),
@@ -370,6 +366,23 @@ fn is_plain_primitive(value: &Value) -> bool {
     )
 }
 
+fn append_primitive_in_place(left: &mut JsString, right: &Value) {
+    match right {
+        Value::String(right) => left.append_in_place(right),
+        Value::Number(number) => {
+            let mut formatted = String::new();
+            crate::number::push_number_js_string(&mut formatted, *number);
+            left.append_str_in_place(&formatted);
+        }
+        Value::BigInt(value) => left.append_str_in_place(&value.to_string()),
+        Value::Boolean(true) => left.append_str_in_place("true"),
+        Value::Boolean(false) => left.append_str_in_place("false"),
+        Value::Null => left.append_str_in_place("null"),
+        Value::Undefined => left.append_str_in_place("undefined"),
+        _ => unreachable!("plain primitive checked"),
+    }
+}
+
 pub(crate) fn concat_primitives(left: Value, right: Value) -> Result<Value, (Value, Value)> {
     if !(matches!(left, Value::String(_)) || matches!(right, Value::String(_)))
         || !is_plain_primitive(&left)
@@ -378,29 +391,27 @@ pub(crate) fn concat_primitives(left: Value, right: Value) -> Result<Value, (Val
         return Err((left, right));
     }
     let right_len = match &right {
-        Value::String(right) => right.len(),
+        Value::String(right) => right.len_units(),
         _ => 16,
     };
     let mut out = match left {
         Value::String(mut left) if left.is_unique() => {
-            let text = left.make_mut();
-            text.reserve(right_len);
-            push_primitive(text, &right);
+            append_primitive_in_place(&mut left, &right);
             return Ok(Value::String(left));
         }
         Value::String(left) => {
-            let mut text = String::with_capacity(left.len() + right_len);
-            text.push_str(&left);
-            text
+            let mut builder = JsStringBuilder::with_capacity(left.len_units() + right_len);
+            builder.push_js_string(&left);
+            builder
         }
         left => {
-            let mut text = String::with_capacity(16 + right_len);
-            push_primitive(&mut text, &left);
-            text
+            let mut builder = JsStringBuilder::with_capacity(16 + right_len);
+            push_primitive(&mut builder, &left);
+            builder
         }
     };
     push_primitive(&mut out, &right);
-    Ok(Value::String(out.into()))
+    Ok(Value::String(out.finish()))
 }
 
 #[cfg(test)]
@@ -413,14 +424,14 @@ mod tests {
     #[test]
     fn primitive_concatenation_extends_an_unshared_left_string() {
         let text = |value: &Value| match value {
-            Value::String(text) => text.as_str().to_owned(),
+            Value::String(text) => text.to_utf8_lossy(),
             other => panic!("expected a string, got {other:?}"),
         };
         let left = crate::JsString::from("ab".to_owned());
         let before = left.clone();
         let shared = concat_primitives(Value::String(left), Value::Number(1.5)).unwrap();
         assert_eq!(text(&shared), "ab1.5");
-        assert_eq!(before.as_str(), "ab");
+        assert!(before.eq_str("ab"));
         let Value::String(unique) = shared else {
             unreachable!()
         };
@@ -477,7 +488,12 @@ mod tests {
             .reg_code
             .functions
             .iter()
-            .find_map(|f| (f.name.as_deref() == Some("join")).then_some(&f.bytecode))
+            .find_map(|f| {
+                f.name
+                    .as_ref()
+                    .is_some_and(|name| name.eq_str("join"))
+                    .then_some(&f.bytecode)
+            })
             .expect("join bytecode should be present");
 
         let add_flag = encode_binary_op(BinaryOp::Add);

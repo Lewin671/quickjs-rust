@@ -45,7 +45,7 @@ pub(crate) use literal::ObjectLiteralShape;
 pub(crate) use ordered_data_builder::OrderedDataPropertyBuilder;
 
 type NamespaceBindingCell = DynamicBindings;
-type NamespaceAliasMap = HashMap<String, (NamespaceBindingCell, String)>;
+type NamespaceAliasMap = HashMap<crate::JsString, (NamespaceBindingCell, String)>;
 
 /// Result of probing one ordinary object's string-keyed storage for the VM
 /// direct-get path. A data hit clones only its value; descriptors that need
@@ -71,6 +71,7 @@ pub(crate) struct ModuleNamespaceBindings {
 }
 
 impl ModuleNamespaceBindings {
+    #[allow(clippy::mutable_key_type)]
     pub(crate) fn new(lexical: NamespaceBindingCell, aliases: NamespaceAliasMap) -> Self {
         Self {
             lexical,
@@ -78,11 +79,22 @@ impl ModuleNamespaceBindings {
         }
     }
 
-    fn value_for_export(&self, export_name: &str) -> Option<Result<Value, RuntimeError>> {
+    fn value_for_export(
+        &self,
+        export_name: &crate::JsString,
+    ) -> Option<Result<Value, RuntimeError>> {
         if let Some((lexical, binding_name)) = self.aliases.get(export_name) {
             return lexical.cell(binding_name).map(|cell| cell.read());
         }
-        self.lexical.cell(export_name).map(|cell| cell.read())
+        if let Some(ascii) = export_name.as_ascii() {
+            return self.lexical.cell(ascii).map(|cell| cell.read());
+        }
+        let utf8 = export_name.to_utf8_strict().ok()?;
+        self.lexical.cell(&utf8).map(|cell| cell.read())
+    }
+
+    fn value_for_export_str(&self, export_name: &str) -> Option<Result<Value, RuntimeError>> {
+        self.value_for_export(&crate::JsString::from(export_name))
     }
 }
 
@@ -130,6 +142,13 @@ impl ArrayPrototypeRef {
         crate::array_own_property_descriptor(&self.0, key).or_else(|| {
             self.effective_prototype_slot()
                 .and_then(|prototype| prototype.property(key))
+        })
+    }
+
+    pub(crate) fn property_js(&self, key: &crate::JsString) -> Option<Property> {
+        crate::array_own_js_property_descriptor(&self.0, key).or_else(|| {
+            self.effective_prototype_slot()
+                .and_then(|prototype| prototype.property_js(key))
         })
     }
 
@@ -212,6 +231,20 @@ impl Prototype {
                 let object = &_carrier.object();
                 object.property(key)
             }
+        }
+    }
+
+    pub(crate) fn property_js(&self, key: &crate::JsString) -> Option<Property> {
+        match self {
+            Self::Object(object) => object.property_js(key),
+            Self::Array(array) => array.property_js(key),
+            Self::Function(function) => function.chain_property_js(key),
+            Self::Proxy(proxy) => match proxy.target_result() {
+                Ok(target) => crate::property::own_or_inherited_js_descriptor(target, key),
+                Err(_) => None,
+            },
+            Self::Map(carrier) => carrier.object().property_js(key),
+            Self::Set(carrier) => carrier.object().property_js(key),
         }
     }
 
@@ -516,6 +549,13 @@ impl ObjectRef {
         Some(Property::data(value, true, false, false))
     }
 
+    #[cold]
+    #[inline(never)]
+    fn virtual_index_property_js(&self, key: &crate::JsString) -> Option<Property> {
+        key.as_ascii()
+            .and_then(|ascii| self.virtual_index_property(ascii))
+    }
+
     /// Enables the String virtual-index exotic hook without creating named keys.
     pub(crate) fn defer_string_indices(&self) {
         self.0.set_flag(flags::STRING_INDICES, true);
@@ -786,8 +826,8 @@ impl ObjectRef {
     /// object, or `None` when the property is absent. Exotic own-property
     /// behaviour (a module namespace, a typed array) is not answered here;
     /// callers check for it first.
-    pub(crate) fn own_property_enumerable(&self, key: &str) -> Option<bool> {
-        self.own_property(key).map(|p| p.enumerable)
+    pub(crate) fn own_property_enumerable_js(&self, key: &crate::JsString) -> Option<bool> {
+        self.own_property_js(key).map(|p| p.enumerable)
     }
 
     pub(crate) fn set_module_namespace_bindings(&self, bindings: ModuleNamespaceBindings) {
@@ -796,6 +836,11 @@ impl ObjectRef {
 
     pub(crate) fn get(&self, key: &str) -> Option<Value> {
         self.property(key).map(|p| p.value)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn get_js(&self, key: &crate::JsString) -> Option<Value> {
+        self.property_js(key).map(|p| p.value)
     }
 
     pub(crate) fn property(&self, key: &str) -> Option<Property> {
@@ -808,6 +853,20 @@ impl ObjectRef {
             .or_else(|| self.prototype_slot().as_ref().and_then(|p| p.property(key)))
     }
 
+    pub(crate) fn property_js(&self, key: &crate::JsString) -> Option<Property> {
+        if self.is_typed_array_exotic()
+            && let Some(ascii) = key.as_ascii()
+            && crate::typed_array::canonical_numeric_index(ascii).is_some()
+        {
+            return crate::typed_array::typed_array_own_property_descriptor(self, ascii);
+        }
+        self.own_property_js(key).or_else(|| {
+            self.prototype_slot()
+                .as_ref()
+                .and_then(|p| p.property_js(key))
+        })
+    }
+
     /// Whether any own property key parses as an array index. Used to gate the
     /// dense `array[i] = x` fast path: a default prototype with no own indexed
     /// property cannot intercept an index store with an inherited accessor or a
@@ -815,9 +874,7 @@ impl ObjectRef {
     pub(crate) fn has_own_index_property(&self) -> bool {
         self.0.index_property_count.get() > 0
             || (self.0.flag(flags::STRING_INDICES)
-                && self
-                    .string_data()
-                    .is_some_and(|s| crate::string::js_string_code_unit_len(&s) > 0))
+                && self.string_data().is_some_and(|s| !s.is_empty()))
     }
 
     /// Whether creating a new indexed property on an object with this
@@ -890,12 +947,12 @@ impl ObjectRef {
 
     pub(crate) fn module_namespace_export_property(
         &self,
-        key: &str,
+        key: &crate::JsString,
     ) -> Result<Option<Property>, RuntimeError> {
         if !self.0.flag(flags::MODULE_NAMESPACE) {
             return Ok(None);
         }
-        let mut property = match self.properties().borrow().get_text(key) {
+        let mut property = match self.properties().borrow().get_js_string(key) {
             Some(property) => property,
             None => return Ok(None),
         };
@@ -1063,6 +1120,10 @@ fn array_index_property_key(key: &str) -> Option<u32> {
 
 fn is_array_index_key(key: &str) -> bool {
     array_index_property_key(key).is_some()
+}
+
+fn is_js_array_index_key(key: &crate::JsString) -> bool {
+    key.as_ascii().is_some_and(is_array_index_key)
 }
 
 #[cfg(test)]

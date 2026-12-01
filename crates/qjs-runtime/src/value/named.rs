@@ -69,9 +69,19 @@ impl Value {
         }
         match self {
             Self::Array(array) => Some(Self::Number(array.len() as f64)),
-            Self::String(text) => Some(Self::Number(
-                crate::string::js_string_code_unit_len(text) as f64
-            )),
+            Self::String(text) => Some(Self::Number(text.len_units() as f64)),
+            _ => None,
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn unconditional_named_js_hook(&self, name: &crate::JsString) -> Option<Value> {
+        if !name.eq_str("length") {
+            return None;
+        }
+        match self {
+            Self::Array(array) => Some(Self::Number(array.len() as f64)),
+            Self::String(text) => Some(Self::Number(text.len_units() as f64)),
             _ => None,
         }
     }
@@ -185,15 +195,38 @@ impl<'a> NamedTarget<'a> {
             _ => false,
         }
     }
-    pub(crate) fn find_key(self, name: &str) -> Option<KeyLease> {
+    pub(crate) fn find_js_key(self, name: &crate::JsString) -> Option<KeyLease> {
         if let Some(o) = self.object() {
-            return o.with_named(|s| s.domain().find(name));
+            return o.with_named(|s| s.domain().find_js_string(name));
         }
         match self {
-            Self::Array(a) => a.with_key_domain(|d| d.find(name)),
-            Self::Function(f) => f.property_domain().find(name),
+            Self::Array(a) => a.with_key_domain(|d| d.find_js_string(name)),
+            Self::Function(f) => f.property_domain().find_js_string(name),
             _ => None,
         }
+    }
+    pub(crate) fn probe_js(self, name: &crate::JsString, key: Option<&KeyLease>) -> Probe {
+        if let Some(ascii) = name.as_ascii() {
+            return self.probe(ascii, key);
+        }
+        if self.kind().is_none() {
+            return Probe::Exotic;
+        }
+        self.with_store(|s| {
+            let normalized;
+            let key = match key {
+                Some(k) if k.belongs_to(s.domain()) => k,
+                _ => {
+                    let Some(k) = s.domain().find_js_string(name) else {
+                        return Probe::Missing;
+                    };
+                    normalized = k;
+                    &normalized
+                }
+            };
+            s.probe_slot(key)
+        })
+        .unwrap_or(Probe::Missing)
     }
     pub(crate) fn probe(self, name: &str, key: Option<&KeyLease>) -> Probe {
         if self.kind().is_none() {

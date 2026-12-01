@@ -35,19 +35,17 @@ pub(crate) fn native_regexp_prototype_match(
         });
     }
 
-    // The subject stays one shared handle across every exec, so its memoized
-    // matcher view is built once rather than once per match.
     let input = to_js_string_value_with_env(
         argument_values.first().cloned().unwrap_or(Value::Undefined),
         env,
     )?;
     let flags = to_js_string_with_env(property_value(this_value.clone(), "flags", env)?, env)?;
-    let global = flags.contains('g');
+    let global = flags.contains_ascii(b'g');
     if !global {
         return regexp_exec(this_value, &input, env);
     }
 
-    let unicode = flags.contains('u') || flags.contains('v');
+    let unicode = flags.contains_ascii(b'u') || flags.contains_ascii(b'v');
     set_last_index(this_value.clone(), Value::Number(0.0), env)?;
     global_match(this_value, &input, unicode, env)
 }
@@ -111,7 +109,7 @@ fn set_last_index(
 ) -> Result<(), RuntimeError> {
     if reflect::ordinary_set(
         receiver.clone(),
-        &PropertyKey::String("lastIndex".to_owned()),
+        &PropertyKey::String(JsString::from("lastIndex")),
         value,
         receiver,
         env,

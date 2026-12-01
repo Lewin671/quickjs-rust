@@ -1,8 +1,10 @@
-use crate::string::advance_string_index;
+use crate::string::advance_js_string_index;
+use crate::value::JsStringBuilder;
 use crate::{
-    ArrayRef, Function, NativeFunction, ObjectRef, Property, PropertyKey, RuntimeError, Value,
-    call_function, construct_function, property_value, reflect, symbol, to_js_string_with_env,
-    to_length_with_env, to_number_with_env, to_uint32_number, to_uint32_with_env,
+    ArrayRef, Function, JsString, NativeFunction, ObjectRef, Property, PropertyKey, RuntimeError,
+    Value, call_function, construct_function, property_value, reflect, symbol,
+    to_js_string_with_env, to_length_with_env, to_number_with_env, to_uint32_number,
+    to_uint32_with_env,
 };
 
 pub(crate) fn install_regexp_prototype_split(
@@ -35,9 +37,6 @@ pub(crate) fn native_regexp_prototype_split(
         });
     }
 
-    // Keep the argument's own string value where it already is one: every
-    // `exec` this loop performs reuses the character view memoized on it, so a
-    // fresh copy per call would rebuild that view once per match.
     let input = crate::to_js_string_value_with_env(
         argument_values.first().cloned().unwrap_or(Value::Undefined),
         env,
@@ -52,18 +51,12 @@ pub(crate) fn native_regexp_prototype_split(
         return Ok(Value::Array(ArrayRef::new(env.realm(), parts)));
     }
 
-    // Every index here is a UTF-16 code unit, which is what `lastIndex` carries
-    // and what the specification's algorithm counts. The code-unit view has one
-    // element per unit, so `advance_string_index` can step surrogate pairs on it
-    // in Unicode mode. Mixing this with scalar-value indices dropped a whole
-    // code unit from a segment that started inside a supplementary character.
-    let input_units = super::matcher_code_unit_view(&input);
-    let input_len = input_units.len();
+    let input_len = input.len_units();
     if input_len == 0 {
         set_last_index(splitter.clone(), Value::Number(0.0), env)?;
         let result = regexp_exec(splitter, &input, env)?;
         if matches!(result, Value::Null) {
-            parts.push(Value::String(crate::JsString::default()));
+            parts.push(Value::String(JsString::default()));
         } else {
             ensure_exec_result_object(result)?;
         }
@@ -76,19 +69,19 @@ pub(crate) fn native_regexp_prototype_split(
         set_last_index(splitter.clone(), Value::Number(search_index as f64), env)?;
         let result = regexp_exec(splitter.clone(), &input, env)?;
         if matches!(result, Value::Null) {
-            search_index = advance_string_index(&input_units, search_index, unicode_matching);
+            search_index = advance_js_string_index(&input, search_index, unicode_matching);
             continue;
         }
 
         let match_result = ensure_exec_result_object(result)?;
         let match_end = regexp_last_index(splitter.clone(), env)?.min(input_len);
         if match_end == segment_start {
-            search_index = advance_string_index(&input_units, search_index, unicode_matching);
+            search_index = advance_js_string_index(&input, search_index, unicode_matching);
             continue;
         }
 
         parts.push(Value::String(
-            super::input_slice(&input, segment_start, search_index, false).into(),
+            input.slice_units(segment_start, search_index),
         ));
         if parts.len() == limit {
             return Ok(Value::Array(ArrayRef::new(env.realm(), parts)));
@@ -103,9 +96,7 @@ pub(crate) fn native_regexp_prototype_split(
         search_index = match_end;
     }
 
-    parts.push(Value::String(
-        super::input_slice(&input, segment_start, input_len, false).into(),
-    ));
+    parts.push(Value::String(input.slice_units(segment_start, input_len)));
     Ok(Value::Array(ArrayRef::new(env.realm(), parts)))
 }
 
@@ -116,15 +107,19 @@ fn split_regexp_clone(
     let constructor = super::regexp_species_constructor(value.clone(), env)?;
     let _ = super::regexp_is_regexp_with_env(value.clone(), env)?;
     let flags = to_js_string_with_env(property_value(value.clone(), "flags", env)?, env)?;
-    let unicode_matching = flags.contains('u') || flags.contains('v');
-    let mut split_flags = flags;
-    if !split_flags.contains('y') {
-        split_flags.push('y');
-    }
+    let unicode_matching = flags.contains_ascii(b'u') || flags.contains_ascii(b'v');
+    let split_flags = if flags.contains_ascii(b'y') {
+        flags
+    } else {
+        let mut builder = JsStringBuilder::with_capacity(flags.len_units() + 1);
+        builder.push_js_string(&flags);
+        builder.push_ascii_byte(b'y');
+        builder.finish()
+    };
     let splitter = construct_function(
         constructor.clone(),
         constructor,
-        vec![value, Value::String(split_flags.into())],
+        vec![value, Value::String(split_flags)],
         env,
     )?;
     Ok((splitter, unicode_matching))
@@ -132,7 +127,7 @@ fn split_regexp_clone(
 
 fn regexp_exec(
     splitter: Value,
-    input: &crate::JsString,
+    input: &JsString,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let exec = property_value(splitter.clone(), "exec", env)?;
@@ -198,7 +193,7 @@ fn set_last_index(
 ) -> Result<(), RuntimeError> {
     if reflect::ordinary_set(
         receiver.clone(),
-        &PropertyKey::String("lastIndex".to_owned()),
+        &PropertyKey::String(JsString::from("lastIndex")),
         value,
         receiver,
         env,

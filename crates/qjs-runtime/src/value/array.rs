@@ -128,9 +128,9 @@ impl ArrayData {
     fn named_store(&self) -> Option<Ref<'_, super::layout::NamedStore>> {
         self.materialized_named().map(RefCell::borrow)
     }
-    fn named_text_keys(&self) -> Vec<String> {
+    fn named_js_keys(&self) -> Vec<crate::JsString> {
         self.named_store()
-            .map_or_else(Vec::new, |store| store.text_keys())
+            .map_or_else(Vec::new, |store| store.js_string_keys())
     }
     fn named_store_mut(&self) -> RefMut<'_, super::layout::NamedStore> {
         self.cold()
@@ -410,9 +410,9 @@ impl ArrayRef {
         if let Some(_cold) = self.0.cold_if_present() {
             indices.extend(
                 self.0
-                    .named_text_keys()
+                    .named_js_keys()
                     .into_iter()
-                    .filter_map(|key| array_index_property_key(&key))
+                    .filter_map(|key| key.as_ascii().and_then(array_index_property_key))
                     .filter(|index| *index < len),
             );
         }
@@ -423,6 +423,10 @@ impl ArrayRef {
 
     pub(crate) fn property(&self, key: &str) -> Option<Property> {
         self.with_named(|s| s.and_then(|s| s.get_text(key)))
+    }
+
+    pub(crate) fn property_js(&self, key: &crate::JsString) -> Option<Property> {
+        self.with_named(|s| s.and_then(|s| s.get_js_string(key)))
     }
 
     pub(crate) fn symbol_property(&self, symbol: &ObjectRef) -> Option<Property> {
@@ -982,9 +986,9 @@ impl ArrayRef {
 
         let mut sparse_indices: Vec<_> = self.0.cold_if_present().map_or_else(Vec::new, |_cold| {
             self.0
-                .named_text_keys()
+                .named_js_keys()
                 .into_iter()
-                .filter_map(|key| array_index_property_key(&key))
+                .filter_map(|key| key.as_ascii().and_then(array_index_property_key))
                 .filter(|index| *index >= length && *index <= MAX_ARRAY_INDEX)
                 .collect()
         });
@@ -998,18 +1002,26 @@ impl ArrayRef {
     }
 
     pub(crate) fn set_property(&self, key: String, value: Value) {
+        self.set_js_property(&crate::JsString::from(key), value);
+    }
+
+    pub(crate) fn set_js_property(&self, key: &crate::JsString, value: Value) {
         let mut properties = self.0.named_store_mut();
-        match properties.write_existing_data(&key, &value, |_| true) {
+        match properties.write_existing_js_data(key, &value, |_| true) {
             super::OwnDataPropertyWrite::Written | super::OwnDataPropertyWrite::ReadOnly => return,
             super::OwnDataPropertyWrite::NeedsSlowPath => {}
         }
-        if properties.get_text(&key).is_none() && self.0.state.extensible() {
-            properties.insert_text(&key, Property::enumerable(value));
+        if properties.get_js_string(key).is_none() && self.0.state.extensible() {
+            properties.insert_js_string(key, Property::enumerable(value));
         }
     }
 
     pub(crate) fn define_property(&self, key: String, property: Property) {
-        if let Some(index) = array_index_property_key(&key) {
+        self.define_js_property(&crate::JsString::from(key), property);
+    }
+
+    pub(crate) fn define_js_property(&self, key: &crate::JsString, property: Property) {
+        if let Some(index) = key.as_ascii().and_then(array_index_property_key) {
             if index >= self.0.state.length() {
                 if !self.0.state.length_writable() {
                     return;
@@ -1023,7 +1035,7 @@ impl ArrayRef {
                 }
                 if index >= MAX_DENSE_STORAGE_LENGTH {
                     drop(elements);
-                    self.0.named_store_mut().insert_text(&key, property);
+                    self.0.named_store_mut().insert_js_string(key, property);
                     return;
                 }
                 let old_len = elements.len();
@@ -1033,7 +1045,7 @@ impl ArrayRef {
                 self.0.cold().holes.borrow_mut().insert(index);
             }
         }
-        self.0.named_store_mut().insert_text(&key, property);
+        self.0.named_store_mut().insert_js_string(key, property);
     }
 
     pub(crate) fn define_symbol_property(&self, symbol: ObjectRef, property: Property) {
@@ -1042,6 +1054,7 @@ impl ArrayRef {
         store.define(&key, property).expect("own domain");
     }
 
+    #[cfg(test)]
     pub(crate) fn delete_property(&self, key: &str) -> bool {
         if key == "length" {
             return false;
@@ -1060,7 +1073,25 @@ impl ArrayRef {
         true
     }
 
-    pub(crate) fn property_keys(&self) -> Vec<String> {
+    pub(crate) fn delete_js_property(&self, key: &crate::JsString) -> bool {
+        if key.eq_str("length") {
+            return false;
+        }
+        let Some(named) = self.0.materialized_named() else {
+            return true;
+        };
+        let mut properties = named.borrow_mut();
+        if properties
+            .get_js_string(key)
+            .is_some_and(|property| !property.configurable)
+        {
+            return false;
+        }
+        properties.remove_js_string(key);
+        true
+    }
+
+    pub(crate) fn property_keys(&self) -> Vec<crate::JsString> {
         self.0.cold_if_present().map_or_else(Vec::new, |_cold| {
             self.0
                 .named_store()
@@ -1068,15 +1099,15 @@ impl ArrayRef {
                 .unwrap_or_default()
                 .into_iter()
                 .filter(|(key, enumerable)| key.symbol().is_none() && *enumerable)
-                .map(|(key, _)| key.as_str().to_owned())
+                .map(|(key, _)| key.js_string().clone())
                 .collect()
         })
     }
 
-    pub(crate) fn property_names(&self) -> Vec<String> {
+    pub(crate) fn property_names(&self) -> Vec<crate::JsString> {
         self.0
             .cold_if_present()
-            .map_or_else(Vec::new, |_cold| self.0.named_text_keys())
+            .map_or_else(Vec::new, |_cold| self.0.named_js_keys())
     }
 
     pub(crate) fn set_len(&self, length: usize) {
@@ -1103,9 +1134,9 @@ impl ArrayRef {
             let mut sparse_indices: Vec<_> =
                 self.0.cold_if_present().map_or_else(Vec::new, |_cold| {
                     self.0
-                        .named_text_keys()
+                        .named_js_keys()
                         .into_iter()
-                        .filter_map(|key| array_index_property_key(&key))
+                        .filter_map(|key| key.as_ascii().and_then(array_index_property_key))
                         .filter(|index| *index >= length && *index <= MAX_ARRAY_INDEX)
                         .collect()
                 });

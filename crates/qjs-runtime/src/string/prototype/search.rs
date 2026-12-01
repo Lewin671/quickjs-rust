@@ -1,69 +1,45 @@
-//! String search and replacement protocols; match records use UTF-16 positions.
-//! ASCII keeps byte search/copy paths; non-ASCII search uses canonical bytes
-//! for sentinel-free needles and linear unit matching for half-pair needles.
+//! String search and replacement protocols (`includes`, `indexOf`,
+//! `lastIndexOf`, `startsWith`, `endsWith`, `match`, `matchAll`, `replace`,
+//! `replaceAll`, `search`) operating directly on UTF-16 code units.
 
 use crate::{
     JsString, PropertyKey, RuntimeError, Value, call_function, construct_function, property_value,
-    property_value_key, regexp, symbol, to_js_string_value_with_env, to_js_string_with_env,
+    property_value_key, regexp, symbol, to_js_string_with_env,
 };
 
 use super::super::indexing::{
     string_end_position, string_last_search_position, string_search_start, this_js_string_value,
-    this_string_value,
 };
 
 mod errors;
 mod kmp;
-mod units;
-pub(super) use units::split_code_units;
 mod substitution;
 mod symbol_method;
+mod units;
 use errors::{replace_all_regexp_flags_error, string_method_null_error};
-use substitution::{get_substitution, substitution_length};
+use substitution::{push_substitution, substitution_length};
 use symbol_method::{
     symbol_match_all_method, symbol_match_method, symbol_replace_method, symbol_search_method,
 };
+pub(super) use units::split_code_units;
 
 use super::MAX_STRING_LENGTH;
-
-/// The receiver as a shared string value, without copying a primitive or a
-/// String wrapper's data.
-fn search_receiver(
-    value: Value,
-    env: &mut crate::context::Context<'_>,
-) -> Result<JsString, RuntimeError> {
-    this_js_string_value(value, env)
-}
-
-/// The receiver's length in the units these methods index by. ASCII text — the
-/// common case — answers from the memoized flag instead of a scan.
-fn search_length(value: &JsString) -> usize {
-    if value.is_ascii() {
-        value.len()
-    } else {
-        crate::string::js_string_code_unit_len(value)
-    }
-}
 
 pub(crate) fn native_string_prototype_ends_with(
     this_value: Value,
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let value = search_receiver(this_value, env)?;
+    let value = this_js_string_value(this_value, env)?;
     let search_value = argument_values.first().cloned().unwrap_or(Value::Undefined);
     reject_regexp_search_value(search_value.clone(), "String.prototype.endsWith", env)?;
-    let search = to_js_string_value_with_env(search_value, env)?;
+    let search = to_js_string_with_env(search_value, env)?;
     let end = string_end_position(
-        search_length(&value),
+        value.len_units(),
         argument_values.get(1).cloned().unwrap_or(Value::Undefined),
         env,
     )?;
-    if !value.is_ascii() {
-        return Ok(Value::Boolean(units::ends_with(&value, &search, end)));
-    }
-    let boundary = end;
-    Ok(Value::Boolean(value[..boundary].ends_with(search.as_str())))
+    Ok(Value::Boolean(units::ends_with(&value, &search, end)))
 }
 
 pub(crate) fn native_string_prototype_includes(
@@ -71,22 +47,18 @@ pub(crate) fn native_string_prototype_includes(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let value = search_receiver(this_value, env)?;
+    let value = this_js_string_value(this_value, env)?;
     let search_value = argument_values.first().cloned().unwrap_or(Value::Undefined);
     reject_regexp_search_value(search_value.clone(), "String.prototype.includes", env)?;
-    let search = to_js_string_value_with_env(search_value, env)?;
+    let search = to_js_string_with_env(search_value, env)?;
     let start = string_search_start(
-        search_length(&value),
+        value.len_units(),
         argument_values.get(1).cloned().unwrap_or(Value::Undefined),
         env,
     )?;
-    if !value.is_ascii() {
-        return Ok(Value::Boolean(
-            units::find(&value, &search, start).is_some(),
-        ));
-    }
-    let boundary = start;
-    Ok(Value::Boolean(value[boundary..].contains(search.as_str())))
+    Ok(Value::Boolean(
+        units::find(&value, &search, start).is_some(),
+    ))
 }
 
 pub(crate) fn native_string_prototype_index_of(
@@ -94,26 +66,19 @@ pub(crate) fn native_string_prototype_index_of(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let value = search_receiver(this_value, env)?;
-    let search = to_js_string_value_with_env(
+    let value = this_js_string_value(this_value, env)?;
+    let search = to_js_string_with_env(
         argument_values.first().cloned().unwrap_or(Value::Undefined),
         env,
     )?;
     let start = string_search_start(
-        search_length(&value),
+        value.len_units(),
         argument_values.get(1).cloned().unwrap_or(Value::Undefined),
         env,
     )?;
-    if !value.is_ascii() {
-        return Ok(Value::Number(
-            units::find(&value, &search, start).map_or(-1.0, |index| index as f64),
-        ));
-    }
-    let boundary = start;
-    let Some(byte_index) = value[boundary..].find(search.as_str()) else {
-        return Ok(Value::Number(-1.0));
-    };
-    Ok(Value::Number((start + byte_index) as f64))
+    Ok(Value::Number(
+        units::find(&value, &search, start).map_or(-1.0, |index| index as f64),
+    ))
 }
 
 pub(crate) fn native_string_prototype_last_index_of(
@@ -121,43 +86,19 @@ pub(crate) fn native_string_prototype_last_index_of(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let value = this_string_value(this_value, env)?;
+    let value = this_js_string_value(this_value, env)?;
     let search = to_js_string_with_env(
         argument_values.first().cloned().unwrap_or(Value::Undefined),
         env,
     )?;
-    if !value.is_ascii() {
-        let position = string_last_search_position(
-            crate::string::string_code_unit_len(&value),
-            argument_values.get(1).cloned().unwrap_or(Value::Undefined),
-            env,
-        )?;
-        return Ok(Value::Number(
-            units::rfind(&value, &search, position).map_or(-1.0, |index| index as f64),
-        ));
-    }
-    let chars: Vec<_> = value.chars().collect();
-    let search_chars: Vec<_> = search.chars().collect();
     let position = string_last_search_position(
-        chars.len(),
+        value.len_units(),
         argument_values.get(1).cloned().unwrap_or(Value::Undefined),
         env,
     )?;
-
-    if search_chars.is_empty() {
-        return Ok(Value::Number(position as f64));
-    }
-    if search_chars.len() > chars.len() {
-        return Ok(Value::Number(-1.0));
-    }
-
-    let start = position.min(chars.len() - search_chars.len());
-    for candidate in (0..=start).rev() {
-        if chars[candidate..candidate + search_chars.len()] == search_chars {
-            return Ok(Value::Number(candidate as f64));
-        }
-    }
-    Ok(Value::Number(-1.0))
+    Ok(Value::Number(
+        units::rfind(&value, &search, position).map_or(-1.0, |index| index as f64),
+    ))
 }
 
 pub(crate) fn native_string_prototype_match(
@@ -209,7 +150,7 @@ pub(crate) fn native_string_prototype_match_all(
                 });
             }
             let flags = to_js_string_with_env(flags_value, env)?;
-            if !flags.contains('g') {
+            if !flags.contains_ascii(b'g') {
                 return Err(RuntimeError {
                     thrown: None,
                     message: "TypeError: String.prototype.matchAll called with a non-global RegExp"
@@ -248,7 +189,7 @@ pub(crate) fn native_string_prototype_replace_all(
             return Err(replace_all_regexp_flags_error());
         }
         let flags = to_js_string_with_env(flags_value, env)?;
-        if !flags.contains('g') {
+        if !flags.contains_ascii(b'g') {
             return Err(RuntimeError {
                 thrown: None,
                 message: "TypeError: String.prototype.replaceAll called with a non-global RegExp"
@@ -287,7 +228,8 @@ pub(crate) fn native_string_prototype_replace_all(
     } else {
         Replacement::String(to_js_string_with_env(replacement_value, env)?)
     };
-    string_replace_all(input, search, replacement, env)
+    let matches = units::match_positions(&input, &search, false);
+    units::replace_matches(input, matches, replacement, env)
 }
 
 pub(crate) fn native_string_prototype_replace(
@@ -322,16 +264,14 @@ pub(crate) fn native_string_prototype_replace(
         }
     } else {
         let search = to_js_string_with_env(search_value, env)?;
-        string_first_match_position(&input, &search)
-            .into_iter()
-            .collect()
+        units::match_positions(&input, &search, true)
     };
     let replacement = if matches!(replacement_value, Value::Function(_)) {
         Replacement::Function(Box::new(replacement_value))
     } else {
         Replacement::String(to_js_string_with_env(replacement_value, env)?)
     };
-    replace_matches(input, matches, replacement, env)
+    units::replace_matches(input, matches, replacement, env)
 }
 
 pub(crate) fn native_string_prototype_search(
@@ -366,44 +306,28 @@ pub(crate) fn native_string_prototype_starts_with(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let value = search_receiver(this_value, env)?;
+    let value = this_js_string_value(this_value, env)?;
     let search_value = argument_values.first().cloned().unwrap_or(Value::Undefined);
     reject_regexp_search_value(search_value.clone(), "String.prototype.startsWith", env)?;
-    let search = to_js_string_value_with_env(search_value, env)?;
+    let search = to_js_string_with_env(search_value, env)?;
     let start = string_search_start(
-        search_length(&value),
+        value.len_units(),
         argument_values.get(1).cloned().unwrap_or(Value::Undefined),
         env,
     )?;
-    if !value.is_ascii() {
-        return Ok(Value::Boolean(units::starts_with(&value, &search, start)));
-    }
-    let boundary = start;
-    Ok(Value::Boolean(
-        value[boundary..].starts_with(search.as_str()),
-    ))
+    Ok(Value::Boolean(units::starts_with(&value, &search, start)))
 }
 
 enum Replacement {
     Function(Box<Value>),
-    String(String),
+    String(JsString),
 }
 
 struct StringMatch {
     start: usize,
     end: usize,
-    matched: String,
+    matched: JsString,
     captures: Vec<Value>,
-}
-
-fn string_replace_all(
-    input: JsString,
-    search: String,
-    replacement: Replacement,
-    env: &mut crate::context::Context<'_>,
-) -> Result<Value, RuntimeError> {
-    let matches = string_match_positions(&input, &search);
-    replace_matches(input, matches, replacement, env)
 }
 
 fn regexp_replace_all(
@@ -418,73 +342,7 @@ fn regexp_replace_all(
         Replacement::String(to_js_string_with_env(replacement_value, env)?)
     };
     let matches = regexp_match_positions(&input, regexp, env)?;
-    replace_matches(input, matches, replacement, env)
-}
-
-fn string_match_positions(input: &JsString, search: &str) -> Vec<StringMatch> {
-    if !input.is_ascii() {
-        return units::match_positions(input, search, false);
-    }
-    let input_len = input.chars().count();
-    if search.is_empty() {
-        return (0..=input_len)
-            .map(|position| StringMatch {
-                start: position,
-                end: position,
-                matched: String::new(),
-                captures: Vec::new(),
-            })
-            .collect();
-    }
-
-    let search_len = search.chars().count();
-    let mut matches = Vec::new();
-    // Scan forward over byte offsets, converting to the character positions the
-    // match records use by counting only the region each step skips. Rebuilding
-    // the remaining input as a fresh string per match made a replace-all
-    // quadratic in the subject length.
-    let mut byte_offset = 0usize;
-    let mut char_offset = 0usize;
-    while byte_offset <= input.len() {
-        let Some(relative) = input[byte_offset..].find(search) else {
-            break;
-        };
-        let start = char_offset + input[byte_offset..byte_offset + relative].chars().count();
-        let end = start + search_len;
-        matches.push(StringMatch {
-            start,
-            end,
-            matched: search.to_owned(),
-            captures: Vec::new(),
-        });
-        byte_offset += relative + search.len();
-        char_offset = end;
-    }
-    matches
-}
-
-fn string_first_match_position(input: &JsString, search: &str) -> Option<StringMatch> {
-    if !input.is_ascii() {
-        return units::match_positions(input, search, true)
-            .into_iter()
-            .next();
-    }
-    if search.is_empty() {
-        return Some(StringMatch {
-            start: 0,
-            end: 0,
-            matched: String::new(),
-            captures: Vec::new(),
-        });
-    }
-    let byte_index = input.find(search)?;
-    let start = input[..byte_index].chars().count();
-    Some(StringMatch {
-        start,
-        end: start + search.chars().count(),
-        matched: search.to_owned(),
-        captures: Vec::new(),
-    })
+    units::replace_matches(input, matches, replacement, env)
 }
 
 fn regexp_match_positions(
@@ -510,7 +368,7 @@ fn regexp_match_positions(
             break;
         };
         let start = regexp_match_index(&Value::Array(array.clone()), env)?;
-        let end = start + crate::string::string_code_unit_len(&matched);
+        let end = start + matched.len_units();
         let captures = (1..array.len())
             .map(|index| array.get(index).unwrap_or(Value::Undefined))
             .collect();
@@ -518,7 +376,7 @@ fn regexp_match_positions(
         matches.push(StringMatch {
             start,
             end,
-            matched: matched.to_string(),
+            matched,
             captures,
         });
         if empty {
@@ -549,107 +407,16 @@ fn regexp_first_match_position(
         return Ok(None);
     };
     let start = regexp_match_index(&Value::Array(array.clone()), env)?;
+    let end = start + matched.len_units();
     let captures = (1..array.len())
         .map(|index| array.get(index).unwrap_or(Value::Undefined))
         .collect();
     Ok(Some(StringMatch {
         start,
-        end: start + crate::string::string_code_unit_len(&matched),
-        matched: matched.to_string(),
+        end,
+        matched,
         captures,
     }))
-}
-
-fn replace_matches(
-    input: JsString,
-    matches: Vec<StringMatch>,
-    replacement: Replacement,
-    env: &mut crate::context::Context<'_>,
-) -> Result<Value, RuntimeError> {
-    if !input.is_ascii() {
-        return units::replace_matches(input, matches, replacement, env);
-    }
-    let mut result = String::new();
-    let mut result_len = 0usize;
-    // Counted once per replacement, not once per match.
-    let input_len = search_length(&input);
-    let replacement_is_function = matches!(&replacement, Replacement::Function(_));
-    if let Replacement::String(replacement) = &replacement
-        && !replacement.contains('$')
-    {
-        preflight_literal_replacement_length(input_len, &matches, replacement)?;
-    }
-    // Matches arrive in increasing character order, so one forward cursor over
-    // the input copies each kept region exactly once. Slicing from the start of
-    // the input for every match made assembling the result quadratic.
-    let mut cursor = InputCursor::default();
-    let mut copied_until = 0usize;
-    for string_match in matches {
-        let prefix_len = string_match.start.saturating_sub(copied_until);
-        result_len = checked_string_length(result_len, prefix_len)?;
-        crate::string::push_js_str(&mut result, cursor.advance_to(&input, string_match.start));
-        let replacement_string = match &replacement {
-            Replacement::Function(function) => {
-                // The callback shares the subject instead of copying it per match.
-                functional_replacement((**function).clone(), &string_match, input.clone(), env)?
-            }
-            Replacement::String(replacement) => {
-                let length = substitution_length(
-                    replacement,
-                    &string_match.matched,
-                    string_match.start,
-                    input_len,
-                    &string_match.captures,
-                )
-                .ok_or_else(invalid_string_length)?;
-                result_len = checked_string_length(result_len, length)?;
-                get_substitution(
-                    replacement,
-                    &string_match.matched,
-                    string_match.start,
-                    &input,
-                    input_len,
-                    &string_match.captures,
-                )
-            }
-        };
-        if replacement_is_function {
-            result_len = checked_string_length(
-                result_len,
-                crate::string::string_code_unit_len(&replacement_string),
-            )?;
-        }
-        crate::string::push_js_str(&mut result, &replacement_string);
-        // Step the cursor over the matched text so the next kept region starts
-        // after it rather than repeating it.
-        cursor.advance_to(&input, string_match.end);
-        copied_until = string_match.end;
-    }
-    checked_string_length(result_len, input_len.saturating_sub(copied_until))?;
-    crate::string::push_js_str(&mut result, cursor.advance_to(&input, input_len));
-    Ok(Value::String(result.into()))
-}
-
-/// A forward cursor over an input string, tracking both its character position
-/// and its byte offset so successive slices cost only what they span.
-#[derive(Default)]
-struct InputCursor {
-    characters: usize,
-    bytes: usize,
-}
-
-impl InputCursor {
-    fn advance_to<'a>(&mut self, input: &'a str, target: usize) -> &'a str {
-        let start = self.bytes;
-        for character in input[self.bytes..].chars() {
-            if self.characters >= target {
-                break;
-            }
-            self.bytes += character.len_utf8();
-            self.characters += 1;
-        }
-        &input[start..self.bytes]
-    }
 }
 
 fn checked_string_length(current: usize, added: usize) -> Result<usize, RuntimeError> {
@@ -665,9 +432,9 @@ fn checked_string_length(current: usize, added: usize) -> Result<usize, RuntimeE
 fn preflight_literal_replacement_length(
     input_len: usize,
     matches: &[StringMatch],
-    replacement: &str,
+    replacement: &JsString,
 ) -> Result<(), RuntimeError> {
-    let replacement_len = crate::string::string_code_unit_len(replacement);
+    let replacement_len = replacement.len_units();
     let matched_len = matches.iter().try_fold(0usize, |sum, string_match| {
         sum.checked_add(string_match.end.saturating_sub(string_match.start))
     });
@@ -692,9 +459,9 @@ fn functional_replacement(
     string_match: &StringMatch,
     input: JsString,
     env: &mut crate::context::Context<'_>,
-) -> Result<String, RuntimeError> {
+) -> Result<JsString, RuntimeError> {
     let mut arguments = Vec::with_capacity(3 + string_match.captures.len());
-    arguments.push(Value::String(string_match.matched.clone().into()));
+    arguments.push(Value::String(string_match.matched.clone()));
     arguments.extend(string_match.captures.iter().cloned());
     arguments.push(Value::Number(string_match.start as f64));
     arguments.push(Value::String(input));
@@ -739,7 +506,7 @@ fn regexp_value_with_flags(
     construct_function(
         constructor.clone(),
         constructor,
-        vec![pattern, Value::String(flags.to_owned().into())],
+        vec![pattern, Value::String(JsString::from(flags))],
         env,
     )
 }

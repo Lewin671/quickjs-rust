@@ -1,19 +1,40 @@
 use crate::{
-    ObjectRef, PreferredType, RuntimeError, Value, number, symbol, to_primitive_with_hint,
+    JsString, ObjectRef, PreferredType, RuntimeError, Value, number, symbol, to_primitive_with_hint,
 };
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub(crate) enum PropertyKey {
-    String(String),
+    String(JsString),
     Symbol(ObjectRef),
 }
 
 impl PropertyKey {
     pub(crate) fn into_value(self) -> Value {
         match self {
-            Self::String(key) => Value::String(key.into()),
+            Self::String(key) => Value::String(key),
             Self::Symbol(symbol) => Value::Object(symbol),
         }
+    }
+}
+
+impl From<JsString> for PropertyKey {
+    #[inline]
+    fn from(key: JsString) -> Self {
+        Self::String(key)
+    }
+}
+
+impl From<String> for PropertyKey {
+    #[inline]
+    fn from(key: String) -> Self {
+        Self::String(JsString::from(key))
+    }
+}
+
+impl From<&str> for PropertyKey {
+    #[inline]
+    fn from(key: &str) -> Self {
+        Self::String(JsString::from(key))
     }
 }
 
@@ -45,13 +66,15 @@ pub(crate) fn to_property_key_value(
 /// Object-like values are returned unchanged for the caller's coercion path.
 pub(crate) fn try_to_property_key_without_coercion(value: Value) -> Result<PropertyKey, Value> {
     match value {
-        Value::String(value) => Ok(PropertyKey::String(value.to_string())),
-        Value::Number(number) => Ok(PropertyKey::String(number::number_to_js_string(number))),
-        Value::BigInt(value) => Ok(PropertyKey::String(value.to_string())),
-        Value::Boolean(true) => Ok(PropertyKey::String("true".to_owned())),
-        Value::Boolean(false) => Ok(PropertyKey::String("false".to_owned())),
-        Value::Null => Ok(PropertyKey::String("null".to_owned())),
-        Value::Undefined => Ok(PropertyKey::String("undefined".to_owned())),
+        Value::String(value) => Ok(PropertyKey::String(value)),
+        Value::Number(number) => Ok(PropertyKey::String(
+            number::number_to_js_string(number).into(),
+        )),
+        Value::BigInt(value) => Ok(PropertyKey::String(value.to_string().into())),
+        Value::Boolean(true) => Ok(PropertyKey::String("true".into())),
+        Value::Boolean(false) => Ok(PropertyKey::String("false".into())),
+        Value::Null => Ok(PropertyKey::String("null".into())),
+        Value::Undefined => Ok(PropertyKey::String("undefined".into())),
         Value::Object(object) if symbol::is_symbol_primitive(&object) => {
             Ok(PropertyKey::Symbol(object))
         }
@@ -69,12 +92,12 @@ mod tests {
     use std::collections::HashMap;
 
     use super::{PropertyKey, try_to_property_key_without_coercion};
-    use crate::{ObjectRef, Value};
+    use crate::{JsString, ObjectRef, Value};
 
     #[test]
     fn primitive_property_keys_need_no_observable_coercion() {
         for (value, expected) in [
-            (Value::String("name".to_owned().into()), "name"),
+            (Value::String("name".into()), "name"),
             (Value::Number(12.5), "12.5"),
             (Value::bigint(42.into()), "42"),
             (Value::Boolean(true), "true"),
@@ -88,6 +111,14 @@ mod tests {
             };
             assert_eq!(actual, expected);
         }
+
+        let lone = JsString::from_code_unit(0xD800);
+        let Ok(PropertyKey::String(actual)) =
+            try_to_property_key_without_coercion(Value::String(lone.clone()))
+        else {
+            panic!("expected lone-surrogate string key");
+        };
+        assert!(JsString::ptr_eq(&actual, &lone));
     }
 
     #[test]

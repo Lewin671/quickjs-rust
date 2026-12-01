@@ -10,7 +10,7 @@ use qjs_ast::{
 };
 
 use crate::{
-    RuntimeError,
+    JsString, RuntimeError,
     function::{collect_function_local_names, rest_parameter_binding_name},
 };
 
@@ -45,7 +45,7 @@ impl Compiler {
     /// a lexical binding for that name.
     pub(super) fn compile_class(
         &mut self,
-        name: Option<&str>,
+        name: Option<&JsString>,
         body: &ClassBody,
     ) -> Result<(), RuntimeError> {
         self.compile_class_region(name, None, body)
@@ -57,29 +57,33 @@ impl Compiler {
         slot: usize,
         body: &ClassBody,
     ) -> Result<(), RuntimeError> {
-        self.compile_class_region(Some(name), Some(slot), body)
+        let display_name = JsString::from(name);
+        self.compile_class_region(Some(&display_name), Some((name, slot)), body)
     }
 
     fn compile_class_region(
         &mut self,
-        display_name: Option<&str>,
-        name_slot: Option<usize>,
+        display_name: Option<&JsString>,
+        bound_name: Option<(&str, usize)>,
         body: &ClassBody,
     ) -> Result<(), RuntimeError> {
         let previous_strict = self.strict;
         self.strict = true;
-        let result = self.compile_class_strict(display_name, name_slot, body);
+        let result = self.compile_class_strict(display_name, bound_name, body);
         self.strict = previous_strict;
         result
     }
 
     fn compile_class_strict(
         &mut self,
-        display_name: Option<&str>,
-        name_slot: Option<usize>,
+        display_name: Option<&JsString>,
+        bound_name: Option<(&str, usize)>,
         body: &ClassBody,
     ) -> Result<(), RuntimeError> {
-        let name = name_slot.and(display_name);
+        let (name, name_slot) = match bound_name {
+            Some((n, slot)) => (Some(n), Some(slot)),
+            None => (None, None),
+        };
         let has_heritage = body.heritage.is_some();
         let mut constructor = None;
         let mut elements = Vec::new();
@@ -118,7 +122,7 @@ impl Compiler {
                             is_async,
                         )?;
                         constructor = Some(ClassConstructorDef {
-                            name: display_name.map(str::to_owned),
+                            name: display_name.cloned(),
                             params: params.clone(),
                             local_names,
                             lexical_captures,
@@ -150,7 +154,7 @@ impl Compiler {
                             key: ClassMemberKeyDef::Computed,
                             method_kind,
                             is_static: member.is_static,
-                            name: Some(format!("#{private_name}")),
+                            name: Some(JsString::from(format!("#{private_name}"))),
                             params: params.clone(),
                             local_names,
                             lexical_captures,
@@ -269,7 +273,7 @@ impl Compiler {
         Ok(())
     }
 
-    fn class_method_source_text(&self, span: Span, is_static: bool) -> Option<Rc<str>> {
+    fn class_method_source_text(&self, span: Span, is_static: bool) -> Option<JsString> {
         let source = self.source.get(span.start..span.end)?;
         let mut offset = skip_js_trivia(source, 0);
         if is_static && source[offset..].starts_with("static") {
@@ -306,10 +310,11 @@ fn skip_js_trivia(source: &str, mut index: usize) -> usize {
     index
 }
 
-fn compile_member_key(key: &ClassMemberKey) -> (ClassMemberKeyDef, Option<String>) {
+fn compile_member_key(key: &ClassMemberKey) -> (ClassMemberKeyDef, Option<JsString>) {
     match key {
         ClassMemberKey::Literal(key) => {
-            (ClassMemberKeyDef::Literal(key.clone()), Some(key.clone()))
+            let key_js = JsString::from_lexer_wtf16(key);
+            (ClassMemberKeyDef::Literal(key_js.clone()), Some(key_js))
         }
         ClassMemberKey::Computed(_) => (ClassMemberKeyDef::Computed, None),
         // Private keys are routed to the private-element path before this is
@@ -338,8 +343,8 @@ impl Compiler {
         };
         let params = FunctionParams::positional(Vec::new());
         let inferred_name = match key {
-            ClassMemberKey::Literal(name) => Some(name.clone()),
-            ClassMemberKey::Private(name) => Some(format!("#{name}")),
+            ClassMemberKey::Literal(name) => Some(JsString::from_lexer_wtf16(name)),
+            ClassMemberKey::Private(name) => Some(JsString::from(format!("#{name}"))),
             ClassMemberKey::Computed(_) => None,
         };
         let body = vec![Stmt::Return {
@@ -350,7 +355,7 @@ impl Compiler {
         let mut bytecode = compile_class_field_initializer(
             class_name,
             expr,
-            inferred_name.as_deref(),
+            inferred_name.as_ref(),
             &local_names,
             &[],
         )?;
@@ -370,7 +375,7 @@ impl Compiler {
             bytecode = compile_class_field_initializer(
                 class_name,
                 expr,
-                inferred_name.as_deref(),
+                inferred_name.as_ref(),
                 &local_names,
                 &captured,
             )?;
@@ -518,7 +523,7 @@ fn compile_class_function_body_with_captures(
 fn compile_class_field_initializer(
     class_name: Option<&str>,
     init: &Expr,
-    inferred_name: Option<&str>,
+    inferred_name: Option<&JsString>,
     local_names: &[String],
     captured_lexicals: &[(&str, &str, bool)],
 ) -> Result<super::ir::Bytecode, RuntimeError> {
@@ -535,7 +540,7 @@ fn compile_class_field_initializer(
         compiler.declare_captured_lexical_slot(name, false);
     }
     match inferred_name {
-        Some(name) => compiler.compile_named_expr(init, name)?,
+        Some(name) => compiler.compile_named_js_expr(init, name)?,
         None => compiler.compile_expr(init)?,
     }
     compiler.emit(Op::Return);
@@ -545,14 +550,14 @@ fn compile_class_field_initializer(
 /// Builds the implicit default constructor. A base class gets an empty body;
 /// a derived class gets `constructor(...args) { super(...args); }`, forwarding
 /// its arguments to the parent constructor.
-fn default_constructor(name: Option<&str>, has_heritage: bool) -> ClassConstructorDef {
+fn default_constructor(name: Option<&JsString>, has_heritage: bool) -> ClassConstructorDef {
     if !has_heritage {
         let params = FunctionParams::positional(Vec::new());
         let bytecode =
             compile_function_body_with_strict(&params, &[], true).expect("empty body compiles");
         let local_names = collect_function_local_names(None, &params, &[], true);
         return ClassConstructorDef {
-            name: name.map(str::to_owned),
+            name: name.cloned(),
             params,
             local_names,
             lexical_captures: Vec::new(),
@@ -576,7 +581,7 @@ fn default_constructor(name: Option<&str>, has_heritage: bool) -> ClassConstruct
         .expect("derived ctor compiles");
     let local_names = collect_function_local_names(None, &params, &[], true);
     ClassConstructorDef {
-        name: name.map(str::to_owned),
+        name: name.cloned(),
         params,
         local_names,
         lexical_captures: Vec::new(),

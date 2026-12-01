@@ -8,7 +8,8 @@ pub(crate) fn native_parse_float(
         argument_values.first().cloned().unwrap_or(Value::Undefined),
         env,
     )?;
-    Ok(Value::Number(parse_float_string(&input)))
+    let prefix = input.units().trim_start_ecmascript().ascii_prefix_cow();
+    Ok(Value::Number(parse_float_string(&prefix)))
 }
 
 pub(crate) fn parse_float_string(input: &str) -> f64 {
@@ -82,7 +83,8 @@ pub(crate) fn native_parse_int(
         .map(|value| to_int32_with_env(value, env))
         .transpose()?
         .unwrap_or(0);
-    Ok(Value::Number(parse_int_string(&input, radix)))
+    let prefix = input.units().trim_start_ecmascript().ascii_prefix_cow();
+    Ok(Value::Number(parse_int_string(&prefix, radix)))
 }
 
 pub(crate) fn parse_int_string(input: &str, radix: i32) -> f64 {

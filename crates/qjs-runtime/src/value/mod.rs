@@ -3,11 +3,11 @@
 //! `Value` is one enum. Numbers, booleans, `null` and `undefined` are
 //! inline; strings, BigInts and every object kind are `Rc` handles, so a
 //! clone is at most a reference-count bump and object identity is handle
-//! identity (`ptr_eq`). Reference cycles are not collected. `teardown` only
-//! keeps the drop of a long ownership chain from recursing.
+//! identity (`ptr_eq`).
 //!
-//! Strings are immutable to JavaScript and held in the runtime's WTF-16
-//! sentinel form; host UTF-8 enters through `Value::string_from_utf8`.
+//! Strings are immutable to JavaScript and stored in canonical `Latin1 | Wide`
+//! UTF-16 code units; host UTF-8 enters through `Value::string_from_utf8` or
+//! `JsString::from`.
 
 use std::fmt;
 use std::rc::Rc;
@@ -31,8 +31,8 @@ pub use access::ValueKind;
 pub use array::ArrayRef;
 pub(crate) use array::{ArrayWeakRef, MAX_DENSE_STORAGE_LENGTH, array_index_property_key};
 pub(crate) use collection_key::CollectionKey;
-pub use js_string::JsString;
-pub(crate) use js_string::WeakJsString;
+pub use js_string::{JsString, StringUnits};
+pub(crate) use js_string::{JsStringBuilder, WeakJsString};
 pub use map::MapRef;
 pub(crate) use map::MapWeakRef;
 pub use object::ObjectRef;
@@ -51,25 +51,17 @@ pub use set::SetRef;
 pub(crate) use set::SetWeakRef;
 pub(crate) use weak_target::WeakTarget;
 
-use crate::{Function, proxy::ProxyRef, string};
+use crate::{Function, proxy::ProxyRef};
 
-/// A JavaScript value supported by the current runtime subset.
+/// A JavaScript value supported by the current runtime.
 #[derive(Clone)]
 #[allow(clippy::large_enum_variant)]
 pub enum Value {
     /// Number value.
     Number(f64),
-    /// BigInt value. JavaScript BigInts are immutable, so sharing keeps the
-    /// common `Value` representation pointer-sized without observable aliasing.
+    /// BigInt value.
     BigInt(Rc<BigInt>),
-    /// String value. Held behind [`JsString`] so cloning a string `Value`
-    /// (which happens on every property read, parameter pass, and environment
-    /// lookup) is a refcount bump rather than a full heap copy. JavaScript
-    /// strings are immutable, so sharing is safe; the in-place `+=` append fast
-    /// path uses `Rc::make_mut` to mutate the buffer when it is uniquely held.
-    /// The buffer must already use the runtime's canonical WTF-16 sentinel
-    /// representation; host UTF-8 text should enter through
-    /// [`Value::string_from_utf8`].
+    /// String value backed by canonical Latin-1 / UTF-16 code units.
     String(JsString),
     /// Boolean value.
     Boolean(bool),
@@ -77,7 +69,7 @@ pub enum Value {
     Null,
     /// Undefined value.
     Undefined,
-    /// User-defined function.
+    /// User-defined or native function.
     Function(Function),
     /// Array object value.
     Array(ArrayRef),
@@ -98,7 +90,7 @@ impl fmt::Debug for Value {
             Self::BigInt(value) => formatter.debug_tuple("BigInt").field(value).finish(),
             Self::String(value) => formatter
                 .debug_tuple("String")
-                .field(&string::string_to_utf8_lossy(value))
+                .field(&value.to_utf8_lossy())
                 .finish(),
             Self::Boolean(value) => formatter.debug_tuple("Boolean").field(value).finish(),
             Self::Null => formatter.write_str("Null"),
@@ -118,7 +110,7 @@ impl PartialEq for Value {
         match (self, other) {
             (Self::Number(left), Self::Number(right)) => left == right,
             (Self::BigInt(left), Self::BigInt(right)) => left == right,
-            (Self::String(left), Self::String(right)) => string::js_string_eq(left, right),
+            (Self::String(left), Self::String(right)) => left == right,
             (Self::Boolean(left), Self::Boolean(right)) => left == right,
             (Self::Null, Self::Null) | (Self::Undefined, Self::Undefined) => true,
             (Self::Function(left), Self::Function(right)) => left == right,
@@ -133,10 +125,9 @@ impl PartialEq for Value {
 }
 
 impl Value {
-    /// Constructs a JavaScript String from host UTF-8 scalar text while
-    /// preserving real scalars that overlap the runtime's surrogate sentinels.
+    /// Constructs a JavaScript String from host UTF-8 scalar text.
     pub fn string_from_utf8(value: &str) -> Self {
-        Self::String(JsString::from(string::string_from_utf8_scalars(value)))
+        Self::String(JsString::from_utf8_str(value))
     }
 
     /// Returns a host UTF-8 view of a JavaScript String. Valid surrogate pairs
@@ -144,7 +135,7 @@ impl Value {
     #[must_use]
     pub fn string_to_utf8_lossy(&self) -> Option<String> {
         match self {
-            Self::String(value) => Some(string::string_to_utf8_lossy(value)),
+            Self::String(value) => Some(value.to_utf8_lossy()),
             _ => None,
         }
     }
@@ -163,7 +154,7 @@ impl Value {
                 (left.is_nan() && right.is_nan()) || left.to_bits() == right.to_bits()
             }
             (Self::BigInt(left), Self::BigInt(right)) => left == right,
-            (Self::String(left), Self::String(right)) => string::js_string_eq(left, right),
+            (Self::String(left), Self::String(right)) => left == right,
             (Self::Boolean(left), Self::Boolean(right)) => left == right,
             (Self::Null, Self::Null) | (Self::Undefined, Self::Undefined) => true,
             (Self::Function(left), Self::Function(right)) => left == right,
@@ -189,7 +180,6 @@ impl Value {
 #[cfg(test)]
 mod layout_tests {
     use super::Value;
-    use crate::string::string_code_units;
 
     #[test]
     fn value_stays_two_machine_words() {
@@ -201,7 +191,7 @@ mod layout_tests {
         let Value::String(value) = Value::string_from_utf8("\u{F0000}") else {
             unreachable!("constructor must return a string");
         };
-        assert_eq!(string_code_units(&value), vec![0xDB80, 0xDC00]);
+        assert_eq!(value.to_code_units(), vec![0xDB80, 0xDC00]);
     }
 }
 

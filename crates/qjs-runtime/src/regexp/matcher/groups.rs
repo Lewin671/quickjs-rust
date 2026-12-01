@@ -1,29 +1,28 @@
-/// Classification of a `(` group opener.
+use super::escapes::{to_digit, u};
+use crate::JsString;
+use crate::regexp::validation::pattern_units;
+use crate::value::JsStringBuilder;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum GroupKind {
-    /// `(?:` non-capturing group.
     NonCapturing,
-    /// `(?=` / `(?!` lookahead assertion.
     Lookahead { negative: bool },
-    /// `(?<=` / `(?<!` lookbehind assertion.
     Lookbehind { negative: bool },
-    /// `(?<name>` named capturing group; the body starts after `>`.
     Named { body_offset: usize },
-    /// Plain `(` capturing group.
     Capturing,
 }
 
-pub(super) fn group_kind(pattern: &[char], pc: usize) -> GroupKind {
-    if pattern.get(pc + 1) != Some(&'?') {
+pub(super) fn group_kind(pattern: &[u32], pc: usize) -> GroupKind {
+    if pattern.get(pc + 1) != Some(&u('?')) {
         return GroupKind::Capturing;
     }
-    match pattern.get(pc + 2) {
-        Some(':') => GroupKind::NonCapturing,
-        Some('=') => GroupKind::Lookahead { negative: false },
-        Some('!') => GroupKind::Lookahead { negative: true },
-        Some('<') => match pattern.get(pc + 3) {
-            Some('=') => GroupKind::Lookbehind { negative: false },
-            Some('!') => GroupKind::Lookbehind { negative: true },
+    match pattern.get(pc + 2).copied() {
+        Some(0x003A) => GroupKind::NonCapturing,
+        Some(0x003D) => GroupKind::Lookahead { negative: false },
+        Some(0x0021) => GroupKind::Lookahead { negative: true },
+        Some(0x003C) => match pattern.get(pc + 3).copied() {
+            Some(0x003D) => GroupKind::Lookbehind { negative: false },
+            Some(0x0021) => GroupKind::Lookbehind { negative: true },
             _ => named_group_body_offset(pattern, pc)
                 .map(|body_offset| GroupKind::Named { body_offset })
                 .unwrap_or(GroupKind::Capturing),
@@ -32,80 +31,76 @@ pub(super) fn group_kind(pattern: &[char], pc: usize) -> GroupKind {
     }
 }
 
-/// For a `(?<name>` opener, return the offset (relative to `pc`) of the first
-/// character of the group body, i.e. just past `>`.
-fn named_group_body_offset(pattern: &[char], pc: usize) -> Option<usize> {
-    // pattern[pc+1] == '?', pattern[pc+2] == '<'
+fn named_group_body_offset(pattern: &[u32], pc: usize) -> Option<usize> {
     let mut index = pc + 3;
-    while pattern.get(index).is_some_and(|value| *value != '>') {
+    while pattern.get(index).is_some_and(|&value| value != u('>')) {
         index += 1;
     }
-    if pattern.get(index) == Some(&'>') && index > pc + 3 {
+    if pattern.get(index) == Some(&u('>')) && index > pc + 3 {
         Some(index + 1 - pc)
     } else {
         None
     }
 }
 
-/// Extract the name of a `(?<name>` group, if `pc` opens one.
-pub(super) fn named_group_name(pattern: &[char], pc: usize) -> Option<String> {
+pub(super) fn named_group_name(pattern: &[u32], pc: usize) -> Option<JsString> {
     if !matches!(group_kind(pattern, pc), GroupKind::Named { .. }) {
         return None;
     }
     decode_group_name(pattern, pc + 3).map(|(name, _)| name)
 }
 
-/// Read a group name starting at `start` (the first character after `(?<` or
-/// `\k<`) up to the closing `>`. `\uXXXX`, surrogate pairs, and `\u{...}`
-/// escapes are decoded to their code points so the resulting name matches the
-/// decoded key in the `groups` object. Returns the name and the index of `>`.
-///
-/// The pattern has already passed validation, so a malformed escape simply
-/// yields `None` (the caller then treats the construct as absent).
-fn decode_group_name(pattern: &[char], start: usize) -> Option<(String, usize)> {
+fn decode_group_name(pattern: &[u32], start: usize) -> Option<(JsString, usize)> {
     let mut index = start;
-    let mut name = String::new();
+    let mut name = JsStringBuilder::new();
     while let Some(&value) = pattern.get(index) {
-        if value == '>' {
-            return Some((name, index));
+        if value == u('>') {
+            return Some((name.finish(), index));
         }
-        if value == '\\' {
+        if value == u('\\') {
             let (code_point, next) = decode_group_name_escape(pattern, index)?;
-            name.push(char::from_u32(code_point)?);
+            name.push_code_point(code_point);
             index = next;
             continue;
         }
-        name.push(value);
+        if (0xD800..=0xDBFF).contains(&value)
+            && let Some(&low) = pattern.get(index + 1)
+            && (0xDC00..=0xDFFF).contains(&low)
+        {
+            let cp = 0x10000 + ((value - 0xD800) << 10) + (low - 0xDC00);
+            name.push_code_point(cp);
+            index += 2;
+            continue;
+        }
+        name.push_code_point(value);
         index += 1;
     }
     None
 }
 
-/// Decode the `\u`/`\u{...}` escape at `index` (where `pattern[index] == '\\'`)
-/// into a single code point, returning it with the index just past the escape.
-fn decode_group_name_escape(pattern: &[char], index: usize) -> Option<(u32, usize)> {
-    if pattern.get(index + 1) != Some(&'u') {
+fn decode_group_name_escape(pattern: &[u32], index: usize) -> Option<(u32, usize)> {
+    if pattern.get(index + 1) != Some(&u('u')) {
         return None;
     }
-    if pattern.get(index + 2) == Some(&'{') {
+    if pattern.get(index + 2) == Some(&u('{')) {
         let mut cursor = index + 3;
         let mut value: u32 = 0;
-        while let Some(&ch) = pattern.get(cursor) {
-            if ch == '}' {
+        while let Some(&cp) = pattern.get(cursor) {
+            if cp == u('}') {
                 break;
             }
-            value = value.checked_mul(16)?.checked_add(ch.to_digit(16)?)?;
+            value = value.checked_mul(16)?.checked_add(to_digit(cp, 16)?)?;
             cursor += 1;
         }
-        if pattern.get(cursor) != Some(&'}') {
+        if pattern.get(cursor) != Some(&u('}')) || value > 0x10_FFFF {
             return None;
         }
         return Some((value, cursor + 1));
     }
     let high = read_four_hex(pattern, index + 2)?;
     if (0xd800..=0xdbff).contains(&high)
-        && pattern.get(index + 6) == Some(&'\\')
-        && pattern.get(index + 7) == Some(&'u')
+        && pattern.get(index + 6) == Some(&u('\\'))
+        && pattern.get(index + 7) == Some(&u('u'))
         && let Some(low) = read_four_hex(pattern, index + 8)
         && (0xdc00..=0xdfff).contains(&low)
     {
@@ -115,30 +110,26 @@ fn decode_group_name_escape(pattern: &[char], index: usize) -> Option<(u32, usiz
     Some((high, index + 6))
 }
 
-fn read_four_hex(pattern: &[char], start: usize) -> Option<u32> {
+fn read_four_hex(pattern: &[u32], start: usize) -> Option<u32> {
     let mut value = 0u32;
     for offset in 0..4 {
-        value = value * 16 + pattern.get(start + offset)?.to_digit(16)?;
+        value = value * 16 + to_digit(*pattern.get(start + offset)?, 16)?;
     }
     Some(value)
 }
 
-pub(super) fn is_non_capturing_group(pattern: &[char], pc: usize) -> bool {
+pub(super) fn is_non_capturing_group(pattern: &[u32], pc: usize) -> bool {
     !matches!(
         group_kind(pattern, pc),
         GroupKind::Capturing | GroupKind::Named { .. }
     )
 }
 
-/// Capture-group names in source order, one entry per capturing group
-/// (`None` for unnamed groups). Returns an empty vector when there are no
-/// named groups, so callers can set `groups` to `undefined`.
-pub(in crate::regexp) fn regexp_group_names(source: &str) -> Vec<Option<String>> {
-    // A named group is spelled `(?<name>` in the source itself.
-    if !source.contains("(?<") {
+pub(in crate::regexp) fn regexp_group_names(source: &JsString) -> Vec<Option<JsString>> {
+    if !source.contains_ascii(b'(') || !source.contains_ascii(b'<') {
         return Vec::new();
     }
-    let pattern: Vec<char> = source.chars().collect();
+    let pattern = pattern_units(source, false);
     let mut names = Vec::new();
     scan_capturing_groups(&pattern, |pc| {
         names.push(named_group_name(&pattern, pc));
@@ -150,10 +141,8 @@ pub(in crate::regexp) fn regexp_group_names(source: &str) -> Vec<Option<String>>
     }
 }
 
-/// Parse a `\k<name>` named backreference at `pc` (pointing at the backslash).
-/// Returns the captured name and the index just past `>`.
-pub(super) fn named_backreference(pattern: &[char], pc: usize) -> Option<(String, usize)> {
-    if pattern.get(pc + 1) != Some(&'k') || pattern.get(pc + 2) != Some(&'<') {
+pub(super) fn named_backreference(pattern: &[u32], pc: usize) -> Option<(JsString, usize)> {
+    if pattern.get(pc + 1) != Some(&u('k')) || pattern.get(pc + 2) != Some(&u('<')) {
         return None;
     }
     let (name, gt_index) = decode_group_name(pattern, pc + 3)?;
@@ -163,14 +152,12 @@ pub(super) fn named_backreference(pattern: &[char], pc: usize) -> Option<(String
     Some((name, gt_index + 1))
 }
 
-/// Resolve a named group to its zero-based capture index by scanning the
-/// pattern for capturing-group openers in source order.
-pub(super) fn named_group_index(pattern: &[char], name: &str) -> Option<usize> {
+pub(super) fn named_group_index(pattern: &[u32], name: &JsString) -> Option<usize> {
     let mut capture_index = 0;
     let mut found = None;
     scan_capturing_groups(pattern, |pc| {
         if found.is_none() {
-            if named_group_name(pattern, pc).as_deref() == Some(name) {
+            if named_group_name(pattern, pc).as_ref() == Some(name) {
                 found = Some(capture_index);
             }
             capture_index += 1;
@@ -179,45 +166,43 @@ pub(super) fn named_group_index(pattern: &[char], name: &str) -> Option<usize> {
     found
 }
 
-/// Invoke `visit` with the `pc` of each capturing-group opener (plain or named)
-/// in source order, skipping escapes and character classes.
-fn scan_capturing_groups(pattern: &[char], mut visit: impl FnMut(usize)) {
+fn scan_capturing_groups(pattern: &[u32], mut visit: impl FnMut(usize)) {
     let mut escaped = false;
     let mut in_class = false;
     for index in 0..pattern.len() {
-        let char = pattern[index];
+        let cp = pattern[index];
         if escaped {
             escaped = false;
-        } else if char == '\\' {
+        } else if cp == u('\\') {
             escaped = true;
-        } else if char == '[' {
+        } else if cp == u('[') {
             in_class = true;
-        } else if char == ']' {
+        } else if cp == u(']') {
             in_class = false;
-        } else if !in_class && char == '(' && !is_non_capturing_group(pattern, index) {
+        } else if !in_class && cp == u('(') && !is_non_capturing_group(pattern, index) {
             visit(index);
         }
     }
 }
 
-pub(super) fn closing_group(pattern: &[char], pc: usize) -> Option<usize> {
+pub(super) fn closing_group(pattern: &[u32], pc: usize) -> Option<usize> {
     let mut escaped = false;
     let mut in_class = false;
     let mut depth = 0usize;
-    for (offset, char) in pattern[pc + 1..].iter().enumerate() {
+    for (offset, &cp) in pattern[pc + 1..].iter().enumerate() {
         if escaped {
             escaped = false;
-        } else if *char == '\\' {
+        } else if cp == u('\\') {
             escaped = true;
-        } else if *char == '[' {
+        } else if cp == u('[') {
             in_class = true;
-        } else if *char == ']' {
+        } else if cp == u(']') {
             in_class = false;
-        } else if !in_class && *char == '(' {
+        } else if !in_class && cp == u('(') {
             depth += 1;
-        } else if !in_class && *char == ')' && depth > 0 {
+        } else if !in_class && cp == u(')') && depth > 0 {
             depth -= 1;
-        } else if !in_class && *char == ')' {
+        } else if !in_class && cp == u(')') {
             return Some(pc + 1 + offset);
         }
     }
@@ -225,7 +210,7 @@ pub(super) fn closing_group(pattern: &[char], pc: usize) -> Option<usize> {
 }
 
 pub(super) fn group_alternatives(
-    pattern: &[char],
+    pattern: &[u32],
     start_pc: usize,
     end_pc: usize,
 ) -> GroupAlternatives<'_> {
@@ -237,12 +222,8 @@ pub(super) fn group_alternatives(
     }
 }
 
-/// Lazily yields top-level alternatives inside one pattern or group body.
-/// Escaped pipes, character-class pipes, and pipes in nested groups are not
-/// separators. Scanning stops at each separator, so hot group matching does
-/// not allocate a temporary range vector.
 pub(super) struct GroupAlternatives<'a> {
-    pattern: &'a [char],
+    pattern: &'a [u32],
     cursor: usize,
     end: usize,
     finished: bool,
@@ -261,20 +242,20 @@ impl Iterator for GroupAlternatives<'_> {
         let mut in_class = false;
         let mut depth = 0usize;
         for index in self.cursor..self.end {
-            let char = self.pattern[index];
+            let cp = self.pattern[index];
             if escaped {
                 escaped = false;
-            } else if char == '\\' {
+            } else if cp == u('\\') {
                 escaped = true;
-            } else if char == '[' {
+            } else if cp == u('[') {
                 in_class = true;
-            } else if char == ']' {
+            } else if cp == u(']') {
                 in_class = false;
-            } else if !in_class && char == '(' {
+            } else if !in_class && cp == u('(') {
                 depth += 1;
-            } else if !in_class && char == ')' && depth > 0 {
+            } else if !in_class && cp == u(')') && depth > 0 {
                 depth -= 1;
-            } else if !in_class && char == '|' && depth == 0 {
+            } else if !in_class && cp == u('|') && depth == 0 {
                 self.cursor = index + 1;
                 return Some((start, index));
             }
@@ -290,7 +271,7 @@ mod tests {
 
     #[test]
     fn alternatives_skip_nested_escaped_and_class_pipes_without_allocating() {
-        let pattern: Vec<char> = r"a|(b|c)|[d|e]|f\|g||h".chars().collect();
+        let pattern: Vec<u32> = r"a|(b|c)|[d|e]|f\|g||h".chars().map(u32::from).collect();
         let alternatives: Vec<_> = group_alternatives(&pattern, 0, pattern.len()).collect();
         assert_eq!(
             alternatives,

@@ -331,13 +331,13 @@ impl Compiler {
                     if let Some(slot) = store_slot {
                         self.emit(Op::AppendStringLiteralLocal {
                             slot,
-                            value: value.clone(),
+                            value: crate::JsString::from_lexer_wtf16(value),
                             discard: !produce_value,
                         });
                     } else {
                         self.emit(Op::AppendStringLiteralGlobal {
                             name: name.clone(),
-                            value: value.clone(),
+                            value: crate::JsString::from_lexer_wtf16(value),
                             is_strict: self.strict,
                             discard: !produce_value,
                         });

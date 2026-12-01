@@ -1,328 +1,1499 @@
-//! Shared JavaScript string storage with cached code-unit metadata.
+//! Primary Latin-1 / UTF-16 JavaScript string storage.
 //!
-//! JavaScript strings are indexed by UTF-16 code unit while the runtime stores
-//! them as canonical UTF-8 sentinel text (see `qjs_unicode::wtf16`). A high
-//! sentinel followed by a low sentinel is merged unless it encodes a real
-//! U+F0000..F07FF scalar. Constructors debug-assert this invariant; mutable
-//! builders must preserve it with the shared seam helper. Answering `charCodeAt`, `length`, or an indexed read
-//! therefore needs to know whether the buffer is ASCII (where a byte index is a
-//! code-unit index) and, when it is not, how long the UTF-16 view is. Computing
-//! either answer is linear in the buffer, so a loop that walks a string one code
-//! unit at a time used to be quadratic.
+//! Every [`JsString`] stores its exact ECMAScript UTF-16 code-unit sequence in
+//! canonical width form:
+//! - [`UnitStorage::Latin1`] when all code units are `<= 0x00FF`.
+//! - [`UnitStorage::Wide`] when at least one code unit is `> 0x00FF` (including
+//!   isolated UTF-16 surrogates `0xD800..=0xDFFF` and supplementary pairs).
 //!
-//! [`JsString`] keeps the buffer behind a shared allocation and memoizes both
-//! answers next to it. The cache is filled on first use and invalidated whenever
-//! the uniquely held buffer is mutated in place.
+//! Because width is canonical, `len_units` and `unit_at` are $O(1)$, `PartialEq`
+//! compares backing slices directly without transcoding, `Ord` orders by UTF-16
+//! code units, and `Hash` agrees across every construction path. No permanent
+//! duplicate UTF-8 buffer or RegExp character view is retained.
 
 use std::cell::{Cell, RefCell};
+use std::cmp::Ordering;
 use std::fmt;
 use std::hash::{Hash, Hasher};
-use std::ops::Deref;
 use std::rc::Rc;
 
 const ASCII_UNKNOWN: u8 = 0;
 const ASCII_YES: u8 = 1;
 const ASCII_NO: u8 = 2;
 
-const UTF16_LEN_UNKNOWN: usize = usize::MAX;
+const SURROGATE_ESCAPE_SENTINEL_BASE: u32 = 0xF0000;
 
-#[derive(Debug, Default)]
-struct StringCache {
-    matcher_view: Option<Rc<[char]>>,
-    key: Option<crate::property::atom::KeyLease>,
+/// Borrowed code-unit view of a [`JsString`].
+#[derive(Clone, Copy, Debug)]
+pub enum StringUnits<'a> {
+    /// All code units are in `0x00..=0xFF`; each byte equals its `u16` code unit.
+    Latin1(&'a [u8]),
+    /// At least one code unit is `> 0x00FF` (or borrowed from an arbitrary `&[u16]`).
+    Wide(&'a [u16]),
+}
+
+impl<'a> StringUnits<'a> {
+    /// Length in UTF-16 code units.
+    #[inline]
+    #[must_use]
+    pub fn len(self) -> usize {
+        match self {
+            Self::Latin1(bytes) => bytes.len(),
+            Self::Wide(units) => units.len(),
+        }
+    }
+
+    /// Whether the sequence has zero code units.
+    #[inline]
+    #[must_use]
+    pub fn is_empty(self) -> bool {
+        self.len() == 0
+    }
+
+    /// Reads the UTF-16 code unit at `index` in $O(1)$.
+    #[inline]
+    #[must_use]
+    pub fn unit_at(self, index: usize) -> Option<u16> {
+        match self {
+            Self::Latin1(bytes) => bytes.get(index).copied().map(u16::from),
+            Self::Wide(units) => units.get(index).copied(),
+        }
+    }
+
+    /// Decodes the ECMAScript code point starting at `index` (`String.prototype.codePointAt`).
+    ///
+    /// A leading surrogate followed by a trailing surrogate decodes to their
+    /// supplementary scalar value (`0x10000..=0x10FFFF`); any other in-bounds
+    /// unit (including an isolated surrogate or the trailing half of a pair)
+    /// returns its 16-bit code-unit value.
+    #[inline]
+    #[must_use]
+    pub fn code_point_at(self, index: usize) -> Option<u32> {
+        self.code_point_step_at(index).map(|(cp, _)| cp)
+    }
+
+    /// Steps forward from `index`, returning `(code_point, next_index)`.
+    ///
+    /// A surrogate pair `[hi, lo]` at `(index, index + 1)` decodes to its
+    /// supplementary scalar and advances by 2 UTF-16 units; all other positions
+    /// advance by 1 unit.
+    #[inline]
+    #[must_use]
+    pub fn code_point_step_at(self, index: usize) -> Option<(u32, usize)> {
+        match self {
+            Self::Latin1(bytes) => bytes.get(index).map(|&byte| (u32::from(byte), index + 1)),
+            Self::Wide(units) => {
+                let first = *units.get(index)?;
+                if (0xD800..=0xDBFF).contains(&first)
+                    && let Some(&second) = units.get(index + 1)
+                    && (0xDC00..=0xDFFF).contains(&second)
+                {
+                    let cp = 0x10000
+                        + ((u32::from(first) - 0xD800) << 10)
+                        + (u32::from(second) - 0xDC00);
+                    return Some((cp, index + 2));
+                }
+                Some((u32::from(first), index + 1))
+            }
+        }
+    }
+
+    /// Steps backward from `index`, returning `(code_point, prev_index)`.
+    ///
+    /// A surrogate pair `[hi, lo]` at `(index - 2, index - 1)` decodes to its
+    /// supplementary scalar and retreats by 2 UTF-16 units.
+    #[inline]
+    #[must_use]
+    pub fn code_point_step_before(self, index: usize) -> Option<(u32, usize)> {
+        let prev = index.checked_sub(1)?;
+        match self {
+            Self::Latin1(bytes) => bytes.get(prev).map(|&byte| (u32::from(byte), prev)),
+            Self::Wide(units) => {
+                let last = *units.get(prev)?;
+                if (0xDC00..=0xDFFF).contains(&last)
+                    && let Some(hi_index) = prev.checked_sub(1)
+                    && let Some(&first) = units.get(hi_index)
+                    && (0xD800..=0xDBFF).contains(&first)
+                {
+                    let cp =
+                        0x10000 + ((u32::from(first) - 0xD800) << 10) + (u32::from(last) - 0xDC00);
+                    return Some((cp, hi_index));
+                }
+                Some((u32::from(last), prev))
+            }
+        }
+    }
+
+    /// True when `index` points at the trailing surrogate of a `[high, low]` pair.
+    #[inline]
+    #[must_use]
+    pub fn is_trailing_surrogate_at(self, index: usize) -> bool {
+        match self {
+            Self::Latin1(_) => false,
+            Self::Wide(units) => {
+                index > 0
+                    && matches!(
+                        (units.get(index - 1), units.get(index)),
+                        (Some(0xD800..=0xDBFF), Some(0xDC00..=0xDFFF))
+                    )
+            }
+        }
+    }
+
+    /// `AdvanceStringIndex(S, index, unicode)` in $O(1)$ without allocating.
+    #[inline]
+    #[must_use]
+    pub fn advance_index(self, index: usize, unicode: bool) -> usize {
+        if !unicode {
+            return index + 1;
+        }
+        match self {
+            Self::Latin1(_) => index + 1,
+            Self::Wide(units) => {
+                if matches!(
+                    (units.get(index), units.get(index + 1)),
+                    (Some(0xD800..=0xDBFF), Some(0xDC00..=0xDFFF))
+                ) {
+                    index + 2
+                } else {
+                    index + 1
+                }
+            }
+        }
+    }
+
+    /// Sub-view of `start..end` without allocating.
+    #[inline]
+    #[must_use]
+    pub fn subslice(self, start: usize, end: usize) -> Self {
+        match self {
+            Self::Latin1(bytes) => Self::Latin1(&bytes[start..end]),
+            Self::Wide(units) => Self::Wide(&units[start..end]),
+        }
+    }
+
+    /// Allocates an owned canonical [`JsString`] from `start..end`.
+    #[must_use]
+    pub fn slice_to_js_string(self, start: usize, end: usize) -> JsString {
+        if start >= end {
+            return JsString::default();
+        }
+        match self {
+            Self::Latin1(bytes) => JsString::from_latin1(bytes[start..end].to_vec()),
+            Self::Wide(units) => JsString::from_units(&units[start..end]),
+        }
+    }
+
+    /// Iterates the UTF-16 code units in order.
+    #[inline]
+    pub fn iter(self) -> CodeUnitsIter<'a> {
+        match self {
+            Self::Latin1(bytes) => CodeUnitsIter::Latin1(bytes.iter()),
+            Self::Wide(units) => CodeUnitsIter::Wide(units.iter()),
+        }
+    }
+
+    /// Reports whether `unit` is an ECMAScript `WhiteSpace` or `LineTerminator`
+    /// code point (`TrimString` / `StrWhiteSpace`).
+    #[inline]
+    #[must_use]
+    pub const fn is_ecmascript_whitespace(unit: u16) -> bool {
+        matches!(
+            unit,
+            0x0009..=0x000D
+                | 0x0020
+                | 0x00A0
+                | 0x1680
+                | 0x2000..=0x200A
+                | 0x2028
+                | 0x2029
+                | 0x202F
+                | 0x205F
+                | 0x3000
+                | 0xFEFF
+        )
+    }
+
+    /// Returns `(start, end)` bounds after trimming ECMAScript whitespace on
+    /// the requested sides.
+    #[must_use]
+    pub fn trim_range(self, trim_start: bool, trim_end: bool) -> (usize, usize) {
+        match self {
+            Self::Latin1(bytes) => {
+                let is_ws = |b: u8| matches!(b, 0x09..=0x0D | 0x20 | 0xA0);
+                let mut start = 0;
+                let mut end = bytes.len();
+                if trim_start {
+                    while start < end && is_ws(bytes[start]) {
+                        start += 1;
+                    }
+                }
+                if trim_end {
+                    while end > start && is_ws(bytes[end - 1]) {
+                        end -= 1;
+                    }
+                }
+                (start, end)
+            }
+            Self::Wide(units) => {
+                let mut start = 0;
+                let mut end = units.len();
+                if trim_start {
+                    while start < end && Self::is_ecmascript_whitespace(units[start]) {
+                        start += 1;
+                    }
+                }
+                if trim_end {
+                    while end > start && Self::is_ecmascript_whitespace(units[end - 1]) {
+                        end -= 1;
+                    }
+                }
+                (start, end)
+            }
+        }
+    }
+
+    /// Trims leading and trailing ECMAScript whitespace.
+    #[must_use]
+    pub fn trim_ecmascript(self) -> Self {
+        let (start, end) = self.trim_range(true, true);
+        self.subslice(start, end)
+    }
+
+    /// Trims leading ECMAScript whitespace.
+    #[must_use]
+    pub fn trim_start_ecmascript(self) -> Self {
+        let (start, end) = self.trim_range(true, false);
+        self.subslice(start, end)
+    }
+
+    /// Returns this slice as ASCII `&str` (borrowed for `Latin1`, owned if `Wide`
+    /// with all remaining units `< 0x80`), or `None` if any unit is `>= 0x80`.
+    #[must_use]
+    pub fn as_ascii_cow(self) -> Option<std::borrow::Cow<'a, str>> {
+        match self {
+            Self::Latin1(bytes) => bytes.is_ascii().then(|| {
+                std::borrow::Cow::Borrowed(
+                    std::str::from_utf8(bytes).expect("verified ASCII bytes"),
+                )
+            }),
+            Self::Wide(units) => {
+                if units.iter().any(|&u| u >= 0x80) {
+                    return None;
+                }
+                let ascii: Vec<u8> = units.iter().map(|&u| u as u8).collect();
+                Some(std::borrow::Cow::Owned(
+                    String::from_utf8(ascii).expect("verified ASCII units"),
+                ))
+            }
+        }
+    }
+
+    /// Returns the longest leading ASCII (`< 0x80`) prefix of this slice.
+    #[must_use]
+    pub fn ascii_prefix_cow(self) -> std::borrow::Cow<'a, str> {
+        match self {
+            Self::Latin1(bytes) => {
+                let end = bytes.iter().position(|&b| b >= 0x80).unwrap_or(bytes.len());
+                std::borrow::Cow::Borrowed(
+                    std::str::from_utf8(&bytes[..end]).expect("verified ASCII prefix"),
+                )
+            }
+            Self::Wide(units) => {
+                let end = units.iter().position(|&u| u >= 0x80).unwrap_or(units.len());
+                let ascii: Vec<u8> = units[..end].iter().map(|&u| u as u8).collect();
+                std::borrow::Cow::Owned(String::from_utf8(ascii).expect("verified ASCII prefix"))
+            }
+        }
+    }
+}
+
+/// Iterator over the `u16` code units of a [`JsString`] or [`StringUnits`].
+#[derive(Clone, Debug)]
+pub enum CodeUnitsIter<'a> {
+    Latin1(std::slice::Iter<'a, u8>),
+    Wide(std::slice::Iter<'a, u16>),
+}
+
+impl Iterator for CodeUnitsIter<'_> {
+    type Item = u16;
+
+    #[inline]
+    fn next(&mut self) -> Option<u16> {
+        match self {
+            Self::Latin1(iter) => iter.next().copied().map(u16::from),
+            Self::Wide(iter) => iter.next().copied(),
+        }
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let len = self.len();
+        (len, Some(len))
+    }
+}
+
+impl DoubleEndedIterator for CodeUnitsIter<'_> {
+    #[inline]
+    fn next_back(&mut self) -> Option<u16> {
+        match self {
+            Self::Latin1(iter) => iter.next_back().copied().map(u16::from),
+            Self::Wide(iter) => iter.next_back().copied(),
+        }
+    }
+}
+
+impl ExactSizeIterator for CodeUnitsIter<'_> {
+    #[inline]
+    fn len(&self) -> usize {
+        match self {
+            Self::Latin1(iter) => iter.len(),
+            Self::Wide(iter) => iter.len(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+enum UnitStorage {
+    Latin1(Vec<u8>),
+    Wide(Vec<u16>),
+}
+
+impl UnitStorage {
+    #[inline]
+    fn as_units(&self) -> StringUnits<'_> {
+        match self {
+            Self::Latin1(bytes) => StringUnits::Latin1(bytes),
+            Self::Wide(units) => StringUnits::Wide(units),
+        }
+    }
+
+    #[inline]
+    fn len(&self) -> usize {
+        match self {
+            Self::Latin1(bytes) => bytes.len(),
+            Self::Wide(units) => units.len(),
+        }
+    }
+
+    fn upgrade_to_wide(&mut self, extra: usize) -> &mut Vec<u16> {
+        match self {
+            Self::Wide(units) => {
+                units.reserve(extra);
+                units
+            }
+            Self::Latin1(bytes) => {
+                let mut wide = Vec::with_capacity(bytes.len().saturating_add(extra));
+                wide.extend(bytes.iter().map(|&byte| u16::from(byte)));
+                *self = Self::Wide(wide);
+                match self {
+                    Self::Wide(units) => units,
+                    Self::Latin1(_) => unreachable!(),
+                }
+            }
+        }
+    }
 }
 
 #[derive(Debug)]
 struct StringData {
-    text: String,
-    /// Set only on the one shared instance an atom table hands out for its
-    /// text, so two atoms are equal exactly when they are the same instance.
-    /// A copy, or a buffer mutated in place, is never an atom.
+    units: UnitStorage,
+    key: RefCell<Option<crate::property::atom::WeakKeyLease>>,
+    /// Set only on the canonical instance an atom table owns for its code units.
     atom: Cell<bool>,
     ascii: Cell<u8>,
-    /// Mode for the cached matcher slice; fits existing scalar-header padding.
-    matcher_unicode: Cell<bool>,
-    utf16_len: Cell<usize>,
-    /// The matcher-indexed character view and the Unicode mode it was built
-    /// for. A RegExp scan re-executes against the same subject once per match,
-    /// and rebuilding this view every time made scanning quadratic.
-    cache: RefCell<StringCache>,
-    /// Test-only work count: how many times this buffer was scanned to
-    /// classify it as ASCII.
     #[cfg(test)]
     ascii_scans: Cell<usize>,
 }
 
 impl StringData {
-    fn new(text: String) -> Self {
+    #[inline]
+    fn from_storage(units: UnitStorage, ascii: u8) -> Self {
+        debug_assert!(
+            match &units {
+                UnitStorage::Latin1(_) => true,
+                UnitStorage::Wide(wide) => wide.iter().any(|&unit| unit > 0xFF),
+            },
+            "non-canonical Wide UnitStorage containing only Latin-1 code units"
+        );
+        debug_assert!(
+            !matches!(
+                (&units, ascii),
+                (UnitStorage::Wide(_), ASCII_YES | ASCII_UNKNOWN)
+            ),
+            "Wide UnitStorage must always set ASCII_NO"
+        );
         Self {
-            text,
+            units,
+            key: RefCell::new(None),
             atom: Cell::new(false),
-            ascii: Cell::new(ASCII_UNKNOWN),
-            matcher_unicode: Cell::new(false),
-            utf16_len: Cell::new(UTF16_LEN_UNKNOWN),
-            cache: RefCell::default(),
+            ascii: Cell::new(ascii),
             #[cfg(test)]
             ascii_scans: Cell::new(0),
         }
     }
 
-    fn invalidate(&mut self) {
+    #[inline]
+    fn invalidate_on_mutate(&mut self, next_ascii: u8) {
         self.atom.set(false);
-        self.ascii.set(ASCII_UNKNOWN);
-        self.matcher_unicode.set(false);
-        self.utf16_len.set(UTF16_LEN_UNKNOWN);
-        *self.cache.get_mut() = StringCache::default();
+        self.ascii.set(next_ascii);
+        *self.key.get_mut() = None;
     }
 }
 
 impl Clone for StringData {
     fn clone(&self) -> Self {
         Self {
-            text: self.text.clone(),
+            units: self.units.clone(),
+            key: RefCell::new(None),
             atom: Cell::new(false),
             ascii: Cell::new(self.ascii.get()),
-            matcher_unicode: Cell::new(self.matcher_unicode.get()),
-            utf16_len: Cell::new(self.utf16_len.get()),
-            cache: RefCell::new(StringCache {
-                matcher_view: self.cache.borrow().matcher_view.clone(),
-                key: None,
-            }),
             #[cfg(test)]
             ascii_scans: Cell::new(0),
         }
     }
 }
 
-/// An immutable JavaScript string value.
-///
-/// Cloning shares the buffer, so passing a string through a call, a property
-/// read, or an environment lookup is a refcount bump. The in-place append fast
-/// path mutates through [`JsString::make_mut`], which only succeeds while the
-/// buffer is uniquely held.
+/// An immutable JavaScript string value backed by canonical `Latin1 | Wide` code units.
 #[derive(Clone, Debug)]
 pub struct JsString(Rc<StringData>);
 
 /// Non-owning IC constant; upgrading never reconstructs a dead string.
 #[derive(Clone, Debug)]
 pub(crate) struct WeakJsString(std::rc::Weak<StringData>);
+
 impl WeakJsString {
     pub(crate) fn upgrade(&self) -> Option<JsString> {
         self.0.upgrade().map(JsString)
     }
 }
 
-impl JsString {
-    pub(crate) fn downgrade(&self) -> WeakJsString {
-        WeakJsString(Rc::downgrade(&self.0))
-    }
-    /// Wraps an owned buffer that already uses the runtime's canonical WTF-16
-    /// sentinel representation.
-    pub fn new(text: String) -> Self {
-        debug_assert!(
-            crate::string::is_canonical(&text),
-            "non-canonical JsString: {text:?}"
-        );
-        Self(Rc::new(StringData::new(text)))
-    }
+/// Incremental builder that stays `Latin1` until a code unit `> 0x00FF` is pushed.
+#[derive(Clone, Debug)]
+pub(crate) struct JsStringBuilder {
+    units: UnitStorage,
+    ascii: u8,
+}
 
-    /// An atom: the one instance of `text` an atom table shares. The caller
-    /// guarantees it builds at most one atom per text per table.
-    pub(crate) fn atom(text: &str) -> Self {
-        let string = Self::new(text.to_owned());
-        string.0.atom.set(true);
-        string
-    }
-
-    /// Whether this is an atom (see [`JsString::atom`]).
+impl Default for JsStringBuilder {
     #[inline]
-    pub(crate) fn is_atom(&self) -> bool {
-        self.0.atom.get()
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl JsStringBuilder {
+    #[inline]
+    pub(crate) fn new() -> Self {
+        Self {
+            units: UnitStorage::Latin1(Vec::new()),
+            ascii: ASCII_YES,
+        }
     }
 
-    /// Borrows the underlying UTF-8 buffer.
     #[inline]
-    pub fn as_str(&self) -> &str {
-        &self.0.text
+    pub(crate) fn with_capacity(capacity: usize) -> Self {
+        Self {
+            units: UnitStorage::Latin1(Vec::with_capacity(capacity)),
+            ascii: ASCII_YES,
+        }
     }
 
-    /// Reports whether the buffer is ASCII, answering from the memoized result
-    /// after the first call.
     #[inline]
-    pub fn is_ascii(&self) -> bool {
-        match self.0.ascii.get() {
-            ASCII_YES => true,
-            ASCII_NO => false,
-            _ => {
-                #[cfg(test)]
-                self.0.ascii_scans.set(self.0.ascii_scans.get() + 1);
-                let ascii = self.0.text.is_ascii();
-                self.0.ascii.set(if ascii { ASCII_YES } else { ASCII_NO });
-                if ascii {
-                    self.0.utf16_len.set(self.0.text.len());
+    pub(crate) fn len_units(&self) -> usize {
+        self.units.len()
+    }
+
+    #[inline]
+    pub(crate) fn reserve(&mut self, additional: usize) {
+        match &mut self.units {
+            UnitStorage::Latin1(bytes) => bytes.reserve(additional),
+            UnitStorage::Wide(units) => units.reserve(additional),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn truncate(&mut self, len: usize) {
+        match &mut self.units {
+            UnitStorage::Latin1(bytes) => {
+                if len < bytes.len() {
+                    bytes.truncate(len);
+                    if len == 0 {
+                        self.ascii = ASCII_YES;
+                    } else if self.ascii == ASCII_NO {
+                        self.ascii = ASCII_UNKNOWN;
+                    }
                 }
-                ascii
+            }
+            UnitStorage::Wide(units) => {
+                if len < units.len() {
+                    units.truncate(len);
+                }
             }
         }
     }
 
-    /// How many times this buffer was scanned for its ASCII classification.
+    #[inline]
+    pub(crate) fn push_ascii_byte(&mut self, byte: u8) {
+        debug_assert!(byte.is_ascii());
+        match &mut self.units {
+            UnitStorage::Latin1(bytes) => bytes.push(byte),
+            UnitStorage::Wide(units) => units.push(u16::from(byte)),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn push_unit(&mut self, unit: u16) {
+        if unit <= 0xFF {
+            if unit > 0x7F && self.ascii == ASCII_YES {
+                self.ascii = ASCII_NO;
+            }
+            match &mut self.units {
+                UnitStorage::Latin1(bytes) => bytes.push(unit as u8),
+                UnitStorage::Wide(units) => units.push(unit),
+            }
+        } else {
+            self.ascii = ASCII_NO;
+            self.units.upgrade_to_wide(1).push(unit);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn push_code_point(&mut self, code_point: u32) {
+        if code_point <= 0xFFFF {
+            self.push_unit(code_point as u16);
+        } else {
+            self.ascii = ASCII_NO;
+            let offset = code_point - 0x10000;
+            let high = 0xD800 + ((offset >> 10) as u16);
+            let low = 0xDC00 + ((offset & 0x3FF) as u16);
+            let wide = self.units.upgrade_to_wide(2);
+            wide.push(high);
+            wide.push(low);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn push_char(&mut self, ch: char) {
+        self.push_code_point(ch as u32);
+    }
+
+    #[inline]
+    pub(crate) fn push_str(&mut self, suffix: &str) {
+        if suffix.is_empty() {
+            return;
+        }
+        if suffix.is_ascii() {
+            match &mut self.units {
+                UnitStorage::Latin1(bytes) => bytes.extend_from_slice(suffix.as_bytes()),
+                UnitStorage::Wide(units) => {
+                    units.extend(suffix.bytes().map(u16::from));
+                }
+            }
+            return;
+        }
+        self.ascii = ASCII_NO;
+        match &mut self.units {
+            UnitStorage::Latin1(bytes) => {
+                if suffix.chars().all(|ch| (ch as u32) <= 0xFF) {
+                    bytes.reserve(suffix.chars().count());
+                    bytes.extend(suffix.chars().map(|ch| ch as u8));
+                } else {
+                    let wide = self.units.upgrade_to_wide(suffix.len());
+                    wide.extend(suffix.encode_utf16());
+                }
+            }
+            UnitStorage::Wide(units) => {
+                units.extend(suffix.encode_utf16());
+            }
+        }
+    }
+
+    #[inline]
+    pub(crate) fn push_units(&mut self, suffix: StringUnits<'_>) {
+        match suffix {
+            StringUnits::Latin1(src) => {
+                if src.is_empty() {
+                    return;
+                }
+                if self.ascii == ASCII_YES && !src.is_ascii() {
+                    self.ascii = ASCII_NO;
+                }
+                match &mut self.units {
+                    UnitStorage::Latin1(dst) => dst.extend_from_slice(src),
+                    UnitStorage::Wide(dst) => dst.extend(src.iter().map(|&b| u16::from(b))),
+                }
+            }
+            StringUnits::Wide(src) => {
+                if src.is_empty() {
+                    return;
+                }
+                // A subslice of a Wide string could contain only <= 0xFF units.
+                if matches!(self.units, UnitStorage::Latin1(_))
+                    && src.iter().all(|&unit| unit <= 0xFF)
+                {
+                    if self.ascii == ASCII_YES && src.iter().any(|&unit| unit > 0x7F) {
+                        self.ascii = ASCII_NO;
+                    }
+                    if let UnitStorage::Latin1(dst) = &mut self.units {
+                        dst.extend(src.iter().map(|&unit| unit as u8));
+                    }
+                    return;
+                }
+                self.ascii = ASCII_NO;
+                self.units.upgrade_to_wide(src.len()).extend_from_slice(src);
+            }
+        }
+    }
+
+    #[inline]
+    pub(crate) fn push_js_string(&mut self, suffix: &JsString) {
+        match suffix.units() {
+            StringUnits::Latin1(src) => {
+                if src.is_empty() {
+                    return;
+                }
+                match suffix.0.ascii.get() {
+                    ASCII_YES => {}
+                    ASCII_NO => {
+                        if self.ascii == ASCII_YES {
+                            self.ascii = ASCII_NO;
+                        }
+                    }
+                    _ => {
+                        if self.ascii == ASCII_YES {
+                            self.ascii = ASCII_UNKNOWN;
+                        }
+                    }
+                }
+                match &mut self.units {
+                    UnitStorage::Latin1(dst) => dst.extend_from_slice(src),
+                    UnitStorage::Wide(dst) => dst.extend(src.iter().map(|&b| u16::from(b))),
+                }
+            }
+            StringUnits::Wide(src) => {
+                // Full `JsString` Wide storage always contains at least one unit > 0xFF.
+                self.ascii = ASCII_NO;
+                self.units.upgrade_to_wide(src.len()).extend_from_slice(src);
+            }
+        }
+    }
+
+    #[inline]
+    pub(crate) fn push_slice(&mut self, source: &JsString, start: usize, end: usize) {
+        if start >= end {
+            return;
+        }
+        self.push_units(source.units().subslice(start, end));
+    }
+
+    #[inline]
+    pub(crate) fn push_units_slice(&mut self, units: StringUnits<'_>, start: usize, end: usize) {
+        if start >= end {
+            return;
+        }
+        self.push_units(units.subslice(start, end));
+    }
+
+    #[inline]
+    pub(crate) fn finish(self) -> JsString {
+        match self.units {
+            UnitStorage::Latin1(bytes) => JsString(Rc::new(StringData::from_storage(
+                UnitStorage::Latin1(bytes),
+                self.ascii,
+            ))),
+            UnitStorage::Wide(units) => JsString::from_u16_vec(units),
+        }
+    }
+}
+
+impl fmt::Write for JsStringBuilder {
+    #[inline]
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        self.push_str(s);
+        Ok(())
+    }
+
+    #[inline]
+    fn write_char(&mut self, c: char) -> fmt::Result {
+        self.push_char(c);
+        Ok(())
+    }
+}
+
+thread_local! {
+    static ASCII_CODE_UNIT_STRINGS: Vec<JsString> = (0..128_u8)
+        .map(|byte| {
+            JsString(Rc::new(StringData::from_storage(
+                UnitStorage::Latin1(vec![byte]),
+                ASCII_YES,
+            )))
+        })
+        .collect();
+}
+
+impl JsString {
+    pub(crate) fn downgrade(&self) -> WeakJsString {
+        WeakJsString(Rc::downgrade(&self.0))
+    }
+
+    /// Constructs a [`JsString`] from Latin-1 bytes (`0x00..=0xFF`).
+    #[must_use]
+    pub fn from_latin1(bytes: Vec<u8>) -> Self {
+        let ascii = if bytes.is_empty() {
+            ASCII_YES
+        } else {
+            ASCII_UNKNOWN
+        };
+        Self(Rc::new(StringData::from_storage(
+            UnitStorage::Latin1(bytes),
+            ascii,
+        )))
+    }
+
+    /// Constructs a canonical [`JsString`] from UTF-16 code units, narrowing to
+    /// `Latin1` when every unit is `<= 0x00FF`.
+    #[must_use]
+    pub fn from_units(units: &[u16]) -> Self {
+        if units.is_empty() {
+            return Self::default();
+        }
+        if units.len() == 1 {
+            return Self::from_code_unit(units[0]);
+        }
+        let mut all_ascii = true;
+        let mut all_latin1 = true;
+        for &unit in units {
+            if unit > 0xFF {
+                all_latin1 = false;
+                break;
+            }
+            if unit > 0x7F {
+                all_ascii = false;
+            }
+        }
+        if all_latin1 {
+            let bytes = units.iter().map(|&unit| unit as u8).collect();
+            let ascii = if all_ascii { ASCII_YES } else { ASCII_NO };
+            Self(Rc::new(StringData::from_storage(
+                UnitStorage::Latin1(bytes),
+                ascii,
+            )))
+        } else {
+            Self(Rc::new(StringData::from_storage(
+                UnitStorage::Wide(units.to_vec()),
+                ASCII_NO,
+            )))
+        }
+    }
+
+    /// Constructs a canonical [`JsString`] from an owned `Vec<u16>`, reusing the
+    /// allocation when any unit is `> 0x00FF` and narrowing to `Latin1` otherwise.
+    #[must_use]
+    pub fn from_u16_vec(units: Vec<u16>) -> Self {
+        if units.is_empty() {
+            return Self::default();
+        }
+        if units.len() == 1 {
+            return Self::from_code_unit(units[0]);
+        }
+        let mut all_ascii = true;
+        let mut all_latin1 = true;
+        for &unit in &units {
+            if unit > 0xFF {
+                all_latin1 = false;
+                break;
+            }
+            if unit > 0x7F {
+                all_ascii = false;
+            }
+        }
+        if all_latin1 {
+            let bytes = units.into_iter().map(|unit| unit as u8).collect();
+            let ascii = if all_ascii { ASCII_YES } else { ASCII_NO };
+            Self(Rc::new(StringData::from_storage(
+                UnitStorage::Latin1(bytes),
+                ascii,
+            )))
+        } else {
+            Self(Rc::new(StringData::from_storage(
+                UnitStorage::Wide(units),
+                ASCII_NO,
+            )))
+        }
+    }
+
+    /// Returns a 1-unit [`JsString`], sharing cached buffers for ASCII `0..128`.
+    #[inline]
+    #[must_use]
+    pub fn from_code_unit(code_unit: u16) -> Self {
+        if code_unit < 128 {
+            return ASCII_CODE_UNIT_STRINGS.with(|table| table[usize::from(code_unit)].clone());
+        }
+        if code_unit <= 0xFF {
+            return Self(Rc::new(StringData::from_storage(
+                UnitStorage::Latin1(vec![code_unit as u8]),
+                ASCII_NO,
+            )));
+        }
+        Self(Rc::new(StringData::from_storage(
+            UnitStorage::Wide(vec![code_unit]),
+            ASCII_NO,
+        )))
+    }
+
+    /// Returns a 1- or 2-unit [`JsString`] for a code point `0..=0x10FFFF`
+    /// (including isolated surrogates `0xD800..=0xDFFF`).
+    #[inline]
+    #[must_use]
+    pub fn from_code_point(code_point: u32) -> Self {
+        if code_point <= 0xFFFF {
+            Self::from_code_unit(code_point as u16)
+        } else {
+            let offset = code_point - 0x10000;
+            let high = 0xD800 + ((offset >> 10) as u16);
+            let low = 0xDC00 + ((offset & 0x3FF) as u16);
+            Self(Rc::new(StringData::from_storage(
+                UnitStorage::Wide(vec![high, low]),
+                ASCII_NO,
+            )))
+        }
+    }
+
+    /// Encodes genuine host UTF-8 scalar text into UTF-16 code units.
+    ///
+    /// Real Private-Use scalars `U+F0000..=U+F07FF` encode to their 2-unit UTF-16
+    /// surrogate pair (`[0xDB80..=0xDB81, 0xDC00..=0xDFFF]`).
+    #[must_use]
+    pub fn from_utf8_str(text: &str) -> Self {
+        if text.is_empty() {
+            return Self::default();
+        }
+        if text.len() == 1 {
+            return Self::from_code_unit(u16::from(text.as_bytes()[0]));
+        }
+        if text.is_ascii() {
+            return Self(Rc::new(StringData::from_storage(
+                UnitStorage::Latin1(text.as_bytes().to_vec()),
+                ASCII_YES,
+            )));
+        }
+        if text.chars().all(|ch| (ch as u32) <= 0xFF) {
+            let bytes = text.chars().map(|ch| ch as u8).collect();
+            return Self(Rc::new(StringData::from_storage(
+                UnitStorage::Latin1(bytes),
+                ASCII_NO,
+            )));
+        }
+        Self(Rc::new(StringData::from_storage(
+            UnitStorage::Wide(text.encode_utf16().collect()),
+            ASCII_NO,
+        )))
+    }
+
+    /// Encodes an owned Rust `String` into UTF-16 code units, reusing its `Vec<u8>`
+    /// allocation directly when ASCII.
+    #[must_use]
+    pub fn from_utf8_string(text: String) -> Self {
+        if text.is_empty() {
+            return Self::default();
+        }
+        if text.len() == 1 {
+            return Self::from_code_unit(u16::from(text.as_bytes()[0]));
+        }
+        if text.is_ascii() {
+            return Self(Rc::new(StringData::from_storage(
+                UnitStorage::Latin1(text.into_bytes()),
+                ASCII_YES,
+            )));
+        }
+        Self::from_utf8_str(&text)
+    }
+
+    /// Decodes an AST literal produced by `qjs-lexer` / `qjs-parser`, where
+    /// isolated surrogates (and the two halves of real `U+F0000..=U+F07FF` scalars)
+    /// are carried via `qjs_unicode::wtf16` sentinels (`U+F0000..=U+F07FF`).
+    #[must_use]
+    pub fn from_lexer_wtf16(text: &str) -> Self {
+        if text.is_empty() {
+            return Self::default();
+        }
+        if text.len() == 1 {
+            return Self::from_code_unit(u16::from(text.as_bytes()[0]));
+        }
+        if text.is_ascii() {
+            return Self(Rc::new(StringData::from_storage(
+                UnitStorage::Latin1(text.as_bytes().to_vec()),
+                ASCII_YES,
+            )));
+        }
+        let mut builder = JsStringBuilder::with_capacity(text.len());
+        for character in text.chars() {
+            if let Some(unit) = qjs_unicode::wtf16::surrogate_escape_code_unit(character) {
+                builder.push_unit(unit);
+            } else {
+                builder.push_char(character);
+            }
+        }
+        builder.finish()
+    }
+
+    /// Encodes this runtime [`JsString`] into the lexer's lossless WTF-16 source
+    /// representation (`LexOptions { wtf16_source: true }`) for `eval`, `Function`,
+    /// `$262.evalScript`, and opaque module specifiers.
+    #[must_use]
+    pub fn to_lexer_wtf16(&self) -> String {
+        if let Some(ascii) = self.as_ascii() {
+            return ascii.to_owned();
+        }
+        match self.units() {
+            StringUnits::Latin1(bytes) => bytes.iter().map(|&b| char::from(b)).collect(),
+            StringUnits::Wide(units) => {
+                let mut out = String::with_capacity(units.len() * 3);
+                let mut index = 0;
+                while index < units.len() {
+                    let first = units[index];
+                    if (0xD800..=0xDBFF).contains(&first)
+                        && let Some(&second) = units.get(index + 1)
+                        && (0xDC00..=0xDFFF).contains(&second)
+                    {
+                        let scalar = 0x10000
+                            + ((u32::from(first) - 0xD800) << 10)
+                            + (u32::from(second) - 0xDC00);
+                        if (SURROGATE_ESCAPE_SENTINEL_BASE..SURROGATE_ESCAPE_SENTINEL_BASE + 0x800)
+                            .contains(&scalar)
+                        {
+                            out.push(
+                                char::from_u32(
+                                    SURROGATE_ESCAPE_SENTINEL_BASE + u32::from(first) - 0xD800,
+                                )
+                                .expect("valid sentinel"),
+                            );
+                            out.push(
+                                char::from_u32(
+                                    SURROGATE_ESCAPE_SENTINEL_BASE + u32::from(second) - 0xD800,
+                                )
+                                .expect("valid sentinel"),
+                            );
+                        } else {
+                            out.push(char::from_u32(scalar).expect("valid supplementary scalar"));
+                        }
+                        index += 2;
+                    } else if (0xD800..=0xDFFF).contains(&first) {
+                        out.push(
+                            char::from_u32(
+                                SURROGATE_ESCAPE_SENTINEL_BASE + u32::from(first) - 0xD800,
+                            )
+                            .expect("valid sentinel"),
+                        );
+                        index += 1;
+                    } else {
+                        out.push(char::from_u32(u32::from(first)).expect("valid BMP scalar"));
+                        index += 1;
+                    }
+                }
+                out
+            }
+        }
+    }
+
+    /// Creates an atom-flagged instance for `AtomDomain`.
+    pub(crate) fn atom_from_str(text: &str) -> Self {
+        let string = Self::from_utf8_str(text);
+        if string.is_unique() {
+            string.0.atom.set(true);
+            string
+        } else {
+            // Single-unit ASCII strings come from the thread-local pool; give the
+            // atom table its own flagged header so `is_atom` stays exact per table.
+            let fresh = Self(Rc::new((*string.0).clone()));
+            fresh.0.atom.set(true);
+            fresh
+        }
+    }
+
+    /// Creates an atom-flagged instance from an existing [`JsString`].
+    pub(crate) fn atom_from_js_string(value: &Self) -> Self {
+        let fresh = Self(Rc::new((*value.0).clone()));
+        fresh.0.atom.set(true);
+        fresh
+    }
+
+    /// Borrows the primary `Latin1 | Wide` code-unit slice.
+    #[inline]
+    #[must_use]
+    pub fn units(&self) -> StringUnits<'_> {
+        self.0.units.as_units()
+    }
+
+    /// Returns the `Latin1` byte slice when all code units are `<= 0x00FF`.
+    #[inline]
+    #[must_use]
+    pub fn as_latin1(&self) -> Option<&[u8]> {
+        match &self.0.units {
+            UnitStorage::Latin1(bytes) => Some(bytes),
+            UnitStorage::Wide(_) => None,
+        }
+    }
+
+    /// Number of UTF-16 code units in $O(1)$.
+    #[inline]
+    #[must_use]
+    pub fn len_units(&self) -> usize {
+        self.0.units.len()
+    }
+
+    /// Whether this string has zero code units.
+    #[inline]
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len_units() == 0
+    }
+
+    /// Reads the UTF-16 code unit at `index` in $O(1)$.
+    #[inline]
+    #[must_use]
+    pub fn unit_at(&self, index: usize) -> Option<u16> {
+        self.units().unit_at(index)
+    }
+
+    /// Decodes the ECMAScript code point starting at `index`.
+    #[inline]
+    #[must_use]
+    pub fn code_point_at(&self, index: usize) -> Option<u32> {
+        self.units().code_point_at(index)
+    }
+
+    /// Slices `start..end` in UTF-16 code-unit coordinates, clamping to `len_units`
+    /// and narrowing `Wide` slices back to `Latin1` when all units are `<= 0x00FF`.
+    #[must_use]
+    pub fn slice_units(&self, start: usize, end: usize) -> Self {
+        let len = self.len_units();
+        let start = start.min(len);
+        let end = end.min(len);
+        if start >= end {
+            return Self::default();
+        }
+        if start == 0 && end == len {
+            return self.clone();
+        }
+        match &self.0.units {
+            UnitStorage::Latin1(bytes) => {
+                let ascii = if self.0.ascii.get() == ASCII_YES {
+                    ASCII_YES
+                } else {
+                    ASCII_UNKNOWN
+                };
+                Self(Rc::new(StringData::from_storage(
+                    UnitStorage::Latin1(bytes[start..end].to_vec()),
+                    ascii,
+                )))
+            }
+            UnitStorage::Wide(units) => Self::from_units(&units[start..end]),
+        }
+    }
+
+    /// Repeats this string `count` times, preserving exact encoding invariants.
+    #[must_use]
+    pub fn repeat_units(&self, count: usize) -> Self {
+        if count == 0 || self.is_empty() {
+            return Self::default();
+        }
+        if count == 1 {
+            return self.clone();
+        }
+        match &self.0.units {
+            UnitStorage::Latin1(bytes) => Self(Rc::new(StringData::from_storage(
+                UnitStorage::Latin1(bytes.repeat(count)),
+                self.0.ascii.get(),
+            ))),
+            UnitStorage::Wide(units) => Self(Rc::new(StringData::from_storage(
+                UnitStorage::Wide(units.repeat(count)),
+                ASCII_NO,
+            ))),
+        }
+    }
+
+    /// Reports whether every code unit is ASCII (`<= 0x7F`), memoizing on first scan.
+    #[inline]
+    #[must_use]
+    pub fn is_ascii(&self) -> bool {
+        match self.0.ascii.get() {
+            ASCII_YES => true,
+            ASCII_NO => false,
+            _ => match &self.0.units {
+                UnitStorage::Latin1(bytes) => {
+                    #[cfg(test)]
+                    self.0.ascii_scans.set(self.0.ascii_scans.get() + 1);
+                    let ascii = bytes.is_ascii();
+                    self.0.ascii.set(if ascii { ASCII_YES } else { ASCII_NO });
+                    ascii
+                }
+                UnitStorage::Wide(_) => {
+                    self.0.ascii.set(ASCII_NO);
+                    false
+                }
+            },
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn ascii_scan_count(&self) -> usize {
         self.0.ascii_scans.get()
     }
 
-    /// Returns the memoized UTF-16 code-unit length, computing it with
-    /// `measure` on the first call.
+    /// Zero-copy `&str` borrow when this string is ASCII (`<= 0x7F`).
     #[inline]
-    pub(crate) fn utf16_len_with(&self, measure: impl FnOnce(&str) -> usize) -> usize {
-        let cached = self.0.utf16_len.get();
-        if cached != UTF16_LEN_UNKNOWN {
-            return cached;
+    #[must_use]
+    pub fn as_ascii(&self) -> Option<&str> {
+        if !self.is_ascii() {
+            return None;
         }
-        if self.is_ascii() {
-            return self.0.text.len();
+        match &self.0.units {
+            UnitStorage::Latin1(bytes) => std::str::from_utf8(bytes).ok(),
+            UnitStorage::Wide(_) => None,
         }
-        let length = measure(&self.0.text);
-        self.0.utf16_len.set(length);
-        length
     }
 
-    /// Returns the memoized character view a RegExp matcher indexes, building
-    /// it with `build` on the first request for this Unicode mode.
-    pub(crate) fn matcher_view_with(
-        &self,
-        unicode: bool,
-        build: impl FnOnce(&str) -> Vec<char>,
-    ) -> Rc<[char]> {
-        // In ASCII text a code unit, a scalar value, and a byte all coincide,
-        // so one view serves both modes.
-        let ascii = self.is_ascii();
-        if let Some(view) = self.0.cache.borrow().matcher_view.as_ref()
-            && (ascii || self.0.matcher_unicode.get() == unicode)
-        {
-            return Rc::clone(view);
+    /// Compares against a Rust UTF-8 `&str` without allocating.
+    #[inline]
+    #[must_use]
+    pub fn eq_str(&self, other: &str) -> bool {
+        if other.len() < self.len_units() {
+            return false;
         }
-        let view: Rc<[char]> = build(&self.0.text).into();
-        let mut cache = self.0.cache.borrow_mut();
-        self.0.matcher_unicode.set(unicode);
-        cache.matcher_view = Some(Rc::clone(&view));
-        view
+        if other.is_ascii() {
+            return match &self.0.units {
+                UnitStorage::Latin1(bytes) => bytes.as_slice() == other.as_bytes(),
+                UnitStorage::Wide(_) => false,
+            };
+        }
+        if self.0.ascii.get() == ASCII_YES {
+            return false;
+        }
+        self.code_units_iter().eq(other.encode_utf16())
     }
 
-    /// Borrows the buffer mutably, cloning it when it is shared. Any memoized
-    /// metadata is dropped because the buffer is about to change. The caller
-    /// must preserve canonical WTF-16 form with `qjs_unicode::wtf16` builders.
-    pub fn make_mut(&mut self) -> &mut String {
+    /// Whether any code unit equals the ASCII byte `needle`.
+    #[inline]
+    #[must_use]
+    pub fn contains_ascii(&self, needle: u8) -> bool {
+        debug_assert!(needle.is_ascii());
+        match &self.0.units {
+            UnitStorage::Latin1(bytes) => bytes.contains(&needle),
+            UnitStorage::Wide(units) => units.contains(&u16::from(needle)),
+        }
+    }
+
+    /// Converts to host UTF-8, recombining surrogate pairs and replacing isolated
+    /// surrogates with `U+FFFD`.
+    #[must_use]
+    pub fn to_utf8_lossy(&self) -> String {
+        if let Some(ascii) = self.as_ascii() {
+            return ascii.to_owned();
+        }
+        match &self.0.units {
+            UnitStorage::Latin1(bytes) => bytes.iter().map(|&b| char::from(b)).collect(),
+            UnitStorage::Wide(units) => char::decode_utf16(units.iter().copied())
+                .map(|decoded| decoded.unwrap_or(char::REPLACEMENT_CHARACTER))
+                .collect(),
+        }
+    }
+
+    /// Converts to host UTF-8 if well-formed, or returns `Err(unpaired_surrogate)`.
+    pub fn to_utf8_strict(&self) -> Result<String, u16> {
+        if let Some(ascii) = self.as_ascii() {
+            return Ok(ascii.to_owned());
+        }
+        match &self.0.units {
+            UnitStorage::Latin1(bytes) => Ok(bytes.iter().map(|&b| char::from(b)).collect()),
+            UnitStorage::Wide(units) => char::decode_utf16(units.iter().copied())
+                .map(|decoded| decoded.map_err(|err| err.unpaired_surrogate()))
+                .collect(),
+        }
+    }
+
+    /// `IsStringWellFormedUnicode`: true iff no isolated surrogates appear.
+    #[must_use]
+    pub fn is_well_formed(&self) -> bool {
+        match &self.0.units {
+            UnitStorage::Latin1(_) => true,
+            UnitStorage::Wide(units) => {
+                let mut index = 0;
+                while index < units.len() {
+                    let unit = units[index];
+                    if (0xD800..=0xDBFF).contains(&unit) {
+                        if !units
+                            .get(index + 1)
+                            .is_some_and(|next| (0xDC00..=0xDFFF).contains(next))
+                        {
+                            return false;
+                        }
+                        index += 2;
+                    } else if (0xDC00..=0xDFFF).contains(&unit) {
+                        return false;
+                    } else {
+                        index += 1;
+                    }
+                }
+                true
+            }
+        }
+    }
+
+    /// `String.prototype.toWellFormed`: replaces isolated surrogates with `U+FFFD`,
+    /// returning a shared clone when already well-formed.
+    #[must_use]
+    pub fn to_well_formed(&self) -> Self {
+        if self.is_well_formed() {
+            return self.clone();
+        }
+        let UnitStorage::Wide(units) = &self.0.units else {
+            return self.clone();
+        };
+        let mut out = Vec::with_capacity(units.len());
+        let mut index = 0;
+        while index < units.len() {
+            let unit = units[index];
+            if (0xD800..=0xDBFF).contains(&unit) {
+                if let Some(&next) = units.get(index + 1)
+                    && (0xDC00..=0xDFFF).contains(&next)
+                {
+                    out.push(unit);
+                    out.push(next);
+                    index += 2;
+                } else {
+                    out.push(0xFFFD);
+                    index += 1;
+                }
+            } else if (0xDC00..=0xDFFF).contains(&unit) {
+                out.push(0xFFFD);
+                index += 1;
+            } else {
+                out.push(unit);
+                index += 1;
+            }
+        }
+        Self::from_u16_vec(out)
+    }
+
+    /// Iterates the UTF-16 code units without allocating.
+    #[inline]
+    pub fn code_units_iter(&self) -> CodeUnitsIter<'_> {
+        self.units().iter()
+    }
+
+    /// Materializes a fresh `Vec<u16>` of all code units.
+    #[must_use]
+    pub fn to_code_units(&self) -> Vec<u16> {
+        match &self.0.units {
+            UnitStorage::Latin1(bytes) => bytes.iter().map(|&b| u16::from(b)).collect(),
+            UnitStorage::Wide(units) => units.clone(),
+        }
+    }
+
+    /// Concatenates a slice of [`JsString`]s into one canonical [`JsString`].
+    #[must_use]
+    pub fn concat_all(parts: &[Self]) -> Self {
+        match parts {
+            [] => Self::default(),
+            [only] => only.clone(),
+            parts => {
+                let total_len = parts.iter().map(Self::len_units).sum();
+                let mut builder = JsStringBuilder::with_capacity(total_len);
+                for part in parts {
+                    builder.push_js_string(part);
+                }
+                builder.finish()
+            }
+        }
+    }
+
+    /// COW in-place append of `suffix`, cloning the backing buffer if shared and
+    /// upgrading `Latin1 -> Wide` in place when `suffix` is `Wide`.
+    pub fn append_in_place(&mut self, suffix: &Self) {
+        if suffix.is_empty() {
+            return;
+        }
+        // Handle `s.append_in_place(&s)` safely by cloning the Rc handle (O(1))
+        // before `Rc::make_mut` detaches `self.0`.
+        let suffix = suffix.clone();
+        let prev_ascii = self.0.ascii.get();
+        let suffix_ascii = suffix.0.ascii.get();
         let data = Rc::make_mut(&mut self.0);
-        data.invalidate();
-        &mut data.text
+        let next_ascii = match (&data.units, &suffix.0.units) {
+            (UnitStorage::Latin1(_), UnitStorage::Latin1(_)) => match (prev_ascii, suffix_ascii) {
+                (ASCII_YES, ASCII_YES) => ASCII_YES,
+                (ASCII_NO, _) | (_, ASCII_NO) => ASCII_NO,
+                _ => ASCII_UNKNOWN,
+            },
+            _ => ASCII_NO,
+        };
+        data.invalidate_on_mutate(next_ascii);
+        match (&mut data.units, &suffix.0.units) {
+            (UnitStorage::Latin1(dst), UnitStorage::Latin1(src)) => {
+                dst.extend_from_slice(src);
+            }
+            (UnitStorage::Wide(dst), UnitStorage::Wide(src)) => {
+                dst.extend_from_slice(src);
+            }
+            (UnitStorage::Wide(dst), UnitStorage::Latin1(src)) => {
+                dst.extend(src.iter().map(|&b| u16::from(b)));
+            }
+            (UnitStorage::Latin1(_), UnitStorage::Wide(src)) => {
+                data.units.upgrade_to_wide(src.len()).extend_from_slice(src);
+            }
+        }
     }
 
-    /// A memoized live lease for a computed string key. Reads never intern;
-    /// COW/string mutation clears this metadata and foreign domains cannot hit.
+    /// COW in-place append of host UTF-8 scalar text `suffix`.
+    pub fn append_str_in_place(&mut self, suffix: &str) {
+        if suffix.is_empty() {
+            return;
+        }
+        let prev_ascii = self.0.ascii.get();
+        let data = Rc::make_mut(&mut self.0);
+        if suffix.is_ascii() {
+            let next_ascii = match (&data.units, prev_ascii) {
+                (UnitStorage::Latin1(_), ASCII_YES) => ASCII_YES,
+                (UnitStorage::Latin1(_), ASCII_NO) => ASCII_NO,
+                (UnitStorage::Latin1(_), _) => ASCII_UNKNOWN,
+                (UnitStorage::Wide(_), _) => ASCII_NO,
+            };
+            data.invalidate_on_mutate(next_ascii);
+            match &mut data.units {
+                UnitStorage::Latin1(dst) => dst.extend_from_slice(suffix.as_bytes()),
+                UnitStorage::Wide(dst) => dst.extend(suffix.bytes().map(u16::from)),
+            }
+            return;
+        }
+        data.invalidate_on_mutate(ASCII_NO);
+        match &mut data.units {
+            UnitStorage::Latin1(dst) => {
+                if suffix.chars().all(|ch| (ch as u32) <= 0xFF) {
+                    dst.extend(suffix.chars().map(|ch| ch as u8));
+                } else {
+                    data.units
+                        .upgrade_to_wide(suffix.len())
+                        .extend(suffix.encode_utf16());
+                }
+            }
+            UnitStorage::Wide(dst) => {
+                dst.extend(suffix.encode_utf16());
+            }
+        }
+    }
+
+    /// Memoized non-owning lease for a computed string property key. Reads never
+    /// intern or pin dead atoms; COW mutation clears this metadata and foreign
+    /// domains cannot hit.
     #[inline]
     pub(crate) fn property_key_lease(
         &self,
         domain: &crate::property::atom::AtomDomain,
     ) -> Option<crate::property::atom::KeyLease> {
-        if let Some(key) = &self.0.cache.borrow().key
+        if let Some(weak) = &*self.0.key.borrow()
+            && let Some(key) = weak.upgrade()
             && key.belongs_to(domain)
         {
-            return Some(key.clone());
+            return Some(key);
         }
-        let key = domain.find(self.as_str())?;
-        self.0.cache.borrow_mut().key = Some(key.clone());
+        let key = domain.find_js_string(self)?;
+        *self.0.key.borrow_mut() = Some(key.downgrade());
         Some(key)
     }
 
-    /// Reports whether two values share one buffer.
+    /// Reports whether two values share one backing allocation.
+    #[inline]
+    #[must_use]
     pub fn ptr_eq(left: &Self, right: &Self) -> bool {
         Rc::ptr_eq(&left.0, &right.0)
     }
 
-    /// Reports whether this value is the only owner of its buffer.
+    /// Reports whether this handle is the sole owner of its buffer.
+    #[inline]
+    #[must_use]
     pub fn is_unique(&self) -> bool {
         Rc::strong_count(&self.0) == 1 && Rc::weak_count(&self.0) == 0
-    }
-
-    /// Consumes the value, reusing the buffer when it is uniquely held.
-    pub fn into_string(self) -> String {
-        match Rc::try_unwrap(self.0) {
-            Ok(data) => data.text,
-            Err(shared) => shared.text.clone(),
-        }
     }
 }
 
 impl Default for JsString {
+    #[inline]
     fn default() -> Self {
-        Self::new(String::new())
-    }
-}
-
-impl Deref for JsString {
-    type Target = str;
-
-    #[inline]
-    fn deref(&self) -> &str {
-        &self.0.text
-    }
-}
-
-impl AsRef<str> for JsString {
-    #[inline]
-    fn as_ref(&self) -> &str {
-        &self.0.text
+        Self(Rc::new(StringData::from_storage(
+            UnitStorage::Latin1(Vec::new()),
+            ASCII_YES,
+        )))
     }
 }
 
 impl From<String> for JsString {
     #[inline]
     fn from(text: String) -> Self {
-        Self::new(text)
+        Self::from_utf8_string(text)
     }
 }
 
 impl From<&str> for JsString {
     #[inline]
     fn from(text: &str) -> Self {
-        Self::new(text.to_owned())
+        Self::from_utf8_str(text)
     }
 }
 
 impl From<&String> for JsString {
     #[inline]
     fn from(text: &String) -> Self {
-        Self::new(text.clone())
+        Self::from_utf8_str(text)
     }
 }
 
 impl From<std::borrow::Cow<'_, str>> for JsString {
     #[inline]
     fn from(text: std::borrow::Cow<'_, str>) -> Self {
-        Self::new(text.into_owned())
+        match text {
+            std::borrow::Cow::Borrowed(s) => Self::from_utf8_str(s),
+            std::borrow::Cow::Owned(s) => Self::from_utf8_string(s),
+        }
+    }
+}
+
+impl From<Rc<str>> for JsString {
+    #[inline]
+    fn from(text: Rc<str>) -> Self {
+        Self::from_utf8_str(&text)
+    }
+}
+
+impl From<&Rc<str>> for JsString {
+    #[inline]
+    fn from(text: &Rc<str>) -> Self {
+        Self::from_utf8_str(text)
     }
 }
 
 impl From<char> for JsString {
     #[inline]
     fn from(value: char) -> Self {
-        Self::new(value.to_string())
-    }
-}
-
-impl From<JsString> for String {
-    #[inline]
-    fn from(value: JsString) -> Self {
-        value.into_string()
+        Self::from_code_point(value as u32)
     }
 }
 
 impl PartialEq for JsString {
     #[inline]
     fn eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.0, &other.0) || self.0.text == other.0.text
+        if Rc::ptr_eq(&self.0, &other.0) {
+            return true;
+        }
+        if self.0.atom.get() && other.0.atom.get() {
+            return false;
+        }
+        match (&self.0.units, &other.0.units) {
+            (UnitStorage::Latin1(a), UnitStorage::Latin1(b)) => a == b,
+            (UnitStorage::Wide(a), UnitStorage::Wide(b)) => a == b,
+            _ => false,
+        }
     }
 }
 
@@ -331,104 +1502,190 @@ impl Eq for JsString {}
 impl PartialEq<str> for JsString {
     #[inline]
     fn eq(&self, other: &str) -> bool {
-        self.0.text == other
+        self.eq_str(other)
     }
 }
 
 impl PartialEq<&str> for JsString {
     #[inline]
     fn eq(&self, other: &&str) -> bool {
-        self.0.text == *other
+        self.eq_str(other)
     }
 }
 
 impl PartialEq<String> for JsString {
     #[inline]
     fn eq(&self, other: &String) -> bool {
-        &self.0.text == other
+        self.eq_str(other)
     }
 }
 
 impl PartialOrd for JsString {
     #[inline]
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
 }
 
 impl Ord for JsString {
     #[inline]
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        self.0.text.cmp(&other.0.text)
+    fn cmp(&self, other: &Self) -> Ordering {
+        if Rc::ptr_eq(&self.0, &other.0) {
+            return Ordering::Equal;
+        }
+        match (&self.0.units, &other.0.units) {
+            (UnitStorage::Latin1(a), UnitStorage::Latin1(b)) => a.cmp(b),
+            (UnitStorage::Wide(a), UnitStorage::Wide(b)) => a.cmp(b),
+            (UnitStorage::Latin1(a), UnitStorage::Wide(b)) => {
+                a.iter().map(|&x| u16::from(x)).cmp(b.iter().copied())
+            }
+            (UnitStorage::Wide(a), UnitStorage::Latin1(b)) => {
+                a.iter().copied().cmp(b.iter().map(|&x| u16::from(x)))
+            }
+        }
     }
 }
 
 impl Hash for JsString {
     #[inline]
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.0.text.hash(state);
+        match &self.0.units {
+            UnitStorage::Latin1(bytes) => {
+                state.write_u8(0);
+                state.write(bytes);
+            }
+            UnitStorage::Wide(units) => {
+                state.write_u8(1);
+                state.write_usize(units.len());
+                let mut rest = units.as_slice();
+                while let Some((chunk, tail)) = rest.split_first_chunk::<4>() {
+                    let word = u64::from(chunk[0])
+                        | (u64::from(chunk[1]) << 16)
+                        | (u64::from(chunk[2]) << 32)
+                        | (u64::from(chunk[3]) << 48);
+                    state.write_u64(word);
+                    rest = tail;
+                }
+                for &unit in rest {
+                    state.write_u16(unit);
+                }
+            }
+        }
     }
 }
 
 impl fmt::Display for JsString {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.0.text)
+        if let Some(ascii) = self.as_ascii() {
+            return formatter.write_str(ascii);
+        }
+        formatter.write_str(&self.to_utf8_lossy())
     }
 }
 
-impl std::borrow::Borrow<str> for JsString {
-    #[inline]
-    fn borrow(&self) -> &str {
-        &self.0.text
-    }
-}
+#[cfg(all(target_pointer_width = "64", not(test)))]
+const _: () = {
+    assert!(std::mem::size_of::<UnitStorage>() == 32);
+    assert!(std::mem::size_of::<StringData>() == 56);
+};
 
 #[cfg(test)]
 mod tests {
-    use super::JsString;
+    use super::{JsString, StringUnits};
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+
+    fn hash_of(value: &JsString) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        value.hash(&mut hasher);
+        hasher.finish()
+    }
 
     #[test]
-    fn ascii_state_is_memoized_and_matches_the_buffer() {
+    fn latin1_and_wide_storage_enforce_canonical_width_and_slice_narrowing() {
         let ascii = JsString::from("abc");
         assert!(ascii.is_ascii());
-        assert!(ascii.is_ascii());
-        let wide = JsString::from("aé");
+        assert_eq!(ascii.as_ascii(), Some("abc"));
+        assert!(matches!(ascii.units(), StringUnits::Latin1(b"abc")));
+
+        let latin1 = JsString::from("café\u{00FF}");
+        assert!(!latin1.is_ascii());
+        assert_eq!(latin1.as_ascii(), None);
+        assert!(matches!(latin1.units(), StringUnits::Latin1(_)));
+        assert_eq!(latin1.len_units(), 5);
+        assert_eq!(latin1.unit_at(3), Some(0x00E9));
+        assert_eq!(latin1.unit_at(4), Some(0x00FF));
+
+        let wide = JsString::from("café😀");
         assert!(!wide.is_ascii());
-        assert!(!wide.is_ascii());
+        assert!(matches!(wide.units(), StringUnits::Wide(_)));
+        assert_eq!(wide.len_units(), 6);
+        assert_eq!(wide.code_point_at(4), Some(0x1F600));
+        assert_eq!(wide.code_point_at(5), Some(0xDE00));
+
+        let narrowed = wide.slice_units(0, 4);
+        assert!(matches!(narrowed.units(), StringUnits::Latin1(_)));
+        assert_eq!(narrowed, JsString::from("café"));
+        assert_eq!(hash_of(&narrowed), hash_of(&JsString::from("café")));
     }
 
     #[test]
-    fn mutation_invalidates_memoized_metadata() {
-        let mut value = JsString::from("abc");
-        assert!(value.is_ascii());
-        assert_eq!(value.utf16_len_with(|text| text.chars().count()), 3);
-        value.make_mut().push('é');
-        assert!(!value.is_ascii());
-        assert_eq!(value.utf16_len_with(|text| text.chars().count()), 4);
+    fn sentinel_range_scalars_and_lone_surrogates_never_collide() {
+        let pua_scalar = JsString::from("\u{F0000}");
+        let lone_high = JsString::from_code_unit(0xD800);
+        let lone_pua_high = JsString::from_code_unit(0xDB80);
+        assert_eq!(pua_scalar.len_units(), 2);
+        assert_eq!(pua_scalar.to_code_units(), vec![0xDB80, 0xDC00]);
+        assert_eq!(lone_high.len_units(), 1);
+        assert_eq!(lone_high.to_code_units(), vec![0xD800]);
+        assert_ne!(pua_scalar, lone_high);
+        assert_ne!(pua_scalar, lone_pua_high);
+        assert_eq!(pua_scalar.to_utf8_lossy(), "\u{F0000}");
+        assert_eq!(lone_high.to_utf8_lossy(), "\u{FFFD}");
+
+        // Lexer WTF-16 round-trip preserves both losslessly.
+        assert_eq!(
+            JsString::from_lexer_wtf16(&pua_scalar.to_lexer_wtf16()),
+            pua_scalar
+        );
+        assert_eq!(
+            JsString::from_lexer_wtf16(&lone_high.to_lexer_wtf16()),
+            lone_high
+        );
     }
 
     #[test]
-    fn cloning_shares_the_buffer_until_it_is_mutated() {
+    fn cow_append_preserves_aliases_and_upgrades_latin1_to_wide() {
         let original = JsString::from("abc");
         let mut copy = original.clone();
         assert!(JsString::ptr_eq(&original, &copy));
-        copy.make_mut().push('d');
+        copy.append_str_in_place("d");
         assert!(!JsString::ptr_eq(&original, &copy));
-        assert_eq!(original.as_str(), "abc");
-        assert_eq!(copy.as_str(), "abcd");
+        assert_eq!(original.as_ascii(), Some("abc"));
+        assert_eq!(copy.as_ascii(), Some("abcd"));
+
+        copy.append_in_place(&JsString::from_code_unit(0xD800));
+        assert!(matches!(copy.units(), StringUnits::Wide(_)));
+        assert_eq!(copy.len_units(), 5);
+        assert_eq!(copy.unit_at(4), Some(0xD800));
     }
 
     #[test]
-    fn utf16_length_is_memoized_for_wide_text() {
-        let value = JsString::from("aé");
-        let mut calls = 0;
-        let mut measure = |_text: &str| {
-            calls += 1;
-            2
-        };
-        assert_eq!(value.utf16_len_with(&mut measure), 2);
-        assert_eq!(value.utf16_len_with(&mut measure), 2);
-        assert_eq!(calls, 1);
+    fn ordering_and_hashing_match_utf16_code_units_across_encodings() {
+        let latin1 = JsString::from("\u{00FF}");
+        let bmp = JsString::from("\u{0100}");
+        let astral = JsString::from("\u{10000}"); // [0xD800, 0xDC00]
+        let fffd = JsString::from("\u{FFFD}"); // [0xFFFD]
+        assert!(latin1 < bmp);
+        assert!(bmp < astral);
+        // In UTF-16 code-unit order, U+10000 (0xD800 0xDC00) < U+FFFD (0xFFFD)!
+        assert!(astral < fffd);
+
+        let mut built = JsString::from_code_unit(0xD83D);
+        built.append_in_place(&JsString::from_code_unit(0xDE00));
+        let direct = JsString::from("😀");
+        assert_eq!(built, direct);
+        assert_eq!(hash_of(&built), hash_of(&direct));
     }
 }
 
@@ -449,65 +1706,11 @@ mod property_key_tests {
         assert_eq!(text.property_key_lease(&a), Some(ak.clone()));
         assert_eq!(text.property_key_lease(&b), Some(bk));
         let alias = text.clone();
-        text.make_mut().push('2');
+        text.append_str_in_place("2");
         assert!(text.property_key_lease(&a).is_none());
         assert_eq!(alias.property_key_lease(&a), Some(ak));
         drop(alias);
-        text.make_mut().clear();
-        assert!(text.0.cache.borrow().key.is_none());
-    }
-}
-
-#[cfg(all(target_pointer_width = "64", not(test)))]
-const _: () = {
-    assert!(std::mem::size_of::<StringCache>() == 24);
-    assert!(std::mem::size_of::<StringData>() == 72);
-};
-
-#[cfg(test)]
-mod matcher_mode_tests {
-    use super::*;
-    #[test]
-    fn matcher_modes_and_key_memo_coexist_across_cow_and_invalidation() {
-        let domain = crate::property::atom::AtomDomain::new();
-        let key = domain.intern("😀");
-        let original = JsString::from("😀");
-        assert_eq!(original.property_key_lease(&domain), Some(key.clone()));
-        let unicode = original.matcher_view_with(true, |text| text.chars().collect());
-        assert_eq!(&*unicode, &['😀']);
-        assert!(Rc::ptr_eq(
-            &unicode,
-            &original.matcher_view_with(true, |_| panic!("cached"))
-        ));
-        let units = original.matcher_view_with(false, |text| {
-            crate::string::string_code_units(text)
-                .into_iter()
-                .map(crate::string::char_from_code_unit)
-                .collect()
-        });
-        assert_eq!(units.len(), 2);
-        assert!(Rc::ptr_eq(
-            &units,
-            &original.matcher_view_with(false, |_| panic!("cached"))
-        ));
-        assert_eq!(original.property_key_lease(&domain), Some(key));
-        let mut copy = original.clone();
-        copy.make_mut().push('x');
-        assert!(copy.property_key_lease(&domain).is_none());
-        assert_eq!(
-            copy.matcher_view_with(true, |text| text.chars().collect())
-                .len(),
-            2
-        );
-        assert!(Rc::ptr_eq(
-            &units,
-            &original.matcher_view_with(false, |_| panic!("COW alias"))
-        ));
-        assert_eq!(
-            original
-                .matcher_view_with(true, |text| text.chars().collect())
-                .len(),
-            1
-        );
+        text.append_str_in_place("3");
+        assert!(text.0.key.borrow().is_none());
     }
 }

@@ -1,8 +1,9 @@
 use std::fmt::Write as _;
 
+use crate::value::{JsStringBuilder, StringUnits};
 use crate::{
-    ObjectRef, Property, PropertyKey, RuntimeError, Value, call_function, number, property_value,
-    string, to_js_string_with_env, to_number_with_env,
+    JsString, ObjectRef, Property, PropertyKey, RuntimeError, Value, call_function, number,
+    property_value, property_value_key, to_js_string_with_env, to_number_with_env,
 };
 
 use super::raw_json_value;
@@ -20,39 +21,44 @@ pub(crate) fn native_json_stringify(
     } else {
         None
     };
-    let ctx = StringifyContext {
+    let mut state = StringifyContext {
         property_list,
         replacer_fn,
         gap: stringify_gap(space, env)?,
         stack: Vec::new(),
-        indent: String::new(),
+        indent: JsStringBuilder::new(),
     };
     let wrapper = ObjectRef::with_ordered_prototype(
         vec![("".to_owned(), value)],
         crate::object_prototype(env),
         env.realm().atoms(),
     );
-    let mut state = ctx;
-    let mut output = String::new();
-    if serialize_json_property_into("", Value::Object(wrapper), &mut state, env, &mut output)? {
-        Ok(Value::String(output.into()))
+    let mut output = JsStringBuilder::new();
+    if serialize_json_property_into(
+        &JsString::default(),
+        Value::Object(wrapper),
+        &mut state,
+        env,
+        &mut output,
+    )? {
+        Ok(Value::String(output.finish()))
     } else {
         Ok(Value::Undefined)
     }
 }
 
 struct StringifyContext {
-    property_list: Option<Vec<String>>,
+    property_list: Option<Vec<JsString>>,
     replacer_fn: Option<Value>,
-    gap: String,
+    gap: JsString,
     stack: Vec<Value>,
-    indent: String,
+    indent: JsStringBuilder,
 }
 
 fn build_property_list(
     replacer: Value,
     env: &mut crate::context::Context<'_>,
-) -> Result<Option<Vec<String>>, RuntimeError> {
+) -> Result<Option<Vec<JsString>>, RuntimeError> {
     if is_callable(&replacer) || !is_array_like(&replacer, env)? {
         return Ok(None);
     }
@@ -62,8 +68,8 @@ fn build_property_list(
     for index in 0..length {
         let item = property_value(replacer.clone(), &index.to_string(), env)?;
         let key = match item {
-            Value::String(value) => Some(value.to_string()),
-            Value::Number(value) => Some(number::number_to_js_string(value)),
+            Value::String(value) => Some(value),
+            Value::Number(value) => Some(JsString::from(number::number_to_js_string(value))),
             Value::Object(object)
                 if wrapper_string_value(&object).is_some()
                     || wrapper_number_value(&object).is_some() =>
@@ -84,54 +90,54 @@ fn build_property_list(
 fn stringify_gap(
     space: Value,
     env: &mut crate::context::Context<'_>,
-) -> Result<String, RuntimeError> {
+) -> Result<JsString, RuntimeError> {
     match space {
         Value::Object(object) if wrapper_number_value(&object).is_some() => {
             let number = to_number_with_env(Value::Object(object), env)?;
-            number_gap(number)
+            Ok(number_gap(number))
         }
         Value::Object(object) if wrapper_string_value(&object).is_some() => {
             let value = to_js_string_with_env(Value::Object(object), env)?;
-            Ok(truncate_string_code_units(&value, 10))
+            Ok(value.slice_units(0, value.len_units().min(10)))
         }
-        Value::Number(number) => number_gap(number),
-        Value::String(value) => Ok(truncate_string_code_units(&value, 10)),
-        _ => Ok(String::new()),
+        Value::Number(number) => Ok(number_gap(number)),
+        Value::String(value) => Ok(value.slice_units(0, value.len_units().min(10))),
+        _ => Ok(JsString::default()),
     }
 }
 
-fn number_gap(number: f64) -> Result<String, RuntimeError> {
+fn number_gap(number: f64) -> JsString {
     if number.is_nan() || number <= 0.0 {
-        return Ok(String::new());
+        return JsString::default();
     }
     let count = if number.is_infinite() {
         10
     } else {
         number.trunc().min(10.0) as usize
     };
-    Ok(" ".repeat(count))
+    JsString::from_latin1(vec![b' '; count])
 }
 
 fn serialize_json_property_into(
-    key: &str,
+    key: &JsString,
     holder: Value,
     ctx: &mut StringifyContext,
     env: &mut crate::context::Context<'_>,
-    output: &mut String,
+    output: &mut JsStringBuilder,
 ) -> Result<bool, RuntimeError> {
-    let value = property_value(holder.clone(), key, env)?;
-    serialize_json_value_into(|| key.to_owned(), holder, value, ctx, env, output)
+    let value = property_value_key(holder.clone(), &PropertyKey::String(key.clone()), env)?;
+    serialize_json_value_into(|| key.clone(), holder, value, ctx, env, output)
 }
 
 /// SerializeJSONProperty after the value is read: `key` is built only for a
 /// `toJSON` method or a replacer, which receive it.
 fn serialize_json_value_into(
-    key: impl Fn() -> String,
+    key: impl Fn() -> JsString,
     holder: Value,
     mut value: Value,
     ctx: &mut StringifyContext,
     env: &mut crate::context::Context<'_>,
-    output: &mut String,
+    output: &mut JsStringBuilder,
 ) -> Result<bool, RuntimeError> {
     if matches!(
         value,
@@ -146,13 +152,7 @@ fn serialize_json_value_into(
         env.check_call_entry()?;
         let to_json = property_value(value.clone(), "toJSON", env)?;
         if is_callable(&to_json) {
-            value = call_function(
-                to_json,
-                value,
-                vec![Value::String(key().into())],
-                env,
-                false,
-            )?;
+            value = call_function(to_json, value, vec![Value::String(key())], env, false)?;
         }
     }
     if let Some(replacer) = &ctx.replacer_fn {
@@ -160,7 +160,7 @@ fn serialize_json_value_into(
         value = call_function(
             replacer.clone(),
             holder,
-            vec![Value::String(key().into()), value],
+            vec![Value::String(key()), value],
             env,
             false,
         )?;
@@ -173,7 +173,7 @@ fn serialize_json_value_into(
             Ok(true)
         }
         Value::Number(value) if value.is_finite() => {
-            number::push_number_js_string(output, value);
+            number::push_number_to_builder(output, value);
             Ok(true)
         }
         Value::Number(_) | Value::Null => {
@@ -205,7 +205,7 @@ fn serialize_json_value_into(
                 return Ok(false);
             }
             if let Some(raw_json) = raw_json_value(&object) {
-                output.push_str(&raw_json);
+                output.push_js_string(&raw_json);
                 Ok(true)
             } else {
                 serialize_json_object_into(Value::Object(object), ctx, env, output)?;
@@ -228,20 +228,20 @@ fn serialize_json_array_into(
     value: Value,
     ctx: &mut StringifyContext,
     env: &mut crate::context::Context<'_>,
-    output: &mut String,
+    output: &mut JsStringBuilder,
 ) -> Result<(), RuntimeError> {
     push_stack(value.clone(), ctx, env)?;
-    let old_indent = ctx.indent.clone();
-    crate::string::push_js_str(&mut ctx.indent, &ctx.gap);
+    let old_indent_len = ctx.indent.len_units();
+    ctx.indent.push_js_string(&ctx.gap);
     let length = crate::to_length_with_env(property_value(value.clone(), "length", env)?, env)?;
-    output.push('[');
+    output.push_ascii_byte(b'[');
     for index in 0..length {
         if index > 0 {
-            output.push(',');
+            output.push_ascii_byte(b',');
         }
         if !ctx.gap.is_empty() {
-            output.push('\n');
-            output.push_str(&ctx.indent);
+            output.push_ascii_byte(b'\n');
+            push_builder_contents(output, &ctx.indent);
         }
         // A present element of a plain array is read by index, without
         // formatting the index as a key.
@@ -251,7 +251,7 @@ fn serialize_json_array_into(
         };
         let written = match element {
             Some(element) => serialize_json_value_into(
-                || index.to_string(),
+                || JsString::from(index.to_string()),
                 value.clone(),
                 element,
                 ctx,
@@ -259,19 +259,20 @@ fn serialize_json_array_into(
                 output,
             )?,
             None => {
-                serialize_json_property_into(&index.to_string(), value.clone(), ctx, env, output)?
+                let index_key = JsString::from(index.to_string());
+                serialize_json_property_into(&index_key, value.clone(), ctx, env, output)?
             }
         };
         if !written {
             output.push_str("null");
         }
     }
+    ctx.indent.truncate(old_indent_len);
     if length > 0 && !ctx.gap.is_empty() {
-        output.push('\n');
-        output.push_str(&old_indent);
+        output.push_ascii_byte(b'\n');
+        push_builder_contents(output, &ctx.indent);
     }
-    output.push(']');
-    ctx.indent = old_indent;
+    output.push_ascii_byte(b']');
     ctx.stack.pop();
     Ok(())
 }
@@ -280,7 +281,7 @@ fn serialize_json_object_into(
     value: Value,
     ctx: &mut StringifyContext,
     env: &mut crate::context::Context<'_>,
-    output: &mut String,
+    output: &mut JsStringBuilder,
 ) -> Result<(), RuntimeError> {
     push_stack(value.clone(), ctx, env)?;
     let keys = if let Some(property_list) = &ctx.property_list {
@@ -288,23 +289,23 @@ fn serialize_json_object_into(
     } else {
         enumerable_own_string_keys(value.clone(), env)?
     };
-    let old_indent = ctx.indent.clone();
-    crate::string::push_js_str(&mut ctx.indent, &ctx.gap);
-    output.push('{');
+    let old_indent_len = ctx.indent.len_units();
+    ctx.indent.push_js_string(&ctx.gap);
+    output.push_ascii_byte(b'{');
     let mut wrote_member = false;
     for key in keys {
-        let member_start = output.len();
+        let member_start = output.len_units();
         if wrote_member {
-            output.push(',');
+            output.push_ascii_byte(b',');
         }
         if !ctx.gap.is_empty() {
-            output.push('\n');
-            output.push_str(&ctx.indent);
+            output.push_ascii_byte(b'\n');
+            push_builder_contents(output, &ctx.indent);
         }
         push_quoted_json_string(output, &key);
-        output.push(':');
+        output.push_ascii_byte(b':');
         if !ctx.gap.is_empty() {
-            output.push(' ');
+            output.push_ascii_byte(b' ');
         }
         if !serialize_json_property_into(&key, value.clone(), ctx, env, output)? {
             output.truncate(member_start);
@@ -312,20 +313,25 @@ fn serialize_json_object_into(
         }
         wrote_member = true;
     }
+    ctx.indent.truncate(old_indent_len);
     if wrote_member && !ctx.gap.is_empty() {
-        output.push('\n');
-        output.push_str(&old_indent);
+        output.push_ascii_byte(b'\n');
+        push_builder_contents(output, &ctx.indent);
     }
-    output.push('}');
-    ctx.indent = old_indent;
+    output.push_ascii_byte(b'}');
     ctx.stack.pop();
     Ok(())
+}
+
+fn push_builder_contents(output: &mut JsStringBuilder, indent: &JsStringBuilder) {
+    let snapshot = indent.clone().finish();
+    output.push_js_string(&snapshot);
 }
 
 fn enumerable_own_string_keys(
     value: Value,
     env: &mut crate::context::Context<'_>,
-) -> Result<Vec<String>, RuntimeError> {
+) -> Result<Vec<JsString>, RuntimeError> {
     let keys = own_property_keys(value.clone(), env)?;
     let mut strings = Vec::new();
     for key in keys {
@@ -353,7 +359,7 @@ fn own_property_keys(
                 .map(PropertyKey::String)
                 .collect())
         }
-        Value::String(value) => Ok(crate::string::string_own_property_names(&value)
+        Value::String(value) => Ok(crate::string::string_own_property_keys(&value)
             .into_iter()
             .map(PropertyKey::String)
             .collect()),
@@ -419,7 +425,7 @@ fn unbox_json_wrapper(
             to_number_with_env(Value::Object(object), env)?,
         )),
         Value::Object(object) if wrapper_string_value(&object).is_some() => Ok(Value::String(
-            to_js_string_with_env(Value::Object(object), env)?.into(),
+            to_js_string_with_env(Value::Object(object), env)?,
         )),
         Value::Object(object) => Ok(wrapper_boolean_value(&object)
             .map(Value::Boolean)
@@ -433,7 +439,7 @@ fn wrapper_number_value(object: &ObjectRef) -> Option<f64> {
     object.number_data()
 }
 
-fn wrapper_string_value(object: &ObjectRef) -> Option<String> {
+fn wrapper_string_value(object: &ObjectRef) -> Option<JsString> {
     crate::string_object_value(object)
 }
 
@@ -474,78 +480,77 @@ fn is_array_like(
     }
 }
 
-fn truncate_string_code_units(value: &str, max_units: usize) -> String {
-    let units = string::string_code_units(value);
-    string::string_from_code_units(&units[..units.len().min(max_units)])
-}
-
-fn push_quoted_json_string(output: &mut String, value: &str) {
-    output.reserve(value.len() + 2);
-    output.push('"');
-    let bytes = value.as_bytes();
-    // Characters that need no escape are copied a run at a time; only a
-    // quote, a backslash, a control character or a lone surrogate's sentinel
-    // stops the run.
-    let mut run_start = 0;
-    let mut index = 0;
-    while index < bytes.len() {
-        let byte = bytes[index];
-        if byte < 0x80 {
-            if byte >= 0x20 && byte != b'"' && byte != b'\\' {
+fn push_quoted_json_string(output: &mut JsStringBuilder, value: &JsString) {
+    output.reserve(value.len_units() + 2);
+    output.push_ascii_byte(b'"');
+    match value.units() {
+        StringUnits::Latin1(bytes) => {
+            let mut run_start = 0;
+            let mut index = 0;
+            while index < bytes.len() {
+                let byte = bytes[index];
+                if byte >= 0x20 && byte != b'"' && byte != b'\\' {
+                    index += 1;
+                    continue;
+                }
+                if run_start < index {
+                    output.push_units(StringUnits::Latin1(&bytes[run_start..index]));
+                }
+                push_json_unit_escape(output, u16::from(byte));
                 index += 1;
-                continue;
+                run_start = index;
             }
-        } else {
-            let character = value[index..]
-                .chars()
-                .next()
-                .expect("a string index is on a character boundary");
-            if string::surrogate_escape_code_unit(character).is_none() {
-                index += character.len_utf8();
-                continue;
+            if run_start < bytes.len() {
+                output.push_units(StringUnits::Latin1(&bytes[run_start..]));
             }
         }
-        output.push_str(&value[run_start..index]);
-        index = push_json_escape(output, value, index);
-        run_start = index;
+        StringUnits::Wide(units) => {
+            let mut run_start = 0;
+            let mut index = 0;
+            while index < units.len() {
+                let unit = units[index];
+                if unit >= 0x20
+                    && unit != 0x0022
+                    && unit != 0x005C
+                    && !(0xD800..=0xDFFF).contains(&unit)
+                {
+                    index += 1;
+                    continue;
+                }
+                if (0xD800..=0xDBFF).contains(&unit)
+                    && units
+                        .get(index + 1)
+                        .is_some_and(|&low| (0xDC00..=0xDFFF).contains(&low))
+                {
+                    index += 2;
+                    continue;
+                }
+                if run_start < index {
+                    output.push_units(StringUnits::Wide(&units[run_start..index]));
+                }
+                push_json_unit_escape(output, unit);
+                index += 1;
+                run_start = index;
+            }
+            if run_start < units.len() {
+                output.push_units(StringUnits::Wide(&units[run_start..]));
+            }
+        }
     }
-    output.push_str(&value[run_start..]);
-    output.push('"');
+    output.push_ascii_byte(b'"');
 }
 
-/// Writes the escape for the character at byte `index` of `value` -- or, for
-/// a surrogate pair written as two sentinels, the pair unescaped -- and
-/// returns the index after what it consumed.
-fn push_json_escape(output: &mut String, value: &str, index: usize) -> usize {
-    let mut characters = value[index..].chars();
-    let character = characters.next().expect("an escape starts at a character");
-    let next_index = index + character.len_utf8();
-    if let Some(code_unit) = string::surrogate_escape_code_unit(character) {
-        if let Some(next) = characters.next()
-            && matches!(
-                (code_unit, string::surrogate_escape_code_unit(next)),
-                (0xD800..=0xDBFF, Some(0xDC00..=0xDFFF))
-            )
-        {
-            output.push(character);
-            output.push(next);
-            return next_index + next.len_utf8();
-        }
-        write!(output, "\\u{code_unit:04x}").expect("writing to a String cannot fail");
-        return next_index;
-    }
-    match character {
-        '"' => output.push_str("\\\""),
-        '\\' => output.push_str("\\\\"),
-        '\u{0008}' => output.push_str("\\b"),
-        '\u{000c}' => output.push_str("\\f"),
-        '\n' => output.push_str("\\n"),
-        '\r' => output.push_str("\\r"),
-        '\t' => output.push_str("\\t"),
+fn push_json_unit_escape(output: &mut JsStringBuilder, code_unit: u16) {
+    match code_unit {
+        0x0022 => output.push_str("\\\""),
+        0x005C => output.push_str("\\\\"),
+        0x0008 => output.push_str("\\b"),
+        0x000C => output.push_str("\\f"),
+        0x000A => output.push_str("\\n"),
+        0x000D => output.push_str("\\r"),
+        0x0009 => output.push_str("\\t"),
         _ => {
-            let code_unit = character as u32;
-            write!(output, "\\u{code_unit:04x}").expect("writing to a String cannot fail")
+            write!(output, "\\u{code_unit:04x}").expect("writing to JsStringBuilder cannot fail");
         }
     }
-    next_index
 }

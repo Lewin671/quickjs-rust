@@ -144,7 +144,7 @@ pub(super) fn create_data_property_or_throw(
 ) -> Result<(), RuntimeError> {
     if crate::object::define_property_on_value_key(
         target,
-        PropertyKey::String(key),
+        PropertyKey::from(key),
         Property::data(value, true, true, true),
         env,
     )? {
@@ -163,7 +163,7 @@ pub(super) fn set_array_like_length(
 ) -> Result<(), RuntimeError> {
     if crate::object::define_property_on_value_key(
         target,
-        PropertyKey::String("length".to_owned()),
+        PropertyKey::from("length"),
         Property::data(Value::Number(length as f64), false, true, false),
         env,
     )? {

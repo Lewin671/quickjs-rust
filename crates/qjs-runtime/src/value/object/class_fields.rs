@@ -4,9 +4,7 @@
 //! configurable existing descriptors is admitted; every other receiver keeps
 //! the sequential DefineOwnProperty path. No JavaScript runs under the borrow.
 
-use std::rc::Rc;
-
-use crate::{Property, Value};
+use crate::{JsString, Property, Value};
 
 use super::ObjectRef;
 
@@ -14,7 +12,7 @@ use crate::value::layout::{FieldPlans, NamedStore};
 use std::cell::RefCell;
 type Plan = RefCell<FieldPlans>;
 
-fn define_field(store: &mut NamedStore, key: &str, value: &Value, plan: &Plan) -> bool {
+fn define_field(store: &mut NamedStore, key: &JsString, value: &Value, plan: &Plan) -> bool {
     if let Some(recipe) = plan.borrow().single.as_ref()
         && recipe.apply(store, value.clone())
     {
@@ -22,10 +20,7 @@ fn define_field(store: &mut NamedStore, key: &str, value: &Value, plan: &Plan) -
     }
     let before = store.version();
     let slot = store.len();
-    let lease = store
-        .domain()
-        .find(key)
-        .unwrap_or_else(|| store.domain().intern(key));
+    let lease = store.domain().intern_js_string(key);
     let lookup = store.lookup(&lease).expect("own domain");
     let added = lookup.descriptor().is_none();
     lookup.define(Property::enumerable(value.clone()));
@@ -37,12 +32,17 @@ fn define_field(store: &mut NamedStore, key: &str, value: &Value, plan: &Plan) -
 fn ordinary(object: &ObjectRef) -> bool {
     object.named_kind() == Some(0) && object.is_extensible()
 }
-fn special(key: &str) -> bool {
-    key == "globalThis"
+fn special(key: &JsString) -> bool {
+    key.eq_str("globalThis")
 }
 impl ObjectRef {
     /// One initialized field is published only after its initializer completes.
-    pub(crate) fn install_shared_class_field(&self, key: &str, value: &Value, plan: &Plan) -> bool {
+    pub(crate) fn install_shared_class_field(
+        &self,
+        key: &JsString,
+        value: &Value,
+        plan: &Plan,
+    ) -> bool {
         if !ordinary(self) || special(key) {
             return false;
         }
@@ -54,7 +54,7 @@ impl ObjectRef {
             self.note_cached_append(recipe.is_index());
             return true;
         }
-        if store.get_text(key).is_some() {
+        if store.get_js_string(key).is_some() {
             return false;
         }
         self.note_cached_append(define_field(&mut store, key, value, plan));
@@ -64,7 +64,7 @@ impl ObjectRef {
     /// Values are filled in source order before the final segment is published.
     pub(crate) fn install_constant_class_fields<'a>(
         &self,
-        fields: impl ExactSizeIterator<Item = (&'a Rc<str>, &'a Value, &'a Plan)> + Clone,
+        fields: impl ExactSizeIterator<Item = (&'a JsString, &'a Value, &'a Plan)> + Clone,
     ) -> bool {
         if !ordinary(self) {
             return false;
@@ -106,16 +106,16 @@ impl ObjectRef {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::HashMap, rc::Rc};
+    use std::collections::HashMap;
 
-    use crate::{ObjectRef, Property, Value};
+    use crate::{JsString, ObjectRef, Property, Value};
     use std::cell::RefCell;
 
     #[test]
     fn declines_without_mutation_for_descriptor_boundaries() {
         let domain = crate::property::atom::AtomDomain::new();
-        let a: Rc<str> = "a".into();
-        let b: Rc<str> = "b".into();
+        let a = JsString::from("a");
+        let b = JsString::from("b");
         let value = Value::Number(2.0);
         let plan_a = RefCell::default();
         let plan_b = RefCell::default();
@@ -133,7 +133,7 @@ mod tests {
     fn duplicates_keep_slots_and_invalidate_cached_layouts() {
         let domain = crate::property::atom::AtomDomain::new();
         let object = ObjectRef::new(HashMap::new(), &domain);
-        let key: Rc<str> = "0".into();
+        let key = JsString::from("0");
         let first = Value::Number(1.0);
         let last = Value::Number(2.0);
         let layout = object.layout_revision();
@@ -156,7 +156,7 @@ mod segment_tests {
     fn hot_segment_publishes_ordered_live_values_and_counts_numeric_keys() {
         let domain = crate::property::atom::AtomDomain::new();
         let _owner = crate::value::layout::PropertyOwner::new(domain.clone());
-        let keys: [Rc<str>; 3] = ["a".into(), "b".into(), "0".into()];
+        let keys: [JsString; 3] = ["a".into(), "b".into(), "0".into()];
         let plans: [Plan; 3] = std::array::from_fn(|_| RefCell::default());
         let values = [Value::Number(1.0), Value::Number(2.0), Value::Number(3.0)];
         let first = ObjectRef::new(HashMap::new(), &domain);

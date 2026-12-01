@@ -1,12 +1,11 @@
 //! Runtime property-key identity and weak interning.
 //!
-//! Strings use exact canonical UTF-16 equality; symbols use object identity in
-//! one ID namespace. IDs are recycled only after their last lease is gone. Layouts and linked code own
-//! leases. Content indices are weak and swept together; the ID directory is
-//! test-only. Neither pins historical keys. A lease records its domain weakly;
-//! layouts separately retain the owning domain.
+//! Strings use exact canonical UTF-16 code-unit equality (`JsString`); symbols
+//! use object identity in one ID namespace. ASCII property names probe an inline
+//! `Box<str>` table with zero allocation from `&str` or `&JsString`; non-ASCII
+//! Latin-1 and Wide UTF-16 keys (including isolated surrogates) probe a disjoint
+//! `JsString` table directly by code units.
 
-use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 #[cfg(test)]
 use std::collections::HashMap;
@@ -14,10 +13,9 @@ use std::fmt;
 use std::num::NonZeroU32;
 use std::rc::{Rc, Weak};
 
-use crate::ObjectRef;
-use crate::string::{string_code_units, string_from_code_units_canonical};
 use crate::value::array_index_property_key;
 use crate::value::name_hash::NameMap;
+use crate::{JsString, ObjectRef};
 
 /// Smallest table size that triggers a sweep of dead entries.
 const MIN_SWEEP_LEN: usize = 64;
@@ -63,15 +61,14 @@ impl Drop for KeyRecord {
 }
 
 enum KeyKind {
-    String(Rc<str>),
-
+    String(JsString),
     Symbol(ObjectRef),
 }
 
 /// An owned reference to one interned property key.
 ///
 /// Cloning bumps a reference count. Equality is entry identity, which within
-/// one domain is equality of code units.
+/// one domain is equality of UTF-16 code units.
 #[derive(Clone)]
 pub(crate) struct KeyLease(Rc<KeyRecord>);
 
@@ -96,29 +93,40 @@ impl KeyLease {
         self.0.id
     }
 
-    /// The canonical stored text of this key.
-    pub(crate) fn text(&self) -> &Rc<str> {
+    /// The canonical `JsString` of this key.
+    #[inline]
+    pub(crate) fn js_string(&self) -> &JsString {
         match &self.0.kind {
             KeyKind::String(text) => text,
             KeyKind::Symbol(_) => panic!("symbol lease used as a named string operand"),
         }
     }
 
-    pub(crate) fn as_str(&self) -> &str {
-        self.text()
-    }
-
-    /// The array index this key denotes when it is the canonical decimal form
-    /// of an integer below 2^32 - 1. `"01"` and `"4294967295"` are not.
-    pub(crate) fn array_index(&self) -> Option<u32> {
-        (self.0.array_index != NO_ARRAY_INDEX).then_some(self.0.array_index)
-    }
-
-    pub(crate) fn string_text(&self) -> Option<&str> {
+    #[inline]
+    pub(crate) fn string(&self) -> Option<&JsString> {
         match &self.0.kind {
             KeyKind::String(text) => Some(text),
             KeyKind::Symbol(_) => None,
         }
+    }
+
+    /// Zero-copy `&str` borrow when this key is an ASCII string (`<= 0x7F`).
+    #[cfg(test)]
+    #[inline]
+    pub(crate) fn as_ascii(&self) -> Option<&str> {
+        self.string().and_then(JsString::as_ascii)
+    }
+
+    #[inline]
+    pub(crate) fn eq_str(&self, other: &str) -> bool {
+        self.string().is_some_and(|text| text.eq_str(other))
+    }
+
+    /// The array index this key denotes when it is the canonical decimal form
+    /// of an integer below 2^32 - 1. `"01"` and `"4294967295"` are not.
+    #[inline]
+    pub(crate) fn array_index(&self) -> Option<u32> {
+        (self.0.array_index != NO_ARRAY_INDEX).then_some(self.0.array_index)
     }
 
     pub(crate) fn symbol(&self) -> Option<&ObjectRef> {
@@ -147,13 +155,14 @@ impl fmt::Debug for KeyLease {
         formatter
             .debug_tuple("Atom")
             .field(&self.0.id.get())
-            .field(&self.string_text())
+            .field(&self.string())
             .finish()
     }
 }
 
 struct AtomTable {
-    entries: NameMap<Rc<str>, Weak<KeyRecord>>,
+    ascii_entries: NameMap<Box<str>, Weak<KeyRecord>>,
+    non_ascii_entries: NameMap<JsString, Weak<KeyRecord>>,
     symbols: NameMap<usize, Weak<KeyRecord>>,
     #[cfg(test)]
     directory: HashMap<KeyId, Weak<KeyRecord>>,
@@ -165,6 +174,10 @@ struct AtomTable {
 }
 
 impl AtomTable {
+    fn total_len(&self) -> usize {
+        self.ascii_entries.len() + self.non_ascii_entries.len() + self.symbols.len()
+    }
+
     fn allocate_id(&mut self) -> Result<AtomId, AtomDomainExhausted> {
         let id = self
             .next_id
@@ -175,14 +188,17 @@ impl AtomTable {
     }
 
     fn sweep_if_due(&mut self) {
-        if self.entries.len() + self.symbols.len() < self.sweep_at {
+        if self.total_len() < self.sweep_at {
             return;
         }
-        self.entries.retain(|_, entry| entry.strong_count() > 0);
+        self.ascii_entries
+            .retain(|_, entry| entry.strong_count() > 0);
+        self.non_ascii_entries
+            .retain(|_, entry| entry.strong_count() > 0);
         self.symbols.retain(|_, entry| entry.strong_count() > 0);
         #[cfg(test)]
         self.directory.retain(|_, entry| entry.strong_count() > 0);
-        self.sweep_at = ((self.entries.len() + self.symbols.len()) * 2).max(MIN_SWEEP_LEN);
+        self.sweep_at = (self.total_len() * 2).max(MIN_SWEEP_LEN);
     }
 }
 
@@ -261,9 +277,9 @@ impl AtomDomain {
             },
             free_ids: RefCell::new(Vec::new()),
             shape_owner: RefCell::new(Weak::new()),
-
             table: RefCell::new(AtomTable {
-                entries: NameMap::default(),
+                ascii_entries: NameMap::default(),
+                non_ascii_entries: NameMap::default(),
                 symbols: NameMap::default(),
                 #[cfg(test)]
                 directory: HashMap::new(),
@@ -284,44 +300,80 @@ impl AtomDomain {
         crate::value::layout::PropertyOwner::sweep_unused_retained_layouts(self);
     }
 
-    /// Interns the key `text` (stored runtime form), returning the domain's
-    /// live atom for its code units or a new one.
+    /// Interns host UTF-8 `text`, returning the domain's live atom for its code units.
     pub(crate) fn intern(&self, text: &str) -> Atom {
         self.try_intern(text)
             .unwrap_or_else(|_| key_allocation_failure())
     }
 
     pub(crate) fn try_intern(&self, text: &str) -> Result<Atom, AtomDomainExhausted> {
+        if text.is_ascii() {
+            crate::diagnostics::count!(property_key_interns);
+            crate::diagnostics::count!(property_text_probes);
+            let mut table = self.0.table.borrow_mut();
+            if let Some(entry) = table.ascii_entries.get(text).and_then(Weak::upgrade) {
+                return Ok(KeyLease(entry));
+            }
+            let id = match self.0.free_ids.borrow_mut().pop() {
+                Some(id) => id,
+                None => table.allocate_id()?,
+            };
+            let array_index = array_index_property_key(text)
+                .and_then(|index| u32::try_from(index).ok())
+                .unwrap_or(NO_ARRAY_INDEX);
+            let js_key = JsString::atom_from_str(text);
+            let entry = Rc::new(KeyRecord {
+                id,
+                kind: KeyKind::String(js_key),
+                array_index,
+                domain: Rc::downgrade(&self.0),
+            });
+            table.ascii_entries.remove(text);
+            table.sweep_if_due();
+            table
+                .ascii_entries
+                .insert(Box::from(text), Rc::downgrade(&entry));
+            #[cfg(test)]
+            table.directory.insert(id, Rc::downgrade(&entry));
+            table.created += 1;
+            crate::diagnostics::count!(property_atoms_created);
+            return Ok(KeyLease(entry));
+        }
+        self.try_intern_js_string(&JsString::from(text))
+    }
+
+    /// Interns a [`JsString`] (preserving isolated surrogates and non-ASCII units).
+    pub(crate) fn intern_js_string(&self, key: &JsString) -> Atom {
+        self.try_intern_js_string(key)
+            .unwrap_or_else(|_| key_allocation_failure())
+    }
+
+    pub(crate) fn try_intern_js_string(&self, key: &JsString) -> Result<Atom, AtomDomainExhausted> {
+        if let Some(ascii) = key.as_ascii() {
+            return self.try_intern(ascii);
+        }
         crate::diagnostics::count!(property_key_interns);
         crate::diagnostics::count!(property_text_probes);
-        let canonical = canonical_property_text(text);
         let mut table = self.0.table.borrow_mut();
-        if let Some(entry) = table
-            .entries
-            .get(canonical.as_ref())
-            .and_then(Weak::upgrade)
-        {
+        if let Some(entry) = table.non_ascii_entries.get(key).and_then(Weak::upgrade) {
             return Ok(KeyLease(entry));
         }
         let id = match self.0.free_ids.borrow_mut().pop() {
             Some(id) => id,
             None => table.allocate_id()?,
         };
-        let text: Rc<str> = Rc::from(canonical.as_ref());
-        let array_index = array_index_property_key(&text)
-            .and_then(|index| u32::try_from(index).ok())
-            .unwrap_or(NO_ARRAY_INDEX);
+        let atom_key = JsString::atom_from_js_string(key);
         let entry = Rc::new(KeyRecord {
             id,
-            kind: KeyKind::String(Rc::clone(&text)),
-            array_index,
+            kind: KeyKind::String(atom_key.clone()),
+            array_index: NO_ARRAY_INDEX,
             domain: Rc::downgrade(&self.0),
         });
-        // A dead entry for the same text keeps its old key allocation on a
-        // plain insert; replace the pair so the key shares the new text.
-        table.entries.remove(text.as_ref());
+        table.non_ascii_entries.remove(&atom_key);
         table.sweep_if_due();
-        table.entries.insert(text, Rc::downgrade(&entry));
+        table
+            .non_ascii_entries
+            .insert(atom_key, Rc::downgrade(&entry));
         #[cfg(test)]
         table.directory.insert(id, Rc::downgrade(&entry));
         table.created += 1;
@@ -329,16 +381,42 @@ impl AtomDomain {
         Ok(KeyLease(entry))
     }
 
-    /// Looks up a live lease without allocating a new ID. Read-only property
-    /// probes must remain possible after namespace exhaustion.
+    /// Looks up a live lease by `&str` without allocating on ASCII property names.
+    #[inline]
     pub(crate) fn find(&self, text: &str) -> Option<KeyLease> {
         crate::diagnostics::count!(property_text_probes);
-        let canonical = canonical_property_text(text);
+        if text.is_ascii() {
+            return self
+                .0
+                .table
+                .borrow()
+                .ascii_entries
+                .get(text)
+                .and_then(Weak::upgrade)
+                .map(KeyLease);
+        }
+        let non_ascii = JsString::from(text);
         self.0
             .table
             .borrow()
-            .entries
-            .get(canonical.as_ref())
+            .non_ascii_entries
+            .get(&non_ascii)
+            .and_then(Weak::upgrade)
+            .map(KeyLease)
+    }
+
+    /// Looks up a live lease by [`JsString`] without allocating.
+    #[inline]
+    pub(crate) fn find_js_string(&self, key: &JsString) -> Option<KeyLease> {
+        if let Some(ascii) = key.as_ascii() {
+            return self.find(ascii);
+        }
+        crate::diagnostics::count!(property_text_probes);
+        self.0
+            .table
+            .borrow()
+            .non_ascii_entries
+            .get(key)
             .and_then(Weak::upgrade)
             .map(KeyLease)
     }
@@ -404,6 +482,7 @@ impl AtomDomain {
     pub(crate) fn ic_policy(&self) -> IcPolicy {
         self.0.ic_policy
     }
+
     pub(crate) fn runtime_group(&self) -> &RefCell<Weak<crate::context::GroupState>> {
         &self.0.runtime_group
     }
@@ -490,10 +569,6 @@ impl fmt::Debug for AtomDomain {
 }
 
 /// Identifies a domain without keeping its table alive.
-///
-/// The weak reference pins the domain's allocation, so its address cannot be
-/// reused by a later domain while this handle exists: comparing addresses is
-/// an identity test, not a guess.
 #[derive(Clone)]
 pub(crate) struct WeakAtomDomain(Weak<DomainState>);
 
@@ -511,23 +586,6 @@ impl WeakAtomDomain {
 /// Same non-unwinding resource failure path as Rust allocation failure.
 fn key_allocation_failure() -> ! {
     std::alloc::handle_alloc_error(std::alloc::Layout::new::<KeyRecord>())
-}
-
-/// The canonical stored form of a string key's code units.
-///
-/// Only text with a four-byte scalar can hold a surrogate sentinel, and only
-/// a sentinel can make two encodings of one code-unit sequence differ, so
-/// everything else is already canonical and is borrowed.
-pub(crate) fn canonical_property_text(text: &str) -> Cow<'_, str> {
-    if text.bytes().all(|byte| byte < 0xF0) {
-        return Cow::Borrowed(text);
-    }
-    let canonical = string_from_code_units_canonical(&string_code_units(text));
-    if canonical == text {
-        Cow::Borrowed(text)
-    } else {
-        Cow::Owned(canonical)
-    }
 }
 
 #[cfg(test)]

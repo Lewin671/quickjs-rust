@@ -1,8 +1,8 @@
 use crate::{
-    PropertyKey, RuntimeError, Value, array_as_prototype_slot, array_has_own_property,
-    array_prototype, bigint, boolean, call_function, date, error, function_own_property_descriptor,
-    function_prototype, number, object, property_value, property_value_key, regexp, string, symbol,
-    to_property_key_value, value_prototype_slot,
+    PropertyKey, RuntimeError, Value, array_as_prototype_slot, array_has_own_js_property,
+    array_prototype, bigint, boolean, call_function, date, error,
+    function_own_js_property_descriptor, function_prototype, number, object, property_value,
+    property_value_key, regexp, string, symbol, to_property_key_value, value_prototype_slot,
 };
 
 use super::descriptor::own_property_descriptor_key;
@@ -255,23 +255,23 @@ pub(crate) fn native_object_prototype_has_own_property(
             if crate::typed_array::is_typed_array_object(&object) =>
         {
             Ok(Value::Boolean(
-                crate::typed_array::typed_array_own_property_descriptor(&object, &key).is_some(),
+                crate::typed_array::typed_array_own_js_property_descriptor(&object, &key).is_some(),
             ))
         }
         (Value::Object(object), crate::PropertyKey::String(key)) => {
-            Ok(Value::Boolean(object.has_own_property(&key)))
+            Ok(Value::Boolean(object.has_own_property_js(&key)))
         }
         (Value::Object(object), crate::PropertyKey::Symbol(symbol)) => {
             Ok(Value::Boolean(object.has_own_symbol_property(&symbol)))
         }
         (Value::Map(map), crate::PropertyKey::String(key)) => {
-            Ok(Value::Boolean(map.object().has_own_property(&key)))
+            Ok(Value::Boolean(map.object().has_own_property_js(&key)))
         }
         (Value::Map(map), crate::PropertyKey::Symbol(symbol)) => Ok(Value::Boolean(
             map.object().has_own_symbol_property(&symbol),
         )),
         (Value::Set(set), crate::PropertyKey::String(key)) => {
-            Ok(Value::Boolean(set.object().has_own_property(&key)))
+            Ok(Value::Boolean(set.object().has_own_property_js(&key)))
         }
         (Value::Set(set), crate::PropertyKey::Symbol(symbol)) => Ok(Value::Boolean(
             set.object().has_own_symbol_property(&symbol),
@@ -280,19 +280,19 @@ pub(crate) fn native_object_prototype_has_own_property(
             value_own_property_descriptor(Value::Proxy(proxy), &key, env)?.is_some(),
         )),
         (Value::Function(function), crate::PropertyKey::String(key)) => Ok(Value::Boolean(
-            function_own_property_descriptor(&function, &key).is_some(),
+            function_own_js_property_descriptor(&function, &key).is_some(),
         )),
         (Value::Function(function), crate::PropertyKey::Symbol(symbol)) => Ok(Value::Boolean(
             crate::function_own_symbol_property_descriptor(&function, &symbol).is_some(),
         )),
         (Value::Array(elements), crate::PropertyKey::String(key)) => {
-            Ok(Value::Boolean(array_has_own_property(&elements, &key)))
+            Ok(Value::Boolean(array_has_own_js_property(&elements, &key)))
         }
         (Value::Array(array), crate::PropertyKey::Symbol(symbol)) => {
             Ok(Value::Boolean(array.has_own_symbol_property(&symbol)))
         }
         (Value::String(value), crate::PropertyKey::String(key)) => Ok(Value::Boolean(
-            crate::string::string_has_own_property(&value, &key),
+            crate::string::string_has_own_js_property(&value, &key),
         )),
         (Value::String(_), crate::PropertyKey::Symbol(_)) => Ok(Value::Boolean(false)),
         (Value::Null, _) | (Value::Undefined, _) => Err(RuntimeError {
@@ -523,15 +523,22 @@ pub(crate) fn native_object_prototype_to_string(
     this_value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let tag = builtin_to_string_tag(this_value.clone())?;
-    let tag = match symbol::to_string_tag_symbol(env) {
+    let default_tag = builtin_to_string_tag(this_value.clone())?;
+    let custom_tag = match symbol::to_string_tag_symbol(env) {
         Some(symbol) => match property_value_key(this_value, &PropertyKey::Symbol(symbol), env)? {
-            Value::String(tag) => tag.to_string(),
-            _ => tag,
+            Value::String(tag) => Some(tag),
+            _ => None,
         },
-        None => tag,
+        None => None,
     };
-    Ok(Value::String(format!("[object {tag}]").into()))
+    if let Some(tag) = custom_tag {
+        let mut builder = crate::value::JsStringBuilder::with_capacity(9 + tag.len_units());
+        builder.push_str("[object ");
+        builder.push_js_string(&tag);
+        builder.push_ascii_byte(b']');
+        return Ok(Value::String(builder.finish()));
+    }
+    Ok(Value::String(format!("[object {default_tag}]").into()))
 }
 
 fn builtin_to_string_tag(value: Value) -> Result<String, RuntimeError> {

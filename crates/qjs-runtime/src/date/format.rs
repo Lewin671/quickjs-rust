@@ -91,10 +91,10 @@ pub(crate) fn native_date_prototype_to_primitive(
     }
 
     let hint = match hint {
-        Value::String(hint) if hint.as_str() == "string" || hint.as_str() == "default" => {
+        Value::String(hint) if hint.eq_str("string") || hint.eq_str("default") => {
             PreferredType::String
         }
-        Value::String(hint) if hint.as_str() == "number" => PreferredType::Number,
+        Value::String(hint) if hint.eq_str("number") => PreferredType::Number,
         _ => {
             return Err(RuntimeError {
                 thrown: None,

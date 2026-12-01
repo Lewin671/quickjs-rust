@@ -1,7 +1,7 @@
-use crate::{
-    RuntimeError, Value,
-    string::{push_code_unit, string_code_units},
-};
+use std::fmt::Write as _;
+
+use crate::value::JsStringBuilder;
+use crate::{JsString, RuntimeError, Value};
 
 pub(crate) fn native_regexp_escape(argument_values: &[Value]) -> Result<Value, RuntimeError> {
     let Some(Value::String(source)) = argument_values.first() else {
@@ -10,12 +10,12 @@ pub(crate) fn native_regexp_escape(argument_values: &[Value]) -> Result<Value, R
             message: "TypeError: RegExp.escape argument must be a string".to_owned(),
         });
     };
-    Ok(Value::String(regexp_escape(source).into()))
+    Ok(Value::String(regexp_escape(source)))
 }
 
-fn regexp_escape(source: &str) -> String {
-    let mut escaped = String::new();
-    for (index, code_unit) in string_code_units(source).into_iter().enumerate() {
+fn regexp_escape(source: &JsString) -> JsString {
+    let mut escaped = JsStringBuilder::with_capacity(source.len_units());
+    for (index, code_unit) in source.units().iter().enumerate() {
         if code_unit < 33 {
             match code_unit {
                 9 => escaped.push_str("\\t"),
@@ -30,15 +30,15 @@ fn regexp_escape(source: &str) -> String {
                 if index == 0 {
                     push_hex_escape(&mut escaped, code_unit);
                 } else {
-                    push_code_unit(&mut escaped, code_unit);
+                    escaped.push_ascii_byte(code_unit as u8);
                 }
             } else if is_regexp_escape_other_punctuator(code_unit) {
                 push_hex_escape(&mut escaped, code_unit);
             } else {
                 if code_unit != u16::from(b'_') {
-                    escaped.push('\\');
+                    escaped.push_ascii_byte(b'\\');
                 }
-                push_code_unit(&mut escaped, code_unit);
+                escaped.push_ascii_byte(code_unit as u8);
             }
         } else if code_unit < 256 {
             push_hex_escape(&mut escaped, code_unit);
@@ -48,10 +48,10 @@ fn regexp_escape(source: &str) -> String {
         {
             push_unicode_escape(&mut escaped, code_unit);
         } else {
-            push_code_unit(&mut escaped, code_unit);
+            escaped.push_unit(code_unit);
         }
     }
-    escaped
+    escaped.finish()
 }
 
 fn is_regexp_escape_other_punctuator(code_unit: u16) -> bool {
@@ -93,10 +93,10 @@ fn is_surrogate(code_unit: u16) -> bool {
     (0xD800..=0xDFFF).contains(&code_unit)
 }
 
-fn push_hex_escape(output: &mut String, code_unit: u16) {
-    output.push_str(&format!("\\x{code_unit:02x}"));
+fn push_hex_escape(output: &mut JsStringBuilder, code_unit: u16) {
+    let _ = write!(output, "\\x{code_unit:02x}");
 }
 
-fn push_unicode_escape(output: &mut String, code_unit: u16) {
-    output.push_str(&format!("\\u{code_unit:04x}"));
+fn push_unicode_escape(output: &mut JsStringBuilder, code_unit: u16) {
+    let _ = write!(output, "\\u{code_unit:04x}");
 }

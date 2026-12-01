@@ -1,8 +1,14 @@
 //! Observer-free JSON object construction, predicting sibling key sequences.
-//! Escaped keys still use the complete decoder; only raw validated spans borrow.
+//! Escaped keys still use the complete decoder; validated ASCII Latin-1 spans borrow directly.
 use super::*;
 use crate::value::layout::DataSequence;
-impl JsonParser<'_> {
+
+enum ParsedSequenceKey<'a> {
+    BorrowedAscii(&'a str),
+    Owned(JsString),
+}
+
+impl<'a> JsonParser<'a> {
     pub(super) fn object_sequence(&mut self) -> Result<JsonNode, RuntimeError> {
         self.expect_byte(b'{')?;
         let depth = self.object_depth;
@@ -19,28 +25,40 @@ impl JsonParser<'_> {
         if !self.consume_byte(b'}') {
             loop {
                 self.skip_whitespace();
-                if self.peek_byte() != Some(b'"') {
+                if self.peek_ascii() != Some(b'"') {
                     return Err(self.syntax_error());
                 }
+                let source = self.source;
                 let key = match self.scan_string()? {
                     JsonStringScan::Direct { start, end } => {
                         self.cursor = end + 1;
-                        std::borrow::Cow::Borrowed(&self.source[start..end])
+                        if let StringUnits::Latin1(bytes) = source
+                            && bytes[start..end].is_ascii()
+                        {
+                            ParsedSequenceKey::BorrowedAscii(
+                                std::str::from_utf8(&bytes[start..end])
+                                    .expect("verified ASCII span"),
+                            )
+                        } else {
+                            ParsedSequenceKey::Owned(source.slice_to_js_string(start, end))
+                        }
                     }
                     JsonStringScan::Decode {
                         content_start,
                         resume,
-                        potential_host_sentinel,
-                    } => std::borrow::Cow::Owned(self.decode_string(
-                        content_start,
-                        resume,
-                        potential_host_sentinel,
-                    )?),
+                    } => ParsedSequenceKey::Owned(self.decode_string(content_start, resume)?),
                 };
                 self.skip_whitespace();
                 self.expect_byte(b':')?;
                 let child = self.value::<false>()?;
-                properties.insert(&key, child.value);
+                match &key {
+                    ParsedSequenceKey::BorrowedAscii(text) => {
+                        properties.insert(text, child.value);
+                    }
+                    ParsedSequenceKey::Owned(js) => {
+                        properties.insert_js(js, child.value);
+                    }
+                }
                 self.skip_whitespace();
                 if self.consume_byte(b'}') {
                     break;

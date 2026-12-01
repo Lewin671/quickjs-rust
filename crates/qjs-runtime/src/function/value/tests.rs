@@ -141,7 +141,7 @@ fn cloned_function_handles_keep_identity_state_and_source_shared() {
     let cloned = function.clone();
     assert!(Rc::ptr_eq(&function.0, &cloned.0));
     assert_eq!(
-        cloned.source_text().as_deref(),
+        cloned.source_text().as_ref().and_then(|s| s.as_ascii()),
         Some("function shared() {}")
     );
 }

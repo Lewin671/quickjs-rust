@@ -238,49 +238,33 @@ pub(crate) fn inherited_object_prototype_descriptor(
 
 /// Walks a function's [[Prototype]] chain (object or function) for the
 /// descriptor `key`, resolving the implicit default to %Function.prototype%.
-pub(crate) fn function_prototype_chain_descriptor(
+pub(crate) fn function_prototype_chain_js_descriptor(
     function: &Function,
     env: &crate::context::Context<'_>,
-    key: &str,
+    key: &crate::JsString,
 ) -> Option<Property> {
     match function.internal_prototype_slot() {
-        Some(Some(crate::Prototype::Object(prototype))) => prototype.property(key),
-        Some(Some(crate::Prototype::Array(array))) => array.property(key),
-        Some(Some(crate::Prototype::Function(parent))) => parent.chain_property(key),
+        Some(Some(crate::Prototype::Object(prototype))) => prototype.property_js(key),
+        Some(Some(crate::Prototype::Array(array))) => array.property_js(key),
+        Some(Some(crate::Prototype::Function(parent))) => parent.chain_property_js(key),
         Some(Some(crate::Prototype::Proxy(proxy))) => proxy
             .target_result()
             .ok()
-            .and_then(|target| crate::property::own_or_inherited_descriptor(target, key)),
+            .and_then(|target| crate::property::own_or_inherited_js_descriptor(target, key)),
         Some(None) => None,
         None => function_intrinsic_prototype_slot(env).and_then(|prototype| match prototype {
-            crate::Prototype::Object(prototype) => prototype.property(key),
-            crate::Prototype::Array(array) => array.property(key),
-            crate::Prototype::Function(prototype) => prototype.chain_property(key),
+            crate::Prototype::Object(prototype) => prototype.property_js(key),
+            crate::Prototype::Array(array) => array.property_js(key),
+            crate::Prototype::Function(prototype) => prototype.chain_property_js(key),
             crate::Prototype::Proxy(proxy) => proxy
                 .target_result()
                 .ok()
-                .and_then(|target| crate::property::own_or_inherited_descriptor(target, key)),
-
-            crate::Prototype::Map(_carrier) => {
-                let prototype = _carrier.object();
-                prototype.property(key)
-            }
-
-            crate::Prototype::Set(_carrier) => {
-                let prototype = _carrier.object();
-                prototype.property(key)
-            }
+                .and_then(|target| crate::property::own_or_inherited_js_descriptor(target, key)),
+            crate::Prototype::Map(_carrier) => _carrier.object().property_js(key),
+            crate::Prototype::Set(_carrier) => _carrier.object().property_js(key),
         }),
-
-        Some(Some(crate::Prototype::Map(_carrier))) => {
-            let prototype = _carrier.object();
-            prototype.property(key)
-        }
-
-        Some(Some(crate::Prototype::Set(_carrier))) => {
-            let prototype = _carrier.object();
-            prototype.property(key)
-        }
+        Some(Some(crate::Prototype::Map(_carrier))) => _carrier.object().property_js(key),
+        Some(Some(crate::Prototype::Set(_carrier))) => _carrier.object().property_js(key),
     }
 }
 
@@ -291,14 +275,17 @@ pub(crate) fn constructor_named_prototype(
     env.primitive_prototype(name)
 }
 
-pub(crate) fn inherited_primitive_prototype_descriptor(
+pub(crate) fn inherited_primitive_prototype_js_descriptor(
     env: &crate::context::Context<'_>,
     constructor_name: &str,
-    key: &str,
+    key: &crate::JsString,
 ) -> Option<Property> {
     constructor_named_prototype(env, constructor_name)
-        .and_then(|prototype| prototype.property(key))
-        .or_else(|| inherited_object_prototype_descriptor(env, key))
+        .and_then(|prototype| prototype.property_js(key))
+        .or_else(|| {
+            key.as_ascii()
+                .and_then(|ascii| inherited_object_prototype_descriptor(env, ascii))
+        })
 }
 
 pub(crate) fn inherited_primitive_prototype_symbol_descriptor(

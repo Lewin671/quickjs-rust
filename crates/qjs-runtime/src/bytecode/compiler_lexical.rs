@@ -555,7 +555,12 @@ mod tests {
             .reg_code
             .functions
             .iter()
-            .find_map(|tpl| (tpl.name.as_deref() == Some("outer")).then_some(&tpl.bytecode))
+            .find_map(|tpl| {
+                tpl.name
+                    .as_ref()
+                    .is_some_and(|n| n.eq_str("outer"))
+                    .then_some(&tpl.bytecode)
+            })
             .expect("outer function should be emitted");
         let parameter_slot = outer
             .local_slot("value")
@@ -566,7 +571,12 @@ mod tests {
             .reg_code
             .functions
             .iter()
-            .find_map(|tpl| (tpl.name.as_deref() == Some("read")).then_some(&tpl.lexical_captures))
+            .find_map(|tpl| {
+                tpl.name
+                    .as_ref()
+                    .is_some_and(|n| n.eq_str("read"))
+                    .then_some(&tpl.lexical_captures)
+            })
             .expect("nested function should be emitted");
         assert_eq!(captures.as_ref(), &[("value".to_owned(), parameter_slot)]);
         assert_eq!(outer.binding_plan.cell_slots, vec![parameter_slot]);
@@ -583,7 +593,12 @@ mod tests {
             .reg_code
             .functions
             .iter()
-            .find_map(|tpl| (tpl.name.as_deref() == Some("outer")).then_some(&tpl.bytecode))
+            .find_map(|tpl| {
+                tpl.name
+                    .as_ref()
+                    .is_some_and(|n| n.eq_str("outer"))
+                    .then_some(&tpl.bytecode)
+            })
             .expect("outer function should be emitted");
         let var_slot = outer
             .local_slot("value")
@@ -594,7 +609,12 @@ mod tests {
             .reg_code
             .functions
             .iter()
-            .find_map(|tpl| (tpl.name.as_deref() == Some("read")).then_some(&tpl.lexical_captures))
+            .find_map(|tpl| {
+                tpl.name
+                    .as_ref()
+                    .is_some_and(|n| n.eq_str("read"))
+                    .then_some(&tpl.lexical_captures)
+            })
             .expect("nested function should be emitted");
         assert_eq!(captures.as_ref(), &[("value".to_owned(), var_slot)]);
         assert_eq!(outer.binding_plan.cell_slots, vec![var_slot]);
@@ -675,7 +695,9 @@ mod tests {
                 .functions
                 .iter()
                 .find_map(|tpl| {
-                    (tpl.name.as_deref() == Some(function_name))
+                    tpl.name
+                        .as_ref()
+                        .is_some_and(|n| n.eq_str(function_name))
                         .then_some((&tpl.bytecode, &tpl.lexical_captures))
                 })
                 .expect("nested function should be emitted")
@@ -721,7 +743,9 @@ mod tests {
             .functions
             .iter()
             .find_map(|tpl| {
-                (tpl.name.as_deref() == Some("read"))
+                tpl.name
+                    .as_ref()
+                    .is_some_and(|n| n.eq_str("read"))
                     .then_some((&tpl.bytecode, &tpl.lexical_captures))
             })
             .expect("nested function should be emitted");
@@ -744,7 +768,12 @@ mod tests {
             .reg_code
             .functions
             .iter()
-            .find_map(|tpl| (tpl.name.as_deref() == Some("read")).then_some(&tpl.lexical_captures))
+            .find_map(|tpl| {
+                tpl.name
+                    .as_ref()
+                    .is_some_and(|n| n.eq_str("read"))
+                    .then_some(&tpl.lexical_captures)
+            })
             .expect("nested function should be emitted");
         assert!(captures.is_empty());
     }

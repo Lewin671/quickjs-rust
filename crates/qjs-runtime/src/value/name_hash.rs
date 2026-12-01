@@ -75,6 +75,16 @@ impl Hasher for NameHasher {
     }
 
     #[inline]
+    fn write_u16(&mut self, value: u16) {
+        self.add_word(u64::from(value));
+    }
+
+    #[inline]
+    fn write_u64(&mut self, value: u64) {
+        self.add_word(value);
+    }
+
+    #[inline]
     fn write_usize(&mut self, value: usize) {
         self.add_word(value as u64);
     }

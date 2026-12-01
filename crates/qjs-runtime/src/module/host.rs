@@ -85,7 +85,7 @@ impl ModuleHost {
     /// so importing an already-loaded module yields the same namespace.
     pub(crate) fn import(
         &mut self,
-        specifier: &str,
+        specifier: &crate::JsString,
         module_type: Option<&str>,
     ) -> Result<Value, ImportError> {
         let referrer = self.referrer.clone();

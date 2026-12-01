@@ -22,7 +22,7 @@ use qjs_ast::{BinaryOp, FunctionParams, ObjectPropertyKind, UnaryOp, UpdateOp};
 
 #[cfg(test)]
 use crate::ObjectRef;
-use crate::{Value, value::ObjectLiteralShape};
+use crate::{JsString, Value, value::ObjectLiteralShape};
 
 pub(super) use super::enumerate_keys_cache::EnumerateKeysCache;
 pub(super) use super::linked_code::PropertyNameId;
@@ -69,7 +69,7 @@ pub(super) enum Op {
     LoadNewTarget,
     AppendStringLiteralLocal {
         slot: usize,
-        value: String,
+        value: JsString,
         /// Set where the appended value is unobservable, so the opcode leaves
         /// nothing on the operand stack. Keeping the result out of a completion
         /// temporary is what lets the next append reuse the buffer in place.
@@ -77,7 +77,7 @@ pub(super) enum Op {
     },
     AppendStringLiteralGlobal {
         name: String,
-        value: String,
+        value: JsString,
         is_strict: bool,
         discard: bool,
     },
@@ -157,8 +157,8 @@ pub(super) enum Op {
     },
     NewTemplateObject {
         site: usize,
-        cooked: Vec<Option<String>>,
-        raw: Vec<String>,
+        cooked: Vec<Option<JsString>>,
+        raw: Vec<JsString>,
     },
     NewObjectLiteral,
     /// Allocates a plain object whose data-property keys are fully known at
@@ -309,7 +309,7 @@ pub(super) enum Op {
     New(usize),
     NewSpread,
     NewFunction {
-        name: Option<String>,
+        name: Option<JsString>,
         has_name_binding: bool,
         params: Rc<FunctionParams>,
         local_names: Rc<Vec<String>>,
@@ -323,7 +323,7 @@ pub(super) enum Op {
         is_async: bool,
         /// The function's original source text (for `Function.prototype
         /// .toString`), or `None` to fall back to the `[native code]` form.
-        source_text: Option<Rc<str>>,
+        source_text: Option<JsString>,
     },
     /// Builds a class constructor function object, wires its `prototype` and
     /// `constructor` properties, and installs prototype methods. Pushes the
@@ -1417,7 +1417,7 @@ fn collect_global_names_from_ops<'a>(code: &'a [Op], names: &mut BTreeSet<&'a st
 #[derive(Clone, Debug)]
 pub(super) enum ObjectRestExclusion {
     /// A statically known string key.
-    Literal(String),
+    Literal(JsString),
     /// A local slot holding an already evaluated ToPropertyKey result.
     Local(usize),
 }

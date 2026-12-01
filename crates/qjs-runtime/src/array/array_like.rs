@@ -1,6 +1,6 @@
 use crate::{
     ObjectRef, PropertyKey, RuntimeError, Value, call_function, is_truthy, object, property_value,
-    property_value_key, string_prototype, symbol, to_length_with_env,
+    property_value_key, symbol, to_length_with_env,
 };
 
 pub(crate) struct ArrayLikeLength {
@@ -16,7 +16,7 @@ pub(crate) fn array_like_length(
     let receiver = array_like_receiver(value, env);
     let length = match receiver.clone() {
         Value::Array(array) => array.len(),
-        Value::String(value) => value.chars().count(),
+        Value::String(value) => value.len_units(),
         Value::BigInt(_) | Value::Object(_) | Value::Proxy(_) => {
             to_length_with_env(property_value(receiver.clone(), "length", env)?, env)?
         }
@@ -40,8 +40,8 @@ pub(crate) fn array_like_values_with_env(
     match value {
         Value::Array(array) => Ok(array.to_vec()),
         Value::String(value) => Ok(value
-            .chars()
-            .map(|character| Value::String(character.to_string().into()))
+            .code_units_iter()
+            .map(|unit| Value::String(crate::JsString::from_code_unit(unit)))
             .collect()),
         Value::Boolean(_)
         | Value::BigInt(_)
@@ -189,8 +189,8 @@ pub(crate) fn array_like_values_from_receiver(
             .collect(),
         Value::Array(array) => Ok(array.to_vec()),
         Value::String(value) => Ok(value
-            .chars()
-            .map(|character| Value::String(character.to_string().into()))
+            .code_units_iter()
+            .map(|unit| Value::String(crate::JsString::from_code_unit(unit)))
             .collect()),
         Value::Function(function) => Ok((0..length)
             .map(|index| {
@@ -226,32 +226,13 @@ fn object_array_like_values(
 
 pub(super) fn array_like_receiver(value: Value, env: &crate::context::Context<'_>) -> Value {
     match value {
-        Value::Boolean(_) | Value::BigInt(_) | Value::Number(_) => {
+        Value::Boolean(_) | Value::BigInt(_) | Value::Number(_) | Value::String(_) => {
             object::boxed_primitive(value.clone(), env).unwrap_or(value)
         }
         Value::Object(ref object) if symbol::is_symbol_primitive(object) => {
             // A Symbol primitive (represented as `Value::Object`) is boxed to a
             // Symbol wrapper object by ToObject, like the other primitives.
             object::boxed_primitive(value.clone(), env).unwrap_or(value)
-        }
-        Value::String(value) => {
-            let mut properties = Vec::new();
-            properties.push((
-                "length".to_owned(),
-                Value::Number(value.chars().count() as f64),
-            ));
-            for (index, character) in value.chars().enumerate() {
-                properties.push((
-                    index.to_string(),
-                    Value::String(character.to_string().into()),
-                ));
-            }
-            let object = ObjectRef::with_ordered_prototype(
-                properties,
-                string_prototype(env),
-                env.realm().atoms(),
-            );
-            Value::Object(object)
         }
         _ => value,
     }

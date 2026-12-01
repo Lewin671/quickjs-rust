@@ -552,7 +552,7 @@ impl ResolvedReference {
             Self::Cell { .. } => Ok(false),
             Self::Property { base, name, .. } => crate::bytecode::delete_object_property(
                 base.clone(),
-                &crate::PropertyKey::String(name.clone()),
+                &crate::PropertyKey::from(name.as_str()),
                 env,
             ),
             Self::Unresolvable => Ok(true),

@@ -201,6 +201,26 @@ impl Context<'_> {
             || !realm.group().ptr_eq(&self.runtime.group)
                 && self.runtime.group.global_realm(object).is_some()
     }
+    pub(crate) fn sync_realm_global_object_js_property(
+        &self,
+        object: &ObjectRef,
+        name: &crate::JsString,
+    ) {
+        if self
+            .realm()
+            .group()
+            .global_realm(object)
+            .or_else(|| self.runtime.group.global_realm(object))
+            .is_none()
+        {
+            return;
+        }
+        if let Some(ascii) = name.as_ascii() {
+            self.sync_realm_global_object_property(object, ascii);
+        } else if let Ok(utf8) = name.to_utf8_strict() {
+            self.sync_realm_global_object_property(object, &utf8);
+        }
+    }
     pub(crate) fn sync_realm_global_object_property(&self, object: &ObjectRef, name: &str) {
         if name.starts_with('\0') || name.starts_with('%') {
             return;
@@ -227,6 +247,26 @@ impl Context<'_> {
             _ => {
                 realm.remove_value(name);
             }
+        }
+    }
+    pub(crate) fn forget_deleted_global_object_js_property(
+        &self,
+        object: &ObjectRef,
+        name: &crate::JsString,
+    ) {
+        if self
+            .realm()
+            .group()
+            .global_realm(object)
+            .or_else(|| self.runtime.group.global_realm(object))
+            .is_none()
+        {
+            return;
+        }
+        if let Some(ascii) = name.as_ascii() {
+            self.forget_deleted_global_object_property(object, ascii);
+        } else if let Ok(utf8) = name.to_utf8_strict() {
+            self.forget_deleted_global_object_property(object, &utf8);
         }
     }
     pub(crate) fn forget_deleted_global_object_property(&self, object: &ObjectRef, name: &str) {

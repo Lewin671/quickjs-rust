@@ -1,24 +1,21 @@
 //! Failure-atomic first-match traversal.
-//!
-//! Top-level RegExp execution only observes the first successful state. This
-//! path therefore mutates one state in place and restores it before returning
-//! failure. Ordinary exact-once groups and lookahead assertions use a capture
-//! undo journal; remaining compatibility atoms and lookbehind still bridge to
-//! the all-state matcher until the explicit choice-stack stages replace them.
 
 mod capture_repeat;
 
 use std::collections::HashMap;
 
 use self::capture_repeat::{CaptureRepeatScratch, CaptureRepeatWork, CaptureStatePool};
-use super::escapes::PropertyCache;
+use super::escapes::{PropertyCache, u};
 use super::fast_scan::{simple_atom_boundaries_into, simple_atom_matcher, simple_atom_max_count};
 use super::groups::{GroupKind, closing_group, group_alternatives, group_kind};
-use super::{
-    CaptureFreeRepeatScratch, CaptureFreeRepeatWork, MatchOptions, MatchState, RepeatScratch,
-    at_line_end, at_line_start, atom_capture_indices, atom_end, match_repeated_atom_first,
-    quantifier, regexp_word_char, repeat_accept_state,
+use super::repetition::{
+    CaptureFreeRepeatScratch, CaptureFreeRepeatWork, RepeatScratch, atom_capture_indices,
+    match_repeated_atom_first, repeat_accept_state,
 };
+use super::{
+    MatchOptions, MatchState, at_line_end, at_line_start, atom_end, quantifier, regexp_word_char,
+};
+use crate::value::StringUnits;
 
 type Capture = Option<(usize, usize)>;
 
@@ -49,8 +46,8 @@ struct CaptureUndo {
 }
 
 pub(super) struct FirstMatcher<'a> {
-    pattern: &'a [char],
-    text: &'a [char],
+    pattern: &'a [u32],
+    text: StringUnits<'a>,
     group_indices: &'a HashMap<usize, usize>,
     properties: &'a PropertyCache,
     options: MatchOptions,
@@ -73,8 +70,8 @@ pub(super) struct FirstMatcher<'a> {
 
 impl<'a> FirstMatcher<'a> {
     pub(super) fn new(
-        pattern: &'a [char],
-        text: &'a [char],
+        pattern: &'a [u32],
+        text: StringUnits<'a>,
         group_indices: &'a HashMap<usize, usize>,
         properties: &'a PropertyCache,
         options: MatchOptions,
@@ -103,11 +100,6 @@ impl<'a> FirstMatcher<'a> {
         }
     }
 
-    /// Find the first match in ECMAScript backtracking priority order.
-    ///
-    /// Returning `false` leaves `state` exactly as it was on entry and both
-    /// scratch journals empty. The invariant lets one matcher reuse its
-    /// allocated storage across candidate boundaries and alternatives.
     pub(super) fn match_pattern_first(
         &mut self,
         pc: usize,
@@ -160,9 +152,6 @@ impl<'a> FirstMatcher<'a> {
         matched
     }
 
-    /// Every recursive entry is a rollback boundary. Continuation frames are
-    /// append-only so a nested attempt cannot overwrite a parent frame that a
-    /// later alternative still needs.
     fn match_pattern(
         &mut self,
         pc: usize,
@@ -227,26 +216,29 @@ impl<'a> FirstMatcher<'a> {
                 }
             }
             match self.pattern[pc] {
-                '^' => {
+                0x005E => {
                     if !at_line_start(self.text, state.index, self.options.multiline) {
                         return false;
                     }
                     pc += 1;
                 }
-                '$' => {
+                0x0024 => {
                     if !at_line_end(self.text, state.index, self.options.multiline) {
                         return false;
                     }
                     pc += 1;
                 }
-                '\\' if matches!(self.pattern.get(pc + 1), Some('b' | 'B')) => {
-                    let before = state.index > 0 && regexp_word_char(self.text[state.index - 1]);
+                0x005C if matches!(self.pattern.get(pc + 1).copied(), Some(0x0062 | 0x0042)) => {
+                    let before = state.index > 0
+                        && self
+                            .text
+                            .unit_at(state.index - 1)
+                            .is_some_and(|unit| regexp_word_char(u32::from(unit)));
                     let after = self
                         .text
-                        .get(state.index)
-                        .copied()
-                        .is_some_and(regexp_word_char);
-                    let want_boundary = self.pattern[pc + 1] == 'b';
+                        .unit_at(state.index)
+                        .is_some_and(|unit| regexp_word_char(u32::from(unit)));
+                    let want_boundary = self.pattern[pc + 1] == u('b');
                     if (before != after) != want_boundary {
                         return false;
                     }
@@ -272,7 +264,7 @@ impl<'a> FirstMatcher<'a> {
                             pc = quantifier.next_pc;
                             continue;
                         }
-                        if self.pattern[pc] == '('
+                        if self.pattern[pc] == u('(')
                             && let Some((alt_start, alt_end, capture)) =
                                 self.single_alternative_group(pc, state.index)
                         {
@@ -435,7 +427,7 @@ impl<'a> FirstMatcher<'a> {
             return matched;
         }
 
-        if self.pattern[pc] == '(' {
+        if self.pattern[pc] == u('(') {
             if quantifier.max == Some(1) && quantifier.min <= 1 {
                 if let Some(matched) = self.match_group(pc, quantifier, end_pc, state, continuation)
                 {
@@ -448,10 +440,6 @@ impl<'a> FirstMatcher<'a> {
             }
         }
 
-        // The migration bridge still owns each candidate state, so a failed
-        // continuation cannot mutate the caller. It now streams ordered
-        // choices and reuses its work storage rather than building every
-        // result before the first continuation attempt.
         let pattern = self.pattern;
         let text = self.text;
         let group_indices = self.group_indices;
@@ -478,14 +466,6 @@ impl<'a> FirstMatcher<'a> {
         false
     }
 
-    /// Lazy repetition of a single-code-point atom in priority order.
-    ///
-    /// The minimum repetitions are stepped first; a short run fails without
-    /// trying the continuation. Each further repetition is stepped only after
-    /// the continuation failed at the previous count, so the scan never reads
-    /// past the returned match's last repetition plus one atom test. Greedy
-    /// repetition still needs the longest run first and stays on the scans
-    /// above.
     fn match_lazy_simple_atom(
         &mut self,
         matcher: &super::fast_scan::SimpleAtom<'_>,
@@ -584,10 +564,6 @@ impl<'a> FirstMatcher<'a> {
         )
     }
 
-    /// Traverse quantified group choices without entering the all-state
-    /// matcher. Each single-iteration body enumerates into a reusable nested
-    /// result slot; the outer work stack preserves greedy/lazy priority and
-    /// stops as soon as the surrounding continuation succeeds.
     #[inline(never)]
     fn match_repeated_group(
         &mut self,
@@ -754,9 +730,6 @@ impl<'a> FirstMatcher<'a> {
         Some(matched)
     }
 
-    /// Capture-free quantified groups need only input positions on their
-    /// choice stack. This keeps the same explicit ordered traversal while
-    /// avoiding owned `MatchState` copies for patterns with no capture slots.
     fn match_capture_free_repeated_group(
         &mut self,
         pc: usize,
@@ -876,9 +849,6 @@ impl<'a> FirstMatcher<'a> {
         false
     }
 
-    /// Match an ordinary group or lookahead without materializing its result
-    /// states. Lookbehind retains the reverse matcher until that path can move
-    /// as one semantic unit.
     fn match_group_once(
         &mut self,
         pc: usize,
@@ -981,9 +951,6 @@ impl<'a> FirstMatcher<'a> {
         if !matched {
             return false;
         }
-        // A positive lookahead is atomic: retain the captures from its first
-        // body match, restore its zero-width index, and do not revisit the body
-        // if the outer continuation later fails.
         state.index = assertion_index;
         self.continue_at(target, state, continuation)
     }

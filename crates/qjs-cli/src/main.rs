@@ -383,7 +383,7 @@ struct FsResolver;
 impl ModuleResolver for FsResolver {
     fn resolve(
         &mut self,
-        specifier: &str,
+        specifier: &qjs_runtime::JsString,
         referrer: &str,
     ) -> Result<qjs_runtime::ResolvedModule, ModuleResolveError> {
         let host_specifier = module_specifier_to_host_path(specifier)?;
@@ -404,7 +404,9 @@ impl ModuleResolver for FsResolver {
     }
 }
 
-fn module_specifier_to_host_path(specifier: &str) -> Result<String, ModuleResolveError> {
+fn module_specifier_to_host_path(
+    specifier: &qjs_runtime::JsString,
+) -> Result<String, ModuleResolveError> {
     let display = module_specifier_to_utf8_lossy(specifier);
     char::decode_utf16(module_specifier_code_units(specifier))
         .map(|decoded| {

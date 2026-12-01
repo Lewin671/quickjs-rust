@@ -13,10 +13,10 @@ use qjs_ast::{
 };
 
 use crate::{
-    RuntimeError, Value,
+    JsString, RuntimeError, Value,
     function::{collect_function_local_names, is_strict_function_body},
     module::DEFAULT_BINDING,
-    value::ObjectLiteralShape,
+    value::{JsStringBuilder, ObjectLiteralShape},
 };
 
 use super::compiler::Compiler;
@@ -77,7 +77,8 @@ impl Compiler {
                 let ObjectPropertyKey::Literal(key) = &property.key else {
                     unreachable!("static object literal key checked above")
                 };
-                keys.push(Rc::from(key.as_str()));
+                let key_js = JsString::from_lexer_wtf16(key);
+                keys.push(key_js.clone());
                 if let qjs_ast::Expr::Function {
                     name: Some(function_name),
                     constructable: false,
@@ -85,9 +86,9 @@ impl Compiler {
                 } = &property.value
                     && function_name == key
                 {
-                    self.compile_function_without_name_binding(&property.value, key)?;
+                    self.compile_function_without_name_binding(&property.value, key_js)?;
                 } else {
-                    self.compile_named_expr(&property.value, key)?;
+                    self.compile_named_js_expr(&property.value, &key_js)?;
                 }
             }
             self.emit(Op::NewObjectDataLiteral {
@@ -105,7 +106,8 @@ impl Compiler {
             }
             match &property.key {
                 ObjectPropertyKey::Literal(key) => {
-                    let slot = self.const_slot(Value::String(key.clone().into()));
+                    let key_js = JsString::from_lexer_wtf16(key);
+                    let slot = self.const_slot(Value::String(key_js.clone()));
                     self.emit(Op::LoadConst(slot));
                     // `{ f: <anon> }` names a plain property value after the
                     // key via NamedEvaluation. Object method syntax also gets
@@ -121,14 +123,14 @@ impl Compiler {
                         } = &property.value
                             && function_name == key
                         {
-                            self.compile_function_without_name_binding(&property.value, key)?;
+                            self.compile_function_without_name_binding(&property.value, key_js)?;
                             self.emit(Op::DefineObjectProperty(ObjectPropertyMeta {
                                 kind: property.kind,
                                 is_proto_setter: property.is_proto_setter,
                             }));
                             continue;
                         }
-                        self.compile_named_expr(&property.value, key)?;
+                        self.compile_named_js_expr(&property.value, &key_js)?;
                         self.emit(Op::DefineObjectProperty(ObjectPropertyMeta {
                             kind: property.kind,
                             is_proto_setter: property.is_proto_setter,
@@ -144,9 +146,12 @@ impl Compiler {
                             ObjectPropertyKind::Setter => "set ",
                             _ => unreachable!("accessor kind checked above"),
                         };
+                        let mut display = JsStringBuilder::with_capacity(4 + key_js.len_units());
+                        display.push_str(prefix);
+                        display.push_js_string(&key_js);
                         self.compile_function_without_name_binding(
                             &property.value,
-                            &format!("{prefix}{key}"),
+                            display.finish(),
                         )?;
                         self.emit(Op::DefineObjectProperty(ObjectPropertyMeta {
                             kind: property.kind,
@@ -620,7 +625,7 @@ impl Compiler {
             None,
         )?;
         self.emit(Op::NewFunction {
-            name: Some(function_name.to_owned()),
+            name: Some(JsString::from(function_name)),
             has_name_binding: false,
             params: Rc::new(params.clone()),
             local_names: Rc::new(local_names),
@@ -677,7 +682,7 @@ impl Compiler {
 
     fn compile_block_scoped_function_decl(
         &mut self,
-        name: &String,
+        name: &str,
         params: &qjs_ast::FunctionParams,
         body: &[Stmt],
         is_generator: bool,
@@ -697,7 +702,7 @@ impl Compiler {
             None,
         )?;
         self.emit(Op::NewFunction {
-            name: Some(name.to_owned()),
+            name: Some(JsString::from(name)),
             has_name_binding: false,
             params: Rc::new(params.clone()),
             local_names: Rc::new(local_names),
@@ -754,7 +759,10 @@ fn validate_regexp_literal_new(
         return Ok(());
     };
     let flags = literals.next().unwrap_or("");
-    crate::regexp::validate_regexp_literal(pattern, flags)
+    crate::regexp::validate_regexp_literal(
+        &JsString::from_lexer_wtf16(pattern),
+        &JsString::from_lexer_wtf16(flags),
+    )
 }
 
 /// Whether `expr` is an anonymous function definition (an unnamed function,

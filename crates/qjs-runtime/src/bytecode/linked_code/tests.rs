@@ -75,7 +75,7 @@ fn a_body_links_once_per_domain() {
             .expect("links");
         assert!(matches!(atom, LinkedName::Primary(_)));
         assert!(atom.belongs_to(&domain));
-        assert_eq!(atom.as_str(), key.as_ref());
+        assert!(atom.js_string().eq_str(key.as_ref()));
     }
     let created = domain.created_count();
     assert_eq!(created, 2);
@@ -111,7 +111,7 @@ fn a_foreign_domain_reinterns_by_content() {
     assert!(foreign_atom.belongs_to(&foreign));
     assert!(!foreign_atom.belongs_to(&home));
     assert_ne!(*foreign_atom, home_atom);
-    assert_eq!(foreign_atom.as_str(), "x");
+    assert!(foreign_atom.js_string().eq_str("x"));
     drop(foreign_atom);
     // Both links stay cached: neither domain interns again.
     for _ in 0..10 {

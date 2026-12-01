@@ -811,6 +811,7 @@ fn target_prototype_value(
 /// `[[OwnPropertyKeys]]` for an exotic Proxy: invoke the `ownKeys` trap and
 /// validate it against the target. When the trap is absent the ordinary target
 /// keys (strings then symbols) are returned.
+#[allow(clippy::mutable_key_type)]
 pub(crate) fn proxy_own_keys(
     proxy: ProxyRef,
     env: &mut crate::context::Context<'_>,
@@ -829,16 +830,16 @@ pub(crate) fn proxy_own_keys(
     // CreateListFromArrayLike, restricted to String and Symbol elements.
     let elements = create_list_from_array_like(result, env)?;
     let mut keys: Vec<PropertyKey> = Vec::with_capacity(elements.len());
-    let mut seen_strings: Vec<String> = Vec::new();
+    let mut seen_strings: std::collections::HashSet<crate::JsString> =
+        std::collections::HashSet::with_capacity(elements.len());
     let mut seen_symbols: Vec<ObjectRef> = Vec::new();
     for element in elements {
         match element {
             Value::String(name) => {
-                if seen_strings.contains(&name.to_string()) {
+                if !seen_strings.insert(name.clone()) {
                     return Err(invariant_error("ownKeys trap returned duplicate keys"));
                 }
-                seen_strings.push(name.clone().to_string());
-                keys.push(PropertyKey::String(name.to_string()));
+                keys.push(PropertyKey::String(name));
             }
             Value::Object(object) if crate::symbol::is_symbol_primitive(&object) => {
                 if seen_symbols.iter().any(|seen| seen.ptr_eq(&object)) {
@@ -1099,49 +1100,43 @@ fn ordinary_delete_property(target: Value, key: &PropertyKey) -> bool {
     match (target, key) {
         (Value::Object(object), PropertyKey::String(key)) => {
             if crate::typed_array::is_typed_array_object(&object)
+                && let Some(ascii) = key.as_ascii()
                 && let crate::typed_array::IndexedDelete::Handled(success) =
-                    crate::typed_array::delete_indexed_element(&object, key)
+                    crate::typed_array::delete_indexed_element(&object, ascii)
             {
                 return success;
             }
-            object.delete_own_property(key)
+            object.delete_own_property_js(key)
         }
         (Value::Object(object), PropertyKey::Symbol(symbol)) => {
             object.delete_own_symbol_property(symbol)
         }
         (Value::Array(array), PropertyKey::String(key)) => {
-            if let Some(index) = crate::array_index_property_key(key) {
+            if let Some(index) = key.as_ascii().and_then(crate::array_index_property_key) {
                 array.delete_index(index)
             } else {
-                key != "length" && array.delete_property(key)
+                !key.eq_str("length") && array.delete_js_property(key)
             }
         }
         (Value::Array(array), PropertyKey::Symbol(symbol)) => {
             array.delete_own_symbol_property(symbol)
         }
         (Value::Function(function), PropertyKey::String(key)) => {
-            crate::function_delete_own_property(&function, key)
+            crate::function_delete_own_js_property(&function, key)
         }
         (Value::Function(function), PropertyKey::Symbol(symbol)) => {
             crate::function_delete_own_symbol_property(&function, symbol)
         }
         (Value::Map(map), key) => ordinary_delete_property(Value::Object(map.object()), key),
         (Value::Set(set), key) => ordinary_delete_property(Value::Object(set.object()), key),
-        (Value::Proxy(proxy), key) => match key {
-            PropertyKey::String(key) => {
-                ordinary_delete_property(proxy.target(), &PropertyKey::String(key.clone()))
-            }
-            PropertyKey::Symbol(symbol) => {
-                ordinary_delete_property(proxy.target(), &PropertyKey::Symbol(symbol.clone()))
-            }
-        },
+        (Value::Proxy(proxy), key) => ordinary_delete_property(proxy.target(), key),
         _ => true,
     }
 }
 
 fn property_key_to_value(key: &PropertyKey) -> Value {
     match key {
-        PropertyKey::String(key) => Value::String(key.clone().into()),
+        PropertyKey::String(key) => Value::String(key.clone()),
         PropertyKey::Symbol(symbol) => Value::Object(symbol.clone()),
     }
 }

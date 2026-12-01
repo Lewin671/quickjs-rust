@@ -144,7 +144,7 @@ fn host_utf8_module_boundaries_preserve_sentinel_range_scalars() {
         panic!("expected concatenated string export");
     };
     assert_eq!(
-        crate::string::string_code_units(&values),
+        values.to_code_units(),
         vec![
             0xDB80, 0xDC00, 0xDB80, 0xDC00, 0xDB80, 0xDC00, 0xDB80, 0xDC00
         ]
@@ -272,7 +272,9 @@ fn named_default_function_binds_local_name() {
     assert_eq!(export(&namespace, "local"), Value::Number(31.0));
     assert_eq!(export(&namespace, "prop"), Value::Number(11.0));
     match export(&namespace, "default") {
-        Value::Function(function) => assert_eq!(function.name.as_deref(), Some("F")),
+        Value::Function(function) => {
+            assert_eq!(function.name.as_ref().and_then(|n| n.as_ascii()), Some("F"));
+        }
         other => panic!("expected default function, got {other:?}"),
     }
 }

@@ -88,7 +88,7 @@ pub(crate) fn native_object_get_own_property_descriptors(
         ));
         match key {
             PropertyKey::String(name) => {
-                result.define_property(name, Property::enumerable(descriptor));
+                result.define_js_property(&name, Property::enumerable(descriptor));
             }
             PropertyKey::Symbol(symbol) => {
                 result.define_symbol_property(symbol, Property::enumerable(descriptor));

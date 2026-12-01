@@ -45,10 +45,10 @@ fn append_group(
 ) {
     match key {
         PropertyKey::String(key) => {
-            match result.own_property(&key).map(|property| property.value) {
+            match result.own_property_js(&key).map(|property| property.value) {
                 Some(Value::Array(group)) => group.set(group.len(), value),
-                _ => result.define_property(
-                    key,
+                _ => result.define_js_property(
+                    &key,
                     Property::enumerable(group_array(realm, value, &result.domain())),
                 ),
             }
