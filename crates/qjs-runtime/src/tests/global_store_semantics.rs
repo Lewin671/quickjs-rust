@@ -153,3 +153,72 @@ fn appending_to_a_global_lexical_leaves_a_shadowed_property_alone() {
         "p:54:Lxxy",
     );
 }
+
+#[test]
+fn global_var_loop_caches_invalidate_on_accessor_deletion_and_with() {
+    // Top-level loop exercises BinaryGlobal (undeclared global lhs + var rhs)
+    // and local_global_caches across UpdateLocal, CompareLocalConstJumpFalse,
+    // LoadLocal, and AssignLocal.
+    with_helpers(
+        r#"globalThis.acc = 4294967296;
+           var hits = 0;
+           for (var i = 0; i < 60; i++) {
+               acc = acc & i;
+               if (i === 30) {
+                   Object.defineProperty(globalThis, "acc", {
+                       get() { hits++; return 7; },
+                       set(v) { hits += 10; },
+                       configurable: true,
+                   });
+               }
+           }
+           var withSum = 0;
+           var envObj = { i: 100 };
+           with (envObj) {
+               withSum = i + 1;
+           }
+           var deletedSeen = "";
+           eval("var dyn = 10;");
+           for (var j = 0; j < 20; j++) {
+               if (j === 10) { delete globalThis.dyn; }
+               try {
+                   deletedSeen = String(dyn + j);
+               } catch (e) {
+                   deletedSeen = e.name + ":" + j;
+                   break;
+               }
+           }
+           hits + "|" + withSum + "|" + deletedSeen"#,
+        "319|101|ReferenceError:10",
+    );
+}
+
+#[test]
+fn global_var_loop_updates_observe_redefined_accessor_and_readonly() {
+    // Configurable global var (from eval) redefined as getter/setter mid-loop,
+    // plus non-configurable top-level var frozen to writable: false mid-loop.
+    with_helpers(
+        r#"var gets = 0;
+           var sets = 0;
+           var cur = 0;
+           eval("var k = 0; for (k = 0; k < 40; k++) { \
+               if (k === 20) { \
+                   cur = 20; \
+                   Object.defineProperty(globalThis, 'k', { \
+                       get() { gets++; return cur; }, \
+                       set(v) { sets++; cur = v; }, \
+                       configurable: true, \
+                   }); \
+               } \
+           }");
+           var ro = 0;
+           for (var step = 0; step < 30; step++) {
+               ro++;
+               if (step === 10) {
+                   Object.defineProperty(globalThis, "ro", { writable: false });
+               }
+           }
+           cur + ":" + (gets > 0) + ":" + (sets === 20) + ":" + ro"#,
+        "40:true:true:11",
+    );
+}

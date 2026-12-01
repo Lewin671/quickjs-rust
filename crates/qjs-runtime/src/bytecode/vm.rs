@@ -645,6 +645,13 @@ impl<'a, 's, F: VmFrame<'a>> Vm<'a, 's, F> {
                             self.current.write_reg(inst.a, Value::Undefined);
                             continue 'dispatch;
                         }
+                        RegOp::ClearLocal => {
+                            crate::diagnostics::count!(dispatched_general_ops);
+                            self.current.ip = pc;
+                            self.op_clear_local(inst.a as usize)?;
+                            pc = self.current.ip;
+                            break 'out_of_line;
+                        }
                         RegOp::LoadLocal => {
                             crate::diagnostics::count!(dispatched_local_binding_ops);
                             crate::diagnostics::count!(dispatched_load_local_ops);
@@ -661,16 +668,11 @@ impl<'a, 's, F: VmFrame<'a>> Vm<'a, 's, F> {
                             crate::diagnostics::count!(dispatched_local_binding_ops);
                             crate::diagnostics::count!(dispatched_store_local_ops);
                             let slot = inst.a as usize;
-                            if self.try_private_store(
-                                &reg_code.local_global_caches,
-                                slot,
-                                inst.b,
-                                false,
-                            ) {
+                            if self.try_private_store(slot, inst.b, false) {
                                 continue 'dispatch;
                             }
                             self.current.ip = pc;
-                            self.op_store_local(&reg_code.local_global_caches, slot, inst.b)?;
+                            self.op_store_local(slot, inst.b)?;
                             pc = self.current.ip;
                             break 'out_of_line;
                         }
@@ -678,16 +680,11 @@ impl<'a, 's, F: VmFrame<'a>> Vm<'a, 's, F> {
                             crate::diagnostics::count!(dispatched_local_binding_ops);
                             crate::diagnostics::count!(dispatched_assign_local_ops);
                             let slot = inst.a as usize;
-                            if self.try_private_store(
-                                &reg_code.local_global_caches,
-                                slot,
-                                inst.b,
-                                true,
-                            ) {
+                            if self.try_private_store(slot, inst.b, true) {
                                 continue 'dispatch;
                             }
                             self.current.ip = pc;
-                            self.op_assign_local(&reg_code.local_global_caches, slot, inst.b)?;
+                            self.op_assign_local(slot, inst.b)?;
                             pc = self.current.ip;
                             break 'out_of_line;
                         }
@@ -1146,6 +1143,13 @@ impl<'a, 's, F: VmFrame<'a>> Vm<'a, 's, F> {
                             pc = self.current.ip;
                             break 'out_of_line;
                         }
+                        RegOp::ToPropertyKeyForAccess => {
+                            crate::diagnostics::count!(dispatched_computed_property_ops);
+                            self.current.ip = pc;
+                            self.op_to_property_key_for_access(inst.a, inst.b)?;
+                            pc = self.current.ip;
+                            break 'out_of_line;
+                        }
                         RegOp::ToNumeric => {
                             crate::diagnostics::count!(dispatched_numeric_ops);
                             if matches!(self.current.peek_reg(inst.b), Value::Number(_)) {
@@ -1184,16 +1188,12 @@ impl<'a, 's, F: VmFrame<'a>> Vm<'a, 's, F> {
                             let slot = inst.a as usize;
                             let op = decode_update_op(inst.flags);
                             if self.current.active_reference_count == 0
-                                && self.try_update_local_number(
-                                    &reg_code.local_global_caches,
-                                    slot,
-                                    op,
-                                )
+                                && self.try_update_local_number(slot, op)
                             {
                                 continue 'dispatch;
                             }
                             self.current.ip = pc;
-                            self.op_update_local(&reg_code.local_global_caches, slot, op)?;
+                            self.op_update_local(slot, op)?;
                             pc = self.current.ip;
                             break 'out_of_line;
                         }

@@ -201,12 +201,10 @@ mod tests {
                 poison: true,
             };
             let mut vm = Vm::new_with_globals(bytecode, &mut runtime, activation);
-            vm.stop_at_prologue = true;
-            assert!(matches!(
-                vm.run_completion().unwrap(),
-                super::super::vm_result::Completion::PrologueEnd
-            ));
-            vm.stop_at_prologue = false;
+            // A parameterless non-generator body elides its no-op prologue
+            // marker, so the body starts at pc 0.
+            assert!(vm.bytecode.binding_plan.prologue_end.is_none());
+            assert_eq!(vm.ip, 0);
             let body_scope = vm.bytecode.binding_plan.pc_scopes[vm.ip];
             vm.force_binding_exposure(body_scope);
             assert_eq!(vm.local_upvalue_cell(slot).is_some(), force);

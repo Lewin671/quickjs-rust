@@ -26,7 +26,7 @@ fn reg_inst_fits_compact_12_byte_budget() {
 #[should_panic(expected = "bytecode stack underflow")]
 fn verifier_rejects_stack_underflow() {
     let mut plan = BindingPlan::default();
-    verify_and_lower(vec![Op::Return], &mut plan, &[], false, 0);
+    verify_and_lower(vec![Op::Return], &mut plan, &[], false, 0, false);
 }
 
 #[test]
@@ -44,6 +44,7 @@ fn verifier_rejects_inconsistent_join_depths() {
         &[],
         false,
         1,
+        false,
     );
 }
 
@@ -358,5 +359,146 @@ fn fused_calls_construct_captured_updates_and_global_ops_preserve_semantics() {
              outer(100);"
         ),
         Ok(Value::String("12:26:10:true:true:true".into()))
+    );
+}
+
+#[test]
+fn function_prologue_end_elision_matches_body_entry_and_generator_contracts() {
+    let script = qjs_parser::parse_script(
+        "function leaf(a, b) { return a + b; }\
+         function noParamClosure() { let x = 1; return () => x; }\
+         async function plainAsync(x) { return await x; }\
+         function* emptyGen() {}\
+         async function* asyncGen(x) { yield x; }\
+         function splitDefault(a = 1) { var b = a + 1; return b; }\
+         function argBodyCopy(a = 1) { var arguments = 2; return arguments + a; }\
+         function capParam(a) { return () => a; }\
+         function evalParam(a = eval('5')) { return a; }\
+         class GenMethods { *m() {} async *am() {} }",
+    )
+    .expect("script should parse");
+    let top = crate::bytecode::compiler::compile_script(&script).expect("script should compile");
+    let has_prologue = |name: &str| -> bool {
+        let tpl = top
+            .reg_code
+            .functions
+            .iter()
+            .find(|f| f.name.as_ref().is_some_and(|n| n.eq_str(name)))
+            .unwrap_or_else(|| panic!("missing function {name}"));
+        tpl.bytecode
+            .reg_code
+            .insts
+            .iter()
+            .any(|i| i.op == RegOp::FunctionPrologueEnd)
+    };
+    assert!(!has_prologue("leaf"));
+    assert!(!has_prologue("noParamClosure"));
+    assert!(!has_prologue("plainAsync"));
+    assert!(has_prologue("emptyGen"));
+    assert!(has_prologue("asyncGen"));
+    assert!(has_prologue("splitDefault"));
+    assert!(has_prologue("argBodyCopy"));
+    assert!(has_prologue("capParam"));
+    assert!(has_prologue("evalParam"));
+
+    let class_def = &top.reg_code.classes[0];
+    for element in &class_def.elements {
+        if let crate::bytecode::ir_class::ClassElementDef::Method(m) = element {
+            assert!(
+                m.bytecode
+                    .reg_code
+                    .insts
+                    .iter()
+                    .any(|i| i.op == RegOp::FunctionPrologueEnd),
+                "generator class method must retain FunctionPrologueEnd"
+            );
+        }
+    }
+
+    let rt = crate::Runtime::new();
+    let realm = rt.main_realm();
+    assert_eq!(
+        realm.eval(
+            "var log = [];\
+             function* g(a = (log.push('param'), 10)) {\
+                 log.push('body');\
+                 yield a + 1;\
+             }\
+             var it = g();\
+             var beforeNext = log.join(',');\
+             var step1 = it.next().value;\
+             var afterNext = log.join(',');\
+             function* throwingParam(a = (() => { throw new RangeError('boom'); })()) {\
+                 log.push('unreachable');\
+                 yield a;\
+             }\
+             var syncErr = '';\
+             try { throwingParam(); } catch (e) { syncErr = e.name; }\
+             function splitEval(a = 3, f = () => a) {\
+                 var a = 99;\
+                 return f() + ':' + a;\
+             }\
+             function argCopy(a = 4) {\
+                 var arguments = 10;\
+                 return arguments + a;\
+             }\
+             function capParamMut(x) {\
+                 var get = () => x;\
+                 x = x + 5;\
+                 return get();\
+             }\
+             class C { *m() { log.push('cm'); yield 7; } }\
+             var cm = new C().m();\
+             var cmBefore = log.length;\
+             var cmVal = cm.next().value;\
+             [beforeNext, step1, afterNext, syncErr, splitEval(), argCopy(), capParamMut(2), cmBefore, cmVal].join('|');"
+        ),
+        Ok(Value::String(
+            "param|11|param,body|RangeError|3:99|14|7|2|7".into()
+        ))
+    );
+}
+
+#[test]
+fn to_property_key_for_access_and_clear_local_preserve_semantics() {
+    let rt = crate::Runtime::new();
+    let realm = rt.main_realm();
+    assert_eq!(
+        realm.eval(
+            "var arr = [10, 20, 30];\
+             arr[0] += 1;\
+             arr[-0] += 2;\
+             var obj = { '-1': 1, '1.5': 2, 'NaN': 3, 'Infinity': 4, '4294967295': 5, '4294967296': 6, 'caf\u{00E9}': 7, '\u{1F600}': 8 };\
+             var sym = Symbol('k');\
+             obj[sym] = 9;\
+             var coerceCalls = 0;\
+             var keyObj = { toString() { coerceCalls++; return 'dyn'; } };\
+             obj.dyn = 10;\
+             var keys = [-1, 1.5, NaN, Infinity, 4294967295, 4294967296, 'caf\u{00E9}', '\u{1F600}', sym, keyObj];\
+             for (var i = 0; i < keys.length; i++) {\
+                 obj[keys[i]] += 100;\
+             }\
+             var tdzErrors = 0;\
+             for (var j = 0; j < 3; j++) {\
+                 try { x; } catch (e) { if (e instanceof ReferenceError) tdzErrors++; }\
+                 let x = j;\
+             }\
+             var fns = [];\
+             for (var k = 0; k < 3; k++) {\
+                 let c = k * 10;\
+                 fns.push(() => c);\
+             }\
+             [\
+                 arr[0],\
+                 obj['-1'], obj['1.5'], obj['NaN'], obj['Infinity'],\
+                 obj['4294967295'], obj['4294967296'], obj['caf\u{00E9}'], obj['\u{1F600}'],\
+                 obj[sym], obj.dyn, coerceCalls,\
+                 tdzErrors,\
+                 fns.map(f => f()).join(',')\
+             ].join('|');"
+        ),
+        Ok(Value::String(
+            "13|101|102|103|104|105|106|107|108|109|110|1|3|0,10,20".into()
+        ))
     );
 }

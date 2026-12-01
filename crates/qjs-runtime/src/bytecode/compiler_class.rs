@@ -405,6 +405,7 @@ impl Compiler {
             &local_names,
             false,
             false,
+            false,
             &[],
         )?;
         let mut lexical_captures = self.active_lexical_captures(&bytecode, &local_names, None);
@@ -425,6 +426,7 @@ impl Compiler {
                 &params,
                 &block.body,
                 &local_names,
+                false,
                 false,
                 false,
                 &captured,
@@ -462,6 +464,7 @@ impl Compiler {
             params,
             body,
             local_names,
+            is_generator,
             is_generator && is_async,
             true,
             &[],
@@ -484,6 +487,7 @@ impl Compiler {
                 params,
                 body,
                 local_names,
+                is_generator,
                 is_generator && is_async,
                 true,
                 &captured_lexicals,
@@ -495,16 +499,19 @@ impl Compiler {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compile_class_function_body_with_captures(
     class_name: Option<&str>,
     params: &FunctionParams,
     body: &[Stmt],
     local_names: &[String],
+    is_generator: bool,
     async_generator: bool,
     arguments_owner: bool,
     captured_lexicals: &[(&str, &str, bool)],
 ) -> Result<super::ir::Bytecode, RuntimeError> {
     let mut compiler = Compiler::strict_function_compiler();
+    compiler.is_generator = is_generator;
     compiler.async_generator_body = async_generator;
     compiler.arguments_owner = arguments_owner;
     for (name, storage_name, mutable) in captured_lexicals {

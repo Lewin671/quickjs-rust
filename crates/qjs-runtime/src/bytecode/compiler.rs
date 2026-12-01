@@ -75,6 +75,10 @@ pub(super) struct Compiler {
     /// Set when an invalid `/.../` regexp literal aborted compilation (a
     /// parse-phase error, not a generic early error).
     pub(super) regexp_literal_error: bool,
+    /// Whether the current function body is a sync or async generator.
+    /// Generators retain `RegOp::FunctionPrologueEnd` so `start_suspended_at_body`
+    /// can pause cleanly at the parameter/body boundary.
+    pub(super) is_generator: bool,
     /// Whether the current function body is an async generator. `yield*` uses
     /// the async iterator protocol only in this context.
     pub(super) async_generator_body: bool,
@@ -171,6 +175,7 @@ impl Default for Compiler {
             with_depth: 0,
             with_base_depth: 0,
             regexp_literal_error: false,
+            is_generator: false,
             async_generator_body: false,
             completion: None,
             disposable_scope_depth: 0,

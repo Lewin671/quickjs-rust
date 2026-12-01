@@ -107,3 +107,75 @@ fn objects_cross_eval_function_and_module_code_by_key() {
         Ok(string("1,2,3,3"))
     );
 }
+
+#[test]
+fn computed_local_keyed_reads_handle_accessors_prototypes_proxies_and_exotics() {
+    assert_eq!(
+        eval(
+            "function readLocal(o, k) {
+                 var out = o[k];
+                 return out;
+             }
+             function readAlias(o, k) {
+                 o = o[k];
+                 return o;
+             }
+             var proto = { inherited: 10, get pg() { return this.x + 1; } };
+             var obj = Object.create(proto);
+             obj.x = 41;
+             obj['caf\u{00E9}'] = 'latin1';
+             obj['\u{2603}'] = 'bmp';
+             obj['\u{1F600}'] = 'pair';
+             var getterCalls = 0;
+             Object.defineProperty(obj, 'g', { get() { getterCalls++; return this.x; } });
+
+             var nullObj = Object.create(null);
+             nullObj.hit = 7;
+
+             var proxyLog = [];
+             var proxyTarget = { a: 3 };
+             var proxy = new Proxy(proxyTarget, {
+                 get(t, k, r) { proxyLog.push(String(k)); return Reflect.get(t, k, r); }
+             });
+             var childOfProxy = Object.create(proxy);
+
+             var ta = new Int32Array([11, 22]);
+             ta.extra = 99;
+             var strObj = new String('ab');
+             var sym = Symbol('s');
+             Symbol.prototype.symProp = 'fromSymProto';
+
+             var r = [
+                 readLocal(obj, 'x'),
+                 readLocal(obj, 'caf\u{00E9}'),
+                 readLocal(obj, '\u{2603}'),
+                 readLocal(obj, '\u{1F600}'),
+                 readLocal(obj, 'inherited'),
+                 readLocal(obj, 'missing'),
+                 readLocal(obj, 'g'),
+                 readLocal(obj, 'pg'),
+                 readAlias(obj, 'x'),
+                 readLocal(nullObj, 'hit'),
+                 readLocal(nullObj, 'miss'),
+                 readLocal(proxy, 'a'),
+                 readLocal(childOfProxy, 'a'),
+                 readLocal(ta, '0'),
+                 readLocal(ta, '-1'),
+                 readLocal(ta, '1.5'),
+                 readLocal(ta, 'extra'),
+                 readLocal(ta, -1),
+                 readLocal(ta, 1e9),
+                 readLocal(strObj, '0'),
+                 readLocal(strObj, '2'),
+                 readLocal(strObj, 'length'),
+                 readLocal(sym, 'symProp'),
+             ];
+             Object.setPrototypeOf(obj, { inherited: 20 });
+             r.push(readLocal(obj, 'inherited'), getterCalls, proxyLog.join(','));
+             r.join('|');"
+        ),
+        Ok(string(
+            "41|latin1|bmp|pair|10||41|42|41|7||3|3|11|||99|||a||2|fromSymProto|20|1|a,a"
+        ))
+    );
+}

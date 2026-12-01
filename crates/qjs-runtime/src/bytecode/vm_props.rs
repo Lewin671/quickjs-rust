@@ -743,11 +743,35 @@ pub(super) fn ordinary_chain_data_value(
     object: &ObjectRef,
     key: &JsString,
 ) -> Result<DirectPropertyRead, ProxyInChain> {
-    let ascii = key.as_ascii();
-    let mut current = object.clone();
+    if object.is_typed_array_exotic()
+        && let Some(ascii_key) = key.as_ascii()
+    {
+        match crate::typed_array::indexed_element_value(object, ascii_key) {
+            crate::typed_array::IndexedRead::Present(v) => {
+                return Ok(DirectPropertyRead::Data(*v));
+            }
+            crate::typed_array::IndexedRead::Missing => return Ok(DirectPropertyRead::Missing),
+            crate::typed_array::IndexedRead::NotIndexed => {}
+        }
+    }
+    match object.own_data_property_read_string(key) {
+        OwnDataPropertyRead::Data(value) => return Ok(DirectPropertyRead::Data(value)),
+        OwnDataPropertyRead::NeedsSlowPath => return Ok(DirectPropertyRead::NeedsSlowPath),
+        OwnDataPropertyRead::Missing => {}
+    }
+    let mut current = match object.prototype_slot() {
+        Some(crate::Prototype::Object(next)) => next,
+        Some(crate::Prototype::Map(carrier)) => carrier.object(),
+        Some(crate::Prototype::Set(carrier)) => carrier.object(),
+        Some(crate::Prototype::Array(_)) | Some(crate::Prototype::Function(_)) => {
+            return Ok(DirectPropertyRead::NeedsSlowPath);
+        }
+        Some(crate::Prototype::Proxy(_)) => return Err(ProxyInChain),
+        None => return Ok(DirectPropertyRead::Missing),
+    };
     loop {
         if current.is_typed_array_exotic()
-            && let Some(ascii_key) = ascii
+            && let Some(ascii_key) = key.as_ascii()
         {
             match crate::typed_array::indexed_element_value(&current, ascii_key) {
                 crate::typed_array::IndexedRead::Present(v) => {

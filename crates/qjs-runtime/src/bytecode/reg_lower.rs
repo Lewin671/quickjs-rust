@@ -5,6 +5,11 @@
 //! and exception handlers are verified to agree on exact operand-stack depths
 //! without underflow, mapping stack depth `d` to contiguous register
 //! `num_locals + d`. No `Vec<Op>` interpreter remains at runtime.
+//!
+//! `Op::FunctionPrologueEnd` is omitted during lowering whenever the function
+//! is not a generator and `enter_function_body` has provably no work
+//! (no parameter-closure capability linking, no `arguments_body_copy`, and no
+//! split parameter/body variable target).
 
 use std::rc::Rc;
 
@@ -354,6 +359,7 @@ pub(super) fn verify_and_lower(
     locals: &[Local],
     global_scope: bool,
     num_constants: usize,
+    elide_prologue_end: bool,
 ) -> RegCode {
     let num_locals = locals.len();
     let len = code.len();
@@ -1340,6 +1346,13 @@ pub(super) fn verify_and_lower(
                 skip_op[pc] = true;
             }
         }
+    }
+    if elide_prologue_end
+        && let Some(prologue_pc) = plan.prologue_end
+        && matches!(code.get(prologue_pc), Some(Op::FunctionPrologueEnd))
+    {
+        skip_op[prologue_pc] = true;
+        plan.prologue_end = None;
     }
 
     let mut pc_start = Vec::with_capacity(len + 1);

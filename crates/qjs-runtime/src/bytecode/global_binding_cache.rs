@@ -1,9 +1,13 @@
-//! Per-site inline caches for global identifier loads and stores.
+//! Per-site inline caches for global identifier loads, stores, and updates.
 //!
-//! Indexed parallel to `RegCode::strings` (`inst.imm as usize`) so existing
-//! string-table indices stay intact while `LoadGlobal`, `StoreGlobalStrict`,
-//! `StoreGlobalSloppy`, and `StoreLocalOrGlobalSloppy` resolve in O(1) inside
-//! `Vm::dispatch` without hashing identifier names on every access.
+//! `RegCode::global_caches` is indexed parallel to `RegCode::strings`
+//! (`inst.imm as usize`) for global ops (`LoadGlobal`, `StoreGlobalStrict`,
+//! `StoreGlobalSloppy`, `StoreLocalOrGlobalSloppy`, `UpdateGlobal`,
+//! `BinaryGlobal`, `CompareGlobalConstJumpFalse`), while
+//! `RegCode::local_global_caches` is indexed by hoisted local slot for
+//! global-scope scripts (`LoadLocal`, `StoreLocal`, `AssignLocal`,
+//! `StoreConstLocal`, `UpdateLocal`, and fused local/global binary/compare ops)
+//! so both resolve in O(1) without hashing identifier names on every access.
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
@@ -429,14 +433,87 @@ impl GlobalBindingCache {
     }
 
     #[inline(always)]
-    fn eval_update_entry(
+    fn eval_store_value_entry(
         entry: &GlobalStoreEntry,
-        frame: &mut FrameState<'_>,
-        delta: f64,
-        mirror_slot: u16,
-    ) -> bool {
-        let realm_addr = Rc::as_ptr(frame.realm()) as usize;
-        let realm_generation = frame.realm().binding_cells().generation();
+        realm: &Realm,
+        value: Value,
+    ) -> Result<(), Value> {
+        let realm_addr = Rc::as_ptr(realm) as usize;
+        let realm_generation = realm.binding_cells().generation();
+        match entry {
+            GlobalStoreEntry::Empty => Err(value),
+            GlobalStoreEntry::ObjectData {
+                realm_addr: cached_addr,
+                realm_generation: cached_gen,
+                version,
+                slot,
+                cell,
+            } => {
+                if *cached_addr != realm_addr
+                    || *cached_gen != realm_generation
+                    || cell.object_route_is_invalidated()
+                {
+                    return Err(value);
+                }
+                let Some(global_this) = realm.global_object() else {
+                    return Err(value);
+                };
+                if global_this.named_kind() != Some(0) {
+                    return Err(value);
+                }
+                let prop_copy = clone_local_value(&value);
+                let wrote = global_this.with_named_mut(|store| {
+                    store.matches_own_version(version)
+                        && store.overwrite_guarded_data(*slot as usize, prop_copy)
+                });
+                if !wrote {
+                    return Err(value);
+                }
+                let published = cell.publish_object_value(value);
+                debug_assert!(published, "guarded ObjectStorage cell must accept write");
+                Ok(())
+            }
+            GlobalStoreEntry::Lexical {
+                realm_addr: cached_addr,
+                realm_generation: cached_gen,
+                cell,
+            } => {
+                if *cached_addr != realm_addr
+                    || *cached_gen != realm_generation
+                    || !cell.is_initialized()
+                {
+                    return Err(value);
+                }
+                let ok = cell.assign(value, false).is_ok();
+                debug_assert!(ok, "cached mutable initialized lexical cell must assign");
+                Ok(())
+            }
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn try_store_in_realm(&self, realm: &Realm, value: Value) -> Result<(), Value> {
+        if self.hot_store_active.get()
+            && let Some(entry) = self.hot_store.get()
+        {
+            return Self::eval_store_value_entry(entry, realm, value);
+        }
+        self.try_store_in_realm_slow(realm, value)
+    }
+
+    #[inline(never)]
+    fn try_store_in_realm_slow(&self, realm: &Realm, value: Value) -> Result<(), Value> {
+        let state = self.state.borrow();
+        match &state.store {
+            GlobalStoreEntry::Empty => Err(value),
+            entry => Self::eval_store_value_entry(entry, realm, value),
+        }
+    }
+
+    #[inline(always)]
+    fn eval_update_in_realm(entry: &GlobalStoreEntry, realm: &Realm, delta: f64) -> bool {
+        let realm_addr = Rc::as_ptr(realm) as usize;
+        let realm_generation = realm.binding_cells().generation();
         match entry {
             GlobalStoreEntry::Empty => false,
             GlobalStoreEntry::ObjectData {
@@ -452,7 +529,7 @@ impl GlobalBindingCache {
                 let Some(cur) = cell.number_if_active_object_route() else {
                     return false;
                 };
-                let Some(global_this) = frame.realm().global_object() else {
+                let Some(global_this) = realm.global_object() else {
                     return false;
                 };
                 if global_this.named_kind() != Some(0) {
@@ -468,7 +545,6 @@ impl GlobalBindingCache {
                 }
                 let published = cell.publish_object_value(Value::Number(next));
                 debug_assert!(published, "guarded ObjectStorage cell must accept write");
-                Self::clear_mirror_slot_if_needed(frame, mirror_slot);
                 true
             }
             GlobalStoreEntry::Lexical {
@@ -482,6 +558,43 @@ impl GlobalBindingCache {
                 cell.try_update_lexical_number(delta)
             }
         }
+    }
+
+    #[inline(always)]
+    pub(super) fn try_update_number_in_realm(&self, realm: &Realm, op: qjs_ast::UpdateOp) -> bool {
+        let delta = match op {
+            qjs_ast::UpdateOp::Increment => 1.0,
+            qjs_ast::UpdateOp::Decrement => -1.0,
+        };
+        if self.hot_store_active.get()
+            && let Some(entry) = self.hot_store.get()
+        {
+            return Self::eval_update_in_realm(entry, realm, delta);
+        }
+        self.try_update_number_in_realm_slow(realm, delta)
+    }
+
+    #[inline(never)]
+    fn try_update_number_in_realm_slow(&self, realm: &Realm, delta: f64) -> bool {
+        let state = self.state.borrow();
+        match &state.store {
+            GlobalStoreEntry::Empty => false,
+            entry => Self::eval_update_in_realm(entry, realm, delta),
+        }
+    }
+
+    #[inline(always)]
+    fn eval_update_entry(
+        entry: &GlobalStoreEntry,
+        frame: &mut FrameState<'_>,
+        delta: f64,
+        mirror_slot: u16,
+    ) -> bool {
+        let ok = Self::eval_update_in_realm(entry, frame.realm(), delta);
+        if ok && matches!(entry, GlobalStoreEntry::ObjectData { .. }) {
+            Self::clear_mirror_slot_if_needed(frame, mirror_slot);
+        }
+        ok
     }
 
     #[inline(always)]

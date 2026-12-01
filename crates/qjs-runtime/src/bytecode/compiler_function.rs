@@ -24,6 +24,7 @@ fn compile_with_captured_lexicals(
         is_generator && is_async,
         with_base_depth,
     );
+    compiler.is_generator = is_generator;
     compiler.arguments_owner = arguments_owner;
     compiler.source = source.clone();
     compiler.source_is_wtf16 = source_is_wtf16;
@@ -84,6 +85,7 @@ impl Compiler {
             } else {
                 Compiler::function_compiler(is_strict, is_generator && is_async)
             };
+            compiler.is_generator = is_generator;
             compiler.arguments_owner = arguments_owner;
             compiler.source = self.source.clone();
             compiler.source_is_wtf16 = self.source_is_wtf16;
