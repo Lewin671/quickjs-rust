@@ -393,6 +393,10 @@ impl fmt::Debug for Function {
 }
 
 impl Function {
+    #[inline(always)]
+    pub(crate) fn has_initialized_mutable_upvalues(&self) -> bool {
+        self.initialized_mutable_upvalues
+    }
     #[cfg(test)]
     pub(crate) fn initialized_mutable_upvalues(&self) -> &u128 {
         if self.initialized_mutable_upvalues {

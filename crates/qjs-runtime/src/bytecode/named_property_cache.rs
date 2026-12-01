@@ -447,8 +447,7 @@ impl CacheData {
         }
         self.data_value_other(target)
     }
-    #[cold]
-    #[inline(never)]
+    #[inline]
     fn versioned_own_value(&self, entry: &Entry, target: NamedTarget<'_>) -> Option<Value> {
         let value = target.load_matched_data(&entry.version, entry.slot);
         #[cfg(debug_assertions)]

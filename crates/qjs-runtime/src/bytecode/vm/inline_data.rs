@@ -82,6 +82,45 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         }
         cache.try_store(&mut self.current, src_reg, NO_REG)
     }
+
+    #[cfg_attr(debug_assertions, inline(never))]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn try_fast_update_global(
+        &mut self,
+        kind: u8,
+        slot: u16,
+        op: qjs_ast::UpdateOp,
+        cache: &GlobalBindingCache,
+    ) -> bool {
+        if !self.fast_global_guards() {
+            return false;
+        }
+        if !self.current.env.has_global_binding_root() {
+            if cache.sloppy_fallback_slot != NO_REG
+                && self
+                    .current
+                    .is_local_initialized(cache.sloppy_fallback_slot as usize)
+            {
+                return false;
+            }
+            if cache.has_global_hoist_slot {
+                return false;
+            }
+        }
+        let mirror_slot = match kind {
+            0 => cache.mirror_slot,
+            1 => slot,
+            _ => {
+                if cache.sloppy_fallback_slot != slot
+                    || self.current.is_local_initialized(slot as usize)
+                {
+                    return false;
+                }
+                NO_REG
+            }
+        };
+        cache.try_update_number(&mut self.current, op, mirror_slot)
+    }
     #[cfg_attr(debug_assertions, inline(never))]
     #[cfg_attr(not(debug_assertions), inline(always))]
     pub(super) fn try_private_load(&mut self, dst: u16, slot: usize) -> bool {
@@ -104,11 +143,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         let bit = 1_u128 << slot;
         if !self.current.direct_eval_with_stack {
             if (self.current.indexed_cell_slots() & bit) != 0 {
-                if let Some(cell) = self
-                    .current
-                    .local_upvalues
-                    .get(slot)
-                    .and_then(Option::as_ref)
+                if let Some(cell) = self.current.local_upvalue_cell(slot)
                     && let Some(value) =
                         cell.with_value(crate::bytecode::vm_bindings::clone_local_value)
                 {
@@ -121,23 +156,15 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                 && self.current.env.scope_cursor().is_none()
             {
                 if (self.current.initialized_mutable_slots & bit) != 0 {
-                    if let Some(cell) = self
-                        .current
-                        .local_upvalues
-                        .get(slot)
-                        .and_then(Option::as_ref)
+                    if let Some(cell) = self.current.local_upvalue_cell(slot)
                         && let Some(value) =
                             cell.with_value(crate::bytecode::vm_bindings::clone_local_value)
                     {
                         self.current.write_reg(dst, value);
                         return true;
                     }
-                } else if let Some(owner) = &self.current.direct_readonly_upvalue_owner
-                    && let Some(index) = self
-                        .current
-                        .bytecode
-                        .direct_readonly_received_upvalue_index(slot)
-                    && let Some(cell) = owner.upvalues.get(index)
+                } else if self.current.direct_readonly_upvalue_owner.is_some()
+                    && let Some(cell) = self.current.local_upvalue_cell(slot)
                     && let Some(value) =
                         cell.with_value(crate::bytecode::vm_bindings::clone_local_value)
                 {
@@ -145,11 +172,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                     return true;
                 } else if !self.current.env.has_global_binding_root()
                     && !self.current.bytecode.is_direct_eval_code()
-                    && let Some(cell) = self
-                        .current
-                        .local_upvalues
-                        .get(slot)
-                        .and_then(Option::as_ref)
+                    && let Some(cell) = self.current.local_upvalue_cell(slot)
                     && let Some(local) = self.current.bytecode.locals.get(slot)
                     && !local.sloppy_global_fallback
                     && local.name != "this"
@@ -198,25 +221,28 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         {
             if (self.current.initialized_mutable_slots & bit) != 0 {
                 let frame = &mut *self.current;
-                if let Some(cell) = frame.local_upvalues.get(slot).and_then(Option::as_ref) {
-                    let value = std::mem::replace(&mut frame.regs[src as usize], Value::Undefined);
+                let value = std::mem::replace(&mut frame.regs[src as usize], Value::Undefined);
+                if let Some(cell) = frame.local_upvalue_cell(slot) {
                     cell.replace_initialized_mutable(value);
                     return true;
                 }
+                frame.regs[src as usize] = value;
             } else if !self.current.bytecode.contains_direct_eval()
                 && !self.current.env.has_global_binding_root()
                 && !self.current.env.has_module_imports()
                 && !self.current.bytecode.is_direct_eval_code()
             {
                 let frame = &mut *self.current;
-                if let Some(cell) = frame.local_upvalues.get(slot).and_then(Option::as_ref) {
-                    let value = std::mem::replace(&mut frame.regs[src as usize], Value::Undefined);
+                let value = std::mem::replace(&mut frame.regs[src as usize], Value::Undefined);
+                if let Some(cell) = frame.local_upvalue_cell(slot) {
                     match cell.try_replace_initialized_lexical(value) {
                         Ok(()) => return true,
                         Err(restored) => {
                             frame.regs[src as usize] = restored;
                         }
                     }
+                } else {
+                    frame.regs[src as usize] = value;
                 }
             }
         }
@@ -270,12 +296,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             && let Some(constant) = constants.get(const_idx)
         {
             if (self.current.initialized_mutable_slots & bit) != 0 {
-                if let Some(cell) = self
-                    .current
-                    .local_upvalues
-                    .get(slot)
-                    .and_then(Option::as_ref)
-                {
+                if let Some(cell) = self.current.local_upvalue_cell(slot) {
                     let value = crate::bytecode::vm_bindings::clone_local_value(constant);
                     cell.replace_initialized_mutable(value);
                     return true;
@@ -284,11 +305,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                 && !self.current.env.has_global_binding_root()
                 && !self.current.env.has_module_imports()
                 && !self.current.bytecode.is_direct_eval_code()
-                && let Some(cell) = self
-                    .current
-                    .local_upvalues
-                    .get(slot)
-                    .and_then(Option::as_ref)
+                && let Some(cell) = self.current.local_upvalue_cell(slot)
             {
                 let value = crate::bytecode::vm_bindings::clone_local_value(constant);
                 if cell.try_replace_initialized_lexical(value).is_ok() {
@@ -375,7 +392,11 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         left_reg: u16,
         right_reg: u16,
         op: qjs_ast::BinaryOp,
+        assign_dst: bool,
     ) -> bool {
+        if assign_dst && (self.current.fast_assign_locals & (1_u128 << dst)) == 0 {
+            return false;
+        }
         if let (Value::Number(left), Value::Number(right)) = (
             self.current.peek_reg(left_reg),
             self.current.peek_reg(right_reg),
@@ -385,6 +406,9 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             self.current.regs[right_reg as usize] = Value::Undefined;
             if dst != left_reg {
                 self.current.regs[left_reg as usize] = Value::Undefined;
+            }
+            if assign_dst {
+                crate::diagnostics::count!(authoritative_assign_local_hits);
             }
             self.current.write_reg(dst, value);
             return true;
@@ -560,26 +584,213 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
 
     #[cfg_attr(debug_assertions, inline(never))]
     #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn try_fast_get_this_method_named(&mut self, dst: u16, site: &NamedGetSite) -> bool {
+        if self.current.direct_eval_with_stack {
+            return false;
+        }
+        let Some(receiver) = self.current.env.initialized_receiver() else {
+            return false;
+        };
+        if let Some(callee) = fast_get_named_from_value(self.current.realm(), receiver, site) {
+            let recv_val = crate::bytecode::vm_bindings::clone_local_value(receiver);
+            self.current.write_reg(dst, recv_val);
+            self.current.write_reg(dst + 1, callee);
+            return true;
+        }
+        false
+    }
+
+    #[cfg_attr(debug_assertions, inline(never))]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn try_fast_get_method_named(
+        &mut self,
+        dst: u16,
+        recv_reg: u16,
+        local_slot_reg: u16,
+        site: &NamedGetSite,
+    ) -> bool {
+        if local_slot_reg != NO_REG {
+            let slot = local_slot_reg as usize;
+            if slot >= 128 || (self.current.fast_read_locals & (1_u128 << slot)) == 0 {
+                return false;
+            }
+            if let Some(callee) =
+                fast_get_named_from_value(self.current.realm(), &self.current.regs[slot], site)
+            {
+                let recv_val =
+                    crate::bytecode::vm_bindings::clone_local_value(&self.current.regs[slot]);
+                self.current.write_reg(dst, recv_val);
+                self.current.write_reg(dst + 1, callee);
+                return true;
+            }
+            return false;
+        }
+        if let Some(callee) =
+            fast_get_named_from_value(self.current.realm(), self.current.peek_reg(recv_reg), site)
+        {
+            self.current.write_reg(dst, callee);
+            return true;
+        }
+        false
+    }
+
+    #[cfg_attr(debug_assertions, inline(never))]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(super) fn try_fast_set_named(
         &mut self,
         dst: u16,
         obj_reg: u16,
         val_reg: u16,
         site: &NamedSetSite,
+        discard: bool,
     ) -> bool {
+        let Some(cache) = site.cache.as_ref() else {
+            return false;
+        };
         let object = self.current.peek_reg(obj_reg);
-        if !self.is_global_object(object)
-            && let Some(receiver) = object.as_ordinary_object()
-            && let Some(OwnDataPropertyWrite::Written) = site
-                .cache
-                .as_ref()
-                .and_then(|cache| cache.write(receiver, &site.key, self.current.peek_reg(val_reg)))
+        if self.is_global_object(object) {
+            return false;
+        }
+        if discard && obj_reg < val_reg {
+            let (head, tail) = self.current.regs.split_at_mut(val_reg as usize);
+            let Some(receiver) = head[obj_reg as usize].as_ordinary_object() else {
+                return false;
+            };
+            let value = std::mem::replace(&mut tail[0], Value::Undefined);
+            match cache.write_owned(receiver, value) {
+                Ok(OwnDataPropertyWrite::Written) => {
+                    crate::bytecode::frame_bank::store_slot(
+                        &mut head[obj_reg as usize],
+                        Value::Undefined,
+                    );
+                    return true;
+                }
+                Ok(_) => unreachable!("write_owned only returns Written"),
+                Err(restored) => {
+                    tail[0] = restored;
+                    return false;
+                }
+            }
+        }
+        if let Some(receiver) = object.as_ordinary_object()
+            && let Some(OwnDataPropertyWrite::Written) =
+                cache.write(receiver, &site.key, self.current.peek_reg(val_reg))
         {
             let value = self.current.take_reg(val_reg);
             if dst != obj_reg {
                 let _ = self.current.take_reg(obj_reg);
             }
             self.current.write_reg(dst, value);
+            return true;
+        }
+        false
+    }
+
+    #[cfg_attr(debug_assertions, inline(never))]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn try_fast_set_index(
+        &mut self,
+        dst: u16,
+        obj_reg: u16,
+        val_reg: u16,
+        index: usize,
+        discard: bool,
+    ) -> bool {
+        if index >= crate::value::MAX_DENSE_STORAGE_LENGTH {
+            return false;
+        }
+        if discard && obj_reg < val_reg {
+            let (head, tail) = self.current.regs.split_at_mut(val_reg as usize);
+            if let Value::Array(elements) = &head[obj_reg as usize] {
+                let value = std::mem::replace(&mut tail[0], Value::Undefined);
+                match elements.try_overwrite_dense_index_owned(index, value) {
+                    Ok(()) => {
+                        crate::bytecode::frame_bank::store_slot(
+                            &mut head[obj_reg as usize],
+                            Value::Undefined,
+                        );
+                        return true;
+                    }
+                    Err(restored) => {
+                        tail[0] = restored;
+                        return false;
+                    }
+                }
+            }
+        }
+        match self.current.peek_reg(obj_reg) {
+            Value::Array(elements) => {
+                if elements.try_overwrite_dense_index(index, self.current.peek_reg(val_reg)) {
+                    let value = self.current.take_reg(val_reg);
+                    if discard {
+                        let _ = self.current.take_reg(obj_reg);
+                    } else {
+                        if dst != obj_reg {
+                            let _ = self.current.take_reg(obj_reg);
+                        }
+                        self.current.write_reg(dst, value);
+                    }
+                    return true;
+                }
+                false
+            }
+            Value::Object(object) if object.is_typed_array_exotic() => {
+                self.try_fast_set_typed_array_index(dst, obj_reg, val_reg, index, discard)
+            }
+            _ => false,
+        }
+    }
+
+    #[inline(never)]
+    fn try_fast_set_typed_array_index(
+        &mut self,
+        dst: u16,
+        obj_reg: u16,
+        val_reg: u16,
+        index: usize,
+        discard: bool,
+    ) -> bool {
+        let Value::Object(object) = self.current.peek_reg(obj_reg) else {
+            return false;
+        };
+        if crate::typed_array::try_set_integer_indexed_primitive_element(
+            object,
+            index,
+            self.current.peek_reg(val_reg),
+        ) == Some(true)
+        {
+            let value = self.current.take_reg(val_reg);
+            if discard {
+                let _ = self.current.take_reg(obj_reg);
+            } else {
+                if dst != obj_reg {
+                    let _ = self.current.take_reg(obj_reg);
+                }
+                self.current.write_reg(dst, value);
+            }
+            return true;
+        }
+        false
+    }
+
+    #[cfg_attr(debug_assertions, inline(never))]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn try_fast_set_prop(
+        &mut self,
+        dst: u16,
+        obj_reg: u16,
+        key_reg: u16,
+        val_reg: u16,
+        discard: bool,
+    ) -> bool {
+        let Value::Number(number) = self.current.peek_reg(key_reg) else {
+            return false;
+        };
+        let Some(index) = array_index_from_number(*number) else {
+            return false;
+        };
+        if self.try_fast_set_index(dst, obj_reg, val_reg, index, discard) {
+            self.current.regs[key_reg as usize] = Value::Undefined;
             return true;
         }
         false

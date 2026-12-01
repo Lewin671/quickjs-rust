@@ -307,6 +307,7 @@ impl BindingCell {
         self.with_value(Clone::clone)
     }
 
+    #[inline(always)]
     pub(crate) fn with_value<R>(&self, read: impl FnOnce(&Value) -> R) -> Option<R> {
         let state = self.0.state.borrow();
         match &*state {
@@ -315,7 +316,11 @@ impl BindingCell {
             BindingState::LazyArguments(_) => {
                 drop(state);
                 self.materialize_arguments();
-                self.with_value(read)
+                let state = self.0.state.borrow();
+                match &*state {
+                    BindingState::Initialized(value) => Some(read(value)),
+                    _ => None,
+                }
             }
         }
     }
@@ -329,12 +334,52 @@ impl BindingCell {
 
     /// Only global/host object-data caches may publish or invalidate values.
     /// Declaratives can change solely through Init/Assign.
+    #[inline(always)]
     pub(crate) fn publish_object_value(&self, value: Value) -> bool {
         if self.metadata().kind != BindingKind::ObjectStorage {
             return false;
         }
-        *self.0.state.borrow_mut() = BindingState::Initialized(value);
+        let mut state = self.0.state.borrow_mut();
+        if matches!(
+            &*state,
+            BindingState::Initialized(
+                Value::Number(_) | Value::Boolean(_) | Value::Null | Value::Undefined
+            )
+        ) {
+            let old = std::mem::replace(&mut *state, BindingState::Initialized(value));
+            std::mem::forget(old);
+        } else {
+            let old = std::mem::replace(&mut *state, BindingState::Initialized(value));
+            drop(state);
+            drop_owned_state(old);
+        }
         true
+    }
+
+    #[inline(always)]
+    pub(crate) fn number_if_active_object_route(&self) -> Option<f64> {
+        match &*self.0.state.borrow() {
+            BindingState::Initialized(Value::Number(n)) => Some(*n),
+            _ => None,
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn try_update_lexical_number(&self, delta: f64) -> bool {
+        let meta = self.metadata();
+        if meta.kind != BindingKind::Lexical
+            || !meta.mutable
+            || meta.strict_write == WritePolicy::Throw
+        {
+            return false;
+        }
+        let mut state = self.0.state.borrow_mut();
+        if let BindingState::Initialized(Value::Number(n)) = &mut *state {
+            *n += delta;
+            true
+        } else {
+            false
+        }
     }
 
     pub(crate) fn invalidate_object_route(&self) {
@@ -343,6 +388,7 @@ impl BindingCell {
         }
     }
 
+    #[inline(always)]
     pub(crate) fn object_route_is_invalidated(&self) -> bool {
         matches!(*self.0.state.borrow(), BindingState::InvalidatedObjectRoute)
     }

@@ -491,6 +491,16 @@ pub(super) fn verify_and_lower(
             slot: u16,
             op: qjs_ast::UpdateOp,
         },
+        UpdateGlobal {
+            kind: u8,
+            slot: u16,
+            op: qjs_ast::UpdateOp,
+        },
+        BinaryAssignLocal {
+            dst: u16,
+            op: BinaryOp,
+        },
+        DiscardSetProp,
         CompareJumpFalse {
             op: BinaryOp,
             target_old_pc: usize,
@@ -527,6 +537,13 @@ pub(super) fn verify_and_lower(
             assign: bool,
         },
         GetThisPropNamed {
+            fused_idx: u32,
+        },
+        GetThisMethodNamed {
+            fused_idx: u32,
+        },
+        GetMethodNamed {
+            local_slot: u16,
             fused_idx: u32,
         },
     }
@@ -566,6 +583,41 @@ pub(super) fn verify_and_lower(
             skip_op[pc + 3] = true;
             pc += 4;
             continue;
+        }
+        if pc + 3 < len
+            && !has_reference_event[pc]
+            && !pinned[pc + 1]
+            && !pinned[pc + 2]
+            && !pinned[pc + 3]
+            && let (Op::LoadGlobal(load_name), Op::ToNumeric, Op::Update(uop)) =
+                (&code[pc], &code[pc + 1], &code[pc + 2])
+        {
+            let store_match = match &code[pc + 3] {
+                Op::StoreGlobalStrict(store_name) if store_name == load_name => Some((0_u8, 0_u16)),
+                Op::StoreGlobalSloppy { slot, name }
+                    if name == load_name && *slot <= u16::MAX as usize =>
+                {
+                    Some((1_u8, *slot as u16))
+                }
+                Op::StoreLocalOrGlobalSloppy { slot, name }
+                    if name == load_name && *slot <= u16::MAX as usize =>
+                {
+                    Some((2_u8, *slot as u16))
+                }
+                _ => None,
+            };
+            if let Some((kind, slot)) = store_match {
+                peephole[pc] = FusedPeephole::UpdateGlobal {
+                    kind,
+                    slot,
+                    op: *uop,
+                };
+                skip_op[pc + 1] = true;
+                skip_op[pc + 2] = true;
+                skip_op[pc + 3] = true;
+                pc += 4;
+                continue;
+            }
         }
         if pc + 4 < len
             && !has_reference_event[pc]
@@ -717,6 +769,51 @@ pub(super) fn verify_and_lower(
             }
             continue;
         }
+        if pc + 2 < len
+            && !has_reference_event[pc]
+            && !has_reference_event[pc + 1]
+            && !pinned[pc + 1]
+            && !pinned[pc + 2]
+        {
+            match (&code[pc], &code[pc + 1], &code[pc + 2]) {
+                (Op::LoadThis, Op::Dup, Op::GetPropNamed { key, name, cache })
+                    if cache.local_slot().is_none() =>
+                {
+                    let fused_idx = u32::try_from(fused_this_gets.len())
+                        .expect("fused method get table overflow");
+                    fused_this_gets.push(Some(NamedGetSite::new(
+                        Rc::clone(key),
+                        *name,
+                        cache.clone(),
+                    )));
+                    peephole[pc] = FusedPeephole::GetThisMethodNamed { fused_idx };
+                    skip_op[pc + 1] = true;
+                    skip_op[pc + 2] = true;
+                    pc += 3;
+                    continue;
+                }
+                (Op::LoadLocal(slot), Op::Dup, Op::GetPropNamed { key, name, cache })
+                    if can_fast_local(*slot) && cache.local_slot().is_none() =>
+                {
+                    let fused_idx = u32::try_from(fused_this_gets.len())
+                        .expect("fused method get table overflow");
+                    fused_this_gets.push(Some(NamedGetSite::new(
+                        Rc::clone(key),
+                        *name,
+                        cache.clone(),
+                    )));
+                    peephole[pc] = FusedPeephole::GetMethodNamed {
+                        local_slot: *slot as u16,
+                        fused_idx,
+                    };
+                    skip_op[pc + 1] = true;
+                    skip_op[pc + 2] = true;
+                    pc += 3;
+                    continue;
+                }
+                _ => {}
+            }
+        }
         if pc + 1 < len && !has_reference_event[pc] && !pinned[pc + 1] {
             match (&code[pc], &code[pc + 1]) {
                 (Op::LoadConst(c_idx), Op::StoreLocal(slot)) if can_fast_local(*slot) => {
@@ -750,6 +847,42 @@ pub(super) fn verify_and_lower(
                         cache.clone(),
                     )));
                     peephole[pc] = FusedPeephole::GetThisPropNamed { fused_idx };
+                    skip_op[pc + 1] = true;
+                    pc += 2;
+                    continue;
+                }
+                (Op::Dup, Op::GetPropNamed { key, name, cache })
+                    if cache.local_slot().is_none() =>
+                {
+                    let fused_idx = u32::try_from(fused_this_gets.len())
+                        .expect("fused method get table overflow");
+                    fused_this_gets.push(Some(NamedGetSite::new(
+                        Rc::clone(key),
+                        *name,
+                        cache.clone(),
+                    )));
+                    peephole[pc] = FusedPeephole::GetMethodNamed {
+                        local_slot: NO_REG,
+                        fused_idx,
+                    };
+                    skip_op[pc + 1] = true;
+                    pc += 2;
+                    continue;
+                }
+                (Op::Binary(binop), Op::AssignLocal(dst_slot)) if can_fast_local(*dst_slot) => {
+                    peephole[pc] = FusedPeephole::BinaryAssignLocal {
+                        dst: *dst_slot as u16,
+                        op: *binop,
+                    };
+                    skip_op[pc + 1] = true;
+                    pc += 2;
+                    continue;
+                }
+                (
+                    Op::SetPropNamed { .. } | Op::SetProp { .. } | Op::SetPropIndex { .. },
+                    Op::Pop,
+                ) => {
+                    peephole[pc] = FusedPeephole::DiscardSetProp;
                     skip_op[pc + 1] = true;
                     pc += 2;
                     continue;
@@ -839,6 +972,36 @@ pub(super) fn verify_and_lower(
         let inst = match peephole[old_pc] {
             FusedPeephole::UpdateLocal { slot, op } => {
                 RegInst::full(RegOp::UpdateLocal, encode_update_op(op), slot, 0, 0, 0)
+            }
+            FusedPeephole::UpdateGlobal {
+                kind,
+                slot,
+                op: uop,
+            } => {
+                let Op::LoadGlobal(name) = op else {
+                    unreachable!("verified UpdateGlobal head")
+                };
+                RegInst::full(
+                    RegOp::UpdateGlobal,
+                    encode_update_op(uop) | (kind << 2),
+                    0,
+                    slot,
+                    0,
+                    tables.intern_string(name),
+                )
+            }
+            FusedPeephole::BinaryAssignLocal { dst, op: binop } => RegInst::full(
+                RegOp::Binary,
+                encode_binary_op(binop) | 0x80,
+                dst,
+                temp(d - 2),
+                temp(d - 1),
+                0,
+            ),
+            FusedPeephole::DiscardSetProp => {
+                let mut lowered = lower_single_op(op, d, &temp, &pc_start, &mut tables);
+                lowered.flags |= 0x80;
+                lowered
             }
             FusedPeephole::CompareJumpFalse { op, target_old_pc } => {
                 let target = pc_start[target_old_pc];
@@ -931,6 +1094,45 @@ pub(super) fn verify_and_lower(
                     u32::try_from(tables.named_get_sites.len()).expect("named get table overflow");
                 tables.named_get_sites.push(site);
                 RegInst::op_a_imm(RegOp::GetThisPropNamed, temp(d), site_idx)
+            }
+            FusedPeephole::GetThisMethodNamed { fused_idx } => {
+                let site = fused_this_gets[fused_idx as usize]
+                    .take()
+                    .expect("fused this method site");
+                let site_idx =
+                    u32::try_from(tables.named_get_sites.len()).expect("named get table overflow");
+                tables.named_get_sites.push(site);
+                RegInst::op_a_imm(RegOp::GetThisMethodNamed, temp(d), site_idx)
+            }
+            FusedPeephole::GetMethodNamed {
+                local_slot,
+                fused_idx,
+            } => {
+                let site = fused_this_gets[fused_idx as usize]
+                    .take()
+                    .expect("fused method site");
+                let site_idx =
+                    u32::try_from(tables.named_get_sites.len()).expect("named get table overflow");
+                tables.named_get_sites.push(site);
+                if local_slot != NO_REG {
+                    RegInst::full(
+                        RegOp::GetMethodNamed,
+                        0,
+                        temp(d),
+                        NO_REG,
+                        local_slot,
+                        site_idx,
+                    )
+                } else {
+                    RegInst::full(
+                        RegOp::GetMethodNamed,
+                        0,
+                        temp(d),
+                        temp(d - 1),
+                        NO_REG,
+                        site_idx,
+                    )
+                }
             }
             FusedPeephole::None => {
                 if !dummy_safe
@@ -1629,243 +1831,4 @@ fn lower_single_op(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::Value;
-    use crate::bytecode::ir::Local;
-
-    fn test_local(name: &str) -> Local {
-        Local {
-            name: name.to_owned(),
-            compiler_temporary: false,
-            hoisted: true,
-            hoisted_function: false,
-            parameter: false,
-            catch_binding: false,
-            mutable: true,
-            from_env: false,
-            sloppy_global_fallback: false,
-        }
-    }
-
-    #[test]
-    fn reg_inst_fits_compact_12_byte_budget() {
-        assert_eq!(std::mem::size_of::<RegInst>(), 12);
-        assert!(std::mem::size_of::<RegInst>() <= 16);
-    }
-
-    #[test]
-    #[should_panic(expected = "bytecode stack underflow")]
-    fn verifier_rejects_stack_underflow() {
-        let mut plan = BindingPlan::default();
-        verify_and_lower(vec![Op::Return], &mut plan, &[], false, 0);
-    }
-
-    #[test]
-    #[should_panic(expected = "bytecode stack depth mismatch at pc")]
-    fn verifier_rejects_inconsistent_join_depths() {
-        let mut plan = BindingPlan::default();
-        verify_and_lower(
-            vec![
-                Op::LoadConst(0),
-                Op::JumpIfFalse(3),
-                Op::LoadConst(0),
-                Op::Return,
-            ],
-            &mut plan,
-            &[],
-            false,
-            1,
-        );
-    }
-
-    #[test]
-    fn verifier_maps_locals_and_temporaries_and_fuses_compare_jump() {
-        let script = qjs_parser::parse_script(
-            "function sum(n) { var t = 0; for (var i = 0; i < n; i++) { t += i; } return t; } \
-             function cmp(a, b) { if (a.x < b.y) return 1; return 0; }",
-        )
-        .unwrap();
-        let compiled = crate::bytecode::compile_script(&script).unwrap();
-        let sum_bc = &compiled.reg_code.functions[0].bytecode;
-        assert_eq!(usize::from(sum_bc.reg_code.num_locals), sum_bc.locals.len());
-        assert!(sum_bc.reg_code.num_registers >= sum_bc.reg_code.num_locals + 2);
-        assert!(
-            sum_bc
-                .reg_code
-                .insts
-                .iter()
-                .any(|inst| inst.op == RegOp::CompareLocalsJumpFalse)
-        );
-        assert!(
-            sum_bc
-                .reg_code
-                .insts
-                .iter()
-                .any(|inst| inst.op == RegOp::UpdateLocal)
-        );
-        let cmp_bc = &compiled.reg_code.functions[1].bytecode;
-        assert!(
-            cmp_bc
-                .reg_code
-                .insts
-                .iter()
-                .any(|inst| inst.op == RegOp::CompareJumpFalse)
-        );
-    }
-
-    #[test]
-    fn async_disposal_loop_verifies_uniform_stack_depth() {
-        let script =
-            qjs_parser::parse_script("async function f() { await using x = null; return 1; }")
-                .unwrap();
-        let compiled = crate::bytecode::compile_script(&script).unwrap();
-        let f_bc = &compiled.reg_code.functions[0].bytecode;
-        assert!(
-            f_bc.reg_code
-                .insts
-                .iter()
-                .any(|inst| inst.op == RegOp::DisposeAsyncStep)
-        );
-        let _ = test_local("unused");
-        let _ = Value::Undefined;
-    }
-
-    #[test]
-    fn peephole_update_and_compare_preserve_tdz_bigint_valueof_and_short_circuit() {
-        assert_eq!(
-            crate::eval(
-                "function probe() {\
-                    let bi = 1n; bi++; ++bi; bi--;\
-                    let obj = { valueOf() { return 9; } }; obj++;\
-                    let captured = 5; const rd = () => captured; captured++; --captured;\
-                    let tdz = false; try { x++; let x = 1; } catch (e) { tdz = e instanceof ReferenceError; }\
-                    let cst = false; try { const c = 1; c++; } catch (e) { cst = e instanceof TypeError; }\
-                    let nan = NaN; let selfNe = (nan !== nan) && (bi > 1n);\
-                    let scFalse = (captured > 100) && 'unreachable';\
-                    let scLocalFalse = (captured < 2) && 'unreachable';\
-                    return [bi.toString(), obj, rd(), tdz, cst, selfNe, scFalse, scLocalFalse].join(':');\
-                }\
-                probe();"
-            ),
-            Ok(Value::String("2:10:5:true:true:true:false:false".into()))
-        );
-    }
-
-    #[test]
-    fn fuses_three_address_local_ops_and_this_named_reads() {
-        let script = qjs_parser::parse_script(
-            "function compute(a, b) { let c = 10; c = a + b; let d = c * 3; return (a - b) + d + this.scale; }",
-        )
-        .unwrap();
-        let compiled = crate::bytecode::compile_script(&script).unwrap();
-        let insts = &compiled.reg_code.functions[0].bytecode.reg_code.insts;
-        assert!(
-            insts
-                .iter()
-                .any(|i| i.op == RegOp::StoreConstLocal && i.flags == 0)
-        );
-        assert!(
-            insts
-                .iter()
-                .any(|i| i.op == RegOp::BinaryLocals && (i.flags & 0x80) != 0)
-        );
-        assert!(
-            insts
-                .iter()
-                .any(|i| i.op == RegOp::BinaryLocals && (i.flags & 0x80) == 0)
-        );
-        assert!(insts.iter().any(|i| i.op == RegOp::BinaryLocalConst));
-        assert!(insts.iter().any(|i| i.op == RegOp::GetThisPropNamed));
-    }
-
-    #[test]
-    fn three_address_local_ops_preserve_nan_neg_zero_bigint_valueof_tdz_and_const() {
-        assert_eq!(
-            crate::eval(
-                "function run() {\
-                    let pz = 0, nz = -0;\
-                    let sumNegZero = 1 / (nz + nz);\
-                    let mulNegZero = 1 / (nz * 1);\
-                    let nan = NaN, one = 1;\
-                    let nanChecks = [nan < one, nan <= one, nan > one, nan >= one, nan === nan, nan !== nan].join(',');\
-                    let biA = 10n, biB = 25n;\
-                    biA = biA + biB;\
-                    let mixErr = false;\
-                    try { let m = biA + one; } catch (e) { mixErr = e instanceof TypeError; }\
-                    let x = 10;\
-                    let mutator = { valueOf() { x = 99; return 5; } };\
-                    let y = x + mutator;\
-                    let z = 10;\
-                    let mut2 = { valueOf() { z = 77; return 4; } };\
-                    z = z + mut2;\
-                    let tdzSrc = false;\
-                    try { let r = uninit + 1; let uninit = 2; } catch (e) { tdzSrc = e instanceof ReferenceError; }\
-                    let tdzConstAssign = false;\
-                    try { uninit2 = 5; let uninit2 = 2; } catch (e) { tdzConstAssign = e instanceof ReferenceError; }\
-                    let rhsRan = 0, constErr = false;\
-                    try { const k = 1; let side = { valueOf() { rhsRan++; return 2; } }; k = k + side; } catch (e) { constErr = e instanceof TypeError; }\
-                    let constLitErr = false;\
-                    try { const k2 = 1; k2 = 9; } catch (e) { constLitErr = e instanceof TypeError; }\
-                    return [sumNegZero, mulNegZero, nanChecks, biA.toString(), mixErr, x, y, z, tdzSrc, tdzConstAssign, rhsRan, constErr, constLitErr].join('|');\
-                }\
-                run();"
-            ),
-            Ok(Value::String(
-                "-Infinity|-Infinity|false,false,false,false,false,true|35|true|99|15|14|true|true|1|true|true".into()
-            ))
-        );
-    }
-
-    #[test]
-    fn inline_upvalues_and_this_named_ic_handle_tdz_sloppy_boxing_and_string_proto_mutation() {
-        assert_eq!(
-            crate::eval(
-                "function upvalueSuite() {\
-                    let x = 0;\
-                    const incLet = () => { x = x + 1; return x; };\
-                    var v = 10;\
-                    const incVar = () => { v = v + 2; v = 50; return v; };\
-                    const k = 7;\
-                    function addReadonly(n) { return n + k; }\
-                    const readBefore = () => late;\
-                    let tdzCaught = false;\
-                    try { readBefore(); } catch (e) { tdzCaught = e instanceof ReferenceError; }\
-                    let late = 33;\
-                    return [incLet(), incLet(), incVar(), addReadonly(5), tdzCaught, readBefore()].join(':');\
-                }\
-                function sloppyThis() { return (typeof this) + ':' + (this instanceof Number) + ':' + this.valueOf(); }\
-                class Base {}\
-                class Sub extends Base {\
-                    constructor() {\
-                        let preSuperTdz = false;\
-                        try { void this.prop; } catch (e) { preSuperTdz = e instanceof ReferenceError; }\
-                        super();\
-                        this.prop = 19;\
-                        this.ok = preSuperTdz && this.prop === 19;\
-                    }\
-                }\
-                const origSlice = String.prototype.slice;\
-                function callSlice(s) { return s.slice(1, 3); }\
-                const before = callSlice('abcd') + ',' + callSlice('wxyz');\
-                String.prototype.slice = function() { 'use strict'; return 'patched:' + (typeof this) + ':' + this; };\
-                const patched = callSlice('hi');\
-                Object.defineProperty(String.prototype, 'slice', {\
-                    configurable: true,\
-                    get() { 'use strict'; return () => 'getter:' + (typeof this) + ':' + this; }\
-                });\
-                const viaGetter = callSlice('yo');\
-                delete String.prototype.slice;\
-                const afterDelete = typeof ('abc'.slice);\
-                Object.defineProperty(String.prototype, 'slice', {\
-                    value: origSlice, writable: true, enumerable: false, configurable: true\
-                });\
-                const restored = callSlice('abcd');\
-                [upvalueSuite(), sloppyThis.call(7), new Sub().ok, before, patched, viaGetter, afterDelete, restored].join('|');"
-            ),
-            Ok(Value::String(
-                "1:2:50:12:true:33|object:true:7|true|bc,xy|patched:string:hi|getter:string:yo|undefined|bc".into()
-            ))
-        );
-    }
-}
+mod tests;

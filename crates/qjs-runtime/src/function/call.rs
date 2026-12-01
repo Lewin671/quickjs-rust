@@ -1018,10 +1018,21 @@ pub(crate) struct PreparedFunctionActivation<'a> {
 #[inline]
 pub(crate) fn enter_fast_direct_leaf_activation(
     function: &Function,
+    needs_full_owner: bool,
     uses_this: bool,
     this_value: Value,
     runtime: &mut crate::context::RuntimeServices,
 ) -> crate::context::ActivationContext {
+    if !needs_full_owner {
+        return crate::context::ActivationContext::for_call(
+            function.creation_context().clone(),
+            crate::context::LexicalCallContext::Inline(crate::context::CallOwner::root(
+                Value::Undefined,
+                function.owner_kind,
+            )),
+            function.is_strict,
+        );
+    }
     let mut frame_env = enter_indexed_activation(function);
     if !uses_this {
         return frame_env;

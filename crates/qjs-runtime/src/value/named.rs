@@ -301,6 +301,7 @@ impl<'a> NamedTarget<'a> {
             _ => None,
         }
     }
+    #[inline(always)]
     pub(crate) fn write_matched_data(
         self,
         v: &LayoutVersion,
@@ -321,6 +322,29 @@ impl<'a> NamedTarget<'a> {
             Self::Array(a) => a.with_named_mut(write),
             Self::Function(f) => f.with_named_mut(write),
             _ => None,
+        }
+    }
+    #[inline(always)]
+    pub(crate) fn write_matched_object_data_owned(
+        object: &ObjectRef,
+        v: &LayoutVersion,
+        slot: u32,
+        value: Value,
+    ) -> Result<OwnDataPropertyWrite, Value> {
+        let mut cell = Some(value);
+        let ok = object.with_named_mut(|s| {
+            if s.matches_own_version(v) {
+                let val = cell.take().expect("owned write value");
+                if s.overwrite_guarded_data(slot as usize, val) {
+                    return true;
+                }
+            }
+            false
+        });
+        if ok {
+            Ok(OwnDataPropertyWrite::Written)
+        } else {
+            Err(cell.unwrap_or(Value::Undefined))
         }
     }
     #[inline(always)]

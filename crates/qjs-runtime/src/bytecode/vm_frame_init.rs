@@ -250,7 +250,7 @@ pub(super) fn build_frame_state<'a>(
         binding_scope_raw: super::vm::NO_BINDING_SCOPE,
         ip: 0,
         bytecode: handle,
-        pool,
+        pool: Some(pool),
         regs,
         local_init_mask,
         fast_read_locals: 0,
@@ -380,7 +380,9 @@ impl<'a, 's> Vm<'a, 's> {
             direct_call_slots,
             call_inputs,
         );
-        let local_regs = super::frame_pool::LocalRegPool::new(std::rc::Rc::clone(&frame.pool));
+        let local_regs = super::frame_pool::LocalRegPool::new(std::rc::Rc::clone(
+            frame.pool.as_ref().expect("built frame has pool"),
+        ));
         Self {
             runtime,
             current: super::vm::InlineFrame(frame),

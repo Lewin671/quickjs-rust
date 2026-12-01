@@ -229,12 +229,12 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         })
     }
 
+    #[inline(always)]
     pub(super) fn is_global_object(&self, value: &Value) -> bool {
         let Value::Object(object) = value else {
             return false;
         };
-        self.cached_global_this()
-            .is_some_and(|global_object| object.ptr_eq(&global_object))
+        self.current.realm().is_global_object(object)
     }
 
     pub(super) fn delete_prop(

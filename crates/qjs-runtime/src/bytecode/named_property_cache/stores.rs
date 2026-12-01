@@ -177,6 +177,7 @@ impl CacheData {
         }
         target.write_matched_data(&entry.version, entry.slot, value)
     }
+    #[inline(always)]
     pub(in crate::bytecode) fn write(
         &self,
         object: &ObjectRef,
@@ -191,6 +192,33 @@ impl CacheData {
             return Some(result);
         }
         self.write_target(NamedTarget::Object(object), value, true)
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn write_owned(
+        &self,
+        object: &ObjectRef,
+        value: Value,
+    ) -> Result<OwnDataPropertyWrite, Value> {
+        let value = if let Some(entry) = self.hot_mono()
+            && entry.flags & (7 | OWN | WRITABLE | WRITE_FORBIDDEN) == DATA | OWN | WRITABLE
+        {
+            match NamedTarget::write_matched_object_data_owned(
+                object,
+                &entry.version,
+                entry.slot,
+                value,
+            ) {
+                Ok(written) => return Ok(written),
+                Err(restored) => restored,
+            }
+        } else {
+            value
+        };
+        match self.write_target(NamedTarget::Object(object), &value, true) {
+            Some(OwnDataPropertyWrite::Written) => Ok(OwnDataPropertyWrite::Written),
+            _ => Err(value),
+        }
     }
     #[cfg(test)]
     pub(in crate::bytecode) fn write_hot(

@@ -913,6 +913,30 @@ impl ArrayRef {
         true
     }
 
+    #[inline(always)]
+    pub(crate) fn try_overwrite_dense_index_owned(
+        &self,
+        index: usize,
+        value: Value,
+    ) -> Result<(), Value> {
+        if index > MAX_ARRAY_INDEX
+            || self.0.state.frozen()
+            || index >= self.0.state.length()
+            || self.0.has_hole(index)
+            || self.0.has_property_at_index(index)
+        {
+            return Err(value);
+        }
+        let Ok(mut elements) = self.0.elements.try_borrow_mut() else {
+            return Err(value);
+        };
+        let Some(target) = elements.get_mut(index) else {
+            return Err(value);
+        };
+        *target = value;
+        Ok(())
+    }
+
     pub(crate) fn dense_index_store_eligible(&self, index: usize) -> bool {
         if index >= MAX_DENSE_STORAGE_LENGTH
             || self.0.state.frozen()

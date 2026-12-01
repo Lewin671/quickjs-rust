@@ -94,12 +94,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         if self.direct_eval_with_stack {
             return false;
         }
-        let Some(cell) = self
-            .local_upvalues
-            .get(slot)
-            .and_then(Option::as_ref)
-            .cloned()
-        else {
+        let Some(cell) = self.local_upvalue_cell(slot).cloned() else {
             return false;
         };
         let matches = cell.with_value(|value| {
@@ -530,11 +525,15 @@ mod tests {
 
         let add_flag = encode_binary_op(BinaryOp::Add);
         assert!(
-            join.reg_code.insts.windows(2).any(|insts| {
-                insts[0].op == RegOp::Binary
-                    && insts[0].flags == add_flag
-                    && insts[1].op == RegOp::AssignLocal
-            }),
+            join.reg_code
+                .insts
+                .iter()
+                .any(|inst| { inst.op == RegOp::Binary && inst.flags == (add_flag | 0x80) })
+                || join.reg_code.insts.windows(2).any(|insts| {
+                    insts[0].op == RegOp::Binary
+                        && insts[0].flags == add_flag
+                        && insts[1].op == RegOp::AssignLocal
+                }),
             "discarded compound assignment should store directly: {:#?}",
             join.reg_code.insts
         );

@@ -98,11 +98,14 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             | RegOp::StoreConstLocal
             | RegOp::LoadThis
             | RegOp::GetThisPropNamed
+            | RegOp::GetThisMethodNamed
             | RegOp::LoadGlobal
             | RegOp::StoreGlobalStrict
             | RegOp::StoreGlobalSloppy
             | RegOp::StoreLocalOrGlobalSloppy
+            | RegOp::UpdateGlobal
             | RegOp::GetPropNamed
+            | RegOp::GetMethodNamed
             | RegOp::GetPropIndex
             | RegOp::GetProp
             | RegOp::SetProp
@@ -379,6 +382,53 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
     }
 
     #[inline(never)]
+    pub(super) fn op_update_global(
+        &mut self,
+        kind: u8,
+        slot: usize,
+        op: UpdateOp,
+        name: &str,
+        cache: &GlobalBindingCache,
+    ) -> Result<(), RuntimeError> {
+        let is_strict = kind == 0;
+        let result = (|| {
+            let value = if self.direct_eval_with_stack {
+                self.load_ident_with(name, None, is_strict)?
+            } else {
+                self.load_global(name)?
+            };
+            let numeric = self.eval_to_numeric_value(value)?;
+            let updated = self.eval_update_value(op, numeric)?;
+            match kind {
+                0 => {
+                    if self.direct_eval_with_stack {
+                        self.store_ident_with(name, None, true, updated)
+                    } else {
+                        self.store_global_strict(name, updated)
+                    }
+                }
+                1 => {
+                    if self.direct_eval_with_stack {
+                        self.store_ident_with(name, None, false, updated)
+                    } else {
+                        self.store_global_sloppy_at_slot(slot, name, updated)
+                    }
+                }
+                _ => self.store_local_or_global_sloppy(slot, name, updated),
+            }
+        })();
+        if self.handle_runtime_result(result)?.is_some()
+            && self.can_populate_global_cache()
+            && (kind != 2
+                || (cache.sloppy_fallback_slot as usize == slot
+                    && !self.is_local_initialized(slot)))
+        {
+            cache.populate_store(self.realm(), name);
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
     pub(super) fn op_get_prop_named(
         &mut self,
         code: &Bytecode,
@@ -426,6 +476,78 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
     }
 
     #[inline(never)]
+    pub(super) fn op_get_this_method_named(
+        &mut self,
+        code: &Bytecode,
+        dst: u16,
+        site: &NamedGetSite,
+    ) -> Result<(), RuntimeError> {
+        let this_res = self.env.this_value();
+        let Some(object) = self.handle_runtime_result(this_res)? else {
+            return Ok(());
+        };
+        let recv_copy = crate::bytecode::vm_bindings::clone_local_value(&object);
+        self.write_reg(dst, recv_copy);
+        if matches!(&object, Value::String(_))
+            && site.is_non_index
+            && let Some(proto) = self.realm().string_prototype_ref()
+            && let Some(value) = site.cache.get(proto)
+        {
+            self.write_reg(dst + 1, value);
+            return Ok(());
+        }
+        let result = code
+            .linked_property_name(self.current.realm().atoms(), site.name)
+            .and_then(|atom| self.get_named_prop_of_value(dst + 1, object, &atom, &site.cache));
+        self.handle_runtime_result(result)?;
+        Ok(())
+    }
+
+    #[inline(never)]
+    pub(super) fn op_get_method_named(
+        &mut self,
+        code: &Bytecode,
+        dst: u16,
+        recv_reg: u16,
+        local_slot_reg: u16,
+        site: &NamedGetSite,
+    ) -> Result<(), RuntimeError> {
+        let (object, callee_dst) = if local_slot_reg != crate::bytecode::reg_code::NO_REG {
+            let slot = local_slot_reg as usize;
+            let load_res = if self.direct_eval_with_stack && self.bytecode.local_is_from_env(slot) {
+                let name = self.bytecode.locals[slot].name.clone();
+                self.load_ident_with(&name, Some(slot), self.bytecode.is_strict())
+            } else {
+                self.load_local(slot)
+            };
+            let Some(val) = self.handle_runtime_result(load_res)? else {
+                return Ok(());
+            };
+            let recv_copy = crate::bytecode::vm_bindings::clone_local_value(&val);
+            self.write_reg(dst, recv_copy);
+            (val, dst + 1)
+        } else {
+            (
+                crate::bytecode::vm_bindings::clone_local_value(self.peek_reg(recv_reg)),
+                dst,
+            )
+        };
+        if matches!(&object, Value::String(_))
+            && site.is_non_index
+            && let Some(proto) = self.realm().string_prototype_ref()
+            && let Some(value) = site.cache.get(proto)
+        {
+            self.write_reg(callee_dst, value);
+            return Ok(());
+        }
+        let result = code
+            .linked_property_name(self.current.realm().atoms(), site.name)
+            .and_then(|atom| self.get_named_prop_of_value(callee_dst, object, &atom, &site.cache));
+        self.handle_runtime_result(result)?;
+        Ok(())
+    }
+
+    #[inline(never)]
     pub(super) fn op_get_prop_index(
         &mut self,
         dst: u16,
@@ -458,8 +580,9 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         key_reg: u16,
         val_reg: u16,
         is_strict: bool,
+        discard: bool,
     ) -> Result<(), RuntimeError> {
-        let result = self.set_prop(dst, obj_reg, key_reg, val_reg, is_strict);
+        let result = self.set_prop(dst, obj_reg, key_reg, val_reg, is_strict, discard);
         self.handle_runtime_result(result)?;
         Ok(())
     }
@@ -472,8 +595,9 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         val_reg: u16,
         index: usize,
         is_strict: bool,
+        discard: bool,
     ) -> Result<(), RuntimeError> {
-        let result = self.set_index_prop(dst, obj_reg, val_reg, index, is_strict);
+        let result = self.set_index_prop(dst, obj_reg, val_reg, index, is_strict, discard);
         self.handle_runtime_result(result)?;
         Ok(())
     }
@@ -490,13 +614,16 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         name: PropertyNameId,
         cache: Option<&NamedPropertyCache>,
         is_strict: bool,
+        discard: bool,
     ) -> Result<(), RuntimeError> {
         let value = self.take_reg(val_reg);
         let object = self.take_reg(obj_reg);
         let result = code
             .linked_property_name(self.current.realm().atoms(), name)
             .and_then(|atom| self.set_named_prop(object, value, key_str, &atom, cache, is_strict));
-        if let Some(written) = self.handle_runtime_result(result)? {
+        if let Some(written) = self.handle_runtime_result(result)?
+            && !discard
+        {
             self.write_reg(dst, written);
         }
         Ok(())
@@ -544,11 +671,31 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         left_reg: u16,
         right_reg: u16,
         op: BinaryOp,
+        assign_dst: bool,
     ) -> Result<(), RuntimeError> {
         let right = self.take_reg(right_reg);
         let left = self.take_reg(left_reg);
-        let result = self.eval_binary_values(left, op, right);
-        if let Some(value) = self.handle_runtime_result(result)? {
+        let result = (|| {
+            let value = self.eval_binary_values_with_fused_target(
+                left,
+                op,
+                right,
+                assign_dst.then_some(dst as usize),
+            )?;
+            if assign_dst {
+                let slot = dst as usize;
+                if self.direct_eval_with_stack && self.bytecode.local_is_from_env(slot) {
+                    let name = self.bytecode.locals[slot].name.clone();
+                    self.store_ident_with(&name, Some(slot), self.bytecode.is_strict(), value)?;
+                } else {
+                    self.assign_local(slot, value)?;
+                }
+                Ok(None)
+            } else {
+                Ok(Some(value))
+            }
+        })();
+        if let Some(Some(value)) = self.handle_runtime_result(result)? {
             self.write_reg(dst, value);
         }
         Ok(())

@@ -20,10 +20,12 @@ pub(super) enum FrameExit {
     Completed(Completion),
     /// Binding promotion changed the instruction-stream authority inputs.
     RefreshBindings,
+    /// Active frame switched between fast (`SLOW = false`) and slow (`SLOW = true`) dispatch.
+    SwitchMode,
     /// The current frame asked to enter the frame recorded in `pending_frame_entry`.
     EnterFrame,
-    /// Like `EnterFrame`, with `stack_policy.try_push_js_frame` already accounted.
-    EnterPushedFrame,
+    /// The callee frame was already pushed onto `self.callers` and installed in `self.current`.
+    PushedFrame,
 }
 
 /// How a caller settles the return value of the callee frame above it.
@@ -64,12 +66,46 @@ pub(super) fn is_constructor_return_object(value: &Value) -> bool {
 
 impl<'a, 's, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, 's, F> {
     /// Suspends the current frame and installs `frame` above it.
+    #[inline(always)]
     pub(super) fn push_frame(&mut self, frame: F, continuation: FrameContinuation) {
         let caller = std::mem::replace(&mut self.current, frame);
         self.callers.push(SuspendedFrame {
             frame: caller,
             continuation,
         });
+    }
+
+    #[inline(always)]
+    pub(super) fn recycle_current_frame(&mut self) {
+        let regs = std::mem::take(&mut self.current.regs);
+        self.local_regs.recycle(regs);
+        if let Some(cold) = self.current.cold.take() {
+            self.local_regs.recycle_cold(cold);
+        }
+    }
+
+    #[cfg_attr(debug_assertions, inline(never))]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn try_fast_return_to_caller(&mut self, reg: u16) -> bool {
+        if self.current.cold.is_none()
+            && matches!(
+                self.callers.last(),
+                Some(c) if matches!(c.continuation, FrameContinuation::PushResult { .. })
+            )
+        {
+            let value = self.current.take_reg(reg);
+            let caller = self.callers.pop().expect("checked caller");
+            let FrameContinuation::PushResult { dst } = caller.continuation else {
+                unreachable!()
+            };
+            self.runtime.stack_policy.pop_js_frame();
+            let regs = std::mem::take(&mut self.current.regs);
+            self.local_regs.recycle(regs);
+            self.current = caller.frame;
+            self.current.write_reg(dst, value);
+            return true;
+        }
+        false
     }
 
     /// Runs frames on the explicit heap activation stack until the root frame completes.
@@ -84,13 +120,8 @@ impl<'a, 's, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, 's, F> {
         loop {
             let exit = self.run_current_activation();
             match exit {
-                Ok(FrameExit::EnterPushedFrame) => {
-                    let (frame, continuation) = self
-                        .pending_frame_entry
-                        .take()
-                        .expect("an EnterPushedFrame exit records the frame it wants entered");
-                    crate::diagnostics::count!(same_vm_frame_entries);
-                    self.push_frame(frame, continuation);
+                Ok(FrameExit::PushedFrame | FrameExit::RefreshBindings | FrameExit::SwitchMode) => {
+                    continue;
                 }
                 Ok(FrameExit::EnterFrame) => {
                     let (frame, continuation) = self
@@ -109,8 +140,7 @@ impl<'a, 's, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, 's, F> {
                     if let Some(caller) = self.callers.pop() {
                         stack_policy.pop_js_frame();
                         if let FrameContinuation::PushResult { dst } = caller.continuation {
-                            let regs = std::mem::take(&mut self.current.regs);
-                            self.local_regs.recycle(regs);
+                            self.recycle_current_frame();
                             self.current = caller.frame;
                             self.write_reg(dst, value);
                             continue;
@@ -123,7 +153,6 @@ impl<'a, 's, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, 's, F> {
                     }
                     return Ok(Completion::Return(value));
                 }
-                Ok(FrameExit::RefreshBindings) => continue,
                 Ok(FrameExit::Completed(completion)) if self.callers.is_empty() => {
                     if stack_policy.is_interrupted() {
                         return Err(RuntimeError::interrupted());
@@ -177,7 +206,10 @@ impl<'a, 's, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, 's, F> {
     ) -> Result<(), RuntimeError> {
         match exit {
             Ok(
-                FrameExit::RefreshBindings | FrameExit::EnterFrame | FrameExit::EnterPushedFrame,
+                FrameExit::RefreshBindings
+                | FrameExit::SwitchMode
+                | FrameExit::EnterFrame
+                | FrameExit::PushedFrame,
             ) => {}
             Ok(FrameExit::Completed(completion)) => {
                 let caller = self.callers.pop().expect("stacked completion has a caller");
@@ -206,6 +238,7 @@ impl<'a, 's, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, 's, F> {
         }
         while let Some(caller) = self.callers.pop() {
             stack_policy.pop_js_frame();
+            self.recycle_current_frame();
             self.current = caller.frame;
             match self.raise_in_current_frame(error) {
                 Ok(()) => return Ok(()),
@@ -237,6 +270,7 @@ impl<'a, 's, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, 's, F> {
             frame,
             continuation,
         } = caller;
+        self.recycle_current_frame();
         self.current = frame;
         match continuation {
             FrameContinuation::PushResult { dst } => self.write_reg(dst, value),

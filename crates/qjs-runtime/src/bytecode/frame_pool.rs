@@ -32,9 +32,15 @@ impl LocalRegPool {
         }
     }
 
-    #[inline(always)]
-    pub(super) fn pool_rc(&self) -> std::rc::Rc<GeneralPool> {
-        std::rc::Rc::clone(&self.pool)
+    #[cfg(debug_assertions)]
+    #[inline]
+    pub(super) fn set_poison(&self, poison: bool) {
+        self.pool.set_poison(poison);
+    }
+
+    #[inline]
+    pub(super) fn recycle_cold(&self, cold: Box<ColdFrame>) {
+        self.pool.put_cold(cold);
     }
 
     #[inline(always)]
@@ -264,9 +270,11 @@ impl FrameState<'_> {
     #[cold]
     #[inline(never)]
     fn drop_slow(&mut self) {
-        self.pool.put_registers(std::mem::take(&mut self.regs));
-        if let Some(cold) = self.cold.take() {
-            self.pool.put_cold(cold);
+        if let Some(pool) = &self.pool {
+            pool.put_registers(std::mem::take(&mut self.regs));
+            if let Some(cold) = self.cold.take() {
+                pool.put_cold(cold);
+            }
         }
     }
 }
@@ -274,7 +282,7 @@ impl FrameState<'_> {
 impl Drop for FrameState<'_> {
     #[inline]
     fn drop(&mut self) {
-        if self.regs.capacity() != 0 || self.cold.is_some() {
+        if self.pool.is_some() && (self.regs.capacity() != 0 || self.cold.is_some()) {
             self.drop_slow();
         }
     }

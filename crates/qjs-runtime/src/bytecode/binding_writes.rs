@@ -127,6 +127,33 @@ impl Bytecode {
         mask
     }
 
+    pub(super) fn link_direct_upvalue_write_capabilities(
+        &self,
+        upvalues: &[BindingCell],
+        received_mask: u128,
+    ) -> u128 {
+        let mut eligible = self.binding_plan.initialized_mutable_cells & received_mask;
+        let mut mask = 0;
+        while eligible != 0 {
+            let slot = eligible.trailing_zeros() as usize;
+            eligible &= eligible - 1;
+            let Some(Some(index)) = self.binding_plan.received_indices.get(slot) else {
+                continue;
+            };
+            let Some(cell) = upvalues.get(*index) else {
+                continue;
+            };
+            let name = self.binding_plan.local_bindings[slot]
+                .map_or(self.locals[slot].name.as_str(), |id| {
+                    self.binding_plan.bindings[id.0].name.as_str()
+                });
+            if cell.validates_initialized_mutable(name) {
+                mask |= 1_u128 << slot;
+            }
+        }
+        mask
+    }
+
     pub(crate) fn received_write_capabilities(&self) -> &u128 {
         &self.binding_plan.received_writes
     }

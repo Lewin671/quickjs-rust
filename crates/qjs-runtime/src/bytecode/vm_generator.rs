@@ -106,11 +106,14 @@ impl SuspendedActivation {
         self,
         runtime: &'s mut crate::context::RuntimeServices,
     ) -> Vm<'static, 's, Box<super::vm::FrameState<'static>>> {
-        #[cfg(debug_assertions)]
-        self.frame
+        let pool_rc = self
+            .frame
             .pool
-            .set_poison(runtime.binding_debug.poisoning());
-        let local_regs = super::frame_pool::LocalRegPool::new(std::rc::Rc::clone(&self.frame.pool));
+            .clone()
+            .unwrap_or_else(|| runtime.frame_stacks.general());
+        #[cfg(debug_assertions)]
+        pool_rc.set_poison(runtime.binding_debug.poisoning());
+        let local_regs = super::frame_pool::LocalRegPool::new(pool_rc);
         let mut vm = Vm {
             runtime,
             current: self.frame,

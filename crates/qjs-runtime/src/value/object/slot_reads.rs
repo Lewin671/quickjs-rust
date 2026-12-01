@@ -98,6 +98,7 @@ impl ObjectRef {
 }
 
 impl ObjectRef {
+    #[inline(always)]
     pub(crate) fn named_kind(&self) -> Option<u8> {
         if self.is_module_namespace_exotic() || self.is_symbol_primitive() {
             return None;

@@ -5,7 +5,7 @@
 //! `StoreGlobalSloppy`, and `StoreLocalOrGlobalSloppy` resolve in O(1) inside
 //! `Vm::dispatch` without hashing identifier names on every access.
 
-use std::cell::RefCell;
+use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 
 use crate::{
@@ -73,6 +73,10 @@ pub(super) struct GlobalBindingCache {
     pub(super) sloppy_fallback_slot: u16,
     pub(super) mirror_slot: u16,
     pub(super) has_global_hoist_slot: bool,
+    hot_load: OnceCell<GlobalLoadEntry>,
+    hot_load_active: Cell<bool>,
+    hot_store: OnceCell<GlobalStoreEntry>,
+    hot_store_active: Cell<bool>,
     state: RefCell<GlobalCacheState>,
 }
 
@@ -83,6 +87,10 @@ impl Clone for GlobalBindingCache {
             sloppy_fallback_slot: self.sloppy_fallback_slot,
             mirror_slot: self.mirror_slot,
             has_global_hoist_slot: self.has_global_hoist_slot,
+            hot_load: OnceCell::new(),
+            hot_load_active: Cell::new(false),
+            hot_store: OnceCell::new(),
+            hot_store_active: Cell::new(false),
             state: RefCell::new(GlobalCacheState::default()),
         }
     }
@@ -119,16 +127,19 @@ impl GlobalBindingCache {
             sloppy_fallback_slot,
             mirror_slot,
             has_global_hoist_slot,
+            hot_load: OnceCell::new(),
+            hot_load_active: Cell::new(false),
+            hot_store: OnceCell::new(),
+            hot_store_active: Cell::new(false),
             state: RefCell::new(GlobalCacheState::default()),
         }
     }
 
     #[inline(always)]
-    pub(super) fn try_load(&self, realm: &Realm) -> Option<Value> {
+    fn eval_load_entry(entry: &GlobalLoadEntry, realm: &Realm) -> Option<Value> {
         let realm_addr = Rc::as_ptr(realm) as usize;
         let realm_generation = realm.binding_cells().generation();
-        let state = self.state.borrow();
-        match &state.load {
+        match entry {
             GlobalLoadEntry::Empty => None,
             GlobalLoadEntry::RealmCell {
                 realm_addr: cached_addr,
@@ -157,48 +168,97 @@ impl GlobalBindingCache {
         }
     }
 
+    #[inline(always)]
+    pub(super) fn try_load(&self, realm: &Realm) -> Option<Value> {
+        if self.hot_load_active.get()
+            && let Some(entry) = self.hot_load.get()
+        {
+            return Self::eval_load_entry(entry, realm);
+        }
+        self.try_load_slow(realm)
+    }
+
+    #[inline(never)]
+    fn try_load_slow(&self, realm: &Realm) -> Option<Value> {
+        let state = self.state.borrow();
+        Self::eval_load_entry(&state.load, realm)
+    }
+
     #[cold]
     #[inline(never)]
     pub(super) fn populate_load(&self, realm: &Realm, name: &str) {
         let realm_addr = Rc::as_ptr(realm) as usize;
         let realm_generation = realm.binding_cells().generation();
-        if let Some(cell) = realm.cell(name) {
-            if cell.is_initialized() {
-                self.state.borrow_mut().load = GlobalLoadEntry::RealmCell {
-                    realm_addr,
-                    realm_generation,
-                    cell,
-                };
+        let new_entry = if let Some(cell) = realm.cell(name) {
+            if !cell.is_initialized() {
+                return;
             }
-            return;
-        }
-        let Some(global_this) = realm.global_object() else {
-            return;
-        };
-        if global_this.is_typed_array_exotic() {
-            return;
-        }
-        let prop_cache = NamedPropertyCache::default();
-        if prop_cache.record_existing_data(global_this, &self.key) {
-            self.state.borrow_mut().load = GlobalLoadEntry::GlobalObjectProp {
+            GlobalLoadEntry::RealmCell {
+                realm_addr,
+                realm_generation,
+                cell,
+            }
+        } else {
+            let Some(global_this) = realm.global_object() else {
+                return;
+            };
+            if global_this.is_typed_array_exotic() {
+                return;
+            }
+            let prop_cache = NamedPropertyCache::default();
+            if !prop_cache.record_existing_data(global_this, &self.key) {
+                return;
+            }
+            GlobalLoadEntry::GlobalObjectProp {
                 realm_addr,
                 realm_generation,
                 prop_cache,
-            };
+            }
+        };
+        if self.hot_load.get().is_none() {
+            let _ = self.hot_load.set(new_entry);
+            self.hot_load_active.set(true);
+        } else {
+            self.hot_load_active.set(false);
+            self.state.borrow_mut().load = new_entry;
         }
     }
 
     #[inline(always)]
-    pub(super) fn try_store(
-        &self,
+    fn clear_mirror_slot_if_needed(frame: &mut FrameState<'_>, mirror_slot: u16) {
+        if mirror_slot != NO_REG {
+            let slot_idx = mirror_slot as usize;
+            if frame.is_local_initialized(slot_idx) && !frame.env.has_global_binding_root() {
+                Self::clear_mirror_slot_cold(frame, slot_idx);
+            }
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn clear_mirror_slot_cold(frame: &mut FrameState<'_>, slot_idx: usize) {
+        if (slot_idx < u128::BITS as usize && frame.realm_binding_slots & (1_u128 << slot_idx) != 0)
+            || frame.bytecode.locals.get(slot_idx).is_some_and(|local| {
+                !local.compiler_temporary
+                    && (local.sloppy_global_fallback
+                        || frame.bytecode.global_scope
+                            && frame.bytecode.local_is_body_hoist_only(slot_idx))
+            })
+        {
+            frame.clear_local_slot(slot_idx);
+        }
+    }
+
+    #[inline(always)]
+    fn eval_store_entry(
+        entry: &GlobalStoreEntry,
         frame: &mut FrameState<'_>,
         src_reg: u16,
         mirror_slot: u16,
     ) -> bool {
         let realm_addr = Rc::as_ptr(frame.realm()) as usize;
         let realm_generation = frame.realm().binding_cells().generation();
-        let state = self.state.borrow();
-        match &state.store {
+        match entry {
             GlobalStoreEntry::Empty => false,
             GlobalStoreEntry::ObjectData {
                 realm_addr: cached_addr,
@@ -230,23 +290,7 @@ impl GlobalBindingCache {
                 let cell_value = frame.take_reg(src_reg);
                 let published = cell.publish_object_value(cell_value);
                 debug_assert!(published, "guarded ObjectStorage cell must accept write");
-                drop(state);
-                if mirror_slot != NO_REG {
-                    let slot_idx = mirror_slot as usize;
-                    if frame.is_local_initialized(slot_idx)
-                        && !frame.env.has_global_binding_root()
-                        && ((slot_idx < u128::BITS as usize
-                            && frame.realm_binding_slots & (1_u128 << slot_idx) != 0)
-                            || frame.bytecode.locals.get(slot_idx).is_some_and(|local| {
-                                !local.compiler_temporary
-                                    && (local.sloppy_global_fallback
-                                        || frame.bytecode.global_scope
-                                            && frame.bytecode.local_is_body_hoist_only(slot_idx))
-                            }))
-                    {
-                        frame.clear_local_slot(slot_idx);
-                    }
-                }
+                Self::clear_mirror_slot_if_needed(frame, mirror_slot);
                 true
             }
             GlobalStoreEntry::Lexical {
@@ -268,6 +312,129 @@ impl GlobalBindingCache {
         }
     }
 
+    #[inline(always)]
+    pub(super) fn try_store(
+        &self,
+        frame: &mut FrameState<'_>,
+        src_reg: u16,
+        mirror_slot: u16,
+    ) -> bool {
+        if self.hot_store_active.get()
+            && let Some(entry) = self.hot_store.get()
+        {
+            return Self::eval_store_entry(entry, frame, src_reg, mirror_slot);
+        }
+        self.try_store_slow(frame, src_reg, mirror_slot)
+    }
+
+    #[inline(never)]
+    fn try_store_slow(&self, frame: &mut FrameState<'_>, src_reg: u16, mirror_slot: u16) -> bool {
+        let state = self.state.borrow();
+        let entry_ok = match &state.store {
+            GlobalStoreEntry::Empty => return false,
+            entry => Self::eval_store_entry(entry, frame, src_reg, NO_REG),
+        };
+        drop(state);
+        if entry_ok {
+            Self::clear_mirror_slot_if_needed(frame, mirror_slot);
+        }
+        entry_ok
+    }
+
+    #[inline(always)]
+    fn eval_update_entry(
+        entry: &GlobalStoreEntry,
+        frame: &mut FrameState<'_>,
+        delta: f64,
+        mirror_slot: u16,
+    ) -> bool {
+        let realm_addr = Rc::as_ptr(frame.realm()) as usize;
+        let realm_generation = frame.realm().binding_cells().generation();
+        match entry {
+            GlobalStoreEntry::Empty => false,
+            GlobalStoreEntry::ObjectData {
+                realm_addr: cached_addr,
+                realm_generation: cached_gen,
+                version,
+                slot,
+                cell,
+            } => {
+                if *cached_addr != realm_addr || *cached_gen != realm_generation {
+                    return false;
+                }
+                let Some(cur) = cell.number_if_active_object_route() else {
+                    return false;
+                };
+                let Some(global_this) = frame.realm().global_object() else {
+                    return false;
+                };
+                if global_this.named_kind() != Some(0) {
+                    return false;
+                }
+                let next = cur + delta;
+                let wrote = global_this.with_named_mut(|store| {
+                    store.matches_own_version(version)
+                        && store.overwrite_guarded_data(*slot as usize, Value::Number(next))
+                });
+                if !wrote {
+                    return false;
+                }
+                let published = cell.publish_object_value(Value::Number(next));
+                debug_assert!(published, "guarded ObjectStorage cell must accept write");
+                Self::clear_mirror_slot_if_needed(frame, mirror_slot);
+                true
+            }
+            GlobalStoreEntry::Lexical {
+                realm_addr: cached_addr,
+                realm_generation: cached_gen,
+                cell,
+            } => {
+                if *cached_addr != realm_addr || *cached_gen != realm_generation {
+                    return false;
+                }
+                cell.try_update_lexical_number(delta)
+            }
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn try_update_number(
+        &self,
+        frame: &mut FrameState<'_>,
+        op: qjs_ast::UpdateOp,
+        mirror_slot: u16,
+    ) -> bool {
+        let delta = match op {
+            qjs_ast::UpdateOp::Increment => 1.0,
+            qjs_ast::UpdateOp::Decrement => -1.0,
+        };
+        if self.hot_store_active.get()
+            && let Some(entry) = self.hot_store.get()
+        {
+            return Self::eval_update_entry(entry, frame, delta, mirror_slot);
+        }
+        self.try_update_number_slow(frame, delta, mirror_slot)
+    }
+
+    #[inline(never)]
+    fn try_update_number_slow(
+        &self,
+        frame: &mut FrameState<'_>,
+        delta: f64,
+        mirror_slot: u16,
+    ) -> bool {
+        let state = self.state.borrow();
+        let ok = match &state.store {
+            GlobalStoreEntry::Empty => return false,
+            entry => Self::eval_update_entry(entry, frame, delta, NO_REG),
+        };
+        drop(state);
+        if ok {
+            Self::clear_mirror_slot_if_needed(frame, mirror_slot);
+        }
+        ok
+    }
+
     #[cold]
     #[inline(never)]
     pub(super) fn populate_store(&self, realm: &Realm, name: &str) {
@@ -276,13 +443,13 @@ impl GlobalBindingCache {
         let Some(cell) = realm.cell(name) else {
             return;
         };
-        match cell.metadata().kind {
+        let new_entry = match cell.metadata().kind {
             BindingKind::Lexical if cell.metadata().mutable && cell.is_initialized() => {
-                self.state.borrow_mut().store = GlobalStoreEntry::Lexical {
+                GlobalStoreEntry::Lexical {
                     realm_addr,
                     realm_generation,
                     cell,
-                };
+                }
             }
             BindingKind::ObjectStorage => {
                 if cell.object_route_is_invalidated() || !cell.is_initialized() {
@@ -294,7 +461,7 @@ impl GlobalBindingCache {
                 if global_this.named_kind() != Some(0) {
                     return;
                 }
-                let slot_guard = global_this.with_named_mut(|store| {
+                let Some((version, slot)) = global_this.with_named_mut(|store| {
                     if !store.domain().ic_policy().enabled {
                         return None;
                     }
@@ -307,18 +474,25 @@ impl GlobalBindingCache {
                         } => Some((store.version(), slot)),
                         _ => None,
                     }
-                });
-                if let Some((version, slot)) = slot_guard {
-                    self.state.borrow_mut().store = GlobalStoreEntry::ObjectData {
-                        realm_addr,
-                        realm_generation,
-                        version,
-                        slot,
-                        cell,
-                    };
+                }) else {
+                    return;
+                };
+                GlobalStoreEntry::ObjectData {
+                    realm_addr,
+                    realm_generation,
+                    version,
+                    slot,
+                    cell,
                 }
             }
-            _ => {}
+            _ => return,
+        };
+        if self.hot_store.get().is_none() {
+            let _ = self.hot_store.set(new_entry);
+            self.hot_store_active.set(true);
+        } else {
+            self.hot_store_active.set(false);
+            self.state.borrow_mut().store = new_entry;
         }
     }
 }

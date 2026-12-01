@@ -66,14 +66,19 @@ impl super::vm::FrameState<'_> {
     /// Returns the live cell for a local slot. Ordinary frames own the
     /// local-sized option vector; a proven read-only direct frame instead
     /// resolves the same slot from the function it retains for its duration.
+    #[inline(always)]
     pub(super) fn local_upvalue_cell(&self, slot: usize) -> Option<&BindingCell> {
-        self.local_upvalues
-            .get(slot)
-            .and_then(Option::as_ref)
-            .or_else(|| {
-                let owner = self.direct_readonly_upvalue_owner.as_ref()?;
-                let index = self.bytecode.direct_readonly_received_upvalue_index(slot)?;
-                owner.upvalues.get(index)
-            })
+        if let Some(owner) = &self.direct_readonly_upvalue_owner {
+            if slot < 32 {
+                let idx = self.bytecode.fast_received_index[slot];
+                if idx != u8::MAX {
+                    return owner.upvalues.get(idx as usize);
+                }
+            } else if let Some(&Some(index)) = self.bytecode.binding_plan.received_indices.get(slot)
+            {
+                return owner.upvalues.get(index);
+            }
+        }
+        self.local_upvalues.get(slot).and_then(Option::as_ref)
     }
 }

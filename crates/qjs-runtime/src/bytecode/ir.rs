@@ -577,12 +577,15 @@ impl Local {
 pub(super) struct DirectLeafTemplate {
     pub(super) num_registers: u16,
     pub(super) uses_this: bool,
+    pub(super) creates_closures: bool,
+    pub(super) reads_new_target: bool,
     pub(super) has_sloppy_global_fallback: bool,
     pub(super) hoisted_mask: u128,
     pub(super) all_param_mask: u128,
     pub(super) param_slots: Box<[u16]>,
     pub(super) received_upvalues: Box<[(u16, u16)]>,
     pub(super) received_upvalue_mask: u128,
+    pub(super) initialized_mutable_cells: u128,
     pub(super) mutable_mask: u128,
     pub(super) base_authoritative_slots: u128,
     pub(super) can_skip_references: bool,
@@ -609,6 +612,7 @@ pub struct Bytecode {
     /// Entry-only vectors stay out of the bytecode's hot payload. This one
     /// allocation belongs to the body, not to any of its activations.
     pub(super) binding_plan: Box<super::binding_plan::BindingPlan>,
+    pub(super) fast_received_index: [u8; 32],
     received_upvalue_slots: Vec<usize>,
     /// Whether direct-call frame setup may need per-local upvalue storage for
     /// an outer capture or sloppy global fallback. Module imports are tracked
@@ -690,7 +694,7 @@ impl Bytecode {
                 .filter_map(|(slot, local)| local.parameter.then_some(slot))
                 .collect()
         });
-        let received_upvalue_slots = locals
+        let received_upvalue_slots: Vec<usize> = locals
             .iter()
             .enumerate()
             .filter_map(|(slot, local)| local.is_received_upvalue().then_some(slot))
@@ -704,12 +708,19 @@ impl Bytecode {
             [Op::LoadConst(index), Op::Return] => constants.get(*index).cloned(),
             _ => None,
         };
+        let mut fast_received_index = [u8::MAX; 32];
+        for (idx, &slot) in received_upvalue_slots.iter().enumerate() {
+            if slot < 32 && idx < u8::MAX as usize {
+                fast_received_index[slot] = idx as u8;
+            }
+        }
         let mut bytecode = Self {
             constants,
             local_slots,
             constant_return,
             parameter_slots,
             binding_plan: Box::default(),
+            fast_received_index,
             received_upvalue_slots,
             has_direct_local_upvalue_routes,
             direct_readonly_received_upvalue_slots: 0,
@@ -904,12 +915,16 @@ impl Bytecode {
         Some(Box::new(DirectLeafTemplate {
             num_registers: self.reg_code.num_registers,
             uses_this: self.cached_uses_lexical_this,
+            creates_closures: self.creates_closures(),
+            reads_new_target: self.reads_new_target(),
             has_sloppy_global_fallback,
             hoisted_mask: self.cached_hoisted_mask,
             all_param_mask,
             param_slots: param_slots.into_boxed_slice(),
             received_upvalues: received_upvalues.into_boxed_slice(),
             received_upvalue_mask,
+            initialized_mutable_cells: self.binding_plan.initialized_mutable_cells
+                & received_upvalue_mask,
             mutable_mask: self.cached_mutable_mask,
             base_authoritative_slots,
             can_skip_references,
@@ -1063,6 +1078,7 @@ impl Bytecode {
     /// Looks up the source-function upvalue position for a statically admitted
     /// direct shared slot. The mask makes this a few integer operations instead
     /// of scanning a local-sized vector on every captured read.
+    #[cfg(test)]
     pub(super) fn direct_readonly_received_upvalue_index(&self, slot: usize) -> Option<usize> {
         if slot >= u128::BITS as usize {
             return None;

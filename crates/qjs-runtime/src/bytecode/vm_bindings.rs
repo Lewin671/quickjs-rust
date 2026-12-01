@@ -375,7 +375,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
     fn load_local_slow(&mut self, slot: usize) -> Result<Value, RuntimeError> {
         if slot < 128
             && self.indexed_cell_slots() & (1_u128 << slot) != 0
-            && let Some(cell) = self.local_upvalues.get(slot).and_then(Option::as_ref)
+            && let Some(cell) = self.local_upvalue_cell(slot)
         {
             crate::diagnostics::count!(indexed_cell_reads);
             return cell.read();
@@ -660,7 +660,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
     fn assign_local_slow(&mut self, slot: usize, value: Value) -> Result<(), RuntimeError> {
         if slot < 128
             && self.initialized_mutable_slots & (1_u128 << slot) != 0
-            && let Some(cell) = self.local_upvalues.get(slot).and_then(Option::as_ref)
+            && let Some(cell) = self.local_upvalue_cell(slot)
         {
             cell.replace_initialized_mutable(value);
             return Ok(());

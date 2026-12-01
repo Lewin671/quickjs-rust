@@ -195,11 +195,9 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         };
 
         #[cfg(debug_assertions)]
-        self.current
-            .pool
+        self.local_regs
             .set_poison(self.runtime.binding_debug.poisoning());
         let mut callee_regs = self.local_regs.take(usize::from(tpl.num_registers));
-        let pool = self.local_regs.pool_rc();
 
         let param_slots = &tpl.param_slots;
         let copy_count = argc.min(param_slots.len());
@@ -215,8 +213,10 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             }
         }
 
+        let needs_full_owner = tpl.uses_this || tpl.creates_closures || tpl.reads_new_target;
         let env = crate::function::enter_fast_direct_leaf_activation(
             &func,
+            needs_full_owner,
             tpl.uses_this,
             this_value,
             self.runtime,
@@ -237,26 +237,51 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                 realm_binding_slots,
             } => (Box::default(), ro_slots, realm_binding_slots, 0, Some(func)),
             DirectUpvaluePlan::Mutable => {
-                let mut local_upvalues =
-                    vec![None; usize::from(bytecode_rc.reg_code.num_locals)].into_boxed_slice();
-                for &(slot, idx) in &tpl.received_upvalues {
-                    local_upvalues[slot as usize] = Some(func.upvalues[idx as usize].clone());
-                }
                 let realm_binding_slots = func.realm_upvalue_slots & tpl.received_upvalue_mask;
-                let initialized_mutable_slots =
-                    bytecode_rc.link_frame_write_capabilities(&local_upvalues);
-                #[cfg(feature = "perf-counters")]
-                crate::diagnostics::update(|c| {
-                    c.initialized_mutable_frame_routes +=
-                        u64::from(initialized_mutable_slots.count_ones())
-                });
-                (
-                    local_upvalues,
-                    0,
-                    realm_binding_slots,
-                    initialized_mutable_slots,
-                    None,
-                )
+                if realm_binding_slots == 0 {
+                    let initialized_mutable_slots = if func.has_initialized_mutable_upvalues() {
+                        tpl.initialized_mutable_cells
+                    } else if tpl.initialized_mutable_cells != 0 {
+                        bytecode_rc.link_direct_upvalue_write_capabilities(
+                            &func.upvalues,
+                            tpl.received_upvalue_mask,
+                        )
+                    } else {
+                        0
+                    };
+                    #[cfg(feature = "perf-counters")]
+                    crate::diagnostics::update(|c| {
+                        c.initialized_mutable_frame_routes +=
+                            u64::from(initialized_mutable_slots.count_ones())
+                    });
+                    (
+                        Box::default(),
+                        tpl.received_upvalue_mask,
+                        0,
+                        initialized_mutable_slots,
+                        Some(func),
+                    )
+                } else {
+                    let mut local_upvalues =
+                        vec![None; usize::from(bytecode_rc.reg_code.num_locals)].into_boxed_slice();
+                    for &(slot, idx) in &tpl.received_upvalues {
+                        local_upvalues[slot as usize] = Some(func.upvalues[idx as usize].clone());
+                    }
+                    let initialized_mutable_slots =
+                        bytecode_rc.link_frame_write_capabilities(&local_upvalues);
+                    #[cfg(feature = "perf-counters")]
+                    crate::diagnostics::update(|c| {
+                        c.initialized_mutable_frame_routes +=
+                            u64::from(initialized_mutable_slots.count_ones())
+                    });
+                    (
+                        local_upvalues,
+                        0,
+                        realm_binding_slots,
+                        initialized_mutable_slots,
+                        None,
+                    )
+                }
             }
         };
         let local_init_mask = (tpl.hoisted_mask | tpl.all_param_mask) & !tpl.received_upvalue_mask;
@@ -275,7 +300,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             binding_scope_raw: super::vm::NO_BINDING_SCOPE,
             ip: 0,
             bytecode: FrameBytecode::Shared(bytecode_rc),
-            pool,
+            pool: None,
             regs: callee_regs,
             local_init_mask,
             fast_read_locals,
@@ -303,11 +328,12 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         }
         callee_frame.verify_binding_authority(&self.runtime.binding_debug);
 
-        self.pending_frame_entry = Some((
+        crate::diagnostics::count!(same_vm_frame_entries);
+        self.push_frame(
             F::from_callee_frame(callee_frame),
             FrameContinuation::PushResult { dst },
-        ));
-        Ok(Some(Some(FrameExit::EnterPushedFrame)))
+        );
+        Ok(Some(Some(FrameExit::PushedFrame)))
     }
 
     #[inline]

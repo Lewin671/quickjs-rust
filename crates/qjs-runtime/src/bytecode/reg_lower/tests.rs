@@ -1,0 +1,287 @@
+use super::*;
+use crate::Value;
+use crate::bytecode::ir::Local;
+
+fn test_local(name: &str) -> Local {
+    Local {
+        name: name.to_owned(),
+        compiler_temporary: false,
+        hoisted: true,
+        hoisted_function: false,
+        parameter: false,
+        catch_binding: false,
+        mutable: true,
+        from_env: false,
+        sloppy_global_fallback: false,
+    }
+}
+
+#[test]
+fn reg_inst_fits_compact_12_byte_budget() {
+    assert_eq!(std::mem::size_of::<RegInst>(), 12);
+    assert!(std::mem::size_of::<RegInst>() <= 16);
+}
+
+#[test]
+#[should_panic(expected = "bytecode stack underflow")]
+fn verifier_rejects_stack_underflow() {
+    let mut plan = BindingPlan::default();
+    verify_and_lower(vec![Op::Return], &mut plan, &[], false, 0);
+}
+
+#[test]
+#[should_panic(expected = "bytecode stack depth mismatch at pc")]
+fn verifier_rejects_inconsistent_join_depths() {
+    let mut plan = BindingPlan::default();
+    verify_and_lower(
+        vec![
+            Op::LoadConst(0),
+            Op::JumpIfFalse(3),
+            Op::LoadConst(0),
+            Op::Return,
+        ],
+        &mut plan,
+        &[],
+        false,
+        1,
+    );
+}
+
+#[test]
+fn verifier_maps_locals_and_temporaries_and_fuses_compare_jump() {
+    let script = qjs_parser::parse_script(
+        "function sum(n) { var t = 0; for (var i = 0; i < n; i++) { t += i; } return t; } \
+         function cmp(a, b) { if (a.x < b.y) return 1; return 0; }",
+    )
+    .unwrap();
+    let compiled = crate::bytecode::compile_script(&script).unwrap();
+    let sum_bc = &compiled.reg_code.functions[0].bytecode;
+    assert_eq!(usize::from(sum_bc.reg_code.num_locals), sum_bc.locals.len());
+    assert!(sum_bc.reg_code.num_registers >= sum_bc.reg_code.num_locals + 2);
+    assert!(
+        sum_bc
+            .reg_code
+            .insts
+            .iter()
+            .any(|inst| inst.op == RegOp::CompareLocalsJumpFalse)
+    );
+    assert!(
+        sum_bc
+            .reg_code
+            .insts
+            .iter()
+            .any(|inst| inst.op == RegOp::UpdateLocal)
+    );
+    let cmp_bc = &compiled.reg_code.functions[1].bytecode;
+    assert!(
+        cmp_bc
+            .reg_code
+            .insts
+            .iter()
+            .any(|inst| inst.op == RegOp::CompareJumpFalse)
+    );
+}
+
+#[test]
+fn async_disposal_loop_verifies_uniform_stack_depth() {
+    let script =
+        qjs_parser::parse_script("async function f() { await using x = null; return 1; }").unwrap();
+    let compiled = crate::bytecode::compile_script(&script).unwrap();
+    let f_bc = &compiled.reg_code.functions[0].bytecode;
+    assert!(
+        f_bc.reg_code
+            .insts
+            .iter()
+            .any(|inst| inst.op == RegOp::DisposeAsyncStep)
+    );
+    let _ = test_local("unused");
+    let _ = Value::Undefined;
+}
+
+#[test]
+fn peephole_update_and_compare_preserve_tdz_bigint_valueof_and_short_circuit() {
+    assert_eq!(
+        crate::eval(
+            "function probe() {\
+                let bi = 1n; bi++; ++bi; bi--;\
+                let obj = { valueOf() { return 9; } }; obj++;\
+                let captured = 5; const rd = () => captured; captured++; --captured;\
+                let tdz = false; try { x++; let x = 1; } catch (e) { tdz = e instanceof ReferenceError; }\
+                let cst = false; try { const c = 1; c++; } catch (e) { cst = e instanceof TypeError; }\
+                let nan = NaN; let selfNe = (nan !== nan) && (bi > 1n);\
+                let scFalse = (captured > 100) && 'unreachable';\
+                let scLocalFalse = (captured < 2) && 'unreachable';\
+                return [bi.toString(), obj, rd(), tdz, cst, selfNe, scFalse, scLocalFalse].join(':');\
+            }\
+            probe();"
+        ),
+        Ok(Value::String("2:10:5:true:true:true:false:false".into()))
+    );
+}
+
+#[test]
+fn fuses_three_address_local_ops_and_this_named_reads() {
+    let script = qjs_parser::parse_script(
+        "function compute(a, b) { let c = 10; c = a + b; let d = c * 3; return (a - b) + d + this.scale + this.helper(a) + b.toString(); }",
+    )
+    .unwrap();
+    let compiled = crate::bytecode::compile_script(&script).unwrap();
+    let insts = &compiled.reg_code.functions[0].bytecode.reg_code.insts;
+    assert!(
+        insts
+            .iter()
+            .any(|i| i.op == RegOp::StoreConstLocal && i.flags == 0)
+    );
+    assert!(
+        insts
+            .iter()
+            .any(|i| i.op == RegOp::BinaryLocals && (i.flags & 0x80) != 0)
+    );
+    assert!(
+        insts
+            .iter()
+            .any(|i| i.op == RegOp::BinaryLocals && (i.flags & 0x80) == 0)
+    );
+    assert!(insts.iter().any(|i| i.op == RegOp::BinaryLocalConst));
+    assert!(insts.iter().any(|i| i.op == RegOp::GetThisPropNamed));
+    assert!(insts.iter().any(|i| i.op == RegOp::GetThisMethodNamed));
+    assert!(insts.iter().any(|i| i.op == RegOp::GetMethodNamed));
+}
+
+#[test]
+fn three_address_local_ops_preserve_nan_neg_zero_bigint_valueof_tdz_and_const() {
+    assert_eq!(
+        crate::eval(
+            "function run() {\
+                let pz = 0, nz = -0;\
+                let sumNegZero = 1 / (nz + nz);\
+                let mulNegZero = 1 / (nz * 1);\
+                let nan = NaN, one = 1;\
+                let nanChecks = [nan < one, nan <= one, nan > one, nan >= one, nan === nan, nan !== nan].join(',');\
+                let biA = 10n, biB = 25n;\
+                biA = biA + biB;\
+                let mixErr = false;\
+                try { let m = biA + one; } catch (e) { mixErr = e instanceof TypeError; }\
+                let x = 10;\
+                let mutator = { valueOf() { x = 99; return 5; } };\
+                let y = x + mutator;\
+                let z = 10;\
+                let mut2 = { valueOf() { z = 77; return 4; } };\
+                z = z + mut2;\
+                let tdzSrc = false;\
+                try { let r = uninit + 1; let uninit = 2; } catch (e) { tdzSrc = e instanceof ReferenceError; }\
+                let tdzConstAssign = false;\
+                try { uninit2 = 5; let uninit2 = 2; } catch (e) { tdzConstAssign = e instanceof ReferenceError; }\
+                let rhsRan = 0, constErr = false;\
+                try { const k = 1; let side = { valueOf() { rhsRan++; return 2; } }; k = k + side; } catch (e) { constErr = e instanceof TypeError; }\
+                let constLitErr = false;\
+                try { const k2 = 1; k2 = 9; } catch (e) { constLitErr = e instanceof TypeError; }\
+                return [sumNegZero, mulNegZero, nanChecks, biA.toString(), mixErr, x, y, z, tdzSrc, tdzConstAssign, rhsRan, constErr, constLitErr].join('|');\
+            }\
+            run();"
+        ),
+        Ok(Value::String(
+            "-Infinity|-Infinity|false,false,false,false,false,true|35|true|99|15|14|true|true|1|true|true".into()
+        ))
+    );
+}
+
+#[test]
+fn inline_upvalues_and_this_named_ic_handle_tdz_sloppy_boxing_and_string_proto_mutation() {
+    assert_eq!(
+        crate::eval(
+            "function upvalueSuite() {\
+                let x = 0;\
+                const incLet = () => { x = x + 1; return x; };\
+                var v = 10;\
+                const incVar = () => { v = v + 2; v = 50; return v; };\
+                const k = 7;\
+                function addReadonly(n) { return n + k; }\
+                const readBefore = () => late;\
+                let tdzCaught = false;\
+                try { readBefore(); } catch (e) { tdzCaught = e instanceof ReferenceError; }\
+                let late = 33;\
+                return [incLet(), incLet(), incVar(), addReadonly(5), tdzCaught, readBefore()].join(':');\
+            }\
+            function sloppyThis() { return (typeof this) + ':' + (this instanceof Number) + ':' + this.valueOf(); }\
+            class Base {}\
+            class Sub extends Base {\
+                constructor() {\
+                    let preSuperTdz = false;\
+                    try { void this.prop; } catch (e) { preSuperTdz = e instanceof ReferenceError; }\
+                    super();\
+                    this.prop = 19;\
+                    this.ok = preSuperTdz && this.prop === 19;\
+                }\
+            }\
+            const origSlice = String.prototype.slice;\
+            function callSlice(s) { return s.slice(1, 3); }\
+            const before = callSlice('abcd') + ',' + callSlice('wxyz');\
+            String.prototype.slice = function() { 'use strict'; return 'patched:' + (typeof this) + ':' + this; };\
+            const patched = callSlice('hi');\
+            Object.defineProperty(String.prototype, 'slice', {\
+                configurable: true,\
+                get() { 'use strict'; return () => 'getter:' + (typeof this) + ':' + this; }\
+            });\
+            const viaGetter = callSlice('yo');\
+            delete String.prototype.slice;\
+            const afterDelete = typeof ('abc'.slice);\
+            Object.defineProperty(String.prototype, 'slice', {\
+                value: origSlice, writable: true, enumerable: false, configurable: true\
+            });\
+            const restored = callSlice('abcd');\
+            [upvalueSuite(), sloppyThis.call(7), new Sub().ok, before, patched, viaGetter, afterDelete, restored].join('|');"
+        ),
+        Ok(Value::String(
+            "1:2:50:12:true:33|object:true:7|true|bc,xy|patched:string:hi|getter:string:yo|undefined|bc".into()
+        ))
+    );
+}
+
+#[test]
+fn update_global_discarded_sets_and_binary_assign_local_preserve_all_edge_semantics() {
+    let rt = crate::Runtime::new();
+    let realm = rt.main_realm();
+    assert_eq!(
+        realm.eval(
+            "var gCount = 0;\
+             let gLex = 10;\
+             gUndecl = 100;\
+             for (var idx = 0; idx < 50; idx++) { gCount++; gLex--; ++gUndecl; }\
+             globalThis.delObj = { valueOf() { delete globalThis.delObj; return 7; } };\
+             delObj++;\
+             var strictDelThrew = false;\
+             globalThis.strictDel = { valueOf() { delete globalThis.strictDel; return 3; } };\
+             try { (function() { 'use strict'; strictDel++; })(); } catch (e) { strictDelThrew = e instanceof ReferenceError; }\
+             function propAndArraySuite() {\
+                 let obj = { a: 1, b: 2 };\
+                 obj.a = 10;\
+                 let exprRes = (obj.b = 20);\
+                 let arr = [1, 2, 3];\
+                 arr[0] = 9;\
+                 let k = 1;\
+                 arr[k] = 8;\
+                 let kept = (arr[2] = 7);\
+                 let ta = new Float64Array(3);\
+                 ta[0] = 1.5;\
+                 ta[k] = 2.5;\
+                 let taKept = (ta[2] = 3.5);\
+                 let protoHit = 0;\
+                 let p = Object.defineProperty({}, '1', { set(v) { protoHit = v; } });\
+                 let sparse = [1, , 3];\
+                 Object.setPrototypeOf(sparse, p);\
+                 sparse[1] = 42;\
+                 let frozenThrew = false;\
+                 let frz = Object.freeze({ x: 1 });\
+                 try { 'use strict'; (function() { 'use strict'; frz.x = 2; })(); } catch (e) { frozenThrew = e instanceof TypeError; }\
+                 let acc = 0;\
+                 for (let j = 0; j < 5; j++) { acc += obj.a + arr[0]; }\
+                 return [obj.a, obj.b, exprRes, arr.join(','), kept, ta[0] + ta[1] + taKept, protoHit, frozenThrew, acc].join(':');\
+             }\
+             [gCount, gLex, gUndecl, globalThis.delObj, strictDelThrew, propAndArraySuite()].join('|');"
+        ),
+        Ok(Value::String(
+            "50|-40|150|8|true|10:20:20:9,8,7:7:7.5:42:true:95".into()
+        ))
+    );
+}
