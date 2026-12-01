@@ -93,7 +93,19 @@ fn evaluates_symbol_prototype_builtins() {
     );
     assert_eq!(
         eval(
-            "let symbol = Symbol.for('id'); Object(symbol)[Symbol.toPrimitive]('string') === symbol;"
+            "let symbol = Symbol.for('id'); Object(symbol)[Symbol.toPrimitive]('string') === symbol \
+             && Symbol.toPrimitive[Symbol.toPrimitive]() === Symbol.toPrimitive \
+             && symbol[Symbol.toPrimitive]() === symbol;"
+        ),
+        Ok(Value::Boolean(true))
+    );
+    assert_eq!(
+        eval(
+            "let s = Symbol('prim'), k = Symbol('k'); \
+             s[k] = 42; \
+             let strictThrew = false; \
+             try { (function() { 'use strict'; Symbol.toPrimitive[k] = 1; })(); } catch (e) { strictThrew = e instanceof TypeError; } \
+             s[k] === undefined && Symbol.toPrimitive[k] === undefined && strictThrew && (delete s[Symbol.toPrimitive]);"
         ),
         Ok(Value::Boolean(true))
     );

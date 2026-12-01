@@ -510,10 +510,12 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
 
     fn try_direct_get_symbol(&mut self, object: &Value, symbol: &ObjectRef) -> Option<Value> {
         match object {
-            Value::Object(object) => match ordinary_chain_symbol_property(object, symbol) {
-                Err(ProxyInChain) => None,
-                Ok(property) => data_property_value(property),
-            },
+            Value::Object(object) if !symbol::is_symbol_primitive(object) => {
+                match ordinary_chain_symbol_property(object, symbol) {
+                    Err(ProxyInChain) => None,
+                    Ok(property) => data_property_value(property),
+                }
+            }
             Value::Map(map) => match ordinary_chain_symbol_property(&map.object(), symbol) {
                 Err(ProxyInChain) => None,
                 Ok(property) => data_property_value(property),
@@ -1222,6 +1224,9 @@ fn delete_property(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     match object {
+        Value::Object(object) if crate::symbol::is_symbol_primitive(&object) => {
+            Ok(Value::Boolean(true))
+        }
         Value::Object(object) => {
             if crate::typed_array::is_typed_array_object(&object)
                 && let Some(ascii) = key.as_ascii()
@@ -1281,6 +1286,9 @@ fn delete_symbol_property(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     match object {
+        Value::Object(object) if crate::symbol::is_symbol_primitive(&object) => {
+            Ok(Value::Boolean(true))
+        }
         Value::Object(object) => Ok(Value::Boolean(object.delete_own_symbol_property(symbol))),
         Value::Proxy(proxy) => Ok(Value::Boolean(crate::proxy::proxy_delete_property(
             proxy,

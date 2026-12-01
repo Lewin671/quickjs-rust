@@ -326,6 +326,9 @@ fn set_symbol_property(
     env: &mut crate::context::Context<'_>,
 ) -> Result<bool, RuntimeError> {
     match object {
+        Value::Object(object) if crate::symbol::is_symbol_primitive(&object) => {
+            set_primitive_symbol_property("Symbol", Value::Object(object), symbol, value, env)
+        }
         Value::Object(object) => {
             set_object_symbol_property(object.clone(), Value::Object(object), symbol, value, env)
         }
@@ -352,10 +355,39 @@ fn set_symbol_property(
         Value::Array(elements) => {
             set_array_symbol_property(elements.clone(), Value::Array(elements), symbol, value, env)
         }
-        _ => Err(RuntimeError {
+        Value::Number(_) => set_primitive_symbol_property("Number", object, symbol, value, env),
+        Value::Boolean(_) => set_primitive_symbol_property("Boolean", object, symbol, value, env),
+        Value::BigInt(_) => set_primitive_symbol_property("BigInt", object, symbol, value, env),
+        Value::String(_) => set_primitive_symbol_property("String", object, symbol, value, env),
+        Value::Null | Value::Undefined => Err(RuntimeError {
             thrown: None,
             message: "member assignment target is not an object".to_owned(),
         }),
+    }
+}
+
+fn set_primitive_symbol_property(
+    constructor_name: &str,
+    receiver: Value,
+    symbol: ObjectRef,
+    value: Value,
+    env: &mut crate::context::Context<'_>,
+) -> Result<bool, RuntimeError> {
+    let Some(prototype) = primitive_constructor_prototype(env, constructor_name) else {
+        return Ok(false);
+    };
+    match ordinary_chain_symbol_property(&prototype, &symbol) {
+        Err(ProxyInChain) => crate::reflect::ordinary_set(
+            Value::Object(prototype),
+            &PropertyKey::Symbol(symbol),
+            value,
+            receiver,
+            env,
+        ),
+        Ok(descriptor) => match apply_set_step(descriptor, receiver, value, env)? {
+            SetStep::Done(ok) => Ok(ok),
+            SetStep::WriteData => Ok(false),
+        },
     }
 }
 
@@ -599,6 +631,9 @@ fn symbol_property_for_set(
         unreachable!("symbol property helper should only receive symbol keys");
     };
     match object {
+        Value::Object(object) if crate::symbol::is_symbol_primitive(object) => env
+            .primitive_prototype("Symbol")
+            .and_then(|prototype| prototype.symbol_property(symbol)),
         Value::Object(object) => object.symbol_property(symbol),
         Value::Function(function) => function.symbol_property(symbol, env),
         Value::Map(map) => map.object().symbol_property(symbol),
