@@ -495,7 +495,7 @@ impl Vm<'_, '_> {
             && (self.current_bytecode().contains_direct_eval() || self.scope_cursor().is_some()))
             || self.parameter_binding_crosses_body(slot)
         {
-            let owner = self.current_bytecode().clone();
+            let owner = self.clone_current_bytecode();
             let name = Self::reference_binding_name(&owner, slot);
             if let Some(reference) = self.resolve_scope_binding(name, self.execution_is_strict())? {
                 return self.read_scope_binding(&reference);
@@ -753,7 +753,7 @@ impl Vm<'_, '_> {
             && (self.current_bytecode().contains_direct_eval() || self.scope_cursor().is_some()))
             || self.parameter_binding_crosses_body(slot)
         {
-            let owner = self.current_bytecode().clone();
+            let owner = self.clone_current_bytecode();
             let name = Self::reference_binding_name(&owner, slot);
             if let Some(reference) = self.resolve_scope_binding(name, self.execution_is_strict())? {
                 return self.assign_scope_binding(&reference, value, self.execution_is_strict());
@@ -1013,7 +1013,7 @@ impl Vm<'_, '_> {
         }
         // Deletion asks whether a declarative binding exists, without GetValue.
         // TDZ and cell authority must not turn that location into absence.
-        let owner = self.current_bytecode().clone();
+        let owner = self.clone_current_bytecode();
         let mut scope = owner
             .binding_plan
             .pc_scopes

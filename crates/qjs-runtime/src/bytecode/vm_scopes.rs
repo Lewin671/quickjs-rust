@@ -40,7 +40,7 @@ impl Vm<'_, '_> {
             return;
         }
         let authority_before = self.active.authoritative_slots;
-        let owner = self.current_bytecode().clone();
+        let owner = self.clone_current_bytecode();
         let scopes = &owner.binding_plan.scopes;
         if self.runtime.binding_debug.poisoning() {
             let mut exited = Some(previous);
@@ -325,7 +325,7 @@ impl Vm<'_, '_> {
         // no pointer into the declaring frame can escape.
         let mut scope = Some(id);
         while let Some(id) = scope {
-            let owner = self.current_bytecode().clone();
+            let owner = self.clone_current_bytecode();
             let descriptor = &owner.binding_plan.scopes[id.0];
             for binding in &descriptor.declarations {
                 let meta = &owner.binding_plan.bindings[binding.0];

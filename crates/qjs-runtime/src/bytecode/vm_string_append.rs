@@ -25,7 +25,7 @@ impl Vm<'_, '_> {
         if self.active.active_reference_count != 0 {
             return false;
         }
-        let bytecode = self.current_bytecode().clone();
+        let bytecode = self.clone_current_bytecode();
         let reg_code = &bytecode.reg_code;
         let mut store_ip = self.ip();
         while let Some(inst) = reg_code.insts.get(store_ip) {
