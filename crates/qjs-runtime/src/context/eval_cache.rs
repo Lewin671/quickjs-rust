@@ -63,6 +63,16 @@ impl DirectEvalCache {
         });
     }
 
+    pub(super) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
+        for entry in &self.entries {
+            visitor.visit_bytecode(&entry.bytecode);
+        }
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.entries.clear();
+    }
+
     #[cfg(test)]
     pub(super) fn len(&self) -> usize {
         self.entries.len()

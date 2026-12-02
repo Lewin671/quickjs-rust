@@ -43,10 +43,10 @@ pub(crate) use object::Prototype;
 pub(crate) use object::{
     ArrayIteratorKind, ArrayIteratorSlots, DataViewSlots, DisposableResource,
     DisposableResourceKind, FinalizationRegistryCell, IteratorHelperSlots, IteratorHelperState,
-    MapIteratorKind, MapIteratorSlots, ModuleNamespaceBindings, ObjectWeakRef, OwnDataPropertyRead,
-    OwnDataPropertyWrite, PromiseReaction, PromiseReactionTarget, PromiseState,
-    RegExpStringIteratorSlots, SetIteratorKind, SetIteratorSlots, StringIteratorSlots,
-    WrapForValidIteratorSlots,
+    MapIteratorKind, MapIteratorSlots, ModuleNamespaceBindings, NamespaceAliasMap, ObjectWeakRef,
+    OwnDataPropertyRead, OwnDataPropertyWrite, PromiseReaction, PromiseReactionTarget,
+    PromiseState, RegExpStringIteratorSlots, SetIteratorKind, SetIteratorSlots,
+    StringIteratorSlots, WrapForValidIteratorSlots,
 };
 pub(crate) use object::{ObjectLiteralShape, OrderedDataPropertyBuilder};
 pub(crate) use property::{AccessorState, Property, WeakAccessorState};

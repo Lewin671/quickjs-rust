@@ -227,19 +227,23 @@ fn segment_resume_clears_declines_without_losing_semantic_state() {
 
 #[test]
 fn attach_detach_across_nested_sync_js_calls_preserves_owner_and_stack_depth() {
-    let Value::Object(generator) = crate::eval(
-        "function leaf(x) { return x * 3; }\
-         function mid(y) { return leaf(y + 1) + leaf(y + 2); }\
-         function* g(seed) {\
-             let a = mid(seed);\
-             let b = yield a;\
-             let c = mid(a + b);\
-             yield c;\
-             return leaf(c);\
-         }\
-         g(4);",
-    )
-    .unwrap() else {
+    let rt = crate::Runtime::new();
+    let Value::Object(generator) = rt
+        .main_realm()
+        .eval(
+            "function leaf(x) { return x * 3; }\
+             function mid(y) { return leaf(y + 1) + leaf(y + 2); }\
+             function* g(seed) {\
+                 let a = mid(seed);\
+                 let b = yield a;\
+                 let c = mid(a + b);\
+                 yield c;\
+                 return leaf(c);\
+             }\
+             g(4);",
+        )
+        .unwrap()
+    else {
         panic!("generator");
     };
     let address = frame_address(&generator);

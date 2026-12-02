@@ -33,8 +33,6 @@ pub(crate) use symbol_split::native_regexp_prototype_split;
 use validation::validate_regexp_init;
 pub(crate) use validation::validate_regexp_init as validate_regexp_literal;
 
-const REGEXP_PROTOTYPE_BINDING: &str = "\0RegExpPrototype";
-
 pub(crate) fn install_regexp(
     env: &mut crate::context::Context<'_>,
     global_this: &Value,
@@ -64,9 +62,9 @@ pub(crate) fn install_regexp(
         crate::context::ConstructorIntrinsic::RegExp,
         regexp_prototype.clone(),
     );
-    env.insert_realm(
-        REGEXP_PROTOTYPE_BINDING.to_owned(),
-        Value::Object(regexp_prototype.clone()),
+    env.realm().initialize_intrinsic_constructor(
+        crate::context::IntrinsicConstructor::RegExp,
+        regexp_function.clone(),
     );
     regexp_prototype.define_non_enumerable(
         "toString".to_owned(),
@@ -343,10 +341,9 @@ pub(crate) fn regexp_literal_value(
     env: &crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     validate_regexp_init_cached(source, flags, env)?;
-    let prototype = match env.get(REGEXP_PROTOTYPE_BINDING) {
-        Some(Value::Object(prototype)) => Some(prototype),
-        _ => None,
-    };
+    let prototype = env
+        .realm()
+        .constructor_prototype(crate::context::ConstructorIntrinsic::RegExp);
     let object = ObjectRef::with_prototype(HashMap::new(), prototype, env.realm().atoms());
     define_regexp_data(&object, source, flags);
     Ok(Value::Object(object))
@@ -606,10 +603,9 @@ pub(crate) fn default_regexp_source_accessor_value(
         return None;
     }
     let (source, _) = object.regexp_slots()?;
-    let prototype = match env.get(REGEXP_PROTOTYPE_BINDING) {
-        Some(Value::Object(prototype)) => prototype,
-        _ => return None,
-    };
+    let prototype = env
+        .realm()
+        .constructor_prototype(crate::context::ConstructorIntrinsic::RegExp)?;
     let descriptor = prototype.own_property("source")?;
     match descriptor.getter() {
         Some(Value::Function(getter))
@@ -654,11 +650,8 @@ fn is_regexp_prototype_value(value: &Value, env: &crate::context::Context<'_>) -
     let Value::Object(object) = value else {
         return false;
     };
-    env.get("RegExp")
-        .and_then(|constructor| match constructor {
-            Value::Function(function) => function_prototype(&function),
-            _ => None,
-        })
+    env.realm()
+        .constructor_prototype(crate::context::ConstructorIntrinsic::RegExp)
         .is_some_and(|prototype| object.ptr_eq(&prototype))
 }
 
@@ -855,10 +848,14 @@ pub(super) fn regexp_species_constructor(
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let default_constructor = env.get("RegExp").ok_or_else(|| RuntimeError {
-        thrown: None,
-        message: "RegExp constructor is not available".to_owned(),
-    })?;
+    let default_constructor = env
+        .realm()
+        .intrinsic_constructor(crate::context::IntrinsicConstructor::RegExp)
+        .map(Value::Function)
+        .ok_or_else(|| RuntimeError {
+            thrown: None,
+            message: "RegExp constructor is not available".to_owned(),
+        })?;
     let constructor = property_value(value, "constructor", env)?;
     if matches!(constructor, Value::Undefined) {
         return Ok(default_constructor);

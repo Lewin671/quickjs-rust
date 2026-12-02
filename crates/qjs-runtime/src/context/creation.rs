@@ -18,6 +18,15 @@ pub(crate) struct ModuleContext {
     pub(crate) live: Option<DynamicBindings>,
 }
 
+impl ModuleContext {
+    pub(crate) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
+        visitor.visit_module_imports(&self.imports);
+        if let Some(live) = &self.live {
+            visitor.visit_dynamic_bindings(live);
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) enum ScriptOrModule {
     Script(Option<ModuleHostRef>),
@@ -78,9 +87,17 @@ impl CreationContext {
         }))
     }
     pub(crate) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
+        visitor.visit_realm(&self.realm);
+        if let Some(module) = &self.module {
+            visitor.visit_module_context(module);
+        }
+        if let Some(host) = self.referrer.host() {
+            visitor.visit_module_host(host);
+        }
         if let Some(private) = &self.private {
             visitor.visit_private_environment(private);
         }
+        visitor.visit_module_imports(&self.empty_imports);
     }
 }
 

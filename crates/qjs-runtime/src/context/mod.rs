@@ -5,9 +5,14 @@ pub(crate) use call_owner::{CallOwner, LexicalCallContext, OwnerKind, ThisBindin
 mod activation;
 mod creation;
 pub(crate) use activation::{ActivationContext, ExecutionMode};
-pub(crate) use creation::{CreationContext, ScriptOrModule};
+pub(crate) use creation::{
+    CreationContext, ModuleContext, ModuleImportMap, ModuleImports, ScriptOrModule,
+};
 mod intrinsics;
-pub(crate) use intrinsics::{ConstructorIntrinsic, ErrorKind, PrimitiveIntrinsic};
+pub(crate) use intrinsics::{
+    ConstructorIntrinsic, ErrorKind, IntrinsicConstructor, PrimitiveIntrinsic,
+    RealmPrototypeIntrinsic,
+};
 mod eval_cache;
 mod realm;
 pub(crate) use realm::{Realm, RealmState, new_realm_sharing_atoms};
@@ -41,7 +46,3 @@ pub(crate) use realm::new_realm;
 
 #[cfg(test)]
 mod tests;
-
-pub(crate) use creation::ModuleImportMap;
-#[cfg(test)]
-pub(crate) use creation::ModuleImports;

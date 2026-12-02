@@ -61,6 +61,7 @@ fn stack_effect(op: &Op) -> OpStackEffect {
         | Op::TypeofIdentWith { .. }
         | Op::DeleteIdentWith { .. }
         | Op::NewTemplateObject { .. }
+        | Op::NewRegExp { .. }
         | Op::NewConstArray(_)
         | Op::NewObjectLiteral
         | Op::NewFunction { .. }
@@ -1706,6 +1707,7 @@ pub(super) fn verify_and_lower(
                             | Op::FunctionPrologueEnd
                             | Op::BindingBoundary { .. }
                             | Op::NewTemplateObject { .. }
+                            | Op::NewRegExp { .. }
                     )
                 {
                     RegInst::new(RegOp::Unreachable)
@@ -1755,13 +1757,13 @@ pub(super) fn verify_and_lower(
 
     let written_ranges = compute_written_ranges(locals, plan, &insts, &tables, num_registers);
 
-    let global_caches: Box<[GlobalBindingCache]> = tables
+    let global_caches: Rc<[GlobalBindingCache]> = tables
         .strings
         .iter()
         .map(|name| GlobalBindingCache::new(name, locals, global_scope))
         .collect::<Vec<_>>()
-        .into_boxed_slice();
-    let local_global_caches: Box<[Option<GlobalBindingCache>]> = if global_scope {
+        .into();
+    let local_global_caches: Rc<[Option<GlobalBindingCache>]> = if global_scope {
         locals
             .iter()
             .map(|local| {
@@ -1772,9 +1774,9 @@ pub(super) fn verify_and_lower(
                     .then(|| GlobalBindingCache::new(&local.name, locals, true))
             })
             .collect::<Vec<_>>()
-            .into_boxed_slice()
+            .into()
     } else {
-        Box::default()
+        Rc::from([])
     };
     let strings = tables.strings.into_boxed_slice();
     debug_assert_eq!(strings.len(), global_caches.len());
@@ -1790,13 +1792,14 @@ pub(super) fn verify_and_lower(
         append_strings: tables.append_strings.into_boxed_slice(),
         append_globals: tables.append_globals.into_boxed_slice(),
         with_sites: tables.with_sites.into_boxed_slice(),
-        named_get_sites: tables.named_get_sites.into_boxed_slice(),
-        named_set_sites: tables.named_set_sites.into_boxed_slice(),
+        named_get_sites: Rc::from(tables.named_get_sites),
+        named_set_sites: Rc::from(tables.named_set_sites),
         arrays: tables.arrays.into_boxed_slice(),
         const_arrays: tables.const_arrays.into_boxed_slice(),
         templates: tables.templates.into_boxed_slice(),
-        object_shapes: tables.object_shapes.into_boxed_slice(),
-        enum_caches: tables.enum_caches.into_boxed_slice(),
+        regexps: tables.regexps.into_boxed_slice(),
+        object_shapes: Rc::from(tables.object_shapes),
+        enum_caches: Rc::from(tables.enum_caches),
         object_rests: tables.object_rests.into_boxed_slice(),
         functions: tables.functions.into_boxed_slice(),
         classes: tables.classes.into_boxed_slice(),

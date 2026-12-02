@@ -146,8 +146,47 @@ impl Function {
         }
     }
 }
+
+impl FunctionData {
+    #[cold]
+    #[inline(never)]
+    fn drop_orphaned(&mut self) {
+        let mut pending = Vec::new();
+        let domain = self
+            .creation
+            .as_ref()
+            .map(|c| c.realm.atoms().clone())
+            .or_else(|| self.named.get_mut().try_domain().cloned());
+        self.native_captures = None;
+        self.creation = None;
+        self.bytecode = None;
+        self.upvalues.clear();
+        self.bound = None;
+        if let Some(mut state) = self.auxiliary.cold.get_mut().take() {
+            if let Some(mut home) = state.home_object.take() {
+                crate::value::teardown::defer_if_last(&mut home, &mut pending);
+            }
+            if let Some(mut super_ctor) = state.super_constructor.take() {
+                crate::value::teardown::defer_if_last(&mut super_ctor, &mut pending);
+            }
+        }
+        self.named.get_mut().defer_children(&mut pending);
+        *self.named.get_mut() = crate::value::layout::NamedStorage::Sentinel;
+        if !pending.is_empty() {
+            crate::value::teardown::release(pending);
+        }
+        if let Some(domain) = domain {
+            crate::gc::sweep_orphaned_domain(&domain);
+        }
+    }
+}
+
 impl Drop for FunctionData {
     fn drop(&mut self) {
+        if self.auxiliary.orphan_sweep.get() {
+            self.drop_orphaned();
+            return;
+        }
         let mut pending = Vec::new();
         self.named.get_mut().defer_children(&mut pending);
         if !pending.is_empty() {
@@ -259,6 +298,7 @@ pub struct FunctionAuxiliaryState {
     sealed: Cell<bool>,
     frozen: Cell<bool>,
     lazy_default_prototype: Cell<bool>,
+    orphan_sweep: Cell<bool>,
     /// Metadata absent from ordinary closures. A single lazy allocation keeps
     /// the hot function object compact while preserving shared object identity
     /// when methods, classes, symbols, or prototype mutation need this state.
@@ -298,6 +338,7 @@ impl FunctionAuxiliaryState {
             sealed: Cell::new(false),
             frozen: Cell::new(false),
             lazy_default_prototype: Cell::new(lazy_default_prototype),
+            orphan_sweep: Cell::new(false),
             cold: RefCell::new(cold),
         }
     }
@@ -1150,12 +1191,42 @@ impl Function {
         Rc::strong_count(&self.0)
     }
 
+    pub(crate) fn arm_orphan_sweep(&self) {
+        self.auxiliary.orphan_sweep.set(true);
+    }
+
+    #[inline]
+    pub(crate) fn is_in_domain(&self, domain: &crate::property::atom::AtomDomain) -> bool {
+        if let Some(creation) = &self.creation {
+            return creation.realm.atoms().ptr_eq(domain);
+        }
+        self.named
+            .try_borrow()
+            .ok()
+            .and_then(|named| named.try_domain().map(|d| d.ptr_eq(domain)))
+            .unwrap_or(true)
+    }
+
+    #[cold]
+    pub(crate) fn atom_domain(&self) -> Option<crate::property::atom::AtomDomain> {
+        if let Some(creation) = &self.creation {
+            return Some(creation.realm.atoms().clone());
+        }
+        self.named
+            .try_borrow()
+            .ok()
+            .and_then(|named| named.try_domain().cloned())
+    }
+
     pub(crate) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
         if let Some(captures) = &self.native_captures {
             visitor.visit_native_captures(captures);
         }
         if let Some(creation) = &self.creation {
             visitor.visit_creation_context(creation);
+        }
+        if let Some(bytecode) = &self.bytecode {
+            visitor.visit_bytecode(bytecode);
         }
         for cell in &self.upvalues {
             visitor.visit_binding_cell(cell);
@@ -1192,6 +1263,7 @@ impl Function {
     }
 
     pub(crate) fn clear_cycle_edges(&self, pending: &mut Vec<Value>) {
+        self.auxiliary.orphan_sweep.set(false);
         if let Ok(mut cold) = self.auxiliary.cold.try_borrow_mut()
             && let Some(mut state) = cold.take()
         {

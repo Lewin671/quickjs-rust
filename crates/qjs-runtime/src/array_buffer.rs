@@ -170,6 +170,10 @@ pub(crate) fn install_array_buffer(
     );
     symbol::define_species_accessor(env, &array_buffer_function);
 
+    env.realm().initialize_intrinsic_constructor(
+        crate::context::IntrinsicConstructor::ArrayBuffer,
+        array_buffer_function.clone(),
+    );
     let array_buffer_value = Value::Function(array_buffer_function);
     env.insert_realm("ArrayBuffer".to_owned(), array_buffer_value.clone());
     if let Value::Object(global_object) = global_this {
@@ -337,11 +341,12 @@ pub(crate) fn native_array_buffer_prototype_slice(
         env,
     )?;
     let new_length = end.saturating_sub(start);
-    let constructor = species_constructor(
-        this_value.clone(),
-        env.get("ArrayBuffer").unwrap_or(Value::Undefined),
-        env,
-    )?;
+    let default_constructor = env
+        .realm()
+        .intrinsic_constructor(crate::context::IntrinsicConstructor::ArrayBuffer)
+        .map(Value::Function)
+        .unwrap_or(Value::Undefined);
+    let constructor = species_constructor(this_value.clone(), default_constructor, env)?;
     let result_value = construct_function(
         constructor.clone(),
         constructor,
@@ -421,8 +426,10 @@ pub(crate) fn native_array_buffer_prototype_slice_to_immutable(
         .map(<[u8]>::to_vec)
         .unwrap_or_default();
 
-    let constructor = env.get("ArrayBuffer").unwrap_or(Value::Undefined);
-    let prototype = crate::constructor_prototype(&constructor, env);
+    let prototype = env
+        .realm()
+        .constructor_prototype(crate::context::ConstructorIntrinsic::ArrayBuffer)
+        .map(crate::Prototype::Object);
     let result = ObjectRef::with_prototype_slot(HashMap::new(), prototype, env.realm().atoms());
     define_array_buffer_data(&result, slice);
     define_array_buffer_immutable(&result);
@@ -489,8 +496,10 @@ fn array_buffer_copy_and_detach(
     let mut bytes = vec![0; new_length];
     bytes[..copy_length].copy_from_slice(&source[..copy_length]);
 
-    let constructor = env.get("ArrayBuffer").unwrap_or(Value::Undefined);
-    let prototype = crate::constructor_prototype(&constructor, env);
+    let prototype = env
+        .realm()
+        .constructor_prototype(crate::context::ConstructorIntrinsic::ArrayBuffer)
+        .map(crate::Prototype::Object);
     let result = ObjectRef::with_prototype_slot(HashMap::new(), prototype, env.realm().atoms());
     define_array_buffer_data(&result, bytes);
     match kind {
@@ -725,8 +734,10 @@ pub(crate) fn try_borrow_fixed_array_buffer_bytes_mut(
 /// Builds a fresh, zero-initialized `ArrayBuffer` inheriting from
 /// `%ArrayBuffer.prototype%`. Used when a TypedArray allocates its own buffer.
 pub(crate) fn new_array_buffer(env: &crate::context::Context<'_>, length: usize) -> ObjectRef {
-    let constructor = env.get("ArrayBuffer").unwrap_or(Value::Undefined);
-    let prototype = crate::constructor_prototype(&constructor, env);
+    let prototype = env
+        .realm()
+        .constructor_prototype(crate::context::ConstructorIntrinsic::ArrayBuffer)
+        .map(crate::Prototype::Object);
     let object = ObjectRef::with_prototype_slot(HashMap::new(), prototype, env.realm().atoms());
     define_array_buffer_data(&object, vec![0; length]);
     object

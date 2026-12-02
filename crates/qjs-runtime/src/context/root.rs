@@ -5,8 +5,10 @@ use crate::{GLOBAL_THIS_BINDING, ObjectRef, Value};
 use std::collections::HashMap;
 
 pub(crate) struct HostRoot {
-    pub(crate) runtime: RuntimeServices,
+    // Drop `activation` before `runtime` so the root `CreationContext`/`Realm`
+    // handle is released before `RuntimeServices::drop` triggers orphan GC.
     pub(crate) activation: ActivationContext,
+    pub(crate) runtime: RuntimeServices,
 }
 impl HostRoot {
     pub(crate) fn new(realm: Realm) -> Self {
@@ -14,8 +16,8 @@ impl HostRoot {
         let activation =
             ActivationContext::new(CreationContext::root(realm), ExecutionMode::Script);
         Self {
-            runtime,
             activation,
+            runtime,
         }
     }
     pub(crate) fn script() -> Self {

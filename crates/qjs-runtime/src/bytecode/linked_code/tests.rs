@@ -729,13 +729,11 @@ fn clear_all_domain_state_releases_old_domain_global_cells_and_append_recipes() 
         o.x + g;
         "#,
     );
-    {
-        let (mut svc, act) = crate::context::HostRoot::script().into_parts();
-        assert_eq!(
-            Vm::new(&bc, &mut svc, act).unwrap().run().unwrap(),
-            Value::Number(3.0)
-        );
-    }
+    let (mut svc, act) = crate::context::HostRoot::script().into_parts();
+    assert_eq!(
+        Vm::new(&bc, &mut svc, act).unwrap().run().unwrap(),
+        Value::Number(3.0)
+    );
     // Verify clear_all_domain_state keeps only templates of live realms (they
     // are keyed by realm, not domain) and empties global and named add caches.
     assert!(!bc.template_objects.borrow().is_empty());
@@ -746,17 +744,22 @@ fn clear_all_domain_state_releases_old_domain_global_cells_and_append_recipes() 
             .iter()
             .all(|entry| entry.realm.strong_count() > 0)
     );
-    for site in &bc.reg_code.named_set_sites {
+    for site in bc.reg_code.named_set_sites.iter() {
         if let Some(cache) = &site.cache {
             assert!(!cache.has_add_for_test());
         }
     }
-    for cache in &bc.reg_code.global_caches {
+    for cache in bc.reg_code.global_caches.iter() {
         assert!(cache.is_empty_for_test());
     }
     for cache in bc.reg_code.local_global_caches.iter().flatten() {
         assert!(cache.is_empty_for_test());
     }
+    drop(svc);
+    assert!(
+        bc.template_objects.borrow().is_empty(),
+        "orphan teardown clears dead-domain template cache entries on bound Bytecode"
+    );
 }
 
 #[test]

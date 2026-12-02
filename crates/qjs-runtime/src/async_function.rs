@@ -22,10 +22,6 @@ use crate::{
     function_constructor_as_prototype_slot, function_intrinsic_prototype_slot, promise, symbol,
 };
 
-/// Intrinsic binding for `%AsyncFunction.prototype%`, the object that sits
-/// between an async function and `%Function.prototype%` in its prototype chain.
-pub(crate) const ASYNC_FUNCTION_PROTOTYPE_BINDING: &str = "\0AsyncFunctionPrototype";
-
 /// Installs `%AsyncFunction.prototype%`: an ordinary object whose `[[Prototype]]`
 /// is `%Function.prototype%`, carrying the "AsyncFunction" `Symbol.toStringTag`.
 /// The callable `%AsyncFunction%` constructor is reachable through async
@@ -65,20 +61,14 @@ pub(crate) fn install_async_function(
     );
     env.realm().initialize_constructor_prototype(
         crate::context::ConstructorIntrinsic::AsyncFunction,
-        async_function_prototype.clone(),
-    );
-    env.insert_realm(
-        ASYNC_FUNCTION_PROTOTYPE_BINDING.to_owned(),
-        Value::Object(async_function_prototype),
+        async_function_prototype,
     );
 }
 
-/// Returns `%AsyncFunction.prototype%` from the current environment.
+/// Returns `%AsyncFunction.prototype%` from the current realm.
 pub(crate) fn async_function_prototype(env: &crate::context::Context<'_>) -> Option<ObjectRef> {
-    match env.get(ASYNC_FUNCTION_PROTOTYPE_BINDING) {
-        Some(Value::Object(object)) => Some(object.clone()),
-        _ => None,
-    }
+    env.realm()
+        .constructor_prototype(crate::context::ConstructorIntrinsic::AsyncFunction)
 }
 
 /// Calls an async function: captures the call frame, creates the returned

@@ -249,10 +249,8 @@ fn to_bigint_constructor_value(
 }
 
 fn bigint_prototype(env: &crate::context::Context<'_>) -> Option<ObjectRef> {
-    let Some(Value::Function(bigint_function)) = env.get("BigInt") else {
-        return None;
-    };
-    crate::function_prototype(&bigint_function)
+    env.realm()
+        .primitive_prototype(crate::context::PrimitiveIntrinsic::BigInt)
 }
 
 fn parse_bigint_text(raw: &str, allow_separators: bool) -> Option<BigInt> {

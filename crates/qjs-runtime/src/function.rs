@@ -14,17 +14,6 @@ mod prototype;
 mod strict;
 mod value;
 
-/// Realm key under which the single shared %ThrowTypeError% intrinsic is
-/// stashed. The `%`-delimited name cannot be spelled by a source identifier, so
-/// it is invisible to user code while letting the arguments-object builder reuse
-/// the exact function object installed on `Function.prototype`.
-pub(crate) const THROW_TYPE_ERROR_INTRINSIC: &str = "%ThrowTypeError%";
-
-/// Realm key for the shared `%Array.prototype.values%` intrinsic, reused so an
-/// arguments object's `[Symbol.iterator]` is the *same* function object as
-/// `Array.prototype.values` / `Array.prototype[Symbol.iterator]`.
-pub(crate) const ARRAY_PROTO_VALUES_INTRINSIC: &str = "%ArrayProto_values%";
-
 pub(crate) use arguments::{native_mapped_argument_get, native_mapped_argument_set};
 pub(crate) use call::{
     call_direct_leaf_function, call_field_initializer, call_function, call_function_slice,

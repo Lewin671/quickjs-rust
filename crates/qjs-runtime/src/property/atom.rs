@@ -612,6 +612,15 @@ impl AtomDomain {
         &self.0.runtime_group
     }
 
+    pub(crate) fn runtime_group_if_live(&self) -> Option<crate::context::RuntimeGroup> {
+        self.0
+            .runtime_group
+            .try_borrow()
+            .ok()?
+            .upgrade()
+            .map(crate::context::RuntimeGroup::from_state)
+    }
+
     pub(crate) fn shared_well_known_symbols(&self, expected_len: usize) -> Option<Vec<ObjectRef>> {
         let guard = self.0.well_known_symbols.borrow();
         if guard.len() != expected_len {

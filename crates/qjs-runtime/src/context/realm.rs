@@ -9,7 +9,7 @@ use crate::{
 };
 use qjs_parser::EvalParseContext;
 use std::{
-    cell::{OnceCell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     collections::HashMap,
     fmt,
     rc::Rc,
@@ -24,6 +24,16 @@ use std::{
 /// to read or write (through its cell); a name that does get a cell no longer
 /// needs a *second* hash lookup into a separate registry to keep that cell in
 /// sync, which the old two-map design required on every store.
+#[derive(Default)]
+struct RealmFunctionIntrinsics {
+    function_prototype: Option<crate::Prototype>,
+    function_constructor: Option<Function>,
+    throw_type_error: Option<Function>,
+    array_proto_values: Option<Function>,
+    errors: [Option<super::intrinsics::ErrorIntrinsic>; 9],
+    intrinsic_constructors: [Option<Function>; super::IntrinsicConstructor::COUNT],
+}
+
 pub(crate) struct RealmState {
     bindings: DynamicBindings,
     group: super::RuntimeGroup,
@@ -37,8 +47,11 @@ pub(crate) struct RealmState {
     /// realm's well-known symbols; their actual values/accessors stay per object.
     arguments_layouts: RefCell<Vec<Rc<crate::value::layout::Layout>>>,
     array_named_seed: OnceCell<Rc<crate::value::layout::NamedStorage>>,
-    function_prototype: OnceCell<crate::Prototype>,
-    function_constructor: OnceCell<Function>,
+    /// Cold intrinsic `Function`/`Prototype` handles that point back to this
+    /// realm via `CreationContext`. Held behind one `RefCell` so GC sweep can
+    /// break direct `RealmState -> Function -> CreationContext -> RealmState`
+    /// cycles while keeping hot `ObjectRef` prototype `OnceCell`s borrow-free.
+    function_intrinsics: RefCell<RealmFunctionIntrinsics>,
     /// Stable `%String.prototype%` identity used by primitive String reads.
     /// The mutable global `String` binding is not the intrinsic authority.
     string_prototype: OnceCell<ObjectRef>,
@@ -46,16 +59,16 @@ pub(crate) struct RealmState {
     /// Stable `%Number.prototype%` identity used by primitive Number reads.
     number_prototype: OnceCell<ObjectRef>,
     other_primitive_prototypes: [OnceCell<ObjectRef>; 3],
-    errors: [OnceCell<super::intrinsics::ErrorIntrinsic>; 9],
     constructors: [OnceCell<ObjectRef>; super::ConstructorIntrinsic::COUNT],
-    throw_type_error: OnceCell<Function>,
-    array_proto_values: OnceCell<Function>,
+    realm_prototypes: [OnceCell<ObjectRef>; super::RealmPrototypeIntrinsic::COUNT],
+    symbol_registry: OnceCell<ObjectRef>,
     /// The realm's well-known symbols, in `symbol::WELL_KNOWN_SYMBOL_NAMES`
     /// order.
     well_known_symbols: OnceCell<Vec<ObjectRef>>,
     /// Property keys every boxed String installs, shared instead of allocated.
     string_object_keys: crate::string::StringObjectKeys,
-    global_this: Option<Value>,
+    global_this: Option<ObjectRef>,
+    global_object_addr: Cell<usize>,
     /// Parsed/compiled blueprints for small, declaration-free direct eval
     /// sources. Entries share only immutable bytecode; each invocation still
     /// receives an independent VM frame and runtime values.
@@ -127,7 +140,11 @@ impl RealmState {
     }
 
     fn new(bindings: HashMap<String, Value>, atoms: AtomDomain) -> Self {
-        let global_this = bindings.get(crate::GLOBAL_THIS_BINDING).cloned();
+        let global_this = match bindings.get(crate::GLOBAL_THIS_BINDING) {
+            Some(Value::Object(global)) => Some(global.clone()),
+            _ => None,
+        };
+        let global_object_addr = global_this.as_ref().map_or(0, ObjectRef::address);
         Self {
             bindings: DynamicBindings::from_values(bindings),
             group: super::RuntimeGroup::for_atoms(&atoms),
@@ -136,19 +153,18 @@ impl RealmState {
             array_prototype: OnceCell::new(),
             arguments_layouts: RefCell::default(),
             array_named_seed: OnceCell::new(),
-            function_prototype: OnceCell::new(),
-            function_constructor: OnceCell::new(),
+            function_intrinsics: RefCell::default(),
             string_prototype: OnceCell::new(),
             string_wrapper_layout: OnceCell::new(),
             number_prototype: OnceCell::new(),
             other_primitive_prototypes: std::array::from_fn(|_| OnceCell::new()),
-            errors: std::array::from_fn(|_| OnceCell::new()),
             constructors: std::array::from_fn(|_| OnceCell::new()),
-            throw_type_error: OnceCell::new(),
-            array_proto_values: OnceCell::new(),
+            realm_prototypes: std::array::from_fn(|_| OnceCell::new()),
+            symbol_registry: OnceCell::new(),
             well_known_symbols: OnceCell::new(),
             string_object_keys: crate::string::StringObjectKeys::default(),
             global_this,
+            global_object_addr: Cell::new(global_object_addr),
             direct_eval_cache: RefCell::new(DirectEvalCache::default()),
             regexp_programs: RefCell::default(),
             property_owner: crate::value::layout::PropertyOwner::new(atoms.clone()),
@@ -173,26 +189,78 @@ impl RealmState {
         self.constructors[kind.index()].get().cloned()
     }
 
-    pub(crate) fn initialize_throw_type_error(&self, function: Function) {
+    pub(crate) fn initialize_realm_prototype(
+        &self,
+        kind: super::RealmPrototypeIntrinsic,
+        prototype: ObjectRef,
+    ) {
         assert!(
-            self.throw_type_error.set(function).is_ok(),
+            self.realm_prototypes[kind.index()].set(prototype).is_ok(),
+            "realm prototype intrinsic {kind:?} initialized twice"
+        );
+    }
+
+    pub(crate) fn realm_prototype(
+        &self,
+        kind: super::RealmPrototypeIntrinsic,
+    ) -> Option<ObjectRef> {
+        self.realm_prototypes[kind.index()].get().cloned()
+    }
+
+    pub(crate) fn initialize_intrinsic_constructor(
+        &self,
+        kind: super::IntrinsicConstructor,
+        constructor: Function,
+    ) {
+        let mut intrinsics = self.function_intrinsics.borrow_mut();
+        assert!(
+            intrinsics.intrinsic_constructors[kind.index()]
+                .replace(constructor)
+                .is_none(),
+            "intrinsic constructor {kind:?} initialized twice"
+        );
+    }
+
+    pub(crate) fn intrinsic_constructor(
+        &self,
+        kind: super::IntrinsicConstructor,
+    ) -> Option<Function> {
+        self.function_intrinsics.borrow().intrinsic_constructors[kind.index()].clone()
+    }
+
+    pub(crate) fn symbol_registry(&self) -> Option<ObjectRef> {
+        self.symbol_registry.get().cloned()
+    }
+
+    pub(crate) fn get_or_init_symbol_registry(
+        &self,
+        init: impl FnOnce() -> ObjectRef,
+    ) -> ObjectRef {
+        self.symbol_registry.get_or_init(init).clone()
+    }
+
+    pub(crate) fn initialize_throw_type_error(&self, function: Function) {
+        let mut intrinsics = self.function_intrinsics.borrow_mut();
+        assert!(
+            intrinsics.throw_type_error.replace(function).is_none(),
             "realm %ThrowTypeError% initialized twice"
         );
     }
 
     pub(crate) fn throw_type_error(&self) -> Option<Function> {
-        self.throw_type_error.get().cloned()
+        self.function_intrinsics.borrow().throw_type_error.clone()
     }
 
     pub(crate) fn initialize_array_proto_values(&self, function: Function) {
+        let mut intrinsics = self.function_intrinsics.borrow_mut();
         assert!(
-            self.array_proto_values.set(function).is_ok(),
+            intrinsics.array_proto_values.replace(function).is_none(),
             "realm %Array.prototype.values% initialized twice"
         );
     }
 
     pub(crate) fn array_proto_values(&self) -> Option<Function> {
-        self.array_proto_values.get().cloned()
+        self.function_intrinsics.borrow().array_proto_values.clone()
     }
 
     /// Resolves this realm's stable intrinsic default prototype for a
@@ -234,24 +302,25 @@ impl RealmState {
         constructor: Function,
         prototype: ObjectRef,
     ) {
+        let mut intrinsics = self.function_intrinsics.borrow_mut();
         assert!(
-            self.errors[kind.index()]
-                .set(super::intrinsics::ErrorIntrinsic {
+            intrinsics.errors[kind.index()]
+                .replace(super::intrinsics::ErrorIntrinsic {
                     constructor,
-                    prototype
+                    prototype,
                 })
-                .is_ok(),
+                .is_none(),
             "error intrinsic initialized twice"
         );
     }
     pub(crate) fn error_prototype(&self, kind: super::ErrorKind) -> Option<ObjectRef> {
-        self.errors[kind.index()]
-            .get()
+        self.function_intrinsics.borrow().errors[kind.index()]
+            .as_ref()
             .map(|intrinsic| intrinsic.prototype.clone())
     }
     pub(crate) fn error_constructor(&self, kind: super::ErrorKind) -> Option<Function> {
-        self.errors[kind.index()]
-            .get()
+        self.function_intrinsics.borrow().errors[kind.index()]
+            .as_ref()
             .map(|intrinsic| intrinsic.constructor.clone())
     }
 
@@ -284,22 +353,30 @@ impl RealmState {
     }
 
     pub(crate) fn initialize_function_prototype(&self, prototype: crate::Prototype) {
+        let mut intrinsics = self.function_intrinsics.borrow_mut();
         assert!(
-            self.function_prototype.set(prototype).is_ok(),
+            intrinsics.function_prototype.replace(prototype).is_none(),
             "Function.prototype initialized twice"
         );
     }
     pub(crate) fn function_prototype(&self) -> Option<crate::Prototype> {
-        self.function_prototype.get().cloned()
+        self.function_intrinsics.borrow().function_prototype.clone()
     }
     pub(crate) fn initialize_function_constructor(&self, constructor: Function) {
+        let mut intrinsics = self.function_intrinsics.borrow_mut();
         assert!(
-            self.function_constructor.set(constructor).is_ok(),
+            intrinsics
+                .function_constructor
+                .replace(constructor)
+                .is_none(),
             "Function constructor initialized twice"
         );
     }
     pub(crate) fn function_constructor(&self) -> Option<Function> {
-        self.function_constructor.get().cloned()
+        self.function_intrinsics
+            .borrow()
+            .function_constructor
+            .clone()
     }
     pub(crate) fn initialize_number_prototype(&self, prototype: ObjectRef) {
         assert!(
@@ -392,20 +469,22 @@ impl RealmState {
     }
 
     pub(crate) fn global_this(&self) -> Option<Value> {
-        self.global_this.clone()
+        self.global_this
+            .as_ref()
+            .map(|global| Value::Object(global.clone()))
     }
 
-    /// The realm's global object, borrowed rather than cloned.
+    /// Borrows the realm's global object directly (zero `RefCell` overhead).
+    #[inline(always)]
     pub(crate) fn global_object(&self) -> Option<&ObjectRef> {
-        match &self.global_this {
-            Some(Value::Object(global)) => Some(global),
-            _ => None,
-        }
+        self.global_this.as_ref()
     }
 
-    /// Whether `object` is this realm's global object, without cloning it.
+    /// Whether `object` is this realm's global object, without borrowing or cloning it.
+    #[inline(always)]
     pub(crate) fn is_global_object(&self, object: &ObjectRef) -> bool {
-        matches!(&self.global_this, Some(Value::Object(global)) if global.ptr_eq(object))
+        let addr = self.global_object_addr.get();
+        addr != 0 && addr == object.address()
     }
 
     pub(crate) fn cached_direct_eval_bytecode(
@@ -438,6 +517,111 @@ impl RealmState {
                 && candidate.ptr_eq(cell)
         })
     }
+
+    pub(crate) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
+        visitor.visit_dynamic_bindings(&self.bindings);
+        if let Some(proto) = self.object_prototype.get() {
+            visitor.visit_object(proto);
+        }
+        if let Some(proto) = self.array_prototype.get() {
+            visitor.visit_object(proto);
+        }
+        if let Some(seed) = self.array_named_seed.get() {
+            visitor.visit_named_storage(seed);
+        }
+        if let Some(proto) = self.string_prototype.get() {
+            visitor.visit_object(proto);
+        }
+        if let Some(layout) = self.string_wrapper_layout.get() {
+            layout.visit_gc_edges(visitor);
+        }
+        if let Some(proto) = self.number_prototype.get() {
+            visitor.visit_object(proto);
+        }
+        for cell in &self.other_primitive_prototypes {
+            if let Some(proto) = cell.get() {
+                visitor.visit_object(proto);
+            }
+        }
+        for cell in &self.constructors {
+            if let Some(proto) = cell.get() {
+                visitor.visit_object(proto);
+            }
+        }
+        for cell in &self.realm_prototypes {
+            if let Some(proto) = cell.get() {
+                visitor.visit_object(proto);
+            }
+        }
+        if let Some(registry) = self.symbol_registry.get() {
+            visitor.visit_object(registry);
+        }
+        if let Some(symbols) = self.well_known_symbols.get() {
+            for symbol in symbols {
+                visitor.visit_object(symbol);
+            }
+        }
+        if let Some(global) = &self.global_this {
+            visitor.visit_object(global);
+        }
+        if let Ok(intrinsics) = self.function_intrinsics.try_borrow() {
+            if let Some(proto) = &intrinsics.function_prototype {
+                visitor.visit_prototype(proto);
+            }
+            if let Some(ctor) = &intrinsics.function_constructor {
+                visitor.visit_function(ctor);
+            }
+            if let Some(throw_te) = &intrinsics.throw_type_error {
+                visitor.visit_function(throw_te);
+            }
+            if let Some(values) = &intrinsics.array_proto_values {
+                visitor.visit_function(values);
+            }
+            for error in intrinsics.errors.iter().flatten() {
+                visitor.visit_function(&error.constructor);
+                visitor.visit_object(&error.prototype);
+            }
+            for ctor in intrinsics.intrinsic_constructors.iter().flatten() {
+                visitor.visit_function(ctor);
+            }
+        }
+        if let Ok(eval_cache) = self.direct_eval_cache.try_borrow() {
+            eval_cache.visit_gc_edges(visitor);
+        }
+    }
+
+    /// Empties this realm's global environment (global object own properties
+    /// and global declarative/lexical bindings) and realm-owned runtime caches
+    /// during orphan teardown (`live_services == 0`). Preserves intrinsic
+    /// prototypes and `function_intrinsics` so host-held values and functions
+    /// keep their prototype chains and can still run against the torn-down
+    /// realm.
+    pub(crate) fn teardown_global_environment(&self, pending: &mut Vec<Value>) {
+        self.bindings.clear_and_invalidate(pending);
+        self.global_object_addr.set(0);
+        if let Some(global) = &self.global_this {
+            global.clear_own_properties_preserving_prototype(pending);
+        }
+        if let Ok(mut layouts) = self.arguments_layouts.try_borrow_mut() {
+            layouts.clear();
+        }
+        if let Ok(mut eval_cache) = self.direct_eval_cache.try_borrow_mut() {
+            eval_cache.clear();
+        }
+        if let Ok(mut regexps) = self.regexp_programs.try_borrow_mut() {
+            *regexps = crate::regexp::ProgramCache::default();
+        }
+        if let Ok(mut root) = self.root_creation.try_borrow_mut() {
+            *root = std::rc::Weak::new();
+        }
+    }
+
+    pub(crate) fn clear_cycle_edges(&self, pending: &mut Vec<Value>) {
+        self.teardown_global_environment(pending);
+        if let Ok(mut intrinsics) = self.function_intrinsics.try_borrow_mut() {
+            *intrinsics = RealmFunctionIntrinsics::default();
+        }
+    }
 }
 
 impl fmt::Debug for RealmState {
@@ -464,5 +648,6 @@ pub(crate) fn new_realm_sharing_atoms(
 ) -> Realm {
     let realm = Rc::new(RealmState::new(bindings, atoms));
     realm.group.register(&realm);
+    realm.atoms().gc().register_realm(&realm);
     realm
 }

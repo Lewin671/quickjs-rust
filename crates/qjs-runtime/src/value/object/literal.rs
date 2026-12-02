@@ -66,7 +66,7 @@ impl ObjectLiteralShape {
             .rposition(|input_slot| *input_slot == slot)
     }
     pub(super) fn linked_layout(
-        &self,
+        self: &Rc<Self>,
         domain: &AtomDomain,
         prototype: Option<&Prototype>,
     ) -> Rc<Layout> {
@@ -94,6 +94,13 @@ impl ObjectLiteralShape {
             domain: domain.downgrade(),
             layout: layout.clone(),
         });
+        drop(links);
+        domain.gc().register_object_shape(self);
         layout
+    }
+    pub(crate) fn clear_for_domain(&self, domain: &AtomDomain) {
+        if let Ok(mut links) = self.links.try_borrow_mut() {
+            links.retain(|link| !link.domain.is(domain));
+        }
     }
 }

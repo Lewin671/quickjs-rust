@@ -129,10 +129,6 @@ impl Context<'_> {
         Some(self.creation_context_ref().realm.binding_cells())
     }
 
-    pub(crate) fn get_realm(&self, name: &str) -> Option<Value> {
-        self.creation_context_ref().realm.get_value(name)
-    }
-
     pub(crate) fn cached_direct_eval_bytecode(
         &self,
         source: &JsString,

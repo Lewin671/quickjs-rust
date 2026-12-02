@@ -237,6 +237,41 @@ impl Default for ColdFrame {
 }
 
 impl ColdFrame {
+    pub(in crate::bytecode) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
+        for cell in self.local_upvalues.iter().flatten() {
+            visitor.visit_binding_cell(cell);
+        }
+        for cell in &self.upvalues {
+            visitor.visit_binding_cell(cell);
+        }
+        if let Ok(scopes) = self.scope_instances.try_borrow()
+            && let Some(scopes) = scopes.as_deref()
+        {
+            scopes.visit_gc_edges(visitor);
+        }
+        if let Some(cell) = &self.derived_this_cell {
+            visitor.visit_binding_cell(cell);
+        }
+        for region in &self.class_regions {
+            region.visit_gc_edges(visitor);
+        }
+        for reference in self.resolved_bindings.iter().flatten() {
+            reference.visit_gc_edges(visitor);
+        }
+        for finally in &self.finally_stack {
+            finally.visit_gc_edges(visitor);
+        }
+        if let Some(pending) = &self.pending_abrupt {
+            pending.visit_gc_edges(visitor);
+        }
+        for value in &self.with_stack {
+            visitor.visit_value(value);
+        }
+        for scope in &self.disposable_scopes {
+            scope.visit_gc_edges(visitor);
+        }
+    }
+
     pub(in crate::bytecode) fn retained_bytes(&self) -> usize {
         size_of::<Self>()
             .saturating_add(self.local_upvalues.capacity() * size_of::<Option<BindingCell>>())

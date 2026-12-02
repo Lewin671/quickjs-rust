@@ -197,6 +197,18 @@ impl NamedStore {
         let empty = PropertyOwner::new(self.domain().clone()).empty_store();
         *self = empty;
     }
+    pub(crate) fn clear_own_properties_preserving_prototype(&mut self, pending: &mut Vec<Value>) {
+        let prototype = self.prototype.take();
+        let flavor = self.layout.flavor;
+        self.invalidate_dependencies();
+        self.defer_children(pending);
+        let owner = PropertyOwner::new(self.domain().clone());
+        let mut empty = owner.empty_store();
+        if prototype.is_some() || flavor != 0 {
+            empty.rebase(prototype, flavor);
+        }
+        *self = empty;
+    }
     #[cfg(test)]
     pub(crate) fn slot_matches(&self, slot: usize, key: &KeyLease) -> bool {
         self.layout.keys().get(slot) == Some(key)

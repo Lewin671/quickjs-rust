@@ -5,14 +5,16 @@ use crate::{RuntimeError, Value, promise};
 use std::rc::Rc;
 
 pub(super) struct JobRoot {
-    runtime: crate::context::RuntimeServices,
+    // Drop `creation` before `runtime` so `RealmState` is released before
+    // `RuntimeServices::drop` triggers orphan teardown.
     creation: Rc<crate::context::CreationContext>,
+    runtime: crate::context::RuntimeServices,
 }
 impl Clone for JobRoot {
     fn clone(&self) -> Self {
         Self {
-            runtime: self.runtime.retain_host_root(),
             creation: self.creation.clone(),
+            runtime: self.runtime.retain_host_root(),
         }
     }
 }

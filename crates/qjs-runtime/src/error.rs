@@ -278,7 +278,11 @@ fn aggregate_error_errors(
         Value::Undefined | Value::Null => Err(aggregate_error_errors_not_iterable()),
         value => {
             if aggregate_errors_is_iterable(value.clone(), env)? {
-                let array_constructor = env.get("Array").unwrap_or(Value::Undefined);
+                let array_constructor = env
+                    .realm()
+                    .intrinsic_constructor(crate::context::IntrinsicConstructor::Array)
+                    .map(Value::Function)
+                    .unwrap_or(Value::Undefined);
                 crate::array::native_array_from(array_constructor, &[value], env)
             } else {
                 Err(aggregate_error_errors_not_iterable())

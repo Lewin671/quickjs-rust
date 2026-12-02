@@ -92,10 +92,6 @@ pub(crate) fn install_function(
     env.realm()
         .initialize_throw_type_error(throw_type_error_function.clone());
     let throw_type_error = Value::Function(throw_type_error_function);
-    env.insert_realm(
-        super::THROW_TYPE_ERROR_INTRINSIC.to_owned(),
-        throw_type_error.clone(),
-    );
     let restricted_property = Property::accessor(
         Some(throw_type_error.clone()),
         Some(throw_type_error),

@@ -44,7 +44,8 @@ mod resolver;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use host::{ImportErrorKind, ModuleHost, ModuleHostRef};
+pub(crate) use host::{ImportErrorKind, ImportMetaSlot, ModuleHost, ModuleHostRef};
+pub(crate) use link::ModuleGraph;
 pub(crate) use records::DEFAULT_BINDING;
 pub use resolver::{
     MapResolver, ModuleResolveError, ModuleResolver, ResolvedModule, module_specifier_code_units,
@@ -90,13 +91,9 @@ pub fn eval_module_with_prelude(
     specifier: &str,
     resolver: Box<dyn ModuleResolver>,
 ) -> Result<Value, EvalError> {
-    eval_module_in_realm(
-        crate::bytecode::new_module_realm(),
-        prelude,
-        source,
-        specifier,
-        resolver,
-    )
+    let root = crate::bytecode::new_module_host_root();
+    let realm = root.activation.realm().clone();
+    eval_module_in_realm(realm, prelude, source, specifier, resolver)
 }
 
 pub(crate) fn eval_module_in_realm(
@@ -107,6 +104,11 @@ pub(crate) fn eval_module_in_realm(
     resolver: Box<dyn ModuleResolver>,
 ) -> Result<Value, EvalError> {
     use std::{cell::RefCell, rc::Rc};
+
+    // Keep one HostRoot alive for the entire module evaluation so nested
+    // internal HostRoots do not trigger premature teardown while graph/host
+    // locals are still on the stack, and declare it first so it drops last.
+    let mut service_root = crate::context::HostRoot::new(realm.clone());
 
     let mut graph = link::ModuleGraph::with_realm(realm);
     if let Some(prelude) = prelude {
@@ -120,23 +122,26 @@ pub(crate) fn eval_module_in_realm(
     // graph owns the resolver for the realm's lifetime.
     graph.set_resolver(resolver);
     let graph = Rc::new(RefCell::new(graph));
-    let host = ModuleHost::new(Rc::clone(&graph), specifier.to_owned()).into_ref();
-    graph.borrow_mut().set_host(Rc::clone(&host));
+    let host = ModuleHost::new(
+        Rc::clone(&graph),
+        specifier.to_owned(),
+        ImportMetaSlot::default(),
+    )
+    .into_ref();
+    graph.borrow_mut().set_host(&host);
 
     // Load, link, and evaluate the root with short-lived graph borrows. Module
     // bodies defer their promise jobs (including any dynamic `import()`), so the
     // graph is never borrowed across a job that would re-borrow it.
-    let (root, realm) = {
+    let root = {
         let mut graph_mut = graph.borrow_mut();
         let root = graph_mut.load_root(specifier, source).map_err(link_error)?;
         graph_mut.link(&root).map_err(link_error)?;
         graph_mut.evaluate(&root).map_err(EvalError::from_runtime)?;
-        let realm = graph_mut.realm();
-        (root, realm)
+        root
     };
     // Drain the deferred jobs (reactions and dynamic imports) with the graph
     // borrow released, so a dynamic-import job can re-borrow the graph.
-    let mut service_root = crate::context::HostRoot::new(realm);
     let mut drain_env = service_root.context();
     drain_env.set_module_host(host);
     crate::promise::drain_promise_jobs(&mut drain_env).map_err(EvalError::from_runtime)?;
@@ -161,8 +166,13 @@ pub(crate) fn new_script_module_host(
     let mut graph = link::ModuleGraph::with_realm(realm);
     graph.set_resolver(resolver);
     let graph = Rc::new(RefCell::new(graph));
-    let host = ModuleHost::new(Rc::clone(&graph), referrer.to_owned()).into_ref();
-    graph.borrow_mut().set_host(Rc::clone(&host));
+    let host = ModuleHost::new(
+        Rc::clone(&graph),
+        referrer.to_owned(),
+        ImportMetaSlot::default(),
+    )
+    .into_ref();
+    graph.borrow_mut().set_host(&host);
     host
 }
 

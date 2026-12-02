@@ -407,7 +407,23 @@ pub(crate) enum ResolvedReference {
     Unresolvable,
 }
 
+impl ResolvedReference {
+    pub(crate) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
+        match self {
+            Self::Global(global) => global.visit_gc_edges(visitor),
+            Self::Cell { binding } => visitor.visit_binding_cell(&binding.cell),
+            Self::Holder { holder, .. } => visitor.visit_var_holder(holder),
+            Self::Property { base, .. } => visitor.visit_value(base),
+            Self::Unresolvable => {}
+        }
+    }
+}
+
 impl ScopeCursor {
+    pub(crate) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
+        visitor.visit_scope_lease(&self.head);
+        visitor.visit_scope_lease(&self.variable);
+    }
     pub(crate) fn resolve(
         &self,
         name: &str,

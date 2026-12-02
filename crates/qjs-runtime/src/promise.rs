@@ -27,7 +27,6 @@ pub(crate) use jobs::{
 use jobs::{enqueue_promise_reaction_job, enqueue_promise_thenable_job};
 pub(crate) use race::native_promise_race;
 
-const PROMISE_PROTOTYPE: &str = "\0PromisePrototype";
 const PROMISE_FULFILLED: &str = "fulfilled";
 const PROMISE_REJECTED: &str = "rejected";
 
@@ -149,16 +148,17 @@ pub(crate) fn install_promise(
         );
     }
 
-    // Expose `%Promise.prototype%` as an internal realm binding so internal
-    // promises (e.g. the one returned by `import(...)`) keep using the intrinsic
-    // prototype even after `globalThis.Promise` is reassigned.
+    // Record `%Promise.prototype%` and `%Promise%` on the realm so internal
+    // promises (e.g. `await`, `import(...)`, `SpeciesConstructor`) keep using
+    // the realm intrinsics even after `globalThis.Promise` is reassigned or
+    // deleted.
     env.realm().initialize_constructor_prototype(
         crate::context::ConstructorIntrinsic::Promise,
         promise_prototype.clone(),
     );
-    env.insert_realm(
-        PROMISE_PROTOTYPE.to_owned(),
-        Value::Object(promise_prototype.clone()),
+    env.realm().initialize_intrinsic_constructor(
+        crate::context::IntrinsicConstructor::Promise,
+        promise_function.clone(),
     );
     let value = Value::Function(promise_function);
     env.insert_realm("Promise".to_owned(), value.clone());
@@ -378,15 +378,15 @@ fn default_promise_constructor(
     promise_function: &Function,
     env: &crate::context::Context<'_>,
 ) -> Value {
-    if let Some(captures) = promise_function.native_captures().promise_prototypes()
-        && let Some(Property {
-            value: Value::Function(constructor),
-            ..
-        }) = captures.promise.own_property("constructor")
-    {
-        return Value::Function(constructor);
-    }
-    env.get("Promise").unwrap_or(Value::Undefined)
+    promise_function
+        .creation_realm()
+        .intrinsic_constructor(crate::context::IntrinsicConstructor::Promise)
+        .or_else(|| {
+            env.realm()
+                .intrinsic_constructor(crate::context::IntrinsicConstructor::Promise)
+        })
+        .map(Value::Function)
+        .unwrap_or(Value::Undefined)
 }
 
 pub(crate) fn native_promise_catch(
@@ -541,12 +541,7 @@ pub(crate) fn new_pending_promise(env: &crate::context::Context<'_>) -> ObjectRe
 }
 
 pub(crate) fn new_pending_promise_in_realm(realm: &crate::function::Realm) -> ObjectRef {
-    let prototype = realm
-        .constructor_prototype(crate::context::ConstructorIntrinsic::Promise)
-        .or_else(|| match realm.get_value(PROMISE_PROTOTYPE) {
-            Some(Value::Object(object)) => Some(object),
-            _ => None,
-        });
+    let prototype = realm.constructor_prototype(crate::context::ConstructorIntrinsic::Promise);
     let promise = ObjectRef::with_prototype(HashMap::new(), prototype, realm.atoms());
     initialize_promise(&promise);
     promise
@@ -728,7 +723,11 @@ pub(crate) fn async_iterator_async_dispose(
         }
     };
     // 6.c-d. resultWrapper = PromiseResolve(%Promise%, result); IfAbruptReject.
-    let promise_constructor = env.get("Promise").unwrap_or(Value::Undefined);
+    let promise_constructor = env
+        .realm()
+        .intrinsic_constructor(crate::context::IntrinsicConstructor::Promise)
+        .map(Value::Function)
+        .unwrap_or(Value::Undefined);
     let result_wrapper = match promise_resolve(&promise_constructor, result, env) {
         Ok(value) => value,
         Err(error) => {
@@ -770,7 +769,11 @@ pub(crate) fn perform_await(
     let fulfill_reaction = promise_reaction(on_fulfilled, throwaway.clone(), true);
     let reject_reaction = promise_reaction(on_rejected, throwaway, false);
 
-    let promise_constructor = env.get("Promise").unwrap_or(Value::Undefined);
+    let promise_constructor = env
+        .realm()
+        .intrinsic_constructor(crate::context::IntrinsicConstructor::Promise)
+        .map(Value::Function)
+        .unwrap_or(Value::Undefined);
     let promise = match promise_resolve(&promise_constructor, value, env) {
         Ok(Value::Object(promise)) => promise,
         Ok(_) => return,

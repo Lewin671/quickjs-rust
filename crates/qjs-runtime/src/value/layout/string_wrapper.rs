@@ -24,6 +24,11 @@ impl StringWrapperLayout {
         store.verify();
         store
     }
+    pub(crate) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
+        if let Some(prototype) = &self.prototype {
+            visitor.visit_shared_prototype(prototype);
+        }
+    }
 }
 impl NamedStore {
     /// Unobserved String construction installs the final exotic flavor first.

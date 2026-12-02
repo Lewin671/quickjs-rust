@@ -481,10 +481,6 @@ fn append_map_group(realm: &crate::function::Realm, map: &MapRef, key: Value, va
 fn map_prototype(env: &crate::context::Context<'_>) -> Option<ObjectRef> {
     env.realm()
         .constructor_prototype(crate::context::ConstructorIntrinsic::Map)
-        .or_else(|| match env.get("Map") {
-            Some(Value::Function(function)) => crate::function_prototype(&function),
-            _ => None,
-        })
 }
 
 fn define_map_function(function: &Function, key: &str, length: usize, native: NativeFunction) {

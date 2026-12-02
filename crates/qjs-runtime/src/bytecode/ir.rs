@@ -161,6 +161,13 @@ pub(super) enum Op {
         cooked: Vec<Option<JsString>>,
         raw: Vec<JsString>,
     },
+    /// Allocates a RegExp literal directly through the realm's `%RegExp%`
+    /// intrinsic (`RegExpCreate`), never resolving the mutable global `RegExp`
+    /// binding.
+    NewRegExp {
+        pattern: JsString,
+        flags: JsString,
+    },
     NewObjectLiteral,
     /// Allocates a plain object whose data-property keys are fully known at
     /// compile time. Values are evaluated left-to-right and consumed from the
@@ -599,10 +606,10 @@ pub(super) struct DirectLeafTemplate {
 /// from aliasing a later realm; `Bytecode::clear_all_domain_state` clears the
 /// cache on domain switch and `clone_with_fresh_domain_state` starts empty.
 #[derive(Clone, Debug)]
-pub(super) struct CachedTemplate {
+pub(crate) struct CachedTemplate {
     pub(super) site: usize,
-    pub(super) realm: std::rc::Weak<crate::context::RealmState>,
-    pub(super) value: Value,
+    pub(crate) realm: std::rc::Weak<crate::context::RealmState>,
+    pub(crate) value: Value,
 }
 
 #[derive(Clone, Debug)]

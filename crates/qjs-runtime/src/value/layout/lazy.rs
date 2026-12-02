@@ -57,6 +57,13 @@ impl NamedStorage {
             Self::Sentinel => panic!("TDZ sentinel domain"),
         }
     }
+    pub(crate) fn try_domain(&self) -> Option<&AtomDomain> {
+        match self {
+            Self::Empty { layout, .. } => Some(&layout.domain),
+            Self::Full(s) => Some(s.domain()),
+            Self::Sentinel => None,
+        }
+    }
     pub(crate) fn version(&self) -> Option<LayoutVersion> {
         match self {
             Self::Empty { layout, .. } => Some(LayoutVersion::shared(layout)),

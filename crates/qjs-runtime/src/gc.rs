@@ -1,13 +1,16 @@
 //! Safe-Rust Bacon-Rajan trial-deletion backup cycle collector and ephemeron solver.
 //!
 //! Reference counting (`Rc`) reclaims acyclic values immediately on last-owner drop.
-//! Cycle-capable heap allocations register non-owning `Weak` handles in [`GcWeakLists`]
-//! on [`AtomDomain`]. At explicit GC calls (`Runtime::collect_garbage`, `$262.gc()`)
-//! or quiescent job boundaries once allocation debt exceeds [`AUTO_GC_DEBT_THRESHOLD`]:
+//! Cycle-capable heap allocations (including [`RealmState`]) register non-owning
+//! `Weak` handles in [`GcWeakLists`] on [`AtomDomain`]. At explicit GC calls
+//! (`Runtime::collect_garbage`, `$262.gc()`), quiescent job boundaries once
+//! allocation debt exceeds [`AUTO_GC_DEBT_THRESHOLD`], or orphan teardown when
+//! the last [`RuntimeServices`] handle drops:
 //!
-//! 1. Live registered roots are upgraded and transitively expanded across all
-//!    shared `Rc` edges into a deduplicated snapshot, recording
-//!    `trial_count = strong_count - 1`.
+//! 1. Live registered roots are upgraded and transitively expanded strictly
+//!    within `group.atoms()` across all shared `Rc` edges into a deduplicated
+//!    snapshot, recording `trial_count = strong_count - 1`. Foreign-domain
+//!    values, realms, IC clones, and template entries are never crossed.
 //! 2. Physical owning edges (including conditional `WeakMap` entry values)
 //!    decrement target `trial_count`s.
 //! 3. Nodes with `trial_count > 0` are externally rooted (Rust stack locals,
@@ -15,36 +18,138 @@
 //! 4. Strong semantic edges and linear-time `WeakMap` ephemeron waiters mark all
 //!    reachable nodes in $O(V + E)$ time.
 //! 5. Unmarked nodes are unreachable garbage cycles: dead `WeakMap` entries are
-//!    swept, outgoing edges on all unmarked nodes are severed while pinned by
+//!    swept, outgoing edges on all unmarked nodes (including unreachable
+//!    [`RealmState`]s and their intrinsic cycles) are severed while pinned by
 //!    the snapshot, and the snapshot is released iteratively.
-//! 6. Dead `WeakSet` entries and `FinalizationRegistry` cells are swept, queuing
-//!    `PromiseJob::FinalizationCleanup` jobs for live registries without running
-//!    JS synchronously inside collection.
+//! 6. On normal collection, dead `WeakSet` entries and `FinalizationRegistry`
+//!    cells are swept, queuing `PromiseJob::FinalizationCleanup` jobs for live
+//!    registries without running JS synchronously inside collection.
+//!
+//! ## Runtime / Realm Teardown Contract
+//!
+//! [`RuntimeGroup`] tracks the number of live [`RuntimeServices`] owners
+//! (`Runtime`, `Realm`, `HostRoot`, `EvalOutcome`). While `live_services > 0`
+//! (including while a host callback retains a `Realm` clone), realms keep full
+//! semantics. When the last owner drops (`live_services == 0`),
+//! [`RuntimeGroup::teardown_when_orphaned`] clears `kept_alive` and
+//! `promise_jobs`, tears down each realm's global environment (emptying global
+//! object own properties while preserving its prototype, clearing global
+//! declarative/lexical bindings and realm-owned runtime caches), detaches
+//! dead-domain IC/shape/template caches from bound [`Bytecode`]s (via bounded
+//! `WeakBucket` lists pruned starting at 4096), demotes `ModuleGraph` cached
+//! namespaces to weak handles (preserving namespace identity on cross-runtime
+//! calls), and runs [`collect_cycles_and_sweep_orphaned`]:
+//!
+//! - With no surviving host `Value`s, every `RealmState`, intrinsic cycle, and
+//!   heap cycle is severed immediately, leaving zero live `RealmState` and
+//!   `AtomDomain` allocations.
+//! - Any host-held heap `Value` (`Object`, `Array`, `Function`, `Proxy`, `Map`,
+//!   `Set`) outliving its `Runtime`/`Realm` remains memory-safe, keeps its own
+//!   data and prototype chain, and may still be called: syntax and realm
+//!   intrinsics (literals, spread, `for-of`, destructuring, generators,
+//!   `async`/`await`, classes, templates) keep working, except that explicit
+//!   global identifier references throw `ReferenceError` and `globalThis` as
+//!   an identifier is gone (`typeof globalThis === "undefined"`). Non-primitive
+//!   external roots are armed with `orphan_sweep` on `*Data::drop` (zero
+//!   overhead on normal `Value::drop`), reclaiming the remaining subgraph,
+//!   `RealmState`, and `AtomDomain` when the final acyclic host handle drops.
+//!   Cross-runtime references to orphaned domains (including foreign-domain
+//!   self-cycles) are also swept when the referencing runtime collects or tears
+//!   down.
+//! - **Known limits:**
+//!   - Directly host-held values that are self-cyclic without going through a
+//!     global (e.g. `class K { static s = K }` or `var o = {}; o.self = o; o`
+//!     retained past `Runtime::drop`) never reach `*Data::drop` when dropped
+//!     (avoiding `Drop` on the `Rc` wrappers on the hot path); drop them before
+//!     `Runtime` for deterministic reclamation.
+//!   - A `Realm::global_this()` handle held past `Runtime::drop` keeps its
+//!     domain alive through `global -> prototype chain -> intrinsics ->
+//!     RealmState -> global` (since `RealmState.global_this` stays a plain
+//!     `Option<ObjectRef>` without `RefCell` to avoid hot-path borrow overhead);
+//!     drop `Realm::global_this()` before `Runtime`.
+//!   - A host callback capturing a `Realm` clone (e.g. an interrupt handler or
+//!     module resolver) keeps `live_services > 0` until cleared or dropped.
+//!
+//!   Primitive `String`s and `Symbol`s never pin `RealmState` and drop via `Rc`.
 
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, VecDeque},
-    rc::Rc,
+    hash::{BuildHasherDefault, Hasher},
+    rc::{Rc, Weak},
 };
 
 use crate::{
-    ArrayRef, Function, MapRef, ObjectRef, Prototype, SetRef, Value,
-    binding::{BindingCell, ScopeLease, VarHolder},
-    context::{CallOwner, CreationContext, RuntimeGroup},
+    ArrayRef, Bytecode, Function, MapRef, ObjectRef, Prototype, SetRef, Value,
+    array::ArrayFromAsyncState,
+    binding::{BindingCell, DynamicBindings, ScopeLease, VarHolder},
+    bytecode::{BoundDomainCaches, CachedTemplate, ClassDefinition, IcDomainGuard},
+    context::{
+        CallOwner, CreationContext, ModuleContext, ModuleImports, Realm, RealmState, RuntimeGroup,
+    },
     function::{FunctionWeakRef, InstanceElementInitializer, LazyArguments, NativeCaptures},
+    module::{ImportMetaSlot, ModuleGraph, ModuleHostRef},
     private::{
         PrivateBinding, PrivateEnvironment, PrivateState, PrivateStorage,
         clear_private_bindings_cycle_edges, visit_private_bindings_gc_edges,
     },
     promise::PromiseJob,
+    property::atom::AtomDomain,
     proxy::{ProxyRef, ProxyWeakRef},
     value::{
-        AccessorState, ArrayWeakRef, IteratorHelperSlots, MapWeakRef, ObjectWeakRef, Property,
-        SetWeakRef, layout::NamedStorage, teardown,
+        AccessorState, ArrayWeakRef, IteratorHelperSlots, MapWeakRef, NamespaceAliasMap,
+        ObjectLiteralShape, ObjectWeakRef, Property, SetWeakRef, layout::NamedStorage, teardown,
     },
 };
 
+/// Fast avalanche hasher for `(tag, heap_ptr)` GC node identities.
+///
+/// Heap allocations from `SizeClassAllocator` are aligned to 32–64 bytes, so a
+/// plain multiply-only hash leaves the low bucket bits constant across slabs.
+/// SplitMix64 mixes the shifted pointer bits into both `hashbrown`'s low bucket
+/// bits and top H2 tag bits, avoiding alignment-driven probe clusters.
+#[derive(Default)]
+struct GcIdHasher {
+    state: u64,
+}
+
+impl Hasher for GcIdHasher {
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.state = self
+                .state
+                .wrapping_mul(0x517c_c1b7_2722_0a95)
+                .wrapping_add(u64::from(byte));
+        }
+    }
+
+    #[inline]
+    fn write_u8(&mut self, value: u8) {
+        self.state = u64::from(value);
+    }
+
+    #[inline]
+    fn write_usize(&mut self, value: usize) {
+        let mut x = (value as u64).rotate_right(5) ^ self.state.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        self.state = x ^ (x >> 31);
+    }
+
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.state
+    }
+}
+
+type GcIdentityMap<V> = HashMap<(u8, usize), V, BuildHasherDefault<GcIdHasher>>;
+
 pub(crate) const AUTO_GC_DEBT_THRESHOLD: usize = 32_768;
+/// Each non-first realm adds `CHILD_REALM_DEBT` (`4_096`) to allocation debt, so
+/// `$262.createRealm`-heavy runs trigger a full GC roughly every 8 realms at
+/// quiescent job boundaries (`32_768 / 4_096 = 8`).
+const CHILD_REALM_DEBT: usize = 4_096;
 const INITIAL_PRUNE_THRESHOLD: usize = 4_096;
 
 struct WeakBucket<W> {
@@ -76,6 +181,34 @@ impl<W> WeakBucket<W> {
     }
 }
 
+enum OrphanWeakHandle {
+    Object(ObjectWeakRef),
+    Array(ArrayWeakRef),
+    Function(FunctionWeakRef),
+    Proxy(ProxyWeakRef),
+    Map(MapWeakRef),
+    Set(SetWeakRef),
+}
+
+impl OrphanWeakHandle {
+    #[inline]
+    fn strong_count(&self) -> usize {
+        match self {
+            Self::Object(v) => v.strong_count(),
+            Self::Array(v) => v.strong_count(),
+            Self::Function(v) => v.strong_count(),
+            Self::Proxy(v) => v.strong_count(),
+            Self::Map(v) => v.strong_count(),
+            Self::Set(v) => v.strong_count(),
+        }
+    }
+}
+
+struct OrphanRoot {
+    handle: OrphanWeakHandle,
+    internal_refs: usize,
+}
+
 #[derive(Default)]
 pub(crate) struct GcWeakLists {
     busy: Cell<bool>,
@@ -89,6 +222,10 @@ pub(crate) struct GcWeakLists {
     weak_maps: RefCell<WeakBucket<ObjectWeakRef>>,
     weak_sets: RefCell<WeakBucket<ObjectWeakRef>>,
     finalization_registries: RefCell<WeakBucket<ObjectWeakRef>>,
+    realms: RefCell<WeakBucket<Weak<RealmState>>>,
+    bound_caches: RefCell<WeakBucket<BoundDomainCaches>>,
+    object_shapes: RefCell<WeakBucket<Weak<ObjectLiteralShape>>>,
+    orphan_roots: RefCell<Vec<OrphanRoot>>,
 }
 
 impl GcWeakLists {
@@ -98,6 +235,11 @@ impl GcWeakLists {
             self.allocation_debt
                 .set(self.allocation_debt.get().saturating_add(1));
         }
+    }
+
+    #[inline]
+    pub(crate) fn is_busy(&self) -> bool {
+        self.busy.get()
     }
 
     #[inline]
@@ -183,6 +325,43 @@ impl GcWeakLists {
             ObjectWeakRef::is_alive,
         );
     }
+
+    pub(crate) fn register_realm(&self, realm: &Realm) {
+        let can_prune = !self.busy.get();
+        let mut realms = self.realms.borrow_mut();
+        if !realms.items.is_empty() && can_prune {
+            // Each non-first realm allocates a full intrinsic graph (~500 KB)
+            // and adds `CHILD_REALM_DEBT` (4_096), so `$262.createRealm`-heavy
+            // runs do a full GC roughly every 8 realms at job boundaries
+            // instead of growing unboundedly.
+            self.allocation_debt
+                .set(self.allocation_debt.get().saturating_add(CHILD_REALM_DEBT));
+        }
+        realms.push(Rc::downgrade(realm), can_prune, |weak| {
+            weak.strong_count() > 0
+        });
+    }
+
+    /// Records weak handles to a bound `Bytecode`'s per-domain IC/shape/template
+    /// tables. Bounded by `WeakBucket` pruning (starting at
+    /// `INITIAL_PRUNE_THRESHOLD` = 4096 and doubling on live retention).
+    pub(crate) fn register_bound_caches(&self, caches: BoundDomainCaches) {
+        let can_prune = !self.busy.get();
+        self.bound_caches
+            .borrow_mut()
+            .push(caches, can_prune, BoundDomainCaches::is_alive);
+    }
+
+    /// Records a weak handle to a bound `ObjectLiteralShape`. Bounded by
+    /// `WeakBucket` pruning (starting at `INITIAL_PRUNE_THRESHOLD` = 4096).
+    pub(crate) fn register_object_shape(&self, shape: &Rc<ObjectLiteralShape>) {
+        let can_prune = !self.busy.get();
+        self.object_shapes
+            .borrow_mut()
+            .push(Rc::downgrade(shape), can_prune, |weak| {
+                weak.strong_count() > 0
+            });
+    }
 }
 
 struct BusyGuard<'a>(&'a Cell<bool>);
@@ -216,6 +395,19 @@ enum GcNode {
     PrivateEnvBindings(Rc<RefCell<Vec<(String, PrivateBinding)>>>),
     IteratorHelper(Rc<IteratorHelperSlots>),
     LazyArguments(Rc<LazyArguments>),
+    Realm(Realm),
+    DynamicBindings(DynamicBindings),
+    ModuleContext(Rc<ModuleContext>),
+    ModuleImports(ModuleImports),
+    ModuleHost(ModuleHostRef),
+    ModuleGraph(Rc<RefCell<ModuleGraph>>),
+    Bytecode(Rc<Bytecode>),
+    TemplateCache(Rc<RefCell<Vec<CachedTemplate>>>),
+    ClassDefinition(Rc<ClassDefinition>),
+    IcDomainGuard(IcDomainGuard),
+    ArrayFromAsync(Rc<RefCell<ArrayFromAsyncState>>),
+    ModuleNamespaceAliases(Rc<NamespaceAliasMap>),
+    ImportMetaSlot(ImportMetaSlot),
 }
 
 impl GcNode {
@@ -243,6 +435,19 @@ impl GcNode {
             Self::PrivateEnvBindings(v) => (19, Rc::as_ptr(v) as usize),
             Self::IteratorHelper(v) => (20, Rc::as_ptr(v) as usize),
             Self::LazyArguments(v) => (21, Rc::as_ptr(v) as usize),
+            Self::Realm(v) => (22, Rc::as_ptr(v) as usize),
+            Self::DynamicBindings(v) => (23, v.address()),
+            Self::ModuleContext(v) => (24, Rc::as_ptr(v) as usize),
+            Self::ModuleImports(v) => (25, Rc::as_ptr(v) as usize),
+            Self::ModuleHost(v) => (26, Rc::as_ptr(v) as usize),
+            Self::ModuleGraph(v) => (27, Rc::as_ptr(v) as usize),
+            Self::Bytecode(v) => (28, Rc::as_ptr(v) as usize),
+            Self::TemplateCache(v) => (29, Rc::as_ptr(v) as usize),
+            Self::ClassDefinition(v) => (30, Rc::as_ptr(v) as usize),
+            Self::IcDomainGuard(v) => (31, v.address()),
+            Self::ArrayFromAsync(v) => (32, Rc::as_ptr(v) as usize),
+            Self::ModuleNamespaceAliases(v) => (33, Rc::as_ptr(v) as usize),
+            Self::ImportMetaSlot(v) => (34, Rc::as_ptr(v) as usize),
         }
     }
 
@@ -270,6 +475,52 @@ impl GcNode {
             Self::PrivateEnvBindings(v) => Rc::strong_count(v),
             Self::IteratorHelper(v) => Rc::strong_count(v),
             Self::LazyArguments(v) => Rc::strong_count(v),
+            Self::Realm(v) => Rc::strong_count(v),
+            Self::DynamicBindings(v) => v.strong_count(),
+            Self::ModuleContext(v) => Rc::strong_count(v),
+            Self::ModuleImports(v) => Rc::strong_count(v),
+            Self::ModuleHost(v) => Rc::strong_count(v),
+            Self::ModuleGraph(v) => Rc::strong_count(v),
+            Self::Bytecode(v) => Rc::strong_count(v),
+            Self::TemplateCache(v) => Rc::strong_count(v),
+            Self::ClassDefinition(v) => Rc::strong_count(v),
+            Self::IcDomainGuard(v) => v.strong_count(),
+            Self::ArrayFromAsync(v) => Rc::strong_count(v),
+            Self::ModuleNamespaceAliases(v) => Rc::strong_count(v),
+            Self::ImportMetaSlot(v) => Rc::strong_count(v),
+        }
+    }
+
+    fn arm_orphan_sweep(&self) -> Option<OrphanWeakHandle> {
+        match self {
+            // Primitive Symbols are immutable, prototype-free leaf allocations
+            // (and may be retained by layout `KeyRecord`s); they can never pin
+            // a cycle and drop directly via `Rc` when released.
+            Self::Object(v) if !v.is_symbol_primitive() => {
+                v.arm_orphan_sweep();
+                Some(OrphanWeakHandle::Object(v.downgrade()))
+            }
+            Self::Array(v) => {
+                v.arm_orphan_sweep();
+                Some(OrphanWeakHandle::Array(v.downgrade()))
+            }
+            Self::Function(v) => {
+                v.arm_orphan_sweep();
+                Some(OrphanWeakHandle::Function(v.downgrade()))
+            }
+            Self::Proxy(v) => {
+                v.arm_orphan_sweep();
+                Some(OrphanWeakHandle::Proxy(v.downgrade()))
+            }
+            Self::Map(v) => {
+                v.arm_orphan_sweep();
+                Some(OrphanWeakHandle::Map(v.downgrade()))
+            }
+            Self::Set(v) => {
+                v.arm_orphan_sweep();
+                Some(OrphanWeakHandle::Set(v.downgrade()))
+            }
+            _ => None,
         }
     }
 
@@ -312,10 +563,62 @@ impl GcNode {
             Self::PrivateEnvBindings(v) => visit_private_bindings_gc_edges(v, visitor),
             Self::IteratorHelper(v) => v.visit_gc_edges(visitor),
             Self::LazyArguments(v) => v.visit_gc_edges(visitor),
+            Self::Realm(v) => v.visit_gc_edges(visitor),
+            Self::DynamicBindings(v) => v.visit_gc_edges(visitor),
+            Self::ModuleContext(v) => v.visit_gc_edges(visitor),
+            Self::ModuleImports(v) => {
+                for (bindings, _) in v.values() {
+                    visitor.visit_dynamic_bindings(bindings);
+                }
+            }
+            Self::ModuleHost(v) => {
+                if let Ok(host) = v.try_borrow() {
+                    host.visit_gc_edges(visitor);
+                }
+            }
+            Self::ModuleGraph(v) => {
+                if let Ok(graph) = v.try_borrow() {
+                    graph.visit_gc_edges(visitor);
+                }
+            }
+            Self::Bytecode(v) => v.visit_gc_edges(visitor),
+            Self::TemplateCache(v) => {
+                let domain = visitor.domain();
+                if let Ok(entries) = v.try_borrow() {
+                    for entry in entries.iter() {
+                        if entry
+                            .realm
+                            .upgrade()
+                            .is_some_and(|realm| realm.atoms().ptr_eq(domain))
+                        {
+                            visitor.visit_value(&entry.value);
+                        }
+                    }
+                }
+            }
+            Self::ClassDefinition(v) => v.visit_gc_edges(visitor),
+            Self::IcDomainGuard(v) => v.visit_gc_edges(visitor),
+            Self::ArrayFromAsync(v) => {
+                if let Ok(state) = v.try_borrow() {
+                    state.visit_gc_edges(visitor);
+                }
+            }
+            Self::ModuleNamespaceAliases(v) => {
+                for (bindings, _) in v.values() {
+                    visitor.visit_dynamic_bindings(bindings);
+                }
+            }
+            Self::ImportMetaSlot(v) => {
+                if let Ok(slot) = v.try_borrow()
+                    && let Some(meta) = slot.as_ref()
+                {
+                    visitor.visit_object(meta);
+                }
+            }
         }
     }
 
-    fn clear_cycle_edges(&self, pending: &mut Vec<Value>) {
+    fn clear_cycle_edges(&self, domain: &AtomDomain, pending: &mut Vec<Value>) {
         match self {
             Self::Object(v) => v.clear_cycle_edges(pending),
             Self::Array(v) => v.clear_cycle_edges(pending),
@@ -329,6 +632,42 @@ impl GcNode {
             Self::PrivateEnvBindings(v) => clear_private_bindings_cycle_edges(v, pending),
             Self::IteratorHelper(v) => v.clear_cycle_edges(pending),
             Self::LazyArguments(v) => v.clear_cycle_edges(pending),
+            Self::Realm(v) => v.clear_cycle_edges(pending),
+            Self::DynamicBindings(v) => v.clear_cycle_edges(),
+            Self::ModuleGraph(v) => {
+                if let Ok(mut graph) = v.try_borrow_mut() {
+                    graph.clear_cycle_edges(pending);
+                }
+            }
+            Self::Bytecode(v) => v.clear_cycle_edges(domain),
+            Self::TemplateCache(v) => {
+                if let Ok(mut entries) = v.try_borrow_mut() {
+                    let mut idx = 0;
+                    while idx < entries.len() {
+                        let belongs_to_domain = entries[idx]
+                            .realm
+                            .upgrade()
+                            .is_none_or(|realm| realm.atoms().ptr_eq(domain));
+                        if belongs_to_domain {
+                            let mut removed = entries.swap_remove(idx);
+                            teardown::defer_if_last(&mut removed.value, pending);
+                        } else {
+                            idx += 1;
+                        }
+                    }
+                }
+            }
+            Self::IcDomainGuard(v) => v.clear_cycle_edges(domain),
+            Self::ArrayFromAsync(v) => {
+                if let Ok(mut state) = v.try_borrow_mut() {
+                    state.clear_cycle_edges(pending);
+                }
+            }
+            Self::ImportMetaSlot(v) => {
+                if let Ok(mut slot) = v.try_borrow_mut() {
+                    *slot = None;
+                }
+            }
             Self::Accessor(_)
             | Self::NamedStorage(_)
             | Self::SharedPrototype(_)
@@ -337,7 +676,12 @@ impl GcNode {
             | Self::CreationContext(_)
             | Self::NativeCaptures(_)
             | Self::InstanceElements(_)
-            | Self::PrivateEnvOuter(_) => {}
+            | Self::PrivateEnvOuter(_)
+            | Self::ModuleContext(_)
+            | Self::ModuleImports(_)
+            | Self::ModuleHost(_)
+            | Self::ClassDefinition(_)
+            | Self::ModuleNamespaceAliases(_) => {}
         }
     }
 }
@@ -352,24 +696,31 @@ struct SnapshotEntry {
 enum VisitorAction<'a> {
     Discover {
         nodes: &'a mut Vec<SnapshotEntry>,
-        index_map: &'a mut HashMap<(u8, usize), usize>,
+        index_map: &'a mut GcIdentityMap<usize>,
+        foreign_domains: &'a mut Vec<AtomDomain>,
     },
     TrialDelete {
         nodes: &'a mut [SnapshotEntry],
-        index_map: &'a HashMap<(u8, usize), usize>,
+        index_map: &'a GcIdentityMap<usize>,
     },
     MarkStrong {
         nodes: &'a mut [SnapshotEntry],
-        index_map: &'a HashMap<(u8, usize), usize>,
+        index_map: &'a GcIdentityMap<usize>,
         mark_queue: &'a mut VecDeque<usize>,
     },
 }
 
 pub(crate) struct GcVisitor<'a> {
+    domain: &'a AtomDomain,
     action: VisitorAction<'a>,
 }
 
 impl<'a> GcVisitor<'a> {
+    #[inline]
+    pub(crate) fn domain(&self) -> &'a AtomDomain {
+        self.domain
+    }
+
     #[inline]
     pub(crate) fn follows_weak_map_values(&self) -> bool {
         !matches!(self.action, VisitorAction::MarkStrong { .. })
@@ -378,7 +729,9 @@ impl<'a> GcVisitor<'a> {
     #[inline]
     fn record_id(&mut self, id: (u8, usize), make_node: impl FnOnce() -> GcNode) {
         match &mut self.action {
-            VisitorAction::Discover { nodes, index_map } => {
+            VisitorAction::Discover {
+                nodes, index_map, ..
+            } => {
                 if let std::collections::hash_map::Entry::Vacant(entry) = index_map.entry(id) {
                     let idx = nodes.len();
                     entry.insert(idx);
@@ -433,18 +786,55 @@ impl<'a> GcVisitor<'a> {
         }
     }
 
+    #[cold]
+    #[inline(never)]
+    fn push_foreign_domain(&mut self, foreign: AtomDomain) {
+        if let VisitorAction::Discover {
+            foreign_domains, ..
+        } = &mut self.action
+            && !foreign.ptr_eq(self.domain)
+            && foreign
+                .runtime_group_if_live()
+                .is_some_and(|group| group.live_services() == 0)
+            && !foreign_domains.iter().any(|seen| seen.ptr_eq(&foreign))
+        {
+            foreign_domains.push(foreign);
+        }
+    }
+
+    #[inline(always)]
+    fn record_foreign_domain(&mut self, foreign: impl FnOnce() -> Option<AtomDomain>) {
+        if matches!(self.action, VisitorAction::Discover { .. })
+            && let Some(domain) = foreign()
+        {
+            self.push_foreign_domain(domain);
+        }
+    }
+
     #[inline]
     pub(crate) fn visit_object(&mut self, object: &ObjectRef) {
+        if !object.is_in_domain(self.domain) {
+            self.record_foreign_domain(|| object.atom_domain());
+            return;
+        }
         self.record_id((1, object.address()), || GcNode::Object(object.clone()));
     }
 
     #[inline]
     pub(crate) fn visit_array(&mut self, array: &ArrayRef) {
+        if !array.is_in_domain(self.domain) {
+            self.record_foreign_domain(|| array.atom_domain());
+            return;
+        }
         self.record_id((2, array.address()), || GcNode::Array(array.clone()));
     }
 
     #[inline]
     pub(crate) fn visit_function(&mut self, function: &Function) {
+        if !function.is_in_domain(self.domain) {
+            self.record_foreign_domain(|| function.atom_domain());
+            return;
+        }
         self.record_id((3, function.address()), || {
             GcNode::Function(function.clone())
         });
@@ -452,16 +842,28 @@ impl<'a> GcVisitor<'a> {
 
     #[inline]
     pub(crate) fn visit_proxy(&mut self, proxy: &ProxyRef) {
+        if !proxy.is_in_domain(self.domain) {
+            self.record_foreign_domain(|| proxy.atom_domain());
+            return;
+        }
         self.record_id((4, proxy.address()), || GcNode::Proxy(proxy.clone()));
     }
 
     #[inline]
     pub(crate) fn visit_map(&mut self, map: &MapRef) {
+        if !map.is_in_domain(self.domain) {
+            self.record_foreign_domain(|| map.atom_domain());
+            return;
+        }
         self.record_id((5, map.address()), || GcNode::Map(map.clone()));
     }
 
     #[inline]
     pub(crate) fn visit_set(&mut self, set: &SetRef) {
+        if !set.is_in_domain(self.domain) {
+            self.record_foreign_domain(|| set.atom_domain());
+            return;
+        }
         self.record_id((6, set.address()), || GcNode::Set(set.clone()));
     }
 
@@ -604,12 +1006,111 @@ impl<'a> GcVisitor<'a> {
             GcNode::LazyArguments(Rc::clone(lazy))
         });
     }
+
+    #[inline]
+    pub(crate) fn visit_realm(&mut self, realm: &Realm) {
+        if !realm.atoms().ptr_eq(self.domain) {
+            self.record_foreign_domain(|| Some(realm.atoms().clone()));
+            return;
+        }
+        self.record_id((22, Rc::as_ptr(realm) as usize), || {
+            GcNode::Realm(Rc::clone(realm))
+        });
+    }
+
+    #[inline]
+    pub(crate) fn visit_dynamic_bindings(&mut self, bindings: &DynamicBindings) {
+        self.record_id((23, bindings.address()), || {
+            GcNode::DynamicBindings(bindings.clone())
+        });
+    }
+
+    #[inline]
+    pub(crate) fn visit_module_context(&mut self, module: &Rc<ModuleContext>) {
+        self.record_id((24, Rc::as_ptr(module) as usize), || {
+            GcNode::ModuleContext(Rc::clone(module))
+        });
+    }
+
+    #[inline]
+    pub(crate) fn visit_module_imports(&mut self, imports: &ModuleImports) {
+        if !imports.is_empty() {
+            self.record_id((25, Rc::as_ptr(imports) as usize), || {
+                GcNode::ModuleImports(Rc::clone(imports))
+            });
+        }
+    }
+
+    #[inline]
+    pub(crate) fn visit_module_host(&mut self, host: &ModuleHostRef) {
+        self.record_id((26, Rc::as_ptr(host) as usize), || {
+            GcNode::ModuleHost(Rc::clone(host))
+        });
+    }
+
+    #[inline]
+    pub(crate) fn visit_module_graph(&mut self, graph: &Rc<RefCell<ModuleGraph>>) {
+        self.record_id((27, Rc::as_ptr(graph) as usize), || {
+            GcNode::ModuleGraph(Rc::clone(graph))
+        });
+    }
+
+    #[inline]
+    pub(crate) fn visit_bytecode(&mut self, bytecode: &Rc<Bytecode>) {
+        self.record_id((28, Rc::as_ptr(bytecode) as usize), || {
+            GcNode::Bytecode(Rc::clone(bytecode))
+        });
+    }
+
+    #[inline]
+    pub(crate) fn visit_template_cache(&mut self, cache: &Rc<RefCell<Vec<CachedTemplate>>>) {
+        self.record_id((29, Rc::as_ptr(cache) as usize), || {
+            GcNode::TemplateCache(Rc::clone(cache))
+        });
+    }
+
+    #[inline]
+    pub(crate) fn visit_class_definition(&mut self, class: &Rc<ClassDefinition>) {
+        self.record_id((30, Rc::as_ptr(class) as usize), || {
+            GcNode::ClassDefinition(Rc::clone(class))
+        });
+    }
+
+    #[inline]
+    pub(crate) fn visit_ic_domain_guard(&mut self, guard: &IcDomainGuard) {
+        self.record_id((31, guard.address()), || {
+            GcNode::IcDomainGuard(guard.clone())
+        });
+    }
+
+    #[inline]
+    pub(crate) fn visit_array_from_async(&mut self, state: &Rc<RefCell<ArrayFromAsyncState>>) {
+        self.record_id((32, Rc::as_ptr(state) as usize), || {
+            GcNode::ArrayFromAsync(Rc::clone(state))
+        });
+    }
+
+    #[inline]
+    pub(crate) fn visit_module_namespace_aliases(&mut self, aliases: &Rc<NamespaceAliasMap>) {
+        if !aliases.is_empty() {
+            self.record_id((33, Rc::as_ptr(aliases) as usize), || {
+                GcNode::ModuleNamespaceAliases(Rc::clone(aliases))
+            });
+        }
+    }
+
+    #[inline]
+    pub(crate) fn visit_import_meta_slot(&mut self, slot: &ImportMetaSlot) {
+        self.record_id((34, Rc::as_ptr(slot) as usize), || {
+            GcNode::ImportMetaSlot(Rc::clone(slot))
+        });
+    }
 }
 
 fn push_unique_seed(
     node: GcNode,
     nodes: &mut Vec<SnapshotEntry>,
-    index_map: &mut HashMap<(u8, usize), usize>,
+    index_map: &mut GcIdentityMap<usize>,
 ) {
     let id = node.identity();
     if let std::collections::hash_map::Entry::Vacant(entry) = index_map.entry(id) {
@@ -627,12 +1128,85 @@ fn push_unique_seed(
 /// Runs a full trial-deletion + ephemeron garbage collection pass across `group`.
 /// Returns the number of unreachable primary JS / binding nodes reclaimed.
 pub(crate) fn collect_cycles_and_sweep(group: &RuntimeGroup) -> usize {
+    let mut visited_domains = Vec::new();
+    collect_cycles_and_sweep_inner(group, false, &mut visited_domains)
+}
+
+/// Runs a teardown collection pass when no embedder `Runtime`, `Realm`,
+/// `HostRoot`, or `EvalOutcome` remains for `group`. Tears down each realm's
+/// global environment before trial deletion so host-held values extracted from
+/// globals (or `Realm::global_this()`) are no longer pinned by the realm and
+/// reclaim on drop; any surviving acyclic external roots are armed so dropping
+/// the last handle runs [`sweep_orphaned_domain`] from `*Data::drop`.
+pub(crate) fn collect_cycles_and_sweep_orphaned(group: &RuntimeGroup) -> usize {
+    let mut visited_domains = Vec::new();
+    collect_cycles_and_sweep_inner(group, true, &mut visited_domains)
+}
+
+/// Invoked from the cold `*Data::drop` path of a host-held `Value` that outlived
+/// its `Runtime`/`Realm` once its `Rc` count reaches zero.
+#[cold]
+#[inline(never)]
+pub(crate) fn sweep_orphaned_domain(domain: &AtomDomain) {
+    let gc = domain.gc();
+    if gc.is_busy() {
+        return;
+    }
+    let Some(group) = domain.runtime_group_if_live() else {
+        return;
+    };
+    if group.live_services() != 0 {
+        return;
+    }
+    // O(1) amortized guard: if another previously-armed external root still has
+    // more strong references than its recorded internal edges, at least one
+    // host handle still pins the domain, so defer the final sweep until the
+    // last external root drops instead of running O(N^2) passes.
+    if let Ok(mut roots) = gc.orphan_roots.try_borrow_mut() {
+        while let Some(last) = roots.last() {
+            if last.handle.strong_count() > last.internal_refs {
+                return;
+            }
+            roots.pop();
+        }
+    }
+    group.teardown_when_orphaned();
+}
+
+#[cold]
+fn sweep_orphaned_foreign_domains(
+    foreign_domains: Vec<AtomDomain>,
+    visited_domains: &mut Vec<usize>,
+) {
+    for foreign in foreign_domains {
+        let id = foreign.identity_ptr();
+        if visited_domains.contains(&id) || foreign.gc().is_busy() {
+            continue;
+        }
+        let Some(foreign_group) = foreign.runtime_group_if_live() else {
+            continue;
+        };
+        if foreign_group.live_services() != 0 {
+            continue;
+        }
+        foreign_group.clear_kept_objects();
+        foreign_group.clear_promise_jobs();
+        collect_cycles_and_sweep_inner(&foreign_group, true, visited_domains);
+    }
+}
+
+fn collect_cycles_and_sweep_inner(
+    group: &RuntimeGroup,
+    arm_orphan_roots: bool,
+    visited_domains: &mut Vec<usize>,
+) -> usize {
     let atoms = group.atoms();
     let gc = atoms.gc();
     if gc.busy.replace(true) {
         return 0;
     }
     let _busy_guard = BusyGuard(&gc.busy);
+    visited_domains.push(atoms.identity_ptr());
     gc.allocation_debt.set(0);
 
     // Release cached shape transitions whose only strong reference is the LRU cache
@@ -640,7 +1214,7 @@ pub(crate) fn collect_cycles_and_sweep(group: &RuntimeGroup) -> usize {
     atoms.sweep_unused_retained_layouts();
 
     let mut nodes: Vec<SnapshotEntry> = Vec::new();
-    let mut index_map: HashMap<(u8, usize), usize> = HashMap::new();
+    let mut index_map: GcIdentityMap<usize> = GcIdentityMap::default();
 
     // 1. Upgrade live registered weak handles and compact dead buckets.
     {
@@ -733,15 +1307,33 @@ pub(crate) fn collect_cycles_and_sweep(group: &RuntimeGroup) -> usize {
             .saturating_mul(2)
             .max(INITIAL_PRUNE_THRESHOLD);
     }
+    {
+        let mut bucket = gc.realms.borrow_mut();
+        bucket.items.retain(|weak| {
+            let Some(v) = weak.upgrade() else {
+                return false;
+            };
+            push_unique_seed(GcNode::Realm(v), &mut nodes, &mut index_map);
+            true
+        });
+        bucket.prune_at = bucket
+            .items
+            .len()
+            .saturating_mul(2)
+            .max(INITIAL_PRUNE_THRESHOLD);
+    }
 
     // Transitively discover all reachable GcNodes (BindingCells, ScopeLeases, Accessors, etc.).
+    let mut foreign_domains: Vec<AtomDomain> = Vec::new();
     let mut cursor = 0;
     while cursor < nodes.len() {
         let current = nodes[cursor].node.clone();
         let mut visitor = GcVisitor {
+            domain: atoms,
             action: VisitorAction::Discover {
                 nodes: &mut nodes,
                 index_map: &mut index_map,
+                foreign_domains: &mut foreign_domains,
             },
         };
         current.visit_edges(&mut visitor);
@@ -749,17 +1341,76 @@ pub(crate) fn collect_cycles_and_sweep(group: &RuntimeGroup) -> usize {
         cursor += 1;
     }
 
+    // On orphan teardown (`live_services == 0`), tear down each realm's global
+    // environment, detach `atoms`-owned per-domain IC/shape/template/foreign-clone
+    // caches from bound Bytecode nodes, and demote ModuleGraph cached namespaces
+    // to weak handles before trial-deletion counting. Host-held values keep
+    // their own data and prototype chain, and are no longer pinned by global
+    // bindings or strong namespace caches.
+    let mut deferred_teardown: Vec<Value> = Vec::new();
+    if arm_orphan_roots {
+        {
+            let mut caches = gc.bound_caches.borrow_mut();
+            for entry in caches.items.drain(..) {
+                entry.clear_for_domain(atoms);
+            }
+            caches.prune_at = INITIAL_PRUNE_THRESHOLD;
+        }
+        {
+            let mut shapes = gc.object_shapes.borrow_mut();
+            for weak in shapes.items.drain(..) {
+                if let Some(shape) = weak.upgrade() {
+                    shape.clear_for_domain(atoms);
+                }
+            }
+            shapes.prune_at = INITIAL_PRUNE_THRESHOLD;
+        }
+        for entry in &nodes {
+            match &entry.node {
+                GcNode::Realm(realm) => {
+                    realm.teardown_global_environment(&mut deferred_teardown);
+                }
+                GcNode::Bytecode(v) => v.clear_cycle_edges(atoms),
+                GcNode::IcDomainGuard(v) => v.clear_cycle_edges(atoms),
+                GcNode::TemplateCache(_) => {
+                    entry.node.clear_cycle_edges(atoms, &mut deferred_teardown);
+                }
+                GcNode::ModuleGraph(v) => {
+                    if let Ok(mut graph) = v.try_borrow_mut() {
+                        graph.demote_cached_namespaces(&mut deferred_teardown);
+                    }
+                }
+                _ => {}
+            }
+        }
+        // Release any non-discovered values removed above before measuring
+        // `strong_count` so `deferred_teardown` never inflates `trial_count`.
+        if !deferred_teardown.is_empty() {
+            teardown::release(std::mem::take(&mut deferred_teardown));
+        }
+    }
+
     // Record exact external+internal strong count (excluding `nodes`'s single handle).
+    let mut initial_counts: Vec<usize> = if arm_orphan_roots {
+        Vec::with_capacity(nodes.len())
+    } else {
+        Vec::new()
+    };
     for entry in &mut nodes {
         let strong = entry.node.strong_count();
         debug_assert!(strong >= 1);
-        entry.trial_count = strong - 1;
+        let base = strong - 1;
+        entry.trial_count = base;
+        if arm_orphan_roots {
+            initial_counts.push(base);
+        }
     }
 
     // 2. Trial deletion: subtract every physical owning edge inside the snapshot.
     for idx in 0..nodes.len() {
         let current = nodes[idx].node.clone();
         let mut visitor = GcVisitor {
+            domain: atoms,
             action: VisitorAction::TrialDelete {
                 nodes: &mut nodes,
                 index_map: &index_map,
@@ -770,15 +1421,26 @@ pub(crate) fn collect_cycles_and_sweep(group: &RuntimeGroup) -> usize {
 
     // 3. Seed mark queue with externally rooted nodes (`trial_count > 0`).
     let mut mark_queue: VecDeque<usize> = VecDeque::new();
+    let mut new_orphan_roots: Vec<OrphanRoot> = Vec::new();
     for (idx, entry) in nodes.iter_mut().enumerate() {
         if entry.trial_count > 0 {
             entry.marked = true;
+            if arm_orphan_roots && let Some(handle) = entry.node.arm_orphan_sweep() {
+                let internal_refs = initial_counts[idx].saturating_sub(entry.trial_count);
+                new_orphan_roots.push(OrphanRoot {
+                    handle,
+                    internal_refs,
+                });
+            }
             mark_queue.push_back(idx);
         }
     }
+    if arm_orphan_roots && let Ok(mut roots) = gc.orphan_roots.try_borrow_mut() {
+        *roots = new_orphan_roots;
+    }
 
     // 4. Strong reachability + O(V + E) linear-time Ephemeron fixed-point solver.
-    let mut ephemeron_waiters: HashMap<(u8, usize), Vec<usize>> = HashMap::new();
+    let mut ephemeron_waiters: GcIdentityMap<Vec<usize>> = GcIdentityMap::default();
     while let Some(idx) = mark_queue.pop_front() {
         let node_id = nodes[idx].identity;
         if let Some(waiting_values) = ephemeron_waiters.remove(&node_id) {
@@ -826,6 +1488,7 @@ pub(crate) fn collect_cycles_and_sweep(group: &RuntimeGroup) -> usize {
         }
 
         let mut visitor = GcVisitor {
+            domain: atoms,
             action: VisitorAction::MarkStrong {
                 nodes: &mut nodes,
                 index_map: &index_map,
@@ -836,7 +1499,6 @@ pub(crate) fn collect_cycles_and_sweep(group: &RuntimeGroup) -> usize {
     }
 
     // 5. Sweep dead/unmarked keys from marked WeakMaps before tearing down unmarked nodes.
-    let mut deferred_teardown: Vec<Value> = Vec::new();
     for entry in &nodes {
         if entry.marked
             && let GcNode::Object(ref obj) = entry.node
@@ -862,7 +1524,7 @@ pub(crate) fn collect_cycles_and_sweep(group: &RuntimeGroup) -> usize {
             if entry.node.is_primary() {
                 reclaimed += 1;
             }
-            entry.node.clear_cycle_edges(&mut deferred_teardown);
+            entry.node.clear_cycle_edges(atoms, &mut deferred_teardown);
         }
     }
 
@@ -873,8 +1535,20 @@ pub(crate) fn collect_cycles_and_sweep(group: &RuntimeGroup) -> usize {
         teardown::release(deferred_teardown);
     }
 
-    // Sweep any cached layouts whose last receiver was part of a reclaimed cycle.
+    // Sweep any cached layouts whose last receiver was part of a reclaimed cycle,
+    // and prune dead realm entries from the communicating-realm registry.
     atoms.sweep_unused_retained_layouts();
+    group.prune_dead_realms();
+
+    if arm_orphan_roots {
+        // No embedder handle can observe WeakSet/WeakMap/FinalizationRegistry
+        // cleanup jobs on an orphaned RuntimeGroup; avoid re-queuing jobs.
+        drop(_busy_guard);
+        if !foreign_domains.is_empty() {
+            sweep_orphaned_foreign_domains(foreign_domains, visited_domains);
+        }
+        return reclaimed;
+    }
 
     // 7. Sweep dead WeakSet/WeakMap buckets and enqueue FinalizationRegistry cleanup jobs.
     {
@@ -965,6 +1639,9 @@ pub(crate) fn collect_cycles_and_sweep(group: &RuntimeGroup) -> usize {
     drop(_busy_guard);
     for registry in registries_to_enqueue {
         group.push_promise_job(PromiseJob::FinalizationCleanup { registry });
+    }
+    if !foreign_domains.is_empty() {
+        sweep_orphaned_foreign_domains(foreign_domains, visited_domains);
     }
 
     reclaimed

@@ -30,6 +30,53 @@ pub(crate) struct ArrayFromAsyncState {
     index: usize,
 }
 
+impl ArrayFromAsyncState {
+    pub(crate) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
+        visitor.visit_object(&self.capability);
+        if let Some(mapping) = &self.mapping {
+            visitor.visit_value(mapping);
+        }
+        visitor.visit_value(&self.this_arg);
+        if let Some(target) = &self.target {
+            visitor.visit_value(target);
+        }
+        match &self.source {
+            ArrayFromAsyncSource::Uninitialized => {}
+            ArrayFromAsyncSource::Iterator { iterator, next } => {
+                visitor.visit_value(iterator);
+                visitor.visit_value(next);
+            }
+            ArrayFromAsyncSource::ArrayLike { receiver, .. } => {
+                visitor.visit_value(receiver);
+            }
+        }
+    }
+
+    pub(crate) fn clear_cycle_edges(&mut self, pending: &mut Vec<Value>) {
+        use crate::value::teardown::defer_if_last;
+        if let Some(mut mapping) = self.mapping.take() {
+            defer_if_last(&mut mapping, pending);
+        }
+        defer_if_last(&mut self.this_arg, pending);
+        if let Some(mut target) = self.target.take() {
+            defer_if_last(&mut target, pending);
+        }
+        match std::mem::replace(&mut self.source, ArrayFromAsyncSource::Uninitialized) {
+            ArrayFromAsyncSource::Uninitialized => {}
+            ArrayFromAsyncSource::Iterator {
+                mut iterator,
+                mut next,
+            } => {
+                defer_if_last(&mut iterator, pending);
+                defer_if_last(&mut next, pending);
+            }
+            ArrayFromAsyncSource::ArrayLike { mut receiver, .. } => {
+                defer_if_last(&mut receiver, pending);
+            }
+        }
+    }
+}
+
 type ArrayFromAsyncStateRef = Rc<RefCell<ArrayFromAsyncState>>;
 
 pub(crate) fn native_array(
@@ -757,10 +804,13 @@ fn array_from_async_state(function: &Function) -> Result<ArrayFromAsyncStateRef,
 }
 
 fn promise_constructor(env: &crate::context::Context<'_>) -> Result<Value, RuntimeError> {
-    env.get("Promise").ok_or_else(|| RuntimeError {
-        thrown: None,
-        message: "TypeError: Promise constructor is unavailable".to_owned(),
-    })
+    env.realm()
+        .intrinsic_constructor(crate::context::IntrinsicConstructor::Promise)
+        .map(Value::Function)
+        .ok_or_else(|| RuntimeError {
+            thrown: None,
+            message: "TypeError: Promise constructor is unavailable".to_owned(),
+        })
 }
 
 fn array_from_constructor(value: Value) -> Option<Value> {

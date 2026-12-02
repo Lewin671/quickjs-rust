@@ -52,6 +52,18 @@ pub(super) struct DisposableScope {
     deferred_error: Option<Value>,
 }
 
+impl DisposableScope {
+    pub(super) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
+        for resource in &self.resources {
+            visitor.visit_value(&resource.value);
+            visitor.visit_value(&resource.method);
+        }
+        if let Some(error) = &self.deferred_error {
+            visitor.visit_value(error);
+        }
+    }
+}
+
 impl Vm<'_, '_> {
     /// Dispatches the `using` disposal ops, routing register/dispose failures
     /// through the throw machinery so a `try` can catch them.

@@ -2,6 +2,19 @@
 //! are weak metadata; they neither retain realms nor copy global values. The
 //! register-stack pool owns only cleared value/header capacity, bounded and
 //! dropped with the services; semantic activations never enter that pool.
+//!
+//! `GroupState::live_services` counts active [`RuntimeServices`] owners
+//! (`Runtime`, `Realm`, `HostRoot`, `EvalOutcome`). While `live_services > 0`
+//! (including while any host callback such as an interrupt handler or module
+//! resolver retains a `Realm` clone), realms keep full semantics. Dropping the
+//! last owner invokes [`RuntimeGroup::teardown_when_orphaned`], which clears
+//! `kept_alive` and `promise_jobs`, tears down each realm's global environment
+//! (own global properties, global bindings, and realm-owned runtime caches),
+//! and runs per-domain orphan cycle collection (`gc.rs`). Host-held values stay
+//! memory-safe with their own data and prototype chain: held functions keep
+//! working (including syntax and realm intrinsics), except that global
+//! identifier references throw `ReferenceError` and `globalThis` as an
+//! identifier is gone, so `typeof globalThis` is `"undefined"`.
 use super::{Realm, realm::RealmState};
 use crate::{ObjectRef, property::atom::AtomDomain, stack_policy::StackPolicy};
 use std::{
@@ -17,11 +30,15 @@ pub(crate) struct GroupState {
     kept_alive: RefCell<Vec<crate::Value>>,
     cleanup_at: Cell<usize>,
     multiple_realms: Cell<bool>,
+    live_services: Cell<usize>,
     stack_policy: Rc<StackPolicy>,
 }
 #[derive(Clone)]
 pub(crate) struct RuntimeGroup(Rc<GroupState>);
 impl RuntimeGroup {
+    pub(crate) fn from_state(state: Rc<GroupState>) -> Self {
+        Self(state)
+    }
     pub(crate) fn for_atoms(atoms: &AtomDomain) -> Self {
         if let Some(group) = atoms.runtime_group().borrow().upgrade() {
             return Self(group);
@@ -36,10 +53,27 @@ impl RuntimeGroup {
             kept_alive: RefCell::default(),
             cleanup_at: Cell::new(32),
             multiple_realms: Cell::new(false),
+            live_services: Cell::new(0),
             stack_policy,
         });
         *atoms.runtime_group().borrow_mut() = Rc::downgrade(&group);
         Self(group)
+    }
+    #[inline]
+    pub(crate) fn live_services(&self) -> usize {
+        self.0.live_services.get()
+    }
+    #[inline]
+    fn increment_live_services(&self) {
+        self.0
+            .live_services
+            .set(self.0.live_services.get().saturating_add(1));
+    }
+    #[inline]
+    fn decrement_live_services(&self) -> usize {
+        let next = self.0.live_services.get().saturating_sub(1);
+        self.0.live_services.set(next);
+        next
     }
     #[inline]
     pub(crate) fn stack_policy(&self) -> &Rc<StackPolicy> {
@@ -76,6 +110,42 @@ impl RuntimeGroup {
         drop(kept);
         if !pending.is_empty() {
             crate::value::teardown::release(pending);
+        }
+    }
+    pub(crate) fn clear_promise_jobs(&self) {
+        let jobs = std::mem::take(&mut *self.0.promise_jobs.borrow_mut());
+        if jobs.is_empty() {
+            return;
+        }
+        let mut pending = Vec::new();
+        for mut job in jobs {
+            job.defer_children(&mut pending);
+        }
+        if !pending.is_empty() {
+            crate::value::teardown::release(pending);
+        }
+    }
+    /// Tears down each realm's global environment and collects unreachable
+    /// cycles once the last embedder handle (`Runtime`, `Realm`, `HostRoot`, or
+    /// `EvalOutcome`) for this group has dropped. Any host-held `Value` stays
+    /// memory-safe with its own data and prototype chain (held functions
+    /// reading globals observe the torn-down realm, e.g. `ReferenceError`);
+    /// orphan-sweep arming on `*Data::drop` reclaims the remaining subgraph and
+    /// `AtomDomain` when the final acyclic host handle drops. Direct host-held
+    /// self-cycles not rooted through a global (e.g. `class K { static s = K }`)
+    /// are a known limit and should be dropped before `Runtime`.
+    pub(crate) fn teardown_when_orphaned(&self) {
+        self.clear_kept_objects();
+        self.clear_promise_jobs();
+        crate::gc::collect_cycles_and_sweep_orphaned(self);
+    }
+    pub(crate) fn prune_dead_realms(&self) {
+        if let Ok(mut realms) = self.0.realms.try_borrow_mut() {
+            realms.retain(|_, realm| realm.strong_count() != 0);
+            self.0.multiple_realms.set(realms.len() > 1);
+            self.0
+                .cleanup_at
+                .set(realms.len().saturating_mul(2).max(32));
         }
     }
     pub(crate) fn should_collect_for_debt(&self) -> bool {
@@ -146,6 +216,7 @@ impl RuntimeServices {
         debug_assert!(realm.group().atoms().ptr_eq(realm.atoms()));
         let binding_debug = crate::binding::BindingDebug::capture();
         let group = realm.group().clone();
+        group.increment_live_services();
         let stack_policy = Rc::clone(group.stack_policy());
         Self {
             group,
@@ -160,6 +231,7 @@ impl RuntimeServices {
     /// Explicit retention for the host EvalOutcome Clone API. Internal calls
     /// reborrow services; they cannot clone an execution facade.
     pub(crate) fn retain_host_root(&self) -> Self {
+        self.group.increment_live_services();
         Self {
             group: self.group.clone(),
             stack_policy: Rc::clone(&self.stack_policy),
@@ -170,6 +242,14 @@ impl RuntimeServices {
             frame_stacks: crate::bytecode::frame_bank::StackPool::new(
                 self.binding_debug.poisoning(),
             ),
+        }
+    }
+}
+
+impl Drop for RuntimeServices {
+    fn drop(&mut self) {
+        if self.group.decrement_live_services() == 0 {
+            self.group.teardown_when_orphaned();
         }
     }
 }

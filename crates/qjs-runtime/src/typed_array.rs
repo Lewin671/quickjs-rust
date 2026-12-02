@@ -132,36 +132,19 @@ pub(crate) fn install_typed_arrays(
 /// as `%Array.prototype.toString%`. Array is installed after TypedArray in this
 /// runtime, so the alias is patched once both prototypes exist.
 pub(crate) fn alias_array_prototype_to_string(env: &mut crate::context::Context<'_>) {
-    let array_constructor = match env.get("Array") {
-        Some(Value::Function(function)) => function,
-        _ => return,
+    let Some(array_prototype) = env.realm().array_prototype() else {
+        return;
     };
-    let array_prototype = match property_value(Value::Function(array_constructor), "prototype", env)
-    {
-        Ok(Value::Object(object)) => object,
-        _ => return,
+    let Some(array_to_string) = array_prototype.own_property("toString") else {
+        return;
     };
-    let array_to_string = match array_prototype.own_property("toString") {
-        Some(property) => property.value,
-        None => return,
+    let Some(typed_array_prototype) = env
+        .realm()
+        .constructor_prototype(crate::context::ConstructorIntrinsic::TypedArray)
+    else {
+        return;
     };
-
-    let typed_array_constructor = match env.get("Uint8Array") {
-        Some(Value::Function(function)) => function,
-        _ => return,
-    };
-    let typed_array_intrinsic = match typed_array_constructor.internal_prototype_slot() {
-        Some(Some(Prototype::Function(function))) => function,
-        _ => return,
-    };
-    let typed_array_prototype = match typed_array_intrinsic.own_property("prototype") {
-        Some(Property {
-            value: Value::Object(object),
-            ..
-        }) => object.clone(),
-        _ => return,
-    };
-    typed_array_prototype.define_non_enumerable("toString".to_owned(), array_to_string);
+    typed_array_prototype.define_non_enumerable("toString".to_owned(), array_to_string.value);
 }
 
 /// Installs the `%TypedArray%.from` and `%TypedArray%.of` static methods on the
@@ -361,6 +344,10 @@ fn install_typed_array_constructor(
     if let Some(kind) = crate::context::ConstructorIntrinsic::from_native(native) {
         env.realm()
             .initialize_constructor_prototype(kind, prototype.clone());
+    }
+    if let Some(kind) = crate::context::IntrinsicConstructor::from_native(native) {
+        env.realm()
+            .initialize_intrinsic_constructor(kind, constructor.clone());
     }
     constructor.define_property(
         "prototype".to_owned(),
@@ -607,9 +594,11 @@ pub(crate) fn typed_array_species_create_with_args(
     args: Vec<Value>,
     env: &mut crate::context::Context<'_>,
 ) -> Result<(Value, ObjectRef), RuntimeError> {
-    let default_constructor = env
-        .get(typed_array_name(typed_array_kind(exemplar)))
-        .unwrap_or(Value::Undefined);
+    let default_constructor =
+        crate::context::IntrinsicConstructor::from_native(typed_array_kind(exemplar))
+            .and_then(|kind| env.realm().intrinsic_constructor(kind))
+            .map(Value::Function)
+            .unwrap_or(Value::Undefined);
     let constructor = typed_array_species_constructor(exemplar, default_constructor, env)?;
     ensure_constructor(&constructor).map_err(|_| RuntimeError {
         thrown: None,

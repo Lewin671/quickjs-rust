@@ -60,7 +60,7 @@
 use std::cell::{Cell, OnceCell, RefCell};
 use std::fmt;
 use std::ops::Deref;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use crate::RuntimeError;
 use crate::property::atom::{Atom, AtomDomain, WeakAtomDomain};
@@ -156,7 +156,7 @@ pub(super) struct AtomLinks {
 /// shares the exact same domain guard. Holding `WeakAtomDomain` in `owner`
 /// pins the domain's allocation so `domain_ptr` can never alias a later domain.
 #[derive(Clone, Default)]
-pub(super) struct IcDomainGuard(Rc<IcDomainState>);
+pub(crate) struct IcDomainGuard(Rc<IcDomainState>);
 
 #[derive(Default)]
 struct IcDomainState {
@@ -174,6 +174,84 @@ struct IcDomainState {
     clone_count: Cell<usize>,
 }
 
+/// Weak handles to a [`Bytecode`]'s per-domain IC/cache tables, registered on
+/// an [`AtomDomain`]'s GC lists on cold IC-domain bind so orphan teardown can
+/// clear a dying domain's cached `BindingCell`s, `Layout`s, and foreign-domain
+/// clones even when the top-level `Bytecode` stays live on the host stack.
+pub(crate) struct BoundDomainCaches {
+    ic_domain: Weak<IcDomainState>,
+    global_caches: Weak<[super::global_binding_cache::GlobalBindingCache]>,
+    local_global_caches: Weak<[Option<super::global_binding_cache::GlobalBindingCache>]>,
+    named_get_sites: Weak<[super::reg_code::NamedGetSite]>,
+    named_set_sites: Weak<[super::reg_code::NamedSetSite]>,
+    enum_caches: Weak<[super::enumerate_keys_cache::EnumerateKeysCache]>,
+    object_shapes: Weak<[Rc<crate::value::ObjectLiteralShape>]>,
+    template_objects: Weak<RefCell<Vec<super::ir::CachedTemplate>>>,
+}
+
+impl BoundDomainCaches {
+    #[inline]
+    pub(crate) fn is_alive(&self) -> bool {
+        self.ic_domain.strong_count() > 0
+    }
+
+    pub(crate) fn clear_for_domain(&self, domain: &AtomDomain) {
+        if let Some(shapes) = self.object_shapes.upgrade() {
+            for shape in shapes.iter() {
+                shape.clear_for_domain(domain);
+            }
+        }
+        if let Some(templates) = self.template_objects.upgrade()
+            && let Ok(mut templates) = templates.try_borrow_mut()
+        {
+            templates.retain(|entry| {
+                entry
+                    .realm
+                    .upgrade()
+                    .is_some_and(|realm| !realm.atoms().ptr_eq(domain))
+            });
+        }
+        let Some(state) = self.ic_domain.upgrade() else {
+            return;
+        };
+        let guard = IcDomainGuard(state);
+        if guard.is_owned_by(domain) && guard.0.active_roots.get() == 0 {
+            if let Some(sites) = self.named_get_sites.upgrade() {
+                for site in sites.iter() {
+                    site.cache.clear();
+                }
+            }
+            if let Some(sites) = self.named_set_sites.upgrade() {
+                for site in sites.iter() {
+                    if let Some(cache) = &site.cache {
+                        cache.clear();
+                    }
+                }
+            }
+            if let Some(caches) = self.global_caches.upgrade() {
+                for cache in caches.iter() {
+                    cache.clear();
+                }
+            }
+            if let Some(caches) = self.local_global_caches.upgrade() {
+                for cache in caches.iter().flatten() {
+                    cache.clear();
+                }
+            }
+            if let Some(caches) = self.enum_caches.upgrade() {
+                for cache in caches.iter() {
+                    cache.clear();
+                }
+            }
+            if let Ok(mut owner) = guard.0.owner.try_borrow_mut() {
+                *owner = None;
+            }
+            guard.0.domain_ptr.set(0);
+        }
+        guard.clear_cycle_edges(domain);
+    }
+}
+
 impl IcDomainGuard {
     fn for_domain(domain: &AtomDomain) -> Self {
         Self(Rc::new(IcDomainState {
@@ -184,6 +262,44 @@ impl IcDomainGuard {
             #[cfg(test)]
             clone_count: Cell::new(0),
         }))
+    }
+
+    #[inline]
+    pub(crate) fn address(&self) -> usize {
+        Rc::as_ptr(&self.0) as usize
+    }
+
+    #[inline]
+    pub(crate) fn strong_count(&self) -> usize {
+        Rc::strong_count(&self.0)
+    }
+
+    #[inline]
+    pub(crate) fn is_owned_by(&self, domain: &AtomDomain) -> bool {
+        self.0.domain_ptr.get() == domain.identity_ptr()
+            && self
+                .0
+                .owner
+                .try_borrow()
+                .ok()
+                .is_some_and(|owner| owner.as_ref().is_some_and(|w| w.is(domain)))
+    }
+
+    pub(crate) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
+        let domain = visitor.domain();
+        if let Ok(foreign) = self.0.foreign.try_borrow() {
+            for (weak_domain, body) in foreign.iter() {
+                if weak_domain.is(domain) {
+                    visitor.visit_bytecode(body);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn clear_cycle_edges(&self, domain: &AtomDomain) {
+        if let Ok(mut foreign) = self.0.foreign.try_borrow_mut() {
+            foreign.retain(|(w, _)| !w.is(domain) && w.is_live());
+        }
     }
 }
 
@@ -296,6 +412,7 @@ impl Bytecode {
             if is_root {
                 state.active_roots.set(1);
             }
+            domain.gc().register_bound_caches(self.weak_domain_caches());
             return None;
         }
         let prev_live = state
@@ -319,6 +436,7 @@ impl Bytecode {
             if is_root {
                 state.active_roots.set(1);
             }
+            domain.gc().register_bound_caches(self.weak_domain_caches());
             return None;
         }
         // Primary domain is still live (or an active root is running): share at
@@ -344,25 +462,108 @@ impl Bytecode {
         #[cfg(test)]
         state.clone_count.set(state.clone_count.get() + 1);
         foreign.push((domain.downgrade(), Rc::clone(&fresh)));
+        drop(foreign);
+        let gc = domain.gc();
+        gc.register_bound_caches(fresh.weak_domain_caches());
+        gc.register_bound_caches(self.weak_domain_caches());
         Some(fresh)
     }
 
+    fn weak_domain_caches(&self) -> BoundDomainCaches {
+        BoundDomainCaches {
+            ic_domain: Rc::downgrade(&self.ic_domain.0),
+            global_caches: Rc::downgrade(&self.reg_code.global_caches),
+            local_global_caches: Rc::downgrade(&self.reg_code.local_global_caches),
+            named_get_sites: Rc::downgrade(&self.reg_code.named_get_sites),
+            named_set_sites: Rc::downgrade(&self.reg_code.named_set_sites),
+            enum_caches: Rc::downgrade(&self.reg_code.enum_caches),
+            object_shapes: Rc::downgrade(&self.reg_code.object_shapes),
+            template_objects: Rc::downgrade(&self.template_objects),
+        }
+    }
+
+    pub(crate) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
+        if self.ic_domain.is_owned_by(visitor.domain()) {
+            for cache in self.reg_code.global_caches.iter() {
+                cache.visit_gc_edges(visitor);
+            }
+            for cache in self.reg_code.local_global_caches.iter().flatten() {
+                cache.visit_gc_edges(visitor);
+            }
+        }
+        visitor.visit_template_cache(&self.template_objects);
+        for function in &self.reg_code.functions {
+            visitor.visit_bytecode(&function.bytecode);
+        }
+        for class in &self.reg_code.classes {
+            visitor.visit_class_definition(class);
+        }
+        visitor.visit_ic_domain_guard(&self.ic_domain);
+    }
+
+    /// Clears only per-domain cache state belonging to `domain`, preserving
+    /// inline caches, object literal shapes, foreign clones, and template
+    /// entries owned by other live domains.
+    pub(crate) fn clear_cycle_edges(&self, domain: &AtomDomain) {
+        for shape in self.reg_code.object_shapes.iter() {
+            shape.clear_for_domain(domain);
+        }
+        if let Ok(mut templates) = self.template_objects.try_borrow_mut() {
+            templates.retain(|entry| {
+                entry
+                    .realm
+                    .upgrade()
+                    .is_some_and(|realm| !realm.atoms().ptr_eq(domain))
+            });
+        }
+        if !self.has_domain_state {
+            return;
+        }
+        let state = &self.ic_domain.0;
+        if self.ic_domain.is_owned_by(domain) && state.active_roots.get() == 0 {
+            for site in self.reg_code.named_get_sites.iter() {
+                site.cache.clear();
+            }
+            for site in self.reg_code.named_set_sites.iter() {
+                if let Some(cache) = &site.cache {
+                    cache.clear();
+                }
+            }
+            for cache in self.reg_code.global_caches.iter() {
+                cache.clear();
+            }
+            for cache in self.reg_code.local_global_caches.iter().flatten() {
+                cache.clear();
+            }
+            for cache in self.reg_code.enum_caches.iter() {
+                cache.clear();
+            }
+            if let Ok(mut owner) = state.owner.try_borrow_mut() {
+                *owner = None;
+            }
+            state.domain_ptr.set(0);
+        }
+        if let Ok(mut foreign) = state.foreign.try_borrow_mut() {
+            foreign.retain(|(w, _)| !w.is(domain) && w.is_live());
+        }
+    }
+
     fn clear_all_domain_state(&self) {
-        for site in &self.reg_code.named_get_sites {
+        for site in self.reg_code.named_get_sites.iter() {
             site.cache.clear();
         }
-        for site in &self.reg_code.named_set_sites {
+        for site in self.reg_code.named_set_sites.iter() {
             if let Some(cache) = &site.cache {
                 cache.clear();
             }
         }
-        for cache in &self.reg_code.global_caches {
+        for cache in self.reg_code.global_caches.iter() {
             cache.clear();
         }
         for cache in self.reg_code.local_global_caches.iter().flatten() {
             cache.clear();
         }
-        for cache in &self.reg_code.enum_caches {
+        for cache in self.reg_code.enum_caches.iter() {
             cache.clear();
         }
         // Templates are keyed by realm, not domain, and shared with live
@@ -374,17 +575,51 @@ impl Bytecode {
 
     fn clone_with_fresh_domain_state(&self, domain: &AtomDomain) -> Self {
         let mut cloned = self.clone();
-        for site in &mut cloned.reg_code.named_get_sites {
-            site.cache = site.cache.fresh_copy();
-        }
-        for site in &mut cloned.reg_code.named_set_sites {
-            if let Some(cache) = &mut site.cache {
-                *cache = cache.fresh_copy();
-            }
-        }
-        for cache in &mut cloned.reg_code.enum_caches {
-            *cache = super::enumerate_keys_cache::EnumerateKeysCache::default();
-        }
+        cloned.reg_code.global_caches = self
+            .reg_code
+            .global_caches
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>()
+            .into();
+        cloned.reg_code.local_global_caches = self
+            .reg_code
+            .local_global_caches
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>()
+            .into();
+        cloned.reg_code.named_get_sites = self
+            .reg_code
+            .named_get_sites
+            .iter()
+            .map(|site| {
+                let mut fresh = site.clone();
+                fresh.cache = site.cache.fresh_copy();
+                fresh
+            })
+            .collect::<Vec<_>>()
+            .into();
+        cloned.reg_code.named_set_sites = self
+            .reg_code
+            .named_set_sites
+            .iter()
+            .map(|site| {
+                let mut fresh = site.clone();
+                if let Some(cache) = &mut fresh.cache {
+                    *cache = cache.fresh_copy();
+                }
+                fresh
+            })
+            .collect::<Vec<_>>()
+            .into();
+        cloned.reg_code.enum_caches = self
+            .reg_code
+            .enum_caches
+            .iter()
+            .map(|_| super::enumerate_keys_cache::EnumerateKeysCache::default())
+            .collect::<Vec<_>>()
+            .into();
         cloned.ic_domain = IcDomainGuard::for_domain(domain);
         cloned
     }

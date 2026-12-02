@@ -30,6 +30,26 @@ pub(crate) enum GeneratorState {
     Completed,
 }
 
+impl GeneratorState {
+    pub(crate) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
+        match self {
+            Self::SuspendedStart(activation) | Self::SuspendedYield(activation) => {
+                activation.visit_gc_edges(visitor);
+            }
+            Self::Executing | Self::Completed => {}
+        }
+    }
+}
+
+impl SuspendedActivation {
+    pub(crate) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
+        self.0.storage.visit_gc_edges(visitor);
+        if let Some(root_env) = &self.0.root_env {
+            root_env.visit_gc_edges(visitor);
+        }
+    }
+}
+
 /// A suspended owning record, including semantic state and its resume kind.
 /// Boxed so `GeneratorState` stays two words and recursive `yield*` frames do
 /// not carry `FrameStorage` / `ActivationContext` by value across the C stack.

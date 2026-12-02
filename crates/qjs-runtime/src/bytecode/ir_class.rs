@@ -14,7 +14,7 @@ use super::ir::Bytecode;
 
 /// Cold, immutable payload used when evaluating a class definition.
 #[derive(Clone, Debug)]
-pub(super) struct ClassDefinition {
+pub(crate) struct ClassDefinition {
     pub(super) name: Option<String>,
     pub(super) name_slot: Option<usize>,
     pub(super) constructor: ClassConstructorDef,
@@ -149,4 +149,40 @@ pub(super) struct ClassFieldInitializerDef {
     pub(super) local_names: Vec<String>,
     pub(super) lexical_captures: Vec<(String, usize)>,
     pub(super) bytecode: Rc<Bytecode>,
+}
+
+impl ClassPrivateElementDef {
+    fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
+        match self {
+            Self::Field { initializer, .. } => {
+                if let Some(init) = initializer {
+                    visitor.visit_bytecode(&init.bytecode);
+                }
+            }
+            Self::Method { def, .. } | Self::Getter { def, .. } | Self::Setter { def, .. } => {
+                visitor.visit_bytecode(&def.bytecode);
+            }
+        }
+    }
+}
+
+impl ClassDefinition {
+    pub(crate) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
+        visitor.visit_bytecode(&self.constructor.bytecode);
+        for element in &self.elements {
+            match element {
+                ClassElementDef::Method(def) => visitor.visit_bytecode(&def.bytecode),
+                ClassElementDef::Field(field) => {
+                    if let Some(init) = &field.initializer {
+                        visitor.visit_bytecode(&init.bytecode);
+                    }
+                }
+                ClassElementDef::Private(private) => private.visit_gc_edges(visitor),
+                ClassElementDef::StaticBlock(block) => visitor.visit_bytecode(&block.bytecode),
+            }
+        }
+        for private in &self.private_elements {
+            private.visit_gc_edges(visitor);
+        }
+    }
 }

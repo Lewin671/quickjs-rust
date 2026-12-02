@@ -45,10 +45,34 @@ struct MapData {
     index: RefCell<HashMap<CollectionKey, usize>>,
     live: Cell<usize>,
     object: ObjectRef,
+    orphan_sweep: Cell<bool>,
+}
+
+impl MapData {
+    #[cold]
+    #[inline(never)]
+    fn drop_orphaned(&mut self) {
+        let mut pending = Vec::new();
+        for (mut key, mut value) in self.entries.get_mut().drain(..).flatten() {
+            super::teardown::defer_if_last(&mut key, &mut pending);
+            super::teardown::defer_if_last(&mut value, &mut pending);
+        }
+        self.index.get_mut().clear();
+        let domain = self.object.domain();
+        self.object.clear_cycle_edges(&mut pending);
+        if !pending.is_empty() {
+            super::teardown::release(pending);
+        }
+        crate::gc::sweep_orphaned_domain(&domain);
+    }
 }
 
 impl Drop for MapData {
     fn drop(&mut self) {
+        if self.orphan_sweep.get() {
+            self.drop_orphaned();
+            return;
+        }
         let mut pending = Vec::new();
         for (mut key, mut value) in self.entries.get_mut().drain(..).flatten() {
             super::teardown::defer_if_last(&mut key, &mut pending);
@@ -80,6 +104,7 @@ impl MapRef {
             index: RefCell::new(HashMap::new()),
             live: Cell::new(0),
             object,
+            orphan_sweep: Cell::new(false),
         }));
         domain.gc().register_map(&map);
         map
@@ -101,11 +126,26 @@ impl MapRef {
                 super::teardown::defer_if_last(&mut value, pending);
             }
             data.index.get_mut().clear();
-            if data.object.is_last_reference() {
+            if !data.orphan_sweep.get() && data.object.is_last_reference() {
                 pending.push(Value::Object(data.object.clone()));
             }
         }
     }
+
+    pub(crate) fn arm_orphan_sweep(&self) {
+        self.0.orphan_sweep.set(true);
+    }
+
+    #[inline]
+    pub(crate) fn is_in_domain(&self, domain: &crate::property::atom::AtomDomain) -> bool {
+        self.0.object.is_in_domain(domain)
+    }
+
+    #[cold]
+    pub(crate) fn atom_domain(&self) -> Option<crate::property::atom::AtomDomain> {
+        self.0.object.atom_domain()
+    }
+
     pub(crate) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
         visitor.visit_object(&self.0.object);
         if let Ok(entries) = self.0.entries.try_borrow() {
@@ -121,6 +161,7 @@ impl MapRef {
         }
     }
     pub(crate) fn clear_cycle_edges(&self, pending: &mut Vec<Value>) {
+        self.0.orphan_sweep.set(false);
         if let Ok(mut entries) = self.0.entries.try_borrow_mut() {
             for (mut key, mut value) in entries.drain(..).flatten() {
                 super::teardown::defer_if_last(&mut key, pending);

@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
 use crate::{
-    Function, NativeFunction, ObjectRef, Property, RuntimeError, Value, array, array_buffer,
-    property_value, symbol, to_number_with_env,
+    Function, NativeFunction, ObjectRef, RuntimeError, Value, array, array_buffer, property_value,
+    symbol, to_number_with_env,
 };
 
 use super::element::write_element;
@@ -283,23 +283,14 @@ pub(crate) fn create_with_values(
     object
 }
 
-/// The `%TA.prototype%` object for `native`, looked up through the global
-/// constructor.
+/// The `%TA.prototype%` object for `native`, looked up from the realm's
+/// intrinsic constructor prototypes.
 fn concrete_prototype(
     native: NativeFunction,
     env: &crate::context::Context<'_>,
 ) -> Option<ObjectRef> {
-    let constructor = env.get(typed_array_name(native))?;
-    match constructor {
-        Value::Function(function) => match function.own_property("prototype") {
-            Some(Property {
-                value: Value::Object(prototype),
-                ..
-            }) => Some(prototype),
-            _ => None,
-        },
-        _ => None,
-    }
+    let kind = crate::context::ConstructorIntrinsic::from_native(native)?;
+    env.realm().constructor_prototype(kind)
 }
 
 /// Writes the internal slots and backing bytes. Integer-indexed reads,
