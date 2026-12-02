@@ -67,9 +67,9 @@ Every replaced mechanism is deleted within Stage 1; no fallback to the old `Fram
   - `service: FrameContext` (24 B: `owner: ContextOwner`, `routes: CallRoutes`, `base: u32`)
   - `program: Option<Rc<Bytecode>>` (8 B: `None` for root borrowed script or when borrowed from `prefix[0]` callee `Function`; `Some(Rc<Bytecode>)` when independent code ownership is required)
   - `cold: Option<Box<ColdFrame>>` (8 B: allocated only when the frame uses `try`/`catch`/`finally`, `with`, `using`, class keys, references, suspension, `> 32` locals, captured/upvalue cells, or dynamic scopes)
-  - `width: u32` (4 B), `written: u32` (4 B: live 32-bit `local_init_mask` for `CLEAN_SIMPLE` frames with `<= 32` locals), `pc: u32` (4 B), `dst: u32` (4 B: caller return register or `NO_REG`), `argc: u32` (4 B), `flags: u32` (4 B: `CONSTRUCT_BASE`, `CONSTRUCT_DERIVED`, `TARGET`, `RECEIVER`, `CLEAN_SIMPLE`, `SLOW_MODE`, `REFERENCE_HOOKS`, `STOP_AT_PROLOGUE`, `DIRECT_EVAL_WITH_STACK`).
+  - `width: u32` (4 B), `written: u32` (4 B: low 32 bits of the live `local_init_mask` for `CLEAN_SIMPLE` frames; higher bits equal the `DirectLeafTemplate` mask, see `vm/frame_access.rs`), `pc: u32` (4 B), `dst: u32` (4 B: caller return register or `NO_REG`), `argc: u32` (4 B), `flags: u32` (4 B: `CONSTRUCT_BASE`, `CONSTRUCT_DERIVED`, `TARGET`, `RECEIVER`, `CLEAN_SIMPLE`, `SLOW_MODE`, `REFERENCE_HOOKS`, `STOP_AT_PROLOGUE`, `DIRECT_EVAL_WITH_STACK`).
 
-On a `CLEAN_SIMPLE` direct-leaf call (`FAST_CALL_NO_UPVALUES` or `FAST_CALL_READONLY_UPVALUES`, `num_locals <= 32`, no `ColdFrame`):
+On a `CLEAN_SIMPLE` direct-leaf call (no `ColdFrame`; after the phase-4 repair this also admits realm upvalues, direct-mutable upvalues and high hoisted locals initialized at entry):
 - Caller saves `pc` and its 32-bit `local_init_mask` into its `FrameHeader` in place (8 bytes written, zero `memcpy`).
 - `FrameStorage::push` reserves `[callee_start .. callee_base + width]` (amortized O(1) once high-water mark is reached), writes callee/receiver prefix slots, and pushes one 64-byte `FrameHeader`.
 - Arguments move directly from caller's registers into callee's parameter slots via `split_at_mut(callee_base)` (zero `Vec<Value>` allocation or resize).

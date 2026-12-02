@@ -1,10 +1,13 @@
 //! Active-frame cache, cold-frame storage, and uniform frame accessors on [`Vm`].
 //!
 //! Invariant: `(header.flags & CLEAN_SIMPLE != 0) == header.cold.is_none()`.
-//! Clean-simple frames (`<= 32` locals, no mutable upvalue map, no scopes/try/with/eval)
-//! keep their live `local_init_mask` in `header.written: u32` across calls and store
-//! zero heap allocations; any promotion or cold feature demotes the frame into a
-//! pooled `Box<ColdFrame>`.
+//! Clean-simple frames (direct-leaf frames, including realm and direct-mutable
+//! upvalues, with no scopes/try/with/eval) keep the low 32 bits of their live
+//! `local_init_mask` in `header.written: u32` across calls and store zero heap
+//! allocations. Bits 32 and above always equal `DirectLeafTemplate::local_init_mask`:
+//! admission rejects any authoritative high slot not initialized at entry, and every
+//! writer of a high bit demotes the frame. Any promotion or cold feature demotes the
+//! frame into a pooled `Box<ColdFrame>`.
 
 use std::{cell::RefCell, rc::Rc};
 
@@ -109,8 +112,8 @@ impl ActiveFrameCache {
 }
 
 /// Pooled cold state attached to any frame that is not `CLEAN_SIMPLE`
-/// (generic/eval/root/generator frames, >32 locals, captured cells, `try`,
-/// `with`, `using`, class regions, or live reference banks).
+/// (generic/eval/root/generator frames, dynamic high locals, boxed captured
+/// cells, `try`, `with`, `using`, class regions, or live reference banks).
 pub(in crate::bytecode) struct ColdFrame {
     pub(in crate::bytecode) local_init_mask: u128,
     pub(in crate::bytecode) authoritative_slots: u128,
