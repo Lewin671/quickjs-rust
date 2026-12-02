@@ -702,11 +702,12 @@ impl ArrayRef {
     /// to the full lookup path.
     #[inline(always)]
     pub(crate) fn direct_dense_index_fast(&self, index: usize) -> Option<Value> {
-        if self.0.cold.get().is_none() && index < self.0.state.length() {
-            let elements = self.0.elements.borrow();
-            if let Some(value) = elements.get(index) {
-                return Some(crate::bytecode::frame_bank::clone_value_fast(value));
-            }
+        if self.0.cold.get().is_none()
+            && index < self.0.state.length()
+            && let Ok(elements) = self.0.elements.try_borrow()
+            && let Some(value) = elements.get(index)
+        {
+            return Some(crate::bytecode::frame_bank::clone_value_fast(value));
         }
         None
     }

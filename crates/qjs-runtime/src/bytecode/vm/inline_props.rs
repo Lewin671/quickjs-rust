@@ -40,6 +40,87 @@ pub(super) fn fast_get_named_hot(
     }
 }
 
+/// Method lookup helper (`this.m(...)`): prototype methods almost always hit a
+/// prototype constant or first-holder entry rather than own-shared slots, so
+/// keeping this out-of-line avoids tripling inline IC code in `Vm::dispatch`.
+#[inline(never)]
+pub(super) fn try_fast_get_this_method_named(
+    regs: &mut [Value],
+    meta: &FrameMeta<'_>,
+    dst: u16,
+    site: &NamedGetSite,
+) -> bool {
+    if meta.direct_eval_with_stack() {
+        return false;
+    }
+    let Some(receiver) = meta.initialized_receiver() else {
+        return false;
+    };
+    if let Some(callee) = fast_get_named_method_value(meta.realm, receiver, site) {
+        let recv_val = crate::bytecode::frame_bank::clone_value_fast(receiver);
+        store_slot(&mut regs[dst as usize], recv_val);
+        store_slot(&mut regs[dst as usize + 1], callee);
+        return true;
+    }
+    false
+}
+
+/// Method lookup helper (`obj.m(...)`): keeps prototype-method IC lookup
+/// out-of-line in a single helper.
+#[inline(never)]
+pub(super) fn try_fast_get_method_named(
+    regs: &mut [Value],
+    active: &ActiveFrameCache,
+    realm: &Realm,
+    dst: u16,
+    recv_reg: u16,
+    local_slot_reg: u16,
+    site: &NamedGetSite,
+) -> bool {
+    if local_slot_reg != NO_REG {
+        let slot = local_slot_reg as usize;
+        if !active.fast_read_slot_hot(slot) {
+            return false;
+        }
+        if let Some(callee) = fast_get_named_method_value(realm, &regs[slot], site) {
+            let recv_val = crate::bytecode::frame_bank::clone_value_fast(&regs[slot]);
+            store_slot(&mut regs[dst as usize], recv_val);
+            store_slot(&mut regs[dst as usize + 1], callee);
+            return true;
+        }
+        return false;
+    }
+    if let Some(callee) = fast_get_named_method_value(realm, &regs[recv_reg as usize], site) {
+        store_slot(&mut regs[dst as usize], callee);
+        return true;
+    }
+    false
+}
+
+#[inline(always)]
+fn fast_get_named_method_value(
+    realm: &Realm,
+    object: &Value,
+    site: &NamedGetSite,
+) -> Option<Value> {
+    match object {
+        Value::Object(receiver)
+            if !receiver.is_typed_array_exotic()
+                && !crate::symbol::is_symbol_primitive(receiver) =>
+        {
+            site.cache.get(receiver)
+        }
+        Value::Array(_) | Value::Function(_) | Value::Map(_) | Value::Set(_) => {
+            site.cache.get_value(object, None)
+        }
+        Value::String(_) if site.is_non_index => {
+            let proto = realm.string_prototype_ref()?;
+            site.cache.get(proto)
+        }
+        _ => None,
+    }
+}
+
 #[inline(always)]
 fn realm_array_has_no_index_hazard(realm: &Realm, elements: &crate::ArrayRef) -> bool {
     let (Some(array_prototype), Some(object_prototype)) =

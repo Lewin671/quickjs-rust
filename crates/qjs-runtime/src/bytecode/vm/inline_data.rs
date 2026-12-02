@@ -951,61 +951,6 @@ pub(super) fn try_binary_local_const_non_number(
 
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn try_number_compare(
-    regs: &mut [Value],
-    dst: u16,
-    left_reg: u16,
-    right_reg: u16,
-    op: qjs_ast::BinaryOp,
-) -> Option<bool> {
-    let left = &regs[left_reg as usize];
-    let right = &regs[right_reg as usize];
-    if let (Value::Number(l), Value::Number(r)) = (left, right) {
-        let cond = eval_number_compare(*l, *r, op)?;
-        clear_primitive_slot(&mut regs[right_reg as usize]);
-        if dst != left_reg {
-            clear_primitive_slot(&mut regs[left_reg as usize]);
-        }
-        store_slot(&mut regs[dst as usize], Value::Boolean(cond));
-        return Some(cond);
-    }
-    if let Some(cond) = eval_primitive_compare_fast(left, right, op) {
-        clear_slot(&mut regs[right_reg as usize]);
-        if dst != left_reg {
-            clear_slot(&mut regs[left_reg as usize]);
-        }
-        store_slot(&mut regs[dst as usize], Value::Boolean(cond));
-        return Some(cond);
-    }
-    try_non_number_compare(regs, dst, left_reg, right_reg, op)
-}
-
-#[inline(never)]
-fn try_non_number_compare(
-    regs: &mut [Value],
-    dst: u16,
-    left_reg: u16,
-    right_reg: u16,
-    op: qjs_ast::BinaryOp,
-) -> Option<bool> {
-    let Value::Boolean(cond) = crate::operations::eval_binary_without_env(
-        &regs[left_reg as usize],
-        op,
-        &regs[right_reg as usize],
-    )?
-    else {
-        return None;
-    };
-    clear_slot(&mut regs[right_reg as usize]);
-    if dst != left_reg {
-        clear_slot(&mut regs[left_reg as usize]);
-    }
-    store_slot(&mut regs[dst as usize], Value::Boolean(cond));
-    Some(cond)
-}
-
-#[cfg_attr(debug_assertions, inline(never))]
-#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn try_update_local_number(
     regs: &mut [Value],
     active: &ActiveFrameCache,
@@ -1025,33 +970,8 @@ pub(super) fn try_update_local_number(
     false
 }
 
-#[cfg_attr(debug_assertions, inline(never))]
-#[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn try_compare_locals_numbers(
-    regs: &[Value],
-    active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
-    lhs_slot: usize,
-    rhs_slot: usize,
-    op: qjs_ast::BinaryOp,
-) -> Option<bool> {
-    debug_assert!(lhs_slot < 128 && rhs_slot < 128);
-    if active.fast_read_two_slots_hot(lhs_slot, rhs_slot) {
-        let left = &regs[lhs_slot];
-        let right = &regs[rhs_slot];
-        if let (Value::Number(l), Value::Number(r)) = (left, right) {
-            return eval_number_compare(*l, *r, op);
-        }
-        if let Some(cond) = eval_primitive_compare_fast(left, right, op) {
-            return Some(cond);
-        }
-        return eval_non_number_compare_values(left, right, op);
-    }
-    try_compare_locals_numbers_slow(regs, active, meta, lhs_slot, rhs_slot, op)
-}
-
 #[inline(never)]
-fn try_compare_locals_numbers_slow(
+pub(super) fn try_compare_locals_numbers_slow(
     regs: &[Value],
     active: &ActiveFrameCache,
     meta: &FrameMeta<'_>,
@@ -1078,34 +998,8 @@ fn try_compare_locals_numbers_slow(
     eval_number_compare(left, right, op)
 }
 
-#[cfg_attr(debug_assertions, inline(never))]
-#[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn try_compare_local_const_numbers(
-    regs: &[Value],
-    active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
-    constants: &[Value],
-    lhs_slot: usize,
-    const_idx: usize,
-    op: qjs_ast::BinaryOp,
-) -> Option<bool> {
-    debug_assert!(lhs_slot < 128);
-    if active.fast_read_slot_hot(lhs_slot) {
-        let right = constants.get(const_idx)?;
-        let left = &regs[lhs_slot];
-        if let (Value::Number(l), Value::Number(r)) = (left, right) {
-            return eval_number_compare(*l, *r, op);
-        }
-        if let Some(cond) = eval_primitive_compare_fast(left, right, op) {
-            return Some(cond);
-        }
-        return eval_non_number_compare_values(left, right, op);
-    }
-    try_compare_local_const_numbers_slow(regs, active, meta, constants, lhs_slot, const_idx, op)
-}
-
 #[inline(never)]
-fn try_compare_local_const_numbers_slow(
+pub(super) fn try_compare_local_const_numbers_slow(
     regs: &[Value],
     active: &ActiveFrameCache,
     meta: &FrameMeta<'_>,
@@ -1424,7 +1318,7 @@ pub(super) fn verify_dispatch_interval_inner<const SLOW: bool>(
 }
 
 #[inline(never)]
-fn eval_non_number_compare_values(
+pub(super) fn eval_non_number_compare_values(
     left: &Value,
     right: &Value,
     op: qjs_ast::BinaryOp,
@@ -1441,7 +1335,11 @@ fn eval_non_number_compare_values(
 /// equality, and cross-variant `===`/`!==`. Same-variant `String`, `BigInt`,
 /// and object comparisons delegate to `eval_non_number_compare_values`.
 #[inline(always)]
-fn eval_primitive_compare_fast(left: &Value, right: &Value, op: qjs_ast::BinaryOp) -> Option<bool> {
+pub(super) fn eval_primitive_compare_fast(
+    left: &Value,
+    right: &Value,
+    op: qjs_ast::BinaryOp,
+) -> Option<bool> {
     match op {
         qjs_ast::BinaryOp::StrictEq | qjs_ast::BinaryOp::StrictNe => {
             let eq = match (left, right) {
@@ -1493,7 +1391,7 @@ fn eval_primitive_compare_fast(left: &Value, right: &Value, op: qjs_ast::BinaryO
 }
 
 #[inline(always)]
-fn eval_number_compare(l: f64, r: f64, op: qjs_ast::BinaryOp) -> Option<bool> {
+pub(super) fn eval_number_compare(l: f64, r: f64, op: qjs_ast::BinaryOp) -> Option<bool> {
     Some(match op {
         qjs_ast::BinaryOp::Lt => l < r,
         qjs_ast::BinaryOp::Le => l <= r,
