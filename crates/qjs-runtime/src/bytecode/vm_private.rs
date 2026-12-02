@@ -11,7 +11,7 @@ use super::ir::{ClassMethodDef, ClassMethodKind, ClassPrivateElementDef};
 use super::vm::Vm;
 use super::vm_class::class_method_function_name_with_base;
 
-impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
+impl Vm<'_, '_> {
     /// Installs the private elements of a class. Methods and accessors become
     /// shared function values registered in the private environment; instances
     /// are branded with them at construction. Private fields register an
@@ -133,8 +133,11 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         if elements.is_empty() && enclosing.is_none() {
             return None;
         }
-        let environment =
-            PrivateEnvironment::with_outer(enclosing, private_error_prototype(&self.env));
+        let environment = PrivateEnvironment::with_outer(
+            enclosing,
+            self.realm()
+                .error_prototype(crate::context::ErrorKind::TypeError),
+        );
         for element in elements {
             let name = match element {
                 ClassPrivateElementDef::Field { name, .. }
@@ -454,10 +457,10 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         if let Some(environment) = self.class_key_private_environment() {
             return Some(environment);
         }
-        if let Some(environment) = self.env.private_environment() {
+        if let Some(environment) = self.private_environment() {
             return Some(environment);
         }
-        match self.env.home_object() {
+        match self.home_object() {
             Some(Value::Object(object)) => object.private_environment(),
             Some(Value::Function(function)) => function.private_environment(),
             _ => None,
@@ -536,11 +539,6 @@ fn instance_private_storage(value: &Value) -> Option<PrivateStorage> {
 
 fn private_storage_of(value: &Value) -> Option<PrivateStorage> {
     instance_private_storage(value)
-}
-
-fn private_error_prototype(env: &crate::context::ActivationContext) -> Option<ObjectRef> {
-    env.realm()
-        .error_prototype(crate::context::ErrorKind::TypeError)
 }
 
 fn foreign_private_error(name: &str, type_error_prototype: Option<&ObjectRef>) -> RuntimeError {

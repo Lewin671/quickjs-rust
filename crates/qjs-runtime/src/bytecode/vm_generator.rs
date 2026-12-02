@@ -1,15 +1,18 @@
 //! Generator object runtime: the suspend/resume state machine backing
 //! `function*` bodies and the `next`/`return`/`throw` protocol methods.
 //!
-//! Suspendable bodies allocate their full FrameState before the prologue.
-//! A suspension retains that same Box; resume only reattaches runtime services
-//! and resets per-segment decisions. Cells, handlers and pending completions
-//! stay in the owning record. Ordinary VM frames remain unboxed values.
+//! Suspendable bodies allocate their `FrameStorage` and stable `Box<ColdFrame>`
+//! once before the prologue. A suspension retains that exact `FrameStorage`
+//! and `ColdFrame` allocation; resume attaches it to the single concrete
+//! `Vm<'static, '_>` without monomorphizing a second dispatch loop or copying
+//! registers. Synchronous JS calls made inside a generator push/pop above
+//! frame 0 on the attached `FrameStorage` and unwind cleanly before suspension.
 
 use std::rc::Rc;
 
 use crate::{ObjectRef, RuntimeError, Value};
 
+use super::frame_bank::FrameStorage;
 use super::ir::Bytecode;
 use super::vm::Vm;
 use super::vm_result::Completion;
@@ -28,8 +31,13 @@ pub(crate) enum GeneratorState {
 }
 
 /// A suspended owning record, including semantic state and its resume kind.
-pub(crate) struct SuspendedActivation {
-    frame: Box<super::vm::FrameState<'static>>,
+/// Boxed so `GeneratorState` stays two words and recursive `yield*` frames do
+/// not carry `FrameStorage` / `ActivationContext` by value across the C stack.
+pub(crate) struct SuspendedActivation(Box<SuspendedActivationData>);
+
+struct SuspendedActivationData {
+    storage: FrameStorage,
+    root_env: Option<crate::context::ActivationContext>,
     suspension: SuspensionKind,
 }
 
@@ -85,48 +93,64 @@ pub(crate) fn is_suspended_at_plain_yield(generator: &ObjectRef) -> bool {
     matches!(
         slot.as_ref(),
         Some(GeneratorState::SuspendedYield(record))
-            if matches!(record.suspension, SuspensionKind::Ordinary)
+            if matches!(record.0.suspension, SuspensionKind::Ordinary)
     )
 }
 
-impl Vm<'static, '_, Box<super::vm::FrameState<'static>>> {
-    /// Detach the exact owning record; no semantic state is reconstructed.
-    fn into_record(self, suspension: SuspensionKind) -> SuspendedActivation {
-        SuspendedActivation {
-            frame: self.into_frame(),
-            suspension,
+impl Vm<'static, '_> {
+    /// Detach the exact owning `FrameStorage` and root activation into a
+    /// `SuspendedActivation` (reusing `slot` when provided so yield/resume
+    /// allocates zero heap memory); the now-empty `Vm` drops without returning
+    /// anything to `StackPool`.
+    fn detach_into_record(
+        &mut self,
+        slot: Option<Box<SuspendedActivationData>>,
+        suspension: SuspensionKind,
+    ) -> SuspendedActivation {
+        debug_assert_eq!(self.storage.frames.len(), 1);
+        self.flush_active_to_top();
+        let storage = std::mem::take(&mut self.storage);
+        let root_env = self.root_env.take();
+        match slot {
+            Some(mut boxed) => {
+                boxed.storage = storage;
+                boxed.root_env = root_env;
+                boxed.suspension = suspension;
+                SuspendedActivation(boxed)
+            }
+            None => SuspendedActivation(Box::new(SuspendedActivationData {
+                storage,
+                root_env,
+                suspension,
+            })),
         }
     }
 }
 
 impl SuspendedActivation {
-    /// Attach services for one segment, consuming the unique frame owner.
-    /// The code handle and every semantic field already belong to that frame.
+    /// Attach services for one segment onto the single concrete `Vm`, consuming
+    /// the unique `FrameStorage` owner without allocating or copying registers,
+    /// and returning the empty box so re-suspension reuses it with zero allocs.
     fn attach<'s>(
-        self,
+        mut self,
         runtime: &'s mut crate::context::RuntimeServices,
-    ) -> Vm<'static, 's, Box<super::vm::FrameState<'static>>> {
-        let pool_rc = self
-            .frame
-            .pool
-            .clone()
-            .unwrap_or_else(|| runtime.frame_stacks.general());
-        #[cfg(debug_assertions)]
-        pool_rc.set_poison(runtime.binding_debug.poisoning());
-        let local_regs = super::frame_pool::LocalRegPool::new(pool_rc);
+    ) -> (Vm<'static, 's>, Box<SuspendedActivationData>) {
+        self.0.storage.poison = cfg!(debug_assertions) && runtime.binding_debug.poisoning();
+        let storage = std::mem::take(&mut self.0.storage);
+        let root_env = self.0.root_env.take();
         let mut vm = Vm {
             runtime,
-            current: self.frame,
-            callers: Vec::new(),
-            pending_frame_entry: None,
-            frame_lifetime: std::marker::PhantomData,
-            local_regs,
+            storage,
+            root_bytecode: None,
+            root_env,
+            active: Default::default(),
         };
+        vm.load_active_from_top();
         vm.reset_segment();
-        vm.stop_at_prologue = false;
+        vm.set_stop_at_prologue(false);
         vm.refresh_authoritative_slots();
         vm.verify_binding_authority();
-        vm
+        (vm, self.0)
     }
 }
 
@@ -141,7 +165,7 @@ pub(crate) fn prepare_suspended_start(
     inputs: Option<crate::function::CallInputs<'_>>,
     runtime: &mut crate::context::RuntimeServices,
 ) -> SuspendedActivation {
-    Vm::with_frame_bytecode(
+    let mut vm = Vm::with_frame_bytecode(
         super::frame_program::FrameBytecode::Shared(bytecode),
         runtime,
         activation,
@@ -149,9 +173,8 @@ pub(crate) fn prepare_suspended_start(
         with_stack,
         None,
         inputs,
-    )
-    .into_suspendable()
-    .into_record(SuspensionKind::Ordinary)
+    );
+    vm.detach_into_record(None, SuspensionKind::Ordinary)
 }
 
 /// Runs a generator's parameter prologue synchronously, returning a record
@@ -163,14 +186,14 @@ pub(crate) fn start_suspended_at_body(
     start: SuspendedActivation,
     runtime: &mut crate::context::RuntimeServices,
 ) -> Result<GeneratorState, RuntimeError> {
-    let mut vm = start.attach(runtime);
-    vm.stop_at_prologue = true;
+    let (mut vm, slot) = start.attach(runtime);
+    vm.set_stop_at_prologue(true);
     let result = vm.run_completion();
     match result {
         // Suspended exactly at the prologue boundary: capture the body-start
         // state for the first resume.
         Ok(Completion::PrologueEnd) => Ok(GeneratorState::SuspendedStart(
-            vm.into_record(SuspensionKind::Ordinary),
+            vm.detach_into_record(Some(slot), SuspensionKind::Ordinary),
         )),
         // A function with no executable prologue suspension (should not happen,
         // since every compiled function emits the marker) — treat a clean return
@@ -185,23 +208,25 @@ pub(crate) fn start_suspended_at_body(
 }
 
 /// Drives the prepared owner from its initial PC or completed prologue.
+#[inline(never)]
 fn run_from_start(
     start: SuspendedActivation,
     runtime: &mut crate::context::RuntimeServices,
 ) -> Result<(GeneratorState, GeneratorOutcome), RuntimeError> {
-    let mut vm = start.attach(runtime);
+    let (mut vm, slot) = start.attach(runtime);
     let result = vm.run_completion();
-    drive(result, vm)
+    drive(result, &mut vm, slot)
 }
 
 /// Resumes a generator suspended at a `yield`, delivering `resume`.
+#[inline(never)]
 fn run_from_yield(
     record: SuspendedActivation,
     resume: Resume,
     runtime: &mut crate::context::RuntimeServices,
 ) -> Result<(GeneratorState, GeneratorOutcome), RuntimeError> {
-    let suspension = record.suspension;
-    let mut vm = record.attach(runtime);
+    let suspension = record.0.suspension;
+    let (mut vm, slot) = record.attach(runtime);
 
     // A suspension inside a `yield*` forwards the resume to the inner iterator:
     // the re-entered `Op::YieldDelegate` reads `resume_mode` and decides how to
@@ -214,7 +239,8 @@ fn run_from_yield(
                 Resume::Return(value)
                     if matches!(suspension, SuspensionKind::DelegateYieldAsync) =>
                 {
-                    let record = vm.into_record(SuspensionKind::DelegateYieldReturnAwait);
+                    let record =
+                        vm.detach_into_record(Some(slot), SuspensionKind::DelegateYieldReturnAwait);
                     return Ok((
                         GeneratorState::SuspendedYield(record),
                         GeneratorOutcome::Await(value),
@@ -226,7 +252,7 @@ fn run_from_yield(
                 Resume::Throw(value) => super::vm_result::ResumeMode::Throw(value),
             });
             let result = vm.run_completion();
-            return drive(result, vm);
+            return drive(result, &mut vm, slot);
         }
         SuspensionKind::DelegateAwait => {
             vm.cold_mut().resume_mode = Some(match resume {
@@ -237,7 +263,7 @@ fn run_from_yield(
                 }
             });
             let result = vm.run_completion();
-            return drive(result, vm);
+            return drive(result, &mut vm, slot);
         }
         SuspensionKind::DelegateYieldReturnAwait => {
             vm.cold_mut().resume_mode = Some(match resume {
@@ -250,7 +276,7 @@ fn run_from_yield(
                 }
             });
             let result = vm.run_completion();
-            return drive(result, vm);
+            return drive(result, &mut vm, slot);
         }
         SuspensionKind::DelegateAwaitReturn => {
             vm.cold_mut().resume_mode = Some(match resume {
@@ -261,7 +287,7 @@ fn run_from_yield(
                 }
             });
             let result = vm.run_completion();
-            return drive(result, vm);
+            return drive(result, &mut vm, slot);
         }
         SuspensionKind::DelegateAwaitReturnValue => {
             vm.cold_mut().resume_mode = Some(match resume {
@@ -274,7 +300,7 @@ fn run_from_yield(
                 }
             });
             let result = vm.run_completion();
-            return drive_with_return_already_awaited(result, vm);
+            return drive_with_return_already_awaited(result, &mut vm, slot);
         }
         SuspensionKind::Ordinary => {}
     }
@@ -312,9 +338,9 @@ fn run_from_yield(
     started?;
     let result = vm.run_completion();
     if return_already_awaited {
-        drive_with_return_already_awaited(result, vm)
+        drive_with_return_already_awaited(result, &mut vm, slot)
     } else {
-        drive(result, vm)
+        drive(result, &mut vm, slot)
     }
 }
 
@@ -324,59 +350,55 @@ fn run_from_yield(
 /// name-based capture write-back.
 fn drive(
     result: Result<Completion, RuntimeError>,
-    vm: Vm<'static, '_, Box<super::vm::FrameState<'static>>>,
+    vm: &mut Vm<'static, '_>,
+    slot: Box<SuspendedActivationData>,
 ) -> Result<(GeneratorState, GeneratorOutcome), RuntimeError> {
     match result {
         Ok(Completion::Yield(value)) => {
-            let record = vm.into_record(SuspensionKind::Ordinary);
+            let record = vm.detach_into_record(Some(slot), SuspensionKind::Ordinary);
             Ok((
                 GeneratorState::SuspendedYield(record),
                 GeneratorOutcome::Yield(value),
             ))
         }
         Ok(Completion::Await(value)) => {
-            // An `await` suspends like a non-delegating yield: the resume
-            // delivers the fulfillment value (or injects a throw) at the await
-            // site. Only the outcome tag differs, so the driver routes the
-            // suspension to a promise reaction instead of to a consumer.
-            let record = vm.into_record(SuspensionKind::Ordinary);
+            let record = vm.detach_into_record(Some(slot), SuspensionKind::Ordinary);
             Ok((
                 GeneratorState::SuspendedYield(record),
                 GeneratorOutcome::Await(value),
             ))
         }
         Ok(Completion::YieldDelegate(value)) => {
-            // Suspended inside a `yield*`: the yielded value is the inner
-            // iterator's result object, returned to the outer caller unwrapped.
-            let record = vm.into_record(SuspensionKind::DelegateYield);
+            let record = vm.detach_into_record(Some(slot), SuspensionKind::DelegateYield);
             Ok((
                 GeneratorState::SuspendedYield(record),
                 GeneratorOutcome::YieldDelegate(value),
             ))
         }
         Ok(Completion::YieldDelegateAsync(value)) => {
-            let record = vm.into_record(SuspensionKind::DelegateYieldAsync);
+            let record = vm.detach_into_record(Some(slot), SuspensionKind::DelegateYieldAsync);
             Ok((
                 GeneratorState::SuspendedYield(record),
                 GeneratorOutcome::YieldDelegate(value),
             ))
         }
         Ok(Completion::YieldDelegateAwait(value)) => {
-            let record = vm.into_record(SuspensionKind::DelegateAwait);
+            let record = vm.detach_into_record(Some(slot), SuspensionKind::DelegateAwait);
             Ok((
                 GeneratorState::SuspendedYield(record),
                 GeneratorOutcome::Await(value),
             ))
         }
         Ok(Completion::YieldDelegateAwaitReturn(value)) => {
-            let record = vm.into_record(SuspensionKind::DelegateAwaitReturn);
+            let record = vm.detach_into_record(Some(slot), SuspensionKind::DelegateAwaitReturn);
             Ok((
                 GeneratorState::SuspendedYield(record),
                 GeneratorOutcome::Await(value),
             ))
         }
         Ok(Completion::YieldDelegateAwaitReturnValue(value)) => {
-            let record = vm.into_record(SuspensionKind::DelegateAwaitReturnValue);
+            let record =
+                vm.detach_into_record(Some(slot), SuspensionKind::DelegateAwaitReturnValue);
             Ok((
                 GeneratorState::SuspendedYield(record),
                 GeneratorOutcome::Await(value),
@@ -385,9 +407,6 @@ fn drive(
         Ok(Completion::Return(value)) => {
             Ok((GeneratorState::Completed, GeneratorOutcome::Return(value)))
         }
-        // The prologue boundary only suspends a freshly created generator (via
-        // `start_suspended_at_body`, which never routes through `drive`), so a
-        // running body never observes it here.
         Ok(Completion::PrologueEnd) => Err(RuntimeError {
             thrown: None,
             message: "unexpected prologue boundary in a running generator body".to_owned(),
@@ -398,14 +417,15 @@ fn drive(
 
 fn drive_with_return_already_awaited(
     result: Result<Completion, RuntimeError>,
-    vm: Vm<'static, '_, Box<super::vm::FrameState<'static>>>,
+    vm: &mut Vm<'static, '_>,
+    slot: Box<SuspendedActivationData>,
 ) -> Result<(GeneratorState, GeneratorOutcome), RuntimeError> {
     match result {
         Ok(Completion::Return(value)) => Ok((
             GeneratorState::Completed,
             GeneratorOutcome::ReturnAlreadyAwaited(value),
         )),
-        other => drive(other, vm),
+        other => drive(other, vm, slot),
     }
 }
 
@@ -417,9 +437,6 @@ pub(crate) fn resume_generator(
     resume: Resume,
     caller_env: &mut crate::context::Context<'_>,
 ) -> Result<GeneratorOutcome, RuntimeError> {
-    // Take the state out behind the re-entrancy guard: a nested `next` while the
-    // body runs observes `Executing` and is rejected, and we never hold a borrow
-    // of the suspended VM across the body run.
     let state = {
         let mut slot = generator.generator_state().borrow_mut();
         match slot.as_ref() {
@@ -447,26 +464,21 @@ pub(crate) fn resume_generator(
             *generator.generator_state().borrow_mut() = Some(GeneratorState::Completed);
             completed_outcome(resume)
         }
-        GeneratorState::SuspendedStart(start) => {
-            // The first `next`'s argument is ignored. A `return(v)` before start
-            // completes the generator without running the body; a `throw(v)`
-            // before start completes it and rethrows.
-            match resume {
-                Resume::Next(_) => finish(generator, run_from_start(start, caller_env.runtime)),
-                Resume::Return(value) => {
-                    *generator.generator_state().borrow_mut() = Some(GeneratorState::Completed);
-                    Ok(GeneratorOutcome::Return(value))
-                }
-                Resume::ReturnAlreadyAwaited(value) => {
-                    *generator.generator_state().borrow_mut() = Some(GeneratorState::Completed);
-                    Ok(GeneratorOutcome::ReturnAlreadyAwaited(value))
-                }
-                Resume::Throw(value) => {
-                    *generator.generator_state().borrow_mut() = Some(GeneratorState::Completed);
-                    Err(throw_completion(value))
-                }
+        GeneratorState::SuspendedStart(start) => match resume {
+            Resume::Next(_) => finish(generator, run_from_start(start, caller_env.runtime)),
+            Resume::Return(value) => {
+                *generator.generator_state().borrow_mut() = Some(GeneratorState::Completed);
+                Ok(GeneratorOutcome::Return(value))
             }
-        }
+            Resume::ReturnAlreadyAwaited(value) => {
+                *generator.generator_state().borrow_mut() = Some(GeneratorState::Completed);
+                Ok(GeneratorOutcome::ReturnAlreadyAwaited(value))
+            }
+            Resume::Throw(value) => {
+                *generator.generator_state().borrow_mut() = Some(GeneratorState::Completed);
+                Err(throw_completion(value))
+            }
+        },
         GeneratorState::SuspendedYield(record) => finish(
             generator,
             run_from_yield(record, resume, caller_env.runtime),
@@ -474,8 +486,6 @@ pub(crate) fn resume_generator(
     }
 }
 
-/// Stores the post-run state on the generator and returns its outcome, marking
-/// the generator `Completed` when the body run errors.
 fn finish(
     generator: &ObjectRef,
     result: Result<(GeneratorState, GeneratorOutcome), RuntimeError>,
@@ -492,8 +502,6 @@ fn finish(
     }
 }
 
-/// The outcome of resuming an already-completed generator: `next`/`return`
-/// produce `{ value, done: true }`, while `throw` rethrows.
 fn completed_outcome(resume: Resume) -> Result<GeneratorOutcome, RuntimeError> {
     match resume {
         Resume::Next(_) => Ok(GeneratorOutcome::Return(Value::Undefined)),
@@ -503,8 +511,6 @@ fn completed_outcome(resume: Resume) -> Result<GeneratorOutcome, RuntimeError> {
     }
 }
 
-/// Builds the runtime error that carries a thrown JavaScript value so an
-/// enclosing `try` (or the host) observes it as an exception.
 pub(crate) fn throw_completion(value: Value) -> RuntimeError {
     RuntimeError {
         thrown: Some(Box::new(value.clone())),

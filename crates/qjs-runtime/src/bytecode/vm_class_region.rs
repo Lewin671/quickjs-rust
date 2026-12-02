@@ -35,14 +35,15 @@ enum PendingStaticItem {
     Block(usize),
 }
 
-impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
+impl Vm<'_, '_> {
     pub(super) fn execution_is_strict(&self) -> bool {
-        self.env.execution_state().1
+        self.owner_env_ref()
+            .map_or_else(|| self.is_strict(), |env| env.execution_state().1)
     }
 
     pub(super) fn enter_class(&mut self, definition: Rc<ClassDefinition>) {
-        let saved_execution = self.env.execution_state();
-        self.env
+        let saved_execution = self.env_mut().execution_state();
+        self.env_mut()
             .set_execution_state(crate::context::ExecutionMode::ClassKey, true);
         let name_cell = definition
             .name_slot
@@ -166,11 +167,8 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             None => Function::new_user_compiled(constructor),
         };
 
-        let prototype = ObjectRef::with_prototype_slot(
-            HashMap::new(),
-            prototype_parent,
-            self.env.realm().atoms(),
-        );
+        let prototype =
+            ObjectRef::with_prototype_slot(HashMap::new(), prototype_parent, self.realm().atoms());
         constructor_function.install_class_prototype(prototype.clone());
 
         // The constructor's home object is its prototype; static `super.x`
@@ -199,7 +197,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                     .rev()
                     .find_map(|region| region.state.as_ref().map(|state| state.creation.clone()))
             })
-            .unwrap_or_else(|| self.env.creation_context())
+            .unwrap_or_else(|| Rc::clone(self.creation_context_ref()))
     }
 
     pub(super) fn class_key_private_environment(
@@ -304,7 +302,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         let pending = std::mem::take(&mut region.pending);
         let result = self.finish_class_initialization(&definition, constructor, prototype, pending);
         let region = self.cold_mut().class_regions.pop().expect("class region");
-        self.env
+        self.env_mut()
             .set_execution_state(region.saved_execution.0, region.saved_execution.1);
         result
     }
@@ -315,7 +313,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             .is_some_and(|cold| cold.class_regions.len() > depth)
         {
             let region = self.cold_mut().class_regions.pop().expect("class region");
-            self.env
+            self.env_mut()
                 .set_execution_state(region.saved_execution.0, region.saved_execution.1);
         }
     }

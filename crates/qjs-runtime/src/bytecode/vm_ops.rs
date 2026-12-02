@@ -13,7 +13,7 @@ use crate::{
 use super::vm_props::{enumerable_keys, fast_number_binary, fast_number_unary};
 use super::{enumerate_keys_cache::EnumerateKeysCache, vm::Vm};
 
-impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
+impl Vm<'_, '_> {
     pub(super) fn eval_binary_values(
         &mut self,
         left: Value,

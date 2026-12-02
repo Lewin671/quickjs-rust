@@ -67,9 +67,9 @@ Every replaced mechanism is deleted within Stage 1; no fallback to the old `Fram
   - `service: FrameContext` (24 B: `owner: ContextOwner`, `routes: CallRoutes`, `base: u32`)
   - `program: Option<Rc<Bytecode>>` (8 B: `None` for root borrowed script or when borrowed from `prefix[0]` callee `Function`; `Some(Rc<Bytecode>)` when independent code ownership is required)
   - `cold: Option<Box<ColdFrame>>` (8 B: allocated only when the frame uses `try`/`catch`/`finally`, `with`, `using`, class keys, references, suspension, `> 32` locals, captured/upvalue cells, or dynamic scopes)
-  - `width: u32` (4 B), `written: u32` (4 B: live 32-bit `local_init_mask` for `CLEAN_SIMPLE` frames with `<= 32` locals), `pc: u32` (4 B), `dst: u32` (4 B: caller return register or `NO_REG`), `argc: u32` (4 B), `flags: u32` (4 B: `CONSTRUCT_BASE`, `CONSTRUCT_DERIVED`, `TARGET`, `RECEIVER`, `CLEAN_SIMPLE`, `SLOW_MODE`, `REFERENCE_HOOKS`, `STOP_AT_PROLOGUE`, `DIRECT_EVAL_WITH_STACK`).
+  - `width: u32` (4 B), `written: u32` (4 B: low 32 bits of the live `local_init_mask` for `CLEAN_SIMPLE` frames; higher bits equal the `DirectLeafTemplate` mask, see `vm/frame_access.rs`), `pc: u32` (4 B), `dst: u32` (4 B: caller return register or `NO_REG`), `argc: u32` (4 B), `flags: u32` (4 B: `CONSTRUCT_BASE`, `CONSTRUCT_DERIVED`, `TARGET`, `RECEIVER`, `CLEAN_SIMPLE`, `SLOW_MODE`, `REFERENCE_HOOKS`, `STOP_AT_PROLOGUE`, `DIRECT_EVAL_WITH_STACK`).
 
-On a `CLEAN_SIMPLE` direct-leaf call (`FAST_CALL_NO_UPVALUES` or `FAST_CALL_READONLY_UPVALUES`, `num_locals <= 32`, no `ColdFrame`):
+On a `CLEAN_SIMPLE` direct-leaf call (no `ColdFrame`; after the phase-4 repair this also admits realm upvalues, direct-mutable upvalues and high hoisted locals initialized at entry):
 - Caller saves `pc` and its 32-bit `local_init_mask` into its `FrameHeader` in place (8 bytes written, zero `memcpy`).
 - `FrameStorage::push` reserves `[callee_start .. callee_base + width]` (amortized O(1) once high-water mark is reached), writes callee/receiver prefix slots, and pushes one 64-byte `FrameHeader`.
 - Arguments move directly from caller's registers into callee's parameter slots via `split_at_mut(callee_base)` (zero `Vec<Value>` allocation or resize).
@@ -83,21 +83,23 @@ On a `CLEAN_SIMPLE` direct-leaf call (`FAST_CALL_NO_UPVALUES` or `FAST_CALL_READ
 - `SuspendedActivation::attach(runtime)` constructs the single concrete `Vm<'a, 's>` by moving that `FrameStorage` directly into `Vm.storage` (24-byte `Vec` move; zero register copying, zero mask reconstruction, zero second `Vm` monomorphization).
 - Synchronous JS calls made from inside a generator/async body push and pop `FrameHeader`s above `storage.frames[0]` identically to any other call.
 - On `Yield` / `Await` / `PrologueEnd`, `storage.frames.len() == 1`; `Vm::into_record` detaches `Vm.storage` back into `SuspendedActivation`, preserving cells, `ColdFrame` try/finally/disposal/resume state, and `pc`.
+- Stop-at-prologue, generator, and async paths preserve Stage 0's `FunctionPrologueEnd` elision contract (`is_generator` bodies retain `RegOp::FunctionPrologueEnd`; non-generator bodies without `enter_function_body` work omit it, with `stop_at_prologue` returning `Completion::PrologueEnd` at entry when `prologue_end.is_none()`).
 - Abandonment drops `SuspendedActivation` cleanly, unwinding `storage.registers` and releasing `ColdFrame` without running `finally`.
+- Targeted §4.2 ownership tests verify attach/detach of a suspended record across synchronous JS calls made inside the generator, `throw`/`return` injected during suspension, and abandonment without running `finally`.
 
 ### 4.3 Native Callbacks Re-entering JS
 
 - Before invoking any native entry (leaf or re-entrant), the active `'frame` dispatch segment has already ended its `regs: &mut [Value]` borrow and flushed `pc`/`written` into `storage.frames.last_mut()`.
-- Arguments are staged into an inline stack buffer (`<= 8` args) or owned `Vec<Value>` (or pinned immutable slice when the native is proven non-reentrant in `vm_fast_native.rs`) before calling the native entry, so no `&mut [Value]` borrow of `Vm.storage.registers` survives into native code.
-- `Context` borrows `(&mut self.runtime, ActivationBorrow::Indexed { state: &mut header.service, seed })` (with `seed.prefix` referencing the pinned immutable caller prefix slice in `self.storage.registers[base - PREFIX..base]`).
-- Because Stage 1 keeps native→JS callbacks entering a separate `Vm` whose `FrameStorage` is taken from `runtime.frame_stacks: StackPool` (shared-stack callback reuse is Stage 5a), the caller's `Vm.storage` is never resized or mutated during the callback, no `RefCell` borrow of `FrameStorage` is held across JS, and the caller's prefix slice remains valid until the native returns or throws.
+- **Zero-copy native argument slices are preserved** (matching `5cdc7652`): because Stage 1 runs any native→JS callback in a separate `Vm` with its own `FrameStorage` taken from `runtime.frame_stacks: StackPool`, the caller's `storage.registers` is neither resized nor mutated during the callback. Both in-place fast natives (`vm_fast_native.rs`) and general native entries (`vm_call.rs`) borrow `&storage.registers[arg_start..arg_start + argc]` immutably while `Context` borrows `&mut self.runtime` mutably (disjoint fields of `Vm`), clearing the caller's temporary argument registers after the native returns.
+- Copying arguments into a buffer or `Vec` is allowed **only** where the borrow checker or language semantics genuinely require it (e.g., spread iterator materialization, bound-function prepended argument concatenation, or when `callee`/`this` values must be moved out of overlapping slots), and every such site is documented in its module header.
+- `Context` borrows `(&mut self.runtime, ActivationBorrow::Indexed { state: &mut header.service, seed })` (with `seed.prefix` referencing the pinned immutable caller prefix slice in `self.storage.registers[base - PREFIX..base]`). No `RefCell` borrow of `FrameStorage` is held across JS.
 
 ### 4.4 Direct `eval`, `with`, and Binding Authority
 
 - `FrameContext::owner` (`ContextOwner`) lazily materializes `ActivationContext` on first exposure (`eval`, `with`, capturing closure, `Context` continuation retention, or `QJS_FORCE_EVAL_EXPOSURE=1`).
 - Before invoking direct `eval`, the VM flushes `pc`/`written`, materializes `ActivationContext` + `ScopeCursor` + `PrivateEnvironment`, and calls `eval` with no live register-slice borrow.
 - If `eval` introduces/exposes bindings or mutates authority, `authoritative_slots` / `binding_scope` updates in `ColdFrame`, and returning to dispatch triggers `FrameExit::RefreshBindings` / `SwitchMode` (reloading `ActiveMasks` and transitioning to `dispatch::<true>` if needed).
-- Binding-model invariant ([env-model-rewrite.md](../../docs/design/env-model-rewrite.md)): cells, `ScopeLease`s, mapped `arguments`, and closures own independent `Rc` handles and **never** point into `FrameStorage::registers` or `FrameStorage::frames`. `QJS_POISON_RELEASED_SCOPES=1`, `QJS_POISON_RELEASED_ACTIVATIONS=1`, `FrameStorage::poison`, `QJS_VERIFY_BINDINGS=1`, and `QJS_FORCE_EVAL_EXPOSURE=1` remain strictly enforced.
+- Binding-model invariant ([env-model-rewrite.md](../../docs/design/env-model-rewrite.md)): cells, `ScopeLease`s, mapped `arguments`, and closures own independent `Rc` handles and **never** point into `FrameStorage::registers` or `FrameStorage::frames`. `QJS_POISON_RELEASED_SCOPES=1`, `FrameStorage::poison`, `QJS_VERIFY_BINDINGS=1`, and `QJS_FORCE_EVAL_EXPOSURE=1` remain strictly enforced (`QJS_POISON_RELEASED_ACTIVATIONS` has had no reader since `70992089`; register-window poisoning is `FrameStorage::poison`).
 
 ### 4.5 Class Constructors (`PlainConstruct`, `BaseClassConstruct`, `DerivedClassConstruct`)
 
@@ -107,8 +109,19 @@ On a `CLEAN_SIMPLE` direct-leaf call (`FAST_CALL_NO_UPVALUES` or `FAST_CALL_READ
 
 ### 4.6 Stack-Depth Guards
 
-- `StackPolicy::try_push_js_frame` / `pop_js_frame` continues to enforce `max_js_frames` on every JS frame push/pop, `StackPolicy::enter_host` keeps the runtime-wide native stack-pointer anchor across native→JS→native boundaries, and `FrameStorage::reserve` enforces `needed <= u32::MAX` and `frames.len() < 200_000` with a structured `RangeError: Maximum call stack size exceeded`.
+- `StackPolicy::try_push_js_frame` / `pop_js_frame` exclusively owns JS frame depth (`max_js_frames`), and `StackPolicy::enter_host` keeps the runtime-wide native stack-pointer anchor across native→JS→native boundaries.
+- `FrameStorage::reserve` drops the magic `frames.len() < 200_000` cap and keeps only the `u32` register-index overflow check (`needed <= u32::MAX`) returning a structured `RangeError: Maximum call stack size exceeded`.
 - Qualified in both debug and release on the default CLI main-thread stack using `tasks/diagnostics/T077-s3a-depth-probe.py --baseline` (0 `stack-abort`, 0 lost depth across all 14 cases × 2 profiles = 28 probes).
+
+### 4.7 Sub-Step Landing Sequence
+
+Stage 1 lands as compiling, `./scripts/check-touched.sh`-passing commits on `agent/t077-exec-core-s1/agy` (temporary coexistence between sub-steps is allowed only inside branch history; zero dual paths remain at stage exit):
+
+1. Proposal amendments (`tasks/proposals/T077-exec-core-stage1.md`).
+2. De-monomorphize `Vm<'a, 's>` (delete `VmFrame<'a>`, `InlineFrame<'a>`, `frame_owner.rs`, and the `Box<FrameState>` `Vm` instantiation) + compute `RegCode::written_ranges` + drop magic `200_000` cap in `frame_bank.rs`.
+3. Wire contiguous `FrameStorage` + 64-byte `FrameHeader` + bound `regs: &mut [Value]` dispatch window into `Vm` for synchronous calls, constructs, returns, and unwinds, deleting `Vm::callers`, `SuspendedFrame`, `FrameContinuation`, and `LocalRegPool` while preserving zero-copy native slice calls.
+4. Move suspendable records (`SuspendedActivation` in `vm_generator.rs`) onto owned `FrameStorage`, delete `FrameState` and `#![allow(dead_code)]` on `frame_bank.rs`, and add §4.2 ownership tests.
+5. Disassembly verification, Stage 1 gates, Test262 burndown, and T077 resume block update.
 
 ---
 
@@ -122,7 +135,7 @@ Stage 1 enforces three structural rules to prevent T021's regression:
 2. **Zero large-aggregate swaps**: Call/return writes only `pc: u32` and `written: u32` (8 bytes) into the caller's 64-byte `FrameHeader` and pushes/pops a 64-byte header — zero 288 B / 304 B `FrameState`/`SuspendedFrame` `memcpy` or `rep movsq`.
 3. **De-monomorphization**: Eliminating `Vm<Box<FrameState>>` halves `Vm::dispatch` code size immediately, improving instruction-cache locality before Stage 2 shrinks the body further.
 
-**Mandatory release x86_64 disassembly checks (must pass on canonical iMac release build before formal timing)**:
+**Mandatory release x86_64 disassembly checks (must pass before formal timing, produced via a no-timing iMac job `scripts/imac-bench.sh run --ref <sha> --name ... -- <cmd>` without `--timing` or via local `--target x86_64-apple-darwin` build using the exact canonical perf recipe)**:
 
 | Check | Tool / Artifact | Required Condition |
 | --- | --- | --- |
@@ -162,3 +175,21 @@ Stage 1 is a **payoff stage** targeting the 14.5% equal-weight mean `call_return
   2. Frozen Stage 1 candidate vs **fixed rebuild baseline** (`6663738f`, `20261030T045926Z-core-rebuild-baseline`) and post-T083 formal baseline (`427b8714`, `20261201T175042Z-t077-post-t083-baseline-b30`), reporting cumulative Rust/NG ratios across all lanes.
 - **Acceptance condition**: All **four** formal aggregates — **development geomean**, **external aggregate**, **equal-case selection portfolio**, and **held-out geomean** — must improve (`< 1.0` under the existing formal 30-block precision/health protocol) vs the preceding accepted milestone. Local lane/case/microbenchmark and RSS thresholds (per-case 1.10×, geomean 1.05×) are diagnostic reports, not vetoes when all four overall aggregates improve.
 - **Stop / fallback rule**: If Stage 1 fails to improve all four formal aggregates, stop before Stage 2, attribute the miss on the development lane and release disassembly, and repair or source-revert to Stage 0 HEAD (`1ed520d6`). Never retain dual `FrameState` / `FrameStorage` execution paths.
+
+---
+
+## 7. Verification and Phase 4 Regression-Repair Evidence (`0f2c0502`)
+
+Initial Stage 1 preview (`20261201T230044Z-t077-s1-fix-preview`, `973f8b8a` vs Stage 0 `7ca41ff5`) regressed development (1.079×), external (1.035×), and `recursive_call_tree` (1.31×). Quiet iMac attribution (`20261201T233109Z-t077-s1-regression-attr2`, `20261202T000915Z-t077-s1-repair-attr5b`) and `--features perf-counters` identified four structural causes, repaired in `1446ad49`–`0f2c0502` while preserving all §3 deletions and `unsafe_code = "deny"`:
+
+1. **`CLEAN_SIMPLE` rejection & stale `DirectLeafTemplate::initialized_mutable_cells` (`1446ad49`)**: Admitted realm-upvalue, direct-mutable-upvalue, and `>32` hoisted-local direct-leaf frames into `CLEAN_SIMPLE`, memoized `needs_ref_hooks` per `Function`, raised `MAX_COLD` to 32 (within the 256 KiB pool bound), and refreshed `DirectLeafTemplate::initialized_mutable_cells` after `binding_writes::propagate` (`controlflow-recursive` cold-frame requests 245,490→1; `captured_write` initialized-mutable writes 0→1,000).
+2. **Segment breaks & `clone_current_bytecode()` on misses (`cd8acc8f`)**: Kept `ClearLocal`, `ToPropertyKeyForAccess`, `RequireObjectCoercible`, `RequireCallable`, `Typeof`, dense `NewArray`, `NewConstArray`, `NewObjectLiteral`, and `NewObjectDataLiteral` inside `'segment`; dispatched non-`reg_code` segment misses without cloning `Rc<Bytecode>`; fused `'frame` bytecode/realm resolution.
+3. **ColdFrame `Vec` reuse, sloppy-global direct calls, pure `const`/eq/not/`for-in` ops, and `vm_scopes` hoisting (`83e1ffe0`)**: Switched `ColdFrame` upvalue/extra buffers from `Box<[_]>` to pooled `Vec<_>`, admitted sloppy-global direct-leaf calls (`FAST_CALL_SLOPPY_DIRECT`), handled uninitialized authoritative `const` stores, `UnaryOp::Not`/`Void`, `eval_binary_without_env` comparisons, and ordinary `ForInKeyIsEnumerable` in `'segment`, and hoisted `clone_current_bytecode()` / frame lookups in `vm_scopes.rs`.
+4. **Compact `Vm::dispatch` frame (`0f2c0502`)**: Outlined `SegmentFrame::try_inline_general_op` and method-get IC helpers so x86_64 `Vm::dispatch::<false>` `sub_rsp` stays at **1,000 B** (<= 1,016 B) and combined `Vm::dispatch` text drops to **72,816 B (71.1 KiB)** (<= 85 KiB).
+
+### Gate and Preview Summary at `0f2c0502`
+
+- **iMac hardware instructions (`20261202T002701Z-t077-s1-repair-insns3`, `0f2c0502` vs `7ca41ff5`)**: `recursive_call_tree` **0.9430×** (was 1.3378×), `controlflow-recursive` **0.9155×** (was 1.3766×), `bitops-nsieve-bits` **0.9477×** (was 1.1781×), `string-fasta` **0.9847×**, `big.js` **0.9307×** (was 1.1958×), `diff` **0.9262×** (was 1.2730×), `graphlib` **0.9067×** (was 1.2965×), `meriyah` **0.9363×** (was 1.1941×), `captured_write` **0.6774×** (was 1.2442×), `array_allocation` **0.9667×** (was 1.1515×), `plain_function_call` **0.9011×**, `method_call` **0.9413×**, `empty_loop` **0.9822×**, `date-format-tofte` 1.1413× (down from 1.2794×).
+- **3-block iMac preview (`20261202T002910Z-t077-s1-repair-preview`, `0f2c0502` vs `7ca41ff5`)**: Development **0.9296×** (9/10 < 1.0: `lodash` 0.867×, `diff` 0.891×, `meriyah` 0.902×, `immutable` 0.909×, `js-yaml` 0.911×, `graphlib` 0.915×, `moment` 0.936×, `big.js` 0.944×, `matter-js` 0.998×, `papaparse` 1.035×); External **0.9905×** (JetStream3 0.939×, SunSpider 0.993×, Kraken 1.004×; `controlflow-recursive` 0.853×); Sentinels **0.9431×** (`recursive_call_tree` 0.9373×); Broad **0.9470×** (`captured_write` 0.6703×, `plain_function_call` 0.7451×).
+- **§5 x86_64 release disassembly (`20261202T002701Z-t077-s1-repair-insns3`)**: 2 `Vm::dispatch` symbols (`35,552 B` + `37,264 B` = **72,816 B / 71.1 KiB <= 85 KiB**), `Vm::dispatch::<false>` `sub_rsp` = **1,000 B <= 1,016 B**, 0 legacy symbols, 0 forbidden copy/resize/pool calls.
+- **Correctness gates at `0f2c0502`**: `./scripts/check.sh` green; `./scripts/compare-qjs.sh` & `QJS_DISABLE_IC=1 ./scripts/compare-qjs.sh` green; `RUSTFLAGS="-D warnings" cargo build --release --workspace` 0 warnings; debug stress (`QJS_VERIFY_BINDINGS=1 QJS_FORCE_EVAL_EXPOSURE=1 QJS_POISON_RELEASED_SCOPES=1 QJS_VERIFY_IC=1`) 2,301/2,301 pass; complete configured Test262 `--all --engine both` (`QJS_AGENTS=1`, 10-shard release CLI) **42,672/42,672 pass**, 0 fail, 0 timeout, 0 not-run, 0 actionable gaps (burndown recorded in `docs/conformance/burndown.jsonl`); depth probe **28/28 pass**, 0 `stack-abort`, 0 lost depth vs Stage 0 `t077-s0-depth.json`; `tools/binding_fuzz` 8,000-seed 6-mode run vs `30dc9d81` and QuickJS-NG: 5,256 MATCH, 2,744 PRE, 0 REGR/INCONS/CHANGED, `stable_inputs: true`.

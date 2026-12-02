@@ -1015,56 +1015,6 @@ pub(crate) struct PreparedFunctionActivation<'a> {
     pub(crate) call_inputs: Option<crate::function::CallInputs<'a>>,
 }
 
-#[inline]
-pub(crate) fn enter_fast_direct_leaf_activation(
-    function: &Function,
-    needs_full_owner: bool,
-    uses_this: bool,
-    this_value: Value,
-    runtime: &mut crate::context::RuntimeServices,
-) -> crate::context::ActivationContext {
-    if !needs_full_owner {
-        return crate::context::ActivationContext::for_call(
-            function.creation_context().clone(),
-            crate::context::LexicalCallContext::Inline(crate::context::CallOwner::root(
-                Value::Undefined,
-                function.owner_kind,
-            )),
-            function.is_strict,
-        );
-    }
-    let mut frame_env = enter_indexed_activation(function);
-    if !uses_this {
-        return frame_env;
-    }
-    let receiver = if function.is_strict {
-        this_value
-    } else {
-        match this_value {
-            Value::Null | Value::Undefined => {
-                frame_env.selected_global_this().unwrap_or(Value::Undefined)
-            }
-            Value::Array(_)
-            | Value::Function(_)
-            | Value::Map(_)
-            | Value::Set(_)
-            | Value::Proxy(_) => this_value,
-            Value::Object(ref object) if !crate::symbol::is_symbol_primitive(object) => this_value,
-            other => function_call_this(
-                Some(other),
-                &crate::context::Context {
-                    runtime,
-                    activation: (&mut frame_env).into(),
-                    native: None,
-                },
-                false,
-            ),
-        }
-    };
-    bind_indexed_call_owner(function, &mut frame_env, receiver, None);
-    frame_env
-}
-
 pub(crate) fn enter_indexed_function_activation<'a>(
     function: &'a Function,
     bytecode: &'a Bytecode,

@@ -1,10 +1,17 @@
-//! Call and construct opcodes on the unified register VM and explicit frame stack.
+//! Call and construct opcodes on the unified register VM and contiguous [`FrameStorage`].
 //!
 //! Synchronous JS->JS calls and constructs (including `bound` chains,
 //! `Function.prototype.call`, `Function.prototype.apply`, `Reflect.apply`, and
-//! `Reflect.construct`) prepare a `FrameState` and yield `FrameExit::EnterFrame`
-//! so `Vm::run_completion` pushes the activation onto `self.callers` in O(1)
-//! Rust stack space.
+//! `Reflect.construct`) push 64-byte `FrameHeader`s directly onto `Vm::storage`
+//! in O(1) Rust stack space.
+//!
+//! Zero-copy native calls borrow caller argument slices `&storage.registers[..]`
+//! immutably while `Context` borrows `Vm::runtime` and `storage.frames` mutably
+//! (sound because Stage 1 executes native->JS callbacks in a separate `Vm` with
+//! its own pooled `FrameStorage`). Copies occur only where JS semantics require
+//! a new list: spread calls, bound-argument concatenation, forwarding
+//! (`Function.prototype.call`/`apply`, `Reflect.apply`/`construct`), and direct
+//! `eval`.
 
 #[cfg(test)]
 use std::cell::Cell;
@@ -16,9 +23,9 @@ use crate::{
     to_int32_number,
 };
 
-use super::frame_program::FrameBytecode;
-use super::frame_stack::{FrameContinuation, FrameExit};
-use super::vm::{Vm, VmFrame};
+use super::frame_bank::{CONSTRUCT, PREFIX, ROOT_FULL_ENV, receiver, store_slot};
+use super::frame_stack::FrameExit;
+use super::vm::Vm;
 
 #[cfg(test)]
 thread_local! {
@@ -35,7 +42,25 @@ pub(super) fn guarded_math_unary_hits() -> usize {
     GUARDED_MATH_UNARY_HITS.with(Cell::get)
 }
 
-impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
+#[inline]
+pub(super) fn try_guarded_math_unary_in_regs(regs: &mut [Value], dst: u16, base: u16) -> bool {
+    if let Value::Function(function) = &regs[(base + 1) as usize]
+        && let Some(native) = function.native_kind()
+        && let Value::Number(argument) = &regs[(base + 2) as usize]
+        && let Some(result) = math_unary(native, *argument)
+    {
+        let _ = std::mem::replace(&mut regs[base as usize], Value::Undefined);
+        let _ = std::mem::replace(&mut regs[(base + 1) as usize], Value::Undefined);
+        let _ = std::mem::replace(&mut regs[(base + 2) as usize], Value::Undefined);
+        store_slot(&mut regs[dst as usize], Value::Number(result));
+        #[cfg(test)]
+        GUARDED_MATH_UNARY_HITS.with(|hits| hits.set(hits.get() + 1));
+        return true;
+    }
+    false
+}
+
+impl Vm<'_, '_> {
     pub(super) fn require_callable(&self, reg: u16) -> Result<(), RuntimeError> {
         let callee = self.peek_reg(reg);
         if crate::function::is_callable_value(callee) {
@@ -54,6 +79,106 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         }
     }
 
+    /// Borrows `callee`, optional `this`, and contiguous argument slice directly
+    /// from `self.storage.registers` without copying for ordinary native entries.
+    fn try_zero_copy_general_native_call(
+        &mut self,
+        dst: u16,
+        this_reg: Option<u16>,
+        callee_reg: u16,
+        arg_start: u16,
+        argc: usize,
+    ) -> Result<bool, RuntimeError> {
+        let base = self.top_base();
+        let abs_callee = base + callee_reg as usize;
+        let abs_arg_start = base + arg_start as usize;
+        let abs_this = this_reg.map(|r| base + r as usize);
+        let is_direct_native = {
+            let Value::Function(func) = &self.storage.registers[abs_callee] else {
+                return Ok(false);
+            };
+            if func.bound.is_some() || func.is_class_constructor || func.native_entry.is_none() {
+                return Ok(false);
+            }
+            !matches!(
+                func.native,
+                Some(
+                    NativeFunction::FunctionPrototypeCall
+                        | NativeFunction::FunctionPrototypeApply
+                        | NativeFunction::ReflectApply
+                        | NativeFunction::ReflectConstruct
+                )
+            )
+        };
+        if !is_direct_native {
+            return Ok(false);
+        }
+
+        let result = {
+            let top = self.storage.frames.len() - 1;
+            let header = &mut self.storage.frames[top];
+            let regs = &self.storage.registers;
+            let prefix = &regs[base - PREFIX..base];
+            let callee_val = &regs[abs_callee];
+            let Value::Function(func) = callee_val else {
+                unreachable!("checked native function");
+            };
+            let this_val = abs_this.map_or(&Value::Undefined, |i| &regs[i]);
+            let args = &regs[abs_arg_start..abs_arg_start + argc];
+            let mut ctx = if top == 0 && (header.flags & ROOT_FULL_ENV) != 0 {
+                crate::context::Context {
+                    runtime: self.runtime,
+                    activation: crate::context::ActivationBorrow::Full(
+                        self.root_env.as_mut().expect("root activation"),
+                    ),
+                    native: None,
+                }
+            } else if let Some(owner) = header.service.owner.get_mut() {
+                crate::context::Context {
+                    runtime: self.runtime,
+                    activation: crate::context::ActivationBorrow::Full(owner),
+                    native: None,
+                }
+            } else {
+                let Value::Function(active_fn) = &prefix[0] else {
+                    unreachable!("indexed frame carries callee function");
+                };
+                header.service.view(active_fn, prefix, self.runtime)
+            };
+            if let Some(fast_res) =
+                try_fast_global_native_call(callee_val, this_val, args, &mut ctx)
+            {
+                fast_res
+            } else {
+                crate::diagnostics::count!(native_calls);
+                crate::native::call_native_function(
+                    func.native_entry.expect("checked native entry"),
+                    crate::native::CallInfo {
+                        callee: func,
+                        this_value: this_val,
+                        is_construct: false,
+                    },
+                    args,
+                    None,
+                    None,
+                    &mut ctx,
+                )
+            }
+        };
+
+        if let Some(i) = abs_this {
+            store_slot(&mut self.storage.registers[i], Value::Undefined);
+        }
+        store_slot(&mut self.storage.registers[abs_callee], Value::Undefined);
+        for slot in &mut self.storage.registers[abs_arg_start..abs_arg_start + argc] {
+            store_slot(slot, Value::Undefined);
+        }
+        if let Some(value) = self.handle_call_result(result)? {
+            self.write_call_dst(dst, value);
+        }
+        Ok(true)
+    }
+
     pub(super) fn call_with_discard(
         &mut self,
         dst: u16,
@@ -70,6 +195,9 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             self.try_fast_direct_leaf_call(effective_dst, None, base, base + 1, argc)?
         {
             return Ok(exit);
+        }
+        if self.try_zero_copy_general_native_call(effective_dst, None, base, base + 1, argc)? {
+            return Ok(None);
         }
         let callee = self.take_reg(base);
         if argc <= 8 {
@@ -119,7 +247,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                 Value::Function(f)
                     if f.bound.is_none()
                         && f.native == Some(NativeFunction::FunctionPrototypeCall)
-                        && Rc::ptr_eq(f.creation_realm(), self.env.realm())
+                        && Rc::ptr_eq(f.creation_realm(), self.realm())
             )
             && matches!(self.peek_reg(base), Value::Function(_))
         {
@@ -131,12 +259,10 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                 argc - 1,
             ) {
                 crate::diagnostics::count!(native_calls);
-                super::frame_bank::store_slot(
-                    &mut self.current.regs[(base + 1) as usize],
-                    Value::Undefined,
-                );
+                self.write_reg(base + 1, Value::Undefined);
                 return Ok(None);
             }
+            let caller_base = self.top_base();
             if let Some(exit) = self.try_fast_direct_leaf_call(
                 effective_dst,
                 Some(base + 2),
@@ -145,18 +271,35 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                 argc - 1,
             )? {
                 crate::diagnostics::count!(native_calls);
-                // When `exit` is `Some(PushedFrame)`, `self.current` is now the
-                // callee frame and the caller is on `self.callers.last_mut()`;
-                // when `None` (overflow caught in caller), `self.current` is still caller.
-                if matches!(exit, Some(FrameExit::PushedFrame)) {
-                    if let Some(caller) = self.callers.last_mut() {
-                        caller.frame.write_reg(base + 1, Value::Undefined);
-                    }
-                } else {
-                    self.write_reg(base + 1, Value::Undefined);
-                }
+                store_slot(
+                    &mut self.storage.registers[caller_base + (base + 1) as usize],
+                    Value::Undefined,
+                );
                 return Ok(exit);
             }
+            if self.try_zero_copy_general_native_call(
+                effective_dst,
+                Some(base + 2),
+                base,
+                base + 3,
+                argc - 1,
+            )? {
+                crate::diagnostics::count!(native_calls);
+                store_slot(
+                    &mut self.storage.registers[caller_base + (base + 1) as usize],
+                    Value::Undefined,
+                );
+                return Ok(None);
+            }
+        }
+        if self.try_zero_copy_general_native_call(
+            effective_dst,
+            Some(base),
+            base + 1,
+            base + 2,
+            argc,
+        )? {
+            return Ok(None);
         }
         let this_value = self.take_reg(base);
         let callee = self.take_reg(base + 1);
@@ -196,148 +339,94 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         crate::diagnostics::count!(ordinary_call_attempts);
         crate::diagnostics::count!(direct_leaf_frames);
 
+        let caller_base = self.top_base();
         if let Err(overflow_error) = self
             .runtime
             .stack_policy
             .try_push_js_frame(func.creation_realm())
         {
             if let Some(r) = this_reg {
-                self.write_reg(r, Value::Undefined);
+                store_slot(
+                    &mut self.storage.registers[caller_base + r as usize],
+                    Value::Undefined,
+                );
             }
-            let start = arg_start as usize;
-            for slot in &mut self.current.regs[start..start + argc] {
-                super::frame_bank::store_slot(slot, Value::Undefined);
+            let start = caller_base + arg_start as usize;
+            for slot in &mut self.storage.registers[start..start + argc] {
+                store_slot(slot, Value::Undefined);
             }
             drop(func);
             self.raise_in_current_frame(overflow_error)?;
             return Ok(Some(None));
         }
 
-        let bytecode_rc = Rc::clone(func.bytecode.as_ref().expect("checked bytecode"));
-        let tpl = bytecode_rc
-            .direct_leaf_template()
-            .expect("checked direct leaf template");
-
-        let this_value = match this_reg {
-            Some(r) if tpl.uses_this => self.take_reg(r),
-            Some(r) => {
-                self.write_reg(r, Value::Undefined);
-                Value::Undefined
-            }
-            None => Value::Undefined,
+        let (width, uses_this) = {
+            let bc = func.bytecode.as_deref().expect("checked bytecode");
+            let tpl = bc
+                .direct_leaf_template()
+                .expect("checked direct leaf template");
+            (usize::from(tpl.num_registers), tpl.uses_this)
         };
 
-        #[cfg(debug_assertions)]
-        self.local_regs
-            .set_poison(self.runtime.binding_debug.poisoning());
-        let mut callee_regs = self.local_regs.take(usize::from(tpl.num_registers));
+        let raw_this = match this_reg {
+            Some(r) if uses_this => Some(self.take_reg(r)),
+            Some(r) => {
+                self.write_reg(r, Value::Undefined);
+                None
+            }
+            None => None,
+        };
+        let recv = receiver(&func, raw_this, uses_this, self.runtime);
 
-        let copy_count = argc.min(tpl.param_slots.len());
-        let start = arg_start as usize;
+        self.flush_active_to_top();
+        if let Err(err) = self
+            .storage
+            .push(Value::Function(func), recv, None, width, argc, dst, 0)
         {
-            let caller_regs = &mut self.current.regs;
+            self.runtime.stack_policy.pop_js_frame();
+            let start = caller_base + arg_start as usize;
+            for slot in &mut self.storage.registers[start..start + argc] {
+                store_slot(slot, Value::Undefined);
+            }
+            self.raise_in_current_frame(err)?;
+            return Ok(Some(None));
+        }
+
+        let callee_base = self.top_base();
+        {
+            let (callers, callee_region) =
+                self.storage.registers.split_at_mut(callee_base - PREFIX);
+            let (prefix, callee_tail) = callee_region.split_at_mut(PREFIX);
+            let Value::Function(callee_fn) = &prefix[0] else {
+                unreachable!("pushed direct leaf callee");
+            };
+            let tpl = callee_fn
+                .bytecode
+                .as_deref()
+                .expect("checked bytecode")
+                .direct_leaf_template()
+                .expect("checked direct leaf template");
+            let copy_count = argc.min(tpl.param_slots.len());
+            let start = caller_base + arg_start as usize;
             if tpl.param_slots_are_identity {
-                for (i, dst_slot) in callee_regs.iter_mut().take(copy_count).enumerate() {
-                    let val = std::mem::replace(&mut caller_regs[start + i], Value::Undefined);
-                    super::frame_bank::store_slot(dst_slot, val);
+                for (i, dst_slot) in callee_tail.iter_mut().take(copy_count).enumerate() {
+                    let val = std::mem::replace(&mut callers[start + i], Value::Undefined);
+                    store_slot(dst_slot, val);
                 }
             } else {
                 for i in 0..copy_count {
-                    let val = std::mem::replace(&mut caller_regs[start + i], Value::Undefined);
-                    super::frame_bank::store_slot(
-                        &mut callee_regs[tpl.param_slots[i] as usize],
-                        val,
-                    );
+                    let val = std::mem::replace(&mut callers[start + i], Value::Undefined);
+                    store_slot(&mut callee_tail[tpl.param_slots[i] as usize], val);
                 }
             }
-            for slot in &mut caller_regs[start + copy_count..start + argc] {
-                super::frame_bank::store_slot(slot, Value::Undefined);
+            for slot in &mut callers[start + copy_count..start + argc] {
+                store_slot(slot, Value::Undefined);
             }
         }
 
-        let env = crate::function::enter_fast_direct_leaf_activation(
-            &func,
-            tpl.needs_full_owner,
-            tpl.uses_this,
-            this_value,
-            self.runtime,
-        );
-        let realm_binding_generation = env.realm().binding_cells().generation();
-        let reference_hooks =
-            !tpl.can_skip_references && !bytecode_rc.binding_plan.references.can_skip(&env);
-        let local_init_mask = tpl.local_init_mask;
-        let fast_read_locals = tpl.fast_read_locals;
-        let fast_store_locals = tpl.fast_store_locals;
-        let fast_assign_locals = tpl.fast_assign_locals;
-        let authoritative_slots = tpl.base_authoritative_slots;
-        let upv = super::vm_call_fast::prepare_upvalues(
-            kind,
-            super::vm_call_fast::CalleeHandle::Owned(func),
-            &bytecode_rc,
-            tpl,
-        );
-
-        let mut callee_frame = super::vm::FrameState {
-            slow_flags: 0,
-            reference_hooks,
-            stop_at_prologue: false,
-            direct_eval_with_stack: false,
-            active_reference_count: 0,
-            binding_scope_raw: super::vm::NO_BINDING_SCOPE,
-            ip: 0,
-            bytecode: FrameBytecode::Shared(bytecode_rc),
-            pool: None,
-            regs: callee_regs,
-            local_init_mask,
-            fast_read_locals,
-            fast_store_locals,
-            fast_assign_locals,
-            local_upvalues: upv.local_upvalues,
-            initialized_mutable_slots: upv.initialized_mutable_slots,
-            direct_readonly_upvalue_owner: upv.direct_readonly_upvalue_owner,
-            authoritative_slots,
-            realm_binding_slots: upv.realm_binding_slots,
-            realm_binding_generation,
-            env,
-            ext: None,
-            cold: None,
-        };
-        if self.runtime.binding_debug.forcing() {
-            let scope = callee_frame
-                .bytecode
-                .binding_plan
-                .pc_scopes
-                .first()
-                .copied()
-                .unwrap_or(crate::binding::ScopeId(0));
-            callee_frame.force_binding_exposure(&self.runtime.binding_debug, scope);
-        }
-        callee_frame.verify_binding_authority(&self.runtime.binding_debug);
-
+        self.finalize_direct_leaf_push_from_top(kind);
         crate::diagnostics::count!(same_vm_frame_entries);
-        self.push_frame(
-            F::from_callee_frame(callee_frame),
-            FrameContinuation::PushResult { dst },
-        );
         Ok(Some(Some(FrameExit::PushedFrame)))
-    }
-
-    #[inline]
-    pub(super) fn try_guarded_math_unary(&mut self, dst: u16, base: u16) -> bool {
-        if let Value::Function(function) = self.peek_reg(base + 1)
-            && let Some(native) = function.native_kind()
-            && let Value::Number(argument) = self.peek_reg(base + 2)
-            && let Some(result) = math_unary(native, *argument)
-        {
-            let _ = self.take_reg(base);
-            let _ = self.take_reg(base + 1);
-            let _ = self.take_reg(base + 2);
-            self.write_reg(dst, Value::Number(result));
-            #[cfg(test)]
-            GUARDED_MATH_UNARY_HITS.with(|hits| hits.set(hits.get() + 1));
-            return true;
-        }
-        false
     }
 
     pub(super) fn call_resolved_guarded_math_unary(
@@ -345,7 +434,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         dst: u16,
         base: u16,
     ) -> Result<Option<FrameExit>, RuntimeError> {
-        if self.try_guarded_math_unary(dst, base) {
+        if try_guarded_math_unary_in_regs(self.regs_mut(), dst, base) {
             return Ok(None);
         }
         self.call_resolved(dst, base, 1)
@@ -409,7 +498,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             &callee,
             Value::Function(function)
                 if function.native == Some(NativeFunction::Eval)
-                    && Rc::ptr_eq(function.creation_realm(), self.env.realm())
+                    && Rc::ptr_eq(function.creation_realm(), self.realm())
         );
         if !effective_direct_eval {
             return self.dispatch_call_slice(dst, callee, Value::Undefined, arguments);
@@ -531,7 +620,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                     &bound.target,
                     Value::Function(target)
                         if target.native == Some(NativeFunction::FunctionPrototypeCall)
-                            && Rc::ptr_eq(target.creation_realm(), self.env.realm())
+                            && Rc::ptr_eq(target.creation_realm(), self.realm())
                 ) {
                     let mut combined = Vec::with_capacity(bound.arguments.len() + args.len());
                     combined.extend_from_slice(&bound.arguments);
@@ -581,7 +670,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                     }
                     return Ok(None);
                 }
-                if Rc::ptr_eq(func.creation_realm(), self.env.realm()) {
+                if Rc::ptr_eq(func.creation_realm(), self.realm()) {
                     match func.native {
                         Some(NativeFunction::FunctionPrototypeCall)
                             if crate::function::is_callable_value(&this_value) =>
@@ -688,56 +777,77 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                 return Ok(None);
             }
 
-            let bytecode = func
-                .bytecode
-                .as_ref()
-                .expect("checked synchronous bytecode");
+            let bytecode = Rc::clone(
+                func.bytecode
+                    .as_ref()
+                    .expect("checked synchronous bytecode"),
+            );
             crate::diagnostics::count!(ordinary_call_attempts);
-            let callee_frame = if is_direct_leaf_function(&callee) {
+            if let Err(overflow_error) = self
+                .runtime
+                .stack_policy
+                .try_push_js_frame(func.creation_realm())
+            {
+                self.raise_in_current_frame(overflow_error)?;
+                return Ok(None);
+            }
+            if is_direct_leaf_function(&callee) {
                 crate::diagnostics::count!(direct_leaf_frames);
                 let prepared = crate::function::enter_indexed_function_activation(
                     func,
-                    bytecode,
+                    &bytecode,
                     this_value,
                     args,
                     &mut self.context(),
                     None,
                 );
-                super::vm_frame_init::build_frame_state(
-                    FrameBytecode::Shared(Rc::clone(bytecode)),
-                    self.runtime,
+                let push_res = self.push_prepared_frame(
+                    Rc::clone(&bytecode),
+                    callee.clone(),
                     prepared.env,
-                    Vec::new(),
                     Vec::new(),
                     prepared.direct_call_slots,
                     None,
-                )
+                    dst,
+                    0,
+                    None,
+                );
+                if let Err(err) = push_res {
+                    self.runtime.stack_policy.pop_js_frame();
+                    self.raise_in_current_frame(err)?;
+                    return Ok(None);
+                }
             } else {
                 crate::diagnostics::count!(generic_call_frames);
+                let upvalues = func.upvalues.clone();
                 let prepared = crate::function::enter_function_activation(
                     func,
-                    bytecode,
+                    &bytecode,
                     &callee,
                     this_value,
                     args,
                     &mut self.context(),
                     None,
                 );
-                super::vm_frame_init::build_frame_state(
-                    FrameBytecode::Shared(Rc::clone(bytecode)),
-                    self.runtime,
+                let push_res = self.push_prepared_frame(
+                    Rc::clone(&bytecode),
+                    callee.clone(),
                     prepared.env,
-                    func.upvalues.clone(),
-                    Vec::new(),
+                    upvalues,
                     prepared.direct_call_slots,
                     prepared.call_inputs,
-                )
-            };
-            self.pending_frame_entry = Some((
-                F::from_callee_frame(callee_frame),
-                FrameContinuation::PushResult { dst },
-            ));
-            return Ok(Some(FrameExit::EnterFrame));
+                    dst,
+                    0,
+                    None,
+                );
+                if let Err(err) = push_res {
+                    self.runtime.stack_policy.pop_js_frame();
+                    self.raise_in_current_frame(err)?;
+                    return Ok(None);
+                }
+            }
+            crate::diagnostics::count!(same_vm_frame_entries);
+            return Ok(Some(FrameExit::PushedFrame));
         }
     }
 
@@ -818,16 +928,16 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                 return Ok(None);
             }
 
-            let bytecode = func
-                .bytecode
-                .as_ref()
-                .expect("checked constructor bytecode");
+            let bytecode = Rc::clone(
+                func.bytecode
+                    .as_ref()
+                    .expect("checked constructor bytecode"),
+            );
             if target.same_value(&new_target) {
                 if func.is_class_constructor {
                     if is_direct_construct_class(func)
                         && lexical_scope_admits_entry(func)
-                        && let Some(receiver) =
-                            func.direct_instance_receiver(self.env.realm().atoms())
+                        && let Some(receiver) = func.direct_instance_receiver(self.realm().atoms())
                     {
                         crate::diagnostics::count!(ordinary_call_attempts);
                         crate::diagnostics::count!(direct_leaf_frames);
@@ -840,79 +950,106 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                         if self.handle_runtime_result(init_res)?.is_none() {
                             return Ok(None);
                         }
+                        if let Err(overflow_error) = self
+                            .runtime
+                            .stack_policy
+                            .try_push_js_frame(func.creation_realm())
+                        {
+                            self.raise_in_current_frame(overflow_error)?;
+                            return Ok(None);
+                        }
                         let new_target_arg = (bytecode.reads_new_target()
                             || bytecode.creates_closures()
                             || bytecode.has_dynamic_scope_tree())
                         .then(|| target.clone());
                         let prepared = crate::function::enter_indexed_function_activation(
                             func,
-                            bytecode,
+                            &bytecode,
                             Value::Object(receiver.clone()),
                             args,
                             &mut self.context(),
                             new_target_arg,
                         );
-                        let callee_frame = super::vm_frame_init::build_frame_state(
-                            FrameBytecode::Shared(Rc::clone(bytecode)),
-                            self.runtime,
+                        let push_res = self.push_prepared_frame(
+                            Rc::clone(&bytecode),
+                            target.clone(),
                             prepared.env,
-                            Vec::new(),
                             Vec::new(),
                             prepared.direct_call_slots,
                             None,
+                            dst,
+                            CONSTRUCT,
+                            Some(Ok(receiver)),
                         );
-                        self.pending_frame_entry = Some((
-                            F::from_callee_frame(callee_frame),
-                            FrameContinuation::BaseClassConstruct {
-                                dst,
-                                instance: receiver,
-                            },
-                        ));
-                        return Ok(Some(FrameExit::EnterFrame));
+                        if let Err(err) = push_res {
+                            self.runtime.stack_policy.pop_js_frame();
+                            self.raise_in_current_frame(err)?;
+                            return Ok(None);
+                        }
+                        crate::diagnostics::count!(same_vm_frame_entries);
+                        return Ok(Some(FrameExit::PushedFrame));
                     }
                 } else if is_direct_leaf_function(&target)
-                    && let Some(receiver) = func.direct_instance_receiver(self.env.realm().atoms())
+                    && let Some(receiver) = func.direct_instance_receiver(self.realm().atoms())
                 {
                     crate::diagnostics::count!(ordinary_call_attempts);
                     crate::diagnostics::count!(direct_leaf_frames);
+                    if let Err(overflow_error) = self
+                        .runtime
+                        .stack_policy
+                        .try_push_js_frame(func.creation_realm())
+                    {
+                        self.raise_in_current_frame(overflow_error)?;
+                        return Ok(None);
+                    }
                     let new_target_arg = (bytecode.reads_new_target()
                         || bytecode.creates_closures()
                         || bytecode.has_dynamic_scope_tree())
                     .then(|| target.clone());
                     let prepared = crate::function::enter_indexed_function_activation(
                         func,
-                        bytecode,
+                        &bytecode,
                         Value::Object(receiver.clone()),
                         args,
                         &mut self.context(),
                         new_target_arg,
                     );
-                    let callee_frame = super::vm_frame_init::build_frame_state(
-                        FrameBytecode::Shared(Rc::clone(bytecode)),
-                        self.runtime,
+                    let push_res = self.push_prepared_frame(
+                        Rc::clone(&bytecode),
+                        target.clone(),
                         prepared.env,
-                        Vec::new(),
                         Vec::new(),
                         prepared.direct_call_slots,
                         None,
+                        dst,
+                        CONSTRUCT,
+                        Some(Ok(receiver)),
                     );
-                    self.pending_frame_entry = Some((
-                        F::from_callee_frame(callee_frame),
-                        FrameContinuation::PlainConstruct {
-                            dst,
-                            instance: receiver,
-                        },
-                    ));
-                    return Ok(Some(FrameExit::EnterFrame));
+                    if let Err(err) = push_res {
+                        self.runtime.stack_policy.pop_js_frame();
+                        self.raise_in_current_frame(err)?;
+                        return Ok(None);
+                    }
+                    crate::diagnostics::count!(same_vm_frame_entries);
+                    return Ok(Some(FrameExit::PushedFrame));
                 }
             }
 
             if func.is_derived_constructor {
                 crate::diagnostics::count!(ordinary_call_attempts);
                 crate::diagnostics::count!(generic_call_frames);
+                if let Err(overflow_error) = self
+                    .runtime
+                    .stack_policy
+                    .try_push_js_frame(func.creation_realm())
+                {
+                    self.raise_in_current_frame(overflow_error)?;
+                    return Ok(None);
+                }
+                let upvalues = func.upvalues.clone();
                 let prepared = crate::function::enter_function_activation(
                     func,
-                    bytecode,
+                    &bytecode,
                     &target,
                     Value::Undefined,
                     args,
@@ -923,23 +1060,24 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                     .env
                     .derived_this_cell()
                     .expect("derived constructor activation provides derived_this_cell");
-                let callee_frame = super::vm_frame_init::build_frame_state(
-                    FrameBytecode::Shared(Rc::clone(bytecode)),
-                    self.runtime,
+                let push_res = self.push_prepared_frame(
+                    Rc::clone(&bytecode),
+                    target.clone(),
                     prepared.env,
-                    func.upvalues.clone(),
-                    Vec::new(),
+                    upvalues,
                     prepared.direct_call_slots,
                     prepared.call_inputs,
+                    dst,
+                    0,
+                    Some(Err(derived_this_cell)),
                 );
-                self.pending_frame_entry = Some((
-                    F::from_callee_frame(callee_frame),
-                    FrameContinuation::DerivedClassConstruct {
-                        dst,
-                        derived_this_cell,
-                    },
-                ));
-                return Ok(Some(FrameExit::EnterFrame));
+                if let Err(err) = push_res {
+                    self.runtime.stack_policy.pop_js_frame();
+                    self.raise_in_current_frame(err)?;
+                    return Ok(None);
+                }
+                crate::diagnostics::count!(same_vm_frame_entries);
+                return Ok(Some(FrameExit::PushedFrame));
             }
 
             let proto_res = crate::function::construct_prototype_slot(
@@ -950,15 +1088,10 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             let Some(prototype) = self.handle_runtime_result(proto_res)? else {
                 return Ok(None);
             };
+            let atoms = self.realm().atoms();
             let receiver = match &new_target {
-                Value::Function(nt_fn) => {
-                    nt_fn.new_instance_receiver(prototype, self.env.realm().atoms())
-                }
-                _ => ObjectRef::with_prototype_slot(
-                    HashMap::new(),
-                    prototype,
-                    self.env.realm().atoms(),
-                ),
+                Value::Function(nt_fn) => nt_fn.new_instance_receiver(prototype, atoms),
+                _ => ObjectRef::with_prototype_slot(HashMap::new(), prototype, atoms),
             };
             let this_value = Value::Object(receiver.clone());
             if func.is_class_constructor {
@@ -971,39 +1104,44 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
                     return Ok(None);
                 }
             }
+            if let Err(overflow_error) = self
+                .runtime
+                .stack_policy
+                .try_push_js_frame(func.creation_realm())
+            {
+                self.raise_in_current_frame(overflow_error)?;
+                return Ok(None);
+            }
             crate::diagnostics::count!(ordinary_call_attempts);
             crate::diagnostics::count!(generic_call_frames);
+            let upvalues = func.upvalues.clone();
             let prepared = crate::function::enter_function_activation(
                 func,
-                bytecode,
+                &bytecode,
                 &target,
                 this_value,
                 args,
                 &mut self.context(),
                 Some(&new_target),
             );
-            let callee_frame = super::vm_frame_init::build_frame_state(
-                FrameBytecode::Shared(Rc::clone(bytecode)),
-                self.runtime,
+            let push_res = self.push_prepared_frame(
+                Rc::clone(&bytecode),
+                target.clone(),
                 prepared.env,
-                func.upvalues.clone(),
-                Vec::new(),
+                upvalues,
                 prepared.direct_call_slots,
                 prepared.call_inputs,
+                dst,
+                CONSTRUCT,
+                Some(Ok(receiver)),
             );
-            let continuation = if func.is_class_constructor {
-                FrameContinuation::BaseClassConstruct {
-                    dst,
-                    instance: receiver,
-                }
-            } else {
-                FrameContinuation::PlainConstruct {
-                    dst,
-                    instance: receiver,
-                }
-            };
-            self.pending_frame_entry = Some((F::from_callee_frame(callee_frame), continuation));
-            return Ok(Some(FrameExit::EnterFrame));
+            if let Err(err) = push_res {
+                self.runtime.stack_policy.pop_js_frame();
+                self.raise_in_current_frame(err)?;
+                return Ok(None);
+            }
+            crate::diagnostics::count!(same_vm_frame_entries);
+            return Ok(Some(FrameExit::PushedFrame));
         }
     }
 }
@@ -1472,13 +1610,12 @@ mod tests {
             let mut vm = super::super::vm::Vm::new(&code, &mut runtime, activation).unwrap();
             assert_eq!(vm.run().unwrap(), crate::Value::Number(2.0));
             drop(vm);
-            let pool = runtime.frame_stacks.general();
-            let buffer = pool.take_registers(1);
+            let storage = runtime.frame_stacks.take(false);
             assert!(
-                buffer.capacity() > 0,
-                "native return discarded the caller's reusable register allocation"
+                storage.registers.capacity() > 0,
+                "native return discarded the caller's reusable stack storage"
             );
-            pool.put_registers(buffer);
+            runtime.frame_stacks.put(storage);
         }
     }
 
@@ -1580,7 +1717,7 @@ mod tests {
         assert_eq!(c.local_slot_pool_requests, 1002);
         assert!(
             c.local_slot_allocations <= 3,
-            "LocalRegPool should reuse register buffers without re-allocating: {}",
+            "FrameStorage should reuse register storage without re-allocating: {}",
             c.local_slot_allocations
         );
     }

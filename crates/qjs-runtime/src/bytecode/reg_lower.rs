@@ -23,7 +23,7 @@ use super::reg_code::{
 };
 
 mod single_op;
-use single_op::{SideTables, lower_single_op};
+use single_op::{SideTables, compute_written_ranges, lower_single_op};
 
 struct OpStackEffect {
     pops: usize,
@@ -1753,6 +1753,8 @@ pub(super) fn verify_and_lower(
     }
     plan.validate(num_locals, insts.len());
 
+    let written_ranges = compute_written_ranges(locals, plan, &insts, &tables, num_registers);
+
     let global_caches: Box<[GlobalBindingCache]> = tables
         .strings
         .iter()
@@ -1781,6 +1783,7 @@ pub(super) fn verify_and_lower(
         insts: insts.into_boxed_slice(),
         num_locals: num_locals_u16,
         num_registers,
+        written_ranges,
         strings,
         global_caches,
         local_global_caches,

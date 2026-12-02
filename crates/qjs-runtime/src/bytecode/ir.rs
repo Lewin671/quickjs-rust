@@ -577,11 +577,11 @@ impl Local {
 pub(super) struct DirectLeafTemplate {
     pub(super) num_registers: u16,
     pub(super) uses_this: bool,
-    pub(super) needs_full_owner: bool,
     pub(super) reads_new_target: bool,
     pub(super) creates_closures: bool,
     pub(super) has_sloppy_global_fallback: bool,
     pub(super) param_slots_are_identity: bool,
+    pub(super) has_dynamic_high_locals: bool,
     pub(super) param_slots: Box<[u16]>,
     pub(super) received_upvalues: Box<[(u16, u16)]>,
     pub(super) received_upvalue_mask: u128,
@@ -886,6 +886,13 @@ impl Bytecode {
         self.direct_leaf_template.as_deref()
     }
 
+    pub(super) fn refresh_direct_leaf_write_capabilities(&mut self) {
+        if let Some(tpl) = self.direct_leaf_template.as_deref_mut() {
+            tpl.initialized_mutable_cells =
+                self.binding_plan.initialized_mutable_cells & tpl.received_upvalue_mask;
+        }
+    }
+
     fn compute_direct_leaf_template(&self) -> Option<Box<DirectLeafTemplate>> {
         if self.global_scope
             || self.locals.len() > u128::BITS as usize
@@ -940,8 +947,6 @@ impl Bytecode {
             !self.binding_plan.references.dynamic && self.binding_plan.references.sites.is_empty();
         let creates_closures = self.creates_closures();
         let reads_new_target = self.reads_new_target();
-        let needs_full_owner =
-            self.cached_uses_lexical_this || creates_closures || reads_new_target;
         let local_init_mask = self.cached_hoisted_mask | all_param_mask;
         let fast_store_locals = base_authoritative_slots & self.cached_mutable_mask;
         let fast_read_locals = base_authoritative_slots & local_init_mask;
@@ -950,14 +955,18 @@ impl Bytecode {
             .iter()
             .enumerate()
             .all(|(idx, &slot)| usize::from(slot) == idx);
+        let has_dynamic_high_locals = (32..self.locals.len()).any(|slot| {
+            (base_authoritative_slots & (1_u128 << slot)) != 0
+                && (local_init_mask & (1_u128 << slot)) == 0
+        });
         Some(Box::new(DirectLeafTemplate {
             num_registers: self.reg_code.num_registers,
             uses_this: self.cached_uses_lexical_this,
-            needs_full_owner,
             reads_new_target,
             creates_closures,
             has_sloppy_global_fallback,
             param_slots_are_identity,
+            has_dynamic_high_locals,
             param_slots: param_slots.into_boxed_slice(),
             received_upvalues: received_upvalues.into_boxed_slice(),
             received_upvalue_mask,

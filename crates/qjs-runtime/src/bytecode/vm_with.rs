@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{RuntimeError, Value, binding::ResolvedReference, object::boxed_primitive};
 
-impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
+impl Vm<'_, '_> {
     pub(super) fn run_with_op(
         &mut self,
         inst: RegInst,
@@ -34,7 +34,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                 }
             }
             RegOp::ExitWith => {
-                if let Some(cold) = self.cold.as_deref_mut() {
+                if let Some(cold) = self.top_header_mut().cold.as_deref_mut() {
                     cold.with_stack.pop();
                 }
             }
@@ -104,15 +104,15 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         name: &str,
         strict: bool,
     ) -> Result<ResolvedReference, RuntimeError> {
-        let scope = self.bytecode.binding_plan.pc_scopes[self.ip.saturating_sub(1)];
+        let scope = self.current_bytecode().binding_plan.pc_scopes[self.ip().saturating_sub(1)];
         self.select_binding_reference(name, strict, scope)
     }
     fn with_name_needs_live_lookup(&self, slot: Option<usize>) -> bool {
-        self.bytecode.has_dynamic_scope_tree()
-            || self.env.scope_cursor().is_some()
+        self.current_bytecode().has_dynamic_scope_tree()
+            || self.scope_cursor().is_some()
             || !self.with_stack().is_empty()
             || slot.is_none_or(|slot| {
-                self.bytecode.locals[slot].sloppy_global_fallback
+                self.current_bytecode().locals[slot].sloppy_global_fallback
                     || self.slot_is_realm_binding(slot)
             })
     }
@@ -156,7 +156,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             _ => Value::Undefined,
         };
         self.store_local(object_slot, object)?;
-        let lifetime = self.bytecode.binding_plan.references.explicit[object_slot]
+        let lifetime = self.current_bytecode().binding_plan.references.explicit[object_slot]
             .expect("explicit reference lifetime");
         self.save_reference(object_slot, lifetime, reference);
         Ok(())
@@ -185,6 +185,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         value: Value,
     ) -> Result<(), RuntimeError> {
         let reference = self
+            .top_header_mut()
             .cold
             .as_mut()
             .and_then(|cold| cold.resolved_bindings.get_mut(bank))

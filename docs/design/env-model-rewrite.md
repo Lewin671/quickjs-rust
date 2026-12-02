@@ -139,8 +139,8 @@ borrows call info, target and eval sources; callee realm is lazy. Vm/tiers own c
 state; no caller-equality proof or empty-env factory remains. RuntimeGroup shares
 AtomDomain/weak realm registry; host/agent services stay canonical; Dynamic Function
 reuses its callee Realm/live globals. Debug services capture QJS_VERIFY_BINDINGS,
-QJS_FORCE_EVAL_EXPOSURE, QJS_POISON_RELEASED_SCOPES and QJS_POISON_RELEASED_ACTIVATIONS
-(pooled activations hold a checked poison) once; production ignores them. Forcing
+QJS_FORCE_EVAL_EXPOSURE and QJS_POISON_RELEASED_SCOPES once; production ignores them.
+Released register windows are poisoned by `FrameStorage` in debug builds. Forcing
 applies to materialized declarations; nonexposing admitted tiers keep their storage.
 Class keys execute inline; a cold continuation owns partial class/private context across
 yield/await, handlers restore regions and mode. Heritage validation precedes keys; each

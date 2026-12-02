@@ -1,5 +1,15 @@
-//! Suspendable ownership identity and retirement checks.
+//! Suspendable ownership identity, attach/detach, and retirement checks.
 use super::*;
+use crate::bytecode::frame_bank::PREFIX;
+
+fn cold_address_of_record(suspended: &SuspendedActivation) -> usize {
+    suspended.0.storage.frames[0]
+        .cold
+        .as_deref()
+        .expect("suspended record owns ColdFrame") as *const super::super::vm::ColdFrame
+        as usize
+}
+
 fn frame_address(generator: &ObjectRef) -> usize {
     let state = generator.generator_state().borrow();
     let Some(GeneratorState::SuspendedStart(suspended) | GeneratorState::SuspendedYield(suspended)) =
@@ -7,8 +17,9 @@ fn frame_address(generator: &ObjectRef) -> usize {
     else {
         panic!("suspended owning record");
     };
-    &*suspended.frame as *const super::super::vm::FrameState<'static> as usize
+    cold_address_of_record(suspended)
 }
+
 #[test]
 fn resumes_the_same_box_from_prologue_through_multiple_yields() {
     let Value::Object(generator) = crate::eval("function* g(){yield 1; yield 2;} g()").unwrap()
@@ -54,13 +65,15 @@ fn prepared() -> (
 #[test]
 fn every_suspension_kind_keeps_one_box_and_one_code_handle() {
     let (mut runtime, mut owner, code) = prepared();
-    let address = &*owner.frame as *const _ as usize;
-    let mut vm = owner.attach(&mut runtime);
-    vm.cold_mut().pending_abrupt = Some(super::super::vm_try::PendingAbrupt::Return(
-        Value::Number(42.0),
-    ));
-    vm.begin_finally(100);
-    owner = vm.into_record(SuspensionKind::Ordinary);
+    let address = cold_address_of_record(&owner);
+    {
+        let (mut vm, slot) = owner.attach(&mut runtime);
+        vm.cold_mut().pending_abrupt = Some(super::super::vm_try::PendingAbrupt::Return(
+            Value::Number(42.0),
+        ));
+        vm.begin_finally(100);
+        owner = vm.detach_into_record(Some(slot), SuspensionKind::Ordinary);
+    }
     for (completion, kind) in [
         (
             Completion::Yield(Value::Undefined),
@@ -91,19 +104,21 @@ fn every_suspension_kind_keeps_one_box_and_one_code_handle() {
             SuspensionKind::DelegateYieldAsync,
         ),
     ] {
-        let vm = owner.attach(&mut runtime);
-        let (GeneratorState::SuspendedYield(record), _) = drive(Ok(completion), vm).unwrap() else {
+        let (mut vm, slot) = owner.attach(&mut runtime);
+        let (GeneratorState::SuspendedYield(record), _) =
+            drive(Ok(completion), &mut vm, slot).unwrap()
+        else {
             panic!("suspended owner")
         };
-        assert_eq!(&*record.frame as *const _ as usize, address);
+        assert_eq!(cold_address_of_record(&record), address);
         assert_eq!(
-            std::mem::discriminant(&record.suspension),
+            std::mem::discriminant(&record.0.suspension),
             std::mem::discriminant(&kind)
         );
         assert_eq!(
-            record
-                .frame
-                .cold()
+            record.0.storage.frames[0]
+                .cold
+                .as_deref()
                 .unwrap()
                 .finally_stack
                 .last()
@@ -120,8 +135,6 @@ fn every_suspension_kind_keeps_one_box_and_one_code_handle() {
         );
         owner = record;
     }
-    // The seventh kind is entered by injecting return at an async delegate
-    // yield, before awaiting the return operand and invoking the iterator.
     let (GeneratorState::SuspendedYield(record), outcome) =
         run_from_yield(owner, Resume::Return(Value::Number(9.0)), &mut runtime).unwrap()
     else {
@@ -132,19 +145,22 @@ fn every_suspension_kind_keeps_one_box_and_one_code_handle() {
         GeneratorOutcome::Await(Value::Number(9.0))
     ));
     assert!(matches!(
-        record.suspension,
+        record.0.suspension,
         SuspensionKind::DelegateYieldReturnAwait
     ));
-    assert_eq!(&*record.frame as *const _ as usize, address);
+    assert_eq!(cold_address_of_record(&record), address);
     assert_eq!(Rc::strong_count(&code), 2);
 }
 
 #[test]
 fn dropping_unresumed_owner_releases_its_private_values() {
     let (_runtime, mut owner, _code) = prepared();
-    let object = ObjectRef::new(Default::default(), owner.frame.env.realm().atoms());
+    let object = ObjectRef::new(
+        Default::default(),
+        owner.0.root_env.as_ref().unwrap().realm().atoms(),
+    );
     let weak = object.downgrade();
-    owner.frame.write_reg(0, Value::Object(object));
+    owner.0.storage.registers[PREFIX] = Value::Object(object);
     assert!(weak.upgrade().is_some());
     drop(owner);
     assert!(weak.upgrade().is_none());
@@ -158,10 +174,11 @@ fn abrupt_completion_before_start_drops_the_prepared_frame() {
         Resume::Throw(Value::Number(3.0)),
     ] {
         let (_runtime, mut owner, _code) = prepared();
-        let generator = ObjectRef::new(Default::default(), owner.frame.env.realm().atoms());
-        let object = ObjectRef::new(Default::default(), owner.frame.env.realm().atoms());
+        let atoms = owner.0.root_env.as_ref().unwrap().realm().atoms();
+        let generator = ObjectRef::new(Default::default(), atoms);
+        let object = ObjectRef::new(Default::default(), atoms);
         let weak = object.downgrade();
-        owner.frame.write_reg(0, Value::Object(object));
+        owner.0.storage.registers[PREFIX] = Value::Object(object);
         *generator.generator_state().borrow_mut() = Some(GeneratorState::SuspendedStart(owner));
         let throwing = matches!(resume, Resume::Throw(_));
         let result = resume_generator(
@@ -177,6 +194,7 @@ fn abrupt_completion_before_start_drops_the_prepared_frame() {
         ));
     }
 }
+
 #[test]
 fn segment_resume_clears_declines_without_losing_semantic_state() {
     let code = Rc::new(crate::compile_script(&qjs_parser::parse_script("1").unwrap()).unwrap());
@@ -189,21 +207,158 @@ fn segment_resume_clears_declines_without_losing_semantic_state() {
         Vec::new(),
         None,
         None,
-    )
-    .into_suspendable();
-    vm.current.slow_flags = crate::bytecode::vm::SLOW_SCOPES;
+    );
+    vm.active.slow_flags = crate::bytecode::vm::SLOW_SCOPES;
     vm.cold_mut().pending_abrupt = Some(super::super::vm_try::PendingAbrupt::Return(
         Value::Number(42.0),
     ));
     vm.begin_finally(100);
-    let address = &*vm.current as *const _ as usize;
+    let address = vm.cold().unwrap() as *const _ as usize;
     vm.reset_segment();
-    assert_eq!(vm.current.slow_flags, 0);
+    assert_eq!(vm.active.slow_flags, 0);
     assert_eq!(
         vm.cold().unwrap().finally_stack.last().unwrap().completion,
         Some(super::super::vm_try::PendingAbrupt::Return(Value::Number(
             42.0
         )))
     );
-    assert_eq!(&*vm.current as *const _ as usize, address);
+    assert_eq!(vm.cold().unwrap() as *const _ as usize, address);
+}
+
+#[test]
+fn attach_detach_across_nested_sync_js_calls_preserves_owner_and_stack_depth() {
+    let Value::Object(generator) = crate::eval(
+        "function leaf(x) { return x * 3; }\
+         function mid(y) { return leaf(y + 1) + leaf(y + 2); }\
+         function* g(seed) {\
+             let a = mid(seed);\
+             let b = yield a;\
+             let c = mid(a + b);\
+             yield c;\
+             return leaf(c);\
+         }\
+         g(4);",
+    )
+    .unwrap() else {
+        panic!("generator");
+    };
+    let address = frame_address(&generator);
+    let mut root = crate::context::HostRoot::script();
+
+    // First yield: mid(4) = leaf(5) + leaf(6) = 15 + 18 = 33
+    let r1 = resume_generator(
+        &generator,
+        Resume::Next(Value::Undefined),
+        &mut root.context(),
+    )
+    .unwrap();
+    assert!(matches!(r1, GeneratorOutcome::Yield(Value::Number(n)) if n == 33.0));
+    assert_eq!(frame_address(&generator), address);
+    {
+        let state = generator.generator_state().borrow();
+        let Some(GeneratorState::SuspendedYield(rec)) = state.as_ref() else {
+            panic!("suspended");
+        };
+        assert_eq!(rec.0.storage.frames.len(), 1);
+    }
+
+    // Second yield: mid(33 + 2) = leaf(36) + leaf(37) = 108 + 111 = 219
+    let r2 = resume_generator(
+        &generator,
+        Resume::Next(Value::Number(2.0)),
+        &mut root.context(),
+    )
+    .unwrap();
+    assert!(matches!(r2, GeneratorOutcome::Yield(Value::Number(n)) if n == 219.0));
+    assert_eq!(frame_address(&generator), address);
+
+    // Final return: leaf(219) = 657
+    let r3 = resume_generator(
+        &generator,
+        Resume::Next(Value::Undefined),
+        &mut root.context(),
+    )
+    .unwrap();
+    assert!(matches!(r3, GeneratorOutcome::Return(Value::Number(n)) if n == 657.0));
+    assert!(matches!(
+        generator.generator_state().borrow().as_ref(),
+        Some(GeneratorState::Completed)
+    ));
+}
+
+#[test]
+fn injected_throw_and_return_during_suspension_run_finally_and_catch() {
+    assert_eq!(
+        crate::eval(
+            "var log = [];\
+             function* g1() {\
+                 try { yield 1; } catch (e) { log.push('caught:' + e); yield 2; } finally { log.push('fin1'); }\
+             }\
+             var i1 = g1();\
+             log.push(i1.next().value);\
+             log.push(i1.throw('boom').value);\
+             log.push(i1.return('done').value);\
+             function* g2() {\
+                 try { yield 'a'; } finally { log.push('fin2'); yield 'b'; }\
+             }\
+             var i2 = g2();\
+             log.push(i2.next().value);\
+             log.push(i2.return('r').value);\
+             log.push(i2.next().value);\
+             log.join('|');"
+        )
+        .unwrap(),
+        Value::String("1|caught:boom|2|fin1|done|a|fin2|b|r".into())
+    );
+}
+
+#[test]
+fn abandoning_suspended_generator_releases_storage_without_running_finally() {
+    let mut root = crate::context::HostRoot::script();
+    let result = crate::eval(
+        "(() => {\
+             let finallyRan = false;\
+             function* g() {\
+                 let held = { tag: 'private' };\
+                 try { yield held; } finally { finallyRan = true; }\
+             }\
+             let it = g();\
+             let yielded = it.next().value;\
+             return [it, yielded, () => finallyRan];\
+         })();",
+    )
+    .unwrap();
+    let Value::Array(arr) = result else {
+        panic!("array");
+    };
+    let gen_val = arr.direct_dense_index_value(0).unwrap();
+    let yielded_val = arr.direct_dense_index_value(1).unwrap();
+    let check_fn = arr.direct_dense_index_value(2).unwrap();
+    let Value::Object(held_obj) = yielded_val else {
+        panic!("held object");
+    };
+    let weak = held_obj.downgrade();
+    drop(held_obj);
+    drop(arr);
+    // Generator still holds `held` in its suspended FrameStorage registers.
+    assert!(weak.upgrade().is_some());
+    // Abandon generator without calling return()/next().
+    drop(gen_val);
+    assert!(
+        weak.upgrade().is_none(),
+        "abandoned generator must release private values"
+    );
+    let ran = crate::function::call_function(
+        check_fn,
+        Value::Undefined,
+        Vec::new(),
+        &mut root.context(),
+        false,
+    )
+    .unwrap();
+    assert_eq!(
+        ran,
+        Value::Boolean(false),
+        "abandonment must not execute finally"
+    );
 }

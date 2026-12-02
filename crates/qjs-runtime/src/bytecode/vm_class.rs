@@ -17,7 +17,7 @@ use super::ir::{
 };
 use super::vm::Vm;
 
-impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
+impl Vm<'_, '_> {
     /// Builds and installs a single method/accessor on the prototype (instance)
     /// or the constructor (static).
     pub(super) fn install_method(
@@ -331,7 +331,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
     ) -> Result<(), RuntimeError> {
         let result = self.super_call_inner(arguments);
         if let Some(this_value) = self.handle_runtime_result(result)? {
-            if let Some(cell) = self.env.derived_this_cell() {
+            if let Some(cell) = self.derived_this_cell() {
                 cell.initialize(this_value.clone())?;
             }
             let field_result = self.initialize_derived_instance_fields(&this_value);
@@ -349,7 +349,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         &mut self,
         this_value: &Value,
     ) -> Result<Value, RuntimeError> {
-        let Some(Value::Function(constructor)) = self.env.active_constructor() else {
+        let Some(Value::Function(constructor)) = self.env_mut().active_constructor() else {
             return Ok(Value::Undefined);
         };
         let mut env = self.context();
@@ -367,7 +367,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             });
         };
         let new_target = self
-            .env
+            .env_mut()
             .lexical_new_target()
             .unwrap_or_else(|| super_constructor.clone());
 
@@ -376,8 +376,8 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         let value = result?;
         // A repeated `super(...)` still performs the parent construction after
         // argument evaluation, then fails while trying to initialize `this`.
-        let this_is_bound = self.env.derived_this_cell().map_or_else(
-            || self.env.owner_kind().is_some(),
+        let this_is_bound = self.derived_this_cell().map_or_else(
+            || self.env_mut().owner_kind().is_some(),
             |cell| cell.is_initialized(),
         );
         if this_is_bound {
@@ -390,22 +390,22 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
     }
 
     fn current_super_constructor(&mut self) -> Result<Option<Value>, RuntimeError> {
-        if let Some(active_constructor) = self.env.active_constructor()
+        if let Some(active_constructor) = self.env_mut().active_constructor()
             && let Some(prototype) = value_prototype_slot(active_constructor, &self.context())
         {
             return Ok(Some(prototype.to_value()));
         }
-        Ok(self.env.super_constructor())
+        Ok(self.env_mut().super_constructor())
     }
 
     fn current_this(&mut self) -> Result<Value, RuntimeError> {
-        self.env.this_value()
+        self.this_value()
     }
 
     /// Returns the lookup base for `super` property access: the [[Prototype]]
     /// of the current method's home object.
     fn super_lookup_base(&mut self) -> Result<Value, RuntimeError> {
-        let Some(home) = self.env.home_object() else {
+        let Some(home) = self.home_object() else {
             return Err(RuntimeError {
                 thrown: None,
                 message: "SyntaxError: 'super' keyword unexpected here".to_owned(),

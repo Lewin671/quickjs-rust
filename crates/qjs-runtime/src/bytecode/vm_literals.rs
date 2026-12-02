@@ -11,12 +11,123 @@ use crate::{
     value::{JsStringBuilder, ObjectLiteralShape},
 };
 
+use super::frame_bank::store_slot;
 use super::ir::{ArrayElementKind, ComputedNameKind, ObjectPropertyMeta};
 use super::util::stack_underflow;
 use super::vm::Vm;
 use super::vm_class::function_name_from_property_key;
 
-impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
+/// Fast in-segment dense array literal construction directly over the active
+/// frame's register window. Returns `false` if the literal contains elisions
+/// or spreads, leaving the registers untouched for the slow handler.
+#[inline(never)]
+pub(super) fn try_new_dense_array_in_regs(
+    regs: &mut [Value],
+    realm: &crate::function::Realm,
+    dst: u16,
+    count: usize,
+    elements: &[ArrayElementKind],
+) -> bool {
+    if count != elements.len()
+        || !elements
+            .iter()
+            .all(|element| matches!(element, ArrayElementKind::Expr))
+    {
+        return false;
+    }
+    let base = dst as usize;
+    let mut element_values = Vec::with_capacity(count);
+    for index in 0..count {
+        element_values.push(std::mem::replace(&mut regs[base + index], Value::Undefined));
+    }
+    let array = ArrayRef::new(realm, element_values);
+    store_slot(&mut regs[base], Value::Array(array));
+    true
+}
+
+#[inline(never)]
+pub(super) fn new_const_array_in_regs(
+    regs: &mut [Value],
+    realm: &crate::function::Realm,
+    dst: u16,
+    template: &[Value],
+) {
+    let array = ArrayRef::new(realm, template.to_vec());
+    store_slot(&mut regs[dst as usize], Value::Array(array));
+}
+
+#[inline(never)]
+pub(super) fn try_new_object_literal_in_regs(
+    regs: &mut [Value],
+    realm: &crate::function::Realm,
+    dst: u16,
+) -> bool {
+    let Some(prototype) = realm.object_prototype_ref().cloned() else {
+        return false;
+    };
+    let object = ObjectRef::with_prototype(HashMap::new(), Some(prototype), realm.atoms());
+    store_slot(&mut regs[dst as usize], Value::Object(object));
+    true
+}
+
+#[inline(never)]
+pub(super) fn try_new_object_data_literal_in_regs(
+    regs: &mut [Value],
+    realm: &crate::function::Realm,
+    dst: u16,
+    count: usize,
+    shape: &std::rc::Rc<ObjectLiteralShape>,
+) -> bool {
+    let Some(prototype) = realm.object_prototype_ref().cloned() else {
+        return false;
+    };
+    build_object_data_literal_in_regs(regs, realm, dst, count, shape.clone(), Some(prototype));
+    true
+}
+
+fn build_object_data_literal_in_regs(
+    regs: &mut [Value],
+    realm: &crate::function::Realm,
+    dst: u16,
+    count: usize,
+    shape: std::rc::Rc<ObjectLiteralShape>,
+    prototype: Option<ObjectRef>,
+) {
+    let base = dst as usize;
+    if count == 2 && shape.unique_len() == 2 {
+        let first = std::mem::replace(&mut regs[base], Value::Undefined);
+        let second = std::mem::replace(&mut regs[base + 1], Value::Undefined);
+        let home_functions = [&first, &second].map(|value| match value {
+            Value::Function(function) if !function.constructable => Some(function.clone()),
+            _ => None,
+        });
+        let object = ObjectRef::with_literal_pair(shape, [first, second], prototype, realm.atoms());
+        for function in home_functions.into_iter().flatten() {
+            function.set_home_object(Value::Object(object.clone()));
+        }
+        store_slot(&mut regs[base], Value::Object(object));
+        return;
+    }
+
+    let mut values = Vec::with_capacity(count);
+    for index in 0..count {
+        values.push(std::mem::replace(&mut regs[base + index], Value::Undefined));
+    }
+    let home_functions = values
+        .iter()
+        .filter_map(|value| match value {
+            Value::Function(function) if !function.constructable => Some(function.clone()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let object = ObjectRef::with_literal_properties(shape, values, prototype, realm.atoms());
+    for function in home_functions {
+        function.set_home_object(Value::Object(object.clone()));
+    }
+    store_slot(&mut regs[base], Value::Object(object));
+}
+
+impl Vm<'_, '_> {
     pub(super) fn new_array(
         &mut self,
         dst: u16,
@@ -34,7 +145,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                 .iter()
                 .all(|element| matches!(element, ArrayElementKind::Expr))
         {
-            let array = ArrayRef::new(self.env.realm(), element_values);
+            let array = ArrayRef::new(self.realm(), element_values);
             self.write_reg(dst, Value::Array(array));
             return Ok(());
         }
@@ -62,13 +173,13 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                 }
             }
         }
-        let array = ArrayRef::new_sparse(self.env.realm(), values, holes);
+        let array = ArrayRef::new_sparse(self.realm(), values, holes);
         self.write_reg(dst, Value::Array(array));
         Ok(())
     }
 
     pub(super) fn new_const_array(&mut self, dst: u16, template: &[Value]) {
-        let array = ArrayRef::new(self.env.realm(), template.to_vec());
+        let array = ArrayRef::new(self.realm(), template.to_vec());
         self.write_reg(dst, Value::Array(array));
     }
 
@@ -120,7 +231,12 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         cooked: &[Option<JsString>],
         raw: &[JsString],
     ) {
-        let cached = self.bytecode.template_objects.borrow().get(&site).cloned();
+        let cached = self
+            .current_bytecode()
+            .template_objects
+            .borrow()
+            .get(&site)
+            .cloned();
         if let Some(value) = cached {
             self.write_reg(dst, value);
             return;
@@ -135,8 +251,8 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             })
             .collect::<Vec<_>>();
         let raw_values = raw.iter().cloned().map(Value::String).collect::<Vec<_>>();
-        let cooked_array = ArrayRef::new(self.env.realm(), cooked_values);
-        let raw_array = ArrayRef::new(self.env.realm(), raw_values);
+        let cooked_array = ArrayRef::new(self.realm(), cooked_values);
+        let raw_array = ArrayRef::new(self.realm(), raw_values);
         raw_array.freeze();
         cooked_array.define_property(
             "raw".to_owned(),
@@ -144,7 +260,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         );
         cooked_array.freeze();
         let template_object = Value::Array(cooked_array);
-        self.bytecode
+        self.current_bytecode()
             .template_objects
             .borrow_mut()
             .insert(site, template_object.clone());
@@ -153,7 +269,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
 
     pub(super) fn new_object_literal(&mut self, dst: u16) {
         let prototype = self.cached_object_prototype();
-        let object = ObjectRef::with_prototype(HashMap::new(), prototype, self.env.realm().atoms());
+        let object = ObjectRef::with_prototype(HashMap::new(), prototype, self.realm().atoms());
         self.write_reg(dst, Value::Object(object));
     }
 
@@ -163,46 +279,9 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         count: usize,
         shape: std::rc::Rc<ObjectLiteralShape>,
     ) -> Result<(), RuntimeError> {
-        if count == 2 && shape.unique_len() == 2 {
-            let first = self.take_reg(dst);
-            let second = self.take_reg(dst + 1);
-            let home_functions = [&first, &second].map(|value| match value {
-                Value::Function(function) if !function.constructable => Some(function.clone()),
-                _ => None,
-            });
-            let prototype = self.cached_object_prototype();
-            let object = ObjectRef::with_literal_pair(
-                shape,
-                [first, second],
-                prototype,
-                self.env.realm().atoms(),
-            );
-            for function in home_functions.into_iter().flatten() {
-                function.set_home_object(Value::Object(object.clone()));
-            }
-            self.write_reg(dst, Value::Object(object));
-            return Ok(());
-        }
-
-        let base = dst as usize;
-        let mut values = Vec::with_capacity(count);
-        for index in 0..count {
-            values.push(self.take_reg((base + index) as u16));
-        }
-        let home_functions = values
-            .iter()
-            .filter_map(|value| match value {
-                Value::Function(function) if !function.constructable => Some(function.clone()),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
         let prototype = self.cached_object_prototype();
-        let object =
-            ObjectRef::with_literal_properties(shape, values, prototype, self.env.realm().atoms());
-        for function in home_functions {
-            function.set_home_object(Value::Object(object.clone()));
-        }
-        self.write_reg(dst, Value::Object(object));
+        let realm = self.realm().clone();
+        build_object_data_literal_in_regs(self.regs_mut(), &realm, dst, count, shape, prototype);
         Ok(())
     }
 

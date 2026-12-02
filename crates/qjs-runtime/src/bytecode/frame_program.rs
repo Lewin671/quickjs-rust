@@ -148,7 +148,7 @@ mod tests {
         for _ in 0..3 {
             let (mut runtime, activation) = crate::context::HostRoot::script().into_parts();
             let vm = crate::bytecode::vm::Vm::new_with_globals(&owner, &mut runtime, activation);
-            assert!(std::ptr::eq(&*vm.bytecode, owner.as_ref()));
+            assert!(std::ptr::eq(vm.current_bytecode(), owner.as_ref()));
         }
     }
 }

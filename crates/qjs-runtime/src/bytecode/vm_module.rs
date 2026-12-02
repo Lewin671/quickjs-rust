@@ -24,7 +24,7 @@ use super::{ModuleBindings, ModuleEvaluation};
 /// drained so a prelude that schedules microtasks settles before module
 /// evaluation.
 pub(super) fn eval_prelude_script(bytecode: &Bytecode, realm: &Realm) -> Result<(), RuntimeError> {
-    Vm::<super::vm::InlineFrame<'_>>::initialize_script_global_bindings(bytecode, realm)?;
+    Vm::initialize_script_global_bindings(bytecode, realm)?;
     let env = crate::context::ActivationContext::new(
         crate::context::CreationContext::root(realm.clone()),
         crate::context::ExecutionMode::Module,
@@ -74,7 +74,7 @@ pub(super) fn eval_module_body(
     drain: bool,
 ) -> Result<ModuleEvaluation, RuntimeError> {
     if bytecode.is_global_scope() {
-        Vm::<super::vm::InlineFrame<'_>>::initialize_script_global_bindings(bytecode, realm)?;
+        Vm::initialize_script_global_bindings(bytecode, realm)?;
     }
     let mut env = crate::context::ActivationContext::new(
         crate::context::CreationContext::root(realm.clone()),

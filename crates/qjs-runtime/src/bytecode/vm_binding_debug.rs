@@ -1,16 +1,17 @@
 //! Binding stress hooks never retain or mutate escaped storage. Force mode
 //! exercises indexed cell routes through the existing VM; production paths
 //! and their admission remain unchanged when the debug mode is off.
-use super::vm::{FrameState, Vm};
-use crate::binding::{BindingDebug, BindingKind, ScopeId, WritePolicy};
+use super::vm::Vm;
+use crate::binding::{BindingKind, ScopeId, WritePolicy};
 
-impl FrameState<'_> {
+impl Vm<'_, '_> {
     #[inline]
-    pub(super) fn force_binding_exposure(&mut self, debug: &BindingDebug, id: ScopeId) {
-        if !debug.forcing() {
+    pub(super) fn force_binding_exposure(&mut self, id: ScopeId) {
+        if !self.runtime.binding_debug.forcing() {
             return;
         }
-        let owner = self.bytecode.clone();
+        let owner = self.clone_current_bytecode();
+        let has_global_root = self.has_global_binding_root();
         let mut current = Some(id);
         while let Some(id) = current {
             let descriptor = &owner.binding_plan.scopes[id.0];
@@ -21,7 +22,7 @@ impl FrameState<'_> {
                 if meta.kind == BindingKind::Received
                     || local.compiler_temporary
                     || local.sloppy_global_fallback
-                    || self.env.has_global_binding_root() && local.hoisted && !local.parameter
+                    || has_global_root && local.hoisted && !local.parameter
                 {
                     continue;
                 }
@@ -30,30 +31,46 @@ impl FrameState<'_> {
             current = descriptor.parent;
         }
         self.set_binding_scope(Some(id));
-        self.slow_flags |= super::vm::SLOW_SCOPES;
+        self.active.slow_flags |= super::vm::SLOW_SCOPES;
     }
 
     #[inline]
-    pub(super) fn verify_binding_authority(&self, debug: &BindingDebug) {
+    pub(super) fn verify_binding_authority(&self) {
         #[cfg(debug_assertions)]
         {
-            let expected_store = self.authoritative_slots & self.bytecode.mutable_mask();
-            let (expected_read, expected_assign) = if self.direct_eval_with_stack {
+            let bc = self.current_bytecode();
+            let expected_store = self.active.authoritative_slots & bc.mutable_mask();
+            let (expected_read, expected_assign) = if self.direct_eval_with_stack() {
                 (0, 0)
             } else {
                 (
-                    self.authoritative_slots & self.local_init_mask,
-                    expected_store & self.local_init_mask,
+                    self.active.authoritative_slots & self.active.local_init_mask,
+                    expected_store & self.active.local_init_mask,
                 )
             };
-            debug_assert_eq!(self.fast_store_locals, expected_store);
-            debug_assert_eq!(self.fast_read_locals, expected_read);
-            debug_assert_eq!(self.fast_assign_locals, expected_assign);
+            debug_assert_eq!(self.active.fast_store_locals, expected_store);
+            debug_assert_eq!(self.active.fast_read_locals, expected_read);
+            debug_assert_eq!(self.active.fast_assign_locals, expected_assign);
+            debug_assert_eq!(
+                (self.top_header().flags & super::frame_bank::CLEAN_SIMPLE) != 0,
+                self.top_header().cold.is_none(),
+                "CLEAN_SIMPLE flag must match cold.is_none()"
+            );
+            if (self.top_header().flags & super::frame_bank::CLEAN_SIMPLE) != 0
+                && let Some(tpl) = bc.direct_leaf_template()
+            {
+                debug_assert_eq!(
+                    self.active.local_init_mask >> 32,
+                    tpl.local_init_mask >> 32,
+                    "CLEAN_SIMPLE high local_init_mask bits must match template"
+                );
+            }
         }
-        if !debug.verifying() {
+        if !self.runtime.binding_debug.verifying() {
             return;
         }
-        for (slot, local) in self.bytecode.locals.iter().enumerate() {
+        let bc = self.current_bytecode();
+        for (slot, local) in bc.locals.iter().enumerate() {
             let Some(cell) = self.local_upvalue_cell(slot) else {
                 continue;
             };
@@ -71,13 +88,11 @@ impl FrameState<'_> {
                 "cell and slot both authoritative: {}",
                 local.name
             );
-            if let Some(index) = self.bytecode.binding_plan.received_indices[slot]
-                && let Some(source) = self.upvalues().get(index).or_else(|| {
-                    self.direct_readonly_upvalue_owner
-                        .as_ref()?
-                        .upvalues
-                        .get(index)
-                })
+            if let Some(index) = bc.binding_plan.received_indices[slot]
+                && let Some(source) = self
+                    .upvalues()
+                    .get(index)
+                    .or_else(|| self.direct_readonly_upvalue_owner()?.upvalues.get(index))
             {
                 assert!(
                     source.ptr_eq(cell),
@@ -88,16 +103,15 @@ impl FrameState<'_> {
             if local.is_received_upvalue()
                 || cell.metadata().kind == BindingKind::ObjectStorage
                 || self
-                    .env
                     .realm_binding_cell(&local.name)
                     .is_some_and(|canonical| canonical.ptr_eq(cell))
-                || self.env.has_module_import(&local.name)
-                || self.env.entry_scope().is_some()
+                || self.has_module_import(&local.name)
+                || self.entry_scope().is_some()
                 || local.name == "this"
             {
                 continue;
             }
-            if let Some(meta) = self.bytecode.binding_meta(slot) {
+            if let Some(meta) = bc.binding_meta(slot) {
                 assert_eq!(cell.metadata().name, meta.name, "metadata name: {slot}");
                 let semantic_policy = |policy| match policy {
                     WritePolicy::InitializedMutable => WritePolicy::Mutable,
@@ -110,20 +124,6 @@ impl FrameState<'_> {
                 );
             }
         }
-    }
-}
-
-impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
-    #[inline]
-    pub(super) fn force_binding_exposure(&mut self, id: ScopeId) {
-        self.current
-            .force_binding_exposure(&self.runtime.binding_debug, id);
-    }
-
-    #[inline]
-    pub(super) fn verify_binding_authority(&self) {
-        self.current
-            .verify_binding_authority(&self.runtime.binding_debug);
     }
 }
 
@@ -203,9 +203,9 @@ mod tests {
             let mut vm = Vm::new_with_globals(bytecode, &mut runtime, activation);
             // A parameterless non-generator body elides its no-op prologue
             // marker, so the body starts at pc 0.
-            assert!(vm.bytecode.binding_plan.prologue_end.is_none());
-            assert_eq!(vm.ip, 0);
-            let body_scope = vm.bytecode.binding_plan.pc_scopes[vm.ip];
+            assert!(vm.current_bytecode().binding_plan.prologue_end.is_none());
+            assert_eq!(vm.ip(), 0);
+            let body_scope = vm.current_bytecode().binding_plan.pc_scopes[vm.ip()];
             vm.force_binding_exposure(body_scope);
             assert_eq!(vm.local_upvalue_cell(slot).is_some(), force);
             let Value::Function(read) = vm.run().unwrap() else {
@@ -220,5 +220,71 @@ mod tests {
         for cell in retained {
             assert_eq!(cell.read(), Ok(Value::Number(4.0)));
         }
+    }
+
+    #[test]
+    fn direct_leaf_template_tracks_propagated_initialized_mutable_cells() {
+        let Value::Function(inc) = crate::eval(
+            "(function () { var count = 0; return function () { count = count + 1; return count; }; })()",
+        )
+        .unwrap() else {
+            panic!("expected closure");
+        };
+        let bc = inc.bytecode.as_ref().expect("closure bytecode");
+        let tpl = bc.direct_leaf_template().expect("direct-leaf template");
+        assert_ne!(
+            tpl.initialized_mutable_cells, 0,
+            "propagated initialized_mutable_cells must be reflected in DirectLeafTemplate"
+        );
+        assert_eq!(
+            eval_with_policy(
+                "var inc = (function () { var count = 0; return function () { count = count + 1; return count; }; })(); inc() + inc() + inc();",
+                false,
+            ),
+            Ok(Value::Number(6.0))
+        );
+    }
+
+    #[test]
+    fn clean_simple_admits_realm_upvalues_and_high_hoisted_locals() {
+        // Recursive top-level function capturing itself via a realm upvalue,
+        // plus configurable global deletion and redefinition across calls.
+        assert_eq!(
+            eval_with_policy(
+                "function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2); } fib(8);",
+                false,
+            ),
+            Ok(Value::Number(21.0))
+        );
+        assert_eq!(
+            eval_with_policy(
+                "g = 10; function readAndMutate() { let r = g; g = r + 1; return r; } var a = readAndMutate(); delete g; g = 40; var b = readAndMutate(); a + b + g;",
+                false,
+            ),
+            Ok(Value::Number(91.0))
+        );
+        // Function with >32 hoisted var locals and nested calls preserves high slots.
+        let mut vars = String::new();
+        let mut sum = String::from("0");
+        for i in 0..40 {
+            vars.push_str(&format!("var v{i} = {i}; "));
+            sum.push_str(&format!(" + v{i}"));
+        }
+        let source = format!(
+            "function leaf(x) {{ return x + 1; }} function wide(n) {{ {vars} var inner = n > 0 ? wide(n - 1) : leaf(0); return inner + ({sum}); }} wide(2);"
+        );
+        // sum(0..40) = 780; 3 calls * 780 + 1 = 2341
+        assert_eq!(eval_with_policy(&source, false), Ok(Value::Number(2341.0)));
+        // Function with a lexical let at slot >= 32 enforces TDZ and tracks initialization.
+        let mut high_tdz = String::new();
+        for i in 0..35 {
+            high_tdz.push_str(&format!("var v{i} = {i}; "));
+        }
+        high_tdz.push_str("var err = ''; try { err = typeof late; } catch (e) { err = e.name; } let late = v34 + 1; return err + ':' + late;");
+        let tdz_source = format!("function checkHighTdz() {{ {high_tdz} }} checkHighTdz();");
+        assert_eq!(
+            eval_with_policy(&tdz_source, false),
+            Ok(Value::String("ReferenceError:35".into()))
+        );
     }
 }

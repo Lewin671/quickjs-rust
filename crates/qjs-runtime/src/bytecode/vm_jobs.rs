@@ -28,7 +28,7 @@ pub(super) fn eval_bytecode_keep_jobs(
     let (mut runtime, activation) = crate::context::HostRoot::script().into_parts();
     let mut vm = Vm::new(bytecode, &mut runtime, activation)?;
     let value = vm.run()?;
-    let creation = vm.env.creation_context();
+    let creation = std::rc::Rc::clone(vm.creation_context_ref());
     drop(vm);
     Ok((value, JobRoot { runtime, creation }))
 }

@@ -2,7 +2,7 @@ use crate::{RuntimeError, Value};
 
 use super::vm::Vm;
 
-impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
+impl Vm<'_, '_> {
     pub(super) fn handle_call_result(
         &mut self,
         result: Result<Value, RuntimeError>,

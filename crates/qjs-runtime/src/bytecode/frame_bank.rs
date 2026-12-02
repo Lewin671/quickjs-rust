@@ -1,10 +1,8 @@
-#![allow(dead_code)]
 //! Contiguous register/header storage and shared frame-pool owner.
 //! Drivers take ownership across re-entry; no slice survives stack growth.
 //! Prefix and compiler-declared writes are the only owning slots cleared.
 use crate::context::{
-    ActivationBorrow, ActivationContext, CallRoutes, CallSeed, CallSlotRef, Context, ContextOwner,
-    RuntimeServices,
+    ActivationBorrow, CallRoutes, CallSeed, CallSlotRef, Context, ContextOwner, RuntimeServices,
 };
 use crate::{Bytecode, Function, RuntimeError, Value};
 use std::rc::Rc;
@@ -12,7 +10,18 @@ use std::rc::Rc;
 pub(in crate::bytecode) const PREFIX: usize = 4;
 pub(in crate::bytecode) const CONSTRUCT: u32 = 1;
 pub(in crate::bytecode) const TARGET: u32 = 2;
-const RECEIVER: u32 = 4;
+pub(in crate::bytecode) const RECEIVER: u32 = 4;
+pub(in crate::bytecode) const CONSTRUCT_DERIVED: u32 = 1 << 3;
+pub(in crate::bytecode) const CLEAN_SIMPLE: u32 = 1 << 4;
+pub(in crate::bytecode) const READONLY_UPVALUES: u32 = 1 << 5;
+pub(in crate::bytecode) const DIRECT_MUTABLE_UPVALUES: u32 = 1 << 6;
+pub(in crate::bytecode) const REFERENCE_HOOKS: u32 = 1 << 7;
+pub(in crate::bytecode) const STOP_AT_PROLOGUE: u32 = 1 << 8;
+pub(in crate::bytecode) const DIRECT_EVAL_WITH_STACK: u32 = 1 << 9;
+pub(in crate::bytecode) const ROOT_FULL_ENV: u32 = 1 << 10;
+pub(in crate::bytecode) const HAS_GLOBAL_ROOT: u32 = 1 << 11;
+pub(in crate::bytecode) const HAS_MODULE_IMPORTS: u32 = 1 << 12;
+pub(in crate::bytecode) const STRICT: u32 = 1 << 13;
 /// The borrowed Context capability; base fills the header's alignment gap.
 #[repr(C)]
 pub(crate) struct FrameContext {
@@ -81,16 +90,21 @@ impl FrameStorage {
     }
     #[inline]
     pub(in crate::bytecode) fn reserve(&mut self, needed: usize) -> Result<(), RuntimeError> {
-        if needed > u32::MAX as usize || self.frames.len() >= 200_000 {
+        if needed > u32::MAX as usize {
             return Err(RuntimeError {
                 thrown: None,
                 message: "RangeError: Maximum call stack size exceeded".into(),
             });
         }
         if self.registers.len() < needed {
-            self.registers.resize(needed, Value::Undefined);
+            self.grow_registers(needed);
         }
         Ok(())
+    }
+    #[cold]
+    #[inline(never)]
+    fn grow_registers(&mut self, needed: usize) {
+        self.registers.resize(needed, Value::Undefined);
     }
     #[cfg_attr(debug_assertions, inline(never))]
     #[cfg_attr(not(debug_assertions), inline(always))]
@@ -135,14 +149,21 @@ impl FrameStorage {
         };
         self.frames
             .push(FrameHeader::new(base, width, dst, argc, flags));
+        let lexical = matches!(&self.registers[start], Value::Function(f) if f.lexical_this);
         let routes = &self.frames.last().expect("pushed frame").service.routes;
-        routes.receiver.set(CallSlotRef::PREFIX);
-        routes.target.set(if flags & TARGET != 0 {
-            CallSlotRef::PREFIX
+        if lexical {
+            routes.receiver.set(CallSlotRef::LEXICAL);
+            routes.target.set(CallSlotRef::LEXICAL);
+            routes.home.set(CallSlotRef::LEXICAL);
         } else {
-            CallSlotRef::ABSENT
-        });
-        routes.home.set(CallSlotRef::CALLEE);
+            routes.receiver.set(CallSlotRef::PREFIX);
+            routes.target.set(if flags & TARGET != 0 {
+                CallSlotRef::PREFIX
+            } else {
+                CallSlotRef::ABSENT
+            });
+            routes.home.set(CallSlotRef::CALLEE);
+        }
         Ok(())
     }
     pub(in crate::bytecode) fn unwind(&mut self) {
@@ -155,6 +176,37 @@ impl FrameStorage {
             crate::value::teardown::clear_value(value);
         }
         self.frames.clear();
+    }
+    #[inline(always)]
+    pub(in crate::bytecode) fn clear_full_window(&mut self, base: usize, width: usize) {
+        let window = &mut self.registers[base..base + width];
+        for slot in window.iter_mut() {
+            crate::value::teardown::clear_value(slot);
+        }
+        if cfg!(debug_assertions) && self.poison {
+            for slot in window {
+                *slot = poison_value();
+            }
+        }
+    }
+    #[inline(always)]
+    pub(in crate::bytecode) fn pop_header(&mut self) -> FrameHeader {
+        let frame = self.frames.pop().expect("current frame");
+        let base = frame.service.base as usize;
+        crate::value::teardown::clear_value(&mut self.registers[base - PREFIX]);
+        if frame.flags & RECEIVER != 0 {
+            crate::value::teardown::clear_value(&mut self.registers[base - PREFIX + 1]);
+        }
+        if frame.flags & TARGET != 0 {
+            crate::value::teardown::clear_value(&mut self.registers[base - PREFIX + 2]);
+        }
+        if cfg!(debug_assertions) && self.poison {
+            for slot in &mut self.registers[base - PREFIX..base] {
+                assert!(matches!(slot, Value::Undefined), "unrecorded prefix write");
+                *slot = poison_value();
+            }
+        }
+        frame
     }
 }
 #[cold]
@@ -188,10 +240,10 @@ impl Drop for StackPool {
     }
 }
 impl StackPool {
-    pub(crate) fn new(poison: bool) -> Self {
+    pub(crate) fn new(_poison: bool) -> Self {
         Self {
             stacks: Vec::new(),
-            general: Rc::new(super::frame_pool::GeneralPool::new(poison)),
+            general: Rc::new(super::frame_pool::GeneralPool::new()),
         }
     }
     pub(super) fn general(&self) -> Rc<super::frame_pool::GeneralPool> {
@@ -229,8 +281,8 @@ impl StackPool {
     }
 }
 
+#[cfg(test)]
 pub(in crate::bytecode) enum RootActivation<'a> {
-    Full(&'a mut ActivationContext),
     Indexed { function: &'a Function },
 }
 impl FrameContext {
@@ -257,35 +309,8 @@ impl FrameContext {
     }
 }
 
+#[cfg(test)]
 impl RootActivation<'_> {
-    #[inline]
-    pub(in crate::bytecode) fn realm(&self) -> &crate::function::Realm {
-        match self {
-            Self::Full(activation) => activation.realm(),
-            Self::Indexed { function } => function.creation_realm(),
-        }
-    }
-
-    /// A non-lexical indexed receiver is the immutable owning prefix slot.
-    /// Full/lexical receivers remain selected through the semantic Context.
-    pub(in crate::bytecode) fn indexed_receiver<'p>(
-        &self,
-        prefix: &'p [Value],
-        root: bool,
-    ) -> Option<&'p Value> {
-        let function = if root {
-            match self {
-                Self::Indexed { function } => *function,
-                Self::Full(_) => return None,
-            }
-        } else {
-            match &prefix[0] {
-                Value::Function(f) => f,
-                _ => return None,
-            }
-        };
-        (!function.lexical_this).then_some(&prefix[1])
-    }
     pub(in crate::bytecode) fn view<'a>(
         &'a mut self,
         runtime: &'a mut RuntimeServices,
@@ -293,18 +318,9 @@ impl RootActivation<'_> {
         prefix: &'a [Value],
         root: bool,
     ) -> Context<'a> {
-        if root && let Self::Full(activation) = self {
-            return Context {
-                runtime,
-                activation: ActivationBorrow::Full(activation),
-                native: None,
-            };
-        }
         let function = if root {
-            match self {
-                Self::Indexed { function, .. } => *function,
-                _ => unreachable!("indexed root"),
-            }
+            let Self::Indexed { function } = self;
+            *function
         } else {
             match &prefix[0] {
                 Value::Function(f) => f,
@@ -365,62 +381,7 @@ pub(in crate::bytecode) fn clear_written(
 impl FrameStorage {
     #[inline(always)]
     pub(in crate::bytecode) fn pop(&mut self) -> u32 {
-        let frame = self.frames.pop().expect("current indexed frame");
-        let base = frame.service.base as usize;
-        crate::value::teardown::clear_value(&mut self.registers[base - PREFIX]);
-        if frame.flags & RECEIVER != 0 {
-            crate::value::teardown::clear_value(&mut self.registers[base - PREFIX + 1]);
-        }
-        if frame.flags & TARGET != 0 {
-            crate::value::teardown::clear_value(&mut self.registers[base - PREFIX + 2]);
-        }
-        if cfg!(debug_assertions) && self.poison {
-            for slot in &mut self.registers[base - PREFIX..base] {
-                assert!(matches!(slot, Value::Undefined), "unrecorded prefix write");
-                *slot = poison_value();
-            }
-        }
-        frame.dst
-    }
-    #[inline(always)]
-    pub(in crate::bytecode) fn move_arguments(
-        &mut self,
-        callee: &Value,
-        source: usize,
-        argc: usize,
-    ) {
-        let Some(body) = (match callee {
-            Value::Function(f) => f.bytecode.as_ref(),
-            _ => None,
-        }) else {
-            return;
-        };
-        let frame = self.frames.last().expect("new indexed callee");
-        let (callers, tail) = self.registers.split_at_mut(frame.service.base as usize);
-        for index in 0..argc {
-            let value = std::mem::replace(&mut callers[source + index], Value::Undefined);
-            if let Some(&slot) = body.parameter_slots().get(index)
-                && slot < frame.width as usize
-            {
-                store_slot(&mut tail[slot], value);
-            } else {
-                discard(value);
-            }
-        }
-    }
-    #[inline(always)]
-    pub(in crate::bytecode) fn install_callee(&mut self, callee: Value) {
-        let frame = self.frames.last().expect("entered frame");
-        let lexical = matches!(&callee, Value::Function(f) if f.lexical_this);
-        if lexical {
-            frame.service.routes.receiver.set(CallSlotRef::LEXICAL);
-            frame.service.routes.target.set(CallSlotRef::LEXICAL);
-            frame.service.routes.home.set(CallSlotRef::LEXICAL);
-        }
-        store_slot(
-            &mut self.registers[frame.service.base as usize - PREFIX],
-            callee,
-        );
+        self.pop_header().dst
     }
 }
 #[inline(always)]
@@ -535,18 +496,6 @@ const _: fn(&crate::ArrayRef) = |a| {
         crate::ArrayRef::with_dense_hole_tail_append_and_readable_elements(&[], 0, 0, |_, _, _| ());
     let _ = crate::ArrayRef::with_dense_readable_element_sets(&[], |_| ());
 };
-
-#[cfg(test)]
-impl StackPool {
-    pub(in crate::bytecode) fn is_cleared(&self) -> bool {
-        self.stacks.iter().all(|s| {
-            s.frames.is_empty()
-                && s.registers
-                    .iter()
-                    .all(|v| matches!(v, Value::Undefined) || s.poison && poisoned(v))
-        })
-    }
-}
 
 #[cfg(test)]
 mod owner_tests {

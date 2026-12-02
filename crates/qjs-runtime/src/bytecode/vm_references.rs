@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{RuntimeError, Value, binding::ResolvedReference};
 
-impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
+impl Vm<'_, '_> {
     /// IP initially names the original operation after this checkpoint. A
     /// scope promotion restarts at the checkpoint before any observable event;
     /// a completed event restarts after its effects, never replaying selection.
@@ -19,10 +19,10 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         cleanup: bool,
         authority: u128,
     ) -> Result<Option<super::frame_stack::FrameExit>, RuntimeError> {
-        let boundary_pc = self.current.ip - 1;
-        let original_pc = self.current.ip;
+        let boundary_pc = self.ip() - 1;
+        let original_pc = self.ip();
         let plan = &program.bytecode.binding_plan;
-        if let Some(active) = self.current.binding_scope()
+        if let Some(active) = self.binding_scope()
             && plan
                 .pc_scopes
                 .get(boundary_pc)
@@ -30,14 +30,14 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         {
             crate::diagnostics::count!(binding_boundary_scope_changes);
             self.update_binding_scope(boundary_pc);
-            if self.current.authoritative_slots != authority {
-                self.current.ip = boundary_pc;
+            if self.active.authoritative_slots != authority {
+                self.set_ip(boundary_pc);
                 return Ok(Some(super::frame_stack::FrameExit::RefreshBindings));
             }
         }
-        if self.current.reference_hooks {
+        if self.reference_hooks() {
             let references = &plan.references;
-            if cleanup && self.current.active_reference_count != 0 {
+            if cleanup && self.active.active_reference_count != 0 {
                 crate::diagnostics::count!(reference_cleanup_boundaries);
                 self.prune_references(references, boundary_pc);
             }
@@ -46,7 +46,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                     thrown: None,
                     message: "reference checkpoint has no operation".into(),
                 })?;
-                self.current.ip = original_pc + 1;
+                self.set_ip(original_pc + 1);
                 let result = self.run_reference_event(
                     references,
                     &references.events[index],
@@ -54,9 +54,9 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                     program.reg_code,
                 );
                 if matches!(self.handle_runtime_result(result)?, Some(false)) {
-                    self.current.ip = original_pc;
+                    self.set_ip(original_pc);
                 }
-                if self.current.authoritative_slots != authority {
+                if self.active.authoritative_slots != authority {
                     return Ok(Some(super::frame_stack::FrameExit::RefreshBindings));
                 }
             }
@@ -78,7 +78,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         if !cold.active_reference_lifetimes.contains(&lifetime) {
             cold.active_reference_lifetimes.push(lifetime);
         }
-        self.active_reference_count = self
+        self.active.active_reference_count = self
             .cold()
             .expect("reference bank")
             .active_reference_lifetimes
@@ -87,13 +87,12 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
     }
 
     pub(super) fn prune_references(&mut self, plan: &ReferencePlan, pc: usize) {
-        if self.active_reference_count == 0 {
+        if self.active.active_reference_count == 0 {
             return;
         }
-        let frame = &mut *self.current;
         let mut clear_slots = Vec::new();
         {
-            let cold = frame.cold.as_mut().expect("live reference bank");
+            let cold = self.cold_mut();
             cold.active_reference_lifetimes.retain(|index| {
                 let life = &plan.lifetimes[*index];
                 let live = pc >= life.start
@@ -112,11 +111,11 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                 }
                 live
             });
-            frame.active_reference_count =
-                cold.active_reference_lifetimes.len().min(u16::MAX as usize) as u16;
+            let count = cold.active_reference_lifetimes.len().min(u16::MAX as usize) as u16;
+            self.active.active_reference_count = count;
         }
         for slot in clear_slots {
-            frame.set_local(slot, Value::Undefined);
+            self.set_local(slot, Value::Undefined);
         }
     }
 
@@ -129,7 +128,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         reg_code: &RegCode,
     ) -> Result<bool, RuntimeError> {
         for index in &event.starts {
-            if plan.start_elidable(*index, &self.env) {
+            if plan.start_elidable(*index, self.admission_context()) {
                 crate::diagnostics::count!(reference_start_elisions);
                 continue;
             }
@@ -150,6 +149,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             let site = &plan.sites[index];
             let bank = plan.lifetimes[site.lifetime].bank;
             if let Some(reference) = self
+                .top_header_mut()
                 .cold
                 .as_mut()
                 .and_then(|cold| cold.resolved_bindings.get_mut(bank))

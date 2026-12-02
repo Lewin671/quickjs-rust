@@ -23,8 +23,28 @@
 //! invalidate them; a lexical or non-configurable property proof is permanent
 //! because neither binding can be removed.
 use super::reference_plan::{ReferencePlan, ReferenceTarget};
-use crate::context::ActivationContext;
+use crate::context::{ActivationContext, CreationContext};
 use std::rc::{Rc, Weak};
+
+/// Lightweight structural inputs for reference-plan admission without forcing
+/// eager `ActivationContext` materialization on indexed frames.
+#[derive(Clone, Copy)]
+pub(super) struct AdmissionContext<'a> {
+    pub(super) creation: &'a Rc<CreationContext>,
+    pub(super) has_scope_cursor: bool,
+    pub(super) has_global_root: bool,
+}
+
+impl<'a> From<&'a ActivationContext> for AdmissionContext<'a> {
+    #[inline(always)]
+    fn from(env: &'a ActivationContext) -> Self {
+        Self {
+            creation: env.creation_context_ref(),
+            has_scope_cursor: env.scope_cursor().is_some(),
+            has_global_root: env.has_global_binding_root(),
+        }
+    }
+}
 
 /// Per-site proof bits.
 const BOUND: u8 = 1;
@@ -45,19 +65,19 @@ pub(super) struct AdmissionCache {
 }
 
 impl AdmissionCache {
-    fn same_identity(&self, env: &ActivationContext) -> bool {
-        if Weak::as_ptr(&self.realm) != Rc::as_ptr(env.realm()) {
+    fn same_identity(&self, ctx: AdmissionContext<'_>) -> bool {
+        if Weak::as_ptr(&self.realm) != Rc::as_ptr(&ctx.creation.realm) {
             return false;
         }
-        let imports = env.creation.imports();
+        let imports = ctx.creation.imports();
         match &self.imports {
             None => imports.is_empty(),
             Some(cached) => Weak::as_ptr(cached) == Rc::as_ptr(imports),
         }
     }
 
-    fn same_structure(&self, env: &ActivationContext) -> bool {
-        let realm = env.realm();
+    fn same_structure(&self, ctx: AdmissionContext<'_>) -> bool {
+        let realm = &ctx.creation.realm;
         self.generation == realm.binding_cells().generation()
             && realm
                 .global_object()
@@ -68,20 +88,24 @@ impl AdmissionCache {
 impl ReferencePlan {
     /// The activation's binding chain is static between this body and the
     /// global environment, so a Name site can only resolve globally.
-    fn simple_context(&self, env: &ActivationContext) -> bool {
-        env.scope_cursor().is_none()
-            && (!self.sloppy_eval || self.global_code || env.has_global_binding_root())
+    fn simple_context(&self, ctx: AdmissionContext<'_>) -> bool {
+        !ctx.has_scope_cursor && (!self.sloppy_eval || self.global_code || ctx.has_global_root)
     }
 
     /// Whether this activation needs the VM's dynamic reference resolver for
     /// some site.
-    pub(super) fn needs_dynamic_resolution(&self, env: &ActivationContext) -> bool {
-        self.dynamic || !self.sites.is_empty() && !self.simple_context(env)
+    pub(super) fn needs_dynamic_resolution<'a>(
+        &self,
+        ctx: impl Into<AdmissionContext<'a>>,
+    ) -> bool {
+        let ctx = ctx.into();
+        self.dynamic || !self.sites.is_empty() && !self.simple_context(ctx)
     }
 
     /// Whether the whole activation may run without any reference event.
-    pub(super) fn can_skip(&self, env: &ActivationContext) -> bool {
-        if self.needs_dynamic_resolution(env) {
+    pub(super) fn can_skip<'a>(&self, ctx: impl Into<AdmissionContext<'a>>) -> bool {
+        let ctx = ctx.into();
+        if self.needs_dynamic_resolution(ctx) {
             crate::diagnostics::count!(reference_admission_dynamic);
             return false;
         }
@@ -91,8 +115,8 @@ impl ReferencePlan {
         {
             let cache = self.admission.borrow();
             if let Some(cache) = cache.as_ref()
-                && cache.same_identity(env)
-                && (cache.skip || cache.same_structure(env))
+                && cache.same_identity(ctx)
+                && (cache.skip || cache.same_structure(ctx))
             {
                 crate::diagnostics::count!(reference_admission_cache_hits);
                 if !cache.skip {
@@ -101,7 +125,7 @@ impl ReferencePlan {
                 return cache.skip;
             }
         }
-        let skip = self.prove(env).skip;
+        let skip = self.prove(ctx).skip;
         if !skip {
             crate::diagnostics::count!(reference_admission_checkpoints);
         }
@@ -112,12 +136,13 @@ impl ReferencePlan {
     /// `None` and `active_reference_count == 0`: returns `true` when every
     /// start in `event_index` is elidable under the current structural proof.
     #[inline(always)]
-    pub(super) fn try_elide_event_inline(
+    pub(super) fn try_elide_event_inline<'a>(
         &self,
         event_index: usize,
-        env: &ActivationContext,
+        ctx: impl Into<AdmissionContext<'a>>,
     ) -> bool {
-        if self.dynamic || !self.simple_context(env) {
+        let ctx = ctx.into();
+        if self.dynamic || !self.simple_context(ctx) {
             return false;
         }
         let starts_len = self.events[event_index].starts.len();
@@ -133,7 +158,7 @@ impl ReferencePlan {
         let Some(cache) = cache.as_ref() else {
             return false;
         };
-        if cache.all_bound && cache.same_identity(env) && (cache.skip || cache.same_structure(env))
+        if cache.all_bound && cache.same_identity(ctx) && (cache.skip || cache.same_structure(ctx))
         {
             #[cfg(feature = "perf-counters")]
             crate::diagnostics::update(|c| {
@@ -147,15 +172,20 @@ impl ReferencePlan {
 
     /// Whether selection at `index`'s start may be elided now (see module
     /// header). False sends the start through full ordered resolution.
-    pub(super) fn start_elidable(&self, index: usize, env: &ActivationContext) -> bool {
+    pub(super) fn start_elidable<'a>(
+        &self,
+        index: usize,
+        ctx: impl Into<AdmissionContext<'a>>,
+    ) -> bool {
+        let ctx = ctx.into();
         let site = &self.sites[index];
         match site.target {
             ReferenceTarget::With | ReferenceTarget::EvalVariable | ReferenceTarget::Parameter => {
                 false
             }
-            _ if !self.simple_context(env) => false,
+            _ if !self.simple_context(ctx) => false,
             ReferenceTarget::Received => true,
-            ReferenceTarget::Name => !site.checked || self.name_bound(index, env),
+            ReferenceTarget::Name => !site.checked || self.name_bound(index, ctx),
         }
     }
 
@@ -170,11 +200,11 @@ impl ReferencePlan {
         env: &mut crate::context::Context<'_>,
     ) -> Result<(), crate::RuntimeError> {
         for &index in &self.events[event].starts {
-            if self.start_elidable(index, &env.activation) {
+            if self.start_elidable(index, &*env.activation) {
                 continue;
             }
             let site = &self.sites[index];
-            debug_assert!(site.checked && self.simple_context(&env.activation));
+            debug_assert!(site.checked && self.simple_context((&*env.activation).into()));
             let reference = crate::binding::GlobalReference::select(&site.name, site.strict, env)?;
             env.activation
                 .scopes_mut()
@@ -207,33 +237,34 @@ impl ReferencePlan {
         }
     }
 
-    fn name_bound(&self, index: usize, env: &ActivationContext) -> bool {
+    fn name_bound(&self, index: usize, ctx: AdmissionContext<'_>) -> bool {
         {
             let cache = self.admission.borrow();
             if let Some(cache) = cache.as_ref()
-                && cache.same_identity(env)
+                && cache.same_identity(ctx)
             {
                 let proof = cache.sites[index];
                 if proof & IMMUTABLE != 0 {
                     crate::diagnostics::count!(reference_admission_cache_hits);
                     return true;
                 }
-                if cache.same_structure(env) {
+                if cache.same_structure(ctx) {
                     crate::diagnostics::count!(reference_admission_cache_hits);
                     return proof & BOUND != 0;
                 }
             }
         }
-        self.prove(env).sites[index] & BOUND != 0
+        self.prove(ctx).sites[index] & BOUND != 0
     }
 
     /// Recomputes every site's proof by name. Lookups may materialize lazy
     /// global properties, so the layout is captured after all of them.
     #[cold]
     #[inline(never)]
-    fn prove(&self, env: &ActivationContext) -> std::cell::Ref<'_, AdmissionCache> {
+    fn prove(&self, ctx: AdmissionContext<'_>) -> std::cell::Ref<'_, AdmissionCache> {
         crate::diagnostics::count!(reference_admission_cache_misses);
-        let realm = env.realm();
+        let realm = &ctx.creation.realm;
+        let imports = ctx.creation.imports();
         let global = realm.global_object();
         let sites: Box<[u8]> = self
             .sites
@@ -241,8 +272,10 @@ impl ReferencePlan {
             .map(|site| match site.target {
                 ReferenceTarget::Received => BOUND | IMMUTABLE,
                 ReferenceTarget::Name
-                    if env.has_module_import(&site.name)
-                        || env.is_global_lexical_binding(&site.name) =>
+                    if imports.contains_key(&site.name)
+                        || realm.cell(&site.name).is_some_and(|c| {
+                            c.metadata().kind == crate::binding::BindingKind::Lexical
+                        }) =>
                 {
                     BOUND | IMMUTABLE
                 }
@@ -268,7 +301,6 @@ impl ReferencePlan {
             .iter()
             .zip(sites.iter())
             .all(|(site, proof)| !site.checked || proof & IMMUTABLE != 0);
-        let imports = env.creation.imports();
         *self.admission.borrow_mut() = Some(AdmissionCache {
             realm: Rc::downgrade(realm),
             imports: (!imports.is_empty()).then(|| Rc::downgrade(imports)),

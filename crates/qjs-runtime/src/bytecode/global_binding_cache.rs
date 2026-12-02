@@ -20,7 +20,11 @@ use crate::{
 };
 
 use super::{
-    ir::Local, named_property_cache::NamedPropertyCache, reg_code::NO_REG, vm::FrameState,
+    frame_bank::{DIRECT_EVAL_WITH_STACK, FrameHeader, HAS_GLOBAL_ROOT, store_slot},
+    ir::{Bytecode, Local},
+    named_property_cache::NamedPropertyCache,
+    reg_code::NO_REG,
+    vm::ActiveFrameCache,
     vm_bindings::clone_local_value,
 };
 
@@ -316,39 +320,67 @@ impl GlobalBindingCache {
     }
 
     #[inline(always)]
-    fn clear_mirror_slot_if_needed(frame: &mut FrameState<'_>, mirror_slot: u16) {
+    fn clear_mirror_slot_if_needed(
+        regs: &mut [Value],
+        active: &mut ActiveFrameCache,
+        header: &FrameHeader,
+        bytecode: &Bytecode,
+        mirror_slot: u16,
+    ) {
         if mirror_slot != NO_REG {
             let slot_idx = mirror_slot as usize;
-            if frame.is_local_initialized(slot_idx) && !frame.env.has_global_binding_root() {
-                Self::clear_mirror_slot_cold(frame, slot_idx);
+            if slot_idx < 128
+                && (active.local_init_mask & (1_u128 << slot_idx)) != 0
+                && (header.flags & HAS_GLOBAL_ROOT) == 0
+            {
+                Self::clear_mirror_slot_cold(regs, active, header, bytecode, slot_idx);
             }
         }
     }
 
     #[cold]
     #[inline(never)]
-    fn clear_mirror_slot_cold(frame: &mut FrameState<'_>, slot_idx: usize) {
-        if (slot_idx < u128::BITS as usize && frame.realm_binding_slots & (1_u128 << slot_idx) != 0)
-            || frame.bytecode.locals.get(slot_idx).is_some_and(|local| {
+    fn clear_mirror_slot_cold(
+        regs: &mut [Value],
+        active: &mut ActiveFrameCache,
+        header: &FrameHeader,
+        bytecode: &Bytecode,
+        slot_idx: usize,
+    ) {
+        if (slot_idx < u128::BITS as usize
+            && active.realm_binding_slots & (1_u128 << slot_idx) != 0)
+            || bytecode.locals.get(slot_idx).is_some_and(|local| {
                 !local.compiler_temporary
                     && (local.sloppy_global_fallback
-                        || frame.bytecode.global_scope
-                            && frame.bytecode.local_is_body_hoist_only(slot_idx))
+                        || bytecode.global_scope && bytecode.local_is_body_hoist_only(slot_idx))
             })
         {
-            frame.clear_local_slot(slot_idx);
+            store_slot(&mut regs[slot_idx], Value::Undefined);
+            let bit = 1_u128 << slot_idx;
+            if (active.local_init_mask & bit) != 0 {
+                active.local_init_mask &= !bit;
+                active.recompute_fast_local_masks(
+                    bytecode.mutable_mask(),
+                    (header.flags & DIRECT_EVAL_WITH_STACK) != 0,
+                );
+            }
         }
     }
 
     #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
     fn eval_store_entry(
         entry: &GlobalStoreEntry,
-        frame: &mut FrameState<'_>,
+        regs: &mut [Value],
+        active: &mut ActiveFrameCache,
+        header: &FrameHeader,
+        bytecode: &Bytecode,
+        realm: &Realm,
         src_reg: u16,
         mirror_slot: u16,
     ) -> bool {
-        let realm_addr = Rc::as_ptr(frame.realm()) as usize;
-        let realm_generation = frame.realm().binding_cells().generation();
+        let realm_addr = Rc::as_ptr(realm) as usize;
+        let realm_generation = realm.binding_cells().generation();
         match entry {
             GlobalStoreEntry::Empty => false,
             GlobalStoreEntry::ObjectData {
@@ -364,13 +396,13 @@ impl GlobalBindingCache {
                 {
                     return false;
                 }
-                let Some(global_this) = frame.realm().global_object() else {
+                let Some(global_this) = realm.global_object() else {
                     return false;
                 };
                 if global_this.named_kind() != Some(0) {
                     return false;
                 }
-                let prop_copy = clone_local_value(frame.peek_reg(src_reg));
+                let prop_copy = clone_local_value(&regs[src_reg as usize]);
                 let wrote = global_this.with_named_mut(|store| {
                     store.matches_own_version(version)
                         && store.overwrite_guarded_data(*slot as usize, prop_copy)
@@ -378,10 +410,10 @@ impl GlobalBindingCache {
                 if !wrote {
                     return false;
                 }
-                let cell_value = frame.take_reg(src_reg);
+                let cell_value = std::mem::replace(&mut regs[src_reg as usize], Value::Undefined);
                 let published = cell.publish_object_value(cell_value);
                 debug_assert!(published, "guarded ObjectStorage cell must accept write");
-                Self::clear_mirror_slot_if_needed(frame, mirror_slot);
+                Self::clear_mirror_slot_if_needed(regs, active, header, bytecode, mirror_slot);
                 true
             }
             GlobalStoreEntry::Lexical {
@@ -395,7 +427,7 @@ impl GlobalBindingCache {
                 {
                     return false;
                 }
-                let value = frame.take_reg(src_reg);
+                let value = std::mem::replace(&mut regs[src_reg as usize], Value::Undefined);
                 let ok = cell.assign(value, false).is_ok();
                 debug_assert!(ok, "cached mutable initialized lexical cell must assign");
                 ok
@@ -403,31 +435,60 @@ impl GlobalBindingCache {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     #[inline(always)]
     pub(super) fn try_store(
         &self,
-        frame: &mut FrameState<'_>,
+        regs: &mut [Value],
+        active: &mut ActiveFrameCache,
+        header: &FrameHeader,
+        bytecode: &Bytecode,
+        realm: &Realm,
         src_reg: u16,
         mirror_slot: u16,
     ) -> bool {
+        if mirror_slot != NO_REG && mirror_slot >= 128 {
+            return false;
+        }
         if self.hot_store_active.get()
             && let Some(entry) = self.hot_store.get()
         {
-            return Self::eval_store_entry(entry, frame, src_reg, mirror_slot);
+            return Self::eval_store_entry(
+                entry,
+                regs,
+                active,
+                header,
+                bytecode,
+                realm,
+                src_reg,
+                mirror_slot,
+            );
         }
-        self.try_store_slow(frame, src_reg, mirror_slot)
+        self.try_store_slow(regs, active, header, bytecode, realm, src_reg, mirror_slot)
     }
 
+    #[allow(clippy::too_many_arguments)]
     #[inline(never)]
-    fn try_store_slow(&self, frame: &mut FrameState<'_>, src_reg: u16, mirror_slot: u16) -> bool {
+    fn try_store_slow(
+        &self,
+        regs: &mut [Value],
+        active: &mut ActiveFrameCache,
+        header: &FrameHeader,
+        bytecode: &Bytecode,
+        realm: &Realm,
+        src_reg: u16,
+        mirror_slot: u16,
+    ) -> bool {
         let state = self.state.borrow();
         let entry_ok = match &state.store {
             GlobalStoreEntry::Empty => return false,
-            entry => Self::eval_store_entry(entry, frame, src_reg, NO_REG),
+            entry => Self::eval_store_entry(
+                entry, regs, active, header, bytecode, realm, src_reg, NO_REG,
+            ),
         };
         drop(state);
         if entry_ok {
-            Self::clear_mirror_slot_if_needed(frame, mirror_slot);
+            Self::clear_mirror_slot_if_needed(regs, active, header, bytecode, mirror_slot);
         }
         entry_ok
     }
@@ -583,27 +644,40 @@ impl GlobalBindingCache {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     #[inline(always)]
     fn eval_update_entry(
         entry: &GlobalStoreEntry,
-        frame: &mut FrameState<'_>,
+        regs: &mut [Value],
+        active: &mut ActiveFrameCache,
+        header: &FrameHeader,
+        bytecode: &Bytecode,
+        realm: &Realm,
         delta: f64,
         mirror_slot: u16,
     ) -> bool {
-        let ok = Self::eval_update_in_realm(entry, frame.realm(), delta);
+        let ok = Self::eval_update_in_realm(entry, realm, delta);
         if ok && matches!(entry, GlobalStoreEntry::ObjectData { .. }) {
-            Self::clear_mirror_slot_if_needed(frame, mirror_slot);
+            Self::clear_mirror_slot_if_needed(regs, active, header, bytecode, mirror_slot);
         }
         ok
     }
 
+    #[allow(clippy::too_many_arguments)]
     #[inline(always)]
     pub(super) fn try_update_number(
         &self,
-        frame: &mut FrameState<'_>,
+        regs: &mut [Value],
+        active: &mut ActiveFrameCache,
+        header: &FrameHeader,
+        bytecode: &Bytecode,
+        realm: &Realm,
         op: qjs_ast::UpdateOp,
         mirror_slot: u16,
     ) -> bool {
+        if mirror_slot != NO_REG && mirror_slot >= 128 {
+            return false;
+        }
         let delta = match op {
             qjs_ast::UpdateOp::Increment => 1.0,
             qjs_ast::UpdateOp::Decrement => -1.0,
@@ -611,26 +685,42 @@ impl GlobalBindingCache {
         if self.hot_store_active.get()
             && let Some(entry) = self.hot_store.get()
         {
-            return Self::eval_update_entry(entry, frame, delta, mirror_slot);
+            return Self::eval_update_entry(
+                entry,
+                regs,
+                active,
+                header,
+                bytecode,
+                realm,
+                delta,
+                mirror_slot,
+            );
         }
-        self.try_update_number_slow(frame, delta, mirror_slot)
+        self.try_update_number_slow(regs, active, header, bytecode, realm, delta, mirror_slot)
     }
 
+    #[allow(clippy::too_many_arguments)]
     #[inline(never)]
     fn try_update_number_slow(
         &self,
-        frame: &mut FrameState<'_>,
+        regs: &mut [Value],
+        active: &mut ActiveFrameCache,
+        header: &FrameHeader,
+        bytecode: &Bytecode,
+        realm: &Realm,
         delta: f64,
         mirror_slot: u16,
     ) -> bool {
         let state = self.state.borrow();
         let ok = match &state.store {
             GlobalStoreEntry::Empty => return false,
-            entry => Self::eval_update_entry(entry, frame, delta, NO_REG),
+            entry => {
+                Self::eval_update_entry(entry, regs, active, header, bytecode, realm, delta, NO_REG)
+            }
         };
         drop(state);
         if ok {
-            Self::clear_mirror_slot_if_needed(frame, mirror_slot);
+            Self::clear_mirror_slot_if_needed(regs, active, header, bytecode, mirror_slot);
         }
         ok
     }

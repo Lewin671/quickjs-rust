@@ -120,27 +120,12 @@ impl ActivationContext {
         Rc::make_mut(&mut module.imports).insert(local_name, (bindings, exported));
     }
 
-    pub(crate) fn module_import_value(
-        &self,
-        local_name: &str,
-    ) -> Option<Result<Value, crate::RuntimeError>> {
-        let (bindings, exported) = self.creation.imports().get(local_name)?;
-        Some(bindings.cell(exported).map_or_else(
-            || {
-                Err(crate::RuntimeError {
-                    thrown: None,
-                    message: format!("ReferenceError: undefined identifier `{local_name}`"),
-                })
-            },
-            |cell| cell.read(),
-        ))
-    }
-
     pub(crate) fn module_import_cell(&self, local_name: &str) -> Option<BindingCell> {
         let (bindings, exported) = self.creation.imports().get(local_name)?;
         bindings.cell(exported)
     }
 
+    #[cfg(test)]
     pub(crate) fn has_module_import(&self, local_name: &str) -> bool {
         self.creation.imports().contains_key(local_name)
     }
@@ -192,19 +177,6 @@ impl ActivationContext {
             .binding_cells()
             .insert_cell(name, cell.clone());
         cell
-    }
-
-    pub(crate) fn is_global_lexical_binding(&self, name: &str) -> bool {
-        self.creation
-            .realm
-            .cell(name)
-            .is_some_and(|cell| cell.metadata().kind == crate::binding::BindingKind::Lexical)
-    }
-
-    pub(crate) fn is_immutable_lexical_binding(&self, name: &str) -> bool {
-        self.creation.realm.cell(name).is_some_and(|cell| {
-            cell.metadata().kind == crate::binding::BindingKind::Lexical && !cell.metadata().mutable
-        })
     }
 
     pub(crate) fn private_environment(&self) -> Option<PrivateEnvironment> {
@@ -287,6 +259,7 @@ impl ActivationContext {
         self.creation.realm.get_value(name)
     }
 
+    #[cfg(test)]
     pub(crate) fn global_this(&self) -> Option<Value> {
         self.selected_global_this()
     }
@@ -295,42 +268,8 @@ impl ActivationContext {
         self.creation.realm.cell(name)
     }
 
-    pub(crate) fn remove_realm(&self, name: &str) -> Option<Value> {
-        // Capture the pre-removal value before marking the cell, matching the
-        // old two-map model's behavior: a caller that already holds this
-        // cell (e.g. a closure that captured the binding) observes the
-        // uninitialized marker, while the returned value here is the value
-        // that was live immediately before removal.
-        let removed = self.creation.realm.get_value(name);
-        if let Some(cell) = self.creation.realm.cell(name) {
-            cell.invalidate_object_route();
-        }
-        self.creation.realm.remove_value(name);
-        removed
-    }
-
     pub(crate) fn is_realm_binding_cell(&self, name: &str, cell: &BindingCell) -> bool {
         self.creation.realm.is_binding_cell(name, cell)
-    }
-
-    pub(crate) fn insert_realm(&self, name: String, value: Value) -> Option<Value> {
-        self.creation.realm.insert_value(name, value)
-    }
-
-    pub(crate) fn replace_existing_realm(&self, name: &str, value: Value) -> bool {
-        let Some(cell) = self.creation.realm.cell(name) else {
-            return false;
-        };
-        cell.publish_object_value(value)
-    }
-
-    pub(crate) fn replace_existing_realm_with_cell(
-        &self,
-        _name: &str,
-        value: Value,
-        cell: &BindingCell,
-    ) -> bool {
-        cell.publish_object_value(value)
     }
 
     #[cfg(test)]

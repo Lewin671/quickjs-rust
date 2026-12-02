@@ -2,11 +2,11 @@
 
 use super::{
     NO_REG, NamedPropertyCache, ObjectRef, OwnDataPropertyWrite, PropertyKey, RuntimeError, Value,
-    Vm, VmFrame, array_index_from_number, array_index_from_string, get_property, get_property_key,
+    Vm, array_index_from_number, array_index_from_string, get_property, get_property_key,
     set_property_key,
 };
 
-impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
+impl Vm<'_, '_> {
     pub(super) fn get_prop_values(
         &mut self,
         object: Value,
@@ -90,29 +90,22 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         let key = name.js_string();
         let object = if let Some(slot) = cache.local_slot() {
             let direct_eval_lookup =
-                self.direct_eval_with_stack && self.bytecode.local_is_from_env(slot);
+                self.direct_eval_with_stack() && self.current_bytecode().local_is_from_env(slot);
             if self.slot_is_authoritative(slot) && !direct_eval_lookup {
-                let cached = if slot < self.current.num_locals()
-                    && self.current.is_local_initialized(slot)
-                {
-                    let frame = &mut *self.current;
-                    let object = &frame.regs[slot];
+                let cached = if slot < self.num_locals() && self.is_local_initialized(slot) {
+                    let object = self.regs()[slot].clone();
                     if let Some(value) = object.unconditional_named_js_hook(key) {
                         Some(value)
-                    } else if let Value::Object(receiver) = object
+                    } else if let Value::Object(receiver) = &object
                         && receiver.is_typed_array_exotic()
                         && key.eq_str("length")
                     {
-                        Self::cached_typed_array_length(object, receiver, cache)
+                        Self::cached_typed_array_length(&object, receiver, cache)
                     } else {
-                        let context = crate::context::Context {
-                            runtime: self.runtime,
-                            activation: (&mut frame.env).into(),
-                            native: None,
-                        };
+                        let context = self.context();
                         cache
-                            .get_value(object, Some(&context))
-                            .or_else(|| cache.read_value(object, name, Some(&context)))
+                            .get_value(&object, Some(&context))
+                            .or_else(|| cache.read_value(&object, name, Some(&context)))
                     }
                 } else {
                     None
@@ -175,7 +168,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         let object = if local_slot_reg != NO_REG {
             let slot = local_slot_reg as usize;
             let direct_eval_lookup =
-                self.direct_eval_with_stack && self.bytecode.local_is_from_env(slot);
+                self.direct_eval_with_stack() && self.current_bytecode().local_is_from_env(slot);
             if self.slot_is_authoritative(slot)
                 && !direct_eval_lookup
                 && let Some(object) = self.get_local(slot)
@@ -299,7 +292,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         if let Value::String(name) = &key_value
             && let Value::Object(target) = &object
             && !self.is_global_object(&object)
-            && let Some(lease) = name.property_key_lease(self.env.realm().atoms())
+            && let Some(lease) = name.property_key_lease(self.realm().atoms())
         {
             match target
                 .write_or_create_computed_data_key(&lease, &value)
@@ -442,7 +435,7 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
         if !updates_global_binding
             && let (Value::Object(object), PropertyKey::String(key)) = (&object, &key)
         {
-            let domain = self.env.realm().atoms();
+            let domain = self.realm().atoms();
             let lease = domain
                 .find_js_string(key)
                 .unwrap_or_else(|| domain.intern_js_string(key));
@@ -475,14 +468,17 @@ impl<'a, F: VmFrame<'a>> Vm<'a, '_, F> {
             && wrote_data
             && let crate::PropertyKey::String(key) = key
             && let Ok(utf8_key) = key.to_utf8_strict()
-            && !self.env.is_global_lexical_binding(&utf8_key)
+            && !self
+                .realm()
+                .cell(&utf8_key)
+                .is_some_and(|c| c.metadata().kind == crate::binding::BindingKind::Lexical)
         {
             match self.global_this_own_property(&utf8_key) {
                 Some(property) if !property.is_accessor() => {
-                    self.env.insert_realm(utf8_key, property.value);
+                    self.realm().insert_value(utf8_key, property.value);
                 }
                 _ => {
-                    self.env.remove_realm(&utf8_key);
+                    self.remove_realm(&utf8_key);
                 }
             }
         }

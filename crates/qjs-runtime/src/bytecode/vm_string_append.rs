@@ -16,18 +16,18 @@ use super::{
     vm::Vm,
 };
 
-impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
+impl Vm<'_, '_> {
     /// Drops only engine-internal mirrors before a compound string assignment.
     /// The following store bytecode restores the binding immediately, across any
     /// intervening `Dup` or `BindingBoundary` checkpoints. Any real JavaScript
     /// alias keeps the Rc shared and therefore immutable.
     pub(super) fn prepare_compound_string_reuse(&mut self, expected: &crate::JsString) -> bool {
-        if self.active_reference_count != 0 {
+        if self.active.active_reference_count != 0 {
             return false;
         }
-        let bytecode = self.bytecode.clone();
+        let bytecode = self.clone_current_bytecode();
         let reg_code = &bytecode.reg_code;
-        let mut store_ip = self.ip;
+        let mut store_ip = self.ip();
         while let Some(inst) = reg_code.insts.get(store_ip) {
             if matches!(inst.op, RegOp::Dup | RegOp::BindingBoundary) {
                 store_ip += 1;
@@ -59,23 +59,25 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         slot: usize,
         expected: &crate::JsString,
     ) -> bool {
-        if self.active_reference_count != 0 {
+        if self.active.active_reference_count != 0 {
             return false;
         }
         self.detach_matching_local_string(slot, expected)
     }
 
     fn detach_matching_local_string(&mut self, slot: usize, expected: &crate::JsString) -> bool {
-        if self.direct_eval_with_stack && self.bytecode.local_is_from_env(slot) {
+        if self.direct_eval_with_stack() && self.current_bytecode().local_is_from_env(slot) {
             return false;
         }
-        let Some(local_meta) = self.bytecode.locals.get(slot) else {
+        let Some(local_meta) = self.current_bytecode().locals.get(slot) else {
             return false;
         };
         let name = local_meta.name.as_str();
         if !local_meta.mutable
-            || self.env.has_module_import(name)
-            || self.env.is_immutable_lexical_binding(name)
+            || self.has_module_import(name)
+            || self.realm().cell(name).is_some_and(|c| {
+                c.metadata().kind == crate::binding::BindingKind::Lexical && !c.metadata().mutable
+            })
             || self.local_slot_targets_non_writable_global(slot, name)
         {
             return false;
@@ -91,7 +93,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
     }
 
     fn detach_matching_shared_string(&mut self, slot: usize, expected: &crate::JsString) -> bool {
-        if self.direct_eval_with_stack {
+        if self.direct_eval_with_stack() {
             return false;
         }
         let Some(cell) = self.local_upvalue_cell(slot).cloned() else {
@@ -105,8 +107,10 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         }
 
         let (realm_cell, global_this) = {
-            let name = self.bytecode.locals[slot].name.as_str();
-            let realm_cell = self.env.is_realm_binding_cell(name, &cell);
+            let name = self.current_bytecode().locals[slot].name.as_str();
+            let realm_cell = self
+                .realm_binding_cell(name)
+                .is_some_and(|canonical| canonical.ptr_eq(&cell));
             let global_this =
                 if realm_cell && cell.metadata().kind != crate::binding::BindingKind::Lexical {
                     self.cached_global_this()
@@ -132,11 +136,13 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             *local = Value::Undefined;
         }
         if realm_cell && let Some(global_this) = global_this {
-            let name = self.bytecode.locals[slot].name.as_str();
+            let name = self.current_bytecode().locals[slot].name.as_str();
             match global_this.write_existing_own_data_property_if(
                 name,
                 &Value::Undefined,
-                |value| matches!(value, Value::String(current) if crate::JsString::ptr_eq(current, expected)),
+                |value| {
+                    matches!(value, Value::String(current) if crate::JsString::ptr_eq(current, expected))
+                },
             ) {
                 crate::value::OwnDataPropertyWrite::Written
                 | crate::value::OwnDataPropertyWrite::ReadOnly => {}
@@ -153,10 +159,12 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
     }
 
     fn detach_matching_realm_string(&mut self, name: &str, expected: &crate::JsString) -> bool {
-        if self.env.has_module_import(name)
-            || self.env.is_immutable_lexical_binding(name)
+        if self.has_module_import(name)
+            || self.realm().cell(name).is_some_and(|c| {
+                c.metadata().kind == crate::binding::BindingKind::Lexical && !c.metadata().mutable
+            })
             || self
-                .bytecode
+                .current_bytecode()
                 .local_slot(name)
                 .is_some_and(|slot| self.is_local_initialized(slot))
         {
@@ -176,7 +184,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         {
             return false;
         }
-        let cell = self.env.realm_binding_cell(name);
+        let cell = self.realm_binding_cell(name);
         if let Some(cell) = &cell
             && cell.with_value(|value| {
                 matches!(value, Value::String(current) if crate::JsString::ptr_eq(current, expected))
@@ -196,7 +204,9 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
             match global_this.write_existing_own_data_property_if(
                 name,
                 &Value::Undefined,
-                |value| matches!(value, Value::String(current) if crate::JsString::ptr_eq(current, expected)),
+                |value| {
+                    matches!(value, Value::String(current) if crate::JsString::ptr_eq(current, expected))
+                },
             ) {
                 crate::value::OwnDataPropertyWrite::Written
                 | crate::value::OwnDataPropertyWrite::ReadOnly => {}
@@ -251,7 +261,7 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         suffix: &JsString,
     ) -> Result<Value, RuntimeError> {
         let local_meta = self
-            .bytecode
+            .current_bytecode()
             .locals
             .get(slot)
             .cloned()
@@ -260,8 +270,10 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
                 message: "bytecode local index out of bounds".to_owned(),
             })?;
         if let Some(cell) = self.local_upvalue_cell(slot)
-            && !self.env.is_realm_binding_cell(&local_meta.name, cell)
-            && !self.env.has_module_import(&local_meta.name)
+            && !self
+                .realm_binding_cell(&local_meta.name)
+                .is_some_and(|canonical| canonical.ptr_eq(cell))
+            && !self.has_module_import(&local_meta.name)
             && let Some(result) = cell.try_assign_in_place(
                 self.execution_is_strict(),
                 |value| matches!(value, Value::String(_)),
@@ -300,7 +312,10 @@ impl<'a, F: crate::bytecode::vm::VmFrame<'a>> Vm<'a, '_, F> {
         suffix: &JsString,
         is_strict: bool,
     ) -> Result<Value, RuntimeError> {
-        if !self.env.is_global_lexical_binding(name)
+        if !self
+            .realm()
+            .cell(name)
+            .is_some_and(|c| c.metadata().kind == crate::binding::BindingKind::Lexical)
             && !self
                 .cached_global_this()
                 .and_then(|global| global.own_property(name))
