@@ -143,6 +143,12 @@ impl GlobalBindingCache {
         }
     }
 
+    pub(super) fn clear(&self) {
+        self.hot_load_active.set(false);
+        self.hot_store_active.set(false);
+        *self.state.borrow_mut() = GlobalCacheState::default();
+    }
+
     #[inline(always)]
     fn eval_load_entry(entry: &GlobalLoadEntry, realm: &Realm) -> Option<Value> {
         let realm_addr = Rc::as_ptr(realm) as usize;

@@ -26,7 +26,7 @@ use crate::{JsString, Value, value::ObjectLiteralShape};
 
 pub(super) use super::enumerate_keys_cache::EnumerateKeysCache;
 pub(super) use super::linked_code::PropertyNameId;
-use super::linked_code::{AtomLinks, PropertyNamePool};
+use super::linked_code::{AtomLinks, IcDomainGuard, PropertyNamePool};
 pub(super) use super::named_property_cache::NamedPropertyCache;
 
 /// Packs a statically indexed property read together with an optional local
@@ -649,6 +649,7 @@ pub struct Bytecode {
     /// cached per-domain atom links (`linked_code`).
     pub(super) property_names: PropertyNamePool,
     pub(super) atom_links: AtomLinks,
+    pub(super) ic_domain: IcDomainGuard,
     pub(super) template_objects: RefCell<HashMap<usize, Value>>,
     cached_closure_referenced_global_names: Vec<String>,
     cached_written_binding_names: Vec<String>,
@@ -740,6 +741,7 @@ impl Bytecode {
             reg_code: super::reg_code::RegCode::default(),
             property_names,
             atom_links: AtomLinks::default(),
+            ic_domain: IcDomainGuard::default(),
             template_objects: RefCell::new(HashMap::new()),
             cached_closure_referenced_global_names: Vec::new(),
             cached_written_binding_names: Vec::new(),

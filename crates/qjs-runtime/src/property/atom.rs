@@ -641,6 +641,16 @@ impl AtomDomain {
         Rc::ptr_eq(&self.0, &other.0)
     }
 
+    /// Raw allocation identity of this domain's `DomainState`.
+    ///
+    /// Safe to compare against a cached pointer ONLY while a live
+    /// [`WeakAtomDomain`] pins the cached allocation so it cannot be freed and
+    /// reused by a later domain.
+    #[inline(always)]
+    pub(crate) fn identity_ptr(&self) -> usize {
+        Rc::as_ptr(&self.0) as usize
+    }
+
     /// Atoms this domain has created, including reclaimed ones.
     pub(crate) fn created_count(&self) -> u64 {
         self.0.table.borrow().created

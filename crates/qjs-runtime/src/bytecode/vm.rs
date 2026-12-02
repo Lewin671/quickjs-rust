@@ -249,6 +249,7 @@ impl Vm<'_, '_> {
                     prefix,
                     header,
                 );
+                bytecode.ensure_ic_domain(realm.atoms());
                 let interrupt_state = self.runtime.stack_policy.interrupt_state_cell();
                 let active = &mut self.active;
                 let reg_code = &bytecode.reg_code;

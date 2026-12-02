@@ -6,6 +6,16 @@
 //! its inactive weak metadata survives only until this bounded site is dropped.
 //! Shared bytecode sites use Rc handles; loop-owned sites keep this same data
 //! inline in their existing program vector. Code clones start local sites cold.
+//!
+//! Cross-domain `LayoutId` safety: `LayoutId` is monotonic within one
+//! `AtomDomain` starting at 1, so bare numeric ids could alias across domains
+//! if a shared `Bytecode` executes under a second domain. `Bytecode::ensure_ic_domain`
+//! guards every `Vm::dispatch` frame entry with a `WeakAtomDomain`-pinned owner
+//! check and clears every IC site (`named_get_sites`, `named_set_sites`,
+//! `global_caches`, `local_global_caches`, `enum_caches`) before any site can
+//! observe a new domain. `MegaTable` lives per-domain on `AtomDomain` and
+//! checks `store.domain().ptr_eq(domain)` on every probe, so it never shares
+//! entries across domains.
 use crate::property::atom::{AtomDomain, KeyLease, WeakKeyLease};
 use crate::value::{
     OwnDataPropertyWrite,
@@ -993,15 +1003,19 @@ impl CacheData {
         self.read_target(NamedTarget::Object(object), &name_js, None, None)
             .and_then(ReadOutcome::value)
     }
-    #[cfg(test)]
     pub(super) fn clear(&self) {
         let mut state = self.state.borrow_mut();
         self.first_active.set(false);
+        self.first_add_active.set(false);
         self.mono_layout_id.set(0);
         self.mono_slot_flags.set(0);
         state.entries = Entries::Empty;
         state.key = None;
         state.add = None;
+        #[cfg(debug_assertions)]
+        {
+            state.name = None;
+        }
     }
 }
 /// One pure chain walk on a miss. No cell construction/registration, getters,

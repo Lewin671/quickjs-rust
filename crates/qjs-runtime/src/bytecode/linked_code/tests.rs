@@ -265,3 +265,143 @@ fn a_dynamic_function_reuses_its_creators_realm_and_domain() {
     );
     assert!(creation_realm.atoms().ptr_eq(vm.realm().atoms()));
 }
+
+#[test]
+fn shared_bytecode_resets_mono_poly_and_write_sites_across_domains() {
+    // Compile once and run under independent domains whose freshly minted
+    // LayoutIds start at 1 and collide across runs with different property
+    // insertion orders. Covers monomorphic reads, 4-way SharedOwnPoly reads,
+    // monomorphic writes, and inner-function IC sites.
+    let bytecode = compile(
+        r#"
+        function readMono(o) { return o.q; }
+        function readPoly(o) { return o.q; }
+        function writeMono(o, v) { o.q = v; return o; }
+
+        var phase = globalThis.__phase;
+        var out;
+        if (phase === 1) {
+            // Domain A: mints layout id N for { q: slot 0 } and N+1 for { r: slot 0, q: slot 1 }.
+            var m = {}; m.q = "a-mono";
+            var p1 = {}; p1.q = "a-p1";
+            var p2 = {}; p2.r = "x"; p2.q = "a-p2";
+            var w = {}; w.q = "old";
+            for (var i = 0; i < 4; i++) {
+                readMono(m);
+                readPoly(p1);
+                readPoly(p2);
+                writeMono(w, "a-written");
+            }
+            out = [readMono(m), readPoly(p1), readPoly(p2), w.q].join("|");
+        } else {
+            // Domain B: mints the same layout id N for { r: slot 0 } and N+1 for { r: slot 0, s: slot 1 }.
+            var m = {}; m.r = "wrong-mono";
+            var p1 = {}; p1.r = "wrong-p1";
+            var p2 = {}; p2.r = "wrong-p2-r"; p2.s = "wrong-p2-s";
+            var w = {}; w.r = "keep-r";
+            writeMono(w, "b-written");
+            out = [
+                String(readMono(m)),
+                String(readPoly(p1)),
+                String(readPoly(p2)),
+                w.r,
+                w.q,
+            ].join("|");
+        }
+        out;
+        "#,
+    );
+
+    let run_phase = |phase: f64| -> Value {
+        let (mut services, activation) = crate::context::HostRoot::script().into_parts();
+        if let Some(global) = activation.realm().global_object() {
+            global.set("__phase".into(), Value::Number(phase));
+        }
+        let mut vm = Vm::new(&bytecode, &mut services, activation).expect("root");
+        vm.run().expect("runs")
+    };
+
+    assert_eq!(
+        run_phase(1.0),
+        Value::String("a-mono|a-p1|a-p2|a-written".into())
+    );
+    assert_eq!(
+        run_phase(2.0),
+        Value::String("undefined|undefined|undefined|keep-r|b-written".into())
+    );
+    // Switching back to phase 1 under a third fresh domain also stays exact.
+    assert_eq!(
+        run_phase(1.0),
+        Value::String("a-mono|a-p1|a-p2|a-written".into())
+    );
+}
+
+#[test]
+fn shared_bytecode_many_domains_alternating_shapes_never_aliases_layout_id() {
+    let src = r#"
+        var seed = (globalThis.__seed | 0) || 1;
+        function rnd(n) {
+            seed ^= seed << 13;
+            seed ^= seed >>> 17;
+            seed ^= seed << 5;
+            return (seed >>> 0) % n;
+        }
+        var names = ["q", "r", "s", "t"];
+        var k = rnd(5);
+        for (var i = 0; i < k; i++) {
+            var pre = {};
+            pre["z" + i] = 1;
+        }
+        var objs = [];
+        if ((globalThis.__seed & 1) === 0) {
+            var o1 = { q: "a" };
+            var o2 = {};
+            o2.r = "x";
+            o2.q = "b";
+            objs = [o1, o2, o1, o2, o1, o2];
+        } else {
+            for (var i = 0; i < 6; i++) {
+                var o = {};
+                var n = 1 + rnd(3);
+                for (var j = 0; j < n; j++) {
+                    o[names[rnd(4)]] = "v" + i + j;
+                }
+                objs.push(o);
+            }
+        }
+        var bad = 0;
+        var res = [];
+        for (var rep = 0; rep < 3; rep++) {
+            for (var i = 0; i < objs.length; i++) {
+                var got = objs[i].q;
+                var exp = Object.prototype.hasOwnProperty.call(objs[i], "q")
+                    ? Object.getOwnPropertyDescriptor(objs[i], "q").value
+                    : undefined;
+                if (got !== exp) {
+                    bad++;
+                    res.push(i + ":" + got + "!=" + exp);
+                }
+                objs[i].q = "w" + rep + "_" + i;
+                if (Object.getOwnPropertyDescriptor(objs[i], "q").value !== "w" + rep + "_" + i) {
+                    bad++;
+                    res.push("w" + i);
+                }
+            }
+        }
+        bad + ":" + res.join(";");
+    "#;
+    let bc = compile(src);
+    for run_idx in 1..=60 {
+        let (mut services, activation) = crate::context::HostRoot::script().into_parts();
+        if let Some(global) = activation.realm().global_object() {
+            global.set("__seed".into(), Value::Number(run_idx as f64));
+        }
+        let mut vm = Vm::new(&bc, &mut services, activation).expect("root");
+        let value = vm.run().expect("runs");
+        assert_eq!(
+            value,
+            Value::String("0:".into()),
+            "cross-domain aliasing detected on run {run_idx}: {value:?}"
+        );
+    }
+}

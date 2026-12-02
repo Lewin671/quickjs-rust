@@ -35,6 +35,9 @@ impl EnumerateKeysCache {
     pub(super) fn record(&self, target: &Value, keys: ArrayRef) {
         *self.0.borrow_mut() = capture(target, keys)
     }
+    pub(super) fn clear(&self) {
+        *self.0.borrow_mut() = None;
+    }
 }
 fn capture(target: &Value, keys: ArrayRef) -> Option<Entry> {
     let Value::Object(o) = target else {
