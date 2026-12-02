@@ -37,7 +37,7 @@ impl ElementHandler for AllHandler {
         _env: &mut crate::context::Context<'_>,
     ) -> Result<(Value, Value), RuntimeError> {
         // Reserve the slot so out-of-order fulfilment writes the right index.
-        self.values.set(index, Value::Undefined);
+        let _ = self.values.set(index, Value::Undefined);
         perform::increment_remaining(&self.remaining);
 
         let already_called = ObjectRef::new(HashMap::new(), _env.realm().atoms());
@@ -102,7 +102,7 @@ pub(crate) fn native_promise_all_resolve_element(
     let remaining = captures.remaining.clone();
 
     let value = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    values.set(index, value);
+    let _ = values.set(index, value);
     if perform::decrement_remaining(&remaining) == 0.0 {
         let resolve = captures.settle.clone();
         call_function(

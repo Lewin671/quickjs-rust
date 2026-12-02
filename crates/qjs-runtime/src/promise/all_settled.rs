@@ -40,7 +40,7 @@ impl ElementHandler for AllSettledHandler {
         capability: &PromiseCapability,
         _env: &mut crate::context::Context<'_>,
     ) -> Result<(Value, Value), RuntimeError> {
-        self.values.set(index, Value::Undefined);
+        let _ = self.values.set(index, Value::Undefined);
         perform::increment_remaining(&self.remaining);
 
         // A single alreadyCalled record is shared by the resolve and reject
@@ -143,7 +143,7 @@ fn settle_element(
     let remaining = captures.remaining.clone();
 
     let settled_value = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    values.set(index, settled_result_object(state, settled_value, env));
+    let _ = values.set(index, settled_result_object(state, settled_value, env));
     if perform::decrement_remaining(&remaining) == 0.0 {
         let resolve = captures.settle.clone();
         call_function(

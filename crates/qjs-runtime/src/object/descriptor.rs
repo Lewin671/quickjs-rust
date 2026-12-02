@@ -789,6 +789,10 @@ pub(crate) fn define_property_on_value_key(
                     elements.set_len(crate::to_length_with_env(descriptor.value, env)?);
                 }
                 elements.set_length_writable(descriptor.writable);
+            } else if array_index_key(&key)
+                .is_some_and(|index| index >= elements.len() && !elements.is_length_writable())
+            {
+                return Ok(false);
             } else if !descriptor.is_accessor()
                 && descriptor.enumerable
                 && descriptor.writable
@@ -796,7 +800,7 @@ pub(crate) fn define_property_on_value_key(
                 && let Some(index) = array_index_key(&key)
                 && elements.dense_data_property_eligible(index)
             {
-                elements.set(index, descriptor.value);
+                return Ok(elements.set(index, descriptor.value));
             } else {
                 elements.define_js_property(&key, descriptor);
             }

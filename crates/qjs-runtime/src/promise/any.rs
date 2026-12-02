@@ -44,7 +44,7 @@ impl ElementHandler for AnyHandler {
         capability: &PromiseCapability,
         _env: &mut crate::context::Context<'_>,
     ) -> Result<(Value, Value), RuntimeError> {
-        self.errors.set(index, Value::Undefined);
+        let _ = self.errors.set(index, Value::Undefined);
         perform::increment_remaining(&self.remaining);
 
         let already_called = ObjectRef::new(HashMap::new(), _env.realm().atoms());
@@ -105,7 +105,7 @@ pub(crate) fn native_promise_any_reject_element(
     let remaining = captures.remaining.clone();
 
     let reason = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    errors.set(index, reason);
+    let _ = errors.set(index, reason);
     if perform::decrement_remaining(&remaining) == 0.0 {
         let aggregate = captures.aggregate_error.clone();
         let error = build_aggregate_error(aggregate, &errors, env);

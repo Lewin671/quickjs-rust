@@ -314,7 +314,8 @@ fn concat_spread_typed_array_fast_path(
         .into_iter()
         .enumerate()
     {
-        array.set(next_index + offset, value);
+        let wrote = array.set(next_index + offset, value);
+        debug_assert!(wrote);
     }
     Ok(Some(next_index + length))
 }
