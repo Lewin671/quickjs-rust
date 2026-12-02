@@ -1173,35 +1173,76 @@ impl SegmentFrame<'_> {
         false
     }
 
+    /// Runs pure in-segment general opcodes (`Typeof`, dense `NewArray`,
+    /// `NewConstArray`, `NewObjectLiteral`, `NewObjectDataLiteral`, and
+    /// ordinary `ForInKeyIsEnumerable`) directly over the bound `SegmentFrame`
+    /// without exiting `'segment` or cloning `Rc<Bytecode>`. Keeping this
+    /// dispatch out-of-line avoids spilling extra argument slots into
+    /// `Vm::dispatch`'s stack frame.
     #[inline(never)]
-    pub(super) fn inline_typeof(&mut self, dst: u16, src: u16) {
-        let value = self.take_reg(src);
-        self.write_reg(
-            dst,
-            Value::String(crate::bytecode::util::typeof_value(value)),
-        );
-    }
-
-    #[inline(never)]
-    pub(super) fn try_fast_for_in_key_is_enumerable(
+    pub(super) fn try_inline_general_op(
         &mut self,
-        dst: u16,
-        target_reg: u16,
-        key_reg: u16,
+        inst: RegInst,
+        reg_code: &crate::bytecode::reg_code::RegCode,
     ) -> bool {
-        let Value::String(key) = self.peek_reg(key_reg) else {
-            return false;
-        };
-        let Some(enumerable) = crate::bytecode::vm_ops::for_in_ordinary_property_is_enumerable(
-            self.peek_reg(target_reg),
-            key,
-        ) else {
-            return false;
-        };
-        let _ = self.take_reg(key_reg);
-        let _ = self.take_reg(target_reg);
-        self.write_reg(dst, Value::Boolean(enumerable));
-        true
+        match inst.op {
+            RegOp::Typeof => {
+                let value = self.take_reg(inst.b);
+                self.write_reg(
+                    inst.a,
+                    Value::String(crate::bytecode::util::typeof_value(value)),
+                );
+                true
+            }
+            RegOp::NewArray => crate::bytecode::vm_literals::try_new_dense_array_in_regs(
+                self.regs,
+                self.realm,
+                inst.a,
+                inst.b as usize,
+                &reg_code.arrays[inst.imm as usize],
+            ),
+            RegOp::NewConstArray => {
+                crate::bytecode::vm_literals::new_const_array_in_regs(
+                    self.regs,
+                    self.realm,
+                    inst.a,
+                    &reg_code.const_arrays[inst.imm as usize],
+                );
+                true
+            }
+            RegOp::NewObjectLiteral => {
+                crate::bytecode::vm_literals::try_new_object_literal_in_regs(
+                    self.regs, self.realm, inst.a,
+                )
+            }
+            RegOp::NewObjectDataLiteral => {
+                crate::bytecode::vm_literals::try_new_object_data_literal_in_regs(
+                    self.regs,
+                    self.realm,
+                    inst.a,
+                    inst.b as usize,
+                    &reg_code.object_shapes[inst.imm as usize],
+                )
+            }
+            RegOp::ForInKeyIsEnumerable => {
+                let Value::String(key) = self.peek_reg(inst.c) else {
+                    return false;
+                };
+                let Some(enumerable) =
+                    crate::bytecode::vm_ops::for_in_ordinary_property_is_enumerable(
+                        self.peek_reg(inst.b),
+                        key,
+                    )
+                else {
+                    return false;
+                };
+                let _ = self.take_reg(inst.c);
+                let _ = self.take_reg(inst.b);
+                self.write_reg(inst.a, Value::Boolean(enumerable));
+                true
+            }
+            _ => false,
+        }
     }
 }
 

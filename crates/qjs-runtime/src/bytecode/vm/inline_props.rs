@@ -54,8 +54,7 @@ impl SegmentFrame<'_> {
         false
     }
 
-    #[cfg_attr(debug_assertions, inline(never))]
-    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[inline(never)]
     pub(super) fn try_fast_get_this_method_named(&mut self, dst: u16, site: &NamedGetSite) -> bool {
         if self.direct_eval_with_stack() {
             return false;
@@ -72,8 +71,7 @@ impl SegmentFrame<'_> {
         false
     }
 
-    #[cfg_attr(debug_assertions, inline(never))]
-    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[inline(never)]
     pub(super) fn try_fast_get_method_named(
         &mut self,
         dst: u16,

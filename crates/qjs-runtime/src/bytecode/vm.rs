@@ -871,59 +871,14 @@ impl Vm<'_, '_> {
                             }
                             break 'segment inst;
                         }
-                        RegOp::Typeof => {
+                        RegOp::Typeof
+                        | RegOp::NewArray
+                        | RegOp::NewConstArray
+                        | RegOp::NewObjectLiteral
+                        | RegOp::NewObjectDataLiteral
+                        | RegOp::ForInKeyIsEnumerable => {
                             crate::diagnostics::count!(dispatched_general_ops);
-                            seg.inline_typeof(inst.a, inst.b);
-                            continue 'dispatch;
-                        }
-                        RegOp::NewArray => {
-                            crate::diagnostics::count!(dispatched_general_ops);
-                            if super::vm_literals::try_new_dense_array_in_regs(
-                                seg.regs,
-                                seg.realm,
-                                inst.a,
-                                inst.b as usize,
-                                &reg_code.arrays[inst.imm as usize],
-                            ) {
-                                continue 'dispatch;
-                            }
-                            break 'segment inst;
-                        }
-                        RegOp::NewConstArray => {
-                            crate::diagnostics::count!(dispatched_general_ops);
-                            super::vm_literals::new_const_array_in_regs(
-                                seg.regs,
-                                seg.realm,
-                                inst.a,
-                                &reg_code.const_arrays[inst.imm as usize],
-                            );
-                            continue 'dispatch;
-                        }
-                        RegOp::NewObjectLiteral => {
-                            crate::diagnostics::count!(dispatched_general_ops);
-                            if super::vm_literals::try_new_object_literal_in_regs(
-                                seg.regs, seg.realm, inst.a,
-                            ) {
-                                continue 'dispatch;
-                            }
-                            break 'segment inst;
-                        }
-                        RegOp::NewObjectDataLiteral => {
-                            crate::diagnostics::count!(dispatched_general_ops);
-                            if super::vm_literals::try_new_object_data_literal_in_regs(
-                                seg.regs,
-                                seg.realm,
-                                inst.a,
-                                inst.b as usize,
-                                &reg_code.object_shapes[inst.imm as usize],
-                            ) {
-                                continue 'dispatch;
-                            }
-                            break 'segment inst;
-                        }
-                        RegOp::ForInKeyIsEnumerable => {
-                            crate::diagnostics::count!(dispatched_general_ops);
-                            if seg.try_fast_for_in_key_is_enumerable(inst.a, inst.b, inst.c) {
+                            if seg.try_inline_general_op(inst, reg_code) {
                                 continue 'dispatch;
                             }
                             break 'segment inst;
