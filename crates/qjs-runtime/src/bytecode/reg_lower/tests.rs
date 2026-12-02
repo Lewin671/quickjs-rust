@@ -572,3 +572,33 @@ fn written_ranges_cover_locals_multi_reg_temps_and_skip_received_upvalue_holes()
         }
     }
 }
+
+#[test]
+fn await_resumed_evaluation_order_preserves_pre_suspension_operands() {
+    let rt = crate::Runtime::new();
+    let realm = rt.main_realm();
+    realm
+        .eval(
+            "var results = [];\
+             var shared = 1;\
+             function collect(a, b, c) { return [a, b, c].join('/'); }\
+             async function binAwait(a) {\
+                 let x = a;\
+                 let r = x + (await Promise.resolve((x = 50, 7))) + x + shared;\
+                 results.push('bin:' + r);\
+             }\
+             async function callAwait(a) {\
+                 let x = a;\
+                 let r = collect(x, await Promise.resolve((x = 60, 8)), x + shared);\
+                 results.push('call:' + r);\
+             }\
+             binAwait(3);\
+             callAwait(4);\
+             shared = 100;",
+        )
+        .expect("async eval should succeed");
+    assert_eq!(
+        realm.eval("results.join('|')"),
+        Ok(Value::String("bin:160|call:4/8/160".into()))
+    );
+}
