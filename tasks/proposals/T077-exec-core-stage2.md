@@ -260,3 +260,56 @@ Stage 2 is a **payoff stage** targeting the 31.3% equal-weight mean `vm_dispatch
   2. Frozen Stage 2 candidate vs **fixed rebuild baseline** (`6663738f`) and post-T083 formal baseline (`427b8714`), reporting cumulative Rust/NG ratios across all lanes.
 - **Acceptance condition**: All **four** formal aggregates — **development geomean**, **external aggregate**, **equal-case selection portfolio**, and **held-out geomean** — must improve (**`< 1.0`** under the existing formal 30-block precision/health protocol) vs Stage 1 accepted HEAD. Local lane/case/microbenchmark and RSS thresholds (per-case 1.10×, geomean 1.05×) are diagnostic reports, not vetoes when all four overall aggregates improve.
 - **Stop / fallback rule**: If Stage 2 fails to improve all four formal aggregates vs Stage 1, stop before Stage 3, diagnose on the development lane and release disassembly, and repair or source-revert to Stage 1 HEAD (`fafd5d15`). Never retain dual dispatch loops.
+
+---
+
+## 9. Implementation & Verification Receipt (S2.1–S2.5)
+
+- **Branch / runtime HEAD**: `agent/t077-exec-core-s2/agy`, final runtime commit `a41830c1` (base Stage 1 `main` `64b59cad`).
+- **Commits & per-sub-step iMac checks vs Stage 1 (`64b59cad`)**:
+  - `167ba3d3` — Merged `main` (`64b59cad`) and recorded all 7 lead amendments.
+  - `ddbe740b` (**S2.1**, job `20261202T043959Z-t077-s2-1-insns`): cold drop/clone hygiene (`drop_value_cold`, `store_slot`/`clear_slot`/`clear_primitive_slot`/`discard`), single-flag `StackPolicy::interrupt_state: Cell<u8>`, unified `'branch` backedge tail, latency-bound docs on `Runtime::set_interrupt_handler` & `RuntimeOptions`, tight-loop + recursion interrupt tests. (`poll_interrupt_slow` 8→1, `sub_rsp` 1,000→776 B; `Option<RegInst>` exit temporarily raised `empty_loop` insns to 1.2058×.)
+  - `bc164747` (**S2.2**, job `20261202T044857Z-t077-s2-2-insns`): deleted `SegmentFrame<'r>`, read-only `FrameMeta<'r>` for Tier B cold helpers, borrowed `&RegInst` + 1-bit `bool` exit eliminating fetch-loop SROA unpack, outlined Tier B global/set-named/index ops, unified numeric core. (`Vm::dispatch::<false>` 35,552→21,984 B, `SegmentFrame` 26→0, `rbp_loads` 1,039→550, `empty_loop` 0.8728× insns.)
+  - `23dd82c3` (**S2.3**, job `20261202T045654Z-t077-s2-3-insns`): `ActiveFrameCache::fast_local_flags` (`ALL_LOCALS_FAST_READ`/`ASSIGN`) + `u64` low-64 mask checks, `vm_binding_debug.rs` assertions, hoisted `current_bytecode()` in `load_local_slow`. (`shldq` 15→0, `local_read` 0.8642× insns, `empty_loop` 0.7395× insns.)
+  - `4f50b7f0` (**S2.4**, job `20261202T050910Z-t077-s2-4-insns`): `clear_slot` in `pop_header`/`clear_written` (`drop_slow` 33→1), `ArrayRef` dense fast paths (`cold.is_none()`), in-segment non-hazard sparse-write fast path, `eval_binary_without_env` `(non-Function, Null|Undefined)` & identity `Eq`/`Ne` + `IsHTMLDDA`/symbol/edge tests. (`ai-astar` 0.7672×, `big.js` 0.8081×, `access-nsieve` 0.8384× insns.)
+  - `e14f724b` (**S2.4b**, job `20261202T051704Z-t077-s2-4b-insns`): dispatch slimming to 18,752 B / 38,096 B combined. Initial 3-block preview (`20261202T052034Z-t077-s2-preview`) regressed wall time (dev 1.0061×, ext 1.0946×, broad+sent 1.1123×) despite lower instructions.
+  - `a41830c1` (**Repair round 1**, bisect `20261202T053455Z-t077-s2-bisect-ipc`, verify `20261202T054836Z-t077-s2-r1-verify`): eliminated overlapping 15-byte `Value` stores (`movq +8` + `movq +1` store-forwarding stalls) via typed `store_number_slot`/`store_bool_slot`/`copy_reg_slot_fast`/`DenseIndexRead`, removed nested bitwise jump table, separated compare-jump arms to avoid BTB aliasing, and split `handle_call_or_return_miss` + `#[cfg_attr(debug_assertions, inline(never))]` to recover debug recursion depth (+202 frames on `forEach`).
+
+### 9.1 x86-64 Release Disassembly Audit (`a41830c1` vs Stage 1 `64b59cad` & §5 Targets)
+
+| Metric | Stage 1 (`64b59cad`) | Stage 2 (`a41830c1`) | §5 Target |
+| --- | ---: | ---: | --- |
+| `Vm::dispatch::<false>` size | 35,552 B (34.7 KiB) | **20,128 B (19.66 KiB)** | `<= 20 KiB` (met) |
+| `Vm::dispatch::<true>` size | 37,264 B (36.4 KiB) | **20,976 B (20.48 KiB)** | — |
+| Combined dispatch size | 72,816 B (71.1 KiB) | **41,104 B (40.14 KiB)** | `<= 42 KiB` (met) |
+| `SegmentFrame` symbols | 26 | **0** | `0` (met) |
+| `subq $..., %rsp` (`<false>`) | 1,000 B | **440 B** (−56.0%) | `<= 192 B` (target; −560 B cut) |
+| `(%rbp)` loads in `<false>` | 1,039 | **467** (−55.1%) | reduced |
+| `Rc::drop_slow` in `<false>` | 33 | **1** | `0` (32 removed) |
+| `drop_in_place::<Value>` | 53 | **4** | reduced |
+| `poll_interrupt_slow` calls | 8 | **1** | `<= 1` (met) |
+| `shldq` (`u128` shifts) | 15 | **0** | `0` (met) |
+| Named IC calls in `<false>` | 29 | **3** | `<= 2` (26 removed) |
+| Overlapping `movq +1`/`+7` in `<false>` | 9 (at `e14f`) | **1** (0 into `regs`) | eliminated on hot stores |
+
+### 9.2 3-Block iMac Preview (`20261202T055323Z-t077-s2-preview-r1`, `a41830c1` vs `64b59cad`)
+
+Zero disturbance (`measurement_issues: []`). All public aggregates `< 1.000×` vs Stage 1:
+
+| Aggregate | Stage 2 (`a41830c1`) / Stage 1 (`64b59cad`) | Stage 2 / QuickJS-NG |
+| --- | ---: | ---: |
+| Development (10) | **0.9554×** | 2.2439× |
+| External (45) | **0.8852×** | 1.4436× |
+| Broad + sentinel (31) | **0.9109×** (broad 0.8984×, sentinel 0.9652×) | 1.6732× |
+
+Stage 1 local regressions in `t077-s2-preview-r1` (`S2/S1`): `local_read` **0.6101×**, `empty_loop` **0.6187×**, `access-nsieve` **0.7593×**, `stanford-crypto-aes` **0.7672×** / **0.7752×**, `imaging-gaussian-blur` **0.8133×**, `branch_arithmetic` **0.8254×**, `ai-astar` **0.8286×**, `3d-cube` **0.8551×**, `property_dynamic_read` **0.8562×**, `gaussian-blur` **0.8666×**, `3d-morph` **0.8875×**, `string_slice` **0.8986×**, `string-base64` **0.9436×**, `string_key_map_churn` **0.9483×**, `top_level_function_call` **0.9686×**, `papaparse/csv` **0.9769×**, `date-format-tofte` **0.9842×**, `string-validate-input` **0.9903×**, `date-format-xparb` **0.9918×**, `closure_allocation_call` 1.0127×, `string-unpack-code` 1.0213×.
+
+### 9.3 Correctness Gates at `a41830c1`
+
+- `./scripts/check.sh`: pass (format, clippy default/`agents`/`perf-counters`, workspace & feature tests, context, file-size, 5,176 curated Test262 subset).
+- `./scripts/compare-qjs.sh`: pass (default and `QJS_DISABLE_IC=1`).
+- `RUSTFLAGS="-D warnings" cargo build --release --workspace`: pass (0 warnings).
+- Dual debug stress (`QJS_VERIFY_BINDINGS=1 QJS_POISON_RELEASED_SCOPES=1 QJS_VERIFY_IC=1`): **2,306/2,306 pass** both with `QJS_FORCE_EVAL_EXPOSURE=1` and without it (`CLEAN_SIMPLE` + `ALL_LOCALS_FAST`).
+- Complete configured Test262 `--all --engine both` (`QJS_AGENTS=1`, release CLI): **42,672/42,672 pass**, 0 fail, 0 timeout, 0 not-run, 0 actionable gaps vs QuickJS-NG; recorded in `docs/conformance/burndown.jsonl`.
+- Depth probe (`tasks/diagnostics/T077-s3a-depth-probe.py` vs Stage 1 `64b59cad`): **28/28 pass**, 0 `stack-abort`, 0 lost depth (`debug forEach` 850 vs 648, `release forEach` 3,990 vs 3,374, `release yield_star` 3,389 vs 2,911).
+- `tools/binding_fuzz` (8,000 seeds, 6 modes vs `64b59cad` & QuickJS-NG): **8,000/8,000** (`5,256 MATCH`, `2,744 PRE`, **0 `REGR`**, **0 `INCONS`**, **0 `CHANGED`**, 0 panics/crashes/timeouts).
