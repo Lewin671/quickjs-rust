@@ -189,7 +189,8 @@ impl FrameStorage {
             }
         }
     }
-    #[inline(always)]
+    #[cfg_attr(debug_assertions, inline(never))]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(in crate::bytecode) fn pop_header(&mut self) -> FrameHeader {
         let frame = self.frames.pop().expect("current frame");
         let base = frame.service.base as usize;
@@ -393,7 +394,8 @@ fn clone_heap_value_cold(value: &Value) -> Value {
 
 /// Copies immediate primitive [`Value`] variants inline and routes heap
 /// refcount clones out-of-line so hot VM/array paths stay compact.
-#[inline(always)]
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn clone_value_fast(value: &Value) -> Value {
     match value {
         Value::Number(value) => Value::Number(*value),
@@ -412,7 +414,8 @@ pub(crate) fn drop_value_cold(value: Value) {
     drop(value);
 }
 
-#[inline(always)]
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn store_slot(dst: &mut Value, value: Value) {
     let old = std::mem::replace(dst, value);
     if matches!(
@@ -425,13 +428,77 @@ pub(crate) fn store_slot(dst: &mut Value, value: Value) {
     }
 }
 
-#[inline(always)]
+/// Writes an `f64` directly into a register slot without constructing a merged
+/// `Value` temporary, preserving aligned 8-byte `movsd` stores and x86-64
+/// store-to-load forwarding.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(crate) fn store_number_slot(dst: &mut Value, number: f64) {
+    if let Value::Number(slot) = dst {
+        *slot = number;
+        return;
+    }
+    store_slot(dst, Value::Number(number));
+}
+
+/// Writes a `bool` directly into a register slot without merging with `f64`
+/// variants into a 15-byte unaligned payload copy.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(crate) fn store_bool_slot(dst: &mut Value, value: bool) {
+    if let Value::Boolean(slot) = dst {
+        *slot = value;
+        return;
+    }
+    store_slot(dst, Value::Boolean(value));
+}
+
+/// Copies a source value into `dst` without merging primitive variants through
+/// an intermediate `Value` enum (eliminating overlapping 15-byte copies).
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(crate) fn copy_value_into_slot(dst: &mut Value, src: &Value) {
+    match src {
+        Value::Number(number) => store_number_slot(dst, *number),
+        Value::Boolean(value) => store_bool_slot(dst, *value),
+        Value::Null => store_slot(dst, Value::Null),
+        Value::Undefined => clear_slot(dst),
+        heap => store_slot(dst, clone_heap_value_cold(heap)),
+    }
+}
+
+/// Copies `regs[src]` into `regs[dst]` without merging primitive variants
+/// through an intermediate `Value` enum.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(crate) fn copy_reg_slot_fast(regs: &mut [Value], dst: usize, src: usize) {
+    match &regs[src] {
+        Value::Number(number) => {
+            let number = *number;
+            store_number_slot(&mut regs[dst], number);
+        }
+        Value::Boolean(value) => {
+            let value = *value;
+            store_bool_slot(&mut regs[dst], value);
+        }
+        Value::Null => store_slot(&mut regs[dst], Value::Null),
+        Value::Undefined => clear_slot(&mut regs[dst]),
+        _ => {
+            let cloned = clone_heap_value_cold(&regs[src]);
+            store_slot(&mut regs[dst], cloned);
+        }
+    }
+}
+
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(in crate::bytecode) fn clear_slot(dst: &mut Value) {
     store_slot(dst, Value::Undefined);
 }
 
 /// Clears a register slot whose prior value was already proven primitive.
-#[inline(always)]
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(in crate::bytecode) fn clear_primitive_slot(dst: &mut Value) {
     let old = std::mem::replace(dst, Value::Undefined);
     debug_assert!(matches!(
@@ -441,7 +508,8 @@ pub(in crate::bytecode) fn clear_primitive_slot(dst: &mut Value) {
     std::mem::forget(old);
 }
 
-#[inline(always)]
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(in crate::bytecode) fn discard(value: Value) {
     if matches!(
         value,

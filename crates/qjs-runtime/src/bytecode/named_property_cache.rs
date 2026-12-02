@@ -640,7 +640,8 @@ impl CacheData {
     /// named-read site in `Vm::dispatch`. All other IC states (versioned own,
     /// prototype constant, first-holder prototype, polymorphic) route to
     /// [`Self::get_slow`].
-    #[inline(always)]
+    #[cfg_attr(debug_assertions, inline(never))]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(super) fn get_hot_own_shared(&self, object: &ObjectRef) -> Option<Value> {
         if let Some(entry) = self.hot_mono()
             && entry.flags & (7 | OWN | SHARED) == DATA | OWN | SHARED

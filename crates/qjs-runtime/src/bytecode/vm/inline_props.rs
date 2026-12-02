@@ -6,26 +6,158 @@
 
 use super::inline_data::FrameMeta;
 use super::*;
-use crate::bytecode::frame_bank::{clear_primitive_slot, clear_slot, discard, store_slot};
+use crate::bytecode::frame_bank::{
+    clear_primitive_slot, clear_slot, discard, store_number_slot, store_slot,
+};
 use crate::bytecode::reg_code::{NamedGetSite, NamedSetSite};
 
-/// Single shared inline named-read fast path used by `GetPropNamed`,
-/// `GetThisPropNamed`, `GetMethodNamed`, and `GetThisMethodNamed`. Keeps only
-/// `.length` and monomorphic own-shared `ObjectRef` slot hits inline; all other
-/// IC states and non-object receivers route out-of-line.
-#[inline(always)]
+/// Single shared inline named-read fast path used by `GetPropNamed` and
+/// `GetThisPropNamed`. Keeps only `.length` and monomorphic own-shared
+/// `ObjectRef` slot hits inline; all other IC states and non-object receivers
+/// route out-of-line.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(super) fn try_fast_get_named_op(
+    regs: &mut [Value],
+    active: &ActiveFrameCache,
+    meta: &FrameMeta<'_>,
+    header_flags: u32,
+    inst: &RegInst,
+    site: &NamedGetSite,
+) -> bool {
+    let (obj_ref, clear_reg): (&Value, u16) = if inst.op == RegOp::GetPropNamed {
+        if inst.b == NO_REG {
+            let Some(slot) = site.cache.local_slot() else {
+                return false;
+            };
+            if !active.fast_read_slot_hot(slot) {
+                return false;
+            }
+            (&regs[slot], NO_REG)
+        } else {
+            let clear = if inst.a != inst.b { inst.b } else { NO_REG };
+            (&regs[inst.b as usize], clear)
+        }
+    } else {
+        if (header_flags & DIRECT_EVAL_WITH_STACK) != 0 {
+            return false;
+        }
+        let Some(receiver) = meta.initialized_receiver() else {
+            return false;
+        };
+        (receiver, NO_REG)
+    };
+    if site.is_length {
+        let len = match obj_ref {
+            Value::Array(array) => Some(array.len() as f64),
+            Value::String(text) => Some(text.len_units() as f64),
+            _ => None,
+        };
+        if let Some(len) = len {
+            if clear_reg != NO_REG {
+                clear_slot(&mut regs[clear_reg as usize]);
+            }
+            store_number_slot(&mut regs[inst.a as usize], len);
+            return true;
+        }
+    }
+    let Some(value) = fast_get_named_hot(meta.realm, obj_ref, site) else {
+        return false;
+    };
+    if clear_reg != NO_REG {
+        clear_slot(&mut regs[clear_reg as usize]);
+    }
+    store_slot(&mut regs[inst.a as usize], value);
+    true
+}
+
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(super) fn try_fast_get_prop_dense_hot(
+    regs: &mut [Value],
+    active: &ActiveFrameCache,
+    inst: &RegInst,
+) -> bool {
+    let flags = inst.flags;
+    let obj_is_local = (flags & 0x01) != 0;
+    let key_is_local = (flags & 0x02) != 0;
+    let assign_dst = (flags & 0x80) != 0;
+    if (!obj_is_local || active.fast_read_slot_hot(inst.b as usize))
+        && (!key_is_local || active.fast_read_slot_hot(inst.c as usize))
+        && (!assign_dst || active.fast_assign_slot_hot(inst.a as usize))
+        && let (Value::Array(elements), Value::Number(number)) =
+            (&regs[inst.b as usize], &regs[inst.c as usize])
+        && let Some(index) = array_index_from_number(*number)
+        && let Some(read) = elements.direct_dense_index_fast(index)
+    {
+        if !key_is_local && inst.a != inst.c {
+            clear_primitive_slot(&mut regs[inst.c as usize]);
+        }
+        if !obj_is_local && inst.a != inst.b {
+            clear_slot(&mut regs[inst.b as usize]);
+        }
+        if assign_dst {
+            crate::diagnostics::count!(authoritative_assign_local_hits);
+        }
+        match read {
+            crate::value::DenseIndexRead::Number(number) => {
+                store_number_slot(&mut regs[inst.a as usize], number);
+            }
+            crate::value::DenseIndexRead::Other(value) => {
+                store_slot(&mut regs[inst.a as usize], value);
+            }
+        }
+        return true;
+    }
+    try_fast_get_prop(regs, active, inst.a, inst.b, inst.c, flags)
+}
+
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(super) fn try_fast_set_prop_dense_hot(
+    regs: &mut [Value],
+    active: &ActiveFrameCache,
+    realm: &Realm,
+    inst: &RegInst,
+) -> bool {
+    let flags = inst.flags;
+    if (flags & 0x80) != 0 {
+        let obj_key_locals = (flags & 0x02) != 0;
+        let val_is_local = (flags & 0x04) != 0;
+        let (obj_reg, key_reg, locals_ok) = if obj_key_locals {
+            let o = inst.imm as u16;
+            let k = (inst.imm >> 16) as u16;
+            (o, k, active.fast_read_two_slots_hot(o as usize, k as usize))
+        } else {
+            (inst.a, inst.b, true)
+        };
+        if locals_ok
+            && (!val_is_local || active.fast_read_slot_hot(inst.c as usize))
+            && let (Value::Array(elements), Value::Number(number)) =
+                (&regs[obj_reg as usize], &regs[key_reg as usize])
+            && let Some(index) = array_index_from_number(*number)
+            && elements.try_overwrite_dense_index_fast(index, &regs[inst.c as usize])
+        {
+            if !val_is_local {
+                clear_slot(&mut regs[inst.c as usize]);
+            }
+            if !obj_key_locals {
+                clear_primitive_slot(&mut regs[key_reg as usize]);
+                clear_slot(&mut regs[obj_reg as usize]);
+            }
+            return true;
+        }
+    }
+    try_fast_set_prop(regs, active, realm, inst.a, inst.b, inst.c, inst.imm, flags)
+}
+
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn fast_get_named_hot(
     realm: &Realm,
     object: &Value,
     site: &NamedGetSite,
 ) -> Option<Value> {
-    if site.is_length {
-        match object {
-            Value::Array(array) => return Some(Value::Number(array.len() as f64)),
-            Value::String(text) => return Some(Value::Number(text.len_units() as f64)),
-            _ => {}
-        }
-    }
     match object {
         Value::Object(receiver)
             if !receiver.is_typed_array_exotic()

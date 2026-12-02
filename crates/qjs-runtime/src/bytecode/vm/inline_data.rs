@@ -10,7 +10,8 @@
 use super::*;
 use crate::bytecode::frame_bank::{
     CLEAN_SIMPLE, DIRECT_EVAL_WITH_STACK, DIRECT_MUTABLE_UPVALUES, FrameHeader, HAS_GLOBAL_ROOT,
-    HAS_MODULE_IMPORTS, READONLY_UPVALUES, clear_primitive_slot, clear_slot, store_slot,
+    HAS_MODULE_IMPORTS, READONLY_UPVALUES, clear_primitive_slot, clear_slot, copy_reg_slot_fast,
+    copy_value_into_slot, store_bool_slot, store_slot,
 };
 use crate::bytecode::global_binding_cache::GlobalBindingCache;
 use crate::bytecode::reg_code::RegCode;
@@ -328,8 +329,7 @@ pub(super) fn try_private_load(
     slot: usize,
 ) -> bool {
     if active.fast_read_slot_hot(slot) {
-        let value = crate::bytecode::vm_bindings::clone_local_value(&regs[slot]);
-        store_slot(&mut regs[dst as usize], value);
+        copy_reg_slot_fast(regs, dst as usize, slot);
         crate::diagnostics::count!(authoritative_load_local_hits);
         return true;
     }
@@ -951,6 +951,138 @@ pub(super) fn try_binary_local_const_non_number(
 
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
+pub(super) fn try_compare_jump_false(
+    regs: &mut [Value],
+    dst: u16,
+    left_reg: u16,
+    right_reg: u16,
+    op: qjs_ast::BinaryOp,
+) -> Option<bool> {
+    let left = &regs[left_reg as usize];
+    let right = &regs[right_reg as usize];
+    let (cond, prim) = if let (Value::Number(l), Value::Number(r)) = (left, right) {
+        (eval_number_compare(*l, *r, op)?, true)
+    } else if let Some(c) = eval_primitive_compare_fast(left, right, op) {
+        (c, false)
+    } else {
+        (eval_non_number_compare_values(left, right, op)?, false)
+    };
+    if prim {
+        clear_primitive_slot(&mut regs[right_reg as usize]);
+        if dst != left_reg {
+            clear_primitive_slot(&mut regs[left_reg as usize]);
+        }
+    } else {
+        clear_slot(&mut regs[right_reg as usize]);
+        if dst != left_reg {
+            clear_slot(&mut regs[left_reg as usize]);
+        }
+    }
+    store_bool_slot(&mut regs[dst as usize], cond);
+    Some(cond)
+}
+
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(super) fn try_compare_locals_jump_false(
+    regs: &mut [Value],
+    active: &ActiveFrameCache,
+    meta: &FrameMeta<'_>,
+    dst: u16,
+    lhs_slot: usize,
+    rhs_slot: usize,
+    op: qjs_ast::BinaryOp,
+) -> Option<bool> {
+    debug_assert!(lhs_slot < 128 && rhs_slot < 128);
+    let cond = if active.fast_read_two_slots_hot(lhs_slot, rhs_slot) {
+        let left = &regs[lhs_slot];
+        let right = &regs[rhs_slot];
+        if let (Value::Number(l), Value::Number(r)) = (left, right) {
+            eval_number_compare(*l, *r, op)?
+        } else if let Some(c) = eval_primitive_compare_fast(left, right, op) {
+            c
+        } else {
+            eval_non_number_compare_values(left, right, op)?
+        }
+    } else {
+        try_compare_locals_numbers_slow(regs, active, meta, lhs_slot, rhs_slot, op)?
+    };
+    if !cond {
+        store_bool_slot(&mut regs[dst as usize], false);
+    }
+    Some(cond)
+}
+
+#[allow(clippy::too_many_arguments)]
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(super) fn try_compare_local_const_jump_false(
+    regs: &mut [Value],
+    active: &ActiveFrameCache,
+    meta: &FrameMeta<'_>,
+    constants: &[Value],
+    dst: u16,
+    lhs_slot: usize,
+    const_idx: usize,
+    op: qjs_ast::BinaryOp,
+) -> Option<bool> {
+    debug_assert!(lhs_slot < 128);
+    let cond = if active.fast_read_slot_hot(lhs_slot) {
+        let right = constants.get(const_idx)?;
+        let left = &regs[lhs_slot];
+        if let (Value::Number(l), Value::Number(r)) = (left, right) {
+            eval_number_compare(*l, *r, op)?
+        } else if let Some(c) = eval_primitive_compare_fast(left, right, op) {
+            c
+        } else {
+            eval_non_number_compare_values(left, right, op)?
+        }
+    } else {
+        try_compare_local_const_numbers_slow(
+            regs, active, meta, constants, lhs_slot, const_idx, op,
+        )?
+    };
+    if !cond {
+        store_bool_slot(&mut regs[dst as usize], false);
+    }
+    Some(cond)
+}
+
+#[allow(clippy::too_many_arguments)]
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(super) fn finish_num_bin_hot(
+    regs: &mut [Value],
+    num_left: f64,
+    num_op: qjs_ast::BinaryOp,
+    num_right: f64,
+    num_dst: u16,
+    clear_a: u16,
+    clear_b: u16,
+    num_assign_dst: bool,
+) -> bool {
+    if !crate::bytecode::vm_props::eval_number_binary_into(
+        &mut regs[num_dst as usize],
+        num_left,
+        num_op,
+        num_right,
+    ) {
+        return false;
+    }
+    if clear_a != NO_REG {
+        clear_primitive_slot(&mut regs[clear_a as usize]);
+    }
+    if clear_b != NO_REG {
+        clear_primitive_slot(&mut regs[clear_b as usize]);
+    }
+    if num_assign_dst {
+        crate::diagnostics::count!(authoritative_assign_local_hits);
+    }
+    true
+}
+
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn try_update_local_number(
     regs: &mut [Value],
     active: &ActiveFrameCache,
@@ -1049,14 +1181,7 @@ pub(super) fn try_number_unary(
     src: u16,
     op: qjs_ast::UnaryOp,
 ) -> bool {
-    if let Some(value) = crate::bytecode::vm_props::fast_number_unary(op, &regs[src as usize]) {
-        if dst != src {
-            clear_slot(&mut regs[src as usize]);
-        }
-        store_slot(&mut regs[dst as usize], value);
-        return true;
-    }
-    false
+    crate::bytecode::vm_props::eval_number_unary_into(regs, dst, src, op)
 }
 
 #[cfg_attr(debug_assertions, inline(never))]
@@ -1068,8 +1193,7 @@ pub(super) fn try_constant(
     index: usize,
 ) -> bool {
     if let Some(value) = constants.get(index) {
-        let cloned = crate::bytecode::vm_bindings::clone_local_value(value);
-        store_slot(&mut regs[dst as usize], cloned);
+        copy_value_into_slot(&mut regs[dst as usize], value);
         return true;
     }
     false
@@ -1078,8 +1202,7 @@ pub(super) fn try_constant(
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn inline_dup(regs: &mut [Value], dst: u16, src: u16) {
-    let value = crate::bytecode::vm_bindings::clone_local_value(&regs[src as usize]);
-    store_slot(&mut regs[dst as usize], value);
+    copy_reg_slot_fast(regs, dst as usize, src as usize);
 }
 
 #[inline(never)]
@@ -1334,7 +1457,8 @@ pub(super) fn eval_non_number_compare_values(
 /// `Value::Function` so Annex B `IsHTMLDDA` routes to `abstract_eq`), `Boolean`
 /// equality, and cross-variant `===`/`!==`. Same-variant `String`, `BigInt`,
 /// and object comparisons delegate to `eval_non_number_compare_values`.
-#[inline(always)]
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn eval_primitive_compare_fast(
     left: &Value,
     right: &Value,
@@ -1390,7 +1514,8 @@ pub(super) fn eval_primitive_compare_fast(
     }
 }
 
-#[inline(always)]
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn eval_number_compare(l: f64, r: f64, op: qjs_ast::BinaryOp) -> Option<bool> {
     Some(match op {
         qjs_ast::BinaryOp::Lt => l < r,

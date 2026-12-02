@@ -1524,56 +1524,125 @@ pub(super) fn fast_number_binary(left: &Value, op: BinaryOp, right: &Value) -> O
 
 #[cold]
 #[inline(never)]
-fn fast_number_binary_rem_pow(left: f64, op: BinaryOp, right: f64) -> Value {
+fn fast_number_binary_rem_pow_f64(left: f64, op: BinaryOp, right: f64) -> f64 {
     match op {
-        BinaryOp::Rem => Value::Number(crate::operations::number_remainder(left, right)),
-        _ => Value::Number(crate::operations::number_exponentiate(left, right)),
+        BinaryOp::Rem => crate::operations::number_remainder(left, right),
+        _ => crate::operations::number_exponentiate(left, right),
     }
 }
 
-/// Evaluates a binary operation whose operands are already known to be
-/// ECMAScript Numbers. Kept separate from [`fast_number_binary`] so fused
-/// bytecodes can bypass temporary boxed right operands. All six bitwise/shift
-/// operations share one `(ToInt32(left), ToInt32(right))` conversion because
-/// `ToUint32(x) == ToInt32(x) as u32` for every IEEE-754 `f64`.
-#[inline(always)]
-pub(super) fn fast_number_binary_numbers(left: f64, op: BinaryOp, right: f64) -> Option<Value> {
-    let value = match op {
-        BinaryOp::Add => Value::Number(left + right),
-        BinaryOp::Sub => Value::Number(left - right),
-        BinaryOp::Mul => Value::Number(left * right),
-        BinaryOp::Div => Value::Number(left / right),
-        BinaryOp::Rem | BinaryOp::Pow => fast_number_binary_rem_pow(left, op, right),
-        BinaryOp::Shl
-        | BinaryOp::Shr
-        | BinaryOp::UShr
-        | BinaryOp::BitwiseAnd
-        | BinaryOp::BitwiseXor
-        | BinaryOp::BitwiseOr => {
-            let li = to_int32_number(left);
-            let ri = to_int32_number(right);
-            let out = match op {
-                BinaryOp::BitwiseAnd => f64::from(li & ri),
-                BinaryOp::BitwiseOr => f64::from(li | ri),
-                BinaryOp::BitwiseXor => f64::from(li ^ ri),
-                BinaryOp::Shl => f64::from(li << ((ri as u32) & 0x1f)),
-                BinaryOp::Shr => f64::from(li >> ((ri as u32) & 0x1f)),
-                _ => f64::from((li as u32) >> ((ri as u32) & 0x1f)),
-            };
-            Value::Number(out)
+/// Evaluates a binary operation on two ECMAScript `Number`s and writes the
+/// result directly into `dst` via typed `store_number_slot` / `store_bool_slot`
+/// helpers. Keeping numeric and boolean writes separate prevents LLVM from
+/// merging `Value::Number(f64)` and `Value::Boolean(bool)` into an overlapping
+/// 15-byte unaligned store (`movq +8` + `movq +1`), and giving each bitwise op
+/// its own arm avoids a second nested indirect jump table.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(super) fn eval_number_binary_into(
+    dst: &mut Value,
+    left: f64,
+    op: BinaryOp,
+    right: f64,
+) -> bool {
+    let num = match op {
+        BinaryOp::Add => left + right,
+        BinaryOp::Sub => left - right,
+        BinaryOp::Mul => left * right,
+        BinaryOp::Div => left / right,
+        BinaryOp::Rem | BinaryOp::Pow => fast_number_binary_rem_pow_f64(left, op, right),
+        BinaryOp::BitwiseAnd => f64::from(to_int32_number(left) & to_int32_number(right)),
+        BinaryOp::BitwiseOr => f64::from(to_int32_number(left) | to_int32_number(right)),
+        BinaryOp::BitwiseXor => f64::from(to_int32_number(left) ^ to_int32_number(right)),
+        BinaryOp::Shl => {
+            f64::from(to_int32_number(left) << ((to_int32_number(right) as u32) & 0x1f))
         }
-        BinaryOp::Eq | BinaryOp::StrictEq => Value::Boolean(left == right),
-        BinaryOp::Ne | BinaryOp::StrictNe => Value::Boolean(left != right),
-        BinaryOp::Lt => Value::Boolean(left < right),
-        BinaryOp::Le => Value::Boolean(left <= right),
-        BinaryOp::Gt => Value::Boolean(left > right),
-        BinaryOp::Ge => Value::Boolean(left >= right),
-        _ => return None,
+        BinaryOp::Shr => {
+            f64::from(to_int32_number(left) >> ((to_int32_number(right) as u32) & 0x1f))
+        }
+        BinaryOp::UShr => {
+            f64::from((to_int32_number(left) as u32) >> ((to_int32_number(right) as u32) & 0x1f))
+        }
+        BinaryOp::Eq | BinaryOp::StrictEq => {
+            super::frame_bank::store_bool_slot(dst, left == right);
+            return true;
+        }
+        BinaryOp::Ne | BinaryOp::StrictNe => {
+            super::frame_bank::store_bool_slot(dst, left != right);
+            return true;
+        }
+        BinaryOp::Lt => {
+            super::frame_bank::store_bool_slot(dst, left < right);
+            return true;
+        }
+        BinaryOp::Le => {
+            super::frame_bank::store_bool_slot(dst, left <= right);
+            return true;
+        }
+        BinaryOp::Gt => {
+            super::frame_bank::store_bool_slot(dst, left > right);
+            return true;
+        }
+        BinaryOp::Ge => {
+            super::frame_bank::store_bool_slot(dst, left >= right);
+            return true;
+        }
+        _ => return false,
     };
-    Some(value)
+    super::frame_bank::store_number_slot(dst, num);
+    true
 }
 
-#[inline(always)]
+/// Evaluates a binary operation whose operands are already known to be
+/// ECMAScript Numbers. Used by non-hot slow-path helpers.
+pub(super) fn fast_number_binary_numbers(left: f64, op: BinaryOp, right: f64) -> Option<Value> {
+    let mut out = Value::Undefined;
+    if eval_number_binary_into(&mut out, left, op, right) {
+        Some(out)
+    } else {
+        None
+    }
+}
+
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(super) fn eval_number_unary_into(regs: &mut [Value], dst: u16, src: u16, op: UnaryOp) -> bool {
+    match op {
+        UnaryOp::Not => {
+            let result = !crate::is_truthy(&regs[src as usize]);
+            if dst != src {
+                super::frame_bank::clear_slot(&mut regs[src as usize]);
+            }
+            super::frame_bank::store_bool_slot(&mut regs[dst as usize], result);
+            return true;
+        }
+        UnaryOp::Void => {
+            if dst != src {
+                super::frame_bank::clear_slot(&mut regs[src as usize]);
+            }
+            super::frame_bank::clear_slot(&mut regs[dst as usize]);
+            return true;
+        }
+        _ => {}
+    }
+    let Value::Number(number) = regs[src as usize] else {
+        return false;
+    };
+    let result = match op {
+        UnaryOp::Plus => number,
+        UnaryOp::Minus => -number,
+        UnaryOp::BitwiseNot => f64::from(!to_int32_number(number)),
+        _ => return false,
+    };
+    if dst != src {
+        super::frame_bank::clear_primitive_slot(&mut regs[src as usize]);
+    }
+    super::frame_bank::store_number_slot(&mut regs[dst as usize], result);
+    true
+}
+
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn fast_number_unary(op: UnaryOp, argument: &Value) -> Option<Value> {
     match op {
         UnaryOp::Not => return Some(Value::Boolean(!crate::is_truthy(argument))),

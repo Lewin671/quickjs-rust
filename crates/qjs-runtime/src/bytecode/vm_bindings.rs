@@ -1130,7 +1130,8 @@ impl Vm<'_, '_> {
 /// Clones a slot value, keeping the four immediate variants off the general
 /// `Value::clone` path so a local read never reaches refcount code it cannot
 /// need. Shared with the interpreter's inline `LoadLocal` fast path.
-#[inline(always)]
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn clone_local_value(value: &Value) -> Value {
     super::frame_bank::clone_value_fast(value)
 }
