@@ -399,8 +399,6 @@ impl UnitStorage {
 struct StringData {
     units: UnitStorage,
     key: RefCell<Option<crate::property::atom::WeakKeyLease>>,
-    /// Set only on the canonical instance an atom table owns for its code units.
-    atom: Cell<bool>,
     ascii: Cell<u8>,
     #[cfg(test)]
     ascii_scans: Cell<usize>,
@@ -426,7 +424,6 @@ impl StringData {
         Self {
             units,
             key: RefCell::new(None),
-            atom: Cell::new(false),
             ascii: Cell::new(ascii),
             #[cfg(test)]
             ascii_scans: Cell::new(0),
@@ -435,7 +432,6 @@ impl StringData {
 
     #[inline]
     fn invalidate_on_mutate(&mut self, next_ascii: u8) {
-        self.atom.set(false);
         self.ascii.set(next_ascii);
         *self.key.get_mut() = None;
     }
@@ -446,7 +442,6 @@ impl Clone for StringData {
         Self {
             units: self.units.clone(),
             key: RefCell::new(None),
-            atom: Cell::new(false),
             ascii: Cell::new(self.ascii.get()),
             #[cfg(test)]
             ascii_scans: Cell::new(0),
@@ -997,34 +992,13 @@ impl JsString {
         }
     }
 
-    /// Creates an atom-flagged instance for `AtomDomain`.
-    pub(crate) fn atom_from_str(text: &str) -> Self {
-        let string = Self::from_utf8_str(text);
-        if string.is_unique() {
-            string.0.atom.set(true);
-            string
-        } else {
-            // Single-unit ASCII strings come from the thread-local pool; give the
-            // atom table its own flagged header so `is_atom` stays exact per table.
-            let fresh = Self(Rc::new((*string.0).clone()));
-            fresh.0.atom.set(true);
-            fresh
-        }
-    }
-
-    /// Creates an atom-flagged Latin-1 instance directly from raw Latin-1 bytes
-    /// without running UTF-8 validation.
-    pub(crate) fn atom_from_latin1(bytes: &[u8]) -> Self {
-        let data = StringData::from_storage(UnitStorage::Latin1(bytes.to_vec()), ASCII_UNKNOWN);
-        data.atom.set(true);
-        Self(Rc::new(data))
-    }
-
-    /// Creates an atom-flagged instance from an existing [`JsString`].
-    pub(crate) fn atom_from_js_string(value: &Self) -> Self {
-        let fresh = Self(Rc::new((*value.0).clone()));
-        fresh.0.atom.set(true);
-        fresh
+    /// Constructs a canonical Wide [`JsString`] directly from UTF-16 code units
+    /// known to contain at least one unit `> 0x00FF`.
+    pub(crate) fn from_wide_canonical(units: &[u16]) -> Self {
+        Self(Rc::new(StringData::from_storage(
+            UnitStorage::Wide(units.to_vec()),
+            ASCII_NO,
+        )))
     }
 
     /// Borrows the primary `Latin1 | Wide` code-unit slice.
@@ -1530,9 +1504,6 @@ impl PartialEq for JsString {
     fn eq(&self, other: &Self) -> bool {
         if Rc::ptr_eq(&self.0, &other.0) {
             return true;
-        }
-        if self.0.atom.get() && other.0.atom.get() {
-            return false;
         }
         match (&self.0.units, &other.0.units) {
             (UnitStorage::Latin1(a), UnitStorage::Latin1(b)) => a == b,

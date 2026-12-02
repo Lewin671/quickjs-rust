@@ -5,7 +5,8 @@
 //! (`0x00..=0xFF`, a strict superset of ASCII) probe an inline `Box<[u8]>`
 //! table with zero UTF-8 validation or allocation from `&[u8]`, ASCII `&str`,
 //! or Latin-1 `&JsString`; Wide UTF-16 keys (containing any unit `> 0xFF`,
-//! including isolated surrogates) probe a disjoint `JsString` table.
+//! including isolated surrogates) probe a disjoint `Box<[u16]>` table keyed
+//! directly by code-unit content.
 
 use std::cell::{Cell, OnceCell, RefCell};
 #[cfg(test)]
@@ -175,7 +176,7 @@ impl fmt::Debug for KeyLease {
 
 struct AtomTable {
     latin1_entries: NameMap<Box<[u8]>, Weak<KeyRecord>>,
-    wide_entries: NameMap<JsString, Weak<KeyRecord>>,
+    wide_entries: NameMap<Box<[u16]>, Weak<KeyRecord>>,
     symbols: NameMap<usize, Weak<KeyRecord>>,
     #[cfg(test)]
     directory: HashMap<KeyId, Weak<KeyRecord>>,
@@ -423,7 +424,7 @@ impl AtomDomain {
         let array_index = array_index_from_latin1_bytes(bytes)
             .and_then(|index| u32::try_from(index).ok())
             .unwrap_or(NO_ARRAY_INDEX);
-        let js_key = JsString::atom_from_latin1(bytes);
+        let js_key = JsString::from_latin1(bytes.to_vec());
         let entry = Rc::new(KeyRecord {
             id,
             kind: KeyKind::String(js_key),
@@ -435,6 +436,38 @@ impl AtomDomain {
         table
             .latin1_entries
             .insert(Box::from(bytes), Rc::downgrade(&entry));
+        #[cfg(test)]
+        table.directory.insert(id, Rc::downgrade(&entry));
+        table.created += 1;
+        crate::diagnostics::count!(property_atoms_created);
+        Ok(KeyLease(entry))
+    }
+
+    /// Interns canonical Wide UTF-16 code units (containing at least one unit
+    /// `> 0x00FF`) keyed by slice content (`Box<[u16]>`).
+    fn try_intern_wide(&self, units: &[u16]) -> Result<Atom, AtomDomainExhausted> {
+        crate::diagnostics::count!(property_key_interns);
+        crate::diagnostics::count!(property_text_probes);
+        let mut table = self.0.table.borrow_mut();
+        if let Some(entry) = table.wide_entries.get(units).and_then(Weak::upgrade) {
+            return Ok(KeyLease(entry));
+        }
+        let id = match self.pop_recycled_id() {
+            Some(id) => id,
+            None => table.allocate_id()?,
+        };
+        let js_key = JsString::from_wide_canonical(units);
+        let entry = Rc::new(KeyRecord {
+            id,
+            kind: KeyKind::String(js_key),
+            array_index: NO_ARRAY_INDEX,
+            domain: Rc::downgrade(&self.0),
+        });
+        table.wide_entries.remove(units);
+        table.sweep_if_due();
+        table
+            .wide_entries
+            .insert(Box::from(units), Rc::downgrade(&entry));
         #[cfg(test)]
         table.directory.insert(id, Rc::downgrade(&entry));
         table.created += 1;
@@ -462,34 +495,10 @@ impl AtomDomain {
     }
 
     pub(crate) fn try_intern_js_string(&self, key: &JsString) -> Result<Atom, AtomDomainExhausted> {
-        if let crate::value::StringUnits::Latin1(bytes) = key.units() {
-            return self.try_intern_latin1(bytes);
+        match key.units() {
+            crate::value::StringUnits::Latin1(bytes) => self.try_intern_latin1(bytes),
+            crate::value::StringUnits::Wide(units) => self.try_intern_wide(units),
         }
-        crate::diagnostics::count!(property_key_interns);
-        crate::diagnostics::count!(property_text_probes);
-        let mut table = self.0.table.borrow_mut();
-        if let Some(entry) = table.wide_entries.get(key).and_then(Weak::upgrade) {
-            return Ok(KeyLease(entry));
-        }
-        let id = match self.pop_recycled_id() {
-            Some(id) => id,
-            None => table.allocate_id()?,
-        };
-        let atom_key = JsString::atom_from_js_string(key);
-        let entry = Rc::new(KeyRecord {
-            id,
-            kind: KeyKind::String(atom_key.clone()),
-            array_index: NO_ARRAY_INDEX,
-            domain: Rc::downgrade(&self.0),
-        });
-        table.wide_entries.remove(&atom_key);
-        table.sweep_if_due();
-        table.wide_entries.insert(atom_key, Rc::downgrade(&entry));
-        #[cfg(test)]
-        table.directory.insert(id, Rc::downgrade(&entry));
-        table.created += 1;
-        crate::diagnostics::count!(property_atoms_created);
-        Ok(KeyLease(entry))
     }
 
     /// Looks up a live lease by raw Latin-1 bytes without UTF-8 validation or allocation.
@@ -501,6 +510,19 @@ impl AtomDomain {
             .borrow()
             .latin1_entries
             .get(bytes)
+            .and_then(Weak::upgrade)
+            .map(KeyLease)
+    }
+
+    /// Looks up a live lease by canonical Wide UTF-16 code units without allocation.
+    #[inline]
+    pub(crate) fn find_wide(&self, units: &[u16]) -> Option<KeyLease> {
+        crate::diagnostics::count!(property_text_probes);
+        self.0
+            .table
+            .borrow()
+            .wide_entries
+            .get(units)
             .and_then(Weak::upgrade)
             .map(KeyLease)
     }
@@ -520,16 +542,7 @@ impl AtomDomain {
     pub(crate) fn find_js_string(&self, key: &JsString) -> Option<KeyLease> {
         match key.units() {
             crate::value::StringUnits::Latin1(bytes) => self.find_latin1(bytes),
-            crate::value::StringUnits::Wide(_) => {
-                crate::diagnostics::count!(property_text_probes);
-                self.0
-                    .table
-                    .borrow()
-                    .wide_entries
-                    .get(key)
-                    .and_then(Weak::upgrade)
-                    .map(KeyLease)
-            }
+            crate::value::StringUnits::Wide(units) => self.find_wide(units),
         }
     }
 
