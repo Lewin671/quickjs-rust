@@ -480,6 +480,10 @@ impl Function {
             lexical_scope,
             upvalues,
         } = compiled;
+        let bytecode = match bytecode.bind_ic_domain_for_function(creation.realm.atoms()) {
+            None => bytecode,
+            Some(fresh) => fresh,
+        };
         let self_name = has_name_binding.then(|| {
             BindingCell::with_metadata(
                 bytecode

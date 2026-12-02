@@ -4,7 +4,7 @@ use super::*;
 use crate::value::layout::DataSequence;
 
 enum ParsedSequenceKey<'a> {
-    BorrowedAscii(&'a str),
+    BorrowedLatin1(&'a [u8]),
     Owned(JsString),
 }
 
@@ -32,13 +32,8 @@ impl<'a> JsonParser<'a> {
                 let key = match self.scan_string()? {
                     JsonStringScan::Direct { start, end } => {
                         self.cursor = end + 1;
-                        if let StringUnits::Latin1(bytes) = source
-                            && bytes[start..end].is_ascii()
-                        {
-                            ParsedSequenceKey::BorrowedAscii(
-                                std::str::from_utf8(&bytes[start..end])
-                                    .expect("verified ASCII span"),
-                            )
+                        if let StringUnits::Latin1(bytes) = source {
+                            ParsedSequenceKey::BorrowedLatin1(&bytes[start..end])
                         } else {
                             ParsedSequenceKey::Owned(source.slice_to_js_string(start, end))
                         }
@@ -52,8 +47,8 @@ impl<'a> JsonParser<'a> {
                 self.expect_byte(b':')?;
                 let child = self.value::<false>()?;
                 match &key {
-                    ParsedSequenceKey::BorrowedAscii(text) => {
-                        properties.insert(text, child.value);
+                    ParsedSequenceKey::BorrowedLatin1(bytes) => {
+                        properties.insert_latin1(bytes, child.value);
                     }
                     ParsedSequenceKey::Owned(js) => {
                         properties.insert_js(js, child.value);

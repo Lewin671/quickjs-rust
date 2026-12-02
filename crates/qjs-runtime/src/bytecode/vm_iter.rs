@@ -284,6 +284,8 @@ impl Vm<'_, '_> {
         Ok(DelegateStep::Await(value))
     }
 
+    #[cold]
+    #[inline(never)]
     fn delegate_throw(
         &mut self,
         reg: u16,
@@ -323,6 +325,8 @@ impl Vm<'_, '_> {
         }
     }
 
+    #[cold]
+    #[inline(never)]
     fn delegate_return(
         &mut self,
         iterator: &Value,

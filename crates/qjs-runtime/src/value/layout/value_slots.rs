@@ -123,19 +123,23 @@ impl ValueSlots {
     }
     #[inline(always)]
     pub(super) fn get_slot(&self, index: usize) -> Option<&Value> {
+        if let Self::Heap(values) = self {
+            return values.get(index);
+        }
         match self {
-            Self::One(value) if index == 0 => Some(value),
             Self::Two(values) => values.get(index),
-            Self::Heap(values) => values.get(index),
+            Self::One(value) if index == 0 => Some(value),
             _ => None,
         }
     }
     #[inline(always)]
     pub(super) fn get_slot_mut(&mut self, index: usize) -> Option<&mut Value> {
+        if let Self::Heap(values) = self {
+            return values.get_mut(index);
+        }
         match self {
-            Self::One(value) if index == 0 => Some(value),
             Self::Two(values) => values.get_mut(index),
-            Self::Heap(values) => values.get_mut(index),
+            Self::One(value) if index == 0 => Some(value),
             _ => None,
         }
     }

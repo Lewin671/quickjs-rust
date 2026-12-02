@@ -179,6 +179,7 @@ impl Vm<'_, '_> {
         Ok(true)
     }
 
+    #[inline(never)]
     pub(super) fn call_with_discard(
         &mut self,
         dst: u16,
@@ -221,6 +222,7 @@ impl Vm<'_, '_> {
         self.call_resolved_with_discard(dst, base, argc, false)
     }
 
+    #[inline(never)]
     pub(super) fn call_resolved_with_discard(
         &mut self,
         dst: u16,

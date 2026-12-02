@@ -328,11 +328,11 @@ fn unrelated_probes_leave_function_defaults_and_lazy_prototype_implicit() {
     for _ in 0..1000 {
         let target = crate::value::named::NamedTarget::Function(&function);
         assert_eq!(
-            target.probe("call", None),
+            target.probe_js(&crate::JsString::from("call"), None),
             crate::value::named::Probe::Missing
         );
         assert_eq!(
-            target.probe("absent", None),
+            target.probe_js(&crate::JsString::from("absent"), None),
             crate::value::named::Probe::Missing
         );
     }

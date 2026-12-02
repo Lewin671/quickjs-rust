@@ -1425,26 +1425,40 @@ fn format_array_index(index: usize, digits: &mut [u8; std::mem::size_of::<usize>
     std::str::from_utf8(&digits[cursor..]).expect("decimal array indices are valid UTF-8")
 }
 
+/// Parses an ECMAScript Array Index property key directly from Latin-1 bytes
+/// without UTF-8 validation or formatting.
+#[inline]
+pub(crate) fn array_index_from_latin1_bytes(bytes: &[u8]) -> Option<usize> {
+    if bytes.is_empty() || bytes.len() > 10 || (bytes[0] == b'0' && bytes.len() > 1) {
+        return None;
+    }
+    let mut index: u32 = 0;
+    for &byte in bytes {
+        let digit = byte.wrapping_sub(b'0');
+        if digit > 9 {
+            return None;
+        }
+        index = index.checked_mul(10)?.checked_add(u32::from(digit))?;
+    }
+    (index < u32::MAX).then_some(index as usize)
+}
+
+/// Parses an ECMAScript Array Index property key directly from a [`JsString`]
+/// without running UTF-8 validation (`as_ascii()` / `from_utf8`).
+#[inline]
+pub(crate) fn array_index_property_key_js(key: &crate::JsString) -> Option<usize> {
+    match key.units() {
+        crate::value::StringUnits::Latin1(bytes) => array_index_from_latin1_bytes(bytes),
+        crate::value::StringUnits::Wide(_) => None,
+    }
+}
+
 /// Parses an ECMAScript Array Index property key. Numeric-looking strings
 /// such as `"01"`, `"1e0"`, and `"4294967295"` are ordinary string keys:
 /// only the canonical decimal spelling of a uint32 below 2^32 - 1 is indexed.
+#[inline]
 pub(crate) fn array_index_property_key(key: &str) -> Option<usize> {
-    // An array index is the canonical decimal form of its value, so the key
-    // must be ASCII digits with no leading zero. Checking that directly avoids
-    // formatting the parsed number back into a fresh `String` to compare --
-    // an allocation this function used to pay on every string-keyed array
-    // property access.
-    let bytes = key.as_bytes();
-    if bytes.is_empty()
-        || !bytes.iter().all(u8::is_ascii_digit)
-        || (bytes[0] == b'0' && bytes.len() > 1)
-    {
-        return None;
-    }
-    key.parse::<u32>()
-        .ok()
-        .filter(|index| *index < u32::MAX)
-        .map(|index| index as usize)
+    array_index_from_latin1_bytes(key.as_bytes())
 }
 
 impl fmt::Debug for ArrayRef {

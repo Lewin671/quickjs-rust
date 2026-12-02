@@ -109,7 +109,13 @@ impl Layout {
     }
     pub(super) fn retain(self: &Rc<Self>) {
         let child = self;
-        if let Some(owner) = self.owner.upgrade() {
+        if let Some(owner) = self
+            .domain
+            .shape_owner()
+            .try_borrow()
+            .ok()
+            .and_then(|w| w.upgrade())
+        {
             let mut retained = owner.retained.borrow_mut();
             while child.budget.bytes() > MAX_CACHED_BYTES {
                 let Some(node) = retained.nodes.pop_front() else {

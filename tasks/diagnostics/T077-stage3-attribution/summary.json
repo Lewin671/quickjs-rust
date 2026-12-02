@@ -1,0 +1,1877 @@
+{
+  "main_profile_job_id": "20261202T094914Z-t077-s3-main-profile-r2",
+  "regression_attr_job_id": "20261202T094607Z-t077-s2-call-regr-attr",
+  "meta": {
+    "sha": "1ad0109cc0d579652edc768d84127cd35aa65141",
+    "binary_path": "/Users/qingyingliu/Code/co-work-space/projects/quickjs-rust/target/perf-loop/compiler-fat16-abort-v1/rev-1ad0109cc0d579652edc768d84127cd35aa65141/qjs",
+    "binary_sha256": "ea4cd8609f120035271013b282e949528e496b8e2d29b98dc438674cefae6c88",
+    "binary_bytes": 5922884,
+    "cpu_brand": "Intel(R) Core(TM) i7-10700 CPU @ 2.90GHz",
+    "uname": "Darwin iMac.lan 21.6.0 Darwin Kernel Version 21.6.0: Mon Aug 22 20:17:10 PDT 2022; root:xnu-8020.140.49~2/RELEASE_X86_64 x86_64",
+    "arch": "x86_64",
+    "rustc": "rustc 1.95.0 (59807616e 2026-04-14)",
+    "timestamp_utc": "2026-12-02T09:51:58Z"
+  },
+  "dev_total_samples": 24261,
+  "dev_equal_weight_mean_pct": {
+    "dispatch_loop_body": 40.36,
+    "call_return_frame_setup": 10.27,
+    "named_property_ic": 15.4,
+    "keyed_array_access": 2.3,
+    "value_clone_drop": 6.36,
+    "string_ops": 1.23,
+    "builtins_natives": 7.21,
+    "allocation": 3.87,
+    "gc_weak": 0.73,
+    "parser_compile": 0.56,
+    "other": 11.72
+  },
+  "dev_pooled_pct": {
+    "dispatch_loop_body": 38.01,
+    "call_return_frame_setup": 9.6,
+    "named_property_ic": 18.31,
+    "keyed_array_access": 1.91,
+    "value_clone_drop": 6.28,
+    "string_ops": 1.32,
+    "builtins_natives": 7.96,
+    "allocation": 4.24,
+    "gc_weak": 0.49,
+    "parser_compile": 0.43,
+    "other": 11.44
+  },
+  "dev_other_sub_equal_weight_mean_pct": {
+    "bindings_cells_globals": 5.87,
+    "vm_ool_arith_cmp_unary": 2.46,
+    "run_general_rare_dispatch": 0.39,
+    "true_misc": 3.0
+  },
+  "dev_other_sub_pooled_pct": {
+    "bindings_cells_globals": 5.68,
+    "vm_ool_arith_cmp_unary": 2.4,
+    "run_general_rare_dispatch": 0.41,
+    "true_misc": 2.95
+  },
+  "top_25_symbols_dev": [
+    {
+      "rank": 1,
+      "symbol": "<qjs_runtime::bytecode::vm::Vm>::dispatch::<b0_>",
+      "self_mean_pct": 39.59,
+      "self_pooled_pct": 37.41,
+      "self_samples": 9075,
+      "incl_mean_pct": 92.93,
+      "bucket": "dispatch_loop_body"
+    },
+    {
+      "rank": 2,
+      "symbol": "<qjs_runtime::value::named::NamedTarget>::load_matched_shared_data",
+      "self_mean_pct": 3.83,
+      "self_pooled_pct": 3.94,
+      "self_samples": 955,
+      "incl_mean_pct": 4.34,
+      "bucket": "named_property_ic"
+    },
+    {
+      "rank": 3,
+      "symbol": "<qjs_runtime::value::Value as core::clone::Clone>::clone",
+      "self_mean_pct": 2.72,
+      "self_pooled_pct": 2.74,
+      "self_samples": 665,
+      "incl_mean_pct": 2.72,
+      "bucket": "value_clone_drop"
+    },
+    {
+      "rank": 4,
+      "symbol": "core::ptr::drop_in_place::<qjs_runtime::value::Value>",
+      "self_mean_pct": 2.42,
+      "self_pooled_pct": 2.27,
+      "self_samples": 550,
+      "incl_mean_pct": 2.42,
+      "bucket": "value_clone_drop"
+    },
+    {
+      "rank": 5,
+      "symbol": "<qjs_runtime::bytecode::vm::Vm>::try_fast_direct_leaf_call",
+      "self_mean_pct": 2.3,
+      "self_pooled_pct": 2.22,
+      "self_samples": 538,
+      "incl_mean_pct": 2.44,
+      "bucket": "call_return_frame_setup"
+    },
+    {
+      "rank": 6,
+      "symbol": "qjs_runtime::bytecode::vm::inline_data::try_captured_cell_load",
+      "self_mean_pct": 2.2,
+      "self_pooled_pct": 2.43,
+      "self_samples": 589,
+      "incl_mean_pct": 2.96,
+      "bucket": "other"
+    },
+    {
+      "rank": 7,
+      "symbol": "<std::thread::local::LocalKey::<qjs::allocator::Pool>>::with::<qjs::allocator::allocate::{closure}, O<u8>>",
+      "self_mean_pct": 1.66,
+      "self_pooled_pct": 1.79,
+      "self_samples": 435,
+      "incl_mean_pct": 1.87,
+      "bucket": "allocation"
+    },
+    {
+      "rank": 8,
+      "symbol": "<qjs_runtime::regexp::matcher::first::FirstMatcher>::match_pattern",
+      "self_mean_pct": 1.6,
+      "self_pooled_pct": 1.65,
+      "self_samples": 400,
+      "incl_mean_pct": 4.66,
+      "bucket": "builtins_natives"
+    },
+    {
+      "rank": 9,
+      "symbol": "<qjs_runtime::bytecode::vm::Vm>::try_fast_call_local",
+      "self_mean_pct": 1.49,
+      "self_pooled_pct": 1.55,
+      "self_samples": 375,
+      "incl_mean_pct": 1.77,
+      "bucket": "call_return_frame_setup"
+    },
+    {
+      "rank": 10,
+      "symbol": "qjs_runtime::regexp::matcher::atom_end",
+      "self_mean_pct": 1.01,
+      "self_pooled_pct": 1.07,
+      "self_samples": 260,
+      "incl_mean_pct": 1.07,
+      "bucket": "builtins_natives"
+    },
+    {
+      "rank": 11,
+      "symbol": "<qjs_runtime::property::atom::AtomDomain>::find",
+      "self_mean_pct": 0.98,
+      "self_pooled_pct": 1.01,
+      "self_samples": 246,
+      "incl_mean_pct": 1.23,
+      "bucket": "named_property_ic"
+    },
+    {
+      "rank": 12,
+      "symbol": "qjs_runtime::bytecode::vm::inline_props::try_fast_get_method_named",
+      "self_mean_pct": 0.89,
+      "self_pooled_pct": 1.06,
+      "self_samples": 258,
+      "incl_mean_pct": 1.77,
+      "bucket": "named_property_ic"
+    },
+    {
+      "rank": 13,
+      "symbol": "qjs_runtime::bytecode::vm_frame_init::prepare_full_frame_into_storage",
+      "self_mean_pct": 0.86,
+      "self_pooled_pct": 0.73,
+      "self_samples": 178,
+      "incl_mean_pct": 1.98,
+      "bucket": "call_return_frame_setup"
+    },
+    {
+      "rank": 14,
+      "symbol": "<qjs_runtime::regexp::matcher::first::FirstMatcher>::match_group_once_to",
+      "self_mean_pct": 0.83,
+      "self_pooled_pct": 0.96,
+      "self_samples": 234,
+      "incl_mean_pct": 2.46,
+      "bucket": "builtins_natives"
+    },
+    {
+      "rank": 15,
+      "symbol": "core::str::converts::from_utf8",
+      "self_mean_pct": 0.77,
+      "self_pooled_pct": 0.82,
+      "self_samples": 200,
+      "incl_mean_pct": 0.77,
+      "bucket": "string_ops"
+    },
+    {
+      "rank": 16,
+      "symbol": "_platform_memmove$VARIANT$Haswell",
+      "self_mean_pct": 0.73,
+      "self_pooled_pct": 0.56,
+      "self_samples": 135,
+      "incl_mean_pct": 0.73,
+      "bucket": "allocation"
+    },
+    {
+      "rank": 17,
+      "symbol": "<qjs_runtime::bytecode::vm::Vm>::dispatch::<b1_>",
+      "self_mean_pct": 0.68,
+      "self_pooled_pct": 0.48,
+      "self_samples": 117,
+      "incl_mean_pct": 12.66,
+      "bucket": "dispatch_loop_body"
+    },
+    {
+      "rank": 18,
+      "symbol": "<qjs_runtime::bytecode::vm::Vm>::handle_call_or_return_miss",
+      "self_mean_pct": 0.64,
+      "self_pooled_pct": 0.66,
+      "self_samples": 159,
+      "incl_mean_pct": 1.7,
+      "bucket": "call_return_frame_setup"
+    },
+    {
+      "rank": 19,
+      "symbol": "<qjs_runtime::bytecode::vm::Vm>::op_set_prop",
+      "self_mean_pct": 0.62,
+      "self_pooled_pct": 0.28,
+      "self_samples": 67,
+      "incl_mean_pct": 2.05,
+      "bucket": "keyed_array_access"
+    },
+    {
+      "rank": 20,
+      "symbol": "qjs_runtime::bytecode::vm::inline_data::try_store_local_slow",
+      "self_mean_pct": 0.58,
+      "self_pooled_pct": 0.4,
+      "self_samples": 97,
+      "incl_mean_pct": 0.58,
+      "bucket": "other"
+    },
+    {
+      "rank": 21,
+      "symbol": "<qjs_runtime::bytecode::vm::Vm>::op_get_prop_named",
+      "self_mean_pct": 0.52,
+      "self_pooled_pct": 0.76,
+      "self_samples": 184,
+      "incl_mean_pct": 2.57,
+      "bucket": "named_property_ic"
+    },
+    {
+      "rank": 22,
+      "symbol": "<std::thread::local::LocalKey::<qjs::allocator::Pool>>::with::<qjs::allocator::release::{closure}, ()>",
+      "self_mean_pct": 0.5,
+      "self_pooled_pct": 0.54,
+      "self_samples": 132,
+      "incl_mean_pct": 0.66,
+      "bucket": "allocation"
+    },
+    {
+      "rank": 23,
+      "symbol": "<qjs_runtime::bytecode::vm::Vm>::load_local_slow",
+      "self_mean_pct": 0.5,
+      "self_pooled_pct": 0.43,
+      "self_samples": 104,
+      "incl_mean_pct": 0.51,
+      "bucket": "other"
+    },
+    {
+      "rank": 24,
+      "symbol": "<qjs_runtime::bytecode::vm::Vm>::handle_segment_miss::<b0_>",
+      "self_mean_pct": 0.48,
+      "self_pooled_pct": 0.57,
+      "self_samples": 138,
+      "incl_mean_pct": 12.19,
+      "bucket": "call_return_frame_setup"
+    },
+    {
+      "rank": 25,
+      "symbol": "qjs_runtime::bytecode::vm_fast_native::try_fast_native_slice_call_in_regs",
+      "self_mean_pct": 0.45,
+      "self_pooled_pct": 0.52,
+      "self_samples": 126,
+      "incl_mean_pct": 1.43,
+      "bucket": "builtins_natives"
+    }
+  ],
+  "stage2_regression_comparison": {
+    "base_sha": "64b59cad3269dd2b6c21e8efb55559aac423908f",
+    "s2_sha": "a41830c199c8909d04a272df2667edb7cfa9e6a2",
+    "main_sha": "1ad0109cc0d579652edc768d84127cd35aa65141",
+    "cases": [
+      {
+        "case": "external/kraken-1.1/json-parse-financial",
+        "base_insns": 467969806,
+        "s2_insns": 465865628,
+        "main_insns": 467948708,
+        "s2_vs_base_insns": 0.9955,
+        "base_ms": 48.38,
+        "s2_ms": 54.83,
+        "main_ms": 52.0,
+        "s2_vs_base_wall": 1.1332,
+        "base_insns_per_ns": 9.6727,
+        "s2_insns_per_ns": 8.4971,
+        "s2_vs_base_ipc": 0.8785,
+        "main_vs_s2_insns": 1.0045,
+        "main_vs_s2_wall": 0.9485
+      },
+      {
+        "case": "external/sunspider-1.0/controlflow-recursive",
+        "base_insns": 385927337,
+        "s2_insns": 408410269,
+        "main_insns": 408431380,
+        "s2_vs_base_insns": 1.0583,
+        "base_ms": 30.56,
+        "s2_ms": 33.21,
+        "main_ms": 33.26,
+        "s2_vs_base_wall": 1.087,
+        "base_insns_per_ns": 12.6296,
+        "s2_insns_per_ns": 12.2962,
+        "s2_vs_base_ipc": 0.9736,
+        "main_vs_s2_insns": 1.0001,
+        "main_vs_s2_wall": 1.0013
+      },
+      {
+        "case": "sentinel/recursive_call_tree",
+        "base_insns": 17602407601,
+        "s2_insns": 18290622595,
+        "main_insns": 18291095101,
+        "s2_vs_base_insns": 1.0391,
+        "base_ms": 1309.07,
+        "s2_ms": 1365.73,
+        "main_ms": 1368.21,
+        "s2_vs_base_wall": 1.0433,
+        "base_insns_per_ns": 13.4465,
+        "s2_insns_per_ns": 13.3926,
+        "s2_vs_base_ipc": 0.996,
+        "main_vs_s2_insns": 1.0,
+        "main_vs_s2_wall": 1.0018
+      },
+      {
+        "case": "external/sunspider-1.0/string-unpack-code",
+        "base_insns": 952358206,
+        "s2_insns": 963621730,
+        "main_insns": 964083668,
+        "s2_vs_base_insns": 1.0118,
+        "base_ms": 86.76,
+        "s2_ms": 88.31,
+        "main_ms": 87.71,
+        "s2_vs_base_wall": 1.0179,
+        "base_insns_per_ns": 10.9767,
+        "s2_insns_per_ns": 10.9112,
+        "s2_vs_base_ipc": 0.994,
+        "main_vs_s2_insns": 1.0005,
+        "main_vs_s2_wall": 0.9932
+      },
+      {
+        "case": "broad/method_call",
+        "base_insns": 24994108475,
+        "s2_insns": 25303067311,
+        "main_insns": 25346035574,
+        "s2_vs_base_insns": 1.0124,
+        "base_ms": 1702.39,
+        "s2_ms": 1748.09,
+        "main_ms": 1814.65,
+        "s2_vs_base_wall": 1.0268,
+        "base_insns_per_ns": 14.6818,
+        "s2_insns_per_ns": 14.4747,
+        "s2_vs_base_ipc": 0.9859,
+        "main_vs_s2_insns": 1.0017,
+        "main_vs_s2_wall": 1.0381
+      },
+      {
+        "case": "broad/plain_function_call",
+        "base_insns": 26110199508,
+        "s2_insns": 26145866153,
+        "main_insns": 26146422821,
+        "s2_vs_base_insns": 1.0014,
+        "base_ms": 1686.49,
+        "s2_ms": 1679.06,
+        "main_ms": 1712.24,
+        "s2_vs_base_wall": 0.9956,
+        "base_insns_per_ns": 15.482,
+        "s2_insns_per_ns": 15.5717,
+        "s2_vs_base_ipc": 1.0058,
+        "main_vs_s2_insns": 1.0,
+        "main_vs_s2_wall": 1.0198
+      },
+      {
+        "case": "external/jetstream3-js-subset/hash-map",
+        "base_insns": 11343486089,
+        "s2_insns": 11355172603,
+        "main_insns": 11369883815,
+        "s2_vs_base_insns": 1.001,
+        "base_ms": 962.76,
+        "s2_ms": 1007.5,
+        "main_ms": 1004.16,
+        "s2_vs_base_wall": 1.0465,
+        "base_insns_per_ns": 11.7822,
+        "s2_insns_per_ns": 11.2707,
+        "s2_vs_base_ipc": 0.9566,
+        "main_vs_s2_insns": 1.0013,
+        "main_vs_s2_wall": 0.9967
+      },
+      {
+        "case": "development/moment/dates",
+        "base_insns": 51380677651,
+        "s2_insns": 51550699145,
+        "main_insns": 51477224118,
+        "s2_vs_base_insns": 1.0033,
+        "base_ms": 6806.32,
+        "s2_ms": 7047.15,
+        "main_ms": 7033.67,
+        "s2_vs_base_wall": 1.0354,
+        "base_insns_per_ns": 7.549,
+        "s2_insns_per_ns": 7.3151,
+        "s2_vs_base_ipc": 0.969,
+        "main_vs_s2_insns": 0.9986,
+        "main_vs_s2_wall": 0.9981
+      }
+    ]
+  },
+  "cases": {
+    "development/lodash/transform": {
+      "samples": 1333,
+      "instructions": 16191777610,
+      "duration_ns": 1507815626,
+      "sample_repeat": 1,
+      "buckets_pct": {
+        "dispatch_loop_body": 41.94,
+        "call_return_frame_setup": 21.83,
+        "named_property_ic": 4.43,
+        "keyed_array_access": 0.83,
+        "value_clone_drop": 7.5,
+        "string_ops": 0.3,
+        "builtins_natives": 1.35,
+        "allocation": 2.7,
+        "gc_weak": 0.9,
+        "parser_compile": 2.55,
+        "other": 15.68
+      },
+      "other_sub_pct": {
+        "bindings_cells_globals": 5.7,
+        "vm_ool_arith_cmp_unary": 6.08,
+        "run_general_rare_dispatch": 0.98,
+        "true_misc": 2.93
+      },
+      "perf_counters": {
+        "executed_ops": 93012128,
+        "ic_object_hits": 1488665,
+        "ic_object_misses": 1912,
+        "property_id_probes": 540214,
+        "property_text_probes": 204573,
+        "ordinary_call_attempts": 4958112,
+        "direct_leaf_frames": 4917018,
+        "nested_vm_constructions": 562521,
+        "binding_boundary_events": 360815,
+        "binding_boundary_scope_changes": 0
+      },
+      "top_5_symbols": [
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::dispatch::<b0_>",
+          "self_samples": 555,
+          "self_pct": 41.64,
+          "incl_pct": 92.72,
+          "bucket": "dispatch_loop_body"
+        },
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::try_fast_direct_leaf_call",
+          "self_samples": 55,
+          "self_pct": 4.13,
+          "incl_pct": 4.2,
+          "bucket": "call_return_frame_setup"
+        },
+        {
+          "symbol": "core::ptr::drop_in_place::<qjs_runtime::value::Value>",
+          "self_samples": 53,
+          "self_pct": 3.98,
+          "incl_pct": 3.98,
+          "bucket": "value_clone_drop"
+        },
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::try_fast_call_local",
+          "self_samples": 48,
+          "self_pct": 3.6,
+          "incl_pct": 4.5,
+          "bucket": "call_return_frame_setup"
+        },
+        {
+          "symbol": "_platform_memmove$VARIANT$Haswell",
+          "self_samples": 48,
+          "self_pct": 3.6,
+          "incl_pct": 3.6,
+          "bucket": "allocation"
+        }
+      ]
+    },
+    "development/meriyah/parse": {
+      "samples": 1745,
+      "instructions": 15885107752,
+      "duration_ns": 1859747415,
+      "sample_repeat": 1,
+      "buckets_pct": {
+        "dispatch_loop_body": 34.1,
+        "call_return_frame_setup": 12.03,
+        "named_property_ic": 19.71,
+        "keyed_array_access": 1.78,
+        "value_clone_drop": 5.56,
+        "string_ops": 2.46,
+        "builtins_natives": 1.2,
+        "allocation": 4.76,
+        "gc_weak": 4.07,
+        "parser_compile": 0.57,
+        "other": 13.75
+      },
+      "other_sub_pct": {
+        "bindings_cells_globals": 6.25,
+        "vm_ool_arith_cmp_unary": 2.18,
+        "run_general_rare_dispatch": 1.2,
+        "true_misc": 4.13
+      },
+      "perf_counters": {
+        "executed_ops": 74394837,
+        "ic_object_hits": 5518654,
+        "ic_object_misses": 1238051,
+        "property_id_probes": 3476110,
+        "property_text_probes": 1041842,
+        "ordinary_call_attempts": 2303861,
+        "direct_leaf_frames": 2290859,
+        "nested_vm_constructions": 133972,
+        "binding_boundary_events": 2459053,
+        "binding_boundary_scope_changes": 8
+      },
+      "top_5_symbols": [
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::dispatch::<b0_>",
+          "self_samples": 591,
+          "self_pct": 33.87,
+          "incl_pct": 90.09,
+          "bucket": "dispatch_loop_body"
+        },
+        {
+          "symbol": "<qjs_runtime::value::Value as core::clone::Clone>::clone",
+          "self_samples": 51,
+          "self_pct": 2.92,
+          "incl_pct": 2.92,
+          "bucket": "value_clone_drop"
+        },
+        {
+          "symbol": "<qjs_runtime::value::named::NamedTarget>::load_matched_shared_data",
+          "self_samples": 46,
+          "self_pct": 2.64,
+          "incl_pct": 2.98,
+          "bucket": "named_property_ic"
+        },
+        {
+          "symbol": "qjs_runtime::bytecode::vm::inline_data::try_captured_cell_load",
+          "self_samples": 43,
+          "self_pct": 2.46,
+          "incl_pct": 2.81,
+          "bucket": "other"
+        },
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::try_fast_direct_leaf_call",
+          "self_samples": 42,
+          "self_pct": 2.41,
+          "incl_pct": 3.27,
+          "bucket": "call_return_frame_setup"
+        }
+      ]
+    },
+    "development/immutable/persistent": {
+      "samples": 2197,
+      "instructions": 21358389273,
+      "duration_ns": 2326132564,
+      "sample_repeat": 1,
+      "buckets_pct": {
+        "dispatch_loop_body": 37.28,
+        "call_return_frame_setup": 17.52,
+        "named_property_ic": 10.56,
+        "keyed_array_access": 2.46,
+        "value_clone_drop": 8.1,
+        "string_ops": 0.18,
+        "builtins_natives": 2.41,
+        "allocation": 4.64,
+        "gc_weak": 0.36,
+        "parser_compile": 0.91,
+        "other": 15.57
+      },
+      "other_sub_pct": {
+        "bindings_cells_globals": 8.28,
+        "vm_ool_arith_cmp_unary": 4.01,
+        "run_general_rare_dispatch": 0.32,
+        "true_misc": 2.96
+      },
+      "perf_counters": {
+        "executed_ops": 98648361,
+        "ic_object_hits": 5858656,
+        "ic_object_misses": 1549,
+        "property_id_probes": 1042682,
+        "property_text_probes": 159587,
+        "ordinary_call_attempts": 5429466,
+        "direct_leaf_frames": 5191848,
+        "nested_vm_constructions": 362255,
+        "binding_boundary_events": 1136345,
+        "binding_boundary_scope_changes": 0
+      },
+      "top_5_symbols": [
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::dispatch::<b0_>",
+          "self_samples": 807,
+          "self_pct": 36.73,
+          "incl_pct": 91.31,
+          "bucket": "dispatch_loop_body"
+        },
+        {
+          "symbol": "qjs_runtime::bytecode::vm::inline_data::try_captured_cell_load",
+          "self_samples": 96,
+          "self_pct": 4.37,
+          "incl_pct": 6.01,
+          "bucket": "other"
+        },
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::try_fast_direct_leaf_call",
+          "self_samples": 94,
+          "self_pct": 4.28,
+          "incl_pct": 4.28,
+          "bucket": "call_return_frame_setup"
+        },
+        {
+          "symbol": "<qjs_runtime::value::Value as core::clone::Clone>::clone",
+          "self_samples": 78,
+          "self_pct": 3.55,
+          "incl_pct": 3.55,
+          "bucket": "value_clone_drop"
+        },
+        {
+          "symbol": "core::ptr::drop_in_place::<qjs_runtime::value::Value>",
+          "self_samples": 70,
+          "self_pct": 3.19,
+          "incl_pct": 3.19,
+          "bucket": "value_clone_drop"
+        }
+      ]
+    },
+    "development/moment/dates": {
+      "samples": 6774,
+      "instructions": 51483877362,
+      "duration_ns": 6997904984,
+      "sample_repeat": 1,
+      "buckets_pct": {
+        "dispatch_loop_body": 27.8,
+        "call_return_frame_setup": 10.19,
+        "named_property_ic": 25.11,
+        "keyed_array_access": 0.94,
+        "value_clone_drop": 6.47,
+        "string_ops": 1.7,
+        "builtins_natives": 10.3,
+        "allocation": 5.39,
+        "gc_weak": 0.06,
+        "parser_compile": 0.27,
+        "other": 11.78
+      },
+      "other_sub_pct": {
+        "bindings_cells_globals": 4.96,
+        "vm_ool_arith_cmp_unary": 2.82,
+        "run_general_rare_dispatch": 0.55,
+        "true_misc": 3.45
+      },
+      "perf_counters": {
+        "executed_ops": 165455981,
+        "ic_object_hits": 16433169,
+        "ic_object_misses": 15336223,
+        "property_id_probes": 12520236,
+        "property_text_probes": 1728544,
+        "ordinary_call_attempts": 7758058,
+        "direct_leaf_frames": 7702634,
+        "nested_vm_constructions": 86401,
+        "binding_boundary_events": 1104029,
+        "binding_boundary_scope_changes": 0
+      },
+      "top_5_symbols": [
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::dispatch::<b0_>",
+          "self_samples": 1860,
+          "self_pct": 27.46,
+          "incl_pct": 91.39,
+          "bucket": "dispatch_loop_body"
+        },
+        {
+          "symbol": "<qjs_runtime::value::Value as core::clone::Clone>::clone",
+          "self_samples": 181,
+          "self_pct": 2.67,
+          "incl_pct": 2.67,
+          "bucket": "value_clone_drop"
+        },
+        {
+          "symbol": "qjs_runtime::bytecode::vm::inline_data::try_captured_cell_load",
+          "self_samples": 170,
+          "self_pct": 2.51,
+          "incl_pct": 3.6,
+          "bucket": "other"
+        },
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::try_fast_direct_leaf_call",
+          "self_samples": 163,
+          "self_pct": 2.41,
+          "incl_pct": 2.66,
+          "bucket": "call_return_frame_setup"
+        },
+        {
+          "symbol": "core::ptr::drop_in_place::<qjs_runtime::value::Value>",
+          "self_samples": 154,
+          "self_pct": 2.27,
+          "incl_pct": 2.27,
+          "bucket": "value_clone_drop"
+        }
+      ]
+    },
+    "development/diff/compare": {
+      "samples": 2912,
+      "instructions": 31918286934,
+      "duration_ns": 3146197905,
+      "sample_repeat": 1,
+      "buckets_pct": {
+        "dispatch_loop_body": 29.67,
+        "call_return_frame_setup": 7.52,
+        "named_property_ic": 21.39,
+        "keyed_array_access": 4.6,
+        "value_clone_drop": 7.04,
+        "string_ops": 1.27,
+        "builtins_natives": 3.88,
+        "allocation": 7.18,
+        "gc_weak": 0.0,
+        "parser_compile": 0.03,
+        "other": 17.41
+      },
+      "other_sub_pct": {
+        "bindings_cells_globals": 11.98,
+        "vm_ool_arith_cmp_unary": 1.55,
+        "run_general_rare_dispatch": 0.55,
+        "true_misc": 3.33
+      },
+      "perf_counters": {
+        "executed_ops": 159917165,
+        "ic_object_hits": 11614904,
+        "ic_object_misses": 291698,
+        "property_id_probes": 7924068,
+        "property_text_probes": 7671757,
+        "ordinary_call_attempts": 2462190,
+        "direct_leaf_frames": 2389905,
+        "nested_vm_constructions": 70754,
+        "binding_boundary_events": 6607864,
+        "binding_boundary_scope_changes": 56678
+      },
+      "top_5_symbols": [
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::dispatch::<b0_>",
+          "self_samples": 850,
+          "self_pct": 29.19,
+          "incl_pct": 94.75,
+          "bucket": "dispatch_loop_body"
+        },
+        {
+          "symbol": "qjs_runtime::bytecode::vm::inline_data::try_captured_cell_load",
+          "self_samples": 148,
+          "self_pct": 5.08,
+          "incl_pct": 6.01,
+          "bucket": "other"
+        },
+        {
+          "symbol": "<qjs_runtime::property::atom::AtomDomain>::find",
+          "self_samples": 95,
+          "self_pct": 3.26,
+          "incl_pct": 4.12,
+          "bucket": "named_property_ic"
+        },
+        {
+          "symbol": "<std::thread::local::LocalKey::<qjs::allocator::Pool>>::with::<qjs::allocator::allocate::{closure}, O<u8>>",
+          "self_samples": 94,
+          "self_pct": 3.23,
+          "incl_pct": 3.61,
+          "bucket": "allocation"
+        },
+        {
+          "symbol": "<qjs_runtime::value::Value as core::clone::Clone>::clone",
+          "self_samples": 77,
+          "self_pct": 2.64,
+          "incl_pct": 2.64,
+          "bucket": "value_clone_drop"
+        }
+      ]
+    },
+    "development/papaparse/csv": {
+      "samples": 1871,
+      "instructions": 23108483711,
+      "duration_ns": 2043331554,
+      "sample_repeat": 1,
+      "buckets_pct": {
+        "dispatch_loop_body": 14.32,
+        "call_return_frame_setup": 6.84,
+        "named_property_ic": 16.3,
+        "keyed_array_access": 1.87,
+        "value_clone_drop": 4.54,
+        "string_ops": 3.1,
+        "builtins_natives": 32.76,
+        "allocation": 6.09,
+        "gc_weak": 0.91,
+        "parser_compile": 0.05,
+        "other": 13.2
+      },
+      "other_sub_pct": {
+        "bindings_cells_globals": 6.41,
+        "vm_ool_arith_cmp_unary": 1.55,
+        "run_general_rare_dispatch": 0.16,
+        "true_misc": 5.08
+      },
+      "perf_counters": {
+        "executed_ops": 42296233,
+        "ic_object_hits": 1697307,
+        "ic_object_misses": 1184,
+        "property_id_probes": 2984925,
+        "property_text_probes": 2899385,
+        "ordinary_call_attempts": 1077052,
+        "direct_leaf_frames": 1076991,
+        "nested_vm_constructions": 91444,
+        "binding_boundary_events": 1299758,
+        "binding_boundary_scope_changes": 0
+      },
+      "top_5_symbols": [
+        {
+          "symbol": "<qjs_runtime::regexp::matcher::first::FirstMatcher>::match_pattern",
+          "self_samples": 203,
+          "self_pct": 10.85,
+          "incl_pct": 27.47,
+          "bucket": "builtins_natives"
+        },
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::dispatch::<b0_>",
+          "self_samples": 196,
+          "self_pct": 10.48,
+          "incl_pct": 85.57,
+          "bucket": "dispatch_loop_body"
+        },
+        {
+          "symbol": "qjs_runtime::regexp::matcher::atom_end",
+          "self_samples": 112,
+          "self_pct": 5.99,
+          "incl_pct": 6.47,
+          "bucket": "builtins_natives"
+        },
+        {
+          "symbol": "<qjs_runtime::regexp::matcher::first::FirstMatcher>::match_group_once_to",
+          "self_samples": 91,
+          "self_pct": 4.86,
+          "incl_pct": 17.58,
+          "bucket": "builtins_natives"
+        },
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::dispatch::<b1_>",
+          "self_samples": 72,
+          "self_pct": 3.85,
+          "incl_pct": 12.51,
+          "bucket": "dispatch_loop_body"
+        }
+      ]
+    },
+    "development/js-yaml/document": {
+      "samples": 2234,
+      "instructions": 20723954503,
+      "duration_ns": 2353937002,
+      "sample_repeat": 1,
+      "buckets_pct": {
+        "dispatch_loop_body": 39.88,
+        "call_return_frame_setup": 10.03,
+        "named_property_ic": 12.76,
+        "keyed_array_access": 0.49,
+        "value_clone_drop": 4.66,
+        "string_ops": 1.88,
+        "builtins_natives": 16.92,
+        "allocation": 2.82,
+        "gc_weak": 0.04,
+        "parser_compile": 0.36,
+        "other": 10.16
+      },
+      "other_sub_pct": {
+        "bindings_cells_globals": 3.72,
+        "vm_ool_arith_cmp_unary": 3.4,
+        "run_general_rare_dispatch": 0.09,
+        "true_misc": 2.95
+      },
+      "perf_counters": {
+        "executed_ops": 99687548,
+        "ic_object_hits": 9488572,
+        "ic_object_misses": 3041,
+        "property_id_probes": 1040143,
+        "property_text_probes": 512024,
+        "ordinary_call_attempts": 3565998,
+        "direct_leaf_frames": 3526705,
+        "nested_vm_constructions": 172,
+        "binding_boundary_events": 40268,
+        "binding_boundary_scope_changes": 0
+      },
+      "top_5_symbols": [
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::dispatch::<b0_>",
+          "self_samples": 886,
+          "self_pct": 39.66,
+          "incl_pct": 98.08,
+          "bucket": "dispatch_loop_body"
+        },
+        {
+          "symbol": "<qjs_runtime::value::named::NamedTarget>::load_matched_shared_data",
+          "self_samples": 103,
+          "self_pct": 4.61,
+          "incl_pct": 5.42,
+          "bucket": "named_property_ic"
+        },
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::try_fast_call_local",
+          "self_samples": 86,
+          "self_pct": 3.85,
+          "incl_pct": 4.48,
+          "bucket": "call_return_frame_setup"
+        },
+        {
+          "symbol": "<qjs_runtime::regexp::matcher::first::FirstMatcher>::match_pattern",
+          "self_samples": 74,
+          "self_pct": 3.31,
+          "incl_pct": 12.18,
+          "bucket": "builtins_natives"
+        },
+        {
+          "symbol": "qjs_runtime::regexp::matcher::atom_end",
+          "self_samples": 59,
+          "self_pct": 2.64,
+          "incl_pct": 2.69,
+          "bucket": "builtins_natives"
+        }
+      ]
+    },
+    "development/big.js/arith": {
+      "samples": 1509,
+      "instructions": 23968460419,
+      "duration_ns": 1651552321,
+      "sample_repeat": 1,
+      "buckets_pct": {
+        "dispatch_loop_body": 83.83,
+        "call_return_frame_setup": 0.13,
+        "named_property_ic": 2.12,
+        "keyed_array_access": 3.18,
+        "value_clone_drop": 6.89,
+        "string_ops": 0.27,
+        "builtins_natives": 0.93,
+        "allocation": 1.19,
+        "gc_weak": 0.0,
+        "parser_compile": 0.0,
+        "other": 1.46
+      },
+      "other_sub_pct": {
+        "bindings_cells_globals": 0.27,
+        "vm_ool_arith_cmp_unary": 0.53,
+        "run_general_rare_dispatch": 0.0,
+        "true_misc": 0.66
+      },
+      "perf_counters": {
+        "executed_ops": 351376688,
+        "ic_object_hits": 119092,
+        "ic_object_misses": 559,
+        "property_id_probes": 137905,
+        "property_text_probes": 152766,
+        "ordinary_call_attempts": 31237,
+        "direct_leaf_frames": 31235,
+        "nested_vm_constructions": 1,
+        "binding_boundary_events": 12314,
+        "binding_boundary_scope_changes": 0
+      },
+      "top_5_symbols": [
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::dispatch::<b0_>",
+          "self_samples": 1265,
+          "self_pct": 83.83,
+          "incl_pct": 99.47,
+          "bucket": "dispatch_loop_body"
+        },
+        {
+          "symbol": "<qjs_runtime::value::Value as core::clone::Clone>::clone",
+          "self_samples": 46,
+          "self_pct": 3.05,
+          "incl_pct": 3.05,
+          "bucket": "value_clone_drop"
+        },
+        {
+          "symbol": "core::ptr::drop_in_place::<qjs_runtime::value::Value>",
+          "self_samples": 34,
+          "self_pct": 2.25,
+          "incl_pct": 2.25,
+          "bucket": "value_clone_drop"
+        },
+        {
+          "symbol": "qjs_runtime::bytecode::frame_bank::clone_heap_value_cold",
+          "self_samples": 12,
+          "self_pct": 0.8,
+          "incl_pct": 0.8,
+          "bucket": "value_clone_drop"
+        },
+        {
+          "symbol": "qjs_runtime::bytecode::vm::inline_props::try_fast_set_prop",
+          "self_samples": 12,
+          "self_pct": 0.8,
+          "incl_pct": 2.19,
+          "bucket": "keyed_array_access"
+        }
+      ]
+    },
+    "development/matter-js/simulate": {
+      "samples": 2935,
+      "instructions": 32345080677,
+      "duration_ns": 3199690404,
+      "sample_repeat": 1,
+      "buckets_pct": {
+        "dispatch_loop_body": 62.56,
+        "call_return_frame_setup": 2.49,
+        "named_property_ic": 25.11,
+        "keyed_array_access": 1.09,
+        "value_clone_drop": 5.35,
+        "string_ops": 0.24,
+        "builtins_natives": 0.24,
+        "allocation": 0.44,
+        "gc_weak": 0.0,
+        "parser_compile": 0.31,
+        "other": 2.18
+      },
+      "other_sub_pct": {
+        "bindings_cells_globals": 1.57,
+        "vm_ool_arith_cmp_unary": 0.37,
+        "run_general_rare_dispatch": 0.03,
+        "true_misc": 0.2
+      },
+      "perf_counters": {
+        "executed_ops": 293190659,
+        "ic_object_hits": 64044458,
+        "ic_object_misses": 5005,
+        "property_id_probes": 116264,
+        "property_text_probes": 115538,
+        "ordinary_call_attempts": 712017,
+        "direct_leaf_frames": 711660,
+        "nested_vm_constructions": 120298,
+        "binding_boundary_events": 3908,
+        "binding_boundary_scope_changes": 0
+      },
+      "top_5_symbols": [
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::dispatch::<b0_>",
+          "self_samples": 1836,
+          "self_pct": 62.56,
+          "incl_pct": 99.28,
+          "bucket": "dispatch_loop_body"
+        },
+        {
+          "symbol": "<qjs_runtime::value::named::NamedTarget>::load_matched_shared_data",
+          "self_samples": 548,
+          "self_pct": 18.67,
+          "incl_pct": 20.31,
+          "bucket": "named_property_ic"
+        },
+        {
+          "symbol": "<qjs_runtime::value::Value as core::clone::Clone>::clone",
+          "self_samples": 103,
+          "self_pct": 3.51,
+          "incl_pct": 3.51,
+          "bucket": "value_clone_drop"
+        },
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::op_get_prop_named",
+          "self_samples": 39,
+          "self_pct": 1.33,
+          "incl_pct": 2.42,
+          "bucket": "named_property_ic"
+        },
+        {
+          "symbol": "qjs_runtime::bytecode::vm::inline_props::try_fast_set_named_fused",
+          "self_samples": 38,
+          "self_pct": 1.29,
+          "incl_pct": 2.76,
+          "bucket": "named_property_ic"
+        }
+      ]
+    },
+    "development/graphlib/paths": {
+      "samples": 751,
+      "instructions": 7555645600,
+      "duration_ns": 817893430,
+      "sample_repeat": 1,
+      "buckets_pct": {
+        "dispatch_loop_body": 32.22,
+        "call_return_frame_setup": 14.11,
+        "named_property_ic": 16.51,
+        "keyed_array_access": 5.73,
+        "value_clone_drop": 7.46,
+        "string_ops": 0.93,
+        "builtins_natives": 2.13,
+        "allocation": 3.46,
+        "gc_weak": 0.93,
+        "parser_compile": 0.53,
+        "other": 15.98
+      },
+      "other_sub_pct": {
+        "bindings_cells_globals": 9.59,
+        "vm_ool_arith_cmp_unary": 2.13,
+        "run_general_rare_dispatch": 0.0,
+        "true_misc": 4.26
+      },
+      "perf_counters": {
+        "executed_ops": 29240811,
+        "ic_object_hits": 4380621,
+        "ic_object_misses": 717,
+        "property_id_probes": 1667472,
+        "property_text_probes": 438065,
+        "ordinary_call_attempts": 1000770,
+        "direct_leaf_frames": 947210,
+        "nested_vm_constructions": 75481,
+        "binding_boundary_events": 950062,
+        "binding_boundary_scope_changes": 34687
+      },
+      "top_5_symbols": [
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::dispatch::<b0_>",
+          "self_samples": 229,
+          "self_pct": 30.49,
+          "incl_pct": 86.68,
+          "bucket": "dispatch_loop_body"
+        },
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::op_set_prop",
+          "self_samples": 40,
+          "self_pct": 5.33,
+          "incl_pct": 11.58,
+          "bucket": "keyed_array_access"
+        },
+        {
+          "symbol": "<qjs_runtime::value::named::NamedTarget>::load_matched_shared_data",
+          "self_samples": 30,
+          "self_pct": 3.99,
+          "incl_pct": 4.26,
+          "bucket": "named_property_ic"
+        },
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::try_fast_direct_leaf_call",
+          "self_samples": 26,
+          "self_pct": 3.46,
+          "incl_pct": 3.6,
+          "bucket": "call_return_frame_setup"
+        },
+        {
+          "symbol": "core::ptr::drop_in_place::<qjs_runtime::value::Value>",
+          "self_samples": 24,
+          "self_pct": 3.2,
+          "incl_pct": 3.2,
+          "bucket": "value_clone_drop"
+        }
+      ]
+    },
+    "external/kraken-1.1/json-parse-financial": {
+      "samples": 908,
+      "instructions": 467862233,
+      "duration_ns": 48834636,
+      "sample_repeat": 25,
+      "buckets_pct": {
+        "dispatch_loop_body": 0.22,
+        "call_return_frame_setup": 0.55,
+        "named_property_ic": 18.06,
+        "keyed_array_access": 0.44,
+        "value_clone_drop": 7.27,
+        "string_ops": 13.0,
+        "builtins_natives": 34.58,
+        "allocation": 19.71,
+        "gc_weak": 0.0,
+        "parser_compile": 0.11,
+        "other": 6.06
+      },
+      "other_sub_pct": {
+        "bindings_cells_globals": 0.44,
+        "vm_ool_arith_cmp_unary": 0.22,
+        "run_general_rare_dispatch": 0.0,
+        "true_misc": 5.4
+      },
+      "perf_counters": {
+        "executed_ops": 16235,
+        "ic_object_hits": 999,
+        "ic_object_misses": 5,
+        "property_id_probes": 42005,
+        "property_text_probes": 42269,
+        "ordinary_call_attempts": 0,
+        "direct_leaf_frames": 0,
+        "nested_vm_constructions": 1,
+        "binding_boundary_events": 5007,
+        "binding_boundary_scope_changes": 0
+      },
+      "top_5_symbols": [
+        {
+          "symbol": "<qjs_runtime::json::parser::JsonParser>::object_sequence",
+          "self_samples": 145,
+          "self_pct": 15.97,
+          "incl_pct": 82.05,
+          "bucket": "builtins_natives"
+        },
+        {
+          "symbol": "<std::thread::local::LocalKey::<qjs::allocator::Pool>>::with::<qjs::allocator::allocate::{closure}, O<u8>>",
+          "self_samples": 80,
+          "self_pct": 8.81,
+          "incl_pct": 9.47,
+          "bucket": "allocation"
+        },
+        {
+          "symbol": "core::str::converts::from_utf8",
+          "self_samples": 80,
+          "self_pct": 8.81,
+          "incl_pct": 8.81,
+          "bucket": "string_ops"
+        },
+        {
+          "symbol": "<qjs_runtime::json::parser::JsonParser>::scan_string",
+          "self_samples": 77,
+          "self_pct": 8.48,
+          "incl_pct": 8.48,
+          "bucket": "builtins_natives"
+        },
+        {
+          "symbol": "<qjs_runtime::json::parser::JsonParser>::value::<b0_>",
+          "self_samples": 75,
+          "self_pct": 8.26,
+          "incl_pct": 82.05,
+          "bucket": "builtins_natives"
+        }
+      ]
+    },
+    "external/sunspider-1.0/controlflow-recursive": {
+      "samples": 1150,
+      "instructions": 408439138,
+      "duration_ns": 33696823,
+      "sample_repeat": 45,
+      "buckets_pct": {
+        "dispatch_loop_body": 60.7,
+        "call_return_frame_setup": 26.17,
+        "named_property_ic": 0.0,
+        "keyed_array_access": 0.0,
+        "value_clone_drop": 2.43,
+        "string_ops": 0.0,
+        "builtins_natives": 0.0,
+        "allocation": 0.0,
+        "gc_weak": 0.0,
+        "parser_compile": 0.0,
+        "other": 10.7
+      },
+      "other_sub_pct": {
+        "bindings_cells_globals": 10.61,
+        "vm_ool_arith_cmp_unary": 0.0,
+        "run_general_rare_dispatch": 0.0,
+        "true_misc": 0.09
+      },
+      "perf_counters": {
+        "executed_ops": 1708008,
+        "ic_object_hits": 0,
+        "ic_object_misses": 0,
+        "property_id_probes": 1024,
+        "property_text_probes": 1265,
+        "ordinary_call_attempts": 245489,
+        "direct_leaf_frames": 245489,
+        "nested_vm_constructions": 1,
+        "binding_boundary_events": 46,
+        "binding_boundary_scope_changes": 0
+      },
+      "top_5_symbols": [
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::dispatch::<b0_>",
+          "self_samples": 697,
+          "self_pct": 60.61,
+          "incl_pct": 99.74,
+          "bucket": "dispatch_loop_body"
+        },
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::try_fast_direct_leaf_call",
+          "self_samples": 232,
+          "self_pct": 20.17,
+          "incl_pct": 20.17,
+          "bucket": "call_return_frame_setup"
+        },
+        {
+          "symbol": "qjs_runtime::bytecode::vm::inline_data::try_captured_cell_load",
+          "self_samples": 122,
+          "self_pct": 10.61,
+          "incl_pct": 11.65,
+          "bucket": "other"
+        },
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::handle_call_or_return_miss",
+          "self_samples": 36,
+          "self_pct": 3.13,
+          "incl_pct": 3.13,
+          "bucket": "call_return_frame_setup"
+        },
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::call_with_discard",
+          "self_samples": 30,
+          "self_pct": 2.61,
+          "incl_pct": 22.87,
+          "bucket": "call_return_frame_setup"
+        }
+      ]
+    },
+    "sentinel/recursive_call_tree": {
+      "samples": 1225,
+      "instructions": 18290791012,
+      "duration_ns": 1373294272,
+      "sample_repeat": 1,
+      "buckets_pct": {
+        "dispatch_loop_body": 66.69,
+        "call_return_frame_setup": 21.71,
+        "named_property_ic": 0.0,
+        "keyed_array_access": 0.0,
+        "value_clone_drop": 2.2,
+        "string_ops": 0.0,
+        "builtins_natives": 0.0,
+        "allocation": 0.0,
+        "gc_weak": 0.0,
+        "parser_compile": 0.0,
+        "other": 9.39
+      },
+      "other_sub_pct": {
+        "bindings_cells_globals": 9.31,
+        "vm_ool_arith_cmp_unary": 0.0,
+        "run_general_rare_dispatch": 0.0,
+        "true_misc": 0.08
+      },
+      "perf_counters": {
+        "executed_ops": 12090145,
+        "ic_object_hits": 0,
+        "ic_object_misses": 18,
+        "property_id_probes": 1134,
+        "property_text_probes": 1438,
+        "ordinary_call_attempts": 1270004,
+        "direct_leaf_frames": 1270004,
+        "nested_vm_constructions": 1,
+        "binding_boundary_events": 19,
+        "binding_boundary_scope_changes": 0
+      },
+      "top_5_symbols": [
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::dispatch::<b0_>",
+          "self_samples": 817,
+          "self_pct": 66.69,
+          "incl_pct": 99.76,
+          "bucket": "dispatch_loop_body"
+        },
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::try_fast_direct_leaf_call",
+          "self_samples": 202,
+          "self_pct": 16.49,
+          "incl_pct": 16.49,
+          "bucket": "call_return_frame_setup"
+        },
+        {
+          "symbol": "qjs_runtime::bytecode::vm::inline_data::try_captured_cell_load",
+          "self_samples": 114,
+          "self_pct": 9.31,
+          "incl_pct": 10.61,
+          "bucket": "other"
+        },
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::handle_call_or_return_miss",
+          "self_samples": 32,
+          "self_pct": 2.61,
+          "incl_pct": 2.61,
+          "bucket": "call_return_frame_setup"
+        },
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::call_with_discard",
+          "self_samples": 31,
+          "self_pct": 2.53,
+          "incl_pct": 19.02,
+          "bucket": "call_return_frame_setup"
+        }
+      ]
+    },
+    "external/sunspider-1.0/string-unpack-code": {
+      "samples": 1273,
+      "instructions": 965885164,
+      "duration_ns": 87948904,
+      "sample_repeat": 18,
+      "buckets_pct": {
+        "dispatch_loop_body": 6.52,
+        "call_return_frame_setup": 19.32,
+        "named_property_ic": 16.89,
+        "keyed_array_access": 1.34,
+        "value_clone_drop": 4.24,
+        "string_ops": 4.32,
+        "builtins_natives": 27.89,
+        "allocation": 8.96,
+        "gc_weak": 0.0,
+        "parser_compile": 0.16,
+        "other": 10.37
+      },
+      "other_sub_pct": {
+        "bindings_cells_globals": 2.91,
+        "vm_ool_arith_cmp_unary": 1.73,
+        "run_general_rare_dispatch": 0.0,
+        "true_misc": 5.73
+      },
+      "perf_counters": {
+        "executed_ops": 681544,
+        "ic_object_hits": 0,
+        "ic_object_misses": 0,
+        "property_id_probes": 281858,
+        "property_text_probes": 299806,
+        "ordinary_call_attempts": 101764,
+        "direct_leaf_frames": 101756,
+        "nested_vm_constructions": 81467,
+        "binding_boundary_events": 56,
+        "binding_boundary_scope_changes": 0
+      },
+      "top_5_symbols": [
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::dispatch::<b0_>",
+          "self_samples": 66,
+          "self_pct": 5.18,
+          "incl_pct": 30.79,
+          "bucket": "dispatch_loop_body"
+        },
+        {
+          "symbol": "<qjs_runtime::regexp::matcher::first::FirstMatcher>::match_pattern",
+          "self_samples": 66,
+          "self_pct": 5.18,
+          "incl_pct": 14.06,
+          "bucket": "builtins_natives"
+        },
+        {
+          "symbol": "qjs_runtime::regexp::symbol_replace::native_regexp_prototype_replace",
+          "self_samples": 63,
+          "self_pct": 4.95,
+          "incl_pct": 75.26,
+          "bucket": "builtins_natives"
+        },
+        {
+          "symbol": "<qjs_runtime::regexp::matcher::PreparedRegexp>::match_input",
+          "self_samples": 56,
+          "self_pct": 4.4,
+          "incl_pct": 19.4,
+          "bucket": "builtins_natives"
+        },
+        {
+          "symbol": "<qjs_runtime::property::atom::AtomDomain>::find",
+          "self_samples": 51,
+          "self_pct": 4.01,
+          "incl_pct": 5.58,
+          "bucket": "named_property_ic"
+        }
+      ]
+    },
+    "external/jetstream3-js-subset/hash-map": {
+      "samples": 876,
+      "instructions": 11369652077,
+      "duration_ns": 988403783,
+      "sample_repeat": 1,
+      "buckets_pct": {
+        "dispatch_loop_body": 44.86,
+        "call_return_frame_setup": 16.21,
+        "named_property_ic": 17.81,
+        "keyed_array_access": 1.6,
+        "value_clone_drop": 5.25,
+        "string_ops": 0.57,
+        "builtins_natives": 0.68,
+        "allocation": 2.74,
+        "gc_weak": 0.0,
+        "parser_compile": 0.11,
+        "other": 10.16
+      },
+      "other_sub_pct": {
+        "bindings_cells_globals": 1.26,
+        "vm_ool_arith_cmp_unary": 5.02,
+        "run_general_rare_dispatch": 0.8,
+        "true_misc": 3.08
+      },
+      "perf_counters": {
+        "executed_ops": 60858606,
+        "ic_object_hits": 8797407,
+        "ic_object_misses": 327,
+        "property_id_probes": 361348,
+        "property_text_probes": 705806,
+        "ordinary_call_attempts": 3330064,
+        "direct_leaf_frames": 3330063,
+        "nested_vm_constructions": 180001,
+        "binding_boundary_events": 16,
+        "binding_boundary_scope_changes": 1
+      },
+      "top_5_symbols": [
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::dispatch::<b0_>",
+          "self_samples": 393,
+          "self_pct": 44.86,
+          "incl_pct": 99.2,
+          "bucket": "dispatch_loop_body"
+        },
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::try_fast_direct_leaf_call",
+          "self_samples": 57,
+          "self_pct": 6.51,
+          "incl_pct": 6.51,
+          "bucket": "call_return_frame_setup"
+        },
+        {
+          "symbol": "<qjs_runtime::value::named::NamedTarget>::load_matched_shared_data",
+          "self_samples": 57,
+          "self_pct": 6.51,
+          "incl_pct": 6.96,
+          "bucket": "named_property_ic"
+        },
+        {
+          "symbol": "<qjs_runtime::value::Value as core::clone::Clone>::clone",
+          "self_samples": 20,
+          "self_pct": 2.28,
+          "incl_pct": 2.28,
+          "bucket": "value_clone_drop"
+        },
+        {
+          "symbol": "qjs_runtime::bytecode::vm::inline_data::eval_non_number_compare_values",
+          "self_samples": 20,
+          "self_pct": 2.28,
+          "incl_pct": 4.34,
+          "bucket": "other"
+        }
+      ]
+    },
+    "broad/property_read": {
+      "samples": 1483,
+      "instructions": 18077477400,
+      "duration_ns": 1652419075,
+      "sample_repeat": 1,
+      "buckets_pct": {
+        "dispatch_loop_body": 74.38,
+        "call_return_frame_setup": 0.0,
+        "named_property_ic": 25.62,
+        "keyed_array_access": 0.0,
+        "value_clone_drop": 0.0,
+        "string_ops": 0.0,
+        "builtins_natives": 0.0,
+        "allocation": 0.0,
+        "gc_weak": 0.0,
+        "parser_compile": 0.0,
+        "other": 0.0
+      },
+      "other_sub_pct": {
+        "bindings_cells_globals": 0.0,
+        "vm_ool_arith_cmp_unary": 0.0,
+        "run_general_rare_dispatch": 0.0,
+        "true_misc": 0.0
+      },
+      "perf_counters": {
+        "executed_ops": 12000177,
+        "ic_object_hits": 2999997,
+        "ic_object_misses": 33,
+        "property_id_probes": 1176,
+        "property_text_probes": 1521,
+        "ordinary_call_attempts": 4,
+        "direct_leaf_frames": 4,
+        "nested_vm_constructions": 1,
+        "binding_boundary_events": 14,
+        "binding_boundary_scope_changes": 0
+      },
+      "top_5_symbols": [
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::dispatch::<b0_>",
+          "self_samples": 1103,
+          "self_pct": 74.38,
+          "incl_pct": 100.0,
+          "bucket": "dispatch_loop_body"
+        },
+        {
+          "symbol": "<qjs_runtime::value::named::NamedTarget>::load_matched_shared_data",
+          "self_samples": 380,
+          "self_pct": 25.62,
+          "incl_pct": 25.62,
+          "bucket": "named_property_ic"
+        }
+      ]
+    },
+    "broad/property_write": {
+      "samples": 1428,
+      "instructions": 19213748766,
+      "duration_ns": 1626469440,
+      "sample_repeat": 1,
+      "buckets_pct": {
+        "dispatch_loop_body": 57.21,
+        "call_return_frame_setup": 0.0,
+        "named_property_ic": 38.66,
+        "keyed_array_access": 0.0,
+        "value_clone_drop": 4.13,
+        "string_ops": 0.0,
+        "builtins_natives": 0.0,
+        "allocation": 0.0,
+        "gc_weak": 0.0,
+        "parser_compile": 0.0,
+        "other": 0.0
+      },
+      "other_sub_pct": {
+        "bindings_cells_globals": 0.0,
+        "vm_ool_arith_cmp_unary": 0.0,
+        "run_general_rare_dispatch": 0.0,
+        "true_misc": 0.0
+      },
+      "perf_counters": {
+        "executed_ops": 21000193,
+        "ic_object_hits": 3999996,
+        "ic_object_misses": 38,
+        "property_id_probes": 1180,
+        "property_text_probes": 1521,
+        "ordinary_call_attempts": 4,
+        "direct_leaf_frames": 4,
+        "nested_vm_constructions": 1,
+        "binding_boundary_events": 14,
+        "binding_boundary_scope_changes": 0
+      },
+      "top_5_symbols": [
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::dispatch::<b0_>",
+          "self_samples": 817,
+          "self_pct": 57.21,
+          "incl_pct": 100.0,
+          "bucket": "dispatch_loop_body"
+        },
+        {
+          "symbol": "<qjs_runtime::value::named::NamedTarget>::load_matched_shared_data",
+          "self_samples": 268,
+          "self_pct": 18.77,
+          "incl_pct": 18.77,
+          "bucket": "named_property_ic"
+        },
+        {
+          "symbol": "<qjs_runtime::value::named::NamedTarget>::write_matched_object_data_owned",
+          "self_samples": 144,
+          "self_pct": 10.08,
+          "incl_pct": 10.08,
+          "bucket": "named_property_ic"
+        },
+        {
+          "symbol": "qjs_runtime::bytecode::vm::inline_props::try_fast_set_named",
+          "self_samples": 140,
+          "self_pct": 9.8,
+          "incl_pct": 21.85,
+          "bucket": "named_property_ic"
+        },
+        {
+          "symbol": "core::ptr::drop_in_place::<qjs_runtime::value::Value>",
+          "self_samples": 23,
+          "self_pct": 1.61,
+          "incl_pct": 1.61,
+          "bucket": "value_clone_drop"
+        }
+      ]
+    },
+    "broad/plain_function_call": {
+      "samples": 1515,
+      "instructions": 26146007288,
+      "duration_ns": 1683858209,
+      "sample_repeat": 1,
+      "buckets_pct": {
+        "dispatch_loop_body": 70.1,
+        "call_return_frame_setup": 28.38,
+        "named_property_ic": 0.0,
+        "keyed_array_access": 0.0,
+        "value_clone_drop": 1.52,
+        "string_ops": 0.0,
+        "builtins_natives": 0.0,
+        "allocation": 0.0,
+        "gc_weak": 0.0,
+        "parser_compile": 0.0,
+        "other": 0.0
+      },
+      "other_sub_pct": {
+        "bindings_cells_globals": 0.0,
+        "vm_ool_arith_cmp_unary": 0.0,
+        "run_general_rare_dispatch": 0.0,
+        "true_misc": 0.0
+      },
+      "perf_counters": {
+        "executed_ops": 8000160,
+        "ic_object_hits": 0,
+        "ic_object_misses": 18,
+        "property_id_probes": 1170,
+        "property_text_probes": 1515,
+        "ordinary_call_attempts": 1000004,
+        "direct_leaf_frames": 1000004,
+        "nested_vm_constructions": 1,
+        "binding_boundary_events": 14,
+        "binding_boundary_scope_changes": 0
+      },
+      "top_5_symbols": [
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::dispatch::<b0_>",
+          "self_samples": 1062,
+          "self_pct": 70.1,
+          "incl_pct": 100.0,
+          "bucket": "dispatch_loop_body"
+        },
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::try_fast_call_local",
+          "self_samples": 381,
+          "self_pct": 25.15,
+          "incl_pct": 27.99,
+          "bucket": "call_return_frame_setup"
+        },
+        {
+          "symbol": "<qjs_runtime::bytecode::vm_call_fast::classify_borrowed_callee as core::ops::function::FnOnce::<T<R<qjs_runtime::value::Value>>>>::call_once",
+          "self_samples": 35,
+          "self_pct": 2.31,
+          "incl_pct": 2.31,
+          "bucket": "call_return_frame_setup"
+        },
+        {
+          "symbol": "core::ptr::drop_in_place::<qjs_runtime::value::Value>",
+          "self_samples": 17,
+          "self_pct": 1.12,
+          "incl_pct": 1.12,
+          "bucket": "value_clone_drop"
+        },
+        {
+          "symbol": "core::ptr::drop_in_place::<qjs_runtime::bytecode::vm_call_fast::BorrowedCalleeAction>",
+          "self_samples": 8,
+          "self_pct": 0.53,
+          "incl_pct": 0.53,
+          "bucket": "call_return_frame_setup"
+        }
+      ]
+    },
+    "broad/method_call": {
+      "samples": 1702,
+      "instructions": 25345610498,
+      "duration_ns": 1814194385,
+      "sample_repeat": 1,
+      "buckets_pct": {
+        "dispatch_loop_body": 49.76,
+        "call_return_frame_setup": 24.74,
+        "named_property_ic": 22.03,
+        "keyed_array_access": 0.0,
+        "value_clone_drop": 3.47,
+        "string_ops": 0.0,
+        "builtins_natives": 0.0,
+        "allocation": 0.0,
+        "gc_weak": 0.0,
+        "parser_compile": 0.0,
+        "other": 0.0
+      },
+      "other_sub_pct": {
+        "bindings_cells_globals": 0.0,
+        "vm_ool_arith_cmp_unary": 0.0,
+        "run_general_rare_dispatch": 0.0,
+        "true_misc": 0.0
+      },
+      "perf_counters": {
+        "executed_ops": 10000165,
+        "ic_object_hits": 999999,
+        "ic_object_misses": 23,
+        "property_id_probes": 1172,
+        "property_text_probes": 1517,
+        "ordinary_call_attempts": 1000004,
+        "direct_leaf_frames": 1000004,
+        "nested_vm_constructions": 1,
+        "binding_boundary_events": 14,
+        "binding_boundary_scope_changes": 0
+      },
+      "top_5_symbols": [
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::dispatch::<b0_>",
+          "self_samples": 847,
+          "self_pct": 49.76,
+          "incl_pct": 99.94,
+          "bucket": "dispatch_loop_body"
+        },
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::try_fast_direct_leaf_call",
+          "self_samples": 329,
+          "self_pct": 19.33,
+          "incl_pct": 19.98,
+          "bucket": "call_return_frame_setup"
+        },
+        {
+          "symbol": "qjs_runtime::bytecode::vm::inline_props::try_fast_get_method_named",
+          "self_samples": 252,
+          "self_pct": 14.81,
+          "incl_pct": 23.8,
+          "bucket": "named_property_ic"
+        },
+        {
+          "symbol": "<qjs_runtime::value::named::NamedTarget>::load_matched_shared_data",
+          "self_samples": 123,
+          "self_pct": 7.23,
+          "incl_pct": 7.87,
+          "bucket": "named_property_ic"
+        },
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::call_resolved_with_discard",
+          "self_samples": 46,
+          "self_pct": 2.7,
+          "incl_pct": 22.68,
+          "bucket": "call_return_frame_setup"
+        }
+      ]
+    },
+    "sentinel/heterogeneous_property_read": {
+      "samples": 1406,
+      "instructions": 23895054806,
+      "duration_ns": 1581485471,
+      "sample_repeat": 1,
+      "buckets_pct": {
+        "dispatch_loop_body": 51.85,
+        "call_return_frame_setup": 0.0,
+        "named_property_ic": 29.45,
+        "keyed_array_access": 0.0,
+        "value_clone_drop": 4.48,
+        "string_ops": 0.0,
+        "builtins_natives": 0.0,
+        "allocation": 0.0,
+        "gc_weak": 0.0,
+        "parser_compile": 0.0,
+        "other": 14.22
+      },
+      "other_sub_pct": {
+        "bindings_cells_globals": 4.84,
+        "vm_ool_arith_cmp_unary": 9.39,
+        "run_general_rare_dispatch": 0.0,
+        "true_misc": 0.0
+      },
+      "perf_counters": {
+        "executed_ops": 16001164,
+        "ic_object_hits": 2999991,
+        "ic_object_misses": 63,
+        "property_id_probes": 1159,
+        "property_text_probes": 1455,
+        "ordinary_call_attempts": 5,
+        "direct_leaf_frames": 5,
+        "nested_vm_constructions": 1,
+        "binding_boundary_events": 19,
+        "binding_boundary_scope_changes": 0
+      },
+      "top_5_symbols": [
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::dispatch::<b0_>",
+          "self_samples": 729,
+          "self_pct": 51.85,
+          "incl_pct": 99.5,
+          "bucket": "dispatch_loop_body"
+        },
+        {
+          "symbol": "<qjs_runtime::bytecode::named_property_cache::CacheData>::data_value_multiple",
+          "self_samples": 263,
+          "self_pct": 18.71,
+          "incl_pct": 18.71,
+          "bucket": "named_property_ic"
+        },
+        {
+          "symbol": "<qjs_runtime::bytecode::named_property_cache::CacheData>::data_value_other",
+          "self_samples": 119,
+          "self_pct": 8.46,
+          "incl_pct": 27.17,
+          "bucket": "named_property_ic"
+        },
+        {
+          "symbol": "qjs_runtime::bytecode::vm_props::fast_number_binary_numbers",
+          "self_samples": 73,
+          "self_pct": 5.19,
+          "incl_pct": 5.19,
+          "bucket": "other"
+        },
+        {
+          "symbol": "qjs_runtime::bytecode::vm::inline_data::try_read_captured_number",
+          "self_samples": 68,
+          "self_pct": 4.84,
+          "incl_pct": 4.84,
+          "bucket": "other"
+        }
+      ]
+    }
+  }
+}

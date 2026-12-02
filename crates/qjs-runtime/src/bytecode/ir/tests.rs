@@ -1,6 +1,7 @@
 use super::*;
 use crate::Property;
 use crate::bytecode::compiler;
+use std::collections::HashMap;
 
 #[cfg(target_pointer_width = "64")]
 #[test]

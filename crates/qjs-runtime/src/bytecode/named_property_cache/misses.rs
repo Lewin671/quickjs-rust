@@ -38,9 +38,14 @@ impl CacheData {
         target: NamedTarget<'_>,
         name: &crate::JsString,
         key: Option<&KeyLease>,
+        site_domain: Option<&AtomDomain>,
     ) -> Option<ReadOutcome> {
         if matches!(self.state.borrow().entries, Entries::Mega) {
-            return self.resolve_read(target, name, key)?.fetch(target);
+            let resolution = self.resolve_read(target, name, key)?;
+            if let (Some(domain), Some(key)) = (site_domain, key) {
+                record_mega_resolution(domain, target, key, &resolution);
+            }
+            return resolution.fetch(target);
         }
         if let Some(value) = self.cached(target, false) {
             return Some(value);
@@ -49,7 +54,12 @@ impl CacheData {
             return Some(value);
         }
         let resolution = self.resolve_read(target, name, key)?;
-        self.record_resolution(target, name, &resolution);
+        self.record_resolution(target, name, &resolution, site_domain);
+        if matches!(self.state.borrow().entries, Entries::Mega)
+            && let (Some(domain), Some(key)) = (site_domain, key)
+        {
+            record_mega_resolution(domain, target, key, &resolution);
+        }
         resolution.fetch(target)
     }
     #[cold]
@@ -58,6 +68,7 @@ impl CacheData {
         &self,
         object: &ObjectRef,
         name: &crate::JsString,
+        site_domain: Option<&AtomDomain>,
     ) -> bool {
         let target = NamedTarget::Object(object);
         let Some(resolution) = self.resolve_read(target, name, None) else {
@@ -66,7 +77,7 @@ impl CacheData {
         if !matches!(resolution.probe, Probe::Data { .. } | Probe::Virtual(_)) {
             return false;
         }
-        self.record_resolution(target, name, &resolution);
+        self.record_resolution(target, name, &resolution, site_domain);
         true
     }
     #[cold]
@@ -76,6 +87,7 @@ impl CacheData {
         target: NamedTarget<'_>,
         name: &crate::JsString,
         resolution: &Resolution,
+        site_domain: Option<&AtomDomain>,
     ) {
         if matches!(self.state.borrow().entries, Entries::Mega) {
             return;
@@ -181,6 +193,7 @@ impl CacheData {
             state.name = Some(name.clone())
         }
         self.first_active.set(false);
+        self.mono_layout_id.set(0);
         state.entries.record(
             Entry {
                 version,
@@ -189,9 +202,11 @@ impl CacheData {
                 chain,
             },
             &self.first,
+            site_domain,
         );
         self.first_active
             .set(matches!(state.entries, Entries::MonoFirst));
+        self.sync_mono_fast_path(&state, site_domain);
     }
     #[cfg(test)]
     #[cold]
@@ -200,7 +215,67 @@ impl CacheData {
         let target = NamedTarget::Object(object);
         let name_js = crate::JsString::from(name);
         if let Some(r) = self.resolve_read(target, &name_js, None) {
-            self.record_resolution(target, &name_js, &r)
+            self.record_resolution(target, &name_js, &r, None)
         }
     }
+}
+
+/// Admits pure megamorphic outcomes for ordinary objects into `domain`'s
+/// bounded `MegaTable`. Strictly excludes accessors, virtuals, exotics,
+/// proxies, foreign domains, and untrackable prototype chains.
+#[cold]
+#[inline(never)]
+fn record_mega_resolution(
+    domain: &AtomDomain,
+    target: NamedTarget<'_>,
+    key: &KeyLease,
+    resolution: &Resolution,
+) {
+    use crate::property::mega_cache::MegaAdmission;
+    if !domain.ic_policy().enabled || !key.belongs_to(domain) {
+        return;
+    }
+    let NamedTarget::Object(object) = target else {
+        return;
+    };
+    if object.named_kind() != Some(0) {
+        return;
+    }
+    if !object.with_named(|s| s.domain().ptr_eq(domain)) {
+        return;
+    }
+    object.with_named_mut(NamedStore::materialize_layout);
+    let (layout_id, epoch) = object.with_named(|s| (s.layout_id(), s.mega_epoch()));
+    let admission = match resolution.probe {
+        Probe::Data { slot, .. } if !resolution.inherited => MegaAdmission::OwnData { slot },
+        Probe::Data { .. } if resolution.inherited => {
+            let Some(validity) = target.chain_dependency() else {
+                return;
+            };
+            let Some(constant @ Constant::Data(_)) = resolution
+                .holder
+                .as_ref()
+                .and_then(|h| Constant::admit(h, resolution.probe))
+            else {
+                return;
+            };
+            MegaAdmission::InheritedConstant { validity, constant }
+        }
+        Probe::Missing => {
+            let validity = if resolution.inherited {
+                let Some(validity) = target.chain_dependency() else {
+                    return;
+                };
+                Some(validity)
+            } else {
+                if object.prototype_slot().is_some() {
+                    return;
+                }
+                None
+            };
+            MegaAdmission::Missing { validity }
+        }
+        _ => return,
+    };
+    domain.mega_record(layout_id, epoch, key, admission);
 }

@@ -21,9 +21,7 @@ use super::reg_code::{
     NO_REG, RegInst, RegOp, decode_binary_op, decode_object_property_meta, decode_unary_op,
     decode_update_op,
 };
-use super::vm_props::{
-    array_index_from_number, array_index_from_string, get_property, get_property_key,
-};
+use super::vm_props::{array_index_from_number, get_property, get_property_key};
 use super::vm_result::{Completion, FunctionBytecodeResult};
 use super::vm_set::set_property_key;
 use crate::{
@@ -171,6 +169,9 @@ pub(super) struct Vm<'a, 's> {
 
 impl Drop for Vm<'_, '_> {
     fn drop(&mut self) {
+        if let Some(bc) = self.root_bytecode {
+            bc.release_active_root();
+        }
         if self.storage.registers.capacity() == 0 && self.storage.frames.capacity() == 0 {
             return;
         }
@@ -490,7 +491,7 @@ impl Vm<'_, '_> {
                                     crate::diagnostics::count!(named_property_reads);
                                     let site = &reg_code.named_get_sites[inst.imm as usize];
                                     if inline_props::try_fast_get_method_named(
-                                        regs, active, realm, inst.a, inst.b, inst.c, site,
+                                        regs, active, realm, bytecode, inst.a, inst.b, inst.c, site,
                                     ) {
                                         continue 'dispatch;
                                     }
@@ -990,12 +991,27 @@ impl Vm<'_, '_> {
                         }
                     }
                 }
-                RegOp::Return
-                | RegOp::CallGlobal
-                | RegOp::Call
+                RegOp::Call
                 | RegOp::CallResolved
+                | RegOp::Return
+                | RegOp::CallGlobal
                 | RegOp::New => {
-                    if let Some(exit) = self.handle_call_or_return_miss(slow_inst)? {
+                    let res = match slow_inst.op {
+                        RegOp::Call => self.call_with_discard(
+                            slow_inst.a,
+                            slow_inst.b,
+                            slow_inst.imm as usize,
+                            (slow_inst.flags & 0x40) != 0,
+                        ),
+                        RegOp::CallResolved => self.call_resolved_with_discard(
+                            slow_inst.a,
+                            slow_inst.b,
+                            slow_inst.imm as usize,
+                            (slow_inst.flags & 0x40) != 0,
+                        ),
+                        _ => self.handle_call_or_return_miss(slow_inst),
+                    };
+                    if let Some(exit) = res? {
                         match exit {
                             FrameExit::PushedFrame => continue 'frame,
                             other => return Ok(other),
@@ -1045,16 +1061,6 @@ impl Vm<'_, '_> {
                 let argc = (inst.flags & 0x03) as usize;
                 let discard = (inst.flags & 0x40) != 0;
                 self.handle_call_global(inst.a, inst.imm as usize, inst.b, inst.c, argc, discard)
-            }
-            RegOp::Call => {
-                let argc = inst.imm as usize;
-                let discard = (inst.flags & 0x40) != 0;
-                self.call_with_discard(inst.a, inst.b, argc, discard)
-            }
-            RegOp::CallResolved => {
-                let argc = inst.imm as usize;
-                let discard = (inst.flags & 0x40) != 0;
-                self.call_resolved_with_discard(inst.a, inst.b, argc, discard)
             }
             RegOp::New => {
                 let discard = (inst.flags & 0x40) != 0;

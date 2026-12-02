@@ -8,7 +8,12 @@ impl Layout {
         attrs: Attributes,
         proof: IdProbe,
     ) -> Rc<RefCell<storage::LayoutData>> {
-        let owner = self.owner.upgrade();
+        let owner = self
+            .domain
+            .shape_owner()
+            .try_borrow()
+            .ok()
+            .and_then(|w| w.upgrade());
         let signature = (self.len < 2).then(|| {
             let mut signature = [0; 2];
             for (i, entry) in self.entries().iter().enumerate() {

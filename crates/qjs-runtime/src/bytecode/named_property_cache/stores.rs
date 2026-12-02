@@ -28,6 +28,7 @@ impl CacheData {
         slot: usize,
         before: Option<LayoutVersion>,
         created: bool,
+        site_domain: Option<&AtomDomain>,
     ) {
         let target = NamedTarget::Object(object);
         self.record_resolution(
@@ -42,6 +43,7 @@ impl CacheData {
                 inherited: false,
                 first_holder: false,
             },
+            site_domain,
         );
         if !created || !target.policy().enabled || object.named_kind() != Some(0) {
             return;
@@ -59,13 +61,8 @@ impl CacheData {
         };
         if let Some(recipe) = object.with_named(|s| s.append_recipe(before, slot)) {
             let boxed = Box::new(AddEntry { recipe, validity });
-            if self.first_add.get().is_none() {
-                let _ = self.first_add.set(boxed);
-                self.first_add_active.set(true);
-            } else {
-                self.first_add_active.set(false);
-                self.state.borrow_mut().add = Some(boxed);
-            }
+            self.state.borrow_mut().add = Some(boxed);
+            self.has_add.set(true);
         }
     }
     #[cfg(test)]
@@ -89,8 +86,18 @@ impl CacheData {
                 Entries::MonoFirst | Entries::Mono(_) => {
                     state.entries.mono(&self.first).expect("mono")
                 }
-                Entries::Poly(entries) | Entries::SharedOwnPoly(entries) => {
+                Entries::Poly(entries) => {
                     let Some(entry) = entries
+                        .iter()
+                        .find(|entry| store.matches_own_version(&entry.version))
+                    else {
+                        return false;
+                    };
+                    entry
+                }
+                Entries::SharedOwnPoly(poly) => {
+                    let Some(entry) = poly
+                        .entries
                         .iter()
                         .find(|entry| store.matches_own_version(&entry.version))
                     else {
@@ -121,22 +128,14 @@ impl CacheData {
             self.write_target(t, new, true)
         })?
     }
-    #[inline(always)]
-    pub(super) fn hot_add(&self) -> Option<&AddEntry> {
-        if self.first_add_active.get() {
-            self.first_add.get().map(Box::as_ref)
-        } else {
-            None
-        }
-    }
-
     #[inline]
     fn try_apply_hot_add_owned(
         &self,
         object: &ObjectRef,
         value: Value,
     ) -> Result<OwnDataPropertyWrite, Value> {
-        let Some(add) = self.hot_add() else {
+        let state = self.state.borrow();
+        let Some(add) = state.add.as_deref() else {
             return Err(value);
         };
         if object.named_kind() != Some(0)
@@ -159,8 +158,10 @@ impl CacheData {
                 }
             }
         });
+        let is_index = add.recipe.is_index();
+        drop(state);
         if ok {
-            object.note_cached_append(add.recipe.is_index());
+            object.note_cached_append(is_index);
             Ok(OwnDataPropertyWrite::Written)
         } else {
             Err(cell.unwrap_or(Value::Undefined))
@@ -180,9 +181,11 @@ impl CacheData {
             let result = object.with_named_mut(|store| {
                 let entry = match &state.entries {
                     Entries::MonoFirst | Entries::Mono(_) => state.entries.mono(&self.first),
-                    Entries::Poly(es) | Entries::SharedOwnPoly(es) => {
-                        es.iter().find(|e| store.matches_own_version(&e.version))
-                    }
+                    Entries::Poly(es) => es.iter().find(|e| store.matches_own_version(&e.version)),
+                    Entries::SharedOwnPoly(poly) => poly
+                        .entries
+                        .iter()
+                        .find(|e| store.matches_own_version(&e.version)),
                     _ => None,
                 };
                 if let Some(e) = entry
@@ -199,10 +202,7 @@ impl CacheData {
                 if !allow_add {
                     return None;
                 }
-                let add = state
-                    .add
-                    .as_deref()
-                    .or_else(|| self.first_add.get().map(Box::as_ref))?;
+                let add = state.add.as_deref()?;
                 if object.named_kind() != Some(0)
                     || !object.is_extensible()
                     || !add
@@ -245,9 +245,11 @@ impl CacheData {
         let ok = object.with_named_mut(|store| {
             let entry = match &state.entries {
                 Entries::MonoFirst | Entries::Mono(_) => state.entries.mono(&self.first),
-                Entries::Poly(es) | Entries::SharedOwnPoly(es) => {
-                    es.iter().find(|e| store.matches_own_version(&e.version))
-                }
+                Entries::Poly(es) => es.iter().find(|e| store.matches_own_version(&e.version)),
+                Entries::SharedOwnPoly(poly) => poly
+                    .entries
+                    .iter()
+                    .find(|e| store.matches_own_version(&e.version)),
                 _ => None,
             };
             if let Some(e) = entry
@@ -260,11 +262,7 @@ impl CacheData {
                 }
                 return false;
             }
-            let Some(add) = state
-                .add
-                .as_deref()
-                .or_else(|| self.first_add.get().map(Box::as_ref))
-            else {
+            let Some(add) = state.add.as_deref() else {
                 return false;
             };
             if object.named_kind() != Some(0)
@@ -299,6 +297,39 @@ impl CacheData {
     }
 
     #[inline(always)]
+    pub(in crate::bytecode) fn write_in_domain(
+        &self,
+        domain: &AtomDomain,
+        object: &ObjectRef,
+        value: &Value,
+    ) -> Option<OwnDataPropertyWrite> {
+        let expected_id = self.mono_layout_id.get();
+        if expected_id != 0 {
+            let raw = self.mono_slot_flags.get();
+            if (raw & MONO_WRITABLE_BIT) != 0
+                && object.write_shared_slot_by_id_ref(
+                    domain,
+                    expected_id,
+                    (raw & MONO_SLOT_MASK) as usize,
+                    value,
+                )
+            {
+                return Some(OwnDataPropertyWrite::Written);
+            }
+        }
+        if self.has_add.get()
+            && let Ok(written) = self.try_apply_hot_add_owned(
+                object,
+                crate::bytecode::vm_bindings::clone_local_value(value),
+            )
+        {
+            return Some(written);
+        }
+        self.write_target(NamedTarget::Object(object), value, true)
+    }
+
+    #[cfg(test)]
+    #[inline(always)]
     pub(in crate::bytecode) fn write(
         &self,
         object: &ObjectRef,
@@ -312,7 +343,7 @@ impl CacheData {
         {
             return Some(result);
         }
-        if self.first_add_active.get()
+        if self.has_add.get()
             && let Ok(written) = self.try_apply_hot_add_owned(
                 object,
                 crate::bytecode::vm_bindings::clone_local_value(value),
@@ -324,27 +355,32 @@ impl CacheData {
     }
 
     #[inline(always)]
-    pub(in crate::bytecode) fn write_owned(
+    pub(in crate::bytecode) fn write_owned_in_domain(
         &self,
+        domain: &AtomDomain,
         object: &ObjectRef,
         value: Value,
     ) -> Result<OwnDataPropertyWrite, Value> {
-        let value = if let Some(entry) = self.hot_mono()
-            && entry.flags & (7 | OWN | WRITABLE | WRITE_FORBIDDEN) == DATA | OWN | WRITABLE
-        {
-            match NamedTarget::write_matched_object_data_owned(
-                object,
-                &entry.version,
-                entry.slot,
-                value,
-            ) {
-                Ok(written) => return Ok(written),
-                Err(restored) => restored,
+        let expected_id = self.mono_layout_id.get();
+        let value = if expected_id != 0 {
+            let raw = self.mono_slot_flags.get();
+            if (raw & MONO_WRITABLE_BIT) != 0 {
+                match object.write_shared_slot_by_id_owned(
+                    domain,
+                    expected_id,
+                    (raw & MONO_SLOT_MASK) as usize,
+                    value,
+                ) {
+                    Ok(()) => return Ok(OwnDataPropertyWrite::Written),
+                    Err(restored) => restored,
+                }
+            } else {
+                value
             }
         } else {
             value
         };
-        let value = if self.first_add_active.get() {
+        let value = if self.has_add.get() {
             match self.try_apply_hot_add_owned(object, value) {
                 Ok(written) => return Ok(written),
                 Err(restored) => restored,

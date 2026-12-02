@@ -122,6 +122,15 @@ impl Realm {
         self.realm.global_this().unwrap_or(Value::Undefined)
     }
 
+    #[cfg(test)]
+    pub(crate) fn eval_bytecode_for_test(
+        &self,
+        bytecode: &crate::Bytecode,
+    ) -> Result<Value, RuntimeError> {
+        let mut services = self.services.borrow_mut();
+        eval_bytecode_in_realm(bytecode, &self.realm, &mut services, None)
+    }
+
     /// Defines an ordinary writable, enumerable, configurable property on
     /// `globalThis` (without creating a non-configurable `var` binding).
     pub fn define_global(&self, name: impl Into<String>, value: Value) {

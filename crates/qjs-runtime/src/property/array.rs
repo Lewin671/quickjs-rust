@@ -2,9 +2,7 @@ use crate::{ArrayRef, JsString, Property, Value};
 
 pub(crate) fn array_has_own_js_property(elements: &ArrayRef, key: &JsString) -> bool {
     key.eq_str("length")
-        || key
-            .as_ascii()
-            .and_then(crate::array_index_property_key)
+        || crate::value::array_index_property_key_js(key)
             .is_some_and(|index| elements.has_index(index))
         || elements.property_js(key).is_some()
 }
@@ -43,7 +41,7 @@ pub(crate) fn array_own_js_property_descriptor(
             false,
         ));
     }
-    if let Some(index) = key.as_ascii().and_then(crate::array_index_property_key)
+    if let Some(index) = crate::value::array_index_property_key_js(key)
         && let Some(value) = elements.get(index)
     {
         return Some(Property::data(
@@ -67,11 +65,12 @@ pub(crate) fn array_own_property_keys(elements: &ArrayRef) -> Vec<JsString> {
                 .then(|| JsString::from(key))
         })
         .collect();
-    keys.extend(elements.property_keys().into_iter().filter(|key| {
-        key.as_ascii()
-            .and_then(crate::array_index_property_key)
-            .is_none()
-    }));
+    keys.extend(
+        elements
+            .property_keys()
+            .into_iter()
+            .filter(|key| crate::value::array_index_property_key_js(key).is_none()),
+    );
     keys
 }
 
@@ -82,10 +81,11 @@ pub(crate) fn array_own_property_names(elements: &ArrayRef) -> Vec<JsString> {
         .map(|index| JsString::from(index.to_string()))
         .collect();
     names.push(JsString::from("length"));
-    names.extend(elements.property_names().into_iter().filter(|key| {
-        key.as_ascii()
-            .and_then(crate::array_index_property_key)
-            .is_none()
-    }));
+    names.extend(
+        elements
+            .property_names()
+            .into_iter()
+            .filter(|key| crate::value::array_index_property_key_js(key).is_none()),
+    );
     names
 }

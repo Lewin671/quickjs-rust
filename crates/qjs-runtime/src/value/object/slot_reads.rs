@@ -1,8 +1,8 @@
 //! Pure own-slot probes and live data-slot access. Shared guards own a layout
 //! or key lease, so recycling a numeric KeyId cannot validate a stale slot.
 use super::{ObjectRef, OwnDataPropertyRead};
-#[cfg(test)]
 use crate::Value;
+use crate::property::atom::AtomDomain;
 #[cfg(test)]
 use crate::value::layout::Layout;
 #[cfg(test)]
@@ -94,6 +94,180 @@ impl ObjectRef {
         write: impl FnOnce(&mut super::super::layout::NamedStore) -> R,
     ) -> R {
         write(&mut self.0.properties.borrow_mut())
+    }
+
+    /// Direct monomorphic own-shared slot load keyed by never-reused `LayoutId`
+    /// plus live `AtomDomain` identity. Writes directly into `dst` with zero
+    /// closure calls or `Option<Value>` `sret` copies, releasing the `RefCell`
+    /// borrow before dropping any overwritten value in `dst`.
+    #[cfg_attr(debug_assertions, inline(never))]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(crate) fn load_shared_slot_by_id_into(
+        &self,
+        domain: &AtomDomain,
+        expected_id: u64,
+        slot: usize,
+        dst: &mut Value,
+    ) -> bool {
+        let store = self.0.properties.borrow();
+        if store.layout_id().get() != expected_id || !store.domain().ptr_eq(domain) {
+            return false;
+        }
+        let Some(value) = store.slot_value(slot) else {
+            return false;
+        };
+        match value {
+            Value::Number(number) => {
+                let number = *number;
+                drop(store);
+                crate::bytecode::frame_bank::store_number_slot(dst, number);
+            }
+            Value::Boolean(boolean) => {
+                let boolean = *boolean;
+                drop(store);
+                crate::bytecode::frame_bank::store_bool_slot(dst, boolean);
+            }
+            Value::Null => {
+                drop(store);
+                crate::bytecode::frame_bank::store_slot(dst, Value::Null);
+            }
+            Value::Undefined => {
+                drop(store);
+                crate::bytecode::frame_bank::clear_slot(dst);
+            }
+            heap => {
+                let cloned = crate::bytecode::frame_bank::clone_heap_value_cold(heap);
+                drop(store);
+                crate::bytecode::frame_bank::store_slot(dst, cloned);
+            }
+        }
+        true
+    }
+
+    /// Direct 4-way polymorphic own-shared slot load matching never-reused
+    /// `LayoutId`s in parallel under a single `RefCell` borrow. Returns the
+    /// matched way index (`0..4`) on hit after releasing the borrow.
+    #[inline(always)]
+    pub(crate) fn load_poly_shared_slot_by_id_into(
+        &self,
+        domain: &AtomDomain,
+        layout_ids: &[u64; 4],
+        slots: &[u32; 4],
+        dst: &mut Value,
+    ) -> Option<usize> {
+        let store = self.0.properties.borrow();
+        if !store.domain().ptr_eq(domain) {
+            return None;
+        }
+        let id = store.layout_id().get();
+        let mask = u32::from(layout_ids[0] == id)
+            | (u32::from(layout_ids[1] == id) << 1)
+            | (u32::from(layout_ids[2] == id) << 2)
+            | (u32::from(layout_ids[3] == id) << 3);
+        if mask == 0 {
+            return None;
+        }
+        let way = mask.trailing_zeros() as usize;
+        let value = store.slot_value(slots[way] as usize)?;
+        match value {
+            Value::Number(number) => {
+                let number = *number;
+                drop(store);
+                crate::bytecode::frame_bank::store_number_slot(dst, number);
+            }
+            Value::Boolean(boolean) => {
+                let boolean = *boolean;
+                drop(store);
+                crate::bytecode::frame_bank::store_bool_slot(dst, boolean);
+            }
+            Value::Null => {
+                drop(store);
+                crate::bytecode::frame_bank::store_slot(dst, Value::Null);
+            }
+            Value::Undefined => {
+                drop(store);
+                crate::bytecode::frame_bank::clear_slot(dst);
+            }
+            heap => {
+                let cloned = crate::bytecode::frame_bank::clone_heap_value_cold(heap);
+                drop(store);
+                crate::bytecode::frame_bank::store_slot(dst, cloned);
+            }
+        }
+        Some(way)
+    }
+
+    /// Direct monomorphic own-shared writable slot overwrite moving `value`
+    /// without closure indirection or holding `RefMut` across `discard(old)`.
+    #[inline(always)]
+    pub(crate) fn write_shared_slot_by_id_owned(
+        &self,
+        domain: &AtomDomain,
+        expected_id: u64,
+        slot: usize,
+        value: Value,
+    ) -> Result<(), Value> {
+        let mut store = self.0.properties.borrow_mut();
+        if store.layout_id().get() != expected_id || !store.domain().ptr_eq(domain) {
+            return Err(value);
+        }
+        store.prepare_guarded_write();
+        let Some(target) = store.slot_value_mut(slot) else {
+            return Err(value);
+        };
+        if let (Value::Number(dst_n), Value::Number(src_n)) = (&mut *target, &value) {
+            *dst_n = *src_n;
+            return Ok(());
+        }
+        let old = std::mem::replace(target, value);
+        drop(store);
+        crate::bytecode::frame_bank::discard(old);
+        Ok(())
+    }
+
+    /// Direct monomorphic own-shared writable slot overwrite from `&Value`,
+    /// avoiding `Value::clone` on miss or primitive-to-primitive overwrite.
+    #[inline(always)]
+    pub(crate) fn write_shared_slot_by_id_ref(
+        &self,
+        domain: &AtomDomain,
+        expected_id: u64,
+        slot: usize,
+        value: &Value,
+    ) -> bool {
+        let mut store = self.0.properties.borrow_mut();
+        if store.layout_id().get() != expected_id || !store.domain().ptr_eq(domain) {
+            return false;
+        }
+        store.prepare_guarded_write();
+        let Some(target) = store.slot_value_mut(slot) else {
+            return false;
+        };
+        let old = match value {
+            Value::Number(n) => {
+                if let Value::Number(dst_n) = target {
+                    *dst_n = *n;
+                    return true;
+                }
+                std::mem::replace(target, Value::Number(*n))
+            }
+            Value::Boolean(b) => {
+                if let Value::Boolean(dst_b) = target {
+                    *dst_b = *b;
+                    return true;
+                }
+                std::mem::replace(target, Value::Boolean(*b))
+            }
+            Value::Null => std::mem::replace(target, Value::Null),
+            Value::Undefined => std::mem::replace(target, Value::Undefined),
+            heap => {
+                let cloned = crate::bytecode::frame_bank::clone_heap_value_cold(heap);
+                std::mem::replace(target, cloned)
+            }
+        };
+        drop(store);
+        crate::bytecode::frame_bank::discard(old);
+        true
     }
 }
 

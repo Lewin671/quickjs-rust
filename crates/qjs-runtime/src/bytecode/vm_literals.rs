@@ -1,6 +1,7 @@
 //! Array, template, and object literal construction for the bytecode VM.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use qjs_ast::ObjectPropertyKind;
 
@@ -12,7 +13,7 @@ use crate::{
 };
 
 use super::frame_bank::store_slot;
-use super::ir::{ArrayElementKind, ComputedNameKind, ObjectPropertyMeta};
+use super::ir::{ArrayElementKind, CachedTemplate, ComputedNameKind, ObjectPropertyMeta};
 use super::util::stack_underflow;
 use super::vm::Vm;
 use super::vm_class::function_name_from_property_key;
@@ -231,12 +232,14 @@ impl Vm<'_, '_> {
         cooked: &[Option<JsString>],
         raw: &[JsString],
     ) {
+        let realm_ptr = Rc::as_ptr(self.realm());
         let cached = self
             .current_bytecode()
             .template_objects
             .borrow()
-            .get(&site)
-            .cloned();
+            .iter()
+            .find(|entry| entry.site == site && std::ptr::eq(entry.realm.as_ptr(), realm_ptr))
+            .map(|entry| entry.value.clone());
         if let Some(value) = cached {
             self.write_reg(dst, value);
             return;
@@ -260,10 +263,15 @@ impl Vm<'_, '_> {
         );
         cooked_array.freeze();
         let template_object = Value::Array(cooked_array);
+        let realm_weak = Rc::downgrade(self.realm());
         self.current_bytecode()
             .template_objects
             .borrow_mut()
-            .insert(site, template_object.clone());
+            .push(CachedTemplate {
+                site,
+                realm: realm_weak,
+                value: template_object.clone(),
+            });
         self.write_reg(dst, template_object);
     }
 

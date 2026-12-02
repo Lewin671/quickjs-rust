@@ -104,7 +104,7 @@ fn named_probes_leave_packed_arrays_without_cold_or_value_storage() {
         assert!(array.with_named(|s| s.is_none()));
         let target = crate::value::named::NamedTarget::Array(&array);
         assert_eq!(
-            target.probe("indexOf", None),
+            target.probe_js(&crate::JsString::from("indexOf"), None),
             crate::value::named::Probe::Missing
         );
     }

@@ -100,7 +100,7 @@ impl PropertyOwner {
         Rc::new(Layout {
             budget,
             domain: self.domain().clone(),
-            owner: Rc::downgrade(&self.0),
+            id: self.domain().next_layout_id(),
             data: self.0.root.data.clone(),
             len: 0,
             links: OnceCell::new(),
@@ -131,7 +131,7 @@ impl PropertyOwner {
         let root = Rc::new(Layout {
             budget: budget.clone(),
             domain: self.domain().clone(),
-            owner: Rc::downgrade(&self.0),
+            id: self.domain().next_layout_id(),
             data: self.0.root.data.clone(),
             len: 0,
             links: OnceCell::new(),

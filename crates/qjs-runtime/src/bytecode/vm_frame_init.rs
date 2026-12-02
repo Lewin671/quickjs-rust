@@ -404,8 +404,16 @@ impl<'a, 's> Vm<'a, 's> {
         let poison = runtime.binding_debug.poisoning();
         let mut storage = runtime.frame_stacks.take(poison);
         let (root_bytecode, program_rc) = match handle {
-            FrameBytecode::Borrowed(bc) => (Some(bc), None),
-            FrameBytecode::Shared(rc) => (None, Some(rc)),
+            FrameBytecode::Borrowed(bc) => match bc.bind_ic_domain_for_root(env.realm().atoms()) {
+                None => (Some(bc), None),
+                Some(fresh) => (None, Some(fresh)),
+            },
+            FrameBytecode::Shared(rc) => {
+                match rc.bind_ic_domain_for_function(env.realm().atoms()) {
+                    None => (None, Some(rc)),
+                    Some(fresh) => (None, Some(fresh)),
+                }
+            }
         };
         let active = match (root_bytecode, program_rc) {
             (Some(bc), None) => prepare_full_frame_into_storage(

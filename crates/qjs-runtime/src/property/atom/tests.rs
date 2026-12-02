@@ -168,3 +168,124 @@ fn test_cap_counts_simultaneously_live_records_and_reuses_both_kinds() {
     drop(b);
     assert!(domain.try_intern_symbol(&symbol).is_ok());
 }
+
+#[test]
+fn latin1_non_ascii_keys_share_canonical_latin1_table() {
+    let domain = AtomDomain::new();
+    let from_str = domain.intern("caf\u{00E9}");
+    let from_bytes = domain.intern_latin1(b"caf\xe9");
+    let from_js = domain.intern_js_string(&JsString::from("caf\u{00E9}"));
+    assert_eq!(from_str, from_bytes);
+    assert_eq!(from_str, from_js);
+    assert_eq!(domain.find("caf\u{00E9}"), Some(from_str.clone()));
+    assert_eq!(domain.find_latin1(b"caf\xe9"), Some(from_str.clone()));
+    assert_eq!(
+        domain.find_js_string(&JsString::from("caf\u{00E9}")),
+        Some(from_str)
+    );
+    let wide = domain.intern("\u{03B1}");
+    assert_eq!(domain.find("\u{03B1}"), Some(wide.clone()));
+    assert_eq!(
+        domain.find_js_string(&JsString::from("\u{03B1}")),
+        Some(wide)
+    );
+    let table = domain.0.table.borrow();
+    assert_eq!(table.latin1_entries.len(), 1);
+    assert_eq!(table.wide_entries.len(), 1);
+}
+
+#[test]
+fn layout_ids_are_monotonic_and_key_recycle_gen_tracks_reuse() {
+    let domain = AtomDomain::new();
+    let id1 = domain.next_layout_id();
+    let id2 = domain.next_layout_id();
+    let id3 = domain.next_layout_id();
+    assert!(id1.get() < id2.get() && id2.get() < id3.get());
+    assert_eq!(domain.key_recycle_gen(), 0);
+    let temp = domain.intern("temp");
+    let temp_id = temp.id();
+    assert_eq!(domain.key_recycle_gen(), 0);
+    drop(temp);
+    let reused = domain.intern("reused");
+    assert_eq!(reused.id(), temp_id);
+    assert_eq!(domain.key_recycle_gen(), 1);
+}
+
+#[test]
+fn dead_wide_and_latin1_atoms_reintern_cleanly_without_duplicate_entries() {
+    let domain = AtomDomain::new();
+    let wide_text = "\u{00E9}\u{0100}";
+    let latin1_text = "caf\u{00E9}";
+    let wide_js = JsString::from(wide_text);
+    let latin1_js = JsString::from(latin1_text);
+
+    // Intern, drop all leases (leaving dead Weak entries below sweep threshold),
+    // and re-intern repeatedly.
+    let mut old_wide_str = None;
+    let mut old_latin1_str = None;
+    for round in 0..8 {
+        let w = domain.intern_js_string(&wide_js);
+        let l = domain.intern_js_string(&latin1_js);
+        assert_eq!(domain.find_js_string(&wide_js), Some(w.clone()));
+        assert_eq!(domain.find(wide_text), Some(w.clone()));
+        assert_eq!(domain.find_js_string(&latin1_js), Some(l.clone()));
+        assert_eq!(domain.find(latin1_text), Some(l.clone()));
+        if let Some(prev) = &old_wide_str {
+            assert_eq!(
+                prev,
+                w.js_string(),
+                "dead and live wide atoms must compare equal"
+            );
+        }
+        if let Some(prev) = &old_latin1_str {
+            assert_eq!(
+                prev,
+                l.js_string(),
+                "dead and live latin1 atoms must compare equal"
+            );
+        }
+        if round == 0 {
+            old_wide_str = Some(w.js_string().clone());
+            old_latin1_str = Some(l.js_string().clone());
+        }
+        {
+            let table = domain.0.table.borrow();
+            assert_eq!(table.wide_entries.len(), 1);
+            assert_eq!(table.latin1_entries.len(), 1);
+        }
+        drop(w);
+        drop(l);
+        assert!(domain.find_js_string(&wide_js).is_none());
+        assert!(domain.find_js_string(&latin1_js).is_none());
+    }
+}
+
+#[test]
+fn wide_property_keys_remain_visible_across_reintern_and_typeof_atom_equality() {
+    let value = crate::eval(
+        r#"
+        var bad = 0;
+        for (var i = 0; i < 300; i++) {
+            var key = "键" + i;
+            (function () { var o = {}; o[key] = 1; })();
+            var p = {};
+            p[key] = 2;
+            if (!(key in p) || p[key] !== 2) bad++;
+        }
+        var c4 = "éĀ";
+        function step() {
+            var e = Object.defineProperty({}, "é", { value: 1 });
+            var m = {};
+            m[c4] = 2;
+            return e;
+        }
+        step();
+        var oo = {};
+        oo[c4] = 7;
+        var typeofEq = Object.keys({ string: 1 })[0] === typeof "a";
+        bad + "|" + (c4 in oo) + "|" + oo[c4] + "|" + typeofEq;
+        "#,
+    )
+    .expect("evaluates");
+    assert_eq!(value, crate::Value::String("0|true|7|true".into()));
+}

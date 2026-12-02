@@ -249,13 +249,13 @@ fn virtual_properties_are_rejected_before_constant_fetch() {
         .unwrap();
     let holder = WeakTarget::Function(function.downgrade());
     assert_eq!(
-        function.virtual_named_probe("prototype"),
+        function.virtual_named_probe_bytes(b"prototype"),
         Some(Virtual::FunctionPrototype)
     );
     let before = function.named_version();
     assert!(Constant::admit(&holder, Probe::Virtual(Virtual::FunctionPrototype)).is_none());
     assert_eq!(
-        function.virtual_named_probe("prototype"),
+        function.virtual_named_probe_bytes(b"prototype"),
         Some(Virtual::FunctionPrototype)
     );
     assert_eq!(function.named_version(), before);

@@ -543,3 +543,23 @@ fn small_slot_growth_deletion_and_descriptors_preserve_values_and_order() {
         .unwrap();
     assert_eq!(store.get(&b).unwrap().unwrap().value, Value::Number(7.0));
 }
+
+#[test]
+fn layout_ids_advance_across_transitions_and_reconfigurations() {
+    let owner = owner();
+    let mut store = owner.empty_store();
+    let root_id = store.layout_id();
+    let a = owner.domain().intern("a");
+    let b = owner.domain().intern("b");
+    store.define(&a, data(1.0)).unwrap();
+    let after_a = store.layout_id();
+    assert!(after_a.get() > root_id.get());
+    store.define(&b, data(2.0)).unwrap();
+    let after_b = store.layout_id();
+    assert!(after_b.get() > after_a.get());
+    store
+        .define(&a, Property::data(Value::Number(3.0), true, false, true))
+        .unwrap();
+    let after_reconfig = store.layout_id();
+    assert!(after_reconfig.get() > after_b.get());
+}

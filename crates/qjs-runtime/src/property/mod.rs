@@ -4,6 +4,7 @@ mod array;
 pub(crate) mod atom;
 mod function;
 mod key;
+pub(crate) mod mega_cache;
 mod prototype;
 
 pub(crate) use array::{

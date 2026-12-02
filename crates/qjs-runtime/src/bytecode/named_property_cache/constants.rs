@@ -5,7 +5,7 @@ use crate::value::{WeakAccessorState, WeakJsString, layout::NamedStore};
 use std::rc::Weak;
 
 #[derive(Clone, Debug)]
-pub(super) enum ConstantValue {
+pub(crate) enum ConstantValue {
     Number(f64),
     Boolean(bool),
     Null,
@@ -47,7 +47,7 @@ impl ConstantValue {
     }
 }
 #[derive(Clone, Debug)]
-pub(super) enum Constant {
+pub(crate) enum Constant {
     Data(ConstantValue),
     Accessor {
         pair: WeakAccessorState,
@@ -75,10 +75,56 @@ impl Constant {
         })?
     }
     #[inline(always)]
-    pub(super) fn data(&self) -> Option<Value> {
+    pub(crate) fn data(&self) -> Option<Value> {
         match self {
             Self::Data(value) => value.load(),
             _ => None,
+        }
+    }
+    /// Copies a cached prototype constant directly into `dst` without
+    /// returning an intermediate `Option<Value>` across `sret`.
+    #[inline(always)]
+    pub(super) fn copy_data_into(&self, dst: &mut Value) -> bool {
+        let Self::Data(value) = self else {
+            return false;
+        };
+        match value {
+            ConstantValue::Number(n) => {
+                crate::bytecode::frame_bank::store_number_slot(dst, *n);
+                true
+            }
+            ConstantValue::Boolean(b) => {
+                crate::bytecode::frame_bank::store_bool_slot(dst, *b);
+                true
+            }
+            ConstantValue::Null => {
+                crate::bytecode::frame_bank::store_slot(dst, Value::Null);
+                true
+            }
+            ConstantValue::Undefined => {
+                crate::bytecode::frame_bank::clear_slot(dst);
+                true
+            }
+            ConstantValue::String(s) => {
+                let Some(s) = s.upgrade() else { return false };
+                crate::bytecode::frame_bank::store_slot(dst, Value::String(s));
+                true
+            }
+            ConstantValue::BigInt(n) => {
+                let Some(n) = n.upgrade() else { return false };
+                crate::bytecode::frame_bank::store_slot(dst, Value::BigInt(n));
+                true
+            }
+            ConstantValue::Proxy(p) => {
+                let Some(p) = p.upgrade() else { return false };
+                crate::bytecode::frame_bank::store_slot(dst, Value::Proxy(p));
+                true
+            }
+            ConstantValue::Target(t) => {
+                let Some(v) = t.upgrade() else { return false };
+                crate::bytecode::frame_bank::store_slot(dst, v);
+                true
+            }
         }
     }
     pub(super) fn fetch(&self) -> Option<ReadOutcome> {

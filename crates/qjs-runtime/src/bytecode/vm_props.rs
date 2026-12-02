@@ -38,7 +38,10 @@ impl Vm<'_, '_> {
         if !self.is_global_object(&object)
             && let Some(receiver) = object.as_ordinary_object()
         {
-            if let Some(result) = cache.and_then(|cache| cache.write(receiver, key_str, &value)) {
+            let _ = key_str;
+            if let Some(result) = cache
+                .and_then(|cache| cache.write_in_domain(self.realm().atoms(), receiver, &value))
+            {
                 match result {
                     OwnDataPropertyWrite::Written => {
                         return Ok(value);
@@ -60,7 +63,14 @@ impl Vm<'_, '_> {
             match write.result {
                 OwnDataPropertyWrite::Written => {
                     if let (Some(cache), Some(slot)) = (cache, write.cache_slot) {
-                        cache.record_data_slot(receiver, key, slot, before, write.created);
+                        cache.record_data_slot(
+                            receiver,
+                            key,
+                            slot,
+                            before,
+                            write.created,
+                            Some(self.realm().atoms()),
+                        );
                     }
                     return Ok(value);
                 }
@@ -523,7 +533,7 @@ impl Vm<'_, '_> {
                     .and_then(crate::string::canonical_string_index)
                     .is_none()
                 && let Some(proto) = self.realm().string_prototype_ref()
-                && cache.record_existing_data(proto, key)
+                && cache.record_existing_data(proto, key, Some(self.realm().atoms()))
                 && let Some(value) = cache.get(proto)
             {
                 return Some(value);
@@ -1672,24 +1682,4 @@ pub(super) fn array_index_from_number(number: f64) -> Option<usize> {
     } else {
         None
     }
-}
-
-/// Returns a canonical string array index (`"0"` through `"4294967294"`).
-///
-/// Compound assignments and update expressions apply `ToPropertyKey` once
-/// before their read/write pair, so a computed numeric index reaches `SetProp`
-/// as a string. Recognizing that already-coerced primitive lets the dense-array
-/// store use the same semantics-preserving fast path as a simple numeric write.
-pub(super) fn array_index_from_string(key: &str) -> Option<usize> {
-    let bytes = key.as_bytes();
-    if bytes.is_empty()
-        || (bytes.len() > 1 && bytes[0] == b'0')
-        || !bytes.iter().all(u8::is_ascii_digit)
-    {
-        return None;
-    }
-    key.parse::<u32>()
-        .ok()
-        .filter(|index| *index < u32::MAX)
-        .map(|index| index as usize)
 }
