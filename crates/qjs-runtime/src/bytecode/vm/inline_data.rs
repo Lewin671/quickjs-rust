@@ -1675,7 +1675,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "missing binding checkpoint")]
     fn dispatch_verifier_rejects_a_scope_transfer_without_a_checkpoint() {
-        let script = qjs_parser::parse_script("let a=1; {let b=2; b;}").unwrap();
+        let script = qjs_parser::parse_script("let a=1; {let b=2; (() => b)();}").unwrap();
         let bytecode = crate::bytecode::compile_script(&script).unwrap();
         let (mut runtime, activation) = crate::context::HostRoot::script().into_parts();
         let mut vm = Vm::new(&bytecode, &mut runtime, activation).unwrap();

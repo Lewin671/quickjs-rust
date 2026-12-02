@@ -102,6 +102,16 @@ impl ReferencePlan {
             let Some(target) = target_kind(bytecode, code, &draft, store) else {
                 continue;
             };
+            let checked = target == ReferenceTarget::Name && draft.read != Some(draft.start);
+            // In top-level Script/Module bodies, `simple_context` is statically
+            // true (`has_scope_cursor` is always false and `global_code` is
+            // true). An unchecked `Name` site (`draft.read == Some(draft.start)`)
+            // reads at its own start (throwing ReferenceError before any RHS
+            // effect) and stores via `set_bound_global` matching ES2025
+            // `SetMutableBinding`, so `start_elidable` is statically true.
+            if bytecode.global_scope && target == ReferenceTarget::Name && !checked {
+                continue;
+            }
             let index = plan.sites.len();
             let lifetime = plan.lifetimes.len();
             plan.lifetimes.push(ReferenceLifetime {
@@ -127,7 +137,7 @@ impl ReferencePlan {
                 target,
                 lifetime,
                 append,
-                checked: target == ReferenceTarget::Name && draft.read != Some(draft.start),
+                checked,
             });
         }
         let mut consumers =
