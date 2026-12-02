@@ -384,19 +384,44 @@ impl FrameStorage {
         self.pop_header().dst
     }
 }
+
+/// Out-of-line drop for non-primitive [`Value`] variants so hot VM arms keep
+/// zero inline `Rc::drop_slow` ladders.
+#[cold]
+#[inline(never)]
+pub(crate) fn drop_value_cold(value: Value) {
+    drop(value);
+}
+
 #[inline(always)]
 pub(crate) fn store_slot(dst: &mut Value, value: Value) {
+    let old = std::mem::replace(dst, value);
     if matches!(
-        dst,
+        old,
         Value::Number(_) | Value::Boolean(_) | Value::Null | Value::Undefined
     ) {
-        // Primitive overwrite needs no destructor call.
-        let old = std::mem::replace(dst, value);
         std::mem::forget(old);
     } else {
-        *dst = value;
+        drop_value_cold(old);
     }
 }
+
+#[inline(always)]
+pub(in crate::bytecode) fn clear_slot(dst: &mut Value) {
+    store_slot(dst, Value::Undefined);
+}
+
+/// Clears a register slot whose prior value was already proven primitive.
+#[inline(always)]
+pub(in crate::bytecode) fn clear_primitive_slot(dst: &mut Value) {
+    let old = std::mem::replace(dst, Value::Undefined);
+    debug_assert!(matches!(
+        old,
+        Value::Number(_) | Value::Boolean(_) | Value::Null | Value::Undefined
+    ));
+    std::mem::forget(old);
+}
+
 #[inline(always)]
 pub(in crate::bytecode) fn discard(value: Value) {
     if matches!(
@@ -404,6 +429,8 @@ pub(in crate::bytecode) fn discard(value: Value) {
         Value::Number(_) | Value::Boolean(_) | Value::Null | Value::Undefined
     ) {
         std::mem::forget(value);
+    } else {
+        drop_value_cold(value);
     }
 }
 

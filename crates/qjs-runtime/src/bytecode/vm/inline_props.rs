@@ -3,7 +3,7 @@
 
 use super::inline_data::SegmentFrame;
 use super::*;
-use crate::bytecode::frame_bank::store_slot;
+use crate::bytecode::frame_bank::{clear_primitive_slot, clear_slot, store_slot};
 use crate::bytecode::reg_code::{NamedGetSite, NamedSetSite};
 
 impl SegmentFrame<'_> {
@@ -30,7 +30,7 @@ impl SegmentFrame<'_> {
         }
         if let Some(value) = fast_get_named_from_value(self.realm, self.peek_reg(obj_reg), site) {
             if dst != obj_reg {
-                let _ = self.take_reg(obj_reg);
+                self.clear_reg(obj_reg);
             }
             self.write_reg(dst, value);
             return true;
@@ -144,7 +144,7 @@ impl SegmentFrame<'_> {
         {
             let value = self.take_reg(val_reg);
             if dst != obj_reg {
-                let _ = self.take_reg(obj_reg);
+                self.clear_reg(obj_reg);
             }
             self.write_reg(dst, value);
             return true;
@@ -305,10 +305,11 @@ impl SegmentFrame<'_> {
                 if elements.try_overwrite_dense_index(index, self.peek_reg(val_reg)) {
                     let value = self.take_reg(val_reg);
                     if discard {
-                        let _ = self.take_reg(obj_reg);
+                        crate::bytecode::frame_bank::discard(value);
+                        self.clear_reg(obj_reg);
                     } else {
                         if dst != obj_reg {
-                            let _ = self.take_reg(obj_reg);
+                            self.clear_reg(obj_reg);
                         }
                         self.write_reg(dst, value);
                     }
@@ -403,7 +404,7 @@ impl SegmentFrame<'_> {
                     Ok(()) => {
                         if !obj_key_locals {
                             store_slot(&mut head[obj_reg as usize], Value::Undefined);
-                            self.regs[key_reg as usize] = Value::Undefined;
+                            clear_primitive_slot(&mut self.regs[key_reg as usize]);
                         }
                         return true;
                     }
@@ -419,11 +420,11 @@ impl SegmentFrame<'_> {
                 if elements.try_overwrite_dense_index(index, self.peek_reg(val_reg)) {
                     if discard {
                         if !val_is_local {
-                            let _ = self.take_reg(val_reg);
+                            self.clear_reg(val_reg);
                         }
                         if !obj_key_locals {
-                            self.regs[key_reg as usize] = Value::Undefined;
-                            let _ = self.take_reg(obj_reg);
+                            clear_primitive_slot(&mut self.regs[key_reg as usize]);
+                            self.clear_reg(obj_reg);
                         }
                     } else {
                         let out = if val_is_local {
@@ -432,9 +433,9 @@ impl SegmentFrame<'_> {
                             self.take_reg(val_reg)
                         };
                         if !obj_key_locals {
-                            self.regs[key_reg as usize] = Value::Undefined;
+                            clear_primitive_slot(&mut self.regs[key_reg as usize]);
                             if dst != obj_reg {
-                                let _ = self.take_reg(obj_reg);
+                                self.clear_reg(obj_reg);
                             }
                         }
                         self.write_reg(dst, out);
@@ -544,7 +545,7 @@ impl SegmentFrame<'_> {
         };
         if let Some(value) = value {
             if dst != obj_reg {
-                let _ = self.take_reg(obj_reg);
+                self.clear_reg(obj_reg);
             }
             self.write_reg(dst, value);
             return true;
@@ -616,10 +617,10 @@ impl SegmentFrame<'_> {
         };
         if let Some(value) = value {
             if !key_is_local && dst != key_reg {
-                let _ = self.take_reg(key_reg);
+                clear_slot(&mut self.regs[key_reg as usize]);
             }
             if !obj_is_local && dst != obj_reg {
-                let _ = self.take_reg(obj_reg);
+                clear_slot(&mut self.regs[obj_reg as usize]);
             }
             if assign_dst {
                 crate::diagnostics::count!(authoritative_assign_local_hits);

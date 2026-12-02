@@ -8,7 +8,7 @@
 use super::*;
 use crate::bytecode::frame_bank::{
     DIRECT_EVAL_WITH_STACK, DIRECT_MUTABLE_UPVALUES, FrameHeader, HAS_GLOBAL_ROOT,
-    HAS_MODULE_IMPORTS, READONLY_UPVALUES, store_slot,
+    HAS_MODULE_IMPORTS, READONLY_UPVALUES, clear_primitive_slot, clear_slot, store_slot,
 };
 use crate::bytecode::global_binding_cache::GlobalBindingCache;
 use crate::bytecode::vm::frame_access::{
@@ -41,6 +41,11 @@ impl SegmentFrame<'_> {
     #[inline(always)]
     pub(super) fn write_reg(&mut self, reg: u16, value: Value) {
         store_slot(&mut self.regs[reg as usize], value);
+    }
+
+    #[inline(always)]
+    pub(super) fn clear_reg(&mut self, reg: u16) {
+        clear_slot(&mut self.regs[reg as usize]);
     }
 
     #[inline(always)]
@@ -836,15 +841,15 @@ impl SegmentFrame<'_> {
                     if !self.try_assign_captured_value(dst as usize, value) {
                         return false;
                     }
-                    self.regs[right_reg as usize] = Value::Undefined;
-                    self.regs[left_reg as usize] = Value::Undefined;
+                    clear_primitive_slot(&mut self.regs[right_reg as usize]);
+                    clear_primitive_slot(&mut self.regs[left_reg as usize]);
                     return true;
                 }
                 crate::diagnostics::count!(authoritative_assign_local_hits);
             }
-            self.regs[right_reg as usize] = Value::Undefined;
+            clear_primitive_slot(&mut self.regs[right_reg as usize]);
             if dst != left_reg {
-                self.regs[left_reg as usize] = Value::Undefined;
+                clear_primitive_slot(&mut self.regs[left_reg as usize]);
             }
             self.write_reg(dst, value);
             return true;
@@ -873,15 +878,15 @@ impl SegmentFrame<'_> {
                 if !self.try_assign_captured_value(dst as usize, value) {
                     return false;
                 }
-                self.regs[right_reg as usize] = Value::Undefined;
-                self.regs[left_reg as usize] = Value::Undefined;
+                clear_slot(&mut self.regs[right_reg as usize]);
+                clear_slot(&mut self.regs[left_reg as usize]);
                 return true;
             }
             crate::diagnostics::count!(authoritative_assign_local_hits);
         }
-        self.regs[right_reg as usize] = Value::Undefined;
+        clear_slot(&mut self.regs[right_reg as usize]);
         if dst != left_reg {
-            self.regs[left_reg as usize] = Value::Undefined;
+            clear_slot(&mut self.regs[left_reg as usize]);
         }
         self.write_reg(dst, value);
         true
@@ -950,9 +955,9 @@ impl SegmentFrame<'_> {
             return self.try_non_number_compare(dst, left_reg, right_reg, op);
         };
         let cond = eval_number_compare(*left, *right, op)?;
-        self.regs[right_reg as usize] = Value::Undefined;
+        clear_primitive_slot(&mut self.regs[right_reg as usize]);
         if dst != left_reg {
-            self.regs[left_reg as usize] = Value::Undefined;
+            clear_primitive_slot(&mut self.regs[left_reg as usize]);
         }
         self.write_reg(dst, Value::Boolean(cond));
         Some(cond)
@@ -974,9 +979,9 @@ impl SegmentFrame<'_> {
         else {
             return None;
         };
-        self.regs[right_reg as usize] = Value::Undefined;
+        clear_slot(&mut self.regs[right_reg as usize]);
         if dst != left_reg {
-            self.regs[left_reg as usize] = Value::Undefined;
+            clear_slot(&mut self.regs[left_reg as usize]);
         }
         self.write_reg(dst, Value::Boolean(cond));
         Some(cond)
@@ -1110,7 +1115,7 @@ impl SegmentFrame<'_> {
     pub(super) fn try_number_unary(&mut self, dst: u16, src: u16, op: qjs_ast::UnaryOp) -> bool {
         if let Some(value) = crate::bytecode::vm_props::fast_number_unary(op, self.peek_reg(src)) {
             if dst != src {
-                let _ = self.take_reg(src);
+                self.clear_reg(src);
             }
             self.write_reg(dst, value);
             return true;

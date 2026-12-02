@@ -1122,6 +1122,12 @@ impl Vm<'_, '_> {
     }
 }
 
+#[cold]
+#[inline(never)]
+fn clone_heap_value_cold(value: &Value) -> Value {
+    value.clone()
+}
+
 /// Clones a slot value, keeping the four immediate variants off the general
 /// `Value::clone` path so a local read never reaches refcount code it cannot
 /// need. Shared with the interpreter's inline `LoadLocal` fast path.
@@ -1132,6 +1138,6 @@ pub(super) fn clone_local_value(value: &Value) -> Value {
         Value::Boolean(value) => Value::Boolean(*value),
         Value::Null => Value::Null,
         Value::Undefined => Value::Undefined,
-        value => value.clone(),
+        value => clone_heap_value_cold(value),
     }
 }
