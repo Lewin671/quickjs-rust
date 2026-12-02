@@ -245,3 +245,57 @@ Stage 3 is a **payoff stage** targeting the #1 untouched runtime bucket (`named_
   2. Frozen Stage 3 candidate vs **fixed rebuild baseline** (`6663738f`) and post-T083 formal baseline (`427b8714`), reporting cumulative Rust/NG ratios across all lanes.
 - **Acceptance condition**: All **four** formal aggregates — **development geomean**, **external aggregate**, **equal-case selection portfolio**, and **held-out geomean** — must improve (**`< 1.0`** under the existing formal 30-block precision/health protocol) vs Stage 2 on `main` (`1ad0109c`). Local lane/case/microbenchmark and RSS thresholds (per-case 1.10×, geomean 1.05×) are diagnostic reports, not vetoes when all four overall aggregates improve.
 - **Stop / fallback rule**: If Stage 3 fails to improve all four formal aggregates vs Stage 2 on `main`, stop before Stage 4, diagnose on the development lane and release disassembly, and repair or source-revert to `main` (`1ad0109c`). Never retain dual IC paths or raw-address megamorphic fallbacks.
+
+---
+
+## 9. Implementation Receipt (`agent/t077-exec-core-s3/agy`)
+
+Final runtime SHA: **`b14b9f65`** (`b14b9f65df0cb254ba3c10ee2350807caaabb2ec`) over `main` base **`1ad0109c`**.
+
+### 9.1 Sub-Step Commits & iMac Instruction Progression (vs `1ad0109c`)
+
+| Sub-step | Commit | iMac Insns Job | Key Cumulative Instruction Ratios vs `1ad0109c` |
+| --- | --- | --- | --- |
+| S3.0 (Call/CallResolved + captured-cell) | `ab6c6fc1` | `20261202T103012Z-t077-s30-insns-r9` | `controlflow-recursive` `0.9608`, `recursive_call_tree` `0.9638`, `method_call` `0.9830`, `hash-map` `0.9905` |
+| S3.1 (Latin-1 atom lookup + monotonic `LayoutId`) | `9e3e6e4a` | `20261202T103328Z-t077-s31-insns` | `json-parse-financial` `0.9013`, `string-unpack-code` `0.9564`, `diff/compare` `0.9681`, `papaparse/csv` `0.9689` |
+| S3.a (IC flattening, keeping `RefCell<NamedStore>`) | `c5561062` | `20261202T104104Z-t077-s3a-insns` | `property_write` `0.8638`, `property_read` `0.8889`, `heterogeneous_property_read` `0.8965`, `matter-js/simulate` `0.9093` |
+| S3.b (`Cell<ValueSlots>` split) | **Skipped** | — | S3.a x86_64 disasm showed 0 closure calls, 0 `sret` copies, direct `movsd` into `regs[dst]`, and only 7 scalar insns for `RefCell` borrow/release — avoiding 15-file `NamedStore` churn and 32 B `Cell` DSE risk |
+| S3.3 (bounded per-domain `MegaTable` + perf-counters test fix) | `0e657357`, `21354a8c` | `20261202T105221Z-t077-s33-insns` | `moment/dates` `0.8721` (`-10.5%` from `MegaTable`), `meriyah/parse` `0.9286`, `diff/compare` `0.9496`; all 15/15 `< 1.0` |
+| S3.4 (unify `Call`/`CallResolved` result slot for depth parity) | `b14b9f65` | `20261202T112149Z-t077-s34-v2-insns` | All 15/15 `< 1.0`: `property_write` `0.8634`, `moment/dates` `0.8714`, `property_read` `0.8862`, `heterogeneous_property_read` `0.8980`, `json-parse-financial` `0.9011`, `matter-js/simulate` `0.9114`, `meriyah/parse` `0.9280`, `diff/compare` `0.9491`, `string-unpack-code` `0.9575`, `controlflow-recursive` `0.9577`, `hash-map` `0.9586`, `method_call` `0.9604`, `recursive_call_tree` `0.9614`, `papaparse/csv` `0.9738`, `plain_function_call` `0.9973` |
+
+### 9.2 x86_64 Release Disassembly Audit (`1ad0109c` vs `b14b9f65`, `20261202T112149Z-t077-s34-v2-insns`)
+
+| Symbol | Base B (frame) | Cand B (frame) | Delta B | Notes |
+| --- | --- | --- | --- | --- |
+| `Vm::dispatch::<false>` | 20,128 (440) | 20,976 (456) | +848 | Combined `<false>+<true>` = `42,784 B <= 44,032 B` (`1,248 B` headroom); `0` `load_matched_shared_data`, `0` `from_utf8`, `21` `drop_value_cold` |
+| `Vm::dispatch::<true>` | 20,976 (472) | 21,808 (488) | +832 | Direct `call_with_discard` (`1`) + `call_resolved_with_discard` (`1`) |
+| `Vm::handle_call_or_return_miss` | 14,784 (520) | 14,096 (520) | -688 | Cold-only (`Return`/`CallGlobal`/`New`/miss); bypassed for `Call`/`CallResolved` |
+| `Vm::call_with_discard` / `call_resolved_with_discard` | 1,856 (184) / 3,232 (264) | 1,856 (184) / 3,232 (264) | +0 / +0 | Dispatched directly from `'frame` |
+| `inline_data::try_captured_cell_load` | 3,424 (184) | 5,232 (136) | +1,808 | Frame `-48 B` |
+| `inline_props::try_fast_set_named` / `_fused` | 1,456 (136) / 3,728 (200) | 2,064 (120) / 4,688 (184) | +608 / +960 | Frames `-16 B` each; direct slot writes |
+| `inline_props::try_fast_get_method_named` / `_this_` | 4,784 (104) / 3,136 (88) | 6,864 (152) / 2,528 (88) | +2,080 / -608 | Direct `LayoutId` mono/poly dispatch |
+| `CacheData::get_slow_into` (replaced `get_slow`) | 832 (n/a) | 5,408 (168) | NEW | In-place `&mut Value` (`0` `sret`), `SharedOwnPoly` + bounded `MegaTable` + non-object fast path |
+| `NamedTarget::load_matched_shared_data` | 272 (40) | deleted | DELETED | Replaced by `ObjectRef::load_shared_slot_by_id_into` |
+
+### 9.3 Quiet 3-Block iMac Preview (`20261202T112417Z-t077-s3-final-preview`, `b14b9f65` vs `1ad0109c`)
+
+`measurement_issues: []`, 0 background intruders, `workers-4`, 3 blocks (diagnostic preview; not a formal 30-block claim):
+
+| Lane (cases) | `cand/base` geomean | `cand/ng` geomean | Highlights |
+| --- | --- | --- | --- |
+| Development (10) | **0.9346** (`-6.54%`) | `2.0993` | `matter-js/simulate` `0.7480`, `moment/dates` `0.9023`, `graphlib/paths` `0.9347`, `meriyah/parse` `0.9387`, `diff/compare` `0.9427`; 9/10 `< 1.0`, `big.js/arith` `1.0065` |
+| External (45) | **0.9559** (`-4.41%`) | `1.3750` | `audio-oscillator` `0.6811`, `access-nbody` `0.6823`, `ai-astar` `0.7929`, `audio-dft` `0.8620`, `imaging-gaussian-blur` `0.8683`, `cdjs` `0.8998`, `hash-map` `0.9226` |
+| Broad (25) | **0.9414** (`-5.86%`) | `1.4577` | `property_read` `0.6264`, `property_write` `0.6548`, `object_allocation` `0.7608`, `math_abs` `0.8174`, `method_call` `0.9054`, `captured_write` `0.9152` |
+| Sentinel (6) | **0.9532** (`-4.68%`) | `2.3160` | All 6/6 `< 1.0`: `prototype_method_call` `0.9226`, `recursive_call_tree` `0.9375`, `heterogeneous_property_read` `0.9492`, `string_key_map_churn` `0.9515` |
+
+All four Stage 2 open regressions repaired vs `1ad0109c`: `json-parse-financial` **`0.9096`** (`cand/ng` `0.2565`), `controlflow-recursive` **`0.9491`** (`2.7057`), `recursive_call_tree` **`0.9375`** (`3.0206`), `string-unpack-code` **`0.9665`** (`0.6059`).
+
+### 9.4 Final Correctness Gates (`b14b9f65`)
+
+1. `./scripts/check.sh`: **PASS** (format, clippy default/`agents`/`perf-counters`, 21 agents tests, 12 perf-counters tests, workspace tests, 35 script tests, git-hook isolation, context & file-size checks, 5,176 Test262 subset).
+2. `./scripts/compare-qjs.sh` (default & `QJS_DISABLE_IC=1`): **PASS**.
+3. `RUSTFLAGS="-D warnings" cargo build --release --workspace`: **PASS** (`0` warnings).
+4. Complete configured Test262 `--all --engine both` (`QJS_AGENTS=1`, release): **42,672 / 42,672 pass**, `0` fail, `0` timeout, `0` not-run, `0` actionable gaps vs QuickJS-NG (`42,602` pass / `70` NG-only fail); recorded in `docs/conformance/burndown.jsonl` (`source: local-t077-s3-agents`).
+5. `tasks/diagnostics/T077-s3a-depth-probe.py` vs `1ad0109c` (debug & release): **28/28 PASS**, `0` lost depth (`debug` `forEach` `856` `+6`, `map` `833` `+5`, `reduce` `865` `+5`, `yield_star` `407` `+0`; `release` exact parity `3990`/`3911`/`3911`/`3389`; all 10 cap cases `4096`).
+6. `tools/binding_fuzz` 8,000-seed 6-mode run (`--count 2000` × 4 profiles vs `1ad0109c` & QuickJS-NG): **8,000/8,000 PASS** (`5,256 MATCH`, `2,744 PRE`, `0` REGR/INCONS/CHANGED/PANIC/CRASH/TIMEOUT).
+7. Dual debug stress (`QJS_VERIFY_BINDINGS=1 QJS_POISON_RELEASED_SCOPES=1 QJS_VERIFY_IC=1`, both with and without `QJS_FORCE_EVAL_EXPOSURE=1`): **2,317/2,317 PASS** on both runs.
