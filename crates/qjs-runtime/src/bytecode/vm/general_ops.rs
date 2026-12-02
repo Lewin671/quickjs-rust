@@ -155,6 +155,7 @@ impl Vm<'_, '_> {
             | RegOp::TypeofIdentWith
             | RegOp::DeleteIdentWith
             | RegOp::NewTemplateObject
+            | RegOp::NewRegExp
             | RegOp::EnterDisposableScope
             | RegOp::RegisterDisposable
             | RegOp::RegisterAsyncDisposable

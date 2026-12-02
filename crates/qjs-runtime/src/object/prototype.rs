@@ -1,8 +1,8 @@
 use crate::{
     PropertyKey, RuntimeError, Value, array_as_prototype_slot, array_has_own_js_property,
     array_prototype, bigint, boolean, call_function, date, error,
-    function_own_js_property_descriptor, function_prototype, number, object, property_value,
-    property_value_key, regexp, string, symbol, to_property_key_value, value_prototype_slot,
+    function_own_js_property_descriptor, number, object, property_value, property_value_key,
+    regexp, string, symbol, to_property_key_value, value_prototype_slot,
 };
 
 use super::descriptor::own_property_descriptor_key;
@@ -213,10 +213,7 @@ pub(crate) fn native_object_prototype_set_proto(
 }
 
 fn constructor_prototype_value(name: &str, env: &crate::context::Context<'_>) -> Value {
-    let Some(Value::Function(function)) = env.get(name) else {
-        return Value::Null;
-    };
-    function_prototype(&function)
+    env.primitive_prototype(name)
         .map(Value::Object)
         .unwrap_or(Value::Null)
 }

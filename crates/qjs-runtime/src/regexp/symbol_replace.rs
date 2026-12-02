@@ -201,10 +201,9 @@ fn original_native_regexp(
     let Prototype::Object(prototype) = object.prototype_slot()? else {
         return None;
     };
-    let Some(Value::Object(realm_prototype)) = env.get_realm(super::REGEXP_PROTOTYPE_BINDING)
-    else {
-        return None;
-    };
+    let realm_prototype = env
+        .realm()
+        .constructor_prototype(crate::context::ConstructorIntrinsic::RegExp)?;
     if !prototype.ptr_eq(&realm_prototype) {
         return None;
     }

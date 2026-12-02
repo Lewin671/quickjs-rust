@@ -161,6 +161,13 @@ pub(super) enum Op {
         cooked: Vec<Option<JsString>>,
         raw: Vec<JsString>,
     },
+    /// Allocates a RegExp literal directly through the realm's `%RegExp%`
+    /// intrinsic (`RegExpCreate`), never resolving the mutable global `RegExp`
+    /// binding.
+    NewRegExp {
+        pattern: JsString,
+        flags: JsString,
+    },
     NewObjectLiteral,
     /// Allocates a plain object whose data-property keys are fully known at
     /// compile time. Values are evaluated left-to-right and consumed from the

@@ -247,10 +247,14 @@ fn string_split_regexp_clone(
     separator: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let constructor = env.get("RegExp").ok_or_else(|| RuntimeError {
-        thrown: None,
-        message: "RegExp constructor is not available".to_owned(),
-    })?;
+    let constructor = env
+        .realm()
+        .intrinsic_constructor(crate::context::IntrinsicConstructor::RegExp)
+        .map(Value::Function)
+        .ok_or_else(|| RuntimeError {
+            thrown: None,
+            message: "RegExp constructor is not available".to_owned(),
+        })?;
     call_function(
         constructor,
         Value::Undefined,

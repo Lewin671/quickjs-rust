@@ -169,3 +169,83 @@ pub(super) struct ErrorIntrinsic {
     pub(super) constructor: Function,
     pub(super) prototype: ObjectRef,
 }
+
+/// Stable intrinsic prototypes for non-constructor realm prototypes (generators,
+/// async generators, iterators, and iterator helpers) that previously lived as
+/// internal bindings in `RealmState.bindings`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum RealmPrototypeIntrinsic {
+    Generator,
+    AsyncGenerator,
+    AsyncIterator,
+    IteratorHelper,
+    WrapForValidIterator,
+    ArrayIterator,
+    StringIterator,
+    MapIterator,
+    SetIterator,
+    RegExpStringIterator,
+}
+
+impl RealmPrototypeIntrinsic {
+    pub(crate) const COUNT: usize = 10;
+
+    pub(crate) fn index(self) -> usize {
+        self as usize
+    }
+}
+
+/// Stable intrinsic constructor functions referenced directly by ECMA-262
+/// abstract operations (`RegExpCreate`, `PromiseResolve(%Promise%, ...)`,
+/// `SpeciesConstructor`, `CreateArrayFromList`, `get Iterator.prototype.constructor`).
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum IntrinsicConstructor {
+    Array,
+    RegExp,
+    Promise,
+    ArrayBuffer,
+    SharedArrayBuffer,
+    Iterator,
+    Uint8Array,
+    Int8Array,
+    Uint8ClampedArray,
+    Uint16Array,
+    Int16Array,
+    Uint32Array,
+    Int32Array,
+    Float32Array,
+    Float64Array,
+    BigInt64Array,
+    BigUint64Array,
+}
+
+impl IntrinsicConstructor {
+    pub(crate) const COUNT: usize = 17;
+
+    pub(crate) fn index(self) -> usize {
+        self as usize
+    }
+
+    pub(crate) fn from_native(native: NativeFunction) -> Option<Self> {
+        Some(match native {
+            NativeFunction::Array => Self::Array,
+            NativeFunction::RegExp => Self::RegExp,
+            NativeFunction::Promise => Self::Promise,
+            NativeFunction::ArrayBuffer => Self::ArrayBuffer,
+            NativeFunction::SharedArrayBuffer => Self::SharedArrayBuffer,
+            NativeFunction::Iterator => Self::Iterator,
+            NativeFunction::Uint8Array => Self::Uint8Array,
+            NativeFunction::Int8Array => Self::Int8Array,
+            NativeFunction::Uint8ClampedArray => Self::Uint8ClampedArray,
+            NativeFunction::Uint16Array => Self::Uint16Array,
+            NativeFunction::Int16Array => Self::Int16Array,
+            NativeFunction::Uint32Array => Self::Uint32Array,
+            NativeFunction::Int32Array => Self::Int32Array,
+            NativeFunction::Float32Array => Self::Float32Array,
+            NativeFunction::Float64Array => Self::Float64Array,
+            NativeFunction::BigInt64Array => Self::BigInt64Array,
+            NativeFunction::BigUint64Array => Self::BigUint64Array,
+            _ => return None,
+        })
+    }
+}

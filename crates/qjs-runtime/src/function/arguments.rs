@@ -254,8 +254,8 @@ fn restricted_callee_value(function: &Function, env: &crate::context::Context<'_
     function
         .realm()
         .and_then(|realm| realm.throw_type_error())
+        .or_else(|| env.realm().throw_type_error())
         .map(Value::Function)
-        .or_else(|| env.get_realm(super::THROW_TYPE_ERROR_INTRINSIC))
         .unwrap_or_else(|| {
             Value::Function(Function::new_native(
                 Some("ThrowTypeError"),
@@ -273,13 +273,9 @@ fn arguments_iterator_property(function: &Function, env: &crate::context::Contex
     // native if the realm intrinsic is somehow absent.
     let values = function
         .realm()
-        .and_then(|realm| {
-            realm
-                .array_proto_values()
-                .map(Value::Function)
-                .or_else(|| realm.get_value(super::ARRAY_PROTO_VALUES_INTRINSIC))
-        })
-        .or_else(|| env.get_realm(super::ARRAY_PROTO_VALUES_INTRINSIC))
+        .and_then(|realm| realm.array_proto_values())
+        .or_else(|| env.realm().array_proto_values())
+        .map(Value::Function)
         .unwrap_or_else(|| {
             Value::Function(Function::new_native(
                 Some("[Symbol.iterator]"),

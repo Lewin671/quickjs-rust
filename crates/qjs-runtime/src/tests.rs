@@ -38,6 +38,7 @@ mod global_references;
 mod global_store_semantics;
 mod host_api;
 mod internal_slots;
+mod intrinsic_resolution;
 mod iterator_helpers;
 mod json;
 mod maps;

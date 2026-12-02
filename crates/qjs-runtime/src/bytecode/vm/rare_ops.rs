@@ -110,6 +110,12 @@ impl Vm<'_, '_> {
                 let site = &reg_code.templates[inst.imm as usize];
                 self.new_template_object(inst.a, site.site, &site.cooked, &site.raw);
             }
+            RegOp::NewRegExp => {
+                let (pattern, flags) = &reg_code.regexps[inst.imm as usize];
+                let env = self.context();
+                let value = crate::regexp::regexp_literal_value(pattern, flags, &env)?;
+                self.write_reg(inst.a, value);
+            }
             RegOp::EnterDisposableScope
             | RegOp::RegisterDisposable
             | RegOp::RegisterAsyncDisposable

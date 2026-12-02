@@ -122,7 +122,11 @@ fn build_aggregate_error(
 ) -> Value {
     let errors_value = Value::Array(errors.clone());
     let message = Value::String("All promises were rejected".to_owned().into());
-    let constructor = constructor.or_else(|| env.get("AggregateError"));
+    let constructor = constructor.or_else(|| {
+        env.realm()
+            .error_constructor(crate::context::ErrorKind::AggregateError)
+            .map(Value::Function)
+    });
     if let Some(constructor) = constructor {
         if let Ok(value) = crate::construct_function(
             constructor.clone(),

@@ -18,10 +18,9 @@ pub(crate) use function::{
 };
 pub(crate) use key::{PropertyKey, to_property_key_value, try_to_property_key_without_coercion};
 pub(crate) use prototype::{
-    array_as_prototype_slot, array_prototype, constructor_named_prototype, constructor_prototype,
-    constructor_prototype_slot, function_constructor_as_prototype_slot,
-    function_intrinsic_prototype_slot, function_prototype, function_prototype_chain_js_descriptor,
-    get_function_realm, get_prototype_from_constructor,
+    array_as_prototype_slot, array_prototype, constructor_named_prototype,
+    function_constructor_as_prototype_slot, function_intrinsic_prototype_slot, function_prototype,
+    function_prototype_chain_js_descriptor, get_function_realm, get_prototype_from_constructor,
     inherited_primitive_prototype_js_descriptor, inherited_primitive_prototype_symbol_descriptor,
     native_construct_prototype_slot, object_prototype, prototype_value_to_slot, string_prototype,
     value_prototype_slot,

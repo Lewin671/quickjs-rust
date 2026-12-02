@@ -125,9 +125,10 @@ fn iterator_inherits_iterator_prototype(
     }
 }
 
-/// `%WrapForValidIteratorPrototype%`, installed eagerly under
-/// [`super::WRAP_PROTOTYPE_BINDING`]. It inherits `%Iterator.prototype%` and
-/// forwards `next`/`return` to the wrapped iterator record.
+/// `%WrapForValidIteratorPrototype%`, recorded on the realm under
+/// `RealmPrototypeIntrinsic::WrapForValidIterator`. It inherits
+/// `%Iterator.prototype%` and forwards `next`/`return` to the wrapped iterator
+/// record.
 pub(super) fn build_wrap_prototype(
     env: &crate::context::Context<'_>,
     iterator_prototype: &ObjectRef,
@@ -162,10 +163,8 @@ pub(super) fn build_wrap_prototype(
 }
 
 fn wrap_prototype(env: &crate::context::Context<'_>) -> Option<ObjectRef> {
-    match env.get(super::WRAP_PROTOTYPE_BINDING) {
-        Some(Value::Object(prototype)) => Some(prototype.clone()),
-        _ => None,
-    }
+    env.realm()
+        .realm_prototype(crate::context::RealmPrototypeIntrinsic::WrapForValidIterator)
 }
 
 /// `%WrapForValidIteratorPrototype%.next`: forwards to the wrapped iterator's

@@ -757,10 +757,13 @@ fn array_from_async_state(function: &Function) -> Result<ArrayFromAsyncStateRef,
 }
 
 fn promise_constructor(env: &crate::context::Context<'_>) -> Result<Value, RuntimeError> {
-    env.get("Promise").ok_or_else(|| RuntimeError {
-        thrown: None,
-        message: "TypeError: Promise constructor is unavailable".to_owned(),
-    })
+    env.realm()
+        .intrinsic_constructor(crate::context::IntrinsicConstructor::Promise)
+        .map(Value::Function)
+        .ok_or_else(|| RuntimeError {
+            thrown: None,
+            message: "TypeError: Promise constructor is unavailable".to_owned(),
+        })
 }
 
 fn array_from_constructor(value: Value) -> Option<Value> {

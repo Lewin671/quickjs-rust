@@ -48,8 +48,11 @@ pub(crate) struct RealmState {
     other_primitive_prototypes: [OnceCell<ObjectRef>; 3],
     errors: [OnceCell<super::intrinsics::ErrorIntrinsic>; 9],
     constructors: [OnceCell<ObjectRef>; super::ConstructorIntrinsic::COUNT],
+    realm_prototypes: [OnceCell<ObjectRef>; super::RealmPrototypeIntrinsic::COUNT],
+    intrinsic_constructors: [OnceCell<Function>; super::IntrinsicConstructor::COUNT],
     throw_type_error: OnceCell<Function>,
     array_proto_values: OnceCell<Function>,
+    symbol_registry: OnceCell<ObjectRef>,
     /// The realm's well-known symbols, in `symbol::WELL_KNOWN_SYMBOL_NAMES`
     /// order.
     well_known_symbols: OnceCell<Vec<ObjectRef>>,
@@ -144,8 +147,11 @@ impl RealmState {
             other_primitive_prototypes: std::array::from_fn(|_| OnceCell::new()),
             errors: std::array::from_fn(|_| OnceCell::new()),
             constructors: std::array::from_fn(|_| OnceCell::new()),
+            realm_prototypes: std::array::from_fn(|_| OnceCell::new()),
+            intrinsic_constructors: std::array::from_fn(|_| OnceCell::new()),
             throw_type_error: OnceCell::new(),
             array_proto_values: OnceCell::new(),
+            symbol_registry: OnceCell::new(),
             well_known_symbols: OnceCell::new(),
             string_object_keys: crate::string::StringObjectKeys::default(),
             global_this,
@@ -171,6 +177,55 @@ impl RealmState {
         kind: super::ConstructorIntrinsic,
     ) -> Option<ObjectRef> {
         self.constructors[kind.index()].get().cloned()
+    }
+
+    pub(crate) fn initialize_realm_prototype(
+        &self,
+        kind: super::RealmPrototypeIntrinsic,
+        prototype: ObjectRef,
+    ) {
+        assert!(
+            self.realm_prototypes[kind.index()].set(prototype).is_ok(),
+            "realm prototype intrinsic {kind:?} initialized twice"
+        );
+    }
+
+    pub(crate) fn realm_prototype(
+        &self,
+        kind: super::RealmPrototypeIntrinsic,
+    ) -> Option<ObjectRef> {
+        self.realm_prototypes[kind.index()].get().cloned()
+    }
+
+    pub(crate) fn initialize_intrinsic_constructor(
+        &self,
+        kind: super::IntrinsicConstructor,
+        constructor: Function,
+    ) {
+        assert!(
+            self.intrinsic_constructors[kind.index()]
+                .set(constructor)
+                .is_ok(),
+            "intrinsic constructor {kind:?} initialized twice"
+        );
+    }
+
+    pub(crate) fn intrinsic_constructor(
+        &self,
+        kind: super::IntrinsicConstructor,
+    ) -> Option<Function> {
+        self.intrinsic_constructors[kind.index()].get().cloned()
+    }
+
+    pub(crate) fn symbol_registry(&self) -> Option<ObjectRef> {
+        self.symbol_registry.get().cloned()
+    }
+
+    pub(crate) fn get_or_init_symbol_registry(
+        &self,
+        init: impl FnOnce() -> ObjectRef,
+    ) -> ObjectRef {
+        self.symbol_registry.get_or_init(init).clone()
     }
 
     pub(crate) fn initialize_throw_type_error(&self, function: Function) {

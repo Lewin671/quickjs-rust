@@ -13,19 +13,10 @@ use crate::{
     symbol,
 };
 
-/// Intrinsic binding for `%GeneratorPrototype%`, propagated into call frames so
-/// a `function*` can reach it when building its generator objects.
-pub(crate) const GENERATOR_PROTOTYPE_BINDING: &str = "\0GeneratorPrototype";
-
-/// Intrinsic binding for `%GeneratorFunction.prototype%`, the object that sits
-/// between a generator function and `%Function.prototype%` in the prototype
-/// chain.
-pub(crate) const GENERATOR_FUNCTION_PROTOTYPE_BINDING: &str = "\0GeneratorFunctionPrototype";
-
 /// Installs `%GeneratorPrototype%` (with `next`/`return`/`throw`,
 /// `Symbol.iterator`, and the `Generator` toStringTag) and the
-/// `%GeneratorFunction.prototype%` object, recording both under intrinsic
-/// bindings so generator function calls can wire generator objects.
+/// `%GeneratorFunction.prototype%` object, recording both on the realm so
+/// generator function calls can wire generator objects.
 pub(crate) fn install_generator(
     env: &mut crate::context::Context<'_>,
     _global_this: &Value,
@@ -137,32 +128,24 @@ pub(crate) fn install_generator(
 
     env.realm().initialize_constructor_prototype(
         crate::context::ConstructorIntrinsic::GeneratorFunction,
-        generator_function_prototype.clone(),
+        generator_function_prototype,
     );
-    env.insert_realm(
-        GENERATOR_PROTOTYPE_BINDING.to_owned(),
-        Value::Object(generator_prototype),
-    );
-    env.insert_realm(
-        GENERATOR_FUNCTION_PROTOTYPE_BINDING.to_owned(),
-        Value::Object(generator_function_prototype),
+    env.realm().initialize_realm_prototype(
+        crate::context::RealmPrototypeIntrinsic::Generator,
+        generator_prototype,
     );
 }
 
-/// Returns `%GeneratorFunction.prototype%` from the current environment.
+/// Returns `%GeneratorFunction.prototype%` from the current realm.
 pub(crate) fn generator_function_prototype(env: &crate::context::Context<'_>) -> Option<ObjectRef> {
-    match env.get(GENERATOR_FUNCTION_PROTOTYPE_BINDING) {
-        Some(Value::Object(object)) => Some(object.clone()),
-        _ => None,
-    }
+    env.realm()
+        .constructor_prototype(crate::context::ConstructorIntrinsic::GeneratorFunction)
 }
 
-/// Returns `%GeneratorPrototype%` from the current environment.
+/// Returns `%GeneratorPrototype%` from the current realm.
 fn generator_prototype(env: &crate::context::Context<'_>) -> Option<ObjectRef> {
-    match env.get(GENERATOR_PROTOTYPE_BINDING) {
-        Some(Value::Object(object)) => Some(object.clone()),
-        _ => None,
-    }
+    env.realm()
+        .realm_prototype(crate::context::RealmPrototypeIntrinsic::Generator)
 }
 
 /// Returns `%GeneratorPrototype%` from the current environment (public alias for
@@ -226,13 +209,10 @@ fn generator_object_prototype_slot(
     if let Some(slot) = crate::property::prototype_value_to_slot(proto_value, env) {
         return Ok(Some(slot));
     }
-    let fallback = match function
+    let fallback = function
         .creation_realm()
-        .get_value(GENERATOR_PROTOTYPE_BINDING)
-    {
-        Some(Value::Object(object)) => Some(object),
-        _ => generator_prototype(env),
-    };
+        .realm_prototype(crate::context::RealmPrototypeIntrinsic::Generator)
+        .or_else(|| generator_prototype(env));
     Ok(fallback.map(crate::Prototype::Object))
 }
 

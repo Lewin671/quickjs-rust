@@ -502,10 +502,14 @@ fn regexp_value(
     if regexp::regexp_is_regexp(&pattern) {
         return Ok(pattern);
     }
-    let constructor = env.get("RegExp").ok_or_else(|| RuntimeError {
-        thrown: None,
-        message: "RegExp constructor is not available".to_owned(),
-    })?;
+    let constructor = env
+        .realm()
+        .intrinsic_constructor(crate::context::IntrinsicConstructor::RegExp)
+        .map(Value::Function)
+        .ok_or_else(|| RuntimeError {
+            thrown: None,
+            message: "RegExp constructor is not available".to_owned(),
+        })?;
     call_function(constructor, Value::Undefined, vec![pattern], env, false)
 }
 
@@ -514,10 +518,14 @@ fn regexp_value_with_flags(
     flags: &str,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let constructor = env.get("RegExp").ok_or_else(|| RuntimeError {
-        thrown: None,
-        message: "RegExp constructor is not available".to_owned(),
-    })?;
+    let constructor = env
+        .realm()
+        .intrinsic_constructor(crate::context::IntrinsicConstructor::RegExp)
+        .map(Value::Function)
+        .ok_or_else(|| RuntimeError {
+            thrown: None,
+            message: "RegExp constructor is not available".to_owned(),
+        })?;
     construct_function(
         constructor.clone(),
         constructor,

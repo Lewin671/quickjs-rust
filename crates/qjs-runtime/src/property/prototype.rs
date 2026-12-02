@@ -1,13 +1,6 @@
 use crate::{ArrayRef, Function, ObjectRef, Property, Value, symbol};
 use crate::{NativeFunction, RuntimeError};
 
-pub(crate) fn constructor_prototype(
-    callee: &Value,
-    env: &crate::context::Context<'_>,
-) -> Option<crate::Prototype> {
-    constructor_prototype_slot(callee, env)
-}
-
 /// ECMA-262 `GetFunctionRealm ( obj )`.
 pub(crate) fn get_function_realm(
     value: &Value,
@@ -85,35 +78,6 @@ fn function_own_prototype_slot(function: &Function) -> Option<crate::Prototype> 
     }
 }
 
-/// The [[Prototype]] a `new`-created instance receives from a constructor's
-/// `prototype` property, preserving a function-valued prototype.
-pub(crate) fn constructor_prototype_slot(
-    callee: &Value,
-    env: &crate::context::Context<'_>,
-) -> Option<crate::Prototype> {
-    let Value::Function(function) = callee else {
-        return None;
-    };
-    if let Some(bound) = &function.bound {
-        return constructor_prototype_slot(&bound.target, env);
-    }
-    match function.own_property("prototype") {
-        Some(Property {
-            value: Value::Object(prototype),
-            ..
-        }) if !symbol::is_symbol_primitive(&prototype) => Some(crate::Prototype::Object(prototype)),
-        Some(Property {
-            value: Value::Function(prototype),
-            ..
-        }) => Some(crate::Prototype::Function(prototype)),
-        Some(Property {
-            value: Value::Array(array),
-            ..
-        }) => Some(array_as_prototype_slot(&array, env)),
-        _ => None,
-    }
-}
-
 pub(crate) fn prototype_value_to_slot(
     value: Value,
     env: &crate::context::Context<'_>,
@@ -132,23 +96,11 @@ pub(crate) fn prototype_value_to_slot(
 }
 
 pub(crate) fn object_prototype(env: &crate::context::Context<'_>) -> Option<ObjectRef> {
-    if let Some(prototype) = env.realm().object_prototype() {
-        return Some(prototype);
-    }
-    let Some(Value::Function(object_function)) = env.get("Object") else {
-        return None;
-    };
-    function_prototype(&object_function)
+    env.realm().object_prototype()
 }
 
 pub(crate) fn array_prototype(env: &crate::context::Context<'_>) -> Option<ObjectRef> {
-    if let Some(prototype) = env.realm().array_prototype() {
-        return Some(prototype);
-    }
-    let Some(Value::Function(array_function)) = env.get("Array") else {
-        return None;
-    };
-    function_prototype(&array_function)
+    env.realm().array_prototype()
 }
 
 pub(crate) fn string_prototype(env: &crate::context::Context<'_>) -> Option<ObjectRef> {

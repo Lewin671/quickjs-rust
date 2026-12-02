@@ -4,7 +4,6 @@ use crate::{
     Function, NativeFunction, ObjectRef, Property, RuntimeError, Value, to_js_string_with_env,
 };
 
-pub(crate) const SYMBOL_REGISTRY_BINDING: &str = "\0SymbolRegistry";
 const WELL_KNOWN_SYMBOL_NAMES: &[&str] = &[
     "asyncDispose",
     "asyncIterator",
@@ -230,12 +229,11 @@ pub(crate) fn is_symbol_primitive(object: &ObjectRef) -> bool {
 }
 
 pub(crate) fn is_registered_symbol(object: &ObjectRef, env: &crate::context::Context<'_>) -> bool {
-    let registry = env.realm().atoms().shared_symbol_registry().or_else(|| {
-        match env.get(SYMBOL_REGISTRY_BINDING) {
-            Some(Value::Object(registry)) => Some(registry),
-            _ => None,
-        }
-    });
+    let registry = env
+        .realm()
+        .atoms()
+        .shared_symbol_registry()
+        .or_else(|| env.realm().symbol_registry());
     let Some(registry) = registry else {
         return false;
     };
@@ -345,24 +343,10 @@ pub(crate) fn unscopables_symbol(env: &crate::context::Context<'_>) -> Option<Ob
 /// `Symbol`: it is read from the realm's table rather than through the
 /// current `Symbol` binding, which user code may rebind.
 fn well_known_symbol(env: &crate::context::Context<'_>, name: &str) -> Option<ObjectRef> {
-    if let Some(index) = WELL_KNOWN_SYMBOL_NAMES
+    let index = WELL_KNOWN_SYMBOL_NAMES
         .iter()
-        .position(|candidate| *candidate == name)
-        && let Some(symbol) = env.realm().well_known_symbol(index)
-    {
-        return Some(symbol);
-    }
-    well_known_symbol_from_binding(env, name)
-}
-
-fn well_known_symbol_from_binding(
-    env: &crate::context::Context<'_>,
-    name: &str,
-) -> Option<ObjectRef> {
-    let Some(Value::Function(symbol_function)) = env.get("Symbol") else {
-        return None;
-    };
-    well_known_symbol_from_function(&symbol_function, name)
+        .position(|candidate| *candidate == name)?;
+    env.realm().well_known_symbol(index)
 }
 
 fn well_known_symbol_from_function(symbol_function: &Function, name: &str) -> Option<ObjectRef> {
@@ -562,21 +546,14 @@ fn symbol_prototype(env: &crate::context::Context<'_>) -> Option<ObjectRef> {
 }
 
 fn symbol_registry(env: &mut crate::context::Context<'_>) -> ObjectRef {
-    if let Some(Value::Object(registry)) = env.get(SYMBOL_REGISTRY_BINDING) {
-        return registry;
-    }
-    let registry = env
-        .realm()
-        .atoms()
-        .shared_symbol_registry()
-        .unwrap_or_else(|| {
-            let fresh = ObjectRef::new(HashMap::new(), env.realm().atoms());
-            env.realm().atoms().set_shared_symbol_registry(&fresh);
-            fresh
-        });
-    env.insert_realm(
-        SYMBOL_REGISTRY_BINDING.to_owned(),
-        Value::Object(registry.clone()),
-    );
-    registry
+    env.realm().get_or_init_symbol_registry(|| {
+        env.realm()
+            .atoms()
+            .shared_symbol_registry()
+            .unwrap_or_else(|| {
+                let fresh = ObjectRef::new(HashMap::new(), env.realm().atoms());
+                env.realm().atoms().set_shared_symbol_registry(&fresh);
+                fresh
+            })
+    })
 }

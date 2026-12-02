@@ -489,12 +489,6 @@ fn new_composition_result_set(env: &crate::context::Context<'_>) -> SetRef {
 fn set_prototype(env: &crate::context::Context<'_>) -> Option<ObjectRef> {
     env.realm()
         .constructor_prototype(crate::context::ConstructorIntrinsic::Set)
-        .or_else(|| {
-            let Some(Value::Function(set_function)) = env.get("Set") else {
-                return None;
-            };
-            crate::function_prototype(&set_function)
-        })
 }
 
 fn for_each_live_set_value<F>(set: &SetRef, mut visit: F) -> Result<bool, RuntimeError>

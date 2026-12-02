@@ -284,14 +284,10 @@ pub(crate) fn install_array(
     symbol::define_well_known_iterator_alias(env, &array_prototype, "values");
     // Share %Array.prototype.values% so an arguments object's
     // `[Symbol.iterator]` is the same function object (spec %ArrayProto_values%).
-    if let Some(values) = array_prototype.own_property("values") {
-        if let Value::Function(values_fn) = &values.value {
-            env.realm().initialize_array_proto_values(values_fn.clone());
-        }
-        env.insert_realm(
-            crate::function::ARRAY_PROTO_VALUES_INTRINSIC.to_owned(),
-            values.value.clone(),
-        );
+    if let Some(values) = array_prototype.own_property("values")
+        && let Value::Function(values_fn) = &values.value
+    {
+        env.realm().initialize_array_proto_values(values_fn.clone());
     }
     define_array_prototype_function(
         env.realm(),
@@ -316,6 +312,10 @@ pub(crate) fn install_array(
     define_array_function(&array_function, "isArray", 1, NativeFunction::ArrayIsArray);
     define_array_function(&array_function, "of", 0, NativeFunction::ArrayOf);
 
+    env.realm().initialize_intrinsic_constructor(
+        crate::context::IntrinsicConstructor::Array,
+        array_function.clone(),
+    );
     let array_value = Value::Function(array_function);
     env.insert_realm("Array".to_owned(), array_value.clone());
     if let Value::Object(global_object) = global_this {

@@ -26,6 +26,7 @@ pub(super) struct SideTables {
     pub(super) arrays: Vec<Box<[ArrayElementKind]>>,
     pub(super) const_arrays: Vec<Rc<[crate::Value]>>,
     pub(super) templates: Vec<TemplateSite>,
+    pub(super) regexps: Vec<(crate::JsString, crate::JsString)>,
     pub(super) object_shapes: Vec<Rc<crate::value::ObjectLiteralShape>>,
     pub(super) enum_caches: Vec<EnumerateKeysCache>,
     pub(super) object_rests: Vec<Box<[ObjectRestExclusion]>>,
@@ -263,6 +264,11 @@ pub(super) fn lower_single_op(
                 raw: raw.into_boxed_slice(),
             });
             RegInst::op_a_imm(RegOp::NewTemplateObject, t(d), idx)
+        }
+        Op::NewRegExp { pattern, flags } => {
+            let idx = u32::try_from(tables.regexps.len()).expect("regexp table overflow");
+            tables.regexps.push((pattern, flags));
+            RegInst::op_a_imm(RegOp::NewRegExp, t(d), idx)
         }
         Op::NewObjectLiteral => RegInst::op_a(RegOp::NewObjectLiteral, t(d)),
         Op::NewObjectDataLiteral { shape } => {
@@ -819,6 +825,7 @@ pub(super) fn compute_written_ranges(
             | RegOp::NewArray
             | RegOp::NewConstArray
             | RegOp::NewTemplateObject
+            | RegOp::NewRegExp
             | RegOp::NewObjectLiteral
             | RegOp::NewObjectDataLiteral
             | RegOp::EnumerateKeys

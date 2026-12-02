@@ -28,17 +28,6 @@ use crate::{
     is_truthy, object_prototype, promise, property_value, symbol,
 };
 
-/// Intrinsic binding for `%AsyncGeneratorFunction.prototype%`, the object that
-/// sits between an async generator function and `%Function.prototype%`.
-pub(crate) const ASYNC_GENERATOR_FUNCTION_PROTOTYPE_BINDING: &str =
-    "\0AsyncGeneratorFunctionPrototype";
-/// Intrinsic binding for `%AsyncIteratorPrototype%`, the parent shared by async
-/// iterator instance prototypes.
-pub(crate) const ASYNC_ITERATOR_PROTOTYPE_BINDING: &str = "\0AsyncIteratorPrototype";
-/// Intrinsic binding for `%AsyncGeneratorPrototype%`, the object async generator
-/// instances inherit from.
-pub(crate) const ASYNC_GENERATOR_PROTOTYPE_BINDING: &str = "\0AsyncGeneratorPrototype";
-
 /// How a pending async-generator request was requested.
 #[derive(Clone)]
 enum RequestKind {
@@ -196,38 +185,30 @@ pub(crate) fn install_async_generator(
 
     env.realm().initialize_constructor_prototype(
         crate::context::ConstructorIntrinsic::AsyncGeneratorFunction,
-        async_generator_function_prototype.clone(),
+        async_generator_function_prototype,
     );
-    env.insert_realm(
-        ASYNC_ITERATOR_PROTOTYPE_BINDING.to_owned(),
-        Value::Object(async_iterator_prototype),
+    env.realm().initialize_realm_prototype(
+        crate::context::RealmPrototypeIntrinsic::AsyncIterator,
+        async_iterator_prototype,
     );
-    env.insert_realm(
-        ASYNC_GENERATOR_PROTOTYPE_BINDING.to_owned(),
-        Value::Object(async_generator_prototype),
-    );
-    env.insert_realm(
-        ASYNC_GENERATOR_FUNCTION_PROTOTYPE_BINDING.to_owned(),
-        Value::Object(async_generator_function_prototype),
+    env.realm().initialize_realm_prototype(
+        crate::context::RealmPrototypeIntrinsic::AsyncGenerator,
+        async_generator_prototype,
     );
 }
 
-/// Returns `%AsyncGeneratorFunction.prototype%` from the current environment.
+/// Returns `%AsyncGeneratorFunction.prototype%` from the current realm.
 pub(crate) fn async_generator_function_prototype(
     env: &crate::context::Context<'_>,
 ) -> Option<ObjectRef> {
-    match env.get(ASYNC_GENERATOR_FUNCTION_PROTOTYPE_BINDING) {
-        Some(Value::Object(object)) => Some(object.clone()),
-        _ => None,
-    }
+    env.realm()
+        .constructor_prototype(crate::context::ConstructorIntrinsic::AsyncGeneratorFunction)
 }
 
-/// Returns `%AsyncGeneratorPrototype%` from the current environment.
+/// Returns `%AsyncGeneratorPrototype%` from the current realm.
 pub(crate) fn async_generator_prototype(env: &crate::context::Context<'_>) -> Option<ObjectRef> {
-    match env.get(ASYNC_GENERATOR_PROTOTYPE_BINDING) {
-        Some(Value::Object(object)) => Some(object.clone()),
-        _ => None,
-    }
+    env.realm()
+        .realm_prototype(crate::context::RealmPrototypeIntrinsic::AsyncGenerator)
 }
 
 /// Builds the async generator object returned by calling an `async function*`:
@@ -260,13 +241,10 @@ fn async_generator_object_prototype_slot(
     if let Some(slot) = crate::property::prototype_value_to_slot(proto_value, env) {
         return Ok(Some(slot));
     }
-    let fallback = match function
+    let fallback = function
         .creation_realm()
-        .get_value(ASYNC_GENERATOR_PROTOTYPE_BINDING)
-    {
-        Some(Value::Object(object)) => Some(object),
-        _ => async_generator_prototype(env),
-    };
+        .realm_prototype(crate::context::RealmPrototypeIntrinsic::AsyncGenerator)
+        .or_else(|| async_generator_prototype(env));
     Ok(fallback.map(crate::Prototype::Object))
 }
 
@@ -1206,7 +1184,11 @@ fn async_from_sync_method(
     // AsyncFromSyncIteratorContinuation performs PromiseResolve before await.
     // If that throws, the wrapper promise is rejected immediately rather than
     // after an additional await-rejection job.
-    let promise_constructor = env.get("Promise").unwrap_or(Value::Undefined);
+    let promise_constructor = env
+        .realm()
+        .intrinsic_constructor(crate::context::IntrinsicConstructor::Promise)
+        .map(Value::Function)
+        .unwrap_or(Value::Undefined);
     let value_wrapper = match promise::promise_resolve(&promise_constructor, value, env) {
         Ok(Value::Object(promise)) => promise,
         Ok(_) => return Value::Object(capability),

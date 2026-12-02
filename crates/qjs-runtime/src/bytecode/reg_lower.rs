@@ -61,6 +61,7 @@ fn stack_effect(op: &Op) -> OpStackEffect {
         | Op::TypeofIdentWith { .. }
         | Op::DeleteIdentWith { .. }
         | Op::NewTemplateObject { .. }
+        | Op::NewRegExp { .. }
         | Op::NewConstArray(_)
         | Op::NewObjectLiteral
         | Op::NewFunction { .. }
@@ -1706,6 +1707,7 @@ pub(super) fn verify_and_lower(
                             | Op::FunctionPrologueEnd
                             | Op::BindingBoundary { .. }
                             | Op::NewTemplateObject { .. }
+                            | Op::NewRegExp { .. }
                     )
                 {
                     RegInst::new(RegOp::Unreachable)
@@ -1795,6 +1797,7 @@ pub(super) fn verify_and_lower(
         arrays: tables.arrays.into_boxed_slice(),
         const_arrays: tables.const_arrays.into_boxed_slice(),
         templates: tables.templates.into_boxed_slice(),
+        regexps: tables.regexps.into_boxed_slice(),
         object_shapes: tables.object_shapes.into_boxed_slice(),
         enum_caches: tables.enum_caches.into_boxed_slice(),
         object_rests: tables.object_rests.into_boxed_slice(),

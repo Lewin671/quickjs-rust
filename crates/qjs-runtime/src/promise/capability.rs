@@ -15,7 +15,7 @@ use crate::{
     ensure_constructor,
 };
 
-use super::{PROMISE_PROTOTYPE, new_pending_promise, resolving_function_pair};
+use super::{new_pending_promise, resolving_function_pair};
 
 /// Internal slot on a GetCapabilitiesExecutor holding the shared capability
 /// record it writes `resolve`/`reject` into.
@@ -141,7 +141,10 @@ fn is_native_promise_constructor(c: &Value, env: &crate::context::Context<'_>) -
     }
     // A native Promise constructor whose `prototype` is the realm prototype is
     // unmodified enough that the fast path is observationally identical.
-    let Some(Value::Object(realm_prototype)) = env.get(PROMISE_PROTOTYPE) else {
+    let Some(realm_prototype) = env
+        .realm()
+        .constructor_prototype(crate::context::ConstructorIntrinsic::Promise)
+    else {
         return true;
     };
     match function

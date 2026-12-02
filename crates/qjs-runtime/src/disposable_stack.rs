@@ -321,8 +321,9 @@ pub(crate) fn native_async_disposable_stack_prototype_move(
     let moved_resources = take_pending_resources(&object, true).unwrap_or_default();
 
     let prototype = env
-        .get("AsyncDisposableStack")
-        .and_then(|constructor| crate::constructor_prototype_slot(&constructor, env));
+        .realm()
+        .constructor_prototype(crate::context::ConstructorIntrinsic::AsyncDisposableStack)
+        .map(crate::Prototype::Object);
     let new_stack = ObjectRef::with_prototype_slot(HashMap::new(), prototype, env.realm().atoms());
     new_stack.set_to_string_tag("AsyncDisposableStack");
     new_stack.init_disposable_stack(true, moved_resources);
@@ -483,8 +484,9 @@ pub(crate) fn native_disposable_stack_prototype_move(
     let moved_resources = take_pending_resources(&object, false).unwrap_or_default();
 
     let prototype = env
-        .get("DisposableStack")
-        .and_then(|constructor| crate::constructor_prototype_slot(&constructor, env));
+        .realm()
+        .constructor_prototype(crate::context::ConstructorIntrinsic::DisposableStack)
+        .map(crate::Prototype::Object);
     let new_stack = ObjectRef::with_prototype_slot(HashMap::new(), prototype, env.realm().atoms());
     new_stack.set_to_string_tag("DisposableStack");
     new_stack.init_disposable_stack(false, moved_resources);

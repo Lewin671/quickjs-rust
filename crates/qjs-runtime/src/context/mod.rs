@@ -7,7 +7,10 @@ mod creation;
 pub(crate) use activation::{ActivationContext, ExecutionMode};
 pub(crate) use creation::{CreationContext, ScriptOrModule};
 mod intrinsics;
-pub(crate) use intrinsics::{ConstructorIntrinsic, ErrorKind, PrimitiveIntrinsic};
+pub(crate) use intrinsics::{
+    ConstructorIntrinsic, ErrorKind, IntrinsicConstructor, PrimitiveIntrinsic,
+    RealmPrototypeIntrinsic,
+};
 mod eval_cache;
 mod realm;
 pub(crate) use realm::{Realm, RealmState, new_realm_sharing_atoms};

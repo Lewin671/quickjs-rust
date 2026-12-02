@@ -85,6 +85,10 @@ pub(crate) fn install_shared_array_buffer(
         Property::fixed_non_enumerable(Value::Object(prototype)),
     );
     symbol::define_species_accessor(env, &function);
+    env.realm().initialize_intrinsic_constructor(
+        crate::context::IntrinsicConstructor::SharedArrayBuffer,
+        function.clone(),
+    );
     let value = Value::Function(function);
     env.insert_realm("SharedArrayBuffer".to_owned(), value.clone());
     if let Value::Object(global_object) = global_this {
@@ -210,11 +214,12 @@ pub(crate) fn native_shared_array_buffer_prototype_slice(
         env,
     )?;
     let new_length = end.saturating_sub(start);
-    let constructor = species_constructor(
-        this_value.clone(),
-        env.get("SharedArrayBuffer").unwrap_or(Value::Undefined),
-        env,
-    )?;
+    let default_constructor = env
+        .realm()
+        .intrinsic_constructor(crate::context::IntrinsicConstructor::SharedArrayBuffer)
+        .map(Value::Function)
+        .unwrap_or(Value::Undefined);
+    let constructor = species_constructor(this_value.clone(), default_constructor, env)?;
     let result_value = construct_function(
         constructor.clone(),
         constructor,
@@ -300,8 +305,10 @@ pub(crate) fn from_backing(
     backing: crate::array_buffer::SharedBackingRef,
     max: Option<usize>,
 ) -> ObjectRef {
-    let constructor = env.get("SharedArrayBuffer").unwrap_or(Value::Undefined);
-    let prototype = crate::constructor_prototype(&constructor, env);
+    let prototype = env
+        .realm()
+        .constructor_prototype(crate::context::ConstructorIntrinsic::SharedArrayBuffer)
+        .map(crate::Prototype::Object);
     let object = ObjectRef::with_prototype_slot(HashMap::new(), prototype, env.realm().atoms());
     object.set_shared_backing(backing);
     object.install_shared_array_buffer_state(max);

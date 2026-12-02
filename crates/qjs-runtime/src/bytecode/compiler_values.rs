@@ -609,9 +609,13 @@ impl Compiler {
         arguments: &[CallArgument],
         span: Span,
     ) -> Result<(), RuntimeError> {
-        if let Err(error) = validate_regexp_literal_new(callee, arguments, span) {
-            self.regexp_literal_error = true;
-            return Err(error);
+        if let Some((pattern, flags)) = extract_regexp_literal_new(callee, arguments, span) {
+            if let Err(error) = crate::regexp::validate_regexp_literal(&pattern, &flags) {
+                self.regexp_literal_error = true;
+                return Err(error);
+            }
+            self.emit(Op::NewRegExp { pattern, flags });
+            return Ok(());
         }
         self.compile_expr(callee)?;
         if arguments
@@ -837,33 +841,37 @@ impl Compiler {
 /// shape is recognized by its single-character `RegExp` callee whose span
 /// coincides with the start of the `new` expression (a real constructor call
 /// would carry the six-character `RegExp` identifier span placed after `new`).
-fn validate_regexp_literal_new(
+/// Recognizes a parser-desugared RegExp literal (`new RegExp(pattern, flags)`
+/// whose single-character `RegExp` callee span coincides with the start of the
+/// `new` expression — a real `new RegExp(...)` carries the six-character
+/// identifier span placed after `new`), returning `(pattern, flags)` so the
+/// compiler can validate it statically and emit `Op::NewRegExp` using the
+/// realm's `%RegExp%` intrinsic instead of looking up the global `RegExp`.
+fn extract_regexp_literal_new(
     callee: &Expr,
     arguments: &[CallArgument],
     span: Span,
-) -> Result<(), RuntimeError> {
+) -> Option<(JsString, JsString)> {
     let Expr::Identifier {
         name,
         span: callee_span,
     } = callee
     else {
-        return Ok(());
+        return None;
     };
     if name != "RegExp" || callee_span.start != span.start || callee_span.end != span.start + 1 {
-        return Ok(());
+        return None;
     }
     let mut literals = arguments.iter().filter_map(|argument| match argument {
         CallArgument::Expr(Expr::Literal(Literal::String { value, .. })) => Some(value.as_str()),
         _ => None,
     });
-    let Some(pattern) = literals.next() else {
-        return Ok(());
-    };
+    let pattern = literals.next()?;
     let flags = literals.next().unwrap_or("");
-    crate::regexp::validate_regexp_literal(
-        &JsString::from_lexer_wtf16(pattern),
-        &JsString::from_lexer_wtf16(flags),
-    )
+    Some((
+        JsString::from_lexer_wtf16(pattern),
+        JsString::from_lexer_wtf16(flags),
+    ))
 }
 
 /// Whether `expr` is an anonymous function definition (an unnamed function,

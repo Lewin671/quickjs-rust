@@ -24,19 +24,6 @@ use std::collections::HashMap;
 use crate::native::CallInfo;
 use crate::{Function, NativeFunction, ObjectRef, Property, RuntimeError, Value, symbol};
 
-/// Intrinsic binding for `%Iterator.prototype%`, propagated into call frames so
-/// built-in iterators (built lazily during execution) can reach it for their
-/// `[[Prototype]]`.
-pub(crate) const ITERATOR_PROTOTYPE_BINDING: &str = "\0IteratorPrototype";
-
-/// Intrinsic binding for `%IteratorHelperPrototype%`, the `[[Prototype]]` of the
-/// objects returned by the lazy helper methods.
-pub(crate) const ITERATOR_HELPER_PROTOTYPE_BINDING: &str = "\0IteratorHelperPrototype";
-
-/// Intrinsic binding for `%WrapForValidIteratorPrototype%`, the `[[Prototype]]`
-/// of the wrapper `Iterator.from` returns for a foreign iterator.
-pub(crate) const WRAP_PROTOTYPE_BINDING: &str = "\0WrapForValidIteratorPrototype";
-
 /// The built-in iterator-instance prototypes (e.g. `%ArrayIteratorPrototype%`),
 /// each inheriting `%Iterator.prototype%` so the helpers reach every built-in
 /// iterator. They carry a kind-specific `next` and a toStringTag.
@@ -50,13 +37,14 @@ pub(crate) enum BuiltinIteratorKind {
 }
 
 impl BuiltinIteratorKind {
-    const fn binding(self) -> &'static str {
+    const fn intrinsic(self) -> crate::context::RealmPrototypeIntrinsic {
+        use crate::context::RealmPrototypeIntrinsic as R;
         match self {
-            Self::Array => "\0ArrayIteratorPrototype",
-            Self::String => "\0StringIteratorPrototype",
-            Self::Map => "\0MapIteratorPrototype",
-            Self::Set => "\0SetIteratorPrototype",
-            Self::RegExpString => "\0RegExpStringIteratorPrototype",
+            Self::Array => R::ArrayIterator,
+            Self::String => R::StringIterator,
+            Self::Map => R::MapIterator,
+            Self::Set => R::SetIterator,
+            Self::RegExpString => R::RegExpStringIterator,
         }
     }
 
@@ -87,26 +75,19 @@ pub(crate) fn builtin_iterator_prototype(
     env: &crate::context::Context<'_>,
     kind: BuiltinIteratorKind,
 ) -> Option<ObjectRef> {
-    match env.get(kind.binding()) {
-        Some(Value::Object(object)) => Some(object.clone()),
-        _ => None,
-    }
+    env.realm().realm_prototype(kind.intrinsic())
 }
 
-/// Returns `%Iterator.prototype%` from the current environment.
+/// Returns `%Iterator.prototype%` from the current realm.
 pub(crate) fn iterator_prototype(env: &crate::context::Context<'_>) -> Option<ObjectRef> {
-    match env.get(ITERATOR_PROTOTYPE_BINDING) {
-        Some(Value::Object(object)) => Some(object.clone()),
-        _ => None,
-    }
+    env.realm()
+        .constructor_prototype(crate::context::ConstructorIntrinsic::Iterator)
 }
 
-/// Returns `%IteratorHelperPrototype%` from the current environment.
+/// Returns `%IteratorHelperPrototype%` from the current realm.
 fn iterator_helper_prototype(env: &crate::context::Context<'_>) -> Option<ObjectRef> {
-    match env.get(ITERATOR_HELPER_PROTOTYPE_BINDING) {
-        Some(Value::Object(object)) => Some(object.clone()),
-        _ => None,
-    }
+    env.realm()
+        .realm_prototype(crate::context::RealmPrototypeIntrinsic::IteratorHelper)
 }
 
 /// Installs `%Iterator.prototype%`, `%IteratorHelperPrototype%`, and the
@@ -357,20 +338,21 @@ pub(crate) fn install_iterator(
                 ),
             );
         }
-        env.insert_realm(kind.binding().to_owned(), Value::Object(prototype));
+        env.realm()
+            .initialize_realm_prototype(kind.intrinsic(), prototype);
     }
 
-    env.insert_realm(
-        ITERATOR_PROTOTYPE_BINDING.to_owned(),
-        Value::Object(iterator_prototype),
+    env.realm().initialize_realm_prototype(
+        crate::context::RealmPrototypeIntrinsic::IteratorHelper,
+        helper_prototype,
     );
-    env.insert_realm(
-        ITERATOR_HELPER_PROTOTYPE_BINDING.to_owned(),
-        Value::Object(helper_prototype),
+    env.realm().initialize_realm_prototype(
+        crate::context::RealmPrototypeIntrinsic::WrapForValidIterator,
+        wrap_prototype,
     );
-    env.insert_realm(
-        WRAP_PROTOTYPE_BINDING.to_owned(),
-        Value::Object(wrap_prototype),
+    env.realm().initialize_intrinsic_constructor(
+        crate::context::IntrinsicConstructor::Iterator,
+        iterator_function.clone(),
     );
 
     let value = Value::Function(iterator_function);
@@ -434,18 +416,30 @@ pub(crate) fn iterator_prototype_to_string_tag_set(
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
     let key = symbol::to_string_tag_symbol(env).map(SetterKey::Symbol);
-    setter_ignoring_prototype(info.this_value.clone(), key, argument_values, env)
+    setter_ignoring_prototype(
+        info.callee,
+        info.this_value.clone(),
+        key,
+        argument_values,
+        env,
+    )
 }
 
 pub(crate) fn iterator_prototype_constructor_get(
     env: &mut crate::context::Context<'_>,
-    _info: CallInfo<'_>,
+    info: CallInfo<'_>,
     _argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
-    Ok(match env.get("Iterator") {
-        Some(value) => value.clone(),
-        None => Value::Undefined,
-    })
+    Ok(info
+        .callee
+        .creation_realm()
+        .intrinsic_constructor(crate::context::IntrinsicConstructor::Iterator)
+        .or_else(|| {
+            env.realm()
+                .intrinsic_constructor(crate::context::IntrinsicConstructor::Iterator)
+        })
+        .map(Value::Function)
+        .unwrap_or(Value::Undefined))
 }
 
 pub(crate) fn iterator_prototype_constructor_set(
@@ -454,6 +448,7 @@ pub(crate) fn iterator_prototype_constructor_set(
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
     setter_ignoring_prototype(
+        info.callee,
         info.this_value.clone(),
         Some(SetterKey::Named("constructor")),
         argument_values,
@@ -711,6 +706,7 @@ enum SetterKey {
 /// data property on the receiver (overwriting an existing own property's value,
 /// or creating an enumerable/writable/configurable one).
 fn setter_ignoring_prototype(
+    callee: &Function,
     this_value: Value,
     key: Option<SetterKey>,
     argument_values: &[Value],
@@ -722,7 +718,11 @@ fn setter_ignoring_prototype(
             message: "TypeError: receiver must be an object".to_owned(),
         });
     };
-    if let Some(Value::Object(prototype)) = env.get(ITERATOR_PROTOTYPE_BINDING)
+    let iterator_proto = callee
+        .creation_realm()
+        .constructor_prototype(crate::context::ConstructorIntrinsic::Iterator)
+        .or_else(|| iterator_prototype(env));
+    if let Some(prototype) = iterator_proto
         && receiver.ptr_eq(&prototype)
     {
         return Err(RuntimeError {
