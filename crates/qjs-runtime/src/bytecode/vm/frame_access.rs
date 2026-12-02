@@ -220,6 +220,48 @@ impl ColdFrame {
 }
 
 #[inline(always)]
+pub(in crate::bytecode) fn resolve_frame_bytecode_and_realm<'a>(
+    is_root: bool,
+    root_bytecode: Option<&'a Bytecode>,
+    root_env: Option<&'a ActivationContext>,
+    prefix: &'a [Value],
+    header: &'a FrameHeader,
+) -> (&'a Bytecode, &'a Realm) {
+    if !is_root
+        && header.program.is_none()
+        && header.service.owner.get().is_none()
+        && let Value::Function(f) = &prefix[0]
+    {
+        return (
+            f.bytecode.as_deref().expect("active callee bytecode"),
+            f.creation_realm(),
+        );
+    }
+    resolve_frame_bytecode_and_realm_slow(is_root, root_bytecode, root_env, prefix, header)
+}
+
+#[cold]
+#[inline(never)]
+fn resolve_frame_bytecode_and_realm_slow<'a>(
+    is_root: bool,
+    root_bytecode: Option<&'a Bytecode>,
+    root_env: Option<&'a ActivationContext>,
+    prefix: &'a [Value],
+    header: &'a FrameHeader,
+) -> (&'a Bytecode, &'a Realm) {
+    (
+        resolve_frame_bytecode(is_root, root_bytecode, prefix, header.program.as_deref()),
+        resolve_frame_realm(
+            is_root,
+            header.flags,
+            root_env,
+            prefix,
+            header.service.owner.get().map(|b| &**b),
+        ),
+    )
+}
+
+#[inline(always)]
 pub(in crate::bytecode) fn resolve_frame_bytecode<'a>(
     is_root: bool,
     root_bytecode: Option<&'a Bytecode>,

@@ -1013,6 +1013,52 @@ impl SegmentFrame<'_> {
 
     #[cfg_attr(debug_assertions, inline(never))]
     #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn try_fast_clear_local(&mut self, slot: usize) -> bool {
+        if slot < 128
+            && (self.active.authoritative_slots & (1_u128 << slot)) != 0
+            && (slot < 32 || (self.header.flags & crate::bytecode::frame_bank::CLEAN_SIMPLE) == 0)
+        {
+            store_slot(&mut self.regs[slot], Value::Undefined);
+            let clear = !(1_u128 << slot);
+            self.active.local_init_mask &= clear;
+            self.active.fast_read_locals &= clear;
+            self.active.fast_assign_locals &= clear;
+            return true;
+        }
+        false
+    }
+
+    #[cfg_attr(debug_assertions, inline(never))]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn try_fast_to_property_key_for_access(&mut self, dst: u16, src: u16) -> bool {
+        let ok = match self.peek_reg(src) {
+            Value::Number(number) => {
+                crate::bytecode::vm_props::array_index_from_number(*number).is_some()
+            }
+            Value::String(_) => true,
+            _ => false,
+        };
+        if ok {
+            if dst != src {
+                let value = self.take_reg(src);
+                self.write_reg(dst, value);
+            }
+            return true;
+        }
+        false
+    }
+
+    #[inline(never)]
+    pub(super) fn inline_typeof(&mut self, dst: u16, src: u16) {
+        let value = self.take_reg(src);
+        self.write_reg(
+            dst,
+            Value::String(crate::bytecode::util::typeof_value(value)),
+        );
+    }
+
+    #[cfg_attr(debug_assertions, inline(never))]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(super) fn try_fast_get_named(
         &mut self,
         dst: u16,

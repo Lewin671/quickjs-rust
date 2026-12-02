@@ -18,7 +18,8 @@ use super::frame_stack::FrameExit;
 use super::ir::{Bytecode, NamedPropertyCache};
 use super::reference_admission::AdmissionContext;
 use super::reg_code::{
-    NO_REG, RegInst, RegOp, decode_binary_op, decode_unary_op, decode_update_op,
+    NO_REG, RegInst, RegOp, decode_binary_op, decode_object_property_meta, decode_unary_op,
+    decode_update_op,
 };
 use super::vm_props::{
     array_index_from_number, array_index_from_string, get_property, get_property_key,
@@ -42,7 +43,7 @@ mod rare_ops;
 
 pub(in crate::bytecode) use frame_access::{ActiveFrameCache, ColdFrame};
 use frame_access::{
-    resolve_frame_bytecode, resolve_frame_creation, resolve_frame_realm, resolve_frame_scope_cursor,
+    resolve_frame_bytecode_and_realm, resolve_frame_creation, resolve_frame_scope_cursor,
 };
 use inline_data::SegmentFrame;
 
@@ -231,29 +232,23 @@ impl Vm<'_, '_> {
             }
             self.verify_binding_authority();
             let authority_at_entry = self.active.authoritative_slots;
-            let base = self.storage.frames[top_idx].service.base as usize;
-            let width = self.storage.frames[top_idx].width as usize;
-            let mut pc = self.storage.frames[top_idx].pc as usize;
+            let header = &self.storage.frames[top_idx];
+            let base = header.service.base as usize;
+            let width = header.width as usize;
+            let mut pc = header.pc as usize;
 
             let slow_inst: RegInst = 'segment: {
                 let (before_frame, frame_tail) = self.storage.registers.split_at_mut(base);
                 let prefix: &[Value] = &before_frame[base - PREFIX..base];
                 let regs: &mut [Value] = &mut frame_tail[..width];
-                let header = &self.storage.frames[top_idx];
                 let is_root = top_idx == 0;
                 let root_env = self.root_env.as_ref();
-                let bytecode = resolve_frame_bytecode(
+                let (bytecode, realm) = resolve_frame_bytecode_and_realm(
                     is_root,
                     self.root_bytecode,
-                    prefix,
-                    header.program.as_deref(),
-                );
-                let realm = resolve_frame_realm(
-                    is_root,
-                    header.flags,
                     root_env,
                     prefix,
-                    header.service.owner.get().map(|b| &**b),
+                    header,
                 );
                 let stack_policy = &self.runtime.stack_policy;
                 let reg_code = &bytecode.reg_code;
@@ -347,6 +342,9 @@ impl Vm<'_, '_> {
                         }
                         RegOp::ClearLocal => {
                             crate::diagnostics::count!(dispatched_general_ops);
+                            if seg.try_fast_clear_local(inst.a as usize) {
+                                continue 'dispatch;
+                            }
                             break 'segment inst;
                         }
                         RegOp::LoadLocal => {
@@ -606,6 +604,9 @@ impl Vm<'_, '_> {
                         }
                         RegOp::ToPropertyKeyForAccess => {
                             crate::diagnostics::count!(dispatched_computed_property_ops);
+                            if seg.try_fast_to_property_key_for_access(inst.a, inst.b) {
+                                continue 'dispatch;
+                            }
                             break 'segment inst;
                         }
                         RegOp::ToNumeric => {
@@ -855,6 +856,70 @@ impl Vm<'_, '_> {
                             }
                             continue 'dispatch;
                         }
+                        RegOp::RequireObjectCoercible => {
+                            crate::diagnostics::count!(dispatched_general_ops);
+                            if !matches!(seg.peek_reg(inst.a), Value::Undefined | Value::Null) {
+                                continue 'dispatch;
+                            }
+                            break 'segment inst;
+                        }
+                        RegOp::RequireCallable => {
+                            crate::diagnostics::count!(dispatched_general_ops);
+                            if matches!(seg.peek_reg(inst.a), Value::Function(_)) {
+                                continue 'dispatch;
+                            }
+                            break 'segment inst;
+                        }
+                        RegOp::Typeof => {
+                            crate::diagnostics::count!(dispatched_general_ops);
+                            seg.inline_typeof(inst.a, inst.b);
+                            continue 'dispatch;
+                        }
+                        RegOp::NewArray => {
+                            crate::diagnostics::count!(dispatched_general_ops);
+                            if super::vm_literals::try_new_dense_array_in_regs(
+                                seg.regs,
+                                seg.realm,
+                                inst.a,
+                                inst.b as usize,
+                                &reg_code.arrays[inst.imm as usize],
+                            ) {
+                                continue 'dispatch;
+                            }
+                            break 'segment inst;
+                        }
+                        RegOp::NewConstArray => {
+                            crate::diagnostics::count!(dispatched_general_ops);
+                            super::vm_literals::new_const_array_in_regs(
+                                seg.regs,
+                                seg.realm,
+                                inst.a,
+                                &reg_code.const_arrays[inst.imm as usize],
+                            );
+                            continue 'dispatch;
+                        }
+                        RegOp::NewObjectLiteral => {
+                            crate::diagnostics::count!(dispatched_general_ops);
+                            if super::vm_literals::try_new_object_literal_in_regs(
+                                seg.regs, seg.realm, inst.a,
+                            ) {
+                                continue 'dispatch;
+                            }
+                            break 'segment inst;
+                        }
+                        RegOp::NewObjectDataLiteral => {
+                            crate::diagnostics::count!(dispatched_general_ops);
+                            if super::vm_literals::try_new_object_data_literal_in_regs(
+                                seg.regs,
+                                seg.realm,
+                                inst.a,
+                                inst.b as usize,
+                                &reg_code.object_shapes[inst.imm as usize],
+                            ) {
+                                continue 'dispatch;
+                            }
+                            break 'segment inst;
+                        }
                         RegOp::Return => {
                             crate::diagnostics::count!(dispatched_branch_return_ops);
                             break 'segment inst;
@@ -989,23 +1054,16 @@ impl Vm<'_, '_> {
         }
     }
 
-    #[cold]
     #[inline(never)]
     fn handle_segment_miss<const SLOW: bool>(
         &mut self,
         inst: RegInst,
         authority_at_entry: u128,
     ) -> Result<Option<FrameExit>, RuntimeError> {
-        let owner = self.clone_current_bytecode();
-        let program = FrameProgramView::new(&owner);
-        let reg_code = program.reg_code;
-        let constants = &program.bytecode.constants;
+        // Dispatch opcodes that do not read `reg_code` or `constants` before
+        // borrowing/cloning the frame's `Rc<Bytecode>`, avoiding `Rc` traffic
+        // on every miss.
         match inst.op {
-            RegOp::BindingBoundary => {
-                let cleanup = (inst.flags & 1) != 0;
-                let event = ((inst.flags & 2) != 0).then_some(inst.imm as usize);
-                return self.run_binding_boundary(&program, event, cleanup, authority_at_entry);
-            }
             RegOp::ClearLocal => {
                 self.op_clear_local(inst.a as usize)?;
                 return Ok(None);
@@ -1022,6 +1080,127 @@ impl Vm<'_, '_> {
                 self.op_assign_local(inst.a as usize, inst.b)?;
                 return Ok(None);
             }
+            RegOp::LoadThis => {
+                self.op_load_this(inst.a)?;
+                return Ok(None);
+            }
+            RegOp::GetPropIndex => {
+                self.op_get_prop_index(inst.a, inst.b, inst.c, inst.imm as usize)?;
+                return Ok(None);
+            }
+            RegOp::GetProp => {
+                self.op_get_prop(inst.a, inst.b, inst.c, inst.flags)?;
+                return Ok(None);
+            }
+            RegOp::SetProp => {
+                self.op_set_prop(inst.a, inst.b, inst.c, inst.imm, inst.flags)?;
+                return Ok(None);
+            }
+            RegOp::SetPropIndex => {
+                let discard = (inst.flags & 0x80) != 0;
+                self.op_set_prop_index(
+                    inst.a,
+                    inst.b,
+                    inst.c,
+                    inst.imm as usize,
+                    (inst.flags & 0x01) != 0,
+                    discard,
+                )?;
+                return Ok(None);
+            }
+            RegOp::CallResolvedGuardedMathUnary => {
+                return self.call_resolved_guarded_math_unary(inst.a, inst.b);
+            }
+            RegOp::Unary => {
+                self.op_unary(inst.a, inst.b, decode_unary_op(inst.flags))?;
+                return Ok(None);
+            }
+            RegOp::ToPropertyKeyForAccess => {
+                self.op_to_property_key_for_access(inst.a, inst.b)?;
+                return Ok(None);
+            }
+            RegOp::ToNumeric => {
+                self.op_to_numeric(inst.a, inst.b)?;
+                return Ok(None);
+            }
+            RegOp::Update => {
+                self.op_update(inst.a, inst.b, decode_update_op(inst.flags))?;
+                return Ok(None);
+            }
+            RegOp::UpdateLocal => {
+                self.op_update_local(inst.a as usize, decode_update_op(inst.flags))?;
+                return Ok(None);
+            }
+            RegOp::Binary => {
+                let assign_dst = (inst.flags & 0x80) != 0;
+                let op = decode_binary_op(inst.flags & 0x7f);
+                self.op_binary(inst.a, inst.b, inst.c, op, assign_dst)?;
+                return Ok(None);
+            }
+            RegOp::BinaryLocals => {
+                let assign_dst = (inst.flags & 0x80) != 0;
+                let op = decode_binary_op(inst.flags & 0x7f);
+                self.op_binary_locals(inst.a, inst.b as usize, inst.c as usize, op, assign_dst)?;
+                return Ok(None);
+            }
+            RegOp::CompareJumpFalse => {
+                self.op_compare_jump_false(
+                    inst.a,
+                    inst.b,
+                    inst.c,
+                    decode_binary_op(inst.flags),
+                    inst.imm as usize,
+                )?;
+                return Ok(None);
+            }
+            RegOp::CompareLocalsJumpFalse => {
+                self.op_compare_locals_jump_false(
+                    inst.a,
+                    inst.b as usize,
+                    inst.c as usize,
+                    decode_binary_op(inst.flags),
+                    inst.imm as usize,
+                )?;
+                return Ok(None);
+            }
+            RegOp::LoadLocalOrUndefined => {
+                let value = self.load_local_or_undefined(inst.b as usize)?;
+                self.write_reg(inst.a, value);
+                return Ok(None);
+            }
+            RegOp::DefineObjectProperty => {
+                self.define_object_property(
+                    inst.a,
+                    inst.b,
+                    inst.c,
+                    decode_object_property_meta(inst.flags),
+                )?;
+                return Ok(None);
+            }
+            RegOp::ForInKeyIsEnumerable => {
+                self.for_in_key_is_enumerable(inst.a, inst.b, inst.c)?;
+                return Ok(None);
+            }
+            RegOp::NewObjectLiteral => {
+                self.new_object_literal(inst.a);
+                return Ok(None);
+            }
+            RegOp::RequireObjectCoercible => {
+                self.require_object_coercible(inst.a)?;
+                return Ok(None);
+            }
+            _ => {}
+        }
+        let owner = self.clone_current_bytecode();
+        let program = FrameProgramView::new(&owner);
+        let reg_code = program.reg_code;
+        let constants = &program.bytecode.constants;
+        match inst.op {
+            RegOp::BindingBoundary => {
+                let cleanup = (inst.flags & 1) != 0;
+                let event = ((inst.flags & 2) != 0).then_some(inst.imm as usize);
+                return self.run_binding_boundary(&program, event, cleanup, authority_at_entry);
+            }
             RegOp::StoreConstLocal => {
                 self.op_store_const_local(
                     constants,
@@ -1029,10 +1208,6 @@ impl Vm<'_, '_> {
                     inst.imm as usize,
                     inst.flags != 0,
                 )?;
-                return Ok(None);
-            }
-            RegOp::LoadThis => {
-                self.op_load_this(inst.a)?;
                 return Ok(None);
             }
             RegOp::LoadGlobal => {
@@ -1116,65 +1291,6 @@ impl Vm<'_, '_> {
                 )?;
                 return Ok(None);
             }
-            RegOp::GetPropIndex => {
-                self.op_get_prop_index(inst.a, inst.b, inst.c, inst.imm as usize)?;
-                return Ok(None);
-            }
-            RegOp::GetProp => {
-                self.op_get_prop(inst.a, inst.b, inst.c, inst.flags)?;
-                return Ok(None);
-            }
-            RegOp::SetProp => {
-                self.op_set_prop(inst.a, inst.b, inst.c, inst.imm, inst.flags)?;
-                return Ok(None);
-            }
-            RegOp::SetPropIndex => {
-                let discard = (inst.flags & 0x80) != 0;
-                self.op_set_prop_index(
-                    inst.a,
-                    inst.b,
-                    inst.c,
-                    inst.imm as usize,
-                    (inst.flags & 0x01) != 0,
-                    discard,
-                )?;
-                return Ok(None);
-            }
-            RegOp::CallResolvedGuardedMathUnary => {
-                return self.call_resolved_guarded_math_unary(inst.a, inst.b);
-            }
-            RegOp::Unary => {
-                self.op_unary(inst.a, inst.b, decode_unary_op(inst.flags))?;
-                return Ok(None);
-            }
-            RegOp::ToPropertyKeyForAccess => {
-                self.op_to_property_key_for_access(inst.a, inst.b)?;
-                return Ok(None);
-            }
-            RegOp::ToNumeric => {
-                self.op_to_numeric(inst.a, inst.b)?;
-                return Ok(None);
-            }
-            RegOp::Update => {
-                self.op_update(inst.a, inst.b, decode_update_op(inst.flags))?;
-                return Ok(None);
-            }
-            RegOp::UpdateLocal => {
-                self.op_update_local(inst.a as usize, decode_update_op(inst.flags))?;
-                return Ok(None);
-            }
-            RegOp::Binary => {
-                let assign_dst = (inst.flags & 0x80) != 0;
-                let op = decode_binary_op(inst.flags & 0x7f);
-                self.op_binary(inst.a, inst.b, inst.c, op, assign_dst)?;
-                return Ok(None);
-            }
-            RegOp::BinaryLocals => {
-                let assign_dst = (inst.flags & 0x80) != 0;
-                let op = decode_binary_op(inst.flags & 0x7f);
-                self.op_binary_locals(inst.a, inst.b as usize, inst.c as usize, op, assign_dst)?;
-                return Ok(None);
-            }
             RegOp::BinaryLocalConst => {
                 let assign_dst = (inst.flags & 0x80) != 0;
                 let op = decode_binary_op(inst.flags & 0x7f);
@@ -1200,26 +1316,6 @@ impl Vm<'_, '_> {
                     inst.c as usize,
                     rhs_kind,
                     op,
-                )?;
-                return Ok(None);
-            }
-            RegOp::CompareJumpFalse => {
-                self.op_compare_jump_false(
-                    inst.a,
-                    inst.b,
-                    inst.c,
-                    decode_binary_op(inst.flags),
-                    inst.imm as usize,
-                )?;
-                return Ok(None);
-            }
-            RegOp::CompareLocalsJumpFalse => {
-                self.op_compare_locals_jump_false(
-                    inst.a,
-                    inst.b as usize,
-                    inst.c as usize,
-                    decode_binary_op(inst.flags),
-                    inst.imm as usize,
                 )?;
                 return Ok(None);
             }

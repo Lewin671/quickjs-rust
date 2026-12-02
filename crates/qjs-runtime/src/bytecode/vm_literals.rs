@@ -11,10 +11,121 @@ use crate::{
     value::{JsStringBuilder, ObjectLiteralShape},
 };
 
+use super::frame_bank::store_slot;
 use super::ir::{ArrayElementKind, ComputedNameKind, ObjectPropertyMeta};
 use super::util::stack_underflow;
 use super::vm::Vm;
 use super::vm_class::function_name_from_property_key;
+
+/// Fast in-segment dense array literal construction directly over the active
+/// frame's register window. Returns `false` if the literal contains elisions
+/// or spreads, leaving the registers untouched for the slow handler.
+#[inline(never)]
+pub(super) fn try_new_dense_array_in_regs(
+    regs: &mut [Value],
+    realm: &crate::function::Realm,
+    dst: u16,
+    count: usize,
+    elements: &[ArrayElementKind],
+) -> bool {
+    if count != elements.len()
+        || !elements
+            .iter()
+            .all(|element| matches!(element, ArrayElementKind::Expr))
+    {
+        return false;
+    }
+    let base = dst as usize;
+    let mut element_values = Vec::with_capacity(count);
+    for index in 0..count {
+        element_values.push(std::mem::replace(&mut regs[base + index], Value::Undefined));
+    }
+    let array = ArrayRef::new(realm, element_values);
+    store_slot(&mut regs[base], Value::Array(array));
+    true
+}
+
+#[inline(never)]
+pub(super) fn new_const_array_in_regs(
+    regs: &mut [Value],
+    realm: &crate::function::Realm,
+    dst: u16,
+    template: &[Value],
+) {
+    let array = ArrayRef::new(realm, template.to_vec());
+    store_slot(&mut regs[dst as usize], Value::Array(array));
+}
+
+#[inline(never)]
+pub(super) fn try_new_object_literal_in_regs(
+    regs: &mut [Value],
+    realm: &crate::function::Realm,
+    dst: u16,
+) -> bool {
+    let Some(prototype) = realm.object_prototype_ref().cloned() else {
+        return false;
+    };
+    let object = ObjectRef::with_prototype(HashMap::new(), Some(prototype), realm.atoms());
+    store_slot(&mut regs[dst as usize], Value::Object(object));
+    true
+}
+
+#[inline(never)]
+pub(super) fn try_new_object_data_literal_in_regs(
+    regs: &mut [Value],
+    realm: &crate::function::Realm,
+    dst: u16,
+    count: usize,
+    shape: &std::rc::Rc<ObjectLiteralShape>,
+) -> bool {
+    let Some(prototype) = realm.object_prototype_ref().cloned() else {
+        return false;
+    };
+    build_object_data_literal_in_regs(regs, realm, dst, count, shape.clone(), Some(prototype));
+    true
+}
+
+fn build_object_data_literal_in_regs(
+    regs: &mut [Value],
+    realm: &crate::function::Realm,
+    dst: u16,
+    count: usize,
+    shape: std::rc::Rc<ObjectLiteralShape>,
+    prototype: Option<ObjectRef>,
+) {
+    let base = dst as usize;
+    if count == 2 && shape.unique_len() == 2 {
+        let first = std::mem::replace(&mut regs[base], Value::Undefined);
+        let second = std::mem::replace(&mut regs[base + 1], Value::Undefined);
+        let home_functions = [&first, &second].map(|value| match value {
+            Value::Function(function) if !function.constructable => Some(function.clone()),
+            _ => None,
+        });
+        let object = ObjectRef::with_literal_pair(shape, [first, second], prototype, realm.atoms());
+        for function in home_functions.into_iter().flatten() {
+            function.set_home_object(Value::Object(object.clone()));
+        }
+        store_slot(&mut regs[base], Value::Object(object));
+        return;
+    }
+
+    let mut values = Vec::with_capacity(count);
+    for index in 0..count {
+        values.push(std::mem::replace(&mut regs[base + index], Value::Undefined));
+    }
+    let home_functions = values
+        .iter()
+        .filter_map(|value| match value {
+            Value::Function(function) if !function.constructable => Some(function.clone()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let object = ObjectRef::with_literal_properties(shape, values, prototype, realm.atoms());
+    for function in home_functions {
+        function.set_home_object(Value::Object(object.clone()));
+    }
+    store_slot(&mut regs[base], Value::Object(object));
+}
 
 impl Vm<'_, '_> {
     pub(super) fn new_array(
@@ -168,46 +279,9 @@ impl Vm<'_, '_> {
         count: usize,
         shape: std::rc::Rc<ObjectLiteralShape>,
     ) -> Result<(), RuntimeError> {
-        if count == 2 && shape.unique_len() == 2 {
-            let first = self.take_reg(dst);
-            let second = self.take_reg(dst + 1);
-            let home_functions = [&first, &second].map(|value| match value {
-                Value::Function(function) if !function.constructable => Some(function.clone()),
-                _ => None,
-            });
-            let prototype = self.cached_object_prototype();
-            let object = ObjectRef::with_literal_pair(
-                shape,
-                [first, second],
-                prototype,
-                self.realm().atoms(),
-            );
-            for function in home_functions.into_iter().flatten() {
-                function.set_home_object(Value::Object(object.clone()));
-            }
-            self.write_reg(dst, Value::Object(object));
-            return Ok(());
-        }
-
-        let base = dst as usize;
-        let mut values = Vec::with_capacity(count);
-        for index in 0..count {
-            values.push(self.take_reg((base + index) as u16));
-        }
-        let home_functions = values
-            .iter()
-            .filter_map(|value| match value {
-                Value::Function(function) if !function.constructable => Some(function.clone()),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
         let prototype = self.cached_object_prototype();
-        let object =
-            ObjectRef::with_literal_properties(shape, values, prototype, self.realm().atoms());
-        for function in home_functions {
-            function.set_home_object(Value::Object(object.clone()));
-        }
-        self.write_reg(dst, Value::Object(object));
+        let realm = self.realm().clone();
+        build_object_data_literal_in_regs(self.regs_mut(), &realm, dst, count, shape, prototype);
         Ok(())
     }
 
