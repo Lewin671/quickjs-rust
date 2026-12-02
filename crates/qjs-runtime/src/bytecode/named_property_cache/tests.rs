@@ -346,7 +346,7 @@ fn shared_poly_hits_use_no_text_id_or_descriptor_probe() {
     cache.read_object(&b, "x");
     #[cfg(debug_assertions)]
     if let Entries::SharedOwnPoly(ways) = &mut cache.0.state.borrow_mut().entries {
-        for way in ways.iter_mut() {
+        for way in ways.entries.iter_mut() {
             way.flags &= !VERIFY;
         }
     }
