@@ -330,6 +330,18 @@ impl NamedStore {
     pub(crate) fn layout_id(&self) -> LayoutId {
         self.layout.id
     }
+    #[inline(always)]
+    pub(crate) fn is_published(&self) -> bool {
+        !self.needs_publication()
+    }
+    #[inline(always)]
+    pub(crate) fn mega_epoch(&self) -> u64 {
+        if self.layout.dictionary {
+            self.epoch().max(1)
+        } else {
+            0
+        }
+    }
     #[cfg(test)]
     pub(crate) fn test_set_epoch(&mut self, epoch: u64) {
         self.set_epoch(epoch);

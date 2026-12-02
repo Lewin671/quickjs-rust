@@ -148,6 +148,21 @@ impl Deref for LinkedName<'_> {
 }
 
 impl Bytecode {
+    /// O(1) non-allocating lookup of an already-linked primary-domain atom.
+    #[inline(always)]
+    pub(super) fn linked_property_name_if_linked(
+        &self,
+        domain: &AtomDomain,
+        name: PropertyNameId,
+    ) -> Option<&Atom> {
+        let link = self.atom_links.primary.get()?;
+        if link.domain.is(domain) {
+            link.atoms.get(name.index())
+        } else {
+            None
+        }
+    }
+
     /// The atom for named operand `name` in `domain`, linking this body to
     /// `domain` on first use.
     #[inline]

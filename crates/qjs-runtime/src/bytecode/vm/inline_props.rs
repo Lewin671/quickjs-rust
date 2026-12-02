@@ -29,7 +29,7 @@ fn regs_src_dst_mut(regs: &mut [Value], src: usize, dst: usize) -> (&Value, &mut
 #[inline(never)]
 fn try_fast_get_named_same_reg(
     regs: &mut [Value],
-    realm: &Realm,
+    meta: &FrameMeta<'_>,
     reg: usize,
     site: &NamedGetSite,
     consume_src: bool,
@@ -47,7 +47,7 @@ fn try_fast_get_named_same_reg(
     }
     if consume_src {
         let obj = std::mem::replace(&mut regs[reg], Value::Undefined);
-        if fast_get_named_hot_into(realm, &obj, site, &mut regs[reg]) {
+        if fast_get_named_hot_into(meta.realm, meta.bytecode, &obj, site, &mut regs[reg]) {
             discard(obj);
             return true;
         }
@@ -55,7 +55,7 @@ fn try_fast_get_named_same_reg(
         return false;
     }
     let obj = crate::bytecode::frame_bank::clone_value_fast(&regs[reg]);
-    let hit = fast_get_named_hot_into(realm, &obj, site, &mut regs[reg]);
+    let hit = fast_get_named_hot_into(meta.realm, meta.bytecode, &obj, site, &mut regs[reg]);
     discard(obj);
     hit
 }
@@ -85,14 +85,14 @@ pub(super) fn try_fast_get_named_op(
                     return false;
                 }
                 if dst == slot {
-                    return try_fast_get_named_same_reg(regs, meta.realm, dst, site, false);
+                    return try_fast_get_named_same_reg(regs, meta, dst, site, false);
                 }
                 let (obj_ref, dst_slot) = regs_src_dst_mut(regs, slot, dst);
                 (obj_ref, dst_slot, NO_REG)
             } else {
                 let obj_reg = inst.b as usize;
                 if dst == obj_reg {
-                    return try_fast_get_named_same_reg(regs, meta.realm, dst, site, true);
+                    return try_fast_get_named_same_reg(regs, meta, dst, site, true);
                 }
                 let (obj_ref, dst_slot) = regs_src_dst_mut(regs, obj_reg, dst);
                 (obj_ref, dst_slot, inst.b)
@@ -120,7 +120,7 @@ pub(super) fn try_fast_get_named_op(
             return true;
         }
     }
-    if !fast_get_named_hot_into(meta.realm, obj_ref, site, dst_slot) {
+    if !fast_get_named_hot_into(meta.realm, meta.bytecode, obj_ref, site, dst_slot) {
         return false;
     }
     if clear_reg != NO_REG {
@@ -213,6 +213,7 @@ pub(super) fn try_fast_set_prop_dense_hot(
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn fast_get_named_hot_into(
     realm: &Realm,
+    bytecode: &Bytecode,
     object: &Value,
     site: &NamedGetSite,
     dst: &mut Value,
@@ -222,16 +223,16 @@ pub(super) fn fast_get_named_hot_into(
             if !receiver.is_typed_array_exotic()
                 && !crate::symbol::is_symbol_primitive(receiver) =>
         {
-            site.cache
-                .get_hot_own_shared_into(realm.atoms(), receiver, dst)
+            site.cache.get_hot_own_shared_into(
+                realm.atoms(),
+                Some(bytecode),
+                Some(site.name),
+                receiver,
+                dst,
+            )
         }
         Value::Array(_) | Value::Function(_) | Value::Map(_) | Value::Set(_) | Value::String(_) => {
-            if let Some(value) = fast_get_named_non_object(realm, object, site) {
-                store_slot(dst, value);
-                true
-            } else {
-                false
-            }
+            fast_get_named_non_object_into(realm, object, site, dst)
         }
         _ => false,
     }
@@ -253,7 +254,13 @@ pub(super) fn try_fast_get_this_method_named(
     let Some(receiver) = meta.initialized_receiver() else {
         return false;
     };
-    if fast_get_named_method_into(meta.realm, receiver, site, &mut regs[dst as usize + 1]) {
+    if fast_get_named_method_into(
+        meta.realm,
+        meta.bytecode,
+        receiver,
+        site,
+        &mut regs[dst as usize + 1],
+    ) {
         copy_value_into_slot(&mut regs[dst as usize], receiver);
         return true;
     }
@@ -262,11 +269,13 @@ pub(super) fn try_fast_get_this_method_named(
 
 /// Method lookup helper (`obj.m(...)`): keeps prototype-method IC lookup
 /// out-of-line in a single helper.
+#[allow(clippy::too_many_arguments)]
 #[inline(never)]
 pub(super) fn try_fast_get_method_named(
     regs: &mut [Value],
     active: &ActiveFrameCache,
     realm: &Realm,
+    bytecode: &Bytecode,
     dst: u16,
     recv_reg: u16,
     local_slot_reg: u16,
@@ -281,7 +290,7 @@ pub(super) fn try_fast_get_method_named(
         let callee_idx = dst_idx + 1;
         debug_assert_ne!(slot, callee_idx);
         let (recv_ref, callee_slot) = regs_src_dst_mut(regs, slot, callee_idx);
-        if fast_get_named_method_into(realm, recv_ref, site, callee_slot) {
+        if fast_get_named_method_into(realm, bytecode, recv_ref, site, callee_slot) {
             crate::bytecode::frame_bank::copy_reg_slot_fast(regs, dst_idx, slot);
             return true;
         }
@@ -290,7 +299,7 @@ pub(super) fn try_fast_get_method_named(
     let recv_idx = recv_reg as usize;
     if dst_idx != recv_idx {
         let (recv_ref, callee_slot) = regs_src_dst_mut(regs, recv_idx, dst_idx);
-        return fast_get_named_method_into(realm, recv_ref, site, callee_slot);
+        return fast_get_named_method_into(realm, bytecode, recv_ref, site, callee_slot);
     }
     if let Some(callee) = fast_get_named_method_value(realm, &regs[recv_idx], site) {
         store_slot(&mut regs[dst_idx], callee);
@@ -302,6 +311,7 @@ pub(super) fn try_fast_get_method_named(
 #[inline(always)]
 fn fast_get_named_method_into(
     realm: &Realm,
+    bytecode: &Bytecode,
     object: &Value,
     site: &NamedGetSite,
     dst: &mut Value,
@@ -311,8 +321,13 @@ fn fast_get_named_method_into(
             if !receiver.is_typed_array_exotic()
                 && !crate::symbol::is_symbol_primitive(receiver) =>
         {
-            site.cache
-                .get_hot_own_shared_into(realm.atoms(), receiver, dst)
+            site.cache.get_hot_own_shared_into(
+                realm.atoms(),
+                Some(bytecode),
+                Some(site.name),
+                receiver,
+                dst,
+            )
         }
         Value::Array(_) | Value::Function(_) | Value::Map(_) | Value::Set(_) => {
             if let Some(value) = site.cache.get_value(object, None) {
@@ -326,8 +341,12 @@ fn fast_get_named_method_into(
             let Some(proto) = realm.string_prototype_ref() else {
                 return false;
             };
-            site.cache
-                .get_hot_own_shared_into(realm.atoms(), proto, dst)
+            if let Some(value) = site.cache.get(proto) {
+                store_slot(dst, value);
+                true
+            } else {
+                false
+            }
         }
         _ => false,
     }
@@ -975,15 +994,25 @@ pub(super) fn try_fast_get_prop(
 }
 
 #[inline(never)]
-fn fast_get_named_non_object(realm: &Realm, object: &Value, site: &NamedGetSite) -> Option<Value> {
-    match object {
+fn fast_get_named_non_object_into(
+    realm: &Realm,
+    object: &Value,
+    site: &NamedGetSite,
+    dst: &mut Value,
+) -> bool {
+    let value = match object {
         Value::Array(_) | Value::Function(_) | Value::Map(_) | Value::Set(_) => {
             site.cache.get_value(object, None)
         }
-        Value::String(_) if site.is_non_index => {
-            let proto = realm.string_prototype_ref()?;
-            site.cache.get(proto)
-        }
+        Value::String(_) if site.is_non_index => realm
+            .string_prototype_ref()
+            .and_then(|proto| site.cache.get(proto)),
         _ => None,
+    };
+    if let Some(value) = value {
+        store_slot(dst, value);
+        true
+    } else {
+        false
     }
 }

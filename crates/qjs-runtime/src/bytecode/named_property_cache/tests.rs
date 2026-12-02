@@ -707,11 +707,11 @@ fn layout_id_fast_paths_isolate_foreign_domains_and_handle_poly_and_writes() {
     cache.record_resolution(NamedTarget::Object(&obj_a), &name_x, &res, Some(&domain_a));
     assert_ne!(cache.0.mono_layout_id.get(), 0);
     let mut dst = Value::Undefined;
-    assert!(cache.get_hot_own_shared_into(&domain_a, &obj_a, &mut dst));
+    assert!(cache.get_hot_own_shared_into(&domain_a, None, None, &obj_a, &mut dst));
     assert_eq!(dst, Value::Number(11.0));
     // Foreign domain with identical numeric LayoutId must NOT hit mono fast path.
     let mut foreign_dst = Value::Undefined;
-    assert!(!cache.get_hot_own_shared_into(&domain_a, &obj_b, &mut foreign_dst));
+    assert!(!cache.get_hot_own_shared_into(&domain_a, None, None, &obj_b, &mut foreign_dst));
     assert_eq!(foreign_dst, Value::Undefined);
     // Monomorphic owned write updates live slot and rejects foreign domain.
     assert!(matches!(
@@ -742,9 +742,238 @@ fn layout_id_fast_paths_isolate_foreign_domains_and_handle_poly_and_writes() {
         cache.0.state.borrow().entries,
         Entries::SharedOwnPoly(_)
     ));
-    assert!(cache.get_hot_own_shared_into(&domain_a, &obj_a, &mut dst));
+    assert!(cache.get_hot_own_shared_into(&domain_a, None, None, &obj_a, &mut dst));
     assert_eq!(dst, Value::Number(22.0));
-    assert!(cache.get_hot_own_shared_into(&domain_a, &obj_a2, &mut dst));
+    assert!(cache.get_hot_own_shared_into(&domain_a, None, None, &obj_a2, &mut dst));
     assert_eq!(dst, Value::Number(44.0));
-    assert!(!cache.get_hot_own_shared_into(&domain_a, &obj_b, &mut foreign_dst));
+    assert!(!cache.get_hot_own_shared_into(&domain_a, None, None, &obj_b, &mut foreign_dst));
+}
+
+#[test]
+fn mega_cache_is_lazy_keyed_by_layout_id_epoch_and_invalidates_mutations_and_realms() {
+    let domain = AtomDomain::new();
+    let _owner = crate::value::layout::PropertyOwner::new(domain.clone());
+    assert!(
+        !domain.has_mega_cache(),
+        "MegaTable must stay unallocated until first megamorphic site"
+    );
+    let key_x = domain.intern("x");
+    let cache = NamedPropertyCache::default();
+    let proto = object(&domain, "x", 100.0);
+    // Drive site to Entries::Mega with 5 distinct shapes.
+    let mut objs = Vec::new();
+    for i in 0..5 {
+        let o = ObjectRef::with_prototype(HashMap::new(), Some(proto.clone()), &domain);
+        for e in 0..i {
+            o.set(format!("k{e}"), Value::Null);
+        }
+        o.set("x".into(), Value::Number(i as f64));
+        let val = cache.read_target(
+            NamedTarget::Object(&o),
+            key_x.js_string(),
+            Some(&key_x),
+            Some(&domain),
+        );
+        assert_eq!(
+            val.and_then(ReadOutcome::value),
+            Some(Value::Number(i as f64))
+        );
+        objs.push(o);
+    }
+    assert!(matches!(cache.0.state.borrow().entries, Entries::Mega));
+    assert!(domain.has_mega_cache());
+    // Own-data hit on MegaTable reads live value updates.
+    objs[4].set("x".into(), Value::Number(42.0));
+    let mut dst = Value::Undefined;
+    assert!(domain.mega_lookup_into(&objs[4], &key_x, &mut dst));
+    assert_eq!(dst, Value::Number(42.0));
+    // Deleting own property transitions layout and invalidates MegaTable hit.
+    objs[4].delete_own_property("x");
+    assert!(!domain.mega_lookup_into(&objs[4], &key_x, &mut dst));
+    // Inherited constant on megamorphic site hits MegaTable and invalidates on prototype mutation.
+    let inherited_obj = ObjectRef::with_prototype(HashMap::new(), Some(proto.clone()), &domain);
+    assert_eq!(
+        cache
+            .read_target(
+                NamedTarget::Object(&inherited_obj),
+                key_x.js_string(),
+                Some(&key_x),
+                Some(&domain),
+            )
+            .and_then(ReadOutcome::value),
+        Some(Value::Number(100.0))
+    );
+    assert!(domain.mega_lookup_into(&inherited_obj, &key_x, &mut dst));
+    assert_eq!(dst, Value::Number(100.0));
+    // Mutating prototype value invalidates inherited constant.
+    proto.set("x".into(), Value::Number(200.0));
+    assert!(!domain.mega_lookup_into(&inherited_obj, &key_x, &mut dst));
+    // Re-populate with updated prototype value, then redefine as accessor -> never cached.
+    assert_eq!(
+        cache
+            .read_target(
+                NamedTarget::Object(&inherited_obj),
+                key_x.js_string(),
+                Some(&key_x),
+                Some(&domain),
+            )
+            .and_then(ReadOutcome::value),
+        Some(Value::Number(200.0))
+    );
+    assert!(domain.mega_lookup_into(&inherited_obj, &key_x, &mut dst));
+    proto.define_property("x".into(), Property::accessor(None, None, true, true));
+    assert!(!domain.mega_lookup_into(&inherited_obj, &key_x, &mut dst));
+    // Re-read accessor: must NOT populate MegaTable.
+    let acc = cache.read_target(
+        NamedTarget::Object(&inherited_obj),
+        key_x.js_string(),
+        Some(&key_x),
+        Some(&domain),
+    );
+    assert!(matches!(acc, Some(ReadOutcome::Accessor(_))));
+    assert!(!domain.mega_lookup_into(&inherited_obj, &key_x, &mut dst));
+    // Dictionary-mode object: MegaTable tracks epoch and retires on add/delete/redefine.
+    let dict = object(&domain, "x", 7.0);
+    for i in 0..130 {
+        dict.set(format!("d{i}"), Value::Null);
+    }
+    assert!(dict.with_named(|s| s.is_dictionary()));
+    assert_eq!(
+        cache
+            .read_target(
+                NamedTarget::Object(&dict),
+                key_x.js_string(),
+                Some(&key_x),
+                Some(&domain),
+            )
+            .and_then(ReadOutcome::value),
+        Some(Value::Number(7.0))
+    );
+    assert!(domain.mega_lookup_into(&dict, &key_x, &mut dst));
+    assert_eq!(dst, Value::Number(7.0));
+    dict.set("x".into(), Value::Number(8.0));
+    assert!(domain.mega_lookup_into(&dict, &key_x, &mut dst));
+    assert_eq!(dst, Value::Number(8.0));
+    dict.define_property("x".into(), Property::accessor(None, None, true, true));
+    assert!(!domain.mega_lookup_into(&dict, &key_x, &mut dst));
+    // Foreign domain with identical numeric LayoutId cannot hit this domain's MegaTable.
+    let foreign_domain = AtomDomain::new();
+    let _foreign_owner = crate::value::layout::PropertyOwner::new(foreign_domain.clone());
+    let foreign_obj = object(&foreign_domain, "x", 999.0);
+    assert!(!domain.mega_lookup_into(&foreign_obj, &key_x, &mut dst));
+
+    // KeyId recycling invalidates Missing & InheritedConstant entries via key_recycle_gen.
+    let lim = AtomDomain::limited_for_test(2);
+    let _lim_owner = crate::value::layout::PropertyOwner::new(lim.clone());
+    let empty_obj = ObjectRef::new(HashMap::new(), &lim);
+    let dead_key = lim.intern("transient_miss");
+    let dead_id = dead_key.id();
+    let miss_cache = NamedPropertyCache::default();
+    miss_cache.0.state.borrow_mut().entries = Entries::Mega;
+    assert_eq!(
+        miss_cache
+            .read_target(
+                NamedTarget::Object(&empty_obj),
+                dead_key.js_string(),
+                Some(&dead_key),
+                Some(&lim),
+            )
+            .and_then(ReadOutcome::value),
+        Some(Value::Undefined)
+    );
+    assert!(lim.mega_lookup_into(&empty_obj, &dead_key, &mut dst));
+    drop(dead_key);
+    let recycled = lim.intern("recycled_key");
+    assert_eq!(recycled.id(), dead_id);
+    assert!(
+        !lim.mega_lookup_into(&empty_obj, &recycled, &mut dst),
+        "recycled KeyId must not hit stale MegaKind::Missing entry"
+    );
+}
+
+#[test]
+fn mega_cache_end_to_end_js_handles_prototypes_accessors_proxies_and_realms() {
+    // Exercises megamorphic GetPropNamed in-segment hits through JS across:
+    // prototype mutation, add/delete, redefine as accessor, __proto__ change,
+    // Proxy prototype, and switching between realms created in one RuntimeGroup.
+    let result = crate::eval_test262(
+        r#"
+        function readX(o) { return o.x; }
+        // Drive readX megamorphic (>4 shapes)
+        let shapes = [
+            { x: 1 },
+            { a: 0, x: 2 },
+            { a: 0, b: 0, x: 3 },
+            { a: 0, b: 0, c: 0, x: 4 },
+            { a: 0, b: 0, c: 0, d: 0, x: 5 },
+            { a: 0, b: 0, c: 0, d: 0, e: 0, x: 6 },
+        ];
+        let sum = 0;
+        for (let r = 0; r < 3; r++) {
+            for (let s of shapes) sum += readX(s);
+        }
+        if (sum !== 63) throw new Error("own mega mismatch: " + sum);
+
+        // Prototype mutation & add/delete & __proto__ swap
+        let p1 = { x: 10 };
+        let p2 = { x: 20 };
+        let child = Object.create(p1);
+        if (readX(child) !== 10 || readX(child) !== 10) throw new Error("proto hit");
+        p1.x = 11;
+        if (readX(child) !== 11 || readX(child) !== 11) throw new Error("proto write");
+        child.x = 12;
+        if (readX(child) !== 12 || readX(child) !== 12) throw new Error("shadow add");
+        delete child.x;
+        if (readX(child) !== 11 || readX(child) !== 11) throw new Error("shadow del");
+        Object.setPrototypeOf(child, p2);
+        if (readX(child) !== 20 || readX(child) !== 20) throw new Error("setPrototypeOf");
+
+        // Redefine own property as accessor
+        let calls = 0;
+        let target = { a: 0, b: 0, c: 0, d: 0, e: 0, x: 6 };
+        if (readX(target) !== 6 || readX(target) !== 6) throw new Error("pre-accessor");
+        Object.defineProperty(target, "x", { get() { calls++; return 77; }, configurable: true });
+        if (readX(target) !== 77 || readX(target) !== 77 || calls !== 2) throw new Error("accessor");
+
+        // Redefine prototype property as accessor
+        let pcalls = 0;
+        Object.defineProperty(p2, "x", { get() { pcalls++; return 88; }, configurable: true });
+        if (readX(child) !== 88 || readX(child) !== 88 || pcalls !== 2) throw new Error("proto accessor");
+
+        // Missing property then added on prototype
+        let mproto = {};
+        let mchild = Object.create(mproto);
+        if (readX(mchild) !== undefined || readX(mchild) !== undefined) throw new Error("missing");
+        mproto.x = 55;
+        if (readX(mchild) !== 55 || readX(mchild) !== 55) throw new Error("missing->proto");
+
+        // Proxy in prototype chain must never be cached
+        let proxyCalls = 0;
+        let proxyProto = new Proxy({}, { get(t, k) { proxyCalls++; return k === "x" ? 99 : undefined; } });
+        let pchild = Object.create(proxyProto);
+        if (readX(pchild) !== 99 || readX(pchild) !== 99 || proxyCalls !== 2) throw new Error("proxy");
+
+        // Switch realms between hits at the same megamorphic site
+        let other = __quickjsRustCreateRealm().global;
+        function readTag(o) { return o.tag; }
+        for (let i = 0; i < 6; i++) {
+            let o = {};
+            for (let j = 0; j < i; j++) o["p" + j] = j;
+            o.tag = i;
+            readTag(o);
+        }
+        Object.prototype.tag = "realmA";
+        other.eval('Object.prototype.tag = "realmB";');
+        let aObj = {};
+        let bObj = other.eval('({})');
+        if (readTag(aObj) !== "realmA" || readTag(aObj) !== "realmA") throw new Error("realmA");
+        if (readTag(bObj) !== "realmB" || readTag(bObj) !== "realmB") throw new Error("realmB");
+        if (readTag(aObj) !== "realmA") throw new Error("realmA-again");
+        delete Object.prototype.tag;
+        if (readTag(aObj) !== undefined || readTag(bObj) !== "realmB") throw new Error("realmA-del");
+
+        true;
+        "#,
+    );
+    assert_eq!(result, Ok(Value::Boolean(true)));
 }

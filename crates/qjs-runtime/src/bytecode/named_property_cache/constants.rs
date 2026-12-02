@@ -5,7 +5,7 @@ use crate::value::{WeakAccessorState, WeakJsString, layout::NamedStore};
 use std::rc::Weak;
 
 #[derive(Clone, Debug)]
-pub(super) enum ConstantValue {
+pub(crate) enum ConstantValue {
     Number(f64),
     Boolean(bool),
     Null,
@@ -47,7 +47,7 @@ impl ConstantValue {
     }
 }
 #[derive(Clone, Debug)]
-pub(super) enum Constant {
+pub(crate) enum Constant {
     Data(ConstantValue),
     Accessor {
         pair: WeakAccessorState,
@@ -75,7 +75,7 @@ impl Constant {
         })?
     }
     #[inline(always)]
-    pub(super) fn data(&self) -> Option<Value> {
+    pub(crate) fn data(&self) -> Option<Value> {
         match self {
             Self::Data(value) => value.load(),
             _ => None,

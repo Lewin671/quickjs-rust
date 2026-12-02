@@ -45,7 +45,7 @@ slice/key lease share a 24-byte payload, with no extra allocation. No receiver/d
 | Ordinary hot payload | `named:RefCell<NamedStore>` 72, tagged cold pointer 16, index count 4, packed flags/edit count/padding 4 = 96 bytes, excluding RC header |
 | Array hot/cold payload | 56-byte header: dense Vec RefCell 32, packed length/flags 8, scoped seed owner 8, cold pointer 8. Optional hole payload 40: holes RefCell 32 and lazy named pointer 8; a separate NamedStore RefCell 72 is created only on named/prototype mutation. Realm shares the default empty seed; probes allocate nothing. |
 | `Slot` | One owning `Value`: initially 16 bytes, S5 target 8; TDZ/hole state separate from ordinary data |
-| `Layout` | 80-byte prototype-bound header; shared leased property buffer; parent/root/transition links cold. Buffers through two keys are interned independently of prototypes; shared buffers through four keys use linear lookup, then one ID index. |
+| `Layout` | 80-byte prototype-bound header carrying monotonic never-reused `LayoutId(NonZeroU64)` (replacing the weak owner back-pointer); shared leased property buffer; parent/root/transition links cold. Buffers through two keys are interned independently of prototypes; shared buffers through four keys use linear lookup, then one ID index. |
 | `Dictionary` | Private identity + `u64` structural version; key-ID index, attributes/order and slot allocation are its sole authority |
 
 Compile-time assertions verify these sizes on aarch64/x86_64 macOS; a layout
@@ -93,11 +93,7 @@ mutable IC metadata. Replacement disables it before using cold mono/four-way
 state. One inactive weak token may remain until site destruction, with no fifth
 active way or owning value/receiver pin. Clear/reuse never reactivates that token.
 Shared bytecode handles are 8 bytes; loop-owned sites embed the same 96-byte data in their program vector. The implemented entry is 32 bytes: weak layout/version 16, slot 4, kind and padding 4, optional cold chain pointer
-8; four-way storage is allocated only when a second guard is admitted. A fifth
-independent live guard makes the site permanently megamorphic. Shared-own poly
-hits compare four identities in parallel; numeric consumers load a live f64
-with a value-kind check, without constructing an owning Value. Number/function
-owning loads copy the current slot inline; other values keep ordinary cloning.
+8; four-way storage is allocated only when a second guard is admitted. A fifth independent live guard makes the site permanently megamorphic. Monomorphic and 4-way `SharedOwnPoly` ordinary-object hits match monotonic `LayoutId` plus live `AtomDomain` identity and copy directly into `&mut regs[dst]` without closure indirection or `Option<Value>` `sret` copies (`CacheData <= 112` bytes, `Entry == 32` bytes). Megamorphic ordinary-object reads consult a lazily allocated, bounded 1,024-entry `MegaTable` on `AtomDomain` in-segment, keyed strictly by `(LayoutId, epoch, KeyId[, key_recycle_gen])` (never raw `Rc` addresses) and admitting only own data, cell-protected missing, and weak-constant inherited data (never accessors, virtuals, exotics, Proxies, or untrackable chains). Latin-1 property keys (`0x00..=0xFF`) probe `AtomDomain`'s `Box<[u8]>` table directly without UTF-8 validation.
 Typed numeric stores guard the same own writable slot and update numeric
 payloads directly, with normal replacement/drop when the old type differs.
 Array prototype identity checks borrow the edge without cloning an owner.

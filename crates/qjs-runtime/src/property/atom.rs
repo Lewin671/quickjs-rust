@@ -7,7 +7,7 @@
 //! or Latin-1 `&JsString`; Wide UTF-16 keys (containing any unit `> 0xFF`,
 //! including isolated surrogates) probe a disjoint `JsString` table.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 #[cfg(test)]
 use std::collections::HashMap;
 use std::fmt;
@@ -16,7 +16,7 @@ use std::rc::{Rc, Weak};
 
 use crate::value::array_index_from_latin1_bytes;
 use crate::value::name_hash::NameMap;
-use crate::{JsString, ObjectRef};
+use crate::{JsString, ObjectRef, Value};
 
 /// Smallest table size that triggers a sweep of dead entries.
 const MIN_SWEEP_LEN: usize = 64;
@@ -240,6 +240,8 @@ struct DomainState {
     free_ids: RefCell<Vec<KeyId>>,
     // Only an attachment, never a strong root: layout owners retain the domain.
     shape_owner: RefCell<Weak<crate::value::layout::OwnerState>>,
+    /// Lazily allocated bounded megamorphic cache (0 B until first megamorphic site).
+    mega_cache: OnceCell<RefCell<Box<crate::property::mega_cache::MegaTable>>>,
 }
 
 /// An owned atom interning domain. Cloning shares the domain.
@@ -260,9 +262,63 @@ impl AtomDomain {
 
     /// Generation incremented whenever a numeric `KeyId` is recycled.
     #[inline(always)]
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn key_recycle_gen(&self) -> u32 {
         self.0.key_recycle_gen.get()
+    }
+
+    /// Probes the domain's bounded megamorphic cache for an ordinary object in
+    /// this domain, releasing all `RefCell` borrows before writing `dst`.
+    #[inline]
+    pub(crate) fn mega_lookup_into(
+        &self,
+        object: &ObjectRef,
+        key: &KeyLease,
+        dst: &mut Value,
+    ) -> bool {
+        let Some(cell) = self.0.mega_cache.get() else {
+            return false;
+        };
+        if !self.0.ic_policy.enabled || !key.belongs_to(self) || object.named_kind() != Some(0) {
+            return false;
+        }
+        let hit = {
+            let Ok(table) = cell.try_borrow() else {
+                return false;
+            };
+            table.probe(self, object, key)
+        };
+        hit.write_into(dst)
+    }
+
+    /// Inserts a verified pure megamorphic resolution into this domain's
+    /// bounded cache (lazily allocating the 1,024-entry table on first use).
+    pub(crate) fn mega_record(
+        &self,
+        layout_id: LayoutId,
+        epoch: u64,
+        key: &KeyLease,
+        admission: crate::property::mega_cache::MegaAdmission,
+    ) {
+        if !self.0.ic_policy.enabled || !key.belongs_to(self) {
+            return;
+        }
+        let cell = self.0.mega_cache.get_or_init(|| {
+            RefCell::new(Box::new(crate::property::mega_cache::MegaTable::default()))
+        });
+        if let Ok(mut table) = cell.try_borrow_mut() {
+            table.insert(
+                layout_id,
+                epoch,
+                key.id(),
+                self.key_recycle_gen(),
+                admission,
+            );
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_mega_cache(&self) -> bool {
+        self.0.mega_cache.get().is_some()
     }
 
     fn pop_recycled_id(&self) -> Option<KeyId> {
@@ -323,6 +379,7 @@ impl AtomDomain {
             },
             free_ids: RefCell::new(Vec::new()),
             shape_owner: RefCell::new(Weak::new()),
+            mega_cache: OnceCell::new(),
             table: RefCell::new(AtomTable {
                 latin1_entries: NameMap::default(),
                 wide_entries: NameMap::default(),

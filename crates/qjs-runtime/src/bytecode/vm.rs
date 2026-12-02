@@ -488,7 +488,7 @@ impl Vm<'_, '_> {
                                     crate::diagnostics::count!(named_property_reads);
                                     let site = &reg_code.named_get_sites[inst.imm as usize];
                                     if inline_props::try_fast_get_method_named(
-                                        regs, active, realm, inst.a, inst.b, inst.c, site,
+                                        regs, active, realm, bytecode, inst.a, inst.b, inst.c, site,
                                     ) {
                                         continue 'dispatch;
                                     }

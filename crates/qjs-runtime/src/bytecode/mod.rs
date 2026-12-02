@@ -47,7 +47,7 @@ mod ir;
 mod ir_class;
 mod ir_names;
 mod linked_code;
-mod named_property_cache;
+pub(crate) mod named_property_cache;
 mod reference_admission;
 mod reference_plan;
 mod reg_code;
