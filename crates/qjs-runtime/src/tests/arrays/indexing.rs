@@ -556,3 +556,142 @@ fn reads_past_new_array_storage_as_holes_the_prototype_can_answer() {
         Ok(Value::String("undefined:own|inherited|undefined".into()))
     );
 }
+
+#[test]
+fn strict_indexed_writes_reject_indices_at_or_past_non_writable_length() {
+    assert_eq!(
+        eval(
+            "(function() { 'use strict';
+               function fail(fn) { try { fn(); return 'no-throw'; } catch (e) { return e.constructor.name; } }
+               var a = [1, 2, 3];
+               Object.defineProperty(a, 'length', { writable: false });
+               var k = 3, ks = '3';
+               var results = [
+                 fail(function() { a[3] = 1; }),
+                 fail(function() { a[k] = 1; }),
+                 fail(function() { a[ks] = 1; }),
+                 fail(function() { a[1000] = 1; }),
+                 fail(function() { a[2000000] = 1; }),
+                 fail(function() { a[4294967294] = 1; }),
+                 fail(function() { Object.defineProperty(a, 3, { value: 1 }); }),
+                 Reflect.set(a, 3, 1),
+                 Reflect.defineProperty(a, 3, { value: 1 })
+               ];
+               a[4294967295] = 'not-index';
+               a[1] = 20;
+               return results.join(',') + '|' + a.length + '|' + a[1] + '|' + a[3] + '|' + a[4294967295];
+             })();"
+        ),
+        Ok(Value::String(
+            "TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,false,false|3|20|undefined|not-index"
+                .into()
+        ))
+    );
+}
+
+#[test]
+fn overwriting_described_array_indices_preserves_descriptor_attributes() {
+    assert_eq!(
+        eval(
+            "(function() { 'use strict';
+               var b = [1, 2, 3];
+               Object.defineProperty(b, 1, {
+                 value: 'ne', writable: true, enumerable: false, configurable: false
+               });
+               b[1] = 'const';
+               var k = 1; b[k] = 'num';
+               var ks = '1'; b[ks] = 'str';
+               var d1 = Object.getOwnPropertyDescriptor(b, 1);
+               var delErr = '';
+               try { delete b[1]; } catch (e) { delErr = e.constructor.name; }
+               Reflect.set(b, 1, 'reflect');
+               b.fill('fill', 1, 2);
+               b.copyWithin(1, 0, 1);
+               var d2 = Object.getOwnPropertyDescriptor(b, 1);
+               var sp = [];
+               Object.defineProperty(sp, 2000000, {
+                 value: 's0', writable: true, enumerable: false, configurable: false
+               });
+               sp[2000000] = 's1';
+               var dsp = Object.getOwnPropertyDescriptor(sp, 2000000);
+               return [
+                 d1.value, d1.enumerable, d1.configurable, delErr,
+                 d2.value, d2.enumerable, d2.configurable,
+                 Object.keys(b).join(','),
+                 dsp.value, dsp.enumerable, dsp.configurable
+               ].join('|');
+             })();"
+        ),
+        Ok(Value::String(
+            "str|false|false|TypeError|1|false|false|0,2|s1|false|false".into()
+        ))
+    );
+}
+
+#[test]
+fn array_mutators_and_species_reject_non_writable_length_before_corruption() {
+    assert_eq!(
+        eval(
+            "(function() { 'use strict';
+               function err(fn) { try { fn(); return 'ok'; } catch (e) { return e.constructor.name; } }
+               var p = [1, 2, 3]; Object.defineProperty(p, 'length', { writable: false });
+               var u = [1, 2, 3]; Object.defineProperty(u, 'length', { writable: false });
+               var s = [1, 2, 3]; Object.defineProperty(s, 'length', { writable: false });
+               var rP = err(function() { p.push(9); });
+               var rU = err(function() { u.unshift(9); });
+               var rS = err(function() { s.splice(0, 0, 9); });
+               class Fixed extends Array {
+                 constructor() { super(0); Object.defineProperty(this, 'length', { writable: false }); }
+               }
+               var src = [1, 2];
+               src.constructor = { [Symbol.species]: Fixed };
+               var rSlice = err(function() { src.slice(0); });
+               var rConcat = err(function() { src.concat([3]); });
+               return [
+                 rP, p.join(','), p.length,
+                 rU, u.join(','), u.length,
+                 rS, s.join(','), s.length,
+                 rSlice, rConcat
+               ].join('|');
+             })();"
+        ),
+        Ok(Value::String(
+            "TypeError|1,2,3|3|TypeError|1,2,3|3|TypeError|1,2,3|3|TypeError|TypeError".into()
+        ))
+    );
+}
+
+#[test]
+fn frozen_sealed_and_non_extensible_array_index_writes() {
+    assert_eq!(
+        eval(
+            "(function() { 'use strict';
+               function err(fn) { try { fn(); return 'ok'; } catch (e) { return e.constructor.name; } }
+               var f = [1, 2, 3]; Object.freeze(f);
+               var s = [1, , 3]; Object.seal(s);
+               var ne = [1, , 3]; Object.preventExtensions(ne);
+               ne.length = 5;
+               var sp = []; sp[2000000] = 1; Object.preventExtensions(sp);
+               sp[2000000] = 2;
+               Object.defineProperty(sp, 2000000, { value: 3 });
+               return [
+                 err(function() { f[1] = 9; }),
+                 err(function() { f[3] = 9; }),
+                 err(function() { s[0] = 9; }), s[0],
+                 err(function() { s[1] = 9; }),
+                 err(function() { s[3] = 9; }),
+                 err(function() { delete s[0]; }),
+                 err(function() { ne[0] = 8; }), ne[0],
+                 err(function() { ne[4] = 9; }), ne.length,
+                 sp[2000000],
+                 err(function() { sp[2000001] = 4; }),
+                 err(function() { sp[0] = 4; })
+               ].join('|');
+             })();"
+        ),
+        Ok(Value::String(
+            "TypeError|TypeError|ok|9|TypeError|TypeError|TypeError|ok|8|TypeError|5|3|TypeError|TypeError"
+                .into()
+        ))
+    );
+}

@@ -217,22 +217,13 @@ pub(crate) fn set_js_property(
                 match apply_set_step(property, receiver, value.clone(), env)? {
                     SetStep::Done(ok) => Ok(ok),
                     SetStep::WriteData => {
-                        // Creating a brand-new own property requires an
-                        // extensible array; an existing own writable element is
-                        // overwritten as usual.
-                        if !crate::array_has_own_js_property(&elements, &key)
-                            && !elements.is_extensible()
-                        {
-                            return Ok(false);
-                        }
                         if let Some(index) =
                             key.as_ascii().and_then(crate::array_index_property_key)
                         {
-                            elements.set(index, value);
+                            Ok(elements.set(index, value))
                         } else {
-                            elements.set_js_property(&key, value);
+                            Ok(elements.set_js_property(&key, value))
                         }
-                        Ok(true)
                     }
                 }
             }

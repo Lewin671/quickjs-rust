@@ -193,25 +193,8 @@ impl ArrayData {
             if properties.is_empty() {
                 return false;
             }
-
-            // Format the canonical decimal index into a stack buffer so a
-            // cold named property does not reintroduce a heap allocation on
-            // every otherwise-direct numeric read. Three bytes per pointer
-            // byte comfortably covers every supported `usize` decimal width.
             let mut digits = [0_u8; std::mem::size_of::<usize>() * 3];
-            let mut cursor = digits.len();
-            let mut remaining = index;
-            loop {
-                cursor -= 1;
-                digits[cursor] = b'0' + (remaining % 10) as u8;
-                remaining /= 10;
-                if remaining == 0 {
-                    break;
-                }
-            }
-            let key = std::str::from_utf8(&digits[cursor..])
-                .expect("decimal array indices are valid UTF-8");
-            properties.contains_text(key)
+            properties.contains_text(format_array_index(index, &mut digits))
         })
     }
 
@@ -253,7 +236,7 @@ impl ArrayRef {
             return;
         }
         drop(elements);
-        self.set(idx, value);
+        let _ = self.set(idx, value);
     }
     pub(crate) fn push_literal_hole(&self) {
         let idx = self.0.state.length();
@@ -954,11 +937,7 @@ impl ArrayRef {
         if !self.0.state.extensible() && !self.has_index(index) {
             return false;
         }
-        self.0.cold_if_present().is_none_or(|_cold| {
-            self.0.named_store().is_none_or(|properties| {
-                properties.is_empty() || !properties.contains_text(&index.to_string())
-            })
-        })
+        !self.0.has_property_at_index(index)
     }
 
     /// Whether `CreateDataProperty` for `index` can be represented as a dense
@@ -976,49 +955,73 @@ impl ArrayRef {
         {
             return false;
         }
-        self.0.cold_if_present().is_none_or(|_cold| {
-            self.0.named_store().is_none_or(|properties| {
-                properties.is_empty() || !properties.contains_text(&index.to_string())
-            })
-        })
+        !self.0.has_property_at_index(index)
     }
 
-    pub(crate) fn set(&self, index: usize, value: Value) {
+    /// Writes `value` to own property `index`, preserving any existing
+    /// descriptor attributes in cold named storage and enforcing extensibility,
+    /// non-writable `length`, and frozen invariants. Returns whether the write
+    /// succeeded.
+    #[must_use]
+    pub(crate) fn set(&self, index: usize, value: Value) -> bool {
         if index > MAX_ARRAY_INDEX {
-            self.set_property(index.to_string(), value);
-            return;
+            return self.set_property(index.to_string(), value);
         }
-        if index >= self.0.state.length() {
-            if self.0.state.frozen()
-                || !self.0.state.extensible()
-                || !self.0.state.length_writable()
-            {
-                return;
+        if let Some(named) = self.0.materialized_named() {
+            let mut digits = [0_u8; std::mem::size_of::<usize>() * 3];
+            let key = format_array_index(index, &mut digits);
+            let mut properties = named.borrow_mut();
+            match properties.write_existing_data(key, &value, |_| true) {
+                super::OwnDataPropertyWrite::Written => return true,
+                super::OwnDataPropertyWrite::ReadOnly => return false,
+                super::OwnDataPropertyWrite::NeedsSlowPath => {
+                    if properties.contains_text(key) {
+                        return false;
+                    }
+                }
             }
-            self.0.state.set_length(index + 1);
         }
         let mut elements = self.0.elements.borrow_mut();
-        if index >= elements.len() {
-            if index >= MAX_DENSE_STORAGE_LENGTH {
-                drop(elements);
-                self.0
-                    .named_store_mut()
-                    .insert_text(&index.to_string(), Property::enumerable(value));
-                return;
+        if index < elements.len() && !self.0.has_hole(index) {
+            if self.0.state.frozen() {
+                return false;
             }
+            elements[index] = value;
+            return true;
+        }
+        if !self.0.state.extensible() {
+            return false;
+        }
+        let grows_length = index >= self.0.state.length();
+        if grows_length && !self.0.state.length_writable() {
+            return false;
+        }
+        if index >= MAX_DENSE_STORAGE_LENGTH {
+            drop(elements);
+            let mut digits = [0_u8; std::mem::size_of::<usize>() * 3];
+            let key = format_array_index(index, &mut digits);
+            self.0
+                .named_store_mut()
+                .insert_text(key, Property::enumerable(value));
+            if grows_length {
+                self.0.state.set_length(index + 1);
+            }
+            return true;
+        }
+        if index >= elements.len() {
             let old_len = elements.len();
             elements.resize(index + 1, Value::Undefined);
             if old_len < index {
                 self.0.cold().holes.borrow_mut().extend(old_len..index);
             }
-        }
-        if self.0.state.frozen() {
-            return;
-        }
-        elements[index] = value;
-        if let Some(cold) = self.0.cold_if_present() {
+        } else if let Some(cold) = self.0.cold_if_present() {
             cold.holes.borrow_mut().remove(&index);
         }
+        elements[index] = value;
+        if grows_length {
+            self.0.state.set_length(index + 1);
+        }
+        true
     }
 
     pub(crate) fn delete_index(&self, index: usize) -> bool {
@@ -1072,19 +1075,26 @@ impl ArrayRef {
         None
     }
 
-    pub(crate) fn set_property(&self, key: String, value: Value) {
-        self.set_js_property(&crate::JsString::from(key), value);
+    pub(crate) fn set_property(&self, key: String, value: Value) -> bool {
+        self.set_js_property(&crate::JsString::from(key), value)
     }
 
-    pub(crate) fn set_js_property(&self, key: &crate::JsString, value: Value) {
+    #[must_use]
+    pub(crate) fn set_js_property(&self, key: &crate::JsString, value: Value) -> bool {
+        if self.0.materialized_named().is_none() && !self.0.state.extensible() {
+            return false;
+        }
         let mut properties = self.0.named_store_mut();
         match properties.write_existing_js_data(key, &value, |_| true) {
-            super::OwnDataPropertyWrite::Written | super::OwnDataPropertyWrite::ReadOnly => return,
+            super::OwnDataPropertyWrite::Written => return true,
+            super::OwnDataPropertyWrite::ReadOnly => return false,
             super::OwnDataPropertyWrite::NeedsSlowPath => {}
         }
         if properties.get_js_string(key).is_none() && self.0.state.extensible() {
             properties.insert_js_string(key, Property::enumerable(value));
+            return true;
         }
+        false
     }
 
     pub(crate) fn define_property(&self, key: String, property: Property) {
@@ -1093,27 +1103,26 @@ impl ArrayRef {
 
     pub(crate) fn define_js_property(&self, key: &crate::JsString, property: Property) {
         if let Some(index) = key.as_ascii().and_then(array_index_property_key) {
-            if index >= self.0.state.length() {
-                if !self.0.state.length_writable() {
-                    return;
-                }
+            let is_existing = self.has_index(index) || self.0.has_property_at_index(index);
+            if !is_existing && !self.0.state.extensible() {
+                return;
+            }
+            let grows_length = index >= self.0.state.length();
+            if grows_length && !self.0.state.length_writable() {
+                return;
+            }
+            if grows_length {
                 self.0.state.set_length(index + 1);
             }
-            let mut elements = self.0.elements.borrow_mut();
-            if index >= elements.len() {
-                if !self.0.state.extensible() {
-                    return;
+            if index < MAX_DENSE_STORAGE_LENGTH {
+                let mut elements = self.0.elements.borrow_mut();
+                if index >= elements.len() {
+                    let old_len = elements.len();
+                    elements.resize(index + 1, Value::Undefined);
+                    self.0.cold().holes.borrow_mut().extend(old_len..=index);
+                } else {
+                    self.0.cold().holes.borrow_mut().insert(index);
                 }
-                if index >= MAX_DENSE_STORAGE_LENGTH {
-                    drop(elements);
-                    self.0.named_store_mut().insert_js_string(key, property);
-                    return;
-                }
-                let old_len = elements.len();
-                elements.resize(index + 1, Value::Undefined);
-                self.0.cold().holes.borrow_mut().extend(old_len..=index);
-            } else {
-                self.0.cold().holes.borrow_mut().insert(index);
             }
         }
         self.0.named_store_mut().insert_js_string(key, property);
@@ -1348,6 +1357,22 @@ impl ArrayRef {
     }
 }
 
+/// Formats the canonical decimal spelling of an array index into a stack buffer
+/// so cold named-store probes and writes avoid a heap allocation.
+fn format_array_index(index: usize, digits: &mut [u8; std::mem::size_of::<usize>() * 3]) -> &str {
+    let mut cursor = digits.len();
+    let mut remaining = index;
+    loop {
+        cursor -= 1;
+        digits[cursor] = b'0' + (remaining % 10) as u8;
+        remaining /= 10;
+        if remaining == 0 {
+            break;
+        }
+    }
+    std::str::from_utf8(&digits[cursor..]).expect("decimal array indices are valid UTF-8")
+}
+
 /// Parses an ECMAScript Array Index property key. Numeric-looking strings
 /// such as `"01"`, `"1e0"`, and `"4294967295"` are ordinary string keys:
 /// only the canonical decimal spelling of a uint32 below 2^32 - 1 is indexed.
@@ -1563,9 +1588,10 @@ mod tests {
             "2".to_owned(),
             Property::data(Value::Number(19.0), false, false, false),
         );
-        // Some generic mutation paths can materialize a dense value without
-        // dropping the cold descriptor. The target-key guard must still win.
-        array.set(2, Value::Number(23.0));
+        assert!(!array.set(2, Value::Number(23.0)));
+        // Even if a dense slot were present alongside a cold descriptor, the
+        // target-key guard must still reject the direct dense read.
+        array.0.cold().holes.borrow_mut().remove(&2);
 
         assert_eq!(array.direct_dense_index_value(0), Some(Value::Number(11.0)));
         assert_eq!(array.direct_dense_index_value(1), None);
@@ -1646,8 +1672,8 @@ mod tests {
         assert!(array.dense_index_store_eligible(1));
         assert!(!array.dense_index_store_eligible(2));
 
-        array.set(0, Value::Number(7.0));
-        array.set(2, Value::Number(11.0));
+        assert!(array.set(0, Value::Number(7.0)));
+        assert!(!array.set(2, Value::Number(11.0)));
         assert_eq!(array.len(), 2);
         assert_eq!(array.get(0), Some(Value::Number(7.0)));
         assert_eq!(array.get(2), None);
@@ -1741,7 +1767,7 @@ mod tests {
 
         let wrong_start =
             ArrayRef::new_with_length_in_domain(&crate::property::atom::AtomDomain::new(), 2);
-        wrong_start.set(0, Value::Number(1.0));
+        assert!(wrong_start.set(0, Value::Number(1.0)));
         assert_eq!(invoke(wrong_start, 0), (None, false));
 
         let oversized = ArrayRef::new_with_length_in_domain(
@@ -1829,7 +1855,7 @@ mod lazy_named_tests {
         let domain = crate::property::atom::AtomDomain::new();
         let array = ArrayRef::new_in_domain(&domain, Vec::new());
         array.set_len(5);
-        array.set(2, Value::Number(2.0));
+        assert!(array.set(2, Value::Number(2.0)));
         let cold = array.0.cold.get().unwrap();
         assert!(cold.named.get().is_none());
         assert!(
@@ -1872,5 +1898,65 @@ mod lazy_named_tests {
             Property::data(Value::Number(5.0), true, false, true),
         );
         assert!(!other.try_overwrite_dense_index(0, &Value::Number(6.0)));
+    }
+
+    #[test]
+    fn array_set_preserves_descriptors_and_reports_rejection() {
+        let domain = crate::property::atom::AtomDomain::new();
+        let array = ArrayRef::new_in_domain(
+            &domain,
+            vec![Value::Number(1.0), Value::Number(2.0), Value::Number(3.0)],
+        );
+        array.define_property(
+            "1".into(),
+            Property::data(Value::Number(20.0), false, true, false),
+        );
+        assert!(array.set(1, Value::Number(21.0)));
+        assert_eq!(array.get(1), None);
+        let desc = array
+            .property("1")
+            .expect("described index stays in named store");
+        assert_eq!(desc.value, Value::Number(21.0));
+        assert!(!desc.enumerable);
+        assert!(desc.writable);
+        assert!(!desc.configurable);
+
+        array.define_property(
+            "2".into(),
+            Property::data(Value::Number(30.0), true, false, true),
+        );
+        assert!(!array.set(2, Value::Number(31.0)));
+        assert_eq!(array.property("2").unwrap().value, Value::Number(30.0));
+
+        array.set_length_writable(false);
+        assert!(!array.set(3, Value::Number(4.0)));
+        assert!(!array.set(MAX_DENSE_STORAGE_LENGTH + 5, Value::Number(5.0)));
+        assert_eq!(array.len(), 3);
+
+        let sparse = ArrayRef::new_in_domain(&domain, Vec::new());
+        let sparse_idx = MAX_DENSE_STORAGE_LENGTH + 7;
+        sparse.define_property(
+            sparse_idx.to_string(),
+            Property::data(Value::Number(1.0), false, true, false),
+        );
+        assert!(sparse.set(sparse_idx, Value::Number(2.0)));
+        let sparse_desc = sparse.property(&sparse_idx.to_string()).unwrap();
+        assert_eq!(sparse_desc.value, Value::Number(2.0));
+        assert!(!sparse_desc.enumerable);
+        assert!(!sparse_desc.configurable);
+
+        sparse.prevent_extensions();
+        assert!(sparse.set(sparse_idx, Value::Number(3.0)));
+        sparse.define_property(
+            sparse_idx.to_string(),
+            Property::data(Value::Number(4.0), false, true, false),
+        );
+        assert_eq!(
+            sparse.property(&sparse_idx.to_string()).unwrap().value,
+            Value::Number(4.0)
+        );
+        assert!(!sparse.set(0, Value::Number(9.0)));
+        assert!(!sparse.set(sparse_idx + 1, Value::Number(9.0)));
+        assert_eq!(sparse.len(), sparse_idx + 1);
     }
 }

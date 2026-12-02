@@ -471,7 +471,9 @@ fn canonical_map_key_value(key: Value) -> Value {
 
 fn append_map_group(realm: &crate::function::Realm, map: &MapRef, key: Value, value: Value) {
     match map.get(&key) {
-        Some(Value::Array(group)) => group.set(group.len(), value),
+        Some(Value::Array(group)) => {
+            let _ = group.set(group.len(), value);
+        }
         _ => map.set(key, Value::Array(ArrayRef::new(realm, vec![value]))),
     }
 }

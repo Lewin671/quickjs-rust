@@ -271,9 +271,11 @@ impl Vm<'_, '_> {
                 .unwrap_or(true)
         {
             if discard {
-                elements.set(index, value);
+                let wrote = elements.set(index, value);
+                debug_assert!(wrote);
             } else {
-                elements.set(index, value.clone());
+                let wrote = elements.set(index, value.clone());
+                debug_assert!(wrote);
                 self.write_reg(dst, value);
             }
             return Ok(());
@@ -355,9 +357,11 @@ impl Vm<'_, '_> {
                 .unwrap_or(true)
         {
             if discard {
-                elements.set(index, value);
+                let wrote = elements.set(index, value);
+                debug_assert!(wrote);
             } else {
-                elements.set(index, value.clone());
+                let wrote = elements.set(index, value.clone());
+                debug_assert!(wrote);
                 self.write_reg(dst, value);
             }
             return Ok(());
