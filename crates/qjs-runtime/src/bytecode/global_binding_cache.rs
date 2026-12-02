@@ -301,7 +301,7 @@ impl GlobalBindingCache {
                 return;
             }
             let prop_cache = NamedPropertyCache::default();
-            if !prop_cache.record_existing_data(global_this, &self.key) {
+            if !prop_cache.record_existing_data(global_this, &self.key, None) {
                 return;
             }
             GlobalLoadEntry::GlobalObjectProp {

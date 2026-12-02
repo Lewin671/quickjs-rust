@@ -40,6 +40,27 @@ impl LayoutVersion {
     pub(crate) fn is_alive(&self) -> bool {
         self.layout.strong_count() > 0
     }
+    /// Returns the monotonic `LayoutId` iff this version guards a live,
+    /// published, non-dictionary ordinary-object (`flavor == 0`) layout inside
+    /// `domain`. Used only on cold IC recording/promotion.
+    pub(crate) fn shared_ordinary_layout_id_in(
+        &self,
+        domain: &AtomDomain,
+    ) -> Option<crate::property::atom::LayoutId> {
+        if self.epoch != 0 {
+            return None;
+        }
+        let layout = self.layout.upgrade()?;
+        if layout.dictionary
+            || layout.deferred_seed
+            || layout.transient
+            || layout.flavor != 0
+            || !layout.domain.ptr_eq(domain)
+        {
+            return None;
+        }
+        Some(layout.id)
+    }
 }
 impl NamedStore {
     pub(crate) fn version(&self) -> LayoutVersion {

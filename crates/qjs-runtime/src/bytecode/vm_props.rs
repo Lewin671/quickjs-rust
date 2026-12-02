@@ -38,7 +38,10 @@ impl Vm<'_, '_> {
         if !self.is_global_object(&object)
             && let Some(receiver) = object.as_ordinary_object()
         {
-            if let Some(result) = cache.and_then(|cache| cache.write(receiver, key_str, &value)) {
+            let _ = key_str;
+            if let Some(result) = cache
+                .and_then(|cache| cache.write_in_domain(self.realm().atoms(), receiver, &value))
+            {
                 match result {
                     OwnDataPropertyWrite::Written => {
                         return Ok(value);
@@ -60,7 +63,14 @@ impl Vm<'_, '_> {
             match write.result {
                 OwnDataPropertyWrite::Written => {
                     if let (Some(cache), Some(slot)) = (cache, write.cache_slot) {
-                        cache.record_data_slot(receiver, key, slot, before, write.created);
+                        cache.record_data_slot(
+                            receiver,
+                            key,
+                            slot,
+                            before,
+                            write.created,
+                            Some(self.realm().atoms()),
+                        );
                     }
                     return Ok(value);
                 }
@@ -523,7 +533,7 @@ impl Vm<'_, '_> {
                     .and_then(crate::string::canonical_string_index)
                     .is_none()
                 && let Some(proto) = self.realm().string_prototype_ref()
-                && cache.record_existing_data(proto, key)
+                && cache.record_existing_data(proto, key, Some(self.realm().atoms()))
                 && let Some(value) = cache.get(proto)
             {
                 return Some(value);

@@ -60,6 +60,18 @@ impl NamedStore {
         }
     }
     #[inline(always)]
+    pub(crate) fn slot_value(&self, slot: usize) -> Option<&Value> {
+        self.values.get_slot(slot)
+    }
+    #[inline(always)]
+    pub(crate) fn slot_value_mut(&mut self, slot: usize) -> Option<&mut Value> {
+        self.values.get_slot_mut(slot)
+    }
+    #[inline(always)]
+    pub(crate) fn prepare_guarded_write(&mut self) {
+        self.before_value_write(true);
+    }
+    #[inline(always)]
     pub(crate) fn overwrite_guarded_data(&mut self, slot: usize, value: Value) -> bool {
         if self.values.get_slot(slot).is_none() {
             return false;

@@ -516,7 +516,7 @@ pub(in crate::bytecode) fn clear_primitive_slot(dst: &mut Value) {
 
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(in crate::bytecode) fn discard(value: Value) {
+pub(crate) fn discard(value: Value) {
     if matches!(
         value,
         Value::Number(_) | Value::Boolean(_) | Value::Null | Value::Undefined

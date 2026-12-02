@@ -266,16 +266,6 @@ impl<'a> NamedTarget<'a> {
                 .flatten()
         })?
     }
-    /// The cache admitted an immutable shared own-data layout.
-    #[inline(always)]
-    pub(crate) fn load_matched_shared_data(self, v: &LayoutVersion, slot: u32) -> Option<Value> {
-        debug_assert!(v.is_shared());
-        self.with_store(|s| {
-            s.matches_shared_identity(v)
-                .then(|| s.load_guarded_data(slot as usize))
-                .flatten()
-        })?
-    }
     #[inline]
     pub(crate) fn first_prototype_data(self, v: &LayoutVersion, slot: u32) -> Option<Value> {
         if let Some(o) = self.object() {
@@ -308,29 +298,6 @@ impl<'a> NamedTarget<'a> {
             Self::Array(a) => a.with_named_mut(write),
             Self::Function(f) => f.with_named_mut(write),
             _ => None,
-        }
-    }
-    #[inline(always)]
-    pub(crate) fn write_matched_object_data_owned(
-        object: &ObjectRef,
-        v: &LayoutVersion,
-        slot: u32,
-        value: Value,
-    ) -> Result<OwnDataPropertyWrite, Value> {
-        let mut cell = Some(value);
-        let ok = object.with_named_mut(|s| {
-            if s.matches_own_version(v) {
-                let val = cell.take().expect("owned write value");
-                if s.overwrite_guarded_data(slot as usize, val) {
-                    return true;
-                }
-            }
-            false
-        });
-        if ok {
-            Ok(OwnDataPropertyWrite::Written)
-        } else {
-            Err(cell.unwrap_or(Value::Undefined))
         }
     }
     #[inline(always)]

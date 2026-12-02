@@ -109,7 +109,6 @@ enum Transition {
 pub(crate) struct Layout {
     budget: storage::Budget,
     domain: AtomDomain,
-    #[cfg_attr(not(test), allow(dead_code))]
     id: LayoutId,
     data: Rc<RefCell<storage::LayoutData>>,
     links: OnceCell<Box<LayoutLinks>>,
@@ -328,7 +327,6 @@ impl NamedStore {
         self.guard_layout()
     }
     #[inline(always)]
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn layout_id(&self) -> LayoutId {
         self.layout.id
     }

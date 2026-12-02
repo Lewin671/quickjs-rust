@@ -6,7 +6,7 @@
 //! its inactive weak metadata survives only until this bounded site is dropped.
 //! Shared bytecode sites use Rc handles; loop-owned sites keep this same data
 //! inline in their existing program vector. Code clones start local sites cold.
-use crate::property::atom::{KeyLease, WeakKeyLease};
+use crate::property::atom::{AtomDomain, KeyLease, WeakKeyLease};
 use crate::value::{
     OwnDataPropertyWrite,
     layout::{LayoutVersion, StructuralDependency},
@@ -36,7 +36,22 @@ pub(super) struct CacheData {
     first_add_active: Cell<bool>,
     first_add: OnceCell<Box<AddEntry>>,
     state: RefCell<State>,
-    local_slot: Option<usize>,
+    /// Fast-path monomorphic own-shared layout ID within the site's domain
+    /// (`0` = inactive/non-mono-own-shared). Never reused; never a raw pointer.
+    mono_layout_id: Cell<u64>,
+    /// Low 30 bits = slot index; bit 30 = `MONO_VERIFY_BIT`; bit 31 = `MONO_WRITABLE_BIT`.
+    mono_slot_flags: Cell<u32>,
+    local_slot: Option<u16>,
+}
+const MONO_SLOT_MASK: u32 = 0x3fff_ffff;
+const MONO_VERIFY_BIT: u32 = 1 << 30;
+const MONO_WRITABLE_BIT: u32 = 1 << 31;
+#[derive(Debug)]
+struct SharedOwnPolyData {
+    /// Never-reused `LayoutId`s within the site's domain (`0` = empty or foreign).
+    layout_ids: [u64; 4],
+    slots: [u32; 4],
+    entries: [Entry; 4],
 }
 #[derive(Debug, Default)]
 struct State {
@@ -53,7 +68,7 @@ enum Entries {
     MonoFirst,
     Mono(Box<Entry>),
     Poly(Box<[Entry; 4]>),
-    SharedOwnPoly(Box<[Entry; 4]>),
+    SharedOwnPoly(Box<SharedOwnPolyData>),
     Mega,
 }
 #[derive(Clone, Debug)]
@@ -150,7 +165,7 @@ impl Deref for NamedPropertyCache {
 impl NamedPropertyCache {
     pub(super) fn for_local(slot: usize) -> Self {
         Self(Rc::new(CacheData {
-            local_slot: Some(slot),
+            local_slot: u16::try_from(slot).ok(),
             ..CacheData::default()
         }))
     }
@@ -250,20 +265,33 @@ impl Entries {
     ) -> Option<&'a Entry> {
         match self {
             Self::MonoFirst | Self::Mono(_) => self.mono(first).filter(|e| e.matches(target)),
-            Self::Poly(entries) | Self::SharedOwnPoly(entries) => {
-                entries.iter().find(|e| e.matches(target))
-            }
+            Self::Poly(entries) => entries.iter().find(|e| e.matches(target)),
+            Self::SharedOwnPoly(poly) => poly.entries.iter().find(|e| e.matches(target)),
             _ => None,
         }
     }
-    fn poly(ways: Box<[Entry; 4]>) -> Self {
+    fn poly(ways: Box<[Entry; 4]>, site_domain: Option<&AtomDomain>) -> Self {
         if ways.iter().all(Entry::shared_own) {
-            Self::SharedOwnPoly(ways)
+            let mut layout_ids = [0_u64; 4];
+            let mut slots = [0_u32; 4];
+            for i in 0..4 {
+                if let Some(domain) = site_domain
+                    && let Some(id) = ways[i].version.shared_ordinary_layout_id_in(domain)
+                {
+                    layout_ids[i] = id.get();
+                    slots[i] = ways[i].slot;
+                }
+            }
+            Self::SharedOwnPoly(Box::new(SharedOwnPolyData {
+                layout_ids,
+                slots,
+                entries: *ways,
+            }))
         } else {
             Self::Poly(ways)
         }
     }
-    fn record(&mut self, entry: Entry, first: &OnceCell<Entry>) {
+    fn record(&mut self, entry: Entry, first: &OnceCell<Entry>, site_domain: Option<&AtomDomain>) {
         match self {
             Self::Empty if first.get().is_none() => {
                 first.set(entry).expect("first monomorphic entry");
@@ -282,12 +310,10 @@ impl Entries {
                 if old.same_guard(&entry) || old.stale() {
                     *self = Self::Mono(Box::new(entry));
                 } else {
-                    *self = Self::poly(Box::new([
-                        old.clone(),
-                        entry,
-                        Entry::empty(),
-                        Entry::empty(),
-                    ]));
+                    *self = Self::poly(
+                        Box::new([old.clone(), entry, Entry::empty(), Entry::empty()]),
+                        site_domain,
+                    );
                 }
             }
             Self::Mono(old) if old.same_guard(&entry) || old.stale() => **old = entry,
@@ -295,16 +321,20 @@ impl Entries {
                 let Self::Mono(old) = std::mem::take(self) else {
                     unreachable!()
                 };
-                *self = Self::poly(Box::new([*old, entry, Entry::empty(), Entry::empty()]));
+                *self = Self::poly(
+                    Box::new([*old, entry, Entry::empty(), Entry::empty()]),
+                    site_domain,
+                );
             }
             Self::Poly(_) | Self::SharedOwnPoly(_) => {
-                let (Self::Poly(mut ways) | Self::SharedOwnPoly(mut ways)) = std::mem::take(self)
-                else {
-                    unreachable!()
+                let mut ways = match std::mem::take(self) {
+                    Self::Poly(ways) => ways,
+                    Self::SharedOwnPoly(poly) => Box::new(poly.entries),
+                    _ => unreachable!(),
                 };
                 if let Some(slot) = ways.iter_mut().find(|e| e.same_guard(&entry) || e.stale()) {
                     *slot = entry;
-                    *self = Self::poly(ways);
+                    *self = Self::poly(ways, site_domain);
                 } else {
                     *self = Self::Mega;
                 }
@@ -337,8 +367,36 @@ impl CacheData {
             self.verify_entry(&self.state.borrow(), entry, target);
         }
     }
+    #[cfg(debug_assertions)]
+    #[cold]
+    #[inline(never)]
+    fn verify_mono(&self, target: NamedTarget<'_>) {
+        let state = self.state.borrow();
+        let entry = state.entries.mono(&self.first).expect("active mono entry");
+        self.verify_entry(&state, entry, target);
+    }
     pub(super) fn local_slot(&self) -> Option<usize> {
-        self.local_slot
+        self.local_slot.map(usize::from)
+    }
+    fn sync_mono_fast_path(&self, state: &State, site_domain: Option<&AtomDomain>) {
+        if let Some(entry) = state.entries.mono(&self.first)
+            && entry.flags & (7 | OWN | SHARED) == DATA | OWN | SHARED
+            && let Some(domain) = site_domain
+            && let Some(id) = entry.version.shared_ordinary_layout_id_in(domain)
+        {
+            let mut raw = entry.slot & MONO_SLOT_MASK;
+            if entry.flags & (WRITABLE | WRITE_FORBIDDEN) == WRITABLE {
+                raw |= MONO_WRITABLE_BIT;
+            }
+            if entry.flags & VERIFY != 0 {
+                raw |= MONO_VERIFY_BIT;
+            }
+            self.mono_slot_flags.set(raw);
+            self.mono_layout_id.set(id.get());
+        } else {
+            self.mono_layout_id.set(0);
+            self.mono_slot_flags.set(0);
+        }
     }
     fn cached(&self, target: NamedTarget<'_>, accessor: bool) -> Option<ReadOutcome> {
         let state = self.state.borrow();
@@ -408,22 +466,6 @@ impl CacheData {
     #[inline(always)]
     fn data_value(&self, target: NamedTarget<'_>) -> Option<Value> {
         if let Some(entry) = self.hot_mono() {
-            if entry.flags & (7 | OWN | SHARED) == DATA | OWN | SHARED {
-                let value = target.load_matched_shared_data(&entry.version, entry.slot);
-                #[cfg(debug_assertions)]
-                if value.is_some() {
-                    self.verify_hot(entry, target);
-                }
-                count_event(
-                    target,
-                    if value.is_some() {
-                        Event::Hit
-                    } else {
-                        Event::Miss
-                    },
-                );
-                return value;
-            }
             if entry.flags & (7 | OWN) == DATA | OWN {
                 return self.versioned_own_value(entry, target);
             }
@@ -530,7 +572,8 @@ impl CacheData {
     }
     #[inline]
     fn data_value_multiple(&self, state: &State, target: NamedTarget<'_>) -> Option<Value> {
-        if let Entries::SharedOwnPoly(entries) = &state.entries {
+        if let Entries::SharedOwnPoly(poly) = &state.entries {
+            let entries = &poly.entries;
             let value = target
                 .with_store(|store| {
                     // Independent pointer comparisons expose parallel loads and
@@ -636,60 +679,59 @@ impl CacheData {
         self.data_value(NamedTarget::Object(object))
     }
 
-    /// Minimal inline monomorphic own-shared data read for the single shared
-    /// named-read site in `Vm::dispatch`. All other IC states (versioned own,
-    /// prototype constant, first-holder prototype, polymorphic) route to
-    /// [`Self::get_slow`].
+    /// Minimal inline monomorphic own-shared data read for `Vm::dispatch`.
+    /// Keyed by never-reused `LayoutId` + live `AtomDomain`; writes directly
+    /// into `dst` without closure calls or `Option<Value>` `sret` copies.
+    /// All other IC states (versioned own, prototype constant, first-holder
+    /// prototype, polymorphic) route to [`Self::get_slow_into`].
     #[cfg_attr(debug_assertions, inline(never))]
     #[cfg_attr(not(debug_assertions), inline(always))]
-    pub(super) fn get_hot_own_shared(&self, object: &ObjectRef) -> Option<Value> {
-        if let Some(entry) = self.hot_mono()
-            && entry.flags & (7 | OWN | SHARED) == DATA | OWN | SHARED
-        {
-            let target = NamedTarget::Object(object);
-            let value = target.load_matched_shared_data(&entry.version, entry.slot);
-            #[cfg(debug_assertions)]
-            if value.is_some() {
-                self.verify_hot(entry, target);
+    pub(super) fn get_hot_own_shared_into(
+        &self,
+        domain: &AtomDomain,
+        object: &ObjectRef,
+        dst: &mut Value,
+    ) -> bool {
+        let expected_id = self.mono_layout_id.get();
+        if expected_id != 0 {
+            let raw = self.mono_slot_flags.get();
+            let slot = (raw & MONO_SLOT_MASK) as usize;
+            if object.load_shared_slot_by_id_into(domain, expected_id, slot, dst) {
+                #[cfg(debug_assertions)]
+                if (raw & MONO_VERIFY_BIT) != 0 {
+                    self.verify_mono(NamedTarget::Object(object));
+                }
+                count_event(NamedTarget::Object(object), Event::Hit);
+                return true;
             }
-            count_event(
-                target,
-                if value.is_some() {
-                    Event::Hit
-                } else {
-                    Event::Miss
-                },
-            );
-            return value;
+            count_event(NamedTarget::Object(object), Event::Miss);
+            return false;
         }
-        self.get_slow(object)
+        self.get_slow_into(domain, object, dst)
     }
 
     #[inline(never)]
-    fn get_slow(&self, object: &ObjectRef) -> Option<Value> {
+    fn get_slow_into(&self, domain: &AtomDomain, object: &ObjectRef, dst: &mut Value) -> bool {
         let target = NamedTarget::Object(object);
         if let Some(entry) = self.hot_mono() {
             if entry.flags & (7 | OWN) == DATA | OWN {
-                return self.versioned_own_value(entry, target);
+                if let Some(value) = self.versioned_own_value(entry, target) {
+                    crate::bytecode::frame_bank::store_slot(dst, value);
+                    return true;
+                }
+                return false;
             }
             if entry.flags & 7 == DATA
                 && entry.matches(target)
                 && let Some(constant) = entry.chain.as_ref().and_then(|c| c.constant.as_ref())
             {
-                let value = constant.data();
+                let hit = constant.copy_data_into(dst);
                 #[cfg(debug_assertions)]
-                if value.is_some() {
+                if hit {
                     self.verify_hot(entry, target);
                 }
-                count_event(
-                    target,
-                    if value.is_some() {
-                        Event::Hit
-                    } else {
-                        Event::Miss
-                    },
-                );
-                return value;
+                count_event(target, if hit { Event::Hit } else { Event::Miss });
+                return hit;
             }
             if entry.flags & (7 | FIRST_HOLDER) == DATA | FIRST_HOLDER
                 && entry.chain.as_ref().is_some_and(|c| c.validity.is_valid())
@@ -698,10 +740,41 @@ impl CacheData {
                 #[cfg(debug_assertions)]
                 self.verify_hot(entry, target);
                 count_event(target, Event::Hit);
-                return Some(value);
+                crate::bytecode::frame_bank::store_slot(dst, value);
+                return true;
             }
         }
-        self.data_value_other(target)
+        let state = self.state.borrow();
+        if let Entries::SharedOwnPoly(poly) = &state.entries
+            && let Some(way) =
+                object.load_poly_shared_slot_by_id_into(domain, &poly.layout_ids, &poly.slots, dst)
+        {
+            #[cfg(debug_assertions)]
+            self.verify_entry(&state, &poly.entries[way], target);
+            #[cfg(not(debug_assertions))]
+            let _ = way;
+            count_event(target, Event::Hit);
+            return true;
+        }
+        if let Some(entry) = state.entries.mono(&self.first)
+            && entry.flags & 7 == DATA
+            && entry.matches(target)
+            && let Some(constant) = entry.chain.as_ref().and_then(|c| c.constant.as_ref())
+        {
+            let hit = constant.copy_data_into(dst);
+            #[cfg(debug_assertions)]
+            if hit {
+                self.verify_entry(&state, entry, target);
+            }
+            count_event(target, if hit { Event::Hit } else { Event::Miss });
+            return hit;
+        }
+        drop(state);
+        if let Some(value) = self.data_value_other(target) {
+            crate::bytecode::frame_bank::store_slot(dst, value);
+            return true;
+        }
+        false
     }
     #[cfg(test)]
     pub(super) fn get_number(&self, object: &ObjectRef) -> Option<f64> {
@@ -744,7 +817,8 @@ impl CacheData {
                 {
                     state.entries.mono(&self.first).expect("mono guard")
                 }
-                Entries::SharedOwnPoly(ways) => {
+                Entries::SharedOwnPoly(poly) => {
+                    let ways = &poly.entries;
                     let mask = u32::from(store.matches_shared_identity(&ways[0].version))
                         | (u32::from(store.matches_shared_identity(&ways[1].version)) << 1)
                         | (u32::from(store.matches_shared_identity(&ways[2].version)) << 2)
@@ -785,22 +859,27 @@ impl CacheData {
         &self,
         value: &Value,
         key: &KeyLease,
-        _env: Option<&crate::context::Context<'_>>,
+        env: Option<&crate::context::Context<'_>>,
     ) -> Option<Value> {
-        self.get_value(value, _env)
-            .or_else(|| self.read_key_slow(value, key))
+        self.get_value(value, env)
+            .or_else(|| self.read_key_slow(value, key, env.map(|e| e.realm().atoms())))
     }
     #[cold]
     #[inline(never)]
-    fn read_key_slow(&self, value: &Value, key: &KeyLease) -> Option<Value> {
+    fn read_key_slow(
+        &self,
+        value: &Value,
+        key: &KeyLease,
+        site_domain: Option<&AtomDomain>,
+    ) -> Option<Value> {
         value.with_named_target(|t| {
-            self.read_target(t, key.js_string(), Some(key))
+            self.read_target(t, key.js_string(), Some(key), site_domain)
                 .and_then(ReadOutcome::value)
         })?
     }
     pub(super) fn read_outcome(&self, value: &Value, name: &str) -> Option<ReadOutcome> {
         let name_js = crate::JsString::from(name);
-        value.with_named_target(|t| self.read_target(t, &name_js, None))?
+        value.with_named_target(|t| self.read_target(t, &name_js, None, None))?
     }
     #[cfg(test)]
     pub(super) fn read_object(&self, object: &ObjectRef, name: &str) -> Option<Value> {
@@ -812,13 +891,15 @@ impl CacheData {
     #[inline(never)]
     fn read_object_slow(&self, object: &ObjectRef, name: &str) -> Option<Value> {
         let name_js = crate::JsString::from(name);
-        self.read_target(NamedTarget::Object(object), &name_js, None)
+        self.read_target(NamedTarget::Object(object), &name_js, None, None)
             .and_then(ReadOutcome::value)
     }
     #[cfg(test)]
     pub(super) fn clear(&self) {
         let mut state = self.state.borrow_mut();
         self.first_active.set(false);
+        self.mono_layout_id.set(0);
+        self.mono_slot_flags.set(0);
         state.entries = Entries::Empty;
         state.key = None;
         state.add = None;

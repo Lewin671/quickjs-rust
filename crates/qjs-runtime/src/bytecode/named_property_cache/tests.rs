@@ -417,7 +417,14 @@ fn append_recipe_reuses_prefix_and_retires_on_prototype_and_integrity_changes() 
     let before = first.with_named(|s| s.version());
     let write = first.write_or_create_data_key(&key, &Value::Number(1.0), false);
     assert!(write.created);
-    cache.record_data_slot(&first, &key, write.cache_slot.unwrap(), Some(before), true);
+    cache.record_data_slot(
+        &first,
+        &key,
+        write.cache_slot.unwrap(),
+        Some(before),
+        true,
+        Some(&domain),
+    );
     assert!(cache.0.hot_add().is_some() || cache.0.state.borrow().add.is_some());
     let next = make();
     assert!(
@@ -448,7 +455,14 @@ fn append_recipe_counts_indices_and_keeps_values_live_without_pinning_receiver()
     let key = domain.intern("2");
     let before = first.with_named(|s| s.version());
     let write = first.write_or_create_data_key(&key, &Value::Null, false);
-    cache.record_data_slot(&first, &key, write.cache_slot.unwrap(), Some(before), true);
+    cache.record_data_slot(
+        &first,
+        &key,
+        write.cache_slot.unwrap(),
+        Some(before),
+        true,
+        Some(&domain),
+    );
     let weak = first.downgrade();
     drop(first);
     assert!(weak.upgrade().is_none());
@@ -670,4 +684,67 @@ fn shared_own_witness_retires_on_dictionary_conversion_and_private_reconfigurati
     object.set("x".into(), Value::Number(3.0));
     assert!(private.get(&object).is_none());
     assert_eq!(private.read_object(&object, "x"), Some(Value::Number(3.0)));
+}
+
+#[test]
+fn layout_id_fast_paths_isolate_foreign_domains_and_handle_poly_and_writes() {
+    let domain_a = AtomDomain::new();
+    let domain_b = AtomDomain::new();
+    let _owner_a = crate::value::layout::PropertyOwner::new(domain_a.clone());
+    let _owner_b = crate::value::layout::PropertyOwner::new(domain_b.clone());
+    // Construct identical shapes in two independent domains so numeric LayoutIds coincide.
+    let obj_a = object(&domain_a, "x", 11.0);
+    let obj_b = object(&domain_b, "y", 99.0);
+    assert_eq!(
+        obj_a.with_named(|s| s.layout_id().get()),
+        obj_b.with_named(|s| s.layout_id().get())
+    );
+    let cache = NamedPropertyCache::default();
+    let name_x = crate::JsString::from("x");
+    let res = cache
+        .resolve_read(NamedTarget::Object(&obj_a), &name_x, None)
+        .unwrap();
+    cache.record_resolution(NamedTarget::Object(&obj_a), &name_x, &res, Some(&domain_a));
+    assert_ne!(cache.0.mono_layout_id.get(), 0);
+    let mut dst = Value::Undefined;
+    assert!(cache.get_hot_own_shared_into(&domain_a, &obj_a, &mut dst));
+    assert_eq!(dst, Value::Number(11.0));
+    // Foreign domain with identical numeric LayoutId must NOT hit mono fast path.
+    let mut foreign_dst = Value::Undefined;
+    assert!(!cache.get_hot_own_shared_into(&domain_a, &obj_b, &mut foreign_dst));
+    assert_eq!(foreign_dst, Value::Undefined);
+    // Monomorphic owned write updates live slot and rejects foreign domain.
+    assert!(matches!(
+        cache.write_owned_in_domain(&domain_a, &obj_a, Value::Number(22.0)),
+        Ok(OwnDataPropertyWrite::Written)
+    ));
+    assert_eq!(obj_a.get("x"), Some(Value::Number(22.0)));
+    assert!(
+        cache
+            .write_owned_in_domain(&domain_a, &obj_b, Value::Number(33.0))
+            .is_err()
+    );
+    assert_eq!(obj_b.get("y"), Some(Value::Number(99.0)));
+    // Promote to SharedOwnPoly and verify parallel LayoutId lookup.
+    let obj_a2 = object(&domain_a, "x", 44.0);
+    obj_a2.set("extra".into(), Value::Null);
+    let res2 = cache
+        .resolve_read(NamedTarget::Object(&obj_a2), &name_x, None)
+        .unwrap();
+    cache.record_resolution(
+        NamedTarget::Object(&obj_a2),
+        &name_x,
+        &res2,
+        Some(&domain_a),
+    );
+    assert_eq!(cache.0.mono_layout_id.get(), 0);
+    assert!(matches!(
+        cache.0.state.borrow().entries,
+        Entries::SharedOwnPoly(_)
+    ));
+    assert!(cache.get_hot_own_shared_into(&domain_a, &obj_a, &mut dst));
+    assert_eq!(dst, Value::Number(22.0));
+    assert!(cache.get_hot_own_shared_into(&domain_a, &obj_a2, &mut dst));
+    assert_eq!(dst, Value::Number(44.0));
+    assert!(!cache.get_hot_own_shared_into(&domain_a, &obj_b, &mut foreign_dst));
 }

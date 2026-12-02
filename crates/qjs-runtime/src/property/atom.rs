@@ -35,7 +35,6 @@ pub(crate) struct LayoutId(NonZeroU64);
 
 impl LayoutId {
     #[inline(always)]
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn get(self) -> u64 {
         self.0.get()
     }

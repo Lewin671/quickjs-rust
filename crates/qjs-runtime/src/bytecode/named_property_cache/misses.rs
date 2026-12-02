@@ -38,6 +38,7 @@ impl CacheData {
         target: NamedTarget<'_>,
         name: &crate::JsString,
         key: Option<&KeyLease>,
+        site_domain: Option<&AtomDomain>,
     ) -> Option<ReadOutcome> {
         if matches!(self.state.borrow().entries, Entries::Mega) {
             return self.resolve_read(target, name, key)?.fetch(target);
@@ -49,7 +50,7 @@ impl CacheData {
             return Some(value);
         }
         let resolution = self.resolve_read(target, name, key)?;
-        self.record_resolution(target, name, &resolution);
+        self.record_resolution(target, name, &resolution, site_domain);
         resolution.fetch(target)
     }
     #[cold]
@@ -58,6 +59,7 @@ impl CacheData {
         &self,
         object: &ObjectRef,
         name: &crate::JsString,
+        site_domain: Option<&AtomDomain>,
     ) -> bool {
         let target = NamedTarget::Object(object);
         let Some(resolution) = self.resolve_read(target, name, None) else {
@@ -66,7 +68,7 @@ impl CacheData {
         if !matches!(resolution.probe, Probe::Data { .. } | Probe::Virtual(_)) {
             return false;
         }
-        self.record_resolution(target, name, &resolution);
+        self.record_resolution(target, name, &resolution, site_domain);
         true
     }
     #[cold]
@@ -76,6 +78,7 @@ impl CacheData {
         target: NamedTarget<'_>,
         name: &crate::JsString,
         resolution: &Resolution,
+        site_domain: Option<&AtomDomain>,
     ) {
         if matches!(self.state.borrow().entries, Entries::Mega) {
             return;
@@ -181,6 +184,7 @@ impl CacheData {
             state.name = Some(name.clone())
         }
         self.first_active.set(false);
+        self.mono_layout_id.set(0);
         state.entries.record(
             Entry {
                 version,
@@ -189,9 +193,11 @@ impl CacheData {
                 chain,
             },
             &self.first,
+            site_domain,
         );
         self.first_active
             .set(matches!(state.entries, Entries::MonoFirst));
+        self.sync_mono_fast_path(&state, site_domain);
     }
     #[cfg(test)]
     #[cold]
@@ -200,7 +206,7 @@ impl CacheData {
         let target = NamedTarget::Object(object);
         let name_js = crate::JsString::from(name);
         if let Some(r) = self.resolve_read(target, &name_js, None) {
-            self.record_resolution(target, &name_js, &r)
+            self.record_resolution(target, &name_js, &r, None)
         }
     }
 }
