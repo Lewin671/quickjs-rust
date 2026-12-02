@@ -168,3 +168,45 @@ fn test_cap_counts_simultaneously_live_records_and_reuses_both_kinds() {
     drop(b);
     assert!(domain.try_intern_symbol(&symbol).is_ok());
 }
+
+#[test]
+fn latin1_non_ascii_keys_share_canonical_latin1_table() {
+    let domain = AtomDomain::new();
+    let from_str = domain.intern("caf\u{00E9}");
+    let from_bytes = domain.intern_latin1(b"caf\xe9");
+    let from_js = domain.intern_js_string(&JsString::from("caf\u{00E9}"));
+    assert_eq!(from_str, from_bytes);
+    assert_eq!(from_str, from_js);
+    assert_eq!(domain.find("caf\u{00E9}"), Some(from_str.clone()));
+    assert_eq!(domain.find_latin1(b"caf\xe9"), Some(from_str.clone()));
+    assert_eq!(
+        domain.find_js_string(&JsString::from("caf\u{00E9}")),
+        Some(from_str)
+    );
+    let wide = domain.intern("\u{03B1}");
+    assert_eq!(domain.find("\u{03B1}"), Some(wide.clone()));
+    assert_eq!(
+        domain.find_js_string(&JsString::from("\u{03B1}")),
+        Some(wide)
+    );
+    let table = domain.0.table.borrow();
+    assert_eq!(table.latin1_entries.len(), 1);
+    assert_eq!(table.wide_entries.len(), 1);
+}
+
+#[test]
+fn layout_ids_are_monotonic_and_key_recycle_gen_tracks_reuse() {
+    let domain = AtomDomain::new();
+    let id1 = domain.next_layout_id();
+    let id2 = domain.next_layout_id();
+    let id3 = domain.next_layout_id();
+    assert!(id1.get() < id2.get() && id2.get() < id3.get());
+    assert_eq!(domain.key_recycle_gen(), 0);
+    let temp = domain.intern("temp");
+    let temp_id = temp.id();
+    assert_eq!(domain.key_recycle_gen(), 0);
+    drop(temp);
+    let reused = domain.intern("reused");
+    assert_eq!(reused.id(), temp_id);
+    assert_eq!(domain.key_recycle_gen(), 1);
+}

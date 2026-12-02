@@ -194,52 +194,38 @@ impl<'a> NamedTarget<'a> {
         }
     }
     pub(crate) fn probe_js(self, name: &crate::JsString, key: Option<&KeyLease>) -> Probe {
-        if let Some(ascii) = name.as_ascii() {
-            return self.probe(ascii, key);
-        }
-        if self.kind().is_none() {
+        let Some(kind) = self.kind() else {
             return Probe::Exotic;
-        }
-        self.with_store(|s| {
-            let normalized;
-            let key = match key {
-                Some(k) if k.belongs_to(s.domain()) => k,
-                _ => {
-                    let Some(k) = s.domain().find_js_string(name) else {
-                        return Probe::Missing;
-                    };
-                    normalized = k;
-                    &normalized
+        };
+        if let crate::value::StringUnits::Latin1(bytes) = name.units() {
+            match self {
+                Self::Object(o)
+                    if kind != 0
+                        && ((o.is_typed_array_exotic()
+                            && name
+                                .as_ascii()
+                                .and_then(crate::typed_array::canonical_numeric_index)
+                                .is_some())
+                            || (o.is_array_prototype_exotic() && bytes == b"length")
+                            || ((o.is_array_prototype_exotic() || kind == 3)
+                                && crate::value::array_index_from_latin1_bytes(bytes)
+                                    .is_some())) =>
+                {
+                    return Probe::Exotic;
                 }
-            };
-            s.probe_slot(key)
-        })
-        .unwrap_or(Probe::Missing)
-    }
-    pub(crate) fn probe(self, name: &str, key: Option<&KeyLease>) -> Probe {
-        if self.kind().is_none() {
-            return Probe::Exotic;
-        }
-        match self {
-            Self::Object(o)
-                if (o.is_typed_array_exotic()
-                    && crate::typed_array::canonical_numeric_index(name).is_some())
-                    || (o.is_array_prototype_exotic() && name == "length")
-                    || ((o.is_array_prototype_exotic() || o.named_kind() == Some(3))
-                        && crate::array_index_property_key(name).is_some()) =>
-            {
-                return Probe::Exotic;
-            }
-            Self::Array(_) if name == "length" => return Probe::Virtual(Virtual::ArrayLength),
-            Self::Array(_) if crate::array_index_property_key(name).is_some() => {
-                return Probe::Exotic;
-            }
-            Self::Function(f) => {
-                if let Some(hook) = f.virtual_named_probe(name) {
-                    return Probe::Virtual(hook);
+                Self::Array(_) if bytes == b"length" => {
+                    return Probe::Virtual(Virtual::ArrayLength);
                 }
+                Self::Array(_) if crate::value::array_index_from_latin1_bytes(bytes).is_some() => {
+                    return Probe::Exotic;
+                }
+                Self::Function(f) => {
+                    if let Some(hook) = f.virtual_named_probe_bytes(bytes) {
+                        return Probe::Virtual(hook);
+                    }
+                }
+                _ => {}
             }
-            _ => {}
         }
         let probe = self
             .with_store(|s| {
@@ -247,7 +233,7 @@ impl<'a> NamedTarget<'a> {
                 let key = match key {
                     Some(k) if k.belongs_to(s.domain()) => k,
                     _ => {
-                        let Some(k) = s.domain().find(name) else {
+                        let Some(k) = s.domain().find_js_string(name) else {
                             return Probe::Missing;
                         };
                         normalized = k;
@@ -257,16 +243,16 @@ impl<'a> NamedTarget<'a> {
                 s.probe_slot(key)
             })
             .unwrap_or(Probe::Missing);
-        if probe == Probe::Missing {
-            if let Self::Function(f) = self {
-                if f.has_compat_caller() {
-                    if name == "caller" {
-                        return Probe::Virtual(Virtual::FunctionCaller);
-                    }
-                    if name == "arguments" {
-                        return Probe::Virtual(Virtual::FunctionArguments);
-                    }
-                }
+        if probe == Probe::Missing
+            && let Self::Function(f) = self
+            && f.has_compat_caller()
+            && let crate::value::StringUnits::Latin1(bytes) = name.units()
+        {
+            if bytes == b"caller" {
+                return Probe::Virtual(Virtual::FunctionCaller);
+            }
+            if bytes == b"arguments" {
+                return Probe::Virtual(Virtual::FunctionArguments);
             }
         }
         probe

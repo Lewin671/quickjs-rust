@@ -1012,6 +1012,14 @@ impl JsString {
         }
     }
 
+    /// Creates an atom-flagged Latin-1 instance directly from raw Latin-1 bytes
+    /// without running UTF-8 validation.
+    pub(crate) fn atom_from_latin1(bytes: &[u8]) -> Self {
+        let data = StringData::from_storage(UnitStorage::Latin1(bytes.to_vec()), ASCII_UNKNOWN);
+        data.atom.set(true);
+        Self(Rc::new(data))
+    }
+
     /// Creates an atom-flagged instance from an existing [`JsString`].
     pub(crate) fn atom_from_js_string(value: &Self) -> Self {
         let fresh = Self(Rc::new((*value.0).clone()));
@@ -1152,6 +1160,17 @@ impl JsString {
         match &self.0.units {
             UnitStorage::Latin1(bytes) => std::str::from_utf8(bytes).ok(),
             UnitStorage::Wide(_) => None,
+        }
+    }
+
+    /// Compares directly against a Latin-1 byte slice without UTF-8 validation
+    /// or allocation.
+    #[inline]
+    #[must_use]
+    pub(crate) fn eq_latin1(&self, other: &[u8]) -> bool {
+        match &self.0.units {
+            UnitStorage::Latin1(bytes) => bytes.as_slice() == other,
+            UnitStorage::Wide(_) => false,
         }
     }
 

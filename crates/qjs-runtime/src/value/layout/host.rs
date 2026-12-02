@@ -89,6 +89,16 @@ impl NamedStore {
         lookup.define(property);
         added
     }
+    pub(crate) fn insert_latin1(&mut self, key: &[u8], property: Property) -> bool {
+        let key = self
+            .domain()
+            .find_latin1(key)
+            .unwrap_or_else(|| self.domain().intern_latin1(key));
+        let lookup = self.lookup(&key).expect("own domain");
+        let added = lookup.position.is_none();
+        lookup.define(property);
+        added
+    }
     pub(crate) fn insert_js_string(&mut self, key: &crate::JsString, property: Property) -> bool {
         let key = self.domain().intern_js_string(key);
         let lookup = self.lookup(&key).expect("own domain");

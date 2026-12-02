@@ -11,13 +11,16 @@ impl Function {
             && !self.is_generator
             && !self.is_async
     }
-    pub(crate) fn virtual_named_probe(&self, key: &str) -> Option<crate::value::named::Virtual> {
+    pub(crate) fn virtual_named_probe_bytes(
+        &self,
+        key: &[u8],
+    ) -> Option<crate::value::named::Virtual> {
         use crate::value::named::Virtual;
-        if key == "length" && self.auxiliary.implicit_length_property.get() {
+        if key == b"length" && self.auxiliary.implicit_length_property.get() {
             Some(Virtual::FunctionLength)
-        } else if key == "name" && self.auxiliary.implicit_name_property.get() {
+        } else if key == b"name" && self.auxiliary.implicit_name_property.get() {
             Some(Virtual::FunctionName)
-        } else if key == "prototype" && self.auxiliary.lazy_default_prototype.get() {
+        } else if key == b"prototype" && self.auxiliary.lazy_default_prototype.get() {
             Some(Virtual::FunctionPrototype)
         } else {
             None

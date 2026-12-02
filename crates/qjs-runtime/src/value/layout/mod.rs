@@ -11,7 +11,7 @@ use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::rc::{Rc, Weak};
 
-use crate::property::atom::{AtomDomain, KeyId, KeyLease};
+use crate::property::atom::{AtomDomain, KeyId, KeyLease, LayoutId};
 use crate::{Property, Value};
 
 mod append_recipe;
@@ -109,7 +109,8 @@ enum Transition {
 pub(crate) struct Layout {
     budget: storage::Budget,
     domain: AtomDomain,
-    owner: Weak<OwnerState>,
+    #[cfg_attr(not(test), allow(dead_code))]
+    id: LayoutId,
     data: Rc<RefCell<storage::LayoutData>>,
     links: OnceCell<Box<LayoutLinks>>,
     len: usize,
@@ -162,11 +163,12 @@ impl PropertyOwner {
         let attachment = domain.clone();
         let budget = storage::Budget::default();
         budget.add(size_of::<Layout>());
-        let owner = Rc::new_cyclic(|owner| OwnerState {
+        let root_id = domain.next_layout_id();
+        let owner = Rc::new(OwnerState {
             root: Rc::new(Layout {
                 budget: budget.clone(),
                 domain,
-                owner: owner.clone(),
+                id: root_id,
                 data: Rc::new(RefCell::new(storage::LayoutData::new(budget.clone()))),
                 len: 0,
                 links: OnceCell::new(),
@@ -324,6 +326,11 @@ impl NamedStore {
     }
     pub(crate) fn layout(&self) -> &Rc<Layout> {
         self.guard_layout()
+    }
+    #[inline(always)]
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn layout_id(&self) -> LayoutId {
+        self.layout.id
     }
     #[cfg(test)]
     pub(crate) fn test_set_epoch(&mut self, epoch: u64) {

@@ -1673,23 +1673,3 @@ pub(super) fn array_index_from_number(number: f64) -> Option<usize> {
         None
     }
 }
-
-/// Returns a canonical string array index (`"0"` through `"4294967294"`).
-///
-/// Compound assignments and update expressions apply `ToPropertyKey` once
-/// before their read/write pair, so a computed numeric index reaches `SetProp`
-/// as a string. Recognizing that already-coerced primitive lets the dense-array
-/// store use the same semantics-preserving fast path as a simple numeric write.
-pub(super) fn array_index_from_string(key: &str) -> Option<usize> {
-    let bytes = key.as_bytes();
-    if bytes.is_empty()
-        || (bytes.len() > 1 && bytes[0] == b'0')
-        || !bytes.iter().all(u8::is_ascii_digit)
-    {
-        return None;
-    }
-    key.parse::<u32>()
-        .ok()
-        .filter(|index| *index < u32::MAX)
-        .map(|index| index as usize)
-}

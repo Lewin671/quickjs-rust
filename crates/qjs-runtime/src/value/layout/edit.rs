@@ -7,7 +7,7 @@ impl Layout {
         let mut next = Self {
             budget: self.budget.clone(),
             domain: self.domain.clone(),
-            owner: self.owner.clone(),
+            id: self.domain.next_layout_id(),
             data: Rc::new(RefCell::new(self.data.borrow().prefix(self.len))),
             len: self.len,
             links: OnceCell::new(),
@@ -73,7 +73,7 @@ impl Layout {
         let mut next = Self {
             budget: self.budget.clone(),
             domain: self.domain.clone(),
-            owner: self.owner.clone(),
+            id: self.domain.next_layout_id(),
             data,
             len: self.len + 1,
             links: OnceCell::new(),
@@ -372,7 +372,12 @@ impl NamedStore {
 impl Drop for Layout {
     fn drop(&mut self) {
         if self.known_root().is_none()
-            && let Some(owner) = self.owner.upgrade()
+            && let Some(owner) = self
+                .domain
+                .shape_owner()
+                .try_borrow()
+                .ok()
+                .and_then(|w| w.upgrade())
             && let Ok(mut roots) = owner.roots.try_borrow_mut()
         {
             let (kind, address) = self

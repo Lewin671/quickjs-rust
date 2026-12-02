@@ -1,19 +1,20 @@
 //! Runtime property-key identity and weak interning.
 //!
 //! Strings use exact canonical UTF-16 code-unit equality (`JsString`); symbols
-//! use object identity in one ID namespace. ASCII property names probe an inline
-//! `Box<str>` table with zero allocation from `&str` or `&JsString`; non-ASCII
-//! Latin-1 and Wide UTF-16 keys (including isolated surrogates) probe a disjoint
-//! `JsString` table directly by code units.
+//! use object identity in one ID namespace. All Latin-1 property names
+//! (`0x00..=0xFF`, a strict superset of ASCII) probe an inline `Box<[u8]>`
+//! table with zero UTF-8 validation or allocation from `&[u8]`, ASCII `&str`,
+//! or Latin-1 `&JsString`; Wide UTF-16 keys (containing any unit `> 0xFF`,
+//! including isolated surrogates) probe a disjoint `JsString` table.
 
 use std::cell::{Cell, RefCell};
 #[cfg(test)]
 use std::collections::HashMap;
 use std::fmt;
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroU64};
 use std::rc::{Rc, Weak};
 
-use crate::value::array_index_property_key;
+use crate::value::array_index_from_latin1_bytes;
 use crate::value::name_hash::NameMap;
 use crate::{JsString, ObjectRef};
 
@@ -26,6 +27,19 @@ const NO_ARRAY_INDEX: u32 = u32::MAX;
 /// An ID borrowed from a live lease. Recycling cannot outlive that lease.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct KeyId(NonZeroU32);
+
+/// Monotonic, never-reused shape/dictionary layout identity within one
+/// [`AtomDomain`]. Zero is reserved as an uncached/empty sentinel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) struct LayoutId(NonZeroU64);
+
+impl LayoutId {
+    #[inline(always)]
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn get(self) -> u64 {
+        self.0.get()
+    }
+}
 
 /// String operands use the same namespace as all other property keys.
 pub(crate) type AtomId = KeyId;
@@ -161,8 +175,8 @@ impl fmt::Debug for KeyLease {
 }
 
 struct AtomTable {
-    ascii_entries: NameMap<Box<str>, Weak<KeyRecord>>,
-    non_ascii_entries: NameMap<JsString, Weak<KeyRecord>>,
+    latin1_entries: NameMap<Box<[u8]>, Weak<KeyRecord>>,
+    wide_entries: NameMap<JsString, Weak<KeyRecord>>,
     symbols: NameMap<usize, Weak<KeyRecord>>,
     #[cfg(test)]
     directory: HashMap<KeyId, Weak<KeyRecord>>,
@@ -175,7 +189,7 @@ struct AtomTable {
 
 impl AtomTable {
     fn total_len(&self) -> usize {
-        self.ascii_entries.len() + self.non_ascii_entries.len() + self.symbols.len()
+        self.latin1_entries.len() + self.wide_entries.len() + self.symbols.len()
     }
 
     fn allocate_id(&mut self) -> Result<AtomId, AtomDomainExhausted> {
@@ -191,9 +205,9 @@ impl AtomTable {
         if self.total_len() < self.sweep_at {
             return;
         }
-        self.ascii_entries
+        self.latin1_entries
             .retain(|_, entry| entry.strong_count() > 0);
-        self.non_ascii_entries
+        self.wide_entries
             .retain(|_, entry| entry.strong_count() > 0);
         self.symbols.retain(|_, entry| entry.strong_count() > 0);
         #[cfg(test)]
@@ -211,6 +225,10 @@ pub(crate) struct IcPolicy {
 
 struct DomainState {
     next_variable: Cell<u64>,
+    /// Monotonic never-reused shape/dictionary layout identity counter.
+    next_layout_id: Cell<u64>,
+    /// Incremented whenever a numeric `KeyId` is popped from `free_ids`.
+    key_recycle_gen: Cell<u32>,
     /// Bumped whenever any extensible variable holder in the domain gains or
     /// loses a binding (`binding::VarHolder`); scope proofs cache it.
     holder_epoch: Cell<u64>,
@@ -230,6 +248,33 @@ struct DomainState {
 pub(crate) struct AtomDomain(Rc<DomainState>);
 
 impl AtomDomain {
+    /// Mints a monotonic, never-reused [`LayoutId`] within this domain.
+    #[inline]
+    pub(crate) fn next_layout_id(&self) -> LayoutId {
+        let current = self.0.next_layout_id.get();
+        let Some(next) = current.checked_add(1) else {
+            std::process::abort();
+        };
+        self.0.next_layout_id.set(next);
+        LayoutId(NonZeroU64::new(current).expect("layout id starts at 1"))
+    }
+
+    /// Generation incremented whenever a numeric `KeyId` is recycled.
+    #[inline(always)]
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn key_recycle_gen(&self) -> u32 {
+        self.0.key_recycle_gen.get()
+    }
+
+    fn pop_recycled_id(&self) -> Option<KeyId> {
+        let id = self.0.free_ids.borrow_mut().pop()?;
+        let Some(next) = self.0.key_recycle_gen.get().checked_add(1) else {
+            std::process::abort();
+        };
+        self.0.key_recycle_gen.set(next);
+        Some(id)
+    }
+
     /// Logical activation identities share the communicating-realm boundary.
     /// Never recycle or wrap an identity while a scope can retain it.
     pub(crate) fn next_variable_identity(&self) -> u64 {
@@ -266,6 +311,8 @@ impl AtomDomain {
     fn with_limit(limit: u32) -> Self {
         Self(Rc::new(DomainState {
             next_variable: Cell::new(1),
+            next_layout_id: Cell::new(1),
+            key_recycle_gen: Cell::new(0),
             holder_epoch: Cell::new(0),
             runtime_group: RefCell::new(Weak::new()),
             gc: crate::gc::GcWeakLists::default(),
@@ -278,8 +325,8 @@ impl AtomDomain {
             free_ids: RefCell::new(Vec::new()),
             shape_owner: RefCell::new(Weak::new()),
             table: RefCell::new(AtomTable {
-                ascii_entries: NameMap::default(),
-                non_ascii_entries: NameMap::default(),
+                latin1_entries: NameMap::default(),
+                wide_entries: NameMap::default(),
                 symbols: NameMap::default(),
                 #[cfg(test)]
                 directory: HashMap::new(),
@@ -300,6 +347,45 @@ impl AtomDomain {
         crate::value::layout::PropertyOwner::sweep_unused_retained_layouts(self);
     }
 
+    /// Interns raw Latin-1 bytes (`0x00..=0xFF`) without UTF-8 validation.
+    pub(crate) fn intern_latin1(&self, bytes: &[u8]) -> Atom {
+        self.try_intern_latin1(bytes)
+            .unwrap_or_else(|_| key_allocation_failure())
+    }
+
+    pub(crate) fn try_intern_latin1(&self, bytes: &[u8]) -> Result<Atom, AtomDomainExhausted> {
+        crate::diagnostics::count!(property_key_interns);
+        crate::diagnostics::count!(property_text_probes);
+        let mut table = self.0.table.borrow_mut();
+        if let Some(entry) = table.latin1_entries.get(bytes).and_then(Weak::upgrade) {
+            return Ok(KeyLease(entry));
+        }
+        let id = match self.pop_recycled_id() {
+            Some(id) => id,
+            None => table.allocate_id()?,
+        };
+        let array_index = array_index_from_latin1_bytes(bytes)
+            .and_then(|index| u32::try_from(index).ok())
+            .unwrap_or(NO_ARRAY_INDEX);
+        let js_key = JsString::atom_from_latin1(bytes);
+        let entry = Rc::new(KeyRecord {
+            id,
+            kind: KeyKind::String(js_key),
+            array_index,
+            domain: Rc::downgrade(&self.0),
+        });
+        table.latin1_entries.remove(bytes);
+        table.sweep_if_due();
+        table
+            .latin1_entries
+            .insert(Box::from(bytes), Rc::downgrade(&entry));
+        #[cfg(test)]
+        table.directory.insert(id, Rc::downgrade(&entry));
+        table.created += 1;
+        crate::diagnostics::count!(property_atoms_created);
+        Ok(KeyLease(entry))
+    }
+
     /// Interns host UTF-8 `text`, returning the domain's live atom for its code units.
     pub(crate) fn intern(&self, text: &str) -> Atom {
         self.try_intern(text)
@@ -308,36 +394,7 @@ impl AtomDomain {
 
     pub(crate) fn try_intern(&self, text: &str) -> Result<Atom, AtomDomainExhausted> {
         if text.is_ascii() {
-            crate::diagnostics::count!(property_key_interns);
-            crate::diagnostics::count!(property_text_probes);
-            let mut table = self.0.table.borrow_mut();
-            if let Some(entry) = table.ascii_entries.get(text).and_then(Weak::upgrade) {
-                return Ok(KeyLease(entry));
-            }
-            let id = match self.0.free_ids.borrow_mut().pop() {
-                Some(id) => id,
-                None => table.allocate_id()?,
-            };
-            let array_index = array_index_property_key(text)
-                .and_then(|index| u32::try_from(index).ok())
-                .unwrap_or(NO_ARRAY_INDEX);
-            let js_key = JsString::atom_from_str(text);
-            let entry = Rc::new(KeyRecord {
-                id,
-                kind: KeyKind::String(js_key),
-                array_index,
-                domain: Rc::downgrade(&self.0),
-            });
-            table.ascii_entries.remove(text);
-            table.sweep_if_due();
-            table
-                .ascii_entries
-                .insert(Box::from(text), Rc::downgrade(&entry));
-            #[cfg(test)]
-            table.directory.insert(id, Rc::downgrade(&entry));
-            table.created += 1;
-            crate::diagnostics::count!(property_atoms_created);
-            return Ok(KeyLease(entry));
+            return self.try_intern_latin1(text.as_bytes());
         }
         self.try_intern_js_string(&JsString::from(text))
     }
@@ -349,16 +406,16 @@ impl AtomDomain {
     }
 
     pub(crate) fn try_intern_js_string(&self, key: &JsString) -> Result<Atom, AtomDomainExhausted> {
-        if let Some(ascii) = key.as_ascii() {
-            return self.try_intern(ascii);
+        if let crate::value::StringUnits::Latin1(bytes) = key.units() {
+            return self.try_intern_latin1(bytes);
         }
         crate::diagnostics::count!(property_key_interns);
         crate::diagnostics::count!(property_text_probes);
         let mut table = self.0.table.borrow_mut();
-        if let Some(entry) = table.non_ascii_entries.get(key).and_then(Weak::upgrade) {
+        if let Some(entry) = table.wide_entries.get(key).and_then(Weak::upgrade) {
             return Ok(KeyLease(entry));
         }
-        let id = match self.0.free_ids.borrow_mut().pop() {
+        let id = match self.pop_recycled_id() {
             Some(id) => id,
             None => table.allocate_id()?,
         };
@@ -369,11 +426,9 @@ impl AtomDomain {
             array_index: NO_ARRAY_INDEX,
             domain: Rc::downgrade(&self.0),
         });
-        table.non_ascii_entries.remove(&atom_key);
+        table.wide_entries.remove(&atom_key);
         table.sweep_if_due();
-        table
-            .non_ascii_entries
-            .insert(atom_key, Rc::downgrade(&entry));
+        table.wide_entries.insert(atom_key, Rc::downgrade(&entry));
         #[cfg(test)]
         table.directory.insert(id, Rc::downgrade(&entry));
         table.created += 1;
@@ -381,44 +436,45 @@ impl AtomDomain {
         Ok(KeyLease(entry))
     }
 
-    /// Looks up a live lease by `&str` without allocating on ASCII property names.
+    /// Looks up a live lease by raw Latin-1 bytes without UTF-8 validation or allocation.
     #[inline]
-    pub(crate) fn find(&self, text: &str) -> Option<KeyLease> {
+    pub(crate) fn find_latin1(&self, bytes: &[u8]) -> Option<KeyLease> {
         crate::diagnostics::count!(property_text_probes);
-        if text.is_ascii() {
-            return self
-                .0
-                .table
-                .borrow()
-                .ascii_entries
-                .get(text)
-                .and_then(Weak::upgrade)
-                .map(KeyLease);
-        }
-        let non_ascii = JsString::from(text);
         self.0
             .table
             .borrow()
-            .non_ascii_entries
-            .get(&non_ascii)
+            .latin1_entries
+            .get(bytes)
             .and_then(Weak::upgrade)
             .map(KeyLease)
     }
 
-    /// Looks up a live lease by [`JsString`] without allocating.
+    /// Looks up a live lease by `&str` without allocating on ASCII property names.
+    #[inline]
+    pub(crate) fn find(&self, text: &str) -> Option<KeyLease> {
+        if text.is_ascii() {
+            return self.find_latin1(text.as_bytes());
+        }
+        let non_ascii = JsString::from(text);
+        self.find_js_string(&non_ascii)
+    }
+
+    /// Looks up a live lease by [`JsString`] without allocating or running `from_utf8`.
     #[inline]
     pub(crate) fn find_js_string(&self, key: &JsString) -> Option<KeyLease> {
-        if let Some(ascii) = key.as_ascii() {
-            return self.find(ascii);
+        match key.units() {
+            crate::value::StringUnits::Latin1(bytes) => self.find_latin1(bytes),
+            crate::value::StringUnits::Wide(_) => {
+                crate::diagnostics::count!(property_text_probes);
+                self.0
+                    .table
+                    .borrow()
+                    .wide_entries
+                    .get(key)
+                    .and_then(Weak::upgrade)
+                    .map(KeyLease)
+            }
         }
-        crate::diagnostics::count!(property_text_probes);
-        self.0
-            .table
-            .borrow()
-            .non_ascii_entries
-            .get(key)
-            .and_then(Weak::upgrade)
-            .map(KeyLease)
     }
 
     pub(crate) fn find_symbol(&self, symbol: &ObjectRef) -> Option<KeyLease> {
@@ -446,7 +502,7 @@ impl AtomDomain {
         if let Some(entry) = table.symbols.get(&symbol.address()).and_then(Weak::upgrade) {
             return Ok(KeyLease(entry));
         }
-        let id = match self.0.free_ids.borrow_mut().pop() {
+        let id = match self.pop_recycled_id() {
             Some(id) => id,
             None => table.allocate_id()?,
         };

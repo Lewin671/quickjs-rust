@@ -552,6 +552,12 @@ impl ObjectRef {
     #[cold]
     #[inline(never)]
     fn virtual_index_property_js(&self, key: &crate::JsString) -> Option<Property> {
+        let crate::value::StringUnits::Latin1(bytes) = key.units() else {
+            return None;
+        };
+        if !bytes.first().is_some_and(u8::is_ascii_digit) {
+            return None;
+        }
         key.as_ascii()
             .and_then(|ascii| self.virtual_index_property(ascii))
     }
@@ -1123,7 +1129,7 @@ fn is_array_index_key(key: &str) -> bool {
 }
 
 fn is_js_array_index_key(key: &crate::JsString) -> bool {
-    key.as_ascii().is_some_and(is_array_index_key)
+    crate::value::array_index_property_key_js(key).is_some()
 }
 
 #[cfg(test)]

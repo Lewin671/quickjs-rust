@@ -2,8 +2,7 @@
 
 use super::{
     NO_REG, NamedPropertyCache, ObjectRef, OwnDataPropertyWrite, PropertyKey, RuntimeError, Value,
-    Vm, array_index_from_number, array_index_from_string, get_property, get_property_key,
-    set_property_key,
+    Vm, array_index_from_number, get_property, get_property_key, set_property_key,
 };
 
 impl Vm<'_, '_> {
@@ -250,7 +249,7 @@ impl Vm<'_, '_> {
     ) -> Result<(), RuntimeError> {
         let array_index = match &key_value {
             Value::Number(number) => array_index_from_number(*number),
-            Value::String(key) => key.as_ascii().and_then(array_index_from_string),
+            Value::String(key) => crate::value::array_index_property_key_js(key),
             _ => None,
         };
         if let Some(index) = array_index

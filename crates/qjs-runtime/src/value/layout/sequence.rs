@@ -21,6 +21,7 @@ enum Phase {
 #[derive(Clone, Copy)]
 enum Key<'a> {
     Text(&'a str),
+    Latin1(&'a [u8]),
     Js(&'a crate::JsString),
     Symbol(&'a crate::ObjectRef),
 }
@@ -57,6 +58,9 @@ impl DataSequence {
     pub(crate) fn insert(&mut self, key: &str, value: Value) {
         self.insert_property(key, Property::enumerable(value));
     }
+    pub(crate) fn insert_latin1(&mut self, key: &[u8], value: Value) {
+        self.define(Key::Latin1(key), Property::enumerable(value));
+    }
     pub(crate) fn insert_js(&mut self, key: &crate::JsString, value: Value) {
         self.insert_js_property(key, Property::enumerable(value));
     }
@@ -87,6 +91,9 @@ impl DataSequence {
                             && match key {
                                 Key::Text(text) => {
                                     expected.string().is_some_and(|s| s.eq_str(text))
+                                }
+                                Key::Latin1(bytes) => {
+                                    expected.string().is_some_and(|s| s.eq_latin1(bytes))
                                 }
                                 Key::Js(js) => expected.string() == Some(js),
                                 Key::Symbol(symbol) => {
@@ -129,11 +136,13 @@ impl DataSequence {
                 store.insert_text(text, property),
                 crate::value::array_index_property_key(text).is_some(),
             ),
+            Key::Latin1(bytes) => (
+                store.insert_latin1(bytes, property),
+                crate::value::array_index_from_latin1_bytes(bytes).is_some(),
+            ),
             Key::Js(js) => (
                 store.insert_js_string(js, property),
-                js.as_ascii()
-                    .and_then(crate::value::array_index_property_key)
-                    .is_some(),
+                crate::value::array_index_property_key_js(js).is_some(),
             ),
             Key::Symbol(symbol) => {
                 let key = store.domain().intern_symbol(symbol);

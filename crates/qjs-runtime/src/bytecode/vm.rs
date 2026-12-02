@@ -21,9 +21,7 @@ use super::reg_code::{
     NO_REG, RegInst, RegOp, decode_binary_op, decode_object_property_meta, decode_unary_op,
     decode_update_op,
 };
-use super::vm_props::{
-    array_index_from_number, array_index_from_string, get_property, get_property_key,
-};
+use super::vm_props::{array_index_from_number, get_property, get_property_key};
 use super::vm_result::{Completion, FunctionBytecodeResult};
 use super::vm_set::set_property_key;
 use crate::{
