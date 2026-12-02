@@ -3,6 +3,13 @@
 Target for [core rebuild](core-rebuild.md), S3; S4 adds scalar instructions in
 the same loop. Source paths are under `crates/qjs-runtime/src/`.
 
+> **Target vs. implemented (`427b8714`):** This document specifies the target S3
+> design (4-byte `u32` ABC words and a single contiguous `Vec<Value>` + 64-byte
+> `FrameHeader`). Current `main` runs 12-byte `RegInst` (`reg_code.rs`) on
+> `Vm::callers` (`FrameState` + per-VM `LocalRegPool`); `FrameStorage` /
+> `FrameHeader` in `bytecode/frame_bank.rs` is not yet wired into `Vm`. See
+> [architecture](../architecture.md) for current mechanics.
+
 ## Encoding and compiler
 
 Choose register bytecode. Today's `compiler*.rs` already determines binding slots;

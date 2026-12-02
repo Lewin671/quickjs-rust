@@ -4,13 +4,21 @@ Frozen implementation brief per [T077 "Stage acceptance"](../T077-core-rebuild.m
 
 ---
 
-## 1. Frozen Source Base and Stage Boundary
+## 1. Frozen Source Base, Lead Amendments, and Stage Boundary
 
-- **Frozen source base (Stage 1 HEAD)**: `fafd5d15` (`agent/t077-exec-core-s2/agy` branched from `fafd5d15`; runtime code `0f2c0502e67945d470f48a356691045cafbce715`).
+- **Frozen source base (Stage 1 accepted on `main`)**: `64b59cad3269dd2b6c21e8efb55559aac423908f` (`64b59cad`, merged into `agent/t077-exec-core-s2/agy`; runtime code `0f2c0502e67945d470f48a356691045cafbce715`; [Stage 1 acceptance](../diagnostics/T077-exec-core-stage1-acceptance.md)).
 - **Baseline references (30-block iMac formal)**:
-  - Preceding accepted milestone (Stage 1): `20261202T014046Z-t077-s1-formal-b30` (`0f2c0502` vs Stage 0 `f65bacf6`: development **0.9310×** / 2.351× NG, external **0.9851×** / 1.627× NG, broad+sentinel **0.9449×**; held-out and allocation precision continuation run by lead).
+  - Preceding accepted milestone (Stage 1 on `main`, `64b59cad`): `20261202T014046Z-t077-s1-formal-b30` (`0f2c0502` vs Stage 0 `f65bacf6`: development **0.9310×** / 2.3510× NG, external **0.9851×** / 1.6274× NG, broad+sentinel **0.9449×** / 1.8414× NG), held-out `20261202T014047Z-t077-s1-heldout` (**0.9907×** wall), precision continuation `20261202T022628Z-t077-s1-formal-continuation` (`closure_allocation_call` **1.0415×** precise; `object_allocation` imprecise at cap).
   - Post-T083 formal baseline: `20261201T175042Z-t077-post-t083-baseline-b30` (`427b8714`: dev 2.649× NG, ext 1.698× NG).
   - Fixed rebuild baseline: `20261030T045926Z-core-rebuild-baseline` (`6663738f`: dev 2.632× NG, ext 0.911× NG, selection 0.971× NG, sentinel 1.046× NG).
+- **Lead go-ahead amendments (recorded before runtime edits)**:
+  1. Merge `main` (`64b59cad`) into `agent/t077-exec-core-s2/agy` before S2.1.
+  2. §5 code-size (`<= 20 KiB` / `<= 42 KiB`), stack-frame (`<= 192 B`), and spill-free fetch numbers are **targets checked in release assembly after each sub-step**, not the acceptance rule; acceptance remains the T077 aggregate rule (all four aggregates `< 1.0` vs Stage 1). Report any missed target with its reason rather than contorting code, adding `unsafe`, or adding benchmark-shaped arms.
+  3. Sub-steps S2.1–S2.5 each land as compiling, `check-touched`-green commits with per-sub-step iMac hardware instruction counts (no-timing job) on the regression set; run one 3-block preview vs `main` (`64b59cad`) at the end (`--name t077-s2-preview`).
+  4. **Attempt budget**: one implementation pass plus at most one repair round if the preview does not put development, external, and broad all below `1.0` vs Stage 1.
+  5. **Equality fast paths**: loose `==`/`!=` vs `null`/`undefined` keeps `IsHTMLDDA` excluded and never calls user code; strict equality matches the slow path on `NaN`, `+0/-0`, `BigInt`, and string contents, with unit tests at the lowest useful layer.
+  6. **Interrupt poll**: single `Cell<u8>` state, one byte test when idle, poll on every backedge and call entry when armed; document bound on `Runtime::set_interrupt_handler` and `RuntimeOptions`; add unit tests verifying an installed hook fires in a tight loop and in deep recursion.
+  7. **Dual debug stress runs**: run both with `QJS_FORCE_EVAL_EXPOSURE=1` and *without* it (`QJS_VERIFY_BINDINGS=1 QJS_POISON_RELEASED_SCOPES=1 QJS_VERIFY_IC=1`) so `CLEAN_SIMPLE` frames are directly stress-tested.
 - **Stage 2 scope boundary (strict)**:
   - **In scope**:
     1. Slim `Vm::dispatch::<false>` to **`<= 20 KiB`** (combined `<false>` + `<true>` **`<= 42 KiB`**) and stack frame to **`<= 192 B`** by deleting the escaped 80-byte `SegmentFrame` struct, keeping `regs`, `code`, `pc`, and local-fast flags in registers, and applying a general operation-frequency / re-entrancy outlining rule.
@@ -192,7 +200,7 @@ Expected recovery for all 22 regressions in `20261202T014046Z-t077-s1-formal-b30
 | `broad/top_level_function_call` (**1.051×**) | 1.084× / 0.978× | (a)+(b) Root-global `load_local_slow` + segment re-entry | Hoist `current_bytecode()` in `load_local_slow` + slim root `'frame` re-entry + <=20 KiB L1i | **-6% to -9%** (recovers to ~0.96–0.99× S0) |
 | `sunspider/3d-cube` (**1.046×**) | 1.039× / 0.989× | (a)+(b) `dispatch` spills + out-of-line `GetProp` + segment miss | <=20 KiB L1i + inline dense array + `ALL_LOCALS_FAST` | **-7% to -10%** (recovers below Stage 0, ~0.94–0.97× S0) |
 | `sunspider/string-unpack-code` (**1.046×**) | 1.080× / 1.038× | (c) **81,467 nested VMs** (`replace` callbacks; Stage 5a boundary) | Slim `dispatch` (+1.1pp); callback VM setup is explicitly **Stage 5a** | **-1% to -2%** in Stage 2 (full recovery in Stage 5a) |
-| `broad/closure_allocation_call` (**1.039×**) | 1.080× / 1.029× | (a)+(c) `CreateClosure` segment break + `clone_current_bytecode` | Slim `'frame` re-entry + <=20 KiB L1i + avoid `clone_current_bytecode` on `CreateClosure` | **-4% to -7%** (recovers to ~0.97–1.00× S0) |
+| `broad/closure_allocation_call` (**1.0415×**) | 1.080× / 1.029× | (a)+(c) `CreateClosure` segment break + `clone_current_bytecode` | Slim `'frame` re-entry + <=20 KiB L1i + avoid `clone_current_bytecode` on `CreateClosure` | **-4% to -7%** (recovers to ~0.97–1.00× S0) |
 | `kraken` & `js3/gaussian-blur` (**1.039×/1.032×**) | **0.985–0.992×** / **0.944–0.956×** | (b) Pure -4.4% to -5.6% IPC drop in `dispatch::<false>` | <=20 KiB L1i + <=192 B frame + zero fetch spills + `ALL_LOCALS_FAST` | **-7% to -11%** (recovers below Stage 0, ~0.92–0.96× S0) |
 | `broad/string_slice` (**1.036×**) | **0.996×** / **0.960×** | (c)+(b) Outlined `GetMethodNamed` (+6.9pp) + -4.0% IPC | Restore inline deduplicated `GetMethodNamed` + <=20 KiB L1i | **-7% to -10%** (recovers below Stage 0, ~0.93–0.96× S0) |
 | `sunspider/string-validate-input` (**1.031×**) | 1.052× / 1.049× | (c)+(a) Outlined `GetMethodNamed` (+5.5pp) + string detach | Restore inline deduplicated `GetMethodNamed` + <=20 KiB L1i | **-5% to -7%** (recovers to ~0.96–0.98× S0) |
@@ -240,7 +248,7 @@ Identical to [Stage 1 §6.1](T077-exec-core-stage1.md#61-case-inventories):
 3. Complete configured Test262 `--all --engine both` (`QJS_AGENTS=1`, release binary): **42,672 / 42,672 pass**, 0 fail, 0 timeout, 0 not-run, 0 actionable gaps vs QuickJS-NG; record entry in `docs/conformance/burndown.jsonl`.
 4. `tasks/diagnostics/T077-s3a-depth-probe.py` debug and release with `--baseline` against Stage 1's depth matrix: **28/28 pass**, **0 `stack-abort`**, **0 lost depth**.
 5. `tools/binding_fuzz` default 8,000-seed 6-mode run against Stage 1 HEAD and QuickJS-NG: **0 REGR**, **0 INCONS**, **0 CHANGED**, **0 panics/crashes/timeouts**.
-6. Debug stress checks: `QJS_VERIFY_BINDINGS=1`, `QJS_FORCE_EVAL_EXPOSURE=1`, `QJS_POISON_RELEASED_SCOPES=1`, `QJS_VERIFY_IC=1`, plus Stage 2 interrupt-latency and dense/sparse-array tests.
+6. Dual debug stress checks: both with `QJS_FORCE_EVAL_EXPOSURE=1` (`QJS_VERIFY_BINDINGS=1 QJS_FORCE_EVAL_EXPOSURE=1 QJS_POISON_RELEASED_SCOPES=1 QJS_VERIFY_IC=1`) and *without* it (`QJS_VERIFY_BINDINGS=1 QJS_POISON_RELEASED_SCOPES=1 QJS_VERIFY_IC=1`, exercising `CLEAN_SIMPLE` frames), plus Stage 2 interrupt-latency, equality-edge, and dense/sparse-array tests.
 7. Clean release build (`RUSTFLAGS="-D warnings" cargo build --release --workspace`) and §5 x86_64 release disassembly verification.
 
 ### 8.3 Aggregate Comparison Rule (T077 Payoff Stage)
