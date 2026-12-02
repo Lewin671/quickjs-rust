@@ -405,3 +405,70 @@ fn shared_bytecode_many_domains_alternating_shapes_never_aliases_layout_id() {
         );
     }
 }
+
+#[test]
+fn concurrently_live_domains_get_independent_ic_sites_for_shared_bytecode() {
+    let bc = compile(
+        r#"
+        function readQ(o) { return o.q; }
+        function writeQ(o, v) { o.q = v; return o.q; }
+        globalThis.readQ = readQ;
+        globalThis.writeQ = writeQ;
+        "#,
+    );
+    // Keep both domains alive simultaneously.
+    let (mut services_a, act_a) = crate::context::HostRoot::script().into_parts();
+    let creation_a = act_a.creation.clone();
+    Vm::new(&bc, &mut services_a, act_a)
+        .expect("root a")
+        .run()
+        .expect("installs a");
+
+    let (mut services_b, act_b) = crate::context::HostRoot::script().into_parts();
+    let creation_b = act_b.creation.clone();
+    Vm::new(&bc, &mut services_b, act_b)
+        .expect("root b")
+        .run()
+        .expect("installs b");
+
+    // Populate conflicting layouts with identical numeric LayoutIds in A and B,
+    // then interleave calls in A -> B -> A -> B.
+    let call_a = compile(
+        r#"
+        var a1 = {}; a1.q = "a-ok";
+        var a2 = {}; a2.r = "x"; a2.q = "a-poly";
+        readQ(a1) + "|" + readQ(a2) + "|" + writeQ(a1, "a-w");
+        "#,
+    );
+    let call_b = compile(
+        r#"
+        var b1 = {}; b1.r = "b-wrong";
+        var b2 = {}; b2.r = "b-r"; b2.s = "b-s";
+        String(readQ(b1)) + "|" + String(readQ(b2)) + "|" + writeQ(b1, "b-w") + "|" + b1.r;
+        "#,
+    );
+    for _ in 0..4 {
+        let act = crate::context::ActivationContext::new(
+            Rc::clone(&creation_a),
+            crate::context::ExecutionMode::Script,
+        );
+        let res_a = Vm::new(&call_a, &mut services_a, act)
+            .expect("a")
+            .run()
+            .expect("runs a");
+        assert_eq!(res_a, Value::String("a-ok|a-poly|a-w".into()));
+
+        let act = crate::context::ActivationContext::new(
+            Rc::clone(&creation_b),
+            crate::context::ExecutionMode::Script,
+        );
+        let res_b = Vm::new(&call_b, &mut services_b, act)
+            .expect("b")
+            .run()
+            .expect("runs b");
+        assert_eq!(
+            res_b,
+            Value::String("undefined|undefined|b-w|b-wrong".into())
+        );
+    }
+}

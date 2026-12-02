@@ -169,6 +169,9 @@ pub(super) struct Vm<'a, 's> {
 
 impl Drop for Vm<'_, '_> {
     fn drop(&mut self) {
+        if let Some(bc) = self.root_bytecode {
+            bc.release_active_root();
+        }
         if self.storage.registers.capacity() == 0 && self.storage.frames.capacity() == 0 {
             return;
         }
@@ -249,7 +252,6 @@ impl Vm<'_, '_> {
                     prefix,
                     header,
                 );
-                bytecode.ensure_ic_domain(realm.atoms());
                 let interrupt_state = self.runtime.stack_policy.interrupt_state_cell();
                 let active = &mut self.active;
                 let reg_code = &bytecode.reg_code;

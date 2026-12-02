@@ -28,15 +28,24 @@
 //! `LayoutId`s recorded under an earlier domain. `Bytecode::ic_domain` holds a
 //! `WeakAtomDomain` (pinning the owning domain's allocation so its address can
 //! never be reused while cached) alongside a cached `Cell<usize>` pointer for a
-//! single-compare frame-entry check (`Bytecode::ensure_ic_domain` at the top of
-//! `Vm::dispatch`'s `'frame` loop). On domain switch it clears every site table
-//! on `reg_code` (`named_get_sites`, `named_set_sites`, `global_caches`,
-//! `local_global_caches`, `enum_caches`) before replacing the weak handle.
-//! Every inner function body has its own `Bytecode` and checks its own guard
-//! when its frame enters `'frame`; `Rc`-shared `IcDomainGuard` stays consistent
-//! across `Bytecode::clone`; and `MegaTable` is strictly per-domain on
-//! `AtomDomain` (verifying `store.domain().ptr_eq(domain)` on every probe), so
-//! no IC site or megamorphic entry can alias across domains.
+//! single-compare check at every VM entry (`Vm::with_frame_bytecode`) and user
+//! function creation (`Function::new_user_compiled_inner`) — adding zero
+//! instructions to `Vm::dispatch` or per-op hot paths.
+//!
+//! When a body is entered or instantiated under a different domain:
+//! - Root `Vm` entries (`bind_ic_domain_for_root` in `Vm::with_frame_bytecode`)
+//!   clear every site table on `reg_code` (`named_get_sites`, `named_set_sites`,
+//!   `global_caches`, `local_global_caches`, `enum_caches`) in place before
+//!   replacing the weak handle whenever no other `Vm` is actively executing the
+//!   body, or clone with fresh unshared IC sites if entered re-entrantly.
+//! - User function creation (`bind_ic_domain_for_function` in
+//!   `Function::new_user_compiled_inner`) binds the first domain in place and
+//!   gives any second domain a fresh unshared IC clone so closures live in two
+//!   domains can interleave arbitrarily without per-call checks in `Vm::dispatch`.
+//!
+//! `MegaTable` is strictly per-domain on `AtomDomain` (verifying
+//! `store.domain().ptr_eq(domain)` on every probe), so no IC site or
+//! megamorphic entry can alias across domains.
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::fmt;
@@ -139,7 +148,18 @@ pub(super) struct IcDomainGuard(Rc<IcDomainState>);
 #[derive(Default)]
 struct IcDomainState {
     domain_ptr: Cell<usize>,
+    active_roots: Cell<u32>,
     owner: RefCell<Option<WeakAtomDomain>>,
+}
+
+impl IcDomainGuard {
+    fn for_domain(domain: &AtomDomain) -> Self {
+        Self(Rc::new(IcDomainState {
+            domain_ptr: Cell::new(domain.identity_ptr()),
+            active_roots: Cell::new(0),
+            owner: RefCell::new(Some(domain.downgrade())),
+        }))
+    }
 }
 
 impl fmt::Debug for IcDomainGuard {
@@ -188,44 +208,131 @@ impl Deref for LinkedName<'_> {
 }
 
 impl Bytecode {
-    /// Ensures every IC site on this body belongs to `domain`, resetting all
-    /// site caches once if this body previously ran under a different domain.
-    ///
-    /// Called once per `'frame` entry in `Vm::dispatch` (zero per-op cost).
     #[inline(always)]
-    pub(super) fn ensure_ic_domain(&self, domain: &AtomDomain) {
-        if self.ic_domain.0.domain_ptr.get() != domain.identity_ptr() {
-            self.reset_ic_sites_for_domain(domain);
+    fn has_ic_sites(&self) -> bool {
+        !self.reg_code.named_get_sites.is_empty()
+            || !self.reg_code.named_set_sites.is_empty()
+            || !self.reg_code.global_caches.is_empty()
+            || !self.reg_code.local_global_caches.is_empty()
+            || !self.reg_code.enum_caches.is_empty()
+    }
+
+    /// Binds a root `Vm`'s bytecode to `domain`, resetting all IC sites in place
+    /// on sequential cross-domain reuse (`eval_bytecode(&bc)`) and cloning with
+    /// fresh unshared IC sites only if another `Vm` is actively executing `self`
+    /// re-entrantly under a different domain.
+    ///
+    /// Returns `None` when `self` can be used directly (caller pairs a borrowed
+    /// root with [`Self::release_active_root`] on `Vm::drop`), or `Some(fresh)`
+    /// when a re-entrant second domain needs an independent clone.
+    #[inline(always)]
+    pub(super) fn bind_ic_domain_for_root(&self, domain: &AtomDomain) -> Option<Rc<Self>> {
+        if !self.has_ic_sites() {
+            return None;
         }
+        let state = &self.ic_domain.0;
+        if state.domain_ptr.get() == domain.identity_ptr() {
+            state.active_roots.set(state.active_roots.get() + 1);
+            return None;
+        }
+        self.bind_ic_domain_for_root_slow(domain)
     }
 
     #[cold]
     #[inline(never)]
-    fn reset_ic_sites_for_domain(&self, domain: &AtomDomain) {
+    fn bind_ic_domain_for_root_slow(&self, domain: &AtomDomain) -> Option<Rc<Self>> {
         let state = &self.ic_domain.0;
+        if state.active_roots.get() > 0 {
+            return Some(Rc::new(self.clone_with_fresh_ics(domain)));
+        }
         if state.domain_ptr.get() != 0 {
-            for site in &self.reg_code.named_get_sites {
-                site.cache.clear();
-            }
-            for site in &self.reg_code.named_set_sites {
-                if let Some(cache) = &site.cache {
-                    cache.clear();
-                }
-            }
-            for cache in &self.reg_code.global_caches {
-                cache.clear();
-            }
-            for cache in self.reg_code.local_global_caches.iter().flatten() {
-                cache.clear();
-            }
-            for cache in &self.reg_code.enum_caches {
-                cache.clear();
-            }
+            self.clear_all_ic_sites();
         }
         // Clear sites BEFORE dropping the previous WeakAtomDomain so no stale
         // LayoutId can survive while a new domain could reuse the old address.
         *state.owner.borrow_mut() = Some(domain.downgrade());
         state.domain_ptr.set(domain.identity_ptr());
+        state.active_roots.set(1);
+        None
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(super) fn release_active_root(&self) {
+        if !self.has_ic_sites() {
+            return;
+        }
+        let state = &self.ic_domain.0;
+        let current = state.active_roots.get();
+        if current > 0 {
+            state.active_roots.set(current - 1);
+        }
+    }
+
+    /// Binds a user function's bytecode to its creation `domain`.
+    ///
+    /// First use binds in place; subsequent closures in the same domain reuse
+    /// `self` with a single pointer compare; a second domain receives a clone
+    /// with fresh unshared IC sites so closures live in two domains can
+    /// interleave arbitrarily without per-call checks in `Vm::dispatch`.
+    #[inline(always)]
+    pub(crate) fn bind_ic_domain_for_function(&self, domain: &AtomDomain) -> Option<Rc<Self>> {
+        if !self.has_ic_sites() {
+            return None;
+        }
+        if self.ic_domain.0.domain_ptr.get() == domain.identity_ptr() {
+            return None;
+        }
+        self.bind_ic_domain_for_function_slow(domain)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn bind_ic_domain_for_function_slow(&self, domain: &AtomDomain) -> Option<Rc<Self>> {
+        let state = &self.ic_domain.0;
+        if state.domain_ptr.get() != 0 {
+            return Some(Rc::new(self.clone_with_fresh_ics(domain)));
+        }
+        *state.owner.borrow_mut() = Some(domain.downgrade());
+        state.domain_ptr.set(domain.identity_ptr());
+        None
+    }
+
+    fn clear_all_ic_sites(&self) {
+        for site in &self.reg_code.named_get_sites {
+            site.cache.clear();
+        }
+        for site in &self.reg_code.named_set_sites {
+            if let Some(cache) = &site.cache {
+                cache.clear();
+            }
+        }
+        for cache in &self.reg_code.global_caches {
+            cache.clear();
+        }
+        for cache in self.reg_code.local_global_caches.iter().flatten() {
+            cache.clear();
+        }
+        for cache in &self.reg_code.enum_caches {
+            cache.clear();
+        }
+    }
+
+    fn clone_with_fresh_ics(&self, domain: &AtomDomain) -> Self {
+        let mut cloned = self.clone();
+        for site in &mut cloned.reg_code.named_get_sites {
+            site.cache = site.cache.fresh_copy();
+        }
+        for site in &mut cloned.reg_code.named_set_sites {
+            if let Some(cache) = &mut site.cache {
+                *cache = cache.fresh_copy();
+            }
+        }
+        for cache in &mut cloned.reg_code.enum_caches {
+            *cache = super::enumerate_keys_cache::EnumerateKeysCache::default();
+        }
+        cloned.ic_domain = IcDomainGuard::for_domain(domain);
+        cloned
     }
 
     /// O(1) non-allocating lookup of an already-linked primary-domain atom.

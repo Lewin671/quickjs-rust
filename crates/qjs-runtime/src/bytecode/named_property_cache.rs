@@ -9,13 +9,17 @@
 //!
 //! Cross-domain `LayoutId` safety: `LayoutId` is monotonic within one
 //! `AtomDomain` starting at 1, so bare numeric ids could alias across domains
-//! if a shared `Bytecode` executes under a second domain. `Bytecode::ensure_ic_domain`
-//! guards every `Vm::dispatch` frame entry with a `WeakAtomDomain`-pinned owner
-//! check and clears every IC site (`named_get_sites`, `named_set_sites`,
-//! `global_caches`, `local_global_caches`, `enum_caches`) before any site can
-//! observe a new domain. `MegaTable` lives per-domain on `AtomDomain` and
-//! checks `store.domain().ptr_eq(domain)` on every probe, so it never shares
-//! entries across domains.
+//! if a shared `Bytecode` executes under a second domain.
+//! `Bytecode::bind_ic_domain_for_root` / `bind_ic_domain_for_function` guard
+//! every VM entry (`Vm::with_frame_bytecode`) and user-function creation
+//! (`Function::new_user_compiled_inner`) with a `WeakAtomDomain`-pinned owner
+//! check: sequential root domain switches clear every site table (`named_get_sites`,
+//! `named_set_sites`, `global_caches`, `local_global_caches`, `enum_caches`)
+//! before dropping the old weak handle, and re-entrant roots or second-domain
+//! closures receive a fresh `Bytecode` clone with unshared IC sites — adding
+//! zero instructions to `Vm::dispatch`. `MegaTable` lives per-domain on
+//! `AtomDomain` and checks `store.domain().ptr_eq(domain)` on every probe, so
+//! it never shares entries across domains.
 use crate::property::atom::{AtomDomain, KeyLease, WeakKeyLease};
 use crate::value::{
     OwnDataPropertyWrite,
@@ -178,6 +182,13 @@ impl NamedPropertyCache {
             local_slot: u16::try_from(slot).ok(),
             ..CacheData::default()
         }))
+    }
+
+    /// Creates a fresh, unshared cold site keeping only immutable site metadata
+    /// (`local_slot`), used when a second concurrently live `AtomDomain`
+    /// clones a shared `Bytecode`.
+    pub(super) fn fresh_copy(&self) -> Self {
+        Self(Rc::new((*self.0).clone()))
     }
 }
 impl Clone for CacheData {
