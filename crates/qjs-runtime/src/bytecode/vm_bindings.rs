@@ -689,11 +689,6 @@ impl Vm<'_, '_> {
         } else {
             false
         };
-        if uses_shared_cell {
-            self.clear_local_slot(slot);
-        } else {
-            self.set_local(slot, value.clone());
-        }
         // `shared_realm_cell` only matters through the first `syncs_global_var`
         // disjunct, which is unreachable when `hoisted` (its `!hoisted` term is
         // false) — skip the hash lookup entirely for the common hoisted-var
@@ -711,6 +706,14 @@ impl Vm<'_, '_> {
                     && self.current_bytecode().local_is_body_hoist_only(slot)
                     && !self.current_bytecode().local_is_compiler_temporary(slot))
         };
+        if uses_shared_cell {
+            self.clear_local_slot(slot);
+        } else if syncs_global_var {
+            self.set_local(slot, value.clone());
+        } else {
+            self.set_local(slot, value);
+            return Ok(());
+        }
         let global_this = if syncs_global_var {
             self.cached_global_this()
         } else {

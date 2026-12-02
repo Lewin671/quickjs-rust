@@ -38,6 +38,7 @@ use crate::{
 pub(super) mod frame_access;
 mod general_ops;
 mod inline_data;
+mod inline_props;
 mod prop_ops;
 mod rare_ops;
 
@@ -916,6 +917,13 @@ impl Vm<'_, '_> {
                                 inst.b as usize,
                                 &reg_code.object_shapes[inst.imm as usize],
                             ) {
+                                continue 'dispatch;
+                            }
+                            break 'segment inst;
+                        }
+                        RegOp::ForInKeyIsEnumerable => {
+                            crate::diagnostics::count!(dispatched_general_ops);
+                            if seg.try_fast_for_in_key_is_enumerable(inst.a, inst.b, inst.c) {
                                 continue 'dispatch;
                             }
                             break 'segment inst;

@@ -19,6 +19,7 @@ pub(super) const FAST_CALL_INELIGIBLE: u8 = 1;
 pub(super) const FAST_CALL_NO_UPVALUES: u8 = 2;
 pub(super) const FAST_CALL_READONLY_UPVALUES: u8 = 3;
 pub(super) const FAST_CALL_DIRECT_MUTABLE_UPVALUES: u8 = 4;
+pub(super) const FAST_CALL_SLOPPY_DIRECT: u8 = 5;
 pub(super) const FAST_CALL_KIND_MASK: u8 = 0x7f;
 pub(super) const FAST_CALL_NEEDS_REF_HOOKS: u8 = 0x80;
 
@@ -53,10 +54,12 @@ pub(super) fn resolve_fast_call_kind(func: &Function) -> u8 {
             && func.upvalues.len() == tpl.received_upvalues.len()
         {
             FAST_CALL_READONLY_UPVALUES
-        } else if !tpl.has_sloppy_global_fallback
-            && func.upvalues.len() == tpl.received_upvalues.len()
-        {
-            FAST_CALL_DIRECT_MUTABLE_UPVALUES
+        } else if func.upvalues.len() == tpl.received_upvalues.len() {
+            if tpl.has_sloppy_global_fallback {
+                FAST_CALL_SLOPPY_DIRECT
+            } else {
+                FAST_CALL_DIRECT_MUTABLE_UPVALUES
+            }
         } else {
             break 'classify FAST_CALL_INELIGIBLE;
         };
@@ -427,10 +430,12 @@ impl Vm<'_, '_> {
                 && func.upvalues.len() == tpl.received_upvalues.len()
             {
                 FAST_CALL_READONLY_UPVALUES
-            } else if !tpl.has_sloppy_global_fallback
-                && func.upvalues.len() == tpl.received_upvalues.len()
-            {
-                FAST_CALL_DIRECT_MUTABLE_UPVALUES
+            } else if func.upvalues.len() == tpl.received_upvalues.len() {
+                if tpl.has_sloppy_global_fallback {
+                    FAST_CALL_SLOPPY_DIRECT
+                } else {
+                    FAST_CALL_DIRECT_MUTABLE_UPVALUES
+                }
             } else {
                 return Ok(None);
             };

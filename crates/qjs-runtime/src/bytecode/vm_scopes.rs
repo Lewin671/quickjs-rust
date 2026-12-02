@@ -323,9 +323,9 @@ impl Vm<'_, '_> {
         }
         // Promote before borrowing lease storage. The lease owns only cells;
         // no pointer into the declaring frame can escape.
+        let owner = self.clone_current_bytecode();
         let mut scope = Some(id);
         while let Some(id) = scope {
-            let owner = self.clone_current_bytecode();
             let descriptor = &owner.binding_plan.scopes[id.0];
             for binding in &descriptor.declarations {
                 let meta = &owner.binding_plan.bindings[binding.0];
@@ -358,19 +358,19 @@ impl Vm<'_, '_> {
         let mut current = Some(id);
         let mut with_depth = 0;
         while let Some(scope) = current {
-            let descriptor = &self.current_bytecode().binding_plan.scopes[scope.0];
+            let descriptor = &owner.binding_plan.scopes[scope.0];
             with_depth += usize::from(descriptor.kind == ScopeKind::With);
             current = descriptor.parent;
         }
         instances.with_base = self.with_stack().len().saturating_sub(with_depth);
-        let head = self.instantiate_scope(id, instances);
-        let variable_id = self.current_bytecode().binding_plan.scopes[id.0].variable_target;
-        let variable = if self.current_bytecode().is_direct_eval_code() {
+        let head = self.instantiate_scope(&owner, id, instances);
+        let variable_id = owner.binding_plan.scopes[id.0].variable_target;
+        let variable = if owner.is_direct_eval_code() {
             self.scope_cursor()
                 .map(|cursor| cursor.variable.clone())
-                .unwrap_or_else(|| self.instantiate_scope(variable_id, instances))
+                .unwrap_or_else(|| self.instantiate_scope(&owner, variable_id, instances))
         } else {
-            self.instantiate_scope(variable_id, instances)
+            self.instantiate_scope(&owner, variable_id, instances)
         };
         Some(ScopeCursor { head, variable })
     }
@@ -393,8 +393,13 @@ impl Vm<'_, '_> {
         }
     }
 
-    fn instantiate_scope(&self, id: ScopeId, instances: &mut ScopeInstances) -> Rc<ScopeLease> {
-        let descriptor = &self.current_bytecode().binding_plan.scopes[id.0];
+    fn instantiate_scope(
+        &self,
+        bytecode: &super::ir::Bytecode,
+        id: ScopeId,
+        instances: &mut ScopeInstances,
+    ) -> Rc<ScopeLease> {
+        let descriptor = &bytecode.binding_plan.scopes[id.0];
         if id.0 == 0
             && let Some(root) = self.entry_scope()
         {
@@ -402,8 +407,12 @@ impl Vm<'_, '_> {
         }
         let parent = descriptor
             .parent
-            .map(|id| self.instantiate_scope(id, instances))
+            .map(|id| self.instantiate_scope(bytecode, id, instances))
             .or_else(|| self.scope_cursor().map(|cursor| cursor.head.clone()));
+        let top = self.top_index();
+        let header = &self.storage.frames[top];
+        let base = header.service.base as usize;
+        let prefix = &self.storage.registers[base - super::frame_bank::PREFIX..base];
         if let Some(lease) = instances.leases.get(id.0).and_then(Option::as_ref) {
             let same_parent = match (&lease.parent, &parent) {
                 (None, None) => true,
@@ -417,9 +426,11 @@ impl Vm<'_, '_> {
                     .iter()
                     .zip(&descriptor.declarations)
                     .all(|(binding, id)| {
-                        let slot = self.current_bytecode().binding_plan.bindings[id.0].slot.0;
-                        self.local_upvalue_cell(slot)
-                            .is_some_and(|cell| cell.ptr_eq(&binding.cell))
+                        let slot = bytecode.binding_plan.bindings[id.0].slot.0;
+                        super::vm::frame_access::resolve_local_upvalue_cell(
+                            prefix, header, bytecode, slot,
+                        )
+                        .is_some_and(|cell| cell.ptr_eq(&binding.cell))
                     })
             {
                 return lease.clone();
@@ -429,39 +440,43 @@ impl Vm<'_, '_> {
             .declarations
             .iter()
             .map(|id| {
-                let meta = &self.current_bytecode().binding_plan.bindings[id.0];
-                let cell = self
-                    .local_upvalue_cell(meta.slot.0)
-                    .cloned()
-                    .or_else(|| {
-                        (meta.name == "this")
-                            .then(|| self.derived_this_cell())
-                            .flatten()
-                    })
-                    .unwrap_or_else(|| {
-                        if descriptor.kind == ScopeKind::Eval
-                            && matches!(
-                                meta.kind,
-                                crate::binding::BindingKind::Var
-                                    | crate::binding::BindingKind::Function
-                            )
-                        {
-                            crate::binding::BindingCell::with_metadata(
-                                self.current_bytecode()
-                                    .binding_meta(meta.slot.0)
-                                    .expect("binding metadata"),
-                                None,
-                            )
-                        } else {
-                            panic!(
-                                "exposure missing cell: {} slot {} pc {} scope {}",
-                                meta.name,
-                                meta.slot.0,
-                                self.ip(),
-                                id.0
-                            )
-                        }
-                    });
+                let meta = &bytecode.binding_plan.bindings[id.0];
+                let cell = super::vm::frame_access::resolve_local_upvalue_cell(
+                    prefix,
+                    header,
+                    bytecode,
+                    meta.slot.0,
+                )
+                .cloned()
+                .or_else(|| {
+                    (meta.name == "this")
+                        .then(|| self.derived_this_cell())
+                        .flatten()
+                })
+                .unwrap_or_else(|| {
+                    if descriptor.kind == ScopeKind::Eval
+                        && matches!(
+                            meta.kind,
+                            crate::binding::BindingKind::Var
+                                | crate::binding::BindingKind::Function
+                        )
+                    {
+                        crate::binding::BindingCell::with_metadata(
+                            bytecode
+                                .binding_meta(meta.slot.0)
+                                .expect("binding metadata"),
+                            None,
+                        )
+                    } else {
+                        panic!(
+                            "exposure missing cell: {} slot {} pc {} scope {}",
+                            meta.name,
+                            meta.slot.0,
+                            self.ip(),
+                            id.0
+                        )
+                    }
+                });
                 let access = if self
                     .module_import_cell(&meta.name)
                     .is_some_and(|import| import.ptr_eq(&cell))
@@ -475,7 +490,7 @@ impl Vm<'_, '_> {
             .collect();
         let own_vars = (descriptor.variable_target == id
             && !self.has_global_binding_root()
-            && self.current_bytecode().contains_direct_eval())
+            && bytecode.contains_direct_eval())
         .then(|| {
             if instances.holders.len() <= id.0 {
                 instances.holders.resize_with(id.0 + 1, || None);
@@ -488,7 +503,7 @@ impl Vm<'_, '_> {
                             boundary: id,
                         },
                         self.realm().atoms().clone(),
-                        self.current_bytecode().can_suspend(),
+                        bytecode.can_suspend(),
                     ))
                 })
                 .clone()
@@ -497,7 +512,7 @@ impl Vm<'_, '_> {
             let mut current = Some(id);
             let mut depth = 0;
             while let Some(id) = current {
-                let scope = &self.current_bytecode().binding_plan.scopes[id.0];
+                let scope = &bytecode.binding_plan.scopes[id.0];
                 depth += usize::from(scope.kind == ScopeKind::With);
                 current = scope.parent;
             }
@@ -512,7 +527,7 @@ impl Vm<'_, '_> {
         crate::diagnostics::count!(scope_lease_allocations);
         let lease = Rc::new(ScopeLease {
             descriptor: ScopeDescriptorRef {
-                owner: self.current_bytecode().binding_plan.scopes.clone(),
+                owner: bytecode.binding_plan.scopes.clone(),
                 id,
             },
             parent,

@@ -143,12 +143,11 @@ fn prepare_full_frame_into_storage(
     let base = storage.frames[top].service.base as usize;
     storage.frames[top].program = program_rc;
 
+    let mut cold = runtime.frame_stacks.general().take_cold();
     let mut local_init_mask = 0_u128;
-    let mut local_init_extra = if num_locals > 128 {
-        vec![false; num_locals - 128].into_boxed_slice()
-    } else {
-        Box::default()
-    };
+    if num_locals > 128 {
+        cold.local_init_extra.resize(num_locals - 128, false);
+    }
 
     {
         let regs = &mut storage.registers[base..base + num_registers];
@@ -157,7 +156,7 @@ fn prepare_full_frame_into_storage(
             if num_locals > 128 {
                 for &slot in bytecode.hoisted_slots() {
                     if (slot as usize) >= 128 {
-                        local_init_extra[slot as usize - 128] = true;
+                        cold.local_init_extra[slot as usize - 128] = true;
                     }
                 }
             }
@@ -167,7 +166,7 @@ fn prepare_full_frame_into_storage(
                 env,
                 regs,
                 &mut local_init_mask,
-                &mut local_init_extra,
+                &mut cold.local_init_extra,
             );
         }
 
@@ -176,7 +175,7 @@ fn prepare_full_frame_into_storage(
                 bytecode.parameter_slots(),
                 regs,
                 &mut local_init_mask,
-                &mut local_init_extra,
+                &mut cold.local_init_extra,
                 inputs.arguments,
             );
             if let Some(slot) = bytecode.binding_plan.parameters.rest_slot {
@@ -190,7 +189,7 @@ fn prepare_full_frame_into_storage(
                         .collect(),
                 );
                 store_slot(&mut regs[slot], Value::Array(array));
-                mark_local_initialized(slot, &mut local_init_mask, &mut local_init_extra);
+                mark_local_initialized(slot, &mut local_init_mask, &mut cold.local_init_extra);
             }
         }
 
@@ -199,20 +198,17 @@ fn prepare_full_frame_into_storage(
                 direct_call_slots.parameter_slots,
                 regs,
                 &mut local_init_mask,
-                &mut local_init_extra,
+                &mut cold.local_init_extra,
                 direct_call_slots.arguments,
             );
         }
     }
 
-    let (mut local_upvalues, direct_realm_binding_slots) = if (extra_flags & READONLY_UPVALUES) != 0
-    {
-        (
-            Vec::new(),
-            Some(direct_realm_upvalue_slots & direct_readonly_upvalue_slots),
-        )
+    let direct_realm_binding_slots = if (extra_flags & READONLY_UPVALUES) != 0 {
+        Some(direct_realm_upvalue_slots & direct_readonly_upvalue_slots)
     } else if is_direct_call {
-        Vm::initial_direct_local_upvalues(
+        Vm::initial_direct_local_upvalues_into(
+            &mut cold.local_upvalues,
             bytecode,
             direct_upvalues.unwrap_or(&upvalues),
             direct_realm_upvalue_slots,
@@ -220,18 +216,16 @@ fn prepare_full_frame_into_storage(
         )
     } else {
         let regs = &storage.registers[base..base + num_registers];
-        (
-            Vm::initial_local_upvalues(
-                bytecode,
-                |slot| {
-                    is_slot_initialized(slot, local_init_mask, &local_init_extra)
-                        .then(|| regs[slot].clone())
-                },
-                &upvalues,
-                env,
-            ),
-            None,
-        )
+        cold.local_upvalues = Vm::initial_local_upvalues(
+            bytecode,
+            |slot| {
+                is_slot_initialized(slot, local_init_mask, &cold.local_init_extra)
+                    .then(|| regs[slot].clone())
+            },
+            &upvalues,
+            env,
+        );
+        None
     };
 
     if let Some(inputs) = call_inputs
@@ -241,15 +235,18 @@ fn prepare_full_frame_into_storage(
         let recipe = crate::function::ArgumentsRecipe::prepare(
             inputs,
             bytecode,
-            |s| is_slot_initialized(s, local_init_mask, &local_init_extra).then(|| regs[s].clone()),
-            &mut local_upvalues,
+            |s| {
+                is_slot_initialized(s, local_init_mask, &cold.local_init_extra)
+                    .then(|| regs[s].clone())
+            },
+            &mut cold.local_upvalues,
             &crate::context::Context {
                 runtime,
                 activation: (&mut *env).into(),
                 native: None,
             },
         );
-        local_upvalues[slot]
+        cold.local_upvalues[slot]
             .as_ref()
             .expect("arguments cell route")
             .initialize_arguments(recipe)
@@ -259,30 +256,29 @@ fn prepare_full_frame_into_storage(
     // A cell route owns the value; slots never retain a second copy.
     {
         let regs = &mut storage.registers[base..base + num_registers];
-        for (slot, cell) in local_upvalues.iter().enumerate() {
+        for (slot, cell) in cold.local_upvalues.iter().enumerate() {
             if cell.is_some() {
                 store_slot(&mut regs[slot], Value::Undefined);
-                clear_local_initialized(slot, &mut local_init_mask, &mut local_init_extra);
+                clear_local_initialized(slot, &mut local_init_mask, &mut cold.local_init_extra);
             }
         }
     }
 
-    let authoritative_slots = Vm::initial_authoritative_slots(bytecode, &local_upvalues, env)
+    let authoritative_slots = Vm::initial_authoritative_slots(bytecode, &cold.local_upvalues, env)
         & !direct_readonly_upvalue_slots;
     let realm_binding_generation = env.realm().binding_cells().generation();
     let realm_binding_slots = direct_realm_binding_slots
-        .unwrap_or_else(|| Vm::initial_realm_binding_slots(bytecode, &local_upvalues, env));
+        .unwrap_or_else(|| Vm::initial_realm_binding_slots(bytecode, &cold.local_upvalues, env));
     let initialized_mutable_slots = if env.has_global_binding_root() {
         0
     } else {
-        bytecode.link_frame_write_capabilities(&local_upvalues)
+        bytecode.link_frame_write_capabilities(&cold.local_upvalues)
     };
     #[cfg(feature = "perf-counters")]
     crate::diagnostics::update(|c| {
         c.initialized_mutable_frame_routes += u64::from(initialized_mutable_slots.count_ones())
     });
 
-    let mut cold = runtime.frame_stacks.general().take_cold();
     cold.local_init_mask = local_init_mask;
     cold.authoritative_slots = authoritative_slots;
     cold.initialized_mutable_slots = initialized_mutable_slots;
@@ -290,9 +286,7 @@ fn prepare_full_frame_into_storage(
     cold.realm_binding_generation = realm_binding_generation;
     cold.active_reference_count = 0;
     cold.binding_scope_raw = NO_BINDING_SCOPE;
-    cold.local_upvalues = local_upvalues.into_boxed_slice();
-    cold.local_init_extra = local_init_extra;
-    cold.upvalues = upvalues.into_boxed_slice();
+    cold.upvalues = upvalues;
     cold.derived_this_cell = derived_this_cell;
     cold.with_stack = with_stack;
     storage.frames[top].cold = Some(cold);
@@ -634,7 +628,7 @@ impl<'a, 's> Vm<'a, 's> {
     fn finalize_direct_leaf_push_cold(&mut self, raw_kind: u8) {
         use super::vm_call_fast::{
             FAST_CALL_DIRECT_MUTABLE_UPVALUES, FAST_CALL_KIND_MASK, FAST_CALL_NEEDS_REF_HOOKS,
-            FAST_CALL_NO_UPVALUES, FAST_CALL_READONLY_UPVALUES,
+            FAST_CALL_NO_UPVALUES, FAST_CALL_READONLY_UPVALUES, FAST_CALL_SLOPPY_DIRECT,
         };
         let kind = raw_kind & FAST_CALL_KIND_MASK;
         let reference_hooks = (raw_kind & FAST_CALL_NEEDS_REF_HOOKS) != 0;
@@ -642,6 +636,117 @@ impl<'a, 's> Vm<'a, 's> {
         let base = self.storage.frames[top].service.base as usize;
         let forcing = self.runtime.binding_debug.forcing();
         let mut flags = self.storage.frames[top].flags;
+
+        if kind == FAST_CALL_SLOPPY_DIRECT {
+            let mut cold = self.runtime.frame_stacks.general().take_cold();
+            let (
+                tpl_init_mask,
+                tpl_fast_read,
+                tpl_fast_store,
+                tpl_fast_assign,
+                tpl_auth,
+                ims,
+                rbs,
+                realm_gen,
+                first_scope,
+            ) = {
+                let Value::Function(func) = &self.storage.registers[base - PREFIX] else {
+                    unreachable!("direct-leaf frame carries callee function in prefix[0]");
+                };
+                let bytecode = func.bytecode.as_deref().expect("checked bytecode");
+                let tpl = bytecode
+                    .direct_leaf_template()
+                    .expect("checked direct leaf template");
+                if func.is_strict {
+                    flags |= STRICT;
+                }
+                if reference_hooks {
+                    flags |= REFERENCE_HOOKS;
+                }
+                let realm = func.creation_realm();
+                let mut next_received = 0_usize;
+                let mut rbs = 0_u128;
+                cold.local_upvalues.clear();
+                cold.local_upvalues.reserve(bytecode.locals.len());
+                for (slot, local) in bytecode.locals.iter().enumerate() {
+                    if local.compiler_temporary {
+                        cold.local_upvalues.push(None);
+                    } else if local.sloppy_global_fallback {
+                        let cell = realm.cell(&local.name);
+                        if cell.is_some() && slot < u128::BITS as usize {
+                            rbs |= 1_u128 << slot;
+                        }
+                        cold.local_upvalues.push(cell);
+                    } else if local.is_received_upvalue() {
+                        let cell = func.upvalues.get(next_received).cloned();
+                        next_received += 1;
+                        if slot < u128::BITS as usize
+                            && (func.realm_upvalue_slots & (1_u128 << slot)) != 0
+                        {
+                            rbs |= 1_u128 << slot;
+                        }
+                        cold.local_upvalues.push(cell);
+                    } else {
+                        cold.local_upvalues.push(None);
+                    }
+                }
+                let ims = bytecode.link_frame_write_capabilities(&cold.local_upvalues);
+                #[cfg(feature = "perf-counters")]
+                crate::diagnostics::update(|c| {
+                    c.initialized_mutable_frame_routes += u64::from(ims.count_ones())
+                });
+                let realm_gen = realm.binding_cells().generation();
+                let first_scope = if forcing {
+                    bytecode
+                        .binding_plan
+                        .pc_scopes
+                        .first()
+                        .copied()
+                        .unwrap_or(crate::binding::ScopeId(0))
+                } else {
+                    crate::binding::ScopeId(0)
+                };
+                (
+                    tpl.local_init_mask,
+                    tpl.fast_read_locals,
+                    tpl.fast_store_locals,
+                    tpl.fast_assign_locals,
+                    tpl.base_authoritative_slots,
+                    ims,
+                    rbs,
+                    realm_gen,
+                    first_scope,
+                )
+            };
+            cold.local_init_mask = tpl_init_mask;
+            cold.authoritative_slots = tpl_auth;
+            cold.initialized_mutable_slots = ims;
+            cold.realm_binding_slots = rbs;
+            cold.realm_binding_generation = realm_gen;
+            cold.active_reference_count = 0;
+            cold.binding_scope_raw = NO_BINDING_SCOPE;
+            let header = &mut self.storage.frames[top];
+            header.flags = flags;
+            header.cold = Some(cold);
+            self.active = ActiveFrameCache {
+                slow_flags: 0,
+                active_reference_count: 0,
+                binding_scope_raw: NO_BINDING_SCOPE,
+                local_init_mask: tpl_init_mask,
+                fast_read_locals: tpl_fast_read,
+                fast_store_locals: tpl_fast_store,
+                fast_assign_locals: tpl_fast_assign,
+                authoritative_slots: tpl_auth,
+                initialized_mutable_slots: ims,
+                realm_binding_slots: rbs,
+                realm_binding_generation: realm_gen,
+            };
+            if forcing {
+                self.force_binding_exposure(first_scope);
+            }
+            self.verify_binding_authority();
+            return;
+        }
 
         let (
             can_be_clean_simple,

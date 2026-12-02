@@ -119,9 +119,9 @@ pub(in crate::bytecode) struct ColdFrame {
     pub(in crate::bytecode) realm_binding_generation: u64,
     pub(in crate::bytecode) active_reference_count: u16,
     pub(in crate::bytecode) binding_scope_raw: u16,
-    pub(in crate::bytecode) local_upvalues: Box<[Option<BindingCell>]>,
-    pub(in crate::bytecode) local_init_extra: Box<[bool]>,
-    pub(in crate::bytecode) upvalues: Box<[BindingCell]>,
+    pub(in crate::bytecode) local_upvalues: Vec<Option<BindingCell>>,
+    pub(in crate::bytecode) local_init_extra: Vec<bool>,
+    pub(in crate::bytecode) upvalues: Vec<BindingCell>,
     pub(in crate::bytecode) scope_instances:
         RefCell<Option<Box<super::super::vm_scopes::ScopeInstances>>>,
     pub(in crate::bytecode) derived_this_cell: Option<BindingCell>,
@@ -148,9 +148,9 @@ impl Default for ColdFrame {
             realm_binding_generation: 0,
             active_reference_count: 0,
             binding_scope_raw: NO_BINDING_SCOPE,
-            local_upvalues: Box::default(),
-            local_init_extra: Box::default(),
-            upvalues: Box::default(),
+            local_upvalues: Vec::new(),
+            local_init_extra: Vec::new(),
+            upvalues: Vec::new(),
             scope_instances: RefCell::new(None),
             derived_this_cell: None,
             class_regions: Vec::new(),
@@ -171,6 +171,9 @@ impl Default for ColdFrame {
 impl ColdFrame {
     pub(in crate::bytecode) fn retained_bytes(&self) -> usize {
         size_of::<Self>()
+            .saturating_add(self.local_upvalues.capacity() * size_of::<Option<BindingCell>>())
+            .saturating_add(self.local_init_extra.capacity() * size_of::<bool>())
+            .saturating_add(self.upvalues.capacity() * size_of::<BindingCell>())
             .saturating_add(
                 self.class_regions.capacity()
                     * size_of::<super::super::vm_class_region::ClassKeyContinuation>(),
@@ -200,9 +203,9 @@ impl ColdFrame {
         self.realm_binding_generation = 0;
         self.active_reference_count = 0;
         self.binding_scope_raw = NO_BINDING_SCOPE;
-        self.local_upvalues = Box::default();
-        self.local_init_extra = Box::default();
-        self.upvalues = Box::default();
+        self.local_upvalues.clear();
+        self.local_init_extra.clear();
+        self.upvalues.clear();
         *self.scope_instances.borrow_mut() = None;
         self.derived_this_cell = None;
         self.class_regions.clear();
@@ -814,7 +817,7 @@ impl<'a> Vm<'a, '_> {
         cold.binding_scope_raw = self.active.binding_scope_raw;
         let num_locals = self.num_locals();
         if num_locals > 128 {
-            cold.local_init_extra = vec![false; num_locals - 128].into_boxed_slice();
+            cold.local_init_extra.resize(num_locals - 128, false);
         }
         let header = self.top_header_mut();
         header.flags &= !CLEAN_SIMPLE;
@@ -978,7 +981,12 @@ impl<'a> Vm<'a, '_> {
                     self.demote_clean_simple_to_cold();
                 }
                 self.active.local_init_mask |= bit;
-                self.recompute_fast_local_masks();
+                if (self.active.authoritative_slots & bit) != 0 && !self.direct_eval_with_stack() {
+                    self.active.fast_read_locals |= bit;
+                    if (self.active.fast_store_locals & bit) != 0 {
+                        self.active.fast_assign_locals |= bit;
+                    }
+                }
             }
         } else {
             self.cold_mut().local_init_extra[slot - 128] = true;

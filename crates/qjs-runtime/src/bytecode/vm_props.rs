@@ -1567,6 +1567,11 @@ pub(super) fn fast_number_binary_numbers(left: f64, op: BinaryOp, right: f64) ->
 
 #[inline(always)]
 pub(super) fn fast_number_unary(op: UnaryOp, argument: &Value) -> Option<Value> {
+    match op {
+        UnaryOp::Not => return Some(Value::Boolean(!crate::is_truthy(argument))),
+        UnaryOp::Void => return Some(Value::Undefined),
+        _ => {}
+    }
     let Value::Number(number) = argument else {
         return None;
     };

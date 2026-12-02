@@ -31,9 +31,7 @@ impl Vm<'_, '_> {
         {
             let cold = self.cold_mut();
             if cold.local_upvalues.len() <= slot {
-                let mut vec = std::mem::take(&mut cold.local_upvalues).into_vec();
-                vec.resize_with(slot + 1, || None);
-                cold.local_upvalues = vec.into_boxed_slice();
+                cold.local_upvalues.resize_with(slot + 1, || None);
             }
             cold.local_upvalues[slot] = Some(upvalue.clone());
         }
