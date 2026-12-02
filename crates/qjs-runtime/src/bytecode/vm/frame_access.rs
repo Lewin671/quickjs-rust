@@ -243,6 +243,12 @@ pub(in crate::bytecode) fn resolve_frame_bytecode_and_realm<'a>(
             f.creation_realm(),
         );
     }
+    if is_root
+        && let (Some(bc), Some(env)) = (root_bytecode, root_env)
+        && (header.flags & ROOT_FULL_ENV) != 0
+    {
+        return (bc, env.realm());
+    }
     resolve_frame_bytecode_and_realm_slow(is_root, root_bytecode, root_env, prefix, header)
 }
 

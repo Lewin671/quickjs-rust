@@ -15,7 +15,7 @@ use crate::{
     array_prototype, function_delete_own_js_property, function_delete_own_symbol_property,
     function_own_js_property_descriptor, function_own_property_names,
     inherited_primitive_prototype_js_descriptor, property_value_key,
-    property_value_key_with_receiver, string, symbol, to_int32_number, to_uint32_number,
+    property_value_key_with_receiver, string, symbol, to_int32_number,
 };
 
 use super::vm::Vm;
@@ -1522,9 +1522,20 @@ pub(super) fn fast_number_binary(left: &Value, op: BinaryOp, right: &Value) -> O
     fast_number_binary_numbers(*left, op, *right)
 }
 
+#[cold]
+#[inline(never)]
+fn fast_number_binary_rem_pow(left: f64, op: BinaryOp, right: f64) -> Value {
+    match op {
+        BinaryOp::Rem => Value::Number(crate::operations::number_remainder(left, right)),
+        _ => Value::Number(crate::operations::number_exponentiate(left, right)),
+    }
+}
+
 /// Evaluates a binary operation whose operands are already known to be
 /// ECMAScript Numbers. Kept separate from [`fast_number_binary`] so fused
-/// bytecodes can bypass temporary boxed right operands.
+/// bytecodes can bypass temporary boxed right operands. All six bitwise/shift
+/// operations share one `(ToInt32(left), ToInt32(right))` conversion because
+/// `ToUint32(x) == ToInt32(x) as u32` for every IEEE-754 `f64`.
 #[inline(always)]
 pub(super) fn fast_number_binary_numbers(left: f64, op: BinaryOp, right: f64) -> Option<Value> {
     let value = match op {
@@ -1532,34 +1543,31 @@ pub(super) fn fast_number_binary_numbers(left: f64, op: BinaryOp, right: f64) ->
         BinaryOp::Sub => Value::Number(left - right),
         BinaryOp::Mul => Value::Number(left * right),
         BinaryOp::Div => Value::Number(left / right),
-        BinaryOp::Rem => Value::Number(crate::operations::number_remainder(left, right)),
-        BinaryOp::Pow => Value::Number(crate::operations::number_exponentiate(left, right)),
-        BinaryOp::Shl => Value::Number(f64::from(
-            to_int32_number(left) << (to_uint32_number(right) & 0x1f),
-        )),
-        BinaryOp::Shr => Value::Number(f64::from(
-            to_int32_number(left) >> (to_uint32_number(right) & 0x1f),
-        )),
-        BinaryOp::UShr => Value::Number(f64::from(
-            to_uint32_number(left) >> (to_uint32_number(right) & 0x1f),
-        )),
-        BinaryOp::BitwiseAnd => {
-            Value::Number(f64::from(to_int32_number(left) & to_int32_number(right)))
+        BinaryOp::Rem | BinaryOp::Pow => fast_number_binary_rem_pow(left, op, right),
+        BinaryOp::Shl
+        | BinaryOp::Shr
+        | BinaryOp::UShr
+        | BinaryOp::BitwiseAnd
+        | BinaryOp::BitwiseXor
+        | BinaryOp::BitwiseOr => {
+            let li = to_int32_number(left);
+            let ri = to_int32_number(right);
+            let out = match op {
+                BinaryOp::BitwiseAnd => f64::from(li & ri),
+                BinaryOp::BitwiseOr => f64::from(li | ri),
+                BinaryOp::BitwiseXor => f64::from(li ^ ri),
+                BinaryOp::Shl => f64::from(li << ((ri as u32) & 0x1f)),
+                BinaryOp::Shr => f64::from(li >> ((ri as u32) & 0x1f)),
+                _ => f64::from((li as u32) >> ((ri as u32) & 0x1f)),
+            };
+            Value::Number(out)
         }
-        BinaryOp::BitwiseXor => {
-            Value::Number(f64::from(to_int32_number(left) ^ to_int32_number(right)))
-        }
-        BinaryOp::BitwiseOr => {
-            Value::Number(f64::from(to_int32_number(left) | to_int32_number(right)))
-        }
-        BinaryOp::Eq => Value::Boolean(left == right),
-        BinaryOp::Ne => Value::Boolean(left != right),
+        BinaryOp::Eq | BinaryOp::StrictEq => Value::Boolean(left == right),
+        BinaryOp::Ne | BinaryOp::StrictNe => Value::Boolean(left != right),
         BinaryOp::Lt => Value::Boolean(left < right),
         BinaryOp::Le => Value::Boolean(left <= right),
         BinaryOp::Gt => Value::Boolean(left > right),
         BinaryOp::Ge => Value::Boolean(left >= right),
-        BinaryOp::StrictEq => Value::Boolean(left == right),
-        BinaryOp::StrictNe => Value::Boolean(left != right),
         _ => return None,
     };
     Some(value)
