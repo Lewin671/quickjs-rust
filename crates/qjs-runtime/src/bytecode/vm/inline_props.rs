@@ -493,10 +493,19 @@ pub(super) fn try_fast_set_index(
                 let elements = elements.clone();
                 let value = std::mem::replace(&mut regs[val_reg as usize], Value::Undefined);
                 if discard_res {
-                    elements.set(index, value);
+                    let stored = elements.set(index, value);
+                    debug_assert!(
+                        stored,
+                        "dense_index_store_eligible admitted a rejected index write"
+                    );
                     clear_slot(&mut regs[obj_reg as usize]);
                 } else {
-                    elements.set(index, crate::bytecode::frame_bank::clone_value_fast(&value));
+                    let stored =
+                        elements.set(index, crate::bytecode::frame_bank::clone_value_fast(&value));
+                    debug_assert!(
+                        stored,
+                        "dense_index_store_eligible admitted a rejected index write"
+                    );
                     if dst != obj_reg {
                         clear_slot(&mut regs[obj_reg as usize]);
                     }
@@ -642,7 +651,11 @@ pub(super) fn try_fast_set_prop(
                     } else {
                         std::mem::replace(&mut regs[val_reg as usize], Value::Undefined)
                     };
-                    elements.set(index, value);
+                    let stored = elements.set(index, value);
+                    debug_assert!(
+                        stored,
+                        "dense_index_store_eligible admitted a rejected index write"
+                    );
                     if !obj_key_locals {
                         clear_primitive_slot(&mut regs[key_reg as usize]);
                         clear_slot(&mut regs[obj_reg as usize]);
@@ -653,7 +666,12 @@ pub(super) fn try_fast_set_prop(
                     } else {
                         std::mem::replace(&mut regs[val_reg as usize], Value::Undefined)
                     };
-                    elements.set(index, crate::bytecode::frame_bank::clone_value_fast(&out));
+                    let stored =
+                        elements.set(index, crate::bytecode::frame_bank::clone_value_fast(&out));
+                    debug_assert!(
+                        stored,
+                        "dense_index_store_eligible admitted a rejected index write"
+                    );
                     if !obj_key_locals {
                         clear_primitive_slot(&mut regs[key_reg as usize]);
                         if dst != obj_reg {
