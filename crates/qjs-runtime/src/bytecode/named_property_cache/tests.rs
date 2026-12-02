@@ -425,7 +425,7 @@ fn append_recipe_reuses_prefix_and_retires_on_prototype_and_integrity_changes() 
         true,
         Some(&domain),
     );
-    assert!(cache.0.hot_add().is_some() || cache.0.state.borrow().add.is_some());
+    assert!(cache.0.state.borrow().add.is_some());
     let next = make();
     assert!(
         cache.write_hot(&next, &Value::Null).is_none(),

@@ -472,3 +472,280 @@ fn concurrently_live_domains_get_independent_ic_sites_for_shared_bytecode() {
         );
     }
 }
+
+#[test]
+fn closure_clones_are_bounded_to_at_most_one_per_domain_and_zero_after_dead_domain() {
+    // 1. Dead-domain rebind in place: zero clones when prior domain died.
+    let child_only = compile("function f(o) { return o.p + o.q; } f;");
+    let child_bc = nested_function_bytecode(&child_only);
+    for _ in 0..8 {
+        let domain = AtomDomain::new();
+        assert!(
+            child_bc.bind_ic_domain_for_function(&domain).is_none(),
+            "dead prior domain must rebind in place without cloning"
+        );
+    }
+    assert_eq!(child_bc.ic_domain_clone_count(), 0);
+    assert_eq!(child_bc.foreign_ic_domain_count(), 0);
+
+    // 2. Repeated eval_bytecode creating 1,000 closures per run: at most 1 clone
+    // per foreign domain (never 1 per closure) and bounded foreign table.
+    let bc = compile(
+        r#"
+        var arr = [];
+        for (var i = 0; i < 1000; i++) {
+            arr.push(function(o) { return o.p + o.q; });
+        }
+        arr.length;
+        "#,
+    );
+    let inner_bc = nested_function_bytecode(&bc);
+    for run in 0..6 {
+        let v = crate::eval_bytecode(&bc).expect("eval_bytecode");
+        assert_eq!(v, Value::Number(1000.0));
+        assert!(
+            inner_bc.ic_domain_clone_count() <= run,
+            "run {run}: expected at most 1 clone per foreign domain, got {}",
+            inner_bc.ic_domain_clone_count()
+        );
+        assert!(inner_bc.foreign_ic_domain_count() <= super::MAX_FOREIGN_IC_DOMAINS);
+    }
+}
+
+#[test]
+fn template_identity_across_closures_and_realm_prototype_after_domain_switch() {
+    // 1. Per-site closure template identity & realm Array.prototype across repeated eval_bytecode.
+    let closure_tmpl = compile(
+        r#"
+        function t(s) { return s; }
+        var fs = [1, 2, 3].map(function() { return function() { return t`x`; }; });
+        var a = fs[0]() === fs[1]();
+        var b = fs[1]() === fs[2]();
+        var proto = Object.getPrototypeOf(fs[0]()) === Array.prototype;
+        "" + a + b + proto;
+        "#,
+    );
+    for run in 0..3 {
+        let v = crate::eval_bytecode(&closure_tmpl).expect("eval");
+        assert_eq!(v, Value::String("truetruetrue".into()), "run {run}");
+    }
+
+    // 2. Root-level tagged template gets each run's realm Array.prototype.
+    let root_tmpl = compile(
+        r#"
+        function t(s) { return s; }
+        var r = t`y`;
+        "" + (Object.getPrototypeOf(r) === Array.prototype) + Object.isFrozen(r);
+        "#,
+    );
+    for run in 0..3 {
+        let v = crate::eval_bytecode(&root_tmpl).expect("eval");
+        assert_eq!(v, Value::String("truetrue".into()), "run {run}");
+    }
+
+    // 3. Concurrently live runtimes (both unpopulated and populated in A before B and C).
+    let shared = compile(
+        r#"
+        function t(s) { return s; }
+        globalThis.mkf = function() {
+            return function() { var z = { q: 1 }; z.q; return t`x`; };
+        };
+        "#,
+    );
+    let eval_in = |services: &mut crate::context::RuntimeServices,
+                   creation: &Rc<crate::context::CreationContext>,
+                   code: &Bytecode|
+     -> Value {
+        let act = crate::context::ActivationContext::new(
+            Rc::clone(creation),
+            crate::context::ExecutionMode::Script,
+        );
+        Vm::new(code, services, act)
+            .expect("vm")
+            .run()
+            .expect("run")
+    };
+    let check_bc = compile(
+        r#"
+        var f1 = mkf(), f2 = mkf();
+        (f1() === f2()) + " " + (Object.getPrototypeOf(f1()) === Array.prototype);
+        "#,
+    );
+    let (mut svc_a, act_a) = crate::context::HostRoot::script().into_parts();
+    let cr_a = act_a.creation.clone();
+    Vm::new(&shared, &mut svc_a, act_a).unwrap().run().unwrap();
+    assert_eq!(
+        eval_in(&mut svc_a, &cr_a, &check_bc),
+        Value::String("true true".into())
+    );
+
+    let (mut svc_b, act_b) = crate::context::HostRoot::script().into_parts();
+    let cr_b = act_b.creation.clone();
+    Vm::new(&shared, &mut svc_b, act_b).unwrap().run().unwrap();
+    assert_eq!(
+        eval_in(&mut svc_b, &cr_b, &check_bc),
+        Value::String("true true".into())
+    );
+
+    let (mut svc_c, act_c) = crate::context::HostRoot::script().into_parts();
+    let cr_c = act_c.creation.clone();
+    Vm::new(&shared, &mut svc_c, act_c).unwrap().run().unwrap();
+    assert_eq!(
+        eval_in(&mut svc_c, &cr_c, &check_bc),
+        Value::String("true true".into())
+    );
+
+    // 4. Two realms sharing one AtomDomain respect per-(site, realm) template identity.
+    let rt = crate::Runtime::new();
+    let r1 = rt.main_realm().clone();
+    let r2 = rt.create_realm();
+    let shared_realm_tmpl = compile(
+        r#"
+        function t(s) { return s; }
+        function getT() { return t`z`; }
+        (getT() === getT()) + "|" + (Object.getPrototypeOf(getT()) === Array.prototype);
+        "#,
+    );
+    let run_in_public_realm = |realm: &crate::Realm, bc: &Bytecode| -> Value {
+        realm
+            .eval_bytecode_for_test(bc)
+            .expect("evaluates in realm")
+    };
+    assert_eq!(
+        run_in_public_realm(&r1, &shared_realm_tmpl),
+        Value::String("true|true".into())
+    );
+    assert_eq!(
+        run_in_public_realm(&r2, &shared_realm_tmpl),
+        Value::String("true|true".into())
+    );
+}
+
+#[test]
+fn two_live_domains_each_share_warm_ics_across_closures_of_one_literal() {
+    let shared = compile(
+        r#"
+        globalThis.mk = function() {
+            return function(o) { return o.q; };
+        };
+        "#,
+    );
+    let mk_bc = nested_function_bytecode(&shared);
+    let inner_bc = nested_function_bytecode(&mk_bc);
+
+    let (mut svc_a, act_a) = crate::context::HostRoot::script().into_parts();
+    let cr_a = act_a.creation.clone();
+    Vm::new(&shared, &mut svc_a, act_a).unwrap().run().unwrap();
+
+    let (mut svc_b, act_b) = crate::context::HostRoot::script().into_parts();
+    let cr_b = act_b.creation.clone();
+    Vm::new(&shared, &mut svc_b, act_b).unwrap().run().unwrap();
+
+    let make_pair = compile("var f1 = mk(), f2 = mk(); [f1, f2];");
+    let extract_pair = |svc: &mut crate::context::RuntimeServices,
+                        cr: &Rc<crate::context::CreationContext>|
+     -> (crate::Function, crate::Function) {
+        let act = crate::context::ActivationContext::new(
+            Rc::clone(cr),
+            crate::context::ExecutionMode::Script,
+        );
+        let Value::Array(arr) = Vm::new(&make_pair, svc, act).unwrap().run().unwrap() else {
+            panic!("expected array");
+        };
+        let Value::Function(f1) = arr.get(0).unwrap() else {
+            panic!("f1");
+        };
+        let Value::Function(f2) = arr.get(1).unwrap() else {
+            panic!("f2");
+        };
+        (f1, f2)
+    };
+
+    let (a1, a2) = extract_pair(&mut svc_a, &cr_a);
+    let (b1, b2) = extract_pair(&mut svc_b, &cr_b);
+    let a1_bc = a1.bytecode.as_ref().expect("a1 bc");
+    let a2_bc = a2.bytecode.as_ref().expect("a2 bc");
+    let b1_bc = b1.bytecode.as_ref().expect("b1 bc");
+    let b2_bc = b2.bytecode.as_ref().expect("b2 bc");
+    assert!(Rc::ptr_eq(a1_bc, a2_bc), "closures in A share one Bytecode");
+    assert!(Rc::ptr_eq(b1_bc, b2_bc), "closures in B share one Bytecode");
+    assert!(
+        !Rc::ptr_eq(a1_bc, b1_bc),
+        "live domains A and B keep distinct IC sites"
+    );
+    assert_eq!(
+        inner_bc.ic_domain_clone_count(),
+        1,
+        "B created exactly one clone"
+    );
+
+    // Warm A via f1 and verify f2 shares the warmed IC; warm B via g1 with a
+    // colliding shape and verify g2 shares B's warmed IC without aliasing A.
+    let warm_a = compile("var o = {}; o.q = 'ok-a'; f1(o) + '|' + f2(o);");
+    let warm_b = compile("var o = {}; o.r = 'wrong'; o.q = 'ok-b'; f1(o) + '|' + f2(o);");
+    let act = crate::context::ActivationContext::new(
+        Rc::clone(&cr_a),
+        crate::context::ExecutionMode::Script,
+    );
+    assert_eq!(
+        Vm::new(&warm_a, &mut svc_a, act).unwrap().run().unwrap(),
+        Value::String("ok-a|ok-a".into())
+    );
+    let act = crate::context::ActivationContext::new(
+        Rc::clone(&cr_b),
+        crate::context::ExecutionMode::Script,
+    );
+    assert_eq!(
+        Vm::new(&warm_b, &mut svc_b, act).unwrap().run().unwrap(),
+        Value::String("ok-b|ok-b".into())
+    );
+    assert_ne!(
+        a2_bc.reg_code.named_get_sites[0]
+            .cache
+            .mono_layout_id_for_test(),
+        0
+    );
+    assert_ne!(
+        b2_bc.reg_code.named_get_sites[0]
+            .cache
+            .mono_layout_id_for_test(),
+        0
+    );
+}
+
+#[test]
+fn clear_all_domain_state_releases_old_domain_global_cells_and_append_recipes() {
+    let bc = compile(
+        r#"
+        var g = 1;
+        var o = {};
+        o.x = g;
+        g = 2;
+        function t(s) { return s; }
+        t`k`;
+        o.x + g;
+        "#,
+    );
+    {
+        let (mut svc, act) = crate::context::HostRoot::script().into_parts();
+        assert_eq!(
+            Vm::new(&bc, &mut svc, act).unwrap().run().unwrap(),
+            Value::Number(3.0)
+        );
+    }
+    // Verify clear_all_domain_state empties templates, global caches, and named add caches.
+    assert!(!bc.template_objects.borrow().is_empty());
+    bc.clear_all_domain_state();
+    assert!(bc.template_objects.borrow().is_empty());
+    for site in &bc.reg_code.named_set_sites {
+        if let Some(cache) = &site.cache {
+            assert!(!cache.has_add_for_test());
+        }
+    }
+    for cache in &bc.reg_code.global_caches {
+        assert!(cache.is_empty_for_test());
+    }
+    for cache in bc.reg_code.local_global_caches.iter().flatten() {
+        assert!(cache.is_empty_for_test());
+    }
+}

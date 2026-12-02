@@ -33,15 +33,21 @@
 //! instructions to `Vm::dispatch` or per-op hot paths.
 //!
 //! When a body is entered or instantiated under a different domain:
-//! - Root `Vm` entries (`bind_ic_domain_for_root` in `Vm::with_frame_bytecode`)
-//!   clear every site table on `reg_code` (`named_get_sites`, `named_set_sites`,
-//!   `global_caches`, `local_global_caches`, `enum_caches`) in place before
-//!   replacing the weak handle whenever no other `Vm` is actively executing the
-//!   body, or clone with fresh unshared IC sites if entered re-entrantly.
-//! - User function creation (`bind_ic_domain_for_function` in
-//!   `Function::new_user_compiled_inner`) binds the first domain in place and
-//!   gives any second domain a fresh unshared IC clone so closures live in two
-//!   domains can interleave arbitrarily without per-call checks in `Vm::dispatch`.
+//! - If the primary owning domain is dead (`!owner.is_live()`) and no root `Vm`
+//!   is actively executing the body (`active_roots == 0`), both
+//!   `bind_ic_domain_for_root` and `bind_ic_domain_for_function` rebind in place:
+//!   they clear every site table (`named_get_sites`, `named_set_sites`,
+//!   `global_caches`, `local_global_caches`, `enum_caches`) and per-realm
+//!   `template_objects` (releasing all strong old-domain objects/cells/layouts)
+//!   before replacing the weak handle, with zero clones.
+//! - If the primary owning domain is still live (or a root `Vm` is actively
+//!   executing — including if a host leaked a `Vm` with `std::mem::forget`,
+//!   which safely falls back to the foreign cache without mutating live sites),
+//!   the guard maintains a bounded per-domain cache (`foreign`, at most
+//!   `MAX_FOREIGN_IC_DOMAINS` entries, pruned when their domains die) of at most
+//!   one fresh `Rc<Bytecode>` clone per `(body, domain)`. All closures and
+//!   entries of that body in that domain share that single clone, preserving
+//!   per-(site, realm) template identity and warm IC sharing.
 //!
 //! `MegaTable` is strictly per-domain on `AtomDomain` (verifying
 //! `store.domain().ptr_eq(domain)` on every probe), so no IC site or
@@ -60,6 +66,9 @@ use super::ir::{Bytecode, Op};
 
 /// Foreign-domain links kept per body beyond the primary one.
 const MAX_FOREIGN_LINKS: usize = 4;
+
+/// Foreign-domain IC/template body clones kept per body beyond the primary one.
+const MAX_FOREIGN_IC_DOMAINS: usize = 4;
 
 /// The index of a named property operand in its body's name pool.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,8 +157,17 @@ pub(super) struct IcDomainGuard(Rc<IcDomainState>);
 #[derive(Default)]
 struct IcDomainState {
     domain_ptr: Cell<usize>,
+    /// Active root `Vm` instances borrowing this `Bytecode` as their primary
+    /// root. If a host leaks an active `Vm` (`std::mem::forget`), this counter
+    /// stays non-zero, which is safe: other domains use the cached per-domain
+    /// foreign clone instead of mutating in-use sites.
     active_roots: Cell<u32>,
     owner: RefCell<Option<WeakAtomDomain>>,
+    /// At most one fresh clone per concurrently live foreign domain, pruned
+    /// when a domain dies and bounded to [`MAX_FOREIGN_IC_DOMAINS`].
+    foreign: RefCell<Vec<(WeakAtomDomain, Rc<Bytecode>)>>,
+    #[cfg(test)]
+    clone_count: Cell<usize>,
 }
 
 impl IcDomainGuard {
@@ -158,6 +176,9 @@ impl IcDomainGuard {
             domain_ptr: Cell::new(domain.identity_ptr()),
             active_roots: Cell::new(0),
             owner: RefCell::new(Some(domain.downgrade())),
+            foreign: RefCell::new(Vec::new()),
+            #[cfg(test)]
+            clone_count: Cell::new(0),
         }))
     }
 }
@@ -208,26 +229,17 @@ impl Deref for LinkedName<'_> {
 }
 
 impl Bytecode {
-    #[inline(always)]
-    fn has_ic_sites(&self) -> bool {
-        !self.reg_code.named_get_sites.is_empty()
-            || !self.reg_code.named_set_sites.is_empty()
-            || !self.reg_code.global_caches.is_empty()
-            || !self.reg_code.local_global_caches.is_empty()
-            || !self.reg_code.enum_caches.is_empty()
-    }
-
-    /// Binds a root `Vm`'s bytecode to `domain`, resetting all IC sites in place
-    /// on sequential cross-domain reuse (`eval_bytecode(&bc)`) and cloning with
-    /// fresh unshared IC sites only if another `Vm` is actively executing `self`
-    /// re-entrantly under a different domain.
-    ///
-    /// Returns `None` when `self` can be used directly (caller pairs a borrowed
-    /// root with [`Self::release_active_root`] on `Vm::drop`), or `Some(fresh)`
-    /// when a re-entrant second domain needs an independent clone.
+    /// Binds a root `Vm`'s bytecode to `domain`:
+    /// - Fast path (no domain state or already bound to `domain`): returns `None`.
+    /// - Unpopulated or previous primary domain is dead (`!owner.is_live()`)
+    ///   with `active_roots == 0`: clears all IC sites and `template_objects`
+    ///   in place, rebinds primary to `domain`, and returns `None` (zero clones).
+    /// - Previous primary domain is still live (or `active_roots > 0`): returns
+    ///   the single cached per-domain clone from `foreign` (creating at most one
+    ///   clone per `(body, domain)`).
     #[inline(always)]
     pub(super) fn bind_ic_domain_for_root(&self, domain: &AtomDomain) -> Option<Rc<Self>> {
-        if !self.has_ic_sites() {
+        if !self.has_domain_state {
             return None;
         }
         let state = &self.ic_domain.0;
@@ -235,70 +247,89 @@ impl Bytecode {
             state.active_roots.set(state.active_roots.get() + 1);
             return None;
         }
-        self.bind_ic_domain_for_root_slow(domain)
+        self.bind_ic_domain_slow(domain, true)
     }
 
-    #[cold]
-    #[inline(never)]
-    fn bind_ic_domain_for_root_slow(&self, domain: &AtomDomain) -> Option<Rc<Self>> {
-        let state = &self.ic_domain.0;
-        if state.active_roots.get() > 0 {
-            return Some(Rc::new(self.clone_with_fresh_ics(domain)));
-        }
-        if state.domain_ptr.get() != 0 {
-            self.clear_all_ic_sites();
-        }
-        // Clear sites BEFORE dropping the previous WeakAtomDomain so no stale
-        // LayoutId can survive while a new domain could reuse the old address.
-        *state.owner.borrow_mut() = Some(domain.downgrade());
-        state.domain_ptr.set(domain.identity_ptr());
-        state.active_roots.set(1);
-        None
-    }
-
-    #[cold]
-    #[inline(never)]
+    /// Decrements the active-root counter on `Vm::drop`.
+    #[inline]
     pub(super) fn release_active_root(&self) {
-        if !self.has_ic_sites() {
-            return;
-        }
-        let state = &self.ic_domain.0;
-        let current = state.active_roots.get();
-        if current > 0 {
-            state.active_roots.set(current - 1);
+        if self.has_domain_state {
+            let active = &self.ic_domain.0.active_roots;
+            let current = active.get();
+            if current > 0 {
+                active.set(current - 1);
+            }
         }
     }
 
-    /// Binds a user function's bytecode to its creation `domain`.
-    ///
-    /// First use binds in place; subsequent closures in the same domain reuse
-    /// `self` with a single pointer compare; a second domain receives a clone
-    /// with fresh unshared IC sites so closures live in two domains can
-    /// interleave arbitrarily without per-call checks in `Vm::dispatch`.
+    /// Binds a user function's bytecode to its creation `domain`:
+    /// - Fast path (no domain state or already bound to `domain`): returns `None`.
+    /// - Unpopulated or previous primary domain is dead (`!owner.is_live()`)
+    ///   with `active_roots == 0`: clears all IC sites and `template_objects`
+    ///   in place, rebinds primary to `domain`, and returns `None` (zero clones).
+    /// - Previous primary domain is still live: returns the single cached
+    ///   per-domain clone from `foreign` so all closures of this literal in
+    ///   `domain` share one warm IC table and per-realm template cache.
     #[inline(always)]
     pub(crate) fn bind_ic_domain_for_function(&self, domain: &AtomDomain) -> Option<Rc<Self>> {
-        if !self.has_ic_sites() {
+        if !self.has_domain_state {
             return None;
         }
         if self.ic_domain.0.domain_ptr.get() == domain.identity_ptr() {
             return None;
         }
-        self.bind_ic_domain_for_function_slow(domain)
+        self.bind_ic_domain_slow(domain, false)
     }
 
     #[cold]
     #[inline(never)]
-    fn bind_ic_domain_for_function_slow(&self, domain: &AtomDomain) -> Option<Rc<Self>> {
+    fn bind_ic_domain_slow(&self, domain: &AtomDomain, is_root: bool) -> Option<Rc<Self>> {
         let state = &self.ic_domain.0;
-        if state.domain_ptr.get() != 0 {
-            return Some(Rc::new(self.clone_with_fresh_ics(domain)));
+        let prev_ptr = state.domain_ptr.get();
+        if prev_ptr == 0 {
+            *state.owner.borrow_mut() = Some(domain.downgrade());
+            state.domain_ptr.set(domain.identity_ptr());
+            if is_root {
+                state.active_roots.set(1);
+            }
+            return None;
         }
-        *state.owner.borrow_mut() = Some(domain.downgrade());
-        state.domain_ptr.set(domain.identity_ptr());
-        None
+        let prev_live = state
+            .owner
+            .borrow()
+            .as_ref()
+            .is_some_and(WeakAtomDomain::is_live);
+        if !prev_live && state.active_roots.get() == 0 {
+            // Previous domain is dead and no active root borrows `self`: clear
+            // all per-domain/per-realm state BEFORE dropping the previous weak
+            // handle so no stale LayoutId or realm object can survive.
+            self.clear_all_domain_state();
+            state.foreign.borrow_mut().retain(|(w, _)| w.is_live());
+            *state.owner.borrow_mut() = Some(domain.downgrade());
+            state.domain_ptr.set(domain.identity_ptr());
+            if is_root {
+                state.active_roots.set(1);
+            }
+            return None;
+        }
+        // Primary domain is still live (or an active root is running): share at
+        // most one clone per foreign domain.
+        let mut foreign = state.foreign.borrow_mut();
+        if let Some((_, cached)) = foreign.iter().find(|(w, _)| w.is(domain)) {
+            return Some(Rc::clone(cached));
+        }
+        foreign.retain(|(w, _)| w.is_live());
+        if foreign.len() >= MAX_FOREIGN_IC_DOMAINS {
+            foreign.remove(0);
+        }
+        let fresh = Rc::new(self.clone_with_fresh_domain_state(domain));
+        #[cfg(test)]
+        state.clone_count.set(state.clone_count.get() + 1);
+        foreign.push((domain.downgrade(), Rc::clone(&fresh)));
+        Some(fresh)
     }
 
-    fn clear_all_ic_sites(&self) {
+    fn clear_all_domain_state(&self) {
         for site in &self.reg_code.named_get_sites {
             site.cache.clear();
         }
@@ -316,9 +347,10 @@ impl Bytecode {
         for cache in &self.reg_code.enum_caches {
             cache.clear();
         }
+        self.template_objects.borrow_mut().clear();
     }
 
-    fn clone_with_fresh_ics(&self, domain: &AtomDomain) -> Self {
+    fn clone_with_fresh_domain_state(&self, domain: &AtomDomain) -> Self {
         let mut cloned = self.clone();
         for site in &mut cloned.reg_code.named_get_sites {
             site.cache = site.cache.fresh_copy();
@@ -331,8 +363,21 @@ impl Bytecode {
         for cache in &mut cloned.reg_code.enum_caches {
             *cache = super::enumerate_keys_cache::EnumerateKeysCache::default();
         }
+        cloned.template_objects = RefCell::new(Vec::new());
         cloned.ic_domain = IcDomainGuard::for_domain(domain);
         cloned
+    }
+
+    /// Number of foreign-domain clones created from this body's IC guard.
+    #[cfg(test)]
+    pub(super) fn ic_domain_clone_count(&self) -> usize {
+        self.ic_domain.0.clone_count.get()
+    }
+
+    /// Current cached foreign-domain clone count on this body's IC guard.
+    #[cfg(test)]
+    pub(super) fn foreign_ic_domain_count(&self) -> usize {
+        self.ic_domain.0.foreign.borrow().len()
     }
 
     /// O(1) non-allocating lookup of an already-linked primary-domain atom.

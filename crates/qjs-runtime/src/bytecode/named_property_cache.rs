@@ -47,8 +47,7 @@ pub(super) struct NamedPropertyCache(Rc<CacheData>);
 pub(super) struct CacheData {
     first: OnceCell<Entry>,
     first_active: Cell<bool>,
-    first_add_active: Cell<bool>,
-    first_add: OnceCell<Box<AddEntry>>,
+    has_add: Cell<bool>,
     state: RefCell<State>,
     /// Fast-path monomorphic own-shared layout ID within the site's domain
     /// (`0` = inactive/non-mono-own-shared). Never reused; never a raw pointer.
@@ -1017,7 +1016,7 @@ impl CacheData {
     pub(super) fn clear(&self) {
         let mut state = self.state.borrow_mut();
         self.first_active.set(false);
-        self.first_add_active.set(false);
+        self.has_add.set(false);
         self.mono_layout_id.set(0);
         self.mono_slot_flags.set(0);
         state.entries = Entries::Empty;
@@ -1027,6 +1026,14 @@ impl CacheData {
         {
             state.name = None;
         }
+    }
+    #[cfg(test)]
+    pub(super) fn mono_layout_id_for_test(&self) -> u64 {
+        self.mono_layout_id.get()
+    }
+    #[cfg(test)]
+    pub(super) fn has_add_for_test(&self) -> bool {
+        self.has_add.get() || self.state.borrow().add.is_some()
     }
 }
 /// One pure chain walk on a miss. No cell construction/registration, getters,

@@ -61,13 +61,8 @@ impl CacheData {
         };
         if let Some(recipe) = object.with_named(|s| s.append_recipe(before, slot)) {
             let boxed = Box::new(AddEntry { recipe, validity });
-            if self.first_add.get().is_none() {
-                let _ = self.first_add.set(boxed);
-                self.first_add_active.set(true);
-            } else {
-                self.first_add_active.set(false);
-                self.state.borrow_mut().add = Some(boxed);
-            }
+            self.state.borrow_mut().add = Some(boxed);
+            self.has_add.set(true);
         }
     }
     #[cfg(test)]
@@ -133,22 +128,14 @@ impl CacheData {
             self.write_target(t, new, true)
         })?
     }
-    #[inline(always)]
-    pub(super) fn hot_add(&self) -> Option<&AddEntry> {
-        if self.first_add_active.get() {
-            self.first_add.get().map(Box::as_ref)
-        } else {
-            None
-        }
-    }
-
     #[inline]
     fn try_apply_hot_add_owned(
         &self,
         object: &ObjectRef,
         value: Value,
     ) -> Result<OwnDataPropertyWrite, Value> {
-        let Some(add) = self.hot_add() else {
+        let state = self.state.borrow();
+        let Some(add) = state.add.as_deref() else {
             return Err(value);
         };
         if object.named_kind() != Some(0)
@@ -171,8 +158,10 @@ impl CacheData {
                 }
             }
         });
+        let is_index = add.recipe.is_index();
+        drop(state);
         if ok {
-            object.note_cached_append(add.recipe.is_index());
+            object.note_cached_append(is_index);
             Ok(OwnDataPropertyWrite::Written)
         } else {
             Err(cell.unwrap_or(Value::Undefined))
@@ -213,10 +202,7 @@ impl CacheData {
                 if !allow_add {
                     return None;
                 }
-                let add = state
-                    .add
-                    .as_deref()
-                    .or_else(|| self.first_add.get().map(Box::as_ref))?;
+                let add = state.add.as_deref()?;
                 if object.named_kind() != Some(0)
                     || !object.is_extensible()
                     || !add
@@ -276,11 +262,7 @@ impl CacheData {
                 }
                 return false;
             }
-            let Some(add) = state
-                .add
-                .as_deref()
-                .or_else(|| self.first_add.get().map(Box::as_ref))
-            else {
+            let Some(add) = state.add.as_deref() else {
                 return false;
             };
             if object.named_kind() != Some(0)
@@ -335,7 +317,7 @@ impl CacheData {
                 return Some(OwnDataPropertyWrite::Written);
             }
         }
-        if self.first_add_active.get()
+        if self.has_add.get()
             && let Ok(written) = self.try_apply_hot_add_owned(
                 object,
                 crate::bytecode::vm_bindings::clone_local_value(value),
@@ -361,7 +343,7 @@ impl CacheData {
         {
             return Some(result);
         }
-        if self.first_add_active.get()
+        if self.has_add.get()
             && let Ok(written) = self.try_apply_hot_add_owned(
                 object,
                 crate::bytecode::vm_bindings::clone_local_value(value),
@@ -398,7 +380,7 @@ impl CacheData {
         } else {
             value
         };
-        let value = if self.first_add_active.get() {
+        let value = if self.has_add.get() {
             match self.try_apply_hot_add_owned(object, value) {
                 Ok(written) => return Ok(written),
                 Err(restored) => restored,

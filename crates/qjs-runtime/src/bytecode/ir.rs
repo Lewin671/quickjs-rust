@@ -12,11 +12,7 @@
 //! instruction after construction; a lowered stream (`virtual_object`) keeps
 //! the original offsets one-for-one.
 
-use std::{
-    cell::RefCell,
-    collections::{BTreeSet, HashMap},
-    rc::Rc,
-};
+use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
 
 use qjs_ast::{BinaryOp, FunctionParams, ObjectPropertyKind, UnaryOp, UpdateOp};
 
@@ -597,6 +593,18 @@ pub(super) struct DirectLeafTemplate {
 }
 
 /// Compiled bytecode for a script.
+/// Cached frozen template object keyed by `(site, realm)`.
+///
+/// Holding a `Weak<RealmState>` prevents a dead realm's allocation address
+/// from aliasing a later realm; `Bytecode::clear_all_domain_state` clears the
+/// cache on domain switch and `clone_with_fresh_domain_state` starts empty.
+#[derive(Clone, Debug)]
+pub(super) struct CachedTemplate {
+    pub(super) site: usize,
+    pub(super) realm: std::rc::Weak<crate::context::RealmState>,
+    pub(super) value: Value,
+}
+
 #[derive(Clone, Debug)]
 pub struct Bytecode {
     pub(super) constants: Vec<Value>,
@@ -650,7 +658,11 @@ pub struct Bytecode {
     pub(super) property_names: PropertyNamePool,
     pub(super) atom_links: AtomLinks,
     pub(super) ic_domain: IcDomainGuard,
-    pub(super) template_objects: RefCell<HashMap<usize, Value>>,
+    /// Precomputed once after lowering: true iff this body owns any per-domain
+    /// or per-realm mutable state (IC sites, global caches, enum caches, or
+    /// tagged-template objects).
+    pub(super) has_domain_state: bool,
+    pub(super) template_objects: RefCell<Vec<CachedTemplate>>,
     cached_closure_referenced_global_names: Vec<String>,
     cached_written_binding_names: Vec<String>,
     cached_closure_written_binding_names: Vec<String>,
@@ -742,7 +754,8 @@ impl Bytecode {
             property_names,
             atom_links: AtomLinks::default(),
             ic_domain: IcDomainGuard::default(),
-            template_objects: RefCell::new(HashMap::new()),
+            has_domain_state: false,
+            template_objects: RefCell::new(Vec::new()),
             cached_closure_referenced_global_names: Vec::new(),
             cached_written_binding_names: Vec::new(),
             cached_closure_written_binding_names: Vec::new(),
@@ -881,6 +894,12 @@ impl Bytecode {
             bytecode.constants.len(),
             elide_prologue_end,
         );
+        bytecode.has_domain_state = !bytecode.reg_code.named_get_sites.is_empty()
+            || !bytecode.reg_code.named_set_sites.is_empty()
+            || !bytecode.reg_code.global_caches.is_empty()
+            || !bytecode.reg_code.local_global_caches.is_empty()
+            || !bytecode.reg_code.enum_caches.is_empty()
+            || !bytecode.reg_code.templates.is_empty();
         bytecode.direct_leaf_template = bytecode.compute_direct_leaf_template();
         bytecode
     }
