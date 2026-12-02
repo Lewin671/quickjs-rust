@@ -988,32 +988,27 @@ impl Vm<'_, '_> {
                         }
                     }
                 }
-                RegOp::Call => {
-                    let argc = slow_inst.imm as usize;
-                    let discard = (slow_inst.flags & 0x40) != 0;
-                    if let Some(exit) =
-                        self.call_with_discard(slow_inst.a, slow_inst.b, argc, discard)?
-                    {
-                        match exit {
-                            FrameExit::PushedFrame => continue 'frame,
-                            other => return Ok(other),
-                        }
-                    }
-                }
-                RegOp::CallResolved => {
-                    let argc = slow_inst.imm as usize;
-                    let discard = (slow_inst.flags & 0x40) != 0;
-                    if let Some(exit) =
-                        self.call_resolved_with_discard(slow_inst.a, slow_inst.b, argc, discard)?
-                    {
-                        match exit {
-                            FrameExit::PushedFrame => continue 'frame,
-                            other => return Ok(other),
-                        }
-                    }
-                }
-                RegOp::Return | RegOp::CallGlobal | RegOp::New => {
-                    if let Some(exit) = self.handle_call_or_return_miss(slow_inst)? {
+                RegOp::Call
+                | RegOp::CallResolved
+                | RegOp::Return
+                | RegOp::CallGlobal
+                | RegOp::New => {
+                    let res = match slow_inst.op {
+                        RegOp::Call => self.call_with_discard(
+                            slow_inst.a,
+                            slow_inst.b,
+                            slow_inst.imm as usize,
+                            (slow_inst.flags & 0x40) != 0,
+                        ),
+                        RegOp::CallResolved => self.call_resolved_with_discard(
+                            slow_inst.a,
+                            slow_inst.b,
+                            slow_inst.imm as usize,
+                            (slow_inst.flags & 0x40) != 0,
+                        ),
+                        _ => self.handle_call_or_return_miss(slow_inst),
+                    };
+                    if let Some(exit) = res? {
                         match exit {
                             FrameExit::PushedFrame => continue 'frame,
                             other => return Ok(other),
