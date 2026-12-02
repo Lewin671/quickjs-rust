@@ -1,0 +1,179 @@
+# T077 Execution-Core Stage 4: General Compile-Time Operand Resolution, Destination Targeting, and Static `BindingBoundary` Elision
+
+Frozen implementation brief per [T077 "Stage acceptance"](../T077-core-rebuild.md#stage-acceptance-overrides-ordinary-unit-gates-for-t077-only) and [Stage 4 fresh attribution](../diagnostics/T077-stage4-attribution/README.md). No Stage 4 runtime code exists at this commit.
+
+---
+
+## 1. Frozen Source Base, Baselines, and Stage Boundary
+
+- **Frozen source base (`main` HEAD)**: `f258f872caa7601304750856bd84c1a5a7319355` (`f258f872`, `agent/t077-exec-core-s4/agy` branched directly from `f258f872`). Includes accepted Stages 0–3 (`6bd86f03` / `c47174c1`) plus the post-Stage-3 runtime-drop-leak merge (`c5714774` direct intrinsic resolution, `e3a6b1c6` dropped-runtime reclamation).
+- **Baseline references**:
+  - **Stage 4 comparison endpoint**: `main` at **`f258f872`** (because `e3a6b1c6` adds exit teardown cost vs `c47174c1`, Stage 4 is measured directly against `f258f872`, never against pre-merge Stage 3).
+  - Preceding accepted milestone (Stage 3 runtime `6bd86f03`, formal 30-block `20261202T151019Z-t077-s3r2-formal-b30` and held-out `20261202T151021Z-t077-s3r2-heldout`): development **2.1003× NG**, external **1.3672× NG**, broad+sentinel **1.5824× NG**; held-out **0.9650×** vs Stage 2.
+  - Fixed rebuild baseline (`6663738f`, `20261030T045926Z-core-rebuild-baseline`): development 2.632× NG, external 0.911× NG, selection 0.971× NG, sentinel 1.046× NG.
+- **Attribution evidence**: Quiet iMac job `20261202T225605Z-t077-s4-main-profile` (`f258f872`, 0 intruders, 22,423 dev samples) + deterministic `perf-counters` opcode mix (`1,407.1M` dev ops), summarized in [T077-stage4-attribution](../diagnostics/T077-stage4-attribution/README.md).
+- **Why this mechanism (over Stage 5a callbacks and Stage 5b `Int32`)**:
+  - `dispatch_loop_body` (**41.5% mean / 39.2% pooled**) + `value_clone_drop` (**6.7% mean / 6.4% pooled**) = **48.2% of the dev lane** (and 66–100% of all four open Stage 3 regressions).
+  - **`529.9M / 1,407.1M` (37.7%)** of executed dev instructions are pure register moves (`LoadLocal` 246.7M, `StoreLocal` 114.7M, `AssignLocal` 37.7M, `Dup`/`ClearReg` 116.9M) or `BindingBoundary` (14.0M, 99.35% no-ops), plus `45.3M` `LoadConst`. Compile-time operand resolution, destination targeting, and static `BindingBoundary` elision remove an estimated **~255–337M ops (~18–24% of all executed dev ops)** while **deleting** two duplicate hot dispatch opcodes (`BinaryLocals`, `CompareLocalsJumpFalse`).
+  - By contrast, shared-stack native callbacks (Stage 5a) address **~2.4%** dev mean (`prepare_full_frame_into_storage` 1.63% incl + `enter_indexed` 0.27% + `Vm::drop` 0.36% + wrapper 0.15%) with ~0% external/broad reach; safe `Value::Int32` (Stage 5b) touches a smaller, narrower numeric surface (14.7% numeric ops, including f64 physics in `matter-js`) while risking blowing `Vm::dispatch::<false>` (currently 20,992 B) past the 21.5 KiB L1i budget.
+- **Stage 4 scope boundary**:
+  - **In scope**:
+    1. Static `BindingBoundary` elision for non-dynamic, non-captured scopes and provably-unneeded top-level script reference sites.
+    2. General basic-block operand-source resolution (`reg_lower/operand_resolve.rs`) replacing the 21 ad-hoc consecutive-op peepholes, unifying `Binary`+`BinaryLocals` and `CompareJumpFalse`+`CompareLocalsJumpFalse`, generalizing `BinaryConst` / `CompareConstJumpFalse` to temp LHS, and adding `SRC_IS_LOCAL` fast paths on `Return`, `JumpIf*`, `Unary`, `RequireObjectCoercible`, `ToPropertyKeyForAccess`, `StoreLocal`, `AssignLocal`, `SetPropIndex`.
+    3. Direct destination targeting (`StoreLocal` / `AssignLocal` / `Dup+AssignLocal` elision), value-producing prefix/postfix `UpdateLocal`, dead single-use compiler-temporary elimination within basic blocks, inline `StoreLocal` for authoritative uninitialized `let`/`const`, and conservative `ClearReg` elision.
+    4. Verifier extensions in `reg_lower.rs` and differential/stress test coverage.
+  - **Explicitly out of scope**:
+    - Shared-stack native callbacks (`NativeBoundary`, Stage 5a).
+    - `Value::Int32(i32)` representation (Stage 5b, re-evaluated post-Stage 4).
+    - RegExp matcher optimization (`3.8%` pooled in top symbols, orthogonal unit).
+    - `unsafe_code = "deny"` remains intact everywhere; zero `unsafe`, zero global mutable state, zero benchmark-shaped recognizers, zero parser changes.
+
+---
+
+## 2. Files in Scope
+
+| Path | Stage 4 Responsibility |
+| --- | --- |
+| `crates/qjs-runtime/src/bytecode/binding_boundaries.rs` & `binding_boundaries_tests.rs` | Extend `transparent()` to collapse `Block`/`FunctionBody`/`Loop`/`Catch`/`ClassName` scopes with matching `variable_target` when `!plan.dynamic_scope_tree` and none of `scope.declarations` are in `plan.cell_slots`. Add targeted tests for captured vs non-captured block scopes, loops, `try`/`catch`/`finally`, `eval`, `with`. |
+| `crates/qjs-runtime/src/bytecode/reference_plan.rs` | In top-level `Script`/`Module` bodies (`bytecode.global_scope && !plan.sloppy_eval && !plan.dynamic`), omit `ReferenceTarget::Name` sites that are unchecked (`checked == false`, read at start) or target a hoisted non-configurable script `var`. |
+| `crates/qjs-runtime/src/bytecode/reg_code.rs` | Delete `RegOp::BinaryLocals` and `RegOp::CompareLocalsJumpFalse`; rename `BinaryLocalConst` -> `BinaryConst` and `CompareLocalConstJumpFalse` -> `CompareConstJumpFalse`; document uniform flag-bit constants (`FLAG_LHS_LOCAL`, `FLAG_RHS_LOCAL`, `FLAG_ASSIGN_DST`, `FLAG_STORE_DST`, `FLAG_SRC_LOCAL`, `FLAG_DISCARD`, `FLAG_UPDATE_VALUE`, `FLAG_UPDATE_POSTFIX`). Preserve `size_of::<RegInst>() == 12`. |
+| `crates/qjs-runtime/src/bytecode/reg_lower/operand_resolve.rs` *(new)* | General basic-block virtual-stack operand resolver, aliasing/initialization soundness analysis (`slot_is_private_unaliased`, `always_init`, per-block `init_set`), destination targeting (`StoreLocal`/`AssignLocal`/`Dup+AssignLocal`), value-producing `UpdateLocal`, and single-use `compiler_temporary` copy forwarding. |
+| `crates/qjs-runtime/src/bytecode/reg_lower.rs`, `reg_lower/single_op.rs`, `reg_lower/tests.rs` | Replace the 21 ad-hoc `FusedPeephole` matchers with `operand_resolve.rs`; extend `verify_reg_code()` to validate every lowered `RegInst`'s register bounds, local-flag invariants, `written_ranges`, and `pc_scopes`/`BindingPlan` relocation; add differential evaluation-order, aliasing, TDZ, `const`, `arguments`, and suspension tests. |
+| `crates/qjs-runtime/src/bytecode/vm.rs` | Delete `RegOp::BinaryLocals` and `RegOp::CompareLocalsJumpFalse` match arms; update unified `Binary`, `CompareJumpFalse`, `BinaryConst`, `CompareConstJumpFalse`, `UpdateLocal`, `Unary`, `JumpIf*`, `Return`, `RequireObjectCoercible`, `ToPropertyKeyForAccess`, `StoreLocal`, `AssignLocal`, `SetPropIndex` arms while keeping `Vm::dispatch::<false>` `<= 21,504 B`. |
+| `crates/qjs-runtime/src/bytecode/vm/inline_data.rs`, `inline_props.rs`, `general_ops.rs`, `vm_ops.rs` | Delete `try_binary_locals_*`, `op_binary_locals`, `try_compare_locals_*`, `op_compare_locals_jump_false`; unify fast and slow handlers onto `Binary`/`CompareJumpFalse`/`BinaryConst`/`CompareConstJumpFalse`; add inline `StoreLocal` fast path for authoritative uninitialized `let`/`const` (`slot < 32`, `!has_global_binding_root`); support `DST` targeting on `GetPropNamed`/`GetThisPropNamed`/`GetPropIndex`/`ToPropertyKeyForAccess`/`Unary`; support value-producing `UpdateLocal`. |
+| `crates/qjs-runtime/src/bytecode/vm/frame_access.rs` & `vm_call.rs` | Support `Return` with `SRC_IS_LOCAL` directly in return settlement without moving through a temp slot. |
+
+---
+
+## 3. Exact Deletions & Changed IR/Ops (Zero Dual Paths)
+
+### 3.1 Deletions
+1. **The 21 ad-hoc consecutive-op `FusedPeephole` enum variants and matching ladder** (`bytecode/reg_lower.rs:433-1327`): deleted and replaced by the single general basic-block pass in `reg_lower/operand_resolve.rs` (keeping `CallLocal`/`CallGlobal`/`GetThisPropNamed`/`GetThisMethodNamed`/`GetMethodNamed`/`StoreConstLocal`/`BinaryGlobal`/`CompareGlobalConstJumpFalse`/`UpdateGlobal` lowered cleanly through the same pass, never a second peephole pass).
+2. **`RegOp::BinaryLocals` and `RegOp::CompareLocalsJumpFalse`** (`reg_code.rs`, `vm.rs`, `vm/inline_data.rs`, `vm/general_ops.rs`, `vm_ops.rs`): deleted. Subsumed completely by unified `RegOp::Binary` (`LHS_LOCAL | RHS_LOCAL`) and `RegOp::CompareJumpFalse` (`LHS_LOCAL | RHS_LOCAL`).
+3. **No-op `BindingBoundary` instructions on non-dynamic, non-captured scopes** (`binding_boundaries.rs`): deleted from emitted `RegCode` at compile time.
+
+### 3.2 Changed `RegInst` Encodings (`size_of::<RegInst>() == 12` unchanged)
+
+| `RegOp` | `flags` Bit Layout | Operands (`a`, `b`, `c`, `imm`) | Notes |
+| --- | --- | --- | --- |
+| `Binary` | `0..5`: `BinaryOp` (0..24); `5` (`0x20`): `LHS_LOCAL`; `6` (`0x40`): `RHS_LOCAL`; `7` (`0x80`): `ASSIGN_DST` | `a`: dst (temp or local); `b`: lhs reg; `c`: rhs reg; `imm`: `0` (or `1` = `STORE_DST` for init `StoreLocal` into `compiler_temporary`/auth local) | Subsumes `BinaryLocals`. Only clears consumed temp regs (`!LHS_LOCAL`, `!RHS_LOCAL`). |
+| `BinaryConst` *(renamed from `BinaryLocalConst`)* | `0..5`: `BinaryOp`; `5` (`0x20`): `LHS_LOCAL`; `6` (`0x40`): `STORE_DST`; `7` (`0x80`): `ASSIGN_DST` | `a`: dst; `b`: lhs (local or temp); `c`: `const_idx: u16` | Handles both `local op const` and `temp op const` (`data[pix]*0.3`). |
+| `CompareJumpFalse` | `0..5`: `BinaryOp`; `5` (`0x20`): `LHS_LOCAL`; `6` (`0x40`): `RHS_LOCAL`; `7` (`0x80`): `DISCARD_BOOL` | `a`: temp dst (skipped on jump if `DISCARD_BOOL`); `b`: lhs; `c`: rhs; `imm`: target PC | Subsumes `CompareLocalsJumpFalse`. |
+| `CompareConstJumpFalse` *(renamed from `CompareLocalConstJumpFalse`)* | `0..5`: `BinaryOp`; `5` (`0x20`): `LHS_LOCAL`; `7` (`0x80`): `DISCARD_BOOL` | `a`: temp dst; `b`: lhs (local or temp); `c`: `const_idx: u16`; `imm`: target PC | Handles both `local cmp const` and `temp cmp const`. |
+| `UpdateLocal` | `0` (`0x01`): `Decrement`; `1` (`0x02`): `PRODUCE_VALUE`; `2` (`0x04`): `POSTFIX` | `a`: local slot; `b`: value dst temp (`NO_REG` when `!PRODUCE_VALUE`) | Covers `i++`, `++i`, `while (p--)`, `r[--rl]`, `qc[qi++]` in 1 op. |
+| `Unary` | `0..5`: `UnaryOp`; `5` (`0x20`): `SRC_LOCAL`; `6` (`0x40`): `STORE_DST`; `7` (`0x80`): `ASSIGN_DST` | `a`: dst; `b`: src (local or temp) | `!x`, `-x`, `~x` without `LoadLocal` or `StoreLocal`. |
+| `JumpIfFalse` / `JumpIfTrue` / `JumpIfNotNullish` | `0` (`0x01`): `SRC_LOCAL`; `1` (`0x02`): `DISCARD` | `a`: tested reg (local or temp); `imm`: target PC | `if (x)` / `while (rl)` -> 1 op (`ClearReg` elided when `DISCARD` + `!SRC_LOCAL` or `SRC_LOCAL`). |
+| `Return` | `0` (`0x01`): `SRC_LOCAL` | `a`: return reg (local or temp) | `return x;` -> 1 op (reads/clones `regs[a]` or falls back to `load_local_slow` if non-fast). |
+| `StoreLocal` / `AssignLocal` | `0` (`0x01`): `SRC_LOCAL` | `a`: dst local slot; `b`: src (temp or local) | `var ri = rl;` / `a = b;` -> 1 op without temp bounce. |
+| `RequireObjectCoercible` | `0` (`0x01`): `SRC_LOCAL` | `a`: reg (temp or local) | Checks `&regs[a]` directly without `LoadLocal` + `ClearReg` + `Rc` clone/drop. |
+| `ToPropertyKeyForAccess` | `0` (`0x01`): `SRC_LOCAL`; `6` (`0x40`): `STORE_DST` | `a`: dst (temp or `compiler_temporary` local); `b`: src (local or temp) | Fuses `LoadLocal(k); ToPropertyKeyForAccess; StoreLocal(key_slot)` -> 1 op. |
+| `GetPropNamed` / `GetThisPropNamed` / `GetPropIndex` | `6` (`0x40`): `STORE_DST`; `7` (`0x80`): `ASSIGN_DST` | `a`: dst (temp or local); `b`/`c`/`imm`: unchanged | Writes directly into local slot on `var xc = x.c;`, `let n = a.length;`, `x = x.next` (handling `dst == obj_reg` safely via existing `try_fast_get_named_same_reg`). |
+| `SetPropIndex` | `0`: `is_strict`; `1` (`0x02`): `OBJ_LOCAL`; `2` (`0x04`): `OBJ_THIS`; `3` (`0x08`): `VAL_LOCAL`; `7` (`0x80`): `DISCARD` | `a`: temp dst; `b`: obj reg; `c`: val reg; `imm`: index | Mirrors `SetPropNamed` so `a[0] = v` elides `LoadLocal` on obj & val. |
+
+---
+
+## 4. Semantic Invariants & Soundness Proof
+
+### 4.1 Basic-Block Operand-Resolution Soundness Rules (`operand_resolve.rs`)
+
+For each basic block (delimited by `pinned[pc]`):
+- **`slot_is_private_unaliased(s)`**: `s < 128 && !locals[s].is_received_upvalue() && !locals[s].sloppy_global_fallback && !global_scope && !plan.dynamic_scope_tree && !cell_slot_set[s] && !mapped_arg_set[s]`.
+  - Any slot that is captured (`plan.cell_slots`), received (`from_env`), a sloppy global, in a global script (`global_scope`), in a body with `eval`/`with` anywhere in its tree (`dynamic_scope_tree`), or a mapped `arguments` parameter (`mapped_arg_set`, populated whenever `plan.arguments_slot.is_some()` and `plan.parameters.mapped_slots` contains `Some(s)`) is **NEVER** treated as unaliased across an intervening effectful op.
+- **`slot_provably_initialized(s, block_init)`**: `always_init[s] || block_init[s]`, where `always_init[s]` is true iff `plan.initial_slots[s]` is `InitialSlot::Undefined` (compiler temporaries and non-global hoisted `var`/functions) or a simple parameter in a body with no parameter default expressions, AND `s` is never targeted by `Op::ClearLocal(s)` or `Op::FreshIterationScope` (or has been re-initialized in the current basic block after the last clear).
+- **Materialization barriers (strictly conservative)**:
+  1. **Direct write to `s`**: before any op that can write/clear `s`, materialize every pending `VirtualOp::Local { slot: s }` (and drop any single-use temp-local alias to `s`).
+  2. **Effectful / potentially-throwing op**: before any op other than pure `LoadConst`/`LoadLocal`/`LoadThis`/`Dup`/`Pop`/`NewConstArray`/`NewObjectLiteral`, materialize every pending `VirtualOp::Local { slot: s }` unless `slot_is_private_unaliased(s) && slot_provably_initialized(s, block_init)`.
+     - **Why TDZ is 100% preserved**: if `s` could be in TDZ (`!provably_initialized`), `LoadLocal(s)` is NEVER deferred past any throwing/effectful op, so `x + foo()` still throws `ReferenceError` before calling `foo()`.
+     - **Why aliasing/mutation order is 100% preserved**: in `x + (x = 2)`, the assignment to `x` triggers Rule 1 and materializes `x`'s old value BEFORE `x = 2` executes. In `x + f()` where `f` mutates captured `x`, `x` is in `cell_slot_set` -> Rule 2 materializes `x` BEFORE calling `f()`. In `function f(a) { return a + (arguments[0] = 9, 1); }`, `a` is in `mapped_arg_set` -> Rule 2 materializes `a` BEFORE `arguments[0] = 9`.
+     - **Why coercion order (`x + obj.valueOf()`) is 100% preserved**: in `Binary` / `CompareJumpFalse`, the fast path executes only on `(Value::Number, Value::Number)` (no `valueOf`); the slow path clones `lhs` FIRST and `rhs` SECOND before invoking `ToPrimitive`, so `mutator.valueOf()` mutating `x` cannot alter the already-read `lhs`.
+  3. **Control-flow, exception, and suspension boundaries**: at every `pinned[pc]`, `has_reference_event[pc]`, branch, jump, `EnterTry`, `ExitTry`, `BeginFinally`, `EndFinally`, `Yield`, `Await`, `YieldDelegate`, `Throw`, `CallDirectEval*`, `EnterWith`, `ExitWith`, materialize ALL remaining pending virtual stack entries in bottom-to-top stack order so the register stack matches verified depth `d` identically.
+  4. **Destination targeting (`STORE_DST` / `ASSIGN_DST`)**:
+     - `ASSIGN_DST`: runtime checks `active.fast_assign_slot_hot(dst)` (requires authoritative, mutable, initialized). On miss (TDZ, `const`, captured cell, `QJS_FORCE_EVAL_EXPOSURE=1`), falls back to the general slow path which evaluates the op into a temporary and calls `assign_local(dst, val)`, preserving exact `ReferenceError`/`TypeError` and evaluation order (e.g. `const k = 1; k = k + side()` still evaluates `side()` before throwing `TypeError`!).
+     - `STORE_DST`: allowed ONLY on `compiler_temporary` slots (always authoritative, initialized, mutable, never captured/exposed) or non-global `can_fast_local(dst)` slots where the fast path checks `authoritative && !direct_eval_with_stack` and updates `local_init_mask` if needed (falling back to `store_local_slow` if exposed).
+     - `Dup; AssignLocal(slot)` fusion: only when `slot_is_private_unaliased(slot) && slot_provably_initialized(slot, block_init) && locals[slot].mutable`. Pushes `VirtualOp::Local { slot }` onto the virtual stack; if a subsequent op mutates `slot` (e.g., `(x = 1) + (x = 2)`), Rule 1 automatically materializes the first value before the second write!
+
+### 4.2 Complete Protected-Boundary Invariant Matrix
+
+| Surface | Invariant & Mechanical Proof |
+| --- | --- |
+| **Environment / binding model (`docs/design/env-model-rewrite.md`)** | Strictly slot-indexed locals + shared `BindingCell`s; zero name-keyed snapshots. Every `*_LOCAL` / `ASSIGN_DST` / `STORE_DST` fast path gates on `active.fast_read_slot_hot` / `active.fast_assign_slot_hot` / `authoritative_slots` and falls back to canonical cell routes on miss. |
+| **Captured cells** | `plan.cell_slots` and `received_upvalue_slots` are excluded from `slot_is_private_unaliased` and from `binding_boundaries.rs::transparent()`. Captured locals are never deferred across effectful ops, and scopes declaring captured bindings always keep their `BindingBoundary` checkpoints and `pc_scopes` transitions so loop/block re-entry allocates fresh cells. |
+| **`with` / direct-`eval` / `arguments`** | `plan.dynamic_scope_tree` disables both cross-effect local deferral AND non-empty `BindingBoundary` elision for the entire body. Mapped `arguments` parameters (`mapped_arg_set`) are excluded from `slot_is_private_unaliased`. `has_reference_event[pc]` forces full virtual-stack materialization and blocks destination targeting across the reference boundary. |
+| **Generators & async suspension** | `Yield`, `Await`, and `YieldDelegate` are full materialization barriers; all live expression values reside in their verified `regs[num_locals..num_locals+d]` slots before suspension and after resumption. `BindingBoundary` checkpoints around `Yield`/`Await`/`YieldDelegate` are preserved whenever `pc_scopes` or `references` are non-trivial. |
+| **Exceptions & `finally`** | `EnterTry`, `ExitTry`, `BeginFinally`, `EndFinally`, `Throw`, and `AbruptJump` are full materialization barriers and pinned PCs. Any op that throws before writing `dst` leaves `dst` unchanged; `FrameStorage::pop_header` clears `written_ranges` computed over the final lowered `RegInst` slice. |
+| **Debugger-visible state** | No JS debugger exists in the engine; error diagnostics and `pc_scopes` remain valid for every retained scope, and `plan.validate(num_locals, insts.len())` enforces exact PC alignment after lowering. |
+| **`QJS_FORCE_EVAL_EXPOSURE`** | Under `QJS_FORCE_EVAL_EXPOSURE=1` (debug stress), forced-exposed slots clear `authoritative_slots`, so every `*_LOCAL` / `ASSIGN_DST` / `STORE_DST` op cleanly misses its fast bit-test and executes its canonical slow path via `BindingCell`! For `BindingBoundary` elision: root/function-scope bindings and all captured/dynamic scopes remain materialized and forced (`env-model-rewrite.md`: *"Forcing applies to materialized declarations"*). **Architect note**: `vm/inline_data.rs:1677` (`dispatch_verifier_rejects_a_scope_transfer_without_a_checkpoint`) currently compiles `"let a=1; {let b=2; b;}"` (no capture, no eval) to locate a nested scope; we will update ONLY its input snippet to `"let a=1; {let b=2; (() => b)();}"` so it still exercises a real nested scope transition without weakening `verify_dispatch_interval` in any way (flagging for architect sign-off before coding). |
+
+---
+
+## 5. Expected Payoff Arithmetic (Grounded in `main` `f258f872`)
+
+| Component | Measured Dev Surface (`f258f872`) | Est. Op Reduction | Expected Dev Geomean Gain | Key Affected Cases |
+| --- | --- | --- | ---: | --- |
+| **1. General operand-source resolution** (unified `Binary`/`CompareJumpFalse`, `BinaryConst`/`CompareConstJumpFalse`, `SRC_LOCAL` on `Return`/`JumpIf*`/`Unary`/`RequireObjectCoercible`/`ToPropertyKeyForAccess`/`StoreLocal`/`AssignLocal`, cross-expr `GetProp`/`SetProp`/`SetPropNamed`/`SetPropIndex`) | `dispatch` 41.5% + `clone/drop` 6.7%; `246.7M LoadLocal` + `45.3M LoadConst` | **−132M to −174M ops** (−9.4% to −12.4% of all dev ops) | **−4.0% to −6.0%** | `array_dynamic_read` (−27% ops), `property_read` (−25%), `plain_function_call` & `function_call_reordered` (−12.5%), `imaging-desaturate`, `big.js`, `immutable`, `diff`, `lodash`, `matter-js`, `controlflow-recursive` |
+| **2. Destination targeting, value-producing `UpdateLocal`, single-use temp forwarding & inline `StoreLocal`** | `dispatch` 41.5% + `clone/drop` 6.7% + `try_store_local_slow` 0.60%; `114.7M StoreLocal` + `37.7M AssignLocal` + `116.9M Dup/ClearReg` | **−110M to −150M ops** (−7.8% to −10.7% of all dev ops) | **−3.0% to −4.5%** | `big.js/arith` (−25–35% ops!), `imaging-desaturate` (−48% total ops!), `matter-js/simulate`, `lodash`, `meriyah`, `js-yaml`, `graphlib` |
+| **3. Static `BindingBoundary` elision** | `14.0M BindingBoundary` (1.0% dev ops; 37.5% `bitops-bitwise-and`) | **−12.5M to −13.5M ops** (−0.9% dev ops) | **−0.3% to −0.7%** | `diff/compare` (−6.5M ops), `meriyah` (−2.4M), `papaparse` (−1.3M), `graphlib` (−0.9M), `bitops-bitwise-and` |
+| **Total Stage 4 Projection** | **~49.5% direct surface** | **−255M to −337M ops (−18% to −24%)** | **−7.0% to −11.0%** (`0.89–0.93×`) | Dev: **~2.10× -> ~1.88–1.95× NG**; Ext: **−6% to −10%** (`~1.37× -> ~1.24–1.29× NG`); Broad+Sent: **−8% to −13%**; **full recovery of all 4 open Stage 3 regressions**. |
+
+---
+
+## 6. Mandatory x86_64 Release Disassembly Checks
+
+Verified on the iMac against the canonical release binary (`nm` + `objdump -d`) after each sub-step and before formal timing:
+
+| Check | `main` (`f258f872`) Baseline | Stage 4 Target | How Verified |
+| --- | ---: | ---: | --- |
+| `Vm::dispatch::<false>` text size | 20,992 B (20.50 KiB) | **`<= 21,504 B`** (ideally `< 20,992 B` after deleting 2 arms) | `objdump -d` span |
+| Combined `Vm::dispatch::<false>` + `<true>` | 42,800 B (41.80 KiB) | **`<= 44,032 B`** | `objdump -d` sum |
+| `Vm::dispatch::<false>` stack frame (`subq $N, %rsp`) | 456 B | **`<= 456 B`** (zero stack-frame growth) | Prologue `subq` |
+| `RegOp::BinaryLocals` / `CompareLocalsJumpFalse` symbols | Present | **0** (deleted) | `nm` / `objdump` grep |
+| `broad/empty_loop` retired instructions vs `f258f872` | 26.84B (200M iters) | **`<= 1.000×`** (zero dispatch-loop cliff) | iMac insns check |
+| `size_of::<RegInst>()` | 12 B | **12 B** (compile-time `const _: ()` assert) | Build assert |
+
+---
+
+## 7. Risks, Mitigations, and Sub-Step Landing Sequence
+
+### 7.1 Key Risks and Mitigations
+
+| Risk | Mitigation |
+| --- | --- |
+| **Evaluation-order / aliasing bug** (e.g. `a + (a = 2)`, `a + f()` mutating captured `a`, `a + obj.valueOf()`, `arguments[0]` mutating mapped parameter `a`, TDZ throw skipped by deferring `LoadLocal`) | Enforce the strict 4-rule materializer in `operand_resolve.rs`; never defer captured, received, global, dynamic-scope, mapped-`arguments`, or uninitialized locals across any effectful op; add targeted differential unit tests for every hazard + 8,000-seed `binding_fuzz` + complete Test262 `--all`. |
+| **Adding flag-bit checks inside hot `Binary` / `CompareJumpFalse` / `JumpIfFalse` arms inflates `Vm::dispatch::<false>` past 21.5 KiB or slows `empty_loop`** | Deleting `BinaryLocals` and `CompareLocalsJumpFalse` frees ~2.5–3 KiB inside `dispatch::<false>`; keep non-number / slow-local / captured branches in `#[inline(never)]` Tier B helpers (`inline_data.rs`); audit `objdump -d` size, frame size, and `empty_loop` insns after **every** sub-step. |
+| **Stale temp values retained across calls/loops if `ClearReg` elision is too aggressive** | Only elide `ClearReg` when the immediately next unpinned instruction unconditionally overwrites that exact register without calls/suspensions; verify `written_ranges` and GC/teardown tests (including `runtime-drop-leak` reclamation tests!). |
+| **`BindingBoundary` elision breaks scope poisoning or `QJS_FORCE_EVAL_EXPOSURE=1` on a non-obvious scope** | Never elide scopes with any binding in `plan.cell_slots` or when `plan.dynamic_scope_tree` is true; run full dual debug stress (`QJS_VERIFY_BINDINGS=1 QJS_POISON_RELEASED_SCOPES=1 QJS_VERIFY_IC=1` both with and without `QJS_FORCE_EVAL_EXPOSURE=1`). |
+| **`dst == src` aliasing in destination-targeted ops** (`x = x.next`, `x = x + 1`, `x = a[x]`) | Every destination-targeted fast and slow handler reads `src` before writing `dst` (matching existing `try_fast_get_named_same_reg` / `Binary` / `GetProp` contracts); verifier and unit tests explicitly cover `dst == src` for every targeted op. |
+
+### 7.2 Sub-Step Landing Sequence (Each Compiling, `check-touched`-Green, with iMac Insns Check)
+
+1. **S4.1 — Static `BindingBoundary` elision**: `binding_boundaries.rs` (`transparent()` for non-dynamic, non-captured scopes), `reference_plan.rs` (static script unchecked/hoisted-var elision), focused tests in `binding_boundaries_tests.rs`.
+   - *iMac insns check*: `diff/compare`, `meriyah/parse`, `papaparse/csv`, `graphlib/paths`, `bitops-bitwise-and`, `empty_loop`.
+2. **S4.2 — Unified `Binary` / `CompareJumpFalse` / `BinaryConst` / `CompareConstJumpFalse` & basic-block operand resolver**: add `reg_lower/operand_resolve.rs`, delete `BinaryLocals`, `CompareLocalsJumpFalse`, and the 21 `FusedPeephole` matchers; add `SRC_LOCAL` on `Return`, `JumpIf*`, `Unary`, `RequireObjectCoercible`, `ToPropertyKeyForAccess`, `StoreLocal`, `AssignLocal`, `SetPropIndex`; extend `reg_lower` verifier.
+   - *iMac insns + §6 disasm check*: all 10 dev cases + all 4 open regressions + `empty_loop` + `property_read` + `controlflow-recursive`. Confirm `Vm::dispatch::<false> <= 21,504 B` and `empty_loop <= 1.00×`.
+3. **S4.3 — Destination targeting, value-producing `UpdateLocal`, single-use `compiler_temporary` forwarding & inline `StoreLocal`**: destination-target `GetProp*`/`Binary*`/`Unary`/`ToPropertyKeyForAccess`/`New*` into `compiler_temporary` & initialized mutable locals; fuse `Dup+AssignLocal` on private unaliased locals; value-producing prefix/postfix `UpdateLocal`; fast inline `StoreLocal` for authoritative `const`/`let` (`slot < 32`); conservative `ClearReg` elision.
+   - *iMac insns + §6 disasm check*: all 10 dev cases + all 4 open regressions + `empty_loop` + `property_read`. Confirm `imaging-desaturate`, `big.js/arith`, `matter-js/simulate`, `array_dynamic_read` instruction drops and `Vm::dispatch::<false> <= 21,504 B`.
+4. **S4.4 — Full §8.2 correctness verification, 3-block iMac preview (`--name t077-s4-preview` vs `main` `f258f872`), Test262 burndown, & T077 receipt update**.
+
+---
+
+## 8. Case Inventories, Correctness Gates, Attempt Budget, and Aggregate Rule
+
+### 8.1 Case Inventories
+- **Development lane (10 cases, `benchmarks/development-preview.json`)**: `lodash/transform`, `meriyah/parse`, `immutable/persistent`, `moment/dates`, `diff/compare`, `papaparse/csv`, `js-yaml/document`, `big.js/arith`, `matter-js/simulate`, `graphlib/paths`.
+- **External lane (45 cases, `benchmarks/external-corpora.json`)**: JetStream3 JS subset (5), Kraken 1.1 (14), SunSpider 1.0 (26).
+- **Broad microbenchmark lane (25 cases, `benchmarks/manifest.json`)** & **Generic sentinel lane (6 cases, `benchmarks/generic-sentinels-manifest.json`)**: combined with development and external for the equal-case selection portfolio (86 public cases total).
+- **Held-out lane (`benchmarks/held-out/`)**: acceptance-only; never read, listed, run, or profiled during development; evaluated solely by the lead on the frozen candidate.
+
+### 8.2 Correctness Gates (All Required Before Formal Timing)
+1. **Verifier extensions (`reg_lower.rs`)**: post-lowering verifier checks register bounds (`< num_registers`), local-flag bounds (`< num_locals` and `< 128` where required), jump/handler targets (`< insts.len()`), `written_ranges` coverage of every written register, and `BindingPlan::validate`.
+2. `./scripts/check.sh` (format, clippy default/`agents`/`perf-counters`, `agents` & `perf-counters` tests, workspace tests including `runtime-drop-leak` reclamation tests, benchmark-tool tests, context & file-size checks, Test262 subset).
+3. `./scripts/compare-qjs.sh` and `QJS_DISABLE_IC=1 ./scripts/compare-qjs.sh`.
+4. Complete configured Test262 `--all --engine both` (`QJS_AGENTS=1`, release binary): **42,672 / 42,672 pass**, 0 fail, 0 timeout, 0 not-run, 0 actionable gaps vs QuickJS-NG; record entry in `docs/conformance/burndown.jsonl`.
+5. `tasks/diagnostics/T077-s3a-depth-probe.py` debug and release against `f258f872`: **28/28 pass**, **0 `stack-abort`**, **0 lost depth**.
+6. `tools/binding_fuzz` default 8,000-seed 6-mode differential run against `main` (`f258f872`) and QuickJS-NG: **0 REGR**, **0 INCONS**, **0 CHANGED**, **0 panics/crashes/timeouts**.
+7. Dual debug stress runs: `cargo test -p qjs-runtime` with `QJS_VERIFY_BINDINGS=1 QJS_POISON_RELEASED_SCOPES=1 QJS_VERIFY_IC=1`, both **with** `QJS_FORCE_EVAL_EXPOSURE=1` and **without** it.
+8. Clean release build (`RUSTFLAGS="-D warnings" cargo build --release --workspace`) and §6 x86_64 release disassembly audit.
+
+### 8.3 Aggregate Rule & Attempt Budget
+- **Payoff stage rule**: Stage 4 is a **payoff stage**. Under the formal 30-block iMac protocol + held-out acceptance run by the lead, **all four formal aggregates** — **development geomean**, **external aggregate**, **equal-case selection portfolio**, and **held-out geomean** — must be **`< 1.0`** vs `main` (`f258f872`), with cumulative Rust/NG ratios also reported. Local per-case and RSS limits (1.10× case / 1.05× geomean) are diagnostic reports, not vetoes when all four overall aggregates improve.
+- **Attempt budget**: **One implementation pass plus at most one repair round** (if the 3-block preview, disassembly gate, or lead review identifies a localized regression or defect). If Stage 4 still fails to beat `f258f872` on all four formal aggregates, stop and source-revert to `f258f872` rather than retaining dual lowering paths.
