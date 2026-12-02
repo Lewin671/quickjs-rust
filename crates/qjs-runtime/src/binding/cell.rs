@@ -307,6 +307,59 @@ impl BindingCell {
         self.with_value(Clone::clone)
     }
 
+    /// Copies an initialized binding value directly into `dst` without
+    /// returning an intermediate `Option<Value>` across `sret`, releasing the
+    /// `RefCell` borrow before dropping any overwritten value in `dst`.
+    #[inline(always)]
+    pub(crate) fn copy_value_into(&self, dst: &mut Value) -> bool {
+        let state = self.0.state.borrow();
+        match &*state {
+            BindingState::Initialized(value) => {
+                match value {
+                    Value::Number(number) => {
+                        let number = *number;
+                        drop(state);
+                        crate::bytecode::frame_bank::store_number_slot(dst, number);
+                    }
+                    Value::Boolean(boolean) => {
+                        let boolean = *boolean;
+                        drop(state);
+                        crate::bytecode::frame_bank::store_bool_slot(dst, boolean);
+                    }
+                    Value::Null => {
+                        drop(state);
+                        crate::bytecode::frame_bank::store_slot(dst, Value::Null);
+                    }
+                    Value::Undefined => {
+                        drop(state);
+                        crate::bytecode::frame_bank::clear_slot(dst);
+                    }
+                    heap => {
+                        let cloned = crate::bytecode::frame_bank::clone_heap_value_cold(heap);
+                        drop(state);
+                        crate::bytecode::frame_bank::store_slot(dst, cloned);
+                    }
+                }
+                true
+            }
+            BindingState::Uninitialized | BindingState::InvalidatedObjectRoute => false,
+            BindingState::LazyArguments(_) => {
+                drop(state);
+                self.materialize_arguments();
+                let state = self.0.state.borrow();
+                match &*state {
+                    BindingState::Initialized(value) => {
+                        let cloned = crate::bytecode::frame_bank::clone_value_fast(value);
+                        drop(state);
+                        crate::bytecode::frame_bank::store_slot(dst, cloned);
+                        true
+                    }
+                    _ => false,
+                }
+            }
+        }
+    }
+
     #[inline(always)]
     pub(crate) fn with_value<R>(&self, read: impl FnOnce(&Value) -> R) -> Option<R> {
         let state = self.0.state.borrow();

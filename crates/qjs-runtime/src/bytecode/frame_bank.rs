@@ -194,7 +194,13 @@ impl FrameStorage {
     pub(in crate::bytecode) fn pop_header(&mut self) -> FrameHeader {
         let frame = self.frames.pop().expect("current frame");
         let base = frame.service.base as usize;
-        clear_slot(&mut self.registers[base - PREFIX]);
+        // `prefix[0]` holds the callee `Value::Function` on popped JS frames
+        // (and `Value::Undefined` only on script/root frames); skip the 4-tag
+        // primitive check in `clear_slot` on the hot JS return path.
+        let old_callee = std::mem::replace(&mut self.registers[base - PREFIX], Value::Undefined);
+        if !matches!(old_callee, Value::Undefined) {
+            drop_value_cold(old_callee);
+        }
         if frame.flags & RECEIVER != 0 {
             clear_slot(&mut self.registers[base - PREFIX + 1]);
         }
@@ -388,7 +394,7 @@ impl FrameStorage {
 
 #[cold]
 #[inline(never)]
-fn clone_heap_value_cold(value: &Value) -> Value {
+pub(crate) fn clone_heap_value_cold(value: &Value) -> Value {
     value.clone()
 }
 
@@ -492,7 +498,7 @@ pub(crate) fn copy_reg_slot_fast(regs: &mut [Value], dst: usize, src: usize) {
 
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(in crate::bytecode) fn clear_slot(dst: &mut Value) {
+pub(crate) fn clear_slot(dst: &mut Value) {
     store_slot(dst, Value::Undefined);
 }
 

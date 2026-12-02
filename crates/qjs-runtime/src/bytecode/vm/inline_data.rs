@@ -347,14 +347,32 @@ fn try_captured_cell_load(
     dst: u16,
     slot: usize,
 ) -> bool {
-    let bit = 1_u128 << slot;
-    if (active.fast_read_locals & bit) != 0 {
-        let value = crate::bytecode::vm_bindings::clone_local_value(&regs[slot]);
-        store_slot(&mut regs[dst as usize], value);
+    if slot >= 64 && (((active.fast_read_locals >> 64) as u64) & (1_u64 << (slot - 64))) != 0 {
+        copy_reg_slot_fast(regs, dst as usize, slot);
         crate::diagnostics::count!(authoritative_load_local_hits);
         return true;
     }
-    if meta.has_global_binding_root()
+    let flags = meta.header.flags;
+    // Common closure/recursive-function path: direct upvalue owner with no
+    // global root, no direct eval, no active binding scope, and no scope cursor.
+    if (flags & (DIRECT_EVAL_WITH_STACK | HAS_GLOBAL_ROOT)) == 0
+        && (flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0
+        && !active.has_binding_scope()
+        && !meta.bytecode.contains_direct_eval()
+        && meta.scope_cursor_is_none()
+    {
+        if let Some(cell) = meta.local_upvalue_cell(slot)
+            && cell.copy_value_into(&mut regs[dst as usize])
+        {
+            #[cfg(feature = "perf-counters")]
+            if (meta.indexed_cell_slots() & (1_u128 << slot)) != 0 {
+                crate::diagnostics::count!(indexed_cell_reads);
+            }
+            return true;
+        }
+        return false;
+    }
+    if (flags & HAS_GLOBAL_ROOT) != 0
         && meta.fast_global_guards(active)
         && let Some(Some(cache)) = meta.bytecode.reg_code.local_global_caches.get(slot)
         && let Some(value) = cache.try_load(meta.realm)
@@ -362,15 +380,13 @@ fn try_captured_cell_load(
         store_slot(&mut regs[dst as usize], value);
         return true;
     }
-    let bit = 1_u128 << slot;
-    if !meta.direct_eval_with_stack() {
+    if (flags & DIRECT_EVAL_WITH_STACK) == 0 {
+        let bit = 1_u128 << slot;
         if (meta.indexed_cell_slots() & bit) != 0 {
             if let Some(cell) = meta.local_upvalue_cell(slot)
-                && let Some(value) =
-                    cell.with_value(crate::bytecode::vm_bindings::clone_local_value)
+                && cell.copy_value_into(&mut regs[dst as usize])
             {
                 crate::diagnostics::count!(indexed_cell_reads);
-                store_slot(&mut regs[dst as usize], value);
                 return true;
             }
         } else if !active.has_binding_scope()
@@ -378,27 +394,22 @@ fn try_captured_cell_load(
             && meta.scope_cursor_is_none()
         {
             if (active.initialized_mutable_slots & bit) != 0
-                || meta.has_direct_upvalue_owner()
                 || ((active.realm_binding_slots & bit) != 0
                     && meta.realm.binding_cells().generation() == active.realm_binding_generation)
             {
                 if let Some(cell) = meta.local_upvalue_cell(slot)
-                    && let Some(value) =
-                        cell.with_value(crate::bytecode::vm_bindings::clone_local_value)
+                    && cell.copy_value_into(&mut regs[dst as usize])
                 {
-                    store_slot(&mut regs[dst as usize], value);
                     return true;
                 }
-            } else if !meta.has_global_binding_root()
+            } else if (flags & HAS_GLOBAL_ROOT) == 0
                 && !meta.bytecode.is_direct_eval_code()
                 && let Some(cell) = meta.local_upvalue_cell(slot)
                 && let Some(local) = meta.bytecode.locals.get(slot)
                 && !local.sloppy_global_fallback
                 && local.name != "this"
-                && let Some(value) =
-                    cell.with_value(crate::bytecode::vm_bindings::clone_local_value)
+                && cell.copy_value_into(&mut regs[dst as usize])
             {
-                store_slot(&mut regs[dst as usize], value);
                 return true;
             }
         }
