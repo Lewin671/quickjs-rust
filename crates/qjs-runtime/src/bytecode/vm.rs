@@ -694,7 +694,7 @@ impl Vm<'_, '_> {
                                         (&regs[inst.b as usize], &regs[inst.c as usize])
                                     {
                                         if !assign_dst
-                                            || (active.fast_assign_locals & (1_u128 << inst.a)) != 0
+                                            || active.fast_assign_slot_hot(inst.a as usize)
                                         {
                                             let clear_l =
                                                 if inst.a != inst.b { inst.b } else { NO_REG };
@@ -724,11 +724,9 @@ impl Vm<'_, '_> {
                                     let lhs_slot = inst.b as usize;
                                     let rhs_slot = inst.c as usize;
                                     debug_assert!(lhs_slot < 128 && rhs_slot < 128);
-                                    let read_mask = (1_u128 << lhs_slot) | (1_u128 << rhs_slot);
-                                    if (active.fast_read_locals & read_mask) == read_mask
+                                    if active.fast_read_two_slots_hot(lhs_slot, rhs_slot)
                                         && (!assign_dst
-                                            || (active.fast_assign_locals & (1_u128 << inst.a))
-                                                != 0)
+                                            || active.fast_assign_slot_hot(inst.a as usize))
                                     {
                                         if let (Value::Number(left), Value::Number(right)) =
                                             (&regs[lhs_slot], &regs[rhs_slot])
@@ -760,10 +758,9 @@ impl Vm<'_, '_> {
                                     let lhs_slot = inst.b as usize;
                                     let const_idx = inst.c as usize;
                                     debug_assert!(lhs_slot < 128);
-                                    if (active.fast_read_locals & (1_u128 << lhs_slot)) != 0
+                                    if active.fast_read_slot_hot(lhs_slot)
                                         && (!assign_dst
-                                            || (active.fast_assign_locals & (1_u128 << inst.a))
-                                                != 0)
+                                            || active.fast_assign_slot_hot(inst.a as usize))
                                     {
                                         if let (Value::Number(left), Some(Value::Number(right))) =
                                             (&regs[lhs_slot], constants.get(const_idx))

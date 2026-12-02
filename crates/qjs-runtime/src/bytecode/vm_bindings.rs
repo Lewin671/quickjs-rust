@@ -427,17 +427,19 @@ impl Vm<'_, '_> {
                 .is_some_and(|property| !property.writable)
     }
 
-    fn parameter_binding_crosses_body(&self, slot: usize) -> bool {
-        (self.current_bytecode().locals[slot].parameter
-            || self.current_bytecode().binding_plan.arguments_slot == Some(slot))
-            && self.current_bytecode().contains_direct_eval()
+    fn parameter_binding_crosses_body_with(&self, bc: &super::ir::Bytecode, slot: usize) -> bool {
+        bc.contains_direct_eval()
+            && (bc.locals[slot].parameter || bc.binding_plan.arguments_slot == Some(slot))
             && !self.in_parameter_prologue()
-            && self
-                .current_bytecode()
+            && bc
                 .binding_plan
                 .scopes
                 .get(1)
                 .is_some_and(|scope| scope.variable_target.0 == 1)
+    }
+
+    fn parameter_binding_crosses_body(&self, slot: usize) -> bool {
+        self.parameter_binding_crosses_body_with(self.current_bytecode(), slot)
     }
 
     fn reference_binding_name(bytecode: &super::ir::Bytecode, slot: usize) -> &str {
@@ -472,28 +474,31 @@ impl Vm<'_, '_> {
 
     #[inline(never)]
     fn load_local_slow(&mut self, slot: usize) -> Result<Value, RuntimeError> {
+        let bc = self.current_bytecode();
         if slot < 128
-            && self.indexed_cell_slots() & (1_u128 << slot) != 0
+            && !self.has_global_binding_root()
+            && (bc.binding_plan.indexed_cells & (1_u128 << slot)) != 0
             && let Some(cell) = self.local_upvalue_cell(slot)
         {
             crate::diagnostics::count!(indexed_cell_reads);
             return cell.read();
         }
-        if self.current_bytecode().locals[slot].sloppy_global_fallback {
-            let name = self.current_bytecode().locals[slot].name.clone();
+        let local = &bc.locals[slot];
+        if local.sloppy_global_fallback {
+            let name = local.name.clone();
             return self.load_global(&name);
         }
-        if self.current_bytecode().is_direct_eval_code()
+        if bc.is_direct_eval_code()
+            && local.hoisted
+            && !local.compiler_temporary
             && self.scope_cursor().is_some()
-            && self.current_bytecode().locals[slot].hoisted
-            && !self.current_bytecode().locals[slot].compiler_temporary
         {
-            let name = self.current_bytecode().locals[slot].name.clone();
+            let name = local.name.clone();
             return self.load_global(&name);
         }
-        if (self.current_bytecode().locals[slot].is_received_upvalue()
-            && (self.current_bytecode().contains_direct_eval() || self.scope_cursor().is_some()))
-            || self.parameter_binding_crosses_body(slot)
+        if (local.is_received_upvalue()
+            && (bc.contains_direct_eval() || self.scope_cursor().is_some()))
+            || self.parameter_binding_crosses_body_with(bc, slot)
         {
             let owner = self.clone_current_bytecode();
             let name = Self::reference_binding_name(&owner, slot);

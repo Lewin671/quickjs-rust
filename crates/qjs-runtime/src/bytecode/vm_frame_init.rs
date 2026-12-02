@@ -293,6 +293,7 @@ fn prepare_full_frame_into_storage(
 
     let mut active = ActiveFrameCache {
         slow_flags: 0,
+        fast_local_flags: 0,
         active_reference_count: 0,
         binding_scope_raw: NO_BINDING_SCOPE,
         local_init_mask,
@@ -304,7 +305,7 @@ fn prepare_full_frame_into_storage(
         realm_binding_slots,
         realm_binding_generation,
     };
-    active.recompute_fast_local_masks(bytecode.mutable_mask(), false);
+    active.recompute_fast_local_masks(bytecode.mutable_mask(), bytecode.locals.len(), false);
     Ok(active)
 }
 
@@ -591,6 +592,7 @@ impl<'a, 's> Vm<'a, 's> {
                         kind_flag | strict_flag | CLEAN_SIMPLE,
                         ActiveFrameCache {
                             slow_flags: 0,
+                            fast_local_flags: tpl.fast_local_flags,
                             active_reference_count: 0,
                             binding_scope_raw: NO_BINDING_SCOPE,
                             local_init_mask: tpl.local_init_mask,
@@ -645,6 +647,7 @@ impl<'a, 's> Vm<'a, 's> {
                 tpl_fast_store,
                 tpl_fast_assign,
                 tpl_auth,
+                tpl_fast_flags,
                 ims,
                 rbs,
                 realm_gen,
@@ -712,6 +715,7 @@ impl<'a, 's> Vm<'a, 's> {
                     tpl.fast_store_locals,
                     tpl.fast_assign_locals,
                     tpl.base_authoritative_slots,
+                    tpl.fast_local_flags,
                     ims,
                     rbs,
                     realm_gen,
@@ -730,6 +734,7 @@ impl<'a, 's> Vm<'a, 's> {
             header.cold = Some(cold);
             self.active = ActiveFrameCache {
                 slow_flags: 0,
+                fast_local_flags: tpl_fast_flags,
                 active_reference_count: 0,
                 binding_scope_raw: NO_BINDING_SCOPE,
                 local_init_mask: tpl_init_mask,
@@ -755,6 +760,7 @@ impl<'a, 's> Vm<'a, 's> {
             tpl_fast_store,
             tpl_fast_assign,
             tpl_auth,
+            tpl_fast_flags,
             init_mutable,
             realm_binding_slots,
             realm_gen,
@@ -828,6 +834,7 @@ impl<'a, 's> Vm<'a, 's> {
                 tpl.fast_store_locals,
                 tpl.fast_assign_locals,
                 tpl.base_authoritative_slots,
+                tpl.fast_local_flags,
                 ims,
                 rbs,
                 realm_gen,
@@ -856,6 +863,7 @@ impl<'a, 's> Vm<'a, 's> {
 
         self.active = ActiveFrameCache {
             slow_flags: 0,
+            fast_local_flags: tpl_fast_flags,
             active_reference_count: 0,
             binding_scope_raw: NO_BINDING_SCOPE,
             local_init_mask: tpl_init_mask,

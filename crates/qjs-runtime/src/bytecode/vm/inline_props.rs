@@ -23,7 +23,7 @@ pub(super) fn try_fast_get_named(
         let Some(slot) = site.cache.local_slot() else {
             return false;
         };
-        if slot >= 128 || (active.fast_read_locals & (1_u128 << slot)) == 0 {
+        if !active.fast_read_slot_hot(slot) {
             return false;
         }
         if let Some(value) = fast_get_named_from_value(realm, &regs[slot], site) {

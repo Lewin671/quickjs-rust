@@ -48,9 +48,15 @@ impl Vm<'_, '_> {
                     expected_store & self.active.local_init_mask,
                 )
             };
+            let expected_flags = super::vm::frame_access::compute_fast_local_flags(
+                super::vm::frame_access::all_locals_mask(bc.locals.len()),
+                expected_read,
+                expected_assign,
+            );
             debug_assert_eq!(self.active.fast_store_locals, expected_store);
             debug_assert_eq!(self.active.fast_read_locals, expected_read);
             debug_assert_eq!(self.active.fast_assign_locals, expected_assign);
+            debug_assert_eq!(self.active.fast_local_flags, expected_flags);
             debug_assert_eq!(
                 (self.top_header().flags & super::frame_bank::CLEAN_SIMPLE) != 0,
                 self.top_header().cold.is_none(),

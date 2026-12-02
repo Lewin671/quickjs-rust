@@ -591,6 +591,8 @@ pub(super) struct DirectLeafTemplate {
     pub(super) fast_store_locals: u128,
     pub(super) fast_assign_locals: u128,
     pub(super) base_authoritative_slots: u128,
+    pub(super) all_locals_mask: u128,
+    pub(super) fast_local_flags: u8,
     pub(super) can_skip_references: bool,
 }
 
@@ -951,6 +953,12 @@ impl Bytecode {
         let fast_store_locals = base_authoritative_slots & self.cached_mutable_mask;
         let fast_read_locals = base_authoritative_slots & local_init_mask;
         let fast_assign_locals = fast_store_locals & local_init_mask;
+        let all_locals_mask = super::vm::frame_access::all_locals_mask(self.locals.len());
+        let fast_local_flags = super::vm::frame_access::compute_fast_local_flags(
+            all_locals_mask,
+            fast_read_locals,
+            fast_assign_locals,
+        );
         let param_slots_are_identity = param_slots
             .iter()
             .enumerate()
@@ -977,6 +985,8 @@ impl Bytecode {
             fast_store_locals,
             fast_assign_locals,
             base_authoritative_slots,
+            all_locals_mask,
+            fast_local_flags,
             can_skip_references,
         }))
     }

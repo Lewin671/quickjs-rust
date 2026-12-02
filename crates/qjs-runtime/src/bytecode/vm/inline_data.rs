@@ -145,6 +145,7 @@ fn set_local_under_128(
         active.local_init_mask |= bit;
         active.recompute_fast_local_masks(
             meta.bytecode.mutable_mask(),
+            meta.bytecode.locals.len(),
             meta.direct_eval_with_stack(),
         );
     }
@@ -326,14 +327,13 @@ pub(super) fn try_private_load(
     dst: u16,
     slot: usize,
 ) -> bool {
+    if active.fast_read_slot_hot(slot) {
+        let value = crate::bytecode::vm_bindings::clone_local_value(&regs[slot]);
+        store_slot(&mut regs[dst as usize], value);
+        crate::diagnostics::count!(authoritative_load_local_hits);
+        return true;
+    }
     if slot < 128 {
-        let bit = 1_u128 << slot;
-        if (active.fast_read_locals & bit) != 0 {
-            let value = crate::bytecode::vm_bindings::clone_local_value(&regs[slot]);
-            store_slot(&mut regs[dst as usize], value);
-            crate::diagnostics::count!(authoritative_load_local_hits);
-            return true;
-        }
         return try_captured_cell_load(regs, active, meta, dst, slot);
     }
     false
@@ -347,6 +347,13 @@ fn try_captured_cell_load(
     dst: u16,
     slot: usize,
 ) -> bool {
+    let bit = 1_u128 << slot;
+    if (active.fast_read_locals & bit) != 0 {
+        let value = crate::bytecode::vm_bindings::clone_local_value(&regs[slot]);
+        store_slot(&mut regs[dst as usize], value);
+        crate::diagnostics::count!(authoritative_load_local_hits);
+        return true;
+    }
     if meta.has_global_binding_root()
         && meta.fast_global_guards(active)
         && let Some(Some(cache)) = meta.bytecode.reg_code.local_global_caches.get(slot)
@@ -409,19 +416,39 @@ pub(super) fn try_private_store(
     src: u16,
     assign: bool,
 ) -> bool {
-    if slot >= 128 {
-        return false;
-    }
-    let bit = 1_u128 << slot;
     if assign {
-        if (active.fast_assign_locals & bit) != 0 {
+        if active.fast_assign_slot_hot(slot) {
             let value = std::mem::replace(&mut regs[src as usize], Value::Undefined);
             store_slot(&mut regs[slot], value);
             crate::diagnostics::count!(authoritative_assign_local_hits);
             return true;
         }
-        return try_captured_cell_assign(regs, active, meta, slot, src);
+        if slot < 128 {
+            return try_captured_cell_assign(regs, active, meta, slot, src);
+        }
+        return false;
     }
+    if active.fast_assign_slot_hot(slot) {
+        let value = std::mem::replace(&mut regs[src as usize], Value::Undefined);
+        store_slot(&mut regs[slot], value);
+        crate::diagnostics::count!(authoritative_store_local_hits);
+        return true;
+    }
+    if slot >= 128 {
+        return false;
+    }
+    try_store_local_slow(regs, active, meta, slot, src)
+}
+
+#[inline(never)]
+fn try_store_local_slow(
+    regs: &mut [Value],
+    active: &mut ActiveFrameCache,
+    meta: &FrameMeta<'_>,
+    slot: usize,
+    src: u16,
+) -> bool {
+    let bit = 1_u128 << slot;
     if (active.fast_store_locals & bit) != 0
         || (!meta.has_global_binding_root()
             && (active.authoritative_slots & bit) != 0
@@ -475,10 +502,16 @@ fn try_captured_cell_assign(
     slot: usize,
     src: u16,
 ) -> bool {
+    let bit = 1_u128 << slot;
+    if (active.fast_assign_locals & bit) != 0 {
+        let value = std::mem::replace(&mut regs[src as usize], Value::Undefined);
+        store_slot(&mut regs[slot], value);
+        crate::diagnostics::count!(authoritative_assign_local_hits);
+        return true;
+    }
     if try_store_local_global_cache(regs, active, meta, slot, src) {
         return true;
     }
-    let bit = 1_u128 << slot;
     if !meta.direct_eval_with_stack() && !active.has_binding_scope() && meta.scope_cursor_is_none()
     {
         if (active.initialized_mutable_slots & bit) != 0 {
@@ -521,6 +554,31 @@ pub(super) fn try_store_const_local(
     assign: bool,
 ) -> bool {
     debug_assert!(slot < 128);
+    if active.fast_assign_slot_hot(slot)
+        && let Some(constant) = constants.get(const_idx)
+    {
+        let value = crate::bytecode::vm_bindings::clone_local_value(constant);
+        store_slot(&mut regs[slot], value);
+        if assign {
+            crate::diagnostics::count!(authoritative_assign_local_hits);
+        } else {
+            crate::diagnostics::count!(authoritative_store_local_hits);
+        }
+        return true;
+    }
+    try_store_const_local_slow(regs, active, meta, constants, slot, const_idx, assign)
+}
+
+#[inline(never)]
+fn try_store_const_local_slow(
+    regs: &mut [Value],
+    active: &mut ActiveFrameCache,
+    meta: &FrameMeta<'_>,
+    constants: &[Value],
+    slot: usize,
+    const_idx: usize,
+    assign: bool,
+) -> bool {
     let bit = 1_u128 << slot;
     if assign {
         if (active.fast_assign_locals & bit) != 0
@@ -704,6 +762,15 @@ pub(super) fn try_binary_captured_assign_slow(
     else {
         return false;
     };
+    if dst < 128 && (active.fast_assign_locals & (1_u128 << dst)) != 0 {
+        clear_primitive_slot(&mut regs[right_reg as usize]);
+        if dst != left_reg {
+            clear_primitive_slot(&mut regs[left_reg as usize]);
+        }
+        store_slot(&mut regs[dst as usize], value);
+        crate::diagnostics::count!(authoritative_assign_local_hits);
+        return true;
+    }
     if !try_assign_captured_value(active, meta, dst as usize, value) {
         return false;
     }
@@ -937,7 +1004,7 @@ pub(super) fn try_update_local_number(
     slot: usize,
     op: qjs_ast::UpdateOp,
 ) -> bool {
-    if slot < 128 && (active.fast_assign_locals & (1_u128 << slot)) != 0 {
+    if active.fast_assign_slot_hot(slot) {
         if let Value::Number(number) = &mut regs[slot] {
             match op {
                 qjs_ast::UpdateOp::Increment => *number += 1.0,
@@ -961,8 +1028,7 @@ pub(super) fn try_compare_locals_numbers(
     op: qjs_ast::BinaryOp,
 ) -> Option<bool> {
     debug_assert!(lhs_slot < 128 && rhs_slot < 128);
-    let mask = (1_u128 << lhs_slot) | (1_u128 << rhs_slot);
-    if (active.fast_read_locals & mask) == mask {
+    if active.fast_read_two_slots_hot(lhs_slot, rhs_slot) {
         let (Value::Number(left), Value::Number(right)) = (&regs[lhs_slot], &regs[rhs_slot]) else {
             return eval_non_number_compare_values(&regs[lhs_slot], &regs[rhs_slot], op);
         };
@@ -1011,7 +1077,7 @@ pub(super) fn try_compare_local_const_numbers(
     op: qjs_ast::BinaryOp,
 ) -> Option<bool> {
     debug_assert!(lhs_slot < 128);
-    if (active.fast_read_locals & (1_u128 << lhs_slot)) != 0 {
+    if active.fast_read_slot_hot(lhs_slot) {
         let (Value::Number(left), Some(Value::Number(right))) =
             (&regs[lhs_slot], constants.get(const_idx))
         else {
@@ -1021,11 +1087,12 @@ pub(super) fn try_compare_local_const_numbers(
         };
         return eval_number_compare(*left, *right, op);
     }
-    try_compare_local_const_numbers_slow(active, meta, constants, lhs_slot, const_idx, op)
+    try_compare_local_const_numbers_slow(regs, active, meta, constants, lhs_slot, const_idx, op)
 }
 
 #[inline(never)]
 fn try_compare_local_const_numbers_slow(
+    regs: &[Value],
     active: &ActiveFrameCache,
     meta: &FrameMeta<'_>,
     constants: &[Value],
@@ -1036,7 +1103,14 @@ fn try_compare_local_const_numbers_slow(
     let Some(Value::Number(right)) = constants.get(const_idx) else {
         return None;
     };
-    let left = try_read_captured_number(active, meta, lhs_slot)?;
+    let left = if (active.fast_read_locals & (1_u128 << lhs_slot)) != 0 {
+        let Value::Number(n) = regs[lhs_slot] else {
+            return None;
+        };
+        n
+    } else {
+        try_read_captured_number(active, meta, lhs_slot)?
+    };
     eval_number_compare(left, *right, op)
 }
 
@@ -1100,8 +1174,7 @@ pub(super) fn inline_dup(regs: &mut [Value], dst: u16, src: u16) {
     store_slot(&mut regs[dst as usize], value);
 }
 
-#[cfg_attr(debug_assertions, inline(never))]
-#[cfg_attr(not(debug_assertions), inline(always))]
+#[inline(never)]
 pub(super) fn try_fast_clear_local(
     regs: &mut [Value],
     active: &mut ActiveFrameCache,
@@ -1117,6 +1190,7 @@ pub(super) fn try_fast_clear_local(
         active.local_init_mask &= clear;
         active.fast_read_locals &= clear;
         active.fast_assign_locals &= clear;
+        active.fast_local_flags = 0;
         return true;
     }
     false
@@ -1378,6 +1452,32 @@ mod tests {
                  const e = readThis.call(Object.create(null)) === undefined;\
                  const h = readThis.call(Symbol('u')) === Symbol.prototype.toString;\
                  a && b && c && d && e && h;"
+            ),
+            Ok(Value::Boolean(true))
+        );
+    }
+
+    #[test]
+    fn all_locals_fast_preserves_const_tdz_capture_and_direct_eval() {
+        assert_eq!(
+            crate::eval(
+                "function mixed(a, b) {\
+                     const c = a + b;\
+                     let sum = 0;\
+                     for (let i = 0; i < 5; i++) sum += c + i;\
+                     let constErr = false;\
+                     try { c = 99; } catch (e) { constErr = e instanceof TypeError; }\
+                     let tdzErr = false;\
+                     { try { tdzErr = (typeof late); } catch (e) { tdzErr = e instanceof ReferenceError; } let late = 7; }\
+                     let cap = 1;\
+                     const inc = () => { cap += 2; return cap; };\
+                     const r1 = inc();\
+                     const r2 = inc();\
+                     let ev = 10;\
+                     eval('ev = 42');\
+                     return sum === 60 && constErr && tdzErr && r1 === 3 && r2 === 5 && cap === 5 && ev === 42;\
+                 }\
+                 mixed(4, 6);"
             ),
             Ok(Value::Boolean(true))
         );
