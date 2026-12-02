@@ -43,11 +43,15 @@
 //! - If the primary owning domain is still live (or a root `Vm` is actively
 //!   executing — including if a host leaked a `Vm` with `std::mem::forget`,
 //!   which safely falls back to the foreign cache without mutating live sites),
-//!   the guard maintains a bounded per-domain cache (`foreign`, at most
-//!   `MAX_FOREIGN_IC_DOMAINS` entries, pruned when their domains die) of at most
-//!   one fresh `Rc<Bytecode>` clone per `(body, domain)`. All closures and
-//!   entries of that body in that domain share that single clone, preserving
-//!   per-(site, realm) template identity and warm IC sharing.
+//!   the guard keeps a per-domain cache (`foreign`) of exactly one fresh
+//!   `Rc<Bytecode>` clone per `(body, domain)`, pruned when its domain dies.
+//!   Past `MAX_FOREIGN_IC_DOMAINS` entries only idle clones (no closure or
+//!   frame holds them) are evicted, so a domain with live closures always finds
+//!   its clone again and all closures of that body in that domain share one
+//!   warm IC table. A dead primary still answers a domain from its existing
+//!   clone. Template objects are keyed by `(site, realm)` and the table is
+//!   shared by the primary and every clone, so template identity never depends
+//!   on which clone runs; rebinding prunes only entries of dead realms.
 //!
 //! `MegaTable` is strictly per-domain on `AtomDomain` (verifying
 //! `store.domain().ptr_eq(domain)` on every probe), so no IC site or
@@ -163,8 +167,8 @@ struct IcDomainState {
     /// foreign clone instead of mutating in-use sites.
     active_roots: Cell<u32>,
     owner: RefCell<Option<WeakAtomDomain>>,
-    /// At most one fresh clone per concurrently live foreign domain, pruned
-    /// when a domain dies and bounded to [`MAX_FOREIGN_IC_DOMAINS`].
+    /// Exactly one fresh clone per live foreign domain, pruned when the domain
+    /// dies; beyond [`MAX_FOREIGN_IC_DOMAINS`] only idle clones are evicted.
     foreign: RefCell<Vec<(WeakAtomDomain, Rc<Bytecode>)>>,
     #[cfg(test)]
     clone_count: Cell<usize>,
@@ -300,6 +304,11 @@ impl Bytecode {
             .as_ref()
             .is_some_and(WeakAtomDomain::is_live);
         if !prev_live && state.active_roots.get() == 0 {
+            // A clone already serving `domain` keeps serving it, so closures
+            // made before and after this point share one body.
+            if let Some((_, cached)) = state.foreign.borrow().iter().find(|(w, _)| w.is(domain)) {
+                return Some(Rc::clone(cached));
+            }
             // Previous domain is dead and no active root borrows `self`: clear
             // all per-domain/per-realm state BEFORE dropping the previous weak
             // handle so no stale LayoutId or realm object can survive.
@@ -320,7 +329,16 @@ impl Bytecode {
         }
         foreign.retain(|(w, _)| w.is_live());
         if foreign.len() >= MAX_FOREIGN_IC_DOMAINS {
-            foreign.remove(0);
+            // Evict only a clone no closure or frame still uses: a clone in use
+            // must stay findable so later closures of this literal in its
+            // domain share it. Live domains with live closures can exceed the
+            // cap; each still gets exactly one clone.
+            if let Some(idle) = foreign
+                .iter()
+                .position(|(_, body)| Rc::strong_count(body) == 1)
+            {
+                foreign.remove(idle);
+            }
         }
         let fresh = Rc::new(self.clone_with_fresh_domain_state(domain));
         #[cfg(test)]
@@ -347,7 +365,11 @@ impl Bytecode {
         for cache in &self.reg_code.enum_caches {
             cache.clear();
         }
-        self.template_objects.borrow_mut().clear();
+        // Templates are keyed by realm, not domain, and shared with live
+        // foreign clones: drop only entries whose realm is gone.
+        self.template_objects
+            .borrow_mut()
+            .retain(|entry| entry.realm.strong_count() > 0);
     }
 
     fn clone_with_fresh_domain_state(&self, domain: &AtomDomain) -> Self {
@@ -363,7 +385,6 @@ impl Bytecode {
         for cache in &mut cloned.reg_code.enum_caches {
             *cache = super::enumerate_keys_cache::EnumerateKeysCache::default();
         }
-        cloned.template_objects = RefCell::new(Vec::new());
         cloned.ic_domain = IcDomainGuard::for_domain(domain);
         cloned
     }

@@ -508,7 +508,10 @@ fn closure_clones_are_bounded_to_at_most_one_per_domain_and_zero_after_dead_doma
             "run {run}: expected at most 1 clone per foreign domain, got {}",
             inner_bc.ic_domain_clone_count()
         );
-        assert!(inner_bc.foreign_ic_domain_count() <= super::MAX_FOREIGN_IC_DOMAINS);
+        // Each run's closures stay reachable from its (still live) realm, so
+        // its clone is in use and stays cached: one entry per run, never one
+        // per closure.
+        assert!(inner_bc.foreign_ic_domain_count() <= run);
     }
 }
 
@@ -733,10 +736,16 @@ fn clear_all_domain_state_releases_old_domain_global_cells_and_append_recipes() 
             Value::Number(3.0)
         );
     }
-    // Verify clear_all_domain_state empties templates, global caches, and named add caches.
+    // Verify clear_all_domain_state keeps only templates of live realms (they
+    // are keyed by realm, not domain) and empties global and named add caches.
     assert!(!bc.template_objects.borrow().is_empty());
     bc.clear_all_domain_state();
-    assert!(bc.template_objects.borrow().is_empty());
+    assert!(
+        bc.template_objects
+            .borrow()
+            .iter()
+            .all(|entry| entry.realm.strong_count() > 0)
+    );
     for site in &bc.reg_code.named_set_sites {
         if let Some(cache) = &site.cache {
             assert!(!cache.has_add_for_test());
@@ -748,4 +757,50 @@ fn clear_all_domain_state_releases_old_domain_global_cells_and_append_recipes() 
     for cache in bc.reg_code.local_global_caches.iter().flatten() {
         assert!(cache.is_empty_for_test());
     }
+}
+
+#[test]
+fn a_dead_primary_keeps_serving_a_domain_from_its_existing_clone() {
+    let script = compile("function f(o) { return o.p + o.q; } f;");
+    let child_bc = nested_function_bytecode(&script);
+    let first = AtomDomain::new();
+    let second = AtomDomain::new();
+    assert!(child_bc.bind_ic_domain_for_function(&first).is_none());
+    let clone = child_bc
+        .bind_ic_domain_for_function(&second)
+        .expect("a live primary gives the second domain a clone");
+    drop(first);
+    let again = child_bc
+        .bind_ic_domain_for_function(&second)
+        .expect("the second domain keeps its clone after the primary dies");
+    assert!(Rc::ptr_eq(&again, &clone));
+    assert_eq!(child_bc.ic_domain_clone_count(), 1);
+}
+
+#[test]
+fn clones_in_use_are_never_evicted_and_share_template_objects() {
+    let script = compile("function f(o) { return o.p; } f;");
+    let child_bc = nested_function_bytecode(&script);
+    let home = AtomDomain::new();
+    assert!(child_bc.bind_ic_domain_for_function(&home).is_none());
+    let domains: Vec<AtomDomain> = (0..8).map(|_| AtomDomain::new()).collect();
+    let clones: Vec<Rc<Bytecode>> = domains
+        .iter()
+        .map(|domain| {
+            child_bc
+                .bind_ic_domain_for_function(domain)
+                .expect("a clone per live foreign domain")
+        })
+        .collect();
+    for (domain, clone) in domains.iter().zip(&clones) {
+        let again = child_bc
+            .bind_ic_domain_for_function(domain)
+            .expect("a live domain keeps its clone");
+        assert!(Rc::ptr_eq(&again, clone), "an in-use clone was evicted");
+        assert!(Rc::ptr_eq(
+            &clone.template_objects,
+            &child_bc.template_objects
+        ));
+    }
+    assert_eq!(child_bc.ic_domain_clone_count(), domains.len());
 }

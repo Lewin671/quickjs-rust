@@ -662,7 +662,10 @@ pub struct Bytecode {
     /// or per-realm mutable state (IC sites, global caches, enum caches, or
     /// tagged-template objects).
     pub(super) has_domain_state: bool,
-    pub(super) template_objects: RefCell<Vec<CachedTemplate>>,
+    /// Template objects per (site, realm). Shared by every foreign-domain IC
+    /// clone of this body (`Rc`), so a literal yields one object per realm no
+    /// matter which clone runs; entries are keyed by realm, never by domain.
+    pub(super) template_objects: Rc<RefCell<Vec<CachedTemplate>>>,
     cached_closure_referenced_global_names: Vec<String>,
     cached_written_binding_names: Vec<String>,
     cached_closure_written_binding_names: Vec<String>,
@@ -755,7 +758,7 @@ impl Bytecode {
             atom_links: AtomLinks::default(),
             ic_domain: IcDomainGuard::default(),
             has_domain_state: false,
-            template_objects: RefCell::new(Vec::new()),
+            template_objects: Rc::new(RefCell::new(Vec::new())),
             cached_closure_referenced_global_names: Vec::new(),
             cached_written_binding_names: Vec::new(),
             cached_closure_written_binding_names: Vec::new(),
