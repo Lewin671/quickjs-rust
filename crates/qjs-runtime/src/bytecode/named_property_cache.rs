@@ -635,6 +635,73 @@ impl CacheData {
     pub(super) fn get(&self, object: &ObjectRef) -> Option<Value> {
         self.data_value(NamedTarget::Object(object))
     }
+
+    /// Minimal inline monomorphic own-shared data read for the single shared
+    /// named-read site in `Vm::dispatch`. All other IC states (versioned own,
+    /// prototype constant, first-holder prototype, polymorphic) route to
+    /// [`Self::get_slow`].
+    #[inline(always)]
+    pub(super) fn get_hot_own_shared(&self, object: &ObjectRef) -> Option<Value> {
+        if let Some(entry) = self.hot_mono()
+            && entry.flags & (7 | OWN | SHARED) == DATA | OWN | SHARED
+        {
+            let target = NamedTarget::Object(object);
+            let value = target.load_matched_shared_data(&entry.version, entry.slot);
+            #[cfg(debug_assertions)]
+            if value.is_some() {
+                self.verify_hot(entry, target);
+            }
+            count_event(
+                target,
+                if value.is_some() {
+                    Event::Hit
+                } else {
+                    Event::Miss
+                },
+            );
+            return value;
+        }
+        self.get_slow(object)
+    }
+
+    #[inline(never)]
+    fn get_slow(&self, object: &ObjectRef) -> Option<Value> {
+        let target = NamedTarget::Object(object);
+        if let Some(entry) = self.hot_mono() {
+            if entry.flags & (7 | OWN) == DATA | OWN {
+                return self.versioned_own_value(entry, target);
+            }
+            if entry.flags & 7 == DATA
+                && entry.matches(target)
+                && let Some(constant) = entry.chain.as_ref().and_then(|c| c.constant.as_ref())
+            {
+                let value = constant.data();
+                #[cfg(debug_assertions)]
+                if value.is_some() {
+                    self.verify_hot(entry, target);
+                }
+                count_event(
+                    target,
+                    if value.is_some() {
+                        Event::Hit
+                    } else {
+                        Event::Miss
+                    },
+                );
+                return value;
+            }
+            if entry.flags & (7 | FIRST_HOLDER) == DATA | FIRST_HOLDER
+                && entry.chain.as_ref().is_some_and(|c| c.validity.is_valid())
+                && let Some(value) = target.first_prototype_data(&entry.version, entry.slot)
+            {
+                #[cfg(debug_assertions)]
+                self.verify_hot(entry, target);
+                count_event(target, Event::Hit);
+                return Some(value);
+            }
+        }
+        self.data_value_other(target)
+    }
     #[cfg(test)]
     pub(super) fn get_number(&self, object: &ObjectRef) -> Option<f64> {
         if let Some(entry) = self.hot_mono()

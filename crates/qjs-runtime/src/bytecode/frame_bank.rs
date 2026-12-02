@@ -193,12 +193,12 @@ impl FrameStorage {
     pub(in crate::bytecode) fn pop_header(&mut self) -> FrameHeader {
         let frame = self.frames.pop().expect("current frame");
         let base = frame.service.base as usize;
-        crate::value::teardown::clear_value(&mut self.registers[base - PREFIX]);
+        clear_slot(&mut self.registers[base - PREFIX]);
         if frame.flags & RECEIVER != 0 {
-            crate::value::teardown::clear_value(&mut self.registers[base - PREFIX + 1]);
+            clear_slot(&mut self.registers[base - PREFIX + 1]);
         }
         if frame.flags & TARGET != 0 {
-            crate::value::teardown::clear_value(&mut self.registers[base - PREFIX + 2]);
+            clear_slot(&mut self.registers[base - PREFIX + 2]);
         }
         if cfg!(debug_assertions) && self.poison {
             for slot in &mut self.registers[base - PREFIX..base] {
@@ -365,7 +365,7 @@ pub(in crate::bytecode) fn clear_written(
 ) {
     for range in ranges {
         for slot in &mut window[range.start as usize..range.end as usize] {
-            crate::value::teardown::clear_value(slot);
+            clear_slot(slot);
         }
     }
     if cfg!(debug_assertions) && poison {
@@ -382,6 +382,25 @@ impl FrameStorage {
     #[inline(always)]
     pub(in crate::bytecode) fn pop(&mut self) -> u32 {
         self.pop_header().dst
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn clone_heap_value_cold(value: &Value) -> Value {
+    value.clone()
+}
+
+/// Copies immediate primitive [`Value`] variants inline and routes heap
+/// refcount clones out-of-line so hot VM/array paths stay compact.
+#[inline(always)]
+pub(crate) fn clone_value_fast(value: &Value) -> Value {
+    match value {
+        Value::Number(value) => Value::Number(*value),
+        Value::Boolean(value) => Value::Boolean(*value),
+        Value::Null => Value::Null,
+        Value::Undefined => Value::Undefined,
+        value => clone_heap_value_cold(value),
     }
 }
 

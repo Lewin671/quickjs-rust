@@ -9,110 +9,53 @@ use super::*;
 use crate::bytecode::frame_bank::{clear_primitive_slot, clear_slot, discard, store_slot};
 use crate::bytecode::reg_code::{NamedGetSite, NamedSetSite};
 
-#[cfg_attr(debug_assertions, inline(never))]
-#[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn try_fast_get_named(
-    regs: &mut [Value],
-    active: &ActiveFrameCache,
+/// Single shared inline named-read fast path used by `GetPropNamed`,
+/// `GetThisPropNamed`, `GetMethodNamed`, and `GetThisMethodNamed`. Keeps only
+/// `.length` and monomorphic own-shared `ObjectRef` slot hits inline; all other
+/// IC states and non-object receivers route out-of-line.
+#[inline(always)]
+pub(super) fn fast_get_named_hot(
     realm: &Realm,
-    dst: u16,
-    obj_reg: u16,
+    object: &Value,
     site: &NamedGetSite,
-) -> bool {
-    if obj_reg == NO_REG {
-        let Some(slot) = site.cache.local_slot() else {
-            return false;
-        };
-        if !active.fast_read_slot_hot(slot) {
-            return false;
+) -> Option<Value> {
+    if site.is_length {
+        match object {
+            Value::Array(array) => return Some(Value::Number(array.len() as f64)),
+            Value::String(text) => return Some(Value::Number(text.len_units() as f64)),
+            _ => {}
         }
-        if let Some(value) = fast_get_named_from_value(realm, &regs[slot], site) {
-            store_slot(&mut regs[dst as usize], value);
-            return true;
-        }
-        return false;
     }
-    if let Some(value) = fast_get_named_from_value(realm, &regs[obj_reg as usize], site) {
-        if dst != obj_reg {
-            clear_slot(&mut regs[obj_reg as usize]);
+    match object {
+        Value::Object(receiver)
+            if !receiver.is_typed_array_exotic()
+                && !crate::symbol::is_symbol_primitive(receiver) =>
+        {
+            site.cache.get_hot_own_shared(receiver)
         }
-        store_slot(&mut regs[dst as usize], value);
-        return true;
+        Value::Array(_) | Value::Function(_) | Value::Map(_) | Value::Set(_) | Value::String(_) => {
+            fast_get_named_non_object(realm, object, site)
+        }
+        _ => None,
     }
-    false
 }
 
-#[cfg_attr(debug_assertions, inline(never))]
-#[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn try_fast_get_this_named(
-    regs: &mut [Value],
-    meta: &FrameMeta<'_>,
-    dst: u16,
-    site: &NamedGetSite,
-) -> bool {
-    if meta.direct_eval_with_stack() {
-        return false;
-    }
-    let Some(receiver) = meta.initialized_receiver() else {
+#[inline(always)]
+fn realm_array_has_no_index_hazard(realm: &Realm, elements: &crate::ArrayRef) -> bool {
+    let (Some(array_prototype), Some(object_prototype)) =
+        (realm.array_prototype_ref(), realm.object_prototype_ref())
+    else {
         return false;
     };
-    if let Some(value) = fast_get_named_from_value(meta.realm, receiver, site) {
-        store_slot(&mut regs[dst as usize], value);
-        return true;
-    }
-    false
-}
-
-#[inline(never)]
-pub(super) fn try_fast_get_this_method_named(
-    regs: &mut [Value],
-    meta: &FrameMeta<'_>,
-    dst: u16,
-    site: &NamedGetSite,
-) -> bool {
-    if meta.direct_eval_with_stack() {
-        return false;
-    }
-    let Some(receiver) = meta.initialized_receiver() else {
-        return false;
-    };
-    if let Some(callee) = fast_get_named_from_value(meta.realm, receiver, site) {
-        let recv_val = crate::bytecode::vm_bindings::clone_local_value(receiver);
-        store_slot(&mut regs[dst as usize], recv_val);
-        store_slot(&mut regs[dst as usize + 1], callee);
-        return true;
-    }
-    false
-}
-
-#[inline(never)]
-pub(super) fn try_fast_get_method_named(
-    regs: &mut [Value],
-    active: &ActiveFrameCache,
-    realm: &Realm,
-    dst: u16,
-    recv_reg: u16,
-    local_slot_reg: u16,
-    site: &NamedGetSite,
-) -> bool {
-    if local_slot_reg != NO_REG {
-        let slot = local_slot_reg as usize;
-        if slot >= 128 || (active.fast_read_locals & (1_u128 << slot)) == 0 {
-            return false;
-        }
-        if let Some(callee) = fast_get_named_from_value(realm, &regs[slot], site) {
-            let recv_val = crate::bytecode::vm_bindings::clone_local_value(&regs[slot]);
-            store_slot(&mut regs[dst as usize], recv_val);
-            store_slot(&mut regs[dst as usize + 1], callee);
-            return true;
-        }
-        return false;
-    }
-    if let Some(callee) = fast_get_named_from_value(realm, &regs[recv_reg as usize], site) {
-        store_slot(&mut regs[dst as usize], callee);
-        return true;
-    }
-    false
+    elements.uses_prototype_object(array_prototype)
+        && matches!(
+            array_prototype.prototype_slot(),
+            Some(crate::Prototype::Object(ref prototype))
+                if prototype.ptr_eq(object_prototype)
+        )
+        && object_prototype.prototype_slot().is_none()
+        && !array_prototype.has_own_index_property()
+        && !object_prototype.has_own_index_property()
 }
 
 /// Tier B out-of-line handler for `SetPropNamed` (ordinary + fused `this`/local
@@ -291,6 +234,7 @@ fn try_fast_set_named_fused(
 #[inline(never)]
 pub(super) fn try_fast_set_index(
     regs: &mut [Value],
+    realm: &Realm,
     dst: u16,
     obj_reg: u16,
     val_reg: u16,
@@ -311,7 +255,6 @@ pub(super) fn try_fast_set_index(
                 }
                 Err(restored) => {
                     tail[0] = restored;
-                    return false;
                 }
             }
         }
@@ -324,6 +267,23 @@ pub(super) fn try_fast_set_index(
                     discard(value);
                     clear_slot(&mut regs[obj_reg as usize]);
                 } else {
+                    if dst != obj_reg {
+                        clear_slot(&mut regs[obj_reg as usize]);
+                    }
+                    store_slot(&mut regs[dst as usize], value);
+                }
+                return true;
+            }
+            if elements.dense_index_store_eligible(index)
+                && realm_array_has_no_index_hazard(realm, elements)
+            {
+                let elements = elements.clone();
+                let value = std::mem::replace(&mut regs[val_reg as usize], Value::Undefined);
+                if discard_res {
+                    elements.set(index, value);
+                    clear_slot(&mut regs[obj_reg as usize]);
+                } else {
+                    elements.set(index, crate::bytecode::frame_bank::clone_value_fast(&value));
                     if dst != obj_reg {
                         clear_slot(&mut regs[obj_reg as usize]);
                     }
@@ -373,10 +333,12 @@ fn try_fast_set_typed_array_index(
     false
 }
 
+#[allow(clippy::too_many_arguments)]
 #[inline(never)]
 pub(super) fn try_fast_set_prop(
     regs: &mut [Value],
     active: &ActiveFrameCache,
+    realm: &Realm,
     dst: u16,
     key_or_zero: u16,
     val_reg: u16,
@@ -426,7 +388,6 @@ pub(super) fn try_fast_set_prop(
                 }
                 Err(restored) => {
                     tail[0] = restored;
-                    return false;
                 }
             }
         }
@@ -448,6 +409,38 @@ pub(super) fn try_fast_set_prop(
                     } else {
                         std::mem::replace(&mut regs[val_reg as usize], Value::Undefined)
                     };
+                    if !obj_key_locals {
+                        clear_primitive_slot(&mut regs[key_reg as usize]);
+                        if dst != obj_reg {
+                            clear_slot(&mut regs[obj_reg as usize]);
+                        }
+                    }
+                    store_slot(&mut regs[dst as usize], out);
+                }
+                return true;
+            }
+            if elements.dense_index_store_eligible(index)
+                && realm_array_has_no_index_hazard(realm, elements)
+            {
+                let elements = elements.clone();
+                if discard_res {
+                    let value = if val_is_local {
+                        crate::bytecode::vm_bindings::clone_local_value(&regs[val_reg as usize])
+                    } else {
+                        std::mem::replace(&mut regs[val_reg as usize], Value::Undefined)
+                    };
+                    elements.set(index, value);
+                    if !obj_key_locals {
+                        clear_primitive_slot(&mut regs[key_reg as usize]);
+                        clear_slot(&mut regs[obj_reg as usize]);
+                    }
+                } else {
+                    let out = if val_is_local {
+                        crate::bytecode::vm_bindings::clone_local_value(&regs[val_reg as usize])
+                    } else {
+                        std::mem::replace(&mut regs[val_reg as usize], Value::Undefined)
+                    };
+                    elements.set(index, crate::bytecode::frame_bank::clone_value_fast(&out));
                     if !obj_key_locals {
                         clear_primitive_slot(&mut regs[key_reg as usize]);
                         if dst != obj_reg {
@@ -643,29 +636,6 @@ pub(super) fn try_fast_get_prop(
         return true;
     }
     false
-}
-
-#[inline(always)]
-fn fast_get_named_from_value(realm: &Realm, object: &Value, site: &NamedGetSite) -> Option<Value> {
-    if site.is_length {
-        match object {
-            Value::Array(array) => return Some(Value::Number(array.len() as f64)),
-            Value::String(text) => return Some(Value::Number(text.len_units() as f64)),
-            _ => {}
-        }
-    }
-    match object {
-        Value::Object(receiver)
-            if !receiver.is_typed_array_exotic()
-                && !crate::symbol::is_symbol_primitive(receiver) =>
-        {
-            site.cache.get(receiver)
-        }
-        Value::Array(_) | Value::Function(_) | Value::Map(_) | Value::Set(_) | Value::String(_) => {
-            fast_get_named_non_object(realm, object, site)
-        }
-        _ => None,
-    }
 }
 
 #[inline(never)]

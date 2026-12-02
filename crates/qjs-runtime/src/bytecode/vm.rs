@@ -461,49 +461,90 @@ impl Vm<'_, '_> {
                                     }
                                     break 'dispatch false;
                                 }
-                                RegOp::GetPropNamed => {
+                                RegOp::GetPropNamed
+                                | RegOp::GetThisPropNamed
+                                | RegOp::GetThisMethodNamed
+                                | RegOp::GetMethodNamed => {
                                     crate::diagnostics::count!(dispatched_named_property_ops);
                                     crate::diagnostics::count!(named_property_reads);
                                     let site = &reg_code.named_get_sites[inst.imm as usize];
-                                    if inline_props::try_fast_get_named(
-                                        regs, active, realm, inst.a, inst.b, site,
-                                    ) {
-                                        continue 'dispatch;
+                                    let (obj_ref, clear_reg, copy_recv_to_dst): (
+                                        &Value,
+                                        u16,
+                                        bool,
+                                    ) = match inst.op {
+                                        RegOp::GetPropNamed => {
+                                            if inst.b == NO_REG {
+                                                let Some(slot) = site.cache.local_slot() else {
+                                                    break 'dispatch false;
+                                                };
+                                                if !active.fast_read_slot_hot(slot) {
+                                                    break 'dispatch false;
+                                                }
+                                                (&regs[slot], NO_REG, false)
+                                            } else {
+                                                let clear =
+                                                    if inst.a != inst.b { inst.b } else { NO_REG };
+                                                (&regs[inst.b as usize], clear, false)
+                                            }
+                                        }
+                                        RegOp::GetThisPropNamed => {
+                                            if (header_flags & DIRECT_EVAL_WITH_STACK) != 0 {
+                                                break 'dispatch false;
+                                            }
+                                            let Some(receiver) = meta.initialized_receiver() else {
+                                                break 'dispatch false;
+                                            };
+                                            (receiver, NO_REG, false)
+                                        }
+                                        RegOp::GetThisMethodNamed => {
+                                            if (header_flags & DIRECT_EVAL_WITH_STACK) != 0 {
+                                                break 'dispatch false;
+                                            }
+                                            let Some(receiver) = meta.initialized_receiver() else {
+                                                break 'dispatch false;
+                                            };
+                                            (receiver, NO_REG, true)
+                                        }
+                                        _ => {
+                                            if inst.c != NO_REG {
+                                                let slot = inst.c as usize;
+                                                if !active.fast_read_slot_hot(slot) {
+                                                    break 'dispatch false;
+                                                }
+                                                (&regs[slot], NO_REG, true)
+                                            } else {
+                                                (&regs[inst.b as usize], NO_REG, false)
+                                            }
+                                        }
+                                    };
+                                    let Some(value) =
+                                        inline_props::fast_get_named_hot(realm, obj_ref, site)
+                                    else {
+                                        break 'dispatch false;
+                                    };
+                                    if copy_recv_to_dst {
+                                        let recv_val = super::frame_bank::clone_value_fast(obj_ref);
+                                        super::frame_bank::store_slot(
+                                            &mut regs[inst.a as usize],
+                                            recv_val,
+                                        );
+                                        super::frame_bank::store_slot(
+                                            &mut regs[inst.a as usize + 1],
+                                            value,
+                                        );
+                                    } else {
+                                        if clear_reg != NO_REG {
+                                            super::frame_bank::clear_slot(
+                                                &mut regs[clear_reg as usize],
+                                            );
+                                        }
+                                        super::frame_bank::store_slot(
+                                            &mut regs[inst.a as usize],
+                                            value,
+                                        );
                                     }
-                                    break 'dispatch false;
-                                }
-                                RegOp::GetThisPropNamed => {
-                                    crate::diagnostics::count!(dispatched_named_property_ops);
-                                    crate::diagnostics::count!(named_property_reads);
-                                    let site = &reg_code.named_get_sites[inst.imm as usize];
-                                    if inline_props::try_fast_get_this_named(
-                                        regs, &meta, inst.a, site,
-                                    ) {
-                                        continue 'dispatch;
-                                    }
-                                    break 'dispatch false;
-                                }
-                                RegOp::GetThisMethodNamed => {
-                                    crate::diagnostics::count!(dispatched_named_property_ops);
-                                    crate::diagnostics::count!(named_property_reads);
-                                    let site = &reg_code.named_get_sites[inst.imm as usize];
-                                    if inline_props::try_fast_get_this_method_named(
-                                        regs, &meta, inst.a, site,
-                                    ) {
-                                        continue 'dispatch;
-                                    }
-                                    break 'dispatch false;
-                                }
-                                RegOp::GetMethodNamed => {
-                                    crate::diagnostics::count!(dispatched_named_property_ops);
-                                    crate::diagnostics::count!(named_property_reads);
-                                    let site = &reg_code.named_get_sites[inst.imm as usize];
-                                    if inline_props::try_fast_get_method_named(
-                                        regs, active, realm, inst.a, inst.b, inst.c, site,
-                                    ) {
-                                        continue 'dispatch;
-                                    }
-                                    break 'dispatch false;
+                                    continue 'dispatch;
                                 }
                                 RegOp::SetPropNamed => {
                                     crate::diagnostics::count!(dispatched_named_property_ops);
@@ -530,8 +571,43 @@ impl Vm<'_, '_> {
                                 RegOp::GetProp => {
                                     crate::diagnostics::count!(dispatched_computed_property_ops);
                                     crate::diagnostics::count!(computed_property_reads);
+                                    let flags = inst.flags;
+                                    let obj_is_local = (flags & 0x01) != 0;
+                                    let key_is_local = (flags & 0x02) != 0;
+                                    let assign_dst = (flags & 0x80) != 0;
+                                    if (!obj_is_local || active.fast_read_slot_hot(inst.b as usize))
+                                        && (!key_is_local
+                                            || active.fast_read_slot_hot(inst.c as usize))
+                                        && (!assign_dst
+                                            || active.fast_assign_slot_hot(inst.a as usize))
+                                        && let (Value::Array(elements), Value::Number(number)) =
+                                            (&regs[inst.b as usize], &regs[inst.c as usize])
+                                        && let Some(index) = array_index_from_number(*number)
+                                        && let Some(value) = elements.direct_dense_index_fast(index)
+                                    {
+                                        if !key_is_local && inst.a != inst.c {
+                                            super::frame_bank::clear_primitive_slot(
+                                                &mut regs[inst.c as usize],
+                                            );
+                                        }
+                                        if !obj_is_local && inst.a != inst.b {
+                                            super::frame_bank::clear_slot(
+                                                &mut regs[inst.b as usize],
+                                            );
+                                        }
+                                        if assign_dst {
+                                            crate::diagnostics::count!(
+                                                authoritative_assign_local_hits
+                                            );
+                                        }
+                                        super::frame_bank::store_slot(
+                                            &mut regs[inst.a as usize],
+                                            value,
+                                        );
+                                        continue 'dispatch;
+                                    }
                                     if inline_props::try_fast_get_prop(
-                                        regs, active, inst.a, inst.b, inst.c, inst.flags,
+                                        regs, active, inst.a, inst.b, inst.c, flags,
                                     ) {
                                         continue 'dispatch;
                                     }
@@ -540,8 +616,77 @@ impl Vm<'_, '_> {
                                 RegOp::SetProp => {
                                     crate::diagnostics::count!(dispatched_computed_property_ops);
                                     crate::diagnostics::count!(computed_property_writes);
+                                    let flags = inst.flags;
+                                    let obj_key_locals = (flags & 0x02) != 0;
+                                    let val_is_local = (flags & 0x04) != 0;
+                                    let discard_res = (flags & 0x80) != 0;
+                                    let (obj_reg, key_reg, locals_ok) = if obj_key_locals {
+                                        let o = inst.imm as u16;
+                                        let k = (inst.imm >> 16) as u16;
+                                        (
+                                            o,
+                                            k,
+                                            active.fast_read_two_slots_hot(o as usize, k as usize),
+                                        )
+                                    } else {
+                                        (inst.a, inst.b, true)
+                                    };
+                                    if locals_ok
+                                        && (!val_is_local
+                                            || active.fast_read_slot_hot(inst.c as usize))
+                                        && let (Value::Array(elements), Value::Number(number)) =
+                                            (&regs[obj_reg as usize], &regs[key_reg as usize])
+                                        && let Some(index) = array_index_from_number(*number)
+                                        && elements.try_overwrite_dense_index_fast(
+                                            index,
+                                            &regs[inst.c as usize],
+                                        )
+                                    {
+                                        if discard_res {
+                                            if !val_is_local {
+                                                super::frame_bank::clear_slot(
+                                                    &mut regs[inst.c as usize],
+                                                );
+                                            }
+                                            if !obj_key_locals {
+                                                super::frame_bank::clear_primitive_slot(
+                                                    &mut regs[key_reg as usize],
+                                                );
+                                                super::frame_bank::clear_slot(
+                                                    &mut regs[obj_reg as usize],
+                                                );
+                                            }
+                                        } else {
+                                            let out = if val_is_local {
+                                                super::frame_bank::clone_value_fast(
+                                                    &regs[inst.c as usize],
+                                                )
+                                            } else {
+                                                std::mem::replace(
+                                                    &mut regs[inst.c as usize],
+                                                    Value::Undefined,
+                                                )
+                                            };
+                                            if !obj_key_locals {
+                                                super::frame_bank::clear_primitive_slot(
+                                                    &mut regs[key_reg as usize],
+                                                );
+                                                if inst.a != obj_reg {
+                                                    super::frame_bank::clear_slot(
+                                                        &mut regs[obj_reg as usize],
+                                                    );
+                                                }
+                                            }
+                                            super::frame_bank::store_slot(
+                                                &mut regs[inst.a as usize],
+                                                out,
+                                            );
+                                        }
+                                        continue 'dispatch;
+                                    }
                                     if inline_props::try_fast_set_prop(
-                                        regs, active, inst.a, inst.b, inst.c, inst.imm, inst.flags,
+                                        regs, active, realm, inst.a, inst.b, inst.c, inst.imm,
+                                        flags,
                                     ) {
                                         continue 'dispatch;
                                     }
@@ -553,7 +698,7 @@ impl Vm<'_, '_> {
                                     let discard = (inst.flags & 0x80) != 0;
                                     let index = inst.imm as usize;
                                     if inline_props::try_fast_set_index(
-                                        regs, inst.a, inst.b, inst.c, index, discard,
+                                        regs, realm, inst.a, inst.b, inst.c, index, discard,
                                     ) {
                                         continue 'dispatch;
                                     }

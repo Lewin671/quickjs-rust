@@ -958,18 +958,26 @@ pub(super) fn try_number_compare(
     right_reg: u16,
     op: qjs_ast::BinaryOp,
 ) -> Option<bool> {
-    let (Value::Number(left), Value::Number(right)) =
-        (&regs[left_reg as usize], &regs[right_reg as usize])
-    else {
-        return try_non_number_compare(regs, dst, left_reg, right_reg, op);
-    };
-    let cond = eval_number_compare(*left, *right, op)?;
-    clear_primitive_slot(&mut regs[right_reg as usize]);
-    if dst != left_reg {
-        clear_primitive_slot(&mut regs[left_reg as usize]);
+    let left = &regs[left_reg as usize];
+    let right = &regs[right_reg as usize];
+    if let (Value::Number(l), Value::Number(r)) = (left, right) {
+        let cond = eval_number_compare(*l, *r, op)?;
+        clear_primitive_slot(&mut regs[right_reg as usize]);
+        if dst != left_reg {
+            clear_primitive_slot(&mut regs[left_reg as usize]);
+        }
+        store_slot(&mut regs[dst as usize], Value::Boolean(cond));
+        return Some(cond);
     }
-    store_slot(&mut regs[dst as usize], Value::Boolean(cond));
-    Some(cond)
+    if let Some(cond) = eval_primitive_compare_fast(left, right, op) {
+        clear_slot(&mut regs[right_reg as usize]);
+        if dst != left_reg {
+            clear_slot(&mut regs[left_reg as usize]);
+        }
+        store_slot(&mut regs[dst as usize], Value::Boolean(cond));
+        return Some(cond);
+    }
+    try_non_number_compare(regs, dst, left_reg, right_reg, op)
 }
 
 #[inline(never)]
@@ -1029,10 +1037,15 @@ pub(super) fn try_compare_locals_numbers(
 ) -> Option<bool> {
     debug_assert!(lhs_slot < 128 && rhs_slot < 128);
     if active.fast_read_two_slots_hot(lhs_slot, rhs_slot) {
-        let (Value::Number(left), Value::Number(right)) = (&regs[lhs_slot], &regs[rhs_slot]) else {
-            return eval_non_number_compare_values(&regs[lhs_slot], &regs[rhs_slot], op);
-        };
-        return eval_number_compare(*left, *right, op);
+        let left = &regs[lhs_slot];
+        let right = &regs[rhs_slot];
+        if let (Value::Number(l), Value::Number(r)) = (left, right) {
+            return eval_number_compare(*l, *r, op);
+        }
+        if let Some(cond) = eval_primitive_compare_fast(left, right, op) {
+            return Some(cond);
+        }
+        return eval_non_number_compare_values(left, right, op);
     }
     try_compare_locals_numbers_slow(regs, active, meta, lhs_slot, rhs_slot, op)
 }
@@ -1078,14 +1091,15 @@ pub(super) fn try_compare_local_const_numbers(
 ) -> Option<bool> {
     debug_assert!(lhs_slot < 128);
     if active.fast_read_slot_hot(lhs_slot) {
-        let (Value::Number(left), Some(Value::Number(right))) =
-            (&regs[lhs_slot], constants.get(const_idx))
-        else {
-            return constants
-                .get(const_idx)
-                .and_then(|right| eval_non_number_compare_values(&regs[lhs_slot], right, op));
-        };
-        return eval_number_compare(*left, *right, op);
+        let right = constants.get(const_idx)?;
+        let left = &regs[lhs_slot];
+        if let (Value::Number(l), Value::Number(r)) = (left, right) {
+            return eval_number_compare(*l, *r, op);
+        }
+        if let Some(cond) = eval_primitive_compare_fast(left, right, op) {
+            return Some(cond);
+        }
+        return eval_non_number_compare_values(left, right, op);
     }
     try_compare_local_const_numbers_slow(regs, active, meta, constants, lhs_slot, const_idx, op)
 }
@@ -1421,6 +1435,63 @@ fn eval_non_number_compare_values(
     }
 }
 
+/// Compact inline fast path for non-number equality checks that cannot call
+/// user code: `null`/`undefined` loose & strict equality (strictly excluding
+/// `Value::Function` so Annex B `IsHTMLDDA` routes to `abstract_eq`), `Boolean`
+/// equality, and cross-variant `===`/`!==`. Same-variant `String`, `BigInt`,
+/// and object comparisons delegate to `eval_non_number_compare_values`.
+#[inline(always)]
+fn eval_primitive_compare_fast(left: &Value, right: &Value, op: qjs_ast::BinaryOp) -> Option<bool> {
+    match op {
+        qjs_ast::BinaryOp::StrictEq | qjs_ast::BinaryOp::StrictNe => {
+            let eq = match (left, right) {
+                (Value::Undefined, Value::Undefined) | (Value::Null, Value::Null) => true,
+                (Value::Boolean(l), Value::Boolean(r)) => *l == *r,
+                (a, b) if std::mem::discriminant(a) != std::mem::discriminant(b) => false,
+                _ => return None,
+            };
+            Some(if op == qjs_ast::BinaryOp::StrictEq {
+                eq
+            } else {
+                !eq
+            })
+        }
+        qjs_ast::BinaryOp::Eq | qjs_ast::BinaryOp::Ne => {
+            let eq = match (left, right) {
+                (Value::Null | Value::Undefined, Value::Null | Value::Undefined) => true,
+                (Value::Boolean(l), Value::Boolean(r)) => *l == *r,
+                (
+                    Value::Null | Value::Undefined,
+                    Value::Number(_)
+                    | Value::Boolean(_)
+                    | Value::String(_)
+                    | Value::BigInt(_)
+                    | Value::Object(_)
+                    | Value::Array(_)
+                    | Value::Map(_)
+                    | Value::Set(_)
+                    | Value::Proxy(_),
+                )
+                | (
+                    Value::Number(_)
+                    | Value::Boolean(_)
+                    | Value::String(_)
+                    | Value::BigInt(_)
+                    | Value::Object(_)
+                    | Value::Array(_)
+                    | Value::Map(_)
+                    | Value::Set(_)
+                    | Value::Proxy(_),
+                    Value::Null | Value::Undefined,
+                ) => false,
+                _ => return None,
+            };
+            Some(if op == qjs_ast::BinaryOp::Eq { eq } else { !eq })
+        }
+        _ => None,
+    }
+}
+
 #[inline(always)]
 fn eval_number_compare(l: f64, r: f64, op: qjs_ast::BinaryOp) -> Option<bool> {
     Some(match op {
@@ -1478,6 +1549,89 @@ mod tests {
                      return sum === 60 && constErr && tdzErr && r1 === 3 && r2 === 5 && cap === 5 && ev === 42;\
                  }\
                  mixed(4, 6);"
+            ),
+            Ok(Value::Boolean(true))
+        );
+    }
+
+    #[test]
+    fn equality_fast_paths_preserve_nan_signed_zero_bigint_string_and_is_html_dda() {
+        assert_eq!(
+            crate::eval_test262(
+                "function cmp(a, b) {\
+                     let r = 0;\
+                     if (a === b) r |= 1;\
+                     if (a !== b) r |= 2;\
+                     if (a == b) r |= 4;\
+                     if (a != b) r |= 8;\
+                     return r;\
+                 }\
+                 const o1 = {}, o2 = {};\
+                 const s1 = 'ab' + 'c', s2 = 'a' + 'bc', s3 = 'abd';\
+                 const dda = __quickjsRustIsHTMLDDA;\
+                 const sym1 = Symbol('x'), sym2 = Symbol('x');\
+                 const ok = [\
+                     cmp(NaN, NaN) === (2 | 8),\
+                     cmp(+0, -0) === (1 | 4),\
+                     cmp(1n, 1n) === (1 | 4),\
+                     cmp(1n, 2n) === (2 | 8),\
+                     cmp(1n, 1) === (2 | 4),\
+                     cmp(s1, s2) === (1 | 4),\
+                     cmp(s1, s3) === (2 | 8),\
+                     cmp(o1, o1) === (1 | 4),\
+                     cmp(o1, o2) === (2 | 8),\
+                     cmp(o1, null) === (2 | 8),\
+                     cmp(null, o1) === (2 | 8),\
+                     cmp(o1, undefined) === (2 | 8),\
+                     cmp(null, undefined) === (2 | 4),\
+                     cmp(undefined, undefined) === (1 | 4),\
+                     cmp(null, null) === (1 | 4),\
+                     cmp(true, false) === (2 | 8),\
+                     cmp(true, true) === (1 | 4),\
+                     cmp(dda, null) === (2 | 4),\
+                     cmp(null, dda) === (2 | 4),\
+                     cmp(dda, undefined) === (2 | 4),\
+                     cmp(undefined, dda) === (2 | 4),\
+                     cmp(sym1, sym1) === (1 | 4),\
+                     cmp(sym1, sym2) === (2 | 8),\
+                     cmp(sym1, null) === (2 | 8),\
+                 ];\
+                 ok.every(Boolean);"
+            ),
+            Ok(Value::Boolean(true))
+        );
+    }
+
+    #[test]
+    fn dense_and_sparse_array_fast_paths_respect_holes_frozen_and_proto_accessors() {
+        assert_eq!(
+            crate::eval(
+                "function work() {\
+                     const dense = [10, 20, 30];\
+                     let sum = 0;\
+                     for (let i = 0; i < dense.length; i++) {\
+                         dense[i] = dense[i] + i;\
+                         sum += dense[i];\
+                     }\
+                     const sparse = new Array(8);\
+                     for (let i = 0; i < 8; i++) sparse[i] = i * 2;\
+                     let ssum = 0;\
+                     for (let i = 0; i < 8; i++) ssum += sparse[i];\
+                     const holey = [1, , 3];\
+                     const h1 = holey[1] === undefined;\
+                     const frozen = Object.freeze([5, 6]);\
+                     let frozenThrew = false;\
+                     (function() { 'use strict'; try { frozen[0] = 9; } catch (e) { frozenThrew = e instanceof TypeError; } })();\
+                     const proto = {};\
+                     let setterHits = 0;\
+                     Object.defineProperty(proto, '1', { get() { return 77; }, set() { setterHits++; } });\
+                     const child = new Array(3);\
+                     Object.setPrototypeOf(child, proto);\
+                     const protoGet = child[1] === 77;\
+                     child[1] = 123;\
+                     return sum === 63 && ssum === 56 && h1 && frozen[0] === 5 && frozenThrew && protoGet && setterHits === 1;\
+                 }\
+                 work();"
             ),
             Ok(Value::Boolean(true))
         );
