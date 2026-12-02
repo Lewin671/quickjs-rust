@@ -69,7 +69,10 @@ impl NativeCaptures {
 
     pub(crate) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
         match self {
-            Self::None | Self::ArrayFromAsync(_) => {}
+            Self::None => {}
+            Self::ArrayFromAsync(state) => {
+                visitor.visit_array_from_async(state);
+            }
             Self::RegExpPrototype(obj)
             | Self::PromiseCapability(obj)
             | Self::AsyncGenerator(obj) => {

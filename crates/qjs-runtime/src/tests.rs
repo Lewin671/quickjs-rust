@@ -57,6 +57,7 @@ mod proxy;
 mod reflect;
 mod regexp;
 mod regexp_program_cache;
+mod runtime_drop;
 mod scope_instantiation;
 mod sets;
 mod statements;

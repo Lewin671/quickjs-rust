@@ -135,6 +135,21 @@ impl GlobalBindingCache {
         *self.state.borrow_mut() = GlobalCacheState::default();
     }
 
+    pub(super) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
+        if let Ok(state) = self.state.try_borrow() {
+            if let GlobalLoadEntry::RealmCell { cell, .. } = &state.load {
+                visitor.visit_binding_cell(cell);
+            }
+            match &state.store {
+                GlobalStoreEntry::Empty => {}
+                GlobalStoreEntry::ObjectData { cell, .. }
+                | GlobalStoreEntry::Lexical { cell, .. } => {
+                    visitor.visit_binding_cell(cell);
+                }
+            }
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn is_empty_for_test(&self) -> bool {
         let state = self.state.borrow();

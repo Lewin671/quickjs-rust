@@ -105,8 +105,51 @@ fn defer_children(elements: &mut [Value], pending: &mut Vec<Value>) {
     }
 }
 
+impl ArrayData {
+    #[cold]
+    #[inline(never)]
+    fn drop_orphaned(&mut self) {
+        let mut pending = Vec::new();
+        let domain = self
+            .cold
+            .get_mut()
+            .and_then(|cold| cold.named.get_mut())
+            .map(|named| named.get_mut().domain().clone())
+            .or_else(|| {
+                self.seed
+                    .get_mut()
+                    .as_ref()
+                    .and_then(|seed| seed.try_domain().cloned())
+            });
+        let elements = self.elements.get_mut();
+        defer_children(elements, &mut pending);
+        elements.clear();
+        if let Some(cold) = self.cold.get_mut()
+            && let Some(named) = cold.named.get_mut()
+        {
+            named.get_mut().clear_cycle_edges(&mut pending);
+        }
+        if let Some(seed) = self.seed.get_mut().take() {
+            crate::diagnostics::count!(property_array_seed_releases);
+            if let Some(mut seed) = Rc::into_inner(seed) {
+                seed.defer_children(&mut pending);
+            }
+        }
+        if !pending.is_empty() {
+            super::teardown::release(pending);
+        }
+        if let Some(domain) = domain {
+            crate::gc::sweep_orphaned_domain(&domain);
+        }
+    }
+}
+
 impl Drop for ArrayData {
     fn drop(&mut self) {
+        if self.state.orphan_sweep() {
+            self.drop_orphaned();
+            return;
+        }
         let mut pending = Vec::new();
         defer_children(self.elements.get_mut(), &mut pending);
         self.defer_named_children(&mut pending);
@@ -347,6 +390,42 @@ impl ArrayRef {
         domain
     }
 
+    pub(crate) fn arm_orphan_sweep(&self) {
+        self.0.state.set_orphan_sweep(true);
+    }
+
+    #[inline]
+    pub(crate) fn is_in_domain(&self, domain: &crate::property::atom::AtomDomain) -> bool {
+        if let Some(cold) = self.0.cold.get()
+            && let Some(named) = cold.named.get()
+        {
+            return named
+                .try_borrow()
+                .map_or(true, |store| store.domain().ptr_eq(domain));
+        }
+        let Some(seed) = self.0.seed.take() else {
+            return true;
+        };
+        let matches = seed
+            .try_domain()
+            .is_none_or(|seed_domain| seed_domain.ptr_eq(domain));
+        self.0.seed.set(Some(seed));
+        matches
+    }
+
+    #[cold]
+    pub(crate) fn atom_domain(&self) -> Option<crate::property::atom::AtomDomain> {
+        if let Some(cold) = self.0.cold.get()
+            && let Some(named) = cold.named.get()
+        {
+            return named.try_borrow().ok().map(|store| store.domain().clone());
+        }
+        let seed = self.0.seed.take()?;
+        let domain = seed.try_domain().cloned();
+        self.0.seed.set(Some(seed));
+        domain
+    }
+
     pub(crate) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
         if let Ok(elements) = self.0.elements.try_borrow() {
             for element in elements.iter() {
@@ -369,6 +448,7 @@ impl ArrayRef {
     }
 
     pub(crate) fn clear_cycle_edges(&self, pending: &mut Vec<Value>) {
+        self.0.state.set_orphan_sweep(false);
         if let Ok(mut elements) = self.0.elements.try_borrow_mut() {
             defer_children(&mut elements, pending);
             elements.clear();

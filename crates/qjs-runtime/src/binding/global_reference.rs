@@ -129,6 +129,13 @@ impl GlobalReference {
         self.bound
     }
 
+    pub(crate) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
+        visitor.visit_realm(&self.realm);
+        if let Some(object) = &self.object {
+            visitor.visit_value(object);
+        }
+    }
+
     fn lexical(&self) -> Option<super::BindingCell> {
         self.declarative
             .then(|| self.realm.cell(&self.name))

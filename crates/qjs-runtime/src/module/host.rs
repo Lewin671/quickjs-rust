@@ -22,6 +22,11 @@ use super::link::{LinkError, LinkErrorKind, ModuleGraph};
 /// Shared, mutable dynamic-import host state for one realm.
 pub(crate) type ModuleHostRef = Rc<RefCell<ModuleHost>>;
 
+/// Per-module `import.meta` slot shared between a [`Module`] record and any
+/// [`ModuleHost`] created for that module without retaining a `ModuleHost`
+/// cycle on [`ModuleGraph`].
+pub(crate) type ImportMetaSlot = Rc<RefCell<Option<ObjectRef>>>;
+
 /// The classification of a dynamic-import failure, mapped onto the right JS
 /// error type when the import promise rejects.
 #[derive(Clone, Copy, Debug)]
@@ -49,17 +54,21 @@ pub(crate) struct ImportError {
 pub(crate) struct ModuleHost {
     graph: Rc<RefCell<ModuleGraph>>,
     referrer: String,
-    import_meta: Option<ObjectRef>,
+    import_meta: ImportMetaSlot,
 }
 
 impl ModuleHost {
     /// Builds a host over the shared module `graph`, running on behalf of
     /// `referrer`.
-    pub(super) fn new(graph: Rc<RefCell<ModuleGraph>>, referrer: String) -> Self {
+    pub(super) fn new(
+        graph: Rc<RefCell<ModuleGraph>>,
+        referrer: String,
+        import_meta: ImportMetaSlot,
+    ) -> Self {
         Self {
             graph,
             referrer,
-            import_meta: None,
+            import_meta,
         }
     }
 
@@ -73,9 +82,20 @@ impl ModuleHost {
         Rc::clone(&self.graph)
     }
 
-    /// Returns this module's cached `import.meta` object.
+    pub(super) fn referrer(&self) -> &str {
+        &self.referrer
+    }
+
+    pub(crate) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
+        visitor.visit_module_graph(&self.graph);
+        visitor.visit_import_meta_slot(&self.import_meta);
+    }
+
+    /// Returns this module's cached `import.meta` object without re-borrowing
+    /// the module graph (which may be mutably borrowed during static evaluation).
     pub(crate) fn import_meta(&mut self, domain: &crate::property::atom::AtomDomain) -> ObjectRef {
         self.import_meta
+            .borrow_mut()
             .get_or_insert_with(|| ObjectRef::with_prototype(HashMap::new(), None, domain))
             .clone()
     }

@@ -4,6 +4,54 @@
 //! register-stack pools. Each `Realm` owns one ECMAScript global environment
 //! and its intrinsic prototypes, supporting persistent multi-script and module
 //! evaluation without leaking Test262 harness hooks into production realms.
+//!
+//! ## Teardown contract
+//!
+//! `Runtime` and all `Realm` handles derived from it share one
+//! `Rc<RefCell<RuntimeServices>>` counted by `RuntimeGroup::live_services`.
+//!
+//! - While any embedder handle (`Runtime`, `Realm`, `HostRoot`, or
+//!   `EvalOutcome`) is alive (`live_services > 0`), everything keeps full
+//!   ECMAScript semantics. Note that a host callback capturing a `Realm` clone
+//!   (such as an interrupt handler or module resolver) keeps `live_services > 0`
+//!   and therefore retains the runtime until the callback is cleared or dropped.
+//! - Each non-first `Realm` adds `CHILD_REALM_DEBT` (`4_096` in `gc.rs`) to
+//!   allocation debt, so `$262.createRealm`-heavy runs do a full GC roughly
+//!   every 8 realms at quiescent job boundaries (such as `Realm::eval`), in
+//!   addition to explicit `Runtime::collect_garbage` and runtime drop.
+//! - When the last embedder handle drops (`live_services == 0`),
+//!   `RuntimeServices::drop` invokes `RuntimeGroup::teardown_when_orphaned`:
+//!   each realm's global environment is torn down (emptying the global object's
+//!   own properties while preserving its prototype chain, clearing global
+//!   declarative/lexical bindings and realm-owned runtime caches), queued
+//!   promise jobs and `kept_alive` are cleared, dead-domain IC/shape/template
+//!   caches are detached from bound `Bytecode`s, `ModuleGraph` cached
+//!   namespaces are demoted to weak handles (preserving namespace identity on
+//!   cross-runtime calls), and orphan cycle collection runs (`gc.rs`).
+//! - Host-held `Value`s outliving the `Runtime` remain memory-safe, keep their
+//!   own data and prototype chain, and may still be called: syntax and realm
+//!   intrinsics keep working, except that explicit global identifier references
+//!   throw `ReferenceError`, and `globalThis` as an identifier is gone, so
+//!   `typeof globalThis` is `"undefined"`. Dropping the final acyclic host-held
+//!   handle triggers a final orphan sweep from `*Data::drop` (zero overhead on
+//!   normal `Value::drop`), reclaiming the remaining subgraph, `RealmState`,
+//!   and `AtomDomain`. Cross-runtime references — including a foreign-domain
+//!   value mutated into a self-cycle inside another runtime — are swept in
+//!   either drop order when the referencing runtime collects or tears down.
+//! - **Known limits:**
+//!   - Directly host-held values that are self-cyclic without going through a
+//!     global (such as `class K { static s = K }` or
+//!     `var o = {}; o.self = o; o` retained past `Runtime::drop`) never reach
+//!     `*Data::drop` when their host handle drops (closing that would require
+//!     `Drop` on the `Rc` value wrappers, which costs the hot path); drop such
+//!     self-cyclic values before `Runtime` for deterministic reclamation.
+//!   - A `Realm::global_this()` handle held past `Runtime::drop` keeps its
+//!     domain alive through `global -> prototype chain -> intrinsics ->
+//!     RealmState -> global` (since `RealmState.global_this` is a plain
+//!     `Option<ObjectRef>` without `RefCell`); drop `Realm::global_this()`
+//!     before `Runtime`.
+//!   - A host callback capturing a `Realm` clone (such as an interrupt handler
+//!     or module resolver) keeps `live_services > 0` until cleared or dropped.
 
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
@@ -31,6 +79,9 @@ use crate::{
 pub struct Runtime {
     atoms: AtomDomain,
     stack_policy: Rc<StackPolicy>,
+    // Drop `services` before `main_realm` so `main_realm.realm` releases the
+    // final strong `RealmState` handle before `main_realm.services` drops the
+    // last `RuntimeServices` and triggers orphan teardown.
     services: Rc<RefCell<RuntimeServices>>,
     main_realm: Realm,
 }
@@ -59,8 +110,10 @@ impl Runtime {
         let atoms = AtomDomain::new();
         let stack_policy = Rc::new(StackPolicy::new(options));
         let _group = RuntimeGroup::with_stack_policy(&atoms, Rc::clone(&stack_policy));
-        let raw_realm = build_initialized_realm(&atoms);
-        let services = Rc::new(RefCell::new(RuntimeServices::for_realm(&raw_realm)));
+        let (raw_realm, global) = new_uninitialized_realm(&atoms);
+        let mut services = RuntimeServices::for_realm(&raw_realm);
+        initialize_realm_builtins(&raw_realm, &global, &mut services);
+        let services = Rc::new(RefCell::new(services));
         let main_realm = Realm {
             realm: raw_realm,
             services: Rc::clone(&services),
@@ -93,7 +146,11 @@ impl Runtime {
     /// runtime's atom domain so objects and functions can cross between realms.
     #[must_use]
     pub fn create_realm(&self) -> Realm {
-        let raw_realm = build_initialized_realm(&self.atoms);
+        let (raw_realm, global) = new_uninitialized_realm(&self.atoms);
+        {
+            let mut services = self.services.borrow_mut();
+            initialize_realm_builtins(&raw_realm, &global, &mut services);
+        }
         Realm {
             realm: raw_realm,
             services: Rc::clone(&self.services),
@@ -111,6 +168,8 @@ impl Runtime {
 /// and intrinsic prototypes).
 #[derive(Clone)]
 pub struct Realm {
+    // Drop `realm` before `services` so `RealmState` is unrooted before
+    // `RuntimeServices::drop` runs orphan teardown.
     realm: crate::function::Realm,
     services: Rc<RefCell<RuntimeServices>>,
 }
@@ -129,6 +188,11 @@ impl Realm {
     ) -> Result<Value, RuntimeError> {
         let mut services = self.services.borrow_mut();
         eval_bytecode_in_realm(bytecode, &self.realm, &mut services, None)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn raw_realm_for_test(&self) -> &crate::context::Realm {
+        &self.realm
     }
 
     /// Defines an ordinary writable, enumerable, configurable property on
@@ -288,22 +352,28 @@ impl Realm {
     }
 }
 
-fn build_initialized_realm(atoms: &AtomDomain) -> crate::function::Realm {
+fn new_uninitialized_realm(atoms: &AtomDomain) -> (crate::function::Realm, Value) {
     let global = Value::Object(ObjectRef::new(HashMap::new(), atoms));
     let mut values = HashMap::new();
     values.insert(GLOBAL_THIS_BINDING.into(), global.clone());
     values.insert("undefined".into(), Value::Undefined);
     let realm = new_realm_sharing_atoms(values, atoms.clone());
-    let mut services = RuntimeServices::for_realm(&realm);
+    (realm, global)
+}
+
+fn initialize_realm_builtins(
+    realm: &crate::function::Realm,
+    global: &Value,
+    services: &mut RuntimeServices,
+) {
     let mut activation =
         ActivationContext::new(CreationContext::root(realm.clone()), ExecutionMode::Script);
     initialize_builtins(
         &mut Context {
-            runtime: &mut services,
+            runtime: services,
             activation: (&mut activation).into(),
             native: None,
         },
-        &global,
+        global,
     );
-    realm
 }

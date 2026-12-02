@@ -1,12 +1,13 @@
-//! Array logical length and four integrity flags share one scalar word.
-//! Low integrity bits leave a shift-only length read; host overflow is rejected.
+//! Array logical length and five flags share one scalar word.
+//! Low flag bits leave a shift-only length read; host overflow is rejected.
 use std::cell::Cell;
-const LENGTH: u64 = (1 << 60) - 1;
-const FLAGS: u64 = 15;
+const LENGTH: u64 = (1 << 59) - 1;
+const FLAGS: u64 = 31;
 const WRITABLE: u64 = 1;
 const EXTENSIBLE: u64 = 2;
 const SEALED: u64 = 4;
 const FROZEN: u64 = 8;
+const ORPHAN_SWEEP: u64 = 16;
 pub(super) struct PackedState(Cell<u64>);
 impl PackedState {
     pub(super) fn new(length: usize) -> Self {
@@ -14,11 +15,11 @@ impl PackedState {
             (length as u64) <= LENGTH,
             "array host length exceeds representation"
         );
-        Self(Cell::new(((length as u64) << 4) | WRITABLE | EXTENSIBLE))
+        Self(Cell::new(((length as u64) << 5) | WRITABLE | EXTENSIBLE))
     }
     #[inline(always)]
     pub(super) fn length(&self) -> usize {
-        (self.0.get() >> 4) as usize
+        (self.0.get() >> 5) as usize
     }
     #[inline(always)]
     pub(super) fn set_length(&self, length: usize) {
@@ -26,7 +27,7 @@ impl PackedState {
             (length as u64) <= LENGTH,
             "array host length exceeds representation"
         );
-        self.0.set((self.0.get() & FLAGS) | ((length as u64) << 4));
+        self.0.set((self.0.get() & FLAGS) | ((length as u64) << 5));
     }
     fn set(&self, bit: u64, value: bool) {
         self.0.set(if value {
@@ -47,6 +48,9 @@ impl PackedState {
     pub(super) fn frozen(&self) -> bool {
         self.0.get() & FROZEN != 0
     }
+    pub(super) fn orphan_sweep(&self) -> bool {
+        self.0.get() & ORPHAN_SWEEP != 0
+    }
     pub(super) fn set_length_writable(&self, value: bool) {
         self.set(WRITABLE, value);
     }
@@ -58,6 +62,9 @@ impl PackedState {
     }
     pub(super) fn set_frozen(&self, value: bool) {
         self.set(FROZEN, value);
+    }
+    pub(super) fn set_orphan_sweep(&self, value: bool) {
+        self.set(ORPHAN_SWEEP, value);
     }
 }
 

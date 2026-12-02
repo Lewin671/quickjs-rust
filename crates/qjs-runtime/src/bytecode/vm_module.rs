@@ -36,29 +36,18 @@ pub(super) fn eval_prelude_script(bytecode: &Bytecode, realm: &Realm) -> Result<
     Ok(())
 }
 
-/// Builds a fresh realm for a module graph: built-ins, a graph-private
-/// `globalThis`. Module entry separately initializes its undefined receiver.
-pub(super) fn new_module_realm() -> Realm {
+/// Builds a fresh realm and owning [`crate::context::HostRoot`] for a
+/// standalone module graph without dropping `RuntimeServices` mid-setup.
+pub(super) fn new_module_host_root() -> crate::context::HostRoot {
     let mut globals = HashMap::new();
     let atoms = crate::property::atom::AtomDomain::new();
     let global_this = Value::Object(ObjectRef::new(HashMap::new(), &atoms));
     globals.insert(GLOBAL_THIS_BINDING.to_owned(), global_this.clone());
     globals.insert("undefined".to_owned(), Value::Undefined);
     let realm: Realm = crate::function::new_realm_sharing_atoms(globals, atoms);
-    let mut env = crate::context::ActivationContext::new(
-        crate::context::CreationContext::root(realm.clone()),
-        crate::context::ExecutionMode::Module,
-    );
-    let mut runtime = crate::context::RuntimeServices::for_realm(&realm);
-    initialize_builtins(
-        &mut crate::context::Context {
-            runtime: &mut runtime,
-            activation: (&mut env).into(),
-            native: None,
-        },
-        &global_this,
-    );
-    realm
+    let mut root = crate::context::HostRoot::new(realm);
+    initialize_builtins(&mut root.context(), &global_this);
+    root
 }
 
 /// Evaluates a module body against its canonical declaration and import cells.

@@ -606,10 +606,10 @@ pub(super) struct DirectLeafTemplate {
 /// from aliasing a later realm; `Bytecode::clear_all_domain_state` clears the
 /// cache on domain switch and `clone_with_fresh_domain_state` starts empty.
 #[derive(Clone, Debug)]
-pub(super) struct CachedTemplate {
+pub(crate) struct CachedTemplate {
     pub(super) site: usize,
-    pub(super) realm: std::rc::Weak<crate::context::RealmState>,
-    pub(super) value: Value,
+    pub(crate) realm: std::rc::Weak<crate::context::RealmState>,
+    pub(crate) value: Value,
 }
 
 #[derive(Clone, Debug)]

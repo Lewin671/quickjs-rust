@@ -45,7 +45,7 @@ pub(crate) use literal::ObjectLiteralShape;
 pub(crate) use ordered_data_builder::OrderedDataPropertyBuilder;
 
 type NamespaceBindingCell = DynamicBindings;
-type NamespaceAliasMap = HashMap<crate::JsString, (NamespaceBindingCell, String)>;
+pub(crate) type NamespaceAliasMap = HashMap<crate::JsString, (NamespaceBindingCell, String)>;
 
 /// Result of probing one ordinary object's string-keyed storage for the VM
 /// direct-get path. A data hit clones only its value; descriptors that need
@@ -387,6 +387,7 @@ mod flags {
     pub(super) const STRING_INDICES: u16 = 1 << 6;
     pub(super) const SYMBOL_MASK: u16 = 3 << 7;
     pub(super) const ERROR_DATA: u16 = 1 << 9;
+    pub(super) const ORPHAN_SWEEP: u16 = 1 << 15;
 }
 
 struct ObjectData {
@@ -993,6 +994,17 @@ impl ObjectRef {
 
 impl ObjectColdData {
     fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
+        if let Ok(ns) = self.module_namespace_bindings.try_borrow()
+            && let Some(ns) = ns.as_ref()
+        {
+            visitor.visit_dynamic_bindings(&ns.lexical);
+            visitor.visit_module_namespace_aliases(&ns.aliases);
+        }
+        if let Ok(gs) = self.generator_state.try_borrow()
+            && let Some(gs) = gs.as_ref()
+        {
+            gs.visit_gc_edges(visitor);
+        }
         if let Ok(ag) = self.async_generator_state.try_borrow()
             && let Some(ag) = ag.as_ref()
         {
@@ -1040,6 +1052,27 @@ impl ObjectRef {
         Rc::strong_count(&self.0)
     }
 
+    pub(crate) fn arm_orphan_sweep(&self) {
+        self.0.set_flag(flags::ORPHAN_SWEEP, true);
+    }
+
+    #[inline]
+    pub(crate) fn is_in_domain(&self, domain: &crate::property::atom::AtomDomain) -> bool {
+        self.0
+            .properties
+            .try_borrow()
+            .map_or(true, |properties| properties.domain().ptr_eq(domain))
+    }
+
+    #[cold]
+    pub(crate) fn atom_domain(&self) -> Option<crate::property::atom::AtomDomain> {
+        self.0
+            .properties
+            .try_borrow()
+            .ok()
+            .map(|properties| properties.domain().clone())
+    }
+
     pub(crate) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
         if let Ok(properties) = self.0.properties.try_borrow() {
             properties.visit_gc_edges(visitor);
@@ -1049,7 +1082,15 @@ impl ObjectRef {
         }
     }
 
+    pub(crate) fn clear_own_properties_preserving_prototype(&self, pending: &mut Vec<Value>) {
+        if let Ok(mut properties) = self.0.properties.try_borrow_mut() {
+            properties.clear_own_properties_preserving_prototype(pending);
+        }
+        self.0.index_property_count.set(0);
+    }
+
     pub(crate) fn clear_cycle_edges(&self, pending: &mut Vec<Value>) {
+        self.0.set_flag(flags::ORPHAN_SWEEP, false);
         if let Ok(mut properties) = self.0.properties.try_borrow_mut() {
             properties.clear_cycle_edges(pending);
         }

@@ -152,6 +152,28 @@ impl ActivationContext {
             strict: self.strict,
         }
     }
+
+    pub(crate) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
+        visitor.visit_creation_context(&self.creation);
+        match &self.call {
+            LexicalCallContext::None => {}
+            LexicalCallContext::Inline(owner) => owner.visit_gc_edges(visitor),
+            LexicalCallContext::Shared(owner) => visitor.visit_call_owner(owner),
+        }
+        if let Some(scopes) = &self.scopes {
+            if let Some(cursor) = &scopes.cursor {
+                cursor.visit_gc_edges(visitor);
+            }
+            if let Some(entry) = &scopes.entry {
+                visitor.visit_scope_lease(entry);
+            }
+            if let Some(saved) = &scopes.saved_references {
+                for (_, reference) in saved {
+                    reference.visit_gc_edges(visitor);
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]

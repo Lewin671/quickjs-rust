@@ -280,6 +280,7 @@ impl ReferencePlan {
                     BOUND | IMMUTABLE
                 }
                 ReferenceTarget::Name => global
+                    .as_ref()
                     .and_then(|global| global.own_property(&site.name))
                     .map_or(0, |property| {
                         if property.configurable {

@@ -32,6 +32,55 @@ pub(crate) enum PromiseJob {
     },
 }
 
+impl PromiseJob {
+    pub(crate) fn defer_children(&mut self, pending: &mut Vec<Value>) {
+        use crate::value::teardown::defer_if_last;
+        match self {
+            Self::Reaction { reaction, argument } => {
+                defer_if_last(&mut reaction.handler, pending);
+                match &mut reaction.target {
+                    PromiseReactionTarget::NativePromise(promise) => {
+                        let mut v = Value::Object(promise.clone());
+                        defer_if_last(&mut v, pending);
+                    }
+                    PromiseReactionTarget::Functions { resolve, reject } => {
+                        defer_if_last(resolve, pending);
+                        defer_if_last(reject, pending);
+                    }
+                }
+                defer_if_last(argument, pending);
+            }
+            Self::Thenable {
+                capability,
+                thenable,
+                then,
+            } => {
+                let mut v = Value::Object(capability.clone());
+                defer_if_last(&mut v, pending);
+                defer_if_last(thenable, pending);
+                defer_if_last(then, pending);
+            }
+            Self::DynamicImport {
+                resolve, reject, ..
+            } => {
+                defer_if_last(resolve, pending);
+                defer_if_last(reject, pending);
+            }
+            Self::AsyncDisposeSettle {
+                result_promise,
+                rejection,
+            } => {
+                let mut v = Value::Object(result_promise.clone());
+                defer_if_last(&mut v, pending);
+                if let Some(rejection) = rejection {
+                    defer_if_last(rejection, pending);
+                }
+            }
+            Self::FinalizationCleanup { .. } => {}
+        }
+    }
+}
+
 pub(super) fn enqueue_promise_reaction_job(
     env: &mut crate::context::Context<'_>,
     reaction: PromiseReaction,

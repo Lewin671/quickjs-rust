@@ -92,6 +92,9 @@ use qjs_parser::parse_script;
 use crate::{RuntimeError, Value};
 
 pub use ir::Bytecode;
+pub(crate) use ir::CachedTemplate;
+pub(crate) use ir_class::ClassDefinition;
+pub(crate) use linked_code::{BoundDomainCaches, IcDomainGuard};
 pub(crate) use vm_class::install_field_value;
 pub(crate) use vm_generator::{
     GeneratorOutcome, GeneratorState, Resume, SuspendedActivation, is_suspended_at_plain_yield,
@@ -381,7 +384,7 @@ pub fn eval_bytecode_keep_jobs(bytecode: &Bytecode) -> Result<EvalOutcome, Runti
     Ok(EvalOutcome { value, env })
 }
 
-/// A shared realm for a module graph (see [`vm_module::new_module_realm`]).
+/// A shared realm for a module graph (see [`vm_module::new_module_host_root`]).
 pub(crate) type ModuleRealm = crate::function::Realm;
 
 pub(crate) struct ModuleEvaluation {
@@ -399,10 +402,10 @@ pub(crate) struct ModuleLiveImport {
     pub(crate) binding_name: String,
 }
 
-/// Builds the shared realm for a module graph. See
-/// [`vm_module::new_module_realm`].
-pub(crate) fn new_module_realm() -> ModuleRealm {
-    vm_module::new_module_realm()
+/// Builds the shared realm and owning host root for a standalone module graph.
+/// See [`vm_module::new_module_host_root`].
+pub(crate) fn new_module_host_root() -> crate::context::HostRoot {
+    vm_module::new_module_host_root()
 }
 
 /// Compiles a module body to strict global-scope bytecode.

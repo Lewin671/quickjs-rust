@@ -114,10 +114,34 @@ Defined in `value/`, `gc.rs`, `weak_*.rs`, and `finalization_registry.rs`.
   `FinalizationRegistry`) live in typed Rust storage (`value/object/internal_slots.rs`),
   never in `NamedStore`; `'\0'` is an ordinary JS property character.
 - Acyclic values free immediately via `Rc` + iterative `value/teardown.rs`.
-  `gc.rs` runs safe Bacon-Rajan trial deletion + $O(V + E)$ `WeakMap` ephemeron
-  marking (`Runtime::collect_garbage`, `$262.gc`, and quiescent allocation-debt
-  checkpoints), reclaiming reference cycles and driving `WeakRef` `KeptAlive`
-  and `FinalizationRegistry` microtask cleanup jobs (`promise/jobs.rs`).
+  `gc.rs` runs strictly per-`AtomDomain` safe Bacon-Rajan trial deletion +
+  $O(V + E)$ `WeakMap` ephemeron marking (`Runtime::collect_garbage`, `$262.gc`,
+  and quiescent allocation-debt checkpoints; each non-first realm adds
+  `CHILD_REALM_DEBT` so `$262.createRealm`-heavy runs do a full GC roughly
+  every 8 realms at job boundaries), reclaiming reference cycles (including
+  unreachable child `RealmState`s) and driving `WeakRef` `KeptAlive` and
+  `FinalizationRegistry` microtask cleanup jobs (`promise/jobs.rs`).
+- Dropping the last embedder service handle (`Runtime`, `Realm`, `HostRoot`, or
+  `EvalOutcome`) drops `RuntimeGroup::live_services` to zero (note: any host
+  callback capturing a `Realm` clone keeps `live_services > 0`), clears queued
+  jobs and `kept_alive`, tears down each realm's global environment (emptying
+  global own properties while preserving prototype chains, global bindings, and
+  realm caches), detaches dead-domain IC/shape/template caches from bound
+  `Bytecode`s (bounded weak registration pruned at 4096), demotes `ModuleGraph`
+  cached namespaces to weak handles, and runs orphan cycle collection (`gc.rs`,
+  `host.rs`, `context/services.rs`). Host-held `Value`s outliving their
+  `Runtime` stay memory-safe with their own data and prototype chain: held
+  functions keep working (syntax and realm intrinsics stay intact), except that
+  global identifier references throw `ReferenceError`, and `globalThis` as an
+  identifier is gone, so `typeof globalThis` is `"undefined"`. Acyclic external
+  roots arm `orphan_sweep` on `*Data::drop` (zero hot-path `Value::drop`
+  overhead) and cross-runtime references sweep orphaned foreign domains on
+  collection/teardown. Known limits: directly host-held self-cycles not rooted
+  through a global (e.g. `class K { static s = K }`), a `Realm::global_this()`
+  handle held past `Runtime::drop` (retaining `global -> prototype ->
+  intrinsics -> RealmState -> global` because `RealmState.global_this` stays a
+  plain `Option<ObjectRef>` without `RefCell`), and host callbacks capturing a
+  `Realm` clone; drop those handles before `Runtime`.
 
 ## Errors and spans
 

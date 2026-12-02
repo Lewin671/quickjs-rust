@@ -1,4 +1,8 @@
-use std::{cell::RefCell, fmt, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    fmt,
+    rc::Rc,
+};
 
 use crate::{
     Function, NativeFunction, ObjectRef, Property, PropertyKey, RuntimeError, Value, call_function,
@@ -49,6 +53,7 @@ struct ProxyData {
     /// revocation (so `typeof` of a revoked function proxy stays `"function"`).
     callable: bool,
     constructor: bool,
+    orphan_sweep: Cell<bool>,
 }
 
 struct ProxyState {
@@ -56,8 +61,30 @@ struct ProxyState {
     handler: Value,
 }
 
+impl ProxyData {
+    #[cold]
+    #[inline(never)]
+    fn drop_orphaned(&mut self) {
+        let mut pending = Vec::new();
+        if let Some(mut state) = self.state.get_mut().take() {
+            crate::value::teardown::defer_if_last(&mut state.target, &mut pending);
+            crate::value::teardown::defer_if_last(&mut state.handler, &mut pending);
+        }
+        if !pending.is_empty() {
+            crate::value::teardown::release(pending);
+        }
+        if let Some(domain) = self.domain.take() {
+            crate::gc::sweep_orphaned_domain(&domain);
+        }
+    }
+}
+
 impl Drop for ProxyData {
     fn drop(&mut self) {
+        if self.orphan_sweep.get() {
+            self.drop_orphaned();
+            return;
+        }
         let mut pending = Vec::new();
         if let Some(mut state) = self.state.get_mut().take() {
             crate::value::teardown::defer_if_last(&mut state.target, &mut pending);
@@ -99,6 +126,7 @@ impl ProxyRef {
                 domain: domain.clone(),
                 callable,
                 constructor,
+                orphan_sweep: Cell::new(false),
             }),
         };
         if let Some(domain) = &domain {
@@ -161,6 +189,23 @@ impl ProxyRef {
         }
     }
 
+    pub(crate) fn arm_orphan_sweep(&self) {
+        self.inner.orphan_sweep.set(true);
+    }
+
+    #[inline]
+    pub(crate) fn is_in_domain(&self, domain: &crate::property::atom::AtomDomain) -> bool {
+        self.inner
+            .domain
+            .as_ref()
+            .is_none_or(|proxy_domain| proxy_domain.ptr_eq(domain))
+    }
+
+    #[cold]
+    pub(crate) fn atom_domain(&self) -> Option<crate::property::atom::AtomDomain> {
+        self.inner.domain.clone()
+    }
+
     pub(crate) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
         if let Ok(state) = self.inner.state.try_borrow()
             && let Some(state) = state.as_ref()
@@ -174,6 +219,7 @@ impl ProxyRef {
     }
 
     pub(crate) fn clear_cycle_edges(&self, pending: &mut Vec<Value>) {
+        self.inner.orphan_sweep.set(false);
         if let Ok(mut slot) = self.inner.state.try_borrow_mut()
             && let Some(mut state) = slot.take()
         {

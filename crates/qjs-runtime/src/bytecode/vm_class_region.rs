@@ -35,6 +35,25 @@ enum PendingStaticItem {
     Block(usize),
 }
 
+impl ClassKeyContinuation {
+    pub(super) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
+        visitor.visit_class_definition(&self.definition);
+        if let Some(cell) = &self.name_cell {
+            visitor.visit_binding_cell(cell);
+        }
+        if let Some(state) = &self.state {
+            visitor.visit_function(&state.constructor);
+            visitor.visit_object(&state.prototype);
+            visitor.visit_creation_context(&state.creation);
+        }
+        for item in &self.pending {
+            if let PendingStaticItem::Field(_, PropertyKey::Symbol(symbol)) = item {
+                visitor.visit_object(symbol);
+            }
+        }
+    }
+}
+
 impl Vm<'_, '_> {
     pub(super) fn execution_is_strict(&self) -> bool {
         self.owner_env_ref()

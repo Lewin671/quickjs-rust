@@ -39,10 +39,27 @@ pub(super) enum PendingAbrupt {
     Jump(usize),
 }
 
+impl PendingAbrupt {
+    pub(super) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
+        match self {
+            Self::Throw(value) | Self::Return(value) => visitor.visit_value(value),
+            Self::Jump(_) => {}
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct FinallyFrame {
     region: CodeRegion,
     pub(super) completion: Option<PendingAbrupt>,
+}
+
+impl FinallyFrame {
+    pub(super) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
+        if let Some(completion) = &self.completion {
+            completion.visit_gc_edges(visitor);
+        }
+    }
 }
 
 impl Vm<'_, '_> {

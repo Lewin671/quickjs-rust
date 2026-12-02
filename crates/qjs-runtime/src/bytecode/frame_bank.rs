@@ -215,6 +215,23 @@ impl FrameStorage {
         }
         frame
     }
+
+    pub(in crate::bytecode) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
+        for value in &self.registers {
+            visitor.visit_value(value);
+        }
+        for frame in &self.frames {
+            if let Some(program) = &frame.program {
+                visitor.visit_bytecode(program);
+            }
+            if let Some(owner) = frame.service.owner.get() {
+                owner.visit_gc_edges(visitor);
+            }
+            if let Some(cold) = &frame.cold {
+                cold.visit_gc_edges(visitor);
+            }
+        }
+    }
 }
 #[cold]
 fn stack_limit() -> RuntimeError {

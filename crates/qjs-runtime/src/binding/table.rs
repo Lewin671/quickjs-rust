@@ -46,6 +46,49 @@ impl DynamicBindings {
         Rc::ptr_eq(&self.0, &other.0)
     }
 
+    #[inline]
+    pub(crate) fn address(&self) -> usize {
+        Rc::as_ptr(&self.0) as usize
+    }
+
+    #[inline]
+    pub(crate) fn strong_count(&self) -> usize {
+        Rc::strong_count(&self.0)
+    }
+
+    pub(crate) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
+        if let Ok(map) = self.0.map.try_borrow() {
+            for cell in map.values() {
+                visitor.visit_binding_cell(cell);
+            }
+        }
+    }
+
+    pub(crate) fn clear_cycle_edges(&self) {
+        if let Ok(mut map) = self.0.map.try_borrow_mut() {
+            map.clear();
+        }
+    }
+
+    pub(crate) fn clear_and_invalidate(&self, pending: &mut Vec<Value>) {
+        if let Ok(mut map) = self.0.map.try_borrow_mut() {
+            if map.is_empty() {
+                return;
+            }
+            self.0.generation.set(
+                self.0
+                    .generation
+                    .get()
+                    .checked_add(1)
+                    .unwrap_or_else(|| std::process::abort()),
+            );
+            for (_, cell) in map.drain() {
+                cell.invalidate_object_route();
+                cell.clear_cycle_edges(pending);
+            }
+        }
+    }
+
     pub(crate) fn from_values(values: HashMap<String, Value>) -> Self {
         Self(Rc::new(DynamicBindingsInner {
             map: RefCell::new(

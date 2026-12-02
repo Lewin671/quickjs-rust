@@ -374,7 +374,7 @@ mod tests {
 
         let (mut vm_services, vm_activation) = crate::context::HostRoot::script().into_parts();
         let mut vm = Vm::new(&outer, &mut vm_services, vm_activation).expect("root frame");
-        let (_, inner_activation) = crate::context::HostRoot::script().into_parts();
+        let (_inner_services, inner_activation) = crate::context::HostRoot::script().into_parts();
         vm.push_prepared_frame(
             inner,
             Value::Undefined,
@@ -418,7 +418,7 @@ mod tests {
             None,
             Vec::new(),
         );
-        let (_, inner_activation) = crate::context::HostRoot::script().into_parts();
+        let (_inner_services, inner_activation) = crate::context::HostRoot::script().into_parts();
         vm.push_prepared_frame(
             inner,
             Value::Undefined,

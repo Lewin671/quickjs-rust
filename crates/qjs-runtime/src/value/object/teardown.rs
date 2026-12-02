@@ -23,8 +23,29 @@ impl ObjectRef {
     }
 }
 
+impl ObjectData {
+    #[cold]
+    #[inline(never)]
+    fn drop_orphaned(&mut self) {
+        let mut pending = Vec::new();
+        let domain = self.properties.get_mut().domain().clone();
+        self.properties.get_mut().clear_cycle_edges(&mut pending);
+        if let Some(cold) = self.cold.get_mut() {
+            cold.clear_cycle_edges(&mut pending);
+        }
+        if !pending.is_empty() {
+            teardown::release(pending);
+        }
+        crate::gc::sweep_orphaned_domain(&domain);
+    }
+}
+
 impl Drop for ObjectData {
     fn drop(&mut self) {
+        if self.flag(super::flags::ORPHAN_SWEEP) {
+            self.drop_orphaned();
+            return;
+        }
         let mut pending = Vec::new();
         self.properties.get_mut().defer_children(&mut pending);
         if let Some(cold) = self.cold.get_mut() {

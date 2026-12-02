@@ -18,6 +18,17 @@ pub(super) struct ScopeInstances {
     with_base: usize,
 }
 
+impl ScopeInstances {
+    pub(super) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
+        for lease in self.leases.iter().flatten() {
+            visitor.visit_scope_lease(lease);
+        }
+        for holder in self.holders.iter().flatten() {
+            visitor.visit_var_holder(holder);
+        }
+    }
+}
+
 impl Vm<'_, '_> {
     /// Re-entry creates new private lexical locations even when the previous
     /// instance escaped while still in TDZ. Declaration Init does not replace

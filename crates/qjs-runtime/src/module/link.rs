@@ -66,6 +66,22 @@ enum Status {
     Evaluated,
 }
 
+/// Cached module namespace object handle.
+/// Cached module namespace handle on a [`Module`].
+///
+/// Chooses `Strong` or `Weak` once, at creation, from
+/// `RuntimeGroup::live_services()`: strong while the owning `RuntimeGroup` has
+/// live embedder handles so `module.[[Namespace]]` obeys ECMA-262 retention
+/// semantics, and demoted to `Weak` on orphan teardown (`live_services == 0`)
+/// so a host-held namespace returned from `eval_module` is not pinned in a
+/// `namespace -> ModuleGraph -> namespace` cycle while still preserving exact
+/// namespace identity if a cross-runtime module call resolves the same key
+/// while that namespace remains alive.
+enum CachedNamespace {
+    Strong(crate::ObjectRef),
+    Weak(crate::value::ObjectWeakRef),
+}
+
 /// A loaded module: its static record, the canonical keys its requested
 /// specifiers resolve to, its status, and (once evaluated) its bindings.
 struct Module {
@@ -80,10 +96,10 @@ struct Module {
     /// module body. All exports and namespace aliases read these cells.
     live_lexical: DynamicBindings,
     /// Cached namespace object, built lazily.
-    namespace: Option<Value>,
-    /// Shared by declaration instantiation and body evaluation so this
-    /// module's dynamic-import referrer and `import.meta` identity are stable.
-    module_host: Option<super::host::ModuleHostRef>,
+    namespace: Option<CachedNamespace>,
+    /// Shared `import.meta` slot for this module so identity is stable across
+    /// calls without retaining a strong `ModuleHost -> ModuleGraph` cycle.
+    import_meta: super::host::ImportMetaSlot,
     /// Result promise for a top-level-await body whose dynamic import jobs may
     /// settle after static graph evaluation releases its borrow.
     async_result_promise: Option<crate::ObjectRef>,
@@ -95,15 +111,15 @@ struct Module {
 
 /// The module graph: a registry of modules keyed by canonical key, plus the
 /// single realm shared by every module in the graph.
-pub(super) struct ModuleGraph {
+pub(crate) struct ModuleGraph {
     modules: HashMap<String, Module>,
     realm: bytecode::ModuleRealm,
-    /// The realm's dynamic-import host, set once the graph is wrapped in a host
-    /// so module bodies can reach it for nested `import()`. `None` until then.
-    host: Option<super::host::ModuleHostRef>,
-    /// Shared handle to this graph, copied from the installed host so module
-    /// evaluation can create per-module hosts without borrowing the root host.
-    host_graph: Option<std::rc::Rc<std::cell::RefCell<ModuleGraph>>>,
+    /// Root referrer key used to synthesize a dynamic-import host during
+    /// top-level-await draining without storing a strong `ModuleHost` cycle.
+    root_referrer: Option<String>,
+    /// Weak self-handle to this graph so per-module hosts can be built on
+    /// demand without creating a `ModuleGraph -> ModuleGraph` strong cycle.
+    host_graph: Option<std::rc::Weak<std::cell::RefCell<ModuleGraph>>>,
     /// The owned host resolver, retained for the realm's lifetime so a dynamic
     /// `import()` can resolve specifiers long after the initial load.
     resolver: Option<Box<dyn ModuleResolver>>,
@@ -114,16 +130,66 @@ impl ModuleGraph {
         Self {
             modules: HashMap::new(),
             realm,
-            host: None,
+            root_referrer: None,
             host_graph: None,
             resolver: None,
         }
     }
 
-    /// Records the dynamic-import host so evaluated module bodies carry it.
-    pub(super) fn set_host(&mut self, host: super::host::ModuleHostRef) {
-        self.host_graph = Some(host.borrow().graph_ref());
-        self.host = Some(host);
+    /// Records the dynamic-import host's graph handle and root referrer without
+    /// introducing strong self-cycles.
+    pub(super) fn set_host(&mut self, host: &super::host::ModuleHostRef) {
+        let host = host.borrow();
+        self.host_graph = Some(std::rc::Rc::downgrade(&host.graph_ref()));
+        self.root_referrer = Some(host.referrer().to_owned());
+    }
+
+    pub(crate) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
+        visitor.visit_realm(&self.realm);
+        for module in self.modules.values() {
+            if let Some(compiled) = &module.compiled {
+                visitor.visit_bytecode(compiled);
+            }
+            visitor.visit_dynamic_bindings(&module.live_lexical);
+            if let Some(CachedNamespace::Strong(ns)) = &module.namespace {
+                visitor.visit_object(ns);
+            }
+            visitor.visit_import_meta_slot(&module.import_meta);
+            if let Some(promise) = &module.async_result_promise {
+                visitor.visit_object(promise);
+            }
+        }
+    }
+
+    /// Demotes cached namespace handles to `Weak` during orphan teardown so a
+    /// host-held namespace returned from `eval_module` is not pinned in a
+    /// `namespace -> ModuleGraph -> namespace` cycle, while preserving exact
+    /// namespace identity if a cross-runtime call resolves the same module
+    /// while that namespace is still alive.
+    pub(crate) fn demote_cached_namespaces(&mut self, pending: &mut Vec<Value>) {
+        for module in self.modules.values_mut() {
+            if let Some(CachedNamespace::Strong(ns)) = module.namespace.take() {
+                let weak = ns.downgrade();
+                let mut value = Value::Object(ns);
+                crate::value::teardown::defer_if_last(&mut value, pending);
+                module.namespace = Some(CachedNamespace::Weak(weak));
+            }
+        }
+    }
+
+    pub(crate) fn clear_cycle_edges(&mut self, pending: &mut Vec<Value>) {
+        for (_, mut module) in self.modules.drain() {
+            module.live_lexical.clear_cycle_edges();
+            if let Some(CachedNamespace::Strong(ns)) = module.namespace.take() {
+                let mut value = Value::Object(ns);
+                crate::value::teardown::defer_if_last(&mut value, pending);
+            }
+            if let Ok(mut meta) = module.import_meta.try_borrow_mut() {
+                *meta = None;
+            }
+        }
+        self.resolver = None;
+        self.host_graph = None;
     }
 
     /// Installs the owned host resolver.
@@ -151,12 +217,6 @@ impl ModuleGraph {
         let result = self.import_dynamic(specifier, module_type, referrer, resolver.as_mut());
         self.resolver = Some(resolver);
         result
-    }
-
-    /// The shared graph realm (`Rc::clone`), used to wire the dynamic-import
-    /// host into a module's evaluation environment.
-    pub(super) fn realm(&self) -> bytecode::ModuleRealm {
-        self.realm.clone()
     }
 
     /// Loads, links, and evaluates the module reached by resolving `specifier`
@@ -274,7 +334,7 @@ impl ModuleGraph {
                 compiled: Some(compiled),
                 live_lexical,
                 namespace: None,
-                module_host: None,
+                import_meta: super::host::ImportMetaSlot::default(),
                 async_result_promise: None,
                 static_evaluation: false,
             },
@@ -380,7 +440,7 @@ impl ModuleGraph {
                 compiled: None,
                 live_lexical: DynamicBindings::from_values(live),
                 namespace: None,
-                module_host: None,
+                import_meta: super::host::ImportMetaSlot::default(),
                 async_result_promise: None,
                 static_evaluation: false,
             },
@@ -610,17 +670,14 @@ impl ModuleGraph {
         Ok(())
     }
 
-    fn module_host(&mut self, key: &str) -> Option<super::host::ModuleHostRef> {
-        if let Some(host) = self.modules[key].module_host.clone() {
-            return Some(host);
-        }
-        let graph = self.host_graph.clone()?;
-        let host = super::host::ModuleHost::new(graph, key.to_owned()).into_ref();
-        self.modules
-            .get_mut(key)
-            .expect("module exists")
-            .module_host = Some(host.clone());
-        Some(host)
+    fn module_host(&self, key: &str) -> Option<super::host::ModuleHostRef> {
+        let graph = self.host_graph.as_ref()?.upgrade()?;
+        let import_meta = self
+            .modules
+            .get(key)
+            .map(|module| std::rc::Rc::clone(&module.import_meta))
+            .unwrap_or_default();
+        Some(super::host::ModuleHost::new(graph, key.to_owned(), import_meta).into_ref())
     }
 
     pub(super) fn async_module_rejection_error_top(&self) -> Option<RuntimeError> {
@@ -644,8 +701,10 @@ impl ModuleGraph {
     fn settle_started_async_dependencies(&self, include_dynamic: bool) -> Result<(), RuntimeError> {
         let mut root = crate::context::HostRoot::new(self.realm.clone());
         let mut drain_env = root.context();
-        if let Some(host) = &self.host {
-            drain_env.set_module_host(host.clone());
+        if let Some(referrer) = &self.root_referrer
+            && let Some(host) = self.module_host(referrer)
+        {
+            drain_env.set_module_host(host);
         }
         crate::promise::drain_promise_jobs_until_dynamic_import(&mut drain_env)?;
         if let Some(error) = self.async_module_rejection_error(include_dynamic) {
@@ -742,14 +801,28 @@ impl ModuleGraph {
     /// resolved export names.
     #[allow(clippy::mutable_key_type)]
     pub(super) fn namespace(&mut self, key: &str) -> Value {
-        if let Some(namespace) = &self.modules[key].namespace {
-            return namespace.clone();
+        if let Some(cached) = &self.modules[key].namespace {
+            match cached {
+                CachedNamespace::Strong(ns) => return Value::Object(ns.clone()),
+                CachedNamespace::Weak(weak) => {
+                    if let Some(ns) = weak.upgrade() {
+                        return Value::Object(ns);
+                    }
+                }
+            }
         }
         let live_bindings =
             ModuleNamespaceBindings::new(self.modules[key].live_lexical.clone(), HashMap::new());
         let namespace = empty_namespace(live_bindings, self.realm.atoms());
-        self.modules.get_mut(key).expect("module exists").namespace =
-            Some(Value::Object(namespace.clone()));
+        // CachedNamespace chooses Strong or Weak once, at creation, from
+        // `live_services()` (strong while embedder handles exist; weak if
+        // created after orphan teardown so it cannot form a new graph cycle).
+        let cached = if self.realm.group().live_services() == 0 {
+            CachedNamespace::Weak(namespace.downgrade())
+        } else {
+            CachedNamespace::Strong(namespace.clone())
+        };
+        self.modules.get_mut(key).expect("module exists").namespace = Some(cached);
 
         let names = self.export_names(key, &mut Vec::new());
         let mut bindings = Vec::new();
