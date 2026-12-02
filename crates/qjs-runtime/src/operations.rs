@@ -366,9 +366,49 @@ pub(crate) fn eval_binary_without_env(left: &Value, op: BinaryOp, right: &Value)
         BinaryOp::StrictEq => return Some(Value::Boolean(strict_eq(left, right))),
         BinaryOp::StrictNe => return Some(Value::Boolean(!strict_eq(left, right))),
         BinaryOp::Eq | BinaryOp::Ne => match (left, right) {
+            (Value::Number(left), Value::Number(right)) => left == right,
             (Value::String(left), Value::String(right)) => left == right,
             (Value::Boolean(left), Value::Boolean(right)) => left == right,
+            (Value::BigInt(left), Value::BigInt(right)) => left == right,
+            // Symbols are represented as `Value::Object` internally, and
+            // `symbol == Object(symbol)` must invoke `ToPrimitive` via `abstract_eq`.
+            (Value::Object(l), Value::Object(r))
+                if symbol::is_symbol_primitive(l) == symbol::is_symbol_primitive(r) =>
+            {
+                strict_eq(left, right)
+            }
+            (Value::Array(_), Value::Array(_))
+            | (Value::Function(_), Value::Function(_))
+            | (Value::Map(_), Value::Map(_))
+            | (Value::Set(_), Value::Set(_))
+            | (Value::Proxy(_), Value::Proxy(_)) => strict_eq(left, right),
             (Value::Null | Value::Undefined, Value::Null | Value::Undefined) => true,
+            // Exclude `Value::Function` so Annex B `IsHTMLDDA` (`== null`/`undefined`)
+            // always routes through `abstract_eq`.
+            (
+                Value::Null | Value::Undefined,
+                Value::Number(_)
+                | Value::Boolean(_)
+                | Value::String(_)
+                | Value::BigInt(_)
+                | Value::Object(_)
+                | Value::Array(_)
+                | Value::Map(_)
+                | Value::Set(_)
+                | Value::Proxy(_),
+            )
+            | (
+                Value::Number(_)
+                | Value::Boolean(_)
+                | Value::String(_)
+                | Value::BigInt(_)
+                | Value::Object(_)
+                | Value::Array(_)
+                | Value::Map(_)
+                | Value::Set(_)
+                | Value::Proxy(_),
+                Value::Null | Value::Undefined,
+            ) => false,
             _ => return None,
         },
         _ => return None,
@@ -724,4 +764,134 @@ fn eval_in(
     }
     let key = to_property_key_value(left, env)?;
     has_property_key(right, env, &key).map(Value::Boolean)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::JsString;
+
+    #[test]
+    fn eval_binary_without_env_matches_strict_and_loose_equality_invariants() {
+        let obj_a = crate::eval("({})").expect("obj a");
+        let obj_b = crate::eval("({})").expect("obj b");
+        let sym_a = crate::eval("Symbol('a')").expect("sym a");
+        let sym_b = crate::eval("Symbol('b')").expect("sym b");
+        let func = crate::eval("(function () {})").expect("fn");
+        let html_dda = crate::eval_test262("__quickjsRustIsHTMLDDA").expect("html dda");
+
+        // Strict equality: NaN, +0/-0, BigInt, strings, objects, cross-type.
+        assert_eq!(
+            eval_binary_without_env(
+                &Value::Number(f64::NAN),
+                BinaryOp::StrictEq,
+                &Value::Number(f64::NAN)
+            ),
+            Some(Value::Boolean(false))
+        );
+        assert_eq!(
+            eval_binary_without_env(
+                &Value::Number(f64::NAN),
+                BinaryOp::StrictNe,
+                &Value::Number(f64::NAN)
+            ),
+            Some(Value::Boolean(true))
+        );
+        assert_eq!(
+            eval_binary_without_env(
+                &Value::Number(0.0),
+                BinaryOp::StrictEq,
+                &Value::Number(-0.0)
+            ),
+            Some(Value::Boolean(true))
+        );
+        assert_eq!(
+            eval_binary_without_env(
+                &Value::bigint(BigInt::from(42)),
+                BinaryOp::StrictEq,
+                &Value::bigint(BigInt::from(42))
+            ),
+            Some(Value::Boolean(true))
+        );
+        assert_eq!(
+            eval_binary_without_env(
+                &Value::bigint(BigInt::from(42)),
+                BinaryOp::StrictEq,
+                &Value::Number(42.0)
+            ),
+            Some(Value::Boolean(false))
+        );
+        assert_eq!(
+            eval_binary_without_env(
+                &Value::String(JsString::from("abc")),
+                BinaryOp::StrictEq,
+                &Value::String(JsString::from("abc"))
+            ),
+            Some(Value::Boolean(true))
+        );
+        assert_eq!(
+            eval_binary_without_env(
+                &Value::String(JsString::from("abc")),
+                BinaryOp::StrictEq,
+                &Value::String(JsString::from("abd"))
+            ),
+            Some(Value::Boolean(false))
+        );
+
+        // Loose equality vs null/undefined: non-Function returns false/true,
+        // Function (including IsHTMLDDA) returns None so abstract_eq runs.
+        assert_eq!(
+            eval_binary_without_env(&Value::Null, BinaryOp::Eq, &Value::Undefined),
+            Some(Value::Boolean(true))
+        );
+        assert_eq!(
+            eval_binary_without_env(&obj_a, BinaryOp::Eq, &Value::Null),
+            Some(Value::Boolean(false))
+        );
+        assert_eq!(
+            eval_binary_without_env(&Value::Undefined, BinaryOp::Ne, &obj_a),
+            Some(Value::Boolean(true))
+        );
+        assert_eq!(
+            eval_binary_without_env(&sym_a, BinaryOp::Eq, &Value::Null),
+            Some(Value::Boolean(false))
+        );
+        assert_eq!(
+            eval_binary_without_env(&func, BinaryOp::Eq, &Value::Null),
+            None
+        );
+        assert_eq!(
+            eval_binary_without_env(&Value::Undefined, BinaryOp::Ne, &func),
+            None
+        );
+        assert_eq!(
+            eval_binary_without_env(&html_dda, BinaryOp::Eq, &Value::Null),
+            None
+        );
+        assert_eq!(
+            eval_binary_without_env(&Value::Null, BinaryOp::Eq, &html_dda),
+            None
+        );
+
+        // Same-family object and symbol equality vs mixed symbol/object fallback.
+        assert_eq!(
+            eval_binary_without_env(&obj_a, BinaryOp::Eq, &obj_a),
+            Some(Value::Boolean(true))
+        );
+        assert_eq!(
+            eval_binary_without_env(&obj_a, BinaryOp::Eq, &obj_b),
+            Some(Value::Boolean(false))
+        );
+        assert_eq!(
+            eval_binary_without_env(&sym_a, BinaryOp::Eq, &sym_a),
+            Some(Value::Boolean(true))
+        );
+        assert_eq!(
+            eval_binary_without_env(&sym_a, BinaryOp::Eq, &sym_b),
+            Some(Value::Boolean(false))
+        );
+        // Symbol vs non-symbol Object must fall back so `sym == Object(sym)` invokes ToPrimitive.
+        assert_eq!(eval_binary_without_env(&sym_a, BinaryOp::Eq, &obj_a), None);
+        assert_eq!(eval_binary_without_env(&obj_a, BinaryOp::Ne, &sym_a), None);
+    }
 }

@@ -361,6 +361,7 @@ impl GlobalBindingCache {
                 active.local_init_mask &= !bit;
                 active.recompute_fast_local_masks(
                     bytecode.mutable_mask(),
+                    bytecode.locals.len(),
                     (header.flags & DIRECT_EVAL_WITH_STACK) != 0,
                 );
             }

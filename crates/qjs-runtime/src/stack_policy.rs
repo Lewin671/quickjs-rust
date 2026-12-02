@@ -16,7 +16,13 @@ use crate::{
 pub(crate) const STACK_OVERFLOW_MESSAGE: &str = "Maximum call stack size exceeded";
 pub(crate) const INTERRUPTED_ERROR_MESSAGE: &str = "InternalError: interrupted";
 
-/// Execution stack, call-frame, and emergency headroom budgets for a [` crate::Runtime`].
+/// Execution stack, call-frame, and emergency headroom budgets for a [`crate::Runtime`].
+///
+/// Host interrupt handlers installed via [`crate::Runtime::set_interrupt_handler`]
+/// are polled on every VM loop backedge (at most one loop iteration — bounded by
+/// the static straight-line instruction count of the enclosing loop body) and on
+/// every JavaScript or native call entry. When no interrupt handler is installed,
+/// loop backedges perform a single byte check against the idle state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RuntimeOptions {
     /// Maximum native stack bytes consumed from outermost host entry during
@@ -62,6 +68,9 @@ pub(crate) fn current_stack_addr() -> usize {
 
 type InterruptCallback = Box<dyn FnMut() -> bool>;
 
+const INTERRUPT_ARMED: u8 = 1 << 0;
+const INTERRUPT_TRIGGERED: u8 = 1 << 1;
+
 pub(crate) struct StackPolicy {
     anchor: Cell<usize>,
     native_stack_bytes: usize,
@@ -69,8 +78,11 @@ pub(crate) struct StackPolicy {
     in_emergency: Cell<bool>,
     js_frames: Cell<usize>,
     max_js_frames: usize,
-    has_interrupt: Cell<bool>,
-    interrupted: Cell<bool>,
+    /// Bit 0 (`INTERRUPT_ARMED`): host interrupt handler is installed.
+    /// Bit 1 (`INTERRUPT_TRIGGERED`): interrupt latched for current host entry.
+    /// Zero means idle (no handler and not interrupted), allowing a single-byte
+    /// fast check on VM loop backedges.
+    interrupt_state: Cell<u8>,
     interrupt_handler: RefCell<Option<InterruptCallback>>,
 }
 
@@ -90,8 +102,7 @@ impl StackPolicy {
             in_emergency: Cell::new(false),
             js_frames: Cell::new(0),
             max_js_frames: options.max_js_frames,
-            has_interrupt: Cell::new(false),
-            interrupted: Cell::new(false),
+            interrupt_state: Cell::new(0),
             interrupt_handler: RefCell::new(None),
         }
     }
@@ -99,20 +110,27 @@ impl StackPolicy {
     pub(crate) fn set_interrupt_handler(&self, handler: Option<InterruptCallback>) {
         let active = handler.is_some();
         *self.interrupt_handler.borrow_mut() = handler;
-        self.has_interrupt.set(active);
-        if !active {
-            self.interrupted.set(false);
+        if active {
+            self.interrupt_state
+                .set(self.interrupt_state.get() | INTERRUPT_ARMED);
+        } else {
+            self.interrupt_state.set(0);
         }
     }
 
     #[inline(always)]
+    pub(crate) fn interrupt_state_cell(&self) -> &Cell<u8> {
+        &self.interrupt_state
+    }
+
+    #[inline(always)]
     pub(crate) fn is_interrupted(&self) -> bool {
-        self.interrupted.get()
+        (self.interrupt_state.get() & INTERRUPT_TRIGGERED) != 0
     }
 
     #[inline(always)]
     pub(crate) fn poll_interrupt(&self) -> Result<(), RuntimeError> {
-        if !self.has_interrupt.get() && !self.interrupted.get() {
+        if self.interrupt_state.get() == 0 {
             return Ok(());
         }
         self.poll_interrupt_slow()
@@ -120,8 +138,8 @@ impl StackPolicy {
 
     #[cold]
     #[inline(never)]
-    fn poll_interrupt_slow(&self) -> Result<(), RuntimeError> {
-        if self.interrupted.get() {
+    pub(crate) fn poll_interrupt_slow(&self) -> Result<(), RuntimeError> {
+        if (self.interrupt_state.get() & INTERRUPT_TRIGGERED) != 0 {
             return Err(RuntimeError::interrupted());
         }
         let triggered = match self.interrupt_handler.try_borrow_mut() {
@@ -129,7 +147,8 @@ impl StackPolicy {
             Err(_) => false,
         };
         if triggered {
-            self.interrupted.set(true);
+            self.interrupt_state
+                .set(self.interrupt_state.get() | INTERRUPT_TRIGGERED);
             return Err(RuntimeError::interrupted());
         }
         Ok(())
@@ -143,7 +162,8 @@ impl StackPolicy {
             return HostEntryGuard { policy: None };
         }
         self.anchor.set(current_stack_addr());
-        self.interrupted.set(false);
+        self.interrupt_state
+            .set(self.interrupt_state.get() & !INTERRUPT_TRIGGERED);
         self.in_emergency.set(false);
         HostEntryGuard { policy: Some(self) }
     }
@@ -276,7 +296,9 @@ impl Drop for HostEntryGuard<'_> {
     fn drop(&mut self) {
         if let Some(policy) = self.policy {
             policy.anchor.set(0);
-            policy.interrupted.set(false);
+            policy
+                .interrupt_state
+                .set(policy.interrupt_state.get() & !INTERRUPT_TRIGGERED);
             policy.in_emergency.set(false);
         }
     }
@@ -604,6 +626,65 @@ mod tests {
         assert_eq!(
             realm.eval("globalThis.ranFinally === undefined && 40 + 2 === 42"),
             Ok(Value::Boolean(true))
+        );
+    }
+
+    #[test]
+    fn host_interrupt_fires_within_bounded_iterations_in_tight_loop_and_deep_recursion() {
+        let runtime = Runtime::new();
+        let realm = runtime.main_realm();
+
+        // Tight counted loop: hook fires on the 5th backedge (zero multi-iteration deferral).
+        let polls = Rc::new(Cell::new(0usize));
+        let polls_in_hook = Rc::clone(&polls);
+        runtime.set_interrupt_handler(Some(Box::new(move || {
+            let next = polls_in_hook.get() + 1;
+            polls_in_hook.set(next);
+            next >= 5
+        })));
+        let err = realm
+            .eval_classified(
+                "globalThis.iters = 0; for (let i = 0; i < 1e9; i++) { globalThis.iters = i + 1; }",
+            )
+            .expect_err("tight loop must interrupt");
+        assert_eq!(err.message, "InternalError: interrupted");
+        assert_eq!(polls.get(), 5);
+        runtime.set_interrupt_handler(None);
+        assert_eq!(
+            realm.eval("globalThis.iters <= 6"),
+            Ok(Value::Boolean(true))
+        );
+
+        // Deep JS recursion: hook fires on call entry well before max_js_frames.
+        polls.set(0);
+        let polls_in_rec = Rc::clone(&polls);
+        runtime.set_interrupt_handler(Some(Box::new(move || {
+            let next = polls_in_rec.get() + 1;
+            polls_in_rec.set(next);
+            next >= 10
+        })));
+        let err = realm
+            .eval_classified("globalThis.depth = 0; function f(n) { globalThis.depth = n; return f(n + 1); } f(0);")
+            .expect_err("deep recursion must interrupt");
+        assert_eq!(err.message, "InternalError: interrupted");
+        assert_eq!(polls.get(), 10);
+
+        // Handler remains armed across host entries once the latched trigger clears.
+        polls.set(0);
+        let err = realm
+            .eval_classified("let x = 1; do { x++; } while (x > 0);")
+            .expect_err("handler must stay armed for subsequent evals");
+        assert_eq!(err.message, "InternalError: interrupted");
+        assert_eq!(polls.get(), 10);
+
+        runtime.set_interrupt_handler(None);
+        assert_eq!(
+            realm.eval("globalThis.depth <= 10"),
+            Ok(Value::Boolean(true))
+        );
+        assert_eq!(
+            realm.eval("let s = 0; for (let i = 0; i < 100; i++) s += i; s"),
+            Ok(Value::Number(4950.0))
         );
     }
 }

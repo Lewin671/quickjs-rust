@@ -73,9 +73,12 @@ impl Runtime {
         })
     }
 
-    /// Installs or clears the host interrupt callback polled at VM loop backedges
-    /// and function call entries. Returning `true` aborts active execution with
-    /// an uncatchable `InternalError: interrupted`.
+    /// Installs or clears the host interrupt callback polled on every VM loop
+    /// backedge (at most one loop iteration — bounded by the static straight-line
+    /// instruction count of the enclosing loop body) and on every JavaScript or
+    /// native function call entry. When no handler is installed, loop backedges
+    /// perform a single byte test against the idle state. Returning `true`
+    /// aborts active execution with an uncatchable `InternalError: interrupted`.
     pub fn set_interrupt_handler(&self, handler: Option<Box<dyn FnMut() -> bool>>) {
         self.stack_policy.set_interrupt_handler(handler);
     }

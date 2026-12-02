@@ -29,7 +29,9 @@ mod weak_target;
 
 pub use access::ValueKind;
 pub use array::ArrayRef;
-pub(crate) use array::{ArrayWeakRef, MAX_DENSE_STORAGE_LENGTH, array_index_property_key};
+pub(crate) use array::{
+    ArrayWeakRef, DenseIndexRead, MAX_DENSE_STORAGE_LENGTH, array_index_property_key,
+};
 pub(crate) use collection_key::CollectionKey;
 pub use js_string::{JsString, StringUnits};
 pub(crate) use js_string::{JsStringBuilder, WeakJsString};

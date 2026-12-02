@@ -23,6 +23,13 @@ use super::{ObjectRef, Property, Prototype, Value};
 pub(crate) const MAX_DENSE_STORAGE_LENGTH: usize = 1_000_000;
 const MAX_ARRAY_INDEX: usize = u32::MAX as usize - 1;
 
+/// Result of [`ArrayRef::direct_dense_index_fast`], kept split between `f64`
+/// and generic `Value` so numeric array reads avoid 15-byte overlapping stores.
+pub(crate) enum DenseIndexRead {
+    Number(f64),
+    Other(Value),
+}
+
 /// Array storage reference.
 #[derive(Clone)]
 pub struct ArrayRef(Rc<ArrayData>);
@@ -696,6 +703,29 @@ impl ArrayRef {
         })
     }
 
+    /// Thin inline fast path for dense arrays with no cold metadata (no holes
+    /// and no materialized own named properties). Returns `None` for sparse,
+    /// holey, out-of-bounds, or named-property arrays so the caller falls back
+    /// to the full lookup path. Splits `Number` from other `Value`s so numeric
+    /// array reads store via aligned `movsd` without 15-byte enum copies.
+    #[cfg_attr(debug_assertions, inline(never))]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(crate) fn direct_dense_index_fast(&self, index: usize) -> Option<DenseIndexRead> {
+        if self.0.cold.get().is_none()
+            && index < self.0.state.length()
+            && let Ok(elements) = self.0.elements.try_borrow()
+            && let Some(value) = elements.get(index)
+        {
+            return Some(match value {
+                Value::Number(number) => DenseIndexRead::Number(*number),
+                other => {
+                    DenseIndexRead::Other(crate::bytecode::frame_bank::clone_value_fast(other))
+                }
+            });
+        }
+        None
+    }
+
     pub(crate) fn direct_dense_index_value(&self, index: usize) -> Option<Value> {
         if index >= self.0.state.length()
             || self.0.has_hole(index)
@@ -703,7 +733,11 @@ impl ArrayRef {
         {
             return None;
         }
-        self.0.elements.borrow().get(index).cloned()
+        self.0
+            .elements
+            .borrow()
+            .get(index)
+            .map(crate::bytecode::frame_bank::clone_value_fast)
     }
 
     /// Temporarily exposes fully dense, writable indexed storage to a
@@ -894,6 +928,23 @@ impl ArrayRef {
 
     /// An existing own dense writable data element shadows every prototype.
     /// A target hole or named indexed descriptor retains ordinary [[Set]].
+    /// Thin inline overwrite for dense, non-frozen arrays with no cold metadata
+    /// (no holes and no materialized own named properties).
+    #[cfg_attr(debug_assertions, inline(never))]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(crate) fn try_overwrite_dense_index_fast(&self, index: usize, value: &Value) -> bool {
+        if !self.0.state.frozen()
+            && self.0.cold.get().is_none()
+            && index < self.0.state.length()
+            && let Ok(mut elements) = self.0.elements.try_borrow_mut()
+            && let Some(target) = elements.get_mut(index)
+        {
+            crate::bytecode::frame_bank::copy_value_into_slot(target, value);
+            return true;
+        }
+        false
+    }
+
     pub(crate) fn try_overwrite_dense_index(&self, index: usize, value: &Value) -> bool {
         if index > MAX_ARRAY_INDEX
             || self.0.state.frozen()
@@ -909,7 +960,8 @@ impl ArrayRef {
         let Some(target) = elements.get_mut(index) else {
             return false;
         };
-        *target = value.clone();
+        let cloned = crate::bytecode::frame_bank::clone_value_fast(value);
+        crate::bytecode::frame_bank::store_slot(target, cloned);
         true
     }
 
@@ -933,7 +985,7 @@ impl ArrayRef {
         let Some(target) = elements.get_mut(index) else {
             return Err(value);
         };
-        *target = value;
+        crate::bytecode::frame_bank::store_slot(target, value);
         Ok(())
     }
 

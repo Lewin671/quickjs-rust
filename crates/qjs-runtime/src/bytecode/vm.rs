@@ -46,7 +46,7 @@ pub(in crate::bytecode) use frame_access::{ActiveFrameCache, ColdFrame};
 use frame_access::{
     resolve_frame_bytecode_and_realm, resolve_frame_creation, resolve_frame_scope_cursor,
 };
-use inline_data::SegmentFrame;
+use inline_data::FrameMeta;
 
 pub(super) fn eval_bytecode(bytecode: &Bytecode) -> Result<Value, RuntimeError> {
     let (mut runtime, activation) = crate::context::HostRoot::script().into_parts();
@@ -238,7 +238,7 @@ impl Vm<'_, '_> {
             let width = header.width as usize;
             let mut pc = header.pc as usize;
 
-            let slow_inst: RegInst = 'segment: {
+            let segment_break: Option<RegInst> = {
                 let (before_frame, frame_tail) = self.storage.registers.split_at_mut(base);
                 let prefix: &[Value] = &before_frame[base - PREFIX..base];
                 let regs: &mut [Value] = &mut frame_tail[..width];
@@ -251,32 +251,32 @@ impl Vm<'_, '_> {
                     prefix,
                     header,
                 );
-                let stack_policy = &self.runtime.stack_policy;
+                let interrupt_state = self.runtime.stack_policy.interrupt_state_cell();
+                let active = &mut self.active;
                 let reg_code = &bytecode.reg_code;
                 let code: &[RegInst] = &reg_code.insts;
                 let constants: &[Value] = &bytecode.constants;
-                let mut seg = SegmentFrame {
-                    regs,
+                let header_flags = header.flags;
+                let meta = FrameMeta {
                     prefix,
                     header,
-                    active: &mut self.active,
                     bytecode,
                     realm,
                     root_env,
                     is_root,
                 };
 
-                'dispatch: loop {
+                let is_interrupt: bool = 'dispatch: loop {
                     #[cfg(debug_assertions)]
                     inline_data::verify_dispatch_interval_inner::<SLOW>(
-                        seg.active,
-                        seg.header,
-                        seg.bytecode,
+                        active,
+                        header,
+                        bytecode,
                         authority_at_entry,
                         pc,
                         code,
                     );
-                    let Some(&inst) = code.get(pc) else {
+                    let Some(inst) = code.get(pc) else {
                         self.storage.frames[top_idx].pc = pc as u32;
                         return Err(RuntimeError {
                             thrown: None,
@@ -287,626 +287,685 @@ impl Vm<'_, '_> {
                     #[cfg(feature = "perf-counters")]
                     crate::diagnostics::update(|c| c.executed_ops += 1);
 
-                    match inst.op {
-                        RegOp::BindingBoundary => {
-                            crate::diagnostics::count!(binding_boundary_events);
-                            crate::diagnostics::count!(dispatched_general_ops);
-                            if SLOW {
-                                let admission = AdmissionContext {
-                                    creation: resolve_frame_creation(
-                                        is_root,
-                                        seg.header.flags,
-                                        root_env,
-                                        seg.prefix,
-                                        seg.header.service.owner.get().map(|b| &**b),
-                                    ),
-                                    has_scope_cursor: resolve_frame_scope_cursor(
-                                        is_root,
-                                        seg.header.flags,
-                                        root_env,
-                                        seg.header,
-                                    )
-                                    .is_some(),
-                                    has_global_root: (seg.header.flags & HAS_GLOBAL_ROOT) != 0,
-                                };
-                                if !seg.active.has_binding_scope()
-                                    && seg.active.active_reference_count == 0
-                                    && ((inst.flags & 2) == 0
-                                        || bytecode
-                                            .binding_plan
-                                            .references
-                                            .try_elide_event_inline(inst.imm as usize, admission))
-                                {
+                    let target: usize = 'branch: {
+                        let (
+                            num_left,
+                            num_right,
+                            num_op,
+                            num_dst,
+                            clear_a,
+                            clear_b,
+                            num_assign_dst,
+                        ): (
+                            f64,
+                            f64,
+                            qjs_ast::BinaryOp,
+                            u16,
+                            u16,
+                            u16,
+                            bool,
+                        ) = 'num_bin: {
+                            match inst.op {
+                                RegOp::BindingBoundary => {
+                                    crate::diagnostics::count!(binding_boundary_events);
+                                    crate::diagnostics::count!(dispatched_general_ops);
+                                    if SLOW {
+                                        let admission = AdmissionContext {
+                                            creation: resolve_frame_creation(
+                                                is_root,
+                                                header_flags,
+                                                root_env,
+                                                prefix,
+                                                header.service.owner.get().map(|b| &**b),
+                                            ),
+                                            has_scope_cursor: resolve_frame_scope_cursor(
+                                                is_root,
+                                                header_flags,
+                                                root_env,
+                                                header,
+                                            )
+                                            .is_some(),
+                                            has_global_root: (header_flags & HAS_GLOBAL_ROOT) != 0,
+                                        };
+                                        if !active.has_binding_scope()
+                                            && active.active_reference_count == 0
+                                            && ((inst.flags & 2) == 0
+                                                || bytecode
+                                                    .binding_plan
+                                                    .references
+                                                    .try_elide_event_inline(
+                                                        inst.imm as usize,
+                                                        admission,
+                                                    ))
+                                        {
+                                            continue 'dispatch;
+                                        }
+                                        break 'dispatch false;
+                                    }
                                     continue 'dispatch;
                                 }
-                                break 'segment inst;
-                            }
-                            continue 'dispatch;
-                        }
-                        RegOp::LoadConst => {
-                            crate::diagnostics::count!(dispatched_load_const_ops);
-                            let index = inst.imm as usize;
-                            if seg.try_constant(constants, inst.a, index) {
-                                continue 'dispatch;
-                            }
-                            break 'segment inst;
-                        }
-                        RegOp::Dup => {
-                            crate::diagnostics::count!(dispatched_stack_ops);
-                            seg.inline_dup(inst.a, inst.b);
-                            continue 'dispatch;
-                        }
-                        RegOp::ClearReg => {
-                            crate::diagnostics::count!(dispatched_stack_ops);
-                            seg.write_reg(inst.a, Value::Undefined);
-                            continue 'dispatch;
-                        }
-                        RegOp::ClearLocal => {
-                            crate::diagnostics::count!(dispatched_general_ops);
-                            if seg.try_fast_clear_local(inst.a as usize) {
-                                continue 'dispatch;
-                            }
-                            break 'segment inst;
-                        }
-                        RegOp::LoadLocal => {
-                            crate::diagnostics::count!(dispatched_local_binding_ops);
-                            crate::diagnostics::count!(dispatched_load_local_ops);
-                            let slot = inst.b as usize;
-                            if seg.try_private_load(inst.a, slot) {
-                                continue 'dispatch;
-                            }
-                            break 'segment inst;
-                        }
-                        RegOp::StoreLocal => {
-                            crate::diagnostics::count!(dispatched_local_binding_ops);
-                            crate::diagnostics::count!(dispatched_store_local_ops);
-                            let slot = inst.a as usize;
-                            if seg.try_private_store(slot, inst.b, false) {
-                                continue 'dispatch;
-                            }
-                            break 'segment inst;
-                        }
-                        RegOp::AssignLocal => {
-                            crate::diagnostics::count!(dispatched_local_binding_ops);
-                            crate::diagnostics::count!(dispatched_assign_local_ops);
-                            let slot = inst.a as usize;
-                            if seg.try_private_store(slot, inst.b, true) {
-                                continue 'dispatch;
-                            }
-                            break 'segment inst;
-                        }
-                        RegOp::StoreConstLocal => {
-                            crate::diagnostics::count!(dispatched_local_binding_ops);
-                            let assign = inst.flags != 0;
-                            if assign {
-                                crate::diagnostics::count!(dispatched_assign_local_ops);
-                            } else {
-                                crate::diagnostics::count!(dispatched_store_local_ops);
-                            }
-                            let slot = inst.a as usize;
-                            let const_idx = inst.imm as usize;
-                            if seg.try_store_const_local(constants, slot, const_idx, assign) {
-                                continue 'dispatch;
-                            }
-                            break 'segment inst;
-                        }
-                        RegOp::LoadThis => {
-                            crate::diagnostics::count!(dispatched_global_binding_ops);
-                            if (seg.header.flags & DIRECT_EVAL_WITH_STACK) == 0
-                                && let Some(receiver) = seg.initialized_receiver()
-                            {
-                                let value =
-                                    crate::bytecode::vm_bindings::clone_local_value(receiver);
-                                seg.write_reg(inst.a, value);
-                                continue 'dispatch;
-                            }
-                            break 'segment inst;
-                        }
-                        RegOp::LoadGlobal => {
-                            crate::diagnostics::count!(dispatched_global_binding_ops);
-                            let idx = inst.imm as usize;
-                            if seg.try_fast_load_global(inst.a, &reg_code.global_caches[idx]) {
-                                continue 'dispatch;
-                            }
-                            break 'segment inst;
-                        }
-                        RegOp::StoreGlobalStrict => {
-                            crate::diagnostics::count!(dispatched_global_binding_ops);
-                            let idx = inst.imm as usize;
-                            if seg
-                                .try_fast_store_global_strict(inst.a, &reg_code.global_caches[idx])
-                            {
-                                continue 'dispatch;
-                            }
-                            break 'segment inst;
-                        }
-                        RegOp::StoreGlobalSloppy => {
-                            crate::diagnostics::count!(dispatched_global_binding_ops);
-                            let idx = inst.imm as usize;
-                            if seg.try_fast_store_global_sloppy(
-                                inst.b,
-                                inst.a,
-                                &reg_code.global_caches[idx],
-                            ) {
-                                continue 'dispatch;
-                            }
-                            break 'segment inst;
-                        }
-                        RegOp::StoreLocalOrGlobalSloppy => {
-                            crate::diagnostics::count!(dispatched_global_binding_ops);
-                            let idx = inst.imm as usize;
-                            if seg.try_fast_store_local_or_global_sloppy(
-                                inst.b,
-                                inst.a,
-                                &reg_code.global_caches[idx],
-                            ) {
-                                continue 'dispatch;
-                            }
-                            break 'segment inst;
-                        }
-                        RegOp::UpdateGlobal => {
-                            crate::diagnostics::count!(dispatched_global_binding_ops);
-                            crate::diagnostics::count!(dispatched_numeric_ops);
-                            let idx = inst.imm as usize;
-                            let op = decode_update_op(inst.flags & 0x03);
-                            let kind = inst.flags >> 2;
-                            if seg.try_fast_update_global(
-                                kind,
-                                inst.b,
-                                op,
-                                &reg_code.global_caches[idx],
-                            ) {
-                                continue 'dispatch;
-                            }
-                            break 'segment inst;
-                        }
-                        RegOp::GetPropNamed => {
-                            crate::diagnostics::count!(dispatched_named_property_ops);
-                            crate::diagnostics::count!(named_property_reads);
-                            let site = &reg_code.named_get_sites[inst.imm as usize];
-                            if seg.try_fast_get_named(inst.a, inst.b, site) {
-                                continue 'dispatch;
-                            }
-                            break 'segment inst;
-                        }
-                        RegOp::GetThisPropNamed => {
-                            crate::diagnostics::count!(dispatched_named_property_ops);
-                            crate::diagnostics::count!(named_property_reads);
-                            let site = &reg_code.named_get_sites[inst.imm as usize];
-                            if seg.try_fast_get_this_named(inst.a, site) {
-                                continue 'dispatch;
-                            }
-                            break 'segment inst;
-                        }
-                        RegOp::GetThisMethodNamed => {
-                            crate::diagnostics::count!(dispatched_named_property_ops);
-                            crate::diagnostics::count!(named_property_reads);
-                            let site = &reg_code.named_get_sites[inst.imm as usize];
-                            if seg.try_fast_get_this_method_named(inst.a, site) {
-                                continue 'dispatch;
-                            }
-                            break 'segment inst;
-                        }
-                        RegOp::GetMethodNamed => {
-                            crate::diagnostics::count!(dispatched_named_property_ops);
-                            crate::diagnostics::count!(named_property_reads);
-                            let site = &reg_code.named_get_sites[inst.imm as usize];
-                            if seg.try_fast_get_method_named(inst.a, inst.b, inst.c, site) {
-                                continue 'dispatch;
-                            }
-                            break 'segment inst;
-                        }
-                        RegOp::SetPropNamed => {
-                            crate::diagnostics::count!(dispatched_named_property_ops);
-                            crate::diagnostics::count!(named_property_writes);
-                            let site = &reg_code.named_set_sites[inst.imm as usize];
-                            if seg.try_fast_set_named(inst.a, inst.b, inst.c, site, inst.flags) {
-                                continue 'dispatch;
-                            }
-                            break 'segment inst;
-                        }
-                        RegOp::GetPropIndex => {
-                            crate::diagnostics::count!(dispatched_computed_property_ops);
-                            crate::diagnostics::count!(computed_property_reads);
-                            let index = inst.imm as usize;
-                            if seg.try_fast_get_index(inst.a, inst.b, inst.c, index) {
-                                continue 'dispatch;
-                            }
-                            break 'segment inst;
-                        }
-                        RegOp::GetProp => {
-                            crate::diagnostics::count!(dispatched_computed_property_ops);
-                            crate::diagnostics::count!(computed_property_reads);
-                            if seg.try_fast_get_prop(inst.a, inst.b, inst.c, inst.flags) {
-                                continue 'dispatch;
-                            }
-                            break 'segment inst;
-                        }
-                        RegOp::SetProp => {
-                            crate::diagnostics::count!(dispatched_computed_property_ops);
-                            crate::diagnostics::count!(computed_property_writes);
-                            if seg.try_fast_set_prop(inst.a, inst.b, inst.c, inst.imm, inst.flags) {
-                                continue 'dispatch;
-                            }
-                            break 'segment inst;
-                        }
-                        RegOp::SetPropIndex => {
-                            crate::diagnostics::count!(dispatched_computed_property_ops);
-                            crate::diagnostics::count!(computed_property_writes);
-                            let discard = (inst.flags & 0x80) != 0;
-                            let index = inst.imm as usize;
-                            if seg.try_fast_set_index(inst.a, inst.b, inst.c, index, discard) {
-                                continue 'dispatch;
-                            }
-                            break 'segment inst;
-                        }
-                        RegOp::Call => {
-                            crate::diagnostics::count!(dispatched_call_construct_ops);
-                            let argc = inst.imm as usize;
-                            let discard = (inst.flags & 0x40) != 0;
-                            let eff_dst = if discard { NO_REG } else { inst.a };
-                            if matches!(
-                                seg.peek_reg(inst.b),
-                                Value::Function(f) if f.native_entry.is_some()
-                            ) && super::vm_fast_native::try_fast_native_slice_call_in_regs(
-                                seg.regs,
-                                seg.realm,
-                                eff_dst,
-                                None,
-                                inst.b,
-                                inst.b + 1,
-                                argc,
-                            ) {
-                                continue 'dispatch;
-                            }
-                            break 'segment inst;
-                        }
-                        RegOp::CallLocal | RegOp::CallGlobal | RegOp::New => {
-                            crate::diagnostics::count!(dispatched_call_construct_ops);
-                            break 'segment inst;
-                        }
-                        RegOp::CallResolved => {
-                            crate::diagnostics::count!(dispatched_call_construct_ops);
-                            let argc = inst.imm as usize;
-                            let discard = (inst.flags & 0x40) != 0;
-                            let eff_dst = if discard { NO_REG } else { inst.a };
-                            if matches!(
-                                seg.peek_reg(inst.b + 1),
-                                Value::Function(f) if f.native_entry.is_some()
-                            ) && super::vm_fast_native::try_fast_native_slice_call_in_regs(
-                                seg.regs,
-                                seg.realm,
-                                eff_dst,
-                                Some(inst.b),
-                                inst.b + 1,
-                                inst.b + 2,
-                                argc,
-                            ) {
-                                continue 'dispatch;
-                            }
-                            break 'segment inst;
-                        }
-                        RegOp::CallResolvedGuardedMathUnary => {
-                            crate::diagnostics::count!(dispatched_call_construct_ops);
-                            if super::vm_call::try_guarded_math_unary_in_regs(
-                                seg.regs, inst.a, inst.b,
-                            ) {
-                                continue 'dispatch;
-                            }
-                            break 'segment inst;
-                        }
-                        RegOp::Unary => {
-                            crate::diagnostics::count!(dispatched_numeric_ops);
-                            let op = decode_unary_op(inst.flags);
-                            if seg.try_number_unary(inst.a, inst.b, op) {
-                                continue 'dispatch;
-                            }
-                            break 'segment inst;
-                        }
-                        RegOp::ToPropertyKeyForAccess => {
-                            crate::diagnostics::count!(dispatched_computed_property_ops);
-                            if seg.try_fast_to_property_key_for_access(inst.a, inst.b) {
-                                continue 'dispatch;
-                            }
-                            break 'segment inst;
-                        }
-                        RegOp::ToNumeric => {
-                            crate::diagnostics::count!(dispatched_numeric_ops);
-                            if matches!(seg.peek_reg(inst.b), Value::Number(_)) {
-                                if inst.a != inst.b {
-                                    let v = seg.take_reg(inst.b);
-                                    seg.write_reg(inst.a, v);
+                                RegOp::LoadConst => {
+                                    crate::diagnostics::count!(dispatched_load_const_ops);
+                                    let index = inst.imm as usize;
+                                    if inline_data::try_constant(regs, constants, inst.a, index) {
+                                        continue 'dispatch;
+                                    }
+                                    break 'dispatch false;
                                 }
-                                continue 'dispatch;
-                            }
-                            break 'segment inst;
-                        }
-                        RegOp::Update => {
-                            crate::diagnostics::count!(dispatched_numeric_ops);
-                            let op = decode_update_op(inst.flags);
-                            if let Value::Number(number) = seg.peek_reg(inst.b) {
-                                let next = match op {
-                                    qjs_ast::UpdateOp::Increment => *number + 1.0,
-                                    qjs_ast::UpdateOp::Decrement => *number - 1.0,
-                                };
-                                if inst.a != inst.b {
-                                    let _ = seg.take_reg(inst.b);
+                                RegOp::Dup => {
+                                    crate::diagnostics::count!(dispatched_stack_ops);
+                                    inline_data::inline_dup(regs, inst.a, inst.b);
+                                    continue 'dispatch;
                                 }
-                                seg.write_reg(inst.a, Value::Number(next));
-                                continue 'dispatch;
-                            }
-                            break 'segment inst;
-                        }
-                        RegOp::UpdateLocal => {
-                            crate::diagnostics::count!(dispatched_numeric_ops);
-                            let slot = inst.a as usize;
-                            let op = decode_update_op(inst.flags);
-                            if seg.active.active_reference_count == 0
-                                && seg.try_update_local_number(slot, op)
-                            {
-                                continue 'dispatch;
-                            }
-                            break 'segment inst;
-                        }
-                        RegOp::Binary => {
-                            crate::diagnostics::count!(dispatched_numeric_ops);
-                            let assign_dst = (inst.flags & 0x80) != 0;
-                            let op = decode_binary_op(inst.flags & 0x7f);
-                            if seg.try_number_binary(inst.a, inst.b, inst.c, op, assign_dst) {
-                                continue 'dispatch;
-                            }
-                            break 'segment inst;
-                        }
-                        RegOp::BinaryLocals => {
-                            crate::diagnostics::count!(dispatched_numeric_ops);
-                            let assign_dst = (inst.flags & 0x80) != 0;
-                            let op = decode_binary_op(inst.flags & 0x7f);
-                            if seg.try_binary_locals(
-                                inst.a,
-                                inst.b as usize,
-                                inst.c as usize,
-                                op,
-                                assign_dst,
-                            ) {
-                                continue 'dispatch;
-                            }
-                            break 'segment inst;
-                        }
-                        RegOp::BinaryLocalConst => {
-                            crate::diagnostics::count!(dispatched_numeric_ops);
-                            let assign_dst = (inst.flags & 0x80) != 0;
-                            let op = decode_binary_op(inst.flags & 0x7f);
-                            if seg.try_binary_local_const(
-                                constants,
-                                inst.a,
-                                inst.b as usize,
-                                inst.c as usize,
-                                op,
-                                assign_dst,
-                            ) {
-                                continue 'dispatch;
-                            }
-                            break 'segment inst;
-                        }
-                        RegOp::BinaryGlobal => {
-                            crate::diagnostics::count!(dispatched_numeric_ops);
-                            let op = decode_binary_op(inst.flags & 0x1f);
-                            let rhs_kind = inst.flags >> 5;
-                            if seg.try_binary_global(
-                                constants,
-                                &reg_code.global_caches,
-                                inst.a,
-                                inst.b as usize,
-                                inst.c as usize,
-                                rhs_kind,
-                                op,
-                            ) {
-                                continue 'dispatch;
-                            }
-                            break 'segment inst;
-                        }
-                        RegOp::CompareJumpFalse => {
-                            crate::diagnostics::count!(dispatched_branch_return_ops);
-                            let op = decode_binary_op(inst.flags);
-                            let target = inst.imm as usize;
-                            if let Some(cond) = seg.try_number_compare(inst.a, inst.b, inst.c, op) {
-                                if !cond {
-                                    if target < pc {
-                                        crate::diagnostics::count!(loop_backedges);
-                                        if let Err(err) = stack_policy.poll_interrupt() {
-                                            self.storage.frames[top_idx].pc = pc as u32;
-                                            return Err(err);
+                                RegOp::ClearReg => {
+                                    crate::diagnostics::count!(dispatched_stack_ops);
+                                    super::frame_bank::clear_slot(&mut regs[inst.a as usize]);
+                                    continue 'dispatch;
+                                }
+                                RegOp::ClearLocal => {
+                                    crate::diagnostics::count!(dispatched_general_ops);
+                                    if inline_data::try_fast_clear_local(
+                                        regs,
+                                        active,
+                                        header_flags,
+                                        inst.a as usize,
+                                    ) {
+                                        continue 'dispatch;
+                                    }
+                                    break 'dispatch false;
+                                }
+                                RegOp::LoadLocal => {
+                                    crate::diagnostics::count!(dispatched_local_binding_ops);
+                                    crate::diagnostics::count!(dispatched_load_local_ops);
+                                    let slot = inst.b as usize;
+                                    if inline_data::try_private_load(
+                                        regs, active, &meta, inst.a, slot,
+                                    ) {
+                                        continue 'dispatch;
+                                    }
+                                    break 'dispatch false;
+                                }
+                                RegOp::StoreLocal => {
+                                    crate::diagnostics::count!(dispatched_local_binding_ops);
+                                    crate::diagnostics::count!(dispatched_store_local_ops);
+                                    let slot = inst.a as usize;
+                                    if inline_data::try_private_store(
+                                        regs, active, &meta, slot, inst.b, false,
+                                    ) {
+                                        continue 'dispatch;
+                                    }
+                                    break 'dispatch false;
+                                }
+                                RegOp::AssignLocal => {
+                                    crate::diagnostics::count!(dispatched_local_binding_ops);
+                                    crate::diagnostics::count!(dispatched_assign_local_ops);
+                                    let slot = inst.a as usize;
+                                    if inline_data::try_private_store(
+                                        regs, active, &meta, slot, inst.b, true,
+                                    ) {
+                                        continue 'dispatch;
+                                    }
+                                    break 'dispatch false;
+                                }
+                                RegOp::StoreConstLocal => {
+                                    crate::diagnostics::count!(dispatched_local_binding_ops);
+                                    let assign = inst.flags != 0;
+                                    if assign {
+                                        crate::diagnostics::count!(dispatched_assign_local_ops);
+                                    } else {
+                                        crate::diagnostics::count!(dispatched_store_local_ops);
+                                    }
+                                    let slot = inst.a as usize;
+                                    let const_idx = inst.imm as usize;
+                                    if inline_data::try_store_const_local(
+                                        regs, active, &meta, constants, slot, const_idx, assign,
+                                    ) {
+                                        continue 'dispatch;
+                                    }
+                                    break 'dispatch false;
+                                }
+                                RegOp::LoadThis => {
+                                    crate::diagnostics::count!(dispatched_global_binding_ops);
+                                    if (header_flags & DIRECT_EVAL_WITH_STACK) == 0
+                                        && let Some(receiver) = meta.initialized_receiver()
+                                    {
+                                        super::frame_bank::copy_value_into_slot(
+                                            &mut regs[inst.a as usize],
+                                            receiver,
+                                        );
+                                        continue 'dispatch;
+                                    }
+                                    break 'dispatch false;
+                                }
+                                RegOp::LoadGlobal
+                                | RegOp::StoreGlobalStrict
+                                | RegOp::StoreGlobalSloppy
+                                | RegOp::StoreLocalOrGlobalSloppy
+                                | RegOp::UpdateGlobal
+                                | RegOp::BinaryGlobal => {
+                                    if inst.op == RegOp::BinaryGlobal {
+                                        crate::diagnostics::count!(dispatched_numeric_ops);
+                                    } else {
+                                        crate::diagnostics::count!(dispatched_global_binding_ops);
+                                        if inst.op == RegOp::UpdateGlobal {
+                                            crate::diagnostics::count!(dispatched_numeric_ops);
                                         }
                                     }
-                                    pc = target;
-                                }
-                                continue 'dispatch;
-                            }
-                            break 'segment inst;
-                        }
-                        RegOp::CompareLocalsJumpFalse => {
-                            crate::diagnostics::count!(dispatched_branch_return_ops);
-                            let op = decode_binary_op(inst.flags);
-                            let target = inst.imm as usize;
-                            if let Some(cond) =
-                                seg.try_compare_locals_numbers(inst.b as usize, inst.c as usize, op)
-                            {
-                                if !cond {
-                                    seg.write_reg(inst.a, Value::Boolean(false));
-                                    if target < pc {
-                                        crate::diagnostics::count!(loop_backedges);
-                                        if let Err(err) = stack_policy.poll_interrupt() {
-                                            self.storage.frames[top_idx].pc = pc as u32;
-                                            return Err(err);
-                                        }
+                                    if inline_data::try_fast_global_op(
+                                        regs, active, &meta, *inst, reg_code, constants,
+                                    ) {
+                                        continue 'dispatch;
                                     }
-                                    pc = target;
+                                    break 'dispatch false;
                                 }
-                                continue 'dispatch;
-                            }
-                            break 'segment inst;
-                        }
-                        RegOp::CompareLocalConstJumpFalse => {
-                            crate::diagnostics::count!(dispatched_branch_return_ops);
-                            let op = decode_binary_op(inst.flags);
-                            let target = inst.imm as usize;
-                            if let Some(cond) = seg.try_compare_local_const_numbers(
-                                constants,
-                                inst.b as usize,
-                                inst.c as usize,
-                                op,
-                            ) {
-                                if !cond {
-                                    seg.write_reg(inst.a, Value::Boolean(false));
-                                    if target < pc {
-                                        crate::diagnostics::count!(loop_backedges);
-                                        if let Err(err) = stack_policy.poll_interrupt() {
-                                            self.storage.frames[top_idx].pc = pc as u32;
-                                            return Err(err);
-                                        }
+                                RegOp::GetPropNamed | RegOp::GetThisPropNamed => {
+                                    crate::diagnostics::count!(dispatched_named_property_ops);
+                                    crate::diagnostics::count!(named_property_reads);
+                                    let site = &reg_code.named_get_sites[inst.imm as usize];
+                                    if inline_props::try_fast_get_named_op(
+                                        regs,
+                                        active,
+                                        &meta,
+                                        header_flags,
+                                        inst,
+                                        site,
+                                    ) {
+                                        continue 'dispatch;
                                     }
-                                    pc = target;
+                                    break 'dispatch false;
                                 }
-                                continue 'dispatch;
-                            }
-                            break 'segment inst;
-                        }
-                        RegOp::CompareGlobalConstJumpFalse => {
-                            crate::diagnostics::count!(dispatched_branch_return_ops);
-                            let op = decode_binary_op(inst.flags);
-                            let target = inst.imm as usize;
-                            let str_idx = inst.b as usize;
-                            if let Some(cond) = seg.try_compare_global_const_numbers(
-                                constants,
-                                &reg_code.global_caches[str_idx],
-                                inst.c as usize,
-                                op,
-                            ) {
-                                if !cond {
-                                    seg.write_reg(inst.a, Value::Boolean(false));
-                                    if target < pc {
-                                        crate::diagnostics::count!(loop_backedges);
-                                        if let Err(err) = stack_policy.poll_interrupt() {
-                                            self.storage.frames[top_idx].pc = pc as u32;
-                                            return Err(err);
-                                        }
+                                RegOp::GetThisMethodNamed => {
+                                    crate::diagnostics::count!(dispatched_named_property_ops);
+                                    crate::diagnostics::count!(named_property_reads);
+                                    let site = &reg_code.named_get_sites[inst.imm as usize];
+                                    if inline_props::try_fast_get_this_method_named(
+                                        regs, &meta, inst.a, site,
+                                    ) {
+                                        continue 'dispatch;
                                     }
-                                    pc = target;
+                                    break 'dispatch false;
                                 }
-                                continue 'dispatch;
+                                RegOp::GetMethodNamed => {
+                                    crate::diagnostics::count!(dispatched_named_property_ops);
+                                    crate::diagnostics::count!(named_property_reads);
+                                    let site = &reg_code.named_get_sites[inst.imm as usize];
+                                    if inline_props::try_fast_get_method_named(
+                                        regs, active, realm, inst.a, inst.b, inst.c, site,
+                                    ) {
+                                        continue 'dispatch;
+                                    }
+                                    break 'dispatch false;
+                                }
+                                RegOp::SetPropNamed => {
+                                    crate::diagnostics::count!(dispatched_named_property_ops);
+                                    crate::diagnostics::count!(named_property_writes);
+                                    let site = &reg_code.named_set_sites[inst.imm as usize];
+                                    if inline_props::try_fast_set_named(
+                                        regs, active, &meta, *inst, site,
+                                    ) {
+                                        continue 'dispatch;
+                                    }
+                                    break 'dispatch false;
+                                }
+                                RegOp::GetPropIndex => {
+                                    crate::diagnostics::count!(dispatched_computed_property_ops);
+                                    crate::diagnostics::count!(computed_property_reads);
+                                    let index = inst.imm as usize;
+                                    if inline_props::try_fast_get_index(
+                                        regs, active, inst.a, inst.b, inst.c, index,
+                                    ) {
+                                        continue 'dispatch;
+                                    }
+                                    break 'dispatch false;
+                                }
+                                RegOp::GetProp => {
+                                    crate::diagnostics::count!(dispatched_computed_property_ops);
+                                    crate::diagnostics::count!(computed_property_reads);
+                                    if inline_props::try_fast_get_prop_dense_hot(regs, active, inst)
+                                    {
+                                        continue 'dispatch;
+                                    }
+                                    break 'dispatch false;
+                                }
+                                RegOp::SetProp => {
+                                    crate::diagnostics::count!(dispatched_computed_property_ops);
+                                    crate::diagnostics::count!(computed_property_writes);
+                                    if inline_props::try_fast_set_prop_dense_hot(
+                                        regs, active, realm, inst,
+                                    ) {
+                                        continue 'dispatch;
+                                    }
+                                    break 'dispatch false;
+                                }
+                                RegOp::SetPropIndex => {
+                                    crate::diagnostics::count!(dispatched_computed_property_ops);
+                                    crate::diagnostics::count!(computed_property_writes);
+                                    let discard = (inst.flags & 0x80) != 0;
+                                    let index = inst.imm as usize;
+                                    if inline_props::try_fast_set_index(
+                                        regs, realm, inst.a, inst.b, inst.c, index, discard,
+                                    ) {
+                                        continue 'dispatch;
+                                    }
+                                    break 'dispatch false;
+                                }
+                                RegOp::Call => {
+                                    crate::diagnostics::count!(dispatched_call_construct_ops);
+                                    let argc = inst.imm as usize;
+                                    let discard = (inst.flags & 0x40) != 0;
+                                    let eff_dst = if discard { NO_REG } else { inst.a };
+                                    if matches!(
+                                        &regs[inst.b as usize],
+                                        Value::Function(f) if f.native_entry.is_some()
+                                    )
+                                        && super::vm_fast_native::try_fast_native_slice_call_in_regs(
+                                            regs,
+                                            realm,
+                                            eff_dst,
+                                            None,
+                                            inst.b,
+                                            inst.b + 1,
+                                            argc,
+                                        )
+                                    {
+                                        continue 'dispatch;
+                                    }
+                                    break 'dispatch false;
+                                }
+                                RegOp::CallLocal | RegOp::CallGlobal | RegOp::New => {
+                                    crate::diagnostics::count!(dispatched_call_construct_ops);
+                                    break 'dispatch false;
+                                }
+                                RegOp::CallResolved => {
+                                    crate::diagnostics::count!(dispatched_call_construct_ops);
+                                    let argc = inst.imm as usize;
+                                    let discard = (inst.flags & 0x40) != 0;
+                                    let eff_dst = if discard { NO_REG } else { inst.a };
+                                    if matches!(
+                                        &regs[inst.b as usize + 1],
+                                        Value::Function(f) if f.native_entry.is_some()
+                                    )
+                                        && super::vm_fast_native::try_fast_native_slice_call_in_regs(
+                                            regs,
+                                            realm,
+                                            eff_dst,
+                                            Some(inst.b),
+                                            inst.b + 1,
+                                            inst.b + 2,
+                                            argc,
+                                        )
+                                    {
+                                        continue 'dispatch;
+                                    }
+                                    break 'dispatch false;
+                                }
+                                RegOp::CallResolvedGuardedMathUnary => {
+                                    crate::diagnostics::count!(dispatched_call_construct_ops);
+                                    if super::vm_call::try_guarded_math_unary_in_regs(
+                                        regs, inst.a, inst.b,
+                                    ) {
+                                        continue 'dispatch;
+                                    }
+                                    break 'dispatch false;
+                                }
+                                RegOp::Unary => {
+                                    crate::diagnostics::count!(dispatched_numeric_ops);
+                                    let op = decode_unary_op(inst.flags);
+                                    if inline_data::try_number_unary(regs, inst.a, inst.b, op) {
+                                        continue 'dispatch;
+                                    }
+                                    break 'dispatch false;
+                                }
+                                RegOp::ToPropertyKeyForAccess => {
+                                    crate::diagnostics::count!(dispatched_computed_property_ops);
+                                    if inline_data::try_fast_to_property_key_for_access(
+                                        regs, inst.a, inst.b,
+                                    ) {
+                                        continue 'dispatch;
+                                    }
+                                    break 'dispatch false;
+                                }
+                                RegOp::ToNumeric => {
+                                    crate::diagnostics::count!(dispatched_numeric_ops);
+                                    if matches!(&regs[inst.b as usize], Value::Number(_)) {
+                                        if inst.a != inst.b {
+                                            let v = std::mem::replace(
+                                                &mut regs[inst.b as usize],
+                                                Value::Undefined,
+                                            );
+                                            super::frame_bank::store_slot(
+                                                &mut regs[inst.a as usize],
+                                                v,
+                                            );
+                                        }
+                                        continue 'dispatch;
+                                    }
+                                    break 'dispatch false;
+                                }
+                                RegOp::Update => {
+                                    crate::diagnostics::count!(dispatched_numeric_ops);
+                                    let op = decode_update_op(inst.flags);
+                                    if let Value::Number(number) = &regs[inst.b as usize] {
+                                        let next = match op {
+                                            qjs_ast::UpdateOp::Increment => *number + 1.0,
+                                            qjs_ast::UpdateOp::Decrement => *number - 1.0,
+                                        };
+                                        if inst.a != inst.b {
+                                            super::frame_bank::clear_primitive_slot(
+                                                &mut regs[inst.b as usize],
+                                            );
+                                        }
+                                        super::frame_bank::store_number_slot(
+                                            &mut regs[inst.a as usize],
+                                            next,
+                                        );
+                                        continue 'dispatch;
+                                    }
+                                    break 'dispatch false;
+                                }
+                                RegOp::UpdateLocal => {
+                                    crate::diagnostics::count!(dispatched_numeric_ops);
+                                    let slot = inst.a as usize;
+                                    let op = decode_update_op(inst.flags);
+                                    if active.active_reference_count == 0
+                                        && inline_data::try_update_local_number(
+                                            regs, active, slot, op,
+                                        )
+                                    {
+                                        continue 'dispatch;
+                                    }
+                                    break 'dispatch false;
+                                }
+                                RegOp::Binary => {
+                                    crate::diagnostics::count!(dispatched_numeric_ops);
+                                    let assign_dst = (inst.flags & 0x80) != 0;
+                                    let op = decode_binary_op(inst.flags & 0x7f);
+                                    if let (Value::Number(left), Value::Number(right)) =
+                                        (&regs[inst.b as usize], &regs[inst.c as usize])
+                                    {
+                                        if !assign_dst
+                                            || active.fast_assign_slot_hot(inst.a as usize)
+                                        {
+                                            let clear_r =
+                                                if inst.a != inst.c { inst.c } else { NO_REG };
+                                            let clear_l =
+                                                if inst.a != inst.b { inst.b } else { NO_REG };
+                                            break 'num_bin (
+                                                *left, *right, op, inst.a, clear_r, clear_l,
+                                                assign_dst,
+                                            );
+                                        }
+                                        if inline_data::try_binary_captured_assign_slow(
+                                            regs, active, &meta, inst.a, inst.b, inst.c, op,
+                                        ) {
+                                            continue 'dispatch;
+                                        }
+                                        break 'dispatch false;
+                                    }
+                                    if inline_data::try_non_number_binary(
+                                        regs, active, &meta, inst.a, inst.b, inst.c, op, assign_dst,
+                                    ) {
+                                        continue 'dispatch;
+                                    }
+                                    break 'dispatch false;
+                                }
+                                RegOp::BinaryLocals => {
+                                    crate::diagnostics::count!(dispatched_numeric_ops);
+                                    let assign_dst = (inst.flags & 0x80) != 0;
+                                    let op = decode_binary_op(inst.flags & 0x7f);
+                                    let lhs_slot = inst.b as usize;
+                                    let rhs_slot = inst.c as usize;
+                                    debug_assert!(lhs_slot < 128 && rhs_slot < 128);
+                                    if active.fast_read_two_slots_hot(lhs_slot, rhs_slot)
+                                        && (!assign_dst
+                                            || active.fast_assign_slot_hot(inst.a as usize))
+                                    {
+                                        if let (Value::Number(left), Value::Number(right)) =
+                                            (&regs[lhs_slot], &regs[rhs_slot])
+                                        {
+                                            break 'num_bin (
+                                                *left, *right, op, inst.a, NO_REG, NO_REG,
+                                                assign_dst,
+                                            );
+                                        }
+                                        if inline_data::try_binary_locals_non_number(
+                                            regs, inst.a, lhs_slot, rhs_slot, op, assign_dst,
+                                        ) {
+                                            continue 'dispatch;
+                                        }
+                                        break 'dispatch false;
+                                    }
+                                    if inline_data::try_binary_locals_slow(
+                                        regs, active, &meta, inst.a, lhs_slot, rhs_slot, op,
+                                        assign_dst,
+                                    ) {
+                                        continue 'dispatch;
+                                    }
+                                    break 'dispatch false;
+                                }
+                                RegOp::BinaryLocalConst => {
+                                    crate::diagnostics::count!(dispatched_numeric_ops);
+                                    let assign_dst = (inst.flags & 0x80) != 0;
+                                    let op = decode_binary_op(inst.flags & 0x7f);
+                                    let lhs_slot = inst.b as usize;
+                                    let const_idx = inst.c as usize;
+                                    debug_assert!(lhs_slot < 128);
+                                    if active.fast_read_slot_hot(lhs_slot)
+                                        && (!assign_dst
+                                            || active.fast_assign_slot_hot(inst.a as usize))
+                                    {
+                                        if let (Value::Number(left), Some(Value::Number(right))) =
+                                            (&regs[lhs_slot], constants.get(const_idx))
+                                        {
+                                            break 'num_bin (
+                                                *left, *right, op, inst.a, NO_REG, NO_REG,
+                                                assign_dst,
+                                            );
+                                        }
+                                        if inline_data::try_binary_local_const_non_number(
+                                            regs, constants, inst.a, lhs_slot, const_idx, op,
+                                            assign_dst,
+                                        ) {
+                                            continue 'dispatch;
+                                        }
+                                        break 'dispatch false;
+                                    }
+                                    if inline_data::try_binary_local_const_slow(
+                                        regs, active, &meta, constants, inst.a, lhs_slot,
+                                        const_idx, op, assign_dst,
+                                    ) {
+                                        continue 'dispatch;
+                                    }
+                                    break 'dispatch false;
+                                }
+                                RegOp::CompareJumpFalse => {
+                                    crate::diagnostics::count!(dispatched_branch_return_ops);
+                                    let op = decode_binary_op(inst.flags);
+                                    if let Some(cond) = inline_data::try_compare_jump_false(
+                                        regs, inst.a, inst.b, inst.c, op,
+                                    ) {
+                                        if !cond {
+                                            break 'branch inst.imm as usize;
+                                        }
+                                        continue 'dispatch;
+                                    }
+                                    break 'dispatch false;
+                                }
+                                RegOp::CompareLocalsJumpFalse => {
+                                    crate::diagnostics::count!(dispatched_branch_return_ops);
+                                    let op = decode_binary_op(inst.flags);
+                                    if let Some(cond) = inline_data::try_compare_locals_jump_false(
+                                        regs,
+                                        active,
+                                        &meta,
+                                        inst.a,
+                                        inst.b as usize,
+                                        inst.c as usize,
+                                        op,
+                                    ) {
+                                        if !cond {
+                                            break 'branch inst.imm as usize;
+                                        }
+                                        continue 'dispatch;
+                                    }
+                                    break 'dispatch false;
+                                }
+                                RegOp::CompareLocalConstJumpFalse => {
+                                    crate::diagnostics::count!(dispatched_branch_return_ops);
+                                    let op = decode_binary_op(inst.flags);
+                                    if let Some(cond) =
+                                        inline_data::try_compare_local_const_jump_false(
+                                            regs,
+                                            active,
+                                            &meta,
+                                            constants,
+                                            inst.a,
+                                            inst.b as usize,
+                                            inst.c as usize,
+                                            op,
+                                        )
+                                    {
+                                        if !cond {
+                                            break 'branch inst.imm as usize;
+                                        }
+                                        continue 'dispatch;
+                                    }
+                                    break 'dispatch false;
+                                }
+                                RegOp::CompareGlobalConstJumpFalse => {
+                                    crate::diagnostics::count!(dispatched_branch_return_ops);
+                                    let op = decode_binary_op(inst.flags);
+                                    let str_idx = inst.b as usize;
+                                    if let Some(cond) =
+                                        inline_data::try_compare_global_const_numbers(
+                                            active,
+                                            &meta,
+                                            constants,
+                                            &reg_code.global_caches[str_idx],
+                                            inst.c as usize,
+                                            op,
+                                        )
+                                    {
+                                        if !cond {
+                                            super::frame_bank::store_bool_slot(
+                                                &mut regs[inst.a as usize],
+                                                false,
+                                            );
+                                            break 'branch inst.imm as usize;
+                                        }
+                                        continue 'dispatch;
+                                    }
+                                    break 'dispatch false;
+                                }
+                                RegOp::Jump => {
+                                    crate::diagnostics::count!(dispatched_branch_return_ops);
+                                    break 'branch inst.imm as usize;
+                                }
+                                RegOp::JumpIfFalse => {
+                                    crate::diagnostics::count!(dispatched_branch_return_ops);
+                                    if !is_truthy(&regs[inst.a as usize]) {
+                                        break 'branch inst.imm as usize;
+                                    }
+                                    continue 'dispatch;
+                                }
+                                RegOp::JumpIfTrue => {
+                                    crate::diagnostics::count!(dispatched_branch_return_ops);
+                                    if is_truthy(&regs[inst.a as usize]) {
+                                        break 'branch inst.imm as usize;
+                                    }
+                                    continue 'dispatch;
+                                }
+                                RegOp::JumpIfNotNullish => {
+                                    crate::diagnostics::count!(dispatched_branch_return_ops);
+                                    if !matches!(
+                                        &regs[inst.a as usize],
+                                        Value::Null | Value::Undefined
+                                    ) {
+                                        break 'branch inst.imm as usize;
+                                    }
+                                    continue 'dispatch;
+                                }
+                                RegOp::RequireObjectCoercible => {
+                                    crate::diagnostics::count!(dispatched_general_ops);
+                                    if !matches!(
+                                        &regs[inst.a as usize],
+                                        Value::Undefined | Value::Null
+                                    ) {
+                                        continue 'dispatch;
+                                    }
+                                    break 'dispatch false;
+                                }
+                                RegOp::RequireCallable => {
+                                    crate::diagnostics::count!(dispatched_general_ops);
+                                    if matches!(&regs[inst.a as usize], Value::Function(_)) {
+                                        continue 'dispatch;
+                                    }
+                                    break 'dispatch false;
+                                }
+                                RegOp::Typeof
+                                | RegOp::NewArray
+                                | RegOp::NewConstArray
+                                | RegOp::NewObjectLiteral
+                                | RegOp::NewObjectDataLiteral
+                                | RegOp::ForInKeyIsEnumerable => {
+                                    crate::diagnostics::count!(dispatched_general_ops);
+                                    if inline_data::try_inline_general_op(
+                                        regs, realm, *inst, reg_code,
+                                    ) {
+                                        continue 'dispatch;
+                                    }
+                                    break 'dispatch false;
+                                }
+                                RegOp::Return => {
+                                    crate::diagnostics::count!(dispatched_branch_return_ops);
+                                    break 'dispatch false;
+                                }
+                                _ => {
+                                    crate::diagnostics::count!(dispatched_general_ops);
+                                    break 'dispatch false;
+                                }
                             }
-                            break 'segment inst;
+                        };
+                        if !inline_data::finish_num_bin_hot(
+                            regs,
+                            num_left,
+                            num_op,
+                            num_right,
+                            num_dst,
+                            clear_a,
+                            clear_b,
+                            num_assign_dst,
+                        ) {
+                            break 'dispatch false;
                         }
-                        RegOp::Jump => {
-                            crate::diagnostics::count!(dispatched_branch_return_ops);
-                            let target = inst.imm as usize;
-                            if target >= pc {
-                                pc = target;
-                                continue 'dispatch;
-                            }
-                            crate::diagnostics::count!(loop_backedges);
-                            if let Err(err) = stack_policy.poll_interrupt() {
-                                self.storage.frames[top_idx].pc = pc as u32;
-                                return Err(err);
-                            }
+                        continue 'dispatch;
+                    };
+                    if target < pc {
+                        crate::diagnostics::count!(loop_backedges);
+                        if interrupt_state.get() != 0 {
                             pc = target;
-                            continue 'dispatch;
-                        }
-                        RegOp::JumpIfFalse => {
-                            crate::diagnostics::count!(dispatched_branch_return_ops);
-                            if !is_truthy(seg.peek_reg(inst.a)) {
-                                let target = inst.imm as usize;
-                                if target < pc {
-                                    crate::diagnostics::count!(loop_backedges);
-                                    if let Err(err) = stack_policy.poll_interrupt() {
-                                        self.storage.frames[top_idx].pc = pc as u32;
-                                        return Err(err);
-                                    }
-                                }
-                                pc = target;
-                            }
-                            continue 'dispatch;
-                        }
-                        RegOp::JumpIfTrue => {
-                            crate::diagnostics::count!(dispatched_branch_return_ops);
-                            if is_truthy(seg.peek_reg(inst.a)) {
-                                let target = inst.imm as usize;
-                                if target < pc {
-                                    crate::diagnostics::count!(loop_backedges);
-                                    if let Err(err) = stack_policy.poll_interrupt() {
-                                        self.storage.frames[top_idx].pc = pc as u32;
-                                        return Err(err);
-                                    }
-                                }
-                                pc = target;
-                            }
-                            continue 'dispatch;
-                        }
-                        RegOp::JumpIfNotNullish => {
-                            crate::diagnostics::count!(dispatched_branch_return_ops);
-                            if !matches!(seg.peek_reg(inst.a), Value::Null | Value::Undefined) {
-                                let target = inst.imm as usize;
-                                if target < pc {
-                                    crate::diagnostics::count!(loop_backedges);
-                                    if let Err(err) = stack_policy.poll_interrupt() {
-                                        self.storage.frames[top_idx].pc = pc as u32;
-                                        return Err(err);
-                                    }
-                                }
-                                pc = target;
-                            }
-                            continue 'dispatch;
-                        }
-                        RegOp::RequireObjectCoercible => {
-                            crate::diagnostics::count!(dispatched_general_ops);
-                            if !matches!(seg.peek_reg(inst.a), Value::Undefined | Value::Null) {
-                                continue 'dispatch;
-                            }
-                            break 'segment inst;
-                        }
-                        RegOp::RequireCallable => {
-                            crate::diagnostics::count!(dispatched_general_ops);
-                            if matches!(seg.peek_reg(inst.a), Value::Function(_)) {
-                                continue 'dispatch;
-                            }
-                            break 'segment inst;
-                        }
-                        RegOp::Typeof
-                        | RegOp::NewArray
-                        | RegOp::NewConstArray
-                        | RegOp::NewObjectLiteral
-                        | RegOp::NewObjectDataLiteral
-                        | RegOp::ForInKeyIsEnumerable => {
-                            crate::diagnostics::count!(dispatched_general_ops);
-                            if seg.try_inline_general_op(inst, reg_code) {
-                                continue 'dispatch;
-                            }
-                            break 'segment inst;
-                        }
-                        RegOp::Return => {
-                            crate::diagnostics::count!(dispatched_branch_return_ops);
-                            break 'segment inst;
-                        }
-                        _ => {
-                            crate::diagnostics::count!(dispatched_general_ops);
-                            break 'segment inst;
+                            break 'dispatch true;
                         }
                     }
+                    pc = target;
+                };
+                if is_interrupt {
+                    None
+                } else {
+                    Some(code[pc - 1])
                 }
             };
 
-            // Outside `'segment`: `regs` borrow is ended; handle fast frame
-            // transitions inline and route cold misses out-of-line so the
-            // dispatch frame stays compact.
+            // Outside `'segment`: `regs` borrow is ended; handle backedge
+            // interrupt polls, fast frame transitions, and cold segment misses.
             self.storage.frames[top_idx].pc = pc as u32;
+            let Some(slow_inst) = segment_break else {
+                self.runtime.stack_policy.poll_interrupt_slow()?;
+                continue 'frame;
+            };
             match slow_inst.op {
-                RegOp::Return => {
-                    if self.try_fast_return_to_caller(slow_inst.a) {
-                        continue 'frame;
-                    }
-                    if let Some(exit) = self.inline_return(slow_inst.a)? {
-                        return Ok(exit);
-                    }
+                RegOp::Return if self.try_fast_return_to_caller(slow_inst.a) => {
+                    continue 'frame;
                 }
                 RegOp::CallLocal => {
                     let argc = (slow_inst.flags & 0x03) as usize;
@@ -924,70 +983,19 @@ impl Vm<'_, '_> {
                             Some(other) => return Ok(other),
                             None => {}
                         }
-                    } else if let Some(exit) = self.op_call_local(
-                        slow_inst.a,
-                        slow_inst.b,
-                        slow_inst.c,
-                        slow_inst.imm as u16,
-                        argc,
-                        discard,
-                    )? {
+                    } else if let Some(exit) = self.handle_call_or_return_miss(slow_inst)? {
                         match exit {
                             FrameExit::PushedFrame => continue 'frame,
                             other => return Ok(other),
                         }
                     }
                 }
-                RegOp::CallGlobal => {
-                    let argc = (slow_inst.flags & 0x03) as usize;
-                    let discard = (slow_inst.flags & 0x40) != 0;
-                    let str_idx = slow_inst.imm as usize;
-                    if let Some(exit) = self.handle_call_global(
-                        slow_inst.a,
-                        str_idx,
-                        slow_inst.b,
-                        slow_inst.c,
-                        argc,
-                        discard,
-                    )? {
-                        match exit {
-                            FrameExit::PushedFrame => continue 'frame,
-                            other => return Ok(other),
-                        }
-                    }
-                }
-                RegOp::Call => {
-                    let argc = slow_inst.imm as usize;
-                    let discard = (slow_inst.flags & 0x40) != 0;
-                    if let Some(exit) =
-                        self.call_with_discard(slow_inst.a, slow_inst.b, argc, discard)?
-                    {
-                        match exit {
-                            FrameExit::PushedFrame => continue 'frame,
-                            other => return Ok(other),
-                        }
-                    }
-                }
-                RegOp::CallResolved => {
-                    let argc = slow_inst.imm as usize;
-                    let discard = (slow_inst.flags & 0x40) != 0;
-                    if let Some(exit) =
-                        self.call_resolved_with_discard(slow_inst.a, slow_inst.b, argc, discard)?
-                    {
-                        match exit {
-                            FrameExit::PushedFrame => continue 'frame,
-                            other => return Ok(other),
-                        }
-                    }
-                }
-                RegOp::New => {
-                    let discard = (slow_inst.flags & 0x40) != 0;
-                    if let Some(exit) = self.construct_with_discard(
-                        slow_inst.a,
-                        slow_inst.b,
-                        slow_inst.imm as usize,
-                        discard,
-                    )? {
+                RegOp::Return
+                | RegOp::CallGlobal
+                | RegOp::Call
+                | RegOp::CallResolved
+                | RegOp::New => {
+                    if let Some(exit) = self.handle_call_or_return_miss(slow_inst)? {
                         match exit {
                             FrameExit::PushedFrame => continue 'frame,
                             other => return Ok(other),
@@ -1014,6 +1022,45 @@ impl Vm<'_, '_> {
                 }
                 self.active.slow_flags = 0;
             }
+        }
+    }
+
+    /// Tiny out-of-line call/return miss router kept separate from
+    /// [`Self::handle_segment_miss`] so recursive native callbacks
+    /// (`Array.prototype.forEach`/`map`/`reduce`) do not carry
+    /// `handle_segment_miss`'s large debug stack frame across recursion.
+    #[inline(never)]
+    fn handle_call_or_return_miss(
+        &mut self,
+        inst: RegInst,
+    ) -> Result<Option<FrameExit>, RuntimeError> {
+        match inst.op {
+            RegOp::Return => self.inline_return(inst.a),
+            RegOp::CallLocal => {
+                let argc = (inst.flags & 0x03) as usize;
+                let discard = (inst.flags & 0x40) != 0;
+                self.op_call_local(inst.a, inst.b, inst.c, inst.imm as u16, argc, discard)
+            }
+            RegOp::CallGlobal => {
+                let argc = (inst.flags & 0x03) as usize;
+                let discard = (inst.flags & 0x40) != 0;
+                self.handle_call_global(inst.a, inst.imm as usize, inst.b, inst.c, argc, discard)
+            }
+            RegOp::Call => {
+                let argc = inst.imm as usize;
+                let discard = (inst.flags & 0x40) != 0;
+                self.call_with_discard(inst.a, inst.b, argc, discard)
+            }
+            RegOp::CallResolved => {
+                let argc = inst.imm as usize;
+                let discard = (inst.flags & 0x40) != 0;
+                self.call_resolved_with_discard(inst.a, inst.b, argc, discard)
+            }
+            RegOp::New => {
+                let discard = (inst.flags & 0x40) != 0;
+                self.construct_with_discard(inst.a, inst.b, inst.imm as usize, discard)
+            }
+            _ => unreachable!("non-call/return routed to handle_call_or_return_miss"),
         }
     }
 

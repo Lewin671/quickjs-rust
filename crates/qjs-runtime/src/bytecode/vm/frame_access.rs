@@ -29,12 +29,45 @@ use super::super::vm_result::ResumeMode;
 use super::super::vm_try::TryFrame;
 use super::{NO_BINDING_SCOPE, Vm};
 
+pub(in crate::bytecode) const ALL_LOCALS_FAST_READ: u8 = 1 << 0;
+pub(in crate::bytecode) const ALL_LOCALS_FAST_ASSIGN: u8 = 1 << 1;
+
+#[inline(always)]
+pub(in crate::bytecode) fn all_locals_mask(num_locals: usize) -> u128 {
+    if num_locals == 0 || num_locals > 128 {
+        0
+    } else if num_locals == 128 {
+        u128::MAX
+    } else {
+        (1_u128 << num_locals) - 1
+    }
+}
+
+#[inline(always)]
+pub(in crate::bytecode) fn compute_fast_local_flags(
+    all_mask: u128,
+    fast_read: u128,
+    fast_assign: u128,
+) -> u8 {
+    if all_mask == 0 || (fast_read & all_mask) != all_mask {
+        return 0;
+    }
+    if (fast_assign & all_mask) == all_mask {
+        ALL_LOCALS_FAST_READ | ALL_LOCALS_FAST_ASSIGN
+    } else {
+        ALL_LOCALS_FAST_READ
+    }
+}
+
 /// Hot-frame binding masks cached inline on [`Vm`] for the active top frame.
 /// Never copied onto a caller stack for `CLEAN_SIMPLE` calls: only `pc` and
 /// `local_init_mask as u32` are flushed to the caller's 64-byte `FrameHeader`.
 #[derive(Clone, Copy)]
 pub(in crate::bytecode) struct ActiveFrameCache {
     pub(in crate::bytecode) slow_flags: u8,
+    /// Bit 0 (`ALL_LOCALS_FAST_READ`): every local `0..num_locals` is authoritative and initialized.
+    /// Bit 1 (`ALL_LOCALS_FAST_ASSIGN`): every local `0..num_locals` is also mutable.
+    pub(in crate::bytecode) fast_local_flags: u8,
     pub(in crate::bytecode) active_reference_count: u16,
     pub(in crate::bytecode) binding_scope_raw: u16,
     pub(in crate::bytecode) local_init_mask: u128,
@@ -51,6 +84,7 @@ impl Default for ActiveFrameCache {
     fn default() -> Self {
         Self {
             slow_flags: 0,
+            fast_local_flags: 0,
             active_reference_count: 0,
             binding_scope_raw: NO_BINDING_SCOPE,
             local_init_mask: 0,
@@ -66,6 +100,30 @@ impl Default for ActiveFrameCache {
 }
 
 impl ActiveFrameCache {
+    #[cfg_attr(debug_assertions, inline(never))]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(in crate::bytecode) fn fast_read_slot_hot(&self, slot: usize) -> bool {
+        (self.fast_local_flags & ALL_LOCALS_FAST_READ) != 0
+            || (slot < 64 && ((self.fast_read_locals as u64) & (1_u64 << slot)) != 0)
+    }
+
+    #[cfg_attr(debug_assertions, inline(never))]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(in crate::bytecode) fn fast_read_two_slots_hot(&self, s1: usize, s2: usize) -> bool {
+        (self.fast_local_flags & ALL_LOCALS_FAST_READ) != 0
+            || ((s1 | s2) < 64 && {
+                let mask = (1_u64 << s1) | (1_u64 << s2);
+                ((self.fast_read_locals as u64) & mask) == mask
+            })
+    }
+
+    #[cfg_attr(debug_assertions, inline(never))]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(in crate::bytecode) fn fast_assign_slot_hot(&self, slot: usize) -> bool {
+        (self.fast_local_flags & ALL_LOCALS_FAST_ASSIGN) != 0
+            || (slot < 64 && ((self.fast_assign_locals as u64) & (1_u64 << slot)) != 0)
+    }
+
     #[inline(always)]
     pub(in crate::bytecode) fn has_binding_scope(&self) -> bool {
         self.binding_scope_raw != NO_BINDING_SCOPE
@@ -96,6 +154,7 @@ impl ActiveFrameCache {
     pub(in crate::bytecode) fn recompute_fast_local_masks(
         &mut self,
         mutable_mask: u128,
+        num_locals: usize,
         direct_eval_with_stack: bool,
     ) {
         let auth = self.authoritative_slots;
@@ -104,9 +163,15 @@ impl ActiveFrameCache {
         if direct_eval_with_stack {
             self.fast_read_locals = 0;
             self.fast_assign_locals = 0;
+            self.fast_local_flags = 0;
         } else {
             self.fast_read_locals = auth & init;
             self.fast_assign_locals = auth & mutable_mask & init;
+            self.fast_local_flags = compute_fast_local_flags(
+                all_locals_mask(num_locals),
+                self.fast_read_locals,
+                self.fast_assign_locals,
+            );
         }
     }
 }
@@ -242,6 +307,12 @@ pub(in crate::bytecode) fn resolve_frame_bytecode_and_realm<'a>(
             f.bytecode.as_deref().expect("active callee bytecode"),
             f.creation_realm(),
         );
+    }
+    if is_root
+        && let (Some(bc), Some(env)) = (root_bytecode, root_env)
+        && (header.flags & ROOT_FULL_ENV) != 0
+    {
+        return (bc, env.realm());
     }
     resolve_frame_bytecode_and_realm_slow(is_root, root_bytecode, root_env, prefix, header)
 }
@@ -739,15 +810,6 @@ impl<'a> Vm<'a, '_> {
     }
 
     #[inline(always)]
-    pub(in crate::bytecode) fn indexed_cell_slots(&self) -> u128 {
-        if self.has_global_binding_root() {
-            0
-        } else {
-            self.current_bytecode().binding_plan.indexed_cells
-        }
-    }
-
-    #[inline(always)]
     pub(in crate::bytecode) fn direct_readonly_upvalue_owner(&self) -> Option<&Function> {
         if (self.top_header().flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0
             && let Value::Function(f) = &self.top_prefix()[0]
@@ -870,14 +932,21 @@ impl<'a> Vm<'a, '_> {
             let init = (tpl.local_init_mask & !0xffff_ffff_u128) | u128::from(header.written);
             let auth = tpl.base_authoritative_slots;
             let fast_store = tpl.fast_store_locals;
+            let fast_read = auth & init;
+            let fast_assign = fast_store & init;
             self.active = ActiveFrameCache {
                 slow_flags: 0,
+                fast_local_flags: compute_fast_local_flags(
+                    tpl.all_locals_mask,
+                    fast_read,
+                    fast_assign,
+                ),
                 active_reference_count: 0,
                 binding_scope_raw: NO_BINDING_SCOPE,
                 local_init_mask: init,
-                fast_read_locals: auth & init,
+                fast_read_locals: fast_read,
                 fast_store_locals: fast_store,
-                fast_assign_locals: fast_store & init,
+                fast_assign_locals: fast_assign,
                 authoritative_slots: auth,
                 initialized_mutable_slots: if (header.flags & DIRECT_MUTABLE_UPVALUES) != 0
                     && func.has_initialized_mutable_upvalues()
@@ -914,6 +983,7 @@ impl<'a> Vm<'a, '_> {
             header.program.as_deref(),
         );
         let mutable_mask = bc.mutable_mask();
+        let num_locals = bc.locals.len();
         let direct_eval_with = (header.flags & DIRECT_EVAL_WITH_STACK) != 0;
         let cold = header
             .cold
@@ -921,6 +991,7 @@ impl<'a> Vm<'a, '_> {
             .expect("non-clean frame has ColdFrame");
         let mut active = ActiveFrameCache {
             slow_flags: 0,
+            fast_local_flags: 0,
             active_reference_count: cold.active_reference_count,
             binding_scope_raw: cold.binding_scope_raw,
             local_init_mask: cold.local_init_mask,
@@ -932,16 +1003,18 @@ impl<'a> Vm<'a, '_> {
             realm_binding_slots: cold.realm_binding_slots,
             realm_binding_generation: cold.realm_binding_generation,
         };
-        active.recompute_fast_local_masks(mutable_mask, direct_eval_with);
+        active.recompute_fast_local_masks(mutable_mask, num_locals, direct_eval_with);
         self.active = active;
     }
 
     #[inline(always)]
     pub(in crate::bytecode) fn recompute_fast_local_masks(&mut self) {
-        let mutable = self.current_bytecode().mutable_mask();
+        let bc = self.current_bytecode();
+        let mutable = bc.mutable_mask();
+        let num_locals = bc.locals.len();
         let direct_eval_with = self.direct_eval_with_stack();
         self.active
-            .recompute_fast_local_masks(mutable, direct_eval_with);
+            .recompute_fast_local_masks(mutable, num_locals, direct_eval_with);
     }
 
     #[inline(always)]
@@ -989,6 +1062,12 @@ impl<'a> Vm<'a, '_> {
                     if (self.active.fast_store_locals & bit) != 0 {
                         self.active.fast_assign_locals |= bit;
                     }
+                    let all_mask = all_locals_mask(self.num_locals());
+                    self.active.fast_local_flags = compute_fast_local_flags(
+                        all_mask,
+                        self.active.fast_read_locals,
+                        self.active.fast_assign_locals,
+                    );
                 }
             }
         } else {
