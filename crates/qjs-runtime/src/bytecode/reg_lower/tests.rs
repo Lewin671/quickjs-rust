@@ -59,13 +59,11 @@ fn verifier_maps_locals_and_temporaries_and_fuses_compare_jump() {
     let sum_bc = &compiled.reg_code.functions[0].bytecode;
     assert_eq!(usize::from(sum_bc.reg_code.num_locals), sum_bc.locals.len());
     assert!(sum_bc.reg_code.num_registers >= sum_bc.reg_code.num_locals + 2);
-    assert!(
-        sum_bc
-            .reg_code
-            .insts
-            .iter()
-            .any(|inst| inst.op == RegOp::CompareLocalsJumpFalse)
-    );
+    assert!(sum_bc.reg_code.insts.iter().any(|inst| {
+        inst.op == RegOp::CompareJumpFalse
+            && (inst.flags & crate::bytecode::reg_code::FLAG_CMP_LHS_LOCAL) != 0
+            && (inst.flags & crate::bytecode::reg_code::FLAG_CMP_RHS_LOCAL) != 0
+    }));
     assert!(
         sum_bc
             .reg_code
@@ -133,17 +131,19 @@ fn fuses_three_address_local_ops_and_this_named_reads() {
             .iter()
             .any(|i| i.op == RegOp::StoreConstLocal && i.flags == 0)
     );
-    assert!(
-        insts
-            .iter()
-            .any(|i| i.op == RegOp::BinaryLocals && (i.flags & 0x80) != 0)
-    );
-    assert!(
-        insts
-            .iter()
-            .any(|i| i.op == RegOp::BinaryLocals && (i.flags & 0x80) == 0)
-    );
-    assert!(insts.iter().any(|i| i.op == RegOp::BinaryLocalConst));
+    assert!(insts.iter().any(|i| {
+        i.op == RegOp::Binary
+            && (i.flags & crate::bytecode::reg_code::FLAG_BIN_LHS_LOCAL) != 0
+            && (i.flags & crate::bytecode::reg_code::FLAG_BIN_RHS_LOCAL) != 0
+            && (i.flags & crate::bytecode::reg_code::FLAG_BIN_ASSIGN_DST) != 0
+    }));
+    assert!(insts.iter().any(|i| {
+        i.op == RegOp::Binary
+            && (i.flags & crate::bytecode::reg_code::FLAG_BIN_LHS_LOCAL) != 0
+            && (i.flags & crate::bytecode::reg_code::FLAG_BIN_RHS_LOCAL) != 0
+            && (i.flags & crate::bytecode::reg_code::FLAG_BIN_ASSIGN_DST) == 0
+    }));
+    assert!(insts.iter().any(|i| i.op == RegOp::BinaryConst));
     assert!(insts.iter().any(|i| i.op == RegOp::GetThisPropNamed));
     assert!(insts.iter().any(|i| i.op == RegOp::GetThisMethodNamed));
     assert!(insts.iter().any(|i| i.op == RegOp::GetMethodNamed));

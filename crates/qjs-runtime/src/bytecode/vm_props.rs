@@ -1616,18 +1616,24 @@ pub(super) fn fast_number_binary_numbers(left: f64, op: BinaryOp, right: f64) ->
 
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn eval_number_unary_into(regs: &mut [Value], dst: u16, src: u16, op: UnaryOp) -> bool {
+pub(super) fn eval_number_unary_into(
+    regs: &mut [Value],
+    dst: u16,
+    src: u16,
+    op: UnaryOp,
+    src_is_local: bool,
+) -> bool {
     match op {
         UnaryOp::Not => {
             let result = !crate::is_truthy(&regs[src as usize]);
-            if dst != src {
+            if !src_is_local && dst != src {
                 super::frame_bank::clear_slot(&mut regs[src as usize]);
             }
             super::frame_bank::store_bool_slot(&mut regs[dst as usize], result);
             return true;
         }
         UnaryOp::Void => {
-            if dst != src {
+            if !src_is_local && dst != src {
                 super::frame_bank::clear_slot(&mut regs[src as usize]);
             }
             super::frame_bank::clear_slot(&mut regs[dst as usize]);
@@ -1644,7 +1650,7 @@ pub(super) fn eval_number_unary_into(regs: &mut [Value], dst: u16, src: u16, op:
         UnaryOp::BitwiseNot => f64::from(!to_int32_number(number)),
         _ => return false,
     };
-    if dst != src {
+    if !src_is_local && dst != src {
         super::frame_bank::clear_primitive_slot(&mut regs[src as usize]);
     }
     super::frame_bank::store_number_slot(&mut regs[dst as usize], result);

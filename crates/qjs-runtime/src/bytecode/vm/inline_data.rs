@@ -14,7 +14,11 @@ use crate::bytecode::frame_bank::{
     copy_value_into_slot, store_bool_slot, store_slot,
 };
 use crate::bytecode::global_binding_cache::GlobalBindingCache;
-use crate::bytecode::reg_code::RegCode;
+use crate::bytecode::reg_code::{
+    FLAG_BIN_ASSIGN_DST, FLAG_BIN_LHS_LOCAL, FLAG_BIN_RHS_LOCAL, FLAG_CMP_LHS_LOCAL,
+    FLAG_CMP_OP_MASK, FLAG_CMP_POP_FALLTHROUGH, FLAG_CMP_RHS_LOCAL, FLAG_SRC_LOCAL,
+    FLAG_UNARY_OP_MASK, FLAG_UNARY_SRC_LOCAL, RegCode, decode_unary_op,
+};
 use crate::bytecode::vm::frame_access::{
     resolve_frame_initialized_receiver, resolve_frame_scope_cursor, resolve_is_local_initialized,
     resolve_local_upvalue_cell,
@@ -426,7 +430,23 @@ pub(super) fn try_private_store(
     slot: usize,
     src: u16,
     assign: bool,
+    src_is_local: bool,
 ) -> bool {
+    if src_is_local {
+        if active.fast_read_slot_hot(src as usize) && active.fast_assign_slot_hot(slot) {
+            copy_reg_slot_fast(regs, slot, src as usize);
+            if assign {
+                crate::diagnostics::count!(authoritative_assign_local_hits);
+            } else {
+                crate::diagnostics::count!(authoritative_store_local_hits);
+            }
+            return true;
+        }
+        if slot < 128 {
+            return try_private_store_local_src_slow(regs, active, meta, slot, src, assign);
+        }
+        return false;
+    }
     if assign {
         if active.fast_assign_slot_hot(slot) {
             let value = std::mem::replace(&mut regs[src as usize], Value::Undefined);
@@ -449,6 +469,43 @@ pub(super) fn try_private_store(
         return false;
     }
     try_store_local_slow(regs, active, meta, slot, src)
+}
+
+#[inline(never)]
+fn try_private_store_local_src_slow(
+    regs: &mut [Value],
+    active: &mut ActiveFrameCache,
+    meta: &FrameMeta<'_>,
+    slot: usize,
+    src: u16,
+    assign: bool,
+) -> bool {
+    let src_idx = src as usize;
+    if src_idx >= 128 || (active.fast_read_locals & (1_u128 << src_idx)) == 0 {
+        return false;
+    }
+    let bit = 1_u128 << slot;
+    if assign {
+        if (active.fast_assign_locals & bit) != 0 {
+            copy_reg_slot_fast(regs, slot, src_idx);
+            crate::diagnostics::count!(authoritative_assign_local_hits);
+            return true;
+        }
+        let value = crate::bytecode::vm_bindings::clone_local_value(&regs[src_idx]);
+        return try_assign_captured_value(active, meta, slot, value);
+    }
+    if (active.fast_store_locals & bit) != 0
+        || (!meta.has_global_binding_root()
+            && (active.authoritative_slots & bit) != 0
+            && (active.local_init_mask & bit) == 0
+            && (slot < 32 || (meta.header.flags & CLEAN_SIMPLE) == 0))
+    {
+        let value = crate::bytecode::vm_bindings::clone_local_value(&regs[src_idx]);
+        set_local_under_128(regs, active, meta, slot, value);
+        crate::diagnostics::count!(authoritative_store_local_hits);
+        return true;
+    }
+    false
 }
 
 #[inline(never)]
@@ -754,8 +811,9 @@ pub(super) fn try_assign_captured_value(
     false
 }
 
+#[allow(clippy::too_many_arguments)]
 #[inline(never)]
-pub(super) fn try_binary_captured_assign_slow(
+pub(super) fn try_binary_slow(
     regs: &mut [Value],
     active: &ActiveFrameCache,
     meta: &FrameMeta<'_>,
@@ -763,75 +821,72 @@ pub(super) fn try_binary_captured_assign_slow(
     left_reg: u16,
     right_reg: u16,
     op: qjs_ast::BinaryOp,
+    flags: u8,
 ) -> bool {
-    let (Value::Number(left), Value::Number(right)) =
-        (&regs[left_reg as usize], &regs[right_reg as usize])
-    else {
-        return false;
-    };
-    let Some(value) = crate::bytecode::vm_props::fast_number_binary_numbers(*left, op, *right)
-    else {
-        return false;
-    };
-    if dst < 128 && (active.fast_assign_locals & (1_u128 << dst)) != 0 {
-        clear_primitive_slot(&mut regs[right_reg as usize]);
-        if dst != left_reg {
-            clear_primitive_slot(&mut regs[left_reg as usize]);
-        }
-        store_slot(&mut regs[dst as usize], value);
-        crate::diagnostics::count!(authoritative_assign_local_hits);
-        return true;
-    }
-    if !try_assign_captured_value(active, meta, dst as usize, value) {
-        return false;
-    }
-    clear_primitive_slot(&mut regs[right_reg as usize]);
-    clear_primitive_slot(&mut regs[left_reg as usize]);
-    true
-}
-
-#[allow(clippy::too_many_arguments)]
-#[inline(never)]
-pub(super) fn try_binary_locals_slow(
-    regs: &mut [Value],
-    active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
-    dst: u16,
-    lhs_slot: usize,
-    rhs_slot: usize,
-    op: qjs_ast::BinaryOp,
-    assign_dst: bool,
-) -> bool {
-    let left = if (active.fast_read_locals & (1_u128 << lhs_slot)) != 0 {
-        let Value::Number(n) = regs[lhs_slot] else {
+    let lhs_local = (flags & FLAG_BIN_LHS_LOCAL) != 0;
+    let rhs_local = (flags & FLAG_BIN_RHS_LOCAL) != 0;
+    let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
+    let left = if !lhs_local
+        || (left_reg < 128 && (active.fast_read_locals & (1_u128 << left_reg)) != 0)
+    {
+        let Value::Number(n) = regs[left_reg as usize] else {
+            return false;
+        };
+        n
+    } else if left_reg < 128 {
+        let Some(n) = try_read_captured_number(active, meta, left_reg as usize) else {
             return false;
         };
         n
     } else {
-        let Some(n) = try_read_captured_number(active, meta, lhs_slot) else {
+        return false;
+    };
+    let right = if !rhs_local
+        || (right_reg < 128 && (active.fast_read_locals & (1_u128 << right_reg)) != 0)
+    {
+        let Value::Number(n) = regs[right_reg as usize] else {
             return false;
         };
         n
-    };
-    let right = if (active.fast_read_locals & (1_u128 << rhs_slot)) != 0 {
-        let Value::Number(n) = regs[rhs_slot] else {
+    } else if right_reg < 128 {
+        let Some(n) = try_read_captured_number(active, meta, right_reg as usize) else {
             return false;
         };
         n
     } else {
-        let Some(n) = try_read_captured_number(active, meta, rhs_slot) else {
-            return false;
-        };
-        n
+        return false;
     };
     let Some(value) = crate::bytecode::vm_props::fast_number_binary_numbers(left, op, right) else {
         return false;
     };
     if assign_dst {
-        if (active.fast_assign_locals & (1_u128 << dst)) == 0 {
-            return try_assign_captured_value(active, meta, dst as usize, value);
+        if dst < 128 && (active.fast_assign_locals & (1_u128 << dst)) != 0 {
+            if !rhs_local && dst != right_reg {
+                clear_primitive_slot(&mut regs[right_reg as usize]);
+            }
+            if !lhs_local && dst != left_reg {
+                clear_primitive_slot(&mut regs[left_reg as usize]);
+            }
+            store_slot(&mut regs[dst as usize], value);
+            crate::diagnostics::count!(authoritative_assign_local_hits);
+            return true;
         }
-        crate::diagnostics::count!(authoritative_assign_local_hits);
+        if !try_assign_captured_value(active, meta, dst as usize, value) {
+            return false;
+        }
+        if !rhs_local {
+            clear_primitive_slot(&mut regs[right_reg as usize]);
+        }
+        if !lhs_local {
+            clear_primitive_slot(&mut regs[left_reg as usize]);
+        }
+        return true;
+    }
+    if !rhs_local && dst != right_reg {
+        clear_primitive_slot(&mut regs[right_reg as usize]);
+    }
+    if !lhs_local && dst != left_reg {
+        clear_primitive_slot(&mut regs[left_reg as usize]);
     }
     store_slot(&mut regs[dst as usize], value);
     true
@@ -839,40 +894,60 @@ pub(super) fn try_binary_locals_slow(
 
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
-pub(super) fn try_binary_local_const_slow(
+pub(super) fn try_binary_const_slow(
     regs: &mut [Value],
     active: &ActiveFrameCache,
     meta: &FrameMeta<'_>,
     constants: &[Value],
     dst: u16,
-    lhs_slot: usize,
+    left_reg: u16,
     const_idx: usize,
     op: qjs_ast::BinaryOp,
-    assign_dst: bool,
+    flags: u8,
 ) -> bool {
+    let lhs_local = (flags & FLAG_BIN_LHS_LOCAL) != 0;
+    let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
     let Some(Value::Number(right)) = constants.get(const_idx) else {
         return false;
     };
-    let left = if (active.fast_read_locals & (1_u128 << lhs_slot)) != 0 {
-        let Value::Number(l) = regs[lhs_slot] else {
+    let left = if !lhs_local
+        || (left_reg < 128 && (active.fast_read_locals & (1_u128 << left_reg)) != 0)
+    {
+        let Value::Number(l) = regs[left_reg as usize] else {
+            return false;
+        };
+        l
+    } else if left_reg < 128 {
+        let Some(l) = try_read_captured_number(active, meta, left_reg as usize) else {
             return false;
         };
         l
     } else {
-        let Some(l) = try_read_captured_number(active, meta, lhs_slot) else {
-            return false;
-        };
-        l
+        return false;
     };
     let Some(value) = crate::bytecode::vm_props::fast_number_binary_numbers(left, op, *right)
     else {
         return false;
     };
     if assign_dst {
-        if (active.fast_assign_locals & (1_u128 << dst)) == 0 {
-            return try_assign_captured_value(active, meta, dst as usize, value);
+        if dst < 128 && (active.fast_assign_locals & (1_u128 << dst)) != 0 {
+            if !lhs_local && dst != left_reg {
+                clear_primitive_slot(&mut regs[left_reg as usize]);
+            }
+            store_slot(&mut regs[dst as usize], value);
+            crate::diagnostics::count!(authoritative_assign_local_hits);
+            return true;
         }
-        crate::diagnostics::count!(authoritative_assign_local_hits);
+        if !try_assign_captured_value(active, meta, dst as usize, value) {
+            return false;
+        }
+        if !lhs_local {
+            clear_primitive_slot(&mut regs[left_reg as usize]);
+        }
+        return true;
+    }
+    if !lhs_local && dst != left_reg {
+        clear_primitive_slot(&mut regs[left_reg as usize]);
     }
     store_slot(&mut regs[dst as usize], value);
     true
@@ -880,16 +955,17 @@ pub(super) fn try_binary_local_const_slow(
 
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
-pub(super) fn try_non_number_binary(
+pub(super) fn try_non_number_binary_fast(
     regs: &mut [Value],
-    active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
     dst: u16,
     left_reg: u16,
     right_reg: u16,
     op: qjs_ast::BinaryOp,
-    assign_dst: bool,
+    flags: u8,
 ) -> bool {
+    let lhs_local = (flags & FLAG_BIN_LHS_LOCAL) != 0;
+    let rhs_local = (flags & FLAG_BIN_RHS_LOCAL) != 0;
+    let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
     let Some(value) = crate::operations::eval_binary_without_env(
         &regs[left_reg as usize],
         op,
@@ -897,39 +973,12 @@ pub(super) fn try_non_number_binary(
     ) else {
         return false;
     };
-    if assign_dst {
-        if (active.fast_assign_locals & (1_u128 << dst)) == 0 {
-            if !try_assign_captured_value(active, meta, dst as usize, value) {
-                return false;
-            }
-            clear_slot(&mut regs[right_reg as usize]);
-            clear_slot(&mut regs[left_reg as usize]);
-            return true;
-        }
-        crate::diagnostics::count!(authoritative_assign_local_hits);
+    if !rhs_local && dst != right_reg {
+        clear_slot(&mut regs[right_reg as usize]);
     }
-    clear_slot(&mut regs[right_reg as usize]);
-    if dst != left_reg {
+    if !lhs_local && dst != left_reg {
         clear_slot(&mut regs[left_reg as usize]);
     }
-    store_slot(&mut regs[dst as usize], value);
-    true
-}
-
-#[inline(never)]
-pub(super) fn try_binary_locals_non_number(
-    regs: &mut [Value],
-    dst: u16,
-    lhs_slot: usize,
-    rhs_slot: usize,
-    op: qjs_ast::BinaryOp,
-    assign_dst: bool,
-) -> bool {
-    let Some(value) =
-        crate::operations::eval_binary_without_env(&regs[lhs_slot], op, &regs[rhs_slot])
-    else {
-        return false;
-    };
     if assign_dst {
         crate::diagnostics::count!(authoritative_assign_local_hits);
     }
@@ -937,22 +986,30 @@ pub(super) fn try_binary_locals_non_number(
     true
 }
 
+#[allow(clippy::too_many_arguments)]
 #[inline(never)]
-pub(super) fn try_binary_local_const_non_number(
+pub(super) fn try_binary_const_non_number(
     regs: &mut [Value],
     constants: &[Value],
     dst: u16,
-    lhs_slot: usize,
+    left_reg: u16,
     const_idx: usize,
     op: qjs_ast::BinaryOp,
-    assign_dst: bool,
+    flags: u8,
 ) -> bool {
+    let lhs_local = (flags & FLAG_BIN_LHS_LOCAL) != 0;
+    let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
     let Some(right) = constants.get(const_idx) else {
         return false;
     };
-    let Some(value) = crate::operations::eval_binary_without_env(&regs[lhs_slot], op, right) else {
+    let Some(value) =
+        crate::operations::eval_binary_without_env(&regs[left_reg as usize], op, right)
+    else {
         return false;
     };
+    if !lhs_local && dst != left_reg {
+        clear_slot(&mut regs[left_reg as usize]);
+    }
     if assign_dst {
         crate::diagnostics::count!(authoritative_assign_local_hits);
     }
@@ -960,66 +1017,60 @@ pub(super) fn try_binary_local_const_non_number(
     true
 }
 
+#[allow(clippy::too_many_arguments)]
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn try_compare_jump_false(
     regs: &mut [Value],
-    dst: u16,
-    left_reg: u16,
-    right_reg: u16,
-    op: qjs_ast::BinaryOp,
-) -> Option<bool> {
-    let left = &regs[left_reg as usize];
-    let right = &regs[right_reg as usize];
-    let (cond, prim) = if let (Value::Number(l), Value::Number(r)) = (left, right) {
-        (eval_number_compare(*l, *r, op)?, true)
-    } else if let Some(c) = eval_primitive_compare_fast(left, right, op) {
-        (c, false)
-    } else {
-        (eval_non_number_compare_values(left, right, op)?, false)
-    };
-    if prim {
-        clear_primitive_slot(&mut regs[right_reg as usize]);
-        if dst != left_reg {
-            clear_primitive_slot(&mut regs[left_reg as usize]);
-        }
-    } else {
-        clear_slot(&mut regs[right_reg as usize]);
-        if dst != left_reg {
-            clear_slot(&mut regs[left_reg as usize]);
-        }
-    }
-    store_bool_slot(&mut regs[dst as usize], cond);
-    Some(cond)
-}
-
-#[cfg_attr(debug_assertions, inline(never))]
-#[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn try_compare_locals_jump_false(
-    regs: &mut [Value],
     active: &ActiveFrameCache,
     meta: &FrameMeta<'_>,
     dst: u16,
-    lhs_slot: usize,
-    rhs_slot: usize,
-    op: qjs_ast::BinaryOp,
+    left_reg: u16,
+    right_reg: u16,
+    flags: u8,
 ) -> Option<bool> {
-    debug_assert!(lhs_slot < 128 && rhs_slot < 128);
-    let cond = if active.fast_read_two_slots_hot(lhs_slot, rhs_slot) {
-        let left = &regs[lhs_slot];
-        let right = &regs[rhs_slot];
+    let op = decode_binary_op(flags & FLAG_CMP_OP_MASK);
+    let lhs_local = (flags & FLAG_CMP_LHS_LOCAL) != 0;
+    let rhs_local = (flags & FLAG_CMP_RHS_LOCAL) != 0;
+    let pop_fallthrough = (flags & FLAG_CMP_POP_FALLTHROUGH) != 0;
+    let (cond, prim) = if (!lhs_local || active.fast_read_slot_hot(left_reg as usize))
+        && (!rhs_local || active.fast_read_slot_hot(right_reg as usize))
+    {
+        let left = &regs[left_reg as usize];
+        let right = &regs[right_reg as usize];
         if let (Value::Number(l), Value::Number(r)) = (left, right) {
-            eval_number_compare(*l, *r, op)?
+            (eval_number_compare(*l, *r, op)?, true)
         } else if let Some(c) = eval_primitive_compare_fast(left, right, op) {
-            c
+            (c, false)
         } else {
-            eval_non_number_compare_values(left, right, op)?
+            (eval_non_number_compare_values(left, right, op)?, false)
         }
     } else {
-        try_compare_locals_numbers_slow(regs, active, meta, lhs_slot, rhs_slot, op)?
+        (
+            try_compare_numbers_slow(
+                regs, active, meta, left_reg, right_reg, lhs_local, rhs_local, op,
+            )?,
+            true,
+        )
     };
-    if !cond {
-        store_bool_slot(&mut regs[dst as usize], false);
+    let write_dst = !cond || !pop_fallthrough;
+    if prim {
+        if !rhs_local && (!write_dst || dst != right_reg) {
+            clear_primitive_slot(&mut regs[right_reg as usize]);
+        }
+        if !lhs_local && (!write_dst || dst != left_reg) {
+            clear_primitive_slot(&mut regs[left_reg as usize]);
+        }
+    } else {
+        if !rhs_local && (!write_dst || dst != right_reg) {
+            clear_slot(&mut regs[right_reg as usize]);
+        }
+        if !lhs_local && (!write_dst || dst != left_reg) {
+            clear_slot(&mut regs[left_reg as usize]);
+        }
+    }
+    if write_dst {
+        store_bool_slot(&mut regs[dst as usize], cond);
     }
     Some(cond)
 }
@@ -1027,34 +1078,53 @@ pub(super) fn try_compare_locals_jump_false(
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn try_compare_local_const_jump_false(
+pub(super) fn try_compare_const_jump_false(
     regs: &mut [Value],
     active: &ActiveFrameCache,
     meta: &FrameMeta<'_>,
     constants: &[Value],
     dst: u16,
-    lhs_slot: usize,
+    left_reg: u16,
     const_idx: usize,
-    op: qjs_ast::BinaryOp,
+    flags: u8,
 ) -> Option<bool> {
-    debug_assert!(lhs_slot < 128);
-    let cond = if active.fast_read_slot_hot(lhs_slot) {
+    let op = decode_binary_op(flags & FLAG_CMP_OP_MASK);
+    let lhs_local = (flags & FLAG_CMP_LHS_LOCAL) != 0;
+    let pop_fallthrough = (flags & FLAG_CMP_POP_FALLTHROUGH) != 0;
+    let (cond, prim) = if !lhs_local || active.fast_read_slot_hot(left_reg as usize) {
         let right = constants.get(const_idx)?;
-        let left = &regs[lhs_slot];
+        let left = &regs[left_reg as usize];
         if let (Value::Number(l), Value::Number(r)) = (left, right) {
-            eval_number_compare(*l, *r, op)?
+            (eval_number_compare(*l, *r, op)?, true)
         } else if let Some(c) = eval_primitive_compare_fast(left, right, op) {
-            c
+            (c, false)
         } else {
-            eval_non_number_compare_values(left, right, op)?
+            (eval_non_number_compare_values(left, right, op)?, false)
         }
     } else {
-        try_compare_local_const_numbers_slow(
-            regs, active, meta, constants, lhs_slot, const_idx, op,
-        )?
+        (
+            try_compare_const_numbers_slow(
+                regs,
+                active,
+                meta,
+                constants,
+                left_reg as usize,
+                const_idx,
+                op,
+            )?,
+            true,
+        )
     };
-    if !cond {
-        store_bool_slot(&mut regs[dst as usize], false);
+    let write_dst = !cond || !pop_fallthrough;
+    if !lhs_local && (!write_dst || dst != left_reg) {
+        if prim {
+            clear_primitive_slot(&mut regs[left_reg as usize]);
+        } else {
+            clear_slot(&mut regs[left_reg as usize]);
+        }
+    }
+    if write_dst {
+        store_bool_slot(&mut regs[dst as usize], cond);
     }
     Some(cond)
 }
@@ -1113,36 +1183,43 @@ pub(super) fn try_update_local_number(
     false
 }
 
+#[allow(clippy::too_many_arguments)]
 #[inline(never)]
-pub(super) fn try_compare_locals_numbers_slow(
+pub(super) fn try_compare_numbers_slow(
     regs: &[Value],
     active: &ActiveFrameCache,
     meta: &FrameMeta<'_>,
-    lhs_slot: usize,
-    rhs_slot: usize,
+    left_reg: u16,
+    right_reg: u16,
+    lhs_local: bool,
+    rhs_local: bool,
     op: qjs_ast::BinaryOp,
 ) -> Option<bool> {
-    let left = if (active.fast_read_locals & (1_u128 << lhs_slot)) != 0 {
-        let Value::Number(n) = regs[lhs_slot] else {
+    let left = if !lhs_local
+        || (left_reg < 128 && (active.fast_read_locals & (1_u128 << left_reg)) != 0)
+    {
+        let Value::Number(n) = regs[left_reg as usize] else {
             return None;
         };
         n
     } else {
-        try_read_captured_number(active, meta, lhs_slot)?
+        try_read_captured_number(active, meta, left_reg as usize)?
     };
-    let right = if (active.fast_read_locals & (1_u128 << rhs_slot)) != 0 {
-        let Value::Number(n) = regs[rhs_slot] else {
+    let right = if !rhs_local
+        || (right_reg < 128 && (active.fast_read_locals & (1_u128 << right_reg)) != 0)
+    {
+        let Value::Number(n) = regs[right_reg as usize] else {
             return None;
         };
         n
     } else {
-        try_read_captured_number(active, meta, rhs_slot)?
+        try_read_captured_number(active, meta, right_reg as usize)?
     };
     eval_number_compare(left, right, op)
 }
 
 #[inline(never)]
-pub(super) fn try_compare_local_const_numbers_slow(
+pub(super) fn try_compare_const_numbers_slow(
     regs: &[Value],
     active: &ActiveFrameCache,
     meta: &FrameMeta<'_>,
@@ -1188,11 +1265,17 @@ pub(super) fn try_compare_global_const_numbers(
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn try_number_unary(
     regs: &mut [Value],
+    active: &ActiveFrameCache,
     dst: u16,
     src: u16,
-    op: qjs_ast::UnaryOp,
+    flags: u8,
 ) -> bool {
-    crate::bytecode::vm_props::eval_number_unary_into(regs, dst, src, op)
+    let src_is_local = (flags & FLAG_UNARY_SRC_LOCAL) != 0;
+    if src_is_local && !active.fast_read_slot_hot(src as usize) {
+        return false;
+    }
+    let op = decode_unary_op(flags & FLAG_UNARY_OP_MASK);
+    crate::bytecode::vm_props::eval_number_unary_into(regs, dst, src, op, src_is_local)
 }
 
 #[cfg_attr(debug_assertions, inline(never))]
@@ -1240,7 +1323,17 @@ pub(super) fn try_fast_clear_local(
 
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn try_fast_to_property_key_for_access(regs: &mut [Value], dst: u16, src: u16) -> bool {
+pub(super) fn try_fast_to_property_key_for_access(
+    regs: &mut [Value],
+    active: &ActiveFrameCache,
+    dst: u16,
+    src: u16,
+    flags: u8,
+) -> bool {
+    let src_is_local = (flags & FLAG_SRC_LOCAL) != 0;
+    if src_is_local && !active.fast_read_slot_hot(src as usize) {
+        return false;
+    }
     let ok = match &regs[src as usize] {
         Value::Number(number) => {
             crate::bytecode::vm_props::array_index_from_number(*number).is_some()
@@ -1249,7 +1342,9 @@ pub(super) fn try_fast_to_property_key_for_access(regs: &mut [Value], dst: u16, 
         _ => false,
     };
     if ok {
-        if dst != src {
+        if src_is_local {
+            copy_reg_slot_fast(regs, dst as usize, src as usize);
+        } else if dst != src {
             let value = std::mem::replace(&mut regs[src as usize], Value::Undefined);
             store_slot(&mut regs[dst as usize], value);
         }
@@ -1400,8 +1495,9 @@ impl Vm<'_, '_> {
     pub(super) fn inline_return(
         &mut self,
         reg: u16,
+        src_is_local: bool,
     ) -> Result<Option<crate::bytecode::frame_stack::FrameExit>, RuntimeError> {
-        Ok(self.op_return(reg)?.map(|value| {
+        Ok(self.op_return(reg, src_is_local)?.map(|value| {
             crate::bytecode::frame_stack::FrameExit::Completed(
                 crate::bytecode::vm_result::Completion::Return(value),
             )

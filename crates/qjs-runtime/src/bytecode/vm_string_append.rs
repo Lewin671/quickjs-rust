@@ -540,15 +540,15 @@ mod tests {
 
         let add_flag = encode_binary_op(BinaryOp::Add);
         assert!(
-            join.reg_code
-                .insts
-                .iter()
-                .any(|inst| { inst.op == RegOp::Binary && inst.flags == (add_flag | 0x80) })
-                || join.reg_code.insts.windows(2).any(|insts| {
-                    insts[0].op == RegOp::Binary
-                        && insts[0].flags == add_flag
-                        && insts[1].op == RegOp::AssignLocal
-                }),
+            join.reg_code.insts.iter().any(|inst| {
+                inst.op == RegOp::Binary
+                    && (inst.flags & crate::bytecode::reg_code::FLAG_BIN_OP_MASK) == add_flag
+                    && (inst.flags & crate::bytecode::reg_code::FLAG_BIN_ASSIGN_DST) != 0
+            }) || join.reg_code.insts.windows(2).any(|insts| {
+                insts[0].op == RegOp::Binary
+                    && (insts[0].flags & crate::bytecode::reg_code::FLAG_BIN_OP_MASK) == add_flag
+                    && insts[1].op == RegOp::AssignLocal
+            }),
             "discarded compound assignment should store directly: {:#?}",
             join.reg_code.insts
         );

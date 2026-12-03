@@ -109,16 +109,6 @@ impl ActiveFrameCache {
 
     #[cfg_attr(debug_assertions, inline(never))]
     #[cfg_attr(not(debug_assertions), inline(always))]
-    pub(in crate::bytecode) fn fast_read_two_slots_hot(&self, s1: usize, s2: usize) -> bool {
-        (self.fast_local_flags & ALL_LOCALS_FAST_READ) != 0
-            || ((s1 | s2) < 64 && {
-                let mask = (1_u64 << s1) | (1_u64 << s2);
-                ((self.fast_read_locals as u64) & mask) == mask
-            })
-    }
-
-    #[cfg_attr(debug_assertions, inline(never))]
-    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(in crate::bytecode) fn fast_assign_slot_hot(&self, slot: usize) -> bool {
         (self.fast_local_flags & ALL_LOCALS_FAST_ASSIGN) != 0
             || (slot < 64 && ((self.fast_assign_locals as u64) & (1_u64 << slot)) != 0)

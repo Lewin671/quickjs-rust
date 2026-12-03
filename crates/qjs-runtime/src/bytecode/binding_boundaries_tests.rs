@@ -66,8 +66,7 @@ fn every_pc_owner_is_relocated_before_a_tier_can_build_its_maps() {
             | RegOp::JumpIfTrue
             | RegOp::JumpIfNotNullish
             | RegOp::CompareJumpFalse
-            | RegOp::CompareLocalsJumpFalse
-            | RegOp::CompareLocalConstJumpFalse
+            | RegOp::CompareConstJumpFalse
             | RegOp::CompareGlobalConstJumpFalse
             | RegOp::AbruptJump => {
                 let target = inst.imm as usize;

@@ -147,7 +147,9 @@ impl Vm<'_, '_> {
                 let excluded = &reg_code.object_rests[inst.imm as usize];
                 self.object_rest_excluding(inst.a, inst.b, excluded)?;
             }
-            RegOp::RequireObjectCoercible => self.require_object_coercible(inst.a)?,
+            RegOp::RequireObjectCoercible => {
+                self.op_require_object_coercible(inst.a, inst.flags)?;
+            }
             RegOp::GetPrivate => {
                 let name = &reg_code.strings[inst.imm as usize];
                 let result = self.get_private(inst.b, name);

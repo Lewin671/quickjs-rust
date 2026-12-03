@@ -83,11 +83,13 @@ impl Vm<'_, '_> {
         &mut self,
         dst: u16,
         obj_reg: u16,
+        local_slot_reg: u16,
         name: &crate::property::atom::Atom,
         cache: &NamedPropertyCache,
     ) -> Result<(), RuntimeError> {
         let key = name.js_string();
-        let object = if let Some(slot) = cache.local_slot() {
+        let object = if local_slot_reg != NO_REG {
+            let slot = local_slot_reg as usize;
             let direct_eval_lookup =
                 self.direct_eval_with_stack() && self.current_bytecode().local_is_from_env(slot);
             if self.slot_is_authoritative(slot) && !direct_eval_lookup {
@@ -334,11 +336,26 @@ impl Vm<'_, '_> {
         obj_reg: u16,
         val_reg: u16,
         index: usize,
-        is_strict: bool,
-        discard: bool,
+        flags: u8,
     ) -> Result<(), RuntimeError> {
-        let value = self.take_reg(val_reg);
-        let object = self.take_reg(obj_reg);
+        let is_strict = (flags & crate::bytecode::reg_code::FLAG_SET_STRICT) != 0;
+        let obj_is_local = (flags & crate::bytecode::reg_code::FLAG_SET_NAMED_OBJ_LOCAL) != 0;
+        let obj_is_this = (flags & crate::bytecode::reg_code::FLAG_SET_NAMED_OBJ_THIS) != 0;
+        let val_is_local = (flags & crate::bytecode::reg_code::FLAG_SET_NAMED_VAL_LOCAL) != 0;
+        let discard = (flags & crate::bytecode::reg_code::FLAG_SET_DISCARD) != 0;
+        let temp_val = (!val_is_local).then(|| self.take_reg(val_reg));
+        let temp_obj = (!obj_is_local && !obj_is_this).then(|| self.take_reg(obj_reg));
+        let object = if obj_is_this {
+            self.this_value()?
+        } else if obj_is_local {
+            self.eval_load_local_op(obj_reg as usize)?
+        } else {
+            temp_obj.expect("temp obj")
+        };
+        let value = match temp_val {
+            Some(v) => v,
+            None => self.eval_load_local_op(val_reg as usize)?,
+        };
 
         if let Value::Array(elements) = &object
             && elements.try_overwrite_dense_index(index, &value)

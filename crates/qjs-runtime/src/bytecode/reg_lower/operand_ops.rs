@@ -1,0 +1,474 @@
+//! Property-access and call lowering methods for [`Lowerer`].
+//!
+//! Separated from [`super::operand_resolve`] to keep both files reviewable and
+//! well below the repository file-size budget while sharing the same virtual
+//! operand stack and materialization invariants.
+
+use std::rc::Rc;
+
+use crate::binding::ScopeId;
+use crate::bytecode::ir::{NamedPropertyCache, PropertyNameId, decode_index_receiver};
+use crate::bytecode::reg_code::{
+    FLAG_GET_ASSIGN_DST, FLAG_GET_KEY_LOCAL, FLAG_GET_OBJ_LOCAL, FLAG_SET_DISCARD,
+    FLAG_SET_KEY_LOCAL, FLAG_SET_NAMED_OBJ_LOCAL, FLAG_SET_NAMED_OBJ_THIS,
+    FLAG_SET_NAMED_VAL_LOCAL, FLAG_SET_OBJ_LOCAL, FLAG_SET_STRICT, FLAG_SET_VAL_LOCAL, NO_REG,
+    RegInst, RegOp,
+};
+
+use super::operand_resolve::{Lowerer, VirtualOp};
+
+impl Lowerer<'_> {
+    pub(super) fn lower_get_prop_named(
+        &mut self,
+        key: Rc<str>,
+        name: PropertyNameId,
+        cache: NamedPropertyCache,
+        scope: ScopeId,
+    ) {
+        if let Some(slot) = cache.local_slot() {
+            self.materialize_unstable(self.vstack.len(), scope);
+            let dst = self.temp(self.vstack.len());
+            let site_idx = self.intern_named_get(key, name, cache);
+            self.emit(
+                RegInst::full(
+                    RegOp::GetPropNamed,
+                    0,
+                    dst,
+                    NO_REG,
+                    u16::try_from(slot).expect("local receiver u16"),
+                    site_idx,
+                ),
+                scope,
+            );
+            self.vstack.push(VirtualOp::Reg { reg: dst });
+            return;
+        }
+        let obj = self.vstack.pop().expect("GetPropNamed receiver");
+        self.materialize_unstable(self.vstack.len(), scope);
+        let dst = self.temp(self.vstack.len());
+        let site_idx = self.intern_named_get(key, name, cache);
+        match obj {
+            VirtualOp::This { .. } => {
+                self.emit(
+                    RegInst::op_a_imm(RegOp::GetThisPropNamed, dst, site_idx),
+                    scope,
+                );
+            }
+            VirtualOp::Local {
+                slot,
+                fast_local: true,
+                ..
+            } => {
+                self.emit(
+                    RegInst::full(RegOp::GetPropNamed, 0, dst, NO_REG, slot, site_idx),
+                    scope,
+                );
+            }
+            other => {
+                let obj_reg = self.materialize_value(other, dst, scope);
+                self.emit(
+                    RegInst::full(RegOp::GetPropNamed, 0, dst, obj_reg, NO_REG, site_idx),
+                    scope,
+                );
+            }
+        }
+        self.vstack.push(VirtualOp::Reg { reg: dst });
+    }
+
+    pub(super) fn lower_get_prop_index(&mut self, encoded: usize, scope: ScopeId) {
+        let (index, local_slot) = decode_index_receiver(encoded);
+        let index_u32 = u32::try_from(index).expect("property index u32");
+        if let Some(slot) = local_slot {
+            self.materialize_unstable(self.vstack.len(), scope);
+            let dst = self.temp(self.vstack.len());
+            self.emit(
+                RegInst::full(
+                    RegOp::GetPropIndex,
+                    0,
+                    dst,
+                    NO_REG,
+                    u16::try_from(slot).expect("local receiver u16"),
+                    index_u32,
+                ),
+                scope,
+            );
+            self.vstack.push(VirtualOp::Reg { reg: dst });
+            return;
+        }
+        let obj = self.vstack.pop().expect("GetPropIndex receiver");
+        self.materialize_unstable(self.vstack.len(), scope);
+        let dst = self.temp(self.vstack.len());
+        match obj {
+            VirtualOp::Local {
+                slot,
+                fast_local: true,
+                ..
+            } => {
+                self.emit(
+                    RegInst::full(RegOp::GetPropIndex, 0, dst, NO_REG, slot, index_u32),
+                    scope,
+                );
+            }
+            other => {
+                let obj_reg = self.materialize_value(other, dst, scope);
+                self.emit(
+                    RegInst::full(RegOp::GetPropIndex, 0, dst, obj_reg, NO_REG, index_u32),
+                    scope,
+                );
+            }
+        }
+        self.vstack.push(VirtualOp::Reg { reg: dst });
+    }
+
+    pub(super) fn lower_get_prop(&mut self, assign_slot: Option<u16>, scope: ScopeId) {
+        let key = self.vstack.pop().expect("GetProp key");
+        let obj = self.vstack.pop().expect("GetProp obj");
+        let base_d = self.vstack.len();
+        if let Some(slot) = assign_slot {
+            self.materialize_local_slot(slot, base_d, scope);
+        }
+        self.materialize_unstable(base_d, scope);
+
+        let (obj_reg, obj_flag) = match obj {
+            VirtualOp::Local {
+                slot,
+                fast_local: true,
+                ..
+            } => (slot, FLAG_GET_OBJ_LOCAL),
+            other => (self.materialize_value(other, self.temp(base_d), scope), 0),
+        };
+        let (key_reg, key_flag) = match key {
+            VirtualOp::Local {
+                slot,
+                fast_local: true,
+                ..
+            } => (slot, FLAG_GET_KEY_LOCAL),
+            other => (
+                self.materialize_value(other, self.temp(base_d + 1), scope),
+                0,
+            ),
+        };
+        let dst = assign_slot.unwrap_or_else(|| self.temp(base_d));
+        let assign_flag = if assign_slot.is_some() {
+            FLAG_GET_ASSIGN_DST
+        } else {
+            0
+        };
+        self.emit(
+            RegInst::full(
+                RegOp::GetProp,
+                obj_flag | key_flag | assign_flag,
+                dst,
+                obj_reg,
+                key_reg,
+                0,
+            ),
+            scope,
+        );
+        if assign_slot.is_none() {
+            self.vstack.push(VirtualOp::Reg { reg: dst });
+        }
+    }
+
+    pub(super) fn lower_set_prop(&mut self, is_strict: bool, discard: bool, scope: ScopeId) {
+        let val = self.vstack.pop().expect("SetProp val");
+        let key = self.vstack.pop().expect("SetProp key");
+        let obj = self.vstack.pop().expect("SetProp obj");
+        let base_d = self.vstack.len();
+        self.materialize_unstable(base_d, scope);
+
+        let dst = self.temp(base_d);
+        let mut flags = u8::from(is_strict) * FLAG_SET_STRICT;
+        if discard {
+            flags |= FLAG_SET_DISCARD;
+        }
+        let mut imm = 0_u32;
+
+        match obj {
+            VirtualOp::Local {
+                slot,
+                fast_local: true,
+                ..
+            } => {
+                flags |= FLAG_SET_OBJ_LOCAL;
+                imm |= u32::from(slot);
+            }
+            other => {
+                self.materialize_value(other, dst, scope);
+            }
+        }
+        let key_reg = match key {
+            VirtualOp::Local {
+                slot,
+                fast_local: true,
+                ..
+            } => {
+                flags |= FLAG_SET_KEY_LOCAL;
+                imm |= u32::from(slot) << 16;
+                0
+            }
+            other => self.materialize_value(other, self.temp(base_d + 1), scope),
+        };
+        let val_reg = match val {
+            VirtualOp::Local {
+                slot,
+                fast_local: true,
+                ..
+            } => {
+                flags |= FLAG_SET_VAL_LOCAL;
+                slot
+            }
+            other => self.materialize_value(other, self.temp(base_d + 2), scope),
+        };
+        self.emit(
+            RegInst::full(RegOp::SetProp, flags, dst, key_reg, val_reg, imm),
+            scope,
+        );
+        if !discard {
+            self.vstack.push(VirtualOp::Reg { reg: dst });
+        }
+    }
+
+    pub(super) fn lower_set_prop_named(
+        &mut self,
+        key: Rc<str>,
+        name: PropertyNameId,
+        cache: Option<NamedPropertyCache>,
+        is_strict: bool,
+        discard: bool,
+        scope: ScopeId,
+    ) {
+        let val = self.vstack.pop().expect("SetPropNamed val");
+        let obj = self.vstack.pop().expect("SetPropNamed obj");
+        let base_d = self.vstack.len();
+        self.materialize_unstable(base_d, scope);
+
+        let dst = self.temp(base_d);
+        let mut flags = u8::from(is_strict) * FLAG_SET_STRICT;
+        if discard {
+            flags |= FLAG_SET_DISCARD;
+        }
+        let obj_reg = match obj {
+            VirtualOp::This { .. } => {
+                flags |= FLAG_SET_NAMED_OBJ_THIS;
+                NO_REG
+            }
+            VirtualOp::Local {
+                slot,
+                fast_local: true,
+                ..
+            } => {
+                flags |= FLAG_SET_NAMED_OBJ_LOCAL;
+                slot
+            }
+            other => self.materialize_value(other, dst, scope),
+        };
+        let val_reg = match val {
+            VirtualOp::Local {
+                slot,
+                fast_local: true,
+                ..
+            } => {
+                flags |= FLAG_SET_NAMED_VAL_LOCAL;
+                slot
+            }
+            other => self.materialize_value(other, self.temp(base_d + 1), scope),
+        };
+        let site_idx = self.intern_named_set(key, name, cache);
+        self.emit(
+            RegInst::full(RegOp::SetPropNamed, flags, dst, obj_reg, val_reg, site_idx),
+            scope,
+        );
+        if !discard {
+            self.vstack.push(VirtualOp::Reg { reg: dst });
+        }
+    }
+
+    pub(super) fn lower_set_prop_index(
+        &mut self,
+        index: usize,
+        is_strict: bool,
+        discard: bool,
+        scope: ScopeId,
+    ) {
+        let index_u32 = u32::try_from(index).expect("property index u32");
+        let val = self.vstack.pop().expect("SetPropIndex val");
+        let obj = self.vstack.pop().expect("SetPropIndex obj");
+        let base_d = self.vstack.len();
+        self.materialize_unstable(base_d, scope);
+
+        let dst = self.temp(base_d);
+        let mut flags = u8::from(is_strict) * FLAG_SET_STRICT;
+        if discard {
+            flags |= FLAG_SET_DISCARD;
+        }
+        let obj_reg = match obj {
+            VirtualOp::This { .. } => {
+                flags |= FLAG_SET_NAMED_OBJ_THIS;
+                NO_REG
+            }
+            VirtualOp::Local {
+                slot,
+                fast_local: true,
+                ..
+            } => {
+                flags |= FLAG_SET_NAMED_OBJ_LOCAL;
+                slot
+            }
+            other => self.materialize_value(other, dst, scope),
+        };
+        let val_reg = match val {
+            VirtualOp::Local {
+                slot,
+                fast_local: true,
+                ..
+            } => {
+                flags |= FLAG_SET_NAMED_VAL_LOCAL;
+                slot
+            }
+            other => self.materialize_value(other, self.temp(base_d + 1), scope),
+        };
+        self.emit(
+            RegInst::full(RegOp::SetPropIndex, flags, dst, obj_reg, val_reg, index_u32),
+            scope,
+        );
+        if !discard {
+            self.vstack.push(VirtualOp::Reg { reg: dst });
+        }
+    }
+
+    pub(super) fn lower_call(&mut self, argc: usize, d: usize, discard: bool, scope: ScopeId) {
+        let base_d = d - argc - 1;
+        let discard_flag = if discard { 0x40 } else { 0 };
+        if argc <= 2 {
+            let args_ok = (0..argc).all(|k| {
+                matches!(
+                    self.vstack[base_d + 1 + k],
+                    VirtualOp::Local {
+                        fast_local: true,
+                        ..
+                    }
+                )
+            });
+            if args_ok {
+                let arg0 = if argc >= 1 {
+                    let VirtualOp::Local { slot, .. } = self.vstack[base_d + 1] else {
+                        unreachable!();
+                    };
+                    slot
+                } else {
+                    NO_REG
+                };
+                let arg1 = if argc >= 2 {
+                    let VirtualOp::Local { slot, .. } = self.vstack[base_d + 2] else {
+                        unreachable!();
+                    };
+                    slot
+                } else {
+                    NO_REG
+                };
+                match &self.vstack[base_d] {
+                    VirtualOp::Local { slot, .. } if self.can_call_local_callee(*slot as usize) => {
+                        let callee_slot = *slot;
+                        self.vstack.truncate(base_d);
+                        self.materialize_unstable(base_d, scope);
+                        let dst = self.temp(base_d);
+                        self.emit(
+                            RegInst::full(
+                                RegOp::CallLocal,
+                                (argc as u8) | discard_flag,
+                                dst,
+                                callee_slot,
+                                arg0,
+                                u32::from(arg1),
+                            ),
+                            scope,
+                        );
+                        if !discard {
+                            self.vstack.push(VirtualOp::Reg { reg: dst });
+                        }
+                        return;
+                    }
+                    VirtualOp::Global { .. } => {
+                        self.vstack.truncate(base_d + 1);
+                        let Some(VirtualOp::Global { name }) = self.vstack.pop() else {
+                            unreachable!();
+                        };
+                        self.materialize_unstable(base_d, scope);
+                        let dst = self.temp(base_d);
+                        let sidx = self.tables.intern_string(name);
+                        self.emit(
+                            RegInst::full(
+                                RegOp::CallGlobal,
+                                (argc as u8) | discard_flag,
+                                dst,
+                                arg0,
+                                arg1,
+                                sidx,
+                            ),
+                            scope,
+                        );
+                        if !discard {
+                            self.vstack.push(VirtualOp::Reg { reg: dst });
+                        }
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        self.materialize_unstable(base_d, scope);
+        for i in base_d..d {
+            self.materialize_at(i, scope);
+        }
+        self.vstack.truncate(base_d);
+        let dst = self.temp(base_d);
+        self.emit(
+            RegInst::full(
+                RegOp::Call,
+                discard_flag,
+                dst,
+                dst,
+                0,
+                u32::try_from(argc).expect("call argc u32"),
+            ),
+            scope,
+        );
+        if !discard {
+            self.vstack.push(VirtualOp::Reg { reg: dst });
+        }
+    }
+
+    pub(super) fn lower_call_like(
+        &mut self,
+        op: RegOp,
+        argc: usize,
+        base_d: usize,
+        d: usize,
+        discard: bool,
+        scope: ScopeId,
+    ) {
+        let discard_flag = if discard { 0x40 } else { 0 };
+        self.materialize_unstable(base_d, scope);
+        for i in base_d..d {
+            self.materialize_at(i, scope);
+        }
+        self.vstack.truncate(base_d);
+        let dst = self.temp(base_d);
+        self.emit(
+            RegInst::full(
+                op,
+                discard_flag,
+                dst,
+                dst,
+                0,
+                u32::try_from(argc).expect("call/new argc u32"),
+            ),
+            scope,
+        );
+        if !discard {
+            self.vstack.push(VirtualOp::Reg { reg: dst });
+        }
+    }
+}

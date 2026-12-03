@@ -54,13 +54,16 @@ impl Vm<'_, '_> {
 
     #[cfg_attr(debug_assertions, inline(never))]
     #[cfg_attr(not(debug_assertions), inline(always))]
-    pub(super) fn try_fast_return_to_caller(&mut self, reg: u16) -> bool {
+    pub(super) fn try_fast_return_to_caller(&mut self, reg: u16, src_is_local: bool) -> bool {
         if self.storage.frames.len() <= 1 {
             return false;
         }
         let top = self.storage.frames.len() - 1;
         let flags = self.storage.frames[top].flags;
         if (flags & CLEAN_SIMPLE) == 0 || (flags & CONSTRUCT_DERIVED) != 0 {
+            return false;
+        }
+        if src_is_local && !self.active.fast_read_slot_hot(reg as usize) {
             return false;
         }
         let base = self.storage.frames[top].service.base as usize;

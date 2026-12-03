@@ -315,16 +315,24 @@ pub(super) fn lower_single_op(
             RegInst::op_abc(RegOp::ForInKeyIsEnumerable, t(d - 2), t(d - 2), t(d - 1))
         }
         Op::GetPropNamed { key, name, cache } => {
-            let fused_local = cache.local_slot().is_some();
+            let fused_slot = cache
+                .local_slot()
+                .map(|s| u16::try_from(s).expect("local receiver u16"));
             let idx =
                 u32::try_from(tables.named_get_sites.len()).expect("named get table overflow");
             tables
                 .named_get_sites
                 .push(NamedGetSite::new(key, name, cache));
-            RegInst::op_ab_imm(
+            RegInst::full(
                 RegOp::GetPropNamed,
-                if fused_local { t(d) } else { t(d - 1) },
-                if fused_local { NO_REG } else { t(d - 1) },
+                0,
+                if fused_slot.is_some() { t(d) } else { t(d - 1) },
+                if fused_slot.is_some() {
+                    NO_REG
+                } else {
+                    t(d - 1)
+                },
+                fused_slot.unwrap_or(NO_REG),
                 idx,
             )
         }
@@ -869,12 +877,10 @@ pub(super) fn compute_written_ranges(
             | RegOp::Update
             | RegOp::UpdateLocal
             | RegOp::Binary
-            | RegOp::BinaryLocals
-            | RegOp::BinaryLocalConst
+            | RegOp::BinaryConst
             | RegOp::BinaryGlobal
             | RegOp::CompareJumpFalse
-            | RegOp::CompareLocalsJumpFalse
-            | RegOp::CompareLocalConstJumpFalse
+            | RegOp::CompareConstJumpFalse
             | RegOp::CompareGlobalConstJumpFalse
             | RegOp::Yield
             | RegOp::Await
