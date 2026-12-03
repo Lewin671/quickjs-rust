@@ -48,9 +48,9 @@ use crate::bytecode::frame_bank::CLEAN_SIMPLE_INIT_MASK_BITS;
 use crate::bytecode::ir::{Local, Op};
 use crate::bytecode::reg_code::{
     FLAG_BIN_ASSIGN_DST, FLAG_BIN_LHS_LOCAL, FLAG_BIN_RHS_LOCAL, FLAG_CMP_LHS_LOCAL,
-    FLAG_CMP_POP_FALLTHROUGH, FLAG_CMP_RHS_LOCAL, FLAG_DST_ASSIGN_LOCAL, FLAG_SRC_LOCAL,
-    FLAG_UNARY_SRC_LOCAL, FLAG_UPDATE_POSTFIX, FLAG_UPDATE_PRODUCE_VALUE, NO_REG, NamedGetSite,
-    NamedSetSite, RegInst, RegOp, encode_binary_op, encode_unary_op, encode_update_op,
+    FLAG_CMP_POP_FALLTHROUGH, FLAG_CMP_RHS_LOCAL, FLAG_SRC_LOCAL, FLAG_UPDATE_POSTFIX,
+    FLAG_UPDATE_PRODUCE_VALUE, NO_REG, NamedGetSite, NamedSetSite, RegInst, RegOp,
+    encode_binary_op, encode_update_op,
 };
 
 use super::ctmp_forward::analyze_ctmp_forwarding;
@@ -165,6 +165,10 @@ impl<'a> Lowerer<'a> {
                     .is_some_and(|l| !l.sloppy_global_fallback))
     }
 
+    pub(super) fn is_private_unaliased(&self, slot: usize) -> bool {
+        slot < 128 && (self.private_unaliased_mask & (1_u128 << slot)) != 0
+    }
+
     pub(super) fn is_stable_local(&self, slot: usize, must_init: u128) -> bool {
         slot < 128
             && (self.private_unaliased_mask & (1_u128 << slot)) != 0
@@ -200,9 +204,32 @@ impl<'a> Lowerer<'a> {
         self.emit(inst, scope);
     }
 
+    /// Single entry point enforcing left-to-right materialization order: before
+    /// any non-stable entry (unstable local, derived `this`, or `Global`) is
+    /// materialized or directly evaluated by a consumer, every unstable virtual
+    /// entry in `0..below` is materialized first from index `0` upward.
+    pub(super) fn prepare_non_stable_below(
+        &mut self,
+        below: usize,
+        is_stable: bool,
+        scope: ScopeId,
+    ) {
+        if !is_stable {
+            self.materialize_unstable(below, scope);
+        }
+    }
+
+    /// Flushes every unstable virtual entry in `0..below` before an effectful
+    /// or potentially-throwing consumer runs.
+    pub(super) fn prepare_effect_below(&mut self, below: usize, scope: ScopeId) {
+        self.prepare_non_stable_below(below, false, scope);
+    }
+
     /// Materializes entry `idx` of `self.vstack` into its canonical register
     /// `temp(idx)` if not already materialized.
     pub(super) fn materialize_at(&mut self, idx: usize, scope: ScopeId) -> u16 {
+        let stable = self.vstack[idx].is_stable_operand();
+        self.prepare_non_stable_below(idx, stable, scope);
         let reg = self.temp(idx);
         let entry = std::mem::replace(&mut self.vstack[idx], VirtualOp::Reg { reg });
         match entry {
@@ -230,8 +257,11 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    /// Materializes a popped `VirtualOp` into `reg`.
+    /// Materializes a popped `VirtualOp` into `reg`, flushing any unstable
+    /// entries remaining below it on `self.vstack` first when `op` is
+    /// non-stable.
     pub(super) fn materialize_value(&mut self, op: VirtualOp, reg: u16, scope: ScopeId) -> u16 {
+        self.prepare_non_stable_below(self.vstack.len(), op.is_stable_operand(), scope);
         match op {
             VirtualOp::Reg { reg: existing } => {
                 debug_assert_eq!(existing, reg);
@@ -282,23 +312,31 @@ impl<'a> Lowerer<'a> {
                 self.materialize_at(i, scope);
             }
         }
+        debug_assert!(
+            !self.vstack[..limit]
+                .iter()
+                .any(|v| matches!(v, VirtualOp::Local { slot: s, .. } if *s == slot)),
+            "pending virtual read of local slot {slot} survived materialize_local_slot"
+        );
     }
 
     /// Materializes any non-stable local, non-stable `this`, or `Global` in
     /// `0..end` (in left-to-right order) before an effectful or throwing op.
-    pub(super) fn materialize_unstable(&mut self, end: usize, scope: ScopeId) {
+    /// Private so every consumer goes through [`Self::prepare_non_stable_below`]
+    /// or [`Self::prepare_effect_below`].
+    fn materialize_unstable(&mut self, end: usize, scope: ScopeId) {
         let limit = end.min(self.vstack.len());
         for i in 0..limit {
-            let needs = match &self.vstack[i] {
-                VirtualOp::Reg { .. } | VirtualOp::Const { .. } => false,
-                VirtualOp::Local { stable, .. } => !*stable,
-                VirtualOp::This { stable } => !*stable,
-                VirtualOp::Global { .. } => true,
-            };
-            if needs {
+            if !self.vstack[i].is_stable_operand() {
                 self.materialize_at(i, scope);
             }
         }
+        debug_assert!(
+            self.vstack[..limit]
+                .iter()
+                .all(VirtualOp::is_stable_operand),
+            "unstable virtual operand survived materialize_unstable"
+        );
     }
 
     /// Materializes any `VirtualOp::Global` in `0..end` before an op that is
@@ -681,7 +719,7 @@ pub(super) fn lower_with_operand_resolution(
                         unreachable!();
                     };
                     let top = lowerer.vstack.pop().expect("Dup operand");
-                    lowerer.materialize_unstable(lowerer.vstack.len(), scope);
+                    lowerer.prepare_effect_below(lowerer.vstack.len(), scope);
                     let base_d = lowerer.vstack.len();
                     let site_idx = lowerer.intern_named_get(key, name, cache);
                     match top {
@@ -748,7 +786,7 @@ pub(super) fn lower_with_operand_resolution(
                     let dst_slot = *dst_slot;
                     let val = lowerer.vstack.pop().expect("Dup+AssignLocal value");
                     lowerer.materialize_local_slot(dst_slot as u16, lowerer.vstack.len(), scope);
-                    lowerer.materialize_unstable(lowerer.vstack.len(), scope);
+                    lowerer.prepare_effect_below(lowerer.vstack.len(), scope);
                     match val {
                         VirtualOp::Const { const_idx } => {
                             lowerer.emit(
@@ -879,6 +917,11 @@ pub(super) fn lower_with_operand_resolution(
                         _ => {}
                     }
                 }
+                lowerer.prepare_non_stable_below(
+                    lowerer.vstack.len(),
+                    !is_ref && val.is_stable_operand() && lowerer.is_private_unaliased(slot),
+                    scope,
+                );
                 if !is_ref {
                     match val {
                         VirtualOp::Const { const_idx } if lowerer.can_fast_local(slot) => {
@@ -932,7 +975,7 @@ pub(super) fn lower_with_operand_resolution(
                 lowerer.materialize_local_slot(slot as u16, lowerer.vstack.len(), scope);
                 // If `slot` might be const/TDZ, AssignLocal can throw; materialize
                 // unstable stack entries below before throwing.
-                lowerer.materialize_unstable(lowerer.vstack.len(), scope);
+                lowerer.prepare_effect_below(lowerer.vstack.len(), scope);
                 if !is_ref {
                     match val {
                         VirtualOp::Const { const_idx } if lowerer.can_non_sloppy_local(slot) => {
@@ -985,6 +1028,11 @@ pub(super) fn lower_with_operand_resolution(
             Op::ClearLocal(slot) => {
                 let slot = *slot;
                 lowerer.materialize_local_slot(slot as u16, lowerer.vstack.len(), scope);
+                lowerer.prepare_non_stable_below(
+                    lowerer.vstack.len(),
+                    !is_ref && lowerer.is_private_unaliased(slot),
+                    scope,
+                );
                 lowerer.emit(RegInst::op_a(RegOp::ClearLocal, slot as u16), scope);
                 pc += 1;
             }
@@ -1019,7 +1067,7 @@ pub(super) fn lower_with_operand_resolution(
                     lowerer.vstack.pop();
                     let base_d = lowerer.vstack.len();
                     lowerer.materialize_local_slot(slot, base_d, scope);
-                    lowerer.materialize_unstable(base_d, scope);
+                    lowerer.prepare_effect_below(base_d, scope);
                     let dst = lowerer.temp(base_d);
                     lowerer.emit(
                         RegInst::full(
@@ -1067,7 +1115,7 @@ pub(super) fn lower_with_operand_resolution(
                     lowerer.vstack.pop();
                     let base_d = lowerer.vstack.len();
                     lowerer.materialize_local_slot(slot, base_d, scope);
-                    lowerer.materialize_unstable(base_d, scope);
+                    lowerer.prepare_effect_below(base_d, scope);
                     let dst = lowerer.temp(base_d);
                     lowerer.emit(
                         RegInst::full(
@@ -1111,7 +1159,7 @@ pub(super) fn lower_with_operand_resolution(
                         let slot = *slot;
                         lowerer.vstack.pop();
                         lowerer.materialize_local_slot(slot, lowerer.vstack.len(), scope);
-                        lowerer.materialize_unstable(lowerer.vstack.len(), scope);
+                        lowerer.prepare_effect_below(lowerer.vstack.len(), scope);
                         lowerer.emit(
                             RegInst::full(
                                 RegOp::UpdateLocal,
@@ -1153,7 +1201,7 @@ pub(super) fn lower_with_operand_resolution(
                             if kind != 0 {
                                 lowerer.materialize_local_slot(slot, lowerer.vstack.len(), scope);
                             }
-                            lowerer.materialize_unstable(lowerer.vstack.len(), scope);
+                            lowerer.prepare_effect_below(lowerer.vstack.len(), scope);
                             let sidx = lowerer.tables.intern_string(name);
                             lowerer.emit(
                                 RegInst::full(
@@ -1174,7 +1222,7 @@ pub(super) fn lower_with_operand_resolution(
                     }
                 }
                 let val = lowerer.vstack.pop().expect("ToNumeric operand");
-                lowerer.materialize_unstable(lowerer.vstack.len(), scope);
+                lowerer.prepare_effect_below(lowerer.vstack.len(), scope);
                 let reg = lowerer.temp(lowerer.vstack.len());
                 lowerer.materialize_value(val, reg, scope);
                 lowerer.emit(RegInst::op_ab(RegOp::ToNumeric, reg, reg), scope);
@@ -1182,150 +1230,24 @@ pub(super) fn lower_with_operand_resolution(
                 pc += 1;
             }
 
-            // --- Unary ---
+            // --- Unary / RequireObjectCoercible / ToPropertyKeyForAccess (in `operand_ops.rs`) ---
             Op::Unary(uop) => {
                 let uop = *uop;
                 let dst_target = find_dst_target(&lowerer, &code_slots, pc, true);
-                let val = lowerer.vstack.pop().expect("Unary operand");
-                let base_d = lowerer.vstack.len();
-                if let Some(target) = dst_target {
-                    lowerer.materialize_local_slot(target.slot, base_d, scope);
-                }
-                lowerer.materialize_unstable(base_d, scope);
-                let dst = dst_target.map_or_else(|| lowerer.temp(base_d), |t| t.slot);
-                let assign_flag = if dst_target.is_some() {
-                    FLAG_DST_ASSIGN_LOCAL
-                } else {
-                    0
-                };
-                match val {
-                    VirtualOp::Local {
-                        slot,
-                        non_sloppy: true,
-                        ..
-                    } => {
-                        lowerer.emit(
-                            RegInst::full(
-                                RegOp::Unary,
-                                encode_unary_op(uop) | FLAG_UNARY_SRC_LOCAL | assign_flag,
-                                dst,
-                                slot,
-                                0,
-                                0,
-                            ),
-                            scope,
-                        );
-                    }
-                    other => {
-                        let src_reg = lowerer.materialize_value(other, lowerer.temp(base_d), scope);
-                        lowerer.emit(
-                            RegInst::full(
-                                RegOp::Unary,
-                                encode_unary_op(uop) | assign_flag,
-                                dst,
-                                src_reg,
-                                0,
-                                0,
-                            ),
-                            scope,
-                        );
-                    }
-                }
-                lowerer.finish_dst_target(dst, dst_target);
+                lowerer.lower_unary(uop, dst_target, scope);
                 let extra = dst_target.map_or(0, |t| t.extra_ops);
                 for off in 1..=extra {
                     pc_start[pc + off] = lowerer.insts.len();
                 }
                 pc += 1 + extra;
             }
-
-            // --- RequireObjectCoercible (peeks stack top) ---
             Op::RequireObjectCoercible => {
-                let len_below = lowerer.vstack.len() - 1;
-                lowerer.materialize_unstable(len_below, scope);
-                match lowerer
-                    .vstack
-                    .last()
-                    .expect("RequireObjectCoercible operand")
-                {
-                    VirtualOp::Local {
-                        slot,
-                        non_sloppy: true,
-                        ..
-                    } => {
-                        let slot = *slot;
-                        lowerer.emit(
-                            RegInst::full(
-                                RegOp::RequireObjectCoercible,
-                                FLAG_SRC_LOCAL,
-                                slot,
-                                0,
-                                0,
-                                0,
-                            ),
-                            scope,
-                        );
-                    }
-                    _ => {
-                        let reg = lowerer.materialize_at(len_below, scope);
-                        lowerer.emit(RegInst::op_a(RegOp::RequireObjectCoercible, reg), scope);
-                    }
-                }
+                lowerer.lower_require_object_coercible(scope);
                 pc += 1;
             }
-
-            // --- ToPropertyKeyForAccess ---
             Op::ToPropertyKeyForAccess => {
                 let dst_target = find_dst_target(&lowerer, &code_slots, pc, true);
-                let val = lowerer
-                    .vstack
-                    .pop()
-                    .expect("ToPropertyKeyForAccess operand");
-                let base_d = lowerer.vstack.len();
-                if let Some(target) = dst_target {
-                    lowerer.materialize_local_slot(target.slot, base_d, scope);
-                }
-                lowerer.materialize_unstable(base_d, scope);
-                let dst = dst_target.map_or_else(|| lowerer.temp(base_d), |t| t.slot);
-                let assign_flag = if dst_target.is_some() {
-                    FLAG_DST_ASSIGN_LOCAL
-                } else {
-                    0
-                };
-                match val {
-                    VirtualOp::Local {
-                        slot,
-                        non_sloppy: true,
-                        ..
-                    } => {
-                        lowerer.emit(
-                            RegInst::full(
-                                RegOp::ToPropertyKeyForAccess,
-                                FLAG_SRC_LOCAL | assign_flag,
-                                dst,
-                                slot,
-                                0,
-                                0,
-                            ),
-                            scope,
-                        );
-                    }
-                    other => {
-                        let src_reg = lowerer.materialize_value(other, lowerer.temp(base_d), scope);
-                        lowerer.emit(
-                            RegInst::full(
-                                RegOp::ToPropertyKeyForAccess,
-                                assign_flag,
-                                dst,
-                                src_reg,
-                                0,
-                                0,
-                            ),
-                            scope,
-                        );
-                    }
-                }
-                lowerer.finish_dst_target(dst, dst_target);
+                lowerer.lower_to_property_key_for_access(dst_target, scope);
                 let extra = dst_target.map_or(0, |t| t.extra_ops);
                 for off in 1..=extra {
                     pc_start[pc + off] = lowerer.insts.len();
@@ -1492,7 +1414,7 @@ pub(super) fn lower_with_operand_resolution(
                     };
                     if let Some((rhs_kind, rhs_idx)) = rhs_kind_idx {
                         let lhs_name = lhs_name.clone();
-                        lowerer.materialize_unstable(base_d, scope);
+                        lowerer.prepare_effect_below(base_d, scope);
                         let lhs_str = u16::try_from(lowerer.tables.intern_string(lhs_name))
                             .expect("global lhs str u16");
                         let c_val = if rhs_kind == 0 {
@@ -1528,7 +1450,7 @@ pub(super) fn lower_with_operand_resolution(
                 if let Some(target) = dst_target {
                     lowerer.materialize_local_slot(target.slot, base_d, scope);
                 }
-                lowerer.materialize_unstable(base_d, scope);
+                lowerer.prepare_effect_below(base_d, scope);
 
                 let dst = dst_target.map_or_else(|| lowerer.temp(base_d), |t| t.slot);
                 let assign_flag = if dst_target.is_some() {
@@ -1886,7 +1808,7 @@ pub(super) fn lower_with_operand_resolution(
                         Op::NewConstArray(_) | Op::NewObjectLiteral | Op::LoadConst(_)
                     );
                     if !is_pure_alloc {
-                        lowerer.materialize_unstable(below, scope);
+                        lowerer.prepare_effect_below(below, scope);
                     } else {
                         lowerer.materialize_globals(below, scope);
                     }

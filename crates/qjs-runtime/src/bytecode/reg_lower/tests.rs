@@ -742,3 +742,24 @@ fn unstable_lhs_materializes_before_impure_rhs_in_multi_operand_ops() {
         Ok(Value::String("hf ha hz".into()))
     );
 }
+
+#[test]
+fn pop_store_dup_flush_unstable_operands_below_left_to_right() {
+    assert_eq!(
+        crate::eval(
+            "var log = [];\
+             Object.defineProperty(globalThis, 'G1', { get() { log.push('G1'); return { p: 1 }; }, configurable: true });\
+             Object.defineProperty(globalThis, 'G2', { get() { log.push('G2'); return 2; }, configurable: true });\
+             var r1 = (function() { var y; return G2 + ({ p: y } = G1).p; })();\
+             var s1 = log.join(',');\
+             log = [];\
+             var m2 = '';\
+             try { (function() { return G1 + (c, 1); let c = 1; })(); } catch (e) { m2 = e.name + ':' + e.message; }\
+             var s2 = log.join(',');\
+             var m3 = '';\
+             try { (function() { return a + (c, 1); let a = 1, c = 2; })(); } catch (e) { m3 = e.name + ':' + e.message; }\
+             [r1, s1, s2, m2.includes('c'), m3.includes('a') && !m3.includes('`c`')].join('|');"
+        ),
+        Ok(Value::String("3|G2,G1|G1|true|true".into()))
+    );
+}

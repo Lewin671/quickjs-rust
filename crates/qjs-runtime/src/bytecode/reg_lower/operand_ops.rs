@@ -6,13 +6,15 @@
 
 use std::rc::Rc;
 
+use qjs_ast::UnaryOp;
+
 use crate::binding::ScopeId;
 use crate::bytecode::ir::{NamedPropertyCache, PropertyNameId, decode_index_receiver};
 use crate::bytecode::reg_code::{
     FLAG_DST_ASSIGN_LOCAL, FLAG_GET_ASSIGN_DST, FLAG_GET_KEY_LOCAL, FLAG_GET_OBJ_LOCAL,
     FLAG_SET_DISCARD, FLAG_SET_KEY_LOCAL, FLAG_SET_NAMED_OBJ_LOCAL, FLAG_SET_NAMED_OBJ_THIS,
-    FLAG_SET_NAMED_VAL_LOCAL, FLAG_SET_OBJ_LOCAL, FLAG_SET_STRICT, FLAG_SET_VAL_LOCAL, NO_REG,
-    RegInst, RegOp,
+    FLAG_SET_NAMED_VAL_LOCAL, FLAG_SET_OBJ_LOCAL, FLAG_SET_STRICT, FLAG_SET_VAL_LOCAL,
+    FLAG_SRC_LOCAL, FLAG_UNARY_SRC_LOCAL, NO_REG, RegInst, RegOp, encode_unary_op,
 };
 
 use super::operand_resolve::{CtmpAlias, DstTarget, Lowerer, VirtualOp};
@@ -52,7 +54,7 @@ impl Lowerer<'_> {
             if let Some(target) = dst_target {
                 self.materialize_local_slot(target.slot, base_d, scope);
             }
-            self.materialize_unstable(base_d, scope);
+            self.prepare_effect_below(base_d, scope);
             let dst = dst_target.map_or_else(|| self.temp(base_d), |t| t.slot);
             let assign_flag = if dst_target.is_some() {
                 FLAG_DST_ASSIGN_LOCAL
@@ -102,7 +104,7 @@ impl Lowerer<'_> {
         if let Some(target) = dst_target {
             self.materialize_local_slot(target.slot, base_d, scope);
         }
-        self.materialize_unstable(base_d, scope);
+        self.prepare_effect_below(base_d, scope);
         let dst = dst_target.map_or_else(|| self.temp(base_d), |t| t.slot);
         let assign_flag = if dst_target.is_some() {
             FLAG_DST_ASSIGN_LOCAL
@@ -165,7 +167,7 @@ impl Lowerer<'_> {
             if let Some(target) = dst_target {
                 self.materialize_local_slot(target.slot, base_d, scope);
             }
-            self.materialize_unstable(base_d, scope);
+            self.prepare_effect_below(base_d, scope);
             let dst = dst_target.map_or_else(|| self.temp(base_d), |t| t.slot);
             let assign_flag = if dst_target.is_some() {
                 FLAG_DST_ASSIGN_LOCAL
@@ -226,7 +228,7 @@ impl Lowerer<'_> {
         if let Some(target) = dst_target {
             self.materialize_local_slot(target.slot, base_d, scope);
         }
-        self.materialize_unstable(base_d, scope);
+        self.prepare_effect_below(base_d, scope);
         let dst = dst_target.map_or_else(|| self.temp(base_d), |t| t.slot);
         let assign_flag = if dst_target.is_some() {
             FLAG_DST_ASSIGN_LOCAL
@@ -276,7 +278,7 @@ impl Lowerer<'_> {
         if let Some(target) = dst_target {
             self.materialize_local_slot(target.slot, base_d, scope);
         }
-        self.materialize_unstable(base_d, scope);
+        self.prepare_effect_below(base_d, scope);
 
         let key_impure_mat = !matches!(
             key,
@@ -329,7 +331,7 @@ impl Lowerer<'_> {
         let key = self.vstack.pop().expect("SetProp key");
         let obj = self.vstack.pop().expect("SetProp obj");
         let base_d = self.vstack.len();
-        self.materialize_unstable(base_d, scope);
+        self.prepare_effect_below(base_d, scope);
 
         let dst = self.temp(base_d);
         let mut flags = u8::from(is_strict) * FLAG_SET_STRICT;
@@ -410,7 +412,7 @@ impl Lowerer<'_> {
         let val = self.vstack.pop().expect("SetPropNamed val");
         let obj = self.vstack.pop().expect("SetPropNamed obj");
         let base_d = self.vstack.len();
-        self.materialize_unstable(base_d, scope);
+        self.prepare_effect_below(base_d, scope);
 
         let dst = self.temp(base_d);
         let mut flags = u8::from(is_strict) * FLAG_SET_STRICT;
@@ -471,7 +473,7 @@ impl Lowerer<'_> {
         let val = self.vstack.pop().expect("SetPropIndex val");
         let obj = self.vstack.pop().expect("SetPropIndex obj");
         let base_d = self.vstack.len();
-        self.materialize_unstable(base_d, scope);
+        self.prepare_effect_below(base_d, scope);
 
         let dst = self.temp(base_d);
         let mut flags = u8::from(is_strict) * FLAG_SET_STRICT;
@@ -554,7 +556,7 @@ impl Lowerer<'_> {
                     VirtualOp::Local { slot, .. } if self.can_call_local_callee(*slot as usize) => {
                         let callee_slot = *slot;
                         self.vstack.truncate(base_d);
-                        self.materialize_unstable(base_d, scope);
+                        self.prepare_effect_below(base_d, scope);
                         let dst = self.temp(base_d);
                         self.emit(
                             RegInst::full(
@@ -577,7 +579,7 @@ impl Lowerer<'_> {
                         let Some(VirtualOp::Global { name }) = self.vstack.pop() else {
                             unreachable!();
                         };
-                        self.materialize_unstable(base_d, scope);
+                        self.prepare_effect_below(base_d, scope);
                         let dst = self.temp(base_d);
                         let sidx = self.tables.intern_string(name);
                         self.emit(
@@ -601,7 +603,7 @@ impl Lowerer<'_> {
             }
         }
 
-        self.materialize_unstable(base_d, scope);
+        self.prepare_effect_below(base_d, scope);
         for i in base_d..d {
             self.materialize_at(i, scope);
         }
@@ -633,7 +635,7 @@ impl Lowerer<'_> {
         scope: ScopeId,
     ) {
         let discard_flag = if discard { 0x40 } else { 0 };
-        self.materialize_unstable(base_d, scope);
+        self.prepare_effect_below(base_d, scope);
         for i in base_d..d {
             self.materialize_at(i, scope);
         }
@@ -653,5 +655,134 @@ impl Lowerer<'_> {
         if !discard {
             self.vstack.push(VirtualOp::Reg { reg: dst });
         }
+    }
+
+    pub(super) fn lower_unary(
+        &mut self,
+        uop: UnaryOp,
+        dst_target: Option<DstTarget>,
+        scope: ScopeId,
+    ) {
+        let val = self.vstack.pop().expect("Unary operand");
+        let base_d = self.vstack.len();
+        if let Some(target) = dst_target {
+            self.materialize_local_slot(target.slot, base_d, scope);
+        }
+        self.prepare_effect_below(base_d, scope);
+        let dst = dst_target.map_or_else(|| self.temp(base_d), |t| t.slot);
+        let assign_flag = if dst_target.is_some() {
+            FLAG_DST_ASSIGN_LOCAL
+        } else {
+            0
+        };
+        match val {
+            VirtualOp::Local {
+                slot,
+                non_sloppy: true,
+                ..
+            } => {
+                self.emit(
+                    RegInst::full(
+                        RegOp::Unary,
+                        encode_unary_op(uop) | FLAG_UNARY_SRC_LOCAL | assign_flag,
+                        dst,
+                        slot,
+                        0,
+                        0,
+                    ),
+                    scope,
+                );
+            }
+            other => {
+                let src_reg = self.materialize_value(other, self.temp(base_d), scope);
+                self.emit(
+                    RegInst::full(
+                        RegOp::Unary,
+                        encode_unary_op(uop) | assign_flag,
+                        dst,
+                        src_reg,
+                        0,
+                        0,
+                    ),
+                    scope,
+                );
+            }
+        }
+        self.finish_dst_target(dst, dst_target);
+    }
+
+    pub(super) fn lower_require_object_coercible(&mut self, scope: ScopeId) {
+        let len_below = self.vstack.len() - 1;
+        self.prepare_effect_below(len_below, scope);
+        match self.vstack.last().expect("RequireObjectCoercible operand") {
+            VirtualOp::Local {
+                slot,
+                non_sloppy: true,
+                ..
+            } => {
+                let slot = *slot;
+                self.emit(
+                    RegInst::full(RegOp::RequireObjectCoercible, FLAG_SRC_LOCAL, slot, 0, 0, 0),
+                    scope,
+                );
+            }
+            _ => {
+                let reg = self.materialize_at(len_below, scope);
+                self.emit(RegInst::op_a(RegOp::RequireObjectCoercible, reg), scope);
+            }
+        }
+    }
+
+    pub(super) fn lower_to_property_key_for_access(
+        &mut self,
+        dst_target: Option<DstTarget>,
+        scope: ScopeId,
+    ) {
+        let val = self.vstack.pop().expect("ToPropertyKeyForAccess operand");
+        let base_d = self.vstack.len();
+        if let Some(target) = dst_target {
+            self.materialize_local_slot(target.slot, base_d, scope);
+        }
+        self.prepare_effect_below(base_d, scope);
+        let dst = dst_target.map_or_else(|| self.temp(base_d), |t| t.slot);
+        let assign_flag = if dst_target.is_some() {
+            FLAG_DST_ASSIGN_LOCAL
+        } else {
+            0
+        };
+        match val {
+            VirtualOp::Local {
+                slot,
+                non_sloppy: true,
+                ..
+            } => {
+                self.emit(
+                    RegInst::full(
+                        RegOp::ToPropertyKeyForAccess,
+                        FLAG_SRC_LOCAL | assign_flag,
+                        dst,
+                        slot,
+                        0,
+                        0,
+                    ),
+                    scope,
+                );
+            }
+            other => {
+                let src_reg = self.materialize_value(other, self.temp(base_d), scope);
+                self.emit(
+                    RegInst::full(
+                        RegOp::ToPropertyKeyForAccess,
+                        assign_flag,
+                        dst,
+                        src_reg,
+                        0,
+                        0,
+                    ),
+                    scope,
+                );
+            }
+        }
+        self.finish_dst_target(dst, dst_target);
     }
 }
