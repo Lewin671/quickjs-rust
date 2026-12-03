@@ -386,26 +386,14 @@ impl Vm<'_, '_> {
                                     }
                                     break 'dispatch false;
                                 }
-                                RegOp::StoreLocal => {
+                                RegOp::StoreLocal | RegOp::AssignLocal => {
                                     crate::diagnostics::count!(dispatched_local_binding_ops);
-                                    crate::diagnostics::count!(dispatched_store_local_ops);
-                                    let slot = inst.a as usize;
-                                    if inline_data::try_private_store(
-                                        regs,
-                                        active,
-                                        &meta,
-                                        slot,
-                                        inst.b,
-                                        false,
-                                        (inst.flags & FLAG_SRC_LOCAL) != 0,
-                                    ) {
-                                        continue 'dispatch;
+                                    let assign = inst.op == RegOp::AssignLocal;
+                                    if assign {
+                                        crate::diagnostics::count!(dispatched_assign_local_ops);
+                                    } else {
+                                        crate::diagnostics::count!(dispatched_store_local_ops);
                                     }
-                                    break 'dispatch false;
-                                }
-                                RegOp::AssignLocal => {
-                                    crate::diagnostics::count!(dispatched_local_binding_ops);
-                                    crate::diagnostics::count!(dispatched_assign_local_ops);
                                     let slot = inst.a as usize;
                                     if inline_data::try_private_store(
                                         regs,
@@ -413,7 +401,7 @@ impl Vm<'_, '_> {
                                         &meta,
                                         slot,
                                         inst.b,
-                                        true,
+                                        assign,
                                         (inst.flags & FLAG_SRC_LOCAL) != 0,
                                     ) {
                                         continue 'dispatch;

@@ -434,26 +434,36 @@ pub(super) fn try_private_store(
     assign: bool,
     src_is_local: bool,
 ) -> bool {
+    if active.fast_assign_slot_hot(slot) {
+        if src_is_local {
+            if active.fast_read_slot_hot(src as usize) {
+                copy_reg_slot_fast(regs, slot, src as usize);
+                if assign {
+                    crate::diagnostics::count!(authoritative_assign_local_hits);
+                } else {
+                    crate::diagnostics::count!(authoritative_store_local_hits);
+                }
+                return true;
+            }
+            return try_private_store_local_src(regs, active, meta, slot, src, assign);
+        }
+        let value = std::mem::replace(&mut regs[src as usize], Value::Undefined);
+        store_slot(&mut regs[slot], value);
+        if assign {
+            crate::diagnostics::count!(authoritative_assign_local_hits);
+        } else {
+            crate::diagnostics::count!(authoritative_store_local_hits);
+        }
+        return true;
+    }
     if src_is_local {
         return try_private_store_local_src(regs, active, meta, slot, src, assign);
     }
     if assign {
-        if active.fast_assign_slot_hot(slot) {
-            let value = std::mem::replace(&mut regs[src as usize], Value::Undefined);
-            store_slot(&mut regs[slot], value);
-            crate::diagnostics::count!(authoritative_assign_local_hits);
-            return true;
-        }
         if slot < 128 {
             return try_captured_cell_assign(regs, active, meta, slot, src);
         }
         return false;
-    }
-    if active.fast_assign_slot_hot(slot) {
-        let value = std::mem::replace(&mut regs[src as usize], Value::Undefined);
-        store_slot(&mut regs[slot], value);
-        crate::diagnostics::count!(authoritative_store_local_hits);
-        return true;
     }
     if slot < CLEAN_SIMPLE_INIT_MASK_BITS
         && !meta.has_global_binding_root()
@@ -1137,14 +1147,18 @@ pub(super) fn try_compare_const_jump_false(
     const_idx: usize,
     flags: u8,
 ) -> Option<bool> {
-    const HOT_LOCAL_CONST_CMP: u8 = FLAG_CMP_LHS_LOCAL | FLAG_CMP_POP_FALLTHROUGH;
-    if (flags & HOT_LOCAL_CONST_CMP) == HOT_LOCAL_CONST_CMP
-        && active.fast_read_slot_hot(left_reg as usize)
+    let pop_fallthrough = (flags & FLAG_CMP_POP_FALLTHROUGH) != 0;
+    let lhs_local = (flags & FLAG_CMP_LHS_LOCAL) != 0;
+    if pop_fallthrough
+        && (!lhs_local || active.fast_read_slot_hot(left_reg as usize))
         && let (Value::Number(l), Some(Value::Number(r))) =
             (&regs[left_reg as usize], constants.get(const_idx))
     {
         let op = decode_binary_op(flags & FLAG_CMP_OP_MASK);
         let cond = eval_number_compare(*l, *r, op)?;
+        if !lhs_local && (cond || dst != left_reg) {
+            clear_primitive_slot(&mut regs[left_reg as usize]);
+        }
         if !cond {
             store_bool_slot(&mut regs[dst as usize], false);
         }
@@ -1251,16 +1265,17 @@ pub(super) fn try_update_local_number(
     flags: u8,
 ) -> bool {
     if active.fast_assign_slot_hot(slot) {
-        if let Value::Number(number) = regs[slot] {
+        if let Value::Number(number) = &mut regs[slot] {
+            let old = *number;
             let next = if (flags & FLAG_UPDATE_OP_MASK) == 0 {
-                number + 1.0
+                old + 1.0
             } else {
-                number - 1.0
+                old - 1.0
             };
-            regs[slot] = Value::Number(next);
+            *number = next;
             if (flags & FLAG_UPDATE_PRODUCE_VALUE) != 0 {
                 let out = if (flags & FLAG_UPDATE_POSTFIX) != 0 {
-                    number
+                    old
                 } else {
                     next
                 };
