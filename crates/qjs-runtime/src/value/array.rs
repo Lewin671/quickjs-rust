@@ -666,17 +666,6 @@ impl ArrayRef {
     /// fast path declines rather than growing past the dense-storage limit,
     /// and a growing mutation additionally requires a prototype chain that
     /// cannot intercept the new indexed properties.
-    #[inline]
-    pub(crate) fn is_plain_dense_default_proto(&self) -> bool {
-        !self.0.state.frozen()
-            && !self.0.state.sealed()
-            && self.0.state.extensible()
-            && self.0.state.length_writable()
-            && self.0.holes_are_empty()
-            && self.0.properties_are_empty()
-            && self.0.prototype_override().is_none()
-    }
-
     pub(crate) fn with_plain_dense_mutation<R>(
         &self,
         env: &crate::context::Context<'_>,

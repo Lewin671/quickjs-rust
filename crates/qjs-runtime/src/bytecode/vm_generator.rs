@@ -127,9 +127,9 @@ impl Vm<'static, '_> {
         slot: Option<Box<SuspendedActivationData>>,
         suspension: SuspensionKind,
     ) -> SuspendedActivation {
-        debug_assert_eq!(self.storage.frames.len(), 1);
+        debug_assert_eq!(self.runtime.active_storage.frames.len(), 1);
         self.flush_active_to_top();
-        let storage = std::mem::take(&mut self.storage);
+        let storage = std::mem::take(&mut self.runtime.active_storage);
         let root_env = self.root_env.take();
         match slot {
             Some(mut boxed) => {
@@ -147,37 +147,54 @@ impl Vm<'static, '_> {
     }
 }
 
-/// Temporarily parks an outer caller's `RuntimeServices::active_storage` while
+/// Temporarily stashes an outer caller's `RuntimeServices::active_storage` while
 /// a suspended generator or async activation runs on its own dedicated
 /// `FrameStorage`. Any native callbacks invoked inside the generator share the
 /// generator's `FrameStorage`, and on yield, return, or throw this guard
-/// restores the outer caller's parked storage intact.
+/// restores the outer caller's active storage intact.
 struct SavedActiveStorage<'s> {
     runtime: &'s mut crate::context::RuntimeServices,
     pushed: bool,
 }
 
 impl<'s> SavedActiveStorage<'s> {
-    #[inline]
+    #[inline(never)]
     fn enter(runtime: &'s mut crate::context::RuntimeServices) -> Self {
-        let pushed = if let Some(storage) = runtime.active_storage.take() {
+        let pushed = !runtime.active_storage.frames.is_empty()
+            || runtime.active_storage.registers.capacity() > 0
+            || runtime.active_storage.frames.capacity() > 0;
+        if pushed {
+            let storage = std::mem::take(&mut runtime.active_storage);
             runtime.saved_active_storages.push(storage);
-            true
-        } else {
-            false
-        };
+        }
         Self { runtime, pushed }
     }
+}
+
+#[cold]
+#[inline(never)]
+fn recycle_leftover_active_storage(runtime: &mut crate::context::RuntimeServices) {
+    let leftover = std::mem::take(&mut runtime.active_storage);
+    runtime.frame_stacks.put(leftover);
 }
 
 impl Drop for SavedActiveStorage<'_> {
     fn drop(&mut self) {
         debug_assert!(
-            self.runtime.active_storage.is_none(),
-            "generator must not leave its own storage parked on exit"
+            self.runtime.active_storage.frames.is_empty(),
+            "generator must not leave frames on active_storage on exit"
         );
+        if self.runtime.active_storage.registers.capacity() > 0
+            || self.runtime.active_storage.frames.capacity() > 0
+        {
+            recycle_leftover_active_storage(self.runtime);
+        }
         if self.pushed {
-            self.runtime.active_storage = self.runtime.saved_active_storages.pop();
+            self.runtime.active_storage = self
+                .runtime
+                .saved_active_storages
+                .pop()
+                .expect("saved active_storage must match enter");
         }
     }
 }
@@ -186,16 +203,17 @@ impl SuspendedActivation {
     /// Attach services for one segment onto the single concrete `Vm`, consuming
     /// the unique `FrameStorage` owner without allocating or copying registers,
     /// and returning the empty box so re-suspension reuses it with zero allocs.
+    #[inline(never)]
     fn attach<'s>(
         mut self,
         runtime: &'s mut crate::context::RuntimeServices,
     ) -> (Vm<'static, 's>, Box<SuspendedActivationData>) {
+        debug_assert!(runtime.active_storage.frames.is_empty());
         self.0.storage.poison = cfg!(debug_assertions) && runtime.binding_debug.poisoning();
-        let storage = std::mem::take(&mut self.0.storage);
+        std::mem::swap(&mut runtime.active_storage, &mut self.0.storage);
         let root_env = self.0.root_env.take();
         let mut vm = Vm {
             runtime,
-            storage,
             root_bytecode: None,
             root_env,
             active: Default::default(),
@@ -221,9 +239,10 @@ pub(crate) fn prepare_suspended_start(
     inputs: Option<crate::function::CallInputs<'_>>,
     runtime: &mut crate::context::RuntimeServices,
 ) -> SuspendedActivation {
+    let saved = SavedActiveStorage::enter(runtime);
     let mut vm = Vm::with_new_storage_frame_bytecode(
         super::frame_program::FrameBytecode::Shared(bytecode),
-        runtime,
+        saved.runtime,
         activation,
         upvalues,
         with_stack,

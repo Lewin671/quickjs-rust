@@ -197,7 +197,7 @@ impl Vm<'_, '_> {
         if def.is_generator && def.is_async {
             crate::async_generator::wire_async_generator_function_intrinsics(
                 &function,
-                &self.unparked_context(),
+                &self.context(),
             );
         } else if def.is_generator {
             self.wire_generator_function_intrinsics(&function);
@@ -331,7 +331,7 @@ impl Vm<'_, '_> {
         thunk: &Function,
         this_value: Value,
     ) -> Result<Value, RuntimeError> {
-        self.with_parked_context(|env| call_field_initializer(thunk, this_value, env))
+        self.with_context(|env| call_field_initializer(thunk, this_value, env))
     }
 
     pub(super) fn get_private(&mut self, obj_reg: u16, name: &str) -> Result<Value, RuntimeError> {
@@ -429,7 +429,7 @@ impl Vm<'_, '_> {
         argument: Option<Value>,
     ) -> Result<Value, RuntimeError> {
         let arguments = argument.into_iter().collect();
-        self.with_parked_context(|env| call_function(accessor, this_value, arguments, env, false))
+        self.with_context(|env| call_function(accessor, this_value, arguments, env, false))
     }
 
     /// Resolves a private name against the private environment of the current

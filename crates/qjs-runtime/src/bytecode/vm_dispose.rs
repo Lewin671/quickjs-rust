@@ -137,7 +137,7 @@ impl Vm<'_, '_> {
             });
         }
         let (method, sync_fallback) =
-            self.with_parked_context(|env| resolve_dispose_method(value.clone(), hint, env))?;
+            self.with_context(|env| resolve_dispose_method(value.clone(), hint, env))?;
         if matches!(method, Value::Null | Value::Undefined) {
             return Err(RuntimeError {
                 thrown: None,
@@ -189,7 +189,7 @@ impl Vm<'_, '_> {
             });
         for resource in resources.into_iter().rev() {
             debug_assert!(resource.hint == DisposeHint::Sync);
-            let result = self.with_parked_context(|env| {
+            let result = self.with_context(|env| {
                 call_function(resource.method, resource.value, Vec::new(), env, false)
             });
             if let Err(error) = result {
@@ -230,7 +230,7 @@ impl Vm<'_, '_> {
                 scope.needs_await = true;
                 continue;
             }
-            let result = self.with_parked_context(|env| {
+            let result = self.with_context(|env| {
                 call_function(resource.method, resource.value, Vec::new(), env, false)
             });
             match result {
@@ -245,7 +245,7 @@ impl Vm<'_, '_> {
                     return Ok(Some(awaited));
                 }
                 Err(error) if resource.sync_fallback => {
-                    let env = self.unparked_context();
+                    let env = self.context();
                     let error = runtime_error_to_value(error, &env);
                     let scope = self.current_disposable_scope();
                     scope.has_awaited = true;
@@ -253,7 +253,7 @@ impl Vm<'_, '_> {
                     return Ok(Some(Value::Undefined));
                 }
                 Err(error) => {
-                    let env = self.unparked_context();
+                    let env = self.context();
                     let error = runtime_error_to_value(error, &env);
                     self.chain_dispose_error(error)?;
                 }
@@ -278,7 +278,7 @@ impl Vm<'_, '_> {
             .take();
         let error = match previous {
             Some(PendingAbrupt::Throw(previous)) => {
-                self.with_parked_context(|env| create_suppressed_error(error, previous, env))?
+                self.with_context(|env| create_suppressed_error(error, previous, env))?
             }
             _ => error,
         };
@@ -295,13 +295,13 @@ impl Vm<'_, '_> {
         error: RuntimeError,
         pending: Option<Value>,
     ) -> Result<Value, RuntimeError> {
-        let env = self.unparked_context();
+        let env = self.context();
         let thrown = runtime_error_to_value(error, &env);
         match pending {
             None => Ok(thrown),
             Some(previous) => {
                 let suppressed =
-                    self.with_parked_context(|env| create_suppressed_error(thrown, previous, env))?;
+                    self.with_context(|env| create_suppressed_error(thrown, previous, env))?;
                 Ok(suppressed)
             }
         }

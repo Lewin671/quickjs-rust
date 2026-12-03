@@ -68,12 +68,12 @@ impl Vm<'_, '_> {
         arg_start: u16,
         argc: usize,
     ) -> bool {
-        let top = self.storage.frames.len() - 1;
-        let base = self.storage.frames[top].service.base as usize;
-        let width = self.storage.frames[top].width as usize;
-        let (before_frame, frame_tail) = self.storage.registers.split_at_mut(base);
+        let top = self.runtime.active_storage.frames.len() - 1;
+        let base = self.runtime.active_storage.frames[top].service.base as usize;
+        let width = self.runtime.active_storage.frames[top].width as usize;
+        let (before_frame, frame_tail) = self.runtime.active_storage.registers.split_at_mut(base);
         let prefix = &before_frame[base - super::frame_bank::PREFIX..base];
-        let header = &self.storage.frames[top];
+        let header = &self.runtime.active_storage.frames[top];
         let realm = super::vm::frame_access::resolve_frame_realm(
             top == self.boundary_depth,
             header.flags,

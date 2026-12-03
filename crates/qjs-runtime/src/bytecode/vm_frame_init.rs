@@ -20,7 +20,6 @@ use crate::{RuntimeError, Value, function::BindingCell};
 
 #[allow(clippy::too_many_arguments)]
 fn prepare_full_frame_into_storage(
-    storage: &mut super::frame_bank::FrameStorage,
     bytecode: &Bytecode,
     program_rc: Option<Rc<Bytecode>>,
     callee_prefix: Value,
@@ -129,7 +128,7 @@ fn prepare_full_frame_into_storage(
         callee_prefix
     };
 
-    storage.push(
+    runtime.active_storage.push(
         effective_callee_prefix,
         receiver_prefix,
         None,
@@ -139,9 +138,9 @@ fn prepare_full_frame_into_storage(
         extra_flags,
     )?;
 
-    let top = storage.frames.len() - 1;
-    let base = storage.frames[top].service.base as usize;
-    storage.frames[top].program = program_rc;
+    let top = runtime.active_storage.frames.len() - 1;
+    let base = runtime.active_storage.frames[top].service.base as usize;
+    runtime.active_storage.frames[top].program = program_rc;
 
     let mut cold = runtime.frame_stacks.general().take_cold();
     let mut local_init_mask = 0_u128;
@@ -150,7 +149,7 @@ fn prepare_full_frame_into_storage(
     }
 
     {
-        let regs = &mut storage.registers[base..base + num_registers];
+        let regs = &mut runtime.active_storage.registers[base..base + num_registers];
         if is_direct_call {
             local_init_mask = bytecode.hoisted_mask();
             if num_locals > 128 {
@@ -215,7 +214,7 @@ fn prepare_full_frame_into_storage(
             env,
         )
     } else {
-        let regs = &storage.registers[base..base + num_registers];
+        let regs = &runtime.active_storage.registers[base..base + num_registers];
         cold.local_upvalues = Vm::initial_local_upvalues(
             bytecode,
             |slot| {
@@ -231,15 +230,21 @@ fn prepare_full_frame_into_storage(
     if let Some(inputs) = call_inputs
         && let Some(slot) = bytecode.binding_plan.arguments_slot
     {
-        let regs = &storage.registers[base..base + num_registers];
+        let mapped = {
+            let regs = &runtime.active_storage.registers[base..base + num_registers];
+            crate::function::ArgumentsRecipe::prepare_mapped(
+                inputs,
+                bytecode,
+                |s| {
+                    is_slot_initialized(s, local_init_mask, &cold.local_init_extra)
+                        .then(|| regs[s].clone())
+                },
+                &mut cold.local_upvalues,
+            )
+        };
         let recipe = crate::function::ArgumentsRecipe::prepare(
             inputs,
-            bytecode,
-            |s| {
-                is_slot_initialized(s, local_init_mask, &cold.local_init_extra)
-                    .then(|| regs[s].clone())
-            },
-            &mut cold.local_upvalues,
+            mapped,
             &crate::context::Context {
                 runtime,
                 activation: (&mut *env).into(),
@@ -255,7 +260,7 @@ fn prepare_full_frame_into_storage(
 
     // A cell route owns the value; slots never retain a second copy.
     {
-        let regs = &mut storage.registers[base..base + num_registers];
+        let regs = &mut runtime.active_storage.registers[base..base + num_registers];
         for (slot, cell) in cold.local_upvalues.iter().enumerate() {
             if cell.is_some() {
                 store_slot(&mut regs[slot], Value::Undefined);
@@ -289,7 +294,7 @@ fn prepare_full_frame_into_storage(
     cold.upvalues = upvalues;
     cold.derived_this_cell = derived_this_cell;
     cold.with_stack = with_stack;
-    storage.frames[top].cold = Some(cold);
+    runtime.active_storage.frames[top].cold = Some(cold);
 
     let mut active = ActiveFrameCache {
         slow_flags: 0,
@@ -359,26 +364,25 @@ impl<'a, 's> Vm<'a, 's> {
         )
     }
 
-    /// Takes the parked `RuntimeServices::active_storage` when a `Vm` is active
-    /// on the Rust stack (returning `(storage, boundary_depth)` with
-    /// `boundary_depth > 0`), or acquires a fresh pooled `FrameStorage` at
-    /// `boundary_depth == 0` for outermost host entry.
+    /// Ensures `runtime.active_storage` is ready for a new `Vm` segment and
+    /// returns `boundary_depth`: `> 0` when re-entering on an already-active
+    /// shared stack, or `0` when acquiring a fresh pooled `FrameStorage` for
+    /// outermost host entry.
     #[inline(always)]
-    pub(super) fn take_active_or_pooled_storage(
-        runtime: &mut crate::context::RuntimeServices,
-    ) -> (super::frame_bank::FrameStorage, usize) {
-        if let Some(storage) = runtime.active_storage.take() {
-            let depth = storage.frames.len();
-            debug_assert!(
-                depth > 0,
-                "parked active_storage must contain at least one frame"
-            );
+    pub(super) fn prepare_active_storage(runtime: &mut crate::context::RuntimeServices) -> usize {
+        let depth = runtime.active_storage.frames.len();
+        if depth > 0 {
             crate::diagnostics::count!(shared_stack_callback_entries);
-            (storage, depth)
+            depth
         } else {
             crate::diagnostics::count!(nested_vm_constructions);
-            let poison = runtime.binding_debug.poisoning();
-            (runtime.frame_stacks.take(poison), 0)
+            if runtime.active_storage.registers.capacity() == 0
+                && runtime.active_storage.frames.capacity() == 0
+            {
+                let poison = runtime.binding_debug.poisoning();
+                runtime.active_storage = runtime.frame_stacks.take(poison);
+            }
+            0
         }
     }
 
@@ -400,10 +404,10 @@ impl<'a, 's> Vm<'a, 's> {
         )
     }
 
-    /// Builds a `Vm` on the parked shared `FrameStorage` when active, or on a
-    /// fresh pooled `FrameStorage` at depth 0 for host entry. Returns `Err`
-    /// (restoring `active_storage`) if pushing onto an active shared stack
-    /// exceeds the frame or register limit.
+    /// Builds a `Vm` on `runtime.active_storage` (either re-entering at
+    /// `boundary_depth > 0` or acquiring a fresh pooled `FrameStorage` at
+    /// `boundary_depth == 0` for host entry). Returns `Err` if pushing exceeds
+    /// the frame or register limit.
     pub(super) fn try_with_frame_bytecode(
         handle: FrameBytecode<'a>,
         runtime: &'s mut crate::context::RuntimeServices,
@@ -413,9 +417,8 @@ impl<'a, 's> Vm<'a, 's> {
         direct_call_slots: Option<DirectCallSlots<'_>>,
         call_inputs: Option<crate::function::CallInputs<'_>>,
     ) -> Result<Self, RuntimeError> {
-        let (storage, boundary_depth) = Self::take_active_or_pooled_storage(runtime);
+        let boundary_depth = Self::prepare_active_storage(runtime);
         Self::try_with_storage_frame_bytecode(
-            storage,
             boundary_depth,
             handle,
             runtime,
@@ -448,8 +451,8 @@ impl<'a, 's> Vm<'a, 's> {
         .expect("root frame fits in FrameStorage")
     }
 
-    /// Builds a `Vm` owning a brand-new `FrameStorage` from `frame_stacks`
-    /// without touching `RuntimeServices::active_storage`. Used exclusively by
+    /// Builds a `Vm` owning a brand-new `FrameStorage` from `frame_stacks` into
+    /// an already-stashed (empty) `runtime.active_storage`. Used exclusively by
     /// `prepare_suspended_start` for generator/async bodies that detach and
     /// retain their own `FrameStorage` across suspensions.
     pub(super) fn with_new_storage_frame_bytecode(
@@ -461,11 +464,11 @@ impl<'a, 's> Vm<'a, 's> {
         direct_call_slots: Option<DirectCallSlots<'_>>,
         call_inputs: Option<crate::function::CallInputs<'_>>,
     ) -> Self {
+        debug_assert!(runtime.active_storage.frames.is_empty());
         crate::diagnostics::count!(nested_vm_constructions);
         let poison = runtime.binding_debug.poisoning();
-        let storage = runtime.frame_stacks.take(poison);
+        runtime.active_storage = runtime.frame_stacks.take(poison);
         Self::try_with_storage_frame_bytecode(
-            storage,
             0,
             handle,
             runtime,
@@ -480,7 +483,6 @@ impl<'a, 's> Vm<'a, 's> {
 
     #[allow(clippy::too_many_arguments)]
     fn try_with_storage_frame_bytecode(
-        mut storage: super::frame_bank::FrameStorage,
         boundary_depth: usize,
         handle: FrameBytecode<'a>,
         runtime: &'s mut crate::context::RuntimeServices,
@@ -504,7 +506,6 @@ impl<'a, 's> Vm<'a, 's> {
         };
         let active = match (root_bytecode, program_rc) {
             (Some(bc), None) => prepare_full_frame_into_storage(
-                &mut storage,
                 bc,
                 None,
                 Value::Undefined,
@@ -522,7 +523,6 @@ impl<'a, 's> Vm<'a, 's> {
             (None, Some(rc)) => {
                 let rc_for_header = Rc::clone(&rc);
                 prepare_full_frame_into_storage(
-                    &mut storage,
                     &rc,
                     Some(rc_for_header),
                     Value::Undefined,
@@ -546,10 +546,8 @@ impl<'a, 's> Vm<'a, 's> {
                 if let Some(bc) = root_bytecode {
                     bc.release_active_root();
                 }
-                if boundary_depth > 0 {
-                    debug_assert!(runtime.active_storage.is_none());
-                    runtime.active_storage = Some(storage);
-                } else {
+                if boundary_depth == 0 {
+                    let storage = std::mem::take(&mut runtime.active_storage);
                     runtime.frame_stacks.put(storage);
                 }
                 return Err(err);
@@ -558,7 +556,6 @@ impl<'a, 's> Vm<'a, 's> {
 
         let mut vm = Self {
             runtime,
-            storage,
             root_bytecode,
             root_env: Some(Box::new(env)),
             active,
@@ -611,7 +608,6 @@ impl<'a, 's> Vm<'a, 's> {
             extra_flags |= RECEIVER;
         }
         let active = prepare_full_frame_into_storage(
-            &mut self.storage,
             &bytecode,
             program_rc,
             callee_value,
@@ -626,8 +622,8 @@ impl<'a, 's> Vm<'a, 's> {
             extra_flags,
             derived_this_cell,
         )?;
-        let top = self.storage.frames.len() - 1;
-        let header = &mut self.storage.frames[top];
+        let top = self.runtime.active_storage.frames.len() - 1;
+        let header = &mut self.runtime.active_storage.frames[top];
         let _ = header.service.owner.set(Box::new(env));
         header.service.routes.receiver.set(CallSlotRef::CONTEXT);
         header.service.routes.target.set(CallSlotRef::CONTEXT);
@@ -657,14 +653,15 @@ impl<'a, 's> Vm<'a, 's> {
             FAST_CALL_DIRECT_MUTABLE_UPVALUES, FAST_CALL_KIND_MASK, FAST_CALL_NEEDS_REF_HOOKS,
             FAST_CALL_NO_UPVALUES, FAST_CALL_READONLY_UPVALUES,
         };
-        let top = self.storage.frames.len() - 1;
-        let base = self.storage.frames[top].service.base as usize;
+        let top = self.runtime.active_storage.frames.len() - 1;
+        let base = self.runtime.active_storage.frames[top].service.base as usize;
         let forcing = self.runtime.binding_debug.forcing();
         let kind = raw_kind & FAST_CALL_KIND_MASK;
         let needs_ref_hooks = (raw_kind & FAST_CALL_NEEDS_REF_HOOKS) != 0;
 
         let fast_clean = if !forcing && !needs_ref_hooks {
-            let Value::Function(func) = &self.storage.registers[base - PREFIX] else {
+            let Value::Function(func) = &self.runtime.active_storage.registers[base - PREFIX]
+            else {
                 unreachable!("direct-leaf frame carries callee function in prefix[0]");
             };
             let bytecode = func.bytecode.as_deref().expect("checked bytecode");
@@ -724,7 +721,7 @@ impl<'a, 's> Vm<'a, 's> {
         };
 
         if let Some((add_flags, active)) = fast_clean {
-            let header = &mut self.storage.frames[top];
+            let header = &mut self.runtime.active_storage.frames[top];
             header.flags |= add_flags;
             header.written = active.local_init_mask as u32;
             self.active = active;
@@ -744,10 +741,10 @@ impl<'a, 's> Vm<'a, 's> {
         };
         let kind = raw_kind & FAST_CALL_KIND_MASK;
         let reference_hooks = (raw_kind & FAST_CALL_NEEDS_REF_HOOKS) != 0;
-        let top = self.storage.frames.len() - 1;
-        let base = self.storage.frames[top].service.base as usize;
+        let top = self.runtime.active_storage.frames.len() - 1;
+        let base = self.runtime.active_storage.frames[top].service.base as usize;
         let forcing = self.runtime.binding_debug.forcing();
-        let mut flags = self.storage.frames[top].flags;
+        let mut flags = self.runtime.active_storage.frames[top].flags;
 
         if kind == FAST_CALL_SLOPPY_DIRECT {
             let mut cold = self.runtime.frame_stacks.general().take_cold();
@@ -763,7 +760,8 @@ impl<'a, 's> Vm<'a, 's> {
                 realm_gen,
                 first_scope,
             ) = {
-                let Value::Function(func) = &self.storage.registers[base - PREFIX] else {
+                let Value::Function(func) = &self.runtime.active_storage.registers[base - PREFIX]
+                else {
                     unreachable!("direct-leaf frame carries callee function in prefix[0]");
                 };
                 let bytecode = func.bytecode.as_deref().expect("checked bytecode");
@@ -839,7 +837,7 @@ impl<'a, 's> Vm<'a, 's> {
             cold.realm_binding_generation = realm_gen;
             cold.active_reference_count = 0;
             cold.binding_scope_raw = NO_BINDING_SCOPE;
-            let header = &mut self.storage.frames[top];
+            let header = &mut self.runtime.active_storage.frames[top];
             header.flags = flags;
             header.cold = Some(cold);
             self.active = ActiveFrameCache {
@@ -876,7 +874,8 @@ impl<'a, 's> Vm<'a, 's> {
             realm_gen,
             first_scope,
         ) = {
-            let Value::Function(func) = &self.storage.registers[base - PREFIX] else {
+            let Value::Function(func) = &self.runtime.active_storage.registers[base - PREFIX]
+            else {
                 unreachable!("direct-leaf frame carries callee function in prefix[0]");
             };
             let bytecode = func.bytecode.as_deref().expect("checked bytecode");
@@ -954,7 +953,7 @@ impl<'a, 's> Vm<'a, 's> {
 
         if can_be_clean_simple {
             flags |= CLEAN_SIMPLE;
-            let header = &mut self.storage.frames[top];
+            let header = &mut self.runtime.active_storage.frames[top];
             header.flags = flags;
             header.written = tpl_init_mask as u32;
         } else {
@@ -966,7 +965,7 @@ impl<'a, 's> Vm<'a, 's> {
             cold.realm_binding_generation = realm_gen;
             cold.active_reference_count = 0;
             cold.binding_scope_raw = NO_BINDING_SCOPE;
-            let header = &mut self.storage.frames[top];
+            let header = &mut self.runtime.active_storage.frames[top];
             header.flags = flags;
             header.cold = Some(cold);
         }

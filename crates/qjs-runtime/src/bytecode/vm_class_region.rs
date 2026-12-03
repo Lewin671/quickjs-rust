@@ -105,8 +105,8 @@ impl Vm<'_, '_> {
         let has_heritage = definition.has_heritage;
         let heritage = if has_heritage {
             let value = self.take_reg(heritage_reg);
-            let heritage = self
-                .with_parked_context(|heritage_env| ClassHeritage::resolve(value, heritage_env))?;
+            let heritage =
+                self.with_context(|heritage_env| ClassHeritage::resolve(value, heritage_env))?;
             Some(heritage)
         } else {
             None
@@ -119,7 +119,7 @@ impl Vm<'_, '_> {
 
         let super_constructor = match &heritage {
             Some(ClassHeritage::Parent(parent)) => Some(parent.constructor.clone()),
-            Some(ClassHeritage::Null) => function_prototype_value(&self.unparked_context()),
+            Some(ClassHeritage::Null) => function_prototype_value(&self.context()),
             _ => None,
         };
         let private = self.prepare_class_private_environment(&definition.private_elements);
@@ -150,11 +150,12 @@ impl Vm<'_, '_> {
                 Value::Object(parent) => Some(crate::Prototype::Object(parent.clone())),
                 _ => None,
             },
-            Some(ClassHeritage::Null) => function_prototype_value(&self.unparked_context())
-                .and_then(|value| match value {
+            Some(ClassHeritage::Null) => {
+                function_prototype_value(&self.context()).and_then(|value| match value {
                     Value::Object(parent) => Some(crate::Prototype::Object(parent)),
                     _ => None,
-                }),
+                })
+            }
             None => None,
         };
         let constructor = CompiledUserFunction {
@@ -255,7 +256,7 @@ impl Vm<'_, '_> {
             Some(ClassMemberKeyDef::Literal(key)) => Some(PropertyKey::String(key.clone())),
             Some(ClassMemberKeyDef::Computed) => {
                 let value = self.take_reg(key_reg);
-                let key = self.with_parked_context(|env| to_property_key_value(value, env))?;
+                let key = self.with_context(|env| to_property_key_value(value, env))?;
                 Some(key)
             }
             None => None,
@@ -383,9 +384,7 @@ impl Vm<'_, '_> {
                         None => Value::Undefined,
                     };
                     let ctor_value = Value::Function(constructor.clone());
-                    self.with_parked_context(|env| {
-                        install_field_value(&ctor_value, key, value, env)
-                    })?;
+                    self.with_context(|env| install_field_value(&ctor_value, key, value, env))?;
                 }
                 PendingStaticItem::Private(index) => {
                     let ClassElementDef::Private(private) = &definition.elements[index] else {

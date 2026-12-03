@@ -210,12 +210,13 @@ pub(crate) struct RuntimeServices {
     pub(crate) agent: Option<crate::agent::AgentContextRef>,
     /// Cleared owning register/header stacks; no activation identity is pooled.
     pub(crate) frame_stacks: crate::bytecode::frame_bank::StackPool,
-    /// Parked execution stack owned while an active `Vm` has crossed into Rust
-    /// (native calls, getters/setters, `ToPrimitive`, Proxy traps, iterators,
-    /// direct `eval`, host callbacks). Plain `Option` — no `RefCell`: exclusive
-    /// ownership is statically guaranteed by `&mut RuntimeServices`.
-    pub(crate) active_storage: Option<crate::bytecode::frame_bank::FrameStorage>,
-    /// Outer parked stacks temporarily stashed while a suspendable generator or
+    /// Active execution stack owned permanently by `RuntimeServices`. Every
+    /// synchronous JS->JS call and Rust->JS re-entry pushes frames directly onto
+    /// `active_storage`, and `ActivationBorrow::Frame(top_idx)` addresses the
+    /// caller's frame by index without moving `FrameStorage`, `FrameContext`, or
+    /// prefix slots across the VM<->Rust boundary.
+    pub(crate) active_storage: crate::bytecode::frame_bank::FrameStorage,
+    /// Outer active stacks temporarily stashed while a suspendable generator or
     /// async body runs on its own detached `FrameStorage` (heap-backed so
     /// recursive `yield*` frames never carry `FrameStorage` on the Rust stack).
     pub(crate) saved_active_storages: Vec<crate::bytecode::frame_bank::FrameStorage>,
@@ -235,7 +236,7 @@ impl RuntimeServices {
             #[cfg(feature = "agents")]
             agent: None,
             frame_stacks: crate::bytecode::frame_bank::StackPool::new(binding_debug.poisoning()),
-            active_storage: None,
+            active_storage: crate::bytecode::frame_bank::FrameStorage::default(),
             saved_active_storages: Vec::new(),
         }
     }
@@ -253,7 +254,7 @@ impl RuntimeServices {
             frame_stacks: crate::bytecode::frame_bank::StackPool::new(
                 self.binding_debug.poisoning(),
             ),
-            active_storage: None,
+            active_storage: crate::bytecode::frame_bank::FrameStorage::default(),
             saved_active_storages: Vec::new(),
         }
     }
@@ -261,10 +262,7 @@ impl RuntimeServices {
 
 impl Drop for RuntimeServices {
     fn drop(&mut self) {
-        if let Some(mut storage) = self.active_storage.take() {
-            storage.unwind();
-            drop(storage);
-        }
+        self.active_storage.unwind();
         for mut storage in self.saved_active_storages.drain(..) {
             storage.unwind();
             drop(storage);

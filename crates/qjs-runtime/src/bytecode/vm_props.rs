@@ -173,8 +173,8 @@ impl Vm<'_, '_> {
             )));
         }
 
-        let array_prototype = array_prototype(&self.unparked_context())?;
-        let object_prototype = crate::object_prototype(&self.unparked_context())?;
+        let array_prototype = array_prototype(&self.context())?;
+        let object_prototype = crate::object_prototype(&self.context())?;
         if matches!(
             array_prototype.prototype_slot(),
             Some(crate::Prototype::Object(ref prototype))
@@ -199,7 +199,7 @@ impl Vm<'_, '_> {
         if let Some(prototype) = self.realm().array_prototype_ref() {
             return array.uses_prototype_object(prototype);
         }
-        array_prototype(&self.unparked_context())
+        array_prototype(&self.context())
             .is_some_and(|prototype| array.uses_prototype_object(&prototype))
     }
 
@@ -209,7 +209,7 @@ impl Vm<'_, '_> {
         self.realm()
             .object_prototype_ref()
             .cloned()
-            .or_else(|| crate::object_prototype(&self.unparked_context()))
+            .or_else(|| crate::object_prototype(&self.context()))
     }
 
     pub(super) fn symbol_primitive_set_fails(
@@ -226,7 +226,7 @@ impl Vm<'_, '_> {
         if matches!(key, crate::PropertyKey::String(_)) {
             return false;
         }
-        let env = self.unparked_context();
+        let env = self.context();
         if property_set_uses_setter(object, key, &env) {
             return false;
         }
@@ -256,7 +256,7 @@ impl Vm<'_, '_> {
         let key_value = self.take_reg(key_reg);
         let object = self.take_reg(obj_reg);
         let key = self.coerce_property_key(key_value)?;
-        let result = self.with_parked_context(|env| delete_property_key(object, &key, env))?;
+        let result = self.with_context(|env| delete_property_key(object, &key, env))?;
         if is_strict && matches!(result, Value::Boolean(false)) {
             return Err(RuntimeError {
                 thrown: None,
@@ -292,7 +292,7 @@ impl Vm<'_, '_> {
         match object {
             Value::Object(object) => {
                 if symbol::is_symbol_primitive(object) {
-                    let env = self.unparked_context();
+                    let env = self.context();
                     return data_property_value(inherited_primitive_prototype_js_descriptor(
                         &env, "Symbol", key,
                     ));
@@ -324,7 +324,7 @@ impl Vm<'_, '_> {
                         crate::regexp::default_regexp_source_accessor_value(
                             object,
                             ascii,
-                            &self.unparked_context(),
+                            &self.context(),
                         )
                     }),
                 }
@@ -356,7 +356,7 @@ impl Vm<'_, '_> {
                 if descriptor.is_some() {
                     return data_property_value(descriptor);
                 }
-                match elements.effective_prototype_slot(&self.unparked_context()) {
+                match elements.effective_prototype_slot(&self.context()) {
                     Some(crate::Prototype::Object(prototype)) => {
                         match ordinary_chain_data_value(&prototype, key) {
                             Err(ProxyInChain) | Ok(DirectPropertyRead::NeedsSlowPath) => None,
@@ -397,7 +397,7 @@ impl Vm<'_, '_> {
                     if let Some(property) = function_own_js_property_descriptor(function, key) {
                         Ok(Some(property))
                     } else {
-                        let env = self.unparked_context();
+                        let env = self.context();
                         let prototype = match function.internal_prototype_slot() {
                             Some(prototype) => prototype,
                             None => crate::function_intrinsic_prototype_slot(&env),
@@ -435,25 +435,25 @@ impl Vm<'_, '_> {
                         Err(ProxyInChain) | Ok(DirectPropertyRead::NeedsSlowPath) => None,
                     };
                 }
-                let env = self.unparked_context();
+                let env = self.context();
                 data_property_value(inherited_primitive_prototype_js_descriptor(
                     &env, "String", key,
                 ))
             }
             Value::Number(_) => {
-                let env = self.unparked_context();
+                let env = self.context();
                 data_property_value(inherited_primitive_prototype_js_descriptor(
                     &env, "Number", key,
                 ))
             }
             Value::Boolean(_) => {
-                let env = self.unparked_context();
+                let env = self.context();
                 data_property_value(inherited_primitive_prototype_js_descriptor(
                     &env, "Boolean", key,
                 ))
             }
             Value::BigInt(_) => {
-                let env = self.unparked_context();
+                let env = self.context();
                 data_property_value(inherited_primitive_prototype_js_descriptor(
                     &env, "BigInt", key,
                 ))
@@ -474,7 +474,7 @@ impl Vm<'_, '_> {
         receiver: &Value,
         key: &JsString,
     ) -> Option<Result<Value, RuntimeError>> {
-        self.with_parked_context(|env| direct_leaf_getter(receiver, key, env))
+        self.with_context(|env| direct_leaf_getter(receiver, key, env))
     }
 
     #[inline(always)]
@@ -494,7 +494,7 @@ impl Vm<'_, '_> {
             return Self::cached_typed_array_length(object, receiver, cache);
         }
         cache
-            .get_value(object, Some(&self.unparked_context()))
+            .get_value(object, Some(&self.context()))
             .or_else(|| self.cached_get_named_miss(object, name, cache))
     }
     /// The IC proves the current accessor before this side-effect-free builtin
@@ -539,7 +539,7 @@ impl Vm<'_, '_> {
             }
         }
         cache
-            .read_value(object, name, Some(&self.unparked_context()))
+            .read_value(object, name, Some(&self.context()))
             .or_else(|| self.try_direct_get_string(object, name.js_string()))
     }
 
@@ -563,7 +563,7 @@ impl Vm<'_, '_> {
                 if let Some(property) = elements.symbol_property(symbol) {
                     return data_property_value(Some(property));
                 }
-                match elements.effective_prototype_slot(&self.unparked_context()) {
+                match elements.effective_prototype_slot(&self.context()) {
                     Some(crate::Prototype::Object(prototype)) => {
                         match ordinary_chain_symbol_property(&prototype, symbol) {
                             Err(ProxyInChain) => None,

@@ -91,10 +91,10 @@ impl Vm<'_, '_> {
             && is_non_reentrant_primitive(&left)
             && is_non_reentrant_primitive(&right)
         {
-            let mut env = self.unparked_context();
+            let mut env = self.context();
             return operations::eval_binary(left, op, right, &mut env);
         }
-        self.with_parked_context(|env| {
+        self.with_context(|env| {
             if op == BinaryOp::Instanceof
                 && matches!(
                     &right,
@@ -121,10 +121,10 @@ impl Vm<'_, '_> {
             return Ok(value);
         }
         if is_non_reentrant_primitive(&value) {
-            let mut env = self.unparked_context();
+            let mut env = self.context();
             return operations::eval_unary(op, value, &mut env);
         }
-        self.with_parked_context(|env| operations::eval_unary(op, value, env))
+        self.with_context(|env| operations::eval_unary(op, value, env))
     }
 
     pub(super) fn eval_to_numeric_value(&mut self, value: Value) -> Result<Value, RuntimeError> {
@@ -132,10 +132,10 @@ impl Vm<'_, '_> {
             return Ok(value);
         }
         if is_non_reentrant_primitive(&value) {
-            let mut env = self.unparked_context();
+            let mut env = self.context();
             return Ok(Value::Number(to_number_with_env(value, &mut env)?));
         }
-        self.with_parked_context(|env| {
+        self.with_context(|env| {
             let primitive = to_primitive_with_hint(value, PreferredType::Number, env)?;
             let result = match primitive {
                 Value::BigInt(_) => primitive,
@@ -168,14 +168,14 @@ impl Vm<'_, '_> {
             value => value,
         };
         if is_non_reentrant_primitive(&value) {
-            let mut env = self.unparked_context();
+            let mut env = self.context();
             let number = to_number_with_env(value, &mut env)?;
             return Ok(match op {
                 UpdateOp::Increment => Value::Number(number + 1.0),
                 UpdateOp::Decrement => Value::Number(number - 1.0),
             });
         }
-        self.with_parked_context(|env| {
+        self.with_context(|env| {
             let primitive = to_primitive_with_hint(value, PreferredType::Number, env)?;
             let result = match primitive {
                 Value::BigInt(value) => {
@@ -205,7 +205,7 @@ impl Vm<'_, '_> {
         cache: &EnumerateKeysCache,
     ) -> Result<(), RuntimeError> {
         let value = self.take_reg(src);
-        let keys = self.with_parked_context(|env| enumerate_keys_cached(&value, cache, env))?;
+        let keys = self.with_context(|env| enumerate_keys_cached(&value, cache, env))?;
         self.write_reg(dst, Value::Array(keys));
         Ok(())
     }
@@ -226,9 +226,7 @@ impl Vm<'_, '_> {
         };
         let enumerable = match for_in_ordinary_property_is_enumerable(&target, &key) {
             Some(enumerable) => enumerable,
-            None => {
-                self.with_parked_context(|env| for_in_property_is_enumerable(target, &key, env))?
-            }
+            None => self.with_context(|env| for_in_property_is_enumerable(target, &key, env))?,
         };
         self.write_reg(dst, Value::Boolean(enumerable));
         Ok(())

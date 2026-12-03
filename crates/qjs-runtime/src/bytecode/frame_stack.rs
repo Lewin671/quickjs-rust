@@ -1,7 +1,7 @@
 //! Contiguous activation stack driver for synchronous JS->JS calls and constructs.
 //!
 //! A single concrete [`Vm`] pushes 64-byte [`FrameHeader`]s and register windows
-//! directly onto `self.storage`, resuming or unwinding callers without consuming
+//! directly onto `self.runtime.active_storage`, resuming or unwinding callers without consuming
 //! Rust call stack proportional to JS call depth.
 
 use crate::{RuntimeError, Value};
@@ -21,7 +21,7 @@ pub(super) enum FrameExit {
     RefreshBindings,
     /// Active frame switched between fast (`SLOW = false`) and slow (`SLOW = true`) dispatch.
     SwitchMode,
-    /// A callee frame was pushed directly onto `self.storage`.
+    /// A callee frame was pushed directly onto `self.runtime.active_storage`.
     PushedFrame,
 }
 
@@ -41,11 +41,16 @@ impl Vm<'_, '_> {
     #[cold]
     #[inline(never)]
     pub(super) fn pop_and_recycle_top_frame(&mut self) -> FrameHeader {
-        let top = self.storage.frames.last().expect("active frame");
+        let top = self
+            .runtime
+            .active_storage
+            .frames
+            .last()
+            .expect("active frame");
         let base = top.service.base as usize;
         let width = top.width as usize;
-        self.storage.clear_full_window(base, width);
-        let mut popped = self.storage.pop_header();
+        self.runtime.active_storage.clear_full_window(base, width);
+        let mut popped = self.runtime.active_storage.pop_header();
         if let Some(cold) = popped.cold.take() {
             self.runtime.frame_stacks.general().put_cold(cold);
         }
@@ -55,53 +60,58 @@ impl Vm<'_, '_> {
     #[cfg_attr(debug_assertions, inline(never))]
     #[cfg_attr(not(debug_assertions), inline(always))]
     pub(super) fn try_fast_return_to_caller(&mut self, reg: u16, src_is_local: bool) -> bool {
-        if self.storage.frames.len() <= self.boundary_depth + 1 {
+        if self.runtime.active_storage.frames.len() <= self.boundary_depth + 1 {
             return false;
         }
-        let top = self.storage.frames.len() - 1;
-        let flags = self.storage.frames[top].flags;
+        let top = self.runtime.active_storage.frames.len() - 1;
+        let flags = self.runtime.active_storage.frames[top].flags;
         if (flags & CLEAN_SIMPLE) == 0 || (flags & CONSTRUCT_DERIVED) != 0 {
             return false;
         }
         if src_is_local && !self.active.fast_read_slot_hot(reg as usize) {
             return false;
         }
-        let base = self.storage.frames[top].service.base as usize;
-        let width = self.storage.frames[top].width as usize;
+        let base = self.runtime.active_storage.frames[top].service.base as usize;
+        let width = self.runtime.active_storage.frames[top].width as usize;
         let value = std::mem::replace(
-            &mut self.storage.registers[base + reg as usize],
+            &mut self.runtime.active_storage.registers[base + reg as usize],
             Value::Undefined,
         );
         let out = if (flags & CONSTRUCT) != 0 && !is_constructor_return_object(&value) {
             std::mem::replace(
-                &mut self.storage.registers[base - PREFIX + 1],
+                &mut self.runtime.active_storage.registers[base - PREFIX + 1],
                 Value::Undefined,
             )
         } else {
             value
         };
         {
-            let (before_frame, frame_tail) = self.storage.registers.split_at_mut(base);
+            let (before_frame, frame_tail) =
+                self.runtime.active_storage.registers.split_at_mut(base);
             let prefix = &before_frame[base - PREFIX..base];
-            let header = &self.storage.frames[top];
+            let header = &self.runtime.active_storage.frames[top];
             let bc = resolve_frame_bytecode(false, None, prefix, header.program.as_deref());
             clear_written(
                 &mut frame_tail[..width],
                 &bc.reg_code.written_ranges,
-                self.storage.poison,
+                self.runtime.active_storage.poison,
             );
         }
-        let dst = self.storage.pop();
+        let dst = self.runtime.active_storage.pop();
         self.runtime.stack_policy.pop_js_frame();
         if dst != u32::from(NO_REG) {
             let caller_base = self
-                .storage
+                .runtime
+                .active_storage
                 .frames
                 .last()
                 .expect("caller frame")
                 .service
                 .base as usize;
-            store_slot(&mut self.storage.registers[caller_base + dst as usize], out);
+            store_slot(
+                &mut self.runtime.active_storage.registers[caller_base + dst as usize],
+                out,
+            );
         }
         self.load_active_from_top();
         true
@@ -115,14 +125,14 @@ impl Vm<'_, '_> {
         let _host = stack_policy.enter_host();
         let _frames_reset = stack_policy.scoped_js_frames();
         let _js_frame = stack_policy.enter_js_frame(self.creation_context_ref())?;
-        for idx in self.boundary_depth..self.storage.frames.len().saturating_sub(1) {
-            let header = &self.storage.frames[idx];
+        for idx in self.boundary_depth..self.runtime.active_storage.frames.len().saturating_sub(1) {
+            let header = &self.runtime.active_storage.frames[idx];
             let base = header.service.base as usize;
             let realm = super::vm::frame_access::resolve_frame_realm(
                 idx == self.boundary_depth,
                 header.flags,
                 self.root_env.as_deref(),
-                &self.storage.registers[base - PREFIX..base],
+                &self.runtime.active_storage.registers[base - PREFIX..base],
                 header.service.owner.get().map(|b| &**b),
             );
             stack_policy.try_push_js_frame(realm)?;
@@ -140,20 +150,22 @@ impl Vm<'_, '_> {
                     continue;
                 }
                 Ok(FrameExit::Completed(Completion::Return(value)))
-                    if self.storage.frames.len() > base_len =>
+                    if self.runtime.active_storage.frames.len() > base_len =>
                 {
                     stack_policy.pop_js_frame();
                     if let Err(error) = self.settle_return_to_caller(value) {
                         self.unwind_error(error, &stack_policy)?;
                     }
                 }
-                Ok(FrameExit::Completed(completion)) if self.storage.frames.len() == base_len => {
+                Ok(FrameExit::Completed(completion))
+                    if self.runtime.active_storage.frames.len() == base_len =>
+                {
                     if stack_policy.is_interrupted() {
                         return Err(RuntimeError::interrupted());
                     }
                     return Ok(completion);
                 }
-                Err(error) if self.storage.frames.len() == base_len => {
+                Err(error) if self.runtime.active_storage.frames.len() == base_len => {
                     if stack_policy.is_interrupted() {
                         return Err(RuntimeError::interrupted());
                     }
@@ -186,7 +198,7 @@ impl Vm<'_, '_> {
         Ok(())
     }
 
-    /// Unwinds `error` down `self.storage.frames` until a caller's `try`/`finally`
+    /// Unwinds `error` down `self.runtime.active_storage.frames` until a caller's `try`/`finally`
     /// claims it or frame `self.boundary_depth` is reached.
     fn unwind_error(
         &mut self,
@@ -195,14 +207,14 @@ impl Vm<'_, '_> {
     ) -> Result<(), RuntimeError> {
         let base_len = self.boundary_depth + 1;
         if error.is_interrupted() || stack_policy.is_interrupted() {
-            while self.storage.frames.len() > base_len {
+            while self.runtime.active_storage.frames.len() > base_len {
                 stack_policy.pop_js_frame();
                 let _ = self.pop_and_recycle_top_frame();
             }
             self.load_active_from_top();
             return Err(RuntimeError::interrupted());
         }
-        while self.storage.frames.len() > base_len {
+        while self.runtime.active_storage.frames.len() > base_len {
             stack_policy.pop_js_frame();
             let _ = self.pop_and_recycle_top_frame();
             self.load_active_from_top();
@@ -210,7 +222,7 @@ impl Vm<'_, '_> {
                 Ok(()) => return Ok(()),
                 Err(unhandled) => {
                     if unhandled.is_interrupted() || stack_policy.is_interrupted() {
-                        while self.storage.frames.len() > base_len {
+                        while self.runtime.active_storage.frames.len() > base_len {
                             stack_policy.pop_js_frame();
                             let _ = self.pop_and_recycle_top_frame();
                         }
@@ -242,22 +254,22 @@ impl Vm<'_, '_> {
     #[cold]
     #[inline(never)]
     fn settle_return_to_caller(&mut self, value: Value) -> Result<(), RuntimeError> {
-        let top = self.storage.frames.len() - 1;
-        let flags = self.storage.frames[top].flags;
-        let base = self.storage.frames[top].service.base as usize;
-        let width = self.storage.frames[top].width as usize;
+        let top = self.runtime.active_storage.frames.len() - 1;
+        let flags = self.runtime.active_storage.frames[top].flags;
+        let base = self.runtime.active_storage.frames[top].service.base as usize;
+        let width = self.runtime.active_storage.frames[top].width as usize;
 
         let construct_fallback =
             if (flags & CONSTRUCT) != 0 && !is_constructor_return_object(&value) {
                 Some(std::mem::replace(
-                    &mut self.storage.registers[base - PREFIX + 1],
+                    &mut self.runtime.active_storage.registers[base - PREFIX + 1],
                     Value::Undefined,
                 ))
             } else {
                 None
             };
         let derived_this_cell = if (flags & CONSTRUCT_DERIVED) != 0 {
-            self.storage.frames[top]
+            self.runtime.active_storage.frames[top]
                 .cold
                 .as_mut()
                 .and_then(|cold| cold.derived_this_cell.take())
@@ -265,8 +277,8 @@ impl Vm<'_, '_> {
             None
         };
 
-        self.storage.clear_full_window(base, width);
-        let mut popped = self.storage.pop_header();
+        self.runtime.active_storage.clear_full_window(base, width);
+        let mut popped = self.runtime.active_storage.pop_header();
         if let Some(cold) = popped.cold.take() {
             self.runtime.frame_stacks.general().put_cold(cold);
         }
@@ -363,11 +375,15 @@ mod tests {
             None,
         )
         .expect("push inner frame");
-        assert_eq!(vm.storage.frames.len(), 2);
+        assert_eq!(vm.runtime.active_storage.frames.len(), 2);
 
         let completion = vm.run_completion().expect("driver completes");
         assert!(matches!(completion, Completion::Return(_)));
-        assert_eq!(vm.storage.frames.len(), 1, "caller stack must be drained");
+        assert_eq!(
+            vm.runtime.active_storage.frames.len(),
+            1,
+            "caller stack must be drained"
+        );
     }
 
     #[test]
@@ -403,7 +419,11 @@ mod tests {
             "{}",
             error.message
         );
-        assert_eq!(vm.storage.frames.len(), 1, "caller stack must be drained");
+        assert_eq!(
+            vm.runtime.active_storage.frames.len(),
+            1,
+            "caller stack must be drained"
+        );
     }
 
     #[test]
@@ -446,7 +466,11 @@ mod tests {
             ),
         };
         assert!(matches!(completion, Completion::Return(_)));
-        assert_eq!(vm.storage.frames.len(), 1, "caller stack must be drained");
+        assert_eq!(
+            vm.runtime.active_storage.frames.len(),
+            1,
+            "caller stack must be drained"
+        );
     }
 
     #[test]
@@ -500,7 +524,7 @@ mod tests {
             Err(error) => panic!("the routed frame must complete: {}", error.message),
         };
         assert!(matches!(completion, Completion::Return(_)));
-        assert_eq!(vm.storage.frames.len(), 1);
+        assert_eq!(vm.runtime.active_storage.frames.len(), 1);
     }
 
     #[test]

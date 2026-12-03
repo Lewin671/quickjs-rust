@@ -10,9 +10,7 @@
 //! `storage.frames.last()`.
 
 use super::DirectCallSlots;
-use super::frame_bank::{
-    DIRECT_EVAL_WITH_STACK, FrameStorage, HAS_GLOBAL_ROOT, PREFIX, REFERENCE_HOOKS,
-};
+use super::frame_bank::{DIRECT_EVAL_WITH_STACK, HAS_GLOBAL_ROOT, PREFIX, REFERENCE_HOOKS};
 use super::frame_program::{FrameBytecode, FrameProgramView};
 use super::frame_stack::FrameExit;
 use super::ir::{Bytecode, NamedPropertyCache};
@@ -198,13 +196,13 @@ fn push_shared_stack_direct_leaf<'s>(
     } else {
         super::frame_bank::receiver(func, Some(this_value), uses_this, runtime)
     };
-    let (mut storage, boundary_depth) = Vm::take_active_or_pooled_storage(runtime);
+    let boundary_depth = Vm::prepare_active_storage(runtime);
     let extra_flags = if is_construct {
         super::frame_bank::CONSTRUCT
     } else {
         0
     };
-    if let Err(err) = storage.push(
+    if let Err(err) = runtime.active_storage.push(
         callee,
         recv,
         target,
@@ -213,23 +211,22 @@ fn push_shared_stack_direct_leaf<'s>(
         NO_REG,
         extra_flags,
     ) {
-        if boundary_depth > 0 {
-            debug_assert!(runtime.active_storage.is_none());
-            runtime.active_storage = Some(storage);
-        } else {
+        if boundary_depth == 0 {
+            let storage = std::mem::take(&mut runtime.active_storage);
             runtime.frame_stacks.put(storage);
         }
         return Err(err);
     }
-    let callee_base = storage.frames[boundary_depth].service.base as usize;
+    let callee_base = runtime.active_storage.frames[boundary_depth].service.base as usize;
     if copy_count > 0 {
         if identity_params {
-            let callee_regs = &mut storage.registers[callee_base..callee_base + copy_count];
+            let callee_regs =
+                &mut runtime.active_storage.registers[callee_base..callee_base + copy_count];
             for (dst_slot, arg) in callee_regs.iter_mut().zip(arguments.iter()) {
                 super::frame_bank::store_slot(dst_slot, super::vm_bindings::clone_local_value(arg));
             }
         } else {
-            let (before, callee_tail) = storage.registers.split_at_mut(callee_base);
+            let (before, callee_tail) = runtime.active_storage.registers.split_at_mut(callee_base);
             let Value::Function(callee_fn) = &before[callee_base - PREFIX] else {
                 unreachable!("pushed direct-leaf callee");
             };
@@ -250,7 +247,6 @@ fn push_shared_stack_direct_leaf<'s>(
     }
     let mut vm = Vm {
         runtime,
-        storage,
         root_bytecode: None,
         root_env: None,
         active: ActiveFrameCache::default(),
@@ -264,25 +260,26 @@ fn push_shared_stack_direct_leaf<'s>(
 #[cfg_attr(not(debug_assertions), inline)]
 fn finish_shared_stack_direct_leaf(vm: &mut Vm<'_, '_>) {
     let boundary_depth = vm.boundary_depth;
-    if vm.storage.frames.len() == boundary_depth + 1
-        && (vm.storage.frames[boundary_depth].flags & super::frame_bank::CLEAN_SIMPLE) != 0
+    let storage = &mut vm.runtime.active_storage;
+    if storage.frames.len() == boundary_depth + 1
+        && (storage.frames[boundary_depth].flags & super::frame_bank::CLEAN_SIMPLE) != 0
     {
-        let base = vm.storage.frames[boundary_depth].service.base as usize;
-        let frame_width = vm.storage.frames[boundary_depth].width as usize;
-        let (before_frame, frame_tail) = vm.storage.registers.split_at_mut(base);
+        let base = storage.frames[boundary_depth].service.base as usize;
+        let frame_width = storage.frames[boundary_depth].width as usize;
+        let (before_frame, frame_tail) = storage.registers.split_at_mut(base);
         let prefix = &before_frame[base - PREFIX..base];
         let bc = frame_access::resolve_frame_bytecode(
             false,
             None,
             prefix,
-            vm.storage.frames[boundary_depth].program.as_deref(),
+            storage.frames[boundary_depth].program.as_deref(),
         );
         super::frame_bank::clear_written(
             &mut frame_tail[..frame_width],
             &bc.reg_code.written_ranges,
-            vm.storage.poison,
+            storage.poison,
         );
-        let _ = vm.storage.pop();
+        let _ = storage.pop();
     }
 }
 
@@ -290,10 +287,9 @@ pub(super) const SLOW_SCOPES: u8 = 1;
 pub(super) const SLOW_AUTHORITY: u8 = 1 << 1;
 pub(super) const NO_BINDING_SCOPE: u16 = u16::MAX;
 
-/// Single concrete register VM driving contiguous [`FrameStorage`].
+/// Single concrete register VM driving `RuntimeServices::active_storage`.
 pub(super) struct Vm<'a, 's> {
     pub(super) runtime: &'s mut crate::context::RuntimeServices,
-    pub(super) storage: FrameStorage,
     pub(super) root_bytecode: Option<&'a Bytecode>,
     pub(super) root_env: Option<Box<crate::context::ActivationContext>>,
     pub(super) active: ActiveFrameCache,
@@ -305,27 +301,20 @@ impl Drop for Vm<'_, '_> {
         if let Some(bc) = self.root_bytecode {
             bc.release_active_root();
         }
-        if self.storage.registers.capacity() == 0 && self.storage.frames.capacity() == 0 {
-            return;
+        if self.runtime.active_storage.frames.len() > self.boundary_depth {
+            let general = self.runtime.frame_stacks.general();
+            self.runtime
+                .active_storage
+                .unwind_to(self.boundary_depth, &general);
         }
-        let general = self.runtime.frame_stacks.general();
-        if self.boundary_depth > 0 {
-            self.storage.unwind_to(self.boundary_depth, &general);
-            let storage = std::mem::take(&mut self.storage);
-            debug_assert!(
-                self.runtime.active_storage.is_none(),
-                "active_storage must be empty when returning shared storage"
-            );
-            self.runtime.active_storage = Some(storage);
-            return;
+        if self.boundary_depth == 0
+            && (self.runtime.active_storage.registers.capacity() > 0
+                || self.runtime.active_storage.frames.capacity() > 0)
+        {
+            debug_assert!(self.runtime.active_storage.frames.is_empty());
+            let storage = std::mem::take(&mut self.runtime.active_storage);
+            self.runtime.frame_stacks.put(storage);
         }
-        for header in &mut self.storage.frames {
-            if let Some(cold) = header.cold.take() {
-                general.put_cold(cold);
-            }
-        }
-        let storage = std::mem::take(&mut self.storage);
-        self.runtime.frame_stacks.put(storage);
     }
 }
 
@@ -342,7 +331,8 @@ impl Vm<'_, '_> {
             Ok(key) => return Ok(key),
             Err(value) => value,
         };
-        self.with_parked_context(|key_env| to_property_key_value(value, key_env))
+        let mut key_env = self.context();
+        to_property_key_value(value, &mut key_env)
     }
 
     pub(super) fn run(&mut self) -> Result<Value, RuntimeError> {
@@ -369,20 +359,21 @@ impl Vm<'_, '_> {
     fn dispatch<const SLOW: bool>(&mut self) -> Result<FrameExit, RuntimeError> {
         'frame: loop {
             self.active.slow_flags = 0;
-            let top_idx = self.storage.frames.len() - 1;
-            let flags = self.storage.frames[top_idx].flags;
+            let top_idx = self.runtime.active_storage.frames.len() - 1;
+            let flags = self.runtime.active_storage.frames[top_idx].flags;
             if (self.active.has_binding_scope() || (flags & REFERENCE_HOOKS) != 0) != SLOW {
                 return Ok(FrameExit::SwitchMode);
             }
             self.verify_binding_authority();
             let authority_at_entry = self.active.authoritative_slots;
-            let header = &self.storage.frames[top_idx];
+            let header = &self.runtime.active_storage.frames[top_idx];
             let base = header.service.base as usize;
             let width = header.width as usize;
             let mut pc = header.pc as usize;
 
             let segment_break: Option<RegInst> = {
-                let (before_frame, frame_tail) = self.storage.registers.split_at_mut(base);
+                let (before_frame, frame_tail) =
+                    self.runtime.active_storage.registers.split_at_mut(base);
                 let prefix: &[Value] = &before_frame[base - PREFIX..base];
                 let regs: &mut [Value] = &mut frame_tail[..width];
                 let is_root = top_idx == self.boundary_depth;
@@ -420,7 +411,7 @@ impl Vm<'_, '_> {
                         code,
                     );
                     let Some(inst) = code.get(pc) else {
-                        self.storage.frames[top_idx].pc = pc as u32;
+                        self.runtime.active_storage.frames[top_idx].pc = pc as u32;
                         return Err(RuntimeError {
                             thrown: None,
                             message: "bytecode instruction pointer out of bounds".to_owned(),
@@ -1105,7 +1096,7 @@ impl Vm<'_, '_> {
 
             // Outside `'segment`: `regs` borrow is ended; handle backedge
             // interrupt polls, fast frame transitions, and cold segment misses.
-            self.storage.frames[top_idx].pc = pc as u32;
+            self.runtime.active_storage.frames[top_idx].pc = pc as u32;
             let Some(slow_inst) = segment_break else {
                 self.runtime.stack_policy.poll_interrupt_slow()?;
                 continue 'frame;
@@ -1503,8 +1494,6 @@ impl Vm<'_, '_> {
         context: &str,
     ) -> Result<Vec<Value>, RuntimeError> {
         let value = self.take_reg(reg);
-        self.with_parked_context(|env| {
-            crate::array::array_like_values_with_env(value, context, env)
-        })
+        self.with_context(|env| crate::array::array_like_values_with_env(value, context, env))
     }
 }

@@ -169,7 +169,7 @@ impl Vm<'_, '_> {
                     };
                     let left = self.read_scope_binding(&reference)?;
                     let suffix_val = Value::String(suffix.clone());
-                    let value = self.with_parked_context(|env| {
+                    let value = self.with_context(|env| {
                         crate::operations::eval_binary(
                             left,
                             qjs_ast::BinaryOp::Add,

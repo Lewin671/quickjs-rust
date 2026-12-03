@@ -73,7 +73,7 @@ impl Vm<'_, '_> {
         {
             result?
         } else {
-            self.with_parked_context(|env| get_property_key(object, &key, env))?
+            self.with_context(|env| get_property_key(object, &key, env))?
         };
         Ok(value)
     }
@@ -101,7 +101,7 @@ impl Vm<'_, '_> {
                     {
                         Self::cached_typed_array_length(&object, receiver, cache)
                     } else {
-                        let context = self.unparked_context();
+                        let context = self.context();
                         cache
                             .get_value(&object, Some(&context))
                             .or_else(|| cache.read_value(&object, name, Some(&context)))
@@ -143,13 +143,13 @@ impl Vm<'_, '_> {
         let value = if let Some(value) = self.try_cached_get_named(&object, name, cache) {
             value
         } else if let Some(property) = cache.accessor(&object) {
-            self.with_parked_context(|env| {
+            self.with_context(|env| {
                 crate::property::property_descriptor_value(Some(property), object, env)
             })?
         } else if let Some(result) = self.try_direct_leaf_getter(&object, key) {
             result?
         } else {
-            self.with_parked_context(|env| get_property(object, key, env))?
+            self.with_context(|env| get_property(object, key, env))?
         };
         Ok(value)
     }
@@ -231,7 +231,7 @@ impl Vm<'_, '_> {
         let value = if let Some(value) = self.try_direct_get(&object, &key) {
             value
         } else {
-            self.with_parked_context(|env| get_property_key(object, &key, env))?
+            self.with_context(|env| get_property_key(object, &key, env))?
         };
         Ok(value)
     }
@@ -412,7 +412,7 @@ impl Vm<'_, '_> {
             object, index, value,
         ) {
             Some(written) => written,
-            None => self.with_parked_context(|env| {
+            None => self.with_context(|env| {
                 crate::typed_array::set_integer_indexed_element(object, index, value.clone(), env)
             })?,
         };
@@ -466,8 +466,8 @@ impl Vm<'_, '_> {
                 OwnDataPropertyWrite::NeedsSlowPath => {}
             }
         }
-        let wrote_data = self
-            .with_parked_context(|env| set_property_key(object, key.clone(), value.clone(), env))?;
+        let wrote_data =
+            self.with_context(|env| set_property_key(object, key.clone(), value.clone(), env))?;
         if !wrote_data && is_strict {
             return Err(RuntimeError {
                 thrown: None,

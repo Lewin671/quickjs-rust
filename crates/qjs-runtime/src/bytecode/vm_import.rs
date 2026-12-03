@@ -89,7 +89,7 @@ impl Vm<'_, '_> {
         };
         let specifier = self.take_reg(spec_reg);
         let promise =
-            self.with_parked_context(|env| crate::promise::dynamic_import(specifier, options, env));
+            self.with_context(|env| crate::promise::dynamic_import(specifier, options, env));
         self.write_reg(dst, promise);
         Ok(())
     }

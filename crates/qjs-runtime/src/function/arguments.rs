@@ -96,16 +96,14 @@ impl std::fmt::Debug for ArgumentsRecipe {
 }
 
 impl ArgumentsRecipe {
-    pub(crate) fn prepare(
+    pub(crate) fn prepare_mapped(
         inputs: CallInputs<'_>,
         bytecode: &crate::Bytecode,
         mut local_value: impl FnMut(usize) -> Option<Value>,
         cells: &mut [Option<BindingCell>],
-        env: &crate::context::Context<'_>,
-    ) -> Self {
-        crate::diagnostics::count!(arguments_recipes);
+    ) -> Box<[Option<BindingCell>]> {
         let function = inputs.function;
-        let mapped: Box<[Option<BindingCell>]> = inputs
+        inputs
             .arguments
             .iter()
             .enumerate()
@@ -124,7 +122,16 @@ impl ArgumentsRecipe {
                         .clone(),
                 )
             })
-            .collect();
+            .collect()
+    }
+
+    pub(crate) fn prepare(
+        inputs: CallInputs<'_>,
+        mapped: Box<[Option<BindingCell>]>,
+        env: &crate::context::Context<'_>,
+    ) -> Self {
+        crate::diagnostics::count!(arguments_recipes);
+        let function = inputs.function;
         let restricted = function.is_strict || !function.params.is_simple();
         Self {
             creation: env.creation_context(),

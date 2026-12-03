@@ -206,28 +206,29 @@ impl Vm<'_, '_> {
 
         // Compute callee action once (authoritative local or direct received upvalue)
         // so `execute_borrowed_callee_action` is only inlined once in `try_fast_call_local`.
-        let action = if callee_slot < 128
-            && (self.active.fast_read_locals & (1_u128 << callee_slot)) != 0
-        {
-            let caller_base = self.top_base();
-            classify_borrowed_callee(&self.storage.registers[caller_base + callee_slot as usize])
-        } else if !self.direct_eval_with_stack()
-            && (callee_slot as usize) < crate::bytecode::frame_bank::CLEAN_SIMPLE_INIT_MASK_BITS
-            && (self.top_header().flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0
-        {
-            let idx = self.current_bytecode().fast_received_index[callee_slot as usize];
-            if idx != u8::MAX
-                && let Some(owner) = self.direct_readonly_upvalue_owner()
-                && let Some(cell) = owner.upvalues.get(idx as usize)
+        let action =
+            if callee_slot < 128 && (self.active.fast_read_locals & (1_u128 << callee_slot)) != 0 {
+                let caller_base = self.top_base();
+                classify_borrowed_callee(
+                    &self.runtime.active_storage.registers[caller_base + callee_slot as usize],
+                )
+            } else if !self.direct_eval_with_stack()
+                && (callee_slot as usize) < crate::bytecode::frame_bank::CLEAN_SIMPLE_INIT_MASK_BITS
+                && (self.top_header().flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0
             {
-                cell.with_value(classify_borrowed_callee)
-                    .unwrap_or(BorrowedCalleeAction::NotFast)
+                let idx = self.current_bytecode().fast_received_index[callee_slot as usize];
+                if idx != u8::MAX
+                    && let Some(owner) = self.direct_readonly_upvalue_owner()
+                    && let Some(cell) = owner.upvalues.get(idx as usize)
+                {
+                    cell.with_value(classify_borrowed_callee)
+                        .unwrap_or(BorrowedCalleeAction::NotFast)
+                } else {
+                    BorrowedCalleeAction::NotFast
+                }
             } else {
                 BorrowedCalleeAction::NotFast
-            }
-        } else {
-            BorrowedCalleeAction::NotFast
-        };
+            };
 
         self.execute_borrowed_callee_action(effective_dst, action, arg0_slot, arg1_slot, argc)
     }
@@ -397,7 +398,7 @@ impl Vm<'_, '_> {
         let caller_base = self.top_base();
         self.flush_active_to_top();
 
-        if let Err(err) = self.storage.push(
+        if let Err(err) = self.runtime.active_storage.push(
             Value::Function(func),
             recv,
             None,
@@ -413,7 +414,11 @@ impl Vm<'_, '_> {
 
         let callee_base = self.top_base();
         if copy_count >= 1 {
-            let (callers, callee_tail) = self.storage.registers.split_at_mut(callee_base);
+            let (callers, callee_tail) = self
+                .runtime
+                .active_storage
+                .registers
+                .split_at_mut(callee_base);
             let val0 = clone_local_value(&callers[caller_base + arg0_slot as usize]);
             store_slot(&mut callee_tail[dst0], val0);
             if copy_count >= 2 {
@@ -517,13 +522,13 @@ impl Vm<'_, '_> {
 
         if has_fields {
             let elements = func.instance_elements();
-            let init_res = self.with_parked_context(|env| {
+            let init_res = self.with_context(|env| {
                 crate::function::initialize_direct_instance_fields(&elements, &instance, env)
             });
             if let Err(err) = init_res {
                 let caller_base = self.top_base();
                 let start = caller_base + (base + 1) as usize;
-                for slot in &mut self.storage.registers[start..start + argc] {
+                for slot in &mut self.runtime.active_storage.registers[start..start + argc] {
                     store_slot(slot, Value::Undefined);
                 }
                 drop(func);
@@ -539,7 +544,7 @@ impl Vm<'_, '_> {
         {
             let caller_base = self.top_base();
             let start = caller_base + (base + 1) as usize;
-            for slot in &mut self.storage.registers[start..start + argc] {
+            for slot in &mut self.runtime.active_storage.registers[start..start + argc] {
                 store_slot(slot, Value::Undefined);
             }
             drop(func);
@@ -565,7 +570,7 @@ impl Vm<'_, '_> {
 
         // Store `Value::Object(instance)` directly in `prefix[1]` with `CONSTRUCT`:
         // it serves as both `this` and the fallback return instance (zero ObjectRef clone).
-        if let Err(err) = self.storage.push(
+        if let Err(err) = self.runtime.active_storage.push(
             Value::Function(func),
             Value::Object(instance),
             None,
@@ -576,7 +581,7 @@ impl Vm<'_, '_> {
         ) {
             self.runtime.stack_policy.pop_js_frame();
             let start = caller_base + (base + 1) as usize;
-            for slot in &mut self.storage.registers[start..start + argc] {
+            for slot in &mut self.runtime.active_storage.registers[start..start + argc] {
                 store_slot(slot, Value::Undefined);
             }
             self.raise_in_current_frame(err)?;
@@ -586,7 +591,8 @@ impl Vm<'_, '_> {
         let callee_base = self.top_base();
         {
             let (callers, callee_region) = self
-                .storage
+                .runtime
+                .active_storage
                 .registers
                 .split_at_mut(callee_base - super::frame_bank::PREFIX);
             let (prefix, callee_tail) = callee_region.split_at_mut(super::frame_bank::PREFIX);

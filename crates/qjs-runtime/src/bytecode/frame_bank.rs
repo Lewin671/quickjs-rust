@@ -2,12 +2,13 @@
 //! Drivers take ownership across re-entry; no slice survives stack growth.
 //! Prefix and compiler-declared writes are the only owning slots cleared.
 use crate::context::{
-    ActivationBorrow, CallRoutes, CallSeed, CallSlotRef, Context, ContextOwner, RuntimeServices,
+    ActivationBorrow, ActivationContext, CallRoutes, CallSlotRef, Context, ContextOwner,
+    ExecutionMode, RuntimeServices,
 };
 use crate::{Bytecode, Function, RuntimeError, Value};
 use std::rc::Rc;
 
-pub(in crate::bytecode) const PREFIX: usize = 4;
+pub(crate) const PREFIX: usize = 4;
 pub(in crate::bytecode) const CONSTRUCT: u32 = 1;
 pub(in crate::bytecode) const TARGET: u32 = 2;
 pub(in crate::bytecode) const RECEIVER: u32 = 4;
@@ -31,11 +32,11 @@ pub(in crate::bytecode) const CLEAN_SIMPLE_INIT_MASK_BITS: usize = u32::BITS as 
 pub(crate) struct FrameContext {
     pub(crate) owner: ContextOwner,
     pub(crate) routes: CallRoutes,
-    pub(in crate::bytecode) base: u32,
+    pub(crate) base: u32,
 }
 #[repr(C)]
-pub(in crate::bytecode) struct FrameHeader {
-    pub(in crate::bytecode) service: FrameContext,
+pub(crate) struct FrameHeader {
+    pub(crate) service: FrameContext,
     pub(in crate::bytecode) program: Option<Rc<Bytecode>>,
     pub(in crate::bytecode) cold: Option<Box<super::vm::ColdFrame>>,
     pub(in crate::bytecode) width: u32,
@@ -54,16 +55,6 @@ const _: () = {
     assert!(std::mem::offset_of!(FrameHeader, width) == 40);
     assert!(std::mem::offset_of!(FrameHeader, flags) == 60);
 };
-impl FrameContext {
-    #[inline(always)]
-    pub(in crate::bytecode) fn empty(base: u32) -> Self {
-        Self {
-            owner: ContextOwner::new(),
-            routes: CallRoutes::default(),
-            base,
-        }
-    }
-}
 
 impl FrameHeader {
     #[inline(always)]
@@ -93,8 +84,8 @@ impl FrameHeader {
 }
 #[derive(Default)]
 pub(crate) struct FrameStorage {
-    pub(in crate::bytecode) registers: Vec<Value>,
-    pub(in crate::bytecode) frames: Vec<FrameHeader>,
+    pub(crate) registers: Vec<Value>,
+    pub(crate) frames: Vec<FrameHeader>,
     pub(in crate::bytecode) poison: bool,
 }
 impl FrameStorage {
@@ -356,63 +347,6 @@ impl StackPool {
     }
 }
 
-#[cfg(test)]
-pub(in crate::bytecode) enum RootActivation<'a> {
-    Indexed { function: &'a Function },
-}
-impl FrameContext {
-    /// The driver has already decoded the admitted callee. Reusing that typed
-    /// input avoids rediscovering its kind/root route for the borrowed facade.
-    #[cfg_attr(not(debug_assertions), inline(always))]
-    pub(in crate::bytecode) fn view<'a>(
-        &'a mut self,
-        function: &'a Function,
-        prefix: &'a [Value],
-        runtime: &'a mut RuntimeServices,
-    ) -> Context<'a> {
-        Context {
-            runtime,
-            activation: ActivationBorrow::Indexed {
-                state: self,
-                seed: CallSeed {
-                    function,
-                    prefix: prefix.try_into().expect("four call-prefix slots"),
-                },
-            },
-            native: None,
-        }
-    }
-}
-
-#[cfg(test)]
-impl RootActivation<'_> {
-    pub(in crate::bytecode) fn view<'a>(
-        &'a mut self,
-        runtime: &'a mut RuntimeServices,
-        header: &'a mut FrameHeader,
-        prefix: &'a [Value],
-        root: bool,
-    ) -> Context<'a> {
-        let function = if root {
-            let Self::Indexed { function } = self;
-            *function
-        } else {
-            match &prefix[0] {
-                Value::Function(f) => f,
-                _ => unreachable!("admitted callee"),
-            }
-        };
-        // The root has no owning callee prefix and does not pass install_callee.
-        // Its lexical routes must be established before the first metadata read.
-        if root && function.lexical_this && header.service.owner.get().is_none() {
-            header.service.routes.receiver.set(CallSlotRef::LEXICAL);
-            header.service.routes.target.set(CallSlotRef::LEXICAL);
-            header.service.routes.home.set(CallSlotRef::LEXICAL);
-        }
-        header.service.view(function, prefix, runtime)
-    }
-}
-
 /// Compiler-declared destination ranges; input parameters and TDZ markers count
 /// as writes, while received-cell holes do not. No marking runs per opcode.
 pub(in crate::bytecode) fn written_ranges(marks: Vec<bool>) -> Box<[std::ops::Range<u16>]> {
@@ -488,18 +422,26 @@ pub(crate) fn drop_value_cold(value: Value) {
     drop(value);
 }
 
+/// Drops a [`Value`] with an inline primitive tag check so `Number`, `Boolean`,
+/// `Null`, and `Undefined` values never emit an out-of-line `drop_in_place` call.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(crate) fn drop_value_fast(value: Value) {
+    if matches!(
+        value,
+        Value::Number(_) | Value::Boolean(_) | Value::Null | Value::Undefined
+    ) {
+        std::mem::forget(value);
+    } else {
+        drop_value_cold(value);
+    }
+}
+
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn store_slot(dst: &mut Value, value: Value) {
     let old = std::mem::replace(dst, value);
-    if matches!(
-        old,
-        Value::Number(_) | Value::Boolean(_) | Value::Null | Value::Undefined
-    ) {
-        std::mem::forget(old);
-    } else {
-        drop_value_cold(old);
-    }
+    drop_value_fast(old);
 }
 
 /// Writes an `f64` directly into a register slot without constructing a merged
@@ -624,21 +566,11 @@ fn coerce_receiver(
     value: Option<Value>,
     runtime: &mut RuntimeServices,
 ) -> Value {
-    let mut state = FrameContext {
-        owner: ContextOwner::new(),
-        routes: CallRoutes::default(),
-        base: 0,
-    };
-    let prefix = std::array::from_fn(|_| Value::Undefined);
+    let mut activation =
+        ActivationContext::new(function.creation_context().clone(), ExecutionMode::Function);
     let view = Context {
         runtime,
-        activation: ActivationBorrow::Indexed {
-            state: &mut state,
-            seed: CallSeed {
-                function,
-                prefix: &prefix,
-            },
-        },
+        activation: ActivationBorrow::Full(&mut activation),
         native: None,
     };
     crate::function::function_call_this(value, &view, function.is_strict)
@@ -700,8 +632,10 @@ mod owner_tests {
         // Semantic owners are never rebound. Clearing reusable storage releases
         // its owner while retained views keep the old receiver and identity.
         let f = function();
-        let mut storage = FrameStorage::default();
-        storage
+        let (mut runtime, _) =
+            crate::context::HostRoot::new(f.creation_realm().clone()).into_parts();
+        runtime
+            .active_storage
             .push(
                 Value::Function(f.clone()),
                 Value::Number(1.0),
@@ -712,28 +646,23 @@ mod owner_tests {
                 0,
             )
             .unwrap();
-        let (mut runtime, _) =
-            crate::context::HostRoot::new(f.creation_realm().clone()).into_parts();
-        let mut source = RootActivation::Indexed { function: &f };
         let view = {
-            let h = storage.frames.last_mut().unwrap();
-            let base = h.service.base as usize;
-            let mut context = source.view(
-                &mut runtime,
-                h,
-                &storage.registers[base - PREFIX..base],
-                true,
-            );
-            context.activation.retain_continuation()
+            let mut context = Context {
+                runtime: &mut runtime,
+                activation: ActivationBorrow::Frame(0),
+                native: None,
+            };
+            context.caller_mut().retain_continuation()
         };
         let identity = view.variable_identity();
         clear_written(
-            &mut storage.registers[PREFIX..PREFIX + 4],
+            &mut runtime.active_storage.registers[PREFIX..PREFIX + 4],
             std::slice::from_ref(&(0..4)),
             false,
         );
-        storage.pop();
-        storage
+        runtime.active_storage.pop();
+        runtime
+            .active_storage
             .push(
                 Value::Function(f.clone()),
                 Value::Undefined,
@@ -744,16 +673,18 @@ mod owner_tests {
                 0,
             )
             .unwrap();
-        let h = storage.frames.last_mut().unwrap();
-        let base = h.service.base as usize;
-        let context = source.view(
-            &mut runtime,
-            h,
-            &storage.registers[base - PREFIX..base],
-            true,
-        );
+        let context = Context {
+            runtime: &mut runtime,
+            activation: ActivationBorrow::Frame(0),
+            native: None,
+        };
         assert!(context.caller().strict);
-        assert_eq!(context.activation.this_value(), Ok(Value::Undefined));
+        assert_eq!(
+            context
+                .activation
+                .this_value(&context.runtime.active_storage),
+            Ok(Value::Undefined)
+        );
         assert_ne!(context.caller().variable_identity(), identity);
         assert_eq!(view.this_value(), Ok(Value::Number(1.0)));
     }

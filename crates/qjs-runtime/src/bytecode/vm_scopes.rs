@@ -170,7 +170,7 @@ impl Vm<'_, '_> {
         if name == "this" {
             return Ok(Some(base));
         }
-        self.with_parked_context(|env| {
+        self.with_context(|env| {
             if !crate::property::has_property(base.clone(), env, name)? {
                 return Ok(None);
             }
@@ -186,7 +186,7 @@ impl Vm<'_, '_> {
         value: crate::Value,
         strict: bool,
     ) -> Result<(), crate::RuntimeError> {
-        self.with_parked_context(|env| crate::binding::set_bound_global(name, value, strict, env))
+        self.with_context(|env| crate::binding::set_bound_global(name, value, strict, env))
     }
 
     pub(super) fn resolve_scope_binding(
@@ -197,7 +197,7 @@ impl Vm<'_, '_> {
         let Some(cursor) = self.prepare_scope_cursor() else {
             return Ok(None);
         };
-        let reference = self.with_parked_context(|env| cursor.resolve(name, strict, env))?;
+        let reference = self.with_context(|env| cursor.resolve(name, strict, env))?;
         if !matches!(reference, crate::binding::ResolvedReference::Unresolvable) {
             return Ok(Some(reference));
         }
@@ -216,9 +216,8 @@ impl Vm<'_, '_> {
                 },
             }));
         }
-        let reference = self.with_parked_context(|env| {
-            crate::binding::GlobalReference::select(name, strict, env)
-        })?;
+        let reference =
+            self.with_context(|env| crate::binding::GlobalReference::select(name, strict, env))?;
         Ok(reference
             .is_bound()
             .then_some(crate::binding::ResolvedReference::Global(reference)))
@@ -262,7 +261,7 @@ impl Vm<'_, '_> {
     ) -> Result<crate::binding::ResolvedReference, crate::RuntimeError> {
         let cursor = self.prepare_scope_cursor_at(scope);
         if let Some(cursor) = cursor {
-            let reference = self.with_parked_context(|env| cursor.resolve(name, strict, env))?;
+            let reference = self.with_context(|env| cursor.resolve(name, strict, env))?;
             if !matches!(reference, crate::binding::ResolvedReference::Unresolvable) {
                 return Ok(reference);
             }
@@ -270,7 +269,7 @@ impl Vm<'_, '_> {
         if let Some(binding) = self.received_binding_reference(name) {
             return Ok(crate::binding::ResolvedReference::Cell { binding });
         }
-        self.with_parked_context(|services| {
+        self.with_context(|services| {
             if !services.has_global_binding_root()
                 && let Some(cell) = services.module_import_cell(name)
             {
@@ -291,7 +290,7 @@ impl Vm<'_, '_> {
         &mut self,
         reference: &crate::binding::ResolvedReference,
     ) -> Result<crate::Value, crate::RuntimeError> {
-        self.with_parked_context(|env| reference.read(env))
+        self.with_context(|env| reference.read(env))
     }
 
     pub(super) fn assign_scope_binding(
@@ -300,7 +299,7 @@ impl Vm<'_, '_> {
         value: crate::Value,
         strict: bool,
     ) -> Result<(), crate::RuntimeError> {
-        self.with_parked_context(|env| reference.assign(value, strict, env))
+        self.with_context(|env| reference.assign(value, strict, env))
     }
 
     pub(super) fn prepare_scope_cursor(&mut self) -> Option<ScopeCursor> {
@@ -425,9 +424,9 @@ impl Vm<'_, '_> {
             .map(|id| self.instantiate_scope(bytecode, id, instances))
             .or_else(|| self.scope_cursor().map(|cursor| cursor.head.clone()));
         let top = self.top_index();
-        let header = &self.storage.frames[top];
+        let header = &self.runtime.active_storage.frames[top];
         let base = header.service.base as usize;
-        let prefix = &self.storage.registers[base - super::frame_bank::PREFIX..base];
+        let prefix = &self.runtime.active_storage.registers[base - super::frame_bank::PREFIX..base];
         if let Some(lease) = instances.leases.get(id.0).and_then(Option::as_ref) {
             let same_parent = match (&lease.parent, &parent) {
                 (None, None) => true,

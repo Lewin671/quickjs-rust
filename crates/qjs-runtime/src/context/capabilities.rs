@@ -18,47 +18,53 @@ impl Context<'_> {
     }
 
     pub(crate) fn set_call_owner(&mut self, owner: crate::context::CallOwner) {
-        self.activation.set_call_owner(owner)
+        self.caller_mut().set_call_owner(owner)
     }
 
     pub(crate) fn capture_call_owner(&mut self) -> Option<Rc<crate::context::CallOwner>> {
-        self.activation.capture_call_owner()
+        self.caller_mut().capture_call_owner()
     }
 
     pub(crate) fn home_object(&self) -> Option<Value> {
-        self.activation.home_object()
+        self.caller().home_object()
     }
 
     pub(crate) fn super_constructor(&self) -> Option<Value> {
-        self.activation.super_constructor()
+        self.caller().super_constructor()
     }
 
     pub(crate) fn owner_kind(&self) -> Option<crate::context::OwnerKind> {
-        self.activation.owner_kind()
+        self.caller().owner_kind()
     }
 
     pub(crate) fn module_host(&self) -> Option<crate::module::ModuleHostRef> {
-        self.activation.module_host()
+        self.caller().module_host()
     }
 
     pub(crate) fn module_host_ref(&self) -> Option<&crate::module::ModuleHostRef> {
-        self.runtime.host.module(&self.activation.creation)
+        let creation = self
+            .activation
+            .creation_context_ref(&self.runtime.active_storage);
+        self.runtime.host.module(creation)
     }
 
     pub(crate) fn set_module_host(&mut self, host: crate::module::ModuleHostRef) {
-        self.activation.set_module_host(host)
+        self.caller_mut().set_module_host(host)
     }
 
     pub(crate) fn module_import_cell(&self, local_name: &str) -> Option<BindingCell> {
-        self.activation.module_import_cell(local_name)
+        self.activation
+            .module_import_cell(&self.runtime.active_storage, local_name)
     }
 
     pub(crate) fn has_module_import(&self, local_name: &str) -> bool {
-        self.activation.has_module_import(local_name)
+        self.activation
+            .has_module_import(&self.runtime.active_storage, local_name)
     }
 
     pub(crate) fn module_live_binding_cell(&self, name: &str) -> Option<BindingCell> {
-        self.activation.module_live_binding_cell(name)
+        self.activation
+            .module_live_binding_cell(&self.runtime.active_storage, name)
     }
 
     pub(crate) fn realm_rc(&self) -> Realm {
@@ -87,7 +93,7 @@ impl Context<'_> {
             .as_ref()
             .and_then(|site| site.direct_eval)
             .and_then(|site| site.private.cloned())
-            .or_else(|| self.activation.private_environment())
+            .or_else(|| self.caller().private_environment())
     }
 
     pub(crate) fn selected_global_this(&self) -> Option<Value> {
@@ -99,7 +105,7 @@ impl Context<'_> {
     }
 
     pub(crate) fn has_global_binding_root(&self) -> bool {
-        self.activation.has_global_binding_root()
+        self.caller().has_global_binding_root()
     }
 
     pub(crate) fn scope_cursor(&self) -> Option<&crate::binding::ScopeCursor> {
@@ -107,7 +113,7 @@ impl Context<'_> {
             .as_ref()
             .and_then(|site| site.direct_eval)
             .and_then(|site| site.scope)
-            .or_else(|| self.activation.scope_cursor())
+            .or_else(|| self.activation.scope_cursor(&self.runtime.active_storage))
     }
 
     pub(crate) fn get(&self, name: &str) -> Option<Value> {
@@ -115,7 +121,7 @@ impl Context<'_> {
             return self.selected_global_this();
         }
         if name == "this"
-            && let Some(value) = self.activation.receiver_seed()
+            && let Some(value) = self.activation.receiver_seed(&self.runtime.active_storage)
         {
             return Some(value);
         }

@@ -66,7 +66,7 @@ impl Vm<'_, '_> {
         if method.is_generator && method.is_async {
             crate::async_generator::wire_async_generator_function_intrinsics(
                 &method_function,
-                &self.unparked_context(),
+                &self.context(),
             );
         } else if method.is_generator {
             self.wire_generator_function_intrinsics(&method_function);
@@ -98,7 +98,7 @@ impl Vm<'_, '_> {
 
         // Member definition only needs realm access (array length coercion on
         // concrete values); no frame bindings can change here.
-        let success = self.with_parked_context(|prop_env| {
+        let success = self.with_context(|prop_env| {
             object::define_property_on_value_key(target, key, descriptor, prop_env)
         })?;
         if !success {
@@ -213,7 +213,7 @@ impl Vm<'_, '_> {
         thunk: &Function,
         this_value: Value,
     ) -> Result<Value, RuntimeError> {
-        self.with_parked_context(|env| call_field_initializer(thunk, this_value, env))
+        self.with_context(|env| call_field_initializer(thunk, this_value, env))
     }
 
     /// Resolves `super.<key>` (or `super[key]`): the property is looked up on
@@ -241,7 +241,7 @@ impl Vm<'_, '_> {
                     .to_owned(),
             });
         }
-        let value = self.with_parked_context(|env| {
+        let value = self.with_context(|env| {
             property_value_key_with_receiver(lookup_base, key, receiver, env)
         })?;
         Ok(value)
@@ -285,7 +285,7 @@ impl Vm<'_, '_> {
                     .to_owned(),
             });
         }
-        let wrote = self.with_parked_context(|env| {
+        let wrote = self.with_context(|env| {
             crate::reflect::ordinary_set(lookup_base, &key, value.clone(), receiver, env)
         })?;
         if !wrote && is_strict {
@@ -352,7 +352,7 @@ impl Vm<'_, '_> {
         let Some(Value::Function(constructor)) = self.env_mut().active_constructor() else {
             return Ok(Value::Undefined);
         };
-        let result = self.with_parked_context(|env| {
+        let result = self.with_context(|env| {
             crate::function::initialize_instance_fields(&constructor, this_value, env)
         });
         result.map(|()| Value::Undefined)
@@ -371,9 +371,8 @@ impl Vm<'_, '_> {
             .lexical_new_target()
             .unwrap_or_else(|| super_constructor.clone());
 
-        let result = self.with_parked_context(|env| {
-            construct_function(super_constructor, new_target, arguments, env)
-        });
+        let result = self
+            .with_context(|env| construct_function(super_constructor, new_target, arguments, env));
         let value = result?;
         // A repeated `super(...)` still performs the parent construction after
         // argument evaluation, then fails while trying to initialize `this`.
@@ -392,8 +391,7 @@ impl Vm<'_, '_> {
 
     fn current_super_constructor(&mut self) -> Result<Option<Value>, RuntimeError> {
         if let Some(active_constructor) = self.env_mut().active_constructor()
-            && let Some(prototype) =
-                value_prototype_slot(active_constructor, &self.unparked_context())
+            && let Some(prototype) = value_prototype_slot(active_constructor, &self.context())
         {
             return Ok(Some(prototype.to_value()));
         }
@@ -413,7 +411,7 @@ impl Vm<'_, '_> {
                 message: "SyntaxError: 'super' keyword unexpected here".to_owned(),
             });
         };
-        match value_prototype_slot(home, &self.unparked_context()) {
+        match value_prototype_slot(home, &self.context()) {
             Some(prototype) => Ok(prototype.to_value()),
             None => Ok(Value::Undefined),
         }
@@ -424,14 +422,14 @@ impl Vm<'_, '_> {
     /// own `prototype` property's [[Prototype]] becomes `%GeneratorPrototype%`
     /// so generator instances inherit `next`/`return`/`throw`.
     pub(super) fn wire_generator_function_intrinsics(&mut self, function: &Function) {
-        crate::generator::wire_generator_function_intrinsics(function, &self.unparked_context());
+        crate::generator::wire_generator_function_intrinsics(function, &self.context());
     }
 
     /// Wires a freshly created async function into the async intrinsic chain:
     /// its `[[Prototype]]` becomes `%AsyncFunction.prototype%`. Async functions
     /// are non-constructable and carry no own `prototype` property.
     pub(super) fn wire_async_function_intrinsics(&mut self, function: &Function) {
-        crate::async_function::wire_async_function_intrinsics(function, &self.unparked_context());
+        crate::async_function::wire_async_function_intrinsics(function, &self.context());
     }
 }
 
