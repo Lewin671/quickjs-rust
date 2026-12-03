@@ -426,40 +426,40 @@ impl Vm<'_, '_> {
         argc: usize,
         discard: bool,
     ) -> Result<Option<FrameExit>, RuntimeError> {
+        // Load callee and arguments into Rust locals before writing into
+        // `scratch_base..`: if a later argument load throws and is caught in
+        // this frame, `handle_runtime_result` writes the caught exception into
+        // `regs[num_locals + handler_depth]` (which aliases `scratch_base` at
+        // try-block base depth), so touching `scratch_base` on error would wipe
+        // the caught exception value.
         let callee_res = self.eval_load_local_op(callee_slot as usize);
         let Some(callee) = self.handle_runtime_result(callee_res)? else {
             return Ok(None);
         };
-        self.write_reg(scratch_base, callee);
-        if argc >= 1 {
+        let arg0 = if argc >= 1 {
             let arg0_res = self.eval_load_local_op(arg0_slot as usize);
-            match self.handle_runtime_result(arg0_res) {
-                Ok(Some(v)) => self.write_reg(scratch_base + 1, v),
-                Ok(None) => {
-                    let _ = self.take_reg(scratch_base);
-                    return Ok(None);
-                }
-                Err(e) => {
-                    let _ = self.take_reg(scratch_base);
-                    return Err(e);
-                }
-            }
-        }
-        if argc >= 2 {
+            let Some(v) = self.handle_runtime_result(arg0_res)? else {
+                return Ok(None);
+            };
+            Some(v)
+        } else {
+            None
+        };
+        let arg1 = if argc >= 2 {
             let arg1_res = self.eval_load_local_op(arg1_slot as usize);
-            match self.handle_runtime_result(arg1_res) {
-                Ok(Some(v)) => self.write_reg(scratch_base + 2, v),
-                Ok(None) => {
-                    let _ = self.take_reg(scratch_base + 1);
-                    let _ = self.take_reg(scratch_base);
-                    return Ok(None);
-                }
-                Err(e) => {
-                    let _ = self.take_reg(scratch_base + 1);
-                    let _ = self.take_reg(scratch_base);
-                    return Err(e);
-                }
-            }
+            let Some(v) = self.handle_runtime_result(arg1_res)? else {
+                return Ok(None);
+            };
+            Some(v)
+        } else {
+            None
+        };
+        self.write_reg(scratch_base, callee);
+        if let Some(v) = arg0 {
+            self.write_reg(scratch_base + 1, v);
+        }
+        if let Some(v) = arg1 {
+            self.write_reg(scratch_base + 2, v);
         }
         self.call_with_discard(scratch_base, scratch_base, argc, discard)
     }
@@ -479,36 +479,30 @@ impl Vm<'_, '_> {
         let Some(callee) = self.eval_load_global_value(name, cache)? else {
             return Ok(None);
         };
-        self.write_reg(scratch_base, callee);
-        if argc >= 1 {
+        let arg0 = if argc >= 1 {
             let arg0_res = self.eval_load_local_op(arg0_slot as usize);
-            match self.handle_runtime_result(arg0_res) {
-                Ok(Some(v)) => self.write_reg(scratch_base + 1, v),
-                Ok(None) => {
-                    let _ = self.take_reg(scratch_base);
-                    return Ok(None);
-                }
-                Err(e) => {
-                    let _ = self.take_reg(scratch_base);
-                    return Err(e);
-                }
-            }
-        }
-        if argc >= 2 {
+            let Some(v) = self.handle_runtime_result(arg0_res)? else {
+                return Ok(None);
+            };
+            Some(v)
+        } else {
+            None
+        };
+        let arg1 = if argc >= 2 {
             let arg1_res = self.eval_load_local_op(arg1_slot as usize);
-            match self.handle_runtime_result(arg1_res) {
-                Ok(Some(v)) => self.write_reg(scratch_base + 2, v),
-                Ok(None) => {
-                    let _ = self.take_reg(scratch_base + 1);
-                    let _ = self.take_reg(scratch_base);
-                    return Ok(None);
-                }
-                Err(e) => {
-                    let _ = self.take_reg(scratch_base + 1);
-                    let _ = self.take_reg(scratch_base);
-                    return Err(e);
-                }
-            }
+            let Some(v) = self.handle_runtime_result(arg1_res)? else {
+                return Ok(None);
+            };
+            Some(v)
+        } else {
+            None
+        };
+        self.write_reg(scratch_base, callee);
+        if let Some(v) = arg0 {
+            self.write_reg(scratch_base + 1, v);
+        }
+        if let Some(v) = arg1 {
+            self.write_reg(scratch_base + 2, v);
         }
         self.call_with_discard(scratch_base, scratch_base, argc, discard)
     }

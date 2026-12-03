@@ -763,3 +763,28 @@ fn pop_store_dup_flush_unstable_operands_below_left_to_right() {
         Ok(Value::String("3|G2,G1|G1|true|true".into()))
     );
 }
+
+#[test]
+fn caught_tdz_in_call_local_and_call_global_preserves_error_object() {
+    assert_eq!(
+        crate::eval(
+            "function f() {}\
+             var G1 = 1;\
+             function run() {\
+               var out = [];\
+               (function() { try { f(d); } catch (e) { out.push(typeof e + ':' + e.name); } let d = 3; })();\
+               (function() { var b = 1; try { f((b, d)); } catch (e) { out.push(typeof e + ':' + e.name); } let d = 3; })();\
+               (function() { try { f((G1, d)); } catch (e) { out.push(typeof e + ':' + e.name); } let d = 3; })();\
+               (function() { var b = 1; try { f(b, d); } catch (e) { out.push(typeof e + ':' + e.name); } let d = 3; })();\
+               (function() { var g = f; try { g(d); } catch (e) { out.push(typeof e + ':' + e.name); } let d = 3; })();\
+               (function() { var g = f, b = 1; try { g(b, d); } catch (e) { out.push(typeof e + ':' + e.name); } let d = 3; })();\
+               return out.join('|');\
+             }\
+             run();"
+        ),
+        Ok(Value::String(
+            "object:ReferenceError|object:ReferenceError|object:ReferenceError|object:ReferenceError|object:ReferenceError|object:ReferenceError"
+                .into()
+        ))
+    );
+}
