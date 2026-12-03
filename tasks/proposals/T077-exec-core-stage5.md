@@ -211,3 +211,73 @@ Verified on the iMac against the canonical release binary (`nm` + `objdump -d`) 
 
 - **Payoff stage rule**: Stage 5 is a **payoff stage**. Under the formal 30-block iMac protocol + held-out acceptance run by the lead, **all four formal aggregates** — **development geomean**, **external aggregate**, **equal-case selection portfolio**, and **held-out geomean** — must be **`< 1.0`** vs `main` (`2aa0bd35`), with cumulative Rust/NG ratios also reported. Local per-case and RSS limits (1.10× case / 1.05× geomean) are diagnostic reports, not vetoes when all four overall aggregates improve.
 - **Attempt budget**: **One implementation pass (S5.3 -> S5.2 -> S5.1) plus at most one repair round** if the 3-block preview, disassembly gate, or lead review finds a localized regression or defect. If Stage 5 still fails to beat `2aa0bd35` on all four formal aggregates, stop and source-revert to `2aa0bd35` rather than retaining dual paths.
+
+---
+
+## 9. Implementation Receipts (`agent/t077-exec-core-s5/agy`, Runtime Head `6107cbed`)
+
+### 9.1 Sub-Step Commit Sequence & Per-Step iMac Measurements (No-Timing Insns + §5 Disassembly)
+
+Base revision: `main` = `2aa0bd3566a42c7b9e0d01aab9e9ab95576b71e9` (`2aa0bd35`, binary SHA `78b13d1e...`).
+
+| Sub-step | Commits | iMac Job | 30-Case Geomean Insns (vs prev / vs `2aa0bd35`) | `dispatch::<false>` | `subq` | Combined `dispatch` | `try_fast_call_local` | Deleted nested-VM symbols |
+| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Base (`main`) | `2aa0bd35` | `20261203T070203Z-t077-s5-main-profile` | `1.0000` | `21,456 B` | `456 B` | `43,776 B` | `8,224 B` | 2 present |
+| Freeze + Attribution | `dc3e6139` | — | — | — | — | — | — | — |
+| **S5.3** | `1abcab87`, `35029df9` | `20261203T075146Z-t077-s53b-insns` | `0.9805` / `0.9805` | `21,152 B` | `456 B` | `43,216 B` | `5,088 B` | 2 present |
+| **S5.2** | `628cddec` | `20261203T080113Z-t077-s52-insns` | `0.9994` / `0.9799` | `21,136 B` | `456 B` | `43,184 B` | `5,088 B` | 2 present |
+| **S5.1** | `bfe8a005`, `1d557c74`, `6107cbed` | `20261203T090311Z-t077-s51b-insns`, `20261203T092806Z-t077-s5-final-disasm` | `0.9927` / **`0.9732`** | **`21,072 B`** | **`456 B`** | **`43,456 B`** | **`5,120 B`** | **`0`** (`[]`) |
+
+Key per-sub-step instruction highlights (vs preceding step / cumulative vs `2aa0bd35`):
+- **S5.3 (`35029df9`)**: 10/10 dev cases `< 1.0` (`matter-js` `0.9728`, `big.js` `0.9860`, `immutable` `0.9898`, `meriyah` `0.9909`, `js-yaml` `0.9913`); recovered `bitops-bits-in-byte` `0.9456`, `imaging-gaussian-blur` `0.9569`, `ai-astar` `0.9158`, `property_dynamic_read` `0.9767`; `global_read` `0.9344`; `property_read` `0.9585`.
+- **S5.2 (`628cddec`)**: `sentinel/prototype_method_call` `0.9860` incremental (`0.9628` cumulative), `meriyah` `0.9959`, `moment` `0.9959`, `matter-js` `0.9955`, `graphlib` `0.9958`, `immutable` `0.9963`.
+- **S5.1 (`1d557c74` / `6107cbed`)**: `string-unpack-code` `0.9022` incremental (`0.9001` cumulative), `lodash` `0.9581` (`0.9546` cumulative), `meriyah` `0.9772`, `immutable` `0.9784`, `graphlib` `0.9960`, `matter-js` `0.9949`; all 6 sentinels `0.9448–0.9821` cumulative.
+
+### 9.2 `perf-counters` Nested-`Vm` Elimination Across 10 Dev Cases (`20261203T090311Z-t077-s51b-insns`)
+
+| Dev Case | `2aa0bd35` `nested_vm_constructions` | Stage 5 `nested_vm_constructions` | Stage 5 `shared_stack_callback_entries` |
+| --- | ---: | ---: | ---: |
+| `development/lodash/transform` | 562,521 | **1** | 562,520 |
+| `development/meriyah/parse` | 133,972 | **1** | 133,971 |
+| `development/immutable/persistent` | 362,255 | **1** | 362,254 |
+| `development/moment/dates` | 86,401 | **1** | 86,400 |
+| `development/diff/compare` | 70,754 | **1** | 70,753 |
+| `development/papaparse/csv` | 91,444 | **1** | 91,443 |
+| `development/js-yaml/document` | 172 | **1** | 171 |
+| `development/big.js/arith` | 1 | **1** | 0 |
+| `development/matter-js/simulate` | 120,298 | **1** | 120,297 |
+| `development/graphlib/paths` | 75,481 | **1** | 75,480 |
+| **Total (10 dev cases)** | **1,503,299** | **10** (1 per script) | **1,503,289** |
+
+### 9.3 3-Block iMac Preview (`20261203T091557Z-t077-s5-preview`, `6107cbed` vs `2aa0bd35`)
+
+Candidate binary SHA `49c5ddaf9d529b7311b38d9cb44dd60806abbf31695c6d87ac07f6f5c79b24a0` vs base `2aa0bd35` (`78b13d1e...`) and QuickJS-NG (`f7830186`, `919f7235...`), `measurement_issues: []`, light background activity in 1 sample (below threshold):
+
+| Lane | Cases | Candidate / `2aa0bd35` | Candidate / NG |
+| --- | ---: | ---: | ---: |
+| **Development** | 10 | **`0.9838`** | **`1.9660×`** |
+| **External** | 45 | **`0.9737`** | **`1.2723×`** |
+| **Broad + Sentinel** | 31 | **`0.9612`** | **`1.4543×`** |
+| **Equal-case portfolio** | 86 | **`0.9703`** | — |
+
+Development cases (`6107cbed` / `2aa0bd35` | `6107cbed` / NG): `lodash/transform` `0.9232` (`2.1152×`), `matter-js/simulate` `0.9377` (`1.7122×`), `big.js/arith` `0.9591` (`1.2779×`), `immutable/persistent` `0.9658` (`2.4230×`), `papaparse/csv` `0.9876` (`2.0871×`), `meriyah/parse` `0.9928` (`2.2850×`), `graphlib/paths` `0.9973` (`1.7311×`), `js-yaml/document` `1.0132` (`2.2463×`), `moment/dates` `1.0310` (`2.3761×`), `diff/compare` `1.0370` (`1.7461×`).
+
+7 Stage 4 regressions in `t077-s5-preview` (`6107cbed` / `2aa0bd35`):
+- `external/kraken-1.1/ai-astar`: **`0.9161`** (`1.6279× NG`, recovered)
+- `external/kraken-1.1/json-parse-financial`: **`0.9489`** (`0.2451× NG`, recovered)
+- `external/sunspider-1.0/bitops-bits-in-byte`: **`0.9543`** (`1.4787× NG`, recovered)
+- `broad/property_dynamic_read`: **`0.9578`** (`1.0387× NG`, recovered)
+- `external/kraken-1.1/imaging-gaussian-blur`: **`0.9625`** (`1.6267× NG`, recovered)
+- `broad/top_level_function_call`: `1.0134` (`5.4689× NG`, reduced from `+3.5%`)
+- `external/sunspider-1.0/string-validate-input`: `1.0722` (`1.5581× NG`; `1.0075` insns)
+
+### 9.4 §8.2 Final Correctness Gates (All Verified at `6107cbed`)
+
+1. `./scripts/check.sh`: format, clippy (default / `agents` / `perf-counters`), `agents` (21/21), `perf-counters` (12/12), workspace tests (2,374 `qjs-runtime` tests including new S5.2 IC/proto tests, 5 S5.1 `callback_reentry` tests, and 23 `runtime_drop` reclamation tests), benchmark-tool tests, context & file-size checks, Test262 subset (5,176/5,176). PASS.
+2. `./scripts/compare-qjs.sh` (default) and `QJS_DISABLE_IC=1 ./scripts/compare-qjs.sh`. PASS.
+3. **Complete configured Test262 `--all --engine both` (`QJS_AGENTS=1`, release)**: **42,672 / 42,672 pass**, 0 fail, 0 timeout, 0 not-run, 0 actionable gaps vs QuickJS-NG (`both.pass: 42,602`, `quickjs-rust.pass.quickjs-ng.nonpass: 70`); identical to existing `docs/conformance/burndown.jsonl`. PASS.
+4. `tasks/diagnostics/T077-s3a-depth-probe.py` debug & release vs `2aa0bd35`: **28/28 pass**, 0 `stack-abort`, **0 lost depth** (debug: `forEach` 858→863, `map` 835→840, `reduce` 866→873, `yield_star` 410→413; release: `forEach` 4052→4096 cap, `map` 3970→4031, `reduce` 3990→4031, `yield_star` 3691→3761; all other 20 cases 4096 cap). PASS.
+5. `tools.binding_fuzz.run` (8,000 seeds = 2,000 × 4 profiles, 6 modes vs `2aa0bd35` & QuickJS-NG): `MATCH: 5258`, `PRE: 2742`, **0 REGR / 0 INCONS / 0 CHANGED**. PASS.
+6. **Stage 4 reviewer repros & fuzzers (`6107cbed` vs `2aa0bd35`)**: 111 repro scripts (`callmatrix.js`, `cmpmatrix*.js`, `m1..m9`, `ev/*`, `sl/*`, `sl2/*`, `tl/*`, `many.js`, `tdzmany.js`), `fuzz.py` 10,000 seeds (`0..7500` + `10000..12500`), and `fuzz2.py` 3,000 seeds (`0..3000`): **0 diffs**. PASS.
+7. **Dual debug stress** (`QJS_VERIFY_BINDINGS=1 QJS_POISON_RELEASED_SCOPES=1 QJS_VERIFY_IC=1`): **2,374/2,374 pass** without `QJS_FORCE_EVAL_EXPOSURE` and **2,374/2,374 pass** with `QJS_FORCE_EVAL_EXPOSURE=1`. PASS.
+8. **0-warning release build** (`RUSTFLAGS="-D warnings" cargo build --release --workspace`) and §5 x86_64 disassembly audit (`20261203T092806Z-t077-s5-final-disasm`). PASS.
