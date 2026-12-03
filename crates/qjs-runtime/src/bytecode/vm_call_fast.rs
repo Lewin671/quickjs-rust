@@ -152,23 +152,14 @@ impl Vm<'_, '_> {
 
         let effective_dst = if discard { NO_REG } else { dst };
 
-        // Fast case 1: callee is an authoritative local in caller's register window.
-        if callee_slot < 128 && (self.active.fast_read_locals & (1_u128 << callee_slot)) != 0 {
+        // Compute callee action once (authoritative local or direct received upvalue)
+        // so `execute_borrowed_callee_action` is only inlined once in `try_fast_call_local`.
+        let action = if callee_slot < 128
+            && (self.active.fast_read_locals & (1_u128 << callee_slot)) != 0
+        {
             let caller_base = self.top_base();
-            let action = classify_borrowed_callee(
-                &self.storage.registers[caller_base + callee_slot as usize],
-            );
-            return self.execute_borrowed_callee_action(
-                effective_dst,
-                action,
-                arg0_slot,
-                arg1_slot,
-                argc,
-            );
-        }
-
-        // Fast case 2: callee is a direct received upvalue in `prefix[0]`.
-        let action = if !self.direct_eval_with_stack()
+            classify_borrowed_callee(&self.storage.registers[caller_base + callee_slot as usize])
+        } else if !self.direct_eval_with_stack()
             && (callee_slot as usize) < crate::bytecode::frame_bank::CLEAN_SIMPLE_INIT_MASK_BITS
             && (self.top_header().flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0
         {
