@@ -788,3 +788,127 @@ fn caught_tdz_in_call_local_and_call_global_preserves_error_object() {
         ))
     );
 }
+
+#[test]
+#[should_panic(expected = "non-materialization op")]
+fn verify_reg_code_rejects_intervening_write_inside_assign_dst_window() {
+    use crate::bytecode::reg_code::{
+        FLAG_BIN_ASSIGN_DST, FLAG_BIN_LHS_LOCAL, FLAG_BIN_RHS_LOCAL, encode_binary_op,
+    };
+    let locals = vec![test_local("x"), test_local("y")];
+    let tables = single_op::SideTables::default();
+    let insts = vec![
+        // Illegal write to local 0 inside the ASSIGN_DST emission window [0..1].
+        RegInst::op_ab(RegOp::AssignLocal, 0, 2),
+        RegInst::full(
+            RegOp::Binary,
+            encode_binary_op(BinaryOp::Add)
+                | FLAG_BIN_LHS_LOCAL
+                | FLAG_BIN_RHS_LOCAL
+                | FLAG_BIN_ASSIGN_DST,
+            0,
+            0,
+            1,
+            0,
+        ),
+    ];
+    verify_reg_code(
+        &insts,
+        &locals,
+        2,
+        3,
+        0,
+        &[Some(0)],
+        &[0, 2],
+        &tables,
+        std::slice::from_ref(&(0..3)),
+    );
+}
+
+#[test]
+#[should_panic(expected = "sloppy-global-fallback")]
+fn verify_reg_code_rejects_assign_dst_on_sloppy_global_local() {
+    use crate::bytecode::reg_code::{
+        FLAG_BIN_ASSIGN_DST, FLAG_BIN_LHS_LOCAL, FLAG_BIN_RHS_LOCAL, encode_binary_op,
+    };
+    let mut sloppy = test_local("x");
+    sloppy.sloppy_global_fallback = true;
+    let locals = vec![sloppy, test_local("y")];
+    let tables = single_op::SideTables::default();
+    let insts = vec![RegInst::full(
+        RegOp::Binary,
+        encode_binary_op(BinaryOp::Add)
+            | FLAG_BIN_LHS_LOCAL
+            | FLAG_BIN_RHS_LOCAL
+            | FLAG_BIN_ASSIGN_DST,
+        0,
+        0,
+        1,
+        0,
+    )];
+    verify_reg_code(
+        &insts,
+        &locals,
+        2,
+        3,
+        0,
+        &[Some(0)],
+        &[0, 1],
+        &tables,
+        std::slice::from_ref(&(0..3)),
+    );
+}
+
+#[test]
+#[should_panic(expected = "aliases local slot")]
+fn verify_reg_code_rejects_temp_dst_aliasing_local_slot() {
+    use crate::bytecode::reg_code::encode_binary_op;
+    let locals = vec![test_local("x")];
+    let tables = single_op::SideTables::default();
+    let insts = vec![RegInst::full(
+        RegOp::Binary,
+        encode_binary_op(BinaryOp::Add),
+        0, // temp dst < num_locals (1) without FLAG_BIN_ASSIGN_DST
+        1,
+        1,
+        0,
+    )];
+    verify_reg_code(
+        &insts,
+        &locals,
+        1,
+        2,
+        0,
+        &[Some(0)],
+        &[0, 1],
+        &tables,
+        std::slice::from_ref(&(0..2)),
+    );
+}
+
+#[test]
+#[should_panic(expected = "missing from written_ranges")]
+fn verify_reg_code_rejects_missing_written_range_coverage() {
+    use crate::bytecode::reg_code::encode_binary_op;
+    let locals = vec![test_local("x")];
+    let tables = single_op::SideTables::default();
+    let insts = vec![RegInst::full(
+        RegOp::Binary,
+        encode_binary_op(BinaryOp::Add),
+        1,
+        1,
+        1,
+        0,
+    )];
+    verify_reg_code(
+        &insts,
+        &locals,
+        1,
+        2,
+        0,
+        &[Some(0)],
+        &[0, 1],
+        &tables,
+        std::slice::from_ref(&(0..1)), // missing reg 1
+    );
+}

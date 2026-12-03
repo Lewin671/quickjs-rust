@@ -34,10 +34,17 @@
 //!    `BindingBoundary`, `with`, reference/exposure/prologue pins, and block
 //!    ends flush the virtual stack completely.
 //! 6. **Destination targeting (Amendment 6)**: Any instruction carrying
-//!    `ASSIGN_DST` (or `STORE_DST`) writes its destination local strictly after
-//!    every operation that can throw or execute user code has completed, so a
-//!    caught mid-expression exception always leaves the target local with its
-//!    prior value.
+//!    `ASSIGN_DST` writes its destination local strictly after every operation
+//!    that can throw or execute user code has completed, so a caught
+//!    mid-expression exception always leaves the target local with its prior
+//!    value. Statically (in `debug_assertions`/`test` builds), `Lowerer`
+//!    asserts no pending `VirtualOp::Local { slot: dst }` remains below the
+//!    write and `verify::verify_reg_code` asserts flag admissibility, slot
+//!    eligibility, temp/local separation, and that every instruction placed in
+//!    the op's lowered emission window before the `ASSIGN_DST` write is a pure
+//!    temp-register materialization never writing `dst`. Runtime post-effect
+//!    write ordering inside each VM handler is enforced by handler structure
+//!    and verified differentially.
 
 use std::collections::HashMap;
 use std::rc::Rc;

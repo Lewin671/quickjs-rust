@@ -27,9 +27,11 @@ mod must_init;
 mod operand_ops;
 mod operand_resolve;
 mod single_op;
+#[cfg(any(debug_assertions, test))]
 mod verify;
 use operand_resolve::lower_with_operand_resolution;
 use single_op::compute_written_ranges;
+#[cfg(any(debug_assertions, test))]
 use verify::verify_reg_code;
 
 struct OpStackEffect {
@@ -460,15 +462,19 @@ pub(super) fn verify_and_lower(
         plan.pc_scopes = new_pc_scopes.into_boxed_slice();
     }
     plan.validate(num_locals, insts.len());
+    let written_ranges = compute_written_ranges(locals, plan, &insts, &tables, num_registers);
+    #[cfg(any(debug_assertions, test))]
     verify_reg_code(
         &insts,
+        locals,
         num_locals_u16,
         num_registers,
         num_constants,
+        &depths,
+        &pc_start,
         &tables,
+        &written_ranges,
     );
-
-    let written_ranges = compute_written_ranges(locals, plan, &insts, &tables, num_registers);
 
     let global_caches: Rc<[GlobalBindingCache]> = tables
         .strings
