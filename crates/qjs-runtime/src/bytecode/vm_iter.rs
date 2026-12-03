@@ -264,7 +264,7 @@ impl Vm<'_, '_> {
         }
     }
 
-    #[cfg_attr(debug_assertions, inline(never))]
+    #[inline(never)]
     fn init_delegate_iterator(
         &mut self,
         reg: u16,
@@ -373,6 +373,43 @@ impl Vm<'_, '_> {
         iterator: &Value,
         argument: Value,
     ) -> Result<Value, RuntimeError> {
+        // Generator prototype resume methods attach their own detached
+        // `FrameStorage` and never push onto the outer generator's stack, so
+        // delegating `yield*` between generators skips `ParkedVmContext` and
+        // preserves native recursion depth.
+        if matches!(
+            method,
+            Value::Function(func)
+                if func.bound.is_none()
+                    && matches!(
+                        func.native,
+                        Some(
+                            crate::function::NativeFunction::GeneratorPrototypeNext
+                                | crate::function::NativeFunction::GeneratorPrototypeReturn
+                                | crate::function::NativeFunction::GeneratorPrototypeThrow
+                        )
+                    )
+        ) {
+            let mut env = self.unparked_context();
+            return call_function(
+                method.clone(),
+                iterator.clone(),
+                vec![argument],
+                &mut env,
+                false,
+            );
+        }
+        self.call_inner_parked(method, iterator, argument)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn call_inner_parked(
+        &mut self,
+        method: &Value,
+        iterator: &Value,
+        argument: Value,
+    ) -> Result<Value, RuntimeError> {
         let mut parked = self.park_context();
         call_function(
             method.clone(),
@@ -383,6 +420,7 @@ impl Vm<'_, '_> {
         )
     }
 
+    #[inline(never)]
     fn classify_inner(
         &mut self,
         outcome: Result<Value, RuntimeError>,

@@ -183,12 +183,31 @@ impl Vm<'_, '_> {
         abs_arg_start: usize,
         argc: usize,
     ) -> Option<Result<Value, RuntimeError>> {
-        let plain_dense_array = abs_this.is_some_and(|i| {
-            matches!(
-                &self.storage.registers[i],
-                Value::Array(arr) if arr.is_plain_dense_default_proto()
-            )
-        }) && self.array_prototype_chain_has_index_hazard() == Some(false);
+        let needs_array_check = matches!(
+            &self.storage.registers[abs_callee],
+            Value::Function(func)
+                if matches!(
+                    func.native,
+                    Some(
+                        NativeFunction::ArrayPrototypePush
+                            | NativeFunction::ArrayPrototypePop
+                            | NativeFunction::ArrayPrototypeShift
+                            | NativeFunction::ArrayPrototypeUnshift
+                            | NativeFunction::ArrayPrototypeReverse
+                            | NativeFunction::ArrayPrototypeIndexOf
+                            | NativeFunction::ArrayPrototypeLastIndexOf
+                            | NativeFunction::ArrayPrototypeIncludes
+                    )
+                )
+        );
+        let plain_dense_array = needs_array_check
+            && abs_this.is_some_and(|i| {
+                matches!(
+                    &self.storage.registers[i],
+                    Value::Array(arr) if arr.is_plain_dense_default_proto()
+                )
+            })
+            && self.array_prototype_chain_has_index_hazard() == Some(false);
         let top = self.storage.frames.len() - 1;
         let header = &mut self.storage.frames[top];
         let regs = &self.storage.registers;

@@ -215,6 +215,10 @@ pub(crate) struct RuntimeServices {
     /// direct `eval`, host callbacks). Plain `Option` — no `RefCell`: exclusive
     /// ownership is statically guaranteed by `&mut RuntimeServices`.
     pub(crate) active_storage: Option<crate::bytecode::frame_bank::FrameStorage>,
+    /// Outer parked stacks temporarily stashed while a suspendable generator or
+    /// async body runs on its own detached `FrameStorage` (heap-backed so
+    /// recursive `yield*` frames never carry `FrameStorage` on the Rust stack).
+    pub(crate) saved_active_storages: Vec<crate::bytecode::frame_bank::FrameStorage>,
 }
 impl RuntimeServices {
     pub(crate) fn for_realm(realm: &Realm) -> Self {
@@ -232,6 +236,7 @@ impl RuntimeServices {
             agent: None,
             frame_stacks: crate::bytecode::frame_bank::StackPool::new(binding_debug.poisoning()),
             active_storage: None,
+            saved_active_storages: Vec::new(),
         }
     }
     /// Explicit retention for the host EvalOutcome Clone API. Internal calls
@@ -249,6 +254,7 @@ impl RuntimeServices {
                 self.binding_debug.poisoning(),
             ),
             active_storage: None,
+            saved_active_storages: Vec::new(),
         }
     }
 }
@@ -256,6 +262,10 @@ impl RuntimeServices {
 impl Drop for RuntimeServices {
     fn drop(&mut self) {
         if let Some(mut storage) = self.active_storage.take() {
+            storage.unwind();
+            drop(storage);
+        }
+        for mut storage in self.saved_active_storages.drain(..) {
             storage.unwind();
             drop(storage);
         }

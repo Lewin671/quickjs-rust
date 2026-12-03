@@ -154,14 +154,19 @@ impl Vm<'static, '_> {
 /// restores the outer caller's parked storage intact.
 struct SavedActiveStorage<'s> {
     runtime: &'s mut crate::context::RuntimeServices,
-    saved: Option<FrameStorage>,
+    pushed: bool,
 }
 
 impl<'s> SavedActiveStorage<'s> {
     #[inline]
     fn enter(runtime: &'s mut crate::context::RuntimeServices) -> Self {
-        let saved = runtime.active_storage.take();
-        Self { runtime, saved }
+        let pushed = if let Some(storage) = runtime.active_storage.take() {
+            runtime.saved_active_storages.push(storage);
+            true
+        } else {
+            false
+        };
+        Self { runtime, pushed }
     }
 }
 
@@ -171,7 +176,9 @@ impl Drop for SavedActiveStorage<'_> {
             self.runtime.active_storage.is_none(),
             "generator must not leave its own storage parked on exit"
         );
-        self.runtime.active_storage = self.saved.take();
+        if self.pushed {
+            self.runtime.active_storage = self.runtime.saved_active_storages.pop();
+        }
     }
 }
 
