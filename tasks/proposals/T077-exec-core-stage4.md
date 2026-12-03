@@ -1,6 +1,6 @@
 # T077 Execution-Core Stage 4: General Compile-Time Operand Resolution, Destination Targeting, and Static `BindingBoundary` Elision
 
-Frozen implementation brief per [T077 "Stage acceptance"](../T077-core-rebuild.md#stage-acceptance-overrides-ordinary-unit-gates-for-t077-only), [Stage 4 fresh attribution](../diagnostics/T077-stage4-attribution/README.md), and the architect go-ahead amendments (2026-12-02) recorded below. No Stage 4 runtime code exists at this commit.
+Implementation brief and receipts per [T077 "Stage acceptance"](../T077-core-rebuild.md#stage-acceptance-overrides-ordinary-unit-gates-for-t077-only), [Stage 4 fresh attribution](../diagnostics/T077-stage4-attribution/README.md), and the architect go-ahead amendments (2026-12-02). Implemented and verified on `agent/t077-exec-core-s4/agy` (runtime head `abc14872`, ready for lead review and formal 30-block + held-out acceptance).
 
 ---
 
@@ -180,3 +180,64 @@ Verified on the iMac against the canonical release binary (`nm` + `objdump -d`) 
 ### 8.3 Aggregate Rule & Attempt Budget
 - **Payoff stage rule**: Stage 4 is a **payoff stage**. Under the formal 30-block iMac protocol + held-out acceptance run by the lead, **all four formal aggregates** — **development geomean**, **external aggregate**, **equal-case selection portfolio**, and **held-out geomean** — must be **`< 1.0`** vs `main` (`f258f872`), with cumulative Rust/NG ratios also reported. Local per-case and RSS limits (1.10× case / 1.05× geomean) are diagnostic reports, not vetoes when all four overall aggregates improve.
 - **Attempt budget**: **One implementation pass plus at most one repair round** (if the 3-block preview, disassembly gate, or lead review identifies a localized regression or defect). If Stage 4 still fails to beat `f258f872` on all four formal aggregates, stop and source-revert to `f258f872` rather than retaining dual lowering paths.
+
+---
+
+## 9. Implementation Receipts (`agent/t077-exec-core-s4/agy` vs `f258f872`)
+
+### 9.1 Commits per Sub-Step (23-Case Strict Op Counts & iMac Retired Instructions)
+
+Baseline `f258f872`: dev pooled `1,407,061,926` ops (`13,974,416` `BindingBoundary`), `Vm::dispatch::<false>` `20,992 B` (`subq $456`), `<true>` `21,808 B` (`subq $488`), combined `42,800 B`, 5 deleted-op symbol hits.
+
+| Sub-Step | Commit | 23-Case Strict Ops (Dev Pooled / Max Case) | iMac Job (`--insns`) | 23-Case Insns Geomean (Dev10) | `empty_loop` Insns / Wall | `dispatch::<false>` (Frame) |
+| --- | --- | --- | --- | --- | --- | --- |
+| Proposal + amendments | `839965bf`, `34fdcc25` | doc-only | `20261202T225605Z-t077-s4-main-profile` | baseline | baseline | `20,992 B` (`$456`) |
+| **S4.1** Static `BindingBoundary` elision & `!checked` global refs | `d142419f` | `0.9948×` (`BB` `13.97M -> 6.79M`, −51.4%; 0 regr) | `20261202T233223Z-t077-s41-insns-r3` | `0.9992×` (`0.9984×`) | `0.9999×` / `0.9851×` | `20,992 B` (`$456`) |
+| **S4.1b** Eval-order differential corpus (3 `compare-qjs` fixtures + post-`await` test) | `a553ae3a` | test-only (4-mode `compare-qjs` green) | — | — | — | — |
+| **S4.2** General basic-block operand resolver; delete 21 peepholes, `BinaryLocals`, `CompareLocalsJumpFalse` | `a6bfcc4d` | `0.8732×` (−12.7%; 0 regr) | `20261203T000400Z-t077-s42-insns` | `0.9699×` (`0.9786×`) | `1.2016×` / `1.2324×` | `21,968 B` (`$472`) |
+| **S4.3a** Dest targeting, value `UpdateLocal`, `ctmp_forward`, `maybe_uninitialized_this` | `ce1a085d` | `0.7778×` (−22.2%; 0 regr) | `20261203T003229Z-t077-s43-insns` | `0.9547×` (`0.9618×`) | `1.1344×` / `1.2654×` | `21,264 B` (`$456`) |
+| **S4.3b** In-place `UpdateLocal` number write (elide `drop_in_place`) + unified `Store/AssignLocal` | `e2a5cb2d` | unchanged from `ce1a085d` | `20261203T004254Z-t077-s43-insns-r2` | `0.9465×` (`0.9599×`) | `1.0148×` / `1.0207×` | `21,568 B` (`$472`) |
+| **S4.3c** Outline `ToNumeric`/`Update` & `StoreLocal` slow mask; inline local primitive `CompareConst` | `90bc4211` | unchanged from `ce1a085d` | `20261203T004726Z-t077-s43-insns-r3` | **`0.9406×`** (`0.9596×`) | **`0.9850×` / `0.9955×`** | **`20,096 B` (`$456`)** |
+| **Fuzz fix** Materialize unstable earlier operands before impure later operands (`binding-627`) | `abc14872` | **`0.7780×`** (`1,407.1M -> 1,094.7M`, −22.2%; 0 regr) | `20261203T011053Z-t077-s4-final-disasm` | identical VM / disasm | identical VM / disasm | **`20,096 B` (`$456`)** |
+
+Final 23-case strict `perf-counters` op-count ratios (`abc14872` vs `f258f872`, 0 regressions): `big.js/arith` `0.5381`, `imaging-desaturate` `0.5455`, `array_dynamic_read` `0.7333`, `property_read` `0.7500`, `heterogeneous_property_read` `0.7500`, `matter-js/simulate` `0.7823`, `string_key_map_churn` `0.7866`, `capturing_closure_call` `0.8000`, `prototype_method_call` `0.8001`, `lodash/transform` `0.8108`, `polymorphic_call_site` `0.8364`, `meriyah/parse` `0.8587`, `graphlib/paths` `0.8746`, `immutable/persistent` `0.8748`, `plain_function_call` `0.8750`, `function_call_reordered` `0.8750`, `diff/compare` `0.8765`, `js-yaml/document` `0.9241`, `moment/dates` `0.9253`, `papaparse/csv` `0.9416`, `controlflow-recursive` `0.9667`, `recursive_call_tree` `0.9992`, `empty_loop` `1.0000`.
+
+### 9.2 §6 Final x86_64 Release Disassembly Audit (`20261203T011053Z-t077-s4-final-disasm`, `abc14872`)
+
+| Check | `f258f872` Baseline | §6 Target | `abc14872` Final | Result |
+| --- | ---: | ---: | ---: | --- |
+| `Vm::dispatch::<false>` text size | 20,992 B | `<= 21,504 B` | **20,096 B** (−896 B) | PASS |
+| `Vm::dispatch::<true>` text size | 21,808 B | — | **21,008 B** (−800 B) | PASS |
+| Combined `dispatch::<false>` + `<true>` | 42,800 B | `<= 44,032 B` | **41,104 B** (−1,696 B) | PASS |
+| `Vm::dispatch::<false>` stack frame (`subq`) | 456 B | `<= 456 B` | **456 B** (0 growth; `<true>` 488 -> 472 B) | PASS |
+| `BinaryLocals` / `CompareLocalsJumpFalse` symbols | 5 | 0 | **0** | PASS |
+| `broad/empty_loop` retired insns vs `f258f872` | 1.0000× | `<= 1.000×` | **0.9850×** (preview wall `0.9933×`) | PASS |
+| `size_of::<RegInst>()` | 12 B | 12 B | **12 B** (compile-time assert) | PASS |
+
+### 9.3 Three-Block iMac Preview (`20261203T005028Z-t077-s4-preview`, `90bc4211` vs `f258f872`, 0 `measurement_issues`)
+
+`abc14872` changes only lowering for multi-operand expressions with an unstable earlier operand (`with`/captured/uninitialized) before an impure later operand; VM code and x86_64 disassembly are byte-for-byte identical to `90bc4211`, and 22/23 benchmark cases have identical op counts (`papaparse/csv` +0.55% ops).
+
+| Lane | Cases | Candidate / `f258f872` | Base (`f258f872`) / NG | Candidate / NG |
+| --- | ---: | ---: | ---: | ---: |
+| **Development** | 10 | **`0.9422×`** | 2.1015× | **1.9801×** |
+| **External** (JS3 `0.967×`, Kraken `0.888×`, SunSpider `0.959×`) | 45 | **`0.9369×`** | 1.3756× | **1.2887×** |
+| **Broad + Sentinel** (Broad `0.9618×`, Sentinel `0.9451×` 6/6 `<1`) | 31 | **`0.9585×`** | 1.5853× | **1.5195×** |
+| **Equal-case selection portfolio** | 86 | **`0.9453×`** | 1.5209× | **1.4376×** |
+
+All four open Stage 3 regressions recovered in the 3-block preview:
+- `broad/plain_function_call`: **`0.9857×`** (`2.0790× NG`)
+- `broad/function_call_reordered`: **`0.9692×`** (`2.0510× NG`)
+- `broad/array_dynamic_read`: **`0.8344×`** (`1.0718× NG`)
+- `external/kraken-1.1/imaging-desaturate`: **`0.6418×`** (**`0.9016× NG`**)
+
+### 9.4 §8.2 Final Correctness Gates (All Verified at `abc14872`)
+
+1. **Verifier extensions (`reg_lower/verify.rs`)**: checks register bounds, local-flag bounds, jump/handler targets, destination-targeting admissibility (`STORE_DST`/`ASSIGN_DST`), `written_ranges`, and `BindingPlan::validate`. PASS.
+2. `./scripts/check.sh`: format, clippy (default / `agents` / `perf-counters`), `agents` (21/21) & `perf-counters` (12/12) tests, workspace tests (2,361 `qjs-runtime` tests), benchmark-tool tests, context & file-size checks, Test262 subset. PASS.
+3. `./scripts/compare-qjs.sh` (default) and `QJS_DISABLE_IC=1 ./scripts/compare-qjs.sh` (including S4.1b evaluation-order corpus). PASS.
+4. **Complete configured Test262 `--all --engine both` (`QJS_AGENTS=1`, release)**: **42,672 / 42,672 pass**, 0 fail, 0 timeout, 0 not-run, 0 actionable gaps vs QuickJS-NG (`both_pass: 42,602`, `rust_pass_ng_nonpass: 70`); recorded in `docs/conformance/burndown.jsonl` (`source: "local-t077-s4-agents"`). PASS.
+5. `tasks/diagnostics/T077-s3a-depth-probe.py` debug & release vs `f258f872`: **28/28 pass**, 0 `stack-abort`, 0 lost depth (debug: `forEach` 853→870, `map` 830→847, `reduce` 862→880, `yield_star` 404→413; release: `forEach` 3990→4094, `map` 3911→4011, `reduce` 3911→3990, `yield_star` 3389→3691). PASS.
+6. `tools.binding_fuzz.run` (8,000 seeds = 2,000 × 4 profiles, 6 modes vs `f258f872` & QuickJS-NG): `MATCH: 5256`, `PRE: 2744`, **0 REGR / 0 INCONS / 0 CHANGED / 0 crashes/timeouts**. PASS.
+7. **Dual debug stress** (`QJS_VERIFY_BINDINGS=1 QJS_POISON_RELEASED_SCOPES=1 QJS_VERIFY_IC=1` on `qjs-runtime`): **2,361/2,361 pass** without `QJS_FORCE_EVAL_EXPOSURE` and **2,361/2,361 pass** with `QJS_FORCE_EVAL_EXPOSURE=1`. PASS.
+8. **0-warning release build** (`RUSTFLAGS="-D warnings" cargo build --release --workspace`), **`runtime_drop` (22/22) & `teardown` (6/6)** reclamation tests, and §6 x86_64 disassembly audit. PASS.
