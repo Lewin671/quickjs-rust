@@ -19,9 +19,9 @@ use crate::{
 };
 
 use super::super::frame_bank::{
-    CLEAN_SIMPLE, DIRECT_EVAL_WITH_STACK, DIRECT_MUTABLE_UPVALUES, FrameHeader, HAS_GLOBAL_ROOT,
-    HAS_MODULE_IMPORTS, PREFIX, READONLY_UPVALUES, REFERENCE_HOOKS, ROOT_FULL_ENV,
-    STOP_AT_PROLOGUE, STRICT, store_slot,
+    CLEAN_SIMPLE, CLEAN_SIMPLE_INIT_MASK_BITS, DIRECT_EVAL_WITH_STACK, DIRECT_MUTABLE_UPVALUES,
+    FrameHeader, HAS_GLOBAL_ROOT, HAS_MODULE_IMPORTS, PREFIX, READONLY_UPVALUES, REFERENCE_HOOKS,
+    ROOT_FULL_ENV, STOP_AT_PROLOGUE, STRICT, store_slot,
 };
 use super::super::frame_program::FrameBytecode;
 use super::super::reference_admission::AdmissionContext;
@@ -109,12 +109,83 @@ impl ActiveFrameCache {
 
     #[cfg_attr(debug_assertions, inline(never))]
     #[cfg_attr(not(debug_assertions), inline(always))]
-    pub(in crate::bytecode) fn fast_read_two_slots_hot(&self, s1: usize, s2: usize) -> bool {
-        (self.fast_local_flags & ALL_LOCALS_FAST_READ) != 0
-            || ((s1 | s2) < 64 && {
-                let mask = (1_u64 << s1) | (1_u64 << s2);
-                ((self.fast_read_locals as u64) & mask) == mask
-            })
+    pub(in crate::bytecode) fn fast_read_two_hot(&self, s1: usize, s2: usize) -> bool {
+        if (self.fast_local_flags & ALL_LOCALS_FAST_READ) != 0 {
+            return true;
+        }
+        if (s1 | s2) < 64 {
+            let mask = (1_u64 << s1) | (1_u64 << s2);
+            return ((self.fast_read_locals as u64) & mask) == mask;
+        }
+        false
+    }
+
+    #[cfg_attr(debug_assertions, inline(never))]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(in crate::bytecode) fn fast_read_two_and_assign_hot(
+        &self,
+        s1: usize,
+        s2: usize,
+        dst: usize,
+    ) -> bool {
+        if (self.fast_local_flags & ALL_LOCALS_FAST_ASSIGN) != 0 {
+            return true;
+        }
+        if (s1 | s2 | dst) < 64 {
+            let read_mask = (1_u64 << s1) | (1_u64 << s2);
+            return ((self.fast_read_locals as u64) & read_mask) == read_mask
+                && ((self.fast_assign_locals as u64) & (1_u64 << dst)) != 0;
+        }
+        false
+    }
+
+    #[cfg_attr(debug_assertions, inline(never))]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(in crate::bytecode) fn fast_read_one_and_assign_hot(&self, src: usize, dst: usize) -> bool {
+        if (self.fast_local_flags & ALL_LOCALS_FAST_ASSIGN) != 0 {
+            return true;
+        }
+        if (src | dst) < 64 {
+            return ((self.fast_read_locals as u64) & (1_u64 << src)) != 0
+                && ((self.fast_assign_locals as u64) & (1_u64 << dst)) != 0;
+        }
+        false
+    }
+
+    #[cfg_attr(debug_assertions, inline(never))]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(in crate::bytecode) fn fast_read_opt_two_hot(
+        &self,
+        s1: usize,
+        l1: bool,
+        s2: usize,
+        l2: bool,
+    ) -> bool {
+        if (self.fast_local_flags & ALL_LOCALS_FAST_READ) != 0 {
+            return true;
+        }
+        (!l1 || (s1 < 64 && ((self.fast_read_locals as u64) & (1_u64 << s1)) != 0))
+            && (!l2 || (s2 < 64 && ((self.fast_read_locals as u64) & (1_u64 << s2)) != 0))
+    }
+
+    #[cfg_attr(debug_assertions, inline(never))]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(in crate::bytecode) fn fast_read_opt_three_hot(
+        &self,
+        s1: usize,
+        l1: bool,
+        s2: usize,
+        l2: bool,
+        s3: usize,
+        l3: bool,
+    ) -> bool {
+        if (self.fast_local_flags & ALL_LOCALS_FAST_READ) != 0 {
+            return true;
+        }
+        let low = self.fast_read_locals as u64;
+        (!l1 || (s1 < 64 && (low & (1_u64 << s1)) != 0))
+            && (!l2 || (s2 < 64 && (low & (1_u64 << s2)) != 0))
+            && (!l3 || (s3 < 64 && (low & (1_u64 << s3)) != 0))
     }
 
     #[cfg_attr(debug_assertions, inline(never))]
@@ -480,7 +551,7 @@ pub(in crate::bytecode) fn resolve_local_upvalue_cell<'a>(
     if (header.flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0
         && let Value::Function(owner) = &prefix[0]
     {
-        if slot < 32 {
+        if slot < CLEAN_SIMPLE_INIT_MASK_BITS {
             let idx = bytecode.fast_received_index[slot];
             if idx != u8::MAX {
                 return owner.upvalues.get(idx as usize);

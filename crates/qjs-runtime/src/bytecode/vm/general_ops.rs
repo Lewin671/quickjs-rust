@@ -4,7 +4,14 @@ use super::{FrameExit, FrameProgramView, Vm};
 use crate::Bytecode;
 use crate::bytecode::global_binding_cache::GlobalBindingCache;
 use crate::bytecode::ir::{NamedPropertyCache, PropertyNameId};
-use crate::bytecode::reg_code::{NamedGetSite, RegInst, RegOp, decode_object_property_meta};
+use crate::bytecode::reg_code::{
+    FLAG_BIN_ASSIGN_DST, FLAG_BIN_LHS_LOCAL, FLAG_BIN_RHS_LOCAL, FLAG_CMP_LHS_LOCAL,
+    FLAG_CMP_OP_MASK, FLAG_CMP_POP_FALLTHROUGH, FLAG_CMP_RHS_LOCAL, FLAG_DST_ASSIGN_LOCAL,
+    FLAG_SET_DISCARD, FLAG_SET_KEY_LOCAL, FLAG_SET_OBJ_LOCAL, FLAG_SET_STRICT, FLAG_SET_VAL_LOCAL,
+    FLAG_SRC_LOCAL, FLAG_UNARY_OP_MASK, FLAG_UNARY_SRC_LOCAL, FLAG_UPDATE_OP_MASK,
+    FLAG_UPDATE_POSTFIX, FLAG_UPDATE_PRODUCE_VALUE, NamedGetSite, RegInst, RegOp, decode_binary_op,
+    decode_object_property_meta, decode_unary_op, decode_update_op,
+};
 use crate::bytecode::util::typeof_value;
 use crate::{RuntimeError, Value, is_truthy};
 use qjs_ast::{BinaryOp, UnaryOp, UpdateOp};
@@ -124,12 +131,10 @@ impl Vm<'_, '_> {
             | RegOp::Update
             | RegOp::UpdateLocal
             | RegOp::Binary
-            | RegOp::BinaryLocals
-            | RegOp::BinaryLocalConst
+            | RegOp::BinaryConst
             | RegOp::BinaryGlobal
             | RegOp::CompareJumpFalse
-            | RegOp::CompareLocalsJumpFalse
-            | RegOp::CompareLocalConstJumpFalse
+            | RegOp::CompareConstJumpFalse
             | RegOp::CompareGlobalConstJumpFalse
             | RegOp::Jump
             | RegOp::JumpIfFalse
@@ -240,8 +245,21 @@ impl Vm<'_, '_> {
     }
 
     #[inline(never)]
-    pub(super) fn op_store_local(&mut self, slot: usize, src: u16) -> Result<(), RuntimeError> {
-        let value = self.take_reg(src);
+    pub(super) fn op_store_local(
+        &mut self,
+        slot: usize,
+        src: u16,
+        src_is_local: bool,
+    ) -> Result<(), RuntimeError> {
+        let value = if src_is_local {
+            let load = self.eval_load_local_op(src as usize);
+            let Some(v) = self.handle_runtime_result(load)? else {
+                return Ok(());
+            };
+            v
+        } else {
+            self.take_reg(src)
+        };
         let result = self.store_local(slot, value);
         if self.handle_runtime_result(result)?.is_some() {
             self.populate_local_global_store_cache(slot);
@@ -250,8 +268,21 @@ impl Vm<'_, '_> {
     }
 
     #[inline(never)]
-    pub(super) fn op_assign_local(&mut self, slot: usize, src: u16) -> Result<(), RuntimeError> {
-        let value = self.take_reg(src);
+    pub(super) fn op_assign_local(
+        &mut self,
+        slot: usize,
+        src: u16,
+        src_is_local: bool,
+    ) -> Result<(), RuntimeError> {
+        let value = if src_is_local {
+            let load = self.eval_load_local_op(src as usize);
+            let Some(v) = self.handle_runtime_result(load)? else {
+                return Ok(());
+            };
+            v
+        } else {
+            self.take_reg(src)
+        };
         let result =
             if self.direct_eval_with_stack() && self.current_bytecode().local_is_from_env(slot) {
                 let name = self.current_bytecode().locals[slot].name.clone();
@@ -395,40 +426,40 @@ impl Vm<'_, '_> {
         argc: usize,
         discard: bool,
     ) -> Result<Option<FrameExit>, RuntimeError> {
+        // Load callee and arguments into Rust locals before writing into
+        // `scratch_base..`: if a later argument load throws and is caught in
+        // this frame, `handle_runtime_result` writes the caught exception into
+        // `regs[num_locals + handler_depth]` (which aliases `scratch_base` at
+        // try-block base depth), so touching `scratch_base` on error would wipe
+        // the caught exception value.
         let callee_res = self.eval_load_local_op(callee_slot as usize);
         let Some(callee) = self.handle_runtime_result(callee_res)? else {
             return Ok(None);
         };
-        self.write_reg(scratch_base, callee);
-        if argc >= 1 {
+        let arg0 = if argc >= 1 {
             let arg0_res = self.eval_load_local_op(arg0_slot as usize);
-            match self.handle_runtime_result(arg0_res) {
-                Ok(Some(v)) => self.write_reg(scratch_base + 1, v),
-                Ok(None) => {
-                    let _ = self.take_reg(scratch_base);
-                    return Ok(None);
-                }
-                Err(e) => {
-                    let _ = self.take_reg(scratch_base);
-                    return Err(e);
-                }
-            }
-        }
-        if argc >= 2 {
+            let Some(v) = self.handle_runtime_result(arg0_res)? else {
+                return Ok(None);
+            };
+            Some(v)
+        } else {
+            None
+        };
+        let arg1 = if argc >= 2 {
             let arg1_res = self.eval_load_local_op(arg1_slot as usize);
-            match self.handle_runtime_result(arg1_res) {
-                Ok(Some(v)) => self.write_reg(scratch_base + 2, v),
-                Ok(None) => {
-                    let _ = self.take_reg(scratch_base + 1);
-                    let _ = self.take_reg(scratch_base);
-                    return Ok(None);
-                }
-                Err(e) => {
-                    let _ = self.take_reg(scratch_base + 1);
-                    let _ = self.take_reg(scratch_base);
-                    return Err(e);
-                }
-            }
+            let Some(v) = self.handle_runtime_result(arg1_res)? else {
+                return Ok(None);
+            };
+            Some(v)
+        } else {
+            None
+        };
+        self.write_reg(scratch_base, callee);
+        if let Some(v) = arg0 {
+            self.write_reg(scratch_base + 1, v);
+        }
+        if let Some(v) = arg1 {
+            self.write_reg(scratch_base + 2, v);
         }
         self.call_with_discard(scratch_base, scratch_base, argc, discard)
     }
@@ -448,36 +479,30 @@ impl Vm<'_, '_> {
         let Some(callee) = self.eval_load_global_value(name, cache)? else {
             return Ok(None);
         };
-        self.write_reg(scratch_base, callee);
-        if argc >= 1 {
+        let arg0 = if argc >= 1 {
             let arg0_res = self.eval_load_local_op(arg0_slot as usize);
-            match self.handle_runtime_result(arg0_res) {
-                Ok(Some(v)) => self.write_reg(scratch_base + 1, v),
-                Ok(None) => {
-                    let _ = self.take_reg(scratch_base);
-                    return Ok(None);
-                }
-                Err(e) => {
-                    let _ = self.take_reg(scratch_base);
-                    return Err(e);
-                }
-            }
-        }
-        if argc >= 2 {
+            let Some(v) = self.handle_runtime_result(arg0_res)? else {
+                return Ok(None);
+            };
+            Some(v)
+        } else {
+            None
+        };
+        let arg1 = if argc >= 2 {
             let arg1_res = self.eval_load_local_op(arg1_slot as usize);
-            match self.handle_runtime_result(arg1_res) {
-                Ok(Some(v)) => self.write_reg(scratch_base + 2, v),
-                Ok(None) => {
-                    let _ = self.take_reg(scratch_base + 1);
-                    let _ = self.take_reg(scratch_base);
-                    return Ok(None);
-                }
-                Err(e) => {
-                    let _ = self.take_reg(scratch_base + 1);
-                    let _ = self.take_reg(scratch_base);
-                    return Err(e);
-                }
-            }
+            let Some(v) = self.handle_runtime_result(arg1_res)? else {
+                return Ok(None);
+            };
+            Some(v)
+        } else {
+            None
+        };
+        self.write_reg(scratch_base, callee);
+        if let Some(v) = arg0 {
+            self.write_reg(scratch_base + 1, v);
+        }
+        if let Some(v) = arg1 {
+            self.write_reg(scratch_base + 2, v);
         }
         self.call_with_discard(scratch_base, scratch_base, argc, discard)
     }
@@ -588,21 +613,49 @@ impl Vm<'_, '_> {
         Ok(())
     }
 
+    #[inline]
+    fn write_dst_or_assign(
+        &mut self,
+        dst: u16,
+        value: Value,
+        assign_dst: bool,
+    ) -> Result<(), RuntimeError> {
+        if assign_dst {
+            if dst < 128 && (self.active.fast_assign_locals & (1_u128 << dst)) != 0 {
+                self.write_reg(dst, value);
+                crate::diagnostics::count!(authoritative_assign_local_hits);
+            } else {
+                let res = self.eval_assign_local_op(dst as usize, value);
+                if self.handle_runtime_result(res)?.is_some() {
+                    self.populate_local_global_store_cache(dst as usize);
+                }
+            }
+        } else {
+            self.write_reg(dst, value);
+        }
+        Ok(())
+    }
+
     #[inline(never)]
     pub(super) fn op_get_prop_named(
         &mut self,
         code: &Bytecode,
         dst: u16,
         obj_reg: u16,
+        local_slot_reg: u16,
         site: &NamedGetSite,
+        flags: u8,
     ) -> Result<(), RuntimeError> {
+        let assign_dst = (flags & FLAG_DST_ASSIGN_LOCAL) != 0;
         let result = code
             .linked_property_name(self.realm().atoms(), site.name)
             .and_then(|atom| {
                 debug_assert_eq!(atom.js_string(), &site.js_key);
-                self.get_named_prop(dst, obj_reg, &atom, &site.cache)
+                self.get_named_prop_value(obj_reg, local_slot_reg, &atom, &site.cache)
             });
-        self.handle_runtime_result(result)?;
+        if let Some(value) = self.handle_runtime_result(result)? {
+            self.write_dst_or_assign(dst, value, assign_dst)?;
+        }
         Ok(())
     }
 
@@ -612,7 +665,9 @@ impl Vm<'_, '_> {
         code: &Bytecode,
         dst: u16,
         site: &NamedGetSite,
+        flags: u8,
     ) -> Result<(), RuntimeError> {
+        let assign_dst = (flags & FLAG_DST_ASSIGN_LOCAL) != 0;
         let this_res = self.this_value();
         let Some(object) = self.handle_runtime_result(this_res)? else {
             return Ok(());
@@ -622,16 +677,18 @@ impl Vm<'_, '_> {
             && let Some(proto) = self.realm().string_prototype_ref()
             && let Some(value) = site.cache.get(proto)
         {
-            self.write_reg(dst, value);
+            self.write_dst_or_assign(dst, value, assign_dst)?;
             return Ok(());
         }
         let result = code
             .linked_property_name(self.realm().atoms(), site.name)
             .and_then(|atom| {
                 let _ = &site.js_key;
-                self.get_named_prop_of_value(dst, object, &atom, &site.cache)
+                self.get_named_prop_of_value_result(object, &atom, &site.cache)
             });
-        self.handle_runtime_result(result)?;
+        if let Some(value) = self.handle_runtime_result(result)? {
+            self.write_dst_or_assign(dst, value, assign_dst)?;
+        }
         Ok(())
     }
 
@@ -716,14 +773,18 @@ impl Vm<'_, '_> {
         obj_reg: u16,
         local_slot_reg: u16,
         index: usize,
+        flags: u8,
     ) -> Result<(), RuntimeError> {
-        let result = self.get_index_prop(dst, obj_reg, local_slot_reg, index);
-        self.handle_runtime_result(result)?;
+        let assign_dst = (flags & FLAG_DST_ASSIGN_LOCAL) != 0;
+        let result = self.get_index_prop_value(obj_reg, local_slot_reg, index);
+        if let Some(value) = self.handle_runtime_result(result)? {
+            self.write_dst_or_assign(dst, value, assign_dst)?;
+        }
         Ok(())
     }
 
     #[inline]
-    fn eval_load_local_op(&mut self, slot: usize) -> Result<Value, RuntimeError> {
+    pub(super) fn eval_load_local_op(&mut self, slot: usize) -> Result<Value, RuntimeError> {
         if self.direct_eval_with_stack() && self.current_bytecode().local_is_from_env(slot) {
             let name = self.current_bytecode().locals[slot].name.clone();
             self.load_ident_with(&name, Some(slot), self.current_bytecode().is_strict())
@@ -858,26 +919,22 @@ impl Vm<'_, '_> {
         imm: u32,
         flags: u8,
     ) -> Result<(), RuntimeError> {
-        let is_strict = (flags & 0x01) != 0;
-        let obj_key_locals = (flags & 0x02) != 0;
-        let val_is_local = (flags & 0x04) != 0;
-        let discard = (flags & 0x80) != 0;
+        let is_strict = (flags & FLAG_SET_STRICT) != 0;
+        let obj_is_local = (flags & FLAG_SET_OBJ_LOCAL) != 0;
+        let key_is_local = (flags & FLAG_SET_KEY_LOCAL) != 0;
+        let val_is_local = (flags & FLAG_SET_VAL_LOCAL) != 0;
+        let discard = (flags & FLAG_SET_DISCARD) != 0;
         let temp_val = (!val_is_local).then(|| self.take_reg(val_reg));
-        let temp_obj_key = (!obj_key_locals).then(|| {
-            let k = self.take_reg(key_or_zero);
-            let o = self.take_reg(dst);
-            (o, k)
-        });
+        let temp_key = (!key_is_local).then(|| self.take_reg(key_or_zero));
+        let temp_obj = (!obj_is_local).then(|| self.take_reg(dst));
         let result = (|| {
-            let (object, key_value) = match temp_obj_key {
-                Some(pair) => pair,
-                None => {
-                    let obj_slot = (imm & 0xffff) as usize;
-                    let key_slot = (imm >> 16) as usize;
-                    let o = self.eval_load_local_op(obj_slot)?;
-                    let k = self.eval_load_local_op(key_slot)?;
-                    (o, k)
-                }
+            let object = match temp_obj {
+                Some(v) => v,
+                None => self.eval_load_local_op((imm & 0xffff) as usize)?,
+            };
+            let key_value = match temp_key {
+                Some(v) => v,
+                None => self.eval_load_local_op((imm >> 16) as usize)?,
             };
             let value = match temp_val {
                 Some(v) => v,
@@ -896,10 +953,9 @@ impl Vm<'_, '_> {
         obj_reg: u16,
         val_reg: u16,
         index: usize,
-        is_strict: bool,
-        discard: bool,
+        flags: u8,
     ) -> Result<(), RuntimeError> {
-        let result = self.set_index_prop(dst, obj_reg, val_reg, index, is_strict, discard);
+        let result = self.set_index_prop(dst, obj_reg, val_reg, index, flags);
         self.handle_runtime_result(result)?;
         Ok(())
     }
@@ -961,30 +1017,52 @@ impl Vm<'_, '_> {
         &mut self,
         dst: u16,
         src: u16,
+        flags: u8,
     ) -> Result<(), RuntimeError> {
-        match self.peek_reg(src) {
-            Value::Number(number)
-                if crate::bytecode::vm_props::array_index_from_number(*number).is_some() =>
+        let src_is_local = (flags & FLAG_SRC_LOCAL) != 0;
+        let assign_dst = (flags & FLAG_DST_ASSIGN_LOCAL) != 0;
+        let value = if src_is_local {
+            let load = self.eval_load_local_op(src as usize);
+            let Some(v) = self.handle_runtime_result(load)? else {
+                return Ok(());
+            };
+            v
+        } else {
+            match self.peek_reg(src) {
+                Value::Number(number)
+                    if crate::bytecode::vm_props::array_index_from_number(*number).is_some() =>
+                {
+                    if assign_dst || dst != src {
+                        let value = self.take_reg(src);
+                        self.write_dst_or_assign(dst, value, assign_dst)?;
+                    }
+                    return Ok(());
+                }
+                Value::String(_) => {
+                    if assign_dst || dst != src {
+                        let value = self.take_reg(src);
+                        self.write_dst_or_assign(dst, value, assign_dst)?;
+                    }
+                    return Ok(());
+                }
+                _ => self.take_reg(src),
+            }
+        };
+        if matches!(&value, Value::String(_) | Value::Number(_)) {
+            if let Value::Number(number) = &value
+                && crate::bytecode::vm_props::array_index_from_number(*number).is_some()
             {
-                if dst != src {
-                    let value = self.take_reg(src);
-                    self.write_reg(dst, value);
-                }
+                self.write_dst_or_assign(dst, value, assign_dst)?;
                 return Ok(());
             }
-            Value::String(_) => {
-                if dst != src {
-                    let value = self.take_reg(src);
-                    self.write_reg(dst, value);
-                }
+            if matches!(&value, Value::String(_)) {
+                self.write_dst_or_assign(dst, value, assign_dst)?;
                 return Ok(());
             }
-            _ => {}
         }
-        let value = self.take_reg(src);
         let result = self.coerce_property_key(value);
         if let Some(key) = self.handle_runtime_result(result)? {
-            self.write_reg(dst, key.into_value());
+            self.write_dst_or_assign(dst, key.into_value(), assign_dst)?;
         }
         Ok(())
     }
@@ -1000,11 +1078,22 @@ impl Vm<'_, '_> {
     }
 
     #[inline(never)]
-    pub(super) fn op_unary(&mut self, dst: u16, src: u16, op: UnaryOp) -> Result<(), RuntimeError> {
-        let value = self.take_reg(src);
+    pub(super) fn op_unary(&mut self, dst: u16, src: u16, flags: u8) -> Result<(), RuntimeError> {
+        let op: UnaryOp = decode_unary_op(flags & FLAG_UNARY_OP_MASK);
+        let src_is_local = (flags & FLAG_UNARY_SRC_LOCAL) != 0;
+        let assign_dst = (flags & FLAG_DST_ASSIGN_LOCAL) != 0;
+        let value = if src_is_local {
+            let load = self.eval_load_local_op(src as usize);
+            let Some(v) = self.handle_runtime_result(load)? else {
+                return Ok(());
+            };
+            v
+        } else {
+            self.take_reg(src)
+        };
         let result = self.eval_unary_value(op, value);
         if let Some(value) = self.handle_runtime_result(result)? {
-            self.write_reg(dst, value);
+            self.write_dst_or_assign(dst, value, assign_dst)?;
         }
         Ok(())
     }
@@ -1031,11 +1120,30 @@ impl Vm<'_, '_> {
         left_reg: u16,
         right_reg: u16,
         op: BinaryOp,
-        assign_dst: bool,
+        flags: u8,
     ) -> Result<(), RuntimeError> {
-        let right = self.take_reg(right_reg);
-        let left = self.take_reg(left_reg);
+        let lhs_local = (flags & FLAG_BIN_LHS_LOCAL) != 0;
+        let rhs_local = (flags & FLAG_BIN_RHS_LOCAL) != 0;
+        let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
+        let temp_right = (!rhs_local).then(|| self.take_reg(right_reg));
+        let temp_left = (!lhs_local).then(|| self.take_reg(left_reg));
         let result = (|| {
+            let left = match temp_left {
+                Some(v) => v,
+                None => {
+                    let v = self.eval_load_local_op(left_reg as usize)?;
+                    self.populate_local_global_load_cache(left_reg as usize);
+                    v
+                }
+            };
+            let right = match temp_right {
+                Some(v) => v,
+                None => {
+                    let v = self.eval_load_local_op(right_reg as usize)?;
+                    self.populate_local_global_load_cache(right_reg as usize);
+                    v
+                }
+            };
             let value = self.eval_binary_values_with_fused_target(
                 left,
                 op,
@@ -1044,18 +1152,7 @@ impl Vm<'_, '_> {
             )?;
             if assign_dst {
                 let slot = dst as usize;
-                if self.direct_eval_with_stack() && self.current_bytecode().local_is_from_env(slot)
-                {
-                    let name = self.current_bytecode().locals[slot].name.clone();
-                    self.store_ident_with(
-                        &name,
-                        Some(slot),
-                        self.current_bytecode().is_strict(),
-                        value,
-                    )?;
-                } else {
-                    self.assign_local(slot, value)?;
-                }
+                self.eval_assign_local_op(slot, value)?;
                 self.populate_local_global_store_cache(slot);
                 Ok(None)
             } else {
@@ -1069,85 +1166,27 @@ impl Vm<'_, '_> {
     }
 
     #[inline(never)]
-    pub(super) fn op_binary_locals(
-        &mut self,
-        dst: u16,
-        lhs_slot: usize,
-        rhs_slot: usize,
-        op: BinaryOp,
-        assign_dst: bool,
-    ) -> Result<(), RuntimeError> {
-        let result = (|| {
-            let left = if self.direct_eval_with_stack()
-                && self.current_bytecode().local_is_from_env(lhs_slot)
-            {
-                let name = self.current_bytecode().locals[lhs_slot].name.clone();
-                self.load_ident_with(&name, Some(lhs_slot), self.current_bytecode().is_strict())?
-            } else {
-                self.load_local(lhs_slot)?
-            };
-            self.populate_local_global_load_cache(lhs_slot);
-            let right = if self.direct_eval_with_stack()
-                && self.current_bytecode().local_is_from_env(rhs_slot)
-            {
-                let name = self.current_bytecode().locals[rhs_slot].name.clone();
-                self.load_ident_with(&name, Some(rhs_slot), self.current_bytecode().is_strict())?
-            } else {
-                self.load_local(rhs_slot)?
-            };
-            self.populate_local_global_load_cache(rhs_slot);
-            let value = self.eval_binary_values_with_fused_target(
-                left,
-                op,
-                right,
-                assign_dst.then_some(dst as usize),
-            )?;
-            if assign_dst {
-                let slot = dst as usize;
-                if self.direct_eval_with_stack() && self.current_bytecode().local_is_from_env(slot)
-                {
-                    let name = self.current_bytecode().locals[slot].name.clone();
-                    self.store_ident_with(
-                        &name,
-                        Some(slot),
-                        self.current_bytecode().is_strict(),
-                        value,
-                    )?;
-                } else {
-                    self.assign_local(slot, value)?;
-                }
-                self.populate_local_global_store_cache(slot);
-                Ok(None)
-            } else {
-                Ok(Some(value))
-            }
-        })();
-        if let Some(Some(value)) = self.handle_runtime_result(result)? {
-            self.write_reg(dst, value);
-        }
-        Ok(())
-    }
-
-    #[inline(never)]
-    pub(super) fn op_binary_local_const(
+    pub(super) fn op_binary_const(
         &mut self,
         constants: &[Value],
         dst: u16,
-        lhs_slot: usize,
+        left_reg: u16,
         const_idx: usize,
         op: BinaryOp,
-        assign_dst: bool,
+        flags: u8,
     ) -> Result<(), RuntimeError> {
+        let lhs_local = (flags & FLAG_BIN_LHS_LOCAL) != 0;
+        let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
+        let temp_left = (!lhs_local).then(|| self.take_reg(left_reg));
         let result = (|| {
-            let left = if self.direct_eval_with_stack()
-                && self.current_bytecode().local_is_from_env(lhs_slot)
-            {
-                let name = self.current_bytecode().locals[lhs_slot].name.clone();
-                self.load_ident_with(&name, Some(lhs_slot), self.current_bytecode().is_strict())?
-            } else {
-                self.load_local(lhs_slot)?
+            let left = match temp_left {
+                Some(v) => v,
+                None => {
+                    let v = self.eval_load_local_op(left_reg as usize)?;
+                    self.populate_local_global_load_cache(left_reg as usize);
+                    v
+                }
             };
-            self.populate_local_global_load_cache(lhs_slot);
             let Some(right) = constants.get(const_idx).cloned() else {
                 return Err(RuntimeError {
                     thrown: None,
@@ -1162,18 +1201,7 @@ impl Vm<'_, '_> {
             )?;
             if assign_dst {
                 let slot = dst as usize;
-                if self.direct_eval_with_stack() && self.current_bytecode().local_is_from_env(slot)
-                {
-                    let name = self.current_bytecode().locals[slot].name.clone();
-                    self.store_ident_with(
-                        &name,
-                        Some(slot),
-                        self.current_bytecode().is_strict(),
-                        value,
-                    )?;
-                } else {
-                    self.assign_local(slot, value)?;
-                }
+                self.eval_assign_local_op(slot, value)?;
                 self.populate_local_global_store_cache(slot);
                 Ok(None)
             } else {
@@ -1192,17 +1220,41 @@ impl Vm<'_, '_> {
         dst: u16,
         left_reg: u16,
         right_reg: u16,
-        op: BinaryOp,
+        flags: u8,
         target: usize,
     ) -> Result<(), RuntimeError> {
-        let right = self.take_reg(right_reg);
-        let left = self.take_reg(left_reg);
-        let result = self.eval_binary_values(left, op, right);
+        let op = decode_binary_op(flags & FLAG_CMP_OP_MASK);
+        let lhs_local = (flags & FLAG_CMP_LHS_LOCAL) != 0;
+        let rhs_local = (flags & FLAG_CMP_RHS_LOCAL) != 0;
+        let pop_fallthrough = (flags & FLAG_CMP_POP_FALLTHROUGH) != 0;
+        let temp_right = (!rhs_local).then(|| self.take_reg(right_reg));
+        let temp_left = (!lhs_local).then(|| self.take_reg(left_reg));
+        let result = (|| {
+            let left = match temp_left {
+                Some(v) => v,
+                None => {
+                    let v = self.eval_load_local_op(left_reg as usize)?;
+                    self.populate_local_global_load_cache(left_reg as usize);
+                    v
+                }
+            };
+            let right = match temp_right {
+                Some(v) => v,
+                None => {
+                    let v = self.eval_load_local_op(right_reg as usize)?;
+                    self.populate_local_global_load_cache(right_reg as usize);
+                    v
+                }
+            };
+            self.eval_binary_values(left, op, right)
+        })();
         let Some(value) = self.handle_runtime_result(result)? else {
             return Ok(());
         };
         let cond = is_truthy(&value);
-        self.write_reg(dst, value);
+        if !cond || !pop_fallthrough {
+            self.write_reg(dst, value);
+        }
         if !cond {
             if target < self.ip() {
                 crate::diagnostics::count!(loop_backedges);
@@ -1217,107 +1269,63 @@ impl Vm<'_, '_> {
     pub(super) fn op_update_local(
         &mut self,
         slot: usize,
-        op: UpdateOp,
+        dst: u16,
+        flags: u8,
     ) -> Result<(), RuntimeError> {
-        if self.active.active_reference_count == 0
+        let op = decode_update_op(flags & FLAG_UPDATE_OP_MASK);
+        let produce_value = (flags & FLAG_UPDATE_PRODUCE_VALUE) != 0;
+        let postfix = (flags & FLAG_UPDATE_POSTFIX) != 0;
+        if !produce_value
+            && self.active.active_reference_count == 0
             && slot < 128
             && self.try_update_captured_number(slot, op)
         {
             return Ok(());
         }
         let result = (|| {
-            let value = if self.direct_eval_with_stack()
-                && self.current_bytecode().local_is_from_env(slot)
-            {
-                let name = self.current_bytecode().locals[slot].name.clone();
-                self.load_ident_with(&name, Some(slot), self.current_bytecode().is_strict())?
-            } else {
-                self.load_local(slot)?
-            };
+            let value = self.eval_load_local_op(slot)?;
             let numeric = self.eval_to_numeric_value(value)?;
-            let updated = self.eval_update_value(op, numeric)?;
-            if self.direct_eval_with_stack() && self.current_bytecode().local_is_from_env(slot) {
-                let name = self.current_bytecode().locals[slot].name.clone();
-                self.store_ident_with(
-                    &name,
-                    Some(slot),
-                    self.current_bytecode().is_strict(),
-                    updated,
-                )
+            let updated = self.eval_update_value(op, numeric.clone())?;
+            let out = if produce_value {
+                Some(if postfix { numeric } else { updated.clone() })
             } else {
-                self.assign_local(slot, updated)
-            }
+                None
+            };
+            self.eval_assign_local_op(slot, updated)?;
+            Ok(out)
         })();
-        if self.handle_runtime_result(result)?.is_some() {
+        if let Some(out) = self.handle_runtime_result(result)? {
             self.populate_local_global_store_cache(slot);
-        }
-        Ok(())
-    }
-
-    #[inline(never)]
-    pub(super) fn op_compare_locals_jump_false(
-        &mut self,
-        dst: u16,
-        lhs_slot: usize,
-        rhs_slot: usize,
-        op: BinaryOp,
-        target: usize,
-    ) -> Result<(), RuntimeError> {
-        let result = (|| {
-            let left = if self.direct_eval_with_stack()
-                && self.current_bytecode().local_is_from_env(lhs_slot)
-            {
-                let name = self.current_bytecode().locals[lhs_slot].name.clone();
-                self.load_ident_with(&name, Some(lhs_slot), self.current_bytecode().is_strict())?
-            } else {
-                self.load_local(lhs_slot)?
-            };
-            self.populate_local_global_load_cache(lhs_slot);
-            let right = if self.direct_eval_with_stack()
-                && self.current_bytecode().local_is_from_env(rhs_slot)
-            {
-                let name = self.current_bytecode().locals[rhs_slot].name.clone();
-                self.load_ident_with(&name, Some(rhs_slot), self.current_bytecode().is_strict())?
-            } else {
-                self.load_local(rhs_slot)?
-            };
-            self.populate_local_global_load_cache(rhs_slot);
-            self.eval_binary_values(left, op, right)
-        })();
-        let Some(value) = self.handle_runtime_result(result)? else {
-            return Ok(());
-        };
-        if !is_truthy(&value) {
-            self.write_reg(dst, value);
-            if target < self.ip() {
-                crate::diagnostics::count!(loop_backedges);
-                self.runtime.stack_policy.poll_interrupt()?;
+            if let Some(value) = out {
+                self.write_reg(dst, value);
             }
-            self.set_ip(target);
         }
         Ok(())
     }
 
     #[inline(never)]
-    pub(super) fn op_compare_local_const_jump_false(
+    pub(super) fn op_compare_const_jump_false(
         &mut self,
         constants: &[Value],
         dst: u16,
-        lhs_slot: usize,
+        left_reg: u16,
         const_idx: usize,
-        op: BinaryOp,
+        flags: u8,
         target: usize,
     ) -> Result<(), RuntimeError> {
+        let op = decode_binary_op(flags & FLAG_CMP_OP_MASK);
+        let lhs_local = (flags & FLAG_CMP_LHS_LOCAL) != 0;
+        let pop_fallthrough = (flags & FLAG_CMP_POP_FALLTHROUGH) != 0;
+        let temp_left = (!lhs_local).then(|| self.take_reg(left_reg));
         let result = (|| {
-            let left = if self.direct_eval_with_stack()
-                && self.current_bytecode().local_is_from_env(lhs_slot)
-            {
-                let name = self.current_bytecode().locals[lhs_slot].name.clone();
-                self.load_ident_with(&name, Some(lhs_slot), self.current_bytecode().is_strict())?
-            } else {
-                self.load_local(lhs_slot)?
+            let left = match temp_left {
+                Some(v) => v,
+                None => {
+                    let v = self.eval_load_local_op(left_reg as usize)?;
+                    self.populate_local_global_load_cache(left_reg as usize);
+                    v
+                }
             };
-            self.populate_local_global_load_cache(lhs_slot);
             let Some(right) = constants.get(const_idx).cloned() else {
                 return Err(RuntimeError {
                     thrown: None,
@@ -1329,8 +1337,11 @@ impl Vm<'_, '_> {
         let Some(value) = self.handle_runtime_result(result)? else {
             return Ok(());
         };
-        if !is_truthy(&value) {
+        let cond = is_truthy(&value);
+        if !cond || !pop_fallthrough {
             self.write_reg(dst, value);
+        }
+        if !cond {
             if target < self.ip() {
                 crate::diagnostics::count!(loop_backedges);
                 self.runtime.stack_policy.poll_interrupt()?;
@@ -1338,6 +1349,56 @@ impl Vm<'_, '_> {
             self.set_ip(target);
         }
         Ok(())
+    }
+
+    #[inline(never)]
+    pub(super) fn op_jump_if_local(
+        &mut self,
+        op: RegOp,
+        slot: usize,
+        target: usize,
+    ) -> Result<(), RuntimeError> {
+        let load = self.eval_load_local_op(slot);
+        let Some(value) = self.handle_runtime_result(load)? else {
+            return Ok(());
+        };
+        let take = match op {
+            RegOp::JumpIfFalse => !is_truthy(&value),
+            RegOp::JumpIfTrue => is_truthy(&value),
+            RegOp::JumpIfNotNullish => !matches!(value, Value::Null | Value::Undefined),
+            _ => unreachable!("non-branch passed to op_jump_if_local"),
+        };
+        if take {
+            if target < self.ip() {
+                crate::diagnostics::count!(loop_backedges);
+                self.runtime.stack_policy.poll_interrupt()?;
+            }
+            self.set_ip(target);
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    pub(super) fn op_require_object_coercible(
+        &mut self,
+        reg: u16,
+        flags: u8,
+    ) -> Result<(), RuntimeError> {
+        if (flags & FLAG_SRC_LOCAL) != 0 {
+            let load = self.eval_load_local_op(reg as usize);
+            let Some(value) = self.handle_runtime_result(load)? else {
+                return Ok(());
+            };
+            if matches!(value, Value::Undefined | Value::Null) {
+                let result: Result<(), RuntimeError> = Err(RuntimeError {
+                    thrown: None,
+                    message: "TypeError: cannot destructure undefined or null".to_owned(),
+                });
+                self.handle_runtime_result(result)?;
+            }
+            return Ok(());
+        }
+        self.require_object_coercible(reg)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1428,8 +1489,20 @@ impl Vm<'_, '_> {
     }
 
     #[inline(never)]
-    pub(super) fn op_return(&mut self, reg: u16) -> Result<Option<Value>, RuntimeError> {
-        let value = self.take_reg(reg);
+    pub(super) fn op_return(
+        &mut self,
+        reg: u16,
+        src_is_local: bool,
+    ) -> Result<Option<Value>, RuntimeError> {
+        let value = if src_is_local {
+            let load = self.eval_load_local_op(reg as usize);
+            let Some(v) = self.handle_runtime_result(load)? else {
+                return Ok(None);
+            };
+            v
+        } else {
+            self.take_reg(reg)
+        };
         self.return_value(value)
     }
 }

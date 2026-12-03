@@ -11,6 +11,9 @@ impl Bytecode {
     ) -> Self {
         let arguments_body_copy = compiler.arguments_body_copy;
         let lexical_arguments = !compiler.arguments_owner && compiler.arguments_demand();
+        let maybe_uninitialized_this = compiler.maybe_uninitialized_this
+            || !compiler.arguments_owner
+            || compiler.direct_eval_source;
         let references = compiler.references;
         let (slots, params) = match parameters {
             Some((slots, params)) => (Some(slots), Some(params)),
@@ -30,6 +33,7 @@ impl Bytecode {
             Some((compiler.scope_plan, compiler.direct_eval_source)),
             |bytecode, code| {
                 bytecode.binding_plan.needs_lexical_arguments = lexical_arguments;
+                bytecode.binding_plan.maybe_uninitialized_this = maybe_uninitialized_this;
                 if let Some((source, target)) = arguments_body_copy {
                     bytecode.binding_plan.arguments_body_copy = Some((source, target));
                     bytecode.binding_plan.cell_slots.push(target);

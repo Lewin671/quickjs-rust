@@ -81,6 +81,7 @@ pub(super) struct BindingPlan {
     pub(super) arguments_body_copy: Option<(usize, usize)>,
     pub(super) dynamic_scope_tree: bool,
     pub(super) needs_receiver: bool,
+    pub(super) maybe_uninitialized_this: bool,
     pub(super) needs_lexical_owner: bool,
     pub(super) needs_lexical_arguments: bool,
     pub(super) reads_new_target: bool,
@@ -202,6 +203,7 @@ impl BindingPlan {
                 || bytecode.contains_super_operation()
                 || nested_receiver(code)
                 || dynamic_scope_tree,
+            maybe_uninitialized_this: false,
             prologue_end: code
                 .iter()
                 .position(|op| matches!(op, Op::FunctionPrologueEnd)),

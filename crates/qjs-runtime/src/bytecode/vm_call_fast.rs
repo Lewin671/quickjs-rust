@@ -169,7 +169,7 @@ impl Vm<'_, '_> {
 
         // Fast case 2: callee is a direct received upvalue in `prefix[0]`.
         let action = if !self.direct_eval_with_stack()
-            && (callee_slot as usize) < 32
+            && (callee_slot as usize) < crate::bytecode::frame_bank::CLEAN_SIMPLE_INIT_MASK_BITS
             && (self.top_header().flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0
         {
             let idx = self.current_bytecode().fast_received_index[callee_slot as usize];

@@ -422,7 +422,8 @@ impl Compiler {
         self.reset_completion();
 
         for (name, mutable) in switch_lexical_declared_bindings(cases, self.strict) {
-            self.declare_lexical_slot(&name, mutable);
+            let slot = self.declare_lexical_slot(&name, mutable);
+            self.emit(Op::ClearLocal(slot));
         }
         let mut default_index = None;
         let mut case_jumps = Vec::with_capacity(cases.len());

@@ -632,7 +632,7 @@ pub struct Bytecode {
     /// Entry-only vectors stay out of the bytecode's hot payload. This one
     /// allocation belongs to the body, not to any of its activations.
     pub(super) binding_plan: Box<super::binding_plan::BindingPlan>,
-    pub(super) fast_received_index: [u8; 32],
+    pub(super) fast_received_index: [u8; super::frame_bank::CLEAN_SIMPLE_INIT_MASK_BITS],
     received_upvalue_slots: Vec<usize>,
     /// Whether direct-call frame setup may need per-local upvalue storage for
     /// an outer capture or sloppy global fallback. Module imports are tracked
@@ -737,9 +737,9 @@ impl Bytecode {
             [Op::LoadConst(index), Op::Return] => constants.get(*index).cloned(),
             _ => None,
         };
-        let mut fast_received_index = [u8::MAX; 32];
+        let mut fast_received_index = [u8::MAX; super::frame_bank::CLEAN_SIMPLE_INIT_MASK_BITS];
         for (idx, &slot) in received_upvalue_slots.iter().enumerate() {
-            if slot < 32 && idx < u8::MAX as usize {
+            if slot < super::frame_bank::CLEAN_SIMPLE_INIT_MASK_BITS && idx < u8::MAX as usize {
                 fast_received_index[slot] = idx as u8;
             }
         }

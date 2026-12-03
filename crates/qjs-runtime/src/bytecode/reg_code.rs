@@ -21,8 +21,58 @@ use super::ir::{
 use super::named_property_cache::NamedPropertyCache;
 
 /// Sentinel register operand indicating "no register" (e.g. when a property read
-/// fuses its receiver from a local slot carried in its side-table entry).
+/// fuses its receiver from a local slot carried in `inst.c`).
 pub(super) const NO_REG: u16 = u16::MAX;
+
+// Flag bit layout for `RegOp::Binary` and `RegOp::BinaryConst`
+// (low 5 bits encode `BinaryOp`, 0..=24).
+pub(super) const FLAG_BIN_OP_MASK: u8 = 0x1f;
+pub(super) const FLAG_BIN_LHS_LOCAL: u8 = 0x20;
+pub(super) const FLAG_BIN_RHS_LOCAL: u8 = 0x40;
+pub(super) const FLAG_BIN_ASSIGN_DST: u8 = 0x80;
+
+// Flag bit layout for `RegOp::CompareJumpFalse` and `RegOp::CompareConstJumpFalse`
+// (low 5 bits encode `BinaryOp`, 0..=24).
+pub(super) const FLAG_CMP_OP_MASK: u8 = 0x1f;
+pub(super) const FLAG_CMP_LHS_LOCAL: u8 = 0x20;
+pub(super) const FLAG_CMP_RHS_LOCAL: u8 = 0x40;
+pub(super) const FLAG_CMP_POP_FALLTHROUGH: u8 = 0x80;
+
+// Flag bit layout for `RegOp::Unary` (low 4 bits encode `UnaryOp`, 0..=6).
+pub(super) const FLAG_UNARY_OP_MASK: u8 = 0x0f;
+pub(super) const FLAG_UNARY_SRC_LOCAL: u8 = 0x10;
+
+// Single-source local flag for `Return`, `JumpIfFalse`, `JumpIfTrue`,
+// `JumpIfNotNullish`, `RequireObjectCoercible`, `ToPropertyKeyForAccess`,
+// `StoreLocal`, and `AssignLocal`.
+pub(super) const FLAG_SRC_LOCAL: u8 = 0x01;
+
+// Flag bit layout for `RegOp::SetProp`.
+pub(super) const FLAG_SET_STRICT: u8 = 0x01;
+pub(super) const FLAG_SET_OBJ_LOCAL: u8 = 0x02;
+pub(super) const FLAG_SET_VAL_LOCAL: u8 = 0x04;
+pub(super) const FLAG_SET_KEY_LOCAL: u8 = 0x08;
+pub(super) const FLAG_SET_DISCARD: u8 = 0x80;
+
+// Flag bit layout for `RegOp::SetPropNamed` and `RegOp::SetPropIndex`.
+pub(super) const FLAG_SET_NAMED_OBJ_LOCAL: u8 = 0x02;
+pub(super) const FLAG_SET_NAMED_OBJ_THIS: u8 = 0x04;
+pub(super) const FLAG_SET_NAMED_VAL_LOCAL: u8 = 0x08;
+
+// Flag bit layout for `RegOp::GetProp`.
+pub(super) const FLAG_GET_OBJ_LOCAL: u8 = 0x01;
+pub(super) const FLAG_GET_KEY_LOCAL: u8 = 0x02;
+pub(super) const FLAG_GET_ASSIGN_DST: u8 = 0x80;
+
+// Destination-targeting local-assignment flag shared by `GetPropNamed`,
+// `GetThisPropNamed`, `GetPropIndex`, `Unary`, and `ToPropertyKeyForAccess`.
+// Written strictly after every throwing or user-code operation completes.
+pub(super) const FLAG_DST_ASSIGN_LOCAL: u8 = 0x80;
+
+// Flag bit layout for `RegOp::UpdateLocal`.
+pub(super) const FLAG_UPDATE_OP_MASK: u8 = 0x01;
+pub(super) const FLAG_UPDATE_PRODUCE_VALUE: u8 = 0x02;
+pub(super) const FLAG_UPDATE_POSTFIX: u8 = 0x04;
 
 /// Opcode tag for [`RegInst`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,16 +183,14 @@ pub(super) enum RegOp {
     Update,
     UpdateLocal,
     Binary,
-    BinaryLocals,
-    BinaryLocalConst,
+    BinaryConst,
     BinaryGlobal,
     Jump,
     JumpIfFalse,
     JumpIfTrue,
     JumpIfNotNullish,
     CompareJumpFalse,
-    CompareLocalsJumpFalse,
-    CompareLocalConstJumpFalse,
+    CompareConstJumpFalse,
     CompareGlobalConstJumpFalse,
     AbruptJump,
     FreshIterationScope,

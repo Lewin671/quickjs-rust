@@ -59,13 +59,11 @@ fn verifier_maps_locals_and_temporaries_and_fuses_compare_jump() {
     let sum_bc = &compiled.reg_code.functions[0].bytecode;
     assert_eq!(usize::from(sum_bc.reg_code.num_locals), sum_bc.locals.len());
     assert!(sum_bc.reg_code.num_registers >= sum_bc.reg_code.num_locals + 2);
-    assert!(
-        sum_bc
-            .reg_code
-            .insts
-            .iter()
-            .any(|inst| inst.op == RegOp::CompareLocalsJumpFalse)
-    );
+    assert!(sum_bc.reg_code.insts.iter().any(|inst| {
+        inst.op == RegOp::CompareJumpFalse
+            && (inst.flags & crate::bytecode::reg_code::FLAG_CMP_LHS_LOCAL) != 0
+            && (inst.flags & crate::bytecode::reg_code::FLAG_CMP_RHS_LOCAL) != 0
+    }));
     assert!(
         sum_bc
             .reg_code
@@ -133,17 +131,19 @@ fn fuses_three_address_local_ops_and_this_named_reads() {
             .iter()
             .any(|i| i.op == RegOp::StoreConstLocal && i.flags == 0)
     );
-    assert!(
-        insts
-            .iter()
-            .any(|i| i.op == RegOp::BinaryLocals && (i.flags & 0x80) != 0)
-    );
-    assert!(
-        insts
-            .iter()
-            .any(|i| i.op == RegOp::BinaryLocals && (i.flags & 0x80) == 0)
-    );
-    assert!(insts.iter().any(|i| i.op == RegOp::BinaryLocalConst));
+    assert!(insts.iter().any(|i| {
+        i.op == RegOp::Binary
+            && (i.flags & crate::bytecode::reg_code::FLAG_BIN_LHS_LOCAL) != 0
+            && (i.flags & crate::bytecode::reg_code::FLAG_BIN_RHS_LOCAL) != 0
+            && (i.flags & crate::bytecode::reg_code::FLAG_BIN_ASSIGN_DST) != 0
+    }));
+    assert!(insts.iter().any(|i| {
+        i.op == RegOp::Binary
+            && (i.flags & crate::bytecode::reg_code::FLAG_BIN_LHS_LOCAL) != 0
+            && (i.flags & crate::bytecode::reg_code::FLAG_BIN_RHS_LOCAL) != 0
+            && (i.flags & crate::bytecode::reg_code::FLAG_BIN_ASSIGN_DST) == 0
+    }));
+    assert!(insts.iter().any(|i| i.op == RegOp::BinaryConst));
     assert!(insts.iter().any(|i| i.op == RegOp::GetThisPropNamed));
     assert!(insts.iter().any(|i| i.op == RegOp::GetThisMethodNamed));
     assert!(insts.iter().any(|i| i.op == RegOp::GetMethodNamed));
@@ -571,4 +571,344 @@ fn written_ranges_cover_locals_multi_reg_temps_and_skip_received_upvalue_holes()
             _ => {}
         }
     }
+}
+
+#[test]
+fn await_resumed_evaluation_order_preserves_pre_suspension_operands() {
+    let rt = crate::Runtime::new();
+    let realm = rt.main_realm();
+    realm
+        .eval(
+            "var results = [];\
+             var shared = 1;\
+             function collect(a, b, c) { return [a, b, c].join('/'); }\
+             async function binAwait(a) {\
+                 let x = a;\
+                 let r = x + (await Promise.resolve((x = 50, 7))) + x + shared;\
+                 results.push('bin:' + r);\
+             }\
+             async function callAwait(a) {\
+                 let x = a;\
+                 let r = collect(x, await Promise.resolve((x = 60, 8)), x + shared);\
+                 results.push('call:' + r);\
+             }\
+             binAwait(3);\
+             callAwait(4);\
+             shared = 100;",
+        )
+        .expect("async eval should succeed");
+    assert_eq!(
+        realm.eval("results.join('|')"),
+        Ok(Value::String("bin:160|call:4/8/160".into()))
+    );
+}
+
+#[test]
+fn value_producing_update_local_emits_single_op_and_preserves_semantics() {
+    let script = qjs_parser::parse_script(
+        "function loop(arr, n) {\
+             let sum = 0;\
+             let i = 0;\
+             let p = n;\
+             while (p--) {\
+                 sum += arr[i++];\
+                 sum += arr[--n];\
+             }\
+             return sum;\
+         }",
+    )
+    .expect("parse");
+    let compiled = crate::bytecode::compile_script(&script).expect("compile");
+    let fn_bc = &compiled.reg_code.functions[0].bytecode;
+    let value_updates = fn_bc
+        .reg_code
+        .insts
+        .iter()
+        .filter(|inst| {
+            inst.op == RegOp::UpdateLocal
+                && (inst.flags & crate::bytecode::reg_code::FLAG_UPDATE_PRODUCE_VALUE) != 0
+        })
+        .count();
+    assert_eq!(
+        value_updates, 3,
+        "expected 3 value-producing UpdateLocal ops (p--, i++, --n)"
+    );
+    assert_eq!(
+        crate::eval(
+            "function loop(arr, n) {\
+                 let sum = 0, i = 0, p = n;\
+                 while (p--) { sum += arr[i++]; sum += arr[--n]; }\
+                 return sum;\
+             }\
+             function edges() {\
+                 let b = 10n;\
+                 const pre = ++b, post = b++;\
+                 let s = '5';\
+                 const sPost = s++;\
+                 const k = 1;\
+                 let dst = 99;\
+                 let constErr = false;\
+                 try { dst = k++; } catch (e) { constErr = e instanceof TypeError; }\
+                 return pre === 11n && post === 11n && b === 12n && sPost === 5 && s === 6 && dst === 99 && constErr;\
+             }\
+             loop([1, 2, 3, 4], 4) === 20 && edges();"
+        ),
+        Ok(Value::Boolean(true))
+    );
+}
+
+#[test]
+fn destination_targeting_and_ctmp_forwarding_preserve_aliasing_and_throws() {
+    let script = qjs_parser::parse_script(
+        "function compound(r, bt, rl, obj) {\
+             r[rl] -= bt[rl];\
+             obj.x += 3;\
+             let y = -rl;\
+             let z = obj.x;\
+             z = z.next;\
+             let a = r[0];\
+             a = a[0];\
+             return y + z + a;\
+         }",
+    )
+    .expect("parse");
+    let compiled = crate::bytecode::compile_script(&script).expect("compile");
+    let fn_bc = &compiled.reg_code.functions[0].bytecode;
+    let store_locals = fn_bc
+        .reg_code
+        .insts
+        .iter()
+        .filter(|inst| inst.op == RegOp::StoreLocal)
+        .count();
+    assert!(
+        store_locals <= 3,
+        "expected ctmp copy forwarding + destination targeting to eliminate temp StoreLocals, got {store_locals}"
+    );
+    assert_eq!(
+        crate::eval(
+            "function testAll() {\
+                 const r = [10, 20, 30];\
+                 const bt = [1, 2, 3];\
+                 let rl = 1;\
+                 r[rl] -= bt[rl];\
+                 let arr = [100, 200];\
+                 const other = [5, 6];\
+                 arr[0] += (arr = other, 7);\
+                 let x = 1;\
+                 const chain = (x = 2) + (x = 5) + x;\
+                 let node = { v: 1, next: { v: 2, next: null } };\
+                 node = node.next;\
+                 let nested = [[42]];\
+                 nested = nested[0];\
+                 nested = nested[0];\
+                 let n = 7;\
+                 n = -n;\
+                 let keep = 'orig';\
+                 let boom = { get p() { throw new Error('boom'); } };\
+                 let caught = false;\
+                 try { keep = boom.p; } catch (e) { caught = e.message === 'boom'; }\
+                 let keep2 = 'orig2';\
+                 let caught2 = false;\
+                 try { keep2 = null.p; } catch (e) { caught2 = e instanceof TypeError; }\
+                 let loopSum = 0;\
+                 for (let i = 0; i < 4; i++) { const c = i * 2; let l = c + 1; loopSum += l; }\
+                 return r[1] === 18 && arr[0] === 5 && chain === 12 && node.v === 2 && nested === 42 && n === -7 && keep === 'orig' && caught && keep2 === 'orig2' && caught2 && loopSum === 16;\
+             }\
+             testAll();"
+        ),
+        Ok(Value::Boolean(true))
+    );
+}
+
+#[test]
+fn unstable_lhs_materializes_before_impure_rhs_in_multi_operand_ops() {
+    assert_eq!(
+        crate::eval(
+            "var log = [];\
+             var px = new Proxy({ y: 17 }, {\
+                 has(o, k) { if (typeof k === 'string') log.push('h' + k); return k in o; },\
+                 get(o, k, r) { if (typeof k === 'string') log.push('g' + k); return Reflect.get(o, k, r); }\
+             });\
+             var a = undefined;\
+             var f;\
+             with (px) {\
+                 class Q {\
+                     static { f = () => (a + z); }\
+                 }\
+             }\
+             try { f(); } catch (e) {}\
+             log.join(' ');"
+        ),
+        Ok(Value::String("hf ha hz".into()))
+    );
+}
+
+#[test]
+fn pop_store_dup_flush_unstable_operands_below_left_to_right() {
+    assert_eq!(
+        crate::eval(
+            "var log = [];\
+             Object.defineProperty(globalThis, 'G1', { get() { log.push('G1'); return { p: 1 }; }, configurable: true });\
+             Object.defineProperty(globalThis, 'G2', { get() { log.push('G2'); return 2; }, configurable: true });\
+             var r1 = (function() { var y; return G2 + ({ p: y } = G1).p; })();\
+             var s1 = log.join(',');\
+             log = [];\
+             var m2 = '';\
+             try { (function() { return G1 + (c, 1); let c = 1; })(); } catch (e) { m2 = e.name + ':' + e.message; }\
+             var s2 = log.join(',');\
+             var m3 = '';\
+             try { (function() { return a + (c, 1); let a = 1, c = 2; })(); } catch (e) { m3 = e.name + ':' + e.message; }\
+             [r1, s1, s2, m2.includes('c'), m3.includes('a') && !m3.includes('`c`')].join('|');"
+        ),
+        Ok(Value::String("3|G2,G1|G1|true|true".into()))
+    );
+}
+
+#[test]
+fn caught_tdz_in_call_local_and_call_global_preserves_error_object() {
+    assert_eq!(
+        crate::eval(
+            "function f() {}\
+             var G1 = 1;\
+             function run() {\
+               var out = [];\
+               (function() { try { f(d); } catch (e) { out.push(typeof e + ':' + e.name); } let d = 3; })();\
+               (function() { var b = 1; try { f((b, d)); } catch (e) { out.push(typeof e + ':' + e.name); } let d = 3; })();\
+               (function() { try { f((G1, d)); } catch (e) { out.push(typeof e + ':' + e.name); } let d = 3; })();\
+               (function() { var b = 1; try { f(b, d); } catch (e) { out.push(typeof e + ':' + e.name); } let d = 3; })();\
+               (function() { var g = f; try { g(d); } catch (e) { out.push(typeof e + ':' + e.name); } let d = 3; })();\
+               (function() { var g = f, b = 1; try { g(b, d); } catch (e) { out.push(typeof e + ':' + e.name); } let d = 3; })();\
+               return out.join('|');\
+             }\
+             run();"
+        ),
+        Ok(Value::String(
+            "object:ReferenceError|object:ReferenceError|object:ReferenceError|object:ReferenceError|object:ReferenceError|object:ReferenceError"
+                .into()
+        ))
+    );
+}
+
+#[test]
+#[should_panic(expected = "non-materialization op")]
+fn verify_reg_code_rejects_intervening_write_inside_assign_dst_window() {
+    use crate::bytecode::reg_code::{
+        FLAG_BIN_ASSIGN_DST, FLAG_BIN_LHS_LOCAL, FLAG_BIN_RHS_LOCAL, encode_binary_op,
+    };
+    let locals = vec![test_local("x"), test_local("y")];
+    let tables = single_op::SideTables::default();
+    let insts = vec![
+        // Illegal write to local 0 inside the ASSIGN_DST emission window [0..1].
+        RegInst::op_ab(RegOp::AssignLocal, 0, 2),
+        RegInst::full(
+            RegOp::Binary,
+            encode_binary_op(BinaryOp::Add)
+                | FLAG_BIN_LHS_LOCAL
+                | FLAG_BIN_RHS_LOCAL
+                | FLAG_BIN_ASSIGN_DST,
+            0,
+            0,
+            1,
+            0,
+        ),
+    ];
+    verify_reg_code(
+        &insts,
+        &locals,
+        2,
+        3,
+        0,
+        &[Some(0)],
+        &[0, 2],
+        &tables,
+        std::slice::from_ref(&(0..3)),
+    );
+}
+
+#[test]
+#[should_panic(expected = "sloppy-global-fallback")]
+fn verify_reg_code_rejects_assign_dst_on_sloppy_global_local() {
+    use crate::bytecode::reg_code::{
+        FLAG_BIN_ASSIGN_DST, FLAG_BIN_LHS_LOCAL, FLAG_BIN_RHS_LOCAL, encode_binary_op,
+    };
+    let mut sloppy = test_local("x");
+    sloppy.sloppy_global_fallback = true;
+    let locals = vec![sloppy, test_local("y")];
+    let tables = single_op::SideTables::default();
+    let insts = vec![RegInst::full(
+        RegOp::Binary,
+        encode_binary_op(BinaryOp::Add)
+            | FLAG_BIN_LHS_LOCAL
+            | FLAG_BIN_RHS_LOCAL
+            | FLAG_BIN_ASSIGN_DST,
+        0,
+        0,
+        1,
+        0,
+    )];
+    verify_reg_code(
+        &insts,
+        &locals,
+        2,
+        3,
+        0,
+        &[Some(0)],
+        &[0, 1],
+        &tables,
+        std::slice::from_ref(&(0..3)),
+    );
+}
+
+#[test]
+#[should_panic(expected = "aliases local slot")]
+fn verify_reg_code_rejects_temp_dst_aliasing_local_slot() {
+    use crate::bytecode::reg_code::encode_binary_op;
+    let locals = vec![test_local("x")];
+    let tables = single_op::SideTables::default();
+    let insts = vec![RegInst::full(
+        RegOp::Binary,
+        encode_binary_op(BinaryOp::Add),
+        0, // temp dst < num_locals (1) without FLAG_BIN_ASSIGN_DST
+        1,
+        1,
+        0,
+    )];
+    verify_reg_code(
+        &insts,
+        &locals,
+        1,
+        2,
+        0,
+        &[Some(0)],
+        &[0, 1],
+        &tables,
+        std::slice::from_ref(&(0..2)),
+    );
+}
+
+#[test]
+#[should_panic(expected = "missing from written_ranges")]
+fn verify_reg_code_rejects_missing_written_range_coverage() {
+    use crate::bytecode::reg_code::encode_binary_op;
+    let locals = vec![test_local("x")];
+    let tables = single_op::SideTables::default();
+    let insts = vec![RegInst::full(
+        RegOp::Binary,
+        encode_binary_op(BinaryOp::Add),
+        1,
+        1,
+        1,
+        0,
+    )];
+    verify_reg_code(
+        &insts,
+        &locals,
+        1,
+        2,
+        0,
+        &[Some(0)],
+        &[0, 1],
+        &tables,
+        std::slice::from_ref(&(0..1)), // missing reg 1
+    );
 }

@@ -79,15 +79,16 @@ impl Vm<'_, '_> {
         Ok(value)
     }
 
-    pub(super) fn get_named_prop(
+    pub(super) fn get_named_prop_value(
         &mut self,
-        dst: u16,
         obj_reg: u16,
+        local_slot_reg: u16,
         name: &crate::property::atom::Atom,
         cache: &NamedPropertyCache,
-    ) -> Result<(), RuntimeError> {
+    ) -> Result<Value, RuntimeError> {
         let key = name.js_string();
-        let object = if let Some(slot) = cache.local_slot() {
+        let object = if local_slot_reg != NO_REG {
+            let slot = local_slot_reg as usize;
             let direct_eval_lookup =
                 self.direct_eval_with_stack() && self.current_bytecode().local_is_from_env(slot);
             if self.slot_is_authoritative(slot) && !direct_eval_lookup {
@@ -110,24 +111,22 @@ impl Vm<'_, '_> {
                     None
                 };
                 if let Some(value) = cached {
-                    self.write_reg(dst, value);
-                    return Ok(());
+                    return Ok(value);
                 }
             }
             self.load_local(slot)?
         } else {
             self.take_reg(obj_reg)
         };
-        self.get_named_prop_of_value(dst, object, name, cache)
+        self.get_named_prop_of_value_result(object, name, cache)
     }
 
-    pub(in crate::bytecode) fn get_named_prop_of_value(
+    pub(in crate::bytecode) fn get_named_prop_of_value_result(
         &mut self,
-        dst: u16,
         object: Value,
         name: &crate::property::atom::Atom,
         cache: &NamedPropertyCache,
-    ) -> Result<(), RuntimeError> {
+    ) -> Result<Value, RuntimeError> {
         let key = name.js_string();
         if matches!(object, Value::Null | Value::Undefined) {
             let object_name = if matches!(object, Value::Null) {
@@ -153,17 +152,27 @@ impl Vm<'_, '_> {
             let mut env = self.context();
             get_property(object, key, &mut env)?
         };
+        Ok(value)
+    }
+
+    pub(in crate::bytecode) fn get_named_prop_of_value(
+        &mut self,
+        dst: u16,
+        object: Value,
+        name: &crate::property::atom::Atom,
+        cache: &NamedPropertyCache,
+    ) -> Result<(), RuntimeError> {
+        let value = self.get_named_prop_of_value_result(object, name, cache)?;
         self.write_reg(dst, value);
         Ok(())
     }
 
-    pub(super) fn get_index_prop(
+    pub(super) fn get_index_prop_value(
         &mut self,
-        dst: u16,
         obj_reg: u16,
         local_slot_reg: u16,
         index: usize,
-    ) -> Result<(), RuntimeError> {
+    ) -> Result<Value, RuntimeError> {
         let object = if local_slot_reg != NO_REG {
             let slot = local_slot_reg as usize;
             let direct_eval_lookup =
@@ -183,8 +192,7 @@ impl Vm<'_, '_> {
                     _ => None,
                 };
                 if let Some(value) = value {
-                    self.write_reg(dst, value);
-                    return Ok(());
+                    return Ok(value);
                 }
             }
             self.load_local(slot)?
@@ -207,24 +215,17 @@ impl Vm<'_, '_> {
         if let Value::Array(elements) = &object
             && let Some(value) = elements.direct_dense_index_value(index)
         {
-            self.write_reg(dst, value);
-            return Ok(());
+            return Ok(value);
         }
         if let Value::Object(object) = &object
             && crate::typed_array::is_typed_array_object(object)
         {
-            let value = crate::typed_array::integer_indexed_value(object, index);
-            self.write_reg(dst, value);
-            return Ok(());
+            return Ok(crate::typed_array::integer_indexed_value(object, index));
         }
         if let Value::String(text) = &object
             && let Some(code_unit) = text.unit_at(index)
         {
-            self.write_reg(
-                dst,
-                Value::String(crate::JsString::from_code_unit(code_unit)),
-            );
-            return Ok(());
+            return Ok(Value::String(crate::JsString::from_code_unit(code_unit)));
         }
 
         let key = PropertyKey::String(crate::JsString::from(index.to_string()));
@@ -234,8 +235,7 @@ impl Vm<'_, '_> {
             let mut env = self.context();
             get_property_key(object, &key, &mut env)?
         };
-        self.write_reg(dst, value);
-        Ok(())
+        Ok(value)
     }
 
     pub(super) fn set_prop_values(
@@ -334,11 +334,26 @@ impl Vm<'_, '_> {
         obj_reg: u16,
         val_reg: u16,
         index: usize,
-        is_strict: bool,
-        discard: bool,
+        flags: u8,
     ) -> Result<(), RuntimeError> {
-        let value = self.take_reg(val_reg);
-        let object = self.take_reg(obj_reg);
+        let is_strict = (flags & crate::bytecode::reg_code::FLAG_SET_STRICT) != 0;
+        let obj_is_local = (flags & crate::bytecode::reg_code::FLAG_SET_NAMED_OBJ_LOCAL) != 0;
+        let obj_is_this = (flags & crate::bytecode::reg_code::FLAG_SET_NAMED_OBJ_THIS) != 0;
+        let val_is_local = (flags & crate::bytecode::reg_code::FLAG_SET_NAMED_VAL_LOCAL) != 0;
+        let discard = (flags & crate::bytecode::reg_code::FLAG_SET_DISCARD) != 0;
+        let temp_val = (!val_is_local).then(|| self.take_reg(val_reg));
+        let temp_obj = (!obj_is_local && !obj_is_this).then(|| self.take_reg(obj_reg));
+        let object = if obj_is_this {
+            self.this_value()?
+        } else if obj_is_local {
+            self.eval_load_local_op(obj_reg as usize)?
+        } else {
+            temp_obj.expect("temp obj")
+        };
+        let value = match temp_val {
+            Some(v) => v,
+            None => self.eval_load_local_op(val_reg as usize)?,
+        };
 
         if let Value::Array(elements) = &object
             && elements.try_overwrite_dense_index(index, &value)

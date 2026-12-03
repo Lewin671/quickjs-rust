@@ -66,8 +66,7 @@ fn every_pc_owner_is_relocated_before_a_tier_can_build_its_maps() {
             | RegOp::JumpIfTrue
             | RegOp::JumpIfNotNullish
             | RegOp::CompareJumpFalse
-            | RegOp::CompareLocalsJumpFalse
-            | RegOp::CompareLocalConstJumpFalse
+            | RegOp::CompareConstJumpFalse
             | RegOp::CompareGlobalConstJumpFalse
             | RegOp::AbruptJump => {
                 let target = inst.imm as usize;
@@ -128,4 +127,181 @@ fn a_global_reference_keeps_its_selected_base_across_yield() {
         ),
         Ok(Value::String("0,1".into()))
     );
+}
+
+#[test]
+fn non_captured_non_dynamic_scopes_elide_binding_boundaries_while_keeping_tdz() {
+    let code = body(
+        "function f(n){let sum=0;for(let i=0;i<n;i++){let x=i+1;if(x>0){const y=x*2;sum+=y;}}return sum;}",
+    );
+    assert!(
+        !code
+            .reg_code
+            .insts
+            .iter()
+            .any(|inst| inst.op == RegOp::BindingBoundary),
+        "non-captured, non-dynamic lexical blocks/loops should emit no BindingBoundary"
+    );
+    assert!(code.binding_plan.pc_scopes.iter().all(|id| id.0 == 0));
+
+    // Captured lexical block still retains BindingBoundary checkpoints.
+    let captured =
+        body("function f(){let a=[];for(let i=0;i<2;i++){let x=i;a.push(()=>x);}return a;}");
+    assert!(
+        captured
+            .reg_code
+            .insts
+            .iter()
+            .any(|inst| inst.op == RegOp::BindingBoundary)
+    );
+
+    // 1. Loop re-entry TDZ: second iteration must throw ReferenceError before `let b`.
+    assert_eq!(
+        eval(
+            "function f() {\
+                let seen = [];\
+                for (let i = 0; i < 2; i++) {\
+                    try { if (i) seen.push(b); } catch (e) { seen.push(e.name); }\
+                    let b = i + 10;\
+                    seen.push(b);\
+                }\
+                return seen.join(',');\
+            } f();"
+        ),
+        Ok(Value::String("10,ReferenceError,11".into()))
+    );
+
+    // 2. Switch case-block lexical TDZ (including loop `continue` skipping normal switch exit).
+    assert_eq!(
+        eval(
+            "function f() {\
+                let out = [];\
+                for (let i = 0; i < 2; i++) {\
+                    switch (i) {\
+                        case 0: { let s = 1; }\
+                            let x = 42;\
+                            out.push(x);\
+                            continue;\
+                        case 1:\
+                            try { out.push(x); } catch (e) { out.push(e.name); }\
+                            break;\
+                    }\
+                }\
+                return out.join(',');\
+            } f();"
+        ),
+        Ok(Value::String("42,ReferenceError".into()))
+    );
+
+    // 3. Catch parameter shadowing and re-entry isolation.
+    assert_eq!(
+        eval(
+            "function f() {\
+                let e = 'outer';\
+                let out = [];\
+                for (let i = 0; i < 2; i++) {\
+                    try { throw 'err' + i; }\
+                    catch (e) {\
+                        out.push(e);\
+                        e = 'mut' + i;\
+                        { try { out.push(inner); } catch (err) { out.push(err.name); } let inner = e; out.push(inner); }\
+                    }\
+                    out.push(e);\
+                }\
+                return out.join(',');\
+            } f();"
+        ),
+        Ok(Value::String(
+            "err0,ReferenceError,mut0,outer,err1,ReferenceError,mut1,outer".into()
+        ))
+    );
+
+    // 4. Labelled `continue` re-entering a loop scope with `let` must re-establish TDZ.
+    assert_eq!(
+        eval(
+            "function f() {\
+                let out = [];\
+                outer: for (let i = 0; i < 2; i++) {\
+                    for (let j = 0; j < 2; j++) {\
+                        try { if (i > 0) out.push(v); } catch (e) { out.push(e.name); }\
+                        let v = i * 10 + j;\
+                        out.push(v);\
+                        if (j === 0) continue outer;\
+                    }\
+                }\
+                return out.join(',');\
+            } f();"
+        ),
+        Ok(Value::String("0,ReferenceError,10".into()))
+    );
+}
+
+#[test]
+fn top_level_reference_elision_respects_cross_script_global_mutations() {
+    // 1. Second script adds a global `let` shadowing a global object property read by script 1's function.
+    {
+        let runtime = crate::Runtime::new();
+        let realm = runtime.main_realm();
+        realm
+            .eval("globalThis.shadowed = 10; function bump() { shadowed += 5; return shadowed; }")
+            .unwrap();
+        assert_eq!(realm.eval("bump()"), Ok(Value::Number(15.0)));
+        realm.eval("let shadowed = 100;").unwrap();
+        assert_eq!(realm.eval("bump()"), Ok(Value::Number(105.0)));
+        assert_eq!(realm.eval("globalThis.shadowed"), Ok(Value::Number(15.0)));
+    }
+
+    // 2. Second script deletes a configurable global property read/updated by script 1.
+    {
+        let runtime = crate::Runtime::new();
+        let realm = runtime.main_realm();
+        realm
+            .eval("globalThis.cfg = 7; function incCfg() { cfg++; return cfg; }")
+            .unwrap();
+        assert_eq!(realm.eval("incCfg()"), Ok(Value::Number(8.0)));
+        realm.eval("delete globalThis.cfg;").unwrap();
+        assert_eq!(
+            realm.eval("try { incCfg(); 'ok'; } catch (e) { e.name; }"),
+            Ok(Value::String("ReferenceError".into()))
+        );
+    }
+
+    // 3. Second script redefines a global property as an accessor via Object.defineProperty on globalThis,
+    //    and redefining a non-configurable global `var` as an accessor still rejects properly.
+    {
+        let runtime = crate::Runtime::new();
+        let realm = runtime.main_realm();
+        realm
+            .eval(
+                "globalThis.acc = 1; var fixedVar = 2; function incAcc() { acc += 3; return acc; }",
+            )
+            .unwrap();
+        assert_eq!(realm.eval("incAcc()"), Ok(Value::Number(4.0)));
+        realm
+            .eval(
+                "var gets = 0, sets = 0, backing = 20;\
+                 Object.defineProperty(globalThis, 'acc', {\
+                     get() { gets++; return backing; },\
+                     set(v) { sets++; backing = v; },\
+                     configurable: true\
+                 });",
+            )
+            .unwrap();
+        assert_eq!(
+            realm.eval("incAcc() + ':' + gets + ':' + sets + ':' + backing"),
+            Ok(Value::String("23:2:1:23".into()))
+        );
+        // Re-running a top-level compound update in a second script observes the accessor too.
+        assert_eq!(
+            realm.eval("acc++; acc + ':' + gets + ':' + sets + ':' + backing"),
+            Ok(Value::String("24:4:2:24".into()))
+        );
+        // Non-configurable global `var` cannot be redefined as an accessor.
+        assert_eq!(
+            realm.eval(
+                "try { Object.defineProperty(globalThis, 'fixedVar', { get() { return 9; } }); 'ok'; } catch (e) { e.name; }"
+            ),
+            Ok(Value::String("TypeError".into()))
+        );
+    }
 }
