@@ -977,3 +977,120 @@ fn mega_cache_end_to_end_js_handles_prototypes_accessors_proxies_and_realms() {
     );
     assert_eq!(result, Ok(Value::Boolean(true)));
 }
+
+#[test]
+fn mono_proto_const_ic_handles_same_shape_different_protos_set_proto_mutations_and_cross_realm() {
+    let result = crate::eval_test262(
+        r#"
+        // 1. Two same-shape objects with different prototypes hitting one method & read site.
+        const protoA = { m() { return "A:" + this.x; }, tag: "pA" };
+        const protoB = { m() { return "B:" + this.x; }, tag: "pB" };
+        const a1 = Object.create(protoA); a1.x = 1;
+        const a2 = Object.create(protoA); a2.x = 2;
+        const b1 = Object.create(protoB); b1.x = 3;
+        function callM(o) { return o.m(); }
+        function readTag(o) { return o.tag; }
+        // Warm monomorphic proto-const fast path on protoA.
+        for (let i = 0; i < 10; i++) {
+            if (callM(a1) !== "A:1" || callM(a2) !== "A:2") throw new Error("warm-A");
+            if (readTag(a1) !== "pA" || readTag(a2) !== "pA") throw new Error("warm-tag-A");
+        }
+        // Same own-property shape {x}, different prototype -> must NOT alias LayoutId.
+        if (callM(b1) !== "B:3" || readTag(b1) !== "pB") throw new Error("diff-proto-B");
+        if (callM(a1) !== "A:1" || readTag(a1) !== "pA") throw new Error("still-A");
+
+        // 2. Object.setPrototypeOf and __proto__ assignment after warmup.
+        const spA = { f() { return 10 + this.v; } };
+        const spB = { f() { return 20 + this.v; } };
+        const target = Object.create(spA); target.v = 5;
+        function callF(o) { return o.f(); }
+        for (let i = 0; i < 10; i++) {
+            if (callF(target) !== 15) throw new Error("setProto-warm");
+        }
+        Object.setPrototypeOf(target, spB);
+        if (callF(target) !== 25) throw new Error("setProto-after");
+        target.__proto__ = spA;
+        if (callF(target) !== 15) throw new Error("dunder-proto-after");
+
+        // 3. Prototype method replaced, deleted, or shadowed by own property after warmup.
+        const mp = { run() { return "orig"; } };
+        const inst1 = Object.create(mp); inst1.k = 1;
+        const inst2 = Object.create(mp); inst2.k = 2;
+        function callRun(o) { return o.run(); }
+        for (let i = 0; i < 10; i++) {
+            if (callRun(inst1) !== "orig" || callRun(inst2) !== "orig") throw new Error("mp-warm");
+        }
+        // Replace prototype method
+        mp.run = function() { return "replaced:" + this.k; };
+        if (callRun(inst1) !== "replaced:1" || callRun(inst2) !== "replaced:2") throw new Error("mp-replaced");
+        // Shadow with own property on inst1 only
+        inst1.run = function() { return "own:" + this.k; };
+        if (callRun(inst1) !== "own:1" || callRun(inst2) !== "replaced:2") throw new Error("mp-shadowed");
+        // Delete prototype method
+        delete mp.run;
+        let delThrew = false;
+        try { callRun(inst2); } catch (e) { delThrew = e instanceof TypeError; }
+        if (!delThrew) throw new Error("mp-deleted-must-throw");
+        if (callRun(inst1) !== "own:1") throw new Error("mp-own-survives-delete");
+
+        // 4. Cross-realm receiver hitting a warmed-up monomorphic method IC site.
+        const other = __quickjsRustCreateRealm().global;
+        const localProto = { id() { return "local:" + this.n; } };
+        const localObj = Object.create(localProto); localObj.n = 7;
+        const foreignObj = other.eval(`
+            const p = { id() { return "foreign:" + this.n; } };
+            const o = Object.create(p); o.n = 9; o;
+        `);
+        function callId(o) { return o.id(); }
+        for (let i = 0; i < 10; i++) {
+            if (callId(localObj) !== "local:7") throw new Error("realm-warm");
+        }
+        if (callId(foreignObj) !== "foreign:9") throw new Error("realm-foreign");
+        if (callId(localObj) !== "local:7") throw new Error("realm-local-after");
+
+        // 5. Same-register read (`x = x.next`) for own, inherited, getter, and throwing.
+        function walkOwn(head) {
+            let x = head;
+            let count = 0;
+            while (x) { count++; x = x.next; }
+            return count;
+        }
+        const n3 = { next: null };
+        const n2 = { next: n3 };
+        const n1 = { next: n2 };
+        if (walkOwn(n1) !== 3) throw new Error("same-reg-own");
+        const inhProto = { next: n3 };
+        const inhNode = Object.create(inhProto);
+        if (walkOwn(inhNode) !== 2) throw new Error("same-reg-inherited");
+        let getterHits = 0;
+        const gNode = { get next() { getterHits++; return null; } };
+        if (walkOwn(gNode) !== 1 || getterHits !== 1) throw new Error("same-reg-getter");
+        const throwNode = { get next() { throw new RangeError("boom"); } };
+        let sameRegThrew = false;
+        try { walkOwn(throwNode); } catch (e) { sameRegThrew = e instanceof RangeError; }
+        if (!sameRegThrew) throw new Error("same-reg-throw");
+
+        // 6. `this.x = v` on writable, non-writable, accessor, and frozen receivers.
+        function setThisX(v) { "use strict"; return (this.x = v); }
+        const w = { x: 0 };
+        for (let i = 0; i < 10; i++) {
+            if (setThisX.call(w, i) !== i || w.x !== i) throw new Error("this-writable");
+        }
+        const nw = {};
+        Object.defineProperty(nw, "x", { value: 1, writable: false });
+        let nwThrew = false;
+        try { setThisX.call(nw, 2); } catch (e) { nwThrew = e instanceof TypeError; }
+        if (!nwThrew || nw.x !== 1) throw new Error("this-nonwritable");
+        let setVal = 0;
+        const acc = { set x(v) { setVal = v * 2; } };
+        if (setThisX.call(acc, 6) !== 6 || setVal !== 12) throw new Error("this-accessor");
+        const frz = Object.freeze({ x: 3 });
+        let frzThrew = false;
+        try { setThisX.call(frz, 4); } catch (e) { frzThrew = e instanceof TypeError; }
+        if (!frzThrew || frz.x !== 3) throw new Error("this-frozen");
+
+        true;
+        "#,
+    );
+    assert_eq!(result, Ok(Value::Boolean(true)));
+}

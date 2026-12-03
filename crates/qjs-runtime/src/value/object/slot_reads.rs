@@ -96,6 +96,17 @@ impl ObjectRef {
         write(&mut self.0.properties.borrow_mut())
     }
 
+    /// Fast check for monomorphic prototype-constant ICs: verifies this
+    /// ordinary object's published shared `LayoutId` within `domain`, which
+    /// implies its exact `[[Prototype]]` and own-property shape.
+    #[inline(always)]
+    pub(crate) fn matches_shared_layout_id(&self, domain: &AtomDomain, expected_id: u64) -> bool {
+        self.0
+            .properties
+            .borrow()
+            .matches_shared_layout_id(domain, expected_id)
+    }
+
     /// Direct monomorphic own-shared slot load keyed by never-reused `LayoutId`
     /// plus live `AtomDomain` identity. Writes directly into `dst` with zero
     /// closure calls or `Option<Value>` `sret` copies, releasing the `RefCell`
