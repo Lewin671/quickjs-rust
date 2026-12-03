@@ -22,8 +22,8 @@ use crate::bytecode::reg_code::{
     FLAG_UPDATE_POSTFIX, FLAG_UPDATE_PRODUCE_VALUE, RegCode, decode_unary_op,
 };
 use crate::bytecode::vm::frame_access::{
-    all_locals_mask, compute_fast_local_flags, resolve_frame_initialized_receiver,
-    resolve_frame_scope_cursor, resolve_is_local_initialized, resolve_local_upvalue_cell,
+    resolve_frame_initialized_receiver, resolve_frame_scope_cursor, resolve_is_local_initialized,
+    resolve_local_upvalue_cell,
 };
 
 /// Read-only frame metadata passed by `&FrameMeta` only to out-of-line Tier B
@@ -464,26 +464,6 @@ pub(super) fn try_private_store(
             return try_captured_cell_assign(regs, active, meta, slot, src);
         }
         return false;
-    }
-    if slot < CLEAN_SIMPLE_INIT_MASK_BITS
-        && !meta.has_global_binding_root()
-        && !meta.direct_eval_with_stack()
-        && ((active.authoritative_slots as u32) & (1_u32 << slot)) != 0
-        && ((active.local_init_mask as u32) & (1_u32 << slot)) == 0
-    {
-        let value = std::mem::replace(&mut regs[src as usize], Value::Undefined);
-        store_slot(&mut regs[slot], value);
-        let bit = 1_u128 << slot;
-        active.local_init_mask |= bit;
-        active.fast_read_locals |= bit;
-        active.fast_assign_locals |= meta.bytecode.mutable_mask() & bit;
-        active.fast_local_flags = compute_fast_local_flags(
-            all_locals_mask(meta.bytecode.locals.len()),
-            active.fast_read_locals,
-            active.fast_assign_locals,
-        );
-        crate::diagnostics::count!(authoritative_store_local_hits);
-        return true;
     }
     if slot >= 128 {
         return false;
@@ -1151,18 +1131,26 @@ pub(super) fn try_compare_const_jump_false(
     let lhs_local = (flags & FLAG_CMP_LHS_LOCAL) != 0;
     if pop_fallthrough
         && (!lhs_local || active.fast_read_slot_hot(left_reg as usize))
-        && let (Value::Number(l), Some(Value::Number(r))) =
-            (&regs[left_reg as usize], constants.get(const_idx))
+        && let Some(right) = constants.get(const_idx)
     {
+        let left = &regs[left_reg as usize];
         let op = decode_binary_op(flags & FLAG_CMP_OP_MASK);
-        let cond = eval_number_compare(*l, *r, op)?;
-        if !lhs_local && (cond || dst != left_reg) {
-            clear_primitive_slot(&mut regs[left_reg as usize]);
+        if let (Value::Number(l), Value::Number(r)) = (left, right) {
+            let cond = eval_number_compare(*l, *r, op)?;
+            if !lhs_local && (cond || dst != left_reg) {
+                clear_primitive_slot(&mut regs[left_reg as usize]);
+            }
+            if !cond {
+                store_bool_slot(&mut regs[dst as usize], false);
+            }
+            return Some(cond);
         }
-        if !cond {
-            store_bool_slot(&mut regs[dst as usize], false);
+        if lhs_local && let Some(cond) = eval_primitive_compare_fast(left, right, op) {
+            if !cond {
+                store_bool_slot(&mut regs[dst as usize], false);
+            }
+            return Some(cond);
         }
-        return Some(cond);
     }
     try_compare_const_jump_false_general(
         regs, active, meta, constants, dst, left_reg, const_idx, flags,
@@ -1483,6 +1471,31 @@ pub(super) fn try_inline_general_op(
     reg_code: &RegCode,
 ) -> bool {
     match inst.op {
+        RegOp::ToNumeric => {
+            if matches!(&regs[inst.b as usize], Value::Number(_)) {
+                if inst.a != inst.b {
+                    let v = std::mem::replace(&mut regs[inst.b as usize], Value::Undefined);
+                    store_slot(&mut regs[inst.a as usize], v);
+                }
+                return true;
+            }
+            false
+        }
+        RegOp::Update => {
+            let op = decode_update_op(inst.flags);
+            if let Value::Number(number) = &regs[inst.b as usize] {
+                let next = match op {
+                    qjs_ast::UpdateOp::Increment => *number + 1.0,
+                    qjs_ast::UpdateOp::Decrement => *number - 1.0,
+                };
+                if inst.a != inst.b {
+                    clear_primitive_slot(&mut regs[inst.b as usize]);
+                }
+                store_number_slot(&mut regs[inst.a as usize], next);
+                return true;
+            }
+            false
+        }
         RegOp::Typeof => {
             let value = std::mem::replace(&mut regs[inst.b as usize], Value::Undefined);
             store_slot(

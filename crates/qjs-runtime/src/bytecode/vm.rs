@@ -627,40 +627,11 @@ impl Vm<'_, '_> {
                                     }
                                     break 'dispatch false;
                                 }
-                                RegOp::ToNumeric => {
+                                RegOp::ToNumeric | RegOp::Update => {
                                     crate::diagnostics::count!(dispatched_numeric_ops);
-                                    if matches!(&regs[inst.b as usize], Value::Number(_)) {
-                                        if inst.a != inst.b {
-                                            let v = std::mem::replace(
-                                                &mut regs[inst.b as usize],
-                                                Value::Undefined,
-                                            );
-                                            super::frame_bank::store_slot(
-                                                &mut regs[inst.a as usize],
-                                                v,
-                                            );
-                                        }
-                                        continue 'dispatch;
-                                    }
-                                    break 'dispatch false;
-                                }
-                                RegOp::Update => {
-                                    crate::diagnostics::count!(dispatched_numeric_ops);
-                                    let op = decode_update_op(inst.flags);
-                                    if let Value::Number(number) = &regs[inst.b as usize] {
-                                        let next = match op {
-                                            qjs_ast::UpdateOp::Increment => *number + 1.0,
-                                            qjs_ast::UpdateOp::Decrement => *number - 1.0,
-                                        };
-                                        if inst.a != inst.b {
-                                            super::frame_bank::clear_primitive_slot(
-                                                &mut regs[inst.b as usize],
-                                            );
-                                        }
-                                        super::frame_bank::store_number_slot(
-                                            &mut regs[inst.a as usize],
-                                            next,
-                                        );
+                                    if inline_data::try_inline_general_op(
+                                        regs, realm, *inst, reg_code,
+                                    ) {
                                         continue 'dispatch;
                                     }
                                     break 'dispatch false;
