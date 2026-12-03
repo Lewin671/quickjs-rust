@@ -652,7 +652,28 @@ impl Vm<'_, '_> {
             dst
         };
         let callee = self.take_reg(base);
-        if argc <= 8 {
+        if argc <= 2 {
+            let buf: [Value; 2] = match argc {
+                0 => [Value::Undefined, Value::Undefined],
+                1 => [self.take_reg(base + 1), Value::Undefined],
+                _ => [self.take_reg(base + 1), self.take_reg(base + 2)],
+            };
+            let res =
+                self.dispatch_construct_slice(effective_dst, callee.clone(), callee, &buf[..argc]);
+            let [a0, a1] = buf;
+            if argc >= 1 {
+                drop_value_fast(a0);
+                if argc == 2 {
+                    drop_value_fast(a1);
+                } else {
+                    std::mem::forget(a1);
+                }
+            } else {
+                std::mem::forget(a0);
+                std::mem::forget(a1);
+            }
+            res
+        } else if argc <= 8 {
             let buf: [Value; 8] = std::array::from_fn(|i| {
                 if i < argc {
                     self.take_reg(base + 1 + i as u16)

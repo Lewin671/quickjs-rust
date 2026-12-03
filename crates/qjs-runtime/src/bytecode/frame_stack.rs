@@ -60,58 +60,46 @@ impl Vm<'_, '_> {
     #[cfg_attr(debug_assertions, inline(never))]
     #[cfg_attr(not(debug_assertions), inline(always))]
     pub(super) fn try_fast_return_to_caller(&mut self, reg: u16, src_is_local: bool) -> bool {
-        if self.runtime.active_storage.frames.len() <= self.boundary_depth + 1 {
+        let storage = &mut self.runtime.active_storage;
+        let len = storage.frames.len();
+        if len <= self.boundary_depth + 1 {
             return false;
         }
-        let top = self.runtime.active_storage.frames.len() - 1;
-        let flags = self.runtime.active_storage.frames[top].flags;
+        let top = len - 1;
+        let flags = storage.frames[top].flags;
         if (flags & CLEAN_SIMPLE) == 0 || (flags & CONSTRUCT_DERIVED) != 0 {
             return false;
         }
         if src_is_local && !self.active.fast_read_slot_hot(reg as usize) {
             return false;
         }
-        let base = self.runtime.active_storage.frames[top].service.base as usize;
-        let width = self.runtime.active_storage.frames[top].width as usize;
+        let base = storage.frames[top].service.base as usize;
+        let width = storage.frames[top].width as usize;
         let value = std::mem::replace(
-            &mut self.runtime.active_storage.registers[base + reg as usize],
+            &mut storage.registers[base + reg as usize],
             Value::Undefined,
         );
         let out = if (flags & CONSTRUCT) != 0 && !is_constructor_return_object(&value) {
-            std::mem::replace(
-                &mut self.runtime.active_storage.registers[base - PREFIX + 1],
-                Value::Undefined,
-            )
+            std::mem::replace(&mut storage.registers[base - PREFIX + 1], Value::Undefined)
         } else {
             value
         };
         {
-            let (before_frame, frame_tail) =
-                self.runtime.active_storage.registers.split_at_mut(base);
+            let (before_frame, frame_tail) = storage.registers.split_at_mut(base);
             let prefix = &before_frame[base - PREFIX..base];
-            let header = &self.runtime.active_storage.frames[top];
+            let header = &storage.frames[top];
             let bc = resolve_frame_bytecode(false, None, prefix, header.program.as_deref());
             clear_written(
                 &mut frame_tail[..width],
                 &bc.reg_code.written_ranges,
-                self.runtime.active_storage.poison,
+                storage.poison,
             );
         }
-        let dst = self.runtime.active_storage.pop();
+        let dst = storage.pop();
         self.runtime.stack_policy.pop_js_frame();
         if dst != u32::from(NO_REG) {
-            let caller_base = self
-                .runtime
-                .active_storage
-                .frames
-                .last()
-                .expect("caller frame")
-                .service
-                .base as usize;
-            store_slot(
-                &mut self.runtime.active_storage.registers[caller_base + dst as usize],
-                out,
-            );
+            let caller_base = storage.frames[top - 1].service.base as usize;
+            store_slot(&mut storage.registers[caller_base + dst as usize], out);
         }
         self.load_active_from_top();
         true

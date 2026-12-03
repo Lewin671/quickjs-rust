@@ -202,20 +202,17 @@ impl HostServices {
 }
 
 pub(crate) struct RuntimeServices {
-    pub(crate) group: RuntimeGroup,
+    /// Active execution stack owned permanently by `RuntimeServices`. Placed
+    /// first so `&self.runtime.active_storage` sits at offset 0 on hot VM paths.
+    pub(crate) active_storage: crate::bytecode::frame_bank::FrameStorage,
     pub(crate) stack_policy: Rc<StackPolicy>,
-    pub(crate) host: HostServices,
     pub(crate) binding_debug: crate::binding::BindingDebug,
+    pub(crate) group: RuntimeGroup,
+    pub(crate) host: HostServices,
     #[cfg(feature = "agents")]
     pub(crate) agent: Option<crate::agent::AgentContextRef>,
     /// Cleared owning register/header stacks; no activation identity is pooled.
     pub(crate) frame_stacks: crate::bytecode::frame_bank::StackPool,
-    /// Active execution stack owned permanently by `RuntimeServices`. Every
-    /// synchronous JS->JS call and Rust->JS re-entry pushes frames directly onto
-    /// `active_storage`, and `ActivationBorrow::Frame(top_idx)` addresses the
-    /// caller's frame by index without moving `FrameStorage`, `FrameContext`, or
-    /// prefix slots across the VM<->Rust boundary.
-    pub(crate) active_storage: crate::bytecode::frame_bank::FrameStorage,
     /// Outer active stacks temporarily stashed while a suspendable generator or
     /// async body runs on its own detached `FrameStorage` (heap-backed so
     /// recursive `yield*` frames never carry `FrameStorage` on the Rust stack).
