@@ -627,11 +627,40 @@ impl Vm<'_, '_> {
                                     }
                                     break 'dispatch false;
                                 }
-                                RegOp::ToNumeric | RegOp::Update => {
+                                RegOp::ToNumeric => {
                                     crate::diagnostics::count!(dispatched_numeric_ops);
-                                    if inline_data::try_inline_general_op(
-                                        regs, realm, *inst, reg_code,
-                                    ) {
+                                    if matches!(&regs[inst.b as usize], Value::Number(_)) {
+                                        if inst.a != inst.b {
+                                            let v = std::mem::replace(
+                                                &mut regs[inst.b as usize],
+                                                Value::Undefined,
+                                            );
+                                            super::frame_bank::store_slot(
+                                                &mut regs[inst.a as usize],
+                                                v,
+                                            );
+                                        }
+                                        continue 'dispatch;
+                                    }
+                                    break 'dispatch false;
+                                }
+                                RegOp::Update => {
+                                    crate::diagnostics::count!(dispatched_numeric_ops);
+                                    let op = decode_update_op(inst.flags);
+                                    if let Value::Number(number) = &regs[inst.b as usize] {
+                                        let next = match op {
+                                            qjs_ast::UpdateOp::Increment => *number + 1.0,
+                                            qjs_ast::UpdateOp::Decrement => *number - 1.0,
+                                        };
+                                        if inst.a != inst.b {
+                                            super::frame_bank::clear_primitive_slot(
+                                                &mut regs[inst.b as usize],
+                                            );
+                                        }
+                                        super::frame_bank::store_number_slot(
+                                            &mut regs[inst.a as usize],
+                                            next,
+                                        );
                                         continue 'dispatch;
                                     }
                                     break 'dispatch false;
@@ -650,31 +679,74 @@ impl Vm<'_, '_> {
                                 }
                                 RegOp::Binary => {
                                     crate::diagnostics::count!(dispatched_numeric_ops);
+                                    const BOTH_LOCAL: u8 = FLAG_BIN_LHS_LOCAL | FLAG_BIN_RHS_LOCAL;
+                                    const HOT_LOCAL_ASSIGN: u8 = BOTH_LOCAL | FLAG_BIN_ASSIGN_DST;
                                     let flags = inst.flags;
-                                    let lhs_local = (flags & FLAG_BIN_LHS_LOCAL) != 0;
-                                    let rhs_local = (flags & FLAG_BIN_RHS_LOCAL) != 0;
-                                    let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
                                     let op = decode_binary_op(flags & FLAG_BIN_OP_MASK);
-                                    if active.fast_read_opt_two_hot(
-                                        inst.b as usize,
-                                        lhs_local,
-                                        inst.c as usize,
-                                        rhs_local,
-                                    ) && (!assign_dst
-                                        || active.fast_assign_slot_hot(inst.a as usize))
-                                    {
+                                    let lhs = inst.b as usize;
+                                    let rhs = inst.c as usize;
+                                    if flags >= HOT_LOCAL_ASSIGN {
+                                        if active.fast_read_two_and_assign_hot(
+                                            lhs,
+                                            rhs,
+                                            inst.a as usize,
+                                        ) {
+                                            if let (Value::Number(left), Value::Number(right)) =
+                                                (&regs[lhs], &regs[rhs])
+                                            {
+                                                break 'num_bin (
+                                                    *left, *right, op, inst.a, NO_REG, NO_REG, true,
+                                                );
+                                            }
+                                            if inline_data::try_non_number_binary_fast(
+                                                regs, inst.a, inst.b, inst.c, op, flags,
+                                            ) {
+                                                continue 'dispatch;
+                                            }
+                                            break 'dispatch false;
+                                        }
+                                        if inline_data::try_binary_slow(
+                                            regs, active, &meta, inst.a, inst.b, inst.c, op, flags,
+                                        ) {
+                                            continue 'dispatch;
+                                        }
+                                        break 'dispatch false;
+                                    }
+                                    let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
+                                    let both_local = (flags & BOTH_LOCAL) == BOTH_LOCAL;
+                                    let fast_ok = if both_local {
+                                        active.fast_read_two_hot(lhs, rhs)
+                                    } else {
+                                        active.fast_read_opt_two_hot(
+                                            lhs,
+                                            (flags & FLAG_BIN_LHS_LOCAL) != 0,
+                                            rhs,
+                                            (flags & FLAG_BIN_RHS_LOCAL) != 0,
+                                        ) && (!assign_dst
+                                            || active.fast_assign_slot_hot(inst.a as usize))
+                                    };
+                                    if fast_ok {
                                         if let (Value::Number(left), Value::Number(right)) =
-                                            (&regs[inst.b as usize], &regs[inst.c as usize])
+                                            (&regs[lhs], &regs[rhs])
                                         {
-                                            let clear_r = if !rhs_local && inst.a != inst.c {
-                                                inst.c
+                                            let (clear_r, clear_l) = if both_local {
+                                                (NO_REG, NO_REG)
                                             } else {
-                                                NO_REG
-                                            };
-                                            let clear_l = if !lhs_local && inst.a != inst.b {
-                                                inst.b
-                                            } else {
-                                                NO_REG
+                                                let cr = if (flags & FLAG_BIN_RHS_LOCAL) == 0
+                                                    && inst.a != inst.c
+                                                {
+                                                    inst.c
+                                                } else {
+                                                    NO_REG
+                                                };
+                                                let cl = if (flags & FLAG_BIN_LHS_LOCAL) == 0
+                                                    && inst.a != inst.b
+                                                {
+                                                    inst.b
+                                                } else {
+                                                    NO_REG
+                                                };
+                                                (cr, cl)
                                             };
                                             break 'num_bin (
                                                 *left, *right, op, inst.a, clear_r, clear_l,
@@ -702,10 +774,19 @@ impl Vm<'_, '_> {
                                     let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
                                     let op = decode_binary_op(flags & FLAG_BIN_OP_MASK);
                                     let const_idx = inst.c as usize;
-                                    if (!lhs_local || active.fast_read_slot_hot(inst.b as usize))
-                                        && (!assign_dst
-                                            || active.fast_assign_slot_hot(inst.a as usize))
-                                    {
+                                    let fast_ok = if lhs_local {
+                                        if assign_dst {
+                                            active.fast_read_one_and_assign_hot(
+                                                inst.b as usize,
+                                                inst.a as usize,
+                                            )
+                                        } else {
+                                            active.fast_read_slot_hot(inst.b as usize)
+                                        }
+                                    } else {
+                                        !assign_dst || active.fast_assign_slot_hot(inst.a as usize)
+                                    };
+                                    if fast_ok {
                                         if let (Value::Number(left), Some(Value::Number(right))) =
                                             (&regs[inst.b as usize], constants.get(const_idx))
                                         {

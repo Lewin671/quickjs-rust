@@ -113,9 +113,41 @@ impl ActiveFrameCache {
         if (self.fast_local_flags & ALL_LOCALS_FAST_READ) != 0 {
             return true;
         }
-        if s1 < 64 && s2 < 64 {
+        if (s1 | s2) < 64 {
             let mask = (1_u64 << s1) | (1_u64 << s2);
             return ((self.fast_read_locals as u64) & mask) == mask;
+        }
+        false
+    }
+
+    #[cfg_attr(debug_assertions, inline(never))]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(in crate::bytecode) fn fast_read_two_and_assign_hot(
+        &self,
+        s1: usize,
+        s2: usize,
+        dst: usize,
+    ) -> bool {
+        if (self.fast_local_flags & ALL_LOCALS_FAST_ASSIGN) != 0 {
+            return true;
+        }
+        if (s1 | s2 | dst) < 64 {
+            let read_mask = (1_u64 << s1) | (1_u64 << s2);
+            return ((self.fast_read_locals as u64) & read_mask) == read_mask
+                && ((self.fast_assign_locals as u64) & (1_u64 << dst)) != 0;
+        }
+        false
+    }
+
+    #[cfg_attr(debug_assertions, inline(never))]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(in crate::bytecode) fn fast_read_one_and_assign_hot(&self, src: usize, dst: usize) -> bool {
+        if (self.fast_local_flags & ALL_LOCALS_FAST_ASSIGN) != 0 {
+            return true;
+        }
+        if (src | dst) < 64 {
+            return ((self.fast_read_locals as u64) & (1_u64 << src)) != 0
+                && ((self.fast_assign_locals as u64) & (1_u64 << dst)) != 0;
         }
         false
     }
