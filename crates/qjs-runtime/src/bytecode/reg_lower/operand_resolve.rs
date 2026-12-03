@@ -92,6 +92,20 @@ pub(super) enum VirtualOp {
     },
 }
 
+impl VirtualOp {
+    pub(super) fn is_pure_or_materialized(&self) -> bool {
+        matches!(self, VirtualOp::Reg { .. } | VirtualOp::Const { .. })
+    }
+
+    pub(super) fn is_stable_operand(&self) -> bool {
+        match self {
+            VirtualOp::Reg { .. } | VirtualOp::Const { .. } => true,
+            VirtualOp::Local { stable, .. } | VirtualOp::This { stable } => *stable,
+            VirtualOp::Global { .. } => false,
+        }
+    }
+}
+
 pub(super) struct Lowerer<'a> {
     pub(super) locals: &'a [Local],
     pub(super) plan: &'a BindingPlan,
@@ -1399,12 +1413,21 @@ pub(super) fn lower_with_operand_resolution(
                             );
                         }
                         (lhs_op, rhs_op) => {
+                            let rhs_impure_mat = !matches!(
+                                rhs_op,
+                                VirtualOp::Local {
+                                    non_sloppy: true,
+                                    ..
+                                }
+                            ) && !rhs_op.is_pure_or_materialized();
                             let (lhs_reg, lhs_flag) = match lhs_op {
                                 VirtualOp::Local {
                                     slot,
                                     non_sloppy: true,
                                     ..
-                                } => (slot, FLAG_CMP_LHS_LOCAL),
+                                } if !rhs_impure_mat || lhs_op.is_stable_operand() => {
+                                    (slot, FLAG_CMP_LHS_LOCAL)
+                                }
                                 other => {
                                     let r = lowerer.materialize_value(other, dst, scope);
                                     (r, 0)
@@ -1542,12 +1565,21 @@ pub(super) fn lower_with_operand_resolution(
                         );
                     }
                     (lhs_op, rhs_op) => {
+                        let rhs_impure_mat = !matches!(
+                            rhs_op,
+                            VirtualOp::Local {
+                                non_sloppy: true,
+                                ..
+                            }
+                        ) && !rhs_op.is_pure_or_materialized();
                         let (lhs_reg, lhs_flag) = match lhs_op {
                             VirtualOp::Local {
                                 slot,
                                 non_sloppy: true,
                                 ..
-                            } => (slot, FLAG_BIN_LHS_LOCAL),
+                            } if !rhs_impure_mat || lhs_op.is_stable_operand() => {
+                                (slot, FLAG_BIN_LHS_LOCAL)
+                            }
                             other => {
                                 let r =
                                     lowerer.materialize_value(other, lowerer.temp(base_d), scope);

@@ -719,3 +719,26 @@ fn destination_targeting_and_ctmp_forwarding_preserve_aliasing_and_throws() {
         Ok(Value::Boolean(true))
     );
 }
+
+#[test]
+fn unstable_lhs_materializes_before_impure_rhs_in_multi_operand_ops() {
+    assert_eq!(
+        crate::eval(
+            "var log = [];\
+             var px = new Proxy({ y: 17 }, {\
+                 has(o, k) { if (typeof k === 'string') log.push('h' + k); return k in o; },\
+                 get(o, k, r) { if (typeof k === 'string') log.push('g' + k); return Reflect.get(o, k, r); }\
+             });\
+             var a = undefined;\
+             var f;\
+             with (px) {\
+                 class Q {\
+                     static { f = () => (a + z); }\
+                 }\
+             }\
+             try { f(); } catch (e) {}\
+             log.join(' ');"
+        ),
+        Ok(Value::String("hf ha hz".into()))
+    );
+}

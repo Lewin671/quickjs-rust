@@ -278,12 +278,19 @@ impl Lowerer<'_> {
         }
         self.materialize_unstable(base_d, scope);
 
+        let key_impure_mat = !matches!(
+            key,
+            VirtualOp::Local {
+                fast_local: true,
+                ..
+            }
+        ) && !key.is_pure_or_materialized();
         let (obj_reg, obj_flag) = match obj {
             VirtualOp::Local {
                 slot,
                 fast_local: true,
                 ..
-            } => (slot, FLAG_GET_OBJ_LOCAL),
+            } if !key_impure_mat || obj.is_stable_operand() => (slot, FLAG_GET_OBJ_LOCAL),
             other => (self.materialize_value(other, self.temp(base_d), scope), 0),
         };
         let (key_reg, key_flag) = match key {
@@ -331,12 +338,27 @@ impl Lowerer<'_> {
         }
         let mut imm = 0_u32;
 
+        let val_impure_mat = !matches!(
+            val,
+            VirtualOp::Local {
+                fast_local: true,
+                ..
+            }
+        ) && !val.is_pure_or_materialized();
+        let key_impure_mat = !matches!(
+            key,
+            VirtualOp::Local {
+                fast_local: true,
+                ..
+            }
+        ) && !key.is_pure_or_materialized();
+
         match obj {
             VirtualOp::Local {
                 slot,
                 fast_local: true,
                 ..
-            } => {
+            } if !(key_impure_mat || val_impure_mat) || obj.is_stable_operand() => {
                 flags |= FLAG_SET_OBJ_LOCAL;
                 imm |= u32::from(slot);
             }
@@ -349,7 +371,7 @@ impl Lowerer<'_> {
                 slot,
                 fast_local: true,
                 ..
-            } => {
+            } if !val_impure_mat || key.is_stable_operand() => {
                 flags |= FLAG_SET_KEY_LOCAL;
                 imm |= u32::from(slot) << 16;
                 0
@@ -395,8 +417,15 @@ impl Lowerer<'_> {
         if discard {
             flags |= FLAG_SET_DISCARD;
         }
+        let val_impure_mat = !matches!(
+            val,
+            VirtualOp::Local {
+                fast_local: true,
+                ..
+            }
+        ) && !val.is_pure_or_materialized();
         let obj_reg = match obj {
-            VirtualOp::This { .. } => {
+            VirtualOp::This { .. } if !val_impure_mat || obj.is_stable_operand() => {
                 flags |= FLAG_SET_NAMED_OBJ_THIS;
                 NO_REG
             }
@@ -404,7 +433,7 @@ impl Lowerer<'_> {
                 slot,
                 fast_local: true,
                 ..
-            } => {
+            } if !val_impure_mat || obj.is_stable_operand() => {
                 flags |= FLAG_SET_NAMED_OBJ_LOCAL;
                 slot
             }
@@ -449,8 +478,15 @@ impl Lowerer<'_> {
         if discard {
             flags |= FLAG_SET_DISCARD;
         }
+        let val_impure_mat = !matches!(
+            val,
+            VirtualOp::Local {
+                fast_local: true,
+                ..
+            }
+        ) && !val.is_pure_or_materialized();
         let obj_reg = match obj {
-            VirtualOp::This { .. } => {
+            VirtualOp::This { .. } if !val_impure_mat || obj.is_stable_operand() => {
                 flags |= FLAG_SET_NAMED_OBJ_THIS;
                 NO_REG
             }
@@ -458,7 +494,7 @@ impl Lowerer<'_> {
                 slot,
                 fast_local: true,
                 ..
-            } => {
+            } if !val_impure_mat || obj.is_stable_operand() => {
                 flags |= FLAG_SET_NAMED_OBJ_LOCAL;
                 slot
             }
