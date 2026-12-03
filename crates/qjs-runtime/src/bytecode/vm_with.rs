@@ -219,7 +219,7 @@ impl Vm<'_, '_> {
     ) -> Result<bool, RuntimeError> {
         if self.with_name_needs_live_lookup(slot) {
             let reference = self.with_name_reference(name, false)?;
-            reference.delete(&mut self.context())
+            self.with_context(|env| reference.delete(env))
         } else {
             Ok(false)
         }

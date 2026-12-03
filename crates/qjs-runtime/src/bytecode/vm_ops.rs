@@ -87,16 +87,24 @@ impl Vm<'_, '_> {
         op: BinaryOp,
         right: Value,
     ) -> Result<Value, RuntimeError> {
-        let mut env = self.context();
-        if op == BinaryOp::Instanceof
-            && matches!(
-                &right,
-                Value::Function(function) if function.native.is_some_and(error::is_native_error)
-            )
+        if !matches!(op, BinaryOp::In | BinaryOp::Instanceof)
+            && is_non_reentrant_primitive(&left)
+            && is_non_reentrant_primitive(&right)
         {
-            return operations::ordinary_has_instance(left, right, &mut env).map(Value::Boolean);
+            let mut env = self.context();
+            return operations::eval_binary(left, op, right, &mut env);
         }
-        operations::eval_binary(left, op, right, &mut env)
+        self.with_context(|env| {
+            if op == BinaryOp::Instanceof
+                && matches!(
+                    &right,
+                    Value::Function(function) if function.native.is_some_and(error::is_native_error)
+                )
+            {
+                return operations::ordinary_has_instance(left, right, env).map(Value::Boolean);
+            }
+            operations::eval_binary(left, op, right, env)
+        })
     }
 
     pub(super) fn eval_unary_value(
@@ -112,21 +120,29 @@ impl Vm<'_, '_> {
         if let Some(value) = fast_number_unary(op, &value) {
             return Ok(value);
         }
-        let mut env = self.context();
-        operations::eval_unary(op, value, &mut env)
+        if is_non_reentrant_primitive(&value) {
+            let mut env = self.context();
+            return operations::eval_unary(op, value, &mut env);
+        }
+        self.with_context(|env| operations::eval_unary(op, value, env))
     }
 
     pub(super) fn eval_to_numeric_value(&mut self, value: Value) -> Result<Value, RuntimeError> {
         if matches!(value, Value::Number(_) | Value::BigInt(_)) {
             return Ok(value);
         }
-        let mut env = self.context();
-        let primitive = to_primitive_with_hint(value, PreferredType::Number, &mut env)?;
-        let result = match primitive {
-            Value::BigInt(_) => primitive,
-            value => Value::Number(to_number_with_env(value, &mut env)?),
-        };
-        Ok(result)
+        if is_non_reentrant_primitive(&value) {
+            let mut env = self.context();
+            return Ok(Value::Number(to_number_with_env(value, &mut env)?));
+        }
+        self.with_context(|env| {
+            let primitive = to_primitive_with_hint(value, PreferredType::Number, env)?;
+            let result = match primitive {
+                Value::BigInt(_) => primitive,
+                value => Value::Number(to_number_with_env(value, env)?),
+            };
+            Ok(result)
+        })
     }
 
     pub(super) fn eval_update_value(
@@ -151,26 +167,35 @@ impl Vm<'_, '_> {
             }
             value => value,
         };
-        let mut env = self.context();
-        let primitive = to_primitive_with_hint(value, PreferredType::Number, &mut env)?;
-        let result = match primitive {
-            Value::BigInt(value) => {
-                let value = std::rc::Rc::unwrap_or_clone(value);
-                let one = BigInt::from(1);
-                match op {
-                    UpdateOp::Increment => Value::bigint(value + one),
-                    UpdateOp::Decrement => Value::bigint(value - one),
+        if is_non_reentrant_primitive(&value) {
+            let mut env = self.context();
+            let number = to_number_with_env(value, &mut env)?;
+            return Ok(match op {
+                UpdateOp::Increment => Value::Number(number + 1.0),
+                UpdateOp::Decrement => Value::Number(number - 1.0),
+            });
+        }
+        self.with_context(|env| {
+            let primitive = to_primitive_with_hint(value, PreferredType::Number, env)?;
+            let result = match primitive {
+                Value::BigInt(value) => {
+                    let value = std::rc::Rc::unwrap_or_clone(value);
+                    let one = BigInt::from(1);
+                    match op {
+                        UpdateOp::Increment => Value::bigint(value + one),
+                        UpdateOp::Decrement => Value::bigint(value - one),
+                    }
                 }
-            }
-            value => {
-                let number = to_number_with_env(value, &mut env)?;
-                match op {
-                    UpdateOp::Increment => Value::Number(number + 1.0),
-                    UpdateOp::Decrement => Value::Number(number - 1.0),
+                value => {
+                    let number = to_number_with_env(value, env)?;
+                    match op {
+                        UpdateOp::Increment => Value::Number(number + 1.0),
+                        UpdateOp::Decrement => Value::Number(number - 1.0),
+                    }
                 }
-            }
-        };
-        Ok(result)
+            };
+            Ok(result)
+        })
     }
 
     pub(super) fn enumerate_keys(
@@ -180,7 +205,7 @@ impl Vm<'_, '_> {
         cache: &EnumerateKeysCache,
     ) -> Result<(), RuntimeError> {
         let value = self.take_reg(src);
-        let keys = enumerate_keys_cached(&value, cache, &mut self.context())?;
+        let keys = self.with_context(|env| enumerate_keys_cached(&value, cache, env))?;
         self.write_reg(dst, Value::Array(keys));
         Ok(())
     }
@@ -201,11 +226,26 @@ impl Vm<'_, '_> {
         };
         let enumerable = match for_in_ordinary_property_is_enumerable(&target, &key) {
             Some(enumerable) => enumerable,
-            None => for_in_property_is_enumerable(target, &key, &mut self.context())?,
+            None => self.with_context(|env| for_in_property_is_enumerable(target, &key, env))?,
         };
         self.write_reg(dst, Value::Boolean(enumerable));
         Ok(())
     }
+}
+
+/// Returns `true` for primitive values whose coercion/arithmetic can never
+/// invoke JS (`ToPrimitive`, getters, or Proxy traps).
+#[inline(always)]
+pub(super) fn is_non_reentrant_primitive(value: &Value) -> bool {
+    matches!(
+        value,
+        Value::Undefined
+            | Value::Null
+            | Value::Boolean(_)
+            | Value::Number(_)
+            | Value::String(_)
+            | Value::BigInt(_)
+    )
 }
 
 /// The keys a `for-in` over `value` visits, from the site's cache when every

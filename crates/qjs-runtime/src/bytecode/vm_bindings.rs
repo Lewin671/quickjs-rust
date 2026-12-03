@@ -81,7 +81,7 @@ impl Vm<'_, '_> {
         {
             let linked = {
                 let top = self.top_index();
-                let header = &self.storage.frames[top];
+                let header = &self.runtime.active_storage.frames[top];
                 let local_upvalues = header
                     .cold
                     .as_deref()
@@ -208,17 +208,19 @@ impl Vm<'_, '_> {
         let ro_slots = self.direct_readonly_upvalue_slots();
         let _ = self.env_mut();
         let top = self.top_index();
-        let header = &self.storage.frames[top];
+        let header = &self.runtime.active_storage.frames[top];
         let base = header.service.base as usize;
-        let prefix = &self.storage.registers[base - super::frame_bank::PREFIX..base];
+        let prefix = &self.runtime.active_storage.registers[base - super::frame_bank::PREFIX..base];
         let bytecode = super::vm::frame_access::resolve_frame_bytecode(
-            top == 0,
+            top == self.boundary_depth,
             self.root_bytecode,
             prefix,
             header.program.as_deref(),
         );
-        let env = if top == 0 && (header.flags & super::frame_bank::ROOT_FULL_ENV) != 0 {
-            self.root_env.as_ref().expect("root activation")
+        let env = if top == self.boundary_depth
+            && (header.flags & super::frame_bank::ROOT_FULL_ENV) != 0
+        {
+            self.root_env.as_deref().expect("root activation")
         } else {
             header
                 .service
@@ -320,11 +322,12 @@ impl Vm<'_, '_> {
             return Ok(None);
         };
         let global = Value::Object(global_this);
-        let mut env = self.context();
-        if !crate::property::has_property(global.clone(), &mut env, name)? {
-            return Ok(None);
-        }
-        property_value(global, name, &mut env).map(Some)
+        self.with_context(|env| {
+            if !crate::property::has_property(global.clone(), env, name)? {
+                return Ok(None);
+            }
+            property_value(global, name, env).map(Some)
+        })
     }
 
     pub(super) fn load_new_target(&self) -> Value {
@@ -1014,7 +1017,7 @@ impl Vm<'_, '_> {
     /// returns true.
     pub(super) fn delete_ident(&mut self, name: &str) -> Result<bool, RuntimeError> {
         if let Some(reference) = self.resolve_scope_binding(name, false)? {
-            return reference.delete(&mut self.context());
+            return self.with_context(|env| reference.delete(env));
         }
         if self.prepare_scope_cursor().is_some() {
             return Ok(true);

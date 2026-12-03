@@ -105,6 +105,10 @@ impl LayoutData {
             }
             proof = self.index.probe_uncounted(key.id());
         }
+        assert!(
+            self.entries.len() <= MAX_LAYOUT_SLOT as usize,
+            "layout slot index exceeds MAX_LAYOUT_SLOT"
+        );
         let slot = self.entries.len() as u32;
         self.entries.push(ShapeEntry {
             key: key.id(),

@@ -23,7 +23,9 @@ use crate::{
     to_int32_number,
 };
 
-use super::frame_bank::{CONSTRUCT, PREFIX, ROOT_FULL_ENV, receiver, store_slot};
+use super::frame_bank::{
+    CONSTRUCT, PREFIX, drop_value_cold, drop_value_fast, receiver, store_slot,
+};
 use super::frame_stack::FrameExit;
 use super::vm::Vm;
 
@@ -79,8 +81,12 @@ impl Vm<'_, '_> {
         }
     }
 
-    /// Borrows `callee`, optional `this`, and contiguous argument slice directly
-    /// from `self.storage.registers` without copying for ordinary native entries.
+    /// Invokes an ordinary native function directly from `active_storage.registers`.
+    /// Moves `callee`, optional `this`, and arguments out of the register window
+    /// in a single pass (clearing caller slots immediately with zero post-call
+    /// clear loop and zero `drop_in_place` on initialization), then runs with a
+    /// zero-move [`Vm::context`] so any Rust->JS re-entry pushes frames directly
+    /// onto `RuntimeServices::active_storage`.
     fn try_zero_copy_general_native_call(
         &mut self,
         dst: u16,
@@ -93,14 +99,17 @@ impl Vm<'_, '_> {
         let abs_callee = base + callee_reg as usize;
         let abs_arg_start = base + arg_start as usize;
         let abs_this = this_reg.map(|r| base + r as usize);
-        let is_direct_native = {
-            let Value::Function(func) = &self.storage.registers[abs_callee] else {
+        let entry = {
+            let Value::Function(func) = &self.runtime.active_storage.registers[abs_callee] else {
                 return Ok(false);
             };
-            if func.bound.is_some() || func.is_class_constructor || func.native_entry.is_none() {
+            if func.bound.is_some() || func.is_class_constructor {
                 return Ok(false);
             }
-            !matches!(
+            let Some(entry) = func.native_entry else {
+                return Ok(false);
+            };
+            if matches!(
                 func.native,
                 Some(
                     NativeFunction::FunctionPrototypeCall
@@ -108,75 +117,154 @@ impl Vm<'_, '_> {
                         | NativeFunction::ReflectApply
                         | NativeFunction::ReflectConstruct
                 )
-            )
-        };
-        if !is_direct_native {
-            return Ok(false);
-        }
-
-        let result = {
-            let top = self.storage.frames.len() - 1;
-            let header = &mut self.storage.frames[top];
-            let regs = &self.storage.registers;
-            let prefix = &regs[base - PREFIX..base];
-            let callee_val = &regs[abs_callee];
-            let Value::Function(func) = callee_val else {
-                unreachable!("checked native function");
-            };
-            let this_val = abs_this.map_or(&Value::Undefined, |i| &regs[i]);
-            let args = &regs[abs_arg_start..abs_arg_start + argc];
-            let mut ctx = if top == 0 && (header.flags & ROOT_FULL_ENV) != 0 {
-                crate::context::Context {
-                    runtime: self.runtime,
-                    activation: crate::context::ActivationBorrow::Full(
-                        self.root_env.as_mut().expect("root activation"),
-                    ),
-                    native: None,
-                }
-            } else if let Some(owner) = header.service.owner.get_mut() {
-                crate::context::Context {
-                    runtime: self.runtime,
-                    activation: crate::context::ActivationBorrow::Full(owner),
-                    native: None,
-                }
-            } else {
-                let Value::Function(active_fn) = &prefix[0] else {
-                    unreachable!("indexed frame carries callee function");
-                };
-                header.service.view(active_fn, prefix, self.runtime)
-            };
-            if let Some(fast_res) =
-                try_fast_global_native_call(callee_val, this_val, args, &mut ctx)
-            {
-                fast_res
-            } else {
-                crate::diagnostics::count!(native_calls);
-                crate::native::call_native_function(
-                    func.native_entry.expect("checked native entry"),
-                    crate::native::CallInfo {
-                        callee: func,
-                        this_value: this_val,
-                        is_construct: false,
-                    },
-                    args,
-                    None,
-                    None,
-                    &mut ctx,
-                )
+            ) {
+                return Ok(false);
             }
+            entry
         };
 
-        if let Some(i) = abs_this {
-            store_slot(&mut self.storage.registers[i], Value::Undefined);
-        }
-        store_slot(&mut self.storage.registers[abs_callee], Value::Undefined);
-        for slot in &mut self.storage.registers[abs_arg_start..abs_arg_start + argc] {
-            store_slot(slot, Value::Undefined);
-        }
+        let result = if argc <= 2 {
+            let regs = self.runtime.active_storage.registers.as_mut_slice();
+            let this_val = match abs_this {
+                Some(i) => std::mem::replace(&mut regs[i], Value::Undefined),
+                None => Value::Undefined,
+            };
+            let callee_val = std::mem::replace(&mut regs[abs_callee], Value::Undefined);
+            let stack_args: [Value; 2] = match argc {
+                0 => [Value::Undefined, Value::Undefined],
+                1 => [
+                    std::mem::replace(&mut regs[abs_arg_start], Value::Undefined),
+                    Value::Undefined,
+                ],
+                _ => [
+                    std::mem::replace(&mut regs[abs_arg_start], Value::Undefined),
+                    std::mem::replace(&mut regs[abs_arg_start + 1], Value::Undefined),
+                ],
+            };
+            let res =
+                self.invoke_direct_native_slice(entry, &callee_val, &this_val, &stack_args[..argc]);
+            let [a0, a1] = stack_args;
+            if argc >= 1 {
+                drop_value_fast(a0);
+                if argc == 2 {
+                    drop_value_fast(a1);
+                } else {
+                    std::mem::forget(a1);
+                }
+            } else {
+                std::mem::forget(a0);
+                std::mem::forget(a1);
+            }
+            if abs_this.is_some() {
+                drop_value_fast(this_val);
+            } else {
+                std::mem::forget(this_val);
+            }
+            drop_value_cold(callee_val);
+            res
+        } else if argc <= 8 {
+            self.invoke_direct_native_medium(entry, abs_this, abs_callee, abs_arg_start, argc)
+        } else {
+            self.invoke_direct_native_many(entry, abs_this, abs_callee, abs_arg_start, argc)
+        };
+
         if let Some(value) = self.handle_call_result(result)? {
             self.write_call_dst(dst, value);
         }
         Ok(true)
+    }
+
+    #[inline(always)]
+    fn invoke_direct_native_slice(
+        &mut self,
+        entry: crate::native::NativeEntry,
+        callee_val: &Value,
+        this_val: &Value,
+        args: &[Value],
+    ) -> Result<Value, RuntimeError> {
+        let mut ctx = self.context();
+        if let Some(fast_res) = try_fast_global_native_call(callee_val, this_val, args, &mut ctx) {
+            return fast_res;
+        }
+        let Value::Function(func) = callee_val else {
+            unreachable!("checked native function");
+        };
+        crate::diagnostics::count!(native_calls);
+        crate::native::call_native_function(
+            entry,
+            crate::native::CallInfo {
+                callee: func,
+                this_value: this_val,
+                is_construct: false,
+            },
+            args,
+            None,
+            None,
+            &mut ctx,
+        )
+    }
+
+    #[inline(never)]
+    fn invoke_direct_native_medium(
+        &mut self,
+        entry: crate::native::NativeEntry,
+        abs_this: Option<usize>,
+        abs_callee: usize,
+        abs_arg_start: usize,
+        argc: usize,
+    ) -> Result<Value, RuntimeError> {
+        let regs = self.runtime.active_storage.registers.as_mut_slice();
+        let this_val = match abs_this {
+            Some(i) => std::mem::replace(&mut regs[i], Value::Undefined),
+            None => Value::Undefined,
+        };
+        let callee_val = std::mem::replace(&mut regs[abs_callee], Value::Undefined);
+        let stack_args: [Value; 8] = std::array::from_fn(|i| {
+            if i < argc {
+                std::mem::replace(&mut regs[abs_arg_start + i], Value::Undefined)
+            } else {
+                Value::Undefined
+            }
+        });
+        let res =
+            self.invoke_direct_native_slice(entry, &callee_val, &this_val, &stack_args[..argc]);
+        for (i, val) in stack_args.into_iter().enumerate() {
+            if i < argc {
+                drop_value_fast(val);
+            } else {
+                std::mem::forget(val);
+            }
+        }
+        if abs_this.is_some() {
+            drop_value_fast(this_val);
+        } else {
+            std::mem::forget(this_val);
+        }
+        drop_value_cold(callee_val);
+        res
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn invoke_direct_native_many(
+        &mut self,
+        entry: crate::native::NativeEntry,
+        abs_this: Option<usize>,
+        abs_callee: usize,
+        abs_arg_start: usize,
+        argc: usize,
+    ) -> Result<Value, RuntimeError> {
+        let regs = self.runtime.active_storage.registers.as_mut_slice();
+        let this_val = match abs_this {
+            Some(i) => std::mem::replace(&mut regs[i], Value::Undefined),
+            None => Value::Undefined,
+        };
+        let callee_val = std::mem::replace(&mut regs[abs_callee], Value::Undefined);
+        let mut vec_args = Vec::with_capacity(argc);
+        for src_reg in &mut regs[abs_arg_start..abs_arg_start + argc] {
+            vec_args.push(std::mem::replace(src_reg, Value::Undefined));
+        }
+        self.invoke_direct_native_slice(entry, &callee_val, &this_val, &vec_args)
     }
 
     #[inline(never)]
@@ -274,7 +362,7 @@ impl Vm<'_, '_> {
             )? {
                 crate::diagnostics::count!(native_calls);
                 store_slot(
-                    &mut self.storage.registers[caller_base + (base + 1) as usize],
+                    &mut self.runtime.active_storage.registers[caller_base + (base + 1) as usize],
                     Value::Undefined,
                 );
                 return Ok(exit);
@@ -288,7 +376,7 @@ impl Vm<'_, '_> {
             )? {
                 crate::diagnostics::count!(native_calls);
                 store_slot(
-                    &mut self.storage.registers[caller_base + (base + 1) as usize],
+                    &mut self.runtime.active_storage.registers[caller_base + (base + 1) as usize],
                     Value::Undefined,
                 );
                 return Ok(None);
@@ -349,12 +437,12 @@ impl Vm<'_, '_> {
         {
             if let Some(r) = this_reg {
                 store_slot(
-                    &mut self.storage.registers[caller_base + r as usize],
+                    &mut self.runtime.active_storage.registers[caller_base + r as usize],
                     Value::Undefined,
                 );
             }
             let start = caller_base + arg_start as usize;
-            for slot in &mut self.storage.registers[start..start + argc] {
+            for slot in &mut self.runtime.active_storage.registers[start..start + argc] {
                 store_slot(slot, Value::Undefined);
             }
             drop(func);
@@ -381,13 +469,14 @@ impl Vm<'_, '_> {
         let recv = receiver(&func, raw_this, uses_this, self.runtime);
 
         self.flush_active_to_top();
-        if let Err(err) = self
-            .storage
-            .push(Value::Function(func), recv, None, width, argc, dst, 0)
+        if let Err(err) =
+            self.runtime
+                .active_storage
+                .push(Value::Function(func), recv, None, width, argc, dst, 0)
         {
             self.runtime.stack_policy.pop_js_frame();
             let start = caller_base + arg_start as usize;
-            for slot in &mut self.storage.registers[start..start + argc] {
+            for slot in &mut self.runtime.active_storage.registers[start..start + argc] {
                 store_slot(slot, Value::Undefined);
             }
             self.raise_in_current_frame(err)?;
@@ -396,8 +485,11 @@ impl Vm<'_, '_> {
 
         let callee_base = self.top_base();
         {
-            let (callers, callee_region) =
-                self.storage.registers.split_at_mut(callee_base - PREFIX);
+            let (callers, callee_region) = self
+                .runtime
+                .active_storage
+                .registers
+                .split_at_mut(callee_base - PREFIX);
             let (prefix, callee_tail) = callee_region.split_at_mut(PREFIX);
             let Value::Function(callee_fn) = &prefix[0] else {
                 unreachable!("pushed direct leaf callee");
@@ -524,18 +616,20 @@ impl Vm<'_, '_> {
         let Value::Function(function) = &callee else {
             unreachable!("direct eval function");
         };
-        let result = crate::native::call_native_function(
-            function.native_entry.expect("eval entry"),
-            crate::native::CallInfo {
-                callee: function,
-                this_value: &Value::Undefined,
-                is_construct: false,
-            },
-            arguments,
-            None,
-            Some(&site),
-            &mut self.context(),
-        );
+        let result = self.with_context(|ctx| {
+            crate::native::call_native_function(
+                function.native_entry.expect("eval entry"),
+                crate::native::CallInfo {
+                    callee: function,
+                    this_value: &Value::Undefined,
+                    is_construct: false,
+                },
+                arguments,
+                None,
+                Some(&site),
+                ctx,
+            )
+        });
         if let Some(value) = self.handle_call_result(result)? {
             self.write_reg(dst, value);
         }
@@ -558,12 +652,45 @@ impl Vm<'_, '_> {
             dst
         };
         let callee = self.take_reg(base);
-        if argc <= 8 {
-            let mut buf = [const { Value::Undefined }; 8];
-            for (i, slot) in buf.iter_mut().take(argc).enumerate() {
-                *slot = self.take_reg(base + 1 + i as u16);
+        if argc <= 2 {
+            let buf: [Value; 2] = match argc {
+                0 => [Value::Undefined, Value::Undefined],
+                1 => [self.take_reg(base + 1), Value::Undefined],
+                _ => [self.take_reg(base + 1), self.take_reg(base + 2)],
+            };
+            let res =
+                self.dispatch_construct_slice(effective_dst, callee.clone(), callee, &buf[..argc]);
+            let [a0, a1] = buf;
+            if argc >= 1 {
+                drop_value_fast(a0);
+                if argc == 2 {
+                    drop_value_fast(a1);
+                } else {
+                    std::mem::forget(a1);
+                }
+            } else {
+                std::mem::forget(a0);
+                std::mem::forget(a1);
             }
-            self.dispatch_construct_slice(effective_dst, callee.clone(), callee, &buf[..argc])
+            res
+        } else if argc <= 8 {
+            let buf: [Value; 8] = std::array::from_fn(|i| {
+                if i < argc {
+                    self.take_reg(base + 1 + i as u16)
+                } else {
+                    Value::Undefined
+                }
+            });
+            let res =
+                self.dispatch_construct_slice(effective_dst, callee.clone(), callee, &buf[..argc]);
+            for (i, val) in buf.into_iter().enumerate() {
+                if i < argc {
+                    drop_value_fast(val);
+                } else {
+                    std::mem::forget(val);
+                }
+            }
+            res
         } else {
             let args = self.take_arg_vec(base + 1, argc);
             self.dispatch_construct_slice(effective_dst, callee.clone(), callee, &args)
@@ -603,14 +730,11 @@ impl Vm<'_, '_> {
         loop {
             let args: &[Value] = owned_args.as_deref().unwrap_or(initial_args);
             let Value::Function(func) = &callee else {
-                let result = crate::function::call_with_arguments(
-                    &callee,
-                    this_value,
-                    args,
-                    &mut self.context(),
-                    false,
-                    None,
-                );
+                let result = self.with_context(|ctx| {
+                    crate::function::call_with_arguments(
+                        &callee, this_value, args, ctx, false, None,
+                    )
+                });
                 if let Some(value) = self.handle_call_result(result)? {
                     self.write_call_dst(dst, value);
                 }
@@ -691,10 +815,9 @@ impl Vm<'_, '_> {
                             crate::diagnostics::count!(native_calls);
                             let next_this = args.first().cloned().unwrap_or(Value::Undefined);
                             let arg_array = args.get(1).cloned().unwrap_or(Value::Undefined);
-                            let list_res = crate::function::apply_argument_list(
-                                arg_array,
-                                &mut self.context(),
-                            );
+                            let list_res = self.with_context(|ctx| {
+                                crate::function::apply_argument_list(arg_array, ctx)
+                            });
                             let Some(next_args) = self.handle_runtime_result(list_res)? else {
                                 return Ok(None);
                             };
@@ -709,11 +832,13 @@ impl Vm<'_, '_> {
                                 crate::diagnostics::count!(native_calls);
                                 let next_this = args.get(1).cloned().unwrap_or(Value::Undefined);
                                 let arg_list = args.get(2).cloned().unwrap_or(Value::Undefined);
-                                let list_res = crate::reflect::reflect_argument_list(
-                                    arg_list,
-                                    "Reflect.apply",
-                                    &mut self.context(),
-                                );
+                                let list_res = self.with_context(|ctx| {
+                                    crate::reflect::reflect_argument_list(
+                                        arg_list,
+                                        "Reflect.apply",
+                                        ctx,
+                                    )
+                                });
                                 let Some(next_args) = self.handle_runtime_result(list_res)? else {
                                     return Ok(None);
                                 };
@@ -735,11 +860,13 @@ impl Vm<'_, '_> {
                             {
                                 crate::diagnostics::count!(native_calls);
                                 let arg_list = args.get(1).cloned().unwrap_or(Value::Undefined);
-                                let list_res = crate::reflect::reflect_argument_list(
-                                    arg_list,
-                                    "Reflect.construct",
-                                    &mut self.context(),
-                                );
+                                let list_res = self.with_context(|ctx| {
+                                    crate::reflect::reflect_argument_list(
+                                        arg_list,
+                                        "Reflect.construct",
+                                        ctx,
+                                    )
+                                });
                                 let Some(next_args) = self.handle_runtime_result(list_res)? else {
                                     return Ok(None);
                                 };
@@ -750,14 +877,11 @@ impl Vm<'_, '_> {
                         _ => {}
                     }
                 }
-                let result = crate::function::call_with_arguments(
-                    &callee,
-                    this_value,
-                    args,
-                    &mut self.context(),
-                    false,
-                    None,
-                );
+                let result = self.with_context(|ctx| {
+                    crate::function::call_with_arguments(
+                        &callee, this_value, args, ctx, false, None,
+                    )
+                });
                 if let Some(value) = self.handle_call_result(result)? {
                     self.write_call_dst(dst, value);
                 }
@@ -765,14 +889,11 @@ impl Vm<'_, '_> {
             }
 
             if func.is_generator || func.is_async || func.bytecode.is_none() {
-                let result = crate::function::call_with_arguments(
-                    &callee,
-                    this_value,
-                    args,
-                    &mut self.context(),
-                    false,
-                    None,
-                );
+                let result = self.with_context(|ctx| {
+                    crate::function::call_with_arguments(
+                        &callee, this_value, args, ctx, false, None,
+                    )
+                });
                 if let Some(value) = self.handle_call_result(result)? {
                     self.write_call_dst(dst, value);
                 }
@@ -899,12 +1020,9 @@ impl Vm<'_, '_> {
             }
 
             let Value::Function(func) = &target else {
-                let result = crate::function::construct_function_slice(
-                    target,
-                    new_target,
-                    args,
-                    &mut self.context(),
-                );
+                let result = self.with_context(|ctx| {
+                    crate::function::construct_function_slice(target, new_target, args, ctx)
+                });
                 if let Some(value) = self.handle_call_result(result)? {
                     self.write_call_dst(dst, value);
                 }
@@ -918,12 +1036,9 @@ impl Vm<'_, '_> {
                 || func.bytecode.is_none()
                 || crate::function::ensure_constructor(&new_target).is_err()
             {
-                let result = crate::function::construct_function_slice(
-                    target,
-                    new_target,
-                    args,
-                    &mut self.context(),
-                );
+                let result = self.with_context(|ctx| {
+                    crate::function::construct_function_slice(target, new_target, args, ctx)
+                });
                 if let Some(value) = self.handle_call_result(result)? {
                     self.write_call_dst(dst, value);
                 }
@@ -944,11 +1059,11 @@ impl Vm<'_, '_> {
                         crate::diagnostics::count!(ordinary_call_attempts);
                         crate::diagnostics::count!(direct_leaf_frames);
                         let elements = func.instance_elements();
-                        let init_res = crate::function::initialize_direct_instance_fields(
-                            &elements,
-                            &receiver,
-                            &mut self.context(),
-                        );
+                        let init_res = self.with_context(|ctx| {
+                            crate::function::initialize_direct_instance_fields(
+                                &elements, &receiver, ctx,
+                            )
+                        });
                         if self.handle_runtime_result(init_res)?.is_none() {
                             return Ok(None);
                         }
@@ -1082,11 +1197,9 @@ impl Vm<'_, '_> {
                 return Ok(Some(FrameExit::PushedFrame));
             }
 
-            let proto_res = crate::function::construct_prototype_slot(
-                &target,
-                &new_target,
-                &mut self.context(),
-            );
+            let proto_res = self.with_context(|ctx| {
+                crate::function::construct_prototype_slot(&target, &new_target, ctx)
+            });
             let Some(prototype) = self.handle_runtime_result(proto_res)? else {
                 return Ok(None);
             };
@@ -1097,11 +1210,9 @@ impl Vm<'_, '_> {
             };
             let this_value = Value::Object(receiver.clone());
             if func.is_class_constructor {
-                let init_res = crate::function::initialize_instance_fields(
-                    func,
-                    &this_value,
-                    &mut self.context(),
-                );
+                let init_res = self.with_context(|ctx| {
+                    crate::function::initialize_instance_fields(func, &this_value, ctx)
+                });
                 if self.handle_runtime_result(init_res)?.is_none() {
                     return Ok(None);
                 }
@@ -1422,8 +1533,14 @@ pub(super) fn try_fast_global_native_call(
             crate::string::native_string_prototype_concat(this_value.clone(), arguments, env)
         }
         NativeFunction::RegExpPrototypeTest => {
-            if !matches!(this_value, Value::Object(_))
-                || !matches!(arguments.first(), Some(Value::String(_)))
+            let Value::Object(obj) = this_value else {
+                return None;
+            };
+            if !matches!(arguments.first(), Some(Value::String(_)))
+                || !matches!(
+                    obj.own_data_property_read("lastIndex"),
+                    crate::value::OwnDataPropertyRead::Data(Value::Number(_))
+                )
             {
                 return None;
             }

@@ -295,7 +295,7 @@ pub(super) fn try_fast_global_op(
                         };
                         n
                     } else {
-                        let Some(n) = try_read_captured_number(active, meta, rhs_idx) else {
+                        let Some(n) = read_captured_number_inline(active, meta, rhs_idx) else {
                             return false;
                         };
                         n
@@ -381,6 +381,19 @@ fn try_captured_cell_load(
         store_slot(&mut regs[dst as usize], value);
         return true;
     }
+    try_captured_cell_load_cold(regs, active, meta, dst, slot, flags)
+}
+
+#[cold]
+#[inline(never)]
+fn try_captured_cell_load_cold(
+    regs: &mut [Value],
+    active: &ActiveFrameCache,
+    meta: &FrameMeta<'_>,
+    dst: u16,
+    slot: usize,
+    flags: u32,
+) -> bool {
     if (flags & DIRECT_EVAL_WITH_STACK) == 0 {
         let bit = 1_u128 << slot;
         if (meta.indexed_cell_slots() & bit) != 0 {
@@ -735,8 +748,8 @@ fn try_store_const_captured_cell(
     false
 }
 
-#[inline(never)]
-fn try_read_captured_number(
+#[inline(always)]
+fn read_captured_number_inline(
     active: &ActiveFrameCache,
     meta: &FrameMeta<'_>,
     slot: usize,
@@ -759,6 +772,17 @@ fn try_read_captured_number(
             .local_upvalue_cell(slot)
             .and_then(|cell| cell.number_if_active_object_route());
     }
+    read_captured_number_cold(active, meta, slot, flags)
+}
+
+#[cold]
+#[inline(never)]
+fn read_captured_number_cold(
+    active: &ActiveFrameCache,
+    meta: &FrameMeta<'_>,
+    slot: usize,
+    flags: u32,
+) -> Option<f64> {
     let bit = 1_u128 << slot;
     if (flags & DIRECT_EVAL_WITH_STACK) == 0 {
         if (meta.indexed_cell_slots() & bit) != 0 {
@@ -834,9 +858,9 @@ pub(super) fn try_binary_slow(
     dst: u16,
     left_reg: u16,
     right_reg: u16,
-    op: qjs_ast::BinaryOp,
     flags: u8,
 ) -> bool {
+    let op_code = flags & FLAG_BIN_OP_MASK;
     let lhs_local = (flags & FLAG_BIN_LHS_LOCAL) != 0;
     let rhs_local = (flags & FLAG_BIN_RHS_LOCAL) != 0;
     let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
@@ -849,7 +873,7 @@ pub(super) fn try_binary_slow(
         };
         n
     } else if left_reg < 128 {
-        let Some(n) = try_read_captured_number(active, meta, left_reg as usize) else {
+        let Some(n) = read_captured_number_inline(active, meta, left_reg as usize) else {
             return false;
         };
         n
@@ -866,7 +890,7 @@ pub(super) fn try_binary_slow(
         };
         n
     } else if right_reg < 128 {
-        let Some(n) = try_read_captured_number(active, meta, right_reg as usize) else {
+        let Some(n) = read_captured_number_inline(active, meta, right_reg as usize) else {
             return false;
         };
         n
@@ -877,10 +901,10 @@ pub(super) fn try_binary_slow(
         || active.fast_assign_slot_hot(dst as usize)
         || ((64..128).contains(&dst) && (active.fast_assign_locals & (1_u128 << dst)) != 0);
     if write_reg_in_place {
-        if !crate::bytecode::vm_props::eval_number_binary_into(
+        if !crate::bytecode::vm_props::eval_number_binary_code_into(
             &mut regs[dst as usize],
             left,
-            op,
+            op_code,
             right,
         ) {
             return false;
@@ -896,6 +920,7 @@ pub(super) fn try_binary_slow(
         }
         return true;
     }
+    let op = decode_binary_op(op_code);
     let Some(value) = crate::bytecode::vm_props::fast_number_binary_numbers(left, op, right) else {
         return false;
     };
@@ -921,9 +946,9 @@ pub(super) fn try_binary_const_slow(
     dst: u16,
     left_reg: u16,
     const_idx: usize,
-    op: qjs_ast::BinaryOp,
     flags: u8,
 ) -> bool {
+    let op_code = flags & FLAG_BIN_OP_MASK;
     let lhs_local = (flags & FLAG_BIN_LHS_LOCAL) != 0;
     let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
     let Some(Value::Number(right)) = constants.get(const_idx) else {
@@ -937,13 +962,14 @@ pub(super) fn try_binary_const_slow(
         };
         l
     } else if left_reg < 128 {
-        let Some(l) = try_read_captured_number(active, meta, left_reg as usize) else {
+        let Some(l) = read_captured_number_inline(active, meta, left_reg as usize) else {
             return false;
         };
         l
     } else {
         return false;
     };
+    let op = decode_binary_op(op_code);
     let Some(value) = crate::bytecode::vm_props::fast_number_binary_numbers(left, op, *right)
     else {
         return false;
@@ -979,9 +1005,9 @@ pub(super) fn try_non_number_binary_fast(
     dst: u16,
     left_reg: u16,
     right_reg: u16,
-    op: qjs_ast::BinaryOp,
     flags: u8,
 ) -> bool {
+    let op = decode_binary_op(flags & FLAG_BIN_OP_MASK);
     let lhs_local = (flags & FLAG_BIN_LHS_LOCAL) != 0;
     let rhs_local = (flags & FLAG_BIN_RHS_LOCAL) != 0;
     let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
@@ -1013,9 +1039,9 @@ pub(super) fn try_binary_const_non_number(
     dst: u16,
     left_reg: u16,
     const_idx: usize,
-    op: qjs_ast::BinaryOp,
     flags: u8,
 ) -> bool {
+    let op = decode_binary_op(flags & FLAG_BIN_OP_MASK);
     let lhs_local = (flags & FLAG_BIN_LHS_LOCAL) != 0;
     let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
     let Some(right) = constants.get(const_idx) else {
@@ -1055,8 +1081,7 @@ pub(super) fn try_compare_jump_false(
             && let (Value::Number(l), Value::Number(r)) =
                 (&regs[left_reg as usize], &regs[right_reg as usize])
         {
-            let op = decode_binary_op(flags & FLAG_CMP_OP_MASK);
-            let cond = eval_number_compare(*l, *r, op)?;
+            let cond = eval_number_compare_code(*l, *r, flags & FLAG_CMP_OP_MASK)?;
             if !cond {
                 store_bool_slot(&mut regs[dst as usize], false);
             }
@@ -1067,24 +1092,72 @@ pub(super) fn try_compare_jump_false(
         && let (Value::Number(l), Value::Number(r)) =
             (&regs[left_reg as usize], &regs[right_reg as usize])
     {
-        let op = decode_binary_op(flags & FLAG_CMP_OP_MASK);
-        let cond = eval_number_compare(*l, *r, op)?;
+        let cond = eval_number_compare_code(*l, *r, flags & FLAG_CMP_OP_MASK)?;
         store_bool_slot(&mut regs[dst as usize], cond);
         return Some(cond);
     }
     try_compare_jump_false_general(regs, active, meta, dst, left_reg, right_reg, flags)
 }
 
-#[inline(never)]
-fn eval_non_number_compare_general(
-    left: &Value,
-    right: &Value,
-    op: qjs_ast::BinaryOp,
-) -> Option<bool> {
-    if let Some(c) = eval_primitive_compare_fast(left, right, op) {
-        Some(c)
-    } else {
-        eval_non_number_compare_values(left, right, op)
+#[inline(always)]
+fn eval_non_number_compare_inline(left: &Value, right: &Value, op_code: u8) -> Option<bool> {
+    match op_code {
+        // StrictEq (10) / StrictNe (12)
+        10 | 12 => {
+            let eq = match (left, right) {
+                (Value::Object(l), Value::Object(r)) => l.ptr_eq(r),
+                (Value::Array(l), Value::Array(r)) => l.ptr_eq(r),
+                (Value::Function(l), Value::Function(r)) => l.ptr_eq(r),
+                (Value::Undefined, Value::Undefined) | (Value::Null, Value::Null) => true,
+                (Value::Boolean(l), Value::Boolean(r)) => *l == *r,
+                (a, b) if std::mem::discriminant(a) != std::mem::discriminant(b) => false,
+                _ => return eval_non_number_compare_values(left, right, decode_binary_op(op_code)),
+            };
+            Some(if op_code == 10 { eq } else { !eq })
+        }
+        // Eq (9) / Ne (11)
+        9 | 11 => {
+            let eq = match (left, right) {
+                // Symbols are Value::Object internally; symbol == Object(sym) must run ToPrimitive.
+                (Value::Object(l), Value::Object(r))
+                    if crate::symbol::is_symbol_primitive(l)
+                        == crate::symbol::is_symbol_primitive(r) =>
+                {
+                    l.ptr_eq(r)
+                }
+                (Value::Array(l), Value::Array(r)) => l.ptr_eq(r),
+                (Value::Function(l), Value::Function(r)) => l.ptr_eq(r),
+                (Value::Null | Value::Undefined, Value::Null | Value::Undefined) => true,
+                (Value::Boolean(l), Value::Boolean(r)) => *l == *r,
+                (
+                    Value::Null | Value::Undefined,
+                    Value::Number(_)
+                    | Value::Boolean(_)
+                    | Value::String(_)
+                    | Value::BigInt(_)
+                    | Value::Object(_)
+                    | Value::Array(_)
+                    | Value::Map(_)
+                    | Value::Set(_)
+                    | Value::Proxy(_),
+                )
+                | (
+                    Value::Number(_)
+                    | Value::Boolean(_)
+                    | Value::String(_)
+                    | Value::BigInt(_)
+                    | Value::Object(_)
+                    | Value::Array(_)
+                    | Value::Map(_)
+                    | Value::Set(_)
+                    | Value::Proxy(_),
+                    Value::Null | Value::Undefined,
+                ) => false,
+                _ => return eval_non_number_compare_values(left, right, decode_binary_op(op_code)),
+            };
+            Some(if op_code == 9 { eq } else { !eq })
+        }
+        _ => eval_non_number_compare_values(left, right, decode_binary_op(op_code)),
     }
 }
 
@@ -1099,7 +1172,7 @@ fn try_compare_jump_false_general(
     right_reg: u16,
     flags: u8,
 ) -> Option<bool> {
-    let op = decode_binary_op(flags & FLAG_CMP_OP_MASK);
+    let op_code = flags & FLAG_CMP_OP_MASK;
     let lhs_local = (flags & FLAG_CMP_LHS_LOCAL) != 0;
     let rhs_local = (flags & FLAG_CMP_RHS_LOCAL) != 0;
     let pop_fallthrough = (flags & FLAG_CMP_POP_FALLTHROUGH) != 0;
@@ -1112,14 +1185,14 @@ fn try_compare_jump_false_general(
         let left = &regs[left_reg as usize];
         let right = &regs[right_reg as usize];
         if let (Value::Number(l), Value::Number(r)) = (left, right) {
-            (eval_number_compare(*l, *r, op)?, true)
+            (eval_number_compare_code(*l, *r, op_code)?, true)
         } else {
-            (eval_non_number_compare_general(left, right, op)?, false)
+            (eval_non_number_compare_inline(left, right, op_code)?, false)
         }
     } else {
         (
             try_compare_numbers_slow(
-                regs, active, meta, left_reg, right_reg, lhs_local, rhs_local, op,
+                regs, active, meta, left_reg, right_reg, lhs_local, rhs_local, op_code,
             )?,
             true,
         )
@@ -1160,28 +1233,35 @@ pub(super) fn try_compare_const_jump_false(
     flags: u8,
 ) -> Option<bool> {
     let pop_fallthrough = (flags & FLAG_CMP_POP_FALLTHROUGH) != 0;
-    let lhs_local = (flags & FLAG_CMP_LHS_LOCAL) != 0;
-    if pop_fallthrough
-        && (!lhs_local || active.fast_read_slot_hot(left_reg as usize))
-        && let Some(right) = constants.get(const_idx)
-    {
-        let left = &regs[left_reg as usize];
-        let op = decode_binary_op(flags & FLAG_CMP_OP_MASK);
-        if let (Value::Number(l), Value::Number(r)) = (left, right) {
-            let cond = eval_number_compare(*l, *r, op)?;
-            if !lhs_local && (cond || dst != left_reg) {
-                clear_primitive_slot(&mut regs[left_reg as usize]);
+    if pop_fallthrough {
+        let lhs_local = (flags & FLAG_CMP_LHS_LOCAL) != 0;
+        let lhs_ok = if lhs_local {
+            active.fast_read_slot_hot(left_reg as usize)
+        } else {
+            true
+        };
+        if lhs_ok && let Some(right) = constants.get(const_idx) {
+            let left = &regs[left_reg as usize];
+            let op_code = flags & FLAG_CMP_OP_MASK;
+            if let (Value::Number(l), Value::Number(r)) = (left, right) {
+                let cond = eval_number_compare_code(*l, *r, op_code)?;
+                if !lhs_local && (cond || dst != left_reg) {
+                    clear_primitive_slot(&mut regs[left_reg as usize]);
+                }
+                if !cond {
+                    store_bool_slot(&mut regs[dst as usize], false);
+                }
+                return Some(cond);
             }
-            if !cond {
-                store_bool_slot(&mut regs[dst as usize], false);
+            if lhs_local
+                && let Some(cond) =
+                    eval_primitive_compare_fast(left, right, decode_binary_op(op_code))
+            {
+                if !cond {
+                    store_bool_slot(&mut regs[dst as usize], false);
+                }
+                return Some(cond);
             }
-            return Some(cond);
-        }
-        if lhs_local && let Some(cond) = eval_primitive_compare_fast(left, right, op) {
-            if !cond {
-                store_bool_slot(&mut regs[dst as usize], false);
-            }
-            return Some(cond);
         }
     }
     try_compare_const_jump_false_general(
@@ -1201,18 +1281,16 @@ fn try_compare_const_jump_false_general(
     const_idx: usize,
     flags: u8,
 ) -> Option<bool> {
-    let op = decode_binary_op(flags & FLAG_CMP_OP_MASK);
+    let op_code = flags & FLAG_CMP_OP_MASK;
     let lhs_local = (flags & FLAG_CMP_LHS_LOCAL) != 0;
     let pop_fallthrough = (flags & FLAG_CMP_POP_FALLTHROUGH) != 0;
     let (cond, prim) = if !lhs_local || active.fast_read_slot_hot(left_reg as usize) {
         let right = constants.get(const_idx)?;
         let left = &regs[left_reg as usize];
         if let (Value::Number(l), Value::Number(r)) = (left, right) {
-            (eval_number_compare(*l, *r, op)?, true)
-        } else if let Some(c) = eval_primitive_compare_fast(left, right, op) {
-            (c, false)
+            (eval_number_compare_code(*l, *r, op_code)?, true)
         } else {
-            (eval_non_number_compare_values(left, right, op)?, false)
+            (eval_non_number_compare_inline(left, right, op_code)?, false)
         }
     } else {
         (
@@ -1223,7 +1301,7 @@ fn try_compare_const_jump_false_general(
                 constants,
                 left_reg as usize,
                 const_idx,
-                op,
+                op_code,
             )?,
             true,
         )
@@ -1248,17 +1326,17 @@ fn try_compare_const_jump_false_general(
 pub(super) fn finish_num_bin_hot(
     regs: &mut [Value],
     num_left: f64,
-    num_op: qjs_ast::BinaryOp,
+    num_op_code: u8,
     num_right: f64,
     num_dst: u16,
     clear_a: u16,
     clear_b: u16,
     num_assign_dst: bool,
 ) -> bool {
-    if !crate::bytecode::vm_props::eval_number_binary_into(
+    if !crate::bytecode::vm_props::eval_number_binary_code_into(
         &mut regs[num_dst as usize],
         num_left,
-        num_op,
+        num_op_code,
         num_right,
     ) {
         return false;
@@ -1320,8 +1398,20 @@ fn try_compare_numbers_slow(
     right_reg: u16,
     lhs_local: bool,
     rhs_local: bool,
-    op: qjs_ast::BinaryOp,
+    op_code: u8,
 ) -> Option<bool> {
+    if lhs_local && rhs_local && meta.has_global_binding_root() && meta.fast_global_guards(active) {
+        let caches = &meta.bytecode.reg_code.local_global_caches;
+        if let (Some(Some(lc)), Some(Some(rc))) = (
+            caches.get(left_reg as usize),
+            caches.get(right_reg as usize),
+        ) && let (Some(left), Some(right)) = (
+            lc.try_load_number(meta.realm),
+            rc.try_load_number(meta.realm),
+        ) {
+            return eval_number_compare_code(left, right, op_code);
+        }
+    }
     let left = if !lhs_local
         || active.fast_read_slot_hot(left_reg as usize)
         || ((64..128).contains(&left_reg) && (active.fast_read_locals & (1_u128 << left_reg)) != 0)
@@ -1331,7 +1421,7 @@ fn try_compare_numbers_slow(
         };
         n
     } else {
-        try_read_captured_number(active, meta, left_reg as usize)?
+        read_captured_number_inline(active, meta, left_reg as usize)?
     };
     let right = if !rhs_local
         || active.fast_read_slot_hot(right_reg as usize)
@@ -1343,9 +1433,9 @@ fn try_compare_numbers_slow(
         };
         n
     } else {
-        try_read_captured_number(active, meta, right_reg as usize)?
+        read_captured_number_inline(active, meta, right_reg as usize)?
     };
-    eval_number_compare(left, right, op)
+    eval_number_compare_code(left, right, op_code)
 }
 
 #[inline(always)]
@@ -1356,7 +1446,7 @@ fn try_compare_const_numbers_slow(
     constants: &[Value],
     lhs_slot: usize,
     const_idx: usize,
-    op: qjs_ast::BinaryOp,
+    op_code: u8,
 ) -> Option<bool> {
     let Some(Value::Number(right)) = constants.get(const_idx) else {
         return None;
@@ -1369,9 +1459,9 @@ fn try_compare_const_numbers_slow(
         };
         n
     } else {
-        try_read_captured_number(active, meta, lhs_slot)?
+        read_captured_number_inline(active, meta, lhs_slot)?
     };
-    eval_number_compare(left, *right, op)
+    eval_number_compare_code(left, *right, op_code)
 }
 
 #[inline(never)]
@@ -1768,173 +1858,24 @@ pub(super) fn eval_primitive_compare_fast(
 
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn eval_number_compare(l: f64, r: f64, op: qjs_ast::BinaryOp) -> Option<bool> {
-    Some(match op {
-        qjs_ast::BinaryOp::Lt => l < r,
-        qjs_ast::BinaryOp::Le => l <= r,
-        qjs_ast::BinaryOp::Gt => l > r,
-        qjs_ast::BinaryOp::Ge => l >= r,
-        qjs_ast::BinaryOp::Eq | qjs_ast::BinaryOp::StrictEq => l == r,
-        qjs_ast::BinaryOp::Ne | qjs_ast::BinaryOp::StrictNe => l != r,
+pub(super) fn eval_number_compare_code(l: f64, r: f64, op_code: u8) -> Option<bool> {
+    Some(match op_code {
+        16 => l < r,
+        17 => l <= r,
+        18 => l > r,
+        19 => l >= r,
+        9 | 10 => l == r,
+        11 | 12 => l != r,
         _ => return None,
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn symbol_primitive_does_not_hit_null_prototype_missing_property_ic() {
-        assert_eq!(
-            crate::eval(
-                "const f = x => x.toString;\
-                 const g = (o) => { const y = o; return y.valueOf; };\
-                 function readThis() { 'use strict'; return this.toString; }\
-                 const a = f(Object.create(null)) === undefined;\
-                 const b = f(Symbol('s')) === Symbol.prototype.toString;\
-                 const c = g(Object.create(null)) === undefined;\
-                 const d = g(Symbol('t')) === Symbol.prototype.valueOf;\
-                 const e = readThis.call(Object.create(null)) === undefined;\
-                 const h = readThis.call(Symbol('u')) === Symbol.prototype.toString;\
-                 a && b && c && d && e && h;"
-            ),
-            Ok(Value::Boolean(true))
-        );
-    }
-
-    #[test]
-    fn all_locals_fast_preserves_const_tdz_capture_and_direct_eval() {
-        assert_eq!(
-            crate::eval(
-                "function mixed(a, b) {\
-                     const c = a + b;\
-                     let sum = 0;\
-                     for (let i = 0; i < 5; i++) sum += c + i;\
-                     let constErr = false;\
-                     try { c = 99; } catch (e) { constErr = e instanceof TypeError; }\
-                     let tdzErr = false;\
-                     { try { tdzErr = (typeof late); } catch (e) { tdzErr = e instanceof ReferenceError; } let late = 7; }\
-                     let cap = 1;\
-                     const inc = () => { cap += 2; return cap; };\
-                     const r1 = inc();\
-                     const r2 = inc();\
-                     let ev = 10;\
-                     eval('ev = 42');\
-                     return sum === 60 && constErr && tdzErr && r1 === 3 && r2 === 5 && cap === 5 && ev === 42;\
-                 }\
-                 mixed(4, 6);"
-            ),
-            Ok(Value::Boolean(true))
-        );
-    }
-
-    #[test]
-    fn equality_fast_paths_preserve_nan_signed_zero_bigint_string_and_is_html_dda() {
-        assert_eq!(
-            crate::eval_test262(
-                "function cmp(a, b) {\
-                     let r = 0;\
-                     if (a === b) r |= 1;\
-                     if (a !== b) r |= 2;\
-                     if (a == b) r |= 4;\
-                     if (a != b) r |= 8;\
-                     return r;\
-                 }\
-                 const o1 = {}, o2 = {};\
-                 const s1 = 'ab' + 'c', s2 = 'a' + 'bc', s3 = 'abd';\
-                 const dda = __quickjsRustIsHTMLDDA;\
-                 const sym1 = Symbol('x'), sym2 = Symbol('x');\
-                 const ok = [\
-                     cmp(NaN, NaN) === (2 | 8),\
-                     cmp(+0, -0) === (1 | 4),\
-                     cmp(1n, 1n) === (1 | 4),\
-                     cmp(1n, 2n) === (2 | 8),\
-                     cmp(1n, 1) === (2 | 4),\
-                     cmp(s1, s2) === (1 | 4),\
-                     cmp(s1, s3) === (2 | 8),\
-                     cmp(o1, o1) === (1 | 4),\
-                     cmp(o1, o2) === (2 | 8),\
-                     cmp(o1, null) === (2 | 8),\
-                     cmp(null, o1) === (2 | 8),\
-                     cmp(o1, undefined) === (2 | 8),\
-                     cmp(null, undefined) === (2 | 4),\
-                     cmp(undefined, undefined) === (1 | 4),\
-                     cmp(null, null) === (1 | 4),\
-                     cmp(true, false) === (2 | 8),\
-                     cmp(true, true) === (1 | 4),\
-                     cmp(dda, null) === (2 | 4),\
-                     cmp(null, dda) === (2 | 4),\
-                     cmp(dda, undefined) === (2 | 4),\
-                     cmp(undefined, dda) === (2 | 4),\
-                     cmp(sym1, sym1) === (1 | 4),\
-                     cmp(sym1, sym2) === (2 | 8),\
-                     cmp(sym1, null) === (2 | 8),\
-                 ];\
-                 ok.every(Boolean);"
-            ),
-            Ok(Value::Boolean(true))
-        );
-    }
-
-    #[test]
-    fn dense_and_sparse_array_fast_paths_respect_holes_frozen_and_proto_accessors() {
-        assert_eq!(
-            crate::eval(
-                "function work() {\
-                     const dense = [10, 20, 30];\
-                     let sum = 0;\
-                     for (let i = 0; i < dense.length; i++) {\
-                         dense[i] = dense[i] + i;\
-                         sum += dense[i];\
-                     }\
-                     const sparse = new Array(8);\
-                     for (let i = 0; i < 8; i++) sparse[i] = i * 2;\
-                     let ssum = 0;\
-                     for (let i = 0; i < 8; i++) ssum += sparse[i];\
-                     const holey = [1, , 3];\
-                     const h1 = holey[1] === undefined;\
-                     const frozen = Object.freeze([5, 6]);\
-                     let frozenThrew = false;\
-                     (function() { 'use strict'; try { frozen[0] = 9; } catch (e) { frozenThrew = e instanceof TypeError; } })();\
-                     const proto = {};\
-                     let setterHits = 0;\
-                     Object.defineProperty(proto, '1', { get() { return 77; }, set() { setterHits++; } });\
-                     const child = new Array(3);\
-                     Object.setPrototypeOf(child, proto);\
-                     const protoGet = child[1] === 77;\
-                     child[1] = 123;\
-                     return sum === 63 && ssum === 56 && h1 && frozen[0] === 5 && frozenThrew && protoGet && setterHits === 1;\
-                 }\
-                 work();"
-            ),
-            Ok(Value::Boolean(true))
-        );
-    }
-
-    #[cfg(debug_assertions)]
-    #[test]
-    #[should_panic(expected = "missing binding checkpoint")]
-    fn dispatch_verifier_rejects_a_scope_transfer_without_a_checkpoint() {
-        let script = qjs_parser::parse_script("let a=1; {let b=2; (() => b)();}").unwrap();
-        let bytecode = crate::bytecode::compile_script(&script).unwrap();
-        let (mut runtime, activation) = crate::context::HostRoot::script().into_parts();
-        let mut vm = Vm::new(&bytecode, &mut runtime, activation).unwrap();
-        let pc = bytecode
-            .binding_plan
-            .pc_scopes
-            .iter()
-            .enumerate()
-            .find(|(pc, scope)| {
-                scope.0 != 0 && bytecode.reg_code.insts[*pc].op != RegOp::BindingBoundary
-            })
-            .map(|(pc, _)| pc)
-            .expect("nested binding scope");
-        vm.set_binding_scope(Some(crate::binding::ScopeId(0)));
-        vm.verify_dispatch_interval::<true>(
-            vm.active.authoritative_slots,
-            pc,
-            &bytecode.reg_code.insts,
-        );
-    }
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(super) fn eval_number_compare(l: f64, r: f64, op: qjs_ast::BinaryOp) -> Option<bool> {
+    eval_number_compare_code(l, r, crate::bytecode::reg_code::encode_binary_op(op))
 }
+
+#[cfg(test)]
+#[path = "inline_data_tests.rs"]
+mod tests;

@@ -10,9 +10,7 @@
 //! `storage.frames.last()`.
 
 use super::DirectCallSlots;
-use super::frame_bank::{
-    DIRECT_EVAL_WITH_STACK, FrameStorage, HAS_GLOBAL_ROOT, PREFIX, REFERENCE_HOOKS,
-};
+use super::frame_bank::{DIRECT_EVAL_WITH_STACK, HAS_GLOBAL_ROOT, PREFIX, REFERENCE_HOOKS};
 use super::frame_program::{FrameBytecode, FrameProgramView};
 use super::frame_stack::FrameExit;
 use super::ir::{Bytecode, NamedPropertyCache};
@@ -88,7 +86,7 @@ pub(super) fn eval_function_bytecode(
     call_inputs: Option<crate::function::CallInputs<'_>>,
 ) -> FunctionBytecodeResult {
     let _ = persist_global_lexicals;
-    let mut vm = Vm::with_frame_bytecode(
+    let mut vm = match Vm::try_with_frame_bytecode(
         FrameBytecode::Borrowed(bytecode),
         runtime,
         env,
@@ -96,7 +94,15 @@ pub(super) fn eval_function_bytecode(
         with_stack,
         None,
         call_inputs,
-    );
+    ) {
+        Ok(vm) => vm,
+        Err(err) => {
+            return FunctionBytecodeResult {
+                value: Err(err),
+                bound_this: None,
+            };
+        }
+    };
     vm.set_direct_eval_with_stack(false);
     let value = vm.run();
     let bound_this = vm.derived_this_cell().and_then(|cell| cell.read().ok());
@@ -109,62 +115,185 @@ pub(super) fn eval_call_bytecode(
     runtime: &mut crate::context::RuntimeServices,
     upvalues: Vec<BindingCell>,
     with_stack: Vec<Value>,
+    direct_call_slots: Option<DirectCallSlots<'_>>,
     call_inputs: Option<crate::function::CallInputs<'_>>,
 ) -> Result<Value, RuntimeError> {
-    let mut vm = Vm::with_frame_bytecode(
+    let mut vm = Vm::try_with_frame_bytecode(
         FrameBytecode::Borrowed(bytecode),
         runtime,
         env,
         upvalues,
         with_stack,
-        None,
+        direct_call_slots,
         call_inputs,
-    );
+    )?;
     vm.set_direct_eval_with_stack(false);
     vm.run()
 }
 
-#[inline(always)]
-pub(super) fn eval_direct_call_bytecode(
-    bytecode: &Bytecode,
-    env: &mut Option<crate::context::ActivationContext>,
+/// Executes an admitted direct-leaf JS function (or direct-construct class/fn)
+/// on the parked shared `FrameStorage` when active, or on a pooled
+/// `FrameStorage` at depth 0 for host entry — using the same `CLEAN_SIMPLE`
+/// frame push as JS->JS calls with zero `ActivationContext`, `DirectCallSlots`,
+/// or `ColdFrame` allocation.
+#[inline]
+pub(super) fn eval_shared_stack_direct_leaf(
+    callee: Value,
+    this_value: Value,
+    target: Option<Value>,
+    arguments: &[Value],
     runtime: &mut crate::context::RuntimeServices,
-    slots: &mut Option<DirectCallSlots<'_>>,
+    raw_kind: u8,
+    is_construct: bool,
 ) -> Result<Value, RuntimeError> {
-    eval_direct_call_fallback(bytecode, env, runtime, slots)
+    let mut vm = push_shared_stack_direct_leaf(
+        callee,
+        this_value,
+        target,
+        arguments,
+        runtime,
+        raw_kind,
+        is_construct,
+    )?;
+    let result = vm.run();
+    if result.is_ok() {
+        finish_shared_stack_direct_leaf(&mut vm);
+    }
+    result
 }
 
-#[inline(never)]
-fn eval_direct_call_fallback(
-    bytecode: &Bytecode,
-    entry: &mut Option<crate::context::ActivationContext>,
-    runtime: &mut crate::context::RuntimeServices,
-    slots: &mut Option<DirectCallSlots<'_>>,
-) -> Result<Value, RuntimeError> {
-    let env = entry.take().expect("prepared callee activation");
-    let direct_call_slots = slots.take().expect("prepared positional inputs");
-    let mut vm = Vm::new_with_globals_upvalues_with_stack_and_direct_call_slots(
-        bytecode,
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline)]
+fn push_shared_stack_direct_leaf<'s>(
+    callee: Value,
+    this_value: Value,
+    target: Option<Value>,
+    arguments: &[Value],
+    runtime: &'s mut crate::context::RuntimeServices,
+    raw_kind: u8,
+    is_construct: bool,
+) -> Result<Vm<'static, 's>, RuntimeError> {
+    let Value::Function(ref func) = callee else {
+        unreachable!("eval_shared_stack_direct_leaf requires a Function callee");
+    };
+    let (width, uses_this, copy_count, identity_params) = {
+        let bc = func
+            .bytecode
+            .as_deref()
+            .expect("checked direct-leaf bytecode");
+        let tpl = bc
+            .direct_leaf_template()
+            .expect("checked direct-leaf template");
+        (
+            usize::from(tpl.num_registers),
+            tpl.uses_this,
+            arguments.len().min(tpl.param_slots.len()),
+            tpl.param_slots_are_identity,
+        )
+    };
+    let recv = if is_construct {
+        this_value
+    } else {
+        super::frame_bank::receiver(func, Some(this_value), uses_this, runtime)
+    };
+    let boundary_depth = Vm::prepare_active_storage(runtime);
+    let extra_flags = if is_construct {
+        super::frame_bank::CONSTRUCT
+    } else {
+        0
+    };
+    if let Err(err) = runtime.active_storage.push(
+        callee,
+        recv,
+        target,
+        width,
+        arguments.len(),
+        NO_REG,
+        extra_flags,
+    ) {
+        if boundary_depth == 0 {
+            let storage = std::mem::take(&mut runtime.active_storage);
+            runtime.frame_stacks.put(storage);
+        }
+        return Err(err);
+    }
+    let callee_base = runtime.active_storage.frames[boundary_depth].service.base as usize;
+    if copy_count > 0 {
+        if identity_params {
+            let callee_regs =
+                &mut runtime.active_storage.registers[callee_base..callee_base + copy_count];
+            for (dst_slot, arg) in callee_regs.iter_mut().zip(arguments.iter()) {
+                super::frame_bank::store_slot(dst_slot, super::vm_bindings::clone_local_value(arg));
+            }
+        } else {
+            let (before, callee_tail) = runtime.active_storage.registers.split_at_mut(callee_base);
+            let Value::Function(callee_fn) = &before[callee_base - PREFIX] else {
+                unreachable!("pushed direct-leaf callee");
+            };
+            let param_slots = &callee_fn
+                .bytecode
+                .as_deref()
+                .expect("checked bytecode")
+                .direct_leaf_template()
+                .expect("checked template")
+                .param_slots;
+            for (slot, arg) in param_slots.iter().take(copy_count).zip(arguments.iter()) {
+                super::frame_bank::store_slot(
+                    &mut callee_tail[*slot as usize],
+                    super::vm_bindings::clone_local_value(arg),
+                );
+            }
+        }
+    }
+    let mut vm = Vm {
         runtime,
-        env,
-        Vec::new(),
-        Vec::new(),
-        Some(direct_call_slots),
-    );
-    vm.run()
+        root_bytecode: None,
+        root_env: None,
+        active: ActiveFrameCache::default(),
+        boundary_depth,
+    };
+    vm.finalize_direct_leaf_push_from_top(raw_kind);
+    Ok(vm)
+}
+
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline)]
+fn finish_shared_stack_direct_leaf(vm: &mut Vm<'_, '_>) {
+    let boundary_depth = vm.boundary_depth;
+    let storage = &mut vm.runtime.active_storage;
+    if storage.frames.len() == boundary_depth + 1
+        && (storage.frames[boundary_depth].flags & super::frame_bank::CLEAN_SIMPLE) != 0
+    {
+        let base = storage.frames[boundary_depth].service.base as usize;
+        let frame_width = storage.frames[boundary_depth].width as usize;
+        let (before_frame, frame_tail) = storage.registers.split_at_mut(base);
+        let prefix = &before_frame[base - PREFIX..base];
+        let bc = frame_access::resolve_frame_bytecode(
+            false,
+            None,
+            prefix,
+            storage.frames[boundary_depth].program.as_deref(),
+        );
+        super::frame_bank::clear_written(
+            &mut frame_tail[..frame_width],
+            &bc.reg_code.written_ranges,
+            storage.poison,
+        );
+        let _ = storage.pop();
+    }
 }
 
 pub(super) const SLOW_SCOPES: u8 = 1;
 pub(super) const SLOW_AUTHORITY: u8 = 1 << 1;
 pub(super) const NO_BINDING_SCOPE: u16 = u16::MAX;
 
-/// Single concrete register VM driving contiguous [`FrameStorage`].
+/// Single concrete register VM driving `RuntimeServices::active_storage`.
 pub(super) struct Vm<'a, 's> {
     pub(super) runtime: &'s mut crate::context::RuntimeServices,
-    pub(super) storage: FrameStorage,
     pub(super) root_bytecode: Option<&'a Bytecode>,
-    pub(super) root_env: Option<crate::context::ActivationContext>,
+    pub(super) root_env: Option<Box<crate::context::ActivationContext>>,
     pub(super) active: ActiveFrameCache,
+    pub(super) boundary_depth: usize,
 }
 
 impl Drop for Vm<'_, '_> {
@@ -172,17 +301,20 @@ impl Drop for Vm<'_, '_> {
         if let Some(bc) = self.root_bytecode {
             bc.release_active_root();
         }
-        if self.storage.registers.capacity() == 0 && self.storage.frames.capacity() == 0 {
-            return;
+        if self.runtime.active_storage.frames.len() > self.boundary_depth {
+            let general = self.runtime.frame_stacks.general();
+            self.runtime
+                .active_storage
+                .unwind_to(self.boundary_depth, &general);
         }
-        let general = self.runtime.frame_stacks.general();
-        for header in &mut self.storage.frames {
-            if let Some(cold) = header.cold.take() {
-                general.put_cold(cold);
-            }
+        if self.boundary_depth == 0
+            && (self.runtime.active_storage.registers.capacity() > 0
+                || self.runtime.active_storage.frames.capacity() > 0)
+        {
+            debug_assert!(self.runtime.active_storage.frames.is_empty());
+            let storage = std::mem::take(&mut self.runtime.active_storage);
+            self.runtime.frame_stacks.put(storage);
         }
-        let storage = std::mem::take(&mut self.storage);
-        self.runtime.frame_stacks.put(storage);
     }
 }
 
@@ -227,24 +359,25 @@ impl Vm<'_, '_> {
     fn dispatch<const SLOW: bool>(&mut self) -> Result<FrameExit, RuntimeError> {
         'frame: loop {
             self.active.slow_flags = 0;
-            let top_idx = self.storage.frames.len() - 1;
-            let flags = self.storage.frames[top_idx].flags;
+            let top_idx = self.runtime.active_storage.frames.len() - 1;
+            let flags = self.runtime.active_storage.frames[top_idx].flags;
             if (self.active.has_binding_scope() || (flags & REFERENCE_HOOKS) != 0) != SLOW {
                 return Ok(FrameExit::SwitchMode);
             }
             self.verify_binding_authority();
             let authority_at_entry = self.active.authoritative_slots;
-            let header = &self.storage.frames[top_idx];
+            let header = &self.runtime.active_storage.frames[top_idx];
             let base = header.service.base as usize;
             let width = header.width as usize;
             let mut pc = header.pc as usize;
 
             let segment_break: Option<RegInst> = {
-                let (before_frame, frame_tail) = self.storage.registers.split_at_mut(base);
+                let (before_frame, frame_tail) =
+                    self.runtime.active_storage.registers.split_at_mut(base);
                 let prefix: &[Value] = &before_frame[base - PREFIX..base];
                 let regs: &mut [Value] = &mut frame_tail[..width];
-                let is_root = top_idx == 0;
-                let root_env = self.root_env.as_ref();
+                let is_root = top_idx == self.boundary_depth;
+                let root_env = self.root_env.as_deref();
                 let (bytecode, realm) = resolve_frame_bytecode_and_realm(
                     is_root,
                     self.root_bytecode,
@@ -278,7 +411,7 @@ impl Vm<'_, '_> {
                         code,
                     );
                     let Some(inst) = code.get(pc) else {
-                        self.storage.frames[top_idx].pc = pc as u32;
+                        self.runtime.active_storage.frames[top_idx].pc = pc as u32;
                         return Err(RuntimeError {
                             thrown: None,
                             message: "bytecode instruction pointer out of bounds".to_owned(),
@@ -297,15 +430,7 @@ impl Vm<'_, '_> {
                             clear_a,
                             clear_b,
                             num_assign_dst,
-                        ): (
-                            f64,
-                            f64,
-                            qjs_ast::BinaryOp,
-                            u16,
-                            u16,
-                            u16,
-                            bool,
-                        ) = 'num_bin: {
+                        ): (f64, f64, u8, u16, u16, u16, bool) = 'num_bin: {
                             match inst.op {
                                 RegOp::BindingBoundary => {
                                     crate::diagnostics::count!(binding_boundary_events);
@@ -680,42 +805,22 @@ impl Vm<'_, '_> {
                                 RegOp::Binary => {
                                     crate::diagnostics::count!(dispatched_numeric_ops);
                                     const BOTH_LOCAL: u8 = FLAG_BIN_LHS_LOCAL | FLAG_BIN_RHS_LOCAL;
-                                    const HOT_LOCAL_ASSIGN: u8 = BOTH_LOCAL | FLAG_BIN_ASSIGN_DST;
                                     let flags = inst.flags;
-                                    let op = decode_binary_op(flags & FLAG_BIN_OP_MASK);
+                                    let op_code = flags & FLAG_BIN_OP_MASK;
                                     let lhs = inst.b as usize;
                                     let rhs = inst.c as usize;
-                                    if flags >= HOT_LOCAL_ASSIGN {
-                                        if active.fast_read_two_and_assign_hot(
-                                            lhs,
-                                            rhs,
-                                            inst.a as usize,
-                                        ) {
-                                            if let (Value::Number(left), Value::Number(right)) =
-                                                (&regs[lhs], &regs[rhs])
-                                            {
-                                                break 'num_bin (
-                                                    *left, *right, op, inst.a, NO_REG, NO_REG, true,
-                                                );
-                                            }
-                                            if inline_data::try_non_number_binary_fast(
-                                                regs, inst.a, inst.b, inst.c, op, flags,
-                                            ) {
-                                                continue 'dispatch;
-                                            }
-                                            break 'dispatch false;
-                                        }
-                                        if inline_data::try_binary_slow(
-                                            regs, active, &meta, inst.a, inst.b, inst.c, op, flags,
-                                        ) {
-                                            continue 'dispatch;
-                                        }
-                                        break 'dispatch false;
-                                    }
                                     let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
                                     let both_local = (flags & BOTH_LOCAL) == BOTH_LOCAL;
                                     let fast_ok = if both_local {
-                                        active.fast_read_two_hot(lhs, rhs)
+                                        if assign_dst {
+                                            active.fast_read_two_and_assign_hot(
+                                                lhs,
+                                                rhs,
+                                                inst.a as usize,
+                                            )
+                                        } else {
+                                            active.fast_read_two_hot(lhs, rhs)
+                                        }
                                     } else {
                                         active.fast_read_opt_two_hot(
                                             lhs,
@@ -729,7 +834,7 @@ impl Vm<'_, '_> {
                                         if let (Value::Number(left), Value::Number(right)) =
                                             (&regs[lhs], &regs[rhs])
                                         {
-                                            let (clear_r, clear_l) = if both_local {
+                                            let (cr, cl) = if both_local {
                                                 (NO_REG, NO_REG)
                                             } else {
                                                 let cr = if (flags & FLAG_BIN_RHS_LOCAL) == 0
@@ -749,19 +854,18 @@ impl Vm<'_, '_> {
                                                 (cr, cl)
                                             };
                                             break 'num_bin (
-                                                *left, *right, op, inst.a, clear_r, clear_l,
-                                                assign_dst,
+                                                *left, *right, op_code, inst.a, cr, cl, assign_dst,
                                             );
                                         }
                                         if inline_data::try_non_number_binary_fast(
-                                            regs, inst.a, inst.b, inst.c, op, flags,
+                                            regs, inst.a, inst.b, inst.c, flags,
                                         ) {
                                             continue 'dispatch;
                                         }
                                         break 'dispatch false;
                                     }
                                     if inline_data::try_binary_slow(
-                                        regs, active, &meta, inst.a, inst.b, inst.c, op, flags,
+                                        regs, active, &meta, inst.a, inst.b, inst.c, flags,
                                     ) {
                                         continue 'dispatch;
                                     }
@@ -772,7 +876,7 @@ impl Vm<'_, '_> {
                                     let flags = inst.flags;
                                     let lhs_local = (flags & FLAG_BIN_LHS_LOCAL) != 0;
                                     let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
-                                    let op = decode_binary_op(flags & FLAG_BIN_OP_MASK);
+                                    let op_code = flags & FLAG_BIN_OP_MASK;
                                     let const_idx = inst.c as usize;
                                     let fast_ok = if lhs_local {
                                         if assign_dst {
@@ -796,12 +900,12 @@ impl Vm<'_, '_> {
                                                 NO_REG
                                             };
                                             break 'num_bin (
-                                                *left, *right, op, inst.a, NO_REG, clear_l,
+                                                *left, *right, op_code, inst.a, NO_REG, clear_l,
                                                 assign_dst,
                                             );
                                         }
                                         if inline_data::try_binary_const_non_number(
-                                            regs, constants, inst.a, inst.b, const_idx, op, flags,
+                                            regs, constants, inst.a, inst.b, const_idx, flags,
                                         ) {
                                             continue 'dispatch;
                                         }
@@ -809,7 +913,7 @@ impl Vm<'_, '_> {
                                     }
                                     if inline_data::try_binary_const_slow(
                                         regs, active, &meta, constants, inst.a, inst.b, const_idx,
-                                        op, flags,
+                                        flags,
                                     ) {
                                         continue 'dispatch;
                                     }
@@ -992,7 +1096,7 @@ impl Vm<'_, '_> {
 
             // Outside `'segment`: `regs` borrow is ended; handle backedge
             // interrupt polls, fast frame transitions, and cold segment misses.
-            self.storage.frames[top_idx].pc = pc as u32;
+            self.runtime.active_storage.frames[top_idx].pc = pc as u32;
             let Some(slow_inst) = segment_break else {
                 self.runtime.stack_policy.poll_interrupt_slow()?;
                 continue 'frame;
@@ -1390,7 +1494,6 @@ impl Vm<'_, '_> {
         context: &str,
     ) -> Result<Vec<Value>, RuntimeError> {
         let value = self.take_reg(reg);
-        let mut env = self.context();
-        crate::array::array_like_values_with_env(value, context, &mut env)
+        self.with_context(|env| crate::array::array_like_values_with_env(value, context, env))
     }
 }

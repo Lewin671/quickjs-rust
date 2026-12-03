@@ -61,7 +61,12 @@ const _: () = {
 };
 
 const MAX_CACHED_BYTES: usize = 1024 * 1024;
-const DICTIONARY_WIDTH: usize = 128;
+pub(crate) const DICTIONARY_WIDTH: usize = 128;
+/// Maximum slot index assignable by [`LayoutData::append`], enforced at slot
+/// assignment so 29-bit IC slot fields (`MONO_SLOT_MASK`) can never alias
+/// high flag bits (`MONO_WRITABLE_BIT`, `MONO_VERIFY_BIT`, `MONO_PROTO_CONST_BIT`).
+pub(crate) const MAX_LAYOUT_SLOT: u32 = 0x1fff_ffff;
+const _: () = assert!(DICTIONARY_WIDTH <= MAX_LAYOUT_SLOT as usize);
 const DICTIONARY_EDITS: u64 = 32;
 
 /// Descriptor kind and flags live on the layout, never in data slots.
@@ -329,6 +334,21 @@ impl NamedStore {
     #[inline(always)]
     pub(crate) fn layout_id(&self) -> LayoutId {
         self.layout.id
+    }
+    /// Checks whether this store's published shared layout matches `expected_id`
+    /// within `domain`. Because `LayoutVersion::shared_ordinary_layout_id_in`
+    /// excludes deferred seeds, dictionaries, transient layouts, non-ordinary
+    /// flavors, and foreign domains, a match implies exact `[[Prototype]]` and
+    /// own-property shape.
+    #[inline(always)]
+    pub(crate) fn matches_shared_layout_id(&self, domain: &AtomDomain, expected_id: u64) -> bool {
+        (self.layout.id.get() == expected_id
+            || (self.needs_publication()
+                && self
+                    .cold
+                    .guard()
+                    .is_some_and(|guard| guard.id.get() == expected_id)))
+            && self.domain().ptr_eq(domain)
     }
     #[inline(always)]
     pub(crate) fn is_published(&self) -> bool {

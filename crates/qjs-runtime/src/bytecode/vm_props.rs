@@ -256,8 +256,7 @@ impl Vm<'_, '_> {
         let key_value = self.take_reg(key_reg);
         let object = self.take_reg(obj_reg);
         let key = self.coerce_property_key(key_value)?;
-        let mut env = self.context();
-        let result = delete_property_key(object, &key, &mut env)?;
+        let result = self.with_context(|env| delete_property_key(object, &key, env))?;
         if is_strict && matches!(result, Value::Boolean(false)) {
             return Err(RuntimeError {
                 thrown: None,
@@ -475,7 +474,7 @@ impl Vm<'_, '_> {
         receiver: &Value,
         key: &JsString,
     ) -> Option<Result<Value, RuntimeError>> {
-        direct_leaf_getter(receiver, key, &mut self.context())
+        self.with_context(|env| direct_leaf_getter(receiver, key, env))
     }
 
     #[inline(always)]
@@ -1547,6 +1546,60 @@ fn fast_number_binary_rem_pow_f64(left: f64, op: BinaryOp, right: f64) -> f64 {
 /// merging `Value::Number(f64)` and `Value::Boolean(bool)` into an overlapping
 /// 15-byte unaligned store (`movq +8` + `movq +1`), and giving each bitwise op
 /// its own arm avoids a second nested indirect jump table.
+/// Evaluates a numeric binary op directly from its raw 5-bit `RegInst::flags`
+/// encoding (matching `reg_code::encode_binary_op`), avoiding redundant enum
+/// clamping (`decode_binary_op`) on the hot dispatch path.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(super) fn eval_number_binary_code_into(
+    dst: &mut Value,
+    left: f64,
+    op_code: u8,
+    right: f64,
+) -> bool {
+    let num = match op_code {
+        0 => left + right,
+        1 => left - right,
+        2 => left * right,
+        3 => left / right,
+        4 => fast_number_binary_rem_pow_f64(left, BinaryOp::Rem, right),
+        5 => fast_number_binary_rem_pow_f64(left, BinaryOp::Pow, right),
+        6 => f64::from(to_int32_number(left) << ((to_int32_number(right) as u32) & 0x1f)),
+        7 => f64::from(to_int32_number(left) >> ((to_int32_number(right) as u32) & 0x1f)),
+        8 => f64::from((to_int32_number(left) as u32) >> ((to_int32_number(right) as u32) & 0x1f)),
+        9 | 10 => {
+            super::frame_bank::store_bool_slot(dst, left == right);
+            return true;
+        }
+        11 | 12 => {
+            super::frame_bank::store_bool_slot(dst, left != right);
+            return true;
+        }
+        13 => f64::from(to_int32_number(left) & to_int32_number(right)),
+        14 => f64::from(to_int32_number(left) ^ to_int32_number(right)),
+        15 => f64::from(to_int32_number(left) | to_int32_number(right)),
+        16 => {
+            super::frame_bank::store_bool_slot(dst, left < right);
+            return true;
+        }
+        17 => {
+            super::frame_bank::store_bool_slot(dst, left <= right);
+            return true;
+        }
+        18 => {
+            super::frame_bank::store_bool_slot(dst, left > right);
+            return true;
+        }
+        19 => {
+            super::frame_bank::store_bool_slot(dst, left >= right);
+            return true;
+        }
+        _ => return false,
+    };
+    super::frame_bank::store_number_slot(dst, num);
+    true
+}
+
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn eval_number_binary_into(
@@ -1555,52 +1608,7 @@ pub(super) fn eval_number_binary_into(
     op: BinaryOp,
     right: f64,
 ) -> bool {
-    let num = match op {
-        BinaryOp::Add => left + right,
-        BinaryOp::Sub => left - right,
-        BinaryOp::Mul => left * right,
-        BinaryOp::Div => left / right,
-        BinaryOp::Rem | BinaryOp::Pow => fast_number_binary_rem_pow_f64(left, op, right),
-        BinaryOp::BitwiseAnd => f64::from(to_int32_number(left) & to_int32_number(right)),
-        BinaryOp::BitwiseOr => f64::from(to_int32_number(left) | to_int32_number(right)),
-        BinaryOp::BitwiseXor => f64::from(to_int32_number(left) ^ to_int32_number(right)),
-        BinaryOp::Shl => {
-            f64::from(to_int32_number(left) << ((to_int32_number(right) as u32) & 0x1f))
-        }
-        BinaryOp::Shr => {
-            f64::from(to_int32_number(left) >> ((to_int32_number(right) as u32) & 0x1f))
-        }
-        BinaryOp::UShr => {
-            f64::from((to_int32_number(left) as u32) >> ((to_int32_number(right) as u32) & 0x1f))
-        }
-        BinaryOp::Eq | BinaryOp::StrictEq => {
-            super::frame_bank::store_bool_slot(dst, left == right);
-            return true;
-        }
-        BinaryOp::Ne | BinaryOp::StrictNe => {
-            super::frame_bank::store_bool_slot(dst, left != right);
-            return true;
-        }
-        BinaryOp::Lt => {
-            super::frame_bank::store_bool_slot(dst, left < right);
-            return true;
-        }
-        BinaryOp::Le => {
-            super::frame_bank::store_bool_slot(dst, left <= right);
-            return true;
-        }
-        BinaryOp::Gt => {
-            super::frame_bank::store_bool_slot(dst, left > right);
-            return true;
-        }
-        BinaryOp::Ge => {
-            super::frame_bank::store_bool_slot(dst, left >= right);
-            return true;
-        }
-        _ => return false,
-    };
-    super::frame_bank::store_number_slot(dst, num);
-    true
+    eval_number_binary_code_into(dst, left, super::reg_code::encode_binary_op(op), right)
 }
 
 /// Evaluates a binary operation whose operands are already known to be

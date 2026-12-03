@@ -7,7 +7,7 @@
 use super::inline_data::FrameMeta;
 use super::*;
 use crate::bytecode::frame_bank::{
-    clear_primitive_slot, clear_slot, copy_value_into_slot, discard, store_number_slot, store_slot,
+    clear_primitive_slot, clear_slot, copy_value_into_slot, store_number_slot, store_slot,
 };
 use crate::bytecode::reg_code::{
     FLAG_DST_ASSIGN_LOCAL, FLAG_SET_DISCARD, FLAG_SET_KEY_LOCAL, FLAG_SET_NAMED_OBJ_LOCAL,
@@ -29,14 +29,14 @@ fn regs_src_dst_mut(regs: &mut [Value], src: usize, dst: usize) -> (&Value, &mut
 
 /// Cold helper for `dst == obj_reg` (e.g. `x = x.next` or in-place temp reuse)
 /// so the common `dst != obj_reg` fast path writes directly into `&mut regs[dst]`
-/// with zero intermediate `Value` moves.
+/// with zero intermediate `Value` moves. Reads from `&regs[reg]` into a stack
+/// `out` before overwriting `regs[reg]`, avoiding `clone_value_fast` + `discard`.
 #[inline(never)]
 fn try_fast_get_named_same_reg(
     regs: &mut [Value],
     meta: &FrameMeta<'_>,
     reg: usize,
     site: &NamedGetSite,
-    consume_src: bool,
 ) -> bool {
     if site.is_length {
         let len = match &regs[reg] {
@@ -49,19 +49,12 @@ fn try_fast_get_named_same_reg(
             return true;
         }
     }
-    if consume_src {
-        let obj = std::mem::replace(&mut regs[reg], Value::Undefined);
-        if fast_get_named_hot_into(meta.realm, meta.bytecode, &obj, site, &mut regs[reg]) {
-            discard(obj);
-            return true;
-        }
-        regs[reg] = obj;
-        return false;
+    let mut out = Value::Undefined;
+    if fast_get_named_hot_into(meta.realm, meta.bytecode, &regs[reg], site, &mut out) {
+        store_slot(&mut regs[reg], out);
+        return true;
     }
-    let obj = crate::bytecode::frame_bank::clone_value_fast(&regs[reg]);
-    let hit = fast_get_named_hot_into(meta.realm, meta.bytecode, &obj, site, &mut regs[reg]);
-    discard(obj);
-    hit
+    false
 }
 
 /// Single shared inline named-read fast path used by `GetPropNamed` and
@@ -91,7 +84,7 @@ pub(super) fn try_fast_get_named_op(
                     return false;
                 }
                 if dst == slot {
-                    let hit = try_fast_get_named_same_reg(regs, meta, dst, site, false);
+                    let hit = try_fast_get_named_same_reg(regs, meta, dst, site);
                     if hit && assign_dst {
                         crate::diagnostics::count!(authoritative_assign_local_hits);
                     }
@@ -102,7 +95,7 @@ pub(super) fn try_fast_get_named_op(
             } else {
                 let obj_reg = inst.b as usize;
                 if dst == obj_reg {
-                    let hit = try_fast_get_named_same_reg(regs, meta, dst, site, true);
+                    let hit = try_fast_get_named_same_reg(regs, meta, dst, site);
                     if hit && assign_dst {
                         crate::diagnostics::count!(authoritative_assign_local_hits);
                     }
@@ -264,7 +257,7 @@ pub(super) fn fast_get_named_hot_into(
             )
         }
         Value::Array(_) | Value::Function(_) | Value::Map(_) | Value::Set(_) | Value::String(_) => {
-            fast_get_named_non_object_into(realm, object, site, dst)
+            fast_get_named_non_object_into(realm, bytecode, object, site, dst)
         }
         _ => false,
     }
@@ -333,8 +326,9 @@ pub(super) fn try_fast_get_method_named(
         let (recv_ref, callee_slot) = regs_src_dst_mut(regs, recv_idx, dst_idx);
         return fast_get_named_method_into(realm, bytecode, recv_ref, site, callee_slot);
     }
-    if let Some(callee) = fast_get_named_method_value(realm, &regs[recv_idx], site) {
-        store_slot(&mut regs[dst_idx], callee);
+    let mut out = Value::Undefined;
+    if fast_get_named_method_into(realm, bytecode, &regs[recv_idx], site, &mut out) {
+        store_slot(&mut regs[dst_idx], out);
         return true;
     }
     false
@@ -353,7 +347,7 @@ fn fast_get_named_method_into(
             if !receiver.is_typed_array_exotic()
                 && !crate::symbol::is_symbol_primitive(receiver) =>
         {
-            site.cache.get_hot_own_shared_into(
+            site.cache.get_hot_method_into(
                 realm.atoms(),
                 Some(bytecode),
                 Some(site.name),
@@ -362,49 +356,21 @@ fn fast_get_named_method_into(
             )
         }
         Value::Array(_) | Value::Function(_) | Value::Map(_) | Value::Set(_) => {
-            if let Some(value) = site.cache.get_value(object, None) {
-                store_slot(dst, value);
-                true
-            } else {
-                false
-            }
+            site.cache.get_value_into(object, dst)
         }
         Value::String(_) if site.is_non_index => {
             let Some(proto) = realm.string_prototype_ref() else {
                 return false;
             };
-            if let Some(value) = site.cache.get(proto) {
-                store_slot(dst, value);
-                true
-            } else {
-                false
-            }
+            site.cache.get_hot_own_shared_into(
+                realm.atoms(),
+                Some(bytecode),
+                Some(site.name),
+                proto,
+                dst,
+            )
         }
         _ => false,
-    }
-}
-
-#[inline(always)]
-fn fast_get_named_method_value(
-    realm: &Realm,
-    object: &Value,
-    site: &NamedGetSite,
-) -> Option<Value> {
-    match object {
-        Value::Object(receiver)
-            if !receiver.is_typed_array_exotic()
-                && !crate::symbol::is_symbol_primitive(receiver) =>
-        {
-            site.cache.get(receiver)
-        }
-        Value::Array(_) | Value::Function(_) | Value::Map(_) | Value::Set(_) => {
-            site.cache.get_value(object, None)
-        }
-        Value::String(_) if site.is_non_index => {
-            let proto = realm.string_prototype_ref()?;
-            site.cache.get(proto)
-        }
-        _ => None,
     }
 }
 
@@ -426,8 +392,8 @@ fn realm_array_has_no_index_hazard(realm: &Realm, elements: &crate::ArrayRef) ->
         && !object_prototype.has_own_index_property()
 }
 
-/// Tier B out-of-line handler for `SetPropNamed` (ordinary + fused `this`/local
-/// receiver and value variants).
+/// Single Tier-B out-of-line handler for `SetPropNamed` (ordinary + fused
+/// `this`/local receiver and value variants).
 #[inline(never)]
 pub(super) fn try_fast_set_named(
     regs: &mut [Value],
@@ -444,64 +410,9 @@ pub(super) fn try_fast_set_named(
     let val_reg = inst.c;
     let flags = inst.flags;
     let discard_res = (flags & 0x80) != 0;
-    if (flags & 0x0e) != 0 {
-        return try_fast_set_named_fused(
-            regs, active, meta, dst, obj_reg, val_reg, site, cache, flags,
-        );
-    }
-    if meta.is_global_object(&regs[obj_reg as usize]) {
-        return false;
-    }
-    if discard_res && obj_reg < val_reg {
-        let (head, tail) = regs.split_at_mut(val_reg as usize);
-        let Some(receiver) = head[obj_reg as usize].as_ordinary_object() else {
-            return false;
-        };
-        let value = std::mem::replace(&mut tail[0], Value::Undefined);
-        match cache.write_owned_in_domain(meta.realm.atoms(), receiver, value) {
-            Ok(OwnDataPropertyWrite::Written) => {
-                clear_slot(&mut head[obj_reg as usize]);
-                return true;
-            }
-            Ok(_) => unreachable!("write_owned only returns Written"),
-            Err(restored) => {
-                tail[0] = restored;
-                return false;
-            }
-        }
-    }
-    if let Some(receiver) = regs[obj_reg as usize].as_ordinary_object()
-        && let Some(OwnDataPropertyWrite::Written) =
-            cache.write_in_domain(meta.realm.atoms(), receiver, &regs[val_reg as usize])
-    {
-        let value = std::mem::replace(&mut regs[val_reg as usize], Value::Undefined);
-        if dst != obj_reg {
-            clear_slot(&mut regs[obj_reg as usize]);
-        }
-        store_slot(&mut regs[dst as usize], value);
-        return true;
-    }
-    false
-}
-
-#[allow(clippy::too_many_arguments)]
-#[inline(never)]
-fn try_fast_set_named_fused(
-    regs: &mut [Value],
-    active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
-    dst: u16,
-    obj_reg: u16,
-    val_reg: u16,
-    site: &NamedSetSite,
-    cache: &crate::bytecode::ir::NamedPropertyCache,
-    flags: u8,
-) -> bool {
-    let _ = site;
     let obj_is_local = (flags & 0x02) != 0;
     let obj_is_this = (flags & 0x04) != 0;
     let val_is_local = (flags & 0x08) != 0;
-    let discard_res = (flags & 0x80) != 0;
     if val_is_local && (val_reg >= 128 || (active.fast_read_locals & (1_u128 << val_reg)) == 0) {
         return false;
     }
@@ -518,10 +429,9 @@ fn try_fast_set_named_fused(
         if meta.realm.is_global_object(receiver) {
             return false;
         }
-        let receiver = receiver.clone();
         if discard_res && !val_is_local {
             let value = std::mem::replace(&mut regs[val_reg as usize], Value::Undefined);
-            match cache.write_owned_in_domain(meta.realm.atoms(), &receiver, value) {
+            match cache.write_owned_in_domain(meta.realm.atoms(), receiver, value) {
                 Ok(OwnDataPropertyWrite::Written) => return true,
                 Ok(_) => unreachable!("write_owned only returns Written"),
                 Err(restored) => {
@@ -531,7 +441,7 @@ fn try_fast_set_named_fused(
             }
         }
         if let Some(OwnDataPropertyWrite::Written) =
-            cache.write_in_domain(meta.realm.atoms(), &receiver, &regs[val_reg as usize])
+            cache.write_in_domain(meta.realm.atoms(), receiver, &regs[val_reg as usize])
         {
             if !discard_res {
                 let out = if val_is_local {
@@ -1126,23 +1036,27 @@ pub(super) fn try_fast_get_prop(
 #[inline(never)]
 fn fast_get_named_non_object_into(
     realm: &Realm,
+    bytecode: &Bytecode,
     object: &Value,
     site: &NamedGetSite,
     dst: &mut Value,
 ) -> bool {
-    let value = match object {
+    match object {
         Value::Array(_) | Value::Function(_) | Value::Map(_) | Value::Set(_) => {
-            site.cache.get_value(object, None)
+            site.cache.get_value_into(object, dst)
         }
-        Value::String(_) if site.is_non_index => realm
-            .string_prototype_ref()
-            .and_then(|proto| site.cache.get(proto)),
-        _ => None,
-    };
-    if let Some(value) = value {
-        store_slot(dst, value);
-        true
-    } else {
-        false
+        Value::String(_) if site.is_non_index => {
+            let Some(proto) = realm.string_prototype_ref() else {
+                return false;
+            };
+            site.cache.get_hot_own_shared_into(
+                realm.atoms(),
+                Some(bytecode),
+                Some(site.name),
+                proto,
+                dst,
+            )
+        }
+        _ => false,
     }
 }

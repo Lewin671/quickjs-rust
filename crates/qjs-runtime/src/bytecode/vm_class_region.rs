@@ -105,8 +105,8 @@ impl Vm<'_, '_> {
         let has_heritage = definition.has_heritage;
         let heritage = if has_heritage {
             let value = self.take_reg(heritage_reg);
-            let mut heritage_env = self.context();
-            let heritage = ClassHeritage::resolve(value, &mut heritage_env)?;
+            let heritage =
+                self.with_context(|heritage_env| ClassHeritage::resolve(value, heritage_env))?;
             Some(heritage)
         } else {
             None
@@ -256,8 +256,7 @@ impl Vm<'_, '_> {
             Some(ClassMemberKeyDef::Literal(key)) => Some(PropertyKey::String(key.clone())),
             Some(ClassMemberKeyDef::Computed) => {
                 let value = self.take_reg(key_reg);
-                let mut env = self.context();
-                let key = to_property_key_value(value, &mut env)?;
+                let key = self.with_context(|env| to_property_key_value(value, env))?;
                 Some(key)
             }
             None => None,
@@ -384,12 +383,8 @@ impl Vm<'_, '_> {
                             .run_field_initializer(&thunk, Value::Function(constructor.clone()))?,
                         None => Value::Undefined,
                     };
-                    install_field_value(
-                        &Value::Function(constructor.clone()),
-                        key,
-                        value,
-                        &mut self.context(),
-                    )?;
+                    let ctor_value = Value::Function(constructor.clone());
+                    self.with_context(|env| install_field_value(&ctor_value, key, value, env))?;
                 }
                 PendingStaticItem::Private(index) => {
                     let ClassElementDef::Private(private) = &definition.elements[index] else {

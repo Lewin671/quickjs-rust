@@ -165,8 +165,8 @@ impl Vm<'_, '_> {
                 }
                 ArrayElementKind::Spread => {
                     let value = next_value.next().ok_or_else(stack_underflow)?;
-                    let mut env = self.context();
-                    let result = iterable_values_with_env(value, "array spread", &mut env);
+                    let result = self
+                        .with_context(|env| iterable_values_with_env(value, "array spread", env));
                     match self.handle_runtime_result(result)? {
                         Some(spread_values) => values.extend(spread_values),
                         None => return Ok(()),
@@ -209,8 +209,8 @@ impl Vm<'_, '_> {
                 }
                 ArrayElementKind::Spread => {
                     let value = next_value.next().ok_or_else(stack_underflow)?;
-                    let mut env = self.context();
-                    let result = iterable_values_with_env(value, "array spread", &mut env);
+                    let result = self
+                        .with_context(|env| iterable_values_with_env(value, "array spread", env));
                     match self.handle_runtime_result(result)? {
                         Some(spread_values) => {
                             for spread_value in spread_values {
@@ -301,8 +301,7 @@ impl Vm<'_, '_> {
     ) -> Result<(), RuntimeError> {
         let value = self.take_reg(fn_reg);
         let key_value = self.take_reg(key_reg);
-        let mut key_env = self.context();
-        let key = to_property_key_value(key_value, &mut key_env)?;
+        let key = self.with_context(|key_env| to_property_key_value(key_value, key_env))?;
         if let Value::Function(ref function) = value {
             let base = function_name_from_property_key(&key).unwrap_or_default();
             let name = match kind {
@@ -349,10 +348,9 @@ impl Vm<'_, '_> {
                 function.set_home_object(Value::Object(object.clone()));
             }
         }
-        let mut key_env = self.context();
-        let key = to_property_key_value(key_value, &mut key_env)?;
+        let key = self.with_context(|key_env| to_property_key_value(key_value, key_env))?;
         let descriptor = object_property_descriptor(meta.kind, value)?;
-        define_object_literal_property(&object, key, descriptor, &mut self.context())
+        self.with_context(|env| define_object_literal_property(&object, key, descriptor, env))
     }
 
     pub(super) fn copy_object_spread(
@@ -366,18 +364,15 @@ impl Vm<'_, '_> {
             return Ok(());
         }
         let object = self.object_literal_target(obj_reg)?;
-        let mut env = self.context();
-        let result = object::enumerable_property_entries_with_symbols(source, &mut env);
+        let result =
+            self.with_context(|env| object::enumerable_property_entries_with_symbols(source, env));
         let Some(entries) = self.handle_runtime_result(result)? else {
             return Ok(());
         };
         for (key, value) in entries {
-            define_object_literal_property(
-                &object,
-                key,
-                Property::enumerable(value),
-                &mut self.context(),
-            )?;
+            self.with_context(|env| {
+                define_object_literal_property(&object, key, Property::enumerable(value), env)
+            })?;
         }
         Ok(())
     }

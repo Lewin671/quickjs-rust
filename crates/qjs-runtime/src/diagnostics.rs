@@ -79,8 +79,11 @@ declare_counters! {
     generic_call_frames,
     /// Calls dispatched to a native builtin.
     native_calls,
-    /// Root `Vm` instances constructed to run a script, generator, or callback entry.
+    /// Root `Vm` instances constructed with a fresh `FrameStorage` (host/root
+    /// entry or generator activation, when no parked storage is active).
     nested_vm_constructions,
+    /// Rust->JS re-entries pushed directly onto the parked `RuntimeServices::active_storage`.
+    shared_stack_callback_entries,
     /// Callee frames entered on the caller's own VM via the explicit heap
     /// activation stack (`bytecode/frame_stack.rs`).
     same_vm_frame_entries,

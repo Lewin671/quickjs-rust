@@ -11,8 +11,8 @@ use std::{collections::HashMap, rc::Rc};
 use crate::{
     Bytecode, Function, NativeFunction, ObjectRef, RuntimeError, Value,
     bytecode::{
-        DirectCallSlots, DirectCallUpvalues, eval_call_bytecode, eval_direct_call_bytecode,
-        eval_function_bytecode,
+        DirectCallSlots, DirectCallUpvalues, eval_call_bytecode, eval_function_bytecode,
+        eval_shared_stack_direct_leaf, fast_call_kind_if_admitted, fast_construct_kind_if_admitted,
     },
     native::call_native_function,
 };
@@ -296,13 +296,26 @@ fn run_prepared_bytecode_call(
     } = prepared;
     if slot_seeded {
         let slots = slots.expect("a slot-seeded call carries its slots");
-        let result =
-            eval_direct_call_bytecode(&bytecode, &mut Some(env), runtime, &mut Some(slots));
-        return result;
+        return eval_call_bytecode(
+            &bytecode,
+            env,
+            runtime,
+            Vec::new(),
+            Vec::new(),
+            Some(slots),
+            None,
+        );
     }
     if !completion.finishes_derived_construct() {
-        let value = eval_call_bytecode(&bytecode, env, runtime, upvalues, with_stack, call_inputs);
-        return value;
+        return eval_call_bytecode(
+            &bytecode,
+            env,
+            runtime,
+            upvalues,
+            with_stack,
+            None,
+            call_inputs,
+        );
     }
     let result = eval_function_bytecode(
         &bytecode,
@@ -319,8 +332,9 @@ fn run_prepared_bytecode_call(
     result.value
 }
 
-/// Runs an admitted ordinary callee with its own typed activation and borrowed
-/// positional inputs.
+/// Runs an admitted ordinary callee directly on the active shared `FrameStorage`
+/// (or a pooled depth-0 storage at host entry) without constructing an
+/// `ActivationContext`, `DirectCallSlots`, or `ColdFrame`.
 #[inline(never)]
 pub(crate) fn call_direct_leaf_function(
     callee: Value,
@@ -333,11 +347,23 @@ pub(crate) fn call_direct_leaf_function(
         unreachable!("direct leaf predicate only accepts functions");
     };
     crate::diagnostics::count!(direct_leaf_frames);
-    call_direct_indexed_fallback(function, this_value, argument_values, env)
+    if let Some(raw_kind) = fast_call_kind_if_admitted(function) {
+        return eval_shared_stack_direct_leaf(
+            callee,
+            this_value,
+            None,
+            argument_values,
+            env.runtime,
+            raw_kind,
+            false,
+        );
+    }
+    call_direct_leaf_slow(function, this_value, argument_values, env)
 }
 
+#[cold]
 #[inline(never)]
-fn call_direct_indexed_fallback(
+fn call_direct_leaf_slow(
     function: &Function,
     this_value: Value,
     argument_values: &[Value],
@@ -356,20 +382,19 @@ fn call_direct_indexed_fallback(
         env,
         None,
     );
-    let direct_call_slots = direct_call_slots.expect("guarded direct leaf calls always seed slots");
-    let mut call_env = Some(call_env);
-    let result = eval_direct_call_bytecode(
+    eval_call_bytecode(
         bytecode,
-        &mut call_env,
+        call_env,
         env.runtime,
-        &mut Some(direct_call_slots),
-    );
-    drop(call_env);
-    result
+        Vec::new(),
+        Vec::new(),
+        direct_call_slots,
+        None,
+    )
 }
 
-/// Constructs an ordinary bytecode function through the same slot-seeded
-/// direct-leaf frame an ordinary call uses, instead of the general
+/// Constructs an ordinary bytecode function through the same direct-leaf
+/// shared-stack entry an ordinary call uses, instead of the general
 /// `construct_function` path that initializes the complete semantic frame.
 pub(crate) fn try_construct_direct_leaf_function(
     callee: &Value,
@@ -406,14 +431,39 @@ pub(crate) fn try_construct_direct_leaf_function(
     {
         return Some(Err(error));
     }
-    let result = construct_direct_fallback(
-        function,
-        bytecode,
-        Value::Object(receiver.clone()),
-        Some(callee.clone()),
-        argument_values,
-        env,
-    );
+    let result = if let Some(raw_kind) = fast_construct_kind_if_admitted(function) {
+        eval_shared_stack_direct_leaf(
+            callee.clone(),
+            Value::Object(receiver.clone()),
+            Some(callee.clone()),
+            argument_values,
+            env.runtime,
+            raw_kind,
+            true,
+        )
+    } else {
+        let PreparedFunctionActivation {
+            env: call_env,
+            direct_call_slots,
+            ..
+        } = enter_indexed_function_activation(
+            function,
+            bytecode,
+            Value::Object(receiver.clone()),
+            argument_values,
+            env,
+            Some(callee.clone()),
+        );
+        eval_call_bytecode(
+            bytecode,
+            call_env,
+            env.runtime,
+            Vec::new(),
+            Vec::new(),
+            direct_call_slots,
+            None,
+        )
+    };
     Some(match result {
         Ok(Value::Object(ref object)) if crate::symbol::is_symbol_primitive(object) => {
             Ok(Value::Object(receiver))
@@ -429,39 +479,6 @@ pub(crate) fn try_construct_direct_leaf_function(
         Ok(_) => Ok(Value::Object(receiver)),
         Err(error) => Err(error),
     })
-}
-
-#[inline(never)]
-fn construct_direct_fallback(
-    function: &Function,
-    bytecode: &Bytecode,
-    this_value: Value,
-    target: Option<Value>,
-    argument_values: &[Value],
-    env: &mut crate::context::Context<'_>,
-) -> Result<Value, RuntimeError> {
-    let PreparedFunctionActivation {
-        env: call_env,
-        direct_call_slots,
-        ..
-    } = enter_indexed_function_activation(
-        function,
-        bytecode,
-        this_value,
-        argument_values,
-        env,
-        target,
-    );
-    let direct_call_slots = direct_call_slots.expect("guarded direct leaf calls always seed slots");
-    let mut call_env = Some(call_env);
-    let result = eval_direct_call_bytecode(
-        bytecode,
-        &mut call_env,
-        env.runtime,
-        &mut Some(direct_call_slots),
-    );
-    drop(call_env);
-    result
 }
 
 /// Whether `new` on a class constructor may take the direct-leaf construct

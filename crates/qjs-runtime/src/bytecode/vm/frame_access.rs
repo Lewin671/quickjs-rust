@@ -588,17 +588,25 @@ pub(in crate::bytecode) fn resolve_is_local_initialized(
 impl<'a> Vm<'a, '_> {
     #[inline(always)]
     pub(in crate::bytecode) fn top_index(&self) -> usize {
-        self.storage.frames.len() - 1
+        self.runtime.active_storage.frames.len() - 1
     }
 
     #[inline(always)]
     pub(in crate::bytecode) fn top_header(&self) -> &FrameHeader {
-        self.storage.frames.last().expect("active frame header")
+        self.runtime
+            .active_storage
+            .frames
+            .last()
+            .expect("active frame header")
     }
 
     #[inline(always)]
     pub(in crate::bytecode) fn top_header_mut(&mut self) -> &mut FrameHeader {
-        self.storage.frames.last_mut().expect("active frame header")
+        self.runtime
+            .active_storage
+            .frames
+            .last_mut()
+            .expect("active frame header")
     }
 
     #[inline(always)]
@@ -609,7 +617,7 @@ impl<'a> Vm<'a, '_> {
     #[inline(always)]
     pub(in crate::bytecode) fn top_prefix(&self) -> &[Value] {
         let base = self.top_base();
-        &self.storage.registers[base - PREFIX..base]
+        &self.runtime.active_storage.registers[base - PREFIX..base]
     }
 
     #[inline(always)]
@@ -617,7 +625,7 @@ impl<'a> Vm<'a, '_> {
         let h = self.top_header();
         let base = h.service.base as usize;
         let width = h.width as usize;
-        &self.storage.registers[base..base + width]
+        &self.runtime.active_storage.registers[base..base + width]
     }
 
     #[inline(always)]
@@ -625,7 +633,7 @@ impl<'a> Vm<'a, '_> {
         let h = self.top_header();
         let base = h.service.base as usize;
         let width = h.width as usize;
-        &mut self.storage.registers[base..base + width]
+        &mut self.runtime.active_storage.registers[base..base + width]
     }
 
     #[inline(always)]
@@ -641,12 +649,12 @@ impl<'a> Vm<'a, '_> {
     #[inline(always)]
     pub(in crate::bytecode) fn current_bytecode(&self) -> &Bytecode {
         let top = self.top_index();
-        let header = &self.storage.frames[top];
+        let header = &self.runtime.active_storage.frames[top];
         let base = header.service.base as usize;
         resolve_frame_bytecode(
-            top == 0,
+            top == self.boundary_depth,
             self.root_bytecode,
-            &self.storage.registers[base - PREFIX..base],
+            &self.runtime.active_storage.registers[base - PREFIX..base],
             header.program.as_deref(),
         )
     }
@@ -654,8 +662,8 @@ impl<'a> Vm<'a, '_> {
     #[inline]
     pub(in crate::bytecode) fn clone_current_bytecode(&self) -> FrameBytecode<'a> {
         let top = self.top_index();
-        let header = &self.storage.frames[top];
-        if top == 0
+        let header = &self.runtime.active_storage.frames[top];
+        if top == self.boundary_depth
             && let Some(bc) = self.root_bytecode
         {
             return FrameBytecode::Borrowed(bc);
@@ -664,7 +672,7 @@ impl<'a> Vm<'a, '_> {
             return FrameBytecode::Shared(Rc::clone(bc));
         }
         let base = header.service.base as usize;
-        match &self.storage.registers[base - PREFIX] {
+        match &self.runtime.active_storage.registers[base - PREFIX] {
             Value::Function(f) => FrameBytecode::Shared(Rc::clone(
                 f.bytecode.as_ref().expect("active callee bytecode"),
             )),
@@ -680,13 +688,13 @@ impl<'a> Vm<'a, '_> {
     #[inline(always)]
     pub(in crate::bytecode) fn realm(&self) -> &Realm {
         let top = self.top_index();
-        let header = &self.storage.frames[top];
+        let header = &self.runtime.active_storage.frames[top];
         let base = header.service.base as usize;
         resolve_frame_realm(
-            top == 0,
+            top == self.boundary_depth,
             header.flags,
-            self.root_env.as_ref(),
-            &self.storage.registers[base - PREFIX..base],
+            self.root_env.as_deref(),
+            &self.runtime.active_storage.registers[base - PREFIX..base],
             header.service.owner.get().map(|b| &**b),
         )
     }
@@ -694,13 +702,13 @@ impl<'a> Vm<'a, '_> {
     #[inline(always)]
     pub(in crate::bytecode) fn creation_context_ref(&self) -> &Rc<CreationContext> {
         let top = self.top_index();
-        let header = &self.storage.frames[top];
+        let header = &self.runtime.active_storage.frames[top];
         let base = header.service.base as usize;
         resolve_frame_creation(
-            top == 0,
+            top == self.boundary_depth,
             header.flags,
-            self.root_env.as_ref(),
-            &self.storage.registers[base - PREFIX..base],
+            self.root_env.as_deref(),
+            &self.runtime.active_storage.registers[base - PREFIX..base],
             header.service.owner.get().map(|b| &**b),
         )
     }
@@ -770,16 +778,21 @@ impl<'a> Vm<'a, '_> {
     #[inline(always)]
     pub(in crate::bytecode) fn scope_cursor(&self) -> Option<&crate::binding::ScopeCursor> {
         let top = self.top_index();
-        let header = &self.storage.frames[top];
-        resolve_frame_scope_cursor(top == 0, header.flags, self.root_env.as_ref(), header)
+        let header = &self.runtime.active_storage.frames[top];
+        resolve_frame_scope_cursor(
+            top == self.boundary_depth,
+            header.flags,
+            self.root_env.as_deref(),
+            header,
+        )
     }
 
     #[inline(always)]
     pub(in crate::bytecode) fn owner_env_ref(&self) -> Option<&ActivationContext> {
         let top = self.top_index();
-        let header = &self.storage.frames[top];
-        if top == 0 && (header.flags & ROOT_FULL_ENV) != 0 {
-            self.root_env.as_ref()
+        let header = &self.runtime.active_storage.frames[top];
+        if top == self.boundary_depth && (header.flags & ROOT_FULL_ENV) != 0 {
+            self.root_env.as_deref()
         } else {
             header.service.owner.get().map(|b| &**b)
         }
@@ -858,14 +871,14 @@ impl<'a> Vm<'a, '_> {
 
     #[inline]
     pub(in crate::bytecode) fn env_mut(&mut self) -> &mut ActivationContext {
-        let top = self.storage.frames.len() - 1;
-        let header = &mut self.storage.frames[top];
-        if top == 0 && (header.flags & ROOT_FULL_ENV) != 0 {
-            return self.root_env.as_mut().expect("root activation");
+        let top = self.runtime.active_storage.frames.len() - 1;
+        let header = &mut self.runtime.active_storage.frames[top];
+        if top == self.boundary_depth && (header.flags & ROOT_FULL_ENV) != 0 {
+            return self.root_env.as_deref_mut().expect("root activation");
         }
         if header.service.owner.get().is_none() {
             let base = header.service.base as usize;
-            let prefix = &self.storage.registers[base - PREFIX..base];
+            let prefix = &self.runtime.active_storage.registers[base - PREFIX..base];
             let Value::Function(function) = &prefix[0] else {
                 unreachable!("indexed frame must carry callee function");
             };
@@ -942,11 +955,11 @@ impl<'a> Vm<'a, '_> {
     #[inline(always)]
     pub(in crate::bytecode) fn local_upvalue_cell(&self, slot: usize) -> Option<&BindingCell> {
         let top = self.top_index();
-        let header = &self.storage.frames[top];
+        let header = &self.runtime.active_storage.frames[top];
         let base = header.service.base as usize;
-        let prefix = &self.storage.registers[base - PREFIX..base];
+        let prefix = &self.runtime.active_storage.registers[base - PREFIX..base];
         let bytecode = resolve_frame_bytecode(
-            top == 0,
+            top == self.boundary_depth,
             self.root_bytecode,
             prefix,
             header.program.as_deref(),
@@ -1023,12 +1036,13 @@ impl<'a> Vm<'a, '_> {
     /// attaching a suspended generator.
     #[inline(always)]
     pub(in crate::bytecode) fn load_active_from_top(&mut self) {
-        let top = self.storage.frames.len() - 1;
-        let header = &self.storage.frames[top];
+        let top = self.runtime.active_storage.frames.len() - 1;
+        let header = &self.runtime.active_storage.frames[top];
         if (header.flags & CLEAN_SIMPLE) != 0 {
             debug_assert!(header.cold.is_none());
             let base = header.service.base as usize;
-            let Value::Function(func) = &self.storage.registers[base - PREFIX] else {
+            let Value::Function(func) = &self.runtime.active_storage.registers[base - PREFIX]
+            else {
                 unreachable!("CLEAN_SIMPLE frame carries callee function in prefix[0]");
             };
             let bc = func.bytecode.as_deref().expect("active callee bytecode");
@@ -1079,13 +1093,13 @@ impl<'a> Vm<'a, '_> {
     #[cold]
     #[inline(never)]
     fn load_active_from_cold(&mut self) {
-        let top = self.storage.frames.len() - 1;
-        let header = &self.storage.frames[top];
+        let top = self.runtime.active_storage.frames.len() - 1;
+        let header = &self.runtime.active_storage.frames[top];
         let base = header.service.base as usize;
         let bc = resolve_frame_bytecode(
-            top == 0,
+            top == self.boundary_depth,
             self.root_bytecode,
-            &self.storage.registers[base - PREFIX..base],
+            &self.runtime.active_storage.registers[base - PREFIX..base],
             header.program.as_deref(),
         );
         let mutable_mask = bc.mutable_mask();
@@ -1155,7 +1169,10 @@ impl<'a> Vm<'a, '_> {
     pub(in crate::bytecode) fn set_local(&mut self, slot: usize, value: Value) {
         debug_assert!(slot < self.num_locals());
         let base = self.top_base();
-        store_slot(&mut self.storage.registers[base + slot], value);
+        store_slot(
+            &mut self.runtime.active_storage.registers[base + slot],
+            value,
+        );
         if slot < 128 {
             let bit = 1_u128 << slot;
             if (self.active.local_init_mask & bit) == 0 {
@@ -1193,7 +1210,10 @@ impl<'a> Vm<'a, '_> {
     pub(in crate::bytecode) fn clear_local_slot(&mut self, slot: usize) {
         debug_assert!(slot < self.num_locals());
         let base = self.top_base();
-        store_slot(&mut self.storage.registers[base + slot], Value::Undefined);
+        store_slot(
+            &mut self.runtime.active_storage.registers[base + slot],
+            Value::Undefined,
+        );
         if slot < 128 {
             let bit = 1_u128 << slot;
             if (self.active.local_init_mask & bit) != 0 {
@@ -1214,8 +1234,10 @@ impl<'a> Vm<'a, '_> {
     pub(in crate::bytecode) fn take_local_slot(&mut self, slot: usize) -> Option<Value> {
         if slot < self.num_locals() && self.is_local_initialized(slot) {
             let base = self.top_base();
-            let value =
-                std::mem::replace(&mut self.storage.registers[base + slot], Value::Undefined);
+            let value = std::mem::replace(
+                &mut self.runtime.active_storage.registers[base + slot],
+                Value::Undefined,
+            );
             if slot < 128 {
                 if slot >= 32 && (self.top_header().flags & CLEAN_SIMPLE) != 0 {
                     self.demote_clean_simple_to_cold();
@@ -1237,7 +1259,7 @@ impl<'a> Vm<'a, '_> {
     pub(in crate::bytecode) fn take_reg(&mut self, reg: u16) -> Value {
         let base = self.top_base();
         std::mem::replace(
-            &mut self.storage.registers[base + reg as usize],
+            &mut self.runtime.active_storage.registers[base + reg as usize],
             Value::Undefined,
         )
     }
@@ -1245,13 +1267,16 @@ impl<'a> Vm<'a, '_> {
     #[inline(always)]
     pub(in crate::bytecode) fn peek_reg(&self, reg: u16) -> &Value {
         let base = self.top_base();
-        &self.storage.registers[base + reg as usize]
+        &self.runtime.active_storage.registers[base + reg as usize]
     }
 
     #[inline(always)]
     pub(in crate::bytecode) fn write_reg(&mut self, reg: u16, value: Value) {
         let base = self.top_base();
-        store_slot(&mut self.storage.registers[base + reg as usize], value);
+        store_slot(
+            &mut self.runtime.active_storage.registers[base + reg as usize],
+            value,
+        );
     }
 
     #[inline]
@@ -1259,7 +1284,9 @@ impl<'a> Vm<'a, '_> {
         let h = self.top_header();
         let base = h.service.base as usize;
         let width = h.width as usize;
-        if let Some(slice) = self.storage.registers[base..base + width].get_mut(start_reg..) {
+        if let Some(slice) =
+            self.runtime.active_storage.registers[base..base + width].get_mut(start_reg..)
+        {
             for slot in slice {
                 store_slot(slot, Value::Undefined);
             }

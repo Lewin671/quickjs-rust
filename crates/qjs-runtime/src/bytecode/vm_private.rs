@@ -331,9 +331,7 @@ impl Vm<'_, '_> {
         thunk: &Function,
         this_value: Value,
     ) -> Result<Value, RuntimeError> {
-        let mut env = self.context();
-
-        call_field_initializer(thunk, this_value, &mut env)
+        self.with_context(|env| call_field_initializer(thunk, this_value, env))
     }
 
     pub(super) fn get_private(&mut self, obj_reg: u16, name: &str) -> Result<Value, RuntimeError> {
@@ -431,9 +429,7 @@ impl Vm<'_, '_> {
         argument: Option<Value>,
     ) -> Result<Value, RuntimeError> {
         let arguments = argument.into_iter().collect();
-        let mut env = self.context();
-
-        call_function(accessor, this_value, arguments, &mut env, false)
+        self.with_context(|env| call_function(accessor, this_value, arguments, env, false))
     }
 
     /// Resolves a private name against the private environment of the current

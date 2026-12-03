@@ -106,11 +106,23 @@ fn a_tier_releases_a_selected_reference_at_its_explicit_end() {
     let mut root = crate::context::HostRoot::script();
     let mut context = root.context();
     plan.select_checked_starts(event, &mut context).unwrap();
-    assert!(context.activation.has_saved_references());
+    assert!(
+        context
+            .activation
+            .has_saved_references(&context.runtime.active_storage)
+    );
     plan.cleanup_checked(life.start, &mut context);
-    assert!(context.activation.has_saved_references());
+    assert!(
+        context
+            .activation
+            .has_saved_references(&context.runtime.active_storage)
+    );
     plan.cleanup_checked(life.end, &mut context);
-    assert!(!context.activation.has_saved_references());
+    assert!(
+        !context
+            .activation
+            .has_saved_references(&context.runtime.active_storage)
+    );
 }
 
 #[test]

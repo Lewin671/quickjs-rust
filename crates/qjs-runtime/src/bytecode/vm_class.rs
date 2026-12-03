@@ -98,8 +98,9 @@ impl Vm<'_, '_> {
 
         // Member definition only needs realm access (array length coercion on
         // concrete values); no frame bindings can change here.
-        let mut prop_env = self.context();
-        let success = object::define_property_on_value_key(target, key, descriptor, &mut prop_env)?;
+        let success = self.with_context(|prop_env| {
+            object::define_property_on_value_key(target, key, descriptor, prop_env)
+        })?;
         if !success {
             return Err(RuntimeError {
                 thrown: None,
@@ -212,9 +213,7 @@ impl Vm<'_, '_> {
         thunk: &Function,
         this_value: Value,
     ) -> Result<Value, RuntimeError> {
-        let mut env = self.context();
-
-        call_field_initializer(thunk, this_value, &mut env)
+        self.with_context(|env| call_field_initializer(thunk, this_value, env))
     }
 
     /// Resolves `super.<key>` (or `super[key]`): the property is looked up on
@@ -242,8 +241,9 @@ impl Vm<'_, '_> {
                     .to_owned(),
             });
         }
-        let mut env = self.context();
-        let value = property_value_key_with_receiver(lookup_base, key, receiver, &mut env)?;
+        let value = self.with_context(|env| {
+            property_value_key_with_receiver(lookup_base, key, receiver, env)
+        })?;
         Ok(value)
     }
 
@@ -285,9 +285,9 @@ impl Vm<'_, '_> {
                     .to_owned(),
             });
         }
-        let mut env = self.context();
-        let wrote =
-            crate::reflect::ordinary_set(lookup_base, &key, value.clone(), receiver, &mut env)?;
+        let wrote = self.with_context(|env| {
+            crate::reflect::ordinary_set(lookup_base, &key, value.clone(), receiver, env)
+        })?;
         if !wrote && is_strict {
             return Err(RuntimeError {
                 thrown: None,
@@ -352,9 +352,9 @@ impl Vm<'_, '_> {
         let Some(Value::Function(constructor)) = self.env_mut().active_constructor() else {
             return Ok(Value::Undefined);
         };
-        let mut env = self.context();
-        let result =
-            crate::function::initialize_instance_fields(&constructor, this_value, &mut env);
+        let result = self.with_context(|env| {
+            crate::function::initialize_instance_fields(&constructor, this_value, env)
+        });
         result.map(|()| Value::Undefined)
     }
 
@@ -371,8 +371,8 @@ impl Vm<'_, '_> {
             .lexical_new_target()
             .unwrap_or_else(|| super_constructor.clone());
 
-        let mut env = self.context();
-        let result = construct_function(super_constructor, new_target, arguments, &mut env);
+        let result = self
+            .with_context(|env| construct_function(super_constructor, new_target, arguments, env));
         let value = result?;
         // A repeated `super(...)` still performs the parent construction after
         // argument evaluation, then fails while trying to initialize `this`.

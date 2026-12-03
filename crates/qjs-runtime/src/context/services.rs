@@ -202,14 +202,21 @@ impl HostServices {
 }
 
 pub(crate) struct RuntimeServices {
-    pub(crate) group: RuntimeGroup,
+    /// Active execution stack owned permanently by `RuntimeServices`. Placed
+    /// first so `&self.runtime.active_storage` sits at offset 0 on hot VM paths.
+    pub(crate) active_storage: crate::bytecode::frame_bank::FrameStorage,
     pub(crate) stack_policy: Rc<StackPolicy>,
-    pub(crate) host: HostServices,
     pub(crate) binding_debug: crate::binding::BindingDebug,
+    pub(crate) group: RuntimeGroup,
+    pub(crate) host: HostServices,
     #[cfg(feature = "agents")]
     pub(crate) agent: Option<crate::agent::AgentContextRef>,
     /// Cleared owning register/header stacks; no activation identity is pooled.
     pub(crate) frame_stacks: crate::bytecode::frame_bank::StackPool,
+    /// Outer active stacks temporarily stashed while a suspendable generator or
+    /// async body runs on its own detached `FrameStorage` (heap-backed so
+    /// recursive `yield*` frames never carry `FrameStorage` on the Rust stack).
+    pub(crate) saved_active_storages: Vec<crate::bytecode::frame_bank::FrameStorage>,
 }
 impl RuntimeServices {
     pub(crate) fn for_realm(realm: &Realm) -> Self {
@@ -226,6 +233,8 @@ impl RuntimeServices {
             #[cfg(feature = "agents")]
             agent: None,
             frame_stacks: crate::bytecode::frame_bank::StackPool::new(binding_debug.poisoning()),
+            active_storage: crate::bytecode::frame_bank::FrameStorage::default(),
+            saved_active_storages: Vec::new(),
         }
     }
     /// Explicit retention for the host EvalOutcome Clone API. Internal calls
@@ -242,12 +251,19 @@ impl RuntimeServices {
             frame_stacks: crate::bytecode::frame_bank::StackPool::new(
                 self.binding_debug.poisoning(),
             ),
+            active_storage: crate::bytecode::frame_bank::FrameStorage::default(),
+            saved_active_storages: Vec::new(),
         }
     }
 }
 
 impl Drop for RuntimeServices {
     fn drop(&mut self) {
+        self.active_storage.unwind();
+        for mut storage in self.saved_active_storages.drain(..) {
+            storage.unwind();
+            drop(storage);
+        }
         if self.group.decrement_live_services() == 0 {
             self.group.teardown_when_orphaned();
         }

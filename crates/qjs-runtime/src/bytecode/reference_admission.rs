@@ -200,13 +200,13 @@ impl ReferencePlan {
         env: &mut crate::context::Context<'_>,
     ) -> Result<(), crate::RuntimeError> {
         for &index in &self.events[event].starts {
-            if self.start_elidable(index, &*env.activation) {
+            if self.start_elidable(index, env.caller()) {
                 continue;
             }
             let site = &self.sites[index];
-            debug_assert!(site.checked && self.simple_context((&*env.activation).into()));
+            debug_assert!(site.checked && self.simple_context(env.caller().into()));
             let reference = crate::binding::GlobalReference::select(&site.name, site.strict, env)?;
-            env.activation
+            env.caller_mut()
                 .scopes_mut()
                 .saved_references
                 .get_or_insert_with(Default::default)
@@ -220,11 +220,14 @@ impl ReferencePlan {
 
     #[cfg(test)]
     pub(super) fn cleanup_checked(&self, pc: usize, env: &mut crate::context::Context<'_>) {
-        if !env.activation.has_saved_references() {
+        if !env
+            .activation
+            .has_saved_references(&env.runtime.active_storage)
+        {
             return;
         }
         crate::diagnostics::count!(reference_cleanup_boundaries);
-        if let Some(scopes) = env.activation.scopes.as_mut()
+        if let Some(scopes) = env.caller_mut().scopes.as_mut()
             && let Some(entries) = &mut scopes.saved_references
         {
             entries.retain(|(index, _)| {

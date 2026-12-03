@@ -23,20 +23,34 @@ impl Context<'_> {
             native: self.native,
         }
     }
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn realm(&self) -> &super::Realm {
         match &self.native {
             Some(site) => site.info.callee.creation_realm(),
-            None => &self.activation.creation_context_ref().realm,
+            None => {
+                &self
+                    .activation
+                    .creation_context_ref(&self.runtime.active_storage)
+                    .realm
+            }
         }
     }
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn creation_context_ref(&self) -> &std::rc::Rc<super::CreationContext> {
         match &self.native {
             Some(site) if site.direct_eval.is_none() => site.info.callee.creation_context(),
-            _ => self.activation.creation_context_ref(),
+            _ => self
+                .activation
+                .creation_context_ref(&self.runtime.active_storage),
         }
     }
+    #[inline]
     pub(crate) fn caller(&self) -> &ActivationContext {
-        &self.activation
+        self.activation.ensure(&self.runtime.active_storage)
+    }
+    #[inline]
+    pub(crate) fn caller_mut(&mut self) -> &mut ActivationContext {
+        self.activation.ensure_mut(&mut self.runtime.active_storage)
     }
     pub(crate) fn new_target(&self) -> Option<&Value> {
         self.native.as_ref().and_then(|site| site.target)

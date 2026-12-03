@@ -49,16 +49,22 @@ pub(super) struct CacheData {
     first_active: Cell<bool>,
     has_add: Cell<bool>,
     state: RefCell<State>,
-    /// Fast-path monomorphic own-shared layout ID within the site's domain
-    /// (`0` = inactive/non-mono-own-shared). Never reused; never a raw pointer.
+    /// Fast-path monomorphic layout ID within the site's domain (`0` = inactive).
+    /// Used for both own-shared data reads (`MONO_PROTO_CONST_BIT == 0`) and
+    /// monomorphic prototype-constant reads (`MONO_PROTO_CONST_BIT == 1`).
+    /// Never reused; never a raw pointer.
     mono_layout_id: Cell<u64>,
-    /// Low 30 bits = slot index; bit 30 = `MONO_VERIFY_BIT`; bit 31 = `MONO_WRITABLE_BIT`.
+    /// Low 29 bits = slot index (`<= MAX_LAYOUT_SLOT`, shared layouts cap at
+    /// `DICTIONARY_WIDTH = 128`); bit 29 = `MONO_WRITABLE_BIT`;
+    /// bit 30 = `MONO_VERIFY_BIT`; bit 31 = `MONO_PROTO_CONST_BIT` (sign bit).
     mono_slot_flags: Cell<u32>,
     local_slot: Option<u16>,
 }
-const MONO_SLOT_MASK: u32 = 0x3fff_ffff;
+const MONO_SLOT_MASK: u32 = crate::value::layout::MAX_LAYOUT_SLOT;
+const MONO_WRITABLE_BIT: u32 = 1 << 29;
 const MONO_VERIFY_BIT: u32 = 1 << 30;
-const MONO_WRITABLE_BIT: u32 = 1 << 31;
+const MONO_PROTO_CONST_BIT: u32 = 1 << 31;
+const _: () = assert!(MONO_SLOT_MASK == 0x1fff_ffff);
 #[derive(Debug)]
 struct SharedOwnPolyData {
     /// Never-reused `LayoutId`s within the site's domain (`0` = empty or foreign).
@@ -400,23 +406,39 @@ impl CacheData {
     }
     fn sync_mono_fast_path(&self, state: &State, site_domain: Option<&AtomDomain>) {
         if let Some(entry) = state.entries.mono(&self.first)
-            && entry.flags & (7 | OWN | SHARED) == DATA | OWN | SHARED
             && let Some(domain) = site_domain
             && let Some(id) = entry.version.shared_ordinary_layout_id_in(domain)
         {
-            let mut raw = entry.slot & MONO_SLOT_MASK;
-            if entry.flags & (WRITABLE | WRITE_FORBIDDEN) == WRITABLE {
-                raw |= MONO_WRITABLE_BIT;
+            if entry.flags & (7 | OWN | SHARED) == DATA | OWN | SHARED
+                && entry.slot <= MONO_SLOT_MASK
+            {
+                debug_assert!((entry.slot as usize) < crate::value::layout::DICTIONARY_WIDTH);
+                let mut raw = entry.slot & MONO_SLOT_MASK;
+                if entry.flags & (WRITABLE | WRITE_FORBIDDEN) == WRITABLE {
+                    raw |= MONO_WRITABLE_BIT;
+                }
+                if entry.flags & VERIFY != 0 {
+                    raw |= MONO_VERIFY_BIT;
+                }
+                self.mono_slot_flags.set(raw);
+                self.mono_layout_id.set(id.get());
+                return;
             }
-            if entry.flags & VERIFY != 0 {
-                raw |= MONO_VERIFY_BIT;
+            if matches!(state.entries, Entries::MonoFirst)
+                && entry.flags & (7 | OWN | SHARED) == DATA | SHARED
+                && entry.chain.as_ref().is_some_and(|c| c.constant.is_some())
+            {
+                let mut raw = MONO_PROTO_CONST_BIT;
+                if entry.flags & VERIFY != 0 {
+                    raw |= MONO_VERIFY_BIT;
+                }
+                self.mono_slot_flags.set(raw);
+                self.mono_layout_id.set(id.get());
+                return;
             }
-            self.mono_slot_flags.set(raw);
-            self.mono_layout_id.set(id.get());
-        } else {
-            self.mono_layout_id.set(0);
-            self.mono_slot_flags.set(0);
         }
+        self.mono_layout_id.set(0);
+        self.mono_slot_flags.set(0);
     }
     fn cached(&self, target: NamedTarget<'_>, accessor: bool) -> Option<ReadOutcome> {
         let state = self.state.borrow();
@@ -718,6 +740,56 @@ impl CacheData {
             ),
         }
     }
+    /// Writes a cached data value for non-ordinary receivers (`Array`,
+    /// `Function`, `Map`, `Set`) directly into `dst`, avoiding `Option<Value>`
+    /// `sret` copies on hot prototype-constant method lookups.
+    #[inline(always)]
+    pub(super) fn get_value_into(&self, value: &Value, dst: &mut Value) -> bool {
+        value
+            .with_named_target(|target| {
+                if let Some(entry) = self.hot_mono() {
+                    if entry.flags & 7 == DATA
+                        && entry.flags & OWN == 0
+                        && entry.matches(target)
+                        && let Some(constant) =
+                            entry.chain.as_ref().and_then(|c| c.constant.as_ref())
+                    {
+                        let hit = constant.copy_data_into(dst);
+                        #[cfg(debug_assertions)]
+                        if hit {
+                            self.verify_hot(entry, target);
+                        }
+                        count_event(target, if hit { Event::Hit } else { Event::Miss });
+                        return hit;
+                    }
+                    if entry.flags & (7 | OWN) == DATA | OWN {
+                        if let Some(val) = self.versioned_own_value(entry, target) {
+                            crate::bytecode::frame_bank::store_slot(dst, val);
+                            return true;
+                        }
+                        return false;
+                    }
+                    if entry.flags & (7 | FIRST_HOLDER) == DATA | FIRST_HOLDER
+                        && entry.chain.as_ref().is_some_and(|c| c.validity.is_valid())
+                        && let Some(val) = target.first_prototype_data(&entry.version, entry.slot)
+                    {
+                        #[cfg(debug_assertions)]
+                        self.verify_hot(entry, target);
+                        count_event(target, Event::Hit);
+                        crate::bytecode::frame_bank::store_slot(dst, val);
+                        return true;
+                    }
+                }
+                if let Some(val) = self.data_value_other(target) {
+                    crate::bytecode::frame_bank::store_slot(dst, val);
+                    true
+                } else {
+                    false
+                }
+            })
+            .unwrap_or(false)
+    }
+
     /// Minimal inline monomorphic own-shared data read for `Vm::dispatch`.
     /// Keyed by never-reused `LayoutId` + live `AtomDomain`; writes directly
     /// into `dst` without closure calls or `Option<Value>` `sret` copies.
@@ -736,6 +808,60 @@ impl CacheData {
         let expected_id = self.mono_layout_id.get();
         if expected_id != 0 {
             let raw = self.mono_slot_flags.get();
+            if (raw as i32) >= 0 {
+                let slot = (raw & MONO_SLOT_MASK) as usize;
+                if object.load_shared_slot_by_id_into(domain, expected_id, slot, dst) {
+                    #[cfg(debug_assertions)]
+                    if (raw & MONO_VERIFY_BIT) != 0 {
+                        self.verify_mono(NamedTarget::Object(object));
+                    }
+                    count_event(NamedTarget::Object(object), Event::Hit);
+                    return true;
+                }
+                count_event(NamedTarget::Object(object), Event::Miss);
+                return false;
+            }
+        }
+        self.get_slow_into(domain, bytecode, site_name, object, dst)
+    }
+
+    /// Tier-B monomorphic prototype-constant / own-shared method read for
+    /// `try_fast_get_method_named` and `try_fast_get_this_method_named`.
+    /// Checks `MONO_PROTO_CONST_BIT` first so prototype-method hits avoid
+    /// `get_slow_into` and `RefCell<State>` borrows completely.
+    #[inline(always)]
+    pub(super) fn get_hot_method_into(
+        &self,
+        domain: &AtomDomain,
+        bytecode: Option<&crate::Bytecode>,
+        site_name: Option<crate::bytecode::linked_code::PropertyNameId>,
+        object: &ObjectRef,
+        dst: &mut Value,
+    ) -> bool {
+        let expected_id = self.mono_layout_id.get();
+        if expected_id != 0 {
+            let raw = self.mono_slot_flags.get();
+            if (raw as i32) < 0 {
+                if object.matches_shared_layout_id(domain, expected_id)
+                    && let Some(entry) = self.hot_mono()
+                    && let Some(chain) = entry.chain.as_deref()
+                    && chain.validity.is_valid()
+                    && let Some(constant) = chain.constant.as_ref()
+                {
+                    let hit = constant.copy_data_into(dst);
+                    #[cfg(debug_assertions)]
+                    if hit && (raw & MONO_VERIFY_BIT) != 0 {
+                        self.verify_hot(entry, NamedTarget::Object(object));
+                    }
+                    count_event(
+                        NamedTarget::Object(object),
+                        if hit { Event::Hit } else { Event::Miss },
+                    );
+                    return hit;
+                }
+                count_event(NamedTarget::Object(object), Event::Miss);
+                return false;
+            }
             let slot = (raw & MONO_SLOT_MASK) as usize;
             if object.load_shared_slot_by_id_into(domain, expected_id, slot, dst) {
                 #[cfg(debug_assertions)]

@@ -136,8 +136,8 @@ impl Vm<'_, '_> {
                 message: "TypeError: `using` value is not an object".to_owned(),
             });
         }
-        let mut env = self.context();
-        let (method, sync_fallback) = resolve_dispose_method(value.clone(), hint, &mut env)?;
+        let (method, sync_fallback) =
+            self.with_context(|env| resolve_dispose_method(value.clone(), hint, env))?;
         if matches!(method, Value::Null | Value::Undefined) {
             return Err(RuntimeError {
                 thrown: None,
@@ -189,9 +189,9 @@ impl Vm<'_, '_> {
             });
         for resource in resources.into_iter().rev() {
             debug_assert!(resource.hint == DisposeHint::Sync);
-            let mut env = self.context();
-            let result =
-                call_function(resource.method, resource.value, Vec::new(), &mut env, false);
+            let result = self.with_context(|env| {
+                call_function(resource.method, resource.value, Vec::new(), env, false)
+            });
             if let Err(error) = result {
                 pending = Some(self.suppress_dispose_error(error, pending.take())?);
             }
@@ -230,9 +230,9 @@ impl Vm<'_, '_> {
                 scope.needs_await = true;
                 continue;
             }
-            let mut env = self.context();
-            let result =
-                call_function(resource.method, resource.value, Vec::new(), &mut env, false);
+            let result = self.with_context(|env| {
+                call_function(resource.method, resource.value, Vec::new(), env, false)
+            });
             match result {
                 Ok(_) if resource.hint == DisposeHint::Sync => {}
                 Ok(value) => {
@@ -278,8 +278,7 @@ impl Vm<'_, '_> {
             .take();
         let error = match previous {
             Some(PendingAbrupt::Throw(previous)) => {
-                let mut env = self.context();
-                create_suppressed_error(error, previous, &mut env)?
+                self.with_context(|env| create_suppressed_error(error, previous, env))?
             }
             _ => error,
         };
@@ -301,8 +300,8 @@ impl Vm<'_, '_> {
         match pending {
             None => Ok(thrown),
             Some(previous) => {
-                let mut env = self.context();
-                let suppressed = create_suppressed_error(thrown, previous, &mut env)?;
+                let suppressed =
+                    self.with_context(|env| create_suppressed_error(thrown, previous, env))?;
                 Ok(suppressed)
             }
         }
