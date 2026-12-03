@@ -82,11 +82,11 @@ impl Vm<'_, '_> {
     }
 
     /// Invokes an ordinary native function directly from `active_storage.registers`.
-    /// Moves `callee`, optional `this`, and `0..=2` arguments out of the register
-    /// window in a single pass (clearing caller slots immediately with zero
-    /// post-call clear loop and zero `drop_in_place` on initialization), then runs
-    /// with a zero-move [`Vm::context`] so any Rust->JS re-entry pushes frames
-    /// directly onto `RuntimeServices::active_storage`.
+    /// Moves `callee`, optional `this`, and arguments out of the register window
+    /// in a single pass (clearing caller slots immediately with zero post-call
+    /// clear loop and zero `drop_in_place` on initialization), then runs with a
+    /// zero-move [`Vm::context`] so any Rust->JS re-entry pushes frames directly
+    /// onto `RuntimeServices::active_storage`.
     fn try_zero_copy_general_native_call(
         &mut self,
         dst: u16,
@@ -99,14 +99,17 @@ impl Vm<'_, '_> {
         let abs_callee = base + callee_reg as usize;
         let abs_arg_start = base + arg_start as usize;
         let abs_this = this_reg.map(|r| base + r as usize);
-        let is_direct_native = {
+        let entry = {
             let Value::Function(func) = &self.runtime.active_storage.registers[abs_callee] else {
                 return Ok(false);
             };
-            if func.bound.is_some() || func.is_class_constructor || func.native_entry.is_none() {
+            if func.bound.is_some() || func.is_class_constructor {
                 return Ok(false);
             }
-            !matches!(
+            let Some(entry) = func.native_entry else {
+                return Ok(false);
+            };
+            if matches!(
                 func.native,
                 Some(
                     NativeFunction::FunctionPrototypeCall
@@ -114,39 +117,55 @@ impl Vm<'_, '_> {
                         | NativeFunction::ReflectApply
                         | NativeFunction::ReflectConstruct
                 )
-            )
+            ) {
+                return Ok(false);
+            }
+            entry
         };
-        if !is_direct_native {
-            return Ok(false);
-        }
 
         let result = if argc <= 2 {
-            let regs = &mut self.runtime.active_storage.registers;
-            let this_val = abs_this.map_or(Value::Undefined, |i| {
-                std::mem::replace(&mut regs[i], Value::Undefined)
-            });
+            let regs = self.runtime.active_storage.registers.as_mut_slice();
+            let this_val = match abs_this {
+                Some(i) => std::mem::replace(&mut regs[i], Value::Undefined),
+                None => Value::Undefined,
+            };
             let callee_val = std::mem::replace(&mut regs[abs_callee], Value::Undefined);
-            let (a0, a1) = match argc {
-                0 => (Value::Undefined, Value::Undefined),
-                1 => (
+            let stack_args: [Value; 2] = match argc {
+                0 => [Value::Undefined, Value::Undefined],
+                1 => [
                     std::mem::replace(&mut regs[abs_arg_start], Value::Undefined),
                     Value::Undefined,
-                ),
-                _ => (
+                ],
+                _ => [
                     std::mem::replace(&mut regs[abs_arg_start], Value::Undefined),
                     std::mem::replace(&mut regs[abs_arg_start + 1], Value::Undefined),
-                ),
+                ],
             };
-            let stack_args = [a0, a1];
-            let res = self.invoke_direct_native_slice(&callee_val, &this_val, &stack_args[..argc]);
+            let res =
+                self.invoke_direct_native_slice(entry, &callee_val, &this_val, &stack_args[..argc]);
             let [a0, a1] = stack_args;
-            drop_value_fast(a0);
-            drop_value_fast(a1);
-            drop_value_fast(this_val);
+            if argc >= 1 {
+                drop_value_fast(a0);
+                if argc == 2 {
+                    drop_value_fast(a1);
+                } else {
+                    std::mem::forget(a1);
+                }
+            } else {
+                std::mem::forget(a0);
+                std::mem::forget(a1);
+            }
+            if abs_this.is_some() {
+                drop_value_fast(this_val);
+            } else {
+                std::mem::forget(this_val);
+            }
             drop_value_cold(callee_val);
             res
+        } else if argc <= 8 {
+            self.invoke_direct_native_medium(entry, abs_this, abs_callee, abs_arg_start, argc)
         } else {
-            self.invoke_direct_native_many(abs_this, abs_callee, abs_arg_start, argc)
+            self.invoke_direct_native_many(entry, abs_this, abs_callee, abs_arg_start, argc)
         };
 
         if let Some(value) = self.handle_call_result(result)? {
@@ -158,6 +177,7 @@ impl Vm<'_, '_> {
     #[inline(always)]
     fn invoke_direct_native_slice(
         &mut self,
+        entry: crate::native::NativeEntry,
         callee_val: &Value,
         this_val: &Value,
         args: &[Value],
@@ -170,7 +190,6 @@ impl Vm<'_, '_> {
             unreachable!("checked native function");
         };
         crate::diagnostics::count!(native_calls);
-        let entry = func.native_entry.expect("checked native entry");
         crate::native::call_native_function(
             entry,
             crate::native::CallInfo {
@@ -185,42 +204,67 @@ impl Vm<'_, '_> {
         )
     }
 
-    #[cold]
     #[inline(never)]
-    fn invoke_direct_native_many(
+    fn invoke_direct_native_medium(
         &mut self,
+        entry: crate::native::NativeEntry,
         abs_this: Option<usize>,
         abs_callee: usize,
         abs_arg_start: usize,
         argc: usize,
     ) -> Result<Value, RuntimeError> {
-        let regs = &mut self.runtime.active_storage.registers;
-        let this_val = abs_this.map_or(Value::Undefined, |i| {
-            std::mem::replace(&mut regs[i], Value::Undefined)
+        let regs = self.runtime.active_storage.registers.as_mut_slice();
+        let this_val = match abs_this {
+            Some(i) => std::mem::replace(&mut regs[i], Value::Undefined),
+            None => Value::Undefined,
+        };
+        let callee_val = std::mem::replace(&mut regs[abs_callee], Value::Undefined);
+        let stack_args: [Value; 8] = std::array::from_fn(|i| {
+            if i < argc {
+                std::mem::replace(&mut regs[abs_arg_start + i], Value::Undefined)
+            } else {
+                Value::Undefined
+            }
         });
+        let res =
+            self.invoke_direct_native_slice(entry, &callee_val, &this_val, &stack_args[..argc]);
+        for (i, val) in stack_args.into_iter().enumerate() {
+            if i < argc {
+                drop_value_fast(val);
+            } else {
+                std::mem::forget(val);
+            }
+        }
+        if abs_this.is_some() {
+            drop_value_fast(this_val);
+        } else {
+            std::mem::forget(this_val);
+        }
+        drop_value_cold(callee_val);
+        res
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn invoke_direct_native_many(
+        &mut self,
+        entry: crate::native::NativeEntry,
+        abs_this: Option<usize>,
+        abs_callee: usize,
+        abs_arg_start: usize,
+        argc: usize,
+    ) -> Result<Value, RuntimeError> {
+        let regs = self.runtime.active_storage.registers.as_mut_slice();
+        let this_val = match abs_this {
+            Some(i) => std::mem::replace(&mut regs[i], Value::Undefined),
+            None => Value::Undefined,
+        };
         let callee_val = std::mem::replace(&mut regs[abs_callee], Value::Undefined);
         let mut vec_args = Vec::with_capacity(argc);
         for src_reg in &mut regs[abs_arg_start..abs_arg_start + argc] {
             vec_args.push(std::mem::replace(src_reg, Value::Undefined));
         }
-        let Value::Function(func) = &callee_val else {
-            unreachable!("checked native function");
-        };
-        crate::diagnostics::count!(native_calls);
-        let entry = func.native_entry.expect("checked native entry");
-        let mut ctx = self.context();
-        crate::native::call_native_function(
-            entry,
-            crate::native::CallInfo {
-                callee: func,
-                this_value: &this_val,
-                is_construct: false,
-            },
-            &vec_args,
-            None,
-            None,
-            &mut ctx,
-        )
+        self.invoke_direct_native_slice(entry, &callee_val, &this_val, &vec_args)
     }
 
     #[inline(never)]
@@ -609,11 +653,23 @@ impl Vm<'_, '_> {
         };
         let callee = self.take_reg(base);
         if argc <= 8 {
-            let mut buf = [const { Value::Undefined }; 8];
-            for (i, slot) in buf.iter_mut().take(argc).enumerate() {
-                *slot = self.take_reg(base + 1 + i as u16);
+            let buf: [Value; 8] = std::array::from_fn(|i| {
+                if i < argc {
+                    self.take_reg(base + 1 + i as u16)
+                } else {
+                    Value::Undefined
+                }
+            });
+            let res =
+                self.dispatch_construct_slice(effective_dst, callee.clone(), callee, &buf[..argc]);
+            for (i, val) in buf.into_iter().enumerate() {
+                if i < argc {
+                    drop_value_fast(val);
+                } else {
+                    std::mem::forget(val);
+                }
             }
-            self.dispatch_construct_slice(effective_dst, callee.clone(), callee, &buf[..argc])
+            res
         } else {
             let args = self.take_arg_vec(base + 1, argc);
             self.dispatch_construct_slice(effective_dst, callee.clone(), callee, &args)
