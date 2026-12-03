@@ -1074,16 +1074,26 @@ pub(super) fn try_compare_jump_false(
     right_reg: u16,
     flags: u8,
 ) -> Option<bool> {
+    const HOT_LOCAL_CMP: u8 = FLAG_CMP_LHS_LOCAL | FLAG_CMP_RHS_LOCAL | FLAG_CMP_POP_FALLTHROUGH;
     const BOTH_LOCAL_CMP: u8 = FLAG_CMP_LHS_LOCAL | FLAG_CMP_RHS_LOCAL;
-    if (flags & BOTH_LOCAL_CMP) == BOTH_LOCAL_CMP
+    if flags >= HOT_LOCAL_CMP {
+        if active.fast_read_two_hot(left_reg as usize, right_reg as usize)
+            && let (Value::Number(l), Value::Number(r)) =
+                (&regs[left_reg as usize], &regs[right_reg as usize])
+        {
+            let cond = eval_number_compare_code(*l, *r, flags & FLAG_CMP_OP_MASK)?;
+            if !cond {
+                store_bool_slot(&mut regs[dst as usize], false);
+            }
+            return Some(cond);
+        }
+    } else if (flags & BOTH_LOCAL_CMP) == BOTH_LOCAL_CMP
         && active.fast_read_two_hot(left_reg as usize, right_reg as usize)
         && let (Value::Number(l), Value::Number(r)) =
             (&regs[left_reg as usize], &regs[right_reg as usize])
     {
         let cond = eval_number_compare_code(*l, *r, flags & FLAG_CMP_OP_MASK)?;
-        if !cond || (flags & FLAG_CMP_POP_FALLTHROUGH) == 0 {
-            store_bool_slot(&mut regs[dst as usize], cond);
-        }
+        store_bool_slot(&mut regs[dst as usize], cond);
         return Some(cond);
     }
     try_compare_jump_false_general(regs, active, meta, dst, left_reg, right_reg, flags)
@@ -1390,6 +1400,18 @@ fn try_compare_numbers_slow(
     rhs_local: bool,
     op_code: u8,
 ) -> Option<bool> {
+    if lhs_local && rhs_local && meta.has_global_binding_root() && meta.fast_global_guards(active) {
+        let caches = &meta.bytecode.reg_code.local_global_caches;
+        if let (Some(Some(lc)), Some(Some(rc))) = (
+            caches.get(left_reg as usize),
+            caches.get(right_reg as usize),
+        ) && let (Some(left), Some(right)) = (
+            lc.try_load_number(meta.realm),
+            rc.try_load_number(meta.realm),
+        ) {
+            return eval_number_compare_code(left, right, op_code);
+        }
+    }
     let left = if !lhs_local
         || active.fast_read_slot_hot(left_reg as usize)
         || ((64..128).contains(&left_reg) && (active.fast_read_locals & (1_u128 << left_reg)) != 0)
