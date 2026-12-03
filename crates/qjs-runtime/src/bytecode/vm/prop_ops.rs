@@ -79,14 +79,13 @@ impl Vm<'_, '_> {
         Ok(value)
     }
 
-    pub(super) fn get_named_prop(
+    pub(super) fn get_named_prop_value(
         &mut self,
-        dst: u16,
         obj_reg: u16,
         local_slot_reg: u16,
         name: &crate::property::atom::Atom,
         cache: &NamedPropertyCache,
-    ) -> Result<(), RuntimeError> {
+    ) -> Result<Value, RuntimeError> {
         let key = name.js_string();
         let object = if local_slot_reg != NO_REG {
             let slot = local_slot_reg as usize;
@@ -112,24 +111,22 @@ impl Vm<'_, '_> {
                     None
                 };
                 if let Some(value) = cached {
-                    self.write_reg(dst, value);
-                    return Ok(());
+                    return Ok(value);
                 }
             }
             self.load_local(slot)?
         } else {
             self.take_reg(obj_reg)
         };
-        self.get_named_prop_of_value(dst, object, name, cache)
+        self.get_named_prop_of_value_result(object, name, cache)
     }
 
-    pub(in crate::bytecode) fn get_named_prop_of_value(
+    pub(in crate::bytecode) fn get_named_prop_of_value_result(
         &mut self,
-        dst: u16,
         object: Value,
         name: &crate::property::atom::Atom,
         cache: &NamedPropertyCache,
-    ) -> Result<(), RuntimeError> {
+    ) -> Result<Value, RuntimeError> {
         let key = name.js_string();
         if matches!(object, Value::Null | Value::Undefined) {
             let object_name = if matches!(object, Value::Null) {
@@ -155,17 +152,27 @@ impl Vm<'_, '_> {
             let mut env = self.context();
             get_property(object, key, &mut env)?
         };
+        Ok(value)
+    }
+
+    pub(in crate::bytecode) fn get_named_prop_of_value(
+        &mut self,
+        dst: u16,
+        object: Value,
+        name: &crate::property::atom::Atom,
+        cache: &NamedPropertyCache,
+    ) -> Result<(), RuntimeError> {
+        let value = self.get_named_prop_of_value_result(object, name, cache)?;
         self.write_reg(dst, value);
         Ok(())
     }
 
-    pub(super) fn get_index_prop(
+    pub(super) fn get_index_prop_value(
         &mut self,
-        dst: u16,
         obj_reg: u16,
         local_slot_reg: u16,
         index: usize,
-    ) -> Result<(), RuntimeError> {
+    ) -> Result<Value, RuntimeError> {
         let object = if local_slot_reg != NO_REG {
             let slot = local_slot_reg as usize;
             let direct_eval_lookup =
@@ -185,8 +192,7 @@ impl Vm<'_, '_> {
                     _ => None,
                 };
                 if let Some(value) = value {
-                    self.write_reg(dst, value);
-                    return Ok(());
+                    return Ok(value);
                 }
             }
             self.load_local(slot)?
@@ -209,24 +215,17 @@ impl Vm<'_, '_> {
         if let Value::Array(elements) = &object
             && let Some(value) = elements.direct_dense_index_value(index)
         {
-            self.write_reg(dst, value);
-            return Ok(());
+            return Ok(value);
         }
         if let Value::Object(object) = &object
             && crate::typed_array::is_typed_array_object(object)
         {
-            let value = crate::typed_array::integer_indexed_value(object, index);
-            self.write_reg(dst, value);
-            return Ok(());
+            return Ok(crate::typed_array::integer_indexed_value(object, index));
         }
         if let Value::String(text) = &object
             && let Some(code_unit) = text.unit_at(index)
         {
-            self.write_reg(
-                dst,
-                Value::String(crate::JsString::from_code_unit(code_unit)),
-            );
-            return Ok(());
+            return Ok(Value::String(crate::JsString::from_code_unit(code_unit)));
         }
 
         let key = PropertyKey::String(crate::JsString::from(index.to_string()));
@@ -236,8 +235,7 @@ impl Vm<'_, '_> {
             let mut env = self.context();
             get_property_key(object, &key, &mut env)?
         };
-        self.write_reg(dst, value);
-        Ok(())
+        Ok(value)
     }
 
     pub(super) fn set_prop_values(

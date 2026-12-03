@@ -525,7 +525,7 @@ impl Vm<'_, '_> {
                                     crate::diagnostics::count!(computed_property_reads);
                                     let index = inst.imm as usize;
                                     if inline_props::try_fast_get_index(
-                                        regs, active, inst.a, inst.b, inst.c, index,
+                                        regs, active, inst.a, inst.b, inst.c, index, inst.flags,
                                     ) {
                                         continue 'dispatch;
                                     }
@@ -680,10 +680,9 @@ impl Vm<'_, '_> {
                                 RegOp::UpdateLocal => {
                                     crate::diagnostics::count!(dispatched_numeric_ops);
                                     let slot = inst.a as usize;
-                                    let op = decode_update_op(inst.flags);
                                     if active.active_reference_count == 0
                                         && inline_data::try_update_local_number(
-                                            regs, active, slot, op,
+                                            regs, active, slot, inst.b, inst.flags,
                                         )
                                     {
                                         continue 'dispatch;
@@ -697,11 +696,13 @@ impl Vm<'_, '_> {
                                     let rhs_local = (flags & FLAG_BIN_RHS_LOCAL) != 0;
                                     let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
                                     let op = decode_binary_op(flags & FLAG_BIN_OP_MASK);
-                                    if (!lhs_local || active.fast_read_slot_hot(inst.b as usize))
-                                        && (!rhs_local
-                                            || active.fast_read_slot_hot(inst.c as usize))
-                                        && (!assign_dst
-                                            || active.fast_assign_slot_hot(inst.a as usize))
+                                    if active.fast_read_opt_two_hot(
+                                        inst.b as usize,
+                                        lhs_local,
+                                        inst.c as usize,
+                                        rhs_local,
+                                    ) && (!assign_dst
+                                        || active.fast_assign_slot_hot(inst.a as usize))
                                     {
                                         if let (Value::Number(left), Value::Number(right)) =
                                             (&regs[inst.b as usize], &regs[inst.c as usize])
@@ -1098,7 +1099,7 @@ impl Vm<'_, '_> {
                 return Ok(None);
             }
             RegOp::GetPropIndex => {
-                self.op_get_prop_index(inst.a, inst.b, inst.c, inst.imm as usize)?;
+                self.op_get_prop_index(inst.a, inst.b, inst.c, inst.imm as usize, inst.flags)?;
                 return Ok(None);
             }
             RegOp::GetProp => {
@@ -1133,7 +1134,7 @@ impl Vm<'_, '_> {
                 return Ok(None);
             }
             RegOp::UpdateLocal => {
-                self.op_update_local(inst.a as usize, decode_update_op(inst.flags))?;
+                self.op_update_local(inst.a as usize, inst.b, inst.flags)?;
                 return Ok(None);
             }
             RegOp::Binary => {
@@ -1246,12 +1247,12 @@ impl Vm<'_, '_> {
             }
             RegOp::GetPropNamed => {
                 let site = &reg_code.named_get_sites[inst.imm as usize];
-                self.op_get_prop_named(program.bytecode, inst.a, inst.b, inst.c, site)?;
+                self.op_get_prop_named(program.bytecode, inst.a, inst.b, inst.c, site, inst.flags)?;
                 return Ok(None);
             }
             RegOp::GetThisPropNamed => {
                 let site = &reg_code.named_get_sites[inst.imm as usize];
-                self.op_get_this_prop_named(program.bytecode, inst.a, site)?;
+                self.op_get_this_prop_named(program.bytecode, inst.a, site, inst.flags)?;
                 return Ok(None);
             }
             RegOp::GetThisMethodNamed => {

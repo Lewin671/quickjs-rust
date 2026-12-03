@@ -109,6 +109,55 @@ impl ActiveFrameCache {
 
     #[cfg_attr(debug_assertions, inline(never))]
     #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(in crate::bytecode) fn fast_read_two_hot(&self, s1: usize, s2: usize) -> bool {
+        if (self.fast_local_flags & ALL_LOCALS_FAST_READ) != 0 {
+            return true;
+        }
+        if s1 < 64 && s2 < 64 {
+            let mask = (1_u64 << s1) | (1_u64 << s2);
+            return ((self.fast_read_locals as u64) & mask) == mask;
+        }
+        false
+    }
+
+    #[cfg_attr(debug_assertions, inline(never))]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(in crate::bytecode) fn fast_read_opt_two_hot(
+        &self,
+        s1: usize,
+        l1: bool,
+        s2: usize,
+        l2: bool,
+    ) -> bool {
+        if (self.fast_local_flags & ALL_LOCALS_FAST_READ) != 0 {
+            return true;
+        }
+        (!l1 || (s1 < 64 && ((self.fast_read_locals as u64) & (1_u64 << s1)) != 0))
+            && (!l2 || (s2 < 64 && ((self.fast_read_locals as u64) & (1_u64 << s2)) != 0))
+    }
+
+    #[cfg_attr(debug_assertions, inline(never))]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(in crate::bytecode) fn fast_read_opt_three_hot(
+        &self,
+        s1: usize,
+        l1: bool,
+        s2: usize,
+        l2: bool,
+        s3: usize,
+        l3: bool,
+    ) -> bool {
+        if (self.fast_local_flags & ALL_LOCALS_FAST_READ) != 0 {
+            return true;
+        }
+        let low = self.fast_read_locals as u64;
+        (!l1 || (s1 < 64 && (low & (1_u64 << s1)) != 0))
+            && (!l2 || (s2 < 64 && (low & (1_u64 << s2)) != 0))
+            && (!l3 || (s3 < 64 && (low & (1_u64 << s3)) != 0))
+    }
+
+    #[cfg_attr(debug_assertions, inline(never))]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(in crate::bytecode) fn fast_assign_slot_hot(&self, slot: usize) -> bool {
         (self.fast_local_flags & ALL_LOCALS_FAST_ASSIGN) != 0
             || (slot < 64 && ((self.fast_assign_locals as u64) & (1_u64 << slot)) != 0)

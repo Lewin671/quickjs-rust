@@ -22,6 +22,7 @@ use super::reg_code::{NO_REG, RegCode};
 #[cfg(test)]
 use super::reg_code::{RegInst, RegOp};
 
+mod ctmp_forward;
 mod must_init;
 mod operand_ops;
 mod operand_resolve;

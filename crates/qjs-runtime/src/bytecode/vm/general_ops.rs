@@ -6,10 +6,11 @@ use crate::bytecode::global_binding_cache::GlobalBindingCache;
 use crate::bytecode::ir::{NamedPropertyCache, PropertyNameId};
 use crate::bytecode::reg_code::{
     FLAG_BIN_ASSIGN_DST, FLAG_BIN_LHS_LOCAL, FLAG_BIN_RHS_LOCAL, FLAG_CMP_LHS_LOCAL,
-    FLAG_CMP_OP_MASK, FLAG_CMP_POP_FALLTHROUGH, FLAG_CMP_RHS_LOCAL, FLAG_SET_DISCARD,
-    FLAG_SET_KEY_LOCAL, FLAG_SET_OBJ_LOCAL, FLAG_SET_STRICT, FLAG_SET_VAL_LOCAL, FLAG_SRC_LOCAL,
-    FLAG_UNARY_OP_MASK, FLAG_UNARY_SRC_LOCAL, NamedGetSite, RegInst, RegOp, decode_binary_op,
-    decode_object_property_meta, decode_unary_op,
+    FLAG_CMP_OP_MASK, FLAG_CMP_POP_FALLTHROUGH, FLAG_CMP_RHS_LOCAL, FLAG_DST_ASSIGN_LOCAL,
+    FLAG_SET_DISCARD, FLAG_SET_KEY_LOCAL, FLAG_SET_OBJ_LOCAL, FLAG_SET_STRICT, FLAG_SET_VAL_LOCAL,
+    FLAG_SRC_LOCAL, FLAG_UNARY_OP_MASK, FLAG_UNARY_SRC_LOCAL, FLAG_UPDATE_OP_MASK,
+    FLAG_UPDATE_POSTFIX, FLAG_UPDATE_PRODUCE_VALUE, NamedGetSite, RegInst, RegOp, decode_binary_op,
+    decode_object_property_meta, decode_unary_op, decode_update_op,
 };
 use crate::bytecode::util::typeof_value;
 use crate::{RuntimeError, Value, is_truthy};
@@ -618,6 +619,29 @@ impl Vm<'_, '_> {
         Ok(())
     }
 
+    #[inline]
+    fn write_dst_or_assign(
+        &mut self,
+        dst: u16,
+        value: Value,
+        assign_dst: bool,
+    ) -> Result<(), RuntimeError> {
+        if assign_dst {
+            if dst < 128 && (self.active.fast_assign_locals & (1_u128 << dst)) != 0 {
+                self.write_reg(dst, value);
+                crate::diagnostics::count!(authoritative_assign_local_hits);
+            } else {
+                let res = self.eval_assign_local_op(dst as usize, value);
+                if self.handle_runtime_result(res)?.is_some() {
+                    self.populate_local_global_store_cache(dst as usize);
+                }
+            }
+        } else {
+            self.write_reg(dst, value);
+        }
+        Ok(())
+    }
+
     #[inline(never)]
     pub(super) fn op_get_prop_named(
         &mut self,
@@ -626,14 +650,18 @@ impl Vm<'_, '_> {
         obj_reg: u16,
         local_slot_reg: u16,
         site: &NamedGetSite,
+        flags: u8,
     ) -> Result<(), RuntimeError> {
+        let assign_dst = (flags & FLAG_DST_ASSIGN_LOCAL) != 0;
         let result = code
             .linked_property_name(self.realm().atoms(), site.name)
             .and_then(|atom| {
                 debug_assert_eq!(atom.js_string(), &site.js_key);
-                self.get_named_prop(dst, obj_reg, local_slot_reg, &atom, &site.cache)
+                self.get_named_prop_value(obj_reg, local_slot_reg, &atom, &site.cache)
             });
-        self.handle_runtime_result(result)?;
+        if let Some(value) = self.handle_runtime_result(result)? {
+            self.write_dst_or_assign(dst, value, assign_dst)?;
+        }
         Ok(())
     }
 
@@ -643,7 +671,9 @@ impl Vm<'_, '_> {
         code: &Bytecode,
         dst: u16,
         site: &NamedGetSite,
+        flags: u8,
     ) -> Result<(), RuntimeError> {
+        let assign_dst = (flags & FLAG_DST_ASSIGN_LOCAL) != 0;
         let this_res = self.this_value();
         let Some(object) = self.handle_runtime_result(this_res)? else {
             return Ok(());
@@ -653,16 +683,18 @@ impl Vm<'_, '_> {
             && let Some(proto) = self.realm().string_prototype_ref()
             && let Some(value) = site.cache.get(proto)
         {
-            self.write_reg(dst, value);
+            self.write_dst_or_assign(dst, value, assign_dst)?;
             return Ok(());
         }
         let result = code
             .linked_property_name(self.realm().atoms(), site.name)
             .and_then(|atom| {
                 let _ = &site.js_key;
-                self.get_named_prop_of_value(dst, object, &atom, &site.cache)
+                self.get_named_prop_of_value_result(object, &atom, &site.cache)
             });
-        self.handle_runtime_result(result)?;
+        if let Some(value) = self.handle_runtime_result(result)? {
+            self.write_dst_or_assign(dst, value, assign_dst)?;
+        }
         Ok(())
     }
 
@@ -747,9 +779,13 @@ impl Vm<'_, '_> {
         obj_reg: u16,
         local_slot_reg: u16,
         index: usize,
+        flags: u8,
     ) -> Result<(), RuntimeError> {
-        let result = self.get_index_prop(dst, obj_reg, local_slot_reg, index);
-        self.handle_runtime_result(result)?;
+        let assign_dst = (flags & FLAG_DST_ASSIGN_LOCAL) != 0;
+        let result = self.get_index_prop_value(obj_reg, local_slot_reg, index);
+        if let Some(value) = self.handle_runtime_result(result)? {
+            self.write_dst_or_assign(dst, value, assign_dst)?;
+        }
         Ok(())
     }
 
@@ -990,6 +1026,7 @@ impl Vm<'_, '_> {
         flags: u8,
     ) -> Result<(), RuntimeError> {
         let src_is_local = (flags & FLAG_SRC_LOCAL) != 0;
+        let assign_dst = (flags & FLAG_DST_ASSIGN_LOCAL) != 0;
         let value = if src_is_local {
             let load = self.eval_load_local_op(src as usize);
             let Some(v) = self.handle_runtime_result(load)? else {
@@ -1001,16 +1038,16 @@ impl Vm<'_, '_> {
                 Value::Number(number)
                     if crate::bytecode::vm_props::array_index_from_number(*number).is_some() =>
                 {
-                    if dst != src {
+                    if assign_dst || dst != src {
                         let value = self.take_reg(src);
-                        self.write_reg(dst, value);
+                        self.write_dst_or_assign(dst, value, assign_dst)?;
                     }
                     return Ok(());
                 }
                 Value::String(_) => {
-                    if dst != src {
+                    if assign_dst || dst != src {
                         let value = self.take_reg(src);
-                        self.write_reg(dst, value);
+                        self.write_dst_or_assign(dst, value, assign_dst)?;
                     }
                     return Ok(());
                 }
@@ -1021,17 +1058,17 @@ impl Vm<'_, '_> {
             if let Value::Number(number) = &value
                 && crate::bytecode::vm_props::array_index_from_number(*number).is_some()
             {
-                self.write_reg(dst, value);
+                self.write_dst_or_assign(dst, value, assign_dst)?;
                 return Ok(());
             }
             if matches!(&value, Value::String(_)) {
-                self.write_reg(dst, value);
+                self.write_dst_or_assign(dst, value, assign_dst)?;
                 return Ok(());
             }
         }
         let result = self.coerce_property_key(value);
         if let Some(key) = self.handle_runtime_result(result)? {
-            self.write_reg(dst, key.into_value());
+            self.write_dst_or_assign(dst, key.into_value(), assign_dst)?;
         }
         Ok(())
     }
@@ -1050,6 +1087,7 @@ impl Vm<'_, '_> {
     pub(super) fn op_unary(&mut self, dst: u16, src: u16, flags: u8) -> Result<(), RuntimeError> {
         let op: UnaryOp = decode_unary_op(flags & FLAG_UNARY_OP_MASK);
         let src_is_local = (flags & FLAG_UNARY_SRC_LOCAL) != 0;
+        let assign_dst = (flags & FLAG_DST_ASSIGN_LOCAL) != 0;
         let value = if src_is_local {
             let load = self.eval_load_local_op(src as usize);
             let Some(v) = self.handle_runtime_result(load)? else {
@@ -1061,7 +1099,7 @@ impl Vm<'_, '_> {
         };
         let result = self.eval_unary_value(op, value);
         if let Some(value) = self.handle_runtime_result(result)? {
-            self.write_reg(dst, value);
+            self.write_dst_or_assign(dst, value, assign_dst)?;
         }
         Ok(())
     }
@@ -1237,9 +1275,14 @@ impl Vm<'_, '_> {
     pub(super) fn op_update_local(
         &mut self,
         slot: usize,
-        op: UpdateOp,
+        dst: u16,
+        flags: u8,
     ) -> Result<(), RuntimeError> {
-        if self.active.active_reference_count == 0
+        let op = decode_update_op(flags & FLAG_UPDATE_OP_MASK);
+        let produce_value = (flags & FLAG_UPDATE_PRODUCE_VALUE) != 0;
+        let postfix = (flags & FLAG_UPDATE_POSTFIX) != 0;
+        if !produce_value
+            && self.active.active_reference_count == 0
             && slot < 128
             && self.try_update_captured_number(slot, op)
         {
@@ -1248,11 +1291,20 @@ impl Vm<'_, '_> {
         let result = (|| {
             let value = self.eval_load_local_op(slot)?;
             let numeric = self.eval_to_numeric_value(value)?;
-            let updated = self.eval_update_value(op, numeric)?;
-            self.eval_assign_local_op(slot, updated)
+            let updated = self.eval_update_value(op, numeric.clone())?;
+            let out = if produce_value {
+                Some(if postfix { numeric } else { updated.clone() })
+            } else {
+                None
+            };
+            self.eval_assign_local_op(slot, updated)?;
+            Ok(out)
         })();
-        if self.handle_runtime_result(result)?.is_some() {
+        if let Some(out) = self.handle_runtime_result(result)? {
             self.populate_local_global_store_cache(slot);
+            if let Some(value) = out {
+                self.write_reg(dst, value);
+            }
         }
         Ok(())
     }

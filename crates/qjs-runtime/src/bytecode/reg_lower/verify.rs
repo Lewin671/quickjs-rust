@@ -8,10 +8,10 @@
 
 use crate::bytecode::reg_code::{
     FLAG_BIN_ASSIGN_DST, FLAG_BIN_LHS_LOCAL, FLAG_BIN_RHS_LOCAL, FLAG_CMP_LHS_LOCAL,
-    FLAG_CMP_RHS_LOCAL, FLAG_GET_ASSIGN_DST, FLAG_GET_KEY_LOCAL, FLAG_GET_OBJ_LOCAL,
-    FLAG_SET_DISCARD, FLAG_SET_KEY_LOCAL, FLAG_SET_NAMED_OBJ_LOCAL, FLAG_SET_NAMED_OBJ_THIS,
-    FLAG_SET_NAMED_VAL_LOCAL, FLAG_SET_OBJ_LOCAL, FLAG_SET_VAL_LOCAL, FLAG_SRC_LOCAL,
-    FLAG_UNARY_SRC_LOCAL, NO_REG, RegInst, RegOp,
+    FLAG_CMP_RHS_LOCAL, FLAG_DST_ASSIGN_LOCAL, FLAG_GET_ASSIGN_DST, FLAG_GET_KEY_LOCAL,
+    FLAG_GET_OBJ_LOCAL, FLAG_SET_DISCARD, FLAG_SET_KEY_LOCAL, FLAG_SET_NAMED_OBJ_LOCAL,
+    FLAG_SET_NAMED_OBJ_THIS, FLAG_SET_NAMED_VAL_LOCAL, FLAG_SET_OBJ_LOCAL, FLAG_SET_VAL_LOCAL,
+    FLAG_SRC_LOCAL, FLAG_UNARY_SRC_LOCAL, FLAG_UPDATE_PRODUCE_VALUE, NO_REG, RegInst, RegOp,
 };
 
 use super::single_op::SideTables;
@@ -143,7 +143,11 @@ pub(super) fn verify_reg_code(
                 }
             }
             RegOp::ToPropertyKeyForAccess => {
-                check_reg(inst.a, "ToPropertyKeyForAccess dst");
+                if (inst.flags & FLAG_DST_ASSIGN_LOCAL) != 0 {
+                    check_local_128(inst.a, "ToPropertyKeyForAccess assign_dst");
+                } else {
+                    check_reg(inst.a, "ToPropertyKeyForAccess dst");
+                }
                 if (inst.flags & FLAG_SRC_LOCAL) != 0 {
                     check_local_128(inst.b, "ToPropertyKeyForAccess src_local");
                 } else {
@@ -151,7 +155,11 @@ pub(super) fn verify_reg_code(
                 }
             }
             RegOp::Unary => {
-                check_reg(inst.a, "Unary dst");
+                if (inst.flags & FLAG_DST_ASSIGN_LOCAL) != 0 {
+                    check_local_128(inst.a, "Unary assign_dst");
+                } else {
+                    check_reg(inst.a, "Unary dst");
+                }
                 if (inst.flags & FLAG_UNARY_SRC_LOCAL) != 0 {
                     check_local_128(inst.b, "Unary src_local");
                 } else {
@@ -172,9 +180,18 @@ pub(super) fn verify_reg_code(
             }
             RegOp::UpdateLocal => {
                 check_local_128(inst.a, "UpdateLocal slot");
+                if (inst.flags & FLAG_UPDATE_PRODUCE_VALUE) != 0 {
+                    check_reg(inst.b, "UpdateLocal dst");
+                } else {
+                    assert_eq!(inst.b, NO_REG, "UpdateLocal unused dst must be NO_REG");
+                }
             }
             RegOp::GetPropNamed => {
-                check_reg(inst.a, "GetPropNamed dst");
+                if (inst.flags & FLAG_DST_ASSIGN_LOCAL) != 0 {
+                    check_local_128(inst.a, "GetPropNamed assign_dst");
+                } else {
+                    check_reg(inst.a, "GetPropNamed dst");
+                }
                 if inst.b == NO_REG {
                     check_local(inst.c, "GetPropNamed local_slot");
                 } else {
@@ -183,8 +200,20 @@ pub(super) fn verify_reg_code(
                 }
                 assert!((inst.imm as usize) < tables.named_get_sites.len());
             }
+            RegOp::GetThisPropNamed => {
+                if (inst.flags & FLAG_DST_ASSIGN_LOCAL) != 0 {
+                    check_local_128(inst.a, "GetThisPropNamed assign_dst");
+                } else {
+                    check_reg(inst.a, "GetThisPropNamed dst");
+                }
+                assert!((inst.imm as usize) < tables.named_get_sites.len());
+            }
             RegOp::GetPropIndex => {
-                check_reg(inst.a, "GetPropIndex dst");
+                if (inst.flags & FLAG_DST_ASSIGN_LOCAL) != 0 {
+                    check_local_128(inst.a, "GetPropIndex assign_dst");
+                } else {
+                    check_reg(inst.a, "GetPropIndex dst");
+                }
                 if inst.b == NO_REG {
                     check_local(inst.c, "GetPropIndex local_slot");
                 } else {

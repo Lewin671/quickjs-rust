@@ -120,6 +120,7 @@ impl Compiler {
                             &local_names,
                             is_generator,
                             is_async,
+                            has_heritage,
                         )?;
                         constructor = Some(ClassConstructorDef {
                             name: display_name.cloned(),
@@ -137,6 +138,7 @@ impl Compiler {
                         &local_names,
                         is_generator,
                         is_async,
+                        false,
                     )?;
 
                     let method_kind = match member.kind {
@@ -406,6 +408,7 @@ impl Compiler {
             false,
             false,
             false,
+            false,
             &[],
         )?;
         let mut lexical_captures = self.active_lexical_captures(&bytecode, &local_names, None);
@@ -426,6 +429,7 @@ impl Compiler {
                 &params,
                 &block.body,
                 &local_names,
+                false,
                 false,
                 false,
                 false,
@@ -450,6 +454,7 @@ fn runtime_lexical_captures(captures: Vec<LexicalCapture>) -> Vec<(String, usize
 }
 
 impl Compiler {
+    #[allow(clippy::too_many_arguments)]
     fn compile_class_function_body(
         &self,
         class_name: Option<&str>,
@@ -458,6 +463,7 @@ impl Compiler {
         local_names: &[String],
         is_generator: bool,
         is_async: bool,
+        maybe_uninitialized_this: bool,
     ) -> Result<(super::ir::Bytecode, Vec<(String, usize)>), RuntimeError> {
         let mut bytecode = compile_class_function_body_with_captures(
             class_name,
@@ -467,6 +473,7 @@ impl Compiler {
             is_generator,
             is_generator && is_async,
             true,
+            maybe_uninitialized_this,
             &[],
         )?;
         let mut lexical_captures = self.active_lexical_captures(&bytecode, local_names, None);
@@ -490,6 +497,7 @@ impl Compiler {
                 is_generator,
                 is_generator && is_async,
                 true,
+                maybe_uninitialized_this,
                 &captured_lexicals,
             )?;
             lexical_captures = self.active_lexical_captures(&bytecode, local_names, None);
@@ -508,12 +516,14 @@ fn compile_class_function_body_with_captures(
     is_generator: bool,
     async_generator: bool,
     arguments_owner: bool,
+    maybe_uninitialized_this: bool,
     captured_lexicals: &[(&str, &str, bool)],
 ) -> Result<super::ir::Bytecode, RuntimeError> {
     let mut compiler = Compiler::strict_function_compiler();
     compiler.is_generator = is_generator;
     compiler.async_generator_body = async_generator;
     compiler.arguments_owner = arguments_owner;
+    compiler.maybe_uninitialized_this = maybe_uninitialized_this;
     for (name, storage_name, mutable) in captured_lexicals {
         compiler.declare_captured_lexical_slot_with_storage_name(name, storage_name, *mutable);
     }

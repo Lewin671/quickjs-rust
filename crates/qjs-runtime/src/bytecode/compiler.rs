@@ -52,6 +52,10 @@ pub(super) struct Compiler {
     pub(super) strict: bool,
     pub(super) global_scope: bool,
     pub(super) arguments_owner: bool,
+    /// Whether `this` may be uninitialized on entry (derived class constructors
+    /// before `super()`, arrow functions inheriting a lexical `this`, or direct
+    /// eval inside one).
+    pub(super) maybe_uninitialized_this: bool,
     pub(super) arguments_body_copy: Option<(usize, usize)>,
     pub(super) references: Vec<super::reference_plan::ReferenceDraft>,
     body_var_split: bool,
@@ -165,6 +169,7 @@ impl Default for Compiler {
             strict: false,
             global_scope: true,
             arguments_owner: true,
+            maybe_uninitialized_this: false,
             arguments_body_copy: None,
             references: Vec::new(),
             body_var_split: false,

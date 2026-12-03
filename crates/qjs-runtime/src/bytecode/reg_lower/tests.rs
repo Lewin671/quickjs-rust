@@ -602,3 +602,120 @@ fn await_resumed_evaluation_order_preserves_pre_suspension_operands() {
         Ok(Value::String("bin:160|call:4/8/160".into()))
     );
 }
+
+#[test]
+fn value_producing_update_local_emits_single_op_and_preserves_semantics() {
+    let script = qjs_parser::parse_script(
+        "function loop(arr, n) {\
+             let sum = 0;\
+             let i = 0;\
+             let p = n;\
+             while (p--) {\
+                 sum += arr[i++];\
+                 sum += arr[--n];\
+             }\
+             return sum;\
+         }",
+    )
+    .expect("parse");
+    let compiled = crate::bytecode::compile_script(&script).expect("compile");
+    let fn_bc = &compiled.reg_code.functions[0].bytecode;
+    let value_updates = fn_bc
+        .reg_code
+        .insts
+        .iter()
+        .filter(|inst| {
+            inst.op == RegOp::UpdateLocal
+                && (inst.flags & crate::bytecode::reg_code::FLAG_UPDATE_PRODUCE_VALUE) != 0
+        })
+        .count();
+    assert_eq!(
+        value_updates, 3,
+        "expected 3 value-producing UpdateLocal ops (p--, i++, --n)"
+    );
+    assert_eq!(
+        crate::eval(
+            "function loop(arr, n) {\
+                 let sum = 0, i = 0, p = n;\
+                 while (p--) { sum += arr[i++]; sum += arr[--n]; }\
+                 return sum;\
+             }\
+             function edges() {\
+                 let b = 10n;\
+                 const pre = ++b, post = b++;\
+                 let s = '5';\
+                 const sPost = s++;\
+                 const k = 1;\
+                 let dst = 99;\
+                 let constErr = false;\
+                 try { dst = k++; } catch (e) { constErr = e instanceof TypeError; }\
+                 return pre === 11n && post === 11n && b === 12n && sPost === 5 && s === 6 && dst === 99 && constErr;\
+             }\
+             loop([1, 2, 3, 4], 4) === 20 && edges();"
+        ),
+        Ok(Value::Boolean(true))
+    );
+}
+
+#[test]
+fn destination_targeting_and_ctmp_forwarding_preserve_aliasing_and_throws() {
+    let script = qjs_parser::parse_script(
+        "function compound(r, bt, rl, obj) {\
+             r[rl] -= bt[rl];\
+             obj.x += 3;\
+             let y = -rl;\
+             let z = obj.x;\
+             z = z.next;\
+             let a = r[0];\
+             a = a[0];\
+             return y + z + a;\
+         }",
+    )
+    .expect("parse");
+    let compiled = crate::bytecode::compile_script(&script).expect("compile");
+    let fn_bc = &compiled.reg_code.functions[0].bytecode;
+    let store_locals = fn_bc
+        .reg_code
+        .insts
+        .iter()
+        .filter(|inst| inst.op == RegOp::StoreLocal)
+        .count();
+    assert!(
+        store_locals <= 3,
+        "expected ctmp copy forwarding + destination targeting to eliminate temp StoreLocals, got {store_locals}"
+    );
+    assert_eq!(
+        crate::eval(
+            "function testAll() {\
+                 const r = [10, 20, 30];\
+                 const bt = [1, 2, 3];\
+                 let rl = 1;\
+                 r[rl] -= bt[rl];\
+                 let arr = [100, 200];\
+                 const other = [5, 6];\
+                 arr[0] += (arr = other, 7);\
+                 let x = 1;\
+                 const chain = (x = 2) + (x = 5) + x;\
+                 let node = { v: 1, next: { v: 2, next: null } };\
+                 node = node.next;\
+                 let nested = [[42]];\
+                 nested = nested[0];\
+                 nested = nested[0];\
+                 let n = 7;\
+                 n = -n;\
+                 let keep = 'orig';\
+                 let boom = { get p() { throw new Error('boom'); } };\
+                 let caught = false;\
+                 try { keep = boom.p; } catch (e) { caught = e.message === 'boom'; }\
+                 let keep2 = 'orig2';\
+                 let caught2 = false;\
+                 try { keep2 = null.p; } catch (e) { caught2 = e instanceof TypeError; }\
+                 let loopSum = 0;\
+                 for (let i = 0; i < 4; i++) { const c = i * 2; let l = c + 1; loopSum += l; }\
+                 return r[1] === 18 && arr[0] === 5 && chain === 12 && node.v === 2 && nested === 42 && n === -7 && keep === 'orig' && caught && keep2 === 'orig2' && caught2 && loopSum === 16;\
+             }\
+             testAll();"
+        ),
+        Ok(Value::Boolean(true))
+    );
+}

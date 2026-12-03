@@ -10,8 +10,9 @@ use crate::bytecode::frame_bank::{
     clear_primitive_slot, clear_slot, copy_value_into_slot, discard, store_number_slot, store_slot,
 };
 use crate::bytecode::reg_code::{
-    FLAG_SET_DISCARD, FLAG_SET_KEY_LOCAL, FLAG_SET_NAMED_OBJ_LOCAL, FLAG_SET_NAMED_OBJ_THIS,
-    FLAG_SET_NAMED_VAL_LOCAL, FLAG_SET_OBJ_LOCAL, FLAG_SET_VAL_LOCAL, NamedGetSite, NamedSetSite,
+    FLAG_DST_ASSIGN_LOCAL, FLAG_SET_DISCARD, FLAG_SET_KEY_LOCAL, FLAG_SET_NAMED_OBJ_LOCAL,
+    FLAG_SET_NAMED_OBJ_THIS, FLAG_SET_NAMED_VAL_LOCAL, FLAG_SET_OBJ_LOCAL, FLAG_SET_VAL_LOCAL,
+    NamedGetSite, NamedSetSite,
 };
 
 #[inline(always)]
@@ -78,6 +79,10 @@ pub(super) fn try_fast_get_named_op(
     site: &NamedGetSite,
 ) -> bool {
     let dst = inst.a as usize;
+    let assign_dst = (inst.flags & FLAG_DST_ASSIGN_LOCAL) != 0;
+    if assign_dst && !active.fast_assign_slot_hot(dst) {
+        return false;
+    }
     let (obj_ref, dst_slot, clear_reg): (&Value, &mut Value, u16) =
         if inst.op == RegOp::GetPropNamed {
             if inst.b == NO_REG {
@@ -86,14 +91,22 @@ pub(super) fn try_fast_get_named_op(
                     return false;
                 }
                 if dst == slot {
-                    return try_fast_get_named_same_reg(regs, meta, dst, site, false);
+                    let hit = try_fast_get_named_same_reg(regs, meta, dst, site, false);
+                    if hit && assign_dst {
+                        crate::diagnostics::count!(authoritative_assign_local_hits);
+                    }
+                    return hit;
                 }
                 let (obj_ref, dst_slot) = regs_src_dst_mut(regs, slot, dst);
                 (obj_ref, dst_slot, NO_REG)
             } else {
                 let obj_reg = inst.b as usize;
                 if dst == obj_reg {
-                    return try_fast_get_named_same_reg(regs, meta, dst, site, true);
+                    let hit = try_fast_get_named_same_reg(regs, meta, dst, site, true);
+                    if hit && assign_dst {
+                        crate::diagnostics::count!(authoritative_assign_local_hits);
+                    }
+                    return hit;
                 }
                 let (obj_ref, dst_slot) = regs_src_dst_mut(regs, obj_reg, dst);
                 (obj_ref, dst_slot, inst.b)
@@ -118,6 +131,9 @@ pub(super) fn try_fast_get_named_op(
             if clear_reg != NO_REG {
                 clear_slot(&mut regs[clear_reg as usize]);
             }
+            if assign_dst {
+                crate::diagnostics::count!(authoritative_assign_local_hits);
+            }
             return true;
         }
     }
@@ -126,6 +142,9 @@ pub(super) fn try_fast_get_named_op(
     }
     if clear_reg != NO_REG {
         clear_slot(&mut regs[clear_reg as usize]);
+    }
+    if assign_dst {
+        crate::diagnostics::count!(authoritative_assign_local_hits);
     }
     true
 }
@@ -141,8 +160,7 @@ pub(super) fn try_fast_get_prop_dense_hot(
     let obj_is_local = (flags & 0x01) != 0;
     let key_is_local = (flags & 0x02) != 0;
     let assign_dst = (flags & 0x80) != 0;
-    if (!obj_is_local || active.fast_read_slot_hot(inst.b as usize))
-        && (!key_is_local || active.fast_read_slot_hot(inst.c as usize))
+    if active.fast_read_opt_two_hot(inst.b as usize, obj_is_local, inst.c as usize, key_is_local)
         && (!assign_dst || active.fast_assign_slot_hot(inst.a as usize))
         && let (Value::Array(elements), Value::Number(number)) =
             (&regs[inst.b as usize], &regs[inst.c as usize])
@@ -194,9 +212,14 @@ pub(super) fn try_fast_set_prop_dense_hot(
         } else {
             inst.b
         };
-        let locals_ok = (!obj_is_local || active.fast_read_slot_hot(obj_reg as usize))
-            && (!key_is_local || active.fast_read_slot_hot(key_reg as usize))
-            && (!val_is_local || active.fast_read_slot_hot(inst.c as usize));
+        let locals_ok = active.fast_read_opt_three_hot(
+            obj_reg as usize,
+            obj_is_local,
+            key_reg as usize,
+            key_is_local,
+            inst.c as usize,
+            val_is_local,
+        );
         if locals_ok
             && let (Value::Array(elements), Value::Number(number)) =
                 (&regs[obj_reg as usize], &regs[key_reg as usize])
@@ -969,8 +992,13 @@ pub(super) fn try_fast_get_index(
     obj_reg: u16,
     local_slot_reg: u16,
     index: usize,
+    flags: u8,
 ) -> bool {
     if index >= crate::value::MAX_DENSE_STORAGE_LENGTH {
+        return false;
+    }
+    let assign_dst = (flags & FLAG_DST_ASSIGN_LOCAL) != 0;
+    if assign_dst && (dst >= 128 || (active.fast_assign_locals & (1_u128 << dst)) == 0) {
         return false;
     }
     if local_slot_reg != NO_REG {
@@ -989,6 +1017,9 @@ pub(super) fn try_fast_get_index(
             _ => None,
         };
         if let Some(value) = value {
+            if assign_dst {
+                crate::diagnostics::count!(authoritative_assign_local_hits);
+            }
             store_slot(&mut regs[dst as usize], value);
             return true;
         }
@@ -1007,6 +1038,9 @@ pub(super) fn try_fast_get_index(
     if let Some(value) = value {
         if dst != obj_reg {
             clear_slot(&mut regs[obj_reg as usize]);
+        }
+        if assign_dst {
+            crate::diagnostics::count!(authoritative_assign_local_hits);
         }
         store_slot(&mut regs[dst as usize], value);
         return true;

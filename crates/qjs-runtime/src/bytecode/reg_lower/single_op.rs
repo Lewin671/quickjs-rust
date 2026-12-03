@@ -8,9 +8,9 @@ use crate::bytecode::ir::{
     ArrayElementKind, ClassDefinition, ObjectRestExclusion, Op, decode_index_receiver,
 };
 use crate::bytecode::reg_code::{
-    AppendGlobalSite, FunctionTemplate, NO_REG, NamedGetSite, NamedSetSite, RegInst, RegOp,
-    TemplateSite, TryHandlerDef, WithIdentSite, encode_binary_op, encode_computed_name_kind,
-    encode_object_property_meta, encode_unary_op, encode_update_op,
+    AppendGlobalSite, FLAG_UPDATE_PRODUCE_VALUE, FunctionTemplate, NO_REG, NamedGetSite,
+    NamedSetSite, RegInst, RegOp, TemplateSite, TryHandlerDef, WithIdentSite, encode_binary_op,
+    encode_computed_name_kind, encode_object_property_meta, encode_unary_op, encode_update_op,
 };
 
 #[derive(Default)]
@@ -809,6 +809,12 @@ pub(super) fn compute_written_ranges(
                 mark(inst.b);
                 mark(inst.c);
             }
+            RegOp::UpdateLocal => {
+                mark(inst.a);
+                if (inst.flags & FLAG_UPDATE_PRODUCE_VALUE) != 0 {
+                    mark(inst.b);
+                }
+            }
             RegOp::EnterTry => {
                 mark(inst.a);
             }
@@ -875,7 +881,6 @@ pub(super) fn compute_written_ranges(
             | RegOp::ToNumeric
             | RegOp::Unary
             | RegOp::Update
-            | RegOp::UpdateLocal
             | RegOp::Binary
             | RegOp::BinaryConst
             | RegOp::BinaryGlobal

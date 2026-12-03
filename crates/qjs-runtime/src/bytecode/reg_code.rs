@@ -64,6 +64,16 @@ pub(super) const FLAG_GET_OBJ_LOCAL: u8 = 0x01;
 pub(super) const FLAG_GET_KEY_LOCAL: u8 = 0x02;
 pub(super) const FLAG_GET_ASSIGN_DST: u8 = 0x80;
 
+// Destination-targeting local-assignment flag shared by `GetPropNamed`,
+// `GetThisPropNamed`, `GetPropIndex`, `Unary`, and `ToPropertyKeyForAccess`.
+// Written strictly after every throwing or user-code operation completes.
+pub(super) const FLAG_DST_ASSIGN_LOCAL: u8 = 0x80;
+
+// Flag bit layout for `RegOp::UpdateLocal`.
+pub(super) const FLAG_UPDATE_OP_MASK: u8 = 0x01;
+pub(super) const FLAG_UPDATE_PRODUCE_VALUE: u8 = 0x02;
+pub(super) const FLAG_UPDATE_POSTFIX: u8 = 0x04;
+
 /// Opcode tag for [`RegInst`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]

@@ -39,6 +39,7 @@
 //!    caught mid-expression exception always leaves the target local with its
 //!    prior value.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::binding::ScopeId;
@@ -46,14 +47,28 @@ use crate::bytecode::binding_plan::{BindingPlan, InitialSlot};
 use crate::bytecode::ir::{Local, Op};
 use crate::bytecode::reg_code::{
     FLAG_BIN_ASSIGN_DST, FLAG_BIN_LHS_LOCAL, FLAG_BIN_RHS_LOCAL, FLAG_CMP_LHS_LOCAL,
-    FLAG_CMP_POP_FALLTHROUGH, FLAG_CMP_RHS_LOCAL, FLAG_SRC_LOCAL, FLAG_UNARY_SRC_LOCAL, NO_REG,
-    NamedGetSite, NamedSetSite, RegInst, RegOp, encode_binary_op, encode_unary_op,
-    encode_update_op,
+    FLAG_CMP_POP_FALLTHROUGH, FLAG_CMP_RHS_LOCAL, FLAG_DST_ASSIGN_LOCAL, FLAG_SRC_LOCAL,
+    FLAG_UNARY_SRC_LOCAL, FLAG_UPDATE_POSTFIX, FLAG_UPDATE_PRODUCE_VALUE, NO_REG, NamedGetSite,
+    NamedSetSite, RegInst, RegOp, encode_binary_op, encode_unary_op, encode_update_op,
 };
 
+use super::ctmp_forward::analyze_ctmp_forwarding;
 use super::must_init::compute_must_init;
 use super::single_op::{SideTables, lower_single_op};
 use super::{is_fusable_compare, stack_effect};
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum CtmpAlias {
+    Local(u16),
+    This,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct DstTarget {
+    pub(super) slot: u16,
+    pub(super) extra_ops: usize,
+    pub(super) keep_value: bool,
+}
 
 #[derive(Clone, Debug)]
 pub(super) enum VirtualOp {
@@ -89,6 +104,9 @@ pub(super) struct Lowerer<'a> {
     pub(super) new_pc_scopes: Vec<ScopeId>,
     pub(super) tables: SideTables,
     pub(super) vstack: Vec<VirtualOp>,
+    /// Active same-block `compiler_temporary` copy aliases (`ctmp -> src`).
+    /// Cleared at every block reset.
+    pub(super) ctmp_aliases: HashMap<usize, CtmpAlias>,
     /// `(inst_idx, reg)` when the very last emitted instruction in the current
     /// basic block was `ClearReg(reg)` and may be overwritten in place by an
     /// immediate unconditional temp write.
@@ -96,6 +114,13 @@ pub(super) struct Lowerer<'a> {
 }
 
 impl<'a> Lowerer<'a> {
+    pub(super) fn ctmp_alias(&self, slot: usize) -> Option<CtmpAlias> {
+        self.ctmp_aliases.get(&slot).copied()
+    }
+
+    pub(super) fn can_store_as_assign(&self, slot: usize, must_init: u128) -> bool {
+        self.is_stable_local(slot, must_init) && self.locals.get(slot).is_some_and(|l| l.mutable)
+    }
     pub(super) fn temp(&self, d: usize) -> u16 {
         (self.num_locals + d) as u16
     }
@@ -277,6 +302,7 @@ impl<'a> Lowerer<'a> {
         for i in 0..depth {
             self.vstack.push(VirtualOp::Reg { reg: self.temp(i) });
         }
+        self.ctmp_aliases.clear();
         self.last_clear_reg = None;
     }
 
@@ -334,9 +360,10 @@ pub(super) fn lower_with_operand_resolution(
 
     // Compute which local slots `< 128` are strictly private & unaliased
     // (cannot be observed or mutated by any callee, getter, `valueOf`,
-    // `arguments`, `with`, or `eval`).
+    // `arguments`, `with`, or `eval`). Compiler temporaries are always private
+    // and unaliased even in `global_scope` (when `!plan.dynamic_scope_tree`).
     let mut private_unaliased_mask = 0_u128;
-    if !global_scope && !plan.dynamic_scope_tree {
+    if !plan.dynamic_scope_tree {
         let mut cell_mask = 0_u128;
         for &slot in &plan.cell_slots {
             if slot < 128 {
@@ -353,10 +380,12 @@ pub(super) fn lower_with_operand_resolution(
         }
         for (slot, local) in locals.iter().enumerate().take(128) {
             let bit = 1_u128 << slot;
-            if !local.is_received_upvalue()
-                && !local.sloppy_global_fallback
-                && (cell_mask & bit) == 0
-                && (mapped_arg_mask & bit) == 0
+            if local.compiler_temporary
+                || (!global_scope
+                    && !local.is_received_upvalue()
+                    && !local.sloppy_global_fallback
+                    && (cell_mask & bit) == 0
+                    && (mapped_arg_mask & bit) == 0)
             {
                 private_unaliased_mask |= bit;
             }
@@ -365,6 +394,7 @@ pub(super) fn lower_with_operand_resolution(
 
     let this_stable = !global_scope
         && !plan.dynamic_scope_tree
+        && !plan.maybe_uninitialized_this
         && locals.iter().enumerate().all(|(slot, local)| {
             local.name != "this"
                 || matches!(
@@ -385,6 +415,15 @@ pub(super) fn lower_with_operand_resolution(
         hard_barrier[pc] = true;
     }
 
+    let ctmp_plan = analyze_ctmp_forwarding(
+        &code,
+        locals,
+        depths,
+        pinned,
+        &hard_barrier,
+        has_reference_event,
+    );
+
     let old_scopes = &plan.pc_scopes;
     let default_scope = old_scopes.first().copied().unwrap_or(ScopeId(0));
 
@@ -404,6 +443,7 @@ pub(super) fn lower_with_operand_resolution(
         new_pc_scopes: Vec::with_capacity(len),
         tables: SideTables::default(),
         vstack: Vec::with_capacity(16),
+        ctmp_aliases: HashMap::new(),
         last_clear_reg: None,
     };
 
@@ -431,6 +471,7 @@ pub(super) fn lower_with_operand_resolution(
                 in_block = true;
             } else {
                 lowerer.vstack.clear();
+                lowerer.ctmp_aliases.clear();
                 lowerer.last_clear_reg = None;
                 in_block = false;
             }
@@ -495,7 +536,82 @@ pub(super) fn lower_with_operand_resolution(
         let is_ref = has_reference_event[pc];
         let is_hard = hard_barrier[pc];
 
+        let find_dst_target = |lowerer: &Lowerer<'_>,
+                               code_slots: &[Option<Op>],
+                               cur_pc: usize,
+                               require_fast_local: bool|
+         -> Option<DstTarget> {
+            if is_ref
+                || cur_pc + 1 >= len
+                || pinned[cur_pc + 1]
+                || hard_barrier[cur_pc + 1]
+                || has_reference_event[cur_pc + 1]
+            {
+                return None;
+            }
+            match code_slots[cur_pc + 1].as_ref() {
+                Some(Op::AssignLocal(dst_slot)) => {
+                    let ok = if require_fast_local {
+                        lowerer.can_fast_local(*dst_slot)
+                    } else {
+                        lowerer.can_non_sloppy_local(*dst_slot)
+                    };
+                    ok.then_some(DstTarget {
+                        slot: *dst_slot as u16,
+                        extra_ops: 1,
+                        keep_value: false,
+                    })
+                }
+                Some(Op::StoreLocal(dst_slot))
+                    if lowerer.can_store_as_assign(*dst_slot, cur_init) =>
+                {
+                    Some(DstTarget {
+                        slot: *dst_slot as u16,
+                        extra_ops: 1,
+                        keep_value: false,
+                    })
+                }
+                Some(Op::Dup)
+                    if cur_pc + 2 < len
+                        && !pinned[cur_pc + 2]
+                        && !hard_barrier[cur_pc + 2]
+                        && !has_reference_event[cur_pc + 2] =>
+                {
+                    if let Some(Op::AssignLocal(dst_slot)) = code_slots[cur_pc + 2].as_ref()
+                        && lowerer.can_store_as_assign(*dst_slot, cur_init)
+                    {
+                        Some(DstTarget {
+                            slot: *dst_slot as u16,
+                            extra_ops: 2,
+                            keep_value: true,
+                        })
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            }
+        };
+
         match op_ref {
+            // --- Same-block forwarded `compiler_temporary` loads ---
+            Op::LoadLocal(slot) if !is_ref && !is_hard && lowerer.ctmp_alias(*slot).is_some() => {
+                let alias = lowerer.ctmp_alias(*slot).expect("checked ctmp alias");
+                match alias {
+                    CtmpAlias::Local(src_slot) => {
+                        lowerer.vstack.push(VirtualOp::Local {
+                            slot: src_slot,
+                            stable: true,
+                            fast_local: true,
+                            non_sloppy: true,
+                        });
+                    }
+                    CtmpAlias::This => {
+                        lowerer.vstack.push(VirtualOp::This { stable: true });
+                    }
+                }
+                pc += 1;
+            }
             // --- Deferrable pure / operand-load ops ---
             Op::LoadLocal(slot) if !is_ref && !is_hard && lowerer.can_non_sloppy_local(*slot) => {
                 let slot = *slot;
@@ -604,6 +720,68 @@ pub(super) fn lower_with_operand_resolution(
                     }
                     pc_start[pc + 1] = lowerer.insts.len();
                     pc += 2;
+                } else if !is_ref
+                    && pc + 1 < len
+                    && !pinned[pc + 1]
+                    && !hard_barrier[pc + 1]
+                    && !has_reference_event[pc + 1]
+                    && let Some(Op::AssignLocal(dst_slot)) = code_slots[pc + 1].as_ref()
+                    && lowerer.can_store_as_assign(*dst_slot, cur_init)
+                {
+                    // `Dup; AssignLocal(dst_slot)` on a stable mutable local:
+                    // assign directly and leave `VirtualOp::Local(dst_slot)` on the stack.
+                    let dst_slot = *dst_slot;
+                    let val = lowerer.vstack.pop().expect("Dup+AssignLocal value");
+                    lowerer.materialize_local_slot(dst_slot as u16, lowerer.vstack.len(), scope);
+                    lowerer.materialize_unstable(lowerer.vstack.len(), scope);
+                    match val {
+                        VirtualOp::Const { const_idx } => {
+                            lowerer.emit(
+                                RegInst::full(
+                                    RegOp::StoreConstLocal,
+                                    1,
+                                    dst_slot as u16,
+                                    0,
+                                    0,
+                                    const_idx,
+                                ),
+                                scope,
+                            );
+                        }
+                        VirtualOp::Local {
+                            slot: src_slot,
+                            non_sloppy: true,
+                            ..
+                        } => {
+                            lowerer.emit(
+                                RegInst::full(
+                                    RegOp::AssignLocal,
+                                    FLAG_SRC_LOCAL,
+                                    dst_slot as u16,
+                                    src_slot,
+                                    0,
+                                    0,
+                                ),
+                                scope,
+                            );
+                        }
+                        other => {
+                            let src_reg = lowerer.temp(lowerer.vstack.len());
+                            lowerer.materialize_value(other, src_reg, scope);
+                            lowerer.emit(
+                                RegInst::op_ab(RegOp::AssignLocal, dst_slot as u16, src_reg),
+                                scope,
+                            );
+                        }
+                    }
+                    lowerer.vstack.push(VirtualOp::Local {
+                        slot: dst_slot as u16,
+                        stable: true,
+                        fast_local: true,
+                        non_sloppy: true,
+                    });
+                    pc_start[pc + 1] = lowerer.insts.len();
+                    pc += 2;
                 } else {
                     let top_clone = match lowerer.vstack.last().expect("Dup operand") {
                         VirtualOp::Const { const_idx } => Some(VirtualOp::Const {
@@ -664,6 +842,28 @@ pub(super) fn lower_with_operand_resolution(
                 let slot = *slot;
                 let val = lowerer.vstack.pop().expect("StoreLocal value");
                 lowerer.materialize_local_slot(slot as u16, lowerer.vstack.len(), scope);
+                if !is_ref && let Some(last_use) = ctmp_plan.last_use_for_def(pc) {
+                    match val {
+                        VirtualOp::Local {
+                            slot: src_slot,
+                            stable: true,
+                            fast_local: true,
+                            non_sloppy: true,
+                        } if !ctmp_plan.is_slot_written_in(src_slot as usize, pc + 1, last_use) => {
+                            lowerer
+                                .ctmp_aliases
+                                .insert(slot, CtmpAlias::Local(src_slot));
+                            pc += 1;
+                            continue;
+                        }
+                        VirtualOp::This { stable: true } => {
+                            lowerer.ctmp_aliases.insert(slot, CtmpAlias::This);
+                            pc += 1;
+                            continue;
+                        }
+                        _ => {}
+                    }
+                }
                 if !is_ref {
                     match val {
                         VirtualOp::Const { const_idx } if lowerer.can_fast_local(slot) => {
@@ -774,8 +974,104 @@ pub(super) fn lower_with_operand_resolution(
                 pc += 1;
             }
 
-            // --- ToNumeric (including UpdateLocal / UpdateGlobal fusion) ---
+            // --- ToNumeric (including discarded & value-producing UpdateLocal / UpdateGlobal fusion) ---
             Op::ToNumeric => {
+                // Value-producing postfix `x++` / `x--`:
+                // `Local(s); ToNumeric; Dup; Update(uop); AssignLocal(s)`.
+                if !is_ref
+                    && pc + 3 < len
+                    && !pinned[pc + 1]
+                    && !pinned[pc + 2]
+                    && !pinned[pc + 3]
+                    && !hard_barrier[pc + 1]
+                    && !hard_barrier[pc + 2]
+                    && !hard_barrier[pc + 3]
+                    && !has_reference_event[pc + 3]
+                    && matches!(code_slots[pc + 1].as_ref(), Some(Op::Dup))
+                    && let Some(Op::Update(uop)) = code_slots[pc + 2].as_ref()
+                    && let (
+                        Some(VirtualOp::Local {
+                            slot,
+                            non_sloppy: true,
+                            ..
+                        }),
+                        Some(Op::AssignLocal(dst_slot)),
+                    ) = (lowerer.vstack.last(), code_slots[pc + 3].as_ref())
+                    && usize::from(*slot) == *dst_slot
+                {
+                    let uop = *uop;
+                    let slot = *slot;
+                    lowerer.vstack.pop();
+                    let base_d = lowerer.vstack.len();
+                    lowerer.materialize_local_slot(slot, base_d, scope);
+                    lowerer.materialize_unstable(base_d, scope);
+                    let dst = lowerer.temp(base_d);
+                    lowerer.emit(
+                        RegInst::full(
+                            RegOp::UpdateLocal,
+                            encode_update_op(uop) | FLAG_UPDATE_PRODUCE_VALUE | FLAG_UPDATE_POSTFIX,
+                            slot,
+                            dst,
+                            0,
+                            0,
+                        ),
+                        scope,
+                    );
+                    lowerer.vstack.push(VirtualOp::Reg { reg: dst });
+                    pc_start[pc + 1] = lowerer.insts.len();
+                    pc_start[pc + 2] = lowerer.insts.len();
+                    pc_start[pc + 3] = lowerer.insts.len();
+                    pc += 4;
+                    continue;
+                }
+                // Value-producing prefix `++x` / `--x`:
+                // `Local(s); ToNumeric; Update(uop); Dup; AssignLocal(s)`.
+                if !is_ref
+                    && pc + 3 < len
+                    && !pinned[pc + 1]
+                    && !pinned[pc + 2]
+                    && !pinned[pc + 3]
+                    && !hard_barrier[pc + 1]
+                    && !hard_barrier[pc + 2]
+                    && !hard_barrier[pc + 3]
+                    && !has_reference_event[pc + 3]
+                    && let Some(Op::Update(uop)) = code_slots[pc + 1].as_ref()
+                    && matches!(code_slots[pc + 2].as_ref(), Some(Op::Dup))
+                    && let (
+                        Some(VirtualOp::Local {
+                            slot,
+                            non_sloppy: true,
+                            ..
+                        }),
+                        Some(Op::AssignLocal(dst_slot)),
+                    ) = (lowerer.vstack.last(), code_slots[pc + 3].as_ref())
+                    && usize::from(*slot) == *dst_slot
+                {
+                    let uop = *uop;
+                    let slot = *slot;
+                    lowerer.vstack.pop();
+                    let base_d = lowerer.vstack.len();
+                    lowerer.materialize_local_slot(slot, base_d, scope);
+                    lowerer.materialize_unstable(base_d, scope);
+                    let dst = lowerer.temp(base_d);
+                    lowerer.emit(
+                        RegInst::full(
+                            RegOp::UpdateLocal,
+                            encode_update_op(uop) | FLAG_UPDATE_PRODUCE_VALUE,
+                            slot,
+                            dst,
+                            0,
+                            0,
+                        ),
+                        scope,
+                    );
+                    lowerer.vstack.push(VirtualOp::Reg { reg: dst });
+                    pc_start[pc + 1] = lowerer.insts.len();
+                    pc_start[pc + 2] = lowerer.insts.len();
+                    pc_start[pc + 3] = lowerer.insts.len();
+                    pc += 4;
+                    continue;
+                }
                 if !is_ref
                     && pc + 2 < len
                     && !pinned[pc + 1]
@@ -802,7 +1098,14 @@ pub(super) fn lower_with_operand_resolution(
                         lowerer.materialize_local_slot(slot, lowerer.vstack.len(), scope);
                         lowerer.materialize_unstable(lowerer.vstack.len(), scope);
                         lowerer.emit(
-                            RegInst::full(RegOp::UpdateLocal, encode_update_op(uop), slot, 0, 0, 0),
+                            RegInst::full(
+                                RegOp::UpdateLocal,
+                                encode_update_op(uop),
+                                slot,
+                                NO_REG,
+                                0,
+                                0,
+                            ),
                             scope,
                         );
                         pc_start[pc + 1] = lowerer.insts.len();
@@ -867,9 +1170,19 @@ pub(super) fn lower_with_operand_resolution(
             // --- Unary ---
             Op::Unary(uop) => {
                 let uop = *uop;
+                let dst_target = find_dst_target(&lowerer, &code_slots, pc, true);
                 let val = lowerer.vstack.pop().expect("Unary operand");
-                lowerer.materialize_unstable(lowerer.vstack.len(), scope);
-                let dst = lowerer.temp(lowerer.vstack.len());
+                let base_d = lowerer.vstack.len();
+                if let Some(target) = dst_target {
+                    lowerer.materialize_local_slot(target.slot, base_d, scope);
+                }
+                lowerer.materialize_unstable(base_d, scope);
+                let dst = dst_target.map_or_else(|| lowerer.temp(base_d), |t| t.slot);
+                let assign_flag = if dst_target.is_some() {
+                    FLAG_DST_ASSIGN_LOCAL
+                } else {
+                    0
+                };
                 match val {
                     VirtualOp::Local {
                         slot,
@@ -879,7 +1192,7 @@ pub(super) fn lower_with_operand_resolution(
                         lowerer.emit(
                             RegInst::full(
                                 RegOp::Unary,
-                                encode_unary_op(uop) | FLAG_UNARY_SRC_LOCAL,
+                                encode_unary_op(uop) | FLAG_UNARY_SRC_LOCAL | assign_flag,
                                 dst,
                                 slot,
                                 0,
@@ -889,15 +1202,26 @@ pub(super) fn lower_with_operand_resolution(
                         );
                     }
                     other => {
-                        lowerer.materialize_value(other, dst, scope);
+                        let src_reg = lowerer.materialize_value(other, lowerer.temp(base_d), scope);
                         lowerer.emit(
-                            RegInst::full(RegOp::Unary, encode_unary_op(uop), dst, dst, 0, 0),
+                            RegInst::full(
+                                RegOp::Unary,
+                                encode_unary_op(uop) | assign_flag,
+                                dst,
+                                src_reg,
+                                0,
+                                0,
+                            ),
                             scope,
                         );
                     }
                 }
-                lowerer.vstack.push(VirtualOp::Reg { reg: dst });
-                pc += 1;
+                lowerer.finish_dst_target(dst, dst_target);
+                let extra = dst_target.map_or(0, |t| t.extra_ops);
+                for off in 1..=extra {
+                    pc_start[pc + off] = lowerer.insts.len();
+                }
+                pc += 1 + extra;
             }
 
             // --- RequireObjectCoercible (peeks stack top) ---
@@ -937,12 +1261,22 @@ pub(super) fn lower_with_operand_resolution(
 
             // --- ToPropertyKeyForAccess ---
             Op::ToPropertyKeyForAccess => {
+                let dst_target = find_dst_target(&lowerer, &code_slots, pc, true);
                 let val = lowerer
                     .vstack
                     .pop()
                     .expect("ToPropertyKeyForAccess operand");
-                lowerer.materialize_unstable(lowerer.vstack.len(), scope);
-                let dst = lowerer.temp(lowerer.vstack.len());
+                let base_d = lowerer.vstack.len();
+                if let Some(target) = dst_target {
+                    lowerer.materialize_local_slot(target.slot, base_d, scope);
+                }
+                lowerer.materialize_unstable(base_d, scope);
+                let dst = dst_target.map_or_else(|| lowerer.temp(base_d), |t| t.slot);
+                let assign_flag = if dst_target.is_some() {
+                    FLAG_DST_ASSIGN_LOCAL
+                } else {
+                    0
+                };
                 match val {
                     VirtualOp::Local {
                         slot,
@@ -952,7 +1286,7 @@ pub(super) fn lower_with_operand_resolution(
                         lowerer.emit(
                             RegInst::full(
                                 RegOp::ToPropertyKeyForAccess,
-                                FLAG_SRC_LOCAL,
+                                FLAG_SRC_LOCAL | assign_flag,
                                 dst,
                                 slot,
                                 0,
@@ -962,15 +1296,26 @@ pub(super) fn lower_with_operand_resolution(
                         );
                     }
                     other => {
-                        lowerer.materialize_value(other, dst, scope);
+                        let src_reg = lowerer.materialize_value(other, lowerer.temp(base_d), scope);
                         lowerer.emit(
-                            RegInst::op_ab(RegOp::ToPropertyKeyForAccess, dst, dst),
+                            RegInst::full(
+                                RegOp::ToPropertyKeyForAccess,
+                                assign_flag,
+                                dst,
+                                src_reg,
+                                0,
+                                0,
+                            ),
                             scope,
                         );
                     }
                 }
-                lowerer.vstack.push(VirtualOp::Reg { reg: dst });
-                pc += 1;
+                lowerer.finish_dst_target(dst, dst_target);
+                let extra = dst_target.map_or(0, |t| t.extra_ops);
+                for off in 1..=extra {
+                    pc_start[pc + off] = lowerer.insts.len();
+                }
+                pc += 1 + extra;
             }
 
             // --- Binary (including CompareJumpFalse / CompareConstJumpFalse /
@@ -1153,27 +1498,16 @@ pub(super) fn lower_with_operand_resolution(
                     }
                 }
 
-                // 3. Check fused `AssignLocal(dst_slot)`.
-                let assign_slot = if !is_ref
-                    && pc + 1 < len
-                    && !pinned[pc + 1]
-                    && !hard_barrier[pc + 1]
-                    && !has_reference_event[pc + 1]
-                    && let Some(Op::AssignLocal(dst_slot)) = code_slots[pc + 1].as_ref()
-                    && lowerer.can_non_sloppy_local(*dst_slot)
-                {
-                    Some(*dst_slot as u16)
-                } else {
-                    None
-                };
+                // 3. Check fused `AssignLocal` / `StoreLocal(stable mutable)` / `Dup; AssignLocal`.
+                let dst_target = find_dst_target(&lowerer, &code_slots, pc, false);
 
-                if let Some(slot) = assign_slot {
-                    lowerer.materialize_local_slot(slot, base_d, scope);
+                if let Some(target) = dst_target {
+                    lowerer.materialize_local_slot(target.slot, base_d, scope);
                 }
                 lowerer.materialize_unstable(base_d, scope);
 
-                let dst = assign_slot.unwrap_or_else(|| lowerer.temp(base_d));
-                let assign_flag = if assign_slot.is_some() {
+                let dst = dst_target.map_or_else(|| lowerer.temp(base_d), |t| t.slot);
+                let assign_flag = if dst_target.is_some() {
                     FLAG_BIN_ASSIGN_DST
                 } else {
                     0
@@ -1249,47 +1583,44 @@ pub(super) fn lower_with_operand_resolution(
                     }
                 }
 
-                if assign_slot.is_some() {
-                    pc_start[pc + 1] = lowerer.insts.len();
-                    pc += 2;
-                } else {
-                    lowerer.vstack.push(VirtualOp::Reg { reg: dst });
-                    pc += 1;
+                lowerer.finish_dst_target(dst, dst_target);
+                let extra = dst_target.map_or(0, |t| t.extra_ops);
+                for off in 1..=extra {
+                    pc_start[pc + off] = lowerer.insts.len();
                 }
+                pc += 1 + extra;
             }
 
             // --- Property and call ops (implemented in `operand_ops.rs`) ---
             Op::GetPropNamed { .. } => {
+                let dst_target = find_dst_target(&lowerer, &code_slots, pc, true);
                 let Some(Op::GetPropNamed { key, name, cache }) = code_slots[pc].take() else {
                     unreachable!();
                 };
-                lowerer.lower_get_prop_named(key, name, cache, scope);
-                pc += 1;
+                lowerer.lower_get_prop_named(key, name, cache, dst_target, scope);
+                let extra = dst_target.map_or(0, |t| t.extra_ops);
+                for off in 1..=extra {
+                    pc_start[pc + off] = lowerer.insts.len();
+                }
+                pc += 1 + extra;
             }
             Op::GetPropIndex(encoded) => {
-                lowerer.lower_get_prop_index(*encoded, scope);
-                pc += 1;
+                let dst_target = find_dst_target(&lowerer, &code_slots, pc, true);
+                lowerer.lower_get_prop_index(*encoded, dst_target, scope);
+                let extra = dst_target.map_or(0, |t| t.extra_ops);
+                for off in 1..=extra {
+                    pc_start[pc + off] = lowerer.insts.len();
+                }
+                pc += 1 + extra;
             }
             Op::GetProp => {
-                let assign_slot = if !is_ref
-                    && pc + 1 < len
-                    && !pinned[pc + 1]
-                    && !hard_barrier[pc + 1]
-                    && !has_reference_event[pc + 1]
-                    && let Some(Op::AssignLocal(dst_slot)) = code_slots[pc + 1].as_ref()
-                    && lowerer.can_fast_local(*dst_slot)
-                {
-                    Some(*dst_slot as u16)
-                } else {
-                    None
-                };
-                lowerer.lower_get_prop(assign_slot, scope);
-                if assign_slot.is_some() {
-                    pc_start[pc + 1] = lowerer.insts.len();
-                    pc += 2;
-                } else {
-                    pc += 1;
+                let dst_target = find_dst_target(&lowerer, &code_slots, pc, true);
+                lowerer.lower_get_prop(dst_target, scope);
+                let extra = dst_target.map_or(0, |t| t.extra_ops);
+                for off in 1..=extra {
+                    pc_start[pc + off] = lowerer.insts.len();
                 }
+                pc += 1 + extra;
             }
             Op::SetProp { is_strict } => {
                 let discard = !is_ref

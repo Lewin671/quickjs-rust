@@ -22,6 +22,10 @@ pub(in crate::bytecode) const ROOT_FULL_ENV: u32 = 1 << 10;
 pub(in crate::bytecode) const HAS_GLOBAL_ROOT: u32 = 1 << 11;
 pub(in crate::bytecode) const HAS_MODULE_IMPORTS: u32 = 1 << 12;
 pub(in crate::bytecode) const STRICT: u32 = 1 << 13;
+/// Bit-width of [`FrameHeader::written`], which carries the low bits of a
+/// `CLEAN_SIMPLE` frame's live `local_init_mask` across nested calls without
+/// allocating a `ColdFrame`.
+pub(in crate::bytecode) const CLEAN_SIMPLE_INIT_MASK_BITS: usize = u32::BITS as usize;
 /// The borrowed Context capability; base fills the header's alignment gap.
 #[repr(C)]
 pub(crate) struct FrameContext {
