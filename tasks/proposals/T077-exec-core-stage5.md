@@ -281,3 +281,76 @@ Development cases (`6107cbed` / `2aa0bd35` | `6107cbed` / NG): `lodash/transform
 6. **Stage 4 reviewer repros & fuzzers (`6107cbed` vs `2aa0bd35`)**: 111 repro scripts (`callmatrix.js`, `cmpmatrix*.js`, `m1..m9`, `ev/*`, `sl/*`, `sl2/*`, `tl/*`, `many.js`, `tdzmany.js`), `fuzz.py` 10,000 seeds (`0..7500` + `10000..12500`), and `fuzz2.py` 3,000 seeds (`0..3000`): **0 diffs**. PASS.
 7. **Dual debug stress** (`QJS_VERIFY_BINDINGS=1 QJS_POISON_RELEASED_SCOPES=1 QJS_VERIFY_IC=1`): **2,374/2,374 pass** without `QJS_FORCE_EVAL_EXPOSURE` and **2,374/2,374 pass** with `QJS_FORCE_EVAL_EXPOSURE=1`. PASS.
 8. **0-warning release build** (`RUSTFLAGS="-D warnings" cargo build --release --workspace`) and §5 x86_64 disassembly audit (`20261203T092806Z-t077-s5-final-disasm`). PASS.
+
+
+---
+
+## 10. Stage 5 Repair Round Receipts (`agent/t077-exec-core-s5/agy`, Runtime Head `e2a7aab4`)
+
+### 10.1 Formal Trigger & 3-Revision Cost Breakdown (`20261203T123358Z-t077-s5r-diag`)
+
+Independent review of `6107cbed` found 0 correctness bugs (~24,000 callback fuzz seeds, recursion fuzzing, ~150 IC invalidation cases, interrupt harness, Test262 head-vs-base). In the lead's formal 30-block run (`20261203T103401Z-t077-s5-formal-b30` vs `2aa0bd35`), all public lanes improved (dev `0.9813`, ext `0.9729`, broad+sentinel `0.9633`, portfolio `0.9704`), but **held-out acceptance failed (geomean > 1 on all layouts)**. Public regressions in that formal run: `moment/dates` `1.040`, `diff/compare` `1.022`, `string-fasta` `1.063`, `string-validate-input` `1.059`, `date-format-tofte` `1.050`, `date-format-xparb` `1.043`, `math_abs` `1.026`, `empty_loop` `1.032`.
+
+3-pair no-timing iMac diagnostic (`20261203T123358Z-t077-s5r-diag`, instructions / cycles / wall):
+
+| Case | `628cddec` (S5.2) / `2aa0bd35` | `6107cbed` (S5.1) / `628cddec` | `6107cbed` (S5.1) / `2aa0bd35` |
+| --- | --- | --- | --- |
+| `development/moment/dates` | `0.9921 / 0.9749 / 1.0073` | `1.0259 / 1.0705 / 1.0225` | `1.0177 / 1.0163 / 1.0403` |
+| `development/diff/compare` | `0.9957 / 0.9943 / 0.9815` | `1.0144 / 1.0361 / 1.0359` | `1.0101 / 0.9995 / 1.0193` |
+| `development/papaparse/csv` | `0.9990 / 0.9341 / 0.9898` | `1.0090 / 1.0612 / 1.0047` | `1.0080 / 0.9267 / 0.9737` |
+| `external/sunspider-1.0/string-fasta` | `0.9904 / 1.1109 / 0.9976` | `1.0376 / 1.0641 / 1.0598` | `1.0277 / 1.1044 / 1.0505` |
+| `external/sunspider-1.0/string-validate-input` | `1.0019 / 1.0724 / 1.0065` | `1.0041 / 1.0091 / 1.0392` | `1.0060 / 1.1235 / 1.0578` |
+| `external/sunspider-1.0/date-format-tofte` | `0.9969 / 0.9564 / 0.9844` | `1.0396 / 1.0177 / 1.0434` | `1.0376 / 1.1791 / 1.0758` |
+| `external/sunspider-1.0/date-format-xparb` | `0.9896 / 0.7803 / 0.9754` | `1.0621 / 0.8931 / 1.1059` | `1.0511 / 0.8302 / 1.0592` |
+| `broad/math_abs` | `0.9901 / 1.2096 / 1.0120` | `1.0011 / 0.4730 / 1.0141` | `0.9912 / 1.1765 / 1.0252` |
+| `broad/empty_loop` | `1.0077 / 1.1338 / 1.0059` | `1.0000 / 1.1138 / 1.0325` | `1.0076 / 0.9278 / 1.0408` |
+| `development/lodash/transform` | `0.9943 / 0.9225 / 0.9717` | `0.9581 / 0.9278 / 0.9428` | `0.9527 / 0.9129 / 0.9211` |
+| **10-case geomean** | `0.9958 / 1.0018 / 0.9931` | `1.0148 / 0.9439 / 1.0293` | `1.0106 / 1.0131 / 1.0254` |
+
+Root cause (from `objdump` of `6107cbed`):
+1. `Vm::park_context` (`1,168 B`, `subq $184`) moved `FrameStorage` (56 B), `FrameContext` (24 B), and 4 `PREFIX` `Value`s (64 B) on every VM↔Rust crossing, emitted **8 out-of-line `drop_in_place<Value>` calls** (4 on `[Value::Undefined; 4]` init, 4 on drop), and ran `flush_active_to_top()` + `load_active_from_top()` unnecessarily.
+2. `try_unparked_fast_native_call` bloated to `4,608 B` (`subq $264`) by inlining the `is_non_reentrant_call` allow-list.
+3. `broad/empty_loop` (`+0.77%` insns at S5.2 vs `main`, `1.0000` insns at S5.1 vs S5.2): 1 extra instruction/iter (`movsd 8(%rdx), %xmm1` hoisted before `eval_number_compare_code` instead of folded `ucomisd 8(%rdx), %xmm0`), plus a `+3.25%` code-alignment shift in S5.1 (within the 9.0% layout band).
+
+### 10.2 Structural Fix Commits (Net -453 Lines; `is_non_reentrant_call` & `ParkedVmContext` Deleted)
+
+- `b950e20f`: Moved `FrameStorage` permanently onto `RuntimeServices::active_storage` (non-`Option`, shrinking `Vm` by 56 B); replaced `ActivationBorrow::Indexed` / `ParkedVmContext` / `park_context` / `unparked_context` with zero-move `ActivationBorrow::Frame(top_idx)` and unified `Vm::context()` (0 `FrameStorage`/`FrameContext`/`PREFIX` moves, 0 `ActiveFrameCache` flush/reload on VM↔Rust crossings, 0 drop guard); added `drop_value_fast`; **deleted `is_non_reentrant_call` (283 lines), `try_unparked_fast_native_call`, and `ArrayRef::is_plain_dense_default_proto`**.
+- `a08db9fc`: Eliminated out-of-line `Option::map_or` call, `[a0, a1]` double-copy, and repeated `Vec` reloads in `try_zero_copy_general_native_call`, and added a stack-backed `3..=8`-arg path (`invoke_direct_native_medium`) hitting `try_fast_global_native_call` with zero heap `Vec` allocation.
+- `e2a7aab4`: Placed `active_storage` at offset 0 of `RuntimeServices`, reused a single `storage` borrow in `try_fast_return_to_caller`, and fast-pathed `<=2`-arg `construct_with_discard`.
+
+### 10.3 Pre-Preview Gate, §5 Disassembly & `perf-counters` (`e2a7aab4`)
+
+- **Pre-preview gate (`20261203T133440Z-t077-s5r-screen3` 7 pairs + `20261203T134448Z-t077-s5r-gate-confirm` 9 pairs)**:
+  - `development/moment/dates` vs `2aa0bd35`: **`0.9926` insns / `0.9931` cycles** (9 pairs; `0.9925 / 0.9878` in 7-pair `screen3`). PASS (`<= 1.00` both).
+  - `development/diff/compare` vs `2aa0bd35`: **`0.9952` insns / `0.9832` cycles** (9 pairs; wall `0.9778`). PASS (`<= 1.00` both).
+  - 13-case geomean vs `2aa0bd35` (`screen3`, 7 pairs): **`0.9949` insns / `0.9382` cycles / `0.9876` wall**.
+  - vs `628cddec` (S5.2): `moment/dates` `0.9742` cyc, `diff/compare` `0.9811` cyc, `papaparse/csv` `0.9875` cyc, `string-fasta` `0.8067` cyc (9p), `string-validate-input` `0.9549` cyc (9p), `date-format-tofte` `1.0044` cyc, `date-format-xparb` `0.9955` insns / `0.9876` wall (noisy cycles `[0.76, 1.77]`, `0.9448` cyc vs `main`), `math_abs` `0.9493` cyc (9p), `empty_loop` `0.9253` cyc (`1.0000` insns), `lodash/transform` `0.8659` cyc, `js-yaml/document` `0.9938` cyc, `plain_function_call` `0.9789` cyc, `method_call` noisy cycles `[0.33, 2.11]` (`0.8482` cyc vs `main`). PASS.
+- **§5 x86_64 disassembly (`20261203T133440Z-t077-s5r-screen3/out/sym-info.json`)**: `dispatch::<false>` **`21,088 B`** (`subq $456`), `try_fast_call_local` **`5,008 B`** (`subq $296`), `call_with_discard` `1,792 B`, `call_resolved_with_discard` `3,088 B`, `try_zero_copy_general_native_call` **`2,112 B`** (smaller than `2aa0bd35`'s `2,368 B`), forbidden symbols **`[]`**. PASS.
+- **`perf-counters` across 10 dev cases**: `nested_vm_constructions` = **`10`** (1 per script), `shared_stack_callback_entries` = **`1,503,289`**. PASS.
+
+### 10.4 3-Block iMac Preview (`20261203T134831Z-t077-s5-repair-preview`, `e2a7aab4` vs `2aa0bd35`)
+
+Candidate binary SHA `d3ad78a61c85b814c724d8967f9639d39923a3ce6102a02223e7f51e02790fc9` vs base `2aa0bd35` (`78b13d1e...`) and QuickJS-NG (`f7830186`, `919f7235...`), `measurement_issues: []`, light background activity in 1 sample (below threshold):
+
+| Lane | Cases | Pre-repair formal (`6107cbed`) | **Repair preview (`e2a7aab4`)** | `e2a7aab4` / NG |
+| --- | ---: | ---: | ---: | ---: |
+| **Development** | 10 | `0.9813` | **`0.9672`** | **`1.9347×`** |
+| **External** | 45 | `0.9729` | **`0.9585`** | **`1.2524×`** |
+| **Broad + Sentinel** | 31 | `0.9633` | **`0.9690`** (broad `0.9707`, sentinel `0.9622`) | **`1.4683×`** |
+| **Equal-case portfolio** | 86 | `0.9704` | **`0.9633`** | — |
+
+Development cases (`e2a7aab4` / `2aa0bd35` | `e2a7aab4` / NG): `lodash/transform` **`0.9091`** (`2.1255×`), `big.js/arith` **`0.9406`** (`1.2514×`), `matter-js/simulate` **`0.9480`** (`1.7055×`), `immutable/persistent` **`0.9700`** (`2.3949×`), `papaparse/csv` **`0.9771`** (`2.0850×`), `graphlib/paths` **`0.9780`** (`1.7049×`), `meriyah/parse` **`0.9789`** (`2.2631×`), `diff/compare` **`0.9798`** (`1.6454×`), `moment/dates` **`0.9937`** (`2.2589×`), `js-yaml/document` `1.0008` (`2.2618×`).
+
+All 8 public formal regressions recovered/reduced: `moment/dates` `1.040 -> 0.9937`, `diff/compare` `1.022 -> 0.9798`, `string-fasta` `1.063 -> 0.9504`, `date-format-xparb` `1.043 -> 0.9591`, `string-validate-input` `1.059 -> 1.0155`, `date-format-tofte` `1.050 -> 1.0234`, `math_abs` `1.026 -> 1.0062`, `empty_loop` `1.032 -> 1.0020`. Worst case across all 86 public benchmarks is `1.0234`.
+
+### 10.5 §8.2 Final Correctness Gates & Stage 5 Reviewer Fuzzers (All Verified at `e2a7aab4`)
+
+1. `./scripts/check.sh`: format, clippy (default / `agents` / `perf-counters`), `agents` (21/21), `perf-counters` (12/12), workspace tests (2,374 `qjs-runtime` tests + 23 `runtime_drop` reclamation tests), benchmark-tool tests, context & file-size checks, Test262 subset (5,176/5,176). PASS.
+2. `./scripts/compare-qjs.sh` (default) and `QJS_DISABLE_IC=1 ./scripts/compare-qjs.sh`. PASS.
+3. **0-warning release build** (`RUSTFLAGS="-D warnings" cargo build --release --workspace`). PASS.
+4. **Complete configured Test262 `--all --exact` (`QJS_CLI_PROFILE=release QJS_AGENTS=1`)**: **42,672 / 42,672 pass**, 0 fail, 0 timeout, 0 not-run, 0 actionable gaps vs QuickJS-NG (`both_pass: 42,602`, `rust_pass_quickjs_ng_nonpass: 70`). PASS.
+5. `tasks/diagnostics/T077-s3a-depth-probe.py` debug & release vs `2aa0bd35`: **28/28 pass**, 0 `stack-abort`, **0 lost depth** (debug: `forEach` 858→893, `map` 835→868, `reduce` 866→903, `yield_star` 410→415; release: `forEach`/`map`/`reduce` all 4096 cap, `yield_star` 3691→3950; all other 20 cases 4096 cap). PASS.
+6. `tools.binding_fuzz.run` (8,000 seeds = 2,000 × 4 profiles, 6 modes vs `2aa0bd35` & QuickJS-NG): `MATCH: 5258`, `PRE: 2742`, **0 REGR / 0 INCONS / 0 CHANGED**. PASS.
+7. **Dual debug stress** (`QJS_VERIFY_BINDINGS=1 QJS_POISON_RELEASED_SCOPES=1 QJS_VERIFY_IC=1`): **2,374/2,374 pass** without `QJS_FORCE_EVAL_EXPOSURE` and **2,374/2,374 pass** with `QJS_FORCE_EVAL_EXPOSURE=1`. PASS.
+8. **Stage 4 reviewer repros & fuzzers (`e2a7aab4` vs `2aa0bd35`)**: 111 repro scripts (`0` diffs), `fuzz.py` 7,500 seeds (`0` diffs), `fuzz2.py` 3,000 seeds (`0` diffs). PASS.
+9. **Stage 5 reviewer fuzzers (`e2a7aab4` vs `2aa0bd35`)**: `recfuzz.py` 300 release + 100 debug seeds (`bad 0`); `fuzzcb.py` **5,000 release seeds** (`H!=B: 0, crash: 0`) and **5,000 debug seeds** (4,998/5,000 passed in-timeout with 0 diffs/crashes; the 2 debug timeouts — seeds 333 & 2999 — also take 45s / >15s in `2aa0bd35` debug and match `2aa0bd35` release with `0` diffs). PASS.
