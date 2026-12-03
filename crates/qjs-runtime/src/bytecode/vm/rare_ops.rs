@@ -343,7 +343,12 @@ impl Vm<'_, '_> {
             }
             RegOp::ToString => {
                 let value = self.take_reg(inst.b);
-                let result = self.with_parked_context(|env| to_js_string_with_env(value, env));
+                let result = if super::super::vm_ops::is_non_reentrant_primitive(&value) {
+                    let mut env = self.unparked_context();
+                    to_js_string_with_env(value, &mut env)
+                } else {
+                    self.with_parked_context(|env| to_js_string_with_env(value, env))
+                };
                 if let Some(string) = self.handle_runtime_result(result)? {
                     self.write_reg(inst.a, Value::String(string));
                 }

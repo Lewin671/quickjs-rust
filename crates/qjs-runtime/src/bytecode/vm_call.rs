@@ -183,6 +183,12 @@ impl Vm<'_, '_> {
         abs_arg_start: usize,
         argc: usize,
     ) -> Option<Result<Value, RuntimeError>> {
+        let plain_dense_array = abs_this.is_some_and(|i| {
+            matches!(
+                &self.storage.registers[i],
+                Value::Array(arr) if arr.is_plain_dense_default_proto()
+            )
+        }) && self.array_prototype_chain_has_index_hazard() == Some(false);
         let top = self.storage.frames.len() - 1;
         let header = &mut self.storage.frames[top];
         let regs = &self.storage.registers;
@@ -210,7 +216,31 @@ impl Vm<'_, '_> {
             };
             header.service.view(active_fn, prefix, self.runtime)
         };
-        try_fast_global_native_call(callee_val, this_val, args, &mut ctx)
+        if let Some(fast_res) = try_fast_global_native_call(callee_val, this_val, args, &mut ctx) {
+            return Some(fast_res);
+        }
+        let Value::Function(func) = callee_val else {
+            return None;
+        };
+        if func
+            .native
+            .is_some_and(|native| native.is_non_reentrant_call(this_val, args, plain_dense_array))
+        {
+            crate::diagnostics::count!(native_calls);
+            return Some(crate::native::call_native_function(
+                func.native_entry.expect("checked native entry"),
+                crate::native::CallInfo {
+                    callee: func,
+                    this_value: this_val,
+                    is_construct: false,
+                },
+                args,
+                None,
+                None,
+                &mut ctx,
+            ));
+        }
+        None
     }
 
     #[cold]

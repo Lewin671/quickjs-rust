@@ -296,9 +296,14 @@ impl Vm<'_, '_> {
         }
         let left = self.load_local(slot)?;
         let suffix_val = Value::String(suffix.clone());
-        let result = self.with_parked_context(|context| {
-            operations::eval_binary(left, BinaryOp::Add, suffix_val, context)
-        })?;
+        let result = if super::vm_ops::is_non_reentrant_primitive(&left) {
+            let mut context = self.unparked_context();
+            operations::eval_binary(left, BinaryOp::Add, suffix_val, &mut context)?
+        } else {
+            self.with_parked_context(|context| {
+                operations::eval_binary(left, BinaryOp::Add, suffix_val, context)
+            })?
+        };
         self.assign_local(slot, result.clone())?;
         Ok(result)
     }
@@ -368,9 +373,14 @@ impl Vm<'_, '_> {
     ) -> Result<Value, RuntimeError> {
         let left = self.load_global(name)?;
         let suffix_val = Value::String(suffix.clone());
-        let result = self.with_parked_context(|env| {
-            operations::eval_binary(left, BinaryOp::Add, suffix_val, env)
-        })?;
+        let result = if super::vm_ops::is_non_reentrant_primitive(&left) {
+            let mut env = self.unparked_context();
+            operations::eval_binary(left, BinaryOp::Add, suffix_val, &mut env)?
+        } else {
+            self.with_parked_context(|env| {
+                operations::eval_binary(left, BinaryOp::Add, suffix_val, env)
+            })?
+        };
         if is_strict {
             self.store_global_strict(name, result.clone())?;
         } else {

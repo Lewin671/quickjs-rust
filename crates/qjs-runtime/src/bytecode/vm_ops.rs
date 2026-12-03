@@ -87,6 +87,13 @@ impl Vm<'_, '_> {
         op: BinaryOp,
         right: Value,
     ) -> Result<Value, RuntimeError> {
+        if !matches!(op, BinaryOp::In | BinaryOp::Instanceof)
+            && is_non_reentrant_primitive(&left)
+            && is_non_reentrant_primitive(&right)
+        {
+            let mut env = self.unparked_context();
+            return operations::eval_binary(left, op, right, &mut env);
+        }
         self.with_parked_context(|env| {
             if op == BinaryOp::Instanceof
                 && matches!(
@@ -113,12 +120,20 @@ impl Vm<'_, '_> {
         if let Some(value) = fast_number_unary(op, &value) {
             return Ok(value);
         }
+        if is_non_reentrant_primitive(&value) {
+            let mut env = self.unparked_context();
+            return operations::eval_unary(op, value, &mut env);
+        }
         self.with_parked_context(|env| operations::eval_unary(op, value, env))
     }
 
     pub(super) fn eval_to_numeric_value(&mut self, value: Value) -> Result<Value, RuntimeError> {
         if matches!(value, Value::Number(_) | Value::BigInt(_)) {
             return Ok(value);
+        }
+        if is_non_reentrant_primitive(&value) {
+            let mut env = self.unparked_context();
+            return Ok(Value::Number(to_number_with_env(value, &mut env)?));
         }
         self.with_parked_context(|env| {
             let primitive = to_primitive_with_hint(value, PreferredType::Number, env)?;
@@ -152,6 +167,14 @@ impl Vm<'_, '_> {
             }
             value => value,
         };
+        if is_non_reentrant_primitive(&value) {
+            let mut env = self.unparked_context();
+            let number = to_number_with_env(value, &mut env)?;
+            return Ok(match op {
+                UpdateOp::Increment => Value::Number(number + 1.0),
+                UpdateOp::Decrement => Value::Number(number - 1.0),
+            });
+        }
         self.with_parked_context(|env| {
             let primitive = to_primitive_with_hint(value, PreferredType::Number, env)?;
             let result = match primitive {
@@ -210,6 +233,21 @@ impl Vm<'_, '_> {
         self.write_reg(dst, Value::Boolean(enumerable));
         Ok(())
     }
+}
+
+/// Returns `true` for primitive values whose coercion/arithmetic can never
+/// invoke JS (`ToPrimitive`, getters, or Proxy traps).
+#[inline(always)]
+pub(super) fn is_non_reentrant_primitive(value: &Value) -> bool {
+    matches!(
+        value,
+        Value::Undefined
+            | Value::Null
+            | Value::Boolean(_)
+            | Value::Number(_)
+            | Value::String(_)
+            | Value::BigInt(_)
+    )
 }
 
 /// The keys a `for-in` over `value` visits, from the site's cache when every
