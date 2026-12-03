@@ -25,8 +25,7 @@ pub(super) enum DelegateStep {
 impl Vm<'_, '_> {
     pub(super) fn get_iterator(&mut self, dst: u16, src: u16) -> Result<(), RuntimeError> {
         let value = self.take_reg(src);
-        let mut env = self.context();
-        let result = iterator_for_value(value, &mut env);
+        let result = self.with_parked_context(|env| iterator_for_value(value, env));
         if let Some(iterator) = self.handle_runtime_result(result)? {
             self.write_reg(dst, iterator);
         }
@@ -35,8 +34,8 @@ impl Vm<'_, '_> {
 
     pub(super) fn get_async_iterator(&mut self, dst: u16, src: u16) -> Result<(), RuntimeError> {
         let value = self.take_reg(src);
-        let mut env = self.context();
-        let result = crate::async_generator::get_async_iterator(value, &mut env);
+        let result =
+            self.with_parked_context(|env| crate::async_generator::get_async_iterator(value, env));
         if let Some(iterator) = self.handle_runtime_result(result)? {
             self.write_reg(dst, iterator);
         }
@@ -59,8 +58,9 @@ impl Vm<'_, '_> {
             self.handle_runtime_result(error)?;
             return Ok(());
         }
-        let mut env = self.context();
-        let done = property_value(result.clone(), "done", &mut env).map(|value| is_truthy(&value));
+        let done = self.with_parked_context(|env| {
+            property_value(result.clone(), "done", env).map(|value| is_truthy(&value))
+        });
         let Some(done) = self.handle_runtime_result(done)? else {
             return Ok(());
         };
@@ -69,8 +69,7 @@ impl Vm<'_, '_> {
             self.write_reg(dst, Value::Undefined);
             return Ok(());
         }
-        let mut env = self.context();
-        let value = property_value(result, "value", &mut env);
+        let value = self.with_parked_context(|env| property_value(result, "value", env));
         if let Some(value) = self.handle_runtime_result(value)? {
             self.write_reg(dst, value);
         }
@@ -104,27 +103,22 @@ impl Vm<'_, '_> {
         iterator: &Value,
         next: &Value,
     ) -> Result<Option<Value>, RuntimeError> {
-        let mut call_env = self.context();
-        let result = call_function(
-            next.clone(),
-            iterator.clone(),
-            Vec::new(),
-            &mut call_env,
-            false,
-        )?;
+        let result = self.with_parked_context(|call_env| {
+            call_function(next.clone(), iterator.clone(), Vec::new(), call_env, false)
+        })?;
         if !is_iterator_result_object(&result) {
             return Err(RuntimeError {
                 thrown: None,
                 message: "TypeError: iterator result is not an object".to_owned(),
             });
         }
-        let mut env = self.context();
-        let done = property_value(result.clone(), "done", &mut env).map(|value| is_truthy(&value));
+        let done = self.with_parked_context(|env| {
+            property_value(result.clone(), "done", env).map(|value| is_truthy(&value))
+        });
         if done? {
             return Ok(None);
         }
-        let mut env = self.context();
-        let value = property_value(result, "value", &mut env);
+        let value = self.with_parked_context(|env| property_value(result, "value", env));
         Ok(Some(value?))
     }
 
@@ -143,8 +137,7 @@ impl Vm<'_, '_> {
             return Ok(());
         }
         self.store_local(done_slot, Value::Boolean(true))?;
-        let mut env = self.context();
-        let result = iterator_rest_values(&iterator, &next, &mut env);
+        let result = self.with_parked_context(|env| iterator_rest_values(&iterator, &next, env));
         if let Some(values) = self.handle_runtime_result(result)? {
             let array = ArrayRef::new(self.realm(), values);
             self.write_reg(dst, Value::Array(array));
@@ -154,8 +147,7 @@ impl Vm<'_, '_> {
 
     pub(super) fn iterator_close(&mut self, src: u16, swallow: bool) -> Result<(), RuntimeError> {
         let iterator = self.take_reg(src);
-        let mut env = self.context();
-        let result = close_iterator(&iterator, &mut env);
+        let result = self.with_parked_context(|env| close_iterator(&iterator, env));
         if swallow {
             return Ok(());
         }
@@ -182,8 +174,9 @@ impl Vm<'_, '_> {
                 }
             }
         }
-        let mut env = self.context();
-        let result = object::enumerable_property_entries_excluding(value, &excluded_keys, &mut env);
+        let result = self.with_parked_context(|env| {
+            object::enumerable_property_entries_excluding(value, &excluded_keys, env)
+        });
         let Some(entries) = self.handle_runtime_result(result)? else {
             return Ok(());
         };
@@ -211,10 +204,8 @@ impl Vm<'_, '_> {
         let mode = match self.take_resume_mode() {
             Some(mode) => mode,
             None => {
-                let iterable = self.take_reg(reg);
-                let mut env = self.context();
-                let resolved = resolve_delegate_iterator(iterable, async_delegate, &mut env);
-                let Some((iterator, next)) = self.handle_runtime_result(resolved)? else {
+                let Some((iterator, next)) = self.init_delegate_iterator(reg, async_delegate)?
+                else {
                     return Ok(DelegateStep::Continue);
                 };
                 self.store_local(iterator_slot, iterator)?;
@@ -273,6 +264,18 @@ impl Vm<'_, '_> {
         }
     }
 
+    #[cfg_attr(debug_assertions, inline(never))]
+    fn init_delegate_iterator(
+        &mut self,
+        reg: u16,
+        async_delegate: bool,
+    ) -> Result<Option<(Value, Value)>, RuntimeError> {
+        let iterable = self.take_reg(reg);
+        let resolved = self
+            .with_parked_context(|env| resolve_delegate_iterator(iterable, async_delegate, env));
+        self.handle_runtime_result(resolved)
+    }
+
     fn await_inner(
         &mut self,
         outcome: Result<Value, RuntimeError>,
@@ -293,14 +296,12 @@ impl Vm<'_, '_> {
         value: Value,
         async_delegate: bool,
     ) -> Result<DelegateStep, RuntimeError> {
-        let mut env = self.context();
-        let method = get_iterator_method(iterator, "throw", &mut env);
+        let method = self.with_parked_context(|env| get_iterator_method(iterator, "throw", env));
         let Some(method) = self.handle_runtime_result(method)? else {
             return Ok(DelegateStep::Continue);
         };
         if matches!(method, Value::Undefined | Value::Null) {
-            let mut env = self.context();
-            let close_result = close_iterator(iterator, &mut env);
+            let close_result = self.with_parked_context(|env| close_iterator(iterator, env));
             if self.handle_runtime_result(close_result)?.is_none() {
                 return Ok(DelegateStep::Continue);
             }
@@ -333,8 +334,7 @@ impl Vm<'_, '_> {
         value: Value,
         async_delegate: bool,
     ) -> Result<DelegateStep, RuntimeError> {
-        let mut env = self.context();
-        let method = get_iterator_method(iterator, "return", &mut env);
+        let method = self.with_parked_context(|env| get_iterator_method(iterator, "return", env));
         let Some(method) = self.handle_runtime_result(method)? else {
             return Ok(DelegateStep::Continue);
         };
@@ -373,12 +373,12 @@ impl Vm<'_, '_> {
         iterator: &Value,
         argument: Value,
     ) -> Result<Value, RuntimeError> {
-        let mut env = self.context();
+        let mut parked = self.park_context();
         call_function(
             method.clone(),
             iterator.clone(),
             vec![argument],
-            &mut env,
+            &mut parked.context(),
             false,
         )
     }
@@ -401,19 +401,20 @@ impl Vm<'_, '_> {
         let Some(result) = self.handle_runtime_result(validated)? else {
             return Ok(None);
         };
-        let mut env = self.context();
-        let done = property_value(result.clone(), "done", &mut env).map(|v| is_truthy(&v));
+        let done = self.with_parked_context(|env| {
+            property_value(result.clone(), "done", env).map(|v| is_truthy(&v))
+        });
         let Some(done) = self.handle_runtime_result(done)? else {
             return Ok(None);
         };
         if done || async_delegate {
-            let mut env = self.context();
-            let value = property_value(result.clone(), "value", &mut env);
+            let value =
+                self.with_parked_context(|env| property_value(result.clone(), "value", env));
             let Some(value) = self.handle_runtime_result(value)? else {
                 return Ok(None);
             };
             if !done {
-                let env = self.context();
+                let env = self.unparked_context();
                 return Ok(Some(InnerStep::Suspend(iterator_result(
                     value,
                     false,

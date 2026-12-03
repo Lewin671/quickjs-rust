@@ -55,7 +55,7 @@ impl Vm<'_, '_> {
     #[cfg_attr(debug_assertions, inline(never))]
     #[cfg_attr(not(debug_assertions), inline(always))]
     pub(super) fn try_fast_return_to_caller(&mut self, reg: u16, src_is_local: bool) -> bool {
-        if self.storage.frames.len() <= 1 {
+        if self.storage.frames.len() <= self.boundary_depth + 1 {
             return false;
         }
         let top = self.storage.frames.len() - 1;
@@ -107,19 +107,21 @@ impl Vm<'_, '_> {
         true
     }
 
-    /// Runs frames on the contiguous activation stack until frame 0 completes.
+    /// Runs frames on the contiguous activation stack until frame `self.boundary_depth`
+    /// completes (or unwinds an uncaught error back to the native boundary).
     pub(super) fn run_completion(&mut self) -> Result<Completion, RuntimeError> {
+        let base_len = self.boundary_depth + 1;
         let stack_policy = std::rc::Rc::clone(&self.runtime.stack_policy);
         let _host = stack_policy.enter_host();
         let _frames_reset = stack_policy.scoped_js_frames();
         let _js_frame = stack_policy.enter_js_frame(self.creation_context_ref())?;
-        for idx in 0..self.storage.frames.len().saturating_sub(1) {
+        for idx in self.boundary_depth..self.storage.frames.len().saturating_sub(1) {
             let header = &self.storage.frames[idx];
             let base = header.service.base as usize;
             let realm = super::vm::frame_access::resolve_frame_realm(
-                idx == 0,
+                idx == self.boundary_depth,
                 header.flags,
-                self.root_env.as_ref(),
+                self.root_env.as_deref(),
                 &self.storage.registers[base - PREFIX..base],
                 header.service.owner.get().map(|b| &**b),
             );
@@ -138,20 +140,20 @@ impl Vm<'_, '_> {
                     continue;
                 }
                 Ok(FrameExit::Completed(Completion::Return(value)))
-                    if self.storage.frames.len() > 1 =>
+                    if self.storage.frames.len() > base_len =>
                 {
                     stack_policy.pop_js_frame();
                     if let Err(error) = self.settle_return_to_caller(value) {
                         self.unwind_error(error, &stack_policy)?;
                     }
                 }
-                Ok(FrameExit::Completed(completion)) if self.storage.frames.len() == 1 => {
+                Ok(FrameExit::Completed(completion)) if self.storage.frames.len() == base_len => {
                     if stack_policy.is_interrupted() {
                         return Err(RuntimeError::interrupted());
                     }
                     return Ok(completion);
                 }
-                Err(error) if self.storage.frames.len() == 1 => {
+                Err(error) if self.storage.frames.len() == base_len => {
                     if stack_policy.is_interrupted() {
                         return Err(RuntimeError::interrupted());
                     }
@@ -185,21 +187,22 @@ impl Vm<'_, '_> {
     }
 
     /// Unwinds `error` down `self.storage.frames` until a caller's `try`/`finally`
-    /// claims it or frame 0 is reached.
+    /// claims it or frame `self.boundary_depth` is reached.
     fn unwind_error(
         &mut self,
         mut error: RuntimeError,
         stack_policy: &crate::stack_policy::StackPolicy,
     ) -> Result<(), RuntimeError> {
+        let base_len = self.boundary_depth + 1;
         if error.is_interrupted() || stack_policy.is_interrupted() {
-            while self.storage.frames.len() > 1 {
+            while self.storage.frames.len() > base_len {
                 stack_policy.pop_js_frame();
                 let _ = self.pop_and_recycle_top_frame();
             }
             self.load_active_from_top();
             return Err(RuntimeError::interrupted());
         }
-        while self.storage.frames.len() > 1 {
+        while self.storage.frames.len() > base_len {
             stack_policy.pop_js_frame();
             let _ = self.pop_and_recycle_top_frame();
             self.load_active_from_top();
@@ -207,7 +210,7 @@ impl Vm<'_, '_> {
                 Ok(()) => return Ok(()),
                 Err(unhandled) => {
                     if unhandled.is_interrupted() || stack_policy.is_interrupted() {
-                        while self.storage.frames.len() > 1 {
+                        while self.storage.frames.len() > base_len {
                             stack_policy.pop_js_frame();
                             let _ = self.pop_and_recycle_top_frame();
                         }

@@ -112,7 +112,7 @@ impl Vm<'_, '_> {
             }
             RegOp::NewRegExp => {
                 let (pattern, flags) = &reg_code.regexps[inst.imm as usize];
-                let env = self.context();
+                let env = self.unparked_context();
                 let value = crate::regexp::regexp_literal_value(pattern, flags, &env)?;
                 self.write_reg(inst.a, value);
             }
@@ -236,7 +236,7 @@ impl Vm<'_, '_> {
                 if tpl.is_generator && tpl.is_async {
                     crate::async_generator::wire_async_generator_function_intrinsics(
                         &function,
-                        &self.context(),
+                        &self.unparked_context(),
                     );
                 } else if tpl.is_generator {
                     self.wire_generator_function_intrinsics(&function);
@@ -343,8 +343,7 @@ impl Vm<'_, '_> {
             }
             RegOp::ToString => {
                 let value = self.take_reg(inst.b);
-                let mut env = self.context();
-                let result = to_js_string_with_env(value, &mut env);
+                let result = self.with_parked_context(|env| to_js_string_with_env(value, env));
                 if let Some(string) = self.handle_runtime_result(result)? {
                     self.write_reg(inst.a, Value::String(string));
                 }

@@ -359,6 +359,29 @@ impl<'a, 's> Vm<'a, 's> {
         )
     }
 
+    /// Takes the parked `RuntimeServices::active_storage` when a `Vm` is active
+    /// on the Rust stack (returning `(storage, boundary_depth)` with
+    /// `boundary_depth > 0`), or acquires a fresh pooled `FrameStorage` at
+    /// `boundary_depth == 0` for outermost host entry.
+    #[inline(always)]
+    pub(super) fn take_active_or_pooled_storage(
+        runtime: &mut crate::context::RuntimeServices,
+    ) -> (super::frame_bank::FrameStorage, usize) {
+        if let Some(storage) = runtime.active_storage.take() {
+            let depth = storage.frames.len();
+            debug_assert!(
+                depth > 0,
+                "parked active_storage must contain at least one frame"
+            );
+            crate::diagnostics::count!(shared_stack_callback_entries);
+            (storage, depth)
+        } else {
+            crate::diagnostics::count!(nested_vm_constructions);
+            let poison = runtime.binding_debug.poisoning();
+            (runtime.frame_stacks.take(poison), 0)
+        }
+    }
+
     pub(super) fn new_with_globals_upvalues_and_with_stack(
         bytecode: &'a Bytecode,
         runtime: &'s mut crate::context::RuntimeServices,
@@ -366,35 +389,73 @@ impl<'a, 's> Vm<'a, 's> {
         upvalues: Vec<BindingCell>,
         with_stack: Vec<Value>,
     ) -> Self {
-        Self::new_with_globals_upvalues_with_stack_and_direct_call_slots(
-            bytecode, runtime, env, upvalues, with_stack, None,
-        )
-    }
-
-    pub(super) fn new_with_globals_upvalues_with_stack_and_direct_call_slots(
-        bytecode: &'a Bytecode,
-        runtime: &'s mut crate::context::RuntimeServices,
-        env: crate::context::ActivationContext,
-        upvalues: Vec<BindingCell>,
-        with_stack: Vec<Value>,
-        direct_call_slots: Option<DirectCallSlots<'_>>,
-    ) -> Self {
         Self::with_frame_bytecode(
             FrameBytecode::Borrowed(bytecode),
             runtime,
             env,
             upvalues,
             with_stack,
-            direct_call_slots,
+            None,
             None,
         )
     }
 
-    /// Builds a root VM over a bytecode handle on contiguous [`FrameStorage`].
+    /// Builds a `Vm` on the parked shared `FrameStorage` when active, or on a
+    /// fresh pooled `FrameStorage` at depth 0 for host entry. Returns `Err`
+    /// (restoring `active_storage`) if pushing onto an active shared stack
+    /// exceeds the frame or register limit.
+    pub(super) fn try_with_frame_bytecode(
+        handle: FrameBytecode<'a>,
+        runtime: &'s mut crate::context::RuntimeServices,
+        env: crate::context::ActivationContext,
+        upvalues: Vec<BindingCell>,
+        with_stack: Vec<Value>,
+        direct_call_slots: Option<DirectCallSlots<'_>>,
+        call_inputs: Option<crate::function::CallInputs<'_>>,
+    ) -> Result<Self, RuntimeError> {
+        let (storage, boundary_depth) = Self::take_active_or_pooled_storage(runtime);
+        Self::try_with_storage_frame_bytecode(
+            storage,
+            boundary_depth,
+            handle,
+            runtime,
+            env,
+            upvalues,
+            with_stack,
+            direct_call_slots,
+            call_inputs,
+        )
+    }
+
     pub(super) fn with_frame_bytecode(
         handle: FrameBytecode<'a>,
         runtime: &'s mut crate::context::RuntimeServices,
-        mut env: crate::context::ActivationContext,
+        env: crate::context::ActivationContext,
+        upvalues: Vec<BindingCell>,
+        with_stack: Vec<Value>,
+        direct_call_slots: Option<DirectCallSlots<'_>>,
+        call_inputs: Option<crate::function::CallInputs<'_>>,
+    ) -> Self {
+        Self::try_with_frame_bytecode(
+            handle,
+            runtime,
+            env,
+            upvalues,
+            with_stack,
+            direct_call_slots,
+            call_inputs,
+        )
+        .expect("root frame fits in FrameStorage")
+    }
+
+    /// Builds a `Vm` owning a brand-new `FrameStorage` from `frame_stacks`
+    /// without touching `RuntimeServices::active_storage`. Used exclusively by
+    /// `prepare_suspended_start` for generator/async bodies that detach and
+    /// retain their own `FrameStorage` across suspensions.
+    pub(super) fn with_new_storage_frame_bytecode(
+        handle: FrameBytecode<'a>,
+        runtime: &'s mut crate::context::RuntimeServices,
+        env: crate::context::ActivationContext,
         upvalues: Vec<BindingCell>,
         with_stack: Vec<Value>,
         direct_call_slots: Option<DirectCallSlots<'_>>,
@@ -402,7 +463,33 @@ impl<'a, 's> Vm<'a, 's> {
     ) -> Self {
         crate::diagnostics::count!(nested_vm_constructions);
         let poison = runtime.binding_debug.poisoning();
-        let mut storage = runtime.frame_stacks.take(poison);
+        let storage = runtime.frame_stacks.take(poison);
+        Self::try_with_storage_frame_bytecode(
+            storage,
+            0,
+            handle,
+            runtime,
+            env,
+            upvalues,
+            with_stack,
+            direct_call_slots,
+            call_inputs,
+        )
+        .expect("fresh root frame fits in FrameStorage")
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn try_with_storage_frame_bytecode(
+        mut storage: super::frame_bank::FrameStorage,
+        boundary_depth: usize,
+        handle: FrameBytecode<'a>,
+        runtime: &'s mut crate::context::RuntimeServices,
+        mut env: crate::context::ActivationContext,
+        upvalues: Vec<BindingCell>,
+        with_stack: Vec<Value>,
+        direct_call_slots: Option<DirectCallSlots<'_>>,
+        call_inputs: Option<crate::function::CallInputs<'_>>,
+    ) -> Result<Self, RuntimeError> {
         let (root_bytecode, program_rc) = match handle {
             FrameBytecode::Borrowed(bc) => match bc.bind_ic_domain_for_root(env.realm().atoms()) {
                 None => (Some(bc), None),
@@ -452,15 +539,30 @@ impl<'a, 's> Vm<'a, 's> {
                 )
             }
             _ => unreachable!("FrameBytecode has exactly one variant"),
-        }
-        .expect("root frame fits in FrameStorage");
+        };
+        let active = match active {
+            Ok(active) => active,
+            Err(err) => {
+                if let Some(bc) = root_bytecode {
+                    bc.release_active_root();
+                }
+                if boundary_depth > 0 {
+                    debug_assert!(runtime.active_storage.is_none());
+                    runtime.active_storage = Some(storage);
+                } else {
+                    runtime.frame_stacks.put(storage);
+                }
+                return Err(err);
+            }
+        };
 
         let mut vm = Self {
             runtime,
             storage,
             root_bytecode,
-            root_env: Some(env),
+            root_env: Some(Box::new(env)),
             active,
+            boundary_depth,
         };
         let scope = vm
             .current_bytecode()
@@ -471,7 +573,7 @@ impl<'a, 's> Vm<'a, 's> {
             .unwrap_or(crate::binding::ScopeId(0));
         vm.force_binding_exposure(scope);
         vm.verify_binding_authority();
-        vm
+        Ok(vm)
     }
 
     /// Pushes a generic (non-clean-simple) synchronous JS call or construct frame
@@ -999,8 +1101,8 @@ mod tests {
             .expect("function should receive captured cell");
         let activation = empty_env();
         let mut runtime = crate::context::RuntimeServices::for_realm(activation.realm());
-        let mut vm = Vm::new_with_globals_upvalues_with_stack_and_direct_call_slots(
-            bytecode,
+        let mut vm = Vm::with_frame_bytecode(
+            FrameBytecode::Borrowed(bytecode),
             &mut runtime,
             activation,
             Vec::new(),
@@ -1011,6 +1113,7 @@ mod tests {
                 upvalues: DirectCallUpvalues::Function(&function),
                 realm_upvalue_slots: function.realm_upvalue_slots,
             }),
+            None,
         );
 
         assert!(vm.cold().is_none_or(|c| c.local_upvalues.is_empty()));

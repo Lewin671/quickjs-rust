@@ -54,6 +54,17 @@ const _: () = {
     assert!(std::mem::offset_of!(FrameHeader, width) == 40);
     assert!(std::mem::offset_of!(FrameHeader, flags) == 60);
 };
+impl FrameContext {
+    #[inline(always)]
+    pub(in crate::bytecode) fn empty(base: u32) -> Self {
+        Self {
+            owner: ContextOwner::new(),
+            routes: CallRoutes::default(),
+            base,
+        }
+    }
+}
+
 impl FrameHeader {
     #[inline(always)]
     pub(in crate::bytecode) fn new(
@@ -170,7 +181,7 @@ impl FrameStorage {
         }
         Ok(())
     }
-    pub(in crate::bytecode) fn unwind(&mut self) {
+    pub(crate) fn unwind(&mut self) {
         // On abrupt exit any opcode may have staged an owning temporary.
         let end = self
             .frames
@@ -180,6 +191,42 @@ impl FrameStorage {
             crate::value::teardown::clear_value(value);
         }
         self.frames.clear();
+    }
+    /// Unwinds frames `boundary_depth..` and clears all register/prefix slots
+    /// above frame `boundary_depth - 1`, leaving outer frames `0..boundary_depth`
+    /// and their registers untouched.
+    pub(in crate::bytecode) fn unwind_to(
+        &mut self,
+        boundary_depth: usize,
+        general: &super::frame_pool::GeneralPool,
+    ) {
+        debug_assert!(self.frames.len() >= boundary_depth);
+        if self.frames.len() <= boundary_depth {
+            return;
+        }
+        let keep_end = if boundary_depth == 0 {
+            0
+        } else {
+            let f = &self.frames[boundary_depth - 1];
+            f.service.base as usize + f.width as usize
+        };
+        let top_end = self
+            .frames
+            .last()
+            .map_or(keep_end, |f| f.service.base as usize + f.width as usize);
+        for value in &mut self.registers[keep_end..top_end] {
+            crate::value::teardown::clear_value(value);
+        }
+        if cfg!(debug_assertions) && self.poison {
+            for value in &mut self.registers[keep_end..top_end] {
+                *value = poison_value();
+            }
+        }
+        for mut frame in self.frames.drain(boundary_depth..) {
+            if let Some(cold) = frame.cold.take() {
+                general.put_cold(cold);
+            }
+        }
     }
     #[inline(always)]
     pub(in crate::bytecode) fn clear_full_window(&mut self, base: usize, width: usize) {

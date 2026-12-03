@@ -23,7 +23,7 @@ impl Vm<'_, '_> {
                         message: "TypeError: cannot convert null or undefined to object".to_owned(),
                     }),
                     Value::String(_) | Value::Number(_) | Value::BigInt(_) | Value::Boolean(_) => {
-                        let env = self.context();
+                        let env = self.unparked_context();
                         Ok(boxed_primitive(value, &env)
                             .expect("primitive value should box to object"))
                     }
@@ -219,7 +219,7 @@ impl Vm<'_, '_> {
     ) -> Result<bool, RuntimeError> {
         if self.with_name_needs_live_lookup(slot) {
             let reference = self.with_name_reference(name, false)?;
-            reference.delete(&mut self.context())
+            self.with_parked_context(|env| reference.delete(env))
         } else {
             Ok(false)
         }

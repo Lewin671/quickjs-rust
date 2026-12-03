@@ -644,7 +644,7 @@ impl<'a> Vm<'a, '_> {
         let header = &self.storage.frames[top];
         let base = header.service.base as usize;
         resolve_frame_bytecode(
-            top == 0,
+            top == self.boundary_depth,
             self.root_bytecode,
             &self.storage.registers[base - PREFIX..base],
             header.program.as_deref(),
@@ -655,7 +655,7 @@ impl<'a> Vm<'a, '_> {
     pub(in crate::bytecode) fn clone_current_bytecode(&self) -> FrameBytecode<'a> {
         let top = self.top_index();
         let header = &self.storage.frames[top];
-        if top == 0
+        if top == self.boundary_depth
             && let Some(bc) = self.root_bytecode
         {
             return FrameBytecode::Borrowed(bc);
@@ -683,9 +683,9 @@ impl<'a> Vm<'a, '_> {
         let header = &self.storage.frames[top];
         let base = header.service.base as usize;
         resolve_frame_realm(
-            top == 0,
+            top == self.boundary_depth,
             header.flags,
-            self.root_env.as_ref(),
+            self.root_env.as_deref(),
             &self.storage.registers[base - PREFIX..base],
             header.service.owner.get().map(|b| &**b),
         )
@@ -697,9 +697,9 @@ impl<'a> Vm<'a, '_> {
         let header = &self.storage.frames[top];
         let base = header.service.base as usize;
         resolve_frame_creation(
-            top == 0,
+            top == self.boundary_depth,
             header.flags,
-            self.root_env.as_ref(),
+            self.root_env.as_deref(),
             &self.storage.registers[base - PREFIX..base],
             header.service.owner.get().map(|b| &**b),
         )
@@ -771,15 +771,20 @@ impl<'a> Vm<'a, '_> {
     pub(in crate::bytecode) fn scope_cursor(&self) -> Option<&crate::binding::ScopeCursor> {
         let top = self.top_index();
         let header = &self.storage.frames[top];
-        resolve_frame_scope_cursor(top == 0, header.flags, self.root_env.as_ref(), header)
+        resolve_frame_scope_cursor(
+            top == self.boundary_depth,
+            header.flags,
+            self.root_env.as_deref(),
+            header,
+        )
     }
 
     #[inline(always)]
     pub(in crate::bytecode) fn owner_env_ref(&self) -> Option<&ActivationContext> {
         let top = self.top_index();
         let header = &self.storage.frames[top];
-        if top == 0 && (header.flags & ROOT_FULL_ENV) != 0 {
-            self.root_env.as_ref()
+        if top == self.boundary_depth && (header.flags & ROOT_FULL_ENV) != 0 {
+            self.root_env.as_deref()
         } else {
             header.service.owner.get().map(|b| &**b)
         }
@@ -860,8 +865,8 @@ impl<'a> Vm<'a, '_> {
     pub(in crate::bytecode) fn env_mut(&mut self) -> &mut ActivationContext {
         let top = self.storage.frames.len() - 1;
         let header = &mut self.storage.frames[top];
-        if top == 0 && (header.flags & ROOT_FULL_ENV) != 0 {
-            return self.root_env.as_mut().expect("root activation");
+        if top == self.boundary_depth && (header.flags & ROOT_FULL_ENV) != 0 {
+            return self.root_env.as_deref_mut().expect("root activation");
         }
         if header.service.owner.get().is_none() {
             let base = header.service.base as usize;
@@ -946,7 +951,7 @@ impl<'a> Vm<'a, '_> {
         let base = header.service.base as usize;
         let prefix = &self.storage.registers[base - PREFIX..base];
         let bytecode = resolve_frame_bytecode(
-            top == 0,
+            top == self.boundary_depth,
             self.root_bytecode,
             prefix,
             header.program.as_deref(),
@@ -1083,7 +1088,7 @@ impl<'a> Vm<'a, '_> {
         let header = &self.storage.frames[top];
         let base = header.service.base as usize;
         let bc = resolve_frame_bytecode(
-            top == 0,
+            top == self.boundary_depth,
             self.root_bytecode,
             &self.storage.registers[base - PREFIX..base],
             header.program.as_deref(),

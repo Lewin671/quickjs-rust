@@ -96,6 +96,58 @@ pub(super) fn fast_call_kind_if_admitted(func: &Function) -> Option<u8> {
     }
 }
 
+/// Returns the direct-leaf `raw_kind` for constructing a base class or
+/// ordinary direct-leaf function through `eval_shared_stack_direct_leaf`.
+pub(super) fn fast_construct_kind_if_admitted(func: &Function) -> Option<u8> {
+    if !func.is_class_constructor {
+        return fast_call_kind_if_admitted(func);
+    }
+    if func.bound.is_some()
+        || func.native_entry.is_some()
+        || !func.constructable
+        || func.is_derived_constructor
+        || func.is_generator
+        || func.is_async
+        || !is_direct_construct_class(func)
+        || !lexical_scope_admits_entry(func)
+    {
+        return None;
+    }
+    let bytecode = func.bytecode.as_ref()?;
+    let tpl = bytecode.direct_leaf_template()?;
+    if !func.creation_context().imports().is_empty() {
+        return None;
+    }
+    let base_kind = if !bytecode.has_direct_local_upvalue_routes() {
+        FAST_CALL_NO_UPVALUES
+    } else if bytecode.direct_readonly_received_upvalue_slots().is_some()
+        && func.upvalues.len() == tpl.received_upvalues.len()
+    {
+        FAST_CALL_READONLY_UPVALUES
+    } else if func.upvalues.len() == tpl.received_upvalues.len() {
+        if tpl.has_sloppy_global_fallback {
+            FAST_CALL_SLOPPY_DIRECT
+        } else {
+            FAST_CALL_DIRECT_MUTABLE_UPVALUES
+        }
+    } else {
+        return None;
+    };
+    let needs_ref_hooks = !tpl.can_skip_references
+        && !bytecode.binding_plan.references.can_skip(
+            super::reference_admission::AdmissionContext {
+                creation: func.creation_context(),
+                has_scope_cursor: false,
+                has_global_root: false,
+            },
+        );
+    Some(if needs_ref_hooks {
+        base_kind | FAST_CALL_NEEDS_REF_HOOKS
+    } else {
+        base_kind
+    })
+}
+
 enum BorrowedCalleeAction {
     NotFast,
     Native(Function),
@@ -465,11 +517,9 @@ impl Vm<'_, '_> {
 
         if has_fields {
             let elements = func.instance_elements();
-            let init_res = crate::function::initialize_direct_instance_fields(
-                &elements,
-                &instance,
-                &mut self.context(),
-            );
+            let init_res = self.with_parked_context(|env| {
+                crate::function::initialize_direct_instance_fields(&elements, &instance, env)
+            });
             if let Err(err) = init_res {
                 let caller_base = self.top_base();
                 let start = caller_base + (base + 1) as usize;

@@ -168,12 +168,15 @@ impl Vm<'_, '_> {
                         _ => unreachable!("append reference opcode: {:?}", inst.op),
                     };
                     let left = self.read_scope_binding(&reference)?;
-                    let value = crate::operations::eval_binary(
-                        left,
-                        qjs_ast::BinaryOp::Add,
-                        Value::String(suffix.clone()),
-                        &mut self.context(),
-                    )?;
+                    let suffix_val = Value::String(suffix.clone());
+                    let value = self.with_parked_context(|env| {
+                        crate::operations::eval_binary(
+                            left,
+                            qjs_ast::BinaryOp::Add,
+                            suffix_val,
+                            env,
+                        )
+                    })?;
                     self.assign_scope_binding(&reference, value.clone(), site.strict)?;
                     if !discard {
                         self.write_reg(inst.a, value);

@@ -212,9 +212,48 @@ pub(crate) fn eval_call_bytecode(
     runtime: &mut crate::context::RuntimeServices,
     upvalues: Vec<crate::function::BindingCell>,
     with_stack: Vec<Value>,
+    direct_call_slots: Option<DirectCallSlots<'_>>,
     call_inputs: Option<crate::function::CallInputs<'_>>,
 ) -> Result<Value, RuntimeError> {
-    vm::eval_call_bytecode(bytecode, env, runtime, upvalues, with_stack, call_inputs)
+    vm::eval_call_bytecode(
+        bytecode,
+        env,
+        runtime,
+        upvalues,
+        with_stack,
+        direct_call_slots,
+        call_inputs,
+    )
+}
+
+#[inline(always)]
+pub(crate) fn fast_call_kind_if_admitted(func: &crate::Function) -> Option<u8> {
+    vm_call_fast::fast_call_kind_if_admitted(func)
+}
+
+#[inline(always)]
+pub(crate) fn fast_construct_kind_if_admitted(func: &crate::Function) -> Option<u8> {
+    vm_call_fast::fast_construct_kind_if_admitted(func)
+}
+
+pub(crate) fn eval_shared_stack_direct_leaf(
+    callee: Value,
+    this_value: Value,
+    target: Option<Value>,
+    arguments: &[Value],
+    runtime: &mut crate::context::RuntimeServices,
+    raw_kind: u8,
+    is_construct: bool,
+) -> Result<Value, RuntimeError> {
+    vm::eval_shared_stack_direct_leaf(
+        callee,
+        this_value,
+        target,
+        arguments,
+        runtime,
+        raw_kind,
+        is_construct,
+    )
 }
 
 /// The immutable source of received-upvalue cells for a slot-seeded call.
@@ -248,19 +287,6 @@ pub(crate) struct DirectCallSlots<'a> {
     pub(crate) arguments: &'a [Value],
     pub(crate) upvalues: DirectCallUpvalues<'a>,
     pub(crate) realm_upvalue_slots: u128,
-}
-
-/// Runs the prepared callee through retained tiers or the general frame.
-/// Tier dispatch borrows that callee directly; a declined route alone owns
-/// interpreter storage. Completion returns no environment projection.
-#[inline(always)]
-pub(crate) fn eval_direct_call_bytecode(
-    bytecode: &Bytecode,
-    env: &mut Option<crate::context::ActivationContext>,
-    runtime: &mut crate::context::RuntimeServices,
-    direct_call_slots: &mut Option<DirectCallSlots<'_>>,
-) -> Result<Value, RuntimeError> {
-    vm::eval_direct_call_bytecode(bytecode, env, runtime, direct_call_slots)
 }
 
 /// Compiles and evaluates source text through the bytecode VM.

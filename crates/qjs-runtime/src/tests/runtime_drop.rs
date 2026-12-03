@@ -1340,3 +1340,50 @@ fn child_realm_debt_collection_reclaims_dropped_realms_without_explicit_gc() {
         );
     }
 }
+
+#[test]
+fn dropping_runtimes_after_callback_heavy_and_abrupt_reentry_reclaims_all_realms() {
+    let mut watches = Vec::with_capacity(10);
+    for _ in 0..10 {
+        let rt = Runtime::new();
+        watches.push(RealmWatch::from_realm(rt.main_realm().raw_realm_for_test()));
+        let result = rt.main_realm().eval(
+            r#"
+            let cyc = {};
+            cyc.self = cyc;
+            let mapped = [1, 2, 3, 4].map(x => {
+              let o = { x, cyc };
+              o.back = o;
+              return o;
+            });
+            try {
+              [1, 2].forEach(x => {
+                if (x === 2) throw { cyc, mapped };
+              });
+            } catch (e) {
+              void e;
+            }
+            function* gen() {
+              let local = { cyc };
+              local.self = local;
+              yield local;
+              yield 2;
+            }
+            let g = gen();
+            [0].map(() => g.next().value);
+            async function af() {
+              await Promise.resolve(1);
+              return [1, 2].reduce((a, b) => a + b, 0);
+            }
+            [0].forEach(() => { af(); });
+            try { [1].map(function rec() { return [1].map(rec); }); } catch (_) {}
+            mapped.length;
+            "#,
+        );
+        assert_eq!(result.unwrap(), Value::Number(4.0));
+        drop(rt);
+    }
+    for (idx, watch) in watches.iter().enumerate() {
+        watch.assert_fully_reclaimed(&format!("callback-heavy runtime #{idx}"));
+    }
+}

@@ -212,13 +212,15 @@ impl Vm<'_, '_> {
         let base = header.service.base as usize;
         let prefix = &self.storage.registers[base - super::frame_bank::PREFIX..base];
         let bytecode = super::vm::frame_access::resolve_frame_bytecode(
-            top == 0,
+            top == self.boundary_depth,
             self.root_bytecode,
             prefix,
             header.program.as_deref(),
         );
-        let env = if top == 0 && (header.flags & super::frame_bank::ROOT_FULL_ENV) != 0 {
-            self.root_env.as_ref().expect("root activation")
+        let env = if top == self.boundary_depth
+            && (header.flags & super::frame_bank::ROOT_FULL_ENV) != 0
+        {
+            self.root_env.as_deref().expect("root activation")
         } else {
             header
                 .service
@@ -320,11 +322,12 @@ impl Vm<'_, '_> {
             return Ok(None);
         };
         let global = Value::Object(global_this);
-        let mut env = self.context();
-        if !crate::property::has_property(global.clone(), &mut env, name)? {
-            return Ok(None);
-        }
-        property_value(global, name, &mut env).map(Some)
+        self.with_parked_context(|env| {
+            if !crate::property::has_property(global.clone(), env, name)? {
+                return Ok(None);
+            }
+            property_value(global, name, env).map(Some)
+        })
     }
 
     pub(super) fn load_new_target(&self) -> Value {
@@ -1014,7 +1017,7 @@ impl Vm<'_, '_> {
     /// returns true.
     pub(super) fn delete_ident(&mut self, name: &str) -> Result<bool, RuntimeError> {
         if let Some(reference) = self.resolve_scope_binding(name, false)? {
-            return reference.delete(&mut self.context());
+            return self.with_parked_context(|env| reference.delete(env));
         }
         if self.prepare_scope_cursor().is_some() {
             return Ok(true);
@@ -1121,7 +1124,7 @@ impl Vm<'_, '_> {
     }
 
     pub(super) fn drain_promise_jobs(&mut self) -> Result<(), RuntimeError> {
-        let mut env = self.context();
+        let mut env = self.unparked_context();
         crate::promise::drain_promise_jobs(&mut env)?;
         Ok(())
     }

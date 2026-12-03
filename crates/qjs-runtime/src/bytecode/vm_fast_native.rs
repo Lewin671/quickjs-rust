@@ -75,9 +75,9 @@ impl Vm<'_, '_> {
         let prefix = &before_frame[base - super::frame_bank::PREFIX..base];
         let header = &self.storage.frames[top];
         let realm = super::vm::frame_access::resolve_frame_realm(
-            top == 0,
+            top == self.boundary_depth,
             header.flags,
-            self.root_env.as_ref(),
+            self.root_env.as_deref(),
             prefix,
             header.service.owner.get().map(|b| &**b),
         );

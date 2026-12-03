@@ -295,13 +295,10 @@ impl Vm<'_, '_> {
             }
         }
         let left = self.load_local(slot)?;
-        let mut context = self.context();
-        let result = operations::eval_binary(
-            left,
-            BinaryOp::Add,
-            Value::String(suffix.clone()),
-            &mut context,
-        )?;
+        let suffix_val = Value::String(suffix.clone());
+        let result = self.with_parked_context(|context| {
+            operations::eval_binary(left, BinaryOp::Add, suffix_val, context)
+        })?;
         self.assign_local(slot, result.clone())?;
         Ok(result)
     }
@@ -370,9 +367,10 @@ impl Vm<'_, '_> {
         is_strict: bool,
     ) -> Result<Value, RuntimeError> {
         let left = self.load_global(name)?;
-        let mut env = self.context();
-        let result =
-            operations::eval_binary(left, BinaryOp::Add, Value::String(suffix.clone()), &mut env)?;
+        let suffix_val = Value::String(suffix.clone());
+        let result = self.with_parked_context(|env| {
+            operations::eval_binary(left, BinaryOp::Add, suffix_val, env)
+        })?;
         if is_strict {
             self.store_global_strict(name, result.clone())?;
         } else {

@@ -44,7 +44,7 @@ impl Vm<'_, '_> {
             self.discard_finalizers();
             return Err(RuntimeError::interrupted());
         }
-        let error = crate::error::capture_error_origin(error, &self.context());
+        let error = crate::error::capture_error_origin(error, &self.unparked_context());
         if self.try_stack_is_empty() {
             return Err(error);
         }

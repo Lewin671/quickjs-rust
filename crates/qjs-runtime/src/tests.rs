@@ -6,6 +6,7 @@ mod bigint;
 mod bytecode;
 mod call_activations;
 mod call_preparation;
+mod callback_reentry;
 mod class_closures;
 mod class_constructors;
 mod class_eval;

@@ -210,6 +210,11 @@ pub(crate) struct RuntimeServices {
     pub(crate) agent: Option<crate::agent::AgentContextRef>,
     /// Cleared owning register/header stacks; no activation identity is pooled.
     pub(crate) frame_stacks: crate::bytecode::frame_bank::StackPool,
+    /// Parked execution stack owned while an active `Vm` has crossed into Rust
+    /// (native calls, getters/setters, `ToPrimitive`, Proxy traps, iterators,
+    /// direct `eval`, host callbacks). Plain `Option` — no `RefCell`: exclusive
+    /// ownership is statically guaranteed by `&mut RuntimeServices`.
+    pub(crate) active_storage: Option<crate::bytecode::frame_bank::FrameStorage>,
 }
 impl RuntimeServices {
     pub(crate) fn for_realm(realm: &Realm) -> Self {
@@ -226,6 +231,7 @@ impl RuntimeServices {
             #[cfg(feature = "agents")]
             agent: None,
             frame_stacks: crate::bytecode::frame_bank::StackPool::new(binding_debug.poisoning()),
+            active_storage: None,
         }
     }
     /// Explicit retention for the host EvalOutcome Clone API. Internal calls
@@ -242,12 +248,17 @@ impl RuntimeServices {
             frame_stacks: crate::bytecode::frame_bank::StackPool::new(
                 self.binding_debug.poisoning(),
             ),
+            active_storage: None,
         }
     }
 }
 
 impl Drop for RuntimeServices {
     fn drop(&mut self) {
+        if let Some(mut storage) = self.active_storage.take() {
+            storage.unwind();
+            drop(storage);
+        }
         if self.group.decrement_live_services() == 0 {
             self.group.teardown_when_orphaned();
         }

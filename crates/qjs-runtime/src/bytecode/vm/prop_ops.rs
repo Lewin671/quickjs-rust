@@ -73,8 +73,7 @@ impl Vm<'_, '_> {
         {
             result?
         } else {
-            let mut env = self.context();
-            get_property_key(object, &key, &mut env)?
+            self.with_parked_context(|env| get_property_key(object, &key, env))?
         };
         Ok(value)
     }
@@ -102,7 +101,7 @@ impl Vm<'_, '_> {
                     {
                         Self::cached_typed_array_length(&object, receiver, cache)
                     } else {
-                        let context = self.context();
+                        let context = self.unparked_context();
                         cache
                             .get_value(&object, Some(&context))
                             .or_else(|| cache.read_value(&object, name, Some(&context)))
@@ -144,13 +143,13 @@ impl Vm<'_, '_> {
         let value = if let Some(value) = self.try_cached_get_named(&object, name, cache) {
             value
         } else if let Some(property) = cache.accessor(&object) {
-            let mut env = self.context();
-            crate::property::property_descriptor_value(Some(property), object, &mut env)?
+            self.with_parked_context(|env| {
+                crate::property::property_descriptor_value(Some(property), object, env)
+            })?
         } else if let Some(result) = self.try_direct_leaf_getter(&object, key) {
             result?
         } else {
-            let mut env = self.context();
-            get_property(object, key, &mut env)?
+            self.with_parked_context(|env| get_property(object, key, env))?
         };
         Ok(value)
     }
@@ -232,8 +231,7 @@ impl Vm<'_, '_> {
         let value = if let Some(value) = self.try_direct_get(&object, &key) {
             value
         } else {
-            let mut env = self.context();
-            get_property_key(object, &key, &mut env)?
+            self.with_parked_context(|env| get_property_key(object, &key, env))?
         };
         Ok(value)
     }
@@ -414,15 +412,9 @@ impl Vm<'_, '_> {
             object, index, value,
         ) {
             Some(written) => written,
-            None => {
-                let mut env = self.context();
-                crate::typed_array::set_integer_indexed_element(
-                    object,
-                    index,
-                    value.clone(),
-                    &mut env,
-                )?
-            }
+            None => self.with_parked_context(|env| {
+                crate::typed_array::set_integer_indexed_element(object, index, value.clone(), env)
+            })?,
         };
         if !written && is_strict {
             return Err(RuntimeError {
@@ -474,8 +466,8 @@ impl Vm<'_, '_> {
                 OwnDataPropertyWrite::NeedsSlowPath => {}
             }
         }
-        let mut env = self.context();
-        let wrote_data = set_property_key(object, key.clone(), value.clone(), &mut env)?;
+        let wrote_data = self
+            .with_parked_context(|env| set_property_key(object, key.clone(), value.clone(), env))?;
         if !wrote_data && is_strict {
             return Err(RuntimeError {
                 thrown: None,
