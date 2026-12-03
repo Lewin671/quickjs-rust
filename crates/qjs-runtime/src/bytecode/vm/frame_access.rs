@@ -19,9 +19,9 @@ use crate::{
 };
 
 use super::super::frame_bank::{
-    CLEAN_SIMPLE, DIRECT_EVAL_WITH_STACK, DIRECT_MUTABLE_UPVALUES, FrameHeader, HAS_GLOBAL_ROOT,
-    HAS_MODULE_IMPORTS, PREFIX, READONLY_UPVALUES, REFERENCE_HOOKS, ROOT_FULL_ENV,
-    STOP_AT_PROLOGUE, STRICT, store_slot,
+    CLEAN_SIMPLE, CLEAN_SIMPLE_INIT_MASK_BITS, DIRECT_EVAL_WITH_STACK, DIRECT_MUTABLE_UPVALUES,
+    FrameHeader, HAS_GLOBAL_ROOT, HAS_MODULE_IMPORTS, PREFIX, READONLY_UPVALUES, REFERENCE_HOOKS,
+    ROOT_FULL_ENV, STOP_AT_PROLOGUE, STRICT, store_slot,
 };
 use super::super::frame_program::FrameBytecode;
 use super::super::reference_admission::AdmissionContext;
@@ -519,7 +519,7 @@ pub(in crate::bytecode) fn resolve_local_upvalue_cell<'a>(
     if (header.flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0
         && let Value::Function(owner) = &prefix[0]
     {
-        if slot < 32 {
+        if slot < CLEAN_SIMPLE_INIT_MASK_BITS {
             let idx = bytecode.fast_received_index[slot];
             if idx != u8::MAX {
                 return owner.upvalues.get(idx as usize);
