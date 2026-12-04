@@ -439,6 +439,7 @@ impl Vm<'_, '_> {
         argc: usize,
         err: RuntimeError,
     ) -> Result<Option<Option<FrameExit>>, RuntimeError> {
+        self.load_active_from_top();
         self.runtime.stack_policy.pop_js_frame();
         super::vm_call_fast::clear_caller_arg_tail(
             &mut self.runtime.active_storage.registers,
@@ -490,20 +491,23 @@ impl Vm<'_, '_> {
             );
         }
 
+        // Flush caller's `self.active` first so `install_clean_direct_leaf_active`
+        // can populate `self.active` in place with zero 136-byte stack copy.
+        self.flush_active_to_top();
         let forcing = self.runtime.binding_debug.forcing();
-        let (width, need_this, lexical_this, param_count, identity_params, clean) = {
+        let (width, need_this, lexical_this, param_count, identity_params, clean_meta) = {
             let bc = func.bytecode.as_deref().expect("checked bytecode");
             let tpl = bc
                 .direct_leaf_template()
                 .expect("checked direct leaf template");
-            let clean = Self::prepare_clean_direct_leaf_active(&func, tpl, kind, forcing);
+            let clean_meta = self.install_clean_direct_leaf_active(&func, tpl, kind, forcing);
             (
                 usize::from(tpl.num_registers),
                 tpl.uses_this && !func.lexical_this,
                 func.lexical_this,
                 tpl.param_slots.len(),
                 tpl.param_slots_are_identity,
-                clean,
+                clean_meta,
             )
         };
 
@@ -517,10 +521,9 @@ impl Vm<'_, '_> {
             Value::Undefined
         };
 
-        self.flush_active_to_top();
-        let (initial_flags, initial_written, clean_active) = match clean {
-            Some((flags, active)) => (flags, active.local_init_mask as u32, Some(active)),
-            None => (0, 0, None),
+        let (initial_flags, initial_written, is_clean) = match clean_meta {
+            Some((flags, written)) => (flags, written, true),
+            None => (0, 0, false),
         };
         let callee_base = match self.runtime.active_storage.push_clean_direct_leaf(
             Value::Function(func),
@@ -569,7 +572,7 @@ impl Vm<'_, '_> {
             );
         }
 
-        self.commit_direct_leaf_push(clean_active, kind);
+        self.finish_direct_leaf_push(is_clean, kind);
         crate::diagnostics::count!(same_vm_frame_entries);
         Ok(Some(Some(FrameExit::PushedFrame)))
     }

@@ -97,10 +97,7 @@ impl FrameStorage {
     #[inline]
     pub(in crate::bytecode) fn reserve(&mut self, needed: usize) -> Result<(), RuntimeError> {
         if needed > u32::MAX as usize {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "RangeError: Maximum call stack size exceeded".into(),
-            });
+            return Err(stack_limit());
         }
         if self.registers.len() < needed {
             self.grow_registers(needed);
@@ -344,6 +341,7 @@ impl FrameStorage {
     }
 }
 #[cold]
+#[inline(never)]
 fn stack_limit() -> RuntimeError {
     RuntimeError {
         thrown: None,

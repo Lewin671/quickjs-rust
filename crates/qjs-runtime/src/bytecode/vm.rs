@@ -177,7 +177,8 @@ fn push_shared_stack_direct_leaf<'s>(
         unreachable!("eval_shared_stack_direct_leaf requires a Function callee");
     };
     let forcing = runtime.binding_debug.forcing();
-    let (width, uses_this, lexical_this, copy_count, identity_params, clean) = {
+    let mut active = ActiveFrameCache::default();
+    let (width, uses_this, lexical_this, copy_count, identity_params, clean_meta) = {
         let bc = func
             .bytecode
             .as_deref()
@@ -185,14 +186,15 @@ fn push_shared_stack_direct_leaf<'s>(
         let tpl = bc
             .direct_leaf_template()
             .expect("checked direct-leaf template");
-        let clean = Vm::prepare_clean_direct_leaf_active(func, tpl, raw_kind, forcing);
+        let clean_meta =
+            Vm::install_clean_direct_leaf_active_into(&mut active, func, tpl, raw_kind, forcing);
         (
             usize::from(tpl.num_registers),
             tpl.uses_this,
             func.lexical_this,
             arguments.len().min(tpl.param_slots.len()),
             tpl.param_slots_are_identity,
-            clean,
+            clean_meta,
         )
     };
     let recv = if is_construct {
@@ -206,13 +208,9 @@ fn push_shared_stack_direct_leaf<'s>(
     } else {
         0
     };
-    let (initial_flags, initial_written, clean_active) = match clean {
-        Some((flags, active)) => (
-            base_flags | flags,
-            active.local_init_mask as u32,
-            Some(active),
-        ),
-        None => (base_flags, 0, None),
+    let (initial_flags, initial_written, is_clean) = match clean_meta {
+        Some((flags, written)) => (base_flags | flags, written, true),
+        None => (base_flags, 0, false),
     };
     let callee_base = match runtime.active_storage.push_clean_direct_leaf(
         callee,
@@ -272,10 +270,10 @@ fn push_shared_stack_direct_leaf<'s>(
         runtime,
         root_bytecode: None,
         root_env: None,
-        active: ActiveFrameCache::default(),
+        active,
         boundary_depth,
     };
-    vm.commit_direct_leaf_push(clean_active, raw_kind);
+    vm.finish_direct_leaf_push(is_clean, raw_kind);
     Ok(vm)
 }
 

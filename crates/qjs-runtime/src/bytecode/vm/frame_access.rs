@@ -1012,24 +1012,31 @@ impl<'a> Vm<'a, '_> {
     /// `ColdFrame` before pushing a callee or detaching a suspended generator.
     #[inline(always)]
     pub(in crate::bytecode) fn flush_active_to_top(&mut self) {
-        let active = self.active;
-        let header = self.top_header_mut();
+        let top = self.runtime.active_storage.frames.len() - 1;
+        let header = &mut self.runtime.active_storage.frames[top];
         if (header.flags & CLEAN_SIMPLE) != 0 {
             debug_assert!(header.cold.is_none());
-            header.written = active.local_init_mask as u32;
+            header.written = self.active.local_init_mask as u32;
         } else {
-            let cold = header
-                .cold
-                .as_deref_mut()
-                .expect("non-clean frame has ColdFrame");
-            cold.local_init_mask = active.local_init_mask;
-            cold.authoritative_slots = active.authoritative_slots;
-            cold.initialized_mutable_slots = active.initialized_mutable_slots;
-            cold.realm_binding_slots = active.realm_binding_slots;
-            cold.realm_binding_generation = active.realm_binding_generation;
-            cold.active_reference_count = active.active_reference_count;
-            cold.binding_scope_raw = active.binding_scope_raw;
+            self.flush_active_to_cold();
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn flush_active_to_cold(&mut self) {
+        let top = self.runtime.active_storage.frames.len() - 1;
+        let cold = self.runtime.active_storage.frames[top]
+            .cold
+            .as_deref_mut()
+            .expect("non-clean frame has ColdFrame");
+        cold.local_init_mask = self.active.local_init_mask;
+        cold.authoritative_slots = self.active.authoritative_slots;
+        cold.initialized_mutable_slots = self.active.initialized_mutable_slots;
+        cold.realm_binding_slots = self.active.realm_binding_slots;
+        cold.realm_binding_generation = self.active.realm_binding_generation;
+        cold.active_reference_count = self.active.active_reference_count;
+        cold.binding_scope_raw = self.active.binding_scope_raw;
     }
 
     /// Restores `self.active` from the now-top frame after popping a callee or

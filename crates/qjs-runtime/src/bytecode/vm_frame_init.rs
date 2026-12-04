@@ -645,28 +645,14 @@ impl<'a, 's> Vm<'a, 's> {
 
     /// Completes pushing a direct-leaf frame whose `FrameHeader`, `prefix[0]`
     /// (`Value::Function`), and arguments were already staged onto `self.storage`.
-    /// Keeps the `CLEAN_SIMPLE` path tiny and inline; delegates boxed/cold cases
-    /// to [`Self::finalize_direct_leaf_push_cold`].
-    /// Extracts `CLEAN_SIMPLE` header flags and `ActiveFrameCache` from a single
-    /// borrow of `(func, tpl)` when `raw_kind` carries `FAST_CALL_CLEAN_SIMPLE`
-    /// and `QJS_FORCE_EVAL_EXPOSURE` (`forcing`) is disabled.
-    #[inline(always)]
-    pub(super) fn prepare_clean_direct_leaf_active(
+    #[inline(never)]
+    fn clean_upvalue_meta(
         func: &crate::Function,
         tpl: &super::ir::DirectLeafTemplate,
-        raw_kind: u8,
-        forcing: bool,
-    ) -> Option<(u32, ActiveFrameCache)> {
-        use super::vm_call_fast::{
-            FAST_CALL_CLEAN_SIMPLE, FAST_CALL_DIRECT_MUTABLE_UPVALUES, FAST_CALL_KIND_MASK,
-            FAST_CALL_NO_UPVALUES, FAST_CALL_READONLY_UPVALUES,
-        };
-        if forcing || (raw_kind & FAST_CALL_CLEAN_SIMPLE) == 0 {
-            return None;
-        }
-        let kind = raw_kind & FAST_CALL_KIND_MASK;
-        let (kind_flag, init_mutable, realm_binding_slots) = match kind {
-            FAST_CALL_NO_UPVALUES => (0_u32, 0_u128, 0_u128),
+        kind: u8,
+    ) -> (u32, u128, u128) {
+        use super::vm_call_fast::{FAST_CALL_DIRECT_MUTABLE_UPVALUES, FAST_CALL_READONLY_UPVALUES};
+        match kind {
             FAST_CALL_READONLY_UPVALUES => (
                 READONLY_UPVALUES,
                 0_u128,
@@ -685,42 +671,72 @@ impl<'a, 's> Vm<'a, 's> {
                 )
             }
             _ => unreachable!("FAST_CALL_CLEAN_SIMPLE set only on admitted kinds"),
+        }
+    }
+
+    /// Installs `CLEAN_SIMPLE` `ActiveFrameCache` fields directly into `active`
+    /// from a single borrow of `(func, tpl)` with zero stack copy, returning
+    /// `Some((header_flags, initial_written))` when admitted.
+    #[inline(always)]
+    pub(super) fn install_clean_direct_leaf_active_into(
+        active: &mut ActiveFrameCache,
+        func: &crate::Function,
+        tpl: &super::ir::DirectLeafTemplate,
+        raw_kind: u8,
+        forcing: bool,
+    ) -> Option<(u32, u32)> {
+        use super::vm_call_fast::{
+            FAST_CALL_CLEAN_SIMPLE, FAST_CALL_KIND_MASK, FAST_CALL_NO_UPVALUES,
+        };
+        if forcing || (raw_kind & FAST_CALL_CLEAN_SIMPLE) == 0 {
+            return None;
+        }
+        let kind = raw_kind & FAST_CALL_KIND_MASK;
+        let (kind_flag, init_mutable, realm_binding_slots) = if kind == FAST_CALL_NO_UPVALUES {
+            (0_u32, 0_u128, 0_u128)
+        } else {
+            Self::clean_upvalue_meta(func, tpl, kind)
         };
         let strict_flag = if func.is_strict { STRICT } else { 0 };
+        active.slow_flags = 0;
+        active.fast_local_flags = tpl.fast_local_flags;
+        active.active_reference_count = 0;
+        active.binding_scope_raw = NO_BINDING_SCOPE;
+        active.local_init_mask = tpl.local_init_mask;
+        active.fast_read_locals = tpl.fast_read_locals;
+        active.fast_store_locals = tpl.fast_store_locals;
+        active.fast_assign_locals = tpl.fast_assign_locals;
+        active.authoritative_slots = tpl.base_authoritative_slots;
+        active.initialized_mutable_slots = init_mutable;
+        active.realm_binding_slots = realm_binding_slots;
+        active.realm_binding_generation = u64::MAX;
         Some((
             kind_flag | strict_flag | CLEAN_SIMPLE,
-            ActiveFrameCache {
-                slow_flags: 0,
-                fast_local_flags: tpl.fast_local_flags,
-                active_reference_count: 0,
-                binding_scope_raw: NO_BINDING_SCOPE,
-                local_init_mask: tpl.local_init_mask,
-                fast_read_locals: tpl.fast_read_locals,
-                fast_store_locals: tpl.fast_store_locals,
-                fast_assign_locals: tpl.fast_assign_locals,
-                authoritative_slots: tpl.base_authoritative_slots,
-                initialized_mutable_slots: init_mutable,
-                realm_binding_slots,
-                realm_binding_generation: u64::MAX,
-            },
+            tpl.local_init_mask as u32,
         ))
     }
 
     #[inline(always)]
-    pub(super) fn commit_direct_leaf_push(
+    pub(super) fn install_clean_direct_leaf_active(
         &mut self,
-        clean: Option<ActiveFrameCache>,
+        func: &crate::Function,
+        tpl: &super::ir::DirectLeafTemplate,
         raw_kind: u8,
-    ) {
-        if let Some(active) = clean {
+        forcing: bool,
+    ) -> Option<(u32, u32)> {
+        Self::install_clean_direct_leaf_active_into(&mut self.active, func, tpl, raw_kind, forcing)
+    }
+
+    #[inline(always)]
+    pub(super) fn finish_direct_leaf_push(&mut self, is_clean: bool, raw_kind: u8) {
+        if is_clean {
             #[cfg(feature = "perf-counters")]
-            if active.initialized_mutable_slots != 0 {
+            if self.active.initialized_mutable_slots != 0 {
                 crate::diagnostics::update(|c| {
                     c.initialized_mutable_frame_routes +=
-                        u64::from(active.initialized_mutable_slots.count_ones())
+                        u64::from(self.active.initialized_mutable_slots.count_ones())
                 });
             }
-            self.active = active;
             self.verify_binding_authority();
         } else {
             self.finalize_direct_leaf_push_cold(raw_kind);
