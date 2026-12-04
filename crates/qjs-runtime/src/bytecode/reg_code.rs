@@ -220,6 +220,7 @@ pub(super) enum RegOp {
 impl RegOp {
     /// Returns the embedded 5-bit `BinaryOp` code required in `inst.flags` for
     /// specialized arithmetic/comparison ops, or `None` for other opcodes.
+    #[cfg(any(debug_assertions, test))]
     #[inline(always)]
     pub(super) const fn specialized_binary_op_code(self) -> Option<u8> {
         match self {

@@ -173,11 +173,24 @@ pub(super) fn try_fast_global_op(
             }
             cache.try_load_into(meta.realm, &mut regs[inst.a as usize])
         }
-        RegOp::StoreGlobalStrict => {
+        RegOp::StoreGlobalStrict | RegOp::StoreGlobalSloppy | RegOp::StoreLocalOrGlobalSloppy => {
             let cache = &reg_code.global_caches[inst.imm as usize];
             if !meta.fast_global_guards(active) {
                 return false;
             }
+            let mirror_slot = match inst.op {
+                RegOp::StoreGlobalStrict => cache.mirror_slot,
+                RegOp::StoreGlobalSloppy => inst.b,
+                _ => {
+                    let slot = inst.b;
+                    if cache.sloppy_fallback_slot != slot
+                        || meta.is_local_initialized(active, slot as usize)
+                    {
+                        return false;
+                    }
+                    NO_REG
+                }
+            };
             cache.try_store(
                 regs,
                 active,
@@ -185,41 +198,7 @@ pub(super) fn try_fast_global_op(
                 meta.bytecode,
                 meta.realm,
                 inst.a,
-                cache.mirror_slot,
-            )
-        }
-        RegOp::StoreGlobalSloppy => {
-            let cache = &reg_code.global_caches[inst.imm as usize];
-            if !meta.fast_global_guards(active) {
-                return false;
-            }
-            cache.try_store(
-                regs,
-                active,
-                meta.header,
-                meta.bytecode,
-                meta.realm,
-                inst.a,
-                inst.b,
-            )
-        }
-        RegOp::StoreLocalOrGlobalSloppy => {
-            let cache = &reg_code.global_caches[inst.imm as usize];
-            let slot = inst.b;
-            if !meta.fast_global_guards(active)
-                || cache.sloppy_fallback_slot != slot
-                || meta.is_local_initialized(active, slot as usize)
-            {
-                return false;
-            }
-            cache.try_store(
-                regs,
-                active,
-                meta.header,
-                meta.bytecode,
-                meta.realm,
-                inst.a,
-                NO_REG,
+                mirror_slot,
             )
         }
         RegOp::UpdateGlobal => {

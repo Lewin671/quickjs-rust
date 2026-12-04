@@ -203,6 +203,12 @@ impl GlobalBindingCache {
         if self.try_load_fast_fields_into(realm, dst) {
             return true;
         }
+        self.try_load_into_slow(realm, dst)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn try_load_into_slow(&self, realm: &Realm, dst: &mut Value) -> bool {
         let state = self.state.borrow();
         let realm_addr = Rc::as_ptr(realm) as usize;
         let realm_generation = realm.binding_cells().generation();
@@ -260,6 +266,12 @@ impl GlobalBindingCache {
                 return Some(n);
             }
         }
+        self.try_load_number_slow(realm)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn try_load_number_slow(&self, realm: &Realm) -> Option<f64> {
         let state = self.state.borrow();
         let realm_addr = Rc::as_ptr(realm) as usize;
         let realm_generation = realm.binding_cells().generation();
@@ -551,7 +563,7 @@ impl GlobalBindingCache {
     }
 
     #[allow(clippy::too_many_arguments)]
-    #[inline(always)]
+    #[inline(never)]
     pub(super) fn try_store(
         &self,
         regs: &mut [Value],
@@ -754,7 +766,7 @@ impl GlobalBindingCache {
     }
 
     #[allow(clippy::too_many_arguments)]
-    #[inline(always)]
+    #[inline(never)]
     pub(super) fn try_update_number(
         &self,
         regs: &mut [Value],

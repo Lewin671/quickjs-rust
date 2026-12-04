@@ -635,4 +635,76 @@ mod tests {
         .expect("S6.3 clean-simple matrix should succeed");
         assert_eq!(result, Value::String("ok".into()));
     }
+
+    #[test]
+    fn direct_leaf_call_return_clean_reentry_generators_and_global_shadowing() {
+        let result = crate::eval_test262(
+            r#"
+            var gVar = 10;
+            let gLet = 20;
+            function addOne(x) { return x + 1; }
+            function callIndirect(fn, n) {
+                let acc = 0;
+                for (let i = 0; i < n; i++) acc += fn(i);
+                return acc;
+            }
+            const obj = {
+                base: 5,
+                m(x) { return this.base + addOne(x); },
+                arrowHost() { const f = (y) => this.base + y; return f(4); }
+            };
+            function PrimCtor(x) { this.x = x; return 99; }
+            function ObjCtor(x) { this.x = x; return { y: x + 2 }; }
+            function* genInterleave(n) {
+                let s = 0;
+                for (let i = 0; i < n; i++) {
+                    s += obj.m(i);
+                    yield callIndirect(addOne, i + 1);
+                }
+                return s;
+            }
+            function strictThis() { "use strict"; return typeof this; }
+            function sloppyThis() { return this === globalThis; }
+
+            let genVals = [];
+            let g = genInterleave(3);
+            let step;
+            while (!(step = g.next()).done) genVals.push(step.value);
+            let genRet = step.value;
+
+            // Global var/let store & update + cross-realm shadowing
+            gVar += 5;
+            gVar++;
+            gLet += 3;
+            gLet--;
+            let other = __quickjsRustCreateRealm().global;
+            let otherSum = other.eval("var gVar = 500; let gLet = 600; gVar + gLet");
+            let shadow = (function () {
+                let gVar = 77;
+                return gVar;
+            })();
+
+            [
+                callIndirect(addOne, 5),
+                obj.m(3),
+                obj.arrowHost(),
+                new PrimCtor(8).x,
+                new ObjCtor(8).y,
+                strictThis(),
+                sloppyThis(),
+                genVals.join(","),
+                genRet,
+                gVar,
+                gLet,
+                otherSum,
+                shadow
+            ].join("|");
+            "#,
+        )
+        .expect("S7.3 direct-leaf, generator, and global matrix should succeed");
+        assert_eq!(
+            result,
+            Value::string_from_utf8("15|9|9|8|10|undefined|true|1,3,6|21|16|22|1100|77")
+        );
+    }
 }

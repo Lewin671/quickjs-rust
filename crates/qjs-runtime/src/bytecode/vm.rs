@@ -389,15 +389,38 @@ impl Vm<'_, '_> {
                     self.runtime.active_storage.registers.split_at_mut(base);
                 let prefix: &[Value] = &before_frame[base - PREFIX..base];
                 let regs: &mut [Value] = &mut frame_tail[..width];
-                let is_root = top_idx == self.boundary_depth;
-                let root_env = self.root_env.as_deref();
-                let (bytecode, realm) = resolve_frame_bytecode_and_realm(
-                    is_root,
-                    self.root_bytecode,
-                    root_env,
-                    prefix,
-                    header,
-                );
+                let (is_root, root_env, bytecode, realm) = if !SLOW
+                    && top_idx > self.boundary_depth
+                    && (flags & super::frame_bank::CLEAN_SIMPLE) != 0
+                {
+                    debug_assert!(header.program.is_none());
+                    let Value::Function(callee_fn) = &prefix[0] else {
+                        unreachable!("CLEAN_SIMPLE frame carries Function callee in prefix[0]");
+                    };
+                    debug_assert!(header.service.owner.get().is_none_or(
+                        |env| std::rc::Rc::ptr_eq(env.realm(), callee_fn.creation_realm())
+                    ));
+                    (
+                        false,
+                        None,
+                        callee_fn
+                            .bytecode
+                            .as_deref()
+                            .expect("active callee bytecode"),
+                        callee_fn.creation_realm(),
+                    )
+                } else {
+                    let is_root = top_idx == self.boundary_depth;
+                    let root_env = self.root_env.as_deref();
+                    let (bytecode, realm) = resolve_frame_bytecode_and_realm(
+                        is_root,
+                        self.root_bytecode,
+                        root_env,
+                        prefix,
+                        header,
+                    );
+                    (is_root, root_env, bytecode, realm)
+                };
                 let domain = realm.atoms();
                 let interrupt_state = self.runtime.stack_policy.interrupt_state_cell();
                 let active = &mut self.active;
@@ -1373,27 +1396,41 @@ impl Vm<'_, '_> {
                         }
                     }
                 }
-                RegOp::Call
-                | RegOp::CallResolved
-                | RegOp::Return
-                | RegOp::CallGlobal
-                | RegOp::New => {
-                    let res = match slow_inst.op {
-                        RegOp::Call => self.call_with_discard(
-                            slow_inst.a,
-                            slow_inst.b,
-                            slow_inst.imm as usize,
-                            (slow_inst.flags & 0x40) != 0,
-                        ),
-                        RegOp::CallResolved => self.call_resolved_with_discard(
-                            slow_inst.a,
-                            slow_inst.b,
-                            slow_inst.imm as usize,
-                            (slow_inst.flags & 0x40) != 0,
-                        ),
-                        _ => self.handle_call_or_return_miss(slow_inst),
+                RegOp::Call | RegOp::CallResolved => {
+                    let is_resolved = slow_inst.op == RegOp::CallResolved;
+                    let argc = slow_inst.imm as usize;
+                    let effective_dst = if (slow_inst.flags & 0x40) != 0 {
+                        NO_REG
+                    } else {
+                        slow_inst.a
+                    };
+                    let (this_reg, callee_reg, arg_start) = if is_resolved {
+                        (Some(slow_inst.b), slow_inst.b + 1, slow_inst.b + 2)
+                    } else {
+                        (None, slow_inst.b, slow_inst.b + 1)
+                    };
+                    let res = if let Some(exit) = self.try_fast_direct_leaf_call(
+                        effective_dst,
+                        this_reg,
+                        callee_reg,
+                        arg_start,
+                        argc,
+                    )? {
+                        Ok(exit)
+                    } else if is_resolved {
+                        self.call_resolved_with_discard_slow(effective_dst, slow_inst.b, argc)
+                    } else {
+                        self.call_with_discard_slow(effective_dst, slow_inst.b, argc)
                     };
                     if let Some(exit) = res? {
+                        match exit {
+                            FrameExit::PushedFrame => continue 'frame,
+                            other => return Ok(other),
+                        }
+                    }
+                }
+                RegOp::Return | RegOp::CallGlobal | RegOp::New => {
+                    if let Some(exit) = self.handle_call_or_return_miss(slow_inst)? {
                         match exit {
                             FrameExit::PushedFrame => continue 'frame,
                             other => return Ok(other),
