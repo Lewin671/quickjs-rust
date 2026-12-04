@@ -389,38 +389,15 @@ impl Vm<'_, '_> {
                     self.runtime.active_storage.registers.split_at_mut(base);
                 let prefix: &[Value] = &before_frame[base - PREFIX..base];
                 let regs: &mut [Value] = &mut frame_tail[..width];
-                let (is_root, root_env, bytecode, realm) = if !SLOW
-                    && top_idx > self.boundary_depth
-                    && (flags & super::frame_bank::CLEAN_SIMPLE) != 0
-                {
-                    debug_assert!(header.program.is_none());
-                    let Value::Function(callee_fn) = &prefix[0] else {
-                        unreachable!("CLEAN_SIMPLE frame carries Function callee in prefix[0]");
-                    };
-                    debug_assert!(header.service.owner.get().is_none_or(
-                        |env| std::rc::Rc::ptr_eq(env.realm(), callee_fn.creation_realm())
-                    ));
-                    (
-                        false,
-                        None,
-                        callee_fn
-                            .bytecode
-                            .as_deref()
-                            .expect("active callee bytecode"),
-                        callee_fn.creation_realm(),
-                    )
-                } else {
-                    let is_root = top_idx == self.boundary_depth;
-                    let root_env = self.root_env.as_deref();
-                    let (bytecode, realm) = resolve_frame_bytecode_and_realm(
-                        is_root,
-                        self.root_bytecode,
-                        root_env,
-                        prefix,
-                        header,
-                    );
-                    (is_root, root_env, bytecode, realm)
-                };
+                let is_root = top_idx == self.boundary_depth;
+                let root_env = self.root_env.as_deref();
+                let (bytecode, realm) = resolve_frame_bytecode_and_realm(
+                    is_root,
+                    self.root_bytecode,
+                    root_env,
+                    prefix,
+                    header,
+                );
                 let domain = realm.atoms();
                 let interrupt_state = self.runtime.stack_policy.interrupt_state_cell();
                 let active = &mut self.active;
@@ -1417,10 +1394,8 @@ impl Vm<'_, '_> {
                         argc,
                     )? {
                         Ok(exit)
-                    } else if is_resolved {
-                        self.call_resolved_with_discard_slow(effective_dst, slow_inst.b, argc)
                     } else {
-                        self.call_with_discard_slow(effective_dst, slow_inst.b, argc)
+                        self.handle_call_or_return_miss(slow_inst)
                     };
                     if let Some(exit) = res? {
                         match exit {
@@ -1470,6 +1445,22 @@ impl Vm<'_, '_> {
         inst: RegInst,
     ) -> Result<Option<FrameExit>, RuntimeError> {
         match inst.op {
+            RegOp::Call => {
+                let effective_dst = if (inst.flags & 0x40) != 0 {
+                    NO_REG
+                } else {
+                    inst.a
+                };
+                self.call_with_discard_slow(effective_dst, inst.b, inst.imm as usize)
+            }
+            RegOp::CallResolved => {
+                let effective_dst = if (inst.flags & 0x40) != 0 {
+                    NO_REG
+                } else {
+                    inst.a
+                };
+                self.call_resolved_with_discard_slow(effective_dst, inst.b, inst.imm as usize)
+            }
             RegOp::Return => self.inline_return(inst.a, (inst.flags & FLAG_SRC_LOCAL) != 0),
             RegOp::CallLocal => {
                 let argc = (inst.flags & 0x03) as usize;

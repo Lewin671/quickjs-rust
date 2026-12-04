@@ -242,7 +242,7 @@ pub(super) fn try_fast_global_op(
             )
         }
         RegOp::BinaryGlobal => {
-            let op = decode_binary_op(inst.flags & 0x1f);
+            let op_code = inst.flags & 0x1f;
             let rhs_kind = inst.flags >> 5;
             let lhs_cache = &reg_code.global_caches[inst.b as usize];
             if !meta.can_fast_read_global(active, lhs_cache) {
@@ -283,13 +283,12 @@ pub(super) fn try_fast_global_op(
                     *n
                 }
             };
-            let Some(value) =
-                crate::bytecode::vm_props::fast_number_binary_numbers(left, op, right)
-            else {
-                return false;
-            };
-            store_slot(&mut regs[inst.a as usize], value);
-            true
+            crate::bytecode::vm_props::eval_number_binary_code_into(
+                &mut regs[inst.a as usize],
+                left,
+                op_code,
+                right,
+            )
         }
         _ => false,
     }
