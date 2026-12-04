@@ -16,9 +16,8 @@ use super::frame_stack::FrameExit;
 use super::ir::{Bytecode, NamedPropertyCache};
 use super::reference_admission::AdmissionContext;
 use super::reg_code::{
-    FLAG_BIN_ASSIGN_DST, FLAG_BIN_LHS_LOCAL, FLAG_BIN_OP_MASK, FLAG_BIN_RHS_LOCAL,
-    FLAG_CMP_LHS_LOCAL, FLAG_CMP_POP_FALLTHROUGH, FLAG_CMP_RHS_LOCAL, FLAG_SRC_LOCAL, NO_REG,
-    RegInst, RegOp, decode_binary_op, decode_object_property_meta, decode_update_op,
+    FLAG_BIN_ASSIGN_DST, FLAG_BIN_LHS_LOCAL, FLAG_BIN_OP_MASK, FLAG_BIN_RHS_LOCAL, FLAG_SRC_LOCAL,
+    NO_REG, RegInst, RegOp, decode_binary_op, decode_object_property_meta, decode_update_op,
 };
 use super::vm_props::{array_index_from_number, get_property, get_property_key};
 use super::vm_result::{Completion, FunctionBytecodeResult};
@@ -36,6 +35,7 @@ pub(super) mod frame_access;
 mod general_ops;
 mod inline_data;
 mod inline_props;
+mod inline_specialized;
 mod prop_ops;
 mod rare_ops;
 
@@ -814,127 +814,28 @@ impl Vm<'_, '_> {
                                 }
                                 RegOp::Add => {
                                     crate::diagnostics::count!(dispatched_numeric_ops);
-                                    let flags = inst.flags;
-                                    let lhs = inst.b as usize;
-                                    let rhs = inst.c as usize;
-                                    let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
-                                    if active.fast_read_opt_two_hot(
-                                        lhs,
-                                        (flags & FLAG_BIN_LHS_LOCAL) != 0,
-                                        rhs,
-                                        (flags & FLAG_BIN_RHS_LOCAL) != 0,
-                                    ) && (!assign_dst
-                                        || active.fast_assign_slot_hot(inst.a as usize))
-                                        && let (Value::Number(left), Value::Number(right)) =
-                                            (&regs[lhs], &regs[rhs])
-                                    {
-                                        let result = *left + *right;
-                                        super::frame_bank::store_number_slot(
-                                            &mut regs[inst.a as usize],
-                                            result,
-                                        );
-                                        if assign_dst {
-                                            crate::diagnostics::count!(
-                                                authoritative_assign_local_hits
-                                            );
-                                        }
-                                        continue 'dispatch;
-                                    }
-                                    if inline_data::try_binary_miss(regs, active, &meta, inst) {
+                                    if inline_specialized::try_add(regs, active, &meta, inst) {
                                         continue 'dispatch;
                                     }
                                     break 'dispatch false;
                                 }
                                 RegOp::Sub => {
                                     crate::diagnostics::count!(dispatched_numeric_ops);
-                                    let flags = inst.flags;
-                                    let lhs = inst.b as usize;
-                                    let rhs = inst.c as usize;
-                                    let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
-                                    if active.fast_read_opt_two_hot(
-                                        lhs,
-                                        (flags & FLAG_BIN_LHS_LOCAL) != 0,
-                                        rhs,
-                                        (flags & FLAG_BIN_RHS_LOCAL) != 0,
-                                    ) && (!assign_dst
-                                        || active.fast_assign_slot_hot(inst.a as usize))
-                                        && let (Value::Number(left), Value::Number(right)) =
-                                            (&regs[lhs], &regs[rhs])
-                                    {
-                                        let result = *left - *right;
-                                        super::frame_bank::store_number_slot(
-                                            &mut regs[inst.a as usize],
-                                            result,
-                                        );
-                                        if assign_dst {
-                                            crate::diagnostics::count!(
-                                                authoritative_assign_local_hits
-                                            );
-                                        }
-                                        continue 'dispatch;
-                                    }
-                                    if inline_data::try_binary_miss(regs, active, &meta, inst) {
+                                    if inline_specialized::try_sub(regs, active, &meta, inst) {
                                         continue 'dispatch;
                                     }
                                     break 'dispatch false;
                                 }
                                 RegOp::Mul => {
                                     crate::diagnostics::count!(dispatched_numeric_ops);
-                                    let flags = inst.flags;
-                                    let lhs = inst.b as usize;
-                                    let rhs = inst.c as usize;
-                                    let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
-                                    if active.fast_read_opt_two_hot(
-                                        lhs,
-                                        (flags & FLAG_BIN_LHS_LOCAL) != 0,
-                                        rhs,
-                                        (flags & FLAG_BIN_RHS_LOCAL) != 0,
-                                    ) && (!assign_dst
-                                        || active.fast_assign_slot_hot(inst.a as usize))
-                                        && let (Value::Number(left), Value::Number(right)) =
-                                            (&regs[lhs], &regs[rhs])
-                                    {
-                                        let result = *left * *right;
-                                        super::frame_bank::store_number_slot(
-                                            &mut regs[inst.a as usize],
-                                            result,
-                                        );
-                                        if assign_dst {
-                                            crate::diagnostics::count!(
-                                                authoritative_assign_local_hits
-                                            );
-                                        }
-                                        continue 'dispatch;
-                                    }
-                                    if inline_data::try_binary_miss(regs, active, &meta, inst) {
+                                    if inline_specialized::try_mul(regs, active, &meta, inst) {
                                         continue 'dispatch;
                                     }
                                     break 'dispatch false;
                                 }
                                 RegOp::AddConst => {
                                     crate::diagnostics::count!(dispatched_numeric_ops);
-                                    let flags = inst.flags;
-                                    let lhs_local = (flags & FLAG_BIN_LHS_LOCAL) != 0;
-                                    let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
-                                    if (!lhs_local || active.fast_read_slot_hot(inst.b as usize))
-                                        && (!assign_dst
-                                            || active.fast_assign_slot_hot(inst.a as usize))
-                                        && let (Value::Number(left), Some(Value::Number(right))) =
-                                            (&regs[inst.b as usize], constants.get(inst.c as usize))
-                                    {
-                                        let result = *left + *right;
-                                        super::frame_bank::store_number_slot(
-                                            &mut regs[inst.a as usize],
-                                            result,
-                                        );
-                                        if assign_dst {
-                                            crate::diagnostics::count!(
-                                                authoritative_assign_local_hits
-                                            );
-                                        }
-                                        continue 'dispatch;
-                                    }
-                                    if inline_data::try_binary_const_miss(
+                                    if inline_specialized::try_add_const(
                                         regs, active, &meta, constants, inst,
                                     ) {
                                         continue 'dispatch;
@@ -943,35 +844,7 @@ impl Vm<'_, '_> {
                                 }
                                 RegOp::StrictEqConst => {
                                     crate::diagnostics::count!(dispatched_numeric_ops);
-                                    let flags = inst.flags;
-                                    let lhs_local = (flags & FLAG_BIN_LHS_LOCAL) != 0;
-                                    let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
-                                    if (!lhs_local || active.fast_read_slot_hot(inst.b as usize))
-                                        && (!assign_dst
-                                            || active.fast_assign_slot_hot(inst.a as usize))
-                                        && let Some(right) = constants.get(inst.c as usize)
-                                        && let Some(eq) = inline_data::try_strict_eq_fast(
-                                            &regs[inst.b as usize],
-                                            right,
-                                        )
-                                    {
-                                        if !lhs_local && inst.a != inst.b {
-                                            super::frame_bank::clear_slot(
-                                                &mut regs[inst.b as usize],
-                                            );
-                                        }
-                                        super::frame_bank::store_bool_slot(
-                                            &mut regs[inst.a as usize],
-                                            eq,
-                                        );
-                                        if assign_dst {
-                                            crate::diagnostics::count!(
-                                                authoritative_assign_local_hits
-                                            );
-                                        }
-                                        continue 'dispatch;
-                                    }
-                                    if inline_data::try_binary_const_miss(
+                                    if inline_specialized::try_strict_eq_const(
                                         regs, active, &meta, constants, inst,
                                     ) {
                                         continue 'dispatch;
@@ -1072,35 +945,8 @@ impl Vm<'_, '_> {
                                 }
                                 RegOp::CmpLtJumpFalse => {
                                     crate::diagnostics::count!(dispatched_branch_return_ops);
-                                    let flags = inst.flags;
-                                    let lhs = inst.b as usize;
-                                    let rhs = inst.c as usize;
-                                    if active.fast_read_opt_two_hot(
-                                        lhs,
-                                        (flags & FLAG_CMP_LHS_LOCAL) != 0,
-                                        rhs,
-                                        (flags & FLAG_CMP_RHS_LOCAL) != 0,
-                                    ) && let (Value::Number(l), Value::Number(r)) =
-                                        (&regs[lhs], &regs[rhs])
-                                    {
-                                        let cond = *l < *r;
-                                        if !cond {
-                                            super::frame_bank::store_bool_slot(
-                                                &mut regs[inst.a as usize],
-                                                false,
-                                            );
-                                            break 'branch inst.imm as usize;
-                                        }
-                                        if (flags & FLAG_CMP_POP_FALLTHROUGH) == 0 {
-                                            super::frame_bank::store_bool_slot(
-                                                &mut regs[inst.a as usize],
-                                                true,
-                                            );
-                                        }
-                                        continue 'dispatch;
-                                    }
-                                    if let Some(cond) = inline_data::try_compare_jump_false_general(
-                                        regs, active, &meta, inst.a, inst.b, inst.c, flags,
+                                    if let Some(cond) = inline_specialized::try_cmp_lt_jump_false(
+                                        regs, active, &meta, inst,
                                     ) {
                                         if !cond {
                                             break 'branch inst.imm as usize;
@@ -1111,47 +957,9 @@ impl Vm<'_, '_> {
                                 }
                                 RegOp::CmpConstStrictEqJumpFalse => {
                                     crate::diagnostics::count!(dispatched_branch_return_ops);
-                                    let flags = inst.flags;
-                                    let lhs_local = (flags & FLAG_CMP_LHS_LOCAL) != 0;
-                                    if (!lhs_local || active.fast_read_slot_hot(inst.b as usize))
-                                        && let Some(right) = constants.get(inst.c as usize)
-                                        && let Some(cond) = inline_data::try_strict_eq_fast(
-                                            &regs[inst.b as usize],
-                                            right,
-                                        )
-                                    {
-                                        let write_dst =
-                                            !cond || (flags & FLAG_CMP_POP_FALLTHROUGH) == 0;
-                                        if !lhs_local && (!write_dst || inst.a != inst.b) {
-                                            super::frame_bank::clear_slot(
-                                                &mut regs[inst.b as usize],
-                                            );
-                                        }
-                                        if !cond {
-                                            super::frame_bank::store_bool_slot(
-                                                &mut regs[inst.a as usize],
-                                                false,
-                                            );
-                                            break 'branch inst.imm as usize;
-                                        }
-                                        if write_dst {
-                                            super::frame_bank::store_bool_slot(
-                                                &mut regs[inst.a as usize],
-                                                true,
-                                            );
-                                        }
-                                        continue 'dispatch;
-                                    }
                                     if let Some(cond) =
-                                        inline_data::try_compare_const_jump_false_general(
-                                            regs,
-                                            active,
-                                            &meta,
-                                            constants,
-                                            inst.a,
-                                            inst.b,
-                                            inst.c as usize,
-                                            flags,
+                                        inline_specialized::try_cmp_const_strict_eq_jump_false(
+                                            regs, active, &meta, constants, inst,
                                         )
                                     {
                                         if !cond {
