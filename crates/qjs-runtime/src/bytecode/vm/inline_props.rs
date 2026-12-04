@@ -57,6 +57,7 @@ fn try_fast_get_named_same_reg(
     false
 }
 
+#[cold]
 #[inline(never)]
 fn try_fast_get_named_captured_local(
     regs: &mut [Value],

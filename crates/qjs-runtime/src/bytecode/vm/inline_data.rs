@@ -356,13 +356,12 @@ fn warm_captured_cell<'r>(
     {
         return None;
     }
-    let bit = 1_u128 << slot;
-    let direct_upvalues = (flags & HAS_GLOBAL_ROOT) == 0
-        && (flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0;
-    let init_mutable = (active.initialized_mutable_slots & bit) != 0;
-    let realm_slot_valid = (active.realm_binding_slots & bit) != 0
-        && meta.realm.binding_cells().generation() == active.realm_binding_generation;
-    if direct_upvalues || init_mutable || realm_slot_valid {
+    if ((flags & HAS_GLOBAL_ROOT) == 0
+        && (flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0)
+        || (active.initialized_mutable_slots & (1_u128 << slot)) != 0
+        || ((active.realm_binding_slots & (1_u128 << slot)) != 0
+            && meta.realm.binding_cells().generation() == active.realm_binding_generation)
+    {
         return meta.local_upvalue_cell(slot);
     }
     None
@@ -398,7 +397,15 @@ fn try_captured_cell_load(
         crate::diagnostics::count!(authoritative_load_local_hits);
         return true;
     }
-    if let Some(cell) = warm_captured_cell(active, meta, slot) {
+    let flags = meta.header.flags;
+    if (flags & HAS_GLOBAL_ROOT) != 0 {
+        if meta.fast_global_guards(active)
+            && let Some(Some(cache)) = meta.bytecode.reg_code.local_global_caches.get(slot)
+            && cache.try_load_into(meta.realm, &mut regs[dst as usize])
+        {
+            return true;
+        }
+    } else if let Some(cell) = warm_captured_cell(active, meta, slot) {
         if cell.copy_value_into(&mut regs[dst as usize]) {
             #[cfg(feature = "perf-counters")]
             if (meta.indexed_cell_slots() & (1_u128 << slot)) != 0 {
@@ -407,14 +414,6 @@ fn try_captured_cell_load(
             return true;
         }
         return false;
-    }
-    let flags = meta.header.flags;
-    if (flags & HAS_GLOBAL_ROOT) != 0
-        && meta.fast_global_guards(active)
-        && let Some(Some(cache)) = meta.bytecode.reg_code.local_global_caches.get(slot)
-        && cache.try_load_into(meta.realm, &mut regs[dst as usize])
-    {
-        return true;
     }
     try_captured_cell_load_cold(regs, active, meta, dst, slot, flags)
 }
@@ -789,16 +788,16 @@ fn read_captured_number_inline(
     meta: &FrameMeta<'_>,
     slot: usize,
 ) -> Option<f64> {
-    if let Some(cell) = warm_captured_cell(active, meta, slot) {
-        return cell.number_if_active_object_route();
-    }
     let flags = meta.header.flags;
-    if (flags & HAS_GLOBAL_ROOT) != 0
-        && meta.fast_global_guards(active)
-        && let Some(Some(cache)) = meta.bytecode.reg_code.local_global_caches.get(slot)
-        && let Some(number) = cache.try_load_number(meta.realm)
-    {
-        return Some(number);
+    if (flags & HAS_GLOBAL_ROOT) != 0 {
+        if meta.fast_global_guards(active)
+            && let Some(Some(cache)) = meta.bytecode.reg_code.local_global_caches.get(slot)
+            && let Some(number) = cache.try_load_number(meta.realm)
+        {
+            return Some(number);
+        }
+    } else if let Some(cell) = warm_captured_cell(active, meta, slot) {
+        return cell.number_if_active_object_route();
     }
     read_captured_number_cold(active, meta, slot, flags)
 }
@@ -1417,7 +1416,7 @@ pub(super) fn try_update_local_number(
 }
 
 #[allow(clippy::too_many_arguments)]
-#[inline(never)]
+#[inline(always)]
 fn try_compare_numbers_slow(
     regs: &[Value],
     active: &ActiveFrameCache,

@@ -203,11 +203,6 @@ impl GlobalBindingCache {
         if self.try_load_fast_fields_into(realm, dst) {
             return true;
         }
-        self.try_load_into_slow(realm, dst)
-    }
-
-    #[inline(never)]
-    fn try_load_into_slow(&self, realm: &Realm, dst: &mut Value) -> bool {
         let state = self.state.borrow();
         let realm_addr = Rc::as_ptr(realm) as usize;
         let realm_generation = realm.binding_cells().generation();
@@ -231,13 +226,7 @@ impl GlobalBindingCache {
                 if *cached_addr != realm_addr || *cached_gen != realm_generation {
                     return false;
                 }
-                let Some(global_this) = realm.global_object() else {
-                    return false;
-                };
-                if global_this.is_typed_array_exotic() {
-                    return false;
-                }
-                let Some(val) = prop_cache.get(global_this) else {
+                let Some(val) = Self::load_prop_cache_cold(realm, prop_cache) else {
                     return false;
                 };
                 drop(state);
@@ -245,6 +234,16 @@ impl GlobalBindingCache {
                 true
             }
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn load_prop_cache_cold(realm: &Realm, prop_cache: &NamedPropertyCache) -> Option<Value> {
+        let global_this = realm.global_object()?;
+        if global_this.is_typed_array_exotic() {
+            return None;
+        }
+        prop_cache.get(global_this)
     }
 
     #[inline(always)]
@@ -261,11 +260,6 @@ impl GlobalBindingCache {
                 return Some(n);
             }
         }
-        self.try_load_number_slow(realm)
-    }
-
-    #[inline(never)]
-    fn try_load_number_slow(&self, realm: &Realm) -> Option<f64> {
         let state = self.state.borrow();
         let realm_addr = Rc::as_ptr(realm) as usize;
         let realm_generation = realm.binding_cells().generation();
@@ -289,15 +283,17 @@ impl GlobalBindingCache {
                 if *cached_addr != realm_addr || *cached_gen != realm_generation {
                     return None;
                 }
-                let global_this = realm.global_object()?;
-                if global_this.is_typed_array_exotic() {
-                    return None;
-                }
-                match prop_cache.get(global_this)? {
-                    Value::Number(n) => Some(n),
-                    _ => None,
-                }
+                Self::load_prop_cache_number_cold(realm, prop_cache)
             }
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn load_prop_cache_number_cold(realm: &Realm, prop_cache: &NamedPropertyCache) -> Option<f64> {
+        match Self::load_prop_cache_cold(realm, prop_cache)? {
+            Value::Number(n) => Some(n),
+            _ => None,
         }
     }
 
@@ -349,11 +345,7 @@ impl GlobalBindingCache {
                 if *cached_addr != realm_addr || *cached_gen != realm_generation {
                     return None;
                 }
-                let global_this = realm.global_object()?;
-                if global_this.is_typed_array_exotic() {
-                    return None;
-                }
-                let val = prop_cache.get(global_this)?;
+                let val = Self::load_prop_cache_cold(realm, prop_cache)?;
                 Some(f(&val))
             }
         }
@@ -399,12 +391,6 @@ impl GlobalBindingCache {
         let new_entry = if let Some(cell) = realm.cell(name) {
             if !cell.is_initialized() {
                 return;
-            }
-            if cell.metadata().kind == BindingKind::ObjectStorage
-                && !cell.object_route_is_invalidated()
-                && let Some(global_this) = realm.global_object()
-            {
-                try_sync_fast_global_slot(global_this);
             }
             GlobalLoadEntry::RealmCell {
                 realm_addr,
