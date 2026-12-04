@@ -1416,7 +1416,7 @@ pub(super) fn try_update_local_number(
 }
 
 #[allow(clippy::too_many_arguments)]
-#[inline(always)]
+#[inline(never)]
 fn try_compare_numbers_slow(
     regs: &[Value],
     active: &ActiveFrameCache,
