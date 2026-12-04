@@ -222,3 +222,98 @@ Accepted by the lead with the following amendments (applies to implementation wi
 5. **`audio-beat-detection`**: wall-clock-coupled; report instruction counts only, never use as evidence for or against a sub-step.
 6. **Screens & budgets**: every sub-step must beat `< 1.000` on both instructions and cycles on its targets without real control regressions, and keep `dispatch::<false> <= 21,504 B` and `subq <= 456`, or be repaired within the step or reverted.
 7. **Preview & gates**: run one 3-block iMac preview (`t077-s7-preview` vs `cfd230f9`; development, external, and broad+sentinel all `< 1.0`), then full §9.2 gates including the Stage 4/5/6 reviewer fuzzers (`fuzzic.py`, `fuzzcall.py`) and the new arithmetic/comparison fuzzer. Never push to `origin`.
+
+---
+
+## 10. Implementation Receipts
+
+Branch: `agent/t077-exec-core-s7/agy` (base `main` = `cfd230f9`, freeze = `79c2ecb7`, lead-amendment audit = `06bc7dc5`, final runtime commit = `8167d24a`). Never pushed to `origin`.
+
+### 10.1 Sub-Step Commits & iMac Counter Screens (7 pairs each)
+
+| Sub-Step | Commit | Status | iMac Screen Job | Targets vs prev (insns / cycles / wall) | Controls vs prev (insns / cycles / wall) | Cumulative Targets vs `cfd230f9` (insns / cycles / wall) |
+|---|---|---|---|---|---|---|
+| **Freeze & audit** | `79c2ecb7`, `06bc7dc5` | Kept | — | — | — | — |
+| **S7.1a (representation)** | `b2cc24d5` | **Accepted** | `20261204T085203Z-t077-s71a-screen` | **0.9371× / 0.9084× / 0.9305×** | **0.9746× / 0.9583× / 0.9972×** | 0.9371× / 0.9084× / 0.9305× |
+| **S7.1b (dispatch slimming)** | `0657e3d9` | **Accepted** | `20261204T090943Z-t077-s71b-screen` | **0.9680× / 0.9708× / 0.9223×** | 0.9858× / 1.0106× (micro noise) / 0.9741× | **0.9071× / 0.8376× / 0.8578×** |
+| **S7.2 (late 7-op specialization)** | `df2c5be7` | **Accepted** | `20261204T093532Z-t077-s72-screen` | **0.9599× / 0.9849× / 0.9713×** | 0.9743× / 1.0143× (micro noise) / 0.9613× | **0.8837× / 0.8716× / 0.8674×** |
+| **S7.3 (initial)** | `383e74eb` | **Failed gate** | `20261204T095931Z-t077-s73-screen` | 1.0004× / 1.0070× / 0.9777× | 1.0143× / 0.8973× / 1.0190× | 0.9295× / 0.9246× / 0.9246× |
+| **S7.3 (repair)** | `f2144239` | **Failed gate** | `20261204T101640Z-t077-s73-r2-screen` | 0.9940× / 1.0131× / 0.9778× | 1.0039× / 0.9838× / 0.9915× | 0.9236× / 0.9104× / 0.9211× |
+| **Revert S7.3** | `2ed9d7d5` | **Accepted** | `20261204T103143Z-t077-s7-preview` | Reverts `383e74eb`+`f2144239` (retains `#[cfg(any(debug_assertions, test))]` release warning fix on `specialized_binary_op_code`) | — | — |
+| **S7.2 debug stack-depth fix** | `8167d24a` | **Accepted (final runtime)** | `20261204T104611Z-t077-s7-final-disasm` + `20261204T104920Z-t077-s7-preview` | Outlines 7 S7.2 helpers in debug builds (`#[cfg_attr(debug_assertions, inline(never))]` / `#[cfg_attr(not(debug_assertions), inline(always))]`) in `vm/inline_specialized.rs` | — | See §10.4 preview |
+
+Why S7.3 was reverted per Amendment 6: `global_this` holds >64 built-in properties and is always in dictionary mode (`layout_id == 0`), so factoring `try_fast_global_op` pushed the hot global-var read/write path out-of-line (`bitops-bitwise-and` `+9.1%` insns / `+5.3%` wall, `math-partial-sums` `+6.4%` insns / `+5.9%` wall even after repair), and adding `CLEAN_SIMPLE` + `Call|CallResolved` handling to `dispatch::<false>` introduced extra `pc` register copies in the dispatch header (`empty_loop` `+0.84%–1.67%` insns, targets `1.0131×` cycles).
+
+### 10.2 x86_64 Release Disassembly Table (iMac)
+
+| Revision | Step | `dispatch::<false>` (B) | `subq` (B) | `panic_bounds_check` | Indirect `jmpq *` | `to_int32_number_slow` | `dispatch::<true>` (B) | Combined (B) |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| `cfd230f9` | `main` baseline | 20,960 | 456 | 88 | 27 | 13 | 22,224 | 43,184 |
+| `b2cc24d5` | S7.1a | 20,256 | 456 | 85 | 20 | 13 | 20,912 | 41,168 |
+| `0657e3d9` | S7.1b | 17,120 | 440 | 77 | 36 | 2 | 18,272 | 35,392 |
+| `df2c5be7` / `2ed9d7d5` | S7.2 / Revert S7.3 | 20,112 | 440 | 97 | 13 | 2 | 21,072 | 41,184 |
+| `383e74eb` | S7.3 initial (reverted) | 20,592 | 440 | 97 | 31 | 2 | 20,832 | 41,424 |
+| `f2144239` | S7.3 repair (reverted) | 20,224 | 440 | 97 | 20 | 2 | 21,728 | 41,952 |
+| **`8167d24a`** | **Final runtime** | **20,048** | **440** | **97** | **19** | **2** | **20,992** | **41,040** |
+
+All accepted steps and final head satisfy `dispatch::<false> <= 21,504 B`, `subq <= 456`, and combined `<= 44,032 B`. In `0657e3d9`–`8167d24a`, `own_data_property_read_string` makes `0` inline calls to `property_key_lease` (`1` cold miss call to `property_key_lease_miss`).
+
+### 10.3 S7.2 Measured Dev-Lane Dynamic Op Frequency & Final Op Set
+
+Measured across all 10 development cases (`1,094,673,241` total executed dev ops). Emitted by one late op-selection pass `select_specialized_ops` in `reg_lower.rs` running strictly after `compute_written_ranges` (which asserts specialized ops are unreachable during earlier lowering) and before `verify_reg_code`.
+
+**Selected 7 specialized ops (`>= ~1%` pooled or mean share; `139.00M` ops = `12.70%` pooled / `9.92%` mean):**
+
+| Generic Form | Specialized `RegOp` | Dev Executions | Pooled % | Mean % | Max Case % |
+|---|---|---:|---:|---:|---:|
+| `CompareJumpFalse(Lt)` | `CmpLtJumpFalse` | 32,845,172 | 3.00% | 2.40% | 7.10% |
+| `Binary(Mul)` | `Mul` | 26,956,778 | 2.46% | 1.26% | 11.12% |
+| `Binary(Sub)` | `Sub` | 21,424,302 | 1.96% | 1.16% | 4.61% |
+| `Binary(Add)` | `Add` | 19,633,949 | 1.79% | 1.28% | 5.74% |
+| `BinaryConst(Add)` | `AddConst` | 18,379,077 | 1.68% | 1.23% | 5.66% |
+| `CompareConstJumpFalse(StrictEq)` | `CmpConstStrictEqJumpFalse` | 10,498,833 | 0.96% | 1.30% | 6.10% |
+| `BinaryConst(StrictEq)` | `StrictEqConst` | 9,263,987 | 0.85% | 1.29% | 4.39% |
+
+**Omitted candidates (`< 1%` of dev ops):** `CompareJumpFalse(Gt)` (0.73%), `Binary(StrictEq)` (0.53%), `Binary(Lt)` (0.44%), `BinaryConst(Eq)` (0.31%), `CompareJumpFalse(Ge)` (0.28%), `BinaryConst(Sub)` (0.25%), `CompareConstJumpFalse(Lt)` (0.24%), `CompareConstJumpFalse(StrictNe)` (0.24%), `CompareJumpFalse(StrictNe)` (0.22%), `Binary(StrictNe)` (0.20%), `CompareJumpFalse(StrictEq)` (0.19%), `CompareConstJumpFalse(Eq)` (0.18%), `CompareConstJumpFalse(Ne)` (0.15%), `BinaryConst(BitwiseOr)` (0.15%), `CompareConstJumpFalse(Gt)` (0.14%), `Binary(Gt)` (0.14%), `BinaryConst(Rem)` (0.14%), `BinaryConst(Div)` (0.11%), `BinaryConst(StrictNe)` (0.11%), `CompareJumpFalse(Le)` (0.10%).
+
+### 10.4 3-Block iMac Preview & RSS (`8167d24a` vs `cfd230f9`)
+
+- **Final preview job**: **`20261204T104920Z-t077-s7-preview`** (`8167d24a`, binary SHA `aad5ce810b5551dc0fd18444ed0ef99bb68776077c11240aba9bbc77f1f8a57b` vs `cfd230f9`, `69dc5ea42b5823bca842b6f72aff725fd38b69883a39242328c3f56636feb8f9`; 3 blocks, `workers-4`). *(Earlier preview `20261204T103143Z-t077-s7-preview` on `2ed9d7d5` showed matching results: dev `0.9472×`, ext `0.9080×`, broad+sentinel `0.9102×`, portfolio `0.9133×`.)*
+- **Dev-lane Max RSS** (`20261204T110046Z-t077-s7-final-rss2`, `8167d24a` vs `cfd230f9`): geomean **`1.0119×`** (range `0.9765×` `js-yaml` to `1.0537×` `immutable`).
+
+| Lane | Cases | `cand / cfd230f9` | `cand / quickjs-ng` | Notes |
+|---|---:|---:|---:|---|
+| **Development** | 10 | **0.9514×** | **1.7977×** | 10/10 below `1.0` (`big.js` `0.8548×`, `matter-js` `0.8705×`, `js-yaml` `0.9639×`, `lodash` `0.9665×`, `meriyah` `0.9680×`, `moment` `0.9684×`, `diff` `0.9750×`, `papaparse` `0.9811×`, `immutable` `0.9813×`, `graphlib` `0.9960×`) |
+| **External** | 45 | **0.9036×** | **1.1192×** | JetStream 3 `0.9147×` (`1.3182×` NG), **Kraken `0.8461×` (`0.8633×` NG)**, SunSpider `0.9339×` (`1.2473×` NG) |
+| **Broad** | 25 | **0.9096×** | **1.2122×** | — |
+| **Sentinel** | 6 | **0.9589×** | **1.9943×** | — |
+| **Broad + Sentinel** | 31 | **0.9189×** | **1.3348×** | — |
+| **Full Portfolio** | 86 | **0.9145×** | **1.2602×** | — |
+
+**Status of the 11 Stage 6 regressions (`20261204T104920Z-t077-s7-preview`; `audio-beat-detection` from `20261204T104611Z-t077-s7-final-disasm`):**
+
+| Case | `cand / cfd230f9` | `cand / quickjs-ng` | Notes |
+|---|---:|---:|---|
+| `broad/property_dynamic_read` | **0.7420×** | 0.8642× | Fixed by S7.1b `property_key_lease` inline fast path |
+| `broad/many_locals_call` | **0.7952×** | 1.1000× | Recovered via S7.1/S7.2 slot & dispatch wins |
+| `external/kraken-1.1/audio-beat-detection` | **0.8381× insns** `[0.8330, 0.8412]` | — | Wall/cycles excluded per Amendment 5; instruction count only |
+| `broad/array_write` | **0.8039×** | 0.7680× | — |
+| `external/kraken-1.1/imaging-desaturate` | **0.7468×** | 0.6439× | — |
+| `external/sunspider-1.0/bitops-nsieve-bits` | **0.8548×** | 1.4905× | — |
+| `external/kraken-1.1/audio-fft` | **0.7018×** | 0.7201× | — |
+| `development/big.js/arith` | **0.8548×** | 1.0994× | — |
+| `external/sunspider-1.0/access-fannkuch` | **0.8694×** | 0.6263× | — |
+| `external/kraken-1.1/audio-dft` | **0.8302×** | 1.0760× | — |
+| `broad/property_write` | **0.7931×** | 1.3972× | — |
+
+### 10.5 Correctness Gates (All Run on Final Runtime `8167d24a`)
+
+1. **`RUSTFLAGS="-D warnings" cargo build --release --workspace`**: **PASS** (0 warnings).
+2. **`./scripts/check.sh`**: **PASS** (fmt, clippy default/`agents`/`perf-counters`, `agents` 21/21, `perf-counters` 12/12, full workspace tests incl. 2,386 `qjs-runtime` tests with `is_primitive_covers_every_value_variant` + slot-overwrite refcount drop accounting + S7.2 verifier/runtime tests, context, file-size, 5,176/5,176 Test262 subset).
+3. **`./scripts/compare-qjs.sh`**: **PASS** (349/349 fixtures in debug `COMPARE_QJS_JOBS=4` and release `QJS_CLI_PROFILE=release`, both default and `QJS_DISABLE_IC=1`; note: running debug at default full-core parallelism can hit the 10s wall timeout on `named-property-iterative-release.js`, which runs in 3.75s single-threaded debug / 0.13s release).
+4. **Complete configured Test262 `--all --exact`** (`QJS_CLI_PROFILE=release QJS_AGENTS=1` with `--features agents` binary): **PASS** (`42,672 / 42,672` pass, `0` fail, `0` timeout, `0` not-run, `0` actionable gaps vs QuickJS-NG; `both_pass: 42,602`, `rust_pass_quickjs_ng_nonpass: 70`; identical to `docs/conformance/burndown.jsonl`, so no redundant burndown entry added).
+5. **Depth probe** (`tasks/diagnostics/T077-s3a-depth-probe.py` vs `cfd230f9`): **PASS** (**28/28**, 0 `stack-abort`, 0 lost depth; gained depth in both profiles: debug `forEach 893->900`, `map 868->875`, `reduce 903->908`, `yield_star 415->416`; release `yield_star 3950->3970`; all other 23 cases `4096 cap`).
+6. **`tools.binding_fuzz.run`** (6 modes vs `cfd230f9` and QuickJS-NG): **PASS** (`8,000 / 8,000` seeds = `2,000 × 4` profiles; `MATCH: 5,258`, `PRE: 2,742`, `0` `CHANGED`, `0` mode failures).
+7. **Dual debug stress** (`QJS_VERIFY_BINDINGS=1 QJS_POISON_RELEASED_SCOPES=1 QJS_VERIFY_IC=1 cargo test -p qjs-runtime`): **PASS** (`2,386/2,386` without `QJS_FORCE_EVAL_EXPOSURE=1` and `2,386/2,386` with `QJS_FORCE_EVAL_EXPOSURE=1`).
+8. **Stage 4/5/6 reviewer corpus & fuzzers** (vs `cfd230f9`): **PASS** — static corpus (`31/31` files rel+dbg, 0 diffs), Stage 4 `fuzz.py` (`7,500` seeds, 0 diffs), `fuzz2.py` (`3,000` seeds, 0 diffs), Stage 5 `fuzzcb.py` (`5,000` rel + `2,000` dbg seeds; 0 semantic diffs — seed `659` timed out identically in head and base, seed `3580` recursed +14 frames deeper before identical unwind), `recfuzz.py` (`3,000` seeds, 0 diffs), Stage 6 `fuzzic.py` (`6,000` rel + `2,000` dbg w/ `QJS_VERIFY_IC=1`, 0 diffs), `fuzzcall.py` (`6,000` rel + `2,000` dbg, 0 diffs).
+9. **Stage 7 mixed-type arithmetic & comparison differential fuzzer** (`fuzz_arith_cmp.py` across `reg/reg`, `reg/const`, `const/reg` over `NaN`/`±0`/`±Infinity`/int-doubles/strings/booleans/`null`/`undefined`/`valueOf`/`toString`/`Symbol.toPrimitive`/BigInt/Symbols vs `cfd230f9` and QuickJS-NG): **PASS** (`6,000` rel + `2,000` dbg = `8,000` seeds, **`0` diffs vs `cfd230f9`**; `903` rel / `304` dbg pre-existing `head == base != NG` diffs from pre-existing `qjs-rust` relational `Symbol.toPrimitive` hint `'default'` vs `'number'` and QuickJS-NG's `-1n <= -2147483648` bug).
