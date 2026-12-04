@@ -659,9 +659,11 @@ impl Vm<'_, '_> {
                                 RegOp::GetProp => {
                                     crate::diagnostics::count!(dispatched_computed_property_ops);
                                     crate::diagnostics::count!(computed_property_reads);
-                                    if inline_props::try_fast_get_prop_dense_hot(
-                                        regs, active, &meta, inst,
-                                    ) {
+                                    if inline_props::try_fast_get_prop_dense_hot(regs, active, inst)
+                                        || inline_props::try_fast_get_prop(
+                                            regs, active, &meta, inst.a, inst.b, inst.c, inst.flags,
+                                        )
+                                    {
                                         continue 'dispatch;
                                     }
                                     break 'dispatch false;
@@ -669,9 +671,12 @@ impl Vm<'_, '_> {
                                 RegOp::SetProp => {
                                     crate::diagnostics::count!(dispatched_computed_property_ops);
                                     crate::diagnostics::count!(computed_property_writes);
-                                    if inline_props::try_fast_set_prop_dense_hot(
-                                        regs, active, &meta, inst,
-                                    ) {
+                                    if inline_props::try_fast_set_prop_dense_hot(regs, active, inst)
+                                        || inline_props::try_fast_set_prop(
+                                            regs, active, &meta, inst.a, inst.b, inst.c, inst.imm,
+                                            inst.flags,
+                                        )
+                                    {
                                         continue 'dispatch;
                                     }
                                     break 'dispatch false;

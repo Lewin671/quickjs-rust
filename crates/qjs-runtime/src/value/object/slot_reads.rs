@@ -8,12 +8,13 @@ use crate::value::layout::Layout;
 #[cfg(test)]
 use std::rc::Rc;
 
-pub(crate) const POLY_KIND_EMPTY: u8 = 0;
-pub(crate) const POLY_KIND_OWN_WRITABLE: u8 = 1;
-pub(crate) const POLY_KIND_OWN_READONLY: u8 = 2;
-pub(crate) const POLY_KIND_OWN_DATA_OTHER: u8 = 3;
-pub(crate) const POLY_KIND_MISSING: u8 = 4;
-pub(crate) const POLY_KIND_INHERITED_CONST: u8 = 5;
+pub(crate) const POLY_SLOT_MASK: u32 = crate::value::layout::MAX_LAYOUT_SLOT;
+pub(crate) const POLY_WRITABLE_BIT: u32 = 1 << 29;
+pub(crate) const POLY_READONLY_BIT: u32 = 1 << 30;
+pub(crate) const POLY_NON_OWN_BIT: u32 = 1 << 31;
+/// Sub-flag under `POLY_NON_OWN_BIT`: `Missing` when set, `InheritedConstant` when clear.
+pub(crate) const POLY_MISSING_BIT: u32 = 1 << 29;
+const _: () = assert!(POLY_SLOT_MASK == 0x1fff_ffff);
 
 pub(crate) enum PolySharedMatch {
     Miss,
@@ -190,29 +191,25 @@ impl ObjectRef {
     /// Direct 4-way polymorphic shared lookup matching never-reused `LayoutId`s
     /// in parallel under a single `RefCell` borrow.
     ///
-    /// For own-data ways (`kinds[way] == POLY_KIND_OWN_DATA` or
-    /// `POLY_KIND_OWN_WRITABLE`), loads directly into `dst` after dropping the
-    /// borrow and returns `PolySharedMatch::Loaded(way)`. For `Missing` /
-    /// `InheritedConstant` ways, drops the borrow and returns
-    /// `PolySharedMatch::CheckChain(way)` so the caller verifies chain validity
-    /// and copies any weak constant.
+    /// Each `slots[way]` packs the slot index in `POLY_SLOT_MASK` and kind bits
+    /// in bits 29..31: sign bit `0` (`(raw as i32) >= 0`) is own-data and loads
+    /// directly into `dst` after dropping the borrow; sign bit `1` is `Missing`
+    /// or `InheritedConstant` and returns `PolySharedMatch::CheckChain(way)`.
     #[inline(always)]
     pub(crate) fn load_poly_shared_by_id_into(
         &self,
         domain: &AtomDomain,
         layout_ids: &[u64; 4],
         slots: &[u32; 4],
-        kinds: &[u8; 4],
         dst: &mut Value,
     ) -> PolySharedMatch {
         let store = self.0.properties.borrow();
         if !store.domain().ptr_eq(domain) {
             return PolySharedMatch::Miss;
         }
-        let id = store.shared_guard_layout_id();
-        if id == 0 {
-            return PolySharedMatch::Miss;
-        }
+        // `layout_ids` holds only non-zero shared ordinary `LayoutId`s minted
+        // in `domain`, so a non-shared or non-ordinary store id can never match.
+        let id = store.layout_id().get();
         let mask = u32::from(layout_ids[0] == id)
             | (u32::from(layout_ids[1] == id) << 1)
             | (u32::from(layout_ids[2] == id) << 2)
@@ -221,12 +218,9 @@ impl ObjectRef {
             return PolySharedMatch::Miss;
         }
         let way = mask.trailing_zeros() as usize;
-        let kind = kinds[way];
-        if kind == POLY_KIND_OWN_WRITABLE
-            || kind == POLY_KIND_OWN_READONLY
-            || kind == POLY_KIND_OWN_DATA_OTHER
-        {
-            let Some(value) = store.slot_value(slots[way] as usize) else {
+        let raw = slots[way];
+        if (raw as i32) >= 0 {
+            let Some(value) = store.slot_value((raw & POLY_SLOT_MASK) as usize) else {
                 return PolySharedMatch::Miss;
             };
             match value {
@@ -256,11 +250,8 @@ impl ObjectRef {
             }
             return PolySharedMatch::Loaded(way);
         }
-        if kind == POLY_KIND_MISSING || kind == POLY_KIND_INHERITED_CONST {
-            drop(store);
-            return PolySharedMatch::CheckChain(way);
-        }
-        PolySharedMatch::Miss
+        drop(store);
+        PolySharedMatch::CheckChain(way)
     }
 
     /// Direct 4-way polymorphic own-shared writable slot overwrite from `&Value`.
@@ -270,7 +261,6 @@ impl ObjectRef {
         domain: &AtomDomain,
         layout_ids: &[u64; 4],
         slots: &[u32; 4],
-        kinds: &[u8; 4],
         value: &Value,
     ) -> Option<crate::value::OwnDataPropertyWrite> {
         let mut store = self.0.properties.borrow_mut();
@@ -286,23 +276,27 @@ impl ObjectRef {
             return None;
         }
         let way = mask.trailing_zeros() as usize;
-        match kinds[way] {
-            POLY_KIND_OWN_WRITABLE => {
-                store.prepare_guarded_write();
-                let target = store.slot_value_mut(slots[way] as usize)?;
-                if let (Value::Number(dst_n), Value::Number(src_n)) = (&mut *target, value) {
-                    *dst_n = *src_n;
-                    return Some(crate::value::OwnDataPropertyWrite::Written);
-                }
-                let cloned = crate::bytecode::frame_bank::clone_value_fast(value);
-                let old = std::mem::replace(target, cloned);
-                drop(store);
-                crate::bytecode::frame_bank::discard(old);
-                Some(crate::value::OwnDataPropertyWrite::Written)
-            }
-            POLY_KIND_OWN_READONLY => Some(crate::value::OwnDataPropertyWrite::ReadOnly),
-            _ => None,
+        let raw = slots[way];
+        if (raw as i32) < 0 {
+            return None;
         }
+        if (raw & POLY_WRITABLE_BIT) != 0 {
+            store.prepare_guarded_write();
+            let target = store.slot_value_mut((raw & POLY_SLOT_MASK) as usize)?;
+            if let (Value::Number(dst_n), Value::Number(src_n)) = (&mut *target, value) {
+                *dst_n = *src_n;
+                return Some(crate::value::OwnDataPropertyWrite::Written);
+            }
+            let cloned = crate::bytecode::frame_bank::clone_value_fast(value);
+            let old = std::mem::replace(target, cloned);
+            drop(store);
+            crate::bytecode::frame_bank::discard(old);
+            return Some(crate::value::OwnDataPropertyWrite::Written);
+        }
+        if (raw & POLY_READONLY_BIT) != 0 {
+            return Some(crate::value::OwnDataPropertyWrite::ReadOnly);
+        }
+        None
     }
 
     /// Direct 4-way polymorphic own-shared writable slot overwrite moving `value`.
@@ -312,7 +306,6 @@ impl ObjectRef {
         domain: &AtomDomain,
         layout_ids: &[u64; 4],
         slots: &[u32; 4],
-        kinds: &[u8; 4],
         value: Value,
     ) -> Result<(), Value> {
         let mut store = self.0.properties.borrow_mut();
@@ -328,11 +321,12 @@ impl ObjectRef {
             return Err(value);
         }
         let way = mask.trailing_zeros() as usize;
-        if kinds[way] != POLY_KIND_OWN_WRITABLE {
+        let raw = slots[way];
+        if (raw & (POLY_NON_OWN_BIT | POLY_WRITABLE_BIT)) != POLY_WRITABLE_BIT {
             return Err(value);
         }
         store.prepare_guarded_write();
-        let Some(target) = store.slot_value_mut(slots[way] as usize) else {
+        let Some(target) = store.slot_value_mut((raw & POLY_SLOT_MASK) as usize) else {
             return Err(value);
         };
         if let (Value::Number(dst_n), Value::Number(src_n)) = (&mut *target, &value) {

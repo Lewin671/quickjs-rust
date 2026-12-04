@@ -22,8 +22,8 @@
 //! it never shares entries across domains.
 use crate::property::atom::{AtomDomain, KeyLease, WeakKeyLease};
 use crate::value::{
-    OwnDataPropertyWrite, POLY_KIND_EMPTY, POLY_KIND_INHERITED_CONST, POLY_KIND_MISSING,
-    POLY_KIND_OWN_DATA_OTHER, POLY_KIND_OWN_READONLY, POLY_KIND_OWN_WRITABLE, PolySharedMatch,
+    OwnDataPropertyWrite, POLY_MISSING_BIT, POLY_NON_OWN_BIT, POLY_READONLY_BIT, POLY_SLOT_MASK,
+    POLY_WRITABLE_BIT, PolySharedMatch,
     layout::{LayoutVersion, StructuralDependency},
     named::{NamedTarget, Probe, Virtual, WeakTarget},
 };
@@ -76,8 +76,8 @@ const _: () = assert!(MONO_SLOT_MASK == 0x1fff_ffff);
 struct SharedPolyData {
     /// Never-reused `LayoutId`s within the site's domain (`0` = empty or foreign/non-ordinary).
     layout_ids: [u64; 4],
+    /// Low 29 bits = slot index (`POLY_SLOT_MASK`); bits 29..31 = `POLY_*_BIT` kind flags.
     slots: [u32; 4],
-    kinds: [u8; 4],
     entries: [Entry; 4],
 }
 #[derive(Debug, Default)]
@@ -222,30 +222,37 @@ impl Entry {
             chain: None,
         }
     }
-    fn shared_poly_kind(&self) -> Option<u8> {
+    /// Returns `Some(None)` for an empty way, `Some(Some(packed_slot))` for an
+    /// admitted shared-poly way, or `None` if this entry requires `Entries::Poly`.
+    fn shared_poly_slot(&self) -> Option<Option<u32>> {
         if !self.version.is_alive() {
             return (self.flags == (DATA | OWN) && self.slot == 0 && self.chain.is_none())
-                .then_some(POLY_KIND_EMPTY);
+                .then_some(None);
         }
         if !self.version.is_shared() {
             return None;
         }
-        if self.flags & (7 | OWN) == DATA | OWN && self.chain.is_none() {
-            return Some(if self.flags & WRITE_FORBIDDEN != 0 {
-                POLY_KIND_OWN_DATA_OTHER
-            } else if self.flags & WRITABLE != 0 {
-                POLY_KIND_OWN_WRITABLE
-            } else {
-                POLY_KIND_OWN_READONLY
-            });
+        if self.flags & (7 | OWN) == DATA | OWN
+            && self.chain.is_none()
+            && self.slot <= POLY_SLOT_MASK
+        {
+            let mut packed = self.slot & POLY_SLOT_MASK;
+            if self.flags & WRITE_FORBIDDEN == 0 {
+                if self.flags & WRITABLE != 0 {
+                    packed |= POLY_WRITABLE_BIT;
+                } else {
+                    packed |= POLY_READONLY_BIT;
+                }
+            }
+            return Some(Some(packed));
         }
         if self.flags & 7 == MISSING {
-            return Some(POLY_KIND_MISSING);
+            return Some(Some(POLY_NON_OWN_BIT | POLY_MISSING_BIT));
         }
         if self.flags & (7 | OWN) == DATA
             && self.chain.as_ref().is_some_and(|c| c.constant.is_some())
         {
-            return Some(POLY_KIND_INHERITED_CONST);
+            return Some(Some(POLY_NON_OWN_BIT));
         }
         None
     }
@@ -329,32 +336,26 @@ impl Entries {
         }
     }
     fn poly(ways: Box<[Entry; 4]>, site_domain: Option<&AtomDomain>) -> Self {
-        let mut kinds = [POLY_KIND_EMPTY; 4];
+        let mut layout_ids = [0_u64; 4];
+        let mut slots = [0_u32; 4];
         let mut all_shared_poly = true;
         for i in 0..4 {
-            if let Some(kind) = ways[i].shared_poly_kind() {
-                kinds[i] = kind;
-            } else {
+            let Some(packed_opt) = ways[i].shared_poly_slot() else {
                 all_shared_poly = false;
                 break;
+            };
+            if let Some(packed) = packed_opt
+                && let Some(domain) = site_domain
+                && let Some(id) = ways[i].version.shared_ordinary_layout_id_in(domain)
+            {
+                layout_ids[i] = id.get();
+                slots[i] = packed;
             }
         }
         if all_shared_poly {
-            let mut layout_ids = [0_u64; 4];
-            let mut slots = [0_u32; 4];
-            for i in 0..4 {
-                if kinds[i] != POLY_KIND_EMPTY
-                    && let Some(domain) = site_domain
-                    && let Some(id) = ways[i].version.shared_ordinary_layout_id_in(domain)
-                {
-                    layout_ids[i] = id.get();
-                    slots[i] = ways[i].slot;
-                }
-            }
             Self::SharedPoly(Box::new(SharedPolyData {
                 layout_ids,
                 slots,
-                kinds,
                 entries: *ways,
             }))
         } else {
@@ -953,6 +954,42 @@ impl CacheData {
         self.get_slow_into(domain, bytecode, site_name, object, dst)
     }
 
+    #[cold]
+    #[inline(never)]
+    fn get_shared_poly_chain_cold(
+        &self,
+        state: &State,
+        poly: &SharedPolyData,
+        way: usize,
+        target: NamedTarget<'_>,
+        dst: &mut Value,
+    ) -> bool {
+        #[cfg(not(debug_assertions))]
+        let _ = state;
+        let entry = &poly.entries[way];
+        if entry.chain.as_ref().is_none_or(|c| c.validity.is_valid()) {
+            if (poly.slots[way] & POLY_MISSING_BIT) != 0 {
+                #[cfg(debug_assertions)]
+                self.verify_entry(state, entry, target);
+                crate::bytecode::frame_bank::clear_slot(dst);
+                count_event(target, Event::Hit);
+                return true;
+            }
+            if let Some(constant) = entry.chain.as_ref().and_then(|c| c.constant.as_ref()) {
+                let hit = constant.copy_data_into(dst);
+                #[cfg(debug_assertions)]
+                if hit {
+                    self.verify_entry(state, entry, target);
+                }
+                count_event(target, if hit { Event::Hit } else { Event::Miss });
+                return hit;
+            }
+        }
+        crate::diagnostics::count!(ic_misses_poly_site);
+        count_event(target, Event::Miss);
+        false
+    }
+
     #[inline(never)]
     fn get_slow_into(
         &self,
@@ -1030,13 +1067,8 @@ impl CacheData {
                 false
             }
             Entries::SharedPoly(poly) => {
-                match object.load_poly_shared_by_id_into(
-                    domain,
-                    &poly.layout_ids,
-                    &poly.slots,
-                    &poly.kinds,
-                    dst,
-                ) {
+                match object.load_poly_shared_by_id_into(domain, &poly.layout_ids, &poly.slots, dst)
+                {
                     PolySharedMatch::Loaded(way) => {
                         #[cfg(debug_assertions)]
                         self.verify_entry(&state, &poly.entries[way], target);
@@ -1046,30 +1078,7 @@ impl CacheData {
                         return true;
                     }
                     PolySharedMatch::CheckChain(way) => {
-                        let entry = &poly.entries[way];
-                        if entry.chain.as_ref().is_none_or(|c| c.validity.is_valid()) {
-                            if poly.kinds[way] == POLY_KIND_MISSING {
-                                #[cfg(debug_assertions)]
-                                self.verify_entry(&state, entry, target);
-                                crate::bytecode::frame_bank::clear_slot(dst);
-                                count_event(target, Event::Hit);
-                                return true;
-                            }
-                            if let Some(constant) =
-                                entry.chain.as_ref().and_then(|c| c.constant.as_ref())
-                            {
-                                let hit = constant.copy_data_into(dst);
-                                #[cfg(debug_assertions)]
-                                if hit {
-                                    self.verify_entry(&state, entry, target);
-                                }
-                                count_event(target, if hit { Event::Hit } else { Event::Miss });
-                                return hit;
-                            }
-                        }
-                        crate::diagnostics::count!(ic_misses_poly_site);
-                        count_event(target, Event::Miss);
-                        return false;
+                        return self.get_shared_poly_chain_cold(&state, poly, way, target, dst);
                     }
                     PolySharedMatch::Miss => {}
                 }

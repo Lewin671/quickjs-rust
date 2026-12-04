@@ -207,7 +207,6 @@ impl CacheData {
                     domain,
                     &poly.layout_ids,
                     &poly.slots,
-                    &poly.kinds,
                     value,
                 )
             {
@@ -285,7 +284,6 @@ impl CacheData {
                 domain,
                 &poly.layout_ids,
                 &poly.slots,
-                &poly.kinds,
                 value,
             ) {
                 Ok(()) => return Ok(OwnDataPropertyWrite::Written),

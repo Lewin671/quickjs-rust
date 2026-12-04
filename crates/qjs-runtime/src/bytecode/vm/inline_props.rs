@@ -180,7 +180,6 @@ pub(super) fn try_fast_get_named_op(
 pub(super) fn try_fast_get_prop_dense_hot(
     regs: &mut [Value],
     active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
     inst: &RegInst,
 ) -> bool {
     let flags = inst.flags;
@@ -213,7 +212,7 @@ pub(super) fn try_fast_get_prop_dense_hot(
         }
         return true;
     }
-    try_fast_get_prop(regs, active, meta, inst.a, inst.b, inst.c, flags)
+    false
 }
 
 #[cfg_attr(debug_assertions, inline(never))]
@@ -221,7 +220,6 @@ pub(super) fn try_fast_get_prop_dense_hot(
 pub(super) fn try_fast_set_prop_dense_hot(
     regs: &mut [Value],
     active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
     inst: &RegInst,
 ) -> bool {
     let flags = inst.flags;
@@ -265,7 +263,7 @@ pub(super) fn try_fast_set_prop_dense_hot(
             return true;
         }
     }
-    try_fast_set_prop(regs, active, meta, inst.a, inst.b, inst.c, inst.imm, flags)
+    false
 }
 
 #[cfg_attr(debug_assertions, inline(never))]
@@ -528,34 +526,9 @@ pub(super) fn try_fast_set_named(
         return false;
     }
     if obj_is_local && (obj_reg >= 128 || (active.fast_read_locals & (1_u128 << obj_reg)) == 0) {
-        let wrote = with_captured_local_ref(active, meta, obj_reg as usize, |obj_val| {
-            let receiver = obj_val.as_ordinary_object()?;
-            if meta.realm.is_global_object(receiver) {
-                return None;
-            }
-            matches!(
-                cache.write_in_domain(meta.realm.atoms(), receiver, &regs[val_reg as usize]),
-                Some(OwnDataPropertyWrite::Written)
-            )
-            .then_some(())
-        })
-        .is_some();
-        if !wrote {
-            return false;
-        }
-        if discard_res {
-            if !val_is_local {
-                clear_slot(&mut regs[val_reg as usize]);
-            }
-        } else {
-            let out = if val_is_local {
-                crate::bytecode::vm_bindings::clone_local_value(&regs[val_reg as usize])
-            } else {
-                std::mem::replace(&mut regs[val_reg as usize], Value::Undefined)
-            };
-            store_slot(&mut regs[dst as usize], out);
-        }
-        return true;
+        return try_fast_set_named_captured(
+            regs, active, meta, dst, obj_reg, val_reg, cache, flags,
+        );
     }
     if meta.is_global_object(&regs[obj_reg as usize]) {
         return false;
@@ -792,8 +765,54 @@ fn try_fast_set_typed_array_index(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[cold]
 #[inline(never)]
-pub(super) fn try_fast_set_prop(
+fn try_fast_set_named_captured(
+    regs: &mut [Value],
+    active: &ActiveFrameCache,
+    meta: &FrameMeta<'_>,
+    dst: u16,
+    obj_reg: u16,
+    val_reg: u16,
+    cache: &crate::bytecode::named_property_cache::CacheData,
+    flags: u8,
+) -> bool {
+    let val_is_local = (flags & FLAG_SET_NAMED_VAL_LOCAL) != 0;
+    let discard_res = (flags & FLAG_SET_DISCARD) != 0;
+    let wrote = with_captured_local_ref(active, meta, obj_reg as usize, |obj_val| {
+        let receiver = obj_val.as_ordinary_object()?;
+        if meta.realm.is_global_object(receiver) {
+            return None;
+        }
+        matches!(
+            cache.write_in_domain(meta.realm.atoms(), receiver, &regs[val_reg as usize]),
+            Some(OwnDataPropertyWrite::Written)
+        )
+        .then_some(())
+    })
+    .is_some();
+    if !wrote {
+        return false;
+    }
+    if discard_res {
+        if !val_is_local {
+            clear_slot(&mut regs[val_reg as usize]);
+        }
+    } else {
+        let out = if val_is_local {
+            crate::bytecode::vm_bindings::clone_local_value(&regs[val_reg as usize])
+        } else {
+            std::mem::replace(&mut regs[val_reg as usize], Value::Undefined)
+        };
+        store_slot(&mut regs[dst as usize], out);
+    }
+    true
+}
+
+#[allow(clippy::too_many_arguments)]
+#[cold]
+#[inline(never)]
+fn try_fast_set_prop_captured(
     regs: &mut [Value],
     active: &ActiveFrameCache,
     meta: &FrameMeta<'_>,
@@ -804,17 +823,10 @@ pub(super) fn try_fast_set_prop(
     flags: u8,
 ) -> bool {
     let realm = meta.realm;
-    let obj_is_local = (flags & FLAG_SET_OBJ_LOCAL) != 0;
     let key_is_local = (flags & FLAG_SET_KEY_LOCAL) != 0;
     let val_is_local = (flags & FLAG_SET_VAL_LOCAL) != 0;
     let discard_res = (flags & FLAG_SET_DISCARD) != 0;
-    let obj_reg = if obj_is_local {
-        (imm & 0xffff) as u16
-    } else {
-        dst
-    };
-    let obj_captured =
-        obj_is_local && (obj_reg >= 128 || (active.fast_read_locals & (1_u128 << obj_reg)) == 0);
+    let obj_reg = (imm & 0xffff) as u16;
     let key_reg = if key_is_local {
         let k = (imm >> 16) as u16;
         if k >= 128 || (active.fast_read_locals & (1_u128 << k)) == 0 {
@@ -836,61 +848,116 @@ pub(super) fn try_fast_set_prop(
     if index >= crate::value::MAX_DENSE_STORAGE_LENGTH {
         return false;
     }
-    if obj_captured {
-        let wrote =
-            with_captured_local_ref(active, meta, obj_reg as usize, |obj_val| match obj_val {
-                Value::Array(elements) => {
-                    if elements.try_overwrite_dense_index(index, &regs[val_reg as usize]) {
-                        return Some(());
-                    }
-                    if elements.dense_index_store_eligible(index)
-                        && realm_array_has_no_index_hazard(realm, elements)
-                    {
-                        let stored = elements.set(
-                            index,
-                            crate::bytecode::frame_bank::clone_value_fast(&regs[val_reg as usize]),
-                        );
-                        debug_assert!(
-                            stored,
-                            "dense_index_store_eligible admitted a rejected index write"
-                        );
-                        return Some(());
-                    }
-                    None
-                }
-                Value::Object(object) if object.is_typed_array_exotic() => {
-                    (crate::typed_array::try_set_integer_indexed_primitive_element(
-                        object,
-                        index,
-                        &regs[val_reg as usize],
-                    ) == Some(true))
-                    .then_some(())
-                }
-                _ => None,
-            })
-            .is_some();
-        if !wrote {
+    let wrote = with_captured_local_ref(active, meta, obj_reg as usize, |obj_val| match obj_val {
+        Value::Array(elements) => {
+            if elements.try_overwrite_dense_index(index, &regs[val_reg as usize]) {
+                return Some(());
+            }
+            if elements.dense_index_store_eligible(index)
+                && realm_array_has_no_index_hazard(realm, elements)
+            {
+                let stored = elements.set(
+                    index,
+                    crate::bytecode::frame_bank::clone_value_fast(&regs[val_reg as usize]),
+                );
+                debug_assert!(
+                    stored,
+                    "dense_index_store_eligible admitted a rejected index write"
+                );
+                return Some(());
+            }
+            None
+        }
+        Value::Object(object) if object.is_typed_array_exotic() => {
+            (crate::typed_array::try_set_integer_indexed_primitive_element(
+                object,
+                index,
+                &regs[val_reg as usize],
+            ) == Some(true))
+            .then_some(())
+        }
+        _ => None,
+    })
+    .is_some();
+    if !wrote {
+        return false;
+    }
+    if discard_res {
+        if !val_is_local {
+            clear_slot(&mut regs[val_reg as usize]);
+        }
+        if !key_is_local {
+            clear_primitive_slot(&mut regs[key_reg as usize]);
+        }
+    } else {
+        let out = if val_is_local {
+            crate::bytecode::vm_bindings::clone_local_value(&regs[val_reg as usize])
+        } else {
+            std::mem::replace(&mut regs[val_reg as usize], Value::Undefined)
+        };
+        if !key_is_local {
+            clear_primitive_slot(&mut regs[key_reg as usize]);
+        }
+        store_slot(&mut regs[dst as usize], out);
+    }
+    true
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+pub(super) fn try_fast_set_prop(
+    regs: &mut [Value],
+    active: &ActiveFrameCache,
+    meta: &FrameMeta<'_>,
+    dst: u16,
+    key_or_zero: u16,
+    val_reg: u16,
+    imm: u32,
+    flags: u8,
+) -> bool {
+    let realm = meta.realm;
+    let obj_is_local = (flags & FLAG_SET_OBJ_LOCAL) != 0;
+    let key_is_local = (flags & FLAG_SET_KEY_LOCAL) != 0;
+    let val_is_local = (flags & FLAG_SET_VAL_LOCAL) != 0;
+    let discard_res = (flags & FLAG_SET_DISCARD) != 0;
+    let obj_reg = if obj_is_local {
+        let o = (imm & 0xffff) as u16;
+        if o >= 128 || (active.fast_read_locals & (1_u128 << o)) == 0 {
+            return try_fast_set_prop_captured(
+                regs,
+                active,
+                meta,
+                dst,
+                key_or_zero,
+                val_reg,
+                imm,
+                flags,
+            );
+        }
+        o
+    } else {
+        dst
+    };
+    let key_reg = if key_is_local {
+        let k = (imm >> 16) as u16;
+        if k >= 128 || (active.fast_read_locals & (1_u128 << k)) == 0 {
             return false;
         }
-        if discard_res {
-            if !val_is_local {
-                clear_slot(&mut regs[val_reg as usize]);
-            }
-            if !key_is_local {
-                clear_primitive_slot(&mut regs[key_reg as usize]);
-            }
-        } else {
-            let out = if val_is_local {
-                crate::bytecode::vm_bindings::clone_local_value(&regs[val_reg as usize])
-            } else {
-                std::mem::replace(&mut regs[val_reg as usize], Value::Undefined)
-            };
-            if !key_is_local {
-                clear_primitive_slot(&mut regs[key_reg as usize]);
-            }
-            store_slot(&mut regs[dst as usize], out);
-        }
-        return true;
+        k
+    } else {
+        key_or_zero
+    };
+    if val_is_local && (val_reg >= 128 || (active.fast_read_locals & (1_u128 << val_reg)) == 0) {
+        return false;
+    }
+    let Value::Number(number) = &regs[key_reg as usize] else {
+        return false;
+    };
+    let Some(index) = array_index_from_number(*number) else {
+        return false;
+    };
+    if index >= crate::value::MAX_DENSE_STORAGE_LENGTH {
+        return false;
     }
     if discard_res && !val_is_local && obj_reg < val_reg {
         let (head, tail) = regs.split_at_mut(val_reg as usize);
@@ -1150,8 +1217,9 @@ fn read_computed_prop_refs(obj_ref: &Value, key_ref: &Value) -> Option<Value> {
     }
 }
 
+#[cold]
 #[inline(never)]
-pub(super) fn try_fast_get_prop(
+fn try_fast_get_prop_captured(
     regs: &mut [Value],
     active: &ActiveFrameCache,
     meta: &FrameMeta<'_>,
@@ -1163,16 +1231,11 @@ pub(super) fn try_fast_get_prop(
     let obj_is_local = (flags & 0x01) != 0;
     let key_is_local = (flags & 0x02) != 0;
     let assign_dst = (flags & 0x80) != 0;
-    if assign_dst && (dst >= 128 || (active.fast_assign_locals & (1_u128 << dst)) == 0) {
-        return false;
-    }
     let key_captured =
         key_is_local && (key_reg >= 128 || (active.fast_read_locals & (1_u128 << key_reg)) == 0);
     let obj_captured =
         obj_is_local && (obj_reg >= 128 || (active.fast_read_locals & (1_u128 << obj_reg)) == 0);
-    let value = if !obj_captured && !key_captured {
-        read_computed_prop_refs(&regs[obj_reg as usize], &regs[key_reg as usize])
-    } else if obj_captured && !key_captured {
+    let value = if obj_captured && !key_captured {
         with_captured_local_ref(active, meta, obj_reg as usize, |obj_ref| {
             read_computed_prop_refs(obj_ref, &regs[key_reg as usize])
         })
@@ -1197,6 +1260,45 @@ pub(super) fn try_fast_get_prop(
         return true;
     }
     false
+}
+
+#[inline(never)]
+pub(super) fn try_fast_get_prop(
+    regs: &mut [Value],
+    active: &ActiveFrameCache,
+    meta: &FrameMeta<'_>,
+    dst: u16,
+    obj_reg: u16,
+    key_reg: u16,
+    flags: u8,
+) -> bool {
+    let obj_is_local = (flags & 0x01) != 0;
+    let key_is_local = (flags & 0x02) != 0;
+    let assign_dst = (flags & 0x80) != 0;
+    if assign_dst && (dst >= 128 || (active.fast_assign_locals & (1_u128 << dst)) == 0) {
+        return false;
+    }
+    if (key_is_local && (key_reg >= 128 || (active.fast_read_locals & (1_u128 << key_reg)) == 0))
+        || (obj_is_local
+            && (obj_reg >= 128 || (active.fast_read_locals & (1_u128 << obj_reg)) == 0))
+    {
+        return try_fast_get_prop_captured(regs, active, meta, dst, obj_reg, key_reg, flags);
+    }
+    let Some(value) = read_computed_prop_refs(&regs[obj_reg as usize], &regs[key_reg as usize])
+    else {
+        return false;
+    };
+    if !key_is_local && dst != key_reg {
+        clear_slot(&mut regs[key_reg as usize]);
+    }
+    if !obj_is_local && dst != obj_reg {
+        clear_slot(&mut regs[obj_reg as usize]);
+    }
+    if assign_dst {
+        crate::diagnostics::count!(authoritative_assign_local_hits);
+    }
+    store_slot(&mut regs[dst as usize], value);
+    true
 }
 
 #[inline(never)]

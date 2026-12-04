@@ -49,9 +49,8 @@ pub(crate) use object::{
     StringIteratorSlots, WrapForValidIteratorSlots,
 };
 pub(crate) use object::{
-    ObjectLiteralShape, OrderedDataPropertyBuilder, POLY_KIND_EMPTY, POLY_KIND_INHERITED_CONST,
-    POLY_KIND_MISSING, POLY_KIND_OWN_DATA_OTHER, POLY_KIND_OWN_READONLY, POLY_KIND_OWN_WRITABLE,
-    PolySharedMatch,
+    ObjectLiteralShape, OrderedDataPropertyBuilder, POLY_MISSING_BIT, POLY_NON_OWN_BIT,
+    POLY_READONLY_BIT, POLY_SLOT_MASK, POLY_WRITABLE_BIT, PolySharedMatch,
 };
 pub(crate) use property::{AccessorState, Property, WeakAccessorState};
 pub use set::SetRef;
