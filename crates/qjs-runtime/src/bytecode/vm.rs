@@ -616,7 +616,7 @@ impl Vm<'_, '_> {
                                     crate::diagnostics::count!(named_property_reads);
                                     let site = &reg_code.named_get_sites[inst.imm as usize];
                                     if inline_props::try_fast_get_method_named(
-                                        regs, active, realm, bytecode, inst.a, inst.b, inst.c, site,
+                                        regs, active, &meta, inst.a, inst.b, inst.c, site,
                                     ) {
                                         continue 'dispatch;
                                     }
@@ -647,8 +647,9 @@ impl Vm<'_, '_> {
                                 RegOp::GetProp => {
                                     crate::diagnostics::count!(dispatched_computed_property_ops);
                                     crate::diagnostics::count!(computed_property_reads);
-                                    if inline_props::try_fast_get_prop_dense_hot(regs, active, inst)
-                                    {
+                                    if inline_props::try_fast_get_prop_dense_hot(
+                                        regs, active, &meta, inst,
+                                    ) {
                                         continue 'dispatch;
                                     }
                                     break 'dispatch false;
@@ -657,7 +658,7 @@ impl Vm<'_, '_> {
                                     crate::diagnostics::count!(dispatched_computed_property_ops);
                                     crate::diagnostics::count!(computed_property_writes);
                                     if inline_props::try_fast_set_prop_dense_hot(
-                                        regs, active, realm, inst,
+                                        regs, active, &meta, inst,
                                     ) {
                                         continue 'dispatch;
                                     }

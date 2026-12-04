@@ -168,6 +168,25 @@ impl ObjectRef {
         true
     }
 
+    /// Direct monomorphic own-shared numeric slot load keyed by never-reused
+    /// `LayoutId` plus live `AtomDomain` identity.
+    #[inline(always)]
+    pub(crate) fn load_shared_number_by_id(
+        &self,
+        domain: &AtomDomain,
+        expected_id: u64,
+        slot: usize,
+    ) -> Option<f64> {
+        let store = self.0.properties.borrow();
+        if store.layout_id().get() != expected_id || !store.domain().ptr_eq(domain) {
+            return None;
+        }
+        match store.slot_value(slot) {
+            Some(Value::Number(number)) => Some(*number),
+            _ => None,
+        }
+    }
+
     /// Direct 4-way polymorphic shared lookup matching never-reused `LayoutId`s
     /// in parallel under a single `RefCell` borrow.
     ///

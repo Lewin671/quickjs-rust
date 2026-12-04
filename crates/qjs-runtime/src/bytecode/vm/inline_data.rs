@@ -171,11 +171,7 @@ pub(super) fn try_fast_global_op(
             if !meta.can_fast_read_global(active, cache) {
                 return false;
             }
-            if let Some(value) = cache.try_load(meta.realm) {
-                store_slot(&mut regs[inst.a as usize], value);
-                return true;
-            }
-            false
+            cache.try_load_into(meta.realm, &mut regs[inst.a as usize])
         }
         RegOp::StoreGlobalStrict => {
             let cache = &reg_code.global_caches[inst.imm as usize];
@@ -340,6 +336,55 @@ pub(super) fn try_private_load(
     false
 }
 
+/// Single shared guard predicate for warm captured-cell access, reused by
+/// `try_captured_cell_load`, `read_captured_number_inline`, and
+/// `with_captured_local_ref` so their invariants cannot drift.
+#[inline(always)]
+fn warm_captured_cell<'r>(
+    active: &ActiveFrameCache,
+    meta: &FrameMeta<'r>,
+    slot: usize,
+) -> Option<&'r BindingCell> {
+    if slot >= 128 {
+        return None;
+    }
+    let flags = meta.header.flags;
+    if (flags & DIRECT_EVAL_WITH_STACK) != 0
+        || active.has_binding_scope()
+        || meta.bytecode.contains_direct_eval()
+        || !meta.scope_cursor_is_none()
+    {
+        return None;
+    }
+    let bit = 1_u128 << slot;
+    let direct_upvalues = (flags & HAS_GLOBAL_ROOT) == 0
+        && (flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0;
+    let init_mutable = (active.initialized_mutable_slots & bit) != 0;
+    let realm_slot_valid = (active.realm_binding_slots & bit) != 0
+        && meta.realm.binding_cells().generation() == active.realm_binding_generation;
+    if direct_upvalues || init_mutable || realm_slot_valid {
+        return meta.local_upvalue_cell(slot);
+    }
+    None
+}
+
+/// Shared Tier-B helper for borrowing a captured local's value without cloning
+/// or bouncing through `handle_segment_miss`.
+///
+/// Reuses `warm_captured_cell` (the exact predicate `try_captured_cell_load`
+/// uses). `f` must be callback-free and must not overwrite registers that could
+/// run `drop_value_cold` while the `BindingCell` borrow is held.
+#[inline(always)]
+pub(super) fn with_captured_local_ref<R>(
+    active: &ActiveFrameCache,
+    meta: &FrameMeta<'_>,
+    slot: usize,
+    f: impl FnOnce(&Value) -> Option<R>,
+) -> Option<R> {
+    let cell = warm_captured_cell(active, meta, slot)?;
+    cell.with_value(f).flatten()
+}
+
 #[inline(never)]
 fn try_captured_cell_load(
     regs: &mut [Value],
@@ -353,18 +398,8 @@ fn try_captured_cell_load(
         crate::diagnostics::count!(authoritative_load_local_hits);
         return true;
     }
-    let flags = meta.header.flags;
-    // Common closure/recursive-function path: direct upvalue owner with no
-    // global root, no direct eval, no active binding scope, and no scope cursor.
-    if (flags & (DIRECT_EVAL_WITH_STACK | HAS_GLOBAL_ROOT)) == 0
-        && (flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0
-        && !active.has_binding_scope()
-        && !meta.bytecode.contains_direct_eval()
-        && meta.scope_cursor_is_none()
-    {
-        if let Some(cell) = meta.local_upvalue_cell(slot)
-            && cell.copy_value_into(&mut regs[dst as usize])
-        {
+    if let Some(cell) = warm_captured_cell(active, meta, slot) {
+        if cell.copy_value_into(&mut regs[dst as usize]) {
             #[cfg(feature = "perf-counters")]
             if (meta.indexed_cell_slots() & (1_u128 << slot)) != 0 {
                 crate::diagnostics::count!(indexed_cell_reads);
@@ -373,12 +408,12 @@ fn try_captured_cell_load(
         }
         return false;
     }
+    let flags = meta.header.flags;
     if (flags & HAS_GLOBAL_ROOT) != 0
         && meta.fast_global_guards(active)
         && let Some(Some(cache)) = meta.bytecode.reg_code.local_global_caches.get(slot)
-        && let Some(value) = cache.try_load(meta.realm)
+        && cache.try_load_into(meta.realm, &mut regs[dst as usize])
     {
-        store_slot(&mut regs[dst as usize], value);
         return true;
     }
     try_captured_cell_load_cold(regs, active, meta, dst, slot, flags)
@@ -754,23 +789,16 @@ fn read_captured_number_inline(
     meta: &FrameMeta<'_>,
     slot: usize,
 ) -> Option<f64> {
+    if let Some(cell) = warm_captured_cell(active, meta, slot) {
+        return cell.number_if_active_object_route();
+    }
     let flags = meta.header.flags;
-    if (flags & HAS_GLOBAL_ROOT) != 0 {
-        if meta.fast_global_guards(active)
-            && let Some(Some(cache)) = meta.bytecode.reg_code.local_global_caches.get(slot)
-            && let Some(number) = cache.try_load_number(meta.realm)
-        {
-            return Some(number);
-        }
-    } else if (flags & DIRECT_EVAL_WITH_STACK) == 0
-        && (flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0
-        && !active.has_binding_scope()
-        && !meta.bytecode.contains_direct_eval()
-        && meta.scope_cursor_is_none()
+    if (flags & HAS_GLOBAL_ROOT) != 0
+        && meta.fast_global_guards(active)
+        && let Some(Some(cache)) = meta.bytecode.reg_code.local_global_caches.get(slot)
+        && let Some(number) = cache.try_load_number(meta.realm)
     {
-        return meta
-            .local_upvalue_cell(slot)
-            .and_then(|cell| cell.number_if_active_object_route());
+        return Some(number);
     }
     read_captured_number_cold(active, meta, slot, flags)
 }
@@ -1389,7 +1417,7 @@ pub(super) fn try_update_local_number(
 }
 
 #[allow(clippy::too_many_arguments)]
-#[inline(always)]
+#[inline(never)]
 fn try_compare_numbers_slow(
     regs: &[Value],
     active: &ActiveFrameCache,
@@ -1400,18 +1428,6 @@ fn try_compare_numbers_slow(
     rhs_local: bool,
     op_code: u8,
 ) -> Option<bool> {
-    if lhs_local && rhs_local && meta.has_global_binding_root() && meta.fast_global_guards(active) {
-        let caches = &meta.bytecode.reg_code.local_global_caches;
-        if let (Some(Some(lc)), Some(Some(rc))) = (
-            caches.get(left_reg as usize),
-            caches.get(right_reg as usize),
-        ) && let (Some(left), Some(right)) = (
-            lc.try_load_number(meta.realm),
-            rc.try_load_number(meta.realm),
-        ) {
-            return eval_number_compare_code(left, right, op_code);
-        }
-    }
     let left = if !lhs_local
         || active.fast_read_slot_hot(left_reg as usize)
         || ((64..128).contains(&left_reg) && (active.fast_read_locals & (1_u128 << left_reg)) != 0)
