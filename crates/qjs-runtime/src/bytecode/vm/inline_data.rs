@@ -10,9 +10,8 @@
 use super::*;
 use crate::bytecode::frame_bank::{
     CLEAN_SIMPLE, CLEAN_SIMPLE_INIT_MASK_BITS, DIRECT_EVAL_WITH_STACK, DIRECT_MUTABLE_UPVALUES,
-    FrameHeader, HAS_GLOBAL_ROOT, HAS_MODULE_IMPORTS, READONLY_UPVALUES, clear_primitive_slot,
-    clear_slot, copy_reg_slot_fast, copy_value_into_slot, store_bool_slot, store_number_slot,
-    store_slot,
+    FrameHeader, HAS_GLOBAL_ROOT, HAS_MODULE_IMPORTS, READONLY_UPVALUES, clear_slot,
+    copy_reg_slot_fast, copy_value_into_slot, store_bool_slot, store_number_slot, store_slot,
 };
 use crate::bytecode::global_binding_cache::GlobalBindingCache;
 use crate::bytecode::reg_code::{
@@ -936,12 +935,6 @@ pub(super) fn try_binary_slow(
         ) {
             return false;
         }
-        if !rhs_local && dst != right_reg {
-            clear_primitive_slot(&mut regs[right_reg as usize]);
-        }
-        if !lhs_local && dst != left_reg {
-            clear_primitive_slot(&mut regs[left_reg as usize]);
-        }
         if assign_dst {
             crate::diagnostics::count!(authoritative_assign_local_hits);
         }
@@ -951,16 +944,7 @@ pub(super) fn try_binary_slow(
     let Some(value) = crate::bytecode::vm_props::fast_number_binary_numbers(left, op, right) else {
         return false;
     };
-    if !try_assign_captured_value(active, meta, dst as usize, value) {
-        return false;
-    }
-    if !rhs_local {
-        clear_primitive_slot(&mut regs[right_reg as usize]);
-    }
-    if !lhs_local {
-        clear_primitive_slot(&mut regs[left_reg as usize]);
-    }
-    true
+    try_assign_captured_value(active, meta, dst as usize, value)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1003,23 +987,11 @@ pub(super) fn try_binary_const_slow(
     };
     if assign_dst {
         if dst < 128 && (active.fast_assign_locals & (1_u128 << dst)) != 0 {
-            if !lhs_local && dst != left_reg {
-                clear_primitive_slot(&mut regs[left_reg as usize]);
-            }
             store_slot(&mut regs[dst as usize], value);
             crate::diagnostics::count!(authoritative_assign_local_hits);
             return true;
         }
-        if !try_assign_captured_value(active, meta, dst as usize, value) {
-            return false;
-        }
-        if !lhs_local {
-            clear_primitive_slot(&mut regs[left_reg as usize]);
-        }
-        return true;
-    }
-    if !lhs_local && dst != left_reg {
-        clear_primitive_slot(&mut regs[left_reg as usize]);
+        return try_assign_captured_value(active, meta, dst as usize, value);
     }
     store_slot(&mut regs[dst as usize], value);
     true
@@ -1225,14 +1197,7 @@ fn try_compare_jump_false_general(
         )
     };
     let write_dst = !cond || !pop_fallthrough;
-    if prim {
-        if !rhs_local && (!write_dst || dst != right_reg) {
-            clear_primitive_slot(&mut regs[right_reg as usize]);
-        }
-        if !lhs_local && (!write_dst || dst != left_reg) {
-            clear_primitive_slot(&mut regs[left_reg as usize]);
-        }
-    } else {
+    if !prim {
         if !rhs_local && (!write_dst || dst != right_reg) {
             clear_slot(&mut regs[right_reg as usize]);
         }
@@ -1272,9 +1237,6 @@ pub(super) fn try_compare_const_jump_false(
             let op_code = flags & FLAG_CMP_OP_MASK;
             if let (Value::Number(l), Value::Number(r)) = (left, right) {
                 let cond = eval_number_compare_code(*l, *r, op_code)?;
-                if !lhs_local && (cond || dst != left_reg) {
-                    clear_primitive_slot(&mut regs[left_reg as usize]);
-                }
                 if !cond {
                     store_bool_slot(&mut regs[dst as usize], false);
                 }
@@ -1334,12 +1296,8 @@ fn try_compare_const_jump_false_general(
         )
     };
     let write_dst = !cond || !pop_fallthrough;
-    if !lhs_local && (!write_dst || dst != left_reg) {
-        if prim {
-            clear_primitive_slot(&mut regs[left_reg as usize]);
-        } else {
-            clear_slot(&mut regs[left_reg as usize]);
-        }
+    if !prim && !lhs_local && (!write_dst || dst != left_reg) {
+        clear_slot(&mut regs[left_reg as usize]);
     }
     if write_dst {
         store_bool_slot(&mut regs[dst as usize], cond);
@@ -1356,8 +1314,6 @@ pub(super) fn finish_num_bin_hot(
     num_op_code: u8,
     num_right: f64,
     num_dst: u16,
-    clear_a: u16,
-    clear_b: u16,
     num_assign_dst: bool,
 ) -> bool {
     if !crate::bytecode::vm_props::eval_number_binary_code_into(
@@ -1367,14 +1323,6 @@ pub(super) fn finish_num_bin_hot(
         num_right,
     ) {
         return false;
-    }
-    if (clear_a & clear_b) != NO_REG {
-        if clear_a != NO_REG {
-            clear_primitive_slot(&mut regs[clear_a as usize]);
-        }
-        if clear_b != NO_REG {
-            clear_primitive_slot(&mut regs[clear_b as usize]);
-        }
     }
     if num_assign_dst {
         crate::diagnostics::count!(authoritative_assign_local_hits);

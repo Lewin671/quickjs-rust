@@ -50,21 +50,16 @@ pub(crate) fn release(mut pending: Vec<Value>) {
 /// Resource variants always keep their ordinary destruction behavior.
 #[inline(always)]
 pub(crate) fn clear_value(value: &mut Value) {
-    let previous = std::mem::replace(value, Value::Undefined);
-    discard(previous);
+    if value.is_primitive() {
+        std::mem::forget(std::mem::replace(value, Value::Undefined));
+    } else {
+        clear_value_cold(value);
+    }
 }
 
-#[inline(always)]
-fn discard(value: Value) {
-    match value {
-        Value::Number(_) | Value::Boolean(_) | Value::Null | Value::Undefined => {}
-        Value::BigInt(value) => drop(value),
-        Value::String(value) => drop(value),
-        Value::Function(value) => drop(value),
-        Value::Array(value) => drop(value),
-        Value::Object(value) => drop(value),
-        Value::Proxy(value) => drop(value),
-        Value::Map(value) => drop(value),
-        Value::Set(value) => drop(value),
-    }
+#[cold]
+#[inline(never)]
+fn clear_value_cold(value: &mut Value) {
+    let previous = std::mem::replace(value, Value::Undefined);
+    drop(previous);
 }

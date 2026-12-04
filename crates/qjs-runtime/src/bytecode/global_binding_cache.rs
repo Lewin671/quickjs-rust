@@ -521,7 +521,6 @@ impl GlobalBindingCache {
                     return false;
                 }
                 let published = if let Value::Number(n) = regs[src_reg as usize] {
-                    crate::bytecode::frame_bank::clear_primitive_slot(&mut regs[src_reg as usize]);
                     cell.publish_object_number(n)
                 } else {
                     let cell_value =

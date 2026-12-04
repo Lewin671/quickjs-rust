@@ -493,46 +493,77 @@ pub(crate) fn drop_value_cold(value: Value) {
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn drop_value_fast(value: Value) {
-    if matches!(
-        value,
-        Value::Number(_) | Value::Boolean(_) | Value::Null | Value::Undefined
-    ) {
+    if value.is_primitive() {
         std::mem::forget(value);
     } else {
         drop_value_cold(value);
     }
 }
 
+#[cold]
+#[inline(never)]
+pub(crate) fn store_slot_drop_cold(dst: &mut Value, value: Value) {
+    let old = std::mem::replace(dst, value);
+    drop(old);
+}
+
+#[cold]
+#[inline(never)]
+fn store_number_slot_drop_cold(dst: &mut Value, number: f64) {
+    let old = std::mem::replace(dst, Value::Number(number));
+    drop(old);
+}
+
+#[cold]
+#[inline(never)]
+fn store_bool_slot_drop_cold(dst: &mut Value, value: bool) {
+    let old = std::mem::replace(dst, Value::Boolean(value));
+    drop(old);
+}
+
+#[cold]
+#[inline(never)]
+fn clear_slot_drop_cold(dst: &mut Value) {
+    let old = std::mem::replace(dst, Value::Undefined);
+    drop(old);
+}
+
+/// Overwrites `dst` with `value`. Checking `dst.is_primitive()` (`tag < 4`)
+/// before replacing avoids reading and spilling the prior 16-byte `Value` on
+/// all primitive/temp overwrites.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn store_slot(dst: &mut Value, value: Value) {
-    let old = std::mem::replace(dst, value);
-    drop_value_fast(old);
+    if dst.is_primitive() {
+        std::mem::forget(std::mem::replace(dst, value));
+    } else {
+        store_slot_drop_cold(dst, value);
+    }
 }
 
-/// Writes an `f64` directly into a register slot without constructing a merged
-/// `Value` temporary, preserving aligned 8-byte `movsd` stores and x86-64
-/// store-to-load forwarding.
+/// Writes an `f64` directly into a register slot without reading/spilling a
+/// prior primitive `Value`, preserving aligned 8-byte `movsd` stores and
+/// x86-64 store-to-load forwarding.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn store_number_slot(dst: &mut Value, number: f64) {
-    if let Value::Number(slot) = dst {
-        *slot = number;
-        return;
+    if dst.is_primitive() {
+        std::mem::forget(std::mem::replace(dst, Value::Number(number)));
+    } else {
+        store_number_slot_drop_cold(dst, number);
     }
-    store_slot(dst, Value::Number(number));
 }
 
-/// Writes a `bool` directly into a register slot without merging with `f64`
-/// variants into a 15-byte unaligned payload copy.
+/// Writes a `bool` directly into a register slot without reading/spilling a
+/// prior primitive `Value`.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn store_bool_slot(dst: &mut Value, value: bool) {
-    if let Value::Boolean(slot) = dst {
-        *slot = value;
-        return;
+    if dst.is_primitive() {
+        std::mem::forget(std::mem::replace(dst, Value::Boolean(value)));
+    } else {
+        store_bool_slot_drop_cold(dst, value);
     }
-    store_slot(dst, Value::Boolean(value));
 }
 
 /// Copies a source value into `dst` without merging primitive variants through
@@ -575,19 +606,11 @@ pub(crate) fn copy_reg_slot_fast(regs: &mut [Value], dst: usize, src: usize) {
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn clear_slot(dst: &mut Value) {
-    store_slot(dst, Value::Undefined);
-}
-
-/// Clears a register slot whose prior value was already proven primitive.
-#[cfg_attr(debug_assertions, inline(never))]
-#[cfg_attr(not(debug_assertions), inline(always))]
-pub(in crate::bytecode) fn clear_primitive_slot(dst: &mut Value) {
-    let old = std::mem::replace(dst, Value::Undefined);
-    debug_assert!(matches!(
-        old,
-        Value::Number(_) | Value::Boolean(_) | Value::Null | Value::Undefined
-    ));
-    std::mem::forget(old);
+    if dst.is_primitive() {
+        std::mem::forget(std::mem::replace(dst, Value::Undefined));
+    } else {
+        clear_slot_drop_cold(dst);
+    }
 }
 
 /// Stores `value` into a register slot guaranteed to hold `Value::Undefined`,
@@ -606,14 +629,7 @@ pub(in crate::bytecode) fn store_into_undefined_slot(dst: &mut Value, value: Val
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn discard(value: Value) {
-    if matches!(
-        value,
-        Value::Number(_) | Value::Boolean(_) | Value::Null | Value::Undefined
-    ) {
-        std::mem::forget(value);
-    } else {
-        drop_value_cold(value);
-    }
+    drop_value_fast(value);
 }
 
 /// Receiver coercion when the caller already proved `uses_this && !function.lexical_this`.
@@ -828,5 +844,81 @@ mod owner_tests {
         assert!(pool.stacks.len() <= 64);
         assert!(pool.general.retained_bytes() <= super::super::frame_pool::MAX_BYTES);
         assert!(pool.stacks.iter().all(|s| s.retained_bytes() <= 16 * 1024));
+    }
+
+    #[test]
+    fn store_and_clear_slot_drop_heap_values_and_overwrite_primitives() {
+        use std::rc::Rc;
+
+        let make_tracked = || {
+            let rc = Rc::new(num_bigint::BigInt::from(123456));
+            let weak = Rc::downgrade(&rc);
+            (Value::BigInt(rc), weak)
+        };
+
+        // Primitive -> Primitive overwrites
+        let mut slot = Value::Undefined;
+        store_number_slot(&mut slot, 3.5);
+        assert_eq!(slot, Value::Number(3.5));
+        store_bool_slot(&mut slot, true);
+        assert_eq!(slot, Value::Boolean(true));
+        store_slot(&mut slot, Value::Null);
+        assert_eq!(slot, Value::Null);
+        clear_slot(&mut slot);
+        assert_eq!(slot, Value::Undefined);
+
+        // Heap -> Number drops heap immediately
+        let (heap, weak) = make_tracked();
+        store_slot(&mut slot, heap);
+        assert!(weak.upgrade().is_some());
+        store_number_slot(&mut slot, -0.0);
+        assert!(weak.upgrade().is_none());
+        assert!(matches!(slot, Value::Number(n) if n == 0.0 && n.is_sign_negative()));
+
+        // Heap -> Boolean drops heap immediately
+        let (heap, weak) = make_tracked();
+        store_slot(&mut slot, heap);
+        assert!(weak.upgrade().is_some());
+        store_bool_slot(&mut slot, false);
+        assert!(weak.upgrade().is_none());
+        assert_eq!(slot, Value::Boolean(false));
+
+        // Heap -> Undefined (clear_slot) drops heap immediately
+        let (heap, weak) = make_tracked();
+        store_slot(&mut slot, heap);
+        assert!(weak.upgrade().is_some());
+        clear_slot(&mut slot);
+        assert!(weak.upgrade().is_none());
+        assert_eq!(slot, Value::Undefined);
+
+        // Heap -> Heap drops old heap immediately
+        let (heap1, weak1) = make_tracked();
+        let (heap2, weak2) = make_tracked();
+        store_slot(&mut slot, heap1);
+        store_slot(&mut slot, heap2);
+        assert!(weak1.upgrade().is_none());
+        assert!(weak2.upgrade().is_some());
+        crate::value::teardown::clear_value(&mut slot);
+        assert!(weak2.upgrade().is_none());
+        assert_eq!(slot, Value::Undefined);
+
+        // copy_reg_slot_fast across primitive and heap sources
+        let (heap, weak) = make_tracked();
+        let mut regs = [
+            Value::Undefined,
+            Value::Number(7.0),
+            Value::Boolean(true),
+            heap,
+        ];
+        copy_reg_slot_fast(&mut regs, 0, 1);
+        assert_eq!(regs[0], Value::Number(7.0));
+        copy_reg_slot_fast(&mut regs, 0, 2);
+        assert_eq!(regs[0], Value::Boolean(true));
+        copy_reg_slot_fast(&mut regs, 0, 3);
+        assert_eq!(weak.strong_count(), 2);
+        copy_reg_slot_fast(&mut regs, 0, 1);
+        assert_eq!(weak.strong_count(), 1);
+        clear_slot(&mut regs[3]);
+        assert!(weak.upgrade().is_none());
     }
 }

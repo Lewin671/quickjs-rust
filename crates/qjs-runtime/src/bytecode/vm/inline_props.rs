@@ -7,7 +7,7 @@
 use super::inline_data::{FrameMeta, with_captured_local_ref};
 use super::*;
 use crate::bytecode::frame_bank::{
-    clear_primitive_slot, clear_slot, copy_value_into_slot, store_number_slot, store_slot,
+    clear_slot, copy_value_into_slot, store_number_slot, store_slot,
 };
 use crate::bytecode::reg_code::{
     FLAG_DST_ASSIGN_LOCAL, FLAG_SET_DISCARD, FLAG_SET_KEY_LOCAL, FLAG_SET_NAMED_OBJ_LOCAL,
@@ -193,9 +193,6 @@ pub(super) fn try_fast_get_prop_dense_hot(
         && let Some(index) = array_index_from_number(*number)
         && let Some(read) = elements.direct_dense_index_fast(index)
     {
-        if !key_is_local && inst.a != inst.c {
-            clear_primitive_slot(&mut regs[inst.c as usize]);
-        }
         if !obj_is_local && inst.a != inst.b {
             clear_slot(&mut regs[inst.b as usize]);
         }
@@ -253,9 +250,6 @@ pub(super) fn try_fast_set_prop_dense_hot(
         {
             if !val_is_local {
                 clear_slot(&mut regs[inst.c as usize]);
-            }
-            if !key_is_local {
-                clear_primitive_slot(&mut regs[key_reg as usize]);
             }
             if !obj_is_local {
                 clear_slot(&mut regs[obj_reg as usize]);
@@ -886,18 +880,12 @@ fn try_fast_set_prop_captured(
         if !val_is_local {
             clear_slot(&mut regs[val_reg as usize]);
         }
-        if !key_is_local {
-            clear_primitive_slot(&mut regs[key_reg as usize]);
-        }
     } else {
         let out = if val_is_local {
             crate::bytecode::vm_bindings::clone_local_value(&regs[val_reg as usize])
         } else {
             std::mem::replace(&mut regs[val_reg as usize], Value::Undefined)
         };
-        if !key_is_local {
-            clear_primitive_slot(&mut regs[key_reg as usize]);
-        }
         store_slot(&mut regs[dst as usize], out);
     }
     true
@@ -968,9 +956,6 @@ pub(super) fn try_fast_set_prop(
                     if !obj_is_local {
                         clear_slot(&mut head[obj_reg as usize]);
                     }
-                    if !key_is_local {
-                        clear_primitive_slot(&mut regs[key_reg as usize]);
-                    }
                     return true;
                 }
                 Err(restored) => {
@@ -986,9 +971,6 @@ pub(super) fn try_fast_set_prop(
                     if !val_is_local {
                         clear_slot(&mut regs[val_reg as usize]);
                     }
-                    if !key_is_local {
-                        clear_primitive_slot(&mut regs[key_reg as usize]);
-                    }
                     if !obj_is_local {
                         clear_slot(&mut regs[obj_reg as usize]);
                     }
@@ -998,9 +980,6 @@ pub(super) fn try_fast_set_prop(
                     } else {
                         std::mem::replace(&mut regs[val_reg as usize], Value::Undefined)
                     };
-                    if !key_is_local {
-                        clear_primitive_slot(&mut regs[key_reg as usize]);
-                    }
                     if !obj_is_local && dst != obj_reg {
                         clear_slot(&mut regs[obj_reg as usize]);
                     }
@@ -1023,9 +1002,6 @@ pub(super) fn try_fast_set_prop(
                         stored,
                         "dense_index_store_eligible admitted a rejected index write"
                     );
-                    if !key_is_local {
-                        clear_primitive_slot(&mut regs[key_reg as usize]);
-                    }
                     if !obj_is_local {
                         clear_slot(&mut regs[obj_reg as usize]);
                     }
@@ -1041,9 +1017,6 @@ pub(super) fn try_fast_set_prop(
                         stored,
                         "dense_index_store_eligible admitted a rejected index write"
                     );
-                    if !key_is_local {
-                        clear_primitive_slot(&mut regs[key_reg as usize]);
-                    }
                     if !obj_is_local && dst != obj_reg {
                         clear_slot(&mut regs[obj_reg as usize]);
                     }
@@ -1054,7 +1027,7 @@ pub(super) fn try_fast_set_prop(
             false
         }
         Value::Object(object) if object.is_typed_array_exotic() => {
-            try_fast_set_typed_array_prop(regs, dst, obj_reg, key_reg, val_reg, index, flags)
+            try_fast_set_typed_array_prop(regs, dst, obj_reg, val_reg, index, flags)
         }
         _ => false,
     }
@@ -1066,7 +1039,6 @@ fn try_fast_set_typed_array_prop(
     regs: &mut [Value],
     dst: u16,
     obj_reg: u16,
-    key_reg: u16,
     val_reg: u16,
     index: usize,
     flags: u8,
@@ -1081,15 +1053,11 @@ fn try_fast_set_typed_array_prop(
     ) == Some(true)
     {
         let obj_is_local = (flags & FLAG_SET_OBJ_LOCAL) != 0;
-        let key_is_local = (flags & FLAG_SET_KEY_LOCAL) != 0;
         let val_is_local = (flags & FLAG_SET_VAL_LOCAL) != 0;
         let discard_res = (flags & FLAG_SET_DISCARD) != 0;
         if discard_res {
             if !val_is_local {
                 clear_slot(&mut regs[val_reg as usize]);
-            }
-            if !key_is_local {
-                clear_primitive_slot(&mut regs[key_reg as usize]);
             }
             if !obj_is_local {
                 clear_slot(&mut regs[obj_reg as usize]);
@@ -1100,9 +1068,6 @@ fn try_fast_set_typed_array_prop(
             } else {
                 std::mem::replace(&mut regs[val_reg as usize], Value::Undefined)
             };
-            if !key_is_local {
-                clear_primitive_slot(&mut regs[key_reg as usize]);
-            }
             if !obj_is_local && dst != obj_reg {
                 clear_slot(&mut regs[obj_reg as usize]);
             }

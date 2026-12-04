@@ -1658,9 +1658,6 @@ pub(super) fn eval_number_unary_into(
         UnaryOp::BitwiseNot => f64::from(!to_int32_number(number)),
         _ => return false,
     };
-    if !src_is_local && dst != src {
-        super::frame_bank::clear_primitive_slot(&mut regs[src as usize]);
-    }
     super::frame_bank::store_number_slot(&mut regs[dst as usize], result);
     true
 }

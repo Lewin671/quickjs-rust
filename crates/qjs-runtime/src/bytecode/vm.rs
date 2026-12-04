@@ -434,15 +434,13 @@ impl Vm<'_, '_> {
                     crate::diagnostics::update(|c| c.executed_ops += 1);
 
                     let target: usize = 'branch: {
-                        let (
-                            num_left,
-                            num_right,
-                            num_op,
-                            num_dst,
-                            clear_a,
-                            clear_b,
-                            num_assign_dst,
-                        ): (f64, f64, u8, u16, u16, u16, bool) = 'num_bin: {
+                        let (num_left, num_right, num_op, num_dst, num_assign_dst): (
+                            f64,
+                            f64,
+                            u8,
+                            u16,
+                            bool,
+                        ) = 'num_bin: {
                             match inst.op {
                                 RegOp::BindingBoundary => {
                                     crate::diagnostics::count!(binding_boundary_events);
@@ -772,15 +770,11 @@ impl Vm<'_, '_> {
                                 }
                                 RegOp::ToNumeric => {
                                     crate::diagnostics::count!(dispatched_numeric_ops);
-                                    if matches!(&regs[inst.b as usize], Value::Number(_)) {
+                                    if let Value::Number(number) = regs[inst.b as usize] {
                                         if inst.a != inst.b {
-                                            let v = std::mem::replace(
-                                                &mut regs[inst.b as usize],
-                                                Value::Undefined,
-                                            );
-                                            super::frame_bank::store_slot(
+                                            super::frame_bank::store_number_slot(
                                                 &mut regs[inst.a as usize],
-                                                v,
+                                                number,
                                             );
                                         }
                                         continue 'dispatch;
@@ -795,11 +789,6 @@ impl Vm<'_, '_> {
                                             qjs_ast::UpdateOp::Increment => *number + 1.0,
                                             qjs_ast::UpdateOp::Decrement => *number - 1.0,
                                         };
-                                        if inst.a != inst.b {
-                                            super::frame_bank::clear_primitive_slot(
-                                                &mut regs[inst.b as usize],
-                                            );
-                                        }
                                         super::frame_bank::store_number_slot(
                                             &mut regs[inst.a as usize],
                                             next,
@@ -852,27 +841,8 @@ impl Vm<'_, '_> {
                                         if let (Value::Number(left), Value::Number(right)) =
                                             (&regs[lhs], &regs[rhs])
                                         {
-                                            let (cr, cl) = if both_local {
-                                                (NO_REG, NO_REG)
-                                            } else {
-                                                let cr = if (flags & FLAG_BIN_RHS_LOCAL) == 0
-                                                    && inst.a != inst.c
-                                                {
-                                                    inst.c
-                                                } else {
-                                                    NO_REG
-                                                };
-                                                let cl = if (flags & FLAG_BIN_LHS_LOCAL) == 0
-                                                    && inst.a != inst.b
-                                                {
-                                                    inst.b
-                                                } else {
-                                                    NO_REG
-                                                };
-                                                (cr, cl)
-                                            };
                                             break 'num_bin (
-                                                *left, *right, op_code, inst.a, cr, cl, assign_dst,
+                                                *left, *right, op_code, inst.a, assign_dst,
                                             );
                                         }
                                         if inline_data::try_non_number_binary_fast(
@@ -912,14 +882,8 @@ impl Vm<'_, '_> {
                                         if let (Value::Number(left), Some(Value::Number(right))) =
                                             (&regs[inst.b as usize], constants.get(const_idx))
                                         {
-                                            let clear_l = if !lhs_local && inst.a != inst.b {
-                                                inst.b
-                                            } else {
-                                                NO_REG
-                                            };
                                             break 'num_bin (
-                                                *left, *right, op_code, inst.a, NO_REG, clear_l,
-                                                assign_dst,
+                                                *left, *right, op_code, inst.a, assign_dst,
                                             );
                                         }
                                         if inline_data::try_binary_const_non_number(
@@ -1088,8 +1052,6 @@ impl Vm<'_, '_> {
                             num_op,
                             num_right,
                             num_dst,
-                            clear_a,
-                            clear_b,
                             num_assign_dst,
                         ) {
                             break 'dispatch false;
