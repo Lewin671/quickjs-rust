@@ -20,12 +20,15 @@ keywords = ["javascript", "ecmascript", "quickjs", "runtime", "vm"]
 categories = ["compilers", "parser-implementations"]
 
 # `deny` (not `forbid`) so audited optimizations can opt in per-module with an
-# explicit `#[allow(unsafe_code)]` + `// SAFETY:` comment. See AGENTS.md.
+# explicit `#[allow(unsafe_code)]`; the unsafe rules are in AGENTS.md.
 [workspace.lints.rust]
 unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
 
 [workspace.lints.clippy]
 all = "warn"
+undocumented_unsafe_blocks = "warn"
+missing_safety_doc = "warn"
 
 # Optimized standalone CLI builds; embedding applications own their profiles.
 # Evidence and platform limits: tasks/archive/T046-compiler-configuration-study.md.

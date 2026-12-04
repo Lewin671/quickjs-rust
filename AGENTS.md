@@ -90,13 +90,23 @@ installed, report that clearly and do not fake test results.
 - Parser work must not mutate runtime behavior unless the task requires it;
   runtime work uses existing AST types instead of parser shortcuts; lexer
   tokens carry spans.
-- `unsafe` is permitted only as an audited, localized optimization (NaN-boxed
-  or tagged values, inline caches, arena/GC internals). The workspace lint is
-  `unsafe_code = "deny"`, overridden per module with an explicit
-  `#[allow(unsafe_code)]` and a `// SAFETY:` comment on every `unsafe` block;
-  a sound safe equivalent must not exist or must be a measured bottleneck.
-  Never reach for `unsafe` for convenience. No global mutable state; make
-  shared ownership and lifetime explicit in runtime data structures.
+- `unsafe` Rust is allowed where a measured bottleneck needs it (compact or
+  tagged values, verifier-proven unchecked indexing in the interpreter, inline
+  caches, arena/GC internals); never for convenience. It must follow the
+  Rust documentation's rules for `unsafe` (the Rust Reference's undefined
+  behavior list, the Rustonomicon, and each `std` API's `# Safety` contract):
+  - the workspace lint stays `unsafe_code = "deny"`; a module opts in with
+    `#[allow(unsafe_code)]`;
+  - every `unsafe` block has a `// SAFETY:` comment proving the contract it
+    relies on, and every `unsafe fn` or `unsafe trait` has a `# Safety` doc
+    section;
+  - `unsafe` stays inside a small module behind a safe API that keeps the
+    invariant, so safe code cannot cause undefined behavior;
+  - invariants the `unsafe` relies on are also checked by `debug_assert!`;
+  - the module's tests run under Miri, where Miri supports them.
+
+  No global mutable state; make shared ownership and lifetime explicit in
+  runtime data structures.
 - `third_party/` is read-only reference material: never edit it outside an
   explicit submodule-pointer task, never use `quickjs-ng` as a build
   dependency, and do not initialize its nested submodules. `test262` is

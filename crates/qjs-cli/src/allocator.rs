@@ -541,12 +541,18 @@ unsafe fn scan_remote(pool: &Pool, index: usize) {
         stats::scan_visit();
         // SAFETY: every linked page is live and owned by this thread.
         let next = unsafe { (*cursor).next };
+        // SAFETY: `cursor` is the same live, thread-owned page as above.
         if !unsafe { (*cursor).remote.load(Ordering::Relaxed) }.is_null() {
+            // SAFETY: `cursor` is a live page of this class owned by this thread.
             unsafe { drain_remote(cursor) };
+            // SAFETY: `cursor` is still live; draining does not release it.
             if unsafe { (*cursor).live } == 0 && cursor != state.bump_page.get() {
                 // SAFETY: fully free non-bump page; it cannot be reached again.
                 unsafe { recycle_page(pool, index, cursor) };
+            // SAFETY: `cursor` is still live; it was not recycled on this branch.
             } else if !unsafe { (*cursor).free.is_null() } {
+                // SAFETY: a live page of this class with free blocks, owned by
+                // this thread.
                 unsafe { enqueue_free(pool, index, cursor) };
             }
         }
@@ -575,6 +581,7 @@ unsafe fn allocate(index: usize) -> *mut u8 {
                 // SAFETY: `bump_page` is a live page owned by this thread with
                 // bump space (it is cleared as soon as the space runs out).
                 if unsafe { has_bump(bump_page) } {
+                    // SAFETY: the same live page, just checked to have bump space.
                     return unsafe { bump_block(bump_page) };
                 }
                 state.bump_page.set(ptr::null_mut());
