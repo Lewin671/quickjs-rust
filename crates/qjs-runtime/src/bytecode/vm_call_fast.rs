@@ -239,6 +239,30 @@ impl Vm<'_, '_> {
         BorrowedCalleeAction::NotFast
     }
 
+    #[cold]
+    #[inline(never)]
+    fn try_fast_native_local_slot_cold(
+        &mut self,
+        effective_dst: u16,
+        callee_reg: usize,
+        arg0_slot: u16,
+        arg1_slot: u16,
+        argc: usize,
+    ) -> Result<Option<Option<FrameExit>>, RuntimeError> {
+        let Value::Function(func) = &self.runtime.active_storage.registers[callee_reg] else {
+            return Ok(None);
+        };
+        if func.bound.is_some() || func.is_class_constructor || func.native.is_none() {
+            return Ok(None);
+        }
+        let func = func.clone();
+        if self.try_fast_native_borrowed_args(effective_dst, &func, arg0_slot, arg1_slot, argc) {
+            Ok(Some(None))
+        } else {
+            Ok(None)
+        }
+    }
+
     #[inline(never)]
     pub(super) fn try_fast_call_local(
         &mut self,
@@ -268,24 +292,47 @@ impl Vm<'_, '_> {
 
         let effective_dst = if discard { NO_REG } else { dst };
 
-        // Compute callee action once (authoritative local or direct received upvalue)
-        // so `execute_borrowed_callee_action` is only inlined once in `try_fast_call_local`.
-        let action =
+        let (func, kind) =
             if callee_slot < 128 && (self.active.fast_read_locals & (1_u128 << callee_slot)) != 0 {
-                let caller_base = self.top_base();
-                classify_borrowed_callee(
-                    &self.runtime.active_storage.registers[caller_base + callee_slot as usize],
-                )
+                let reg_idx = self.top_base() + callee_slot as usize;
+                let Value::Function(func) = &self.runtime.active_storage.registers[reg_idx] else {
+                    return Ok(None);
+                };
+                if func.native_entry.is_some() {
+                    return self.try_fast_native_local_slot_cold(
+                        effective_dst,
+                        reg_idx,
+                        arg0_slot,
+                        arg1_slot,
+                        argc,
+                    );
+                }
+                let Some(kind) = fast_call_kind_if_admitted(func) else {
+                    return Ok(None);
+                };
+                (func.clone(), kind)
             } else if !self.direct_eval_with_stack()
                 && (callee_slot as usize) < crate::bytecode::frame_bank::CLEAN_SIMPLE_INIT_MASK_BITS
                 && (self.top_header().flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0
             {
-                self.classify_borrowed_received_upvalue(callee_slot)
+                match self.classify_borrowed_received_upvalue(callee_slot) {
+                    BorrowedCalleeAction::JsLeaf { func, kind } => (func, kind),
+                    BorrowedCalleeAction::Native(func) => {
+                        return self.try_fast_native_borrowed_action_cold(
+                            effective_dst,
+                            func,
+                            arg0_slot,
+                            arg1_slot,
+                            argc,
+                        );
+                    }
+                    BorrowedCalleeAction::NotFast => return Ok(None),
+                }
             } else {
-                BorrowedCalleeAction::NotFast
+                return Ok(None);
             };
 
-        self.execute_borrowed_callee_action(effective_dst, action, arg0_slot, arg1_slot, argc)
+        self.push_borrowed_leaf_frame(effective_dst, func, kind, arg0_slot, arg1_slot, argc)
     }
 
     #[inline]
@@ -390,11 +437,11 @@ impl Vm<'_, '_> {
     fn fail_borrowed_leaf_push_err(
         &mut self,
         err: RuntimeError,
-    ) -> Result<Option<FrameExit>, RuntimeError> {
+    ) -> Result<Option<Option<FrameExit>>, RuntimeError> {
         self.load_active_from_top();
         self.runtime.stack_policy.pop_js_frame();
         self.raise_in_current_frame(err)?;
-        Ok(None)
+        Ok(Some(None))
     }
 
     #[inline(always)]
@@ -416,28 +463,13 @@ impl Vm<'_, '_> {
                 argc,
             ),
             BorrowedCalleeAction::JsLeaf { func, kind } => {
-                if let Err(overflow_error) = self
-                    .runtime
-                    .stack_policy
-                    .try_push_js_frame(func.creation_realm())
-                {
-                    return self.fail_borrowed_leaf_overflow(func, overflow_error);
-                }
-                let exit = self.push_borrowed_leaf_frame(
-                    effective_dst,
-                    func,
-                    kind,
-                    arg0_slot,
-                    arg1_slot,
-                    argc,
-                )?;
-                Ok(Some(exit))
+                self.push_borrowed_leaf_frame(effective_dst, func, kind, arg0_slot, arg1_slot, argc)
             }
         }
     }
 
     #[allow(clippy::too_many_arguments)]
-    #[inline(always)]
+    #[inline(never)]
     fn push_borrowed_leaf_frame(
         &mut self,
         effective_dst: u16,
@@ -446,7 +478,14 @@ impl Vm<'_, '_> {
         arg0_slot: u16,
         arg1_slot: u16,
         argc: usize,
-    ) -> Result<Option<FrameExit>, RuntimeError> {
+    ) -> Result<Option<Option<FrameExit>>, RuntimeError> {
+        if let Err(overflow_error) = self
+            .runtime
+            .stack_policy
+            .try_push_js_frame(func.creation_realm())
+        {
+            return self.fail_borrowed_leaf_overflow(func, overflow_error);
+        }
         crate::diagnostics::count!(ordinary_call_attempts);
         crate::diagnostics::count!(direct_leaf_frames);
         let caller_base = self.top_base();
@@ -502,26 +541,25 @@ impl Vm<'_, '_> {
             Err(err) => return self.fail_borrowed_leaf_push_err(err),
         };
 
-        if copy_count >= 1 {
+        if copy_count > 0 {
             let (callers, callee_tail) = self
                 .runtime
                 .active_storage
                 .registers
                 .split_at_mut(callee_base);
-            let val0 = clone_local_value(&callers[caller_base + arg0_slot as usize]);
-            // Fresh callee window is guaranteed `Value::Undefined` by `push_clean_direct_leaf`,
-            // and `compute_direct_leaf_template` rejects duplicate parameter slots (`dst0 != dst1`).
-            store_into_undefined_slot(&mut callee_tail[dst0], val0);
-            if copy_count >= 2 {
-                let val1 = clone_local_value(&callers[caller_base + arg1_slot as usize]);
-                // Distinct fresh parameter slot guaranteed `Value::Undefined` (see above).
-                store_into_undefined_slot(&mut callee_tail[dst1], val1);
+            let srcs = [arg0_slot, arg1_slot];
+            let dsts = [dst0, dst1];
+            for i in 0..copy_count {
+                let val = clone_local_value(&callers[caller_base + srcs[i] as usize]);
+                // Fresh callee window is guaranteed `Value::Undefined` by `push_clean_direct_leaf`,
+                // and `compute_direct_leaf_template` rejects duplicate parameter slots (`dst0 != dst1`).
+                store_into_undefined_slot(&mut callee_tail[dsts[i]], val);
             }
         }
 
         self.finish_direct_leaf_push(is_clean, kind);
         crate::diagnostics::count!(same_vm_frame_entries);
-        Ok(Some(FrameExit::PushedFrame))
+        Ok(Some(Some(FrameExit::PushedFrame)))
     }
 
     pub(super) fn try_fast_direct_construct(
