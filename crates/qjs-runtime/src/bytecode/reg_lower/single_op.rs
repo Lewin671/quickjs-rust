@@ -893,6 +893,15 @@ pub(super) fn compute_written_ranges(
             | RegOp::ImportMeta => {
                 mark(inst.a);
             }
+            RegOp::Add
+            | RegOp::Sub
+            | RegOp::Mul
+            | RegOp::AddConst
+            | RegOp::StrictEqConst
+            | RegOp::CmpLtJumpFalse
+            | RegOp::CmpConstStrictEqJumpFalse => {
+                unreachable!("specialized ops are selected after compute_written_ranges");
+            }
         }
     }
 

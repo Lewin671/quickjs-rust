@@ -183,14 +183,21 @@ pub(super) enum RegOp {
     Update,
     UpdateLocal,
     Binary,
+    Add,
+    Sub,
+    Mul,
     BinaryConst,
+    AddConst,
+    StrictEqConst,
     BinaryGlobal,
     Jump,
     JumpIfFalse,
     JumpIfTrue,
     JumpIfNotNullish,
     CompareJumpFalse,
+    CmpLtJumpFalse,
     CompareConstJumpFalse,
+    CmpConstStrictEqJumpFalse,
     CompareGlobalConstJumpFalse,
     AbruptJump,
     FreshIterationScope,
@@ -208,6 +215,22 @@ pub(super) enum RegOp {
     ImportCall,
     ImportMeta,
     Unreachable,
+}
+
+impl RegOp {
+    /// Returns the embedded 5-bit `BinaryOp` code required in `inst.flags` for
+    /// specialized arithmetic/comparison ops, or `None` for other opcodes.
+    #[inline(always)]
+    pub(super) const fn specialized_binary_op_code(self) -> Option<u8> {
+        match self {
+            Self::Add | Self::AddConst => Some(0),
+            Self::Sub => Some(1),
+            Self::Mul => Some(2),
+            Self::StrictEqConst | Self::CmpConstStrictEqJumpFalse => Some(10),
+            Self::CmpLtJumpFalse => Some(16),
+            _ => None,
+        }
+    }
 }
 
 /// Fixed-width 12-byte register instruction.

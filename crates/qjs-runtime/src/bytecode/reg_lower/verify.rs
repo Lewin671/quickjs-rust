@@ -61,7 +61,15 @@ fn is_in_written_ranges(reg: u16, ranges: &[std::ops::Range<u16>]) -> bool {
 
 fn assign_dst_slot(inst: RegInst) -> Option<(u16, bool)> {
     match inst.op {
-        RegOp::Binary | RegOp::BinaryConst if (inst.flags & FLAG_BIN_ASSIGN_DST) != 0 => {
+        RegOp::Binary
+        | RegOp::Add
+        | RegOp::Sub
+        | RegOp::Mul
+        | RegOp::BinaryConst
+        | RegOp::AddConst
+        | RegOp::StrictEqConst
+            if (inst.flags & FLAG_BIN_ASSIGN_DST) != 0 =>
+        {
             Some((inst.a, false))
         }
         RegOp::Unary
@@ -208,7 +216,16 @@ pub(super) fn verify_reg_code(
         }
 
         match inst.op {
-            RegOp::Binary => {
+            RegOp::Binary | RegOp::Add | RegOp::Sub | RegOp::Mul => {
+                if let Some(expected_code) = inst.op.specialized_binary_op_code() {
+                    assert_eq!(
+                        inst.flags & FLAG_BIN_OP_MASK,
+                        expected_code,
+                        "specialized op {:?} has mismatched op_code {} (expected {expected_code}) at pc {pc}",
+                        inst.op,
+                        inst.flags & FLAG_BIN_OP_MASK
+                    );
+                }
                 assert_eq!(
                     inst.flags
                         & !(FLAG_BIN_OP_MASK
@@ -216,7 +233,8 @@ pub(super) fn verify_reg_code(
                             | FLAG_BIN_RHS_LOCAL
                             | FLAG_BIN_ASSIGN_DST),
                     0,
-                    "reserved flags on Binary at pc {pc}: {:#x}",
+                    "reserved flags on {:?} at pc {pc}: {:#x}",
+                    inst.op,
                     inst.flags
                 );
                 let lhs_local = (inst.flags & FLAG_BIN_LHS_LOCAL) != 0;
@@ -239,11 +257,21 @@ pub(super) fn verify_reg_code(
                     check_reg(inst.c, "Binary rhs");
                 }
             }
-            RegOp::BinaryConst => {
+            RegOp::BinaryConst | RegOp::AddConst | RegOp::StrictEqConst => {
+                if let Some(expected_code) = inst.op.specialized_binary_op_code() {
+                    assert_eq!(
+                        inst.flags & FLAG_BIN_OP_MASK,
+                        expected_code,
+                        "specialized op {:?} has mismatched op_code {} (expected {expected_code}) at pc {pc}",
+                        inst.op,
+                        inst.flags & FLAG_BIN_OP_MASK
+                    );
+                }
                 assert_eq!(
                     inst.flags & !(FLAG_BIN_OP_MASK | FLAG_BIN_LHS_LOCAL | FLAG_BIN_ASSIGN_DST),
                     0,
-                    "reserved flags on BinaryConst at pc {pc}: {:#x}",
+                    "reserved flags on {:?} at pc {pc}: {:#x}",
+                    inst.op,
                     inst.flags
                 );
                 let lhs_local = (inst.flags & FLAG_BIN_LHS_LOCAL) != 0;
@@ -265,7 +293,16 @@ pub(super) fn verify_reg_code(
                     inst.c
                 );
             }
-            RegOp::CompareJumpFalse => {
+            RegOp::CompareJumpFalse | RegOp::CmpLtJumpFalse => {
+                if let Some(expected_code) = inst.op.specialized_binary_op_code() {
+                    assert_eq!(
+                        inst.flags & FLAG_CMP_OP_MASK,
+                        expected_code,
+                        "specialized op {:?} has mismatched op_code {} (expected {expected_code}) at pc {pc}",
+                        inst.op,
+                        inst.flags & FLAG_CMP_OP_MASK
+                    );
+                }
                 assert_eq!(
                     inst.flags
                         & !(FLAG_CMP_OP_MASK
@@ -273,7 +310,8 @@ pub(super) fn verify_reg_code(
                             | FLAG_CMP_RHS_LOCAL
                             | FLAG_CMP_POP_FALLTHROUGH),
                     0,
-                    "reserved flags on CompareJumpFalse at pc {pc}: {:#x}",
+                    "reserved flags on {:?} at pc {pc}: {:#x}",
+                    inst.op,
                     inst.flags
                 );
                 check_temp_dst(inst.a, reachable, "CompareJumpFalse dst");
@@ -294,12 +332,22 @@ pub(super) fn verify_reg_code(
                     inst.imm
                 );
             }
-            RegOp::CompareConstJumpFalse => {
+            RegOp::CompareConstJumpFalse | RegOp::CmpConstStrictEqJumpFalse => {
+                if let Some(expected_code) = inst.op.specialized_binary_op_code() {
+                    assert_eq!(
+                        inst.flags & FLAG_CMP_OP_MASK,
+                        expected_code,
+                        "specialized op {:?} has mismatched op_code {} (expected {expected_code}) at pc {pc}",
+                        inst.op,
+                        inst.flags & FLAG_CMP_OP_MASK
+                    );
+                }
                 assert_eq!(
                     inst.flags
                         & !(FLAG_CMP_OP_MASK | FLAG_CMP_LHS_LOCAL | FLAG_CMP_POP_FALLTHROUGH),
                     0,
-                    "reserved flags on CompareConstJumpFalse at pc {pc}: {:#x}",
+                    "reserved flags on {:?} at pc {pc}: {:#x}",
+                    inst.op,
                     inst.flags
                 );
                 check_temp_dst(inst.a, reachable, "CompareConstJumpFalse dst");

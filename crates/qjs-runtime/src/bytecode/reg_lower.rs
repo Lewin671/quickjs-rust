@@ -18,9 +18,7 @@ use qjs_ast::BinaryOp;
 use super::binding_plan::BindingPlan;
 use super::global_binding_cache::GlobalBindingCache;
 use super::ir::{Local, Op, decode_index_receiver};
-use super::reg_code::{NO_REG, RegCode};
-#[cfg(test)]
-use super::reg_code::{RegInst, RegOp};
+use super::reg_code::{FLAG_BIN_OP_MASK, FLAG_CMP_OP_MASK, NO_REG, RegCode, RegInst, RegOp};
 
 mod ctmp_forward;
 mod must_init;
@@ -439,7 +437,7 @@ pub(super) fn verify_and_lower(
         &pinned,
         &has_reference_event,
     );
-    let insts = lowered.insts;
+    let mut insts = lowered.insts;
     let new_pc_scopes = lowered.pc_scopes;
     let pc_start = lowered.pc_start;
     let tables = lowered.tables;
@@ -463,6 +461,7 @@ pub(super) fn verify_and_lower(
     }
     plan.validate(num_locals, insts.len());
     let written_ranges = compute_written_ranges(locals, plan, &insts, &tables, num_registers);
+    select_specialized_ops(&mut insts);
     #[cfg(any(debug_assertions, test))]
     verify_reg_code(
         &insts,
@@ -524,6 +523,38 @@ pub(super) fn verify_and_lower(
         classes: tables.classes.into_boxed_slice(),
         iter_scopes: tables.iter_scopes.into_boxed_slice(),
         try_handlers: tables.try_handlers.into_boxed_slice(),
+    }
+}
+
+/// Late op-selection pass: rewrites measured high-frequency generic `Binary`,
+/// `BinaryConst`, `CompareJumpFalse`, and `CompareConstJumpFalse` instructions
+/// into dedicated `RegOp`s while preserving `flags`, `a`, `b`, `c`, and `imm`
+/// verbatim so every slow path delegates directly to the generic handlers and
+/// no earlier pass learns about specialized ops.
+fn select_specialized_ops(insts: &mut [RegInst]) {
+    for inst in insts {
+        inst.op = match inst.op {
+            RegOp::Binary => match inst.flags & FLAG_BIN_OP_MASK {
+                0 => RegOp::Add,
+                1 => RegOp::Sub,
+                2 => RegOp::Mul,
+                _ => RegOp::Binary,
+            },
+            RegOp::BinaryConst => match inst.flags & FLAG_BIN_OP_MASK {
+                0 => RegOp::AddConst,
+                10 => RegOp::StrictEqConst,
+                _ => RegOp::BinaryConst,
+            },
+            RegOp::CompareJumpFalse => match inst.flags & FLAG_CMP_OP_MASK {
+                16 => RegOp::CmpLtJumpFalse,
+                _ => RegOp::CompareJumpFalse,
+            },
+            RegOp::CompareConstJumpFalse => match inst.flags & FLAG_CMP_OP_MASK {
+                10 => RegOp::CmpConstStrictEqJumpFalse,
+                _ => RegOp::CompareConstJumpFalse,
+            },
+            op => op,
+        };
     }
 }
 
