@@ -34,6 +34,7 @@ pub(super) struct FrameMeta<'r> {
     pub(super) header: &'r FrameHeader,
     pub(super) bytecode: &'r Bytecode,
     pub(super) realm: &'r Realm,
+    pub(super) domain: &'r crate::property::atom::AtomDomain,
     pub(super) root_env: Option<&'r crate::context::ActivationContext>,
     pub(super) is_root: bool,
 }
@@ -160,7 +161,7 @@ pub(super) fn try_fast_global_op(
     regs: &mut [Value],
     active: &mut ActiveFrameCache,
     meta: &FrameMeta<'_>,
-    inst: RegInst,
+    inst: &RegInst,
     reg_code: &RegCode,
     constants: &[Value],
 ) -> bool {
@@ -1559,7 +1560,7 @@ pub(super) fn try_fast_to_property_key_for_access(
 pub(super) fn try_inline_general_op(
     regs: &mut [Value],
     realm: &Realm,
-    inst: RegInst,
+    inst: &RegInst,
     reg_code: &RegCode,
 ) -> bool {
     match inst.op {

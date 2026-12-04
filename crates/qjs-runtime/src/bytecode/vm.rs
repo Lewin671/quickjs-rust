@@ -397,6 +397,7 @@ impl Vm<'_, '_> {
                     prefix,
                     header,
                 );
+                let domain = realm.atoms();
                 let interrupt_state = self.runtime.stack_policy.interrupt_state_cell();
                 let active = &mut self.active;
                 let reg_code = &bytecode.reg_code;
@@ -408,6 +409,7 @@ impl Vm<'_, '_> {
                     header,
                     bytecode,
                     realm,
+                    domain,
                     root_env,
                     is_root,
                 };
@@ -588,7 +590,7 @@ impl Vm<'_, '_> {
                                         }
                                     }
                                     if inline_data::try_fast_global_op(
-                                        regs, active, &meta, *inst, reg_code, constants,
+                                        regs, active, &meta, inst, reg_code, constants,
                                     ) {
                                         continue 'dispatch;
                                     }
@@ -637,7 +639,7 @@ impl Vm<'_, '_> {
                                     crate::diagnostics::count!(named_property_writes);
                                     let site = &reg_code.named_set_sites[inst.imm as usize];
                                     if inline_props::try_fast_set_named(
-                                        regs, active, &meta, *inst, site,
+                                        regs, active, &meta, inst, site,
                                     ) {
                                         continue 'dispatch;
                                     }
@@ -1030,7 +1032,7 @@ impl Vm<'_, '_> {
                                 | RegOp::ForInKeyIsEnumerable => {
                                     crate::diagnostics::count!(dispatched_general_ops);
                                     if inline_data::try_inline_general_op(
-                                        regs, realm, *inst, reg_code,
+                                        regs, realm, inst, reg_code,
                                     ) {
                                         continue 'dispatch;
                                     }

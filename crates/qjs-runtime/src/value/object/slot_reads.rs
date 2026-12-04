@@ -141,30 +141,14 @@ impl ObjectRef {
         let Some(value) = store.slot_value(slot) else {
             return false;
         };
-        match value {
-            Value::Number(number) => {
-                let number = *number;
-                drop(store);
-                crate::bytecode::frame_bank::store_number_slot(dst, number);
-            }
-            Value::Boolean(boolean) => {
-                let boolean = *boolean;
-                drop(store);
-                crate::bytecode::frame_bank::store_bool_slot(dst, boolean);
-            }
-            Value::Null => {
-                drop(store);
-                crate::bytecode::frame_bank::store_slot(dst, Value::Null);
-            }
-            Value::Undefined => {
-                drop(store);
-                crate::bytecode::frame_bank::clear_slot(dst);
-            }
-            heap => {
-                let cloned = crate::bytecode::frame_bank::clone_heap_value_cold(heap);
-                drop(store);
-                crate::bytecode::frame_bank::store_slot(dst, cloned);
-            }
+        if let Value::Number(number) = value {
+            let number = *number;
+            drop(store);
+            crate::bytecode::frame_bank::store_number_slot(dst, number);
+        } else {
+            let cloned = crate::bytecode::frame_bank::clone_non_number_value_cold(value);
+            drop(store);
+            crate::bytecode::frame_bank::store_slot(dst, cloned);
         }
         true
     }
@@ -223,30 +207,14 @@ impl ObjectRef {
             let Some(value) = store.slot_value((raw & POLY_SLOT_MASK) as usize) else {
                 return PolySharedMatch::Miss;
             };
-            match value {
-                Value::Number(number) => {
-                    let number = *number;
-                    drop(store);
-                    crate::bytecode::frame_bank::store_number_slot(dst, number);
-                }
-                Value::Boolean(boolean) => {
-                    let boolean = *boolean;
-                    drop(store);
-                    crate::bytecode::frame_bank::store_bool_slot(dst, boolean);
-                }
-                Value::Null => {
-                    drop(store);
-                    crate::bytecode::frame_bank::store_slot(dst, Value::Null);
-                }
-                Value::Undefined => {
-                    drop(store);
-                    crate::bytecode::frame_bank::clear_slot(dst);
-                }
-                heap => {
-                    let cloned = crate::bytecode::frame_bank::clone_heap_value_cold(heap);
-                    drop(store);
-                    crate::bytecode::frame_bank::store_slot(dst, cloned);
-                }
+            if let Value::Number(number) = value {
+                let number = *number;
+                drop(store);
+                crate::bytecode::frame_bank::store_number_slot(dst, number);
+            } else {
+                let cloned = crate::bytecode::frame_bank::clone_non_number_value_cold(value);
+                drop(store);
+                crate::bytecode::frame_bank::store_slot(dst, cloned);
             }
             return PolySharedMatch::Loaded(way);
         }
