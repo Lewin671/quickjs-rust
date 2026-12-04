@@ -4,6 +4,23 @@ Frozen implementation brief per [T077 "Stage acceptance"](../T077-core-rebuild.m
 
 ---
 
+## Lead Amendments
+
+Accepted by lead with the following amendments:
+
+1. **Split S6.1 into two separately screened sub-steps**:
+   - **S6.1a**: `property_key_lease` wiring, non-index `StringWrapper` `mono_layout_id` admission (`broad/string_slice` regression), and `try_fast_get_method_named` deduplication.
+   - **S6.1b**: `MONO_MEGA_SENTINEL`, `MegaTable` change (gated on counter evidence below), generalized `SharedPoly`, and `SharedPoly` write fast path with 2-recipe `AddEntry`.
+   - Landing order: **S6.1a → S6.1b → S6.2 → S6.3**, each with its own §6 screen (instructions **and** cycles) and §5 disassembly row.
+2. **Prove `MegaTable` thrashing before resizing**: Add `perf-counters`-only counters splitting misses into mega-table lookups, mega hits, mega misses (empty slot), mega misses (live eviction / conflict), poly-site overflow to mega, and misses with no IC state; report for `moment` and `diff`. Resize/associativity change is applied only if conflict misses are a large share, sized from those counters, with dev-lane RSS reported before and after; otherwise address what the counters show or drop that part of S6.1b.
+3. **Drop S6.3 item (5)** (`ColdFrame` pool churn avoidance for `FAST_CALL_SLOPPY_DIRECT`).
+4. **`store_into_undefined_slot`**: Safe Rust (`mem::replace` + `debug_assert!` + `mem::forget`); document at each call site why the slot is guaranteed `Undefined`.
+5. **`GlobalBindingCache` `Cell` fast fields** (not "lock-free"): Use the exact validity check of the existing `RefCell` state (realm address + binding-cell generation + `globalThis` layout id via `load_shared_slot_by_id_into`); add a multi-realm test if the API permits a second realm in one runtime.
+6. **S6.2 `with_captured_local_ref`**: One shared helper reusing the exact guard predicate already used by `try_captured_cell_load`.
+7. **Screens & budgets**: Every sub-step must achieve `< 1.000` target geomean on both instructions and cycles with no real control regressions, keeping `dispatch::<false> <= 21,504 B` and `subq <= 456`; otherwise repair once or revert and report honestly.
+
+---
+
 ## 1. Frozen Source Base, Baselines, and Stage Choice
 
 - **Frozen source base (`main` HEAD)**: `58a7a980422b27540bd1f5163e3f0daf7fe388e3` (`58a7a980`, merge of accepted Stage 5 runtime `e2a7aab4`, binary SHA `d3ad78a61c85b814c724d8967f9639d39923a3ce6102a02223e7f51e02790fc9`). Branch `agent/t077-exec-core-s6/agy` starts directly at `58a7a980`.
