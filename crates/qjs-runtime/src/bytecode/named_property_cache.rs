@@ -749,8 +749,9 @@ impl CacheData {
     }
     /// Writes a cached data value for non-ordinary receivers (`Array`,
     /// `Function`, `Map`, `Set`) directly into `dst`, avoiding `Option<Value>`
-    /// `sret` copies on hot prototype-constant method lookups.
-    #[inline(always)]
+    /// `sret` copies on hot prototype-constant method lookups while staying
+    /// out-of-line so `try_fast_get_method_named` stays compact.
+    #[inline(never)]
     pub(super) fn get_value_into(&self, value: &Value, dst: &mut Value) -> bool {
         value
             .with_named_target(|target| {
