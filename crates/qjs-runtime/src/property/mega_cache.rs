@@ -149,6 +149,12 @@ impl MegaTable {
         let lid = layout_id.get();
         let kid = key_id.get();
         let idx = mega_index(lid, kid);
+        let prev = &self.entries[idx];
+        if prev.kind != MegaKind::Empty
+            && (prev.layout_id != lid || prev.epoch != epoch || prev.key_id != kid)
+        {
+            crate::diagnostics::count!(ic_mega_insert_evictions);
+        }
         let entry = match admission {
             MegaAdmission::OwnData { slot } => MegaEntry {
                 layout_id: lid,
@@ -192,18 +198,25 @@ impl MegaTable {
         let key_id = key.id().get();
         object.with_named(|store| {
             if !store.domain().ptr_eq(domain) || !store.is_published() {
+                crate::diagnostics::count!(ic_mega_misses_invalid);
                 return MegaHit::Miss;
             }
             let layout_id = store.layout_id().get();
             let epoch = store.mega_epoch();
             let entry = &self.entries[mega_index(layout_id, key_id)];
-            if entry.layout_id != layout_id || entry.epoch != epoch || entry.key_id != key_id {
+            if entry.kind == MegaKind::Empty {
+                crate::diagnostics::count!(ic_mega_misses_empty);
                 return MegaHit::Miss;
             }
-            match entry.kind {
+            if entry.layout_id != layout_id || entry.epoch != epoch || entry.key_id != key_id {
+                crate::diagnostics::count!(ic_mega_misses_conflict);
+                return MegaHit::Miss;
+            }
+            let hit = match entry.kind {
                 MegaKind::Empty => MegaHit::Miss,
                 MegaKind::OwnData => {
                     let Some(value) = store.slot_value(entry.slot as usize) else {
+                        crate::diagnostics::count!(ic_mega_misses_invalid);
                         return MegaHit::Miss;
                     };
                     match value {
@@ -223,6 +236,7 @@ impl MegaTable {
                             .as_ref()
                             .is_none_or(StructuralDependency::is_valid)
                     {
+                        crate::diagnostics::count!(ic_mega_misses_invalid);
                         return MegaHit::Miss;
                     }
                     MegaHit::Undefined
@@ -234,6 +248,7 @@ impl MegaTable {
                             .as_ref()
                             .is_some_and(StructuralDependency::is_valid)
                     {
+                        crate::diagnostics::count!(ic_mega_misses_invalid);
                         return MegaHit::Miss;
                     }
                     match entry.constant.as_ref().and_then(Constant::data) {
@@ -242,10 +257,15 @@ impl MegaTable {
                         Some(Value::Null) => MegaHit::Null,
                         Some(Value::Undefined) => MegaHit::Undefined,
                         Some(v) => MegaHit::Heap(v),
-                        None => MegaHit::Miss,
+                        None => {
+                            crate::diagnostics::count!(ic_mega_misses_invalid);
+                            return MegaHit::Miss;
+                        }
                     }
                 }
-            }
+            };
+            crate::diagnostics::count!(ic_mega_hits);
+            hit
         })
     }
 }

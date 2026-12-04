@@ -9,7 +9,7 @@
 //! `StoreConstLocal`, `UpdateLocal`, and fused local/global binary/compare ops)
 //! so both resolve in O(1) without hashing identifier names on every access.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use crate::{
@@ -50,6 +50,7 @@ enum GlobalStoreEntry {
         realm_addr: usize,
         realm_generation: u64,
         version: LayoutVersion,
+        layout_id: u64,
         slot: u32,
         cell: BindingCell,
     },
@@ -75,12 +76,22 @@ impl Default for GlobalCacheState {
     }
 }
 
+const FAST_GLOBAL_SLOT_MASK: u32 = crate::value::layout::MAX_LAYOUT_SLOT;
+
 #[derive(Debug)]
 pub(super) struct GlobalBindingCache {
     pub(super) key: JsString,
     pub(super) sloppy_fallback_slot: u16,
     pub(super) mirror_slot: u16,
     pub(super) has_global_hoist_slot: bool,
+    /// `Cell` fast fields mirroring `CacheData` for own-shared `globalThis`
+    /// data properties. Checked against exact `realm_addr`, `realm_generation`,
+    /// and `globalThis` `LayoutId` (within `realm.atoms()`), bypassing
+    /// `self.state.borrow()` and `NamedPropertyCache` on hot global loads.
+    fast_realm_addr: Cell<usize>,
+    fast_realm_gen: Cell<u64>,
+    fast_layout_id: Cell<u64>,
+    fast_slot_flags: Cell<u32>,
     state: RefCell<GlobalCacheState>,
 }
 
@@ -91,6 +102,10 @@ impl Clone for GlobalBindingCache {
             sloppy_fallback_slot: self.sloppy_fallback_slot,
             mirror_slot: self.mirror_slot,
             has_global_hoist_slot: self.has_global_hoist_slot,
+            fast_realm_addr: Cell::new(0),
+            fast_realm_gen: Cell::new(0),
+            fast_layout_id: Cell::new(0),
+            fast_slot_flags: Cell::new(0),
             state: RefCell::new(GlobalCacheState::default()),
         }
     }
@@ -127,11 +142,19 @@ impl GlobalBindingCache {
             sloppy_fallback_slot,
             mirror_slot,
             has_global_hoist_slot,
+            fast_realm_addr: Cell::new(0),
+            fast_realm_gen: Cell::new(0),
+            fast_layout_id: Cell::new(0),
+            fast_slot_flags: Cell::new(0),
             state: RefCell::new(GlobalCacheState::default()),
         }
     }
 
     pub(super) fn clear(&self) {
+        self.fast_realm_addr.set(0);
+        self.fast_realm_gen.set(0);
+        self.fast_layout_id.set(0);
+        self.fast_slot_flags.set(0);
         *self.state.borrow_mut() = GlobalCacheState::default();
     }
 
@@ -153,25 +176,47 @@ impl GlobalBindingCache {
     #[cfg(test)]
     pub(super) fn is_empty_for_test(&self) -> bool {
         let state = self.state.borrow();
-        matches!(state.load, GlobalLoadEntry::Empty)
+        self.fast_layout_id.get() == 0
+            && self.fast_realm_addr.get() == 0
+            && matches!(state.load, GlobalLoadEntry::Empty)
             && matches!(state.store, GlobalStoreEntry::Empty)
     }
 
     #[inline(always)]
-    fn eval_load_entry(entry: &GlobalLoadEntry, realm: &Realm) -> Option<Value> {
+    fn try_load_fast_fields_into(&self, realm: &Realm, dst: &mut Value) -> bool {
+        let expected_id = self.fast_layout_id.get();
+        if expected_id != 0
+            && self.fast_realm_addr.get() == Rc::as_ptr(realm) as usize
+            && self.fast_realm_gen.get() == realm.binding_cells().generation()
+            && let Some(global_this) = realm.global_object()
+        {
+            let slot = (self.fast_slot_flags.get() & FAST_GLOBAL_SLOT_MASK) as usize;
+            if global_this.load_shared_slot_by_id_into(realm.atoms(), expected_id, slot, dst) {
+                return true;
+            }
+        }
+        false
+    }
+
+    #[inline(always)]
+    pub(super) fn try_load_into(&self, realm: &Realm, dst: &mut Value) -> bool {
+        if self.try_load_fast_fields_into(realm, dst) {
+            return true;
+        }
+        let state = self.state.borrow();
         let realm_addr = Rc::as_ptr(realm) as usize;
         let realm_generation = realm.binding_cells().generation();
-        match entry {
-            GlobalLoadEntry::Empty => None,
+        match &state.load {
+            GlobalLoadEntry::Empty => false,
             GlobalLoadEntry::RealmCell {
                 realm_addr: cached_addr,
                 realm_generation: cached_gen,
                 cell,
             } => {
                 if *cached_addr != realm_addr || *cached_gen != realm_generation {
-                    return None;
+                    return false;
                 }
-                cell.with_value(clone_local_value)
+                cell.copy_value_into(dst)
             }
             GlobalLoadEntry::GlobalObjectProp {
                 realm_addr: cached_addr,
@@ -179,25 +224,42 @@ impl GlobalBindingCache {
                 prop_cache,
             } => {
                 if *cached_addr != realm_addr || *cached_gen != realm_generation {
-                    return None;
+                    return false;
                 }
-                let global_this = realm.global_object()?;
-                if global_this.is_typed_array_exotic() {
-                    return None;
-                }
-                prop_cache.get(global_this)
+                let Some(val) = Self::load_prop_cache_cold(realm, prop_cache) else {
+                    return false;
+                };
+                drop(state);
+                store_slot(dst, val);
+                true
             }
         }
     }
 
-    #[inline(always)]
-    pub(super) fn try_load(&self, realm: &Realm) -> Option<Value> {
-        let state = self.state.borrow();
-        Self::eval_load_entry(&state.load, realm)
+    #[cold]
+    #[inline(never)]
+    fn load_prop_cache_cold(realm: &Realm, prop_cache: &NamedPropertyCache) -> Option<Value> {
+        let global_this = realm.global_object()?;
+        if global_this.is_typed_array_exotic() {
+            return None;
+        }
+        prop_cache.get(global_this)
     }
 
     #[inline(always)]
     pub(super) fn try_load_number(&self, realm: &Realm) -> Option<f64> {
+        let expected_id = self.fast_layout_id.get();
+        if expected_id != 0
+            && self.fast_realm_addr.get() == Rc::as_ptr(realm) as usize
+            && self.fast_realm_gen.get() == realm.binding_cells().generation()
+            && let Some(global_this) = realm.global_object()
+        {
+            let slot = (self.fast_slot_flags.get() & FAST_GLOBAL_SLOT_MASK) as usize;
+            if let Some(n) = global_this.load_shared_number_by_id(realm.atoms(), expected_id, slot)
+            {
+                return Some(n);
+            }
+        }
         let state = self.state.borrow();
         let realm_addr = Rc::as_ptr(realm) as usize;
         let realm_generation = realm.binding_cells().generation();
@@ -221,15 +283,17 @@ impl GlobalBindingCache {
                 if *cached_addr != realm_addr || *cached_gen != realm_generation {
                     return None;
                 }
-                let global_this = realm.global_object()?;
-                if global_this.is_typed_array_exotic() {
-                    return None;
-                }
-                match prop_cache.get(global_this)? {
-                    Value::Number(n) => Some(n),
-                    _ => None,
-                }
+                Self::load_prop_cache_number_cold(realm, prop_cache)
             }
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn load_prop_cache_number_cold(realm: &Realm, prop_cache: &NamedPropertyCache) -> Option<f64> {
+        match Self::load_prop_cache_cold(realm, prop_cache)? {
+            Value::Number(n) => Some(n),
+            _ => None,
         }
     }
 
@@ -239,6 +303,25 @@ impl GlobalBindingCache {
         realm: &Realm,
         f: impl FnOnce(&Value) -> R,
     ) -> Option<R> {
+        let mut f = Some(f);
+        let expected_id = self.fast_layout_id.get();
+        if expected_id != 0
+            && self.fast_realm_addr.get() == Rc::as_ptr(realm) as usize
+            && self.fast_realm_gen.get() == realm.binding_cells().generation()
+            && let Some(global_this) = realm.global_object()
+        {
+            let slot = (self.fast_slot_flags.get() & FAST_GLOBAL_SLOT_MASK) as usize;
+            let hit = global_this.with_named(|store| {
+                if store.layout_id().get() != expected_id || !store.domain().ptr_eq(realm.atoms()) {
+                    return None;
+                }
+                store.slot_value(slot).map(|v| (f.take().unwrap())(v))
+            });
+            if hit.is_some() {
+                return hit;
+            }
+        }
+        let f = f.expect("callback unconsumed on miss");
         let state = self.state.borrow();
         let realm_addr = Rc::as_ptr(realm) as usize;
         let realm_generation = realm.binding_cells().generation();
@@ -262,11 +345,7 @@ impl GlobalBindingCache {
                 if *cached_addr != realm_addr || *cached_gen != realm_generation {
                     return None;
                 }
-                let global_this = realm.global_object()?;
-                if global_this.is_typed_array_exotic() {
-                    return None;
-                }
-                let val = prop_cache.get(global_this)?;
+                let val = Self::load_prop_cache_cold(realm, prop_cache)?;
                 Some(f(&val))
             }
         }
@@ -277,6 +356,38 @@ impl GlobalBindingCache {
     pub(super) fn populate_load(&self, realm: &Realm, name: &str) {
         let realm_addr = Rc::as_ptr(realm) as usize;
         let realm_generation = realm.binding_cells().generation();
+        self.fast_layout_id.set(0);
+        self.fast_realm_addr.set(0);
+        self.fast_realm_gen.set(0);
+        self.fast_slot_flags.set(0);
+        let try_sync_fast_global_slot = |global_this: &crate::ObjectRef| {
+            if !realm.atoms().ic_policy().enabled
+                || global_this.named_kind() != Some(0)
+                || self.key.eq_str("globalThis")
+            {
+                return;
+            }
+            let resolved = global_this.with_named_mut(|store| {
+                NamedStore::materialize_layout(store);
+                let version = store.version();
+                let id = version.shared_ordinary_layout_id_in(realm.atoms())?;
+                let key = self.key.property_key_lease(store.domain())?;
+                match store.probe_slot(&key) {
+                    crate::value::named::Probe::Data { slot, .. }
+                        if slot <= FAST_GLOBAL_SLOT_MASK =>
+                    {
+                        Some((id.get(), slot))
+                    }
+                    _ => None,
+                }
+            });
+            if let Some((lid, slot)) = resolved {
+                self.fast_slot_flags.set(slot & FAST_GLOBAL_SLOT_MASK);
+                self.fast_realm_addr.set(realm_addr);
+                self.fast_realm_gen.set(realm_generation);
+                self.fast_layout_id.set(lid);
+            }
+        };
         let new_entry = if let Some(cell) = realm.cell(name) {
             if !cell.is_initialized() {
                 return;
@@ -294,9 +405,10 @@ impl GlobalBindingCache {
                 return;
             }
             let prop_cache = NamedPropertyCache::default();
-            if !prop_cache.record_existing_data(global_this, &self.key, None) {
+            if !prop_cache.record_existing_data(global_this, &self.key, Some(realm.atoms())) {
                 return;
             }
+            try_sync_fast_global_slot(global_this);
             GlobalLoadEntry::GlobalObjectProp {
                 realm_addr,
                 realm_generation,
@@ -375,6 +487,7 @@ impl GlobalBindingCache {
                 realm_addr: cached_addr,
                 realm_generation: cached_gen,
                 version,
+                layout_id,
                 slot,
                 cell,
             } => {
@@ -390,16 +503,31 @@ impl GlobalBindingCache {
                 if global_this.named_kind() != Some(0) {
                     return false;
                 }
-                let prop_copy = clone_local_value(&regs[src_reg as usize]);
-                let wrote = global_this.with_named_mut(|store| {
-                    store.matches_own_version(version)
-                        && store.overwrite_guarded_data(*slot as usize, prop_copy)
-                });
+                let wrote = if *layout_id != 0 {
+                    global_this.write_shared_slot_by_id_ref(
+                        realm.atoms(),
+                        *layout_id,
+                        *slot as usize,
+                        &regs[src_reg as usize],
+                    )
+                } else {
+                    let prop_copy = clone_local_value(&regs[src_reg as usize]);
+                    global_this.with_named_mut(|store| {
+                        store.matches_own_version(version)
+                            && store.overwrite_guarded_data(*slot as usize, prop_copy)
+                    })
+                };
                 if !wrote {
                     return false;
                 }
-                let cell_value = std::mem::replace(&mut regs[src_reg as usize], Value::Undefined);
-                let published = cell.publish_object_value(cell_value);
+                let published = if let Value::Number(n) = regs[src_reg as usize] {
+                    crate::bytecode::frame_bank::clear_primitive_slot(&mut regs[src_reg as usize]);
+                    cell.publish_object_number(n)
+                } else {
+                    let cell_value =
+                        std::mem::replace(&mut regs[src_reg as usize], Value::Undefined);
+                    cell.publish_object_value(cell_value)
+                };
                 debug_assert!(published, "guarded ObjectStorage cell must accept write");
                 Self::clear_mirror_slot_if_needed(regs, active, header, bytecode, mirror_slot);
                 true
@@ -466,6 +594,7 @@ impl GlobalBindingCache {
                 realm_addr: cached_addr,
                 realm_generation: cached_gen,
                 version,
+                layout_id,
                 slot,
                 cell,
             } => {
@@ -481,15 +610,28 @@ impl GlobalBindingCache {
                 if global_this.named_kind() != Some(0) {
                     return Err(value);
                 }
-                let prop_copy = clone_local_value(&value);
-                let wrote = global_this.with_named_mut(|store| {
-                    store.matches_own_version(version)
-                        && store.overwrite_guarded_data(*slot as usize, prop_copy)
-                });
+                let wrote = if *layout_id != 0 {
+                    global_this.write_shared_slot_by_id_ref(
+                        realm.atoms(),
+                        *layout_id,
+                        *slot as usize,
+                        &value,
+                    )
+                } else {
+                    let prop_copy = clone_local_value(&value);
+                    global_this.with_named_mut(|store| {
+                        store.matches_own_version(version)
+                            && store.overwrite_guarded_data(*slot as usize, prop_copy)
+                    })
+                };
                 if !wrote {
                     return Err(value);
                 }
-                let published = cell.publish_object_value(value);
+                let published = if let Value::Number(n) = value {
+                    cell.publish_object_number(n)
+                } else {
+                    cell.publish_object_value(value)
+                };
                 debug_assert!(published, "guarded ObjectStorage cell must accept write");
                 Ok(())
             }
@@ -530,6 +672,7 @@ impl GlobalBindingCache {
                 realm_addr: cached_addr,
                 realm_generation: cached_gen,
                 version,
+                layout_id,
                 slot,
                 cell,
             } => {
@@ -546,14 +689,23 @@ impl GlobalBindingCache {
                     return false;
                 }
                 let next = cur + delta;
-                let wrote = global_this.with_named_mut(|store| {
-                    store.matches_own_version(version)
-                        && store.overwrite_guarded_data(*slot as usize, Value::Number(next))
-                });
+                let wrote = if *layout_id != 0 {
+                    global_this.write_shared_slot_by_id_ref(
+                        realm.atoms(),
+                        *layout_id,
+                        *slot as usize,
+                        &Value::Number(next),
+                    )
+                } else {
+                    global_this.with_named_mut(|store| {
+                        store.matches_own_version(version)
+                            && store.overwrite_guarded_data(*slot as usize, Value::Number(next))
+                    })
+                };
                 if !wrote {
                     return false;
                 }
-                let published = cell.publish_object_value(Value::Number(next));
+                let published = cell.publish_object_number(next);
                 debug_assert!(published, "guarded ObjectStorage cell must accept write");
                 true
             }
@@ -661,17 +813,27 @@ impl GlobalBindingCache {
                 if global_this.named_kind() != Some(0) {
                     return;
                 }
-                let Some((version, slot)) = global_this.with_named_mut(|store| {
+                let Some((version, layout_id, slot)) = global_this.with_named_mut(|store| {
                     if !store.domain().ic_policy().enabled {
                         return None;
                     }
                     NamedStore::materialize_layout(store);
-                    let key = store.domain().find_js_string(&self.key)?;
+                    let key = self.key.property_key_lease(store.domain())?;
                     match store.probe_slot(&key) {
                         crate::value::named::Probe::Data {
                             slot,
                             writable: true,
-                        } => Some((store.version(), slot)),
+                        } => {
+                            let version = store.version();
+                            let layout_id = if self.key.eq_str("globalThis") {
+                                0
+                            } else {
+                                version
+                                    .shared_ordinary_layout_id_in(realm.atoms())
+                                    .map_or(0, |id| id.get())
+                            };
+                            Some((version, layout_id, slot))
+                        }
                         _ => None,
                     }
                 }) else {
@@ -681,6 +843,7 @@ impl GlobalBindingCache {
                     realm_addr,
                     realm_generation,
                     version,
+                    layout_id,
                     slot,
                     cell,
                 }
@@ -810,6 +973,133 @@ mod tests {
                  threw + ':' + globalThis.undeclared;"
             ),
             Ok(Value::String("true:1".into()))
+        );
+    }
+
+    #[test]
+    fn global_binding_cache_cell_fast_fields_isolate_dropped_and_recreated_realms() {
+        let rt = Runtime::new();
+        // Direct cache-site test: populate on realm1, drop realm1, create realm2
+        // sharing the same AtomDomain, and probe the same GlobalBindingCache.
+        let cache = super::GlobalBindingCache::new("sharedGlobal", &[], false);
+        for round in 0..8 {
+            let realm = rt.create_realm();
+            assert_eq!(
+                realm.eval(&format!("globalThis.sharedGlobal = {};", 100 + round)),
+                Ok(Value::Number((100 + round) as f64))
+            );
+            // Must miss before populate on this realm (never return stale value from a dropped realm).
+            let mut dst = Value::Undefined;
+            let inner = realm.inner_realm();
+            assert!(
+                !cache.try_load_into(inner, &mut dst),
+                "stale fast-field hit across dropped/recreated realm on round {round}"
+            );
+            assert!(cache.try_load_number(inner).is_none());
+            cache.populate_load(inner, "sharedGlobal");
+            assert!(cache.try_load_into(inner, &mut dst));
+            assert_eq!(dst, Value::Number((100 + round) as f64));
+            assert_eq!(cache.try_load_number(inner), Some((100 + round) as f64));
+            // Drop realm before next round so its heap address may be reused.
+            drop(realm);
+        }
+
+        // End-to-end eval across dropped & recreated realms with the same source text
+        // (exercising any eval cache / bytecode sharing within one Runtime).
+        let src = "var g = (globalThis.seed || 0) + 1; function readG() { return g + globalThis.seed; } readG();";
+        for round in 1..=6 {
+            let realm = rt.create_realm();
+            assert_eq!(
+                realm.eval(&format!("globalThis.seed = {round};")),
+                Ok(Value::Number(round as f64))
+            );
+            assert_eq!(realm.eval(src), Ok(Value::Number((2 * round + 1) as f64)));
+            drop(realm);
+        }
+    }
+
+    #[test]
+    fn captured_local_property_ops_respect_tdz_with_eval_and_mutations() {
+        let rt = Runtime::new();
+        let realm = rt.main_realm();
+        assert_eq!(
+            realm.eval(
+                r#"
+                // 1. Captured object/array property read, method call, write, computed read/write.
+                function makeClosure() {
+                    let obj = { x: 10, mul(k) { return this.x * k; } };
+                    let arr = [1, 2, 3, 4];
+                    let idx = 2;
+                    return {
+                        readProp() { return obj.x; },
+                        callMethod(k) { return obj.mul(k); },
+                        writeProp(v) { obj.x = v; },
+                        readIdx() { return arr[idx]; },
+                        writeIdx(v) { arr[idx] = v; return arr[idx]; },
+                        swapObj(o) { obj = o; },
+                        swapIdx(i) { idx = i; },
+                    };
+                }
+                const c = makeClosure();
+                for (let i = 0; i < 16; i++) {
+                    c.writeProp(i);
+                    if (c.readProp() !== i || c.callMethod(3) !== i * 3) throw new Error("cap-named");
+                    if (c.writeIdx(i + 10) !== i + 10 || c.readIdx() !== i + 10) throw new Error("cap-idx");
+                }
+                c.swapObj({ x: 99, mul(k) { return this.x + k; } });
+                c.swapIdx(0);
+                if (c.readProp() !== 99 || c.callMethod(1) !== 100 || c.readIdx() !== 1) {
+                    throw new Error("cap-swap");
+                }
+
+                // 2. TDZ on captured lexical object must throw ReferenceError on read/write/method/computed.
+                let tdzErrors = 0;
+                {
+                    function readBefore() { return tdzObj.x; }
+                    function callBefore() { return tdzObj.m(); }
+                    function writeBefore() { tdzObj.x = 1; }
+                    function getPropBefore() { return tdzObj[0]; }
+                    function setPropBefore() { tdzObj[0] = 1; }
+                    for (const fn of [readBefore, callBefore, writeBefore, getPropBefore, setPropBefore]) {
+                        try { fn(); } catch (e) { if (e instanceof ReferenceError) tdzErrors++; }
+                    }
+                    let tdzObj = { x: 7, m() { return 8; }, 0: 9 };
+                    if (readBefore() !== 7 || callBefore() !== 8 || getPropBefore() !== 9) {
+                        throw new Error("post-tdz");
+                    }
+                }
+                if (tdzErrors !== 5) throw new Error("tdz-count:" + tdzErrors);
+
+                // 3. `with` and direct `eval` shadowing a captured object.
+                function testWithEval() {
+                    let target = { v: 1 };
+                    let inner = () => {
+                        let a = target.v;
+                        with ({ target: { v: 2 } }) {
+                            a += target.v * 10;
+                        }
+                        return a;
+                    };
+                    if (inner() !== 21) throw new Error("with-shadow");
+                    function withEval(code) {
+                        eval(code);
+                        return target.v;
+                    }
+                    if (withEval("") !== 1 || withEval("var target = { v: 3 };") !== 3) {
+                        throw new Error("eval-shadow");
+                    }
+                }
+                testWithEval();
+
+                // 4. Top-level let/const loop variables and global compare/update.
+                let topSum = 0;
+                const topLimit = 50;
+                for (let k = 0; k < topLimit; k++) topSum += k;
+                if (topSum !== 1225) throw new Error("top-let");
+                true;
+                "#
+            ),
+            Ok(Value::Boolean(true))
         );
     }
 }

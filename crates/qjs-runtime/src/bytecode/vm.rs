@@ -176,7 +176,7 @@ fn push_shared_stack_direct_leaf<'s>(
     let Value::Function(ref func) = callee else {
         unreachable!("eval_shared_stack_direct_leaf requires a Function callee");
     };
-    let (width, uses_this, copy_count, identity_params) = {
+    let (width, uses_this, lexical_this, copy_count, identity_params) = {
         let bc = func
             .bytecode
             .as_deref()
@@ -187,6 +187,7 @@ fn push_shared_stack_direct_leaf<'s>(
         (
             usize::from(tpl.num_registers),
             tpl.uses_this,
+            func.lexical_this,
             arguments.len().min(tpl.param_slots.len()),
             tpl.param_slots_are_identity,
         )
@@ -197,33 +198,42 @@ fn push_shared_stack_direct_leaf<'s>(
         super::frame_bank::receiver(func, Some(this_value), uses_this, runtime)
     };
     let boundary_depth = Vm::prepare_active_storage(runtime);
-    let extra_flags = if is_construct {
+    let base_flags = if is_construct {
         super::frame_bank::CONSTRUCT
     } else {
         0
     };
-    if let Err(err) = runtime.active_storage.push(
+    let callee_base = match runtime.active_storage.push_clean_direct_leaf(
         callee,
         recv,
         target,
         width,
         arguments.len(),
         NO_REG,
-        extra_flags,
+        base_flags,
+        0,
+        lexical_this,
     ) {
-        if boundary_depth == 0 {
-            let storage = std::mem::take(&mut runtime.active_storage);
-            runtime.frame_stacks.put(storage);
+        Ok(base) => base,
+        Err(err) => {
+            if boundary_depth == 0 {
+                let storage = std::mem::take(&mut runtime.active_storage);
+                runtime.frame_stacks.put(storage);
+            }
+            return Err(err);
         }
-        return Err(err);
-    }
-    let callee_base = runtime.active_storage.frames[boundary_depth].service.base as usize;
+    };
     if copy_count > 0 {
         if identity_params {
             let callee_regs =
                 &mut runtime.active_storage.registers[callee_base..callee_base + copy_count];
             for (dst_slot, arg) in callee_regs.iter_mut().zip(arguments.iter()) {
-                super::frame_bank::store_slot(dst_slot, super::vm_bindings::clone_local_value(arg));
+                // Fresh callee window is guaranteed `Value::Undefined` by `push_clean_direct_leaf`,
+                // and identity parameter slots `0..copy_count` are pairwise distinct.
+                super::frame_bank::store_into_undefined_slot(
+                    dst_slot,
+                    super::vm_bindings::clone_local_value(arg),
+                );
             }
         } else {
             let (before, callee_tail) = runtime.active_storage.registers.split_at_mut(callee_base);
@@ -238,7 +248,9 @@ fn push_shared_stack_direct_leaf<'s>(
                 .expect("checked template")
                 .param_slots;
             for (slot, arg) in param_slots.iter().take(copy_count).zip(arguments.iter()) {
-                super::frame_bank::store_slot(
+                // Fresh callee window is guaranteed `Value::Undefined` by `push_clean_direct_leaf`,
+                // and `compute_direct_leaf_template` rejects duplicate parameter slots.
+                super::frame_bank::store_into_undefined_slot(
                     &mut callee_tail[*slot as usize],
                     super::vm_bindings::clone_local_value(arg),
                 );
@@ -616,7 +628,7 @@ impl Vm<'_, '_> {
                                     crate::diagnostics::count!(named_property_reads);
                                     let site = &reg_code.named_get_sites[inst.imm as usize];
                                     if inline_props::try_fast_get_method_named(
-                                        regs, active, realm, bytecode, inst.a, inst.b, inst.c, site,
+                                        regs, active, &meta, inst.a, inst.b, inst.c, site,
                                     ) {
                                         continue 'dispatch;
                                     }
@@ -648,6 +660,9 @@ impl Vm<'_, '_> {
                                     crate::diagnostics::count!(dispatched_computed_property_ops);
                                     crate::diagnostics::count!(computed_property_reads);
                                     if inline_props::try_fast_get_prop_dense_hot(regs, active, inst)
+                                        || inline_props::try_fast_get_prop(
+                                            regs, active, &meta, inst.a, inst.b, inst.c, inst.flags,
+                                        )
                                     {
                                         continue 'dispatch;
                                     }
@@ -656,9 +671,12 @@ impl Vm<'_, '_> {
                                 RegOp::SetProp => {
                                     crate::diagnostics::count!(dispatched_computed_property_ops);
                                     crate::diagnostics::count!(computed_property_writes);
-                                    if inline_props::try_fast_set_prop_dense_hot(
-                                        regs, active, realm, inst,
-                                    ) {
+                                    if inline_props::try_fast_set_prop_dense_hot(regs, active, inst)
+                                        || inline_props::try_fast_set_prop(
+                                            regs, active, &meta, inst.a, inst.b, inst.c, inst.imm,
+                                            inst.flags,
+                                        )
+                                    {
                                         continue 'dispatch;
                                     }
                                     break 'dispatch false;

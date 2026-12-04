@@ -22,7 +22,8 @@
 //! it never shares entries across domains.
 use crate::property::atom::{AtomDomain, KeyLease, WeakKeyLease};
 use crate::value::{
-    OwnDataPropertyWrite,
+    OwnDataPropertyWrite, POLY_MISSING_BIT, POLY_NON_OWN_BIT, POLY_READONLY_BIT, POLY_SLOT_MASK,
+    POLY_WRITABLE_BIT, PolySharedMatch,
     layout::{LayoutVersion, StructuralDependency},
     named::{NamedTarget, Probe, Virtual, WeakTarget},
 };
@@ -64,11 +65,18 @@ const MONO_SLOT_MASK: u32 = crate::value::layout::MAX_LAYOUT_SLOT;
 const MONO_WRITABLE_BIT: u32 = 1 << 29;
 const MONO_VERIFY_BIT: u32 = 1 << 30;
 const MONO_PROTO_CONST_BIT: u32 = 1 << 31;
+/// Sentinel `mono_layout_id` for `Entries::Mega` sites (`AtomDomain::next_layout_id`
+/// aborts before ever minting `u64::MAX`). Paired with `MONO_PROTO_CONST_BIT`
+/// so `get_hot_own_shared_into` falls straight into `get_slow_into` with zero
+/// extra instructions in `Vm::dispatch`, and `get_slow_into` jumps directly to
+/// `MegaTable` without borrowing `self.state`.
+const MONO_MEGA_SENTINEL: u64 = u64::MAX;
 const _: () = assert!(MONO_SLOT_MASK == 0x1fff_ffff);
 #[derive(Debug)]
-struct SharedOwnPolyData {
-    /// Never-reused `LayoutId`s within the site's domain (`0` = empty or foreign).
+struct SharedPolyData {
+    /// Never-reused `LayoutId`s within the site's domain (`0` = empty or foreign/non-ordinary).
     layout_ids: [u64; 4],
+    /// Low 29 bits = slot index (`POLY_SLOT_MASK`); bits 29..31 = `POLY_*_BIT` kind flags.
     slots: [u32; 4],
     entries: [Entry; 4],
 }
@@ -76,7 +84,7 @@ struct SharedOwnPolyData {
 struct State {
     entries: Entries,
     key: Option<WeakKeyLease>,
-    add: Option<Box<AddEntry>>,
+    add: Option<Box<[Option<AddEntry>; 2]>>,
     #[cfg(debug_assertions)]
     name: Option<crate::JsString>,
 }
@@ -87,7 +95,7 @@ enum Entries {
     MonoFirst,
     Mono(Box<Entry>),
     Poly(Box<[Entry; 4]>),
-    SharedOwnPoly(Box<SharedOwnPolyData>),
+    SharedPoly(Box<SharedPolyData>),
     Mega,
 }
 #[derive(Clone, Debug)]
@@ -214,8 +222,39 @@ impl Entry {
             chain: None,
         }
     }
-    fn shared_own(&self) -> bool {
-        self.flags & (7 | OWN) == DATA | OWN && self.chain.is_none() && self.version.is_shared()
+    /// Returns `Some(None)` for an empty way, `Some(Some(packed_slot))` for an
+    /// admitted shared-poly way, or `None` if this entry requires `Entries::Poly`.
+    fn shared_poly_slot(&self) -> Option<Option<u32>> {
+        if !self.version.is_alive() {
+            return (self.flags == (DATA | OWN) && self.slot == 0 && self.chain.is_none())
+                .then_some(None);
+        }
+        if !self.version.is_shared() {
+            return None;
+        }
+        if self.flags & (7 | OWN) == DATA | OWN
+            && self.chain.is_none()
+            && self.slot <= POLY_SLOT_MASK
+        {
+            let mut packed = self.slot & POLY_SLOT_MASK;
+            if self.flags & WRITE_FORBIDDEN == 0 {
+                if self.flags & WRITABLE != 0 {
+                    packed |= POLY_WRITABLE_BIT;
+                } else {
+                    packed |= POLY_READONLY_BIT;
+                }
+            }
+            return Some(Some(packed));
+        }
+        if self.flags & 7 == MISSING {
+            return Some(Some(POLY_NON_OWN_BIT | POLY_MISSING_BIT));
+        }
+        if self.flags & (7 | OWN) == DATA
+            && self.chain.as_ref().is_some_and(|c| c.constant.is_some())
+        {
+            return Some(Some(POLY_NON_OWN_BIT));
+        }
+        None
     }
     fn probe(&self) -> Probe {
         match self.flags & 7 {
@@ -292,23 +331,29 @@ impl Entries {
         match self {
             Self::MonoFirst | Self::Mono(_) => self.mono(first).filter(|e| e.matches(target)),
             Self::Poly(entries) => entries.iter().find(|e| e.matches(target)),
-            Self::SharedOwnPoly(poly) => poly.entries.iter().find(|e| e.matches(target)),
+            Self::SharedPoly(poly) => poly.entries.iter().find(|e| e.matches(target)),
             _ => None,
         }
     }
     fn poly(ways: Box<[Entry; 4]>, site_domain: Option<&AtomDomain>) -> Self {
-        if ways.iter().all(Entry::shared_own) {
-            let mut layout_ids = [0_u64; 4];
-            let mut slots = [0_u32; 4];
-            for i in 0..4 {
-                if let Some(domain) = site_domain
-                    && let Some(id) = ways[i].version.shared_ordinary_layout_id_in(domain)
-                {
-                    layout_ids[i] = id.get();
-                    slots[i] = ways[i].slot;
-                }
+        let mut layout_ids = [0_u64; 4];
+        let mut slots = [0_u32; 4];
+        let mut all_shared_poly = true;
+        for i in 0..4 {
+            let Some(packed_opt) = ways[i].shared_poly_slot() else {
+                all_shared_poly = false;
+                break;
+            };
+            if let Some(packed) = packed_opt
+                && let Some(domain) = site_domain
+                && let Some(id) = ways[i].version.shared_ordinary_layout_id_in(domain)
+            {
+                layout_ids[i] = id.get();
+                slots[i] = packed;
             }
-            Self::SharedOwnPoly(Box::new(SharedOwnPolyData {
+        }
+        if all_shared_poly {
+            Self::SharedPoly(Box::new(SharedPolyData {
                 layout_ids,
                 slots,
                 entries: *ways,
@@ -352,16 +397,17 @@ impl Entries {
                     site_domain,
                 );
             }
-            Self::Poly(_) | Self::SharedOwnPoly(_) => {
+            Self::Poly(_) | Self::SharedPoly(_) => {
                 let mut ways = match std::mem::take(self) {
                     Self::Poly(ways) => ways,
-                    Self::SharedOwnPoly(poly) => Box::new(poly.entries),
+                    Self::SharedPoly(poly) => Box::new(poly.entries),
                     _ => unreachable!(),
                 };
                 if let Some(slot) = ways.iter_mut().find(|e| e.same_guard(&entry) || e.stale()) {
                     *slot = entry;
                     *self = Self::poly(ways, site_domain);
                 } else {
+                    crate::diagnostics::count!(ic_poly_overflow_to_mega);
                     *self = Self::Mega;
                 }
             }
@@ -404,17 +450,29 @@ impl CacheData {
     pub(super) fn local_slot(&self) -> Option<usize> {
         self.local_slot.map(usize::from)
     }
-    fn sync_mono_fast_path(&self, state: &State, site_domain: Option<&AtomDomain>) {
+    fn sync_mono_fast_path(
+        &self,
+        state: &State,
+        site_domain: Option<&AtomDomain>,
+        allow_string_wrapper: bool,
+    ) {
+        if matches!(state.entries, Entries::Mega) {
+            self.mono_slot_flags.set(MONO_PROTO_CONST_BIT);
+            self.mono_layout_id.set(MONO_MEGA_SENTINEL);
+            return;
+        }
         if let Some(entry) = state.entries.mono(&self.first)
             && let Some(domain) = site_domain
-            && let Some(id) = entry.version.shared_ordinary_layout_id_in(domain)
+            && let Some((id, is_ordinary)) = entry
+                .version
+                .shared_layout_id_in(domain, allow_string_wrapper)
         {
             if entry.flags & (7 | OWN | SHARED) == DATA | OWN | SHARED
                 && entry.slot <= MONO_SLOT_MASK
             {
                 debug_assert!((entry.slot as usize) < crate::value::layout::DICTIONARY_WIDTH);
                 let mut raw = entry.slot & MONO_SLOT_MASK;
-                if entry.flags & (WRITABLE | WRITE_FORBIDDEN) == WRITABLE {
+                if is_ordinary && entry.flags & (WRITABLE | WRITE_FORBIDDEN) == WRITABLE {
                     raw |= MONO_WRITABLE_BIT;
                 }
                 if entry.flags & VERIFY != 0 {
@@ -554,6 +612,7 @@ impl CacheData {
             if value.is_some() {
                 Event::Hit
             } else {
+                crate::diagnostics::count!(ic_misses_mono_site);
                 Event::Miss
             },
         );
@@ -575,6 +634,7 @@ impl CacheData {
                 if value.is_some() {
                     Event::Hit
                 } else {
+                    crate::diagnostics::count!(ic_misses_mono_site);
                     Event::Miss
                 },
             );
@@ -595,6 +655,7 @@ impl CacheData {
                 if value.is_some() {
                     Event::Hit
                 } else {
+                    crate::diagnostics::count!(ic_misses_mono_site);
                     Event::Miss
                 },
             );
@@ -614,12 +675,12 @@ impl CacheData {
     }
     #[inline]
     fn data_value_multiple(&self, state: &State, target: NamedTarget<'_>) -> Option<Value> {
-        if let Entries::SharedOwnPoly(poly) = &state.entries {
+        if let Entries::SharedPoly(poly) = &state.entries {
             let entries = &poly.entries;
-            let value = target
+            let own = target
                 .with_store(|store| {
                     // Independent pointer comparisons expose parallel loads and
-                    // avoid a serial branch chain at a polymorphic own-data site.
+                    // avoid a serial branch chain at a polymorphic site.
                     let mask = u32::from(store.matches_shared_identity(&entries[0].version))
                         | (u32::from(store.matches_shared_identity(&entries[1].version)) << 1)
                         | (u32::from(store.matches_shared_identity(&entries[2].version)) << 2)
@@ -628,20 +689,18 @@ impl CacheData {
                         return None;
                     }
                     let entry = &entries[mask.trailing_zeros() as usize];
+                    if entry.flags & (7 | OWN) != DATA | OWN {
+                        return None;
+                    }
                     #[cfg(debug_assertions)]
                     self.verify_entry(state, entry, target);
                     store.load_guarded_data(entry.slot as usize)
                 })
                 .flatten();
-            count_event(
-                target,
-                if value.is_some() {
-                    Event::Hit
-                } else {
-                    Event::Miss
-                },
-            );
-            return value;
+            if own.is_some() {
+                count_event(target, Event::Hit);
+                return own;
+            }
         }
         if let Entries::Poly(entries) = &state.entries {
             // Compare all own guards and load while the authority is borrowed
@@ -672,6 +731,20 @@ impl CacheData {
     #[inline(never)]
     fn data_value_slow(&self, state: &State, target: NamedTarget<'_>) -> Option<Value> {
         let Some(entry) = state.entries.find(target, &self.first) else {
+            match &state.entries {
+                Entries::Empty => {
+                    crate::diagnostics::count!(ic_misses_empty_site);
+                }
+                Entries::MonoFirst | Entries::Mono(_) => {
+                    crate::diagnostics::count!(ic_misses_mono_site);
+                }
+                Entries::Poly(_) | Entries::SharedPoly(_) => {
+                    crate::diagnostics::count!(ic_misses_poly_site);
+                }
+                Entries::Mega => {
+                    crate::diagnostics::count!(ic_misses_mega_site);
+                }
+            }
             count_event(target, Event::Miss);
             return None;
         };
@@ -742,8 +815,9 @@ impl CacheData {
     }
     /// Writes a cached data value for non-ordinary receivers (`Array`,
     /// `Function`, `Map`, `Set`) directly into `dst`, avoiding `Option<Value>`
-    /// `sret` copies on hot prototype-constant method lookups.
-    #[inline(always)]
+    /// `sret` copies on hot prototype-constant method lookups while staying
+    /// out-of-line so `try_fast_get_method_named` stays compact.
+    #[inline(never)]
     pub(super) fn get_value_into(&self, value: &Value, dst: &mut Value) -> bool {
         value
             .with_named_target(|target| {
@@ -818,6 +892,7 @@ impl CacheData {
                     count_event(NamedTarget::Object(object), Event::Hit);
                     return true;
                 }
+                crate::diagnostics::count!(ic_misses_mono_site);
                 count_event(NamedTarget::Object(object), Event::Miss);
                 return false;
             }
@@ -839,7 +914,7 @@ impl CacheData {
         dst: &mut Value,
     ) -> bool {
         let expected_id = self.mono_layout_id.get();
-        if expected_id != 0 {
+        if expected_id != 0 && expected_id != MONO_MEGA_SENTINEL {
             let raw = self.mono_slot_flags.get();
             if (raw as i32) < 0 {
                 if object.matches_shared_layout_id(domain, expected_id)
@@ -859,6 +934,7 @@ impl CacheData {
                     );
                     return hit;
                 }
+                crate::diagnostics::count!(ic_misses_mono_site);
                 count_event(NamedTarget::Object(object), Event::Miss);
                 return false;
             }
@@ -871,10 +947,47 @@ impl CacheData {
                 count_event(NamedTarget::Object(object), Event::Hit);
                 return true;
             }
+            crate::diagnostics::count!(ic_misses_mono_site);
             count_event(NamedTarget::Object(object), Event::Miss);
             return false;
         }
         self.get_slow_into(domain, bytecode, site_name, object, dst)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn get_shared_poly_chain_cold(
+        &self,
+        state: &State,
+        poly: &SharedPolyData,
+        way: usize,
+        target: NamedTarget<'_>,
+        dst: &mut Value,
+    ) -> bool {
+        #[cfg(not(debug_assertions))]
+        let _ = state;
+        let entry = &poly.entries[way];
+        if entry.chain.as_ref().is_none_or(|c| c.validity.is_valid()) {
+            if (poly.slots[way] & POLY_MISSING_BIT) != 0 {
+                #[cfg(debug_assertions)]
+                self.verify_entry(state, entry, target);
+                crate::bytecode::frame_bank::clear_slot(dst);
+                count_event(target, Event::Hit);
+                return true;
+            }
+            if let Some(constant) = entry.chain.as_ref().and_then(|c| c.constant.as_ref()) {
+                let hit = constant.copy_data_into(dst);
+                #[cfg(debug_assertions)]
+                if hit {
+                    self.verify_entry(state, entry, target);
+                }
+                count_event(target, if hit { Event::Hit } else { Event::Miss });
+                return hit;
+            }
+        }
+        crate::diagnostics::count!(ic_misses_poly_site);
+        count_event(target, Event::Miss);
+        false
     }
 
     #[inline(never)]
@@ -887,6 +1000,22 @@ impl CacheData {
         dst: &mut Value,
     ) -> bool {
         let target = NamedTarget::Object(object);
+        if self.mono_layout_id.get() == MONO_MEGA_SENTINEL {
+            if let (Some(bc), Some(name_id)) = (bytecode, site_name)
+                && let Some(key) = bc.linked_property_name_if_linked(domain, name_id)
+                && domain.mega_lookup_into(object, key, dst)
+            {
+                #[cfg(debug_assertions)]
+                if domain.ic_policy().verify {
+                    self.verify_mega_hit(target, key, dst);
+                }
+                count_event(target, Event::Hit);
+                return true;
+            }
+            crate::diagnostics::count!(ic_misses_mega_site);
+            count_event(target, Event::Miss);
+            return false;
+        }
         if let Some(entry) = self.hot_mono() {
             if entry.flags & (7 | OWN) == DATA | OWN {
                 if let Some(value) = self.versioned_own_value(entry, target) {
@@ -933,22 +1062,25 @@ impl CacheData {
                     count_event(target, Event::Hit);
                     return true;
                 }
+                crate::diagnostics::count!(ic_misses_mega_site);
                 count_event(target, Event::Miss);
                 false
             }
-            Entries::SharedOwnPoly(poly) => {
-                if let Some(way) = object.load_poly_shared_slot_by_id_into(
-                    domain,
-                    &poly.layout_ids,
-                    &poly.slots,
-                    dst,
-                ) {
-                    #[cfg(debug_assertions)]
-                    self.verify_entry(&state, &poly.entries[way], target);
-                    #[cfg(not(debug_assertions))]
-                    let _ = way;
-                    count_event(target, Event::Hit);
-                    return true;
+            Entries::SharedPoly(poly) => {
+                match object.load_poly_shared_by_id_into(domain, &poly.layout_ids, &poly.slots, dst)
+                {
+                    PolySharedMatch::Loaded(way) => {
+                        #[cfg(debug_assertions)]
+                        self.verify_entry(&state, &poly.entries[way], target);
+                        #[cfg(not(debug_assertions))]
+                        let _ = way;
+                        count_event(target, Event::Hit);
+                        return true;
+                    }
+                    PolySharedMatch::CheckChain(way) => {
+                        return self.get_shared_poly_chain_cold(&state, poly, way, target, dst);
+                    }
+                    PolySharedMatch::Miss => {}
                 }
                 if let Some(value) = self.data_value_multiple(&state, target) {
                     crate::bytecode::frame_bank::store_slot(dst, value);
@@ -1016,6 +1148,7 @@ impl CacheData {
                 false
             }
             Entries::Empty => {
+                crate::diagnostics::count!(ic_misses_empty_site);
                 count_event(target, Event::Miss);
                 false
             }
@@ -1062,7 +1195,7 @@ impl CacheData {
                 {
                     state.entries.mono(&self.first).expect("mono guard")
                 }
-                Entries::SharedOwnPoly(poly) => {
+                Entries::SharedPoly(poly) => {
                     let ways = &poly.entries;
                     let mask = u32::from(store.matches_shared_identity(&ways[0].version))
                         | (u32::from(store.matches_shared_identity(&ways[1].version)) << 1)
@@ -1071,7 +1204,11 @@ impl CacheData {
                     if mask == 0 {
                         return None;
                     }
-                    &ways[mask.trailing_zeros() as usize]
+                    let entry = &ways[mask.trailing_zeros() as usize];
+                    if entry.flags & (7 | OWN) != DATA | OWN {
+                        return None;
+                    }
+                    entry
                 }
                 Entries::Poly(ways) => ways.iter().find(|e| {
                     e.flags & (7 | OWN) == DATA | OWN && store.matches_own_version(&e.version)
@@ -1118,7 +1255,7 @@ impl CacheData {
         site_domain: Option<&AtomDomain>,
     ) -> Option<Value> {
         value.with_named_target(|t| {
-            self.read_target(t, key.js_string(), Some(key), site_domain)
+            self.read_target_after_data_miss(t, key.js_string(), Some(key), site_domain)
                 .and_then(ReadOutcome::value)
         })?
     }

@@ -102,9 +102,7 @@ impl Vm<'_, '_> {
                         Self::cached_typed_array_length(&object, receiver, cache)
                     } else {
                         let context = self.context();
-                        cache
-                            .get_value(&object, Some(&context))
-                            .or_else(|| cache.read_value(&object, name, Some(&context)))
+                        cache.read_value(&object, name, Some(&context))
                     }
                 } else {
                     None
@@ -446,9 +444,7 @@ impl Vm<'_, '_> {
             && let (Value::Object(object), PropertyKey::String(key)) = (&object, &key)
         {
             let domain = self.realm().atoms();
-            let lease = domain
-                .find_js_string(key)
-                .unwrap_or_else(|| domain.intern_js_string(key));
+            let lease = key.intern_property_key_lease(domain);
             match object
                 .write_or_create_computed_data_key(&lease, &value)
                 .result

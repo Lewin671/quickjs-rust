@@ -157,7 +157,7 @@ impl NamedStore {
         self.get(&self.domain().find(key)?).expect("same domain")
     }
     pub(crate) fn get_js_string(&self, key: &crate::JsString) -> Option<Property> {
-        self.get(&self.domain().find_js_string(key)?)
+        self.get(&key.property_key_lease(self.domain())?)
             .expect("same domain")
     }
     pub(crate) fn descriptors(&self) -> impl Iterator<Item = Property> + '_ {

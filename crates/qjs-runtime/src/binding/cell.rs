@@ -410,6 +410,20 @@ impl BindingCell {
     }
 
     #[inline(always)]
+    pub(crate) fn publish_object_number(&self, number: f64) -> bool {
+        if self.metadata().kind != BindingKind::ObjectStorage {
+            return false;
+        }
+        let mut state = self.0.state.borrow_mut();
+        if let BindingState::Initialized(Value::Number(slot)) = &mut *state {
+            *slot = number;
+            return true;
+        }
+        drop(state);
+        self.publish_object_value(Value::Number(number))
+    }
+
+    #[inline(always)]
     pub(crate) fn number_if_active_object_route(&self) -> Option<f64> {
         match &*self.0.state.borrow() {
             BindingState::Initialized(Value::Number(n)) => Some(*n),

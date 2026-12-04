@@ -97,10 +97,7 @@ impl FrameStorage {
     #[inline]
     pub(in crate::bytecode) fn reserve(&mut self, needed: usize) -> Result<(), RuntimeError> {
         if needed > u32::MAX as usize {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "RangeError: Maximum call stack size exceeded".into(),
-            });
+            return Err(stack_limit());
         }
         if self.registers.len() < needed {
             self.grow_registers(needed);
@@ -172,6 +169,74 @@ impl FrameStorage {
         }
         Ok(())
     }
+    #[cfg_attr(debug_assertions, inline(never))]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::bytecode) fn push_clean_direct_leaf(
+        &mut self,
+        callee: Value,
+        receiver: Value,
+        target: Option<Value>,
+        width: usize,
+        argc: usize,
+        dst: u16,
+        mut flags: u32,
+        written: u32,
+        lexical_this: bool,
+    ) -> Result<usize, RuntimeError> {
+        let start = self
+            .frames
+            .last()
+            .map_or(0, |f| f.service.base as usize + f.width as usize);
+        let base = start.checked_add(PREFIX).ok_or_else(stack_limit)?;
+        self.reserve(base.checked_add(width).ok_or_else(stack_limit)?)?;
+        if cfg!(debug_assertions) && self.poison {
+            for value in &mut self.registers[start..base + width] {
+                assert!(
+                    matches!(value, Value::Undefined) || poisoned(value),
+                    "released register poison changed"
+                );
+                *value = Value::Undefined;
+            }
+        }
+        // `registers[start..base + width]` is guaranteed `Value::Undefined`:
+        // `grow_registers` initializes to `Undefined`, every prior frame exit
+        // clears its window + prefix (`clear_written`/`pop_header`/`unwind_to`),
+        // and the debug poison pass above resets poisoned slots to `Undefined`.
+        store_into_undefined_slot(&mut self.registers[start], callee);
+        if matches!(receiver, Value::Undefined) {
+            std::mem::forget(receiver);
+        } else {
+            flags |= RECEIVER;
+            // Fresh prefix[1] is guaranteed `Value::Undefined` (see invariant above).
+            store_into_undefined_slot(&mut self.registers[start + 1], receiver);
+        }
+        let flags = if let Some(target) = target {
+            // Fresh prefix[2] is guaranteed `Value::Undefined` (see invariant above).
+            store_into_undefined_slot(&mut self.registers[start + 2], target);
+            flags | TARGET
+        } else {
+            flags
+        };
+        let mut header = FrameHeader::new(base, width, dst, argc, flags);
+        header.written = written;
+        if lexical_this {
+            header.service.routes.receiver.set(CallSlotRef::LEXICAL);
+            header.service.routes.target.set(CallSlotRef::LEXICAL);
+            header.service.routes.home.set(CallSlotRef::LEXICAL);
+        } else {
+            header.service.routes.receiver.set(CallSlotRef::PREFIX);
+            header.service.routes.target.set(if flags & TARGET != 0 {
+                CallSlotRef::PREFIX
+            } else {
+                CallSlotRef::ABSENT
+            });
+            header.service.routes.home.set(CallSlotRef::CALLEE);
+        }
+        self.frames.push(header);
+        Ok(base)
+    }
+
     pub(crate) fn unwind(&mut self) {
         // On abrupt exit any opcode may have staged an owning temporary.
         let end = self
@@ -276,6 +341,7 @@ impl FrameStorage {
     }
 }
 #[cold]
+#[inline(never)]
 fn stack_limit() -> RuntimeError {
     RuntimeError {
         thrown: None,
@@ -524,6 +590,19 @@ pub(in crate::bytecode) fn clear_primitive_slot(dst: &mut Value) {
     std::mem::forget(old);
 }
 
+/// Stores `value` into a register slot guaranteed to hold `Value::Undefined`,
+/// avoiding an unnecessary `drop_value_cold` check.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(in crate::bytecode) fn store_into_undefined_slot(dst: &mut Value, value: Value) {
+    let old = std::mem::replace(dst, value);
+    debug_assert!(
+        matches!(old, Value::Undefined),
+        "store_into_undefined_slot requires an Undefined slot"
+    );
+    std::mem::forget(old);
+}
+
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn discard(value: Value) {
@@ -534,6 +613,23 @@ pub(crate) fn discard(value: Value) {
         std::mem::forget(value);
     } else {
         drop_value_cold(value);
+    }
+}
+
+/// Receiver coercion when the caller already proved `uses_this && !function.lexical_this`.
+#[inline(always)]
+pub(in crate::bytecode) fn receiver_for_used_this(
+    function: &Function,
+    value: Option<Value>,
+    runtime: &mut RuntimeServices,
+) -> Value {
+    debug_assert!(!function.lexical_this);
+    match value {
+        Some(value @ (Value::Array(_) | Value::Function(_))) => value,
+        Some(Value::Object(object)) if !crate::symbol::is_symbol_primitive(&object) => {
+            Value::Object(object)
+        }
+        value => coerce_receiver(function, value, runtime),
     }
 }
 
@@ -551,13 +647,7 @@ pub(in crate::bytecode) fn receiver(
         }
         return Value::Undefined;
     }
-    match value {
-        Some(value @ (Value::Array(_) | Value::Function(_))) => value,
-        Some(Value::Object(object)) if !crate::symbol::is_symbol_primitive(&object) => {
-            Value::Object(object)
-        }
-        value => coerce_receiver(function, value, runtime),
-    }
+    receiver_for_used_this(function, value, runtime)
 }
 #[cold]
 #[inline(never)]

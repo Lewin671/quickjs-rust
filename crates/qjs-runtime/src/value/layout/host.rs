@@ -100,7 +100,7 @@ impl NamedStore {
         added
     }
     pub(crate) fn insert_js_string(&mut self, key: &crate::JsString, property: Property) -> bool {
-        let key = self.domain().intern_js_string(key);
+        let key = key.intern_property_key_lease(self.domain());
         let lookup = self.lookup(&key).expect("own domain");
         let added = lookup.position.is_none();
         lookup.define(property);
@@ -144,7 +144,7 @@ impl NamedStore {
         value: &Value,
         guard: impl FnOnce(&Value) -> bool,
     ) -> OwnDataPropertyWrite {
-        let Some(key) = self.domain().find_js_string(key) else {
+        let Some(key) = key.property_key_lease(self.domain()) else {
             return OwnDataPropertyWrite::NeedsSlowPath;
         };
         self.write_existing_key(&key, value, guard)
@@ -240,7 +240,7 @@ impl NamedStore {
         self.remove(&key).expect("own domain")
     }
     pub(crate) fn remove_js_string(&mut self, key: &crate::JsString) -> Option<Property> {
-        let key = self.domain().find_js_string(key)?;
+        let key = key.property_key_lease(self.domain())?;
         self.remove(&key).expect("own domain")
     }
     pub(crate) fn js_string_keys(&self) -> Vec<crate::JsString> {

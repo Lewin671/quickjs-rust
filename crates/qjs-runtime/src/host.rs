@@ -175,6 +175,11 @@ pub struct Realm {
 }
 
 impl Realm {
+    #[cfg(test)]
+    pub(crate) fn inner_realm(&self) -> &crate::function::Realm {
+        &self.realm
+    }
+
     /// Returns this realm's `globalThis` object value.
     #[must_use]
     pub fn global_this(&self) -> Value {

@@ -11,7 +11,6 @@ use super::frame_bank::{
 };
 use super::reg_code::NO_REG;
 use super::vm::Vm;
-use super::vm::frame_access::resolve_frame_bytecode;
 use super::vm_result::Completion;
 
 /// How one activation dispatch call ended.
@@ -86,9 +85,13 @@ impl Vm<'_, '_> {
         };
         {
             let (before_frame, frame_tail) = storage.registers.split_at_mut(base);
-            let prefix = &before_frame[base - PREFIX..base];
-            let header = &storage.frames[top];
-            let bc = resolve_frame_bytecode(false, None, prefix, header.program.as_deref());
+            let Value::Function(func) = &before_frame[base - PREFIX] else {
+                unreachable!("CLEAN_SIMPLE frame carries callee function in prefix[0]");
+            };
+            let bc = func
+                .bytecode
+                .as_deref()
+                .expect("CLEAN_SIMPLE callee bytecode");
             clear_written(
                 &mut frame_tail[..width],
                 &bc.reg_code.written_ranges,
@@ -546,5 +549,90 @@ mod tests {
             "{}",
             error.message
         );
+    }
+
+    #[test]
+    fn clean_simple_direct_leaf_calls_construct_this_and_callback_unwind() {
+        let result = crate::eval(
+            r#"
+            (function () {
+                // 1. Recursive CLEAN_SIMPLE with heap args, excess args, and dynamic let init.
+                function rec(n, tag) {
+                    if (n <= 0) return tag;
+                    let mid = n - 1;
+                    return rec(mid, tag + ".", "excess-1", { dropMe: n });
+                }
+                if (rec(5, "x") !== "x.....") return "bad-rec";
+
+                // 2. Caller with dynamic late-initialized let across nested CLEAN_SIMPLE return.
+                function lateLet(flag) {
+                    function id(v) { return v + 1; }
+                    if (flag) {
+                        let late = id(41);
+                        return late;
+                    }
+                    return id(1);
+                }
+                if (lateLet(true) !== 42 || lateLet(false) !== 2) return "bad-late-let";
+
+                // 3. Direct construct returning primitive vs object (with excess args).
+                function PrimCtor(a, b) {
+                    this.sum = a + b;
+                    return 123;
+                }
+                function ObjCtor(a) {
+                    this.ignored = a;
+                    return { custom: a * 2 };
+                }
+                const p = new PrimCtor(3, 4, { unused: true });
+                const o = new ObjCtor(9, "extra");
+                if (p.sum !== 7 || o.custom !== 18 || o.ignored !== undefined) return "bad-ctor";
+
+                // 4. Sloppy vs strict `this` coercion + lexical arrow `this`.
+                function sloppyThis(x) { return (typeof this) + ":" + (this === globalThis) + ":" + x; }
+                function strictThis(x) { "use strict"; return String(this) + ":" + x; }
+                if (sloppyThis(1) !== "object:true:1") return "bad-sloppy-bare";
+                if (strictThis(2) !== "undefined:2") return "bad-strict-bare";
+                const box = {
+                    val: 10,
+                    sloppyMethod(d) { return this.val + d; },
+                    strictMethod(d) { "use strict"; return this.val + d; },
+                    makeArrow() {
+                        const arrow = (k) => this.val + k;
+                        return arrow(5) + arrow.call({ val: 999 }, 6);
+                    }
+                };
+                if (box.sloppyMethod(3) !== 13 || box.strictMethod(4) !== 14) return "bad-method";
+                if (box.makeArrow() !== 31) return "bad-arrow";
+                if (sloppyThis.call(7, 8) !== "object:false:8") return "bad-sloppy-box";
+                if (strictThis.call(7, 8) !== "7:8") return "bad-strict-prim";
+
+                // 5. Exception unwind across stacked CLEAN_SIMPLE + shared-stack native callback frames.
+                let log = "";
+                function boom(v) {
+                    if (v === 2) throw new Error("cb-boom");
+                    return v * 10;
+                }
+                function outerMap(arr) {
+                    try {
+                        return arr.map(function (item) {
+                            return boom(item);
+                        });
+                    } finally {
+                        log += "F";
+                    }
+                }
+                try {
+                    outerMap([1, 2, 3]);
+                    return "no-throw";
+                } catch (e) {
+                    if (e.message !== "cb-boom" || log !== "F") return "bad-unwind";
+                }
+                return "ok";
+            })();
+            "#,
+        )
+        .expect("S6.3 clean-simple matrix should succeed");
+        assert_eq!(result, Value::String("ok".into()));
     }
 }

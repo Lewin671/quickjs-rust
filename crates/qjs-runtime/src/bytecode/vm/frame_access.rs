@@ -1012,24 +1012,31 @@ impl<'a> Vm<'a, '_> {
     /// `ColdFrame` before pushing a callee or detaching a suspended generator.
     #[inline(always)]
     pub(in crate::bytecode) fn flush_active_to_top(&mut self) {
-        let active = self.active;
-        let header = self.top_header_mut();
+        let top = self.runtime.active_storage.frames.len() - 1;
+        let header = &mut self.runtime.active_storage.frames[top];
         if (header.flags & CLEAN_SIMPLE) != 0 {
             debug_assert!(header.cold.is_none());
-            header.written = active.local_init_mask as u32;
+            header.written = self.active.local_init_mask as u32;
         } else {
-            let cold = header
-                .cold
-                .as_deref_mut()
-                .expect("non-clean frame has ColdFrame");
-            cold.local_init_mask = active.local_init_mask;
-            cold.authoritative_slots = active.authoritative_slots;
-            cold.initialized_mutable_slots = active.initialized_mutable_slots;
-            cold.realm_binding_slots = active.realm_binding_slots;
-            cold.realm_binding_generation = active.realm_binding_generation;
-            cold.active_reference_count = active.active_reference_count;
-            cold.binding_scope_raw = active.binding_scope_raw;
+            self.flush_active_to_cold();
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn flush_active_to_cold(&mut self) {
+        let top = self.runtime.active_storage.frames.len() - 1;
+        let cold = self.runtime.active_storage.frames[top]
+            .cold
+            .as_deref_mut()
+            .expect("non-clean frame has ColdFrame");
+        cold.local_init_mask = self.active.local_init_mask;
+        cold.authoritative_slots = self.active.authoritative_slots;
+        cold.initialized_mutable_slots = self.active.initialized_mutable_slots;
+        cold.realm_binding_slots = self.active.realm_binding_slots;
+        cold.realm_binding_generation = self.active.realm_binding_generation;
+        cold.active_reference_count = self.active.active_reference_count;
+        cold.binding_scope_raw = self.active.binding_scope_raw;
     }
 
     /// Restores `self.active` from the now-top frame after popping a callee or
@@ -1049,45 +1056,87 @@ impl<'a> Vm<'a, '_> {
             let tpl = bc
                 .direct_leaf_template()
                 .expect("CLEAN_SIMPLE frame has DirectLeafTemplate");
-            let init = (tpl.local_init_mask & !0xffff_ffff_u128) | u128::from(header.written);
-            let auth = tpl.base_authoritative_slots;
-            let fast_store = tpl.fast_store_locals;
-            let fast_read = auth & init;
-            let fast_assign = fast_store & init;
-            self.active = ActiveFrameCache {
-                slow_flags: 0,
-                fast_local_flags: compute_fast_local_flags(
-                    tpl.all_locals_mask,
-                    fast_read,
-                    fast_assign,
-                ),
-                active_reference_count: 0,
-                binding_scope_raw: NO_BINDING_SCOPE,
-                local_init_mask: init,
-                fast_read_locals: fast_read,
-                fast_store_locals: fast_store,
-                fast_assign_locals: fast_assign,
-                authoritative_slots: auth,
-                initialized_mutable_slots: if (header.flags & DIRECT_MUTABLE_UPVALUES) != 0
-                    && func.has_initialized_mutable_upvalues()
-                {
-                    tpl.initialized_mutable_cells
+            if header.written == tpl.local_init_mask as u32 {
+                let upv_flags = header.flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES);
+                let (initialized_mutable_slots, realm_binding_slots) = if upv_flags == 0 {
+                    (0_u128, 0_u128)
                 } else {
-                    0
-                },
-                realm_binding_slots: if (header.flags
-                    & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES))
-                    != 0
-                {
-                    func.realm_upvalue_slots & tpl.received_upvalue_mask
-                } else {
-                    0
-                },
-                realm_binding_generation: u64::MAX,
-            };
+                    let ims = if (upv_flags & DIRECT_MUTABLE_UPVALUES) != 0
+                        && func.has_initialized_mutable_upvalues()
+                    {
+                        tpl.initialized_mutable_cells
+                    } else {
+                        0
+                    };
+                    (ims, func.realm_upvalue_slots & tpl.received_upvalue_mask)
+                };
+                self.active = ActiveFrameCache {
+                    slow_flags: 0,
+                    fast_local_flags: tpl.fast_local_flags,
+                    active_reference_count: 0,
+                    binding_scope_raw: NO_BINDING_SCOPE,
+                    local_init_mask: tpl.local_init_mask,
+                    fast_read_locals: tpl.fast_read_locals,
+                    fast_store_locals: tpl.fast_store_locals,
+                    fast_assign_locals: tpl.fast_assign_locals,
+                    authoritative_slots: tpl.base_authoritative_slots,
+                    initialized_mutable_slots,
+                    realm_binding_slots,
+                    realm_binding_generation: u64::MAX,
+                };
+            } else {
+                self.load_active_clean_simple_dynamic();
+            }
         } else {
             self.load_active_from_cold();
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn load_active_clean_simple_dynamic(&mut self) {
+        let top = self.runtime.active_storage.frames.len() - 1;
+        let header = &self.runtime.active_storage.frames[top];
+        let base = header.service.base as usize;
+        let Value::Function(func) = &self.runtime.active_storage.registers[base - PREFIX] else {
+            unreachable!("CLEAN_SIMPLE frame carries callee function in prefix[0]");
+        };
+        let bc = func.bytecode.as_deref().expect("active callee bytecode");
+        let tpl = bc
+            .direct_leaf_template()
+            .expect("CLEAN_SIMPLE frame has DirectLeafTemplate");
+        let upv_flags = header.flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES);
+        let (initialized_mutable_slots, realm_binding_slots) = if upv_flags == 0 {
+            (0_u128, 0_u128)
+        } else {
+            let ims = if (upv_flags & DIRECT_MUTABLE_UPVALUES) != 0
+                && func.has_initialized_mutable_upvalues()
+            {
+                tpl.initialized_mutable_cells
+            } else {
+                0
+            };
+            (ims, func.realm_upvalue_slots & tpl.received_upvalue_mask)
+        };
+        let init = (tpl.local_init_mask & !0xffff_ffff_u128) | u128::from(header.written);
+        let auth = tpl.base_authoritative_slots;
+        let fast_store = tpl.fast_store_locals;
+        let fast_read = auth & init;
+        let fast_assign = fast_store & init;
+        self.active = ActiveFrameCache {
+            slow_flags: 0,
+            fast_local_flags: compute_fast_local_flags(tpl.all_locals_mask, fast_read, fast_assign),
+            active_reference_count: 0,
+            binding_scope_raw: NO_BINDING_SCOPE,
+            local_init_mask: init,
+            fast_read_locals: fast_read,
+            fast_store_locals: fast_store,
+            fast_assign_locals: fast_assign,
+            authoritative_slots: auth,
+            initialized_mutable_slots,
+            realm_binding_slots,
+            realm_binding_generation: u64::MAX,
+        };
     }
 
     #[cold]
