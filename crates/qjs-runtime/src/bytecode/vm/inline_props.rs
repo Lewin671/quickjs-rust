@@ -292,8 +292,26 @@ pub(super) fn try_fast_get_this_method_named(
     false
 }
 
+#[cold]
+#[inline(never)]
+fn try_fast_get_method_named_same_reg(
+    regs: &mut [Value],
+    realm: &Realm,
+    bytecode: &Bytecode,
+    reg: usize,
+    site: &NamedGetSite,
+) -> bool {
+    let mut out = Value::Undefined;
+    if fast_get_named_method_into(realm, bytecode, &regs[reg], site, &mut out) {
+        store_slot(&mut regs[reg], out);
+        return true;
+    }
+    false
+}
+
 /// Method lookup helper (`obj.m(...)`): keeps prototype-method IC lookup
-/// out-of-line in a single helper.
+/// out-of-line in a single helper with one expansion of
+/// `fast_get_named_method_into`.
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
 pub(super) fn try_fast_get_method_named(
@@ -307,28 +325,25 @@ pub(super) fn try_fast_get_method_named(
     site: &NamedGetSite,
 ) -> bool {
     let dst_idx = dst as usize;
-    if local_slot_reg != NO_REG {
+    let (recv_idx, out_idx, copy_recv_to_dst) = if local_slot_reg != NO_REG {
         let slot = local_slot_reg as usize;
         if !active.fast_read_slot_hot(slot) {
             return false;
         }
         let callee_idx = dst_idx + 1;
         debug_assert_ne!(slot, callee_idx);
-        let (recv_ref, callee_slot) = regs_src_dst_mut(regs, slot, callee_idx);
-        if fast_get_named_method_into(realm, bytecode, recv_ref, site, callee_slot) {
-            crate::bytecode::frame_bank::copy_reg_slot_fast(regs, dst_idx, slot);
-            return true;
+        (slot, callee_idx, true)
+    } else {
+        (recv_reg as usize, dst_idx, false)
+    };
+    if recv_idx == out_idx {
+        return try_fast_get_method_named_same_reg(regs, realm, bytecode, recv_idx, site);
+    }
+    let (recv_ref, callee_slot) = regs_src_dst_mut(regs, recv_idx, out_idx);
+    if fast_get_named_method_into(realm, bytecode, recv_ref, site, callee_slot) {
+        if copy_recv_to_dst {
+            crate::bytecode::frame_bank::copy_reg_slot_fast(regs, dst_idx, recv_idx);
         }
-        return false;
-    }
-    let recv_idx = recv_reg as usize;
-    if dst_idx != recv_idx {
-        let (recv_ref, callee_slot) = regs_src_dst_mut(regs, recv_idx, dst_idx);
-        return fast_get_named_method_into(realm, bytecode, recv_ref, site, callee_slot);
-    }
-    let mut out = Value::Undefined;
-    if fast_get_named_method_into(realm, bytecode, &regs[recv_idx], site, &mut out) {
-        store_slot(&mut regs[dst_idx], out);
         return true;
     }
     false

@@ -81,7 +81,7 @@ impl ObjectLiteralShape {
         for key in self.keys.iter() {
             store
                 .define(
-                    &domain.intern_js_string(key),
+                    &key.intern_property_key_lease(domain),
                     Property::enumerable(Value::Undefined),
                 )
                 .expect("own domain");

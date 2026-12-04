@@ -446,9 +446,7 @@ impl Vm<'_, '_> {
             && let (Value::Object(object), PropertyKey::String(key)) = (&object, &key)
         {
             let domain = self.realm().atoms();
-            let lease = domain
-                .find_js_string(key)
-                .unwrap_or_else(|| domain.intern_js_string(key));
+            let lease = key.intern_property_key_lease(domain);
             match object
                 .write_or_create_computed_data_key(&lease, &value)
                 .result

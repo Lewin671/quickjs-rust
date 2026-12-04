@@ -185,11 +185,11 @@ impl<'a> NamedTarget<'a> {
     }
     pub(crate) fn find_js_key(self, name: &crate::JsString) -> Option<KeyLease> {
         if let Some(o) = self.object() {
-            return o.with_named(|s| s.domain().find_js_string(name));
+            return o.with_named(|s| name.property_key_lease(s.domain()));
         }
         match self {
-            Self::Array(a) => a.with_key_domain(|d| d.find_js_string(name)),
-            Self::Function(f) => f.property_domain().find_js_string(name),
+            Self::Array(a) => a.with_key_domain(|d| name.property_key_lease(d)),
+            Self::Function(f) => name.property_key_lease(f.property_domain()),
             _ => None,
         }
     }
@@ -233,7 +233,7 @@ impl<'a> NamedTarget<'a> {
                 let key = match key {
                     Some(k) if k.belongs_to(s.domain()) => k,
                     _ => {
-                        let Some(k) = s.domain().find_js_string(name) else {
+                        let Some(k) = name.property_key_lease(s.domain()) else {
                             return Probe::Missing;
                         };
                         normalized = k;

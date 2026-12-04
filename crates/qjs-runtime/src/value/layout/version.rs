@@ -47,19 +47,33 @@ impl LayoutVersion {
         &self,
         domain: &AtomDomain,
     ) -> Option<crate::property::atom::LayoutId> {
+        self.shared_layout_id_in(domain, false).map(|(id, _)| id)
+    }
+
+    /// Returns `(LayoutId, is_ordinary)` iff this version guards a live,
+    /// published, non-dictionary layout inside `domain` whose flavor is either
+    /// ordinary (`0`) or, when `allow_string_wrapper` is true (proven non-index
+    /// read key), `StringWrapper` (`3`, e.g. `String.prototype` or `new String`).
+    /// Used only on cold IC recording/promotion.
+    pub(crate) fn shared_layout_id_in(
+        &self,
+        domain: &AtomDomain,
+        allow_string_wrapper: bool,
+    ) -> Option<(crate::property::atom::LayoutId, bool)> {
         if self.epoch != 0 {
             return None;
         }
         let layout = self.layout.upgrade()?;
+        let is_ordinary = layout.flavor == 0;
         if layout.dictionary
             || layout.deferred_seed
             || layout.transient
-            || layout.flavor != 0
+            || !(is_ordinary || (allow_string_wrapper && layout.flavor == 3))
             || !layout.domain.ptr_eq(domain)
         {
             return None;
         }
-        Some(layout.id)
+        Some((layout.id, is_ordinary))
     }
 }
 impl NamedStore {

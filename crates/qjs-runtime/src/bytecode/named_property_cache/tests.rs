@@ -1094,3 +1094,129 @@ fn mono_proto_const_ic_handles_same_shape_different_protos_set_proto_mutations_a
     );
     assert_eq!(result, Ok(Value::Boolean(true)));
 }
+
+#[test]
+fn string_wrapper_non_index_mono_ic_and_invalidation() {
+    // 1. Unit-level: StringWrapper (flavor == 3) admits non-index keys into
+    //    mono_layout_id (read-only, never MONO_WRITABLE_BIT), while rejecting
+    //    index keys, "length", and foreign domains.
+    let domain = AtomDomain::new();
+    let _owner = crate::value::layout::PropertyOwner::new(domain.clone());
+    let string_proto = ObjectRef::with_prototype(HashMap::new(), None, &domain);
+    string_proto.set_string_data(crate::JsString::from("abc"));
+    string_proto.defer_string_indices();
+    string_proto.set("slice".into(), Value::Number(7.0));
+    assert_eq!(string_proto.named_kind(), Some(3));
+
+    let foreign_domain = AtomDomain::new();
+    let _foreign_owner = crate::value::layout::PropertyOwner::new(foreign_domain.clone());
+    let foreign_string = ObjectRef::with_prototype(HashMap::new(), None, &foreign_domain);
+    foreign_string.set_string_data(crate::JsString::from("abc"));
+    foreign_string.defer_string_indices();
+    foreign_string.set("slice".into(), Value::Number(99.0));
+
+    let slice_cache = NamedPropertyCache::default();
+    let slice_name = crate::JsString::from("slice");
+    let slice_res = slice_cache
+        .resolve_read(NamedTarget::Object(&string_proto), &slice_name, None)
+        .expect("slice resolves");
+    slice_cache.record_resolution(
+        NamedTarget::Object(&string_proto),
+        &slice_name,
+        &slice_res,
+        Some(&domain),
+    );
+    if domain.ic_policy().enabled {
+        assert_ne!(
+            slice_cache.0.mono_layout_id.get(),
+            0,
+            "non-index StringWrapper key should populate mono_layout_id"
+        );
+        assert_eq!(
+            slice_cache.0.mono_slot_flags.get() & MONO_WRITABLE_BIT,
+            0,
+            "StringWrapper must never set MONO_WRITABLE_BIT"
+        );
+        let mut dst = Value::Undefined;
+        assert!(slice_cache.get_hot_own_shared_into(&domain, None, None, &string_proto, &mut dst));
+        assert_eq!(dst, Value::Number(7.0));
+        // Foreign domain StringWrapper must miss cleanly.
+        let mut foreign_dst = Value::Undefined;
+        assert!(!slice_cache.get_hot_own_shared_into(
+            &domain,
+            None,
+            None,
+            &foreign_string,
+            &mut foreign_dst
+        ));
+        // Live data overwrite is reflected immediately through the shared slot.
+        string_proto.set("slice".into(), Value::Number(11.0));
+        assert!(slice_cache.get_hot_own_shared_into(&domain, None, None, &string_proto, &mut dst));
+        assert_eq!(dst, Value::Number(11.0));
+        // Deleting the property transitions layout and misses the old mono_layout_id.
+        string_proto.delete_own_property("slice");
+        assert!(!slice_cache.get_hot_own_shared_into(&domain, None, None, &string_proto, &mut dst));
+    } else {
+        assert_eq!(slice_cache.0.mono_layout_id.get(), 0);
+    }
+
+    // Index key on StringWrapper must never enter mono_layout_id.
+    let idx_cache = NamedPropertyCache::default();
+    let idx_name = crate::JsString::from("0");
+    assert!(
+        idx_cache
+            .resolve_read(NamedTarget::Object(&string_proto), &idx_name, None)
+            .is_none()
+    );
+    assert_eq!(idx_cache.0.mono_layout_id.get(), 0);
+
+    // 2. End-to-end JS semantics: string.slice, new String("abc")[0] vs .slice,
+    //    String.prototype mutation, accessor redefinition, deletion, and cross-realm.
+    let result = crate::eval_test262(
+        r#"
+        function callSlice(s, a, b) { return s.slice(a, b); }
+        let acc = "";
+        for (let i = 0; i < 16; i++) acc += callSlice("abcdef", 1, 4);
+        if (acc !== "bcd".repeat(16)) throw new Error("prim-slice");
+
+        const boxed = new String("xyz");
+        if (boxed[0] !== "x" || boxed[1] !== "y" || boxed.length !== 3) {
+            throw new Error("boxed-index");
+        }
+        if (callSlice(boxed, 1, 3) !== "yz") throw new Error("boxed-slice");
+
+        // Cross-realm boxed string uses its own realm's String.prototype.
+        const realm2 = __quickjsRustCreateRealm().global;
+        const otherBoxed = realm2.eval('String.prototype.slice = () => "other"; new String("xyz")');
+        if (callSlice(otherBoxed, 0, 2) !== "other") throw new Error("cross-realm-boxed");
+        if (callSlice("abcdef", 1, 4) !== "bcd") throw new Error("prim-still-local");
+
+        // Mutate String.prototype.slice to a replacement function.
+        const origSlice = String.prototype.slice;
+        String.prototype.slice = function(a, b) { return "patched:" + origSlice.call(this, a, b); };
+        if (callSlice("abcdef", 0, 2) !== "patched:ab") throw new Error("mutated-prim");
+        if (callSlice(boxed, 0, 2) !== "patched:xy") throw new Error("mutated-boxed");
+
+        // Redefine String.prototype.slice as an accessor.
+        let getterCalls = 0;
+        Object.defineProperty(String.prototype, "slice", {
+            configurable: true,
+            get() {
+                getterCalls++;
+                return origSlice;
+            }
+        });
+        if (callSlice("hello", 1, 4) !== "ell" || getterCalls !== 1) throw new Error("accessor-prim");
+
+        // Delete String.prototype.slice and restore.
+        delete String.prototype.slice;
+        let missingThrew = false;
+        try { callSlice("hello", 0, 1); } catch (e) { missingThrew = e instanceof TypeError; }
+        if (!missingThrew) throw new Error("deleted-slice");
+        String.prototype.slice = origSlice;
+        if (callSlice("hello", 0, 2) !== "he") throw new Error("restored-slice");
+        true;
+        "#,
+    );
+    assert_eq!(result, Ok(Value::Boolean(true)));
+}

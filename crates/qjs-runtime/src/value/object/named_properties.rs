@@ -40,9 +40,7 @@ impl ObjectRef {
             return;
         }
         let domain = self.domain();
-        let lease = domain
-            .find_js_string(key)
-            .unwrap_or_else(|| domain.intern_js_string(key));
+        let lease = key.intern_property_key_lease(&domain);
         self.set_lease(&lease, value);
     }
     fn set_lease(&self, lease: &KeyLease, value: Value) {
@@ -79,9 +77,7 @@ impl ObjectRef {
     }
     pub(crate) fn define_js_property(&self, key: &crate::JsString, property: Property) {
         let domain = self.domain();
-        let lease = domain
-            .find_js_string(key)
-            .unwrap_or_else(|| domain.intern_js_string(key));
+        let lease = key.intern_property_key_lease(&domain);
         self.define_key(&lease, property);
     }
     pub(crate) fn define_shared_property(&self, key: Rc<str>, property: Property) {
@@ -276,7 +272,7 @@ impl ObjectRef {
         {
             return false;
         }
-        let Some(lease) = self.domain().find_js_string(key) else {
+        let Some(lease) = key.property_key_lease(&self.domain()) else {
             return true;
         };
         self.delete_key(&lease)

@@ -404,17 +404,24 @@ impl CacheData {
     pub(super) fn local_slot(&self) -> Option<usize> {
         self.local_slot.map(usize::from)
     }
-    fn sync_mono_fast_path(&self, state: &State, site_domain: Option<&AtomDomain>) {
+    fn sync_mono_fast_path(
+        &self,
+        state: &State,
+        site_domain: Option<&AtomDomain>,
+        allow_string_wrapper: bool,
+    ) {
         if let Some(entry) = state.entries.mono(&self.first)
             && let Some(domain) = site_domain
-            && let Some(id) = entry.version.shared_ordinary_layout_id_in(domain)
+            && let Some((id, is_ordinary)) = entry
+                .version
+                .shared_layout_id_in(domain, allow_string_wrapper)
         {
             if entry.flags & (7 | OWN | SHARED) == DATA | OWN | SHARED
                 && entry.slot <= MONO_SLOT_MASK
             {
                 debug_assert!((entry.slot as usize) < crate::value::layout::DICTIONARY_WIDTH);
                 let mut raw = entry.slot & MONO_SLOT_MASK;
-                if entry.flags & (WRITABLE | WRITE_FORBIDDEN) == WRITABLE {
+                if is_ordinary && entry.flags & (WRITABLE | WRITE_FORBIDDEN) == WRITABLE {
                     raw |= MONO_WRITABLE_BIT;
                 }
                 if entry.flags & VERIFY != 0 {

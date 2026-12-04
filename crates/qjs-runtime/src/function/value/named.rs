@@ -322,7 +322,7 @@ impl Function {
             self.ensure_default_prototype();
         }
         self.with_named_mut(|s| {
-            if let Some(key) = s.domain().find_js_string(key) {
+            if let Some(key) = key.property_key_lease(s.domain()) {
                 s.remove(&key).expect("own domain");
             }
         });

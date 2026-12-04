@@ -206,7 +206,8 @@ impl CacheData {
         );
         self.first_active
             .set(matches!(state.entries, Entries::MonoFirst));
-        self.sync_mono_fast_path(&state, site_domain);
+        let allow_string_wrapper = is_non_index_string_wrapper_key(name);
+        self.sync_mono_fast_path(&state, site_domain, allow_string_wrapper);
     }
     #[cfg(test)]
     #[cold]
@@ -218,6 +219,20 @@ impl CacheData {
             self.record_resolution(target, &name_js, &r, None)
         }
     }
+}
+
+/// Returns true iff `name` cannot alias a virtual string-index property or
+/// `"length"` on a `String` exotic object (`flavor == 3`), making its shared
+/// layout safe for read-only `mono_layout_id` admission.
+fn is_non_index_string_wrapper_key(name: &crate::JsString) -> bool {
+    !name.eq_str("length")
+        && match name.as_ascii() {
+            Some(s) => {
+                crate::string::canonical_string_index(s).is_none()
+                    && crate::array_index_property_key(s).is_none()
+            }
+            None => true,
+        }
 }
 
 /// Admits pure megamorphic outcomes for ordinary objects into `domain`'s

@@ -1422,6 +1422,25 @@ impl JsString {
         Some(key)
     }
 
+    /// Memoized interning lease for write/define paths. Reuses an already-live
+    /// lease in `domain` without probing the hash table, and stores a non-owning
+    /// weak lease on miss.
+    #[inline]
+    pub(crate) fn intern_property_key_lease(
+        &self,
+        domain: &crate::property::atom::AtomDomain,
+    ) -> crate::property::atom::KeyLease {
+        if let Some(weak) = &*self.0.key.borrow()
+            && let Some(key) = weak.upgrade()
+            && key.belongs_to(domain)
+        {
+            return key;
+        }
+        let key = domain.intern_js_string(self);
+        *self.0.key.borrow_mut() = Some(key.downgrade());
+        key
+    }
+
     /// Reports whether two values share one backing allocation.
     #[inline]
     #[must_use]
@@ -1728,5 +1747,23 @@ mod property_key_tests {
         drop(alias);
         text.append_str_in_place("3");
         assert!(text.0.key.borrow().is_none());
+    }
+
+    #[test]
+    fn intern_property_key_lease_reuses_live_lease_and_clears_on_mutation() {
+        let a = AtomDomain::new();
+        let b = AtomDomain::new();
+        let mut text = JsString::from("dynamicKey");
+        let ak = text.intern_property_key_lease(&a);
+        assert_eq!(text.property_key_lease(&a), Some(ak.clone()));
+        assert_eq!(text.intern_property_key_lease(&a), ak);
+        let bk = text.intern_property_key_lease(&b);
+        assert!(bk.belongs_to(&b));
+        assert_eq!(text.property_key_lease(&b), Some(bk.clone()));
+        text.append_str_in_place("_mut");
+        assert!(text.0.key.borrow().is_none());
+        assert!(text.property_key_lease(&a).is_none());
+        let ak2 = text.intern_property_key_lease(&a);
+        assert_ne!(ak2, ak);
     }
 }

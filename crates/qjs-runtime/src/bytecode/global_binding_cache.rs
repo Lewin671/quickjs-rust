@@ -666,7 +666,7 @@ impl GlobalBindingCache {
                         return None;
                     }
                     NamedStore::materialize_layout(store);
-                    let key = store.domain().find_js_string(&self.key)?;
+                    let key = self.key.property_key_lease(store.domain())?;
                     match store.probe_slot(&key) {
                         crate::value::named::Probe::Data {
                             slot,

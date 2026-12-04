@@ -20,7 +20,7 @@ fn define_field(store: &mut NamedStore, key: &JsString, value: &Value, plan: &Pl
     }
     let before = store.version();
     let slot = store.len();
-    let lease = store.domain().intern_js_string(key);
+    let lease = key.intern_property_key_lease(store.domain());
     let lookup = store.lookup(&lease).expect("own domain");
     let added = lookup.descriptor().is_none();
     lookup.define(Property::enumerable(value.clone()));
