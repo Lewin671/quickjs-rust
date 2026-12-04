@@ -647,94 +647,89 @@ impl<'a, 's> Vm<'a, 's> {
     /// (`Value::Function`), and arguments were already staged onto `self.storage`.
     /// Keeps the `CLEAN_SIMPLE` path tiny and inline; delegates boxed/cold cases
     /// to [`Self::finalize_direct_leaf_push_cold`].
+    /// Extracts `CLEAN_SIMPLE` header flags and `ActiveFrameCache` from a single
+    /// borrow of `(func, tpl)` when `raw_kind` carries `FAST_CALL_CLEAN_SIMPLE`
+    /// and `QJS_FORCE_EVAL_EXPOSURE` (`forcing`) is disabled.
     #[inline(always)]
-    pub(super) fn finalize_direct_leaf_push_from_top(&mut self, raw_kind: u8) {
+    pub(super) fn prepare_clean_direct_leaf_active(
+        func: &crate::Function,
+        tpl: &super::ir::DirectLeafTemplate,
+        raw_kind: u8,
+        forcing: bool,
+    ) -> Option<(u32, ActiveFrameCache)> {
         use super::vm_call_fast::{
-            FAST_CALL_DIRECT_MUTABLE_UPVALUES, FAST_CALL_KIND_MASK, FAST_CALL_NEEDS_REF_HOOKS,
+            FAST_CALL_CLEAN_SIMPLE, FAST_CALL_DIRECT_MUTABLE_UPVALUES, FAST_CALL_KIND_MASK,
             FAST_CALL_NO_UPVALUES, FAST_CALL_READONLY_UPVALUES,
         };
-        let top = self.runtime.active_storage.frames.len() - 1;
-        let base = self.runtime.active_storage.frames[top].service.base as usize;
-        let forcing = self.runtime.binding_debug.forcing();
+        if forcing || (raw_kind & FAST_CALL_CLEAN_SIMPLE) == 0 {
+            return None;
+        }
         let kind = raw_kind & FAST_CALL_KIND_MASK;
-        let needs_ref_hooks = (raw_kind & FAST_CALL_NEEDS_REF_HOOKS) != 0;
-
-        let fast_clean = if !forcing && !needs_ref_hooks {
-            let Value::Function(func) = &self.runtime.active_storage.registers[base - PREFIX]
-            else {
-                unreachable!("direct-leaf frame carries callee function in prefix[0]");
-            };
-            let bytecode = func.bytecode.as_deref().expect("checked bytecode");
-            let tpl = bytecode
-                .direct_leaf_template()
-                .expect("checked direct leaf template");
-            if !tpl.has_dynamic_high_locals {
-                let extra = match kind {
-                    FAST_CALL_NO_UPVALUES => Some((0_u32, 0_u128, 0_u128)),
-                    FAST_CALL_READONLY_UPVALUES => {
-                        let rbs = func.realm_upvalue_slots & tpl.received_upvalue_mask;
-                        Some((READONLY_UPVALUES, 0_u128, rbs))
-                    }
-                    FAST_CALL_DIRECT_MUTABLE_UPVALUES
-                        if func.has_initialized_mutable_upvalues()
-                            || tpl.initialized_mutable_cells == 0 =>
-                    {
-                        let ims = if func.has_initialized_mutable_upvalues() {
-                            tpl.initialized_mutable_cells
-                        } else {
-                            0_u128
-                        };
-                        #[cfg(feature = "perf-counters")]
-                        crate::diagnostics::update(|c| {
-                            c.initialized_mutable_frame_routes += u64::from(ims.count_ones())
-                        });
-                        let rbs = func.realm_upvalue_slots & tpl.received_upvalue_mask;
-                        Some((DIRECT_MUTABLE_UPVALUES, ims, rbs))
-                    }
-                    _ => None,
+        let (kind_flag, init_mutable, realm_binding_slots) = match kind {
+            FAST_CALL_NO_UPVALUES => (0_u32, 0_u128, 0_u128),
+            FAST_CALL_READONLY_UPVALUES => (
+                READONLY_UPVALUES,
+                0_u128,
+                func.realm_upvalue_slots & tpl.received_upvalue_mask,
+            ),
+            FAST_CALL_DIRECT_MUTABLE_UPVALUES => {
+                let ims = if func.has_initialized_mutable_upvalues() {
+                    tpl.initialized_mutable_cells
+                } else {
+                    0_u128
                 };
-                extra.map(|(kind_flag, init_mutable, realm_binding_slots)| {
-                    let strict_flag = if func.is_strict { STRICT } else { 0 };
-                    (
-                        kind_flag | strict_flag | CLEAN_SIMPLE,
-                        ActiveFrameCache {
-                            slow_flags: 0,
-                            fast_local_flags: tpl.fast_local_flags,
-                            active_reference_count: 0,
-                            binding_scope_raw: NO_BINDING_SCOPE,
-                            local_init_mask: tpl.local_init_mask,
-                            fast_read_locals: tpl.fast_read_locals,
-                            fast_store_locals: tpl.fast_store_locals,
-                            fast_assign_locals: tpl.fast_assign_locals,
-                            authoritative_slots: tpl.base_authoritative_slots,
-                            initialized_mutable_slots: init_mutable,
-                            realm_binding_slots,
-                            realm_binding_generation: u64::MAX,
-                        },
-                    )
-                })
-            } else {
-                None
+                (
+                    DIRECT_MUTABLE_UPVALUES,
+                    ims,
+                    func.realm_upvalue_slots & tpl.received_upvalue_mask,
+                )
             }
-        } else {
-            None
+            _ => unreachable!("FAST_CALL_CLEAN_SIMPLE set only on admitted kinds"),
         };
+        let strict_flag = if func.is_strict { STRICT } else { 0 };
+        Some((
+            kind_flag | strict_flag | CLEAN_SIMPLE,
+            ActiveFrameCache {
+                slow_flags: 0,
+                fast_local_flags: tpl.fast_local_flags,
+                active_reference_count: 0,
+                binding_scope_raw: NO_BINDING_SCOPE,
+                local_init_mask: tpl.local_init_mask,
+                fast_read_locals: tpl.fast_read_locals,
+                fast_store_locals: tpl.fast_store_locals,
+                fast_assign_locals: tpl.fast_assign_locals,
+                authoritative_slots: tpl.base_authoritative_slots,
+                initialized_mutable_slots: init_mutable,
+                realm_binding_slots,
+                realm_binding_generation: u64::MAX,
+            },
+        ))
+    }
 
-        if let Some((add_flags, active)) = fast_clean {
-            let header = &mut self.runtime.active_storage.frames[top];
-            header.flags |= add_flags;
-            header.written = active.local_init_mask as u32;
+    #[inline(always)]
+    pub(super) fn commit_direct_leaf_push(
+        &mut self,
+        clean: Option<ActiveFrameCache>,
+        raw_kind: u8,
+    ) {
+        if let Some(active) = clean {
+            #[cfg(feature = "perf-counters")]
+            if active.initialized_mutable_slots != 0 {
+                crate::diagnostics::update(|c| {
+                    c.initialized_mutable_frame_routes +=
+                        u64::from(active.initialized_mutable_slots.count_ones())
+                });
+            }
             self.active = active;
             self.verify_binding_authority();
-            return;
+        } else {
+            self.finalize_direct_leaf_push_cold(raw_kind);
         }
-
-        self.finalize_direct_leaf_push_cold(raw_kind);
     }
 
     #[cold]
     #[inline(never)]
-    fn finalize_direct_leaf_push_cold(&mut self, raw_kind: u8) {
+    pub(super) fn finalize_direct_leaf_push_cold(&mut self, raw_kind: u8) {
         use super::vm_call_fast::{
             FAST_CALL_DIRECT_MUTABLE_UPVALUES, FAST_CALL_KIND_MASK, FAST_CALL_NEEDS_REF_HOOKS,
             FAST_CALL_NO_UPVALUES, FAST_CALL_READONLY_UPVALUES, FAST_CALL_SLOPPY_DIRECT,

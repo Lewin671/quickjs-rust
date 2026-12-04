@@ -24,7 +24,8 @@ use crate::{
 };
 
 use super::frame_bank::{
-    CONSTRUCT, PREFIX, drop_value_cold, drop_value_fast, receiver, store_slot,
+    CONSTRUCT, clear_slot, drop_value_cold, drop_value_fast, receiver_for_used_this,
+    store_into_undefined_slot, store_slot,
 };
 use super::frame_stack::FrameExit;
 use super::vm::Vm;
@@ -405,6 +406,50 @@ impl Vm<'_, '_> {
         }
     }
 
+    #[cold]
+    #[inline(never)]
+    fn fail_direct_leaf_overflow(
+        &mut self,
+        caller_base: usize,
+        this_reg: Option<u16>,
+        arg_start: u16,
+        argc: usize,
+        func: crate::Function,
+        overflow_error: RuntimeError,
+    ) -> Result<Option<Option<FrameExit>>, RuntimeError> {
+        if let Some(r) = this_reg {
+            clear_slot(&mut self.runtime.active_storage.registers[caller_base + r as usize]);
+        }
+        super::vm_call_fast::clear_caller_arg_tail(
+            &mut self.runtime.active_storage.registers,
+            caller_base + arg_start as usize,
+            argc,
+        );
+        drop(func);
+        self.raise_in_current_frame(overflow_error)?;
+        Ok(Some(None))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn fail_direct_leaf_push_err(
+        &mut self,
+        caller_base: usize,
+        arg_start: u16,
+        argc: usize,
+        err: RuntimeError,
+    ) -> Result<Option<Option<FrameExit>>, RuntimeError> {
+        self.runtime.stack_policy.pop_js_frame();
+        super::vm_call_fast::clear_caller_arg_tail(
+            &mut self.runtime.active_storage.registers,
+            caller_base + arg_start as usize,
+            argc,
+        );
+        self.raise_in_current_frame(err)?;
+        Ok(Some(None))
+    }
+
+    #[inline(never)]
     fn try_fast_direct_leaf_call(
         &mut self,
         dst: u16,
@@ -435,90 +480,96 @@ impl Vm<'_, '_> {
             .stack_policy
             .try_push_js_frame(func.creation_realm())
         {
-            if let Some(r) = this_reg {
-                store_slot(
-                    &mut self.runtime.active_storage.registers[caller_base + r as usize],
-                    Value::Undefined,
-                );
-            }
-            let start = caller_base + arg_start as usize;
-            for slot in &mut self.runtime.active_storage.registers[start..start + argc] {
-                store_slot(slot, Value::Undefined);
-            }
-            drop(func);
-            self.raise_in_current_frame(overflow_error)?;
-            return Ok(Some(None));
+            return self.fail_direct_leaf_overflow(
+                caller_base,
+                this_reg,
+                arg_start,
+                argc,
+                func,
+                overflow_error,
+            );
         }
 
-        let (width, uses_this) = {
+        let forcing = self.runtime.binding_debug.forcing();
+        let (width, need_this, lexical_this, param_count, identity_params, clean) = {
             let bc = func.bytecode.as_deref().expect("checked bytecode");
             let tpl = bc
                 .direct_leaf_template()
                 .expect("checked direct leaf template");
-            (usize::from(tpl.num_registers), tpl.uses_this)
+            let clean = Self::prepare_clean_direct_leaf_active(&func, tpl, kind, forcing);
+            (
+                usize::from(tpl.num_registers),
+                tpl.uses_this && !func.lexical_this,
+                func.lexical_this,
+                tpl.param_slots.len(),
+                tpl.param_slots_are_identity,
+                clean,
+            )
         };
 
-        let raw_this = match this_reg {
-            Some(r) if uses_this => Some(self.take_reg(r)),
-            Some(r) => {
-                self.write_reg(r, Value::Undefined);
-                None
+        let recv = if need_this {
+            let raw_this = this_reg.map(|r| self.take_reg(r));
+            receiver_for_used_this(&func, raw_this, self.runtime)
+        } else {
+            if let Some(r) = this_reg {
+                clear_slot(&mut self.runtime.active_storage.registers[caller_base + r as usize]);
             }
-            None => None,
+            Value::Undefined
         };
-        let recv = receiver(&func, raw_this, uses_this, self.runtime);
 
         self.flush_active_to_top();
-        if let Err(err) =
-            self.runtime
-                .active_storage
-                .push(Value::Function(func), recv, None, width, argc, dst, 0)
-        {
-            self.runtime.stack_policy.pop_js_frame();
-            let start = caller_base + arg_start as usize;
-            for slot in &mut self.runtime.active_storage.registers[start..start + argc] {
-                store_slot(slot, Value::Undefined);
-            }
-            self.raise_in_current_frame(err)?;
-            return Ok(Some(None));
-        }
+        let (initial_flags, initial_written, clean_active) = match clean {
+            Some((flags, active)) => (flags, active.local_init_mask as u32, Some(active)),
+            None => (0, 0, None),
+        };
+        let callee_base = match self.runtime.active_storage.push_clean_direct_leaf(
+            Value::Function(func),
+            recv,
+            None,
+            width,
+            argc,
+            dst,
+            initial_flags,
+            initial_written,
+            lexical_this,
+        ) {
+            Ok(base) => base,
+            Err(err) => return self.fail_direct_leaf_push_err(caller_base, arg_start, argc, err),
+        };
 
-        let callee_base = self.top_base();
-        {
-            let (callers, callee_region) = self
-                .runtime
-                .active_storage
-                .registers
-                .split_at_mut(callee_base - PREFIX);
-            let (prefix, callee_tail) = callee_region.split_at_mut(PREFIX);
-            let Value::Function(callee_fn) = &prefix[0] else {
-                unreachable!("pushed direct leaf callee");
-            };
-            let tpl = callee_fn
-                .bytecode
-                .as_deref()
-                .expect("checked bytecode")
-                .direct_leaf_template()
-                .expect("checked direct leaf template");
-            let copy_count = argc.min(tpl.param_slots.len());
-            let start = caller_base + arg_start as usize;
-            if tpl.param_slots_are_identity {
+        let copy_count = argc.min(param_count);
+        let start = caller_base + arg_start as usize;
+        if copy_count > 0 {
+            if identity_params {
+                let (callers, callee_tail) = self
+                    .runtime
+                    .active_storage
+                    .registers
+                    .split_at_mut(callee_base);
                 for (i, dst_slot) in callee_tail.iter_mut().take(copy_count).enumerate() {
                     let val = std::mem::replace(&mut callers[start + i], Value::Undefined);
-                    store_slot(dst_slot, val);
+                    // Fresh callee window is guaranteed `Value::Undefined` by `push_clean_direct_leaf`,
+                    // and identity parameter slots `0..copy_count` are pairwise distinct.
+                    store_into_undefined_slot(dst_slot, val);
                 }
             } else {
-                for i in 0..copy_count {
-                    let val = std::mem::replace(&mut callers[start + i], Value::Undefined);
-                    store_slot(&mut callee_tail[tpl.param_slots[i] as usize], val);
-                }
-            }
-            for slot in &mut callers[start + copy_count..start + argc] {
-                store_slot(slot, Value::Undefined);
+                super::vm_call_fast::stage_non_identity_direct_leaf_args(
+                    &mut self.runtime.active_storage.registers,
+                    start,
+                    callee_base,
+                    copy_count,
+                );
             }
         }
+        if argc > copy_count {
+            super::vm_call_fast::clear_caller_arg_tail(
+                &mut self.runtime.active_storage.registers,
+                start + copy_count,
+                argc - copy_count,
+            );
+        }
 
-        self.finalize_direct_leaf_push_from_top(kind);
+        self.commit_direct_leaf_push(clean_active, kind);
         crate::diagnostics::count!(same_vm_frame_entries);
         Ok(Some(Some(FrameExit::PushedFrame)))
     }

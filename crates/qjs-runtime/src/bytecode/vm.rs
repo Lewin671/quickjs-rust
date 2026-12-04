@@ -176,7 +176,8 @@ fn push_shared_stack_direct_leaf<'s>(
     let Value::Function(ref func) = callee else {
         unreachable!("eval_shared_stack_direct_leaf requires a Function callee");
     };
-    let (width, uses_this, copy_count, identity_params) = {
+    let forcing = runtime.binding_debug.forcing();
+    let (width, uses_this, lexical_this, copy_count, identity_params, clean) = {
         let bc = func
             .bytecode
             .as_deref()
@@ -184,11 +185,14 @@ fn push_shared_stack_direct_leaf<'s>(
         let tpl = bc
             .direct_leaf_template()
             .expect("checked direct-leaf template");
+        let clean = Vm::prepare_clean_direct_leaf_active(func, tpl, raw_kind, forcing);
         (
             usize::from(tpl.num_registers),
             tpl.uses_this,
+            func.lexical_this,
             arguments.len().min(tpl.param_slots.len()),
             tpl.param_slots_are_identity,
+            clean,
         )
     };
     let recv = if is_construct {
@@ -197,33 +201,50 @@ fn push_shared_stack_direct_leaf<'s>(
         super::frame_bank::receiver(func, Some(this_value), uses_this, runtime)
     };
     let boundary_depth = Vm::prepare_active_storage(runtime);
-    let extra_flags = if is_construct {
+    let base_flags = if is_construct {
         super::frame_bank::CONSTRUCT
     } else {
         0
     };
-    if let Err(err) = runtime.active_storage.push(
+    let (initial_flags, initial_written, clean_active) = match clean {
+        Some((flags, active)) => (
+            base_flags | flags,
+            active.local_init_mask as u32,
+            Some(active),
+        ),
+        None => (base_flags, 0, None),
+    };
+    let callee_base = match runtime.active_storage.push_clean_direct_leaf(
         callee,
         recv,
         target,
         width,
         arguments.len(),
         NO_REG,
-        extra_flags,
+        initial_flags,
+        initial_written,
+        lexical_this,
     ) {
-        if boundary_depth == 0 {
-            let storage = std::mem::take(&mut runtime.active_storage);
-            runtime.frame_stacks.put(storage);
+        Ok(base) => base,
+        Err(err) => {
+            if boundary_depth == 0 {
+                let storage = std::mem::take(&mut runtime.active_storage);
+                runtime.frame_stacks.put(storage);
+            }
+            return Err(err);
         }
-        return Err(err);
-    }
-    let callee_base = runtime.active_storage.frames[boundary_depth].service.base as usize;
+    };
     if copy_count > 0 {
         if identity_params {
             let callee_regs =
                 &mut runtime.active_storage.registers[callee_base..callee_base + copy_count];
             for (dst_slot, arg) in callee_regs.iter_mut().zip(arguments.iter()) {
-                super::frame_bank::store_slot(dst_slot, super::vm_bindings::clone_local_value(arg));
+                // Fresh callee window is guaranteed `Value::Undefined` by `push_clean_direct_leaf`,
+                // and identity parameter slots `0..copy_count` are pairwise distinct.
+                super::frame_bank::store_into_undefined_slot(
+                    dst_slot,
+                    super::vm_bindings::clone_local_value(arg),
+                );
             }
         } else {
             let (before, callee_tail) = runtime.active_storage.registers.split_at_mut(callee_base);
@@ -238,7 +259,9 @@ fn push_shared_stack_direct_leaf<'s>(
                 .expect("checked template")
                 .param_slots;
             for (slot, arg) in param_slots.iter().take(copy_count).zip(arguments.iter()) {
-                super::frame_bank::store_slot(
+                // Fresh callee window is guaranteed `Value::Undefined` by `push_clean_direct_leaf`,
+                // and `compute_direct_leaf_template` rejects duplicate parameter slots.
+                super::frame_bank::store_into_undefined_slot(
                     &mut callee_tail[*slot as usize],
                     super::vm_bindings::clone_local_value(arg),
                 );
@@ -252,7 +275,7 @@ fn push_shared_stack_direct_leaf<'s>(
         active: ActiveFrameCache::default(),
         boundary_depth,
     };
-    vm.finalize_direct_leaf_push_from_top(raw_kind);
+    vm.commit_direct_leaf_push(clean_active, raw_kind);
     Ok(vm)
 }
 
