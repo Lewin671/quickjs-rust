@@ -200,3 +200,69 @@ Verified on the iMac against the canonical release binary (`nm` + `objdump -d`) 
 
 - **Payoff stage rule**: Stage 6 is a **payoff stage**. Under the formal 30-block iMac protocol + held-out acceptance run by the lead, **all four formal aggregates** — **development geomean**, **external aggregate**, **equal-case selection portfolio**, and **held-out geomean** — must be **`< 1.0`** vs `main` (`58a7a980`), with cumulative Rust/NG ratios also reported. Local per-case and RSS limits (1.10× case / 1.05× geomean) are diagnostic reports, not vetoes when all four overall aggregates improve.
 - **Attempt budget**: **One implementation pass (S6.1 → S6.2 → S6.3) plus at most one repair round** if a sub-step screen, 3-block preview, disassembly gate, or lead review finds a localized regression or defect. If Stage 6 still fails to beat `58a7a980` on all four formal aggregates, stop and source-revert to `58a7a980` rather than retaining dual paths.
+
+---
+
+## 10. Implementation Receipts (`agent/t077-exec-core-s6/agy`, Final Runtime `22979fda`)
+
+### 10.1 Sub-Step Commits & Per-Step iMac Screens (7 Alternating Pairs)
+
+Base: `main` = `58a7a980` (binary SHA `d3ad78a6...`). Final runtime candidate: **`22979fda`** (binary SHA `69dc5ea4...`). Proposal freeze: `c2f1213b`; lead amendments: `e1710131`.
+
+| Step | Commits | iMac Screen Job | Targets (vs prev: insns / cyc / wall) | Controls (vs prev: insns / cyc / wall) | Targets vs `58a7a980` |
+|---|---|---|---|---|---|
+| **S6.1a** | `376f6344`, `1f92bef1` | `20261204T020052Z-t077-s61a-r2-screen` | `0.9937 / 0.9778 / 0.9852` (`string_slice 0.9485 / 0.7499 / 0.9025`) | `0.9995 / 0.8875 / 1.0073` (`array_allocation 0.9979`) | `0.9937 / 0.9778 / 0.9852` |
+| **S6.1b** | `96864912` | `20261204T021902Z-t077-s61b-screen` + `20261204T023107Z-t077-s61b-rss-disasm` | `0.9993 / 0.9945 / 0.9987` (`moment 0.9877`, `diff 0.9827`) | `1.0000 / 1.0353 / 0.9912` (`array_allocation 1.0000`) | `0.9930 / 0.9323 / 0.9848` |
+| **S6.2** | `275f3f37`, `ca4fcf5c`, `59257fef` | `20261204T031243Z-t077-s62-final-screen` | `0.9716 / 0.9493 / 0.9742` (`papaparse 0.9525`, `top_level_function_call 0.9569`) | `1.0013 / 1.1002 / 1.0136` | `0.9703 / 1.0049 / 0.9680` |
+| **S6.3** | `d10f22ca`, `a9251bce`, `2d9d9ddc`, `327d7060`, `3d35be51` | `20261204T034931Z-t077-s63-final-screen` + `20261204T040927Z-t077-s63-final-disasm` | `0.9732 / 0.9872 / 0.9842` (`plain_function_call 0.9321`, `method_call 0.9377`) | `0.9998 / 0.9943 / 1.0022` (`array_allocation 1.0000`) | `0.9709 / 0.9722 / 0.9765` |
+| **Repair** | `22979fda` | `20261204T043936Z-t077-s6-repair-check` (5 pairs on 12 preview regressions) | Outlined captured-local slow paths (`try_fast_get_prop` `2,480 -> 1,344 B`, `try_fast_set_prop` `3,328 -> 2,928 B`, `try_fast_set_named` `4,864 -> 4,672 B`), removed `&meta` from dense hot paths, packed `SharedPoly` kinds into `slots[29..31]` & dropped `shared_guard_layout_id` chase (`heterogeneous_property_read` `1.0089 -> 0.9981` insns / `0.9148` cyc) | — | — |
+
+### 10.2 Mega-Cache Miss Split (Amendment 2), `perf-counters`, and Dev-Lane Max RSS
+
+- **MegaTable counter proof (pre-S6.1b vs final `22979fda`)**:
+  - `development/moment/dates`: pre-S6.1b had `ic_object_misses = 3,601,321`, `ic_mega_lookups = 3,911,651`, `ic_mega_hits = 3,911,634` (**99.9996%** hit rate), **`ic_mega_misses_conflict = 0`**, `ic_mega_insert_evictions = 0`, `ic_mega_misses_empty = 17`, `ic_poly_overflow_to_mega = 5`, `ic_misses_empty_site = 778`, `ic_misses_mono_site = 2,088,071`, `ic_misses_poly_site = 57`, `ic_misses_mega_site = 51`. Root cause was 5× redundant IC re-probing in `prop_ops.rs` (`get_value` → `read_value` → `get_value` → `read_target`), not table conflicts. Per Lead Amendment 2, **dropped `MegaTable` resize/2-way expansion** (retained 1,024-entry direct-mapped table, zero extra table RSS). After S6.1b (`22979fda`): `ic_object_misses = 1,440,694` (**−60.0%**), `ic_mega_hits = 3,911,634 / 3,911,651`, `ic_mega_misses_conflict = 0`, `ic_misses_mono_site = 1,368,057`, `ic_misses_mega_site = 34`.
+  - `development/diff/compare`: pre-S6.1b had `ic_object_misses = 120,500`, `ic_mega_lookups = 96,741`, `ic_mega_hits = 57,156` (59.1%), `ic_mega_misses_empty = 1,013`, `ic_mega_misses_conflict = 38,179`, `ic_mega_misses_invalid = 393`, `ic_mega_insert_evictions = 38,180`, `ic_poly_overflow_to_mega = 20`, `ic_misses_mega_site = 118,755`. After S6.1b (`22979fda`): `ic_object_misses = 80,818` (**−33.0%**), `ic_mega_hits = 57,155 / 96,741`, `ic_mega_misses_conflict = 38,179`, `ic_misses_mega_site = 80,111`.
+- **Dev-lane `perf-counters` totals (`58a7a980` → `22979fda`)**:
+  - `property_text_probes`: `15,490,000` → **`9,267,798`** (**−40.2%**)
+  - `ic_object_misses`: `3,736,215` → **`1,529,111`** (**−59.1%**)
+- **Dev-lane Max RSS (`20261204T043936Z-t077-s6-repair-check/out/dev-rss.json`, `58a7a980` → `22979fda`)**: geomean **`0.9753×`** (−2.47%; `papaparse` `96.07 -> 81.72 MiB` [0.8507], `diff` `14.82 -> 13.91 MiB` [0.9383], `graphlib` 0.9748, `js-yaml` 0.9787, `meriyah` 0.9872, `immutable` 0.9907, `big.js` 0.9927, `matter-js` 1.0069, `lodash` 1.0109, `moment` 1.0347).
+
+### 10.3 Mandatory §5 x86_64 Release Disassembly Audit
+
+| Symbol / Metric | `58a7a980` | S6.1a (`1f92bef1`) | S6.1b (`96864912`) | S6.2 (`59257fef`) | S6.3 (`3d35be51`) | **Final `22979fda`** | Target |
+|---|---:|---:|---:|---:|---:|---:|---|
+| `Vm::dispatch::<false>` | 21,088 B (`subq 456`) | 21,088 B (`456`) | 21,088 B (`456`) | 21,072 B (`456`) | 20,832 B (`456`) | **20,960 B (`subq 456`)** | `<= 21,504 B`, `<= 456` (PASS) |
+| Combined `dispatch::<false> + <true>` | 43,504 B | 43,504 B | 43,504 B | 42,992 B | 42,512 B | **43,184 B** | `<= 44,032 B` (PASS) |
+| `try_fast_get_method_named` | 7,056 B | 4,272 B | 3,712 B | 2,304 B | 2,304 B | **2,304 B** | `<= 3,584 B` (PASS) |
+| `try_compare_jump_false_general` | 7,824 B | 7,872 B | 7,872 B | 1,584 B | 1,584 B | **1,584 B** | `<= 3,200 B` (PASS) |
+| `try_fast_direct_leaf_call` | 5,024 B (`10` drops) | 5,024 B | 5,024 B | 5,024 B | 3,120 B (`1` drop) | **3,120 B (`subq 264`, `1` drop)** | `<= 3,200 B`, `<= 2` drops (PASS) |
+| `try_fast_call_local` | 5,008 B | 5,008 B | 5,008 B | 5,008 B | 816 B (+shared `2,528 B`) | **816 B** (`subq 40`, `0` drops; `push_borrowed_leaf_frame` 2,528 B, `0` drops) | `<= 3,200 B` (PASS) |
+| `Value` / `RegInst` / `FrameHeader` / `CacheData` | 16 / 12 / 64 / `<=112` B | unchanged | unchanged | unchanged | unchanged | **16 / 12 / 64 / `<=112` B** | Unchanged (PASS) |
+
+### 10.4 3-Block iMac Preview (`20261204T044545Z-t077-s6-preview-r2`, `22979fda` vs `58a7a980`)
+
+Pre-repair preview (`20261204T040927Z-t077-s6-preview`, `3d35be51`, 3 blocks): dev `0.9942`, ext `0.9994`, broad+sentinel `0.9875`, 86-case portfolio `0.9945` — exposed localized regressions in `try_fast_get_prop`/`try_fast_set_prop`/`try_fast_set_named` and `SharedPoly` (`heterogeneous_property_read 1.0726`, `audio-beat-detection 1.0781`).
+
+Final repair-round 3-block preview (**`20261204T044545Z-t077-s6-preview-r2`**, `22979fda` vs `58a7a980`, `workers-4`, `measurement_issues: []`, 1 light intruder sample below threshold):
+
+| Lane | Cases | Pre-repair (`3d35be51`) | **Final Preview (`22979fda` / `58a7a980`)** | **`22979fda` / QuickJS-NG** |
+|---|---:|---:|---:|---:|
+| **Development** | 10 | `0.9942` | **`0.9827`** | **`1.8974×`** |
+| **External** | 45 | `0.9994` | **`0.9885`** | **`1.2427×`** |
+| **Broad + Sentinel** | 31 | `0.9875` | **`0.9862`** (broad `0.9903`, sentinel `0.9690`) | **`1.4528×`** |
+| **Equal-case portfolio** | 86 | `0.9945` | **`0.9870`** | **`1.3810×`** |
+
+- **Development cases (`22979fda` / `58a7a980` | / NG)**: `papaparse/csv` **`0.9495`** (`1.9908×`), `immutable/persistent` **`0.9596`** (`2.2779×`), `moment/dates` **`0.9637`** (`2.2097×`), `js-yaml/document` **`0.9662`** (`2.1849×`), `meriyah/parse` **`0.9822`** (`2.2022×`), `diff/compare` **`0.9894`** (`1.6487×`), `matter-js/simulate` **`0.9904`** (`1.6949×`), `graphlib/paths` **`0.9907`** (`1.6547×`), `lodash/transform` `1.0095` (`2.1032×`), `big.js/arith` `1.0292` (`1.2895×`).
+- **Stage 5 regression & key target cases**: `broad/string_slice` **`0.9219`** (`0.7724× NG`), `broad/top_level_function_call` **`0.9288`** (`5.1714× NG`), `broad/array_allocation` **`1.0054`** (CI `[0.9889, 1.0087]`, `0.3626× NG`), `broad/global_read` **`0.9368`**, `broad/method_call` **`0.9471`**, `broad/plain_function_call` **`0.9499`**, `sentinel/polymorphic_call_site` **`0.9436`**, `sentinel/prototype_method_call` **`0.9462`**, `sentinel/string_key_map_churn` **`0.9786`**, `sentinel/heterogeneous_property_read` **`0.9837`**, `sunspider/bitops-bitwise-and` **`0.8896`**, `jetstream3/cdjs` **`0.9233`**, `sunspider/math-partial-sums` **`0.9452`**.
+
+### 10.5 §9.2 Final Correctness Gates (All Verified at `22979fda`)
+
+1. **`./scripts/check.sh`**: format, clippy (default / `agents` / `perf-counters`), `agents` (21/21), `perf-counters` (12/12), full workspace tests (2,380 `qjs-runtime` tests including all 23 `tests::runtime_drop::*` reclamation tests + multi-realm `GlobalBindingCache` teardown test), benchmark-tool tests, context & file-size checks, Test262 subset (5,176/5,176). **PASS**.
+2. **`./scripts/compare-qjs.sh`** (default) and **`QJS_DISABLE_IC=1 ./scripts/compare-qjs.sh`**. **PASS**.
+3. **Complete configured Test262 `--all --exact`** (`QJS_CLI_PROFILE=release QJS_AGENTS=1`): **42,672 / 42,672 pass**, 0 fail, 0 timeout, 0 not-run, 0 actionable gaps vs QuickJS-NG (`both_pass: 42,602`, `rust_pass_quickjs_ng_nonpass: 70`; counts unchanged vs `docs/conformance/burndown.jsonl`). **PASS**.
+4. **Depth probe** (`tasks/diagnostics/T077-s3a-depth-probe.py` debug & release vs `58a7a980`): **28/28 pass**, **0 `stack-abort`**, **0 lost depth** (debug: `forEach 893`, `map 868`, `reduce 903`, `yield_star 415`; release: `yield_star 3950`, all other 23 cases `4096 cap`). **PASS**.
+5. **Differential fuzzing**:
+   - `tools.binding_fuzz.run` (8,000 seeds = 2,000 × 4 profiles, 6 modes vs `58a7a980` & QuickJS-NG): `MATCH: 5258`, `PRE: 2742`, **0 REGR / 0 INCONS / 0 CHANGED / 0 crashes or timeouts**. **PASS**.
+   - Stage 4 & Stage 5 reviewer corpora & fuzzers (`22979fda` vs `58a7a980`): 554 Stage 4 repros (`0` diffs / `0` crashes), `fuzz.py` 7,500 seeds (`0/0`), `fuzz2.py` 3,000 seeds (`0/0`), `fuzzcb.py` 5,000 release seeds (`0/0`) and 5,000 debug seeds (`0/0`), `recfuzz.py` 500 seeds (`0` crashes; only expected non-semantic recursion-depth count prints in `rec1–3.js` and `recfuzz` seed 391 matching NG). **PASS**.
+6. **Dual debug stress** (`QJS_VERIFY_BINDINGS=1 QJS_POISON_RELEASED_SCOPES=1 QJS_VERIFY_IC=1`): **2,380/2,380 pass** without `QJS_FORCE_EVAL_EXPOSURE` and **2,380/2,380 pass** with `QJS_FORCE_EVAL_EXPOSURE=1`. **PASS**.
+7. **0-warning release build** (`RUSTFLAGS="-D warnings" cargo build --release --workspace`) & §5 x86_64 disassembly audit (`20261204T043936Z-t077-s6-repair-check`). **PASS**.
