@@ -743,6 +743,40 @@ impl<'a, 's> Vm<'a, 's> {
         }
     }
 
+    /// Finalizes a newly pushed shared-stack direct-leaf frame by populating
+    /// `self.active` in place from `prefix[0]` without a second stack copy.
+    #[inline(always)]
+    pub(super) fn finalize_direct_leaf_push_from_top(&mut self, raw_kind: u8) {
+        let top = self.runtime.active_storage.frames.len() - 1;
+        let base = self.runtime.active_storage.frames[top].service.base as usize;
+        let forcing = self.runtime.binding_debug.forcing();
+        let clean_meta = {
+            let Value::Function(func) = &self.runtime.active_storage.registers[base - PREFIX]
+            else {
+                unreachable!("direct-leaf frame carries callee function in prefix[0]");
+            };
+            let bc = func.bytecode.as_deref().expect("checked bytecode");
+            let tpl = bc
+                .direct_leaf_template()
+                .expect("checked direct leaf template");
+            Self::install_clean_direct_leaf_active_into(
+                &mut self.active,
+                func,
+                tpl,
+                raw_kind,
+                forcing,
+            )
+        };
+        if let Some((add_flags, written)) = clean_meta {
+            let header = &mut self.runtime.active_storage.frames[top];
+            header.flags |= add_flags;
+            header.written = written;
+            self.finish_direct_leaf_push(true, raw_kind);
+        } else {
+            self.finish_direct_leaf_push(false, raw_kind);
+        }
+    }
+
     #[cold]
     #[inline(never)]
     pub(super) fn finalize_direct_leaf_push_cold(&mut self, raw_kind: u8) {

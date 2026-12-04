@@ -176,9 +176,7 @@ fn push_shared_stack_direct_leaf<'s>(
     let Value::Function(ref func) = callee else {
         unreachable!("eval_shared_stack_direct_leaf requires a Function callee");
     };
-    let forcing = runtime.binding_debug.forcing();
-    let mut active = ActiveFrameCache::default();
-    let (width, uses_this, lexical_this, copy_count, identity_params, clean_meta) = {
+    let (width, uses_this, lexical_this, copy_count, identity_params) = {
         let bc = func
             .bytecode
             .as_deref()
@@ -186,15 +184,12 @@ fn push_shared_stack_direct_leaf<'s>(
         let tpl = bc
             .direct_leaf_template()
             .expect("checked direct-leaf template");
-        let clean_meta =
-            Vm::install_clean_direct_leaf_active_into(&mut active, func, tpl, raw_kind, forcing);
         (
             usize::from(tpl.num_registers),
             tpl.uses_this,
             func.lexical_this,
             arguments.len().min(tpl.param_slots.len()),
             tpl.param_slots_are_identity,
-            clean_meta,
         )
     };
     let recv = if is_construct {
@@ -208,10 +203,6 @@ fn push_shared_stack_direct_leaf<'s>(
     } else {
         0
     };
-    let (initial_flags, initial_written, is_clean) = match clean_meta {
-        Some((flags, written)) => (base_flags | flags, written, true),
-        None => (base_flags, 0, false),
-    };
     let callee_base = match runtime.active_storage.push_clean_direct_leaf(
         callee,
         recv,
@@ -219,8 +210,8 @@ fn push_shared_stack_direct_leaf<'s>(
         width,
         arguments.len(),
         NO_REG,
-        initial_flags,
-        initial_written,
+        base_flags,
+        0,
         lexical_this,
     ) {
         Ok(base) => base,
@@ -270,10 +261,10 @@ fn push_shared_stack_direct_leaf<'s>(
         runtime,
         root_bytecode: None,
         root_env: None,
-        active,
+        active: ActiveFrameCache::default(),
         boundary_depth,
     };
-    vm.finish_direct_leaf_push(is_clean, raw_kind);
+    vm.finalize_direct_leaf_push_from_top(raw_kind);
     Ok(vm)
 }
 
