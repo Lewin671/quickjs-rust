@@ -195,3 +195,30 @@ Every Stage 7 sub-step (S7.1, S7.2, S7.3) is screened on the quiet iMac (`script
 
 - **Payoff stage rule**: Stage 7 is a **payoff stage**. Under the formal 30-block iMac protocol + held-out acceptance run by the lead, **all four formal aggregates** — **development geomean**, **external aggregate**, **equal-case selection portfolio**, and **held-out geomean** — must be **`< 1.0`** vs `main` (`cfd230f9`), with cumulative Rust/NG ratios also reported. Local per-case and RSS limits (1.10× case / 1.05× geomean) are diagnostic reports, not vetoes when all four overall aggregates improve.
 - **Attempt budget**: **One implementation pass (S7.1 → S7.2 → S7.3) plus at most one repair round** if a sub-step screen, 3-block preview, disassembly gate, or lead review finds a localized regression or defect. If Stage 7 still fails to beat `cfd230f9` on all four formal aggregates, stop and source-revert to `cfd230f9` rather than retaining dual paths.
+
+---
+
+## Lead Amendments
+
+Accepted by the lead with the following amendments (applies to implementation without rewriting §§1–9):
+
+1. **Split S7.1 into two separately screened sub-steps**:
+   - **S7.1a (representation)**: `Value` variant reorder (primitives at discriminants `0..=3`), `is_primitive()` store check before replace/drop, and dead primitive temp clear removal.
+   - **S7.1b (dispatch slimming)**: outlining `to_int32_number_slow` and other cold paths, keeping `code`/`regs` out of spills, per-`'frame` `domain` caching, simpler `GetPropNamed` value load, and `property_key_lease` inline fix (`property_dynamic_read`).
+   - Landing order: **S7.1a → S7.1b → S7.2 → S7.3**, each with its own §6 screen (instructions and cycles) and disassembly row.
+2. **`Value` variant-order / discriminant audit** (completed before any reorder):
+   - *Derives on `Value` & embedding types*: `Value` (`crates/qjs-runtime/src/value/mod.rs:63`) derives `Clone` only (manual `Debug` and `PartialEq`; no `Ord`, `PartialOrd`, `Eq`, `Hash`, `Serialize`, `Deserialize`). Embedding types (`CollectionKey`, `ValueSlots`, `Option<Value>`, `NamedPropertyCache`, `PendingCatch`, `CallOwner`, `AsyncGenerator`) never derive `Ord`/`PartialOrd`/`Hash` over `Value`; `CollectionKey::hash` uses an explicit manual `match` with fixed tags `0..=11`. Zero occurrences of `std::mem::Discriminant<Value>` in the workspace.
+   - *`std::mem::discriminant`*: only two `Value` sites (`crates/qjs-runtime/src/bytecode/vm/inline_data.rs:1140, 1829`), both strictly `!=` comparisons (never hashed, ordered, or cast).
+   - *`as u8` casts / range matches / sorting by kind / serialization*: none in `crates/` or `tests/` (`ValueKind` also has zero `as` casts and zero sorting; no `serde` dependency).
+   - *Debug output & `perf-counters`*: `fmt::Debug for Value` (`value/mod.rs:92–112`) matches explicitly by variant name and is order-independent (`qjs-cli::format_value` uses `Debug` or `ValueKind`); `crates/qjs-runtime/src/diagnostics.rs` has zero `Value` variant/discriminant references.
+   - *Layout / niche checks*: `Value` uses `#[repr(u8)]` with explicit discriminants (`Number = 0`, `Boolean = 1`, `Null = 2`, `Undefined = 3`, heap `4..=11`), backed by compile-time `const _: ()` assertions for `0..=3`, `size_of::<Value>() == 16`, `size_of::<Option<Value>>() == 16`, and `size_of::<ValueSlots>() == 32`, plus a unit test exercising `is_primitive()` on every variant.
+3. **S7.2 late op-selection pass & frequency-driven op set**:
+   - Emit specialized ops in a single late pass after operand resolution, destination targeting, and all other lowering so earlier passes, resolver, and liveness see only generic `Binary`/`BinaryConst`/`CompareJumpFalse`/`CompareConstJumpFalse`.
+   - Each specialized arm executes only its fast case (Number/Number arith & compares; cheap identity cases for `===`/`!==`) and delegates everything else to the existing generic slow path (zero second generic implementation).
+   - Verifier checks specialized op invariants; debug printers and disassemblers handle them.
+   - Choose the op set from measured dev-lane dynamic frequency (exclude candidates `< ~1%` of dev ops) and fit inside the headroom S7.1 actually frees (`dispatch::<false> <= 21,504 B`, `subq <= 456`), reporting any omitted ops.
+   - Add/extend a differential fuzzer covering arithmetic and comparison over mixed operand types (Number incl. `NaN`/`±0`/`±Infinity`, int-valued doubles, strings, booleans, `null`/`undefined`, objects with `valueOf`/`toString`/`Symbol.toPrimitive`, BigInt, Symbols) in every operand position (`reg/reg`, `reg/const`, `const/reg`), run against `cfd230f9` and QuickJS-NG.
+4. **S7.3**: as proposed; `try_fast_global_op` factoring must not weaken any global-binding guard.
+5. **`audio-beat-detection`**: wall-clock-coupled; report instruction counts only, never use as evidence for or against a sub-step.
+6. **Screens & budgets**: every sub-step must beat `< 1.000` on both instructions and cycles on its targets without real control regressions, and keep `dispatch::<false> <= 21,504 B` and `subq <= 456`, or be repaired within the step or reverted.
+7. **Preview & gates**: run one 3-block iMac preview (`t077-s7-preview` vs `cfd230f9`; development, external, and broad+sentinel all `< 1.0`), then full §9.2 gates including the Stage 4/5/6 reviewer fuzzers (`fuzzic.py`, `fuzzcall.py`) and the new arithmetic/comparison fuzzer. Never push to `origin`.
