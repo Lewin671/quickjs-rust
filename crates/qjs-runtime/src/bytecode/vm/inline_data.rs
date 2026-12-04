@@ -173,24 +173,11 @@ pub(super) fn try_fast_global_op(
             }
             cache.try_load_into(meta.realm, &mut regs[inst.a as usize])
         }
-        RegOp::StoreGlobalStrict | RegOp::StoreGlobalSloppy | RegOp::StoreLocalOrGlobalSloppy => {
+        RegOp::StoreGlobalStrict => {
             let cache = &reg_code.global_caches[inst.imm as usize];
             if !meta.fast_global_guards(active) {
                 return false;
             }
-            let mirror_slot = match inst.op {
-                RegOp::StoreGlobalStrict => cache.mirror_slot,
-                RegOp::StoreGlobalSloppy => inst.b,
-                _ => {
-                    let slot = inst.b;
-                    if cache.sloppy_fallback_slot != slot
-                        || meta.is_local_initialized(active, slot as usize)
-                    {
-                        return false;
-                    }
-                    NO_REG
-                }
-            };
             cache.try_store(
                 regs,
                 active,
@@ -198,7 +185,41 @@ pub(super) fn try_fast_global_op(
                 meta.bytecode,
                 meta.realm,
                 inst.a,
-                mirror_slot,
+                cache.mirror_slot,
+            )
+        }
+        RegOp::StoreGlobalSloppy => {
+            let cache = &reg_code.global_caches[inst.imm as usize];
+            if !meta.fast_global_guards(active) {
+                return false;
+            }
+            cache.try_store(
+                regs,
+                active,
+                meta.header,
+                meta.bytecode,
+                meta.realm,
+                inst.a,
+                inst.b,
+            )
+        }
+        RegOp::StoreLocalOrGlobalSloppy => {
+            let cache = &reg_code.global_caches[inst.imm as usize];
+            let slot = inst.b;
+            if !meta.fast_global_guards(active)
+                || cache.sloppy_fallback_slot != slot
+                || meta.is_local_initialized(active, slot as usize)
+            {
+                return false;
+            }
+            cache.try_store(
+                regs,
+                active,
+                meta.header,
+                meta.bytecode,
+                meta.realm,
+                inst.a,
+                NO_REG,
             )
         }
         RegOp::UpdateGlobal => {
@@ -242,7 +263,7 @@ pub(super) fn try_fast_global_op(
             )
         }
         RegOp::BinaryGlobal => {
-            let op_code = inst.flags & 0x1f;
+            let op = decode_binary_op(inst.flags & 0x1f);
             let rhs_kind = inst.flags >> 5;
             let lhs_cache = &reg_code.global_caches[inst.b as usize];
             if !meta.can_fast_read_global(active, lhs_cache) {
@@ -283,12 +304,13 @@ pub(super) fn try_fast_global_op(
                     *n
                 }
             };
-            crate::bytecode::vm_props::eval_number_binary_code_into(
-                &mut regs[inst.a as usize],
-                left,
-                op_code,
-                right,
-            )
+            let Some(value) =
+                crate::bytecode::vm_props::fast_number_binary_numbers(left, op, right)
+            else {
+                return false;
+            };
+            store_slot(&mut regs[inst.a as usize], value);
+            true
         }
         _ => false,
     }

@@ -203,12 +203,6 @@ impl GlobalBindingCache {
         if self.try_load_fast_fields_into(realm, dst) {
             return true;
         }
-        self.try_load_into_slow(realm, dst)
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn try_load_into_slow(&self, realm: &Realm, dst: &mut Value) -> bool {
         let state = self.state.borrow();
         let realm_addr = Rc::as_ptr(realm) as usize;
         let realm_generation = realm.binding_cells().generation();
@@ -266,12 +260,6 @@ impl GlobalBindingCache {
                 return Some(n);
             }
         }
-        self.try_load_number_slow(realm)
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn try_load_number_slow(&self, realm: &Realm) -> Option<f64> {
         let state = self.state.borrow();
         let realm_addr = Rc::as_ptr(realm) as usize;
         let realm_generation = realm.binding_cells().generation();
@@ -523,12 +511,11 @@ impl GlobalBindingCache {
                         &regs[src_reg as usize],
                     )
                 } else {
-                    Self::overwrite_guarded_dict_data_cold(
-                        global_this,
-                        version,
-                        *slot as usize,
-                        &regs[src_reg as usize],
-                    )
+                    let prop_copy = clone_local_value(&regs[src_reg as usize]);
+                    global_this.with_named_mut(|store| {
+                        store.matches_own_version(version)
+                            && store.overwrite_guarded_data(*slot as usize, prop_copy)
+                    })
                 };
                 if !wrote {
                     return false;
@@ -536,7 +523,9 @@ impl GlobalBindingCache {
                 let published = if let Value::Number(n) = regs[src_reg as usize] {
                     cell.publish_object_number(n)
                 } else {
-                    Self::publish_non_number_object_cell_cold(cell, regs, src_reg)
+                    let cell_value =
+                        std::mem::replace(&mut regs[src_reg as usize], Value::Undefined);
+                    cell.publish_object_value(cell_value)
                 };
                 debug_assert!(published, "guarded ObjectStorage cell must accept write");
                 Self::clear_mirror_slot_if_needed(regs, active, header, bytecode, mirror_slot);
@@ -546,61 +535,19 @@ impl GlobalBindingCache {
                 realm_addr: cached_addr,
                 realm_generation: cached_gen,
                 cell,
-            } => Self::store_lexical_cell_cold(
-                *cached_addr,
-                *cached_gen,
-                realm_addr,
-                realm_generation,
-                cell,
-                regs,
-                src_reg,
-            ),
+            } => {
+                if *cached_addr != realm_addr
+                    || *cached_gen != realm_generation
+                    || !cell.is_initialized()
+                {
+                    return false;
+                }
+                let value = std::mem::replace(&mut regs[src_reg as usize], Value::Undefined);
+                let ok = cell.assign(value, false).is_ok();
+                debug_assert!(ok, "cached mutable initialized lexical cell must assign");
+                ok
+            }
         }
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn overwrite_guarded_dict_data_cold(
-        global_this: &crate::ObjectRef,
-        version: &crate::value::layout::LayoutVersion,
-        slot: usize,
-        src: &Value,
-    ) -> bool {
-        let prop_copy = clone_local_value(src);
-        global_this.with_named_mut(|store| {
-            store.matches_own_version(version) && store.overwrite_guarded_data(slot, prop_copy)
-        })
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn publish_non_number_object_cell_cold(
-        cell: &crate::function::BindingCell,
-        regs: &mut [Value],
-        src_reg: u16,
-    ) -> bool {
-        let cell_value = std::mem::replace(&mut regs[src_reg as usize], Value::Undefined);
-        cell.publish_object_value(cell_value)
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn store_lexical_cell_cold(
-        cached_addr: usize,
-        cached_gen: u64,
-        realm_addr: usize,
-        realm_generation: u64,
-        cell: &crate::function::BindingCell,
-        regs: &mut [Value],
-        src_reg: u16,
-    ) -> bool {
-        if cached_addr != realm_addr || cached_gen != realm_generation || !cell.is_initialized() {
-            return false;
-        }
-        let value = std::mem::replace(&mut regs[src_reg as usize], Value::Undefined);
-        let ok = cell.assign(value, false).is_ok();
-        debug_assert!(ok, "cached mutable initialized lexical cell must assign");
-        ok
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -749,12 +696,10 @@ impl GlobalBindingCache {
                         &Value::Number(next),
                     )
                 } else {
-                    Self::overwrite_guarded_dict_data_cold(
-                        global_this,
-                        version,
-                        *slot as usize,
-                        &Value::Number(next),
-                    )
+                    global_this.with_named_mut(|store| {
+                        store.matches_own_version(version)
+                            && store.overwrite_guarded_data(*slot as usize, Value::Number(next))
+                    })
                 };
                 if !wrote {
                     return false;

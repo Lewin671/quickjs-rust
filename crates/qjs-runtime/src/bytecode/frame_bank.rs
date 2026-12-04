@@ -302,14 +302,11 @@ impl FrameStorage {
         let frame = self.frames.pop().expect("current frame");
         let base = frame.service.base as usize;
         // `prefix[0]` holds the callee `Value::Function` on popped JS frames
-        // (and `Value::Undefined` only on script/root frames); drop
-        // `Value::Function` directly without routing through 8-way
-        // `drop_value_cold`.
+        // (and `Value::Undefined` only on script/root frames); skip the 4-tag
+        // primitive check in `clear_slot` on the hot JS return path.
         let old_callee = std::mem::replace(&mut self.registers[base - PREFIX], Value::Undefined);
-        match old_callee {
-            Value::Function(function) => drop(function),
-            Value::Undefined => {}
-            other => drop_value_cold(other),
+        if !matches!(old_callee, Value::Undefined) {
+            drop_value_cold(old_callee);
         }
         if frame.flags & RECEIVER != 0 {
             clear_slot(&mut self.registers[base - PREFIX + 1]);

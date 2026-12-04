@@ -225,7 +225,7 @@ fn classify_borrowed_callee(callee: &Value) -> BorrowedCalleeAction {
 }
 
 impl Vm<'_, '_> {
-    #[inline(always)]
+    #[inline(never)]
     fn classify_borrowed_received_upvalue(&self, callee_slot: u16) -> BorrowedCalleeAction {
         let idx = self.current_bytecode().fast_received_index[callee_slot as usize];
         if idx != u8::MAX

@@ -1373,39 +1373,27 @@ impl Vm<'_, '_> {
                         }
                     }
                 }
-                RegOp::Call | RegOp::CallResolved => {
-                    let is_resolved = slow_inst.op == RegOp::CallResolved;
-                    let argc = slow_inst.imm as usize;
-                    let effective_dst = if (slow_inst.flags & 0x40) != 0 {
-                        NO_REG
-                    } else {
-                        slow_inst.a
-                    };
-                    let (this_reg, callee_reg, arg_start) = if is_resolved {
-                        (Some(slow_inst.b), slow_inst.b + 1, slow_inst.b + 2)
-                    } else {
-                        (None, slow_inst.b, slow_inst.b + 1)
-                    };
-                    let res = if let Some(exit) = self.try_fast_direct_leaf_call(
-                        effective_dst,
-                        this_reg,
-                        callee_reg,
-                        arg_start,
-                        argc,
-                    )? {
-                        Ok(exit)
-                    } else {
-                        self.handle_call_or_return_miss(slow_inst)
+                RegOp::Call
+                | RegOp::CallResolved
+                | RegOp::Return
+                | RegOp::CallGlobal
+                | RegOp::New => {
+                    let res = match slow_inst.op {
+                        RegOp::Call => self.call_with_discard(
+                            slow_inst.a,
+                            slow_inst.b,
+                            slow_inst.imm as usize,
+                            (slow_inst.flags & 0x40) != 0,
+                        ),
+                        RegOp::CallResolved => self.call_resolved_with_discard(
+                            slow_inst.a,
+                            slow_inst.b,
+                            slow_inst.imm as usize,
+                            (slow_inst.flags & 0x40) != 0,
+                        ),
+                        _ => self.handle_call_or_return_miss(slow_inst),
                     };
                     if let Some(exit) = res? {
-                        match exit {
-                            FrameExit::PushedFrame => continue 'frame,
-                            other => return Ok(other),
-                        }
-                    }
-                }
-                RegOp::Return | RegOp::CallGlobal | RegOp::New => {
-                    if let Some(exit) = self.handle_call_or_return_miss(slow_inst)? {
                         match exit {
                             FrameExit::PushedFrame => continue 'frame,
                             other => return Ok(other),
@@ -1445,22 +1433,6 @@ impl Vm<'_, '_> {
         inst: RegInst,
     ) -> Result<Option<FrameExit>, RuntimeError> {
         match inst.op {
-            RegOp::Call => {
-                let effective_dst = if (inst.flags & 0x40) != 0 {
-                    NO_REG
-                } else {
-                    inst.a
-                };
-                self.call_with_discard_slow(effective_dst, inst.b, inst.imm as usize)
-            }
-            RegOp::CallResolved => {
-                let effective_dst = if (inst.flags & 0x40) != 0 {
-                    NO_REG
-                } else {
-                    inst.a
-                };
-                self.call_resolved_with_discard_slow(effective_dst, inst.b, inst.imm as usize)
-            }
             RegOp::Return => self.inline_return(inst.a, (inst.flags & FLAG_SRC_LOCAL) != 0),
             RegOp::CallLocal => {
                 let argc = (inst.flags & 0x03) as usize;

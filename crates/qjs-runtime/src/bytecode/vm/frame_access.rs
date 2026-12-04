@@ -405,19 +405,10 @@ pub(in crate::bytecode) fn resolve_frame_bytecode_and_realm<'a>(
     header: &'a FrameHeader,
 ) -> (&'a Bytecode, &'a Realm) {
     if !is_root
-        && ((header.flags & CLEAN_SIMPLE) != 0
-            || (header.program.is_none() && header.service.owner.get().is_none()))
+        && header.program.is_none()
+        && header.service.owner.get().is_none()
         && let Value::Function(f) = &prefix[0]
     {
-        debug_assert!(
-            (header.flags & CLEAN_SIMPLE) == 0
-                || (header.program.is_none()
-                    && header
-                        .service
-                        .owner
-                        .get()
-                        .is_none_or(|env| Rc::ptr_eq(env.realm(), f.creation_realm())))
-        );
         return (
             f.bytecode.as_deref().expect("active callee bytecode"),
             f.creation_realm(),

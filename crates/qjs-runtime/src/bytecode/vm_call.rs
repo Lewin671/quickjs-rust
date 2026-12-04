@@ -286,16 +286,6 @@ impl Vm<'_, '_> {
         {
             return Ok(exit);
         }
-        self.call_with_discard_slow(effective_dst, base, argc)
-    }
-
-    #[inline(never)]
-    pub(super) fn call_with_discard_slow(
-        &mut self,
-        effective_dst: u16,
-        base: u16,
-        argc: usize,
-    ) -> Result<Option<FrameExit>, RuntimeError> {
         if self.try_zero_copy_general_native_call(effective_dst, None, base, base + 1, argc)? {
             return Ok(None);
         }
@@ -339,16 +329,6 @@ impl Vm<'_, '_> {
         {
             return Ok(exit);
         }
-        self.call_resolved_with_discard_slow(effective_dst, base, argc)
-    }
-
-    #[inline(never)]
-    pub(super) fn call_resolved_with_discard_slow(
-        &mut self,
-        effective_dst: u16,
-        base: u16,
-        argc: usize,
-    ) -> Result<Option<FrameExit>, RuntimeError> {
         // Zero-alloc in-place forwarding for `fn.call(thisArg, a, b, ...)` (`argc >= 1`):
         // `regs[base]` holds `fn`, `regs[base + 1]` holds `Function.prototype.call`,
         // `regs[base + 2]` holds `thisArg`, and `regs[base + 3 ..]` holds `fn`'s args.
@@ -471,7 +451,7 @@ impl Vm<'_, '_> {
     }
 
     #[inline(never)]
-    pub(super) fn try_fast_direct_leaf_call(
+    fn try_fast_direct_leaf_call(
         &mut self,
         dst: u16,
         this_reg: Option<u16>,
