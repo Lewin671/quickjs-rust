@@ -60,8 +60,27 @@ impl CacheData {
             None
         };
         if let Some(recipe) = object.with_named(|s| s.append_recipe(before, slot)) {
-            let boxed = Box::new(AddEntry { recipe, validity });
-            self.state.borrow_mut().add = Some(boxed);
+            let new_entry = AddEntry { recipe, validity };
+            let mut state = self.state.borrow_mut();
+            match state.add.as_deref_mut() {
+                None => {
+                    state.add = Some(Box::new([Some(new_entry), None]));
+                }
+                Some(pair) => {
+                    if pair[0].as_ref().is_none_or(|e| {
+                        e.recipe.same_before(&new_entry.recipe) || e.recipe.is_stale()
+                    }) {
+                        pair[0] = Some(new_entry);
+                    } else if pair[1].as_ref().is_none_or(|e| {
+                        e.recipe.same_before(&new_entry.recipe) || e.recipe.is_stale()
+                    }) {
+                        pair[1] = Some(new_entry);
+                    } else {
+                        pair[1] = pair[0].take();
+                        pair[0] = Some(new_entry);
+                    }
+                }
+            }
             self.has_add.set(true);
         }
     }
@@ -95,7 +114,7 @@ impl CacheData {
                     };
                     entry
                 }
-                Entries::SharedOwnPoly(poly) => {
+                Entries::SharedPoly(poly) => {
                     let Some(entry) = poly
                         .entries
                         .iter()
@@ -125,7 +144,7 @@ impl CacheData {
             {
                 return Some(result);
             }
-            self.write_target(t, new, true)
+            self.write_target(t, new, true, None)
         })?
     }
     #[inline]
@@ -135,32 +154,37 @@ impl CacheData {
         value: Value,
     ) -> Result<OwnDataPropertyWrite, Value> {
         let state = self.state.borrow();
-        let Some(add) = state.add.as_deref() else {
+        let Some(adds) = state.add.as_deref() else {
             return Err(value);
         };
-        if object.named_kind() != Some(0)
-            || !object.is_extensible()
-            || !add
-                .validity
-                .as_ref()
-                .is_none_or(StructuralDependency::is_valid)
-        {
+        if object.named_kind() != Some(0) || !object.is_extensible() {
             return Err(value);
         }
         let mut cell = Some(value);
-        let ok = object.with_named_mut(|store| {
-            let val = cell.take().expect("owned add value");
-            match add.recipe.apply_owned(store, val) {
-                Ok(()) => true,
-                Err(restored) => {
-                    cell = Some(restored);
-                    false
+        let mut appended = None;
+        object.with_named_mut(|store| {
+            for add in adds.iter().flatten() {
+                if !add
+                    .validity
+                    .as_ref()
+                    .is_none_or(StructuralDependency::is_valid)
+                {
+                    continue;
+                }
+                let val = cell.take().expect("owned add value");
+                match add.recipe.apply_owned(store, val) {
+                    Ok(()) => {
+                        appended = Some(add.recipe.is_index());
+                        return;
+                    }
+                    Err(restored) => {
+                        cell = Some(restored);
+                    }
                 }
             }
         });
-        let is_index = add.recipe.is_index();
         drop(state);
-        if ok {
+        if let Some(is_index) = appended {
             object.note_cached_append(is_index);
             Ok(OwnDataPropertyWrite::Written)
         } else {
@@ -174,15 +198,27 @@ impl CacheData {
         target: NamedTarget<'_>,
         value: &Value,
         allow_add: bool,
+        site_domain: Option<&AtomDomain>,
     ) -> Option<OwnDataPropertyWrite> {
         let state = self.state.borrow();
         if let NamedTarget::Object(object) = target {
+            if let (Some(domain), Entries::SharedPoly(poly)) = (site_domain, &state.entries)
+                && let Some(res) = object.write_poly_shared_slot_by_id_ref(
+                    domain,
+                    &poly.layout_ids,
+                    &poly.slots,
+                    &poly.kinds,
+                    value,
+                )
+            {
+                return Some(res);
+            }
             let mut appended = None;
             let result = object.with_named_mut(|store| {
                 let entry = match &state.entries {
                     Entries::MonoFirst | Entries::Mono(_) => state.entries.mono(&self.first),
                     Entries::Poly(es) => es.iter().find(|e| store.matches_own_version(&e.version)),
-                    Entries::SharedOwnPoly(poly) => poly
+                    Entries::SharedPoly(poly) => poly
                         .entries
                         .iter()
                         .find(|e| store.matches_own_version(&e.version)),
@@ -202,21 +238,24 @@ impl CacheData {
                 if !allow_add {
                     return None;
                 }
-                let add = state.add.as_deref()?;
-                if object.named_kind() != Some(0)
-                    || !object.is_extensible()
-                    || !add
+                let adds = state.add.as_deref()?;
+                if object.named_kind() != Some(0) || !object.is_extensible() {
+                    return None;
+                }
+                for add in adds.iter().flatten() {
+                    if !add
                         .validity
                         .as_ref()
                         .is_none_or(StructuralDependency::is_valid)
-                {
-                    return None;
+                    {
+                        continue;
+                    }
+                    if add.recipe.apply(store, value.clone()) {
+                        appended = Some(add.recipe.is_index());
+                        return Some(OwnDataPropertyWrite::Written);
+                    }
                 }
-                if !add.recipe.apply(store, value.clone()) {
-                    return None;
-                }
-                appended = Some(add.recipe.is_index());
-                Some(OwnDataPropertyWrite::Written)
+                None
             });
             if let Some(index) = appended {
                 object.note_cached_append(index);
@@ -236,17 +275,32 @@ impl CacheData {
     #[inline(never)]
     fn write_object_other_owned(
         &self,
+        domain: &AtomDomain,
         object: &ObjectRef,
         value: Value,
     ) -> Result<OwnDataPropertyWrite, Value> {
         let state = self.state.borrow();
+        let value = if let Entries::SharedPoly(poly) = &state.entries {
+            match object.write_poly_shared_slot_by_id_owned(
+                domain,
+                &poly.layout_ids,
+                &poly.slots,
+                &poly.kinds,
+                value,
+            ) {
+                Ok(()) => return Ok(OwnDataPropertyWrite::Written),
+                Err(restored) => restored,
+            }
+        } else {
+            value
+        };
         let mut appended = None;
         let mut cell = Some(value);
         let ok = object.with_named_mut(|store| {
             let entry = match &state.entries {
                 Entries::MonoFirst | Entries::Mono(_) => state.entries.mono(&self.first),
                 Entries::Poly(es) => es.iter().find(|e| store.matches_own_version(&e.version)),
-                Entries::SharedOwnPoly(poly) => poly
+                Entries::SharedPoly(poly) => poly
                     .entries
                     .iter()
                     .find(|e| store.matches_own_version(&e.version)),
@@ -262,29 +316,32 @@ impl CacheData {
                 }
                 return false;
             }
-            let Some(add) = state.add.as_deref() else {
+            let Some(adds) = state.add.as_deref() else {
                 return false;
             };
-            if object.named_kind() != Some(0)
-                || !object.is_extensible()
-                || !add
+            if object.named_kind() != Some(0) || !object.is_extensible() {
+                return false;
+            }
+            for add in adds.iter().flatten() {
+                if !add
                     .validity
                     .as_ref()
                     .is_none_or(StructuralDependency::is_valid)
-            {
-                return false;
-            }
-            let val = cell.take().expect("owned add value");
-            match add.recipe.apply_owned(store, val) {
-                Ok(()) => {
-                    appended = Some(add.recipe.is_index());
-                    true
+                {
+                    continue;
                 }
-                Err(restored) => {
-                    cell = Some(restored);
-                    false
+                let val = cell.take().expect("owned add value");
+                match add.recipe.apply_owned(store, val) {
+                    Ok(()) => {
+                        appended = Some(add.recipe.is_index());
+                        return true;
+                    }
+                    Err(restored) => {
+                        cell = Some(restored);
+                    }
                 }
             }
+            false
         });
         if let Some(index) = appended {
             object.note_cached_append(index);
@@ -325,7 +382,7 @@ impl CacheData {
         {
             return Some(written);
         }
-        self.write_target(NamedTarget::Object(object), value, true)
+        self.write_target(NamedTarget::Object(object), value, true, Some(domain))
     }
 
     #[cfg(test)]
@@ -351,7 +408,7 @@ impl CacheData {
         {
             return Some(written);
         }
-        self.write_target(NamedTarget::Object(object), value, true)
+        self.write_target(NamedTarget::Object(object), value, true, None)
     }
 
     #[inline(always)]
@@ -388,7 +445,7 @@ impl CacheData {
         } else {
             value
         };
-        self.write_object_other_owned(object, value)
+        self.write_object_other_owned(domain, object, value)
     }
     #[cfg(test)]
     pub(in crate::bytecode) fn write_hot(
@@ -403,6 +460,6 @@ impl CacheData {
         {
             return Some(result);
         }
-        self.write_target(NamedTarget::Object(object), value, false)
+        self.write_target(NamedTarget::Object(object), value, false, None)
     }
 }

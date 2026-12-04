@@ -357,36 +357,31 @@ fn fast_get_named_method_into(
     site: &NamedGetSite,
     dst: &mut Value,
 ) -> bool {
-    match object {
+    let receiver = match object {
         Value::Object(receiver)
             if !receiver.is_typed_array_exotic()
                 && !crate::symbol::is_symbol_primitive(receiver) =>
         {
-            site.cache.get_hot_method_into(
-                realm.atoms(),
-                Some(bytecode),
-                Some(site.name),
-                receiver,
-                dst,
-            )
-        }
-        Value::Array(_) | Value::Function(_) | Value::Map(_) | Value::Set(_) => {
-            site.cache.get_value_into(object, dst)
+            receiver
         }
         Value::String(_) if site.is_non_index => {
             let Some(proto) = realm.string_prototype_ref() else {
                 return false;
             };
-            site.cache.get_hot_own_shared_into(
-                realm.atoms(),
-                Some(bytecode),
-                Some(site.name),
-                proto,
-                dst,
-            )
+            proto
         }
-        _ => false,
-    }
+        Value::Array(_) | Value::Function(_) | Value::Map(_) | Value::Set(_) => {
+            return site.cache.get_value_into(object, dst);
+        }
+        _ => return false,
+    };
+    site.cache.get_hot_method_into(
+        realm.atoms(),
+        Some(bytecode),
+        Some(site.name),
+        receiver,
+        dst,
+    )
 }
 
 #[inline(always)]

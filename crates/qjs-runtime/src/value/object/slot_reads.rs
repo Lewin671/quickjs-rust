@@ -8,6 +8,19 @@ use crate::value::layout::Layout;
 #[cfg(test)]
 use std::rc::Rc;
 
+pub(crate) const POLY_KIND_EMPTY: u8 = 0;
+pub(crate) const POLY_KIND_OWN_WRITABLE: u8 = 1;
+pub(crate) const POLY_KIND_OWN_READONLY: u8 = 2;
+pub(crate) const POLY_KIND_OWN_DATA_OTHER: u8 = 3;
+pub(crate) const POLY_KIND_MISSING: u8 = 4;
+pub(crate) const POLY_KIND_INHERITED_CONST: u8 = 5;
+
+pub(crate) enum PolySharedMatch {
+    Miss,
+    Loaded(usize),
+    CheckChain(usize),
+}
+
 impl ObjectRef {
     pub(crate) fn own_data_property_read(&self, key: &str) -> OwnDataPropertyRead {
         if self.0.flag(super::flags::MODULE_NAMESPACE) {
@@ -155,18 +168,93 @@ impl ObjectRef {
         true
     }
 
-    /// Direct 4-way polymorphic own-shared slot load matching never-reused
-    /// `LayoutId`s in parallel under a single `RefCell` borrow. Returns the
-    /// matched way index (`0..4`) on hit after releasing the borrow.
+    /// Direct 4-way polymorphic shared lookup matching never-reused `LayoutId`s
+    /// in parallel under a single `RefCell` borrow.
+    ///
+    /// For own-data ways (`kinds[way] == POLY_KIND_OWN_DATA` or
+    /// `POLY_KIND_OWN_WRITABLE`), loads directly into `dst` after dropping the
+    /// borrow and returns `PolySharedMatch::Loaded(way)`. For `Missing` /
+    /// `InheritedConstant` ways, drops the borrow and returns
+    /// `PolySharedMatch::CheckChain(way)` so the caller verifies chain validity
+    /// and copies any weak constant.
     #[inline(always)]
-    pub(crate) fn load_poly_shared_slot_by_id_into(
+    pub(crate) fn load_poly_shared_by_id_into(
         &self,
         domain: &AtomDomain,
         layout_ids: &[u64; 4],
         slots: &[u32; 4],
+        kinds: &[u8; 4],
         dst: &mut Value,
-    ) -> Option<usize> {
+    ) -> PolySharedMatch {
         let store = self.0.properties.borrow();
+        if !store.domain().ptr_eq(domain) {
+            return PolySharedMatch::Miss;
+        }
+        let id = store.shared_guard_layout_id();
+        if id == 0 {
+            return PolySharedMatch::Miss;
+        }
+        let mask = u32::from(layout_ids[0] == id)
+            | (u32::from(layout_ids[1] == id) << 1)
+            | (u32::from(layout_ids[2] == id) << 2)
+            | (u32::from(layout_ids[3] == id) << 3);
+        if mask == 0 {
+            return PolySharedMatch::Miss;
+        }
+        let way = mask.trailing_zeros() as usize;
+        let kind = kinds[way];
+        if kind == POLY_KIND_OWN_WRITABLE
+            || kind == POLY_KIND_OWN_READONLY
+            || kind == POLY_KIND_OWN_DATA_OTHER
+        {
+            let Some(value) = store.slot_value(slots[way] as usize) else {
+                return PolySharedMatch::Miss;
+            };
+            match value {
+                Value::Number(number) => {
+                    let number = *number;
+                    drop(store);
+                    crate::bytecode::frame_bank::store_number_slot(dst, number);
+                }
+                Value::Boolean(boolean) => {
+                    let boolean = *boolean;
+                    drop(store);
+                    crate::bytecode::frame_bank::store_bool_slot(dst, boolean);
+                }
+                Value::Null => {
+                    drop(store);
+                    crate::bytecode::frame_bank::store_slot(dst, Value::Null);
+                }
+                Value::Undefined => {
+                    drop(store);
+                    crate::bytecode::frame_bank::clear_slot(dst);
+                }
+                heap => {
+                    let cloned = crate::bytecode::frame_bank::clone_heap_value_cold(heap);
+                    drop(store);
+                    crate::bytecode::frame_bank::store_slot(dst, cloned);
+                }
+            }
+            return PolySharedMatch::Loaded(way);
+        }
+        if kind == POLY_KIND_MISSING || kind == POLY_KIND_INHERITED_CONST {
+            drop(store);
+            return PolySharedMatch::CheckChain(way);
+        }
+        PolySharedMatch::Miss
+    }
+
+    /// Direct 4-way polymorphic own-shared writable slot overwrite from `&Value`.
+    #[inline(always)]
+    pub(crate) fn write_poly_shared_slot_by_id_ref(
+        &self,
+        domain: &AtomDomain,
+        layout_ids: &[u64; 4],
+        slots: &[u32; 4],
+        kinds: &[u8; 4],
+        value: &Value,
+    ) -> Option<crate::value::OwnDataPropertyWrite> {
+        let mut store = self.0.properties.borrow_mut();
         if !store.domain().ptr_eq(domain) {
             return None;
         }
@@ -179,33 +267,63 @@ impl ObjectRef {
             return None;
         }
         let way = mask.trailing_zeros() as usize;
-        let value = store.slot_value(slots[way] as usize)?;
-        match value {
-            Value::Number(number) => {
-                let number = *number;
+        match kinds[way] {
+            POLY_KIND_OWN_WRITABLE => {
+                store.prepare_guarded_write();
+                let target = store.slot_value_mut(slots[way] as usize)?;
+                if let (Value::Number(dst_n), Value::Number(src_n)) = (&mut *target, value) {
+                    *dst_n = *src_n;
+                    return Some(crate::value::OwnDataPropertyWrite::Written);
+                }
+                let cloned = crate::bytecode::frame_bank::clone_value_fast(value);
+                let old = std::mem::replace(target, cloned);
                 drop(store);
-                crate::bytecode::frame_bank::store_number_slot(dst, number);
+                crate::bytecode::frame_bank::discard(old);
+                Some(crate::value::OwnDataPropertyWrite::Written)
             }
-            Value::Boolean(boolean) => {
-                let boolean = *boolean;
-                drop(store);
-                crate::bytecode::frame_bank::store_bool_slot(dst, boolean);
-            }
-            Value::Null => {
-                drop(store);
-                crate::bytecode::frame_bank::store_slot(dst, Value::Null);
-            }
-            Value::Undefined => {
-                drop(store);
-                crate::bytecode::frame_bank::clear_slot(dst);
-            }
-            heap => {
-                let cloned = crate::bytecode::frame_bank::clone_heap_value_cold(heap);
-                drop(store);
-                crate::bytecode::frame_bank::store_slot(dst, cloned);
-            }
+            POLY_KIND_OWN_READONLY => Some(crate::value::OwnDataPropertyWrite::ReadOnly),
+            _ => None,
         }
-        Some(way)
+    }
+
+    /// Direct 4-way polymorphic own-shared writable slot overwrite moving `value`.
+    #[inline(always)]
+    pub(crate) fn write_poly_shared_slot_by_id_owned(
+        &self,
+        domain: &AtomDomain,
+        layout_ids: &[u64; 4],
+        slots: &[u32; 4],
+        kinds: &[u8; 4],
+        value: Value,
+    ) -> Result<(), Value> {
+        let mut store = self.0.properties.borrow_mut();
+        if !store.domain().ptr_eq(domain) {
+            return Err(value);
+        }
+        let id = store.layout_id().get();
+        let mask = u32::from(layout_ids[0] == id)
+            | (u32::from(layout_ids[1] == id) << 1)
+            | (u32::from(layout_ids[2] == id) << 2)
+            | (u32::from(layout_ids[3] == id) << 3);
+        if mask == 0 {
+            return Err(value);
+        }
+        let way = mask.trailing_zeros() as usize;
+        if kinds[way] != POLY_KIND_OWN_WRITABLE {
+            return Err(value);
+        }
+        store.prepare_guarded_write();
+        let Some(target) = store.slot_value_mut(slots[way] as usize) else {
+            return Err(value);
+        };
+        if let (Value::Number(dst_n), Value::Number(src_n)) = (&mut *target, &value) {
+            *dst_n = *src_n;
+            return Ok(());
+        }
+        let old = std::mem::replace(target, value);
+        drop(store);
+        crate::bytecode::frame_bank::discard(old);
+        Ok(())
     }
 
     /// Direct monomorphic own-shared writable slot overwrite moving `value`

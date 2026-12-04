@@ -319,7 +319,7 @@ fn shared_poly_promotes_to_versioned_guards_when_a_dictionary_arrives() {
     cache.read_object(&b, "x");
     assert!(matches!(
         cache.0.state.borrow().entries,
-        Entries::SharedOwnPoly(_)
+        Entries::SharedPoly(_)
     ));
     let dict = object(&domain, "x", 3.0);
     for i in 0..130 {
@@ -345,7 +345,7 @@ fn shared_poly_hits_use_no_text_id_or_descriptor_probe() {
     cache.read_object(&a, "x");
     cache.read_object(&b, "x");
     #[cfg(debug_assertions)]
-    if let Entries::SharedOwnPoly(ways) = &mut cache.0.state.borrow_mut().entries {
+    if let Entries::SharedPoly(ways) = &mut cache.0.state.borrow_mut().entries {
         for way in ways.entries.iter_mut() {
             way.flags &= !VERIFY;
         }
@@ -725,7 +725,7 @@ fn layout_id_fast_paths_isolate_foreign_domains_and_handle_poly_and_writes() {
             .is_err()
     );
     assert_eq!(obj_b.get("y"), Some(Value::Number(99.0)));
-    // Promote to SharedOwnPoly and verify parallel LayoutId lookup.
+    // Promote to SharedPoly and verify parallel LayoutId lookup.
     let obj_a2 = object(&domain_a, "x", 44.0);
     obj_a2.set("extra".into(), Value::Null);
     let res2 = cache
@@ -740,7 +740,7 @@ fn layout_id_fast_paths_isolate_foreign_domains_and_handle_poly_and_writes() {
     assert_eq!(cache.0.mono_layout_id.get(), 0);
     assert!(matches!(
         cache.0.state.borrow().entries,
-        Entries::SharedOwnPoly(_)
+        Entries::SharedPoly(_)
     ));
     assert!(cache.get_hot_own_shared_into(&domain_a, None, None, &obj_a, &mut dst));
     assert_eq!(dst, Value::Number(22.0));
@@ -1215,6 +1215,208 @@ fn string_wrapper_non_index_mono_ic_and_invalidation() {
         if (!missingThrew) throw new Error("deleted-slice");
         String.prototype.slice = origSlice;
         if (callSlice("hello", 0, 2) !== "he") throw new Error("restored-slice");
+        true;
+        "#,
+    );
+    assert_eq!(result, Ok(Value::Boolean(true)));
+}
+
+#[test]
+fn s61b_shared_poly_mixed_outcomes_mega_sentinel_and_two_add_recipes() {
+    let domain = AtomDomain::new();
+    let _owner = crate::value::layout::PropertyOwner::new(domain.clone());
+    let key_x = domain.intern("x");
+    let proto = object(&domain, "x", 77.0);
+
+    // 1. Mixed 4-way SharedPoly: OwnWritable, OwnReadOnly, Missing, InheritedConstant.
+    let o_own = object(&domain, "x", 10.0);
+    let o_ro = ObjectRef::new(HashMap::new(), &domain);
+    o_ro.define_property(
+        "x".into(),
+        Property::data(Value::Number(20.0), true, false, true),
+    );
+    o_ro.set("tag".into(), Value::Number(1.0));
+    let o_miss = ObjectRef::with_prototype(HashMap::new(), None, &domain);
+    o_miss.set("other".into(), Value::Number(2.0));
+    let o_inh = ObjectRef::with_prototype(HashMap::new(), Some(proto.clone()), &domain);
+    o_inh.set("inhTag".into(), Value::Number(3.0));
+
+    let cache = NamedPropertyCache::default();
+    for (obj, expected) in [
+        (&o_own, Value::Number(10.0)),
+        (&o_ro, Value::Number(20.0)),
+        (&o_miss, Value::Undefined),
+        (&o_inh, Value::Number(77.0)),
+    ] {
+        let res = cache
+            .resolve_read(NamedTarget::Object(obj), key_x.js_string(), Some(&key_x))
+            .expect("resolves");
+        cache.record_resolution(
+            NamedTarget::Object(obj),
+            key_x.js_string(),
+            &res,
+            Some(&domain),
+        );
+        if domain.ic_policy().enabled {
+            let mut dst = Value::Null;
+            assert!(cache.get_hot_own_shared_into(&domain, None, None, obj, &mut dst));
+            assert_eq!(dst, expected);
+        }
+    }
+    if domain.ic_policy().enabled {
+        assert!(matches!(
+            cache.0.state.borrow().entries,
+            Entries::SharedPoly(_)
+        ));
+        // All 4 ways hit through SharedPoly LayoutId fast path.
+        let mut dst = Value::Null;
+        assert!(cache.get_hot_own_shared_into(&domain, None, None, &o_own, &mut dst));
+        assert_eq!(dst, Value::Number(10.0));
+        assert!(cache.get_hot_own_shared_into(&domain, None, None, &o_ro, &mut dst));
+        assert_eq!(dst, Value::Number(20.0));
+        assert!(cache.get_hot_own_shared_into(&domain, None, None, &o_miss, &mut dst));
+        assert_eq!(dst, Value::Undefined);
+        assert!(cache.get_hot_own_shared_into(&domain, None, None, &o_inh, &mut dst));
+        assert_eq!(dst, Value::Number(77.0));
+
+        // SharedPoly writes: writable way writes in-place, read-only returns ReadOnly,
+        // missing/inherited return None.
+        assert!(matches!(
+            cache.write_in_domain(&domain, &o_own, &Value::Number(15.0)),
+            Some(OwnDataPropertyWrite::Written)
+        ));
+        assert_eq!(o_own.own_property("x").unwrap().value, Value::Number(15.0));
+        assert!(matches!(
+            cache.write_in_domain(&domain, &o_ro, &Value::Number(99.0)),
+            Some(OwnDataPropertyWrite::ReadOnly)
+        ));
+        assert_eq!(o_ro.own_property("x").unwrap().value, Value::Number(20.0));
+        assert!(
+            cache
+                .write_owned_in_domain(&domain, &o_own, Value::Number(18.0))
+                .is_ok()
+        );
+        assert_eq!(o_own.own_property("x").unwrap().value, Value::Number(18.0));
+
+        // Foreign domain with matching numeric LayoutId must NOT hit SharedPoly write.
+        let foreign = AtomDomain::new();
+        let _foreign_owner = crate::value::layout::PropertyOwner::new(foreign.clone());
+        let foreign_obj = object(&foreign, "x", 5.0);
+        assert!(
+            cache
+                .write_owned_in_domain(&domain, &foreign_obj, Value::Number(9.0))
+                .is_err()
+        );
+        assert_eq!(
+            foreign_obj.own_property("x").unwrap().value,
+            Value::Number(5.0)
+        );
+
+        // Mutating prototype invalidates InheritedConstant way cleanly.
+        proto.set("x".into(), Value::Number(88.0));
+        assert!(!cache.get_hot_own_shared_into(&domain, None, None, &o_inh, &mut dst));
+        // Re-record o_inh so all 4 ways are live, then a 5th distinct shape overflows to Mega.
+        let res_inh2 = cache
+            .resolve_read(NamedTarget::Object(&o_inh), key_x.js_string(), Some(&key_x))
+            .unwrap();
+        cache.record_resolution(
+            NamedTarget::Object(&o_inh),
+            key_x.js_string(),
+            &res_inh2,
+            Some(&domain),
+        );
+        assert!(cache.get_hot_own_shared_into(&domain, None, None, &o_inh, &mut dst));
+        assert_eq!(dst, Value::Number(88.0));
+
+        // 5th distinct shape overflows SharedPoly -> Mega with MONO_MEGA_SENTINEL!
+        let o5 = ObjectRef::new(HashMap::new(), &domain);
+        o5.set("z1".into(), Value::Null);
+        o5.set("z2".into(), Value::Null);
+        o5.set("x".into(), Value::Number(50.0));
+        let res5 = cache
+            .resolve_read(NamedTarget::Object(&o5), key_x.js_string(), Some(&key_x))
+            .unwrap();
+        cache.record_resolution(
+            NamedTarget::Object(&o5),
+            key_x.js_string(),
+            &res5,
+            Some(&domain),
+        );
+        assert!(matches!(cache.0.state.borrow().entries, Entries::Mega));
+        assert_eq!(cache.0.mono_layout_id.get(), MONO_MEGA_SENTINEL);
+    }
+
+    // 2. Two-recipe AddEntry: two distinct starting shapes both hit the hot add path.
+    let add_cache = NamedPropertyCache::default();
+    let key_z = domain.intern("z");
+    let s1a = ObjectRef::new(HashMap::new(), &domain);
+    s1a.set("a".into(), Value::Number(1.0));
+    let before1 = add_cache.before_write_version(&s1a);
+    s1a.set("z".into(), Value::Number(10.0));
+    add_cache.record_data_slot(&s1a, &key_z, 1, before1, true, Some(&domain));
+
+    let s2a = ObjectRef::new(HashMap::new(), &domain);
+    s2a.set("b".into(), Value::Number(2.0));
+    let before2 = add_cache.before_write_version(&s2a);
+    s2a.set("z".into(), Value::Number(20.0));
+    add_cache.record_data_slot(&s2a, &key_z, 1, before2, true, Some(&domain));
+
+    if domain.ic_policy().enabled {
+        let s1b = ObjectRef::new(HashMap::new(), &domain);
+        s1b.set("a".into(), Value::Number(3.0));
+        let s2b = ObjectRef::new(HashMap::new(), &domain);
+        s2b.set("b".into(), Value::Number(4.0));
+        assert!(matches!(
+            add_cache.write_in_domain(&domain, &s1b, &Value::Number(30.0)),
+            Some(OwnDataPropertyWrite::Written)
+        ));
+        assert!(matches!(
+            add_cache.write_in_domain(&domain, &s2b, &Value::Number(40.0)),
+            Some(OwnDataPropertyWrite::Written)
+        ));
+        assert_eq!(s1b.own_property("z").unwrap().value, Value::Number(30.0));
+        assert_eq!(s2b.own_property("z").unwrap().value, Value::Number(40.0));
+    }
+
+    // 3. End-to-end JS: mixed 4-way poly (own/missing/proto-const), proto mutation,
+    //    >4-shape mega transition, and 2-shape write transition.
+    let result = crate::eval_test262(
+        r#"
+        const base = { v: 100 };
+        const a = { v: 1 };
+        const b = { pad: 0, v: 2 };
+        const c = Object.create(null);
+        c.other = 3;
+        const d = Object.create(base);
+        d.tag = 4;
+        function readV(o) { return o.v; }
+        for (let i = 0; i < 10; i++) {
+            if (readV(a) !== 1 || readV(b) !== 2 || readV(c) !== undefined || readV(d) !== 100) {
+                throw new Error("poly-mixed");
+            }
+        }
+        base.v = 200;
+        if (readV(d) !== 200) throw new Error("poly-proto-mut");
+        // Drive site to megamorphic and verify all shapes + proto mutation.
+        const e = { k1: 1, k2: 2, v: 5 };
+        if (readV(e) !== 5) throw new Error("mega-5");
+        for (let i = 0; i < 6; i++) {
+            if (readV(a) !== 1 || readV(b) !== 2 || readV(c) !== undefined || readV(d) !== 200 || readV(e) !== 5) {
+                throw new Error("mega-read");
+            }
+        }
+        base.v = 300;
+        if (readV(d) !== 300) throw new Error("mega-proto-mut");
+
+        // 2-shape write transition at one site.
+        function addZ(o, val) { o.z = val; }
+        for (let i = 0; i < 8; i++) {
+            const p = { a: i };
+            const q = { b: i };
+            addZ(p, i * 2);
+            addZ(q, i * 3);
+            if (p.z !== i * 2 || q.z !== i * 3) throw new Error("add2");
+        }
         true;
         "#,
     );

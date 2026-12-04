@@ -251,12 +251,15 @@ pub(crate) struct AtomDomain(Rc<DomainState>);
 
 impl AtomDomain {
     /// Mints a monotonic, never-reused [`LayoutId`] within this domain.
+    /// `u64::MAX` is reserved for `MONO_MEGA_SENTINEL` (checked_add aborts
+    /// before returning `u64::MAX`).
     #[inline]
     pub(crate) fn next_layout_id(&self) -> LayoutId {
         let current = self.0.next_layout_id.get();
         let Some(next) = current.checked_add(1) else {
             std::process::abort();
         };
+        debug_assert_ne!(current, u64::MAX);
         self.0.next_layout_id.set(next);
         LayoutId(NonZeroU64::new(current).expect("layout id starts at 1"))
     }
@@ -276,14 +279,18 @@ impl AtomDomain {
         key: &KeyLease,
         dst: &mut Value,
     ) -> bool {
+        crate::diagnostics::count!(ic_mega_lookups);
         let Some(cell) = self.0.mega_cache.get() else {
+            crate::diagnostics::count!(ic_mega_misses_empty);
             return false;
         };
         if !self.0.ic_policy.enabled || !key.belongs_to(self) || object.named_kind() != Some(0) {
+            crate::diagnostics::count!(ic_mega_misses_invalid);
             return false;
         }
         let hit = {
             let Ok(table) = cell.try_borrow() else {
+                crate::diagnostics::count!(ic_mega_misses_invalid);
                 return false;
             };
             table.probe(self, object, key)

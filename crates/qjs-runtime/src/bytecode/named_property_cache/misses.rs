@@ -40,7 +40,9 @@ impl CacheData {
         key: Option<&KeyLease>,
         site_domain: Option<&AtomDomain>,
     ) -> Option<ReadOutcome> {
-        if matches!(self.state.borrow().entries, Entries::Mega) {
+        if self.mono_layout_id.get() == MONO_MEGA_SENTINEL
+            || matches!(self.state.borrow().entries, Entries::Mega)
+        {
             let resolution = self.resolve_read(target, name, key)?;
             if let (Some(domain), Some(key)) = (site_domain, key) {
                 record_mega_resolution(domain, target, key, &resolution);
@@ -55,7 +57,56 @@ impl CacheData {
         }
         let resolution = self.resolve_read(target, name, key)?;
         self.record_resolution(target, name, &resolution, site_domain);
-        if matches!(self.state.borrow().entries, Entries::Mega)
+        if self.mono_layout_id.get() == MONO_MEGA_SENTINEL
+            && let (Some(domain), Some(key)) = (site_domain, key)
+        {
+            record_mega_resolution(domain, target, key, &resolution);
+        }
+        resolution.fetch(target)
+    }
+
+    /// Cold miss handler when the caller already probed the data cache (via
+    /// `get_value` / `get_hot_own_shared_into`) and got a miss. Avoids repeating
+    /// `cached(target, false)` and `cached(target, true)` RefCell scans on every
+    /// miss while still preserving cached-accessor bailouts.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn read_target_after_data_miss(
+        &self,
+        target: NamedTarget<'_>,
+        name: &crate::JsString,
+        key: Option<&KeyLease>,
+        site_domain: Option<&AtomDomain>,
+    ) -> Option<ReadOutcome> {
+        if self.mono_layout_id.get() == MONO_MEGA_SENTINEL {
+            let resolution = self.resolve_read(target, name, key)?;
+            if let (Some(domain), Some(key)) = (site_domain, key) {
+                record_mega_resolution(domain, target, key, &resolution);
+            }
+            return resolution.fetch(target);
+        }
+        {
+            let state = self.state.borrow();
+            if matches!(state.entries, Entries::Mega) {
+                drop(state);
+                let resolution = self.resolve_read(target, name, key)?;
+                if let (Some(domain), Some(key)) = (site_domain, key) {
+                    record_mega_resolution(domain, target, key, &resolution);
+                }
+                return resolution.fetch(target);
+            }
+            if let Some(entry) = state.entries.find(target, &self.first)
+                && entry.flags & 7 == ACCESSOR
+            {
+                #[cfg(debug_assertions)]
+                self.verify_entry(&state, entry, target);
+                count_event(target, Event::Hit);
+                return entry.fetch(target);
+            }
+        }
+        let resolution = self.resolve_read(target, name, key)?;
+        self.record_resolution(target, name, &resolution, site_domain);
+        if self.mono_layout_id.get() == MONO_MEGA_SENTINEL
             && let (Some(domain), Some(key)) = (site_domain, key)
         {
             record_mega_resolution(domain, target, key, &resolution);

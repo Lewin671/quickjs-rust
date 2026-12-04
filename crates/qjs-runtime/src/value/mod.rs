@@ -48,7 +48,11 @@ pub(crate) use object::{
     PromiseState, RegExpStringIteratorSlots, SetIteratorKind, SetIteratorSlots,
     StringIteratorSlots, WrapForValidIteratorSlots,
 };
-pub(crate) use object::{ObjectLiteralShape, OrderedDataPropertyBuilder};
+pub(crate) use object::{
+    ObjectLiteralShape, OrderedDataPropertyBuilder, POLY_KIND_EMPTY, POLY_KIND_INHERITED_CONST,
+    POLY_KIND_MISSING, POLY_KIND_OWN_DATA_OTHER, POLY_KIND_OWN_READONLY, POLY_KIND_OWN_WRITABLE,
+    PolySharedMatch,
+};
 pub(crate) use property::{AccessorState, Property, WeakAccessorState};
 pub use set::SetRef;
 pub(crate) use set::SetWeakRef;

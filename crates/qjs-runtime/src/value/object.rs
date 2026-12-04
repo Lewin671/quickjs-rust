@@ -43,6 +43,10 @@ pub(crate) use internal_slots::{
 pub(crate) use literal::ObjectLiteralShape;
 
 pub(crate) use ordered_data_builder::OrderedDataPropertyBuilder;
+pub(crate) use slot_reads::{
+    POLY_KIND_EMPTY, POLY_KIND_INHERITED_CONST, POLY_KIND_MISSING, POLY_KIND_OWN_DATA_OTHER,
+    POLY_KIND_OWN_READONLY, POLY_KIND_OWN_WRITABLE, PolySharedMatch,
+};
 
 type NamespaceBindingCell = DynamicBindings;
 pub(crate) type NamespaceAliasMap = HashMap<crate::JsString, (NamespaceBindingCell, String)>;

@@ -102,9 +102,7 @@ impl Vm<'_, '_> {
                         Self::cached_typed_array_length(&object, receiver, cache)
                     } else {
                         let context = self.context();
-                        cache
-                            .get_value(&object, Some(&context))
-                            .or_else(|| cache.read_value(&object, name, Some(&context)))
+                        cache.read_value(&object, name, Some(&context))
                     }
                 } else {
                     None

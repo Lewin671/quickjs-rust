@@ -25,6 +25,12 @@ impl AppendRecipe {
     pub(crate) fn is_index(&self) -> bool {
         self.index
     }
+    pub(crate) fn same_before(&self, other: &Self) -> bool {
+        self.before == other.before
+    }
+    pub(crate) fn is_stale(&self) -> bool {
+        !self.before.is_alive()
+    }
     #[inline]
     pub(crate) fn apply(&self, store: &mut NamedStore, value: Value) -> bool {
         self.apply_owned(store, value).is_ok()

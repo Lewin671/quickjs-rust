@@ -182,6 +182,18 @@ declare_counters! {
     ic_exotic_misses,
     ic_exotic_probes,
     ic_exotic_hashes,
+    /// MegaTable and IC miss breakdown (perf-counters diagnostic only).
+    ic_mega_lookups,
+    ic_mega_hits,
+    ic_mega_misses_empty,
+    ic_mega_misses_conflict,
+    ic_mega_misses_invalid,
+    ic_mega_insert_evictions,
+    ic_poly_overflow_to_mega,
+    ic_misses_empty_site,
+    ic_misses_mono_site,
+    ic_misses_poly_site,
+    ic_misses_mega_site,
     /// Property-name atoms created by an interning domain. Steady-state
     /// named access must add none: linked code reuses its atoms.
     property_atoms_created,

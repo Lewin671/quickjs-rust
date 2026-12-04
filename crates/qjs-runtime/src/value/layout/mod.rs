@@ -335,6 +335,16 @@ impl NamedStore {
     pub(crate) fn layout_id(&self) -> LayoutId {
         self.layout.id
     }
+    /// Returns the published shared guard `LayoutId` (`0` if an unpublished
+    /// deferred seed has no guard layout yet).
+    #[inline(always)]
+    pub(crate) fn shared_guard_layout_id(&self) -> u64 {
+        if self.needs_publication() {
+            self.cold.guard().map_or(0, |guard| guard.id.get())
+        } else {
+            self.layout.id.get()
+        }
+    }
     /// Checks whether this store's published shared layout matches `expected_id`
     /// within `domain`. Because `LayoutVersion::shared_ordinary_layout_id_in`
     /// excludes deferred seeds, dictionaries, transient layouts, non-ordinary
