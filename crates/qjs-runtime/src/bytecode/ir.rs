@@ -633,11 +633,6 @@ pub struct Bytecode {
     /// allocation belongs to the body, not to any of its activations.
     pub(super) binding_plan: Box<super::binding_plan::BindingPlan>,
     pub(super) fast_received_index: [u8; super::frame_bank::FAST_RECEIVED_INDEX_BITS],
-    /// Bit `slot` (`slot < 64`) is set iff `!locals[slot].sloppy_global_fallback`
-    /// and `locals[slot].name != "this"`, allowing `FAST_COLD_CAPTURED_CELLS`
-    /// frames to read `cold.local_upvalues[slot]` directly without inspecting
-    /// `Local` metadata per load.
-    pub(super) safe_cell_read_slots: u64,
     received_upvalue_slots: Vec<usize>,
     /// Whether direct-call frame setup may need per-local upvalue storage for
     /// an outer capture or sloppy global fallback. Module imports are tracked
@@ -703,6 +698,11 @@ pub struct Bytecode {
     /// about every name on every call.
     cached_authoritative_mask_clean: u128,
     direct_leaf_template: Option<Box<DirectLeafTemplate>>,
+    /// Bit `slot` (`slot < 64`) is set iff `!locals[slot].sloppy_global_fallback`
+    /// and `locals[slot].name != "this"`, allowing `FAST_COLD_CAPTURED_CELLS`
+    /// frames to read `cold.local_upvalues[slot]` directly without inspecting
+    /// `Local` metadata per load.
+    pub(super) safe_cell_read_slots: u64,
     /// The top level of a direct eval's code (not a function inside it).
     direct_eval_code: bool,
 }

@@ -34,18 +34,16 @@ pub(super) fn try_add(
         rhs,
         (flags & FLAG_BIN_RHS_LOCAL) != 0,
     ) && (!assign_dst || active.fast_assign_slot_hot(inst.a as usize))
+        && let (Some(left), Some(right)) = ((regs[lhs]).as_number(), (regs[rhs]).as_number())
     {
-        if let (Some(left), Some(right)) = ((regs[lhs]).as_number(), (regs[rhs]).as_number()) {
-            let result = left + right;
-            store_number_slot(&mut regs[inst.a as usize], result);
-            if assign_dst {
-                crate::diagnostics::count!(authoritative_assign_local_hits);
-            }
-            return true;
+        let result = left + right;
+        store_number_slot(&mut regs[inst.a as usize], result);
+        if assign_dst {
+            crate::diagnostics::count!(authoritative_assign_local_hits);
         }
-        return inline_data::try_non_number_binary_fast(regs, inst.a, inst.b, inst.c, flags);
+        return true;
     }
-    inline_data::try_binary_slow(regs, active, meta, inst.a, inst.b, inst.c, flags)
+    inline_data::try_binary_miss(regs, active, meta, inst)
 }
 
 #[cfg_attr(debug_assertions, inline(never))]
@@ -66,18 +64,16 @@ pub(super) fn try_sub(
         rhs,
         (flags & FLAG_BIN_RHS_LOCAL) != 0,
     ) && (!assign_dst || active.fast_assign_slot_hot(inst.a as usize))
+        && let (Some(left), Some(right)) = ((regs[lhs]).as_number(), (regs[rhs]).as_number())
     {
-        if let (Some(left), Some(right)) = ((regs[lhs]).as_number(), (regs[rhs]).as_number()) {
-            let result = left - right;
-            store_number_slot(&mut regs[inst.a as usize], result);
-            if assign_dst {
-                crate::diagnostics::count!(authoritative_assign_local_hits);
-            }
-            return true;
+        let result = left - right;
+        store_number_slot(&mut regs[inst.a as usize], result);
+        if assign_dst {
+            crate::diagnostics::count!(authoritative_assign_local_hits);
         }
-        return inline_data::try_non_number_binary_fast(regs, inst.a, inst.b, inst.c, flags);
+        return true;
     }
-    inline_data::try_binary_slow(regs, active, meta, inst.a, inst.b, inst.c, flags)
+    inline_data::try_binary_miss(regs, active, meta, inst)
 }
 
 #[cfg_attr(debug_assertions, inline(never))]
@@ -98,18 +94,16 @@ pub(super) fn try_mul(
         rhs,
         (flags & FLAG_BIN_RHS_LOCAL) != 0,
     ) && (!assign_dst || active.fast_assign_slot_hot(inst.a as usize))
+        && let (Some(left), Some(right)) = ((regs[lhs]).as_number(), (regs[rhs]).as_number())
     {
-        if let (Some(left), Some(right)) = ((regs[lhs]).as_number(), (regs[rhs]).as_number()) {
-            let result = left * right;
-            store_number_slot(&mut regs[inst.a as usize], result);
-            if assign_dst {
-                crate::diagnostics::count!(authoritative_assign_local_hits);
-            }
-            return true;
+        let result = left * right;
+        store_number_slot(&mut regs[inst.a as usize], result);
+        if assign_dst {
+            crate::diagnostics::count!(authoritative_assign_local_hits);
         }
-        return inline_data::try_non_number_binary_fast(regs, inst.a, inst.b, inst.c, flags);
+        return true;
     }
-    inline_data::try_binary_slow(regs, active, meta, inst.a, inst.b, inst.c, flags)
+    inline_data::try_binary_miss(regs, active, meta, inst)
 }
 
 #[cfg_attr(debug_assertions, inline(never))]
