@@ -10,10 +10,7 @@
 //! `storage.frames.last()`.
 
 use super::DirectCallSlots;
-use super::frame_bank::{
-    CLEAN_SIMPLE, CONSTRUCT, CONSTRUCT_DERIVED, DIRECT_EVAL_WITH_STACK, HAS_GLOBAL_ROOT, PREFIX,
-    REFERENCE_HOOKS,
-};
+use super::frame_bank::{DIRECT_EVAL_WITH_STACK, HAS_GLOBAL_ROOT, PREFIX, REFERENCE_HOOKS};
 use super::frame_program::{FrameBytecode, FrameProgramView};
 use super::frame_stack::FrameExit;
 use super::ir::{Bytecode, NamedPropertyCache};
@@ -374,16 +371,6 @@ impl Vm<'_, '_> {
 
     #[inline(never)]
     fn dispatch<const SLOW: bool>(&mut self) -> Result<FrameExit, RuntimeError> {
-        enum DispatchBreak {
-            Interrupt,
-            SlowOp,
-            FastReturn(Value),
-        }
-        enum SegmentExit {
-            Interrupt,
-            SlowOp(RegInst),
-            FastReturn(Value),
-        }
         'frame: loop {
             self.active.slow_flags = 0;
             let top_idx = self.runtime.active_storage.frames.len() - 1;
@@ -398,9 +385,8 @@ impl Vm<'_, '_> {
             let base = header.service.base as usize;
             let width = header.width as usize;
             let mut pc = header.pc as usize;
-            let storage_poison = self.runtime.active_storage.poison;
 
-            let segment_exit: SegmentExit = {
+            let segment_break: Option<RegInst> = {
                 let (before_frame, frame_tail) =
                     self.runtime.active_storage.registers.split_at_mut(base);
                 let prefix: &[Value] = &before_frame[base - PREFIX..base];
@@ -431,7 +417,7 @@ impl Vm<'_, '_> {
                     is_root,
                 };
 
-                let brk: DispatchBreak = 'dispatch: loop {
+                let is_interrupt: bool = 'dispatch: loop {
                     #[cfg(debug_assertions)]
                     inline_data::verify_dispatch_interval_inner::<SLOW>(
                         active,
@@ -495,7 +481,7 @@ impl Vm<'_, '_> {
                                         {
                                             continue 'dispatch;
                                         }
-                                        break 'dispatch DispatchBreak::SlowOp;
+                                        break 'dispatch false;
                                     }
                                     continue 'dispatch;
                                 }
@@ -505,7 +491,7 @@ impl Vm<'_, '_> {
                                     if inline_data::try_constant(regs, constants, inst.a, index) {
                                         continue 'dispatch;
                                     }
-                                    break 'dispatch DispatchBreak::SlowOp;
+                                    break 'dispatch false;
                                 }
                                 RegOp::Dup => {
                                     crate::diagnostics::count!(dispatched_stack_ops);
@@ -527,7 +513,7 @@ impl Vm<'_, '_> {
                                     ) {
                                         continue 'dispatch;
                                     }
-                                    break 'dispatch DispatchBreak::SlowOp;
+                                    break 'dispatch false;
                                 }
                                 RegOp::LoadLocal => {
                                     crate::diagnostics::count!(dispatched_local_binding_ops);
@@ -538,7 +524,7 @@ impl Vm<'_, '_> {
                                     ) {
                                         continue 'dispatch;
                                     }
-                                    break 'dispatch DispatchBreak::SlowOp;
+                                    break 'dispatch false;
                                 }
                                 RegOp::StoreLocal | RegOp::AssignLocal => {
                                     crate::diagnostics::count!(dispatched_local_binding_ops);
@@ -560,7 +546,7 @@ impl Vm<'_, '_> {
                                     ) {
                                         continue 'dispatch;
                                     }
-                                    break 'dispatch DispatchBreak::SlowOp;
+                                    break 'dispatch false;
                                 }
                                 RegOp::StoreConstLocal => {
                                     crate::diagnostics::count!(dispatched_local_binding_ops);
@@ -577,7 +563,7 @@ impl Vm<'_, '_> {
                                     ) {
                                         continue 'dispatch;
                                     }
-                                    break 'dispatch DispatchBreak::SlowOp;
+                                    break 'dispatch false;
                                 }
                                 RegOp::LoadThis => {
                                     crate::diagnostics::count!(dispatched_global_binding_ops);
@@ -590,7 +576,7 @@ impl Vm<'_, '_> {
                                         );
                                         continue 'dispatch;
                                     }
-                                    break 'dispatch DispatchBreak::SlowOp;
+                                    break 'dispatch false;
                                 }
                                 RegOp::LoadGlobal
                                 | RegOp::StoreGlobalStrict
@@ -611,7 +597,7 @@ impl Vm<'_, '_> {
                                     ) {
                                         continue 'dispatch;
                                     }
-                                    break 'dispatch DispatchBreak::SlowOp;
+                                    break 'dispatch false;
                                 }
                                 RegOp::GetPropNamed | RegOp::GetThisPropNamed => {
                                     crate::diagnostics::count!(dispatched_named_property_ops);
@@ -627,7 +613,7 @@ impl Vm<'_, '_> {
                                     ) {
                                         continue 'dispatch;
                                     }
-                                    break 'dispatch DispatchBreak::SlowOp;
+                                    break 'dispatch false;
                                 }
                                 RegOp::GetThisMethodNamed => {
                                     crate::diagnostics::count!(dispatched_named_property_ops);
@@ -638,7 +624,7 @@ impl Vm<'_, '_> {
                                     ) {
                                         continue 'dispatch;
                                     }
-                                    break 'dispatch DispatchBreak::SlowOp;
+                                    break 'dispatch false;
                                 }
                                 RegOp::GetMethodNamed => {
                                     crate::diagnostics::count!(dispatched_named_property_ops);
@@ -649,7 +635,7 @@ impl Vm<'_, '_> {
                                     ) {
                                         continue 'dispatch;
                                     }
-                                    break 'dispatch DispatchBreak::SlowOp;
+                                    break 'dispatch false;
                                 }
                                 RegOp::SetPropNamed => {
                                     crate::diagnostics::count!(dispatched_named_property_ops);
@@ -660,7 +646,7 @@ impl Vm<'_, '_> {
                                     ) {
                                         continue 'dispatch;
                                     }
-                                    break 'dispatch DispatchBreak::SlowOp;
+                                    break 'dispatch false;
                                 }
                                 RegOp::GetPropIndex => {
                                     crate::diagnostics::count!(dispatched_computed_property_ops);
@@ -671,7 +657,7 @@ impl Vm<'_, '_> {
                                     ) {
                                         continue 'dispatch;
                                     }
-                                    break 'dispatch DispatchBreak::SlowOp;
+                                    break 'dispatch false;
                                 }
                                 RegOp::GetProp => {
                                     crate::diagnostics::count!(dispatched_computed_property_ops);
@@ -683,7 +669,7 @@ impl Vm<'_, '_> {
                                     {
                                         continue 'dispatch;
                                     }
-                                    break 'dispatch DispatchBreak::SlowOp;
+                                    break 'dispatch false;
                                 }
                                 RegOp::SetProp => {
                                     crate::diagnostics::count!(dispatched_computed_property_ops);
@@ -696,7 +682,7 @@ impl Vm<'_, '_> {
                                     {
                                         continue 'dispatch;
                                     }
-                                    break 'dispatch DispatchBreak::SlowOp;
+                                    break 'dispatch false;
                                 }
                                 RegOp::SetPropIndex => {
                                     crate::diagnostics::count!(dispatched_computed_property_ops);
@@ -708,7 +694,7 @@ impl Vm<'_, '_> {
                                     ) {
                                         continue 'dispatch;
                                     }
-                                    break 'dispatch DispatchBreak::SlowOp;
+                                    break 'dispatch false;
                                 }
                                 RegOp::Call => {
                                     crate::diagnostics::count!(dispatched_call_construct_ops);
@@ -730,11 +716,11 @@ impl Vm<'_, '_> {
                                     {
                                         continue 'dispatch;
                                     }
-                                    break 'dispatch DispatchBreak::SlowOp;
+                                    break 'dispatch false;
                                 }
                                 RegOp::CallLocal | RegOp::CallGlobal | RegOp::New => {
                                     crate::diagnostics::count!(dispatched_call_construct_ops);
-                                    break 'dispatch DispatchBreak::SlowOp;
+                                    break 'dispatch false;
                                 }
                                 RegOp::CallResolved => {
                                     crate::diagnostics::count!(dispatched_call_construct_ops);
@@ -756,7 +742,7 @@ impl Vm<'_, '_> {
                                     {
                                         continue 'dispatch;
                                     }
-                                    break 'dispatch DispatchBreak::SlowOp;
+                                    break 'dispatch false;
                                 }
                                 RegOp::CallResolvedGuardedMathUnary => {
                                     crate::diagnostics::count!(dispatched_call_construct_ops);
@@ -765,7 +751,7 @@ impl Vm<'_, '_> {
                                     ) {
                                         continue 'dispatch;
                                     }
-                                    break 'dispatch DispatchBreak::SlowOp;
+                                    break 'dispatch false;
                                 }
                                 RegOp::Unary => {
                                     crate::diagnostics::count!(dispatched_numeric_ops);
@@ -774,7 +760,7 @@ impl Vm<'_, '_> {
                                     ) {
                                         continue 'dispatch;
                                     }
-                                    break 'dispatch DispatchBreak::SlowOp;
+                                    break 'dispatch false;
                                 }
                                 RegOp::ToPropertyKeyForAccess => {
                                     crate::diagnostics::count!(dispatched_computed_property_ops);
@@ -783,7 +769,7 @@ impl Vm<'_, '_> {
                                     ) {
                                         continue 'dispatch;
                                     }
-                                    break 'dispatch DispatchBreak::SlowOp;
+                                    break 'dispatch false;
                                 }
                                 RegOp::ToNumeric => {
                                     crate::diagnostics::count!(dispatched_numeric_ops);
@@ -796,7 +782,7 @@ impl Vm<'_, '_> {
                                         }
                                         continue 'dispatch;
                                     }
-                                    break 'dispatch DispatchBreak::SlowOp;
+                                    break 'dispatch false;
                                 }
                                 RegOp::Update => {
                                     crate::diagnostics::count!(dispatched_numeric_ops);
@@ -812,7 +798,7 @@ impl Vm<'_, '_> {
                                         );
                                         continue 'dispatch;
                                     }
-                                    break 'dispatch DispatchBreak::SlowOp;
+                                    break 'dispatch false;
                                 }
                                 RegOp::UpdateLocal => {
                                     crate::diagnostics::count!(dispatched_numeric_ops);
@@ -824,28 +810,28 @@ impl Vm<'_, '_> {
                                     {
                                         continue 'dispatch;
                                     }
-                                    break 'dispatch DispatchBreak::SlowOp;
+                                    break 'dispatch false;
                                 }
                                 RegOp::Add => {
                                     crate::diagnostics::count!(dispatched_numeric_ops);
                                     if inline_specialized::try_add(regs, active, &meta, inst) {
                                         continue 'dispatch;
                                     }
-                                    break 'dispatch DispatchBreak::SlowOp;
+                                    break 'dispatch false;
                                 }
                                 RegOp::Sub => {
                                     crate::diagnostics::count!(dispatched_numeric_ops);
                                     if inline_specialized::try_sub(regs, active, &meta, inst) {
                                         continue 'dispatch;
                                     }
-                                    break 'dispatch DispatchBreak::SlowOp;
+                                    break 'dispatch false;
                                 }
                                 RegOp::Mul => {
                                     crate::diagnostics::count!(dispatched_numeric_ops);
                                     if inline_specialized::try_mul(regs, active, &meta, inst) {
                                         continue 'dispatch;
                                     }
-                                    break 'dispatch DispatchBreak::SlowOp;
+                                    break 'dispatch false;
                                 }
                                 RegOp::AddConst => {
                                     crate::diagnostics::count!(dispatched_numeric_ops);
@@ -854,7 +840,7 @@ impl Vm<'_, '_> {
                                     ) {
                                         continue 'dispatch;
                                     }
-                                    break 'dispatch DispatchBreak::SlowOp;
+                                    break 'dispatch false;
                                 }
                                 RegOp::StrictEqConst => {
                                     crate::diagnostics::count!(dispatched_numeric_ops);
@@ -863,7 +849,7 @@ impl Vm<'_, '_> {
                                     ) {
                                         continue 'dispatch;
                                     }
-                                    break 'dispatch DispatchBreak::SlowOp;
+                                    break 'dispatch false;
                                 }
                                 RegOp::Binary => {
                                     crate::diagnostics::count!(dispatched_numeric_ops);
@@ -906,14 +892,14 @@ impl Vm<'_, '_> {
                                         ) {
                                             continue 'dispatch;
                                         }
-                                        break 'dispatch DispatchBreak::SlowOp;
+                                        break 'dispatch false;
                                     }
                                     if inline_data::try_binary_slow(
                                         regs, active, &meta, inst.a, inst.b, inst.c, flags,
                                     ) {
                                         continue 'dispatch;
                                     }
-                                    break 'dispatch DispatchBreak::SlowOp;
+                                    break 'dispatch false;
                                 }
                                 RegOp::BinaryConst => {
                                     crate::diagnostics::count!(dispatched_numeric_ops);
@@ -950,7 +936,7 @@ impl Vm<'_, '_> {
                                         ) {
                                             continue 'dispatch;
                                         }
-                                        break 'dispatch DispatchBreak::SlowOp;
+                                        break 'dispatch false;
                                     }
                                     if inline_data::try_binary_const_slow(
                                         regs, active, &meta, constants, inst.a, inst.b, const_idx,
@@ -958,7 +944,7 @@ impl Vm<'_, '_> {
                                     ) {
                                         continue 'dispatch;
                                     }
-                                    break 'dispatch DispatchBreak::SlowOp;
+                                    break 'dispatch false;
                                 }
                                 RegOp::CmpLtJumpFalse => {
                                     crate::diagnostics::count!(dispatched_branch_return_ops);
@@ -970,7 +956,7 @@ impl Vm<'_, '_> {
                                         }
                                         continue 'dispatch;
                                     }
-                                    break 'dispatch DispatchBreak::SlowOp;
+                                    break 'dispatch false;
                                 }
                                 RegOp::CmpConstStrictEqJumpFalse => {
                                     crate::diagnostics::count!(dispatched_branch_return_ops);
@@ -984,7 +970,7 @@ impl Vm<'_, '_> {
                                         }
                                         continue 'dispatch;
                                     }
-                                    break 'dispatch DispatchBreak::SlowOp;
+                                    break 'dispatch false;
                                 }
                                 RegOp::CompareJumpFalse => {
                                     crate::diagnostics::count!(dispatched_branch_return_ops);
@@ -996,7 +982,7 @@ impl Vm<'_, '_> {
                                         }
                                         continue 'dispatch;
                                     }
-                                    break 'dispatch DispatchBreak::SlowOp;
+                                    break 'dispatch false;
                                 }
                                 RegOp::CompareConstJumpFalse => {
                                     crate::diagnostics::count!(dispatched_branch_return_ops);
@@ -1015,7 +1001,7 @@ impl Vm<'_, '_> {
                                         }
                                         continue 'dispatch;
                                     }
-                                    break 'dispatch DispatchBreak::SlowOp;
+                                    break 'dispatch false;
                                 }
                                 RegOp::CompareGlobalConstJumpFalse => {
                                     crate::diagnostics::count!(dispatched_branch_return_ops);
@@ -1040,7 +1026,7 @@ impl Vm<'_, '_> {
                                         }
                                         continue 'dispatch;
                                     }
-                                    break 'dispatch DispatchBreak::SlowOp;
+                                    break 'dispatch false;
                                 }
                                 RegOp::Jump => {
                                     crate::diagnostics::count!(dispatched_branch_return_ops);
@@ -1051,7 +1037,7 @@ impl Vm<'_, '_> {
                                     if (inst.flags & FLAG_SRC_LOCAL) != 0
                                         && !active.fast_read_slot_hot(inst.a as usize)
                                     {
-                                        break 'dispatch DispatchBreak::SlowOp;
+                                        break 'dispatch false;
                                     }
                                     if !is_truthy(&regs[inst.a as usize]) {
                                         break 'branch inst.imm as usize;
@@ -1063,7 +1049,7 @@ impl Vm<'_, '_> {
                                     if (inst.flags & FLAG_SRC_LOCAL) != 0
                                         && !active.fast_read_slot_hot(inst.a as usize)
                                     {
-                                        break 'dispatch DispatchBreak::SlowOp;
+                                        break 'dispatch false;
                                     }
                                     if is_truthy(&regs[inst.a as usize]) {
                                         break 'branch inst.imm as usize;
@@ -1075,7 +1061,7 @@ impl Vm<'_, '_> {
                                     if (inst.flags & FLAG_SRC_LOCAL) != 0
                                         && !active.fast_read_slot_hot(inst.a as usize)
                                     {
-                                        break 'dispatch DispatchBreak::SlowOp;
+                                        break 'dispatch false;
                                     }
                                     if !(regs[inst.a as usize]).is_nullish() {
                                         break 'branch inst.imm as usize;
@@ -1087,19 +1073,19 @@ impl Vm<'_, '_> {
                                     if (inst.flags & FLAG_SRC_LOCAL) != 0
                                         && !active.fast_read_slot_hot(inst.a as usize)
                                     {
-                                        break 'dispatch DispatchBreak::SlowOp;
+                                        break 'dispatch false;
                                     }
                                     if !(regs[inst.a as usize]).is_nullish() {
                                         continue 'dispatch;
                                     }
-                                    break 'dispatch DispatchBreak::SlowOp;
+                                    break 'dispatch false;
                                 }
                                 RegOp::RequireCallable => {
                                     crate::diagnostics::count!(dispatched_general_ops);
                                     if regs[inst.a as usize].as_function().is_some() {
                                         continue 'dispatch;
                                     }
-                                    break 'dispatch DispatchBreak::SlowOp;
+                                    break 'dispatch false;
                                 }
                                 RegOp::Typeof
                                 | RegOp::NewArray
@@ -1113,37 +1099,15 @@ impl Vm<'_, '_> {
                                     ) {
                                         continue 'dispatch;
                                     }
-                                    break 'dispatch DispatchBreak::SlowOp;
+                                    break 'dispatch false;
                                 }
                                 RegOp::Return => {
                                     crate::diagnostics::count!(dispatched_branch_return_ops);
-                                    if !SLOW
-                                        && !is_root
-                                        && (header_flags
-                                            & (CLEAN_SIMPLE | CONSTRUCT | CONSTRUCT_DERIVED))
-                                            == CLEAN_SIMPLE
-                                    {
-                                        let reg = inst.a as usize;
-                                        if (inst.flags & FLAG_SRC_LOCAL) == 0
-                                            || active.fast_read_slot_hot(reg)
-                                        {
-                                            let ret_val = std::mem::replace(
-                                                &mut regs[reg],
-                                                Value::undefined(),
-                                            );
-                                            super::frame_bank::clear_written(
-                                                regs,
-                                                &reg_code.written_ranges,
-                                                storage_poison,
-                                            );
-                                            break 'dispatch DispatchBreak::FastReturn(ret_val);
-                                        }
-                                    }
-                                    break 'dispatch DispatchBreak::SlowOp;
+                                    break 'dispatch false;
                                 }
                                 _ => {
                                     crate::diagnostics::count!(dispatched_general_ops);
-                                    break 'dispatch DispatchBreak::SlowOp;
+                                    break 'dispatch false;
                                 }
                             }
                         };
@@ -1155,7 +1119,7 @@ impl Vm<'_, '_> {
                             num_dst,
                             num_assign_dst,
                         ) {
-                            break 'dispatch DispatchBreak::SlowOp;
+                            break 'dispatch false;
                         }
                         continue 'dispatch;
                     };
@@ -1163,54 +1127,38 @@ impl Vm<'_, '_> {
                         crate::diagnostics::count!(loop_backedges);
                         if interrupt_state.get() != 0 {
                             pc = target;
-                            break 'dispatch DispatchBreak::Interrupt;
+                            break 'dispatch true;
                         }
                     }
                     pc = target;
                 };
-                match brk {
-                    DispatchBreak::Interrupt => SegmentExit::Interrupt,
-                    DispatchBreak::SlowOp => SegmentExit::SlowOp(code[pc - 1]),
-                    DispatchBreak::FastReturn(val) => SegmentExit::FastReturn(val),
+                if is_interrupt {
+                    None
+                } else {
+                    Some(code[pc - 1])
                 }
             };
 
-            // Outside `'segment`: `regs` borrow is ended; handle fast returns,
-            // backedge interrupt polls, fast frame transitions, and cold segment misses.
-            let slow_inst = match segment_exit {
-                SegmentExit::FastReturn(ret_val) => {
-                    let dst = self.runtime.active_storage.pop();
-                    self.runtime.stack_policy.pop_js_frame();
-                    if dst != u32::from(NO_REG) {
-                        let caller_base =
-                            self.runtime.active_storage.frames[top_idx - 1].service.base as usize;
-                        super::frame_bank::store_slot(
-                            &mut self.runtime.active_storage.registers[caller_base + dst as usize],
-                            ret_val,
-                        );
-                    }
-                    self.load_active_from_top();
-                    continue 'frame;
-                }
-                SegmentExit::Interrupt => {
-                    self.runtime.active_storage.frames[top_idx].pc = pc as u32;
-                    self.runtime.stack_policy.poll_interrupt_slow()?;
-                    continue 'frame;
-                }
-                SegmentExit::SlowOp(inst) => {
-                    self.runtime.active_storage.frames[top_idx].pc = pc as u32;
-                    inst
-                }
+            // Outside `'segment`: `regs` borrow is ended; handle backedge
+            // interrupt polls, fast frame transitions, and cold segment misses.
+            let Some(slow_inst) = segment_break else {
+                self.runtime.active_storage.frames[top_idx].pc = pc as u32;
+                self.runtime.stack_policy.poll_interrupt_slow()?;
+                continue 'frame;
             };
+            if slow_inst.op == RegOp::Return
+                && self.try_fast_return_to_caller(
+                    top_idx,
+                    base,
+                    width,
+                    slow_inst.a,
+                    (slow_inst.flags & FLAG_SRC_LOCAL) != 0,
+                )
+            {
+                continue 'frame;
+            }
+            self.runtime.active_storage.frames[top_idx].pc = pc as u32;
             match slow_inst.op {
-                RegOp::Return
-                    if self.try_fast_return_to_caller(
-                        slow_inst.a,
-                        (slow_inst.flags & FLAG_SRC_LOCAL) != 0,
-                    ) =>
-                {
-                    continue 'frame;
-                }
                 RegOp::CallLocal => {
                     let argc = (slow_inst.flags & 0x03) as usize;
                     let discard = (slow_inst.flags & 0x40) != 0;

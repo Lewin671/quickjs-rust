@@ -265,6 +265,7 @@ impl ActiveFrameCache {
         u128::from(self.low.fast_read) | (u128::from(self.high.fast_read) << 64)
     }
 
+    #[cfg(debug_assertions)]
     #[inline(always)]
     pub(in crate::bytecode) fn fast_store_locals(&self) -> u128 {
         u128::from(self.low.fast_store) | (u128::from(self.high.fast_store) << 64)
@@ -1342,10 +1343,20 @@ impl<'a> Vm<'a, '_> {
         cold.binding_scope_raw = self.active.binding_scope_raw;
     }
 
-    /// Restores `self.active` from the now-top frame after popping a callee or
-    /// attaching a suspended generator.
-    #[inline(always)]
+    /// Out-of-line restore of `self.active` from the now-top frame, used by
+    /// non-return paths (error unwind, generator resume, call error recovery)
+    /// so cold call sites never inline `ActiveFrameCache` installation.
+    #[inline(never)]
     pub(in crate::bytecode) fn load_active_from_top(&mut self) {
+        self.load_active_from_top_hot();
+    }
+
+    /// Hot inline restore of `self.active` for `try_fast_return_to_caller`:
+    /// only inlines the 48-byte `LowLocalMasks` copy for `CLEAN_SIMPLE`
+    /// no-upvalue frames; upvalue/high/dynamic and cold frames stay out-of-line.
+    #[cfg_attr(debug_assertions, inline(never))]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(in crate::bytecode) fn load_active_from_top_hot(&mut self) {
         let top = self.runtime.active_storage.frames.len() - 1;
         let header = &self.runtime.active_storage.frames[top];
         if (header.flags & CLEAN_SIMPLE) != 0 {
@@ -1359,54 +1370,22 @@ impl<'a> Vm<'a, '_> {
             let tpl = bc
                 .direct_leaf_template()
                 .expect("CLEAN_SIMPLE frame has DirectLeafTemplate");
-            if header.written == tpl.low_masks.local_init as u32 {
-                let upv_flags = header.flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES);
-                if !tpl.has_high_locals {
-                    if upv_flags == 0 {
-                        self.active
-                            .install_clean_low(tpl.low_masks, tpl.fast_local_flags);
-                    } else {
-                        let ims = if (upv_flags & DIRECT_MUTABLE_UPVALUES) != 0
-                            && func.has_initialized_mutable_upvalues()
-                        {
-                            tpl.initialized_mutable_cells
-                        } else {
-                            0
-                        };
-                        let rbs = func.realm_upvalue_slots & tpl.received_upvalue_mask;
-                        self.active.install_clean_low_with_upvalues(
-                            tpl.low_masks,
-                            tpl.fast_local_flags,
-                            ims,
-                            rbs,
-                        );
-                    }
-                } else {
-                    let (ims, rbs) = if upv_flags == 0 {
-                        (0_u128, 0_u128)
-                    } else {
-                        let ims = if (upv_flags & DIRECT_MUTABLE_UPVALUES) != 0
-                            && func.has_initialized_mutable_upvalues()
-                        {
-                            tpl.initialized_mutable_cells
-                        } else {
-                            0
-                        };
-                        (ims, func.realm_upvalue_slots & tpl.received_upvalue_mask)
-                    };
-                    self.active.install_clean_high_cold(tpl, ims, rbs);
-                }
+            if (header.flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) == 0
+                && !tpl.has_high_locals
+                && header.written == tpl.low_masks.local_init as u32
+            {
+                self.active
+                    .install_clean_low(tpl.low_masks, tpl.fast_local_flags);
             } else {
-                self.load_active_clean_simple_dynamic();
+                self.load_active_clean_simple_slow();
             }
         } else {
             self.load_active_from_cold();
         }
     }
 
-    #[cold]
     #[inline(never)]
-    fn load_active_clean_simple_dynamic(&mut self) {
+    fn load_active_clean_simple_slow(&mut self) {
         let top = self.runtime.active_storage.frames.len() - 1;
         let header = &self.runtime.active_storage.frames[top];
         let base = header.service.base as usize;
@@ -1431,6 +1410,23 @@ impl<'a> Vm<'a, '_> {
             };
             (ims, func.realm_upvalue_slots & tpl.received_upvalue_mask)
         };
+        if header.written == tpl.low_masks.local_init as u32 {
+            if !tpl.has_high_locals {
+                self.active.install_clean_low_with_upvalues(
+                    tpl.low_masks,
+                    tpl.fast_local_flags,
+                    initialized_mutable_slots,
+                    realm_binding_slots,
+                );
+            } else {
+                self.active.install_clean_high_cold(
+                    tpl,
+                    initialized_mutable_slots,
+                    realm_binding_slots,
+                );
+            }
+            return;
+        }
         let init = (tpl.local_init_mask & !0xffff_ffff_u128) | u128::from(header.written);
         let auth = tpl.base_authoritative_slots;
         let fast_store = tpl.fast_store_locals;

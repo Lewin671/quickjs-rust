@@ -60,24 +60,27 @@ impl Vm<'_, '_> {
         popped
     }
 
-    #[cold]
-    #[inline(never)]
-    pub(super) fn try_fast_return_to_caller(&mut self, reg: u16, src_is_local: bool) -> bool {
-        let storage = &mut self.runtime.active_storage;
-        let len = storage.frames.len();
-        if len <= self.boundary_depth + 1 {
+    #[cfg_attr(debug_assertions, inline(never))]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn try_fast_return_to_caller(
+        &mut self,
+        top: usize,
+        base: usize,
+        width: usize,
+        reg: u16,
+        src_is_local: bool,
+    ) -> bool {
+        if top <= self.boundary_depth {
             return false;
         }
-        let top = len - 1;
+        let storage = &mut self.runtime.active_storage;
         let flags = storage.frames[top].flags;
-        if (flags & CLEAN_SIMPLE) == 0 || (flags & CONSTRUCT_DERIVED) != 0 {
+        if (flags & (CLEAN_SIMPLE | CONSTRUCT_DERIVED)) != CLEAN_SIMPLE {
             return false;
         }
         if src_is_local && !self.active.fast_read_slot_hot(reg as usize) {
             return false;
         }
-        let base = storage.frames[top].service.base as usize;
-        let width = storage.frames[top].width as usize;
         let value = std::mem::replace(
             &mut storage.registers[base + reg as usize],
             Value::undefined(),
@@ -111,7 +114,7 @@ impl Vm<'_, '_> {
             let caller_base = storage.frames[top - 1].service.base as usize;
             store_slot(&mut storage.registers[caller_base + dst as usize], out);
         }
-        self.load_active_from_top();
+        self.load_active_from_top_hot();
         true
     }
 

@@ -643,33 +643,24 @@ impl<'a, 's> Vm<'a, 's> {
         Ok(())
     }
 
-    /// Installs `CLEAN_SIMPLE` `ActiveFrameCache` fields directly into `active`
-    /// from a single borrow of `(func, tpl)` with zero stack copy, returning
-    /// `Some((header_flags, initial_written))` when admitted.
-    #[inline(always)]
-    pub(super) fn install_clean_direct_leaf_active_into(
+    /// Out-of-line `CLEAN_SIMPLE` installer for upvalue-bearing or `> 64`-local
+    /// frames. Writes `active` directly in-place and returns `(header_flags, written)`
+    /// in a single 64-bit register pair (no stack `sret`), keeping all four call
+    /// helpers compact.
+    #[inline(never)]
+    fn install_clean_upvalues_or_high(
         active: &mut ActiveFrameCache,
         func: &crate::Function,
         tpl: &super::ir::DirectLeafTemplate,
-        raw_kind: u8,
-        forcing: bool,
-    ) -> Option<(u32, u32)> {
+        kind: u8,
+        strict_flag: u32,
+    ) -> (u32, u32) {
         use super::vm_call_fast::{
-            FAST_CALL_CLEAN_SIMPLE, FAST_CALL_DIRECT_MUTABLE_UPVALUES, FAST_CALL_KIND_MASK,
-            FAST_CALL_NO_UPVALUES, FAST_CALL_READONLY_UPVALUES,
+            FAST_CALL_DIRECT_MUTABLE_UPVALUES, FAST_CALL_NO_UPVALUES, FAST_CALL_READONLY_UPVALUES,
         };
-        if forcing || (raw_kind & FAST_CALL_CLEAN_SIMPLE) == 0 {
-            return None;
-        }
-        let kind = raw_kind & FAST_CALL_KIND_MASK;
-        let strict_flag = if func.is_strict { STRICT } else { 0 };
         if kind == FAST_CALL_NO_UPVALUES {
-            if !tpl.has_high_locals {
-                active.install_clean_low(tpl.low_masks, tpl.fast_local_flags);
-            } else {
-                active.install_clean_high_cold(tpl, 0, 0);
-            }
-            return Some((strict_flag | CLEAN_SIMPLE, tpl.low_masks.local_init as u32));
+            active.install_clean_high_cold(tpl, 0, 0);
+            return (strict_flag | CLEAN_SIMPLE, tpl.low_masks.local_init as u32);
         }
         let (kind_flag, init_mutable) = match kind {
             FAST_CALL_READONLY_UPVALUES => (READONLY_UPVALUES, 0_u128),
@@ -694,9 +685,41 @@ impl<'a, 's> Vm<'a, 's> {
         } else {
             active.install_clean_high_cold(tpl, init_mutable, realm_binding_slots);
         }
-        Some((
+        (
             kind_flag | strict_flag | CLEAN_SIMPLE,
             tpl.low_masks.local_init as u32,
+        )
+    }
+
+    /// Installs `CLEAN_SIMPLE` `ActiveFrameCache` fields directly into `active`
+    /// from a single borrow of `(func, tpl)` with zero stack copy, returning
+    /// `Some((header_flags, initial_written))` when admitted.
+    #[inline(always)]
+    pub(super) fn install_clean_direct_leaf_active_into(
+        active: &mut ActiveFrameCache,
+        func: &crate::Function,
+        tpl: &super::ir::DirectLeafTemplate,
+        raw_kind: u8,
+        forcing: bool,
+    ) -> Option<(u32, u32)> {
+        use super::vm_call_fast::{
+            FAST_CALL_CLEAN_SIMPLE, FAST_CALL_KIND_MASK, FAST_CALL_NO_UPVALUES,
+        };
+        if forcing || (raw_kind & FAST_CALL_CLEAN_SIMPLE) == 0 {
+            return None;
+        }
+        let kind = raw_kind & FAST_CALL_KIND_MASK;
+        let strict_flag = if func.is_strict { STRICT } else { 0 };
+        if kind == FAST_CALL_NO_UPVALUES && !tpl.has_high_locals {
+            active.install_clean_low(tpl.low_masks, tpl.fast_local_flags);
+            return Some((strict_flag | CLEAN_SIMPLE, tpl.low_masks.local_init as u32));
+        }
+        Some(Self::install_clean_upvalues_or_high(
+            active,
+            func,
+            tpl,
+            kind,
+            strict_flag,
         ))
     }
 
