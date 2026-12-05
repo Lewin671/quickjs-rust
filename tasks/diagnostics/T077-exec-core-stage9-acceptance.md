@@ -264,25 +264,39 @@ both representations and excludes heap values, so `forget` cannot leak a referen
 
 ## Open items
 
-- **Linux address-range verification: `x86_64` is done, `aarch64` is not and cannot be by CI.**
-  `value::layout_tests::host_allocations_fit_48_bits` passed twice on
-  `x86_64-unknown-linux-gnu` in the first `main` run after the merge
-  (`47530388083`, job `check`, both configurations). Correcting the implementer's report and
-  this record's earlier wording: CI has **no** `aarch64-unknown-linux-gnu` job.
-  `.github/workflows/ci.yml` runs entirely on `ubuntu-latest` (`x86_64`), and
-  `aarch64-unknown-linux-gnu` appears only in `release.yml` as a **cross-built** artifact, which
-  cannot run tests. So the 48-bit assumption is verified at runtime on `aarch64-apple-darwin`,
-  `x86_64-apple-darwin` and `x86_64-unknown-linux-gnu`, and is **unverified on
-  `aarch64-unknown-linux-gnu`**, which ships as a release binary.
+**Closed.** Linux address-range verification now runs on both Linux targets on every commit.
 
-  The residual risk is specific and small: an `aarch64` kernel configured for 52-bit virtual
-  addresses (`CONFIG_ARM64_VA_BITS=52`) can hand out addresses above 48 bits, but Linux only does
-  so when the application asks for them with an explicit high `mmap` hint, which neither the
-  system allocator nor this engine does. If the assumption ever fails, `check_heap_address`
-  aborts rather than misbehaving — the failure mode is a crash on the first allocation, not
-  silent type confusion. Closing this properly needs a runtime check on real `aarch64` Linux
-  (a QEMU job, a self-hosted runner, or an `aarch64` GitHub runner); that is a CI task, not a
-  Stage 9 repair.
+`value::layout_tests::host_allocations_fit_48_bits` passed twice on
+`x86_64-unknown-linux-gnu` in the first `main` run after the merge (`47530388083`, job `check`).
+The gap that remained was `aarch64-unknown-linux-gnu`, which `release.yml` only **cross-builds**,
+and a cross-build cannot run tests — correcting the implementer's report and this record's first
+wording, CI had no `aarch64` job at all, because `ci.yml` ran entirely on `ubuntu-latest`.
+
+`cdce8a52` adds a `value-repr-aarch64-linux` job on a native `ubuntu-24.04-arm` runner (free for
+public repositories), running the 178 `value::` tests including the address test. QEMU user-mode
+emulation was rejected for this: it maps the guest heap inside an `x86_64` host process, so a
+green run would say nothing about an `aarch64` address layout. First green run `47539827429`:
+
+```
+Linux 7.0.0-1020-azure aarch64
+page size: 4096
+highest mapped user address: ffffd0bf7000
+```
+
+`0xffffd0bf7000` sits just below 2^48, so this runner is a **48-bit VA kernel**: the assumption
+holds there, and the run does **not** exercise a 52-bit VA kernel
+(`CONFIG_ARM64_VA_BITS=52`), which remains the one realistic way it could fail. Linux only hands
+out addresses above 48 bits when an application asks with an explicit high `mmap` hint, which
+neither the system allocator nor this engine does, and `check_heap_address` aborts rather than
+misbehaving if it ever does. The job logs the VA layout deliberately, so a future runner on a
+52-bit kernel shows up in that line instead of needing someone to remember to check.
+
+The job installs its own toolchain rather than reusing `./.github/actions/setup-rust`. That file
+is in the frozen hosted-implementation inventory of `benchmarks/performance-policy.json`; a first
+attempt re-keyed its build cache on `runner.arch` (`runner.os` is `Linux` on both x86_64 and arm64
+runners, so the new job would otherwise restore x86_64 artifacts) and the policy audit correctly
+failed the run with `implementation drift`. Re-pinning that hash for a reason unrelated to
+performance measurement would weaken the tripwire, so the job skips the shared cache instead.
 
 ## Noted for a later task, not Stage 9
 
