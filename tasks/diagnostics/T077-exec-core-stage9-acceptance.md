@@ -264,13 +264,25 @@ both representations and excludes heap values, so `forget` cannot leak a referen
 
 ## Open items
 
-- **Linux CI for `host_allocations_fit_48_bits`** on `x86_64-unknown-linux-gnu` and
-  `aarch64-unknown-linux-gnu`. The test landed in the first commit and passes on both local
-  hosts, but CI could not run before this merge because the branch was never pushed. The address
-  probes behind the design found 0 addresses above 47 bits and 0 unaligned-8 across debug,
-  release, ASan and the `SizeClassAllocator` on both an arm64 Mac and the `x86_64` iMac; Linux
-  remains unprobed until this run completes. `check_heap_address` aborts rather than
-  misbehaving if the assumption ever fails.
+- **Linux address-range verification: `x86_64` is done, `aarch64` is not and cannot be by CI.**
+  `value::layout_tests::host_allocations_fit_48_bits` passed twice on
+  `x86_64-unknown-linux-gnu` in the first `main` run after the merge
+  (`47530388083`, job `check`, both configurations). Correcting the implementer's report and
+  this record's earlier wording: CI has **no** `aarch64-unknown-linux-gnu` job.
+  `.github/workflows/ci.yml` runs entirely on `ubuntu-latest` (`x86_64`), and
+  `aarch64-unknown-linux-gnu` appears only in `release.yml` as a **cross-built** artifact, which
+  cannot run tests. So the 48-bit assumption is verified at runtime on `aarch64-apple-darwin`,
+  `x86_64-apple-darwin` and `x86_64-unknown-linux-gnu`, and is **unverified on
+  `aarch64-unknown-linux-gnu`**, which ships as a release binary.
+
+  The residual risk is specific and small: an `aarch64` kernel configured for 52-bit virtual
+  addresses (`CONFIG_ARM64_VA_BITS=52`) can hand out addresses above 48 bits, but Linux only does
+  so when the application asks for them with an explicit high `mmap` hint, which neither the
+  system allocator nor this engine does. If the assumption ever fails, `check_heap_address`
+  aborts rather than misbehaving — the failure mode is a crash on the first allocation, not
+  silent type confusion. Closing this properly needs a runtime check on real `aarch64` Linux
+  (a QEMU job, a self-hosted runner, or an `aarch64` GitHub runner); that is a CI task, not a
+  Stage 9 repair.
 
 ## Noted for a later task, not Stage 9
 
