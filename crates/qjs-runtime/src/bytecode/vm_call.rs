@@ -289,7 +289,8 @@ impl Vm<'_, '_> {
         self.call_with_discard_fallback(effective_dst, base, argc)
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(always))]
+    #[cfg_attr(not(debug_assertions), inline(never))]
     fn call_with_discard_fallback(
         &mut self,
         effective_dst: u16,
@@ -342,7 +343,8 @@ impl Vm<'_, '_> {
         self.call_resolved_with_discard_fallback(effective_dst, base, argc)
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(always))]
+    #[cfg_attr(not(debug_assertions), inline(never))]
     fn call_resolved_with_discard_fallback(
         &mut self,
         effective_dst: u16,
@@ -412,6 +414,16 @@ impl Vm<'_, '_> {
         )? {
             return Ok(None);
         }
+        self.call_resolved_general_slow(effective_dst, base, argc)
+    }
+
+    #[inline(never)]
+    fn call_resolved_general_slow(
+        &mut self,
+        effective_dst: u16,
+        base: u16,
+        argc: usize,
+    ) -> Result<Option<FrameExit>, RuntimeError> {
         let this_value = self.take_reg(base);
         let callee = self.take_reg(base + 1);
         if argc <= 8 {
