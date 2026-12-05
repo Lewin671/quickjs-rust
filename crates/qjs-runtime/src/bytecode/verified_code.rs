@@ -16,9 +16,14 @@
 //!    induction that `cursor.pc < insts.len()` holds for every safe caller.
 //! 3. **Structural `'brand` + borrow scope**: [`with_verified_frame`] exclusively
 //!    borrows `regs: &mut [Value]` (from `RuntimeServices::active_storage`) and
-//!    introduces a rank-2 invariant lifetime `'brand`. Safe code can neither
-//!    access `active_storage` inside the branded scope (preventing register-stack
-//!    reallocation) nor escape any branded handle across a segment boundary.
+//!    introduces rank-2 invariant lifetimes `'brand` and `'local`. Safe code can
+//!    neither access `active_storage` inside the branded scope (preventing
+//!    register-stack reallocation) nor escape any branded handle across a segment
+//!    boundary.
+//! 4. **Opcode-validated extractors**: [`VerifiedInst<'brand>`] is a transparent
+//!    12-byte wrapper around [`RegInst`]; every branded operand extractor checks
+//!    `self.0.op` against the exact opcodes whose operand was verified (constant-
+//!    folded to zero instructions inside `match inst.op()` in release builds).
 
 use std::marker::PhantomData;
 
@@ -909,524 +914,233 @@ pub(super) enum ReceiverOperand<'brand> {
     Local(RegIdx<'brand>),
 }
 
-/// Decoded instruction with branded, bounds-proven operands for every hot op.
-pub(super) enum VerifiedOp<'brand> {
-    BindingBoundary {
-        flags: u8,
-        imm: u32,
-    },
-    LoadConst {
-        dst: RegIdx<'brand>,
-        constant: ConstIdx<'brand>,
-    },
-    Dup {
-        dst: RegIdx<'brand>,
-        src: RegIdx<'brand>,
-    },
-    ClearReg {
-        reg: RegIdx<'brand>,
-    },
-    ClearLocal {
-        slot: RegIdx<'brand>,
-    },
-    LoadLocal {
-        dst: RegIdx<'brand>,
-        slot: RegIdx<'brand>,
-    },
-    StoreLocal {
-        slot: RegIdx<'brand>,
-        src: RegIdx<'brand>,
-        src_is_local: bool,
-    },
-    AssignLocal {
-        slot: RegIdx<'brand>,
-        src: RegIdx<'brand>,
-        src_is_local: bool,
-    },
-    StoreConstLocal {
-        slot: RegIdx<'brand>,
-        constant: ConstIdx<'brand>,
-        assign: bool,
-    },
-    LoadThis {
-        dst: RegIdx<'brand>,
-    },
-    GlobalOp(RegInst),
-    GetPropNamed {
-        dst: RegIdx<'brand>,
-        receiver: ReceiverOperand<'brand>,
-        site: NamedGetIdx<'brand>,
-        flags: u8,
-    },
-    GetThisPropNamed {
-        dst: RegIdx<'brand>,
-        site: NamedGetIdx<'brand>,
-        flags: u8,
-    },
-    GetThisMethodNamed {
-        dst: RegIdx<'brand>,
-        site: NamedGetIdx<'brand>,
-    },
-    GetMethodNamed {
-        dst: u16,
-        recv_reg: u16,
-        local_slot_reg: u16,
-        site: NamedGetIdx<'brand>,
-    },
-    SetPropNamed {
-        inst: RegInst,
-        site: NamedSetIdx<'brand>,
-    },
-    GetPropIndex {
-        dst: u16,
-        obj_reg: u16,
-        local_slot_reg: u16,
-        index: u32,
-        flags: u8,
-    },
-    GetProp {
-        dst: RegIdx<'brand>,
-        obj: RegIdx<'brand>,
-        key: RegIdx<'brand>,
-        flags: u8,
-    },
-    SetProp {
-        dst_raw: u16,
-        key_raw: u16,
-        obj: RegIdx<'brand>,
-        key: RegIdx<'brand>,
-        val: RegIdx<'brand>,
-        imm: u32,
-        flags: u8,
-    },
-    SetPropIndex {
-        dst: u16,
-        obj_reg: u16,
-        val_reg: u16,
-        index: u32,
-        flags: u8,
-    },
-    Call {
-        dst: u16,
-        callee: RegIdx<'brand>,
-        argc: u32,
-        flags: u8,
-    },
-    CallResolved {
-        dst: u16,
-        base: u16,
-        callee: RegIdx<'brand>,
-        argc: u32,
-        flags: u8,
-    },
-    CallResolvedGuardedMathUnary {
-        dst: u16,
-        base: u16,
-    },
-    CallLocalOrGlobalOrNew,
-    Unary {
-        dst: RegIdx<'brand>,
-        src: RegIdx<'brand>,
-        flags: u8,
-    },
-    ToPropertyKeyForAccess {
-        dst: RegIdx<'brand>,
-        src: RegIdx<'brand>,
-        flags: u8,
-    },
-    ToNumeric {
-        dst: RegIdx<'brand>,
-        src: RegIdx<'brand>,
-    },
-    Update {
-        dst: RegIdx<'brand>,
-        src: RegIdx<'brand>,
-        flags: u8,
-    },
-    UpdateLocal {
-        slot: RegIdx<'brand>,
-        dst: Option<RegIdx<'brand>>,
-        flags: u8,
-    },
-    Add {
-        dst: RegIdx<'brand>,
-        lhs: RegIdx<'brand>,
-        rhs: RegIdx<'brand>,
-        flags: u8,
-    },
-    Sub {
-        dst: RegIdx<'brand>,
-        lhs: RegIdx<'brand>,
-        rhs: RegIdx<'brand>,
-        flags: u8,
-    },
-    Mul {
-        dst: RegIdx<'brand>,
-        lhs: RegIdx<'brand>,
-        rhs: RegIdx<'brand>,
-        flags: u8,
-    },
-    AddConst {
-        dst: RegIdx<'brand>,
-        lhs: RegIdx<'brand>,
-        constant: ConstIdx<'brand>,
-        flags: u8,
-    },
-    StrictEqConst {
-        dst: RegIdx<'brand>,
-        lhs: RegIdx<'brand>,
-        constant: ConstIdx<'brand>,
-        flags: u8,
-    },
-    Binary {
-        dst: RegIdx<'brand>,
-        lhs: RegIdx<'brand>,
-        rhs: RegIdx<'brand>,
-        flags: u8,
-    },
-    BinaryConst {
-        dst: RegIdx<'brand>,
-        lhs: RegIdx<'brand>,
-        constant: ConstIdx<'brand>,
-        flags: u8,
-    },
-    CmpLtJumpFalse {
-        dst: RegIdx<'brand>,
-        lhs: RegIdx<'brand>,
-        rhs: RegIdx<'brand>,
-        target: PcIdx<'brand>,
-        flags: u8,
-    },
-    CmpConstStrictEqJumpFalse {
-        dst: RegIdx<'brand>,
-        lhs: RegIdx<'brand>,
-        constant: ConstIdx<'brand>,
-        target: PcIdx<'brand>,
-        flags: u8,
-    },
-    CompareJumpFalse {
-        dst: RegIdx<'brand>,
-        lhs: RegIdx<'brand>,
-        rhs: RegIdx<'brand>,
-        target: PcIdx<'brand>,
-        flags: u8,
-    },
-    CompareConstJumpFalse {
-        dst: RegIdx<'brand>,
-        lhs: RegIdx<'brand>,
-        constant: ConstIdx<'brand>,
-        target: PcIdx<'brand>,
-        flags: u8,
-    },
-    CompareGlobalConstJumpFalse {
-        dst: RegIdx<'brand>,
-        cache: GlobalCacheIdx<'brand>,
-        constant: ConstIdx<'brand>,
-        target: PcIdx<'brand>,
-        flags: u8,
-    },
-    Jump {
-        target: PcIdx<'brand>,
-    },
-    JumpIfFalse {
-        cond: RegIdx<'brand>,
-        target: PcIdx<'brand>,
-        src_is_local: bool,
-    },
-    JumpIfTrue {
-        cond: RegIdx<'brand>,
-        target: PcIdx<'brand>,
-        src_is_local: bool,
-    },
-    JumpIfNotNullish {
-        cond: RegIdx<'brand>,
-        target: PcIdx<'brand>,
-        src_is_local: bool,
-    },
-    RequireObjectCoercible {
-        val: RegIdx<'brand>,
-        src_is_local: bool,
-    },
-    RequireCallable {
-        val: RegIdx<'brand>,
-    },
-    InlineGeneral(RegInst),
-    Return,
-    Slow,
+#[cold]
+#[inline(never)]
+fn invalid_opcode_extractor() -> ! {
+    panic!("verified_code: operand extractor called on incompatible RegOp");
 }
 
-impl<'brand> VerifiedOp<'brand> {
+/// Transparent 12-byte verified instruction handle.
+///
+/// Every operand extractor validates `self.0.op` against the exact opcodes whose
+/// operand was bounds-proved by [`VerifiedCode::verify`]; inside a `match inst.op()`
+/// arm LLVM constant-folds the opcode check away completely.
+#[derive(Clone, Copy)]
+#[repr(transparent)]
+pub(super) struct VerifiedInst<'brand>(RegInst, Brand<'brand>);
+
+impl<'brand> VerifiedInst<'brand> {
     #[inline(always)]
-    fn decode(inst: RegInst, b: Brand<'brand>) -> Self {
-        match inst.op {
-            RegOp::BindingBoundary => Self::BindingBoundary {
-                flags: inst.flags,
-                imm: inst.imm,
-            },
-            RegOp::LoadConst => Self::LoadConst {
-                dst: RegIdx(inst.a, b),
-                constant: ConstIdx(inst.imm, b),
-            },
-            RegOp::Dup => Self::Dup {
-                dst: RegIdx(inst.a, b),
-                src: RegIdx(inst.b, b),
-            },
-            RegOp::ClearReg => Self::ClearReg {
-                reg: RegIdx(inst.a, b),
-            },
-            RegOp::ClearLocal => Self::ClearLocal {
-                slot: RegIdx(inst.a, b),
-            },
-            RegOp::LoadLocal => Self::LoadLocal {
-                dst: RegIdx(inst.a, b),
-                slot: RegIdx(inst.b, b),
-            },
-            RegOp::StoreLocal => Self::StoreLocal {
-                slot: RegIdx(inst.a, b),
-                src: RegIdx(inst.b, b),
-                src_is_local: (inst.flags & FLAG_SRC_LOCAL) != 0,
-            },
-            RegOp::AssignLocal => Self::AssignLocal {
-                slot: RegIdx(inst.a, b),
-                src: RegIdx(inst.b, b),
-                src_is_local: (inst.flags & FLAG_SRC_LOCAL) != 0,
-            },
-            RegOp::StoreConstLocal => Self::StoreConstLocal {
-                slot: RegIdx(inst.a, b),
-                constant: ConstIdx(inst.imm, b),
-                assign: inst.flags != 0,
-            },
-            RegOp::LoadThis => Self::LoadThis {
-                dst: RegIdx(inst.a, b),
-            },
-            RegOp::LoadGlobal
-            | RegOp::StoreGlobalStrict
-            | RegOp::StoreGlobalSloppy
-            | RegOp::StoreLocalOrGlobalSloppy
-            | RegOp::UpdateGlobal
-            | RegOp::BinaryGlobal => Self::GlobalOp(inst),
-            RegOp::GetPropNamed => Self::GetPropNamed {
-                dst: RegIdx(inst.a, b),
-                receiver: if inst.b == NO_REG {
-                    ReceiverOperand::Local(RegIdx(inst.c, b))
-                } else {
-                    ReceiverOperand::Temp(RegIdx(inst.b, b))
-                },
-                site: NamedGetIdx(inst.imm, b),
-                flags: inst.flags,
-            },
-            RegOp::GetThisPropNamed => Self::GetThisPropNamed {
-                dst: RegIdx(inst.a, b),
-                site: NamedGetIdx(inst.imm, b),
-                flags: inst.flags,
-            },
-            RegOp::GetThisMethodNamed => Self::GetThisMethodNamed {
-                dst: RegIdx(inst.a, b),
-                site: NamedGetIdx(inst.imm, b),
-            },
-            RegOp::GetMethodNamed => Self::GetMethodNamed {
-                dst: inst.a,
-                recv_reg: inst.b,
-                local_slot_reg: inst.c,
-                site: NamedGetIdx(inst.imm, b),
-            },
-            RegOp::SetPropNamed => Self::SetPropNamed {
-                inst,
-                site: NamedSetIdx(inst.imm, b),
-            },
-            RegOp::GetPropIndex => Self::GetPropIndex {
-                dst: inst.a,
-                obj_reg: inst.b,
-                local_slot_reg: inst.c,
-                index: inst.imm,
-                flags: inst.flags,
-            },
-            RegOp::GetProp => Self::GetProp {
-                dst: RegIdx(inst.a, b),
-                obj: RegIdx(inst.b, b),
-                key: RegIdx(inst.c, b),
-                flags: inst.flags,
-            },
-            RegOp::SetProp => {
-                let obj = if (inst.flags & FLAG_SET_OBJ_LOCAL) != 0 {
-                    (inst.imm & 0xffff) as u16
-                } else {
-                    inst.a
-                };
-                let key = if (inst.flags & FLAG_SET_KEY_LOCAL) != 0 {
-                    (inst.imm >> 16) as u16
-                } else {
-                    inst.b
-                };
-                Self::SetProp {
-                    dst_raw: inst.a,
-                    key_raw: inst.b,
-                    obj: RegIdx(obj, b),
-                    key: RegIdx(key, b),
-                    val: RegIdx(inst.c, b),
-                    imm: inst.imm,
-                    flags: inst.flags,
-                }
-            }
-            RegOp::SetPropIndex => Self::SetPropIndex {
-                dst: inst.a,
-                obj_reg: inst.b,
-                val_reg: inst.c,
-                index: inst.imm,
-                flags: inst.flags,
-            },
-            RegOp::Call => Self::Call {
-                dst: inst.a,
-                callee: RegIdx(inst.b, b),
-                argc: inst.imm,
-                flags: inst.flags,
-            },
-            RegOp::CallResolved => Self::CallResolved {
-                dst: inst.a,
-                base: inst.b,
-                callee: RegIdx(inst.b + 1, b),
-                argc: inst.imm,
-                flags: inst.flags,
-            },
-            RegOp::CallResolvedGuardedMathUnary => Self::CallResolvedGuardedMathUnary {
-                dst: inst.a,
-                base: inst.b,
-            },
-            RegOp::CallLocal | RegOp::CallGlobal | RegOp::New => Self::CallLocalOrGlobalOrNew,
-            RegOp::Unary => Self::Unary {
-                dst: RegIdx(inst.a, b),
-                src: RegIdx(inst.b, b),
-                flags: inst.flags,
-            },
-            RegOp::ToPropertyKeyForAccess => Self::ToPropertyKeyForAccess {
-                dst: RegIdx(inst.a, b),
-                src: RegIdx(inst.b, b),
-                flags: inst.flags,
-            },
-            RegOp::ToNumeric => Self::ToNumeric {
-                dst: RegIdx(inst.a, b),
-                src: RegIdx(inst.b, b),
-            },
-            RegOp::Update => Self::Update {
-                dst: RegIdx(inst.a, b),
-                src: RegIdx(inst.b, b),
-                flags: inst.flags,
-            },
-            RegOp::UpdateLocal => Self::UpdateLocal {
-                slot: RegIdx(inst.a, b),
-                dst: ((inst.flags & FLAG_UPDATE_PRODUCE_VALUE) != 0).then_some(RegIdx(inst.b, b)),
-                flags: inst.flags,
-            },
-            RegOp::Add => Self::Add {
-                dst: RegIdx(inst.a, b),
-                lhs: RegIdx(inst.b, b),
-                rhs: RegIdx(inst.c, b),
-                flags: inst.flags,
-            },
-            RegOp::Sub => Self::Sub {
-                dst: RegIdx(inst.a, b),
-                lhs: RegIdx(inst.b, b),
-                rhs: RegIdx(inst.c, b),
-                flags: inst.flags,
-            },
-            RegOp::Mul => Self::Mul {
-                dst: RegIdx(inst.a, b),
-                lhs: RegIdx(inst.b, b),
-                rhs: RegIdx(inst.c, b),
-                flags: inst.flags,
-            },
-            RegOp::AddConst => Self::AddConst {
-                dst: RegIdx(inst.a, b),
-                lhs: RegIdx(inst.b, b),
-                constant: ConstIdx(u32::from(inst.c), b),
-                flags: inst.flags,
-            },
-            RegOp::StrictEqConst => Self::StrictEqConst {
-                dst: RegIdx(inst.a, b),
-                lhs: RegIdx(inst.b, b),
-                constant: ConstIdx(u32::from(inst.c), b),
-                flags: inst.flags,
-            },
-            RegOp::Binary => Self::Binary {
-                dst: RegIdx(inst.a, b),
-                lhs: RegIdx(inst.b, b),
-                rhs: RegIdx(inst.c, b),
-                flags: inst.flags,
-            },
-            RegOp::BinaryConst => Self::BinaryConst {
-                dst: RegIdx(inst.a, b),
-                lhs: RegIdx(inst.b, b),
-                constant: ConstIdx(u32::from(inst.c), b),
-                flags: inst.flags,
-            },
-            RegOp::CmpLtJumpFalse => Self::CmpLtJumpFalse {
-                dst: RegIdx(inst.a, b),
-                lhs: RegIdx(inst.b, b),
-                rhs: RegIdx(inst.c, b),
-                target: PcIdx(inst.imm, b),
-                flags: inst.flags,
-            },
-            RegOp::CmpConstStrictEqJumpFalse => Self::CmpConstStrictEqJumpFalse {
-                dst: RegIdx(inst.a, b),
-                lhs: RegIdx(inst.b, b),
-                constant: ConstIdx(u32::from(inst.c), b),
-                target: PcIdx(inst.imm, b),
-                flags: inst.flags,
-            },
-            RegOp::CompareJumpFalse => Self::CompareJumpFalse {
-                dst: RegIdx(inst.a, b),
-                lhs: RegIdx(inst.b, b),
-                rhs: RegIdx(inst.c, b),
-                target: PcIdx(inst.imm, b),
-                flags: inst.flags,
-            },
-            RegOp::CompareConstJumpFalse => Self::CompareConstJumpFalse {
-                dst: RegIdx(inst.a, b),
-                lhs: RegIdx(inst.b, b),
-                constant: ConstIdx(u32::from(inst.c), b),
-                target: PcIdx(inst.imm, b),
-                flags: inst.flags,
-            },
-            RegOp::CompareGlobalConstJumpFalse => Self::CompareGlobalConstJumpFalse {
-                dst: RegIdx(inst.a, b),
-                cache: GlobalCacheIdx(u32::from(inst.b), b),
-                constant: ConstIdx(u32::from(inst.c), b),
-                target: PcIdx(inst.imm, b),
-                flags: inst.flags,
-            },
-            RegOp::Jump => Self::Jump {
-                target: PcIdx(inst.imm, b),
-            },
-            RegOp::JumpIfFalse => Self::JumpIfFalse {
-                cond: RegIdx(inst.a, b),
-                target: PcIdx(inst.imm, b),
-                src_is_local: (inst.flags & FLAG_SRC_LOCAL) != 0,
-            },
-            RegOp::JumpIfTrue => Self::JumpIfTrue {
-                cond: RegIdx(inst.a, b),
-                target: PcIdx(inst.imm, b),
-                src_is_local: (inst.flags & FLAG_SRC_LOCAL) != 0,
-            },
-            RegOp::JumpIfNotNullish => Self::JumpIfNotNullish {
-                cond: RegIdx(inst.a, b),
-                target: PcIdx(inst.imm, b),
-                src_is_local: (inst.flags & FLAG_SRC_LOCAL) != 0,
-            },
-            RegOp::RequireObjectCoercible => Self::RequireObjectCoercible {
-                val: RegIdx(inst.a, b),
-                src_is_local: (inst.flags & FLAG_SRC_LOCAL) != 0,
-            },
-            RegOp::RequireCallable => Self::RequireCallable {
-                val: RegIdx(inst.a, b),
-            },
-            RegOp::Typeof
-            | RegOp::NewArray
-            | RegOp::NewConstArray
-            | RegOp::NewObjectLiteral
-            | RegOp::NewObjectDataLiteral
-            | RegOp::ForInKeyIsEnumerable => Self::InlineGeneral(inst),
-            RegOp::Return => Self::Return,
-            _ => Self::Slow,
+    pub(super) fn op(self) -> RegOp {
+        self.0.op
+    }
+
+    #[inline(always)]
+    pub(super) fn flags(self) -> u8 {
+        self.0.flags
+    }
+
+    #[inline(always)]
+    pub(super) fn raw(self) -> RegInst {
+        self.0
+    }
+
+    #[inline(always)]
+    pub(super) fn reg_a(self) -> RegIdx<'brand> {
+        match self.0.op {
+            RegOp::LoadConst
+            | RegOp::Dup
+            | RegOp::ClearReg
+            | RegOp::ClearLocal
+            | RegOp::LoadLocal
+            | RegOp::StoreLocal
+            | RegOp::AssignLocal
+            | RegOp::StoreConstLocal
+            | RegOp::LoadThis
+            | RegOp::GetPropNamed
+            | RegOp::GetThisPropNamed
+            | RegOp::GetThisMethodNamed
+            | RegOp::GetProp
+            | RegOp::Unary
+            | RegOp::ToPropertyKeyForAccess
+            | RegOp::ToNumeric
+            | RegOp::Update
+            | RegOp::UpdateLocal
+            | RegOp::Add
+            | RegOp::Sub
+            | RegOp::Mul
+            | RegOp::AddConst
+            | RegOp::StrictEqConst
+            | RegOp::Binary
+            | RegOp::BinaryConst
+            | RegOp::CmpLtJumpFalse
+            | RegOp::CmpConstStrictEqJumpFalse
+            | RegOp::CompareJumpFalse
+            | RegOp::CompareConstJumpFalse
+            | RegOp::CompareGlobalConstJumpFalse
+            | RegOp::JumpIfFalse
+            | RegOp::JumpIfTrue
+            | RegOp::JumpIfNotNullish
+            | RegOp::RequireObjectCoercible
+            | RegOp::RequireCallable => RegIdx(self.0.a, self.1),
+            _ => invalid_opcode_extractor(),
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn reg_b(self) -> RegIdx<'brand> {
+        match self.0.op {
+            RegOp::Dup
+            | RegOp::LoadLocal
+            | RegOp::StoreLocal
+            | RegOp::AssignLocal
+            | RegOp::GetProp
+            | RegOp::Unary
+            | RegOp::ToPropertyKeyForAccess
+            | RegOp::ToNumeric
+            | RegOp::Update
+            | RegOp::Add
+            | RegOp::Sub
+            | RegOp::Mul
+            | RegOp::AddConst
+            | RegOp::StrictEqConst
+            | RegOp::Binary
+            | RegOp::BinaryConst
+            | RegOp::CmpLtJumpFalse
+            | RegOp::CmpConstStrictEqJumpFalse
+            | RegOp::CompareJumpFalse
+            | RegOp::CompareConstJumpFalse => RegIdx(self.0.b, self.1),
+            _ => invalid_opcode_extractor(),
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn reg_c(self) -> RegIdx<'brand> {
+        match self.0.op {
+            RegOp::GetProp
+            | RegOp::SetProp
+            | RegOp::Add
+            | RegOp::Sub
+            | RegOp::Mul
+            | RegOp::Binary
+            | RegOp::CmpLtJumpFalse
+            | RegOp::CompareJumpFalse => RegIdx(self.0.c, self.1),
+            _ => invalid_opcode_extractor(),
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn const_imm(self) -> ConstIdx<'brand> {
+        match self.0.op {
+            RegOp::LoadConst | RegOp::StoreConstLocal => ConstIdx(self.0.imm, self.1),
+            _ => invalid_opcode_extractor(),
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn const_c(self) -> ConstIdx<'brand> {
+        match self.0.op {
+            RegOp::AddConst
+            | RegOp::StrictEqConst
+            | RegOp::BinaryConst
+            | RegOp::CmpConstStrictEqJumpFalse
+            | RegOp::CompareConstJumpFalse
+            | RegOp::CompareGlobalConstJumpFalse => ConstIdx(u32::from(self.0.c), self.1),
+            _ => invalid_opcode_extractor(),
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn named_get_imm(self) -> NamedGetIdx<'brand> {
+        match self.0.op {
+            RegOp::GetPropNamed
+            | RegOp::GetThisPropNamed
+            | RegOp::GetThisMethodNamed
+            | RegOp::GetMethodNamed => NamedGetIdx(self.0.imm, self.1),
+            _ => invalid_opcode_extractor(),
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn named_set_imm(self) -> NamedSetIdx<'brand> {
+        match self.0.op {
+            RegOp::SetPropNamed => NamedSetIdx(self.0.imm, self.1),
+            _ => invalid_opcode_extractor(),
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn global_cache_b(self) -> GlobalCacheIdx<'brand> {
+        match self.0.op {
+            RegOp::CompareGlobalConstJumpFalse => GlobalCacheIdx(u32::from(self.0.b), self.1),
+            _ => invalid_opcode_extractor(),
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn jump_imm(self) -> PcIdx<'brand> {
+        match self.0.op {
+            RegOp::Jump
+            | RegOp::JumpIfFalse
+            | RegOp::JumpIfTrue
+            | RegOp::JumpIfNotNullish
+            | RegOp::CmpLtJumpFalse
+            | RegOp::CmpConstStrictEqJumpFalse
+            | RegOp::CompareJumpFalse
+            | RegOp::CompareConstJumpFalse
+            | RegOp::CompareGlobalConstJumpFalse => PcIdx(self.0.imm, self.1),
+            _ => invalid_opcode_extractor(),
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn get_prop_named_receiver(self) -> ReceiverOperand<'brand> {
+        if self.0.op != RegOp::GetPropNamed {
+            invalid_opcode_extractor();
+        }
+        if self.0.b == NO_REG {
+            ReceiverOperand::Local(RegIdx(self.0.c, self.1))
+        } else {
+            ReceiverOperand::Temp(RegIdx(self.0.b, self.1))
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn set_prop_operands(self) -> (RegIdx<'brand>, RegIdx<'brand>, RegIdx<'brand>) {
+        if self.0.op != RegOp::SetProp {
+            invalid_opcode_extractor();
+        }
+        let obj = if (self.0.flags & FLAG_SET_OBJ_LOCAL) != 0 {
+            (self.0.imm & 0xffff) as u16
+        } else {
+            self.0.a
+        };
+        let key = if (self.0.flags & FLAG_SET_KEY_LOCAL) != 0 {
+            (self.0.imm >> 16) as u16
+        } else {
+            self.0.b
+        };
+        (
+            RegIdx(obj, self.1),
+            RegIdx(key, self.1),
+            RegIdx(self.0.c, self.1),
+        )
+    }
+
+    #[inline(always)]
+    pub(super) fn update_local_dst(self) -> Option<RegIdx<'brand>> {
+        if self.0.op != RegOp::UpdateLocal {
+            invalid_opcode_extractor();
+        }
+        ((self.0.flags & FLAG_UPDATE_PRODUCE_VALUE) != 0).then_some(RegIdx(self.0.b, self.1))
+    }
+
+    #[inline(always)]
+    pub(super) fn call_callee(self) -> RegIdx<'brand> {
+        match self.0.op {
+            RegOp::Call => RegIdx(self.0.b, self.1),
+            RegOp::CallResolved => RegIdx(self.0.b + 1, self.1),
+            _ => invalid_opcode_extractor(),
         }
     }
 }
@@ -1552,17 +1266,20 @@ impl<'brand, 'r> VerifiedRegs<'brand, 'r> {
     }
 }
 
-/// Branded instruction cursor maintaining the invariant `pc < insts.len()`.
+/// Two-word (16 B in release) branded instruction cursor maintaining `pc < len`.
 pub(super) struct VerifiedCursor<'brand, 'c> {
-    insts: &'c [RegInst],
+    ptr: *const RegInst,
     pc: usize,
+    #[cfg(debug_assertions)]
+    len: usize,
+    _lifetime: PhantomData<&'c [RegInst]>,
     _brand: Brand<'brand>,
 }
 
 /// Result of advancing a [`VerifiedCursor`] by one instruction.
 pub(super) enum FetchStep<'brand, 'c> {
-    Inst(VerifiedCursor<'brand, 'c>, VerifiedOp<'brand>),
-    Terminal(usize, RegInst),
+    Inst(VerifiedCursor<'brand, 'c>, VerifiedInst<'brand>),
+    Terminal(usize),
 }
 
 impl<'brand, 'c> VerifiedCursor<'brand, 'c> {
@@ -1574,34 +1291,29 @@ impl<'brand, 'c> VerifiedCursor<'brand, 'c> {
     #[inline(always)]
     pub(super) fn jump(&mut self, target: PcIdx<'brand>) {
         let next = target.index();
-        debug_assert!(next < self.insts.len());
+        #[cfg(debug_assertions)]
+        debug_assert!(next < self.len);
         self.pc = next;
-    }
-
-    /// Reads the instruction previously fetched (at `pc - 1`) for segment exit.
-    #[inline(always)]
-    pub(super) fn prev_inst(&self) -> Option<RegInst> {
-        self.pc
-            .checked_sub(1)
-            .and_then(|idx| self.insts.get(idx).copied())
     }
 
     #[allow(unsafe_code)]
     #[inline(always)]
     pub(super) fn fetch(mut self) -> FetchStep<'brand, 'c> {
-        debug_assert!(self.pc < self.insts.len());
-        // SAFETY: `with_verified_frame` checks `initial_pc < orig_len < insts.len()`.
+        #[cfg(debug_assertions)]
+        debug_assert!(self.pc < self.len);
+        // SAFETY: `with_verified_frame` initializes `ptr` from non-empty `&code.insts`
+        // (valid for `'c`) and checks `initial_pc < orig_len < code.insts.len()`.
         // Every non-terminal step advances `self.pc` by 1 only when `inst.op != Unreachable`;
         // because `VerifiedCode::verify` appends a terminal `Unreachable` sentinel at
-        // `insts[insts.len() - 1]`, `inst.op != Unreachable` proves `self.pc < insts.len() - 1`,
-        // preserving `self.pc + 1 < insts.len()`. `jump` only accepts branded `PcIdx < insts.len()`.
-        let inst = unsafe { *self.insts.get_unchecked(self.pc) };
+        // `code.insts[len - 1]`, `inst.op != Unreachable` proves `self.pc < len - 1`,
+        // preserving `self.pc + 1 < len`. `jump` only accepts branded `PcIdx < len`.
+        let inst = unsafe { *self.ptr.add(self.pc) };
         self.pc += 1;
         if inst.op == RegOp::Unreachable {
-            return FetchStep::Terminal(self.pc, inst);
+            return FetchStep::Terminal(self.pc);
         }
-        let op = VerifiedOp::decode(inst, self._brand);
-        FetchStep::Inst(self, op)
+        let brand = self._brand;
+        FetchStep::Inst(self, VerifiedInst(inst, brand))
     }
 }
 
@@ -1658,7 +1370,27 @@ impl<'brand, 'c> VerifiedTables<'brand, 'c> {
     }
 }
 
-/// Enters a lifetime-branded verified execution segment.
+/// Trait form of [`with_verified_frame`] allowing callers to attach explicit
+/// inlining attributes (e.g. `#[cfg_attr(not(debug_assertions), inline(always))]`)
+/// to the rank-2 branded segment body.
+pub(super) trait VerifiedSegmentRunner<'c> {
+    type Output;
+
+    fn run<'brand, 'local>(
+        self,
+        regs: VerifiedRegs<'brand, 'local>,
+        cursor: VerifiedCursor<'brand, 'c>,
+        tables: VerifiedTables<'brand, 'c>,
+    ) -> Self::Output;
+}
+
+#[cold]
+#[inline(never)]
+fn verified_frame_slice_too_short() -> ! {
+    panic!("verified frame backing slice shorter than verified bytecode requirements");
+}
+
+/// Enters a lifetime-branded verified execution segment using a typed runner.
 ///
 /// Returns `None` if `initial_pc >= code.orig_len()`. The rank-2 lifetimes
 /// `'brand` and `'local` guarantee no branded register/cursor/table handle can
@@ -1666,7 +1398,7 @@ impl<'brand, 'c> VerifiedTables<'brand, 'c> {
 /// prevents `FrameStorage::registers` from moving while the segment runs.
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
-pub(super) fn with_verified_frame<'r, 'c, R>(
+pub(super) fn with_verified_frame_runner<'r, 'c, R: VerifiedSegmentRunner<'c>>(
     regs: &'r mut [Value],
     constants: &'c [Value],
     code: &'c VerifiedCode,
@@ -1674,35 +1406,19 @@ pub(super) fn with_verified_frame<'r, 'c, R>(
     named_set_sites: &'c [NamedSetSite],
     global_caches: &'c [GlobalBindingCache],
     initial_pc: usize,
-    body: impl for<'brand, 'local> FnOnce(
-        VerifiedRegs<'brand, 'local>,
-        VerifiedCursor<'brand, 'c>,
-        VerifiedTables<'brand, 'c>,
-    ) -> R,
-) -> Option<R> {
+    runner: R,
+) -> Option<R::Output> {
     if initial_pc >= code.orig_len() {
         return None;
     }
-    assert!(
-        regs.len() >= usize::from(code.num_registers),
-        "verified frame register slice too short"
-    );
-    assert!(
-        constants.len() >= code.num_constants,
-        "verified frame constants slice too short"
-    );
-    assert!(
-        named_get_sites.len() >= code.num_named_get_sites,
-        "verified frame named_get_sites slice too short"
-    );
-    assert!(
-        named_set_sites.len() >= code.num_named_set_sites,
-        "verified frame named_set_sites slice too short"
-    );
-    assert!(
-        global_caches.len() >= code.num_global_caches,
-        "verified frame global_caches slice too short"
-    );
+    if regs.len() < usize::from(code.num_registers)
+        || constants.len() < code.num_constants
+        || named_get_sites.len() < code.num_named_get_sites
+        || named_set_sites.len() < code.num_named_set_sites
+        || global_caches.len() < code.num_global_caches
+    {
+        verified_frame_slice_too_short();
+    }
 
     #[cfg(debug_assertions)]
     let entry_ptr = regs.as_ptr();
@@ -1719,8 +1435,11 @@ pub(super) fn with_verified_frame<'r, 'c, R>(
         _brand: brand,
     };
     let v_cursor = VerifiedCursor {
-        insts: &code.insts,
+        ptr: code.insts.as_ptr(),
         pc: initial_pc,
+        #[cfg(debug_assertions)]
+        len: code.insts.len(),
+        _lifetime: PhantomData,
         _brand: brand,
     };
     let v_tables = VerifiedTables {
@@ -1730,7 +1449,7 @@ pub(super) fn with_verified_frame<'r, 'c, R>(
         global_caches,
         _brand: brand,
     };
-    let result = body(v_regs, v_cursor, v_tables);
+    let result = runner.run(v_regs, v_cursor, v_tables);
 
     #[cfg(debug_assertions)]
     {
@@ -1747,4 +1466,54 @@ pub(super) fn with_verified_frame<'r, 'c, R>(
     }
 
     Some(result)
+}
+
+/// Closure convenience wrapper around [`with_verified_frame_runner`].
+#[cfg(test)]
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn with_verified_frame<'r, 'c, R>(
+    regs: &'r mut [Value],
+    constants: &'c [Value],
+    code: &'c VerifiedCode,
+    named_get_sites: &'c [NamedGetSite],
+    named_set_sites: &'c [NamedSetSite],
+    global_caches: &'c [GlobalBindingCache],
+    initial_pc: usize,
+    body: impl for<'brand, 'local> FnOnce(
+        VerifiedRegs<'brand, 'local>,
+        VerifiedCursor<'brand, 'c>,
+        VerifiedTables<'brand, 'c>,
+    ) -> R,
+) -> Option<R> {
+    struct ClosureRunner<F>(F);
+    impl<'c, F, R> VerifiedSegmentRunner<'c> for ClosureRunner<F>
+    where
+        F: for<'brand, 'local> FnOnce(
+            VerifiedRegs<'brand, 'local>,
+            VerifiedCursor<'brand, 'c>,
+            VerifiedTables<'brand, 'c>,
+        ) -> R,
+    {
+        type Output = R;
+        #[inline(always)]
+        fn run<'brand, 'local>(
+            self,
+            regs: VerifiedRegs<'brand, 'local>,
+            cursor: VerifiedCursor<'brand, 'c>,
+            tables: VerifiedTables<'brand, 'c>,
+        ) -> R {
+            (self.0)(regs, cursor, tables)
+        }
+    }
+    with_verified_frame_runner(
+        regs,
+        constants,
+        code,
+        named_get_sites,
+        named_set_sites,
+        global_caches,
+        initial_pc,
+        ClosureRunner(body),
+    )
 }

@@ -13,8 +13,7 @@ use super::reg_code::{
     NamedSetSite, RegInst, RegOp, TryHandlerDef,
 };
 use super::verified_code::{
-    FetchStep, ReceiverOperand, TableLengths, VerifiedCode, VerifiedOp, VerifyErrorKind,
-    with_verified_frame,
+    FetchStep, ReceiverOperand, TableLengths, VerifiedCode, VerifyErrorKind, with_verified_frame,
 };
 use crate::Value;
 
@@ -110,64 +109,51 @@ fn exercise_verified_code(
         |mut regs, mut cursor, tables| {
             let mut count = 0usize;
             loop {
-                let op = match cursor.fetch() {
-                    FetchStep::Inst(next, op) => {
+                let inst = match cursor.fetch() {
+                    FetchStep::Inst(next, inst) => {
                         cursor = next;
-                        op
+                        inst
                     }
-                    FetchStep::Terminal(exit_pc, inst) => {
-                        assert_eq!(inst.op, RegOp::Unreachable);
+                    FetchStep::Terminal(exit_pc) => {
                         assert!(exit_pc <= orig_len + 1);
                         break count;
                     }
                 };
                 count += 1;
-                match op {
-                    VerifiedOp::LoadConst { dst, constant } => {
-                        let c = tables.constant(constant).clone();
-                        *regs.get_mut(dst) = c;
+                match inst.op() {
+                    RegOp::LoadConst => {
+                        let c = tables.constant(inst.const_imm()).clone();
+                        *regs.get_mut(inst.reg_a()) = c;
                     }
-                    VerifiedOp::Dup { dst, src } => {
-                        regs.copy_slot_fast(dst, src);
+                    RegOp::Dup => {
+                        regs.copy_slot_fast(inst.reg_a(), inst.reg_b());
                     }
-                    VerifiedOp::ClearReg { reg } | VerifiedOp::ClearLocal { slot: reg } => {
-                        *regs.get_mut(reg) = Value::Undefined;
+                    RegOp::ClearReg | RegOp::ClearLocal => {
+                        *regs.get_mut(inst.reg_a()) = Value::Undefined;
                     }
-                    VerifiedOp::LoadLocal { dst, slot }
-                    | VerifiedOp::StoreLocal {
-                        slot: dst,
-                        src: slot,
-                        ..
+                    RegOp::LoadLocal
+                    | RegOp::StoreLocal
+                    | RegOp::AssignLocal
+                    | RegOp::Unary
+                    | RegOp::ToPropertyKeyForAccess
+                    | RegOp::ToNumeric
+                    | RegOp::Update => {
+                        let _ = regs.get(inst.reg_b());
+                        *regs.get_mut(inst.reg_a()) = Value::Number(2.0);
                     }
-                    | VerifiedOp::AssignLocal {
-                        slot: dst,
-                        src: slot,
-                        ..
+                    RegOp::StoreConstLocal => {
+                        let _ = tables.constant(inst.const_imm());
+                        *regs.get_mut(inst.reg_a()) = Value::Number(3.0);
                     }
-                    | VerifiedOp::Unary { dst, src: slot, .. }
-                    | VerifiedOp::ToPropertyKeyForAccess { dst, src: slot, .. }
-                    | VerifiedOp::ToNumeric { dst, src: slot }
-                    | VerifiedOp::Update { dst, src: slot, .. } => {
-                        let _ = regs.get(slot);
-                        *regs.get_mut(dst) = Value::Number(2.0);
+                    RegOp::LoadThis => {
+                        *regs.get_mut(inst.reg_a()) = Value::Undefined;
                     }
-                    VerifiedOp::StoreConstLocal { slot, constant, .. } => {
-                        let _ = tables.constant(constant);
-                        *regs.get_mut(slot) = Value::Number(3.0);
-                    }
-                    VerifiedOp::LoadThis { dst } => {
-                        *regs.get_mut(dst) = Value::Undefined;
-                    }
-                    VerifiedOp::GetPropNamed {
-                        dst,
-                        receiver,
-                        site,
-                        ..
-                    } => {
-                        let _ = tables.named_get_site(site);
-                        let src = match receiver {
+                    RegOp::GetPropNamed => {
+                        let _ = tables.named_get_site(inst.named_get_imm());
+                        let src = match inst.get_prop_named_receiver() {
                             ReceiverOperand::Temp(r) | ReceiverOperand::Local(r) => r,
                         };
+                        let dst = inst.reg_a();
                         if let Some((s, d)) = regs.get_src_dst_mut(src, dst) {
                             let _ = s;
                             *d = Value::Undefined;
@@ -175,120 +161,69 @@ fn exercise_verified_code(
                             *regs.get_mut(dst) = Value::Undefined;
                         }
                     }
-                    VerifiedOp::GetThisPropNamed { dst, site, .. }
-                    | VerifiedOp::GetThisMethodNamed { dst, site } => {
-                        let _ = tables.named_get_site(site);
-                        *regs.get_mut(dst) = Value::Undefined;
+                    RegOp::GetThisPropNamed | RegOp::GetThisMethodNamed => {
+                        let _ = tables.named_get_site(inst.named_get_imm());
+                        *regs.get_mut(inst.reg_a()) = Value::Undefined;
                     }
-                    VerifiedOp::GetMethodNamed { site, .. } => {
-                        let _ = tables.named_get_site(site);
+                    RegOp::GetMethodNamed => {
+                        let _ = tables.named_get_site(inst.named_get_imm());
                     }
-                    VerifiedOp::SetPropNamed { site, .. } => {
-                        let _ = tables.named_set_site(site);
+                    RegOp::SetPropNamed => {
+                        let _ = tables.named_set_site(inst.named_set_imm());
                     }
-                    VerifiedOp::GetProp { dst, obj, key, .. } => {
-                        let _ = (regs.get(obj), regs.get(key));
-                        *regs.get_mut(dst) = Value::Undefined;
+                    RegOp::GetProp => {
+                        let _ = (regs.get(inst.reg_b()), regs.get(inst.reg_c()));
+                        *regs.get_mut(inst.reg_a()) = Value::Undefined;
                     }
-                    VerifiedOp::SetProp { obj, key, val, .. } => {
+                    RegOp::SetProp => {
+                        let (obj, key, val) = inst.set_prop_operands();
                         let _ = (regs.get(obj), regs.get(key), regs.get(val));
                     }
-                    VerifiedOp::Call { callee, .. } | VerifiedOp::CallResolved { callee, .. } => {
-                        let _ = regs.get(callee);
+                    RegOp::Call | RegOp::CallResolved => {
+                        let _ = regs.get(inst.call_callee());
                     }
-                    VerifiedOp::UpdateLocal { slot, dst, .. } => {
-                        let _ = regs.get_mut(slot);
-                        if let Some(d) = dst {
+                    RegOp::UpdateLocal => {
+                        let _ = regs.get_mut(inst.reg_a());
+                        if let Some(d) = inst.update_local_dst() {
                             *regs.get_mut(d) = Value::Number(4.0);
                         }
                     }
-                    VerifiedOp::Add { dst, lhs, rhs, .. }
-                    | VerifiedOp::Sub { dst, lhs, rhs, .. }
-                    | VerifiedOp::Mul { dst, lhs, rhs, .. }
-                    | VerifiedOp::Binary { dst, lhs, rhs, .. } => {
-                        let _ = (regs.get(lhs), regs.get(rhs));
-                        *regs.get_mut(dst) = Value::Number(5.0);
+                    RegOp::Add | RegOp::Sub | RegOp::Mul | RegOp::Binary => {
+                        let _ = (regs.get(inst.reg_b()), regs.get(inst.reg_c()));
+                        *regs.get_mut(inst.reg_a()) = Value::Number(5.0);
                     }
-                    VerifiedOp::AddConst {
-                        dst, lhs, constant, ..
+                    RegOp::AddConst | RegOp::StrictEqConst | RegOp::BinaryConst => {
+                        let _ = (regs.get(inst.reg_b()), tables.constant(inst.const_c()));
+                        *regs.get_mut(inst.reg_a()) = Value::Number(6.0);
                     }
-                    | VerifiedOp::StrictEqConst {
-                        dst, lhs, constant, ..
+                    RegOp::CmpLtJumpFalse | RegOp::CompareJumpFalse => {
+                        let _ = (regs.get(inst.reg_b()), regs.get(inst.reg_c()));
+                        *regs.get_mut(inst.reg_a()) = Value::Boolean(false);
+                        let _ = inst.jump_imm().index();
                     }
-                    | VerifiedOp::BinaryConst {
-                        dst, lhs, constant, ..
-                    } => {
-                        let _ = (regs.get(lhs), tables.constant(constant));
-                        *regs.get_mut(dst) = Value::Number(6.0);
+                    RegOp::CmpConstStrictEqJumpFalse | RegOp::CompareConstJumpFalse => {
+                        let _ = (regs.get(inst.reg_b()), tables.constant(inst.const_c()));
+                        *regs.get_mut(inst.reg_a()) = Value::Boolean(false);
+                        let _ = inst.jump_imm().index();
                     }
-                    VerifiedOp::CmpLtJumpFalse {
-                        dst,
-                        lhs,
-                        rhs,
-                        target,
-                        ..
+                    RegOp::CompareGlobalConstJumpFalse => {
+                        let _ = (
+                            tables.global_cache(inst.global_cache_b()),
+                            tables.constant(inst.const_c()),
+                        );
+                        *regs.get_mut(inst.reg_a()) = Value::Boolean(false);
+                        let _ = inst.jump_imm().index();
                     }
-                    | VerifiedOp::CompareJumpFalse {
-                        dst,
-                        lhs,
-                        rhs,
-                        target,
-                        ..
-                    } => {
-                        let _ = (regs.get(lhs), regs.get(rhs));
-                        *regs.get_mut(dst) = Value::Boolean(false);
-                        let _ = target.index();
+                    RegOp::Jump => {
+                        let _ = inst.jump_imm().index();
                     }
-                    VerifiedOp::CmpConstStrictEqJumpFalse {
-                        dst,
-                        lhs,
-                        constant,
-                        target,
-                        ..
+                    RegOp::JumpIfFalse | RegOp::JumpIfTrue | RegOp::JumpIfNotNullish => {
+                        let _ = (regs.get(inst.reg_a()), inst.jump_imm().index());
                     }
-                    | VerifiedOp::CompareConstJumpFalse {
-                        dst,
-                        lhs,
-                        constant,
-                        target,
-                        ..
-                    } => {
-                        let _ = (regs.get(lhs), tables.constant(constant));
-                        *regs.get_mut(dst) = Value::Boolean(false);
-                        let _ = target.index();
+                    RegOp::RequireObjectCoercible | RegOp::RequireCallable => {
+                        let _ = regs.get(inst.reg_a());
                     }
-                    VerifiedOp::CompareGlobalConstJumpFalse {
-                        dst,
-                        cache,
-                        constant,
-                        target,
-                        ..
-                    } => {
-                        let _ = (tables.global_cache(cache), tables.constant(constant));
-                        *regs.get_mut(dst) = Value::Boolean(false);
-                        let _ = target.index();
-                    }
-                    VerifiedOp::Jump { target } => {
-                        let _ = target.index();
-                    }
-                    VerifiedOp::JumpIfFalse { cond, target, .. }
-                    | VerifiedOp::JumpIfTrue { cond, target, .. }
-                    | VerifiedOp::JumpIfNotNullish { cond, target, .. } => {
-                        let _ = (regs.get(cond), target.index());
-                    }
-                    VerifiedOp::RequireObjectCoercible { val, .. }
-                    | VerifiedOp::RequireCallable { val } => {
-                        let _ = regs.get(val);
-                    }
-                    VerifiedOp::BindingBoundary { .. }
-                    | VerifiedOp::GlobalOp(_)
-                    | VerifiedOp::GetPropIndex { .. }
-                    | VerifiedOp::SetPropIndex { .. }
-                    | VerifiedOp::CallResolvedGuardedMathUnary { .. }
-                    | VerifiedOp::CallLocalOrGlobalOrNew
-                    | VerifiedOp::InlineGeneral(_)
-                    | VerifiedOp::Return
-                    | VerifiedOp::Slow => {}
+                    _ => {}
                 }
                 if count > orig_len + 1 {
                     panic!("exceeded linear sweep length");
@@ -319,7 +254,7 @@ fn valid_bytecode_and_trailing_sentinel_step_cleanly() {
     let mut regs = vec![Value::Undefined; 4];
 
     // Follow the Jump(3) -> lands on trailing Unreachable sentinel at index 3 cleanly.
-    let (exit_pc, terminal_op) = with_verified_frame(
+    let exit_pc = with_verified_frame(
         &mut regs,
         &constants,
         &verified,
@@ -329,25 +264,24 @@ fn valid_bytecode_and_trailing_sentinel_step_cleanly() {
         0,
         |mut regs, mut cursor, tables| loop {
             match cursor.fetch() {
-                FetchStep::Inst(next, op) => {
+                FetchStep::Inst(next, inst) => {
                     cursor = next;
-                    match op {
-                        VerifiedOp::LoadConst { dst, constant } => {
-                            *regs.get_mut(dst) = tables.constant(constant).clone();
+                    match inst.op() {
+                        RegOp::LoadConst => {
+                            *regs.get_mut(inst.reg_a()) = tables.constant(inst.const_imm()).clone();
                         }
-                        VerifiedOp::Dup { dst, src } => regs.copy_slot_fast(dst, src),
-                        VerifiedOp::Jump { target } => cursor.jump(target),
+                        RegOp::Dup => regs.copy_slot_fast(inst.reg_a(), inst.reg_b()),
+                        RegOp::Jump => cursor.jump(inst.jump_imm()),
                         _ => unreachable!(),
                     }
                 }
-                FetchStep::Terminal(exit_pc, inst) => break (exit_pc, inst.op),
+                FetchStep::Terminal(exit_pc) => break exit_pc,
             }
         },
     )
     .expect("entered frame");
 
     assert_eq!(exit_pc, 4);
-    assert_eq!(terminal_op, RegOp::Unreachable);
     assert_eq!(regs[2], Value::Number(42.0));
     assert_eq!(regs[3], Value::Number(42.0));
 }
@@ -645,10 +579,11 @@ fn disjoint_borrows_and_aliasing_guard_under_tree_borrows() {
         0,
         |mut regs, mut cursor, _| {
             // a < b
-            let FetchStep::Inst(next, VerifiedOp::Dup { dst, src }) = cursor.fetch() else {
+            let FetchStep::Inst(next, inst) = cursor.fetch() else {
                 panic!("expected Dup");
             };
             cursor = next;
+            let (dst, src) = (inst.reg_a(), inst.reg_b());
             let (ra, rb) = regs.reg_pair_mut(dst, src).expect("disjoint a < b");
             std::mem::swap(ra, rb);
             let (s_ref, d_mut) = regs.get_src_dst_mut(src, dst).expect("disjoint src/dst");
@@ -656,10 +591,11 @@ fn disjoint_borrows_and_aliasing_guard_under_tree_borrows() {
             *d_mut = Value::Number(41.0);
 
             // a > b
-            let FetchStep::Inst(next, VerifiedOp::Dup { dst, src }) = cursor.fetch() else {
+            let FetchStep::Inst(next, inst) = cursor.fetch() else {
                 panic!("expected Dup");
             };
             cursor = next;
+            let (dst, src) = (inst.reg_a(), inst.reg_b());
             let (ra, rb) = regs.reg_pair_mut(dst, src).expect("disjoint a > b");
             std::mem::swap(ra, rb);
             let (s_ref, d_mut) = regs.get_src_dst_mut(src, dst).expect("disjoint src/dst");
@@ -667,9 +603,10 @@ fn disjoint_borrows_and_aliasing_guard_under_tree_borrows() {
             *d_mut = Value::Number(42.0);
 
             // a == b must return None (never UB!)
-            let FetchStep::Inst(_, VerifiedOp::Dup { dst, src }) = cursor.fetch() else {
+            let FetchStep::Inst(_, inst) = cursor.fetch() else {
                 panic!("expected Dup");
             };
+            let (dst, src) = (inst.reg_a(), inst.reg_b());
             assert!(regs.reg_pair_mut(dst, src).is_none());
             assert!(regs.get_src_dst_mut(src, dst).is_none());
         },
@@ -708,11 +645,10 @@ fn reenter_verified_frame_after_register_storage_reallocation_and_suspend_resume
         &global_caches,
         0,
         |mut regs, cursor, tables| {
-            let FetchStep::Inst(cursor, VerifiedOp::LoadConst { dst, constant }) = cursor.fetch()
-            else {
+            let FetchStep::Inst(cursor, inst) = cursor.fetch() else {
                 panic!("expected LoadConst");
             };
-            *regs.get_mut(dst) = tables.constant(constant).clone();
+            *regs.get_mut(inst.reg_a()) = tables.constant(inst.const_imm()).clone();
             cursor.pc()
         },
     )
@@ -738,17 +674,16 @@ fn reenter_verified_frame_after_register_storage_reallocation_and_suspend_resume
         &global_caches,
         saved_pc,
         |mut regs, mut cursor, tables| {
-            let FetchStep::Inst(next, VerifiedOp::LoadConst { dst, constant }) = cursor.fetch()
-            else {
+            let FetchStep::Inst(next, inst) = cursor.fetch() else {
                 panic!("expected LoadConst");
             };
             cursor = next;
-            *regs.get_mut(dst) = tables.constant(constant).clone();
-            let FetchStep::Inst(next, VerifiedOp::Dup { dst, src }) = cursor.fetch() else {
+            *regs.get_mut(inst.reg_a()) = tables.constant(inst.const_imm()).clone();
+            let FetchStep::Inst(next, inst) = cursor.fetch() else {
                 panic!("expected Dup");
             };
             cursor = next;
-            regs.copy_slot_fast(dst, src);
+            regs.copy_slot_fast(inst.reg_a(), inst.reg_b());
             cursor.pc()
         },
     )
@@ -954,5 +889,29 @@ fn randomized_verifier_mutation_fuzzer() {
     assert!(
         accepted > 0 && rejected > 0,
         "fuzzer must exercise both accept ({accepted}) and reject ({rejected}) paths"
+    );
+}
+
+#[test]
+#[should_panic(expected = "operand extractor called on incompatible RegOp")]
+fn mismatched_opcode_extractor_panics_cleanly() {
+    let tables = TableLengths::default();
+    let code = VerifiedCode::verify(vec![RegInst::op_imm(RegOp::Jump, 0)], 0, 2, tables, &[])
+        .expect("Jump 0 is valid");
+    let mut regs = vec![Value::Undefined; 2];
+    with_verified_frame(
+        &mut regs,
+        &[],
+        &code,
+        &[],
+        &[],
+        &[],
+        0,
+        |_regs, cursor, _| {
+            if let FetchStep::Inst(_, inst) = cursor.fetch() {
+                // `Jump` has no verified `a` register operand; calling `reg_a()` must panic.
+                let _ = inst.reg_a();
+            }
+        },
     );
 }
