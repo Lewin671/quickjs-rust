@@ -57,7 +57,7 @@ const _: () = {
 };
 
 impl FrameHeader {
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(in crate::bytecode) fn new(
         base: usize,
         width: usize,
@@ -286,7 +286,7 @@ impl FrameStorage {
             }
         }
     }
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(in crate::bytecode) fn clear_full_window(&mut self, base: usize, width: usize) {
         let window = &mut self.registers[base..base + width];
         for slot in window.iter_mut() {
@@ -438,7 +438,7 @@ pub(in crate::bytecode) fn written_ranges(marks: Vec<bool>) -> Box<[std::ops::Ra
     ranges.into_boxed_slice()
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(in crate::bytecode) fn clear_written(
     window: &mut [Value],
     ranges: &[std::ops::Range<u16>],
@@ -457,7 +457,7 @@ pub(in crate::bytecode) fn clear_written(
     }
 }
 impl FrameStorage {
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(in crate::bytecode) fn pop(&mut self) -> u32 {
         self.pop_header().dst
     }
@@ -465,58 +465,58 @@ impl FrameStorage {
 
 /// Clones a [`Value`] inline on the 8-byte word (no-op for primitives;
 /// single `strong += 1` bump for heap pointers).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn clone_value_fast(value: &Value) -> Value {
     value.clone()
 }
 
 /// Drops a [`Value`] inline on the 8-byte word (no-op for primitives;
 /// `strong -= 1` + cold `drop_erased_header` for heap pointers).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn drop_value_fast(value: Value) {
     drop(value);
 }
 
 /// Overwrites `dst` with `value`, dropping any replaced heap value inline.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn store_slot(dst: &mut Value, value: Value) {
     *dst = value;
 }
 
 /// Writes an `f64` into `dst`, dropping any replaced heap value inline.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn store_number_slot(dst: &mut Value, number: f64) {
     *dst = Value::number(number);
 }
 
 /// Writes a `bool` into `dst`, dropping any replaced heap value inline.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn store_bool_slot(dst: &mut Value, value: bool) {
     *dst = Value::boolean(value);
 }
 
 /// Copies a source value into `dst` directly on the 8-byte word without
 /// unboxing/reboxing numbers or calling out-of-line tag switches.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn copy_value_into_slot(dst: &mut Value, src: &Value) {
     *dst = src.clone();
 }
 
 /// Copies `regs[src]` into `regs[dst]` directly on the 8-byte word.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn copy_reg_slot_fast(regs: &mut [Value], dst: usize, src: usize) {
     regs[dst] = regs[src].clone();
 }
 
 /// Resets `dst` to `undefined`, dropping any replaced heap value inline.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn clear_slot(dst: &mut Value) {
     *dst = Value::undefined();
 }
 
 /// Stores `value` into a register slot guaranteed to hold `Value::Undefined`,
 /// skipping the replaced slot's heap check.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(in crate::bytecode) fn store_into_undefined_slot(dst: &mut Value, value: Value) {
     let old = std::mem::replace(dst, value);
     debug_assert!(
@@ -526,13 +526,13 @@ pub(in crate::bytecode) fn store_into_undefined_slot(dst: &mut Value, value: Val
     std::mem::forget(old);
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn discard(value: Value) {
     drop(value);
 }
 
 /// Receiver coercion when the caller already proved `uses_this && !function.lexical_this`.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(in crate::bytecode) fn receiver_for_used_this(
     function: &Function,
     value: Option<Value>,
@@ -554,7 +554,7 @@ pub(in crate::bytecode) fn receiver_for_used_this(
 }
 
 /// Receiver coercion needs realm metadata, not an eager activation bind.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(in crate::bytecode) fn receiver(
     function: &Function,
     value: Option<Value>,

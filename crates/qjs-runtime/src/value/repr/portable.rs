@@ -16,7 +16,7 @@ use crate::{
 
 const CANON_NAN_BITS: u64 = 0x7ff8_0000_0000_0000;
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn canonicalize_f64(value: f64) -> f64 {
     if value.is_nan() {
         f64::from_bits(CANON_NAN_BITS)
@@ -52,72 +52,72 @@ const _: () = {
 };
 
 impl RawValue {
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) const fn undefined() -> Self {
         Self::Undefined
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) const fn null() -> Self {
         Self::Null
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) const fn boolean(value: bool) -> Self {
         Self::Boolean(value)
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) const fn debug_poison() -> Self {
         Self::DebugPoison
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn number(value: f64) -> Self {
         Self::Number(canonicalize_f64(value))
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn string(value: JsString) -> Self {
         Self::String(value)
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn object(value: ObjectRef) -> Self {
         Self::Object(value)
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn array(value: ArrayRef) -> Self {
         Self::Array(value)
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn function(value: Function) -> Self {
         Self::Function(value)
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn map(value: MapRef) -> Self {
         Self::Map(value)
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn set(value: SetRef) -> Self {
         Self::Set(value)
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn proxy(value: ProxyRef) -> Self {
         Self::Proxy(value)
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn bigint(value: BigIntRef) -> Self {
         Self::BigInt(value)
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn is_primitive(&self) -> bool {
         matches!(
             self,
@@ -125,37 +125,37 @@ impl RawValue {
         )
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn is_undefined(&self) -> bool {
         matches!(self, Self::Undefined)
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn is_null(&self) -> bool {
         matches!(self, Self::Null)
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn is_nullish(&self) -> bool {
         matches!(self, Self::Null | Self::Undefined)
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn is_debug_poison(&self) -> bool {
         matches!(self, Self::DebugPoison)
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn is_number(&self) -> bool {
         matches!(self, Self::Number(_))
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn is_boolean(&self) -> bool {
         matches!(self, Self::Boolean(_))
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn heap_kind(&self) -> Option<HeapKind> {
         match self {
             Self::String(_) => Some(HeapKind::String),
@@ -170,7 +170,7 @@ impl RawValue {
         }
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn as_number(&self) -> Option<f64> {
         match self {
             Self::Number(n) => Some(*n),
@@ -178,7 +178,7 @@ impl RawValue {
         }
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn as_boolean(&self) -> Option<bool> {
         match self {
             Self::Boolean(b) => Some(*b),
@@ -186,7 +186,7 @@ impl RawValue {
         }
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn as_js_string(&self) -> Option<&JsString> {
         match self {
             Self::String(s) => Some(s),
@@ -194,7 +194,7 @@ impl RawValue {
         }
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn as_js_string_mut(&mut self) -> Option<&mut JsString> {
         match self {
             Self::String(s) => Some(s),
@@ -202,7 +202,7 @@ impl RawValue {
         }
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn as_object(&self) -> Option<&ObjectRef> {
         match self {
             Self::Object(o) => Some(o),
@@ -210,7 +210,7 @@ impl RawValue {
         }
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn as_array(&self) -> Option<&ArrayRef> {
         match self {
             Self::Array(a) => Some(a),
@@ -218,7 +218,7 @@ impl RawValue {
         }
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn as_function(&self) -> Option<&Function> {
         match self {
             Self::Function(f) => Some(f),
@@ -226,7 +226,7 @@ impl RawValue {
         }
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn as_map(&self) -> Option<&MapRef> {
         match self {
             Self::Map(m) => Some(m),
@@ -234,7 +234,7 @@ impl RawValue {
         }
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn as_set(&self) -> Option<&SetRef> {
         match self {
             Self::Set(s) => Some(s),
@@ -242,7 +242,7 @@ impl RawValue {
         }
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn as_proxy(&self) -> Option<&ProxyRef> {
         match self {
             Self::Proxy(p) => Some(p),
@@ -250,7 +250,7 @@ impl RawValue {
         }
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn as_bigint(&self) -> Option<&BigIntRef> {
         match self {
             Self::BigInt(b) => Some(b),
@@ -258,7 +258,7 @@ impl RawValue {
         }
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn overwrite_if_number(&mut self, value: f64) -> bool {
         if let Self::Number(slot) = self {
             *slot = canonicalize_f64(value);
@@ -268,7 +268,7 @@ impl RawValue {
         }
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn add_if_number(&mut self, delta: f64) -> bool {
         if let Self::Number(slot) = self {
             *slot = canonicalize_f64(*slot + delta);
@@ -278,7 +278,7 @@ impl RawValue {
         }
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn overwrite_if_boolean(&mut self, value: bool) -> bool {
         if let Self::Boolean(slot) = self {
             *slot = value;
@@ -288,7 +288,7 @@ impl RawValue {
         }
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn into_string(self) -> Option<JsString> {
         match self {
             Self::String(s) => Some(s),
@@ -296,7 +296,7 @@ impl RawValue {
         }
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn into_object(self) -> Option<ObjectRef> {
         match self {
             Self::Object(o) => Some(o),
@@ -304,7 +304,7 @@ impl RawValue {
         }
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn into_array(self) -> Option<ArrayRef> {
         match self {
             Self::Array(a) => Some(a),
@@ -312,7 +312,7 @@ impl RawValue {
         }
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn into_function(self) -> Option<Function> {
         match self {
             Self::Function(f) => Some(f),
@@ -320,7 +320,7 @@ impl RawValue {
         }
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn into_map(self) -> Option<MapRef> {
         match self {
             Self::Map(m) => Some(m),
@@ -328,7 +328,7 @@ impl RawValue {
         }
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn into_set(self) -> Option<SetRef> {
         match self {
             Self::Set(s) => Some(s),
@@ -336,7 +336,7 @@ impl RawValue {
         }
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn into_proxy(self) -> Option<ProxyRef> {
         match self {
             Self::Proxy(p) => Some(p),
@@ -344,7 +344,7 @@ impl RawValue {
         }
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn into_bigint(self) -> Option<BigIntRef> {
         match self {
             Self::BigInt(b) => Some(b),
@@ -352,7 +352,7 @@ impl RawValue {
         }
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn view(&self) -> ValueView<'_> {
         match self {
             Self::Number(n) => ValueView::Number(*n),
@@ -373,7 +373,7 @@ impl RawValue {
         }
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn into_owned(self) -> ValueOwned {
         match self {
             Self::Number(n) => ValueOwned::Number(n),

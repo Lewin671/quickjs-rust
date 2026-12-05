@@ -65,7 +65,7 @@ pub(crate) enum ValueView<'a> {
 
 impl ValueView<'_> {
     /// Materializes an owned [`Value`] from this borrowed view.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     #[must_use]
     pub(crate) fn to_value(self) -> Value {
         match self {
@@ -110,7 +110,7 @@ pub(crate) enum ValueOwned {
 #[allow(dead_code)]
 impl ValueOwned {
     /// Reconstructs a [`Value`] without altering any reference count.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     #[must_use]
     pub(crate) fn into_value(self) -> Value {
         match self {
@@ -133,28 +133,28 @@ impl ValueOwned {
 #[allow(dead_code)]
 impl Value {
     /// `undefined`.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     #[must_use]
     pub const fn undefined() -> Self {
         Self(RawValue::undefined())
     }
 
     /// `null`.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     #[must_use]
     pub const fn null() -> Self {
         Self(RawValue::null())
     }
 
     /// A Boolean.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     #[must_use]
     pub const fn boolean(value: bool) -> Self {
         Self(RawValue::boolean(value))
     }
 
     /// A Number.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     #[must_use]
     pub fn number(value: f64) -> Self {
         Self(RawValue::number(value))
@@ -162,77 +162,77 @@ impl Value {
 
     /// Internal debug poison sentinel used by `frame_bank.rs` released-slot
     /// poisoning. Never exposed to JavaScript.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     #[must_use]
     pub(crate) const fn debug_poison() -> Self {
         Self(RawValue::debug_poison())
     }
 
     /// Returns `true` iff this slot holds [`Value::debug_poison`].
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     #[must_use]
     pub(crate) fn is_debug_poison(&self) -> bool {
         self.0.is_debug_poison()
     }
 
     /// A String from an already canonical runtime string.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     #[must_use]
     pub fn string(value: JsString) -> Self {
         Self(RawValue::string(value))
     }
 
     /// An ordinary or branded object handle.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     #[must_use]
     pub(crate) fn object(value: ObjectRef) -> Self {
         Self(RawValue::object(value))
     }
 
     /// An Array object handle.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     #[must_use]
     pub(crate) fn array(value: ArrayRef) -> Self {
         Self(RawValue::array(value))
     }
 
     /// A Function object handle.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     #[must_use]
     pub(crate) fn function(value: Function) -> Self {
         Self(RawValue::function(value))
     }
 
     /// A Map object handle.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     #[must_use]
     pub(crate) fn map(value: MapRef) -> Self {
         Self(RawValue::map(value))
     }
 
     /// A Set object handle.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     #[must_use]
     pub(crate) fn set(value: SetRef) -> Self {
         Self(RawValue::set(value))
     }
 
     /// A Proxy exotic object handle.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     #[must_use]
     pub(crate) fn proxy(value: ProxyRef) -> Self {
         Self(RawValue::proxy(value))
     }
 
     /// A BigInt from an existing shared handle.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     #[must_use]
     pub(crate) fn bigint_ref(value: BigIntRef) -> Self {
         Self(RawValue::bigint(value))
     }
 
     /// The value's language type.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     #[must_use]
     pub fn kind(&self) -> ValueKind {
         match self.view() {
@@ -253,7 +253,7 @@ impl Value {
     }
 
     /// Zero-cost borrowed classification of this value.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     #[must_use]
     pub(crate) fn view(&self) -> ValueView<'_> {
         self.0.view()
@@ -261,98 +261,98 @@ impl Value {
 
     /// Consumes this value and returns its owned runtime payload without
     /// modifying reference counts.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     #[must_use]
     pub(crate) fn into_owned(self) -> ValueOwned {
         self.0.into_owned()
     }
 
     /// Whether this is `undefined`.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     #[must_use]
     pub fn is_undefined(&self) -> bool {
         self.0.is_undefined()
     }
 
     /// Whether this is `null`.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     #[must_use]
     pub fn is_null(&self) -> bool {
         self.0.is_null()
     }
 
     /// Whether this is `undefined` or `null`.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     #[must_use]
     pub fn is_nullish(&self) -> bool {
         self.0.is_nullish()
     }
 
     /// Whether this is a Boolean.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     #[must_use]
     pub fn is_boolean(&self) -> bool {
         self.0.is_boolean()
     }
 
     /// Whether this is a Number.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     #[must_use]
     pub fn is_number(&self) -> bool {
         self.0.is_number()
     }
 
     /// Whether this is a String.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     #[must_use]
     pub fn is_string(&self) -> bool {
         self.0.heap_kind() == Some(HeapKind::String)
     }
 
     /// Whether this is a BigInt.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     #[must_use]
     pub fn is_bigint(&self) -> bool {
         self.0.heap_kind() == Some(HeapKind::BigInt)
     }
 
     /// Whether this is a Symbol.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     #[must_use]
     pub fn is_symbol(&self) -> bool {
         self.as_object().is_some_and(ObjectRef::is_symbol_primitive)
     }
 
     /// Whether this is an object of any kind (not a Symbol).
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     #[must_use]
     pub fn is_object(&self) -> bool {
         self.kind() == ValueKind::Object
     }
 
     /// The Number, if this is one.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     #[must_use]
     pub fn as_number(&self) -> Option<f64> {
         self.0.as_number()
     }
 
     /// The Boolean, if this is one.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     #[must_use]
     pub fn as_boolean(&self) -> Option<bool> {
         self.0.as_boolean()
     }
 
     /// A borrowed view of the String, if this is one.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     #[must_use]
     pub fn as_js_string(&self) -> Option<&JsString> {
         self.0.as_js_string()
     }
 
     /// A mutable view of the String handle for in-place append, if this is one.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     #[must_use]
     pub(crate) fn as_js_string_mut(&mut self) -> Option<&mut JsString> {
         self.0.as_js_string_mut()
@@ -360,34 +360,34 @@ impl Value {
 
     /// Overwrites this slot in place if it currently holds a Number, returning
     /// `true` on hit and leaving the slot untouched on miss.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn overwrite_if_number(&mut self, value: f64) -> bool {
         self.0.overwrite_if_number(value)
     }
 
     /// Adds `delta` in place if this slot currently holds a Number, returning
     /// `true` on hit and leaving the slot untouched on miss.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn add_if_number(&mut self, delta: f64) -> bool {
         self.0.add_if_number(delta)
     }
 
     /// Overwrites this slot in place if it currently holds a Boolean, returning
     /// `true` on hit and leaving the slot untouched on miss.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn overwrite_if_boolean(&mut self, value: bool) -> bool {
         self.0.overwrite_if_boolean(value)
     }
 
     /// Consumes this value and returns its [`JsString`] if it is a String.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     #[must_use]
     pub fn into_js_string(self) -> Option<JsString> {
         self.0.into_string()
     }
 
     /// A borrowed view of the underlying `ObjectRef`, including Symbol handles.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     #[must_use]
     pub(crate) fn as_object(&self) -> Option<&ObjectRef> {
         self.0.as_object()
@@ -395,105 +395,105 @@ impl Value {
 
     /// A borrowed view of the ordinary-object handle, if this is one.
     /// Symbols are excluded: they are not objects to the language.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn as_ordinary_object(&self) -> Option<&ObjectRef> {
         self.as_object()
             .filter(|object| !object.is_symbol_primitive())
     }
 
     /// A borrowed view of the Array handle, if this is one.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     #[must_use]
     pub(crate) fn as_array(&self) -> Option<&ArrayRef> {
         self.0.as_array()
     }
 
     /// A borrowed view of the Function handle, if this is one.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     #[must_use]
     pub(crate) fn as_function(&self) -> Option<&Function> {
         self.0.as_function()
     }
 
     /// A borrowed view of the Map handle, if this is one.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     #[must_use]
     pub(crate) fn as_map(&self) -> Option<&MapRef> {
         self.0.as_map()
     }
 
     /// A borrowed view of the Set handle, if this is one.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     #[must_use]
     pub(crate) fn as_set(&self) -> Option<&SetRef> {
         self.0.as_set()
     }
 
     /// A borrowed view of the Proxy handle, if this is one.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     #[must_use]
     pub(crate) fn as_proxy(&self) -> Option<&ProxyRef> {
         self.0.as_proxy()
     }
 
     /// A borrowed view of the BigInt handle, if this is one.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     #[must_use]
     pub(crate) fn as_bigint(&self) -> Option<&BigIntRef> {
         self.0.as_bigint()
     }
 
     /// Consumes this value and returns its `JsString`, if it is a String.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     #[must_use]
     pub(crate) fn into_string(self) -> Option<JsString> {
         self.0.into_string()
     }
 
     /// Consumes this value and returns its `ObjectRef`, if it is an Object/Symbol.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     #[must_use]
     pub(crate) fn into_object(self) -> Option<ObjectRef> {
         self.0.into_object()
     }
 
     /// Consumes this value and returns its `ArrayRef`, if it is an Array.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     #[must_use]
     pub(crate) fn into_array(self) -> Option<ArrayRef> {
         self.0.into_array()
     }
 
     /// Consumes this value and returns its `Function`, if it is a Function.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     #[must_use]
     pub(crate) fn into_function(self) -> Option<Function> {
         self.0.into_function()
     }
 
     /// Consumes this value and returns its `MapRef`, if it is a Map.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     #[must_use]
     pub(crate) fn into_map(self) -> Option<MapRef> {
         self.0.into_map()
     }
 
     /// Consumes this value and returns its `SetRef`, if it is a Set.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     #[must_use]
     pub(crate) fn into_set(self) -> Option<SetRef> {
         self.0.into_set()
     }
 
     /// Consumes this value and returns its `ProxyRef`, if it is a Proxy.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     #[must_use]
     pub(crate) fn into_proxy(self) -> Option<ProxyRef> {
         self.0.into_proxy()
     }
 
     /// Consumes this value and returns its BigInt handle, if it is a BigInt.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     #[must_use]
     pub(crate) fn into_bigint(self) -> Option<BigIntRef> {
         self.0.into_bigint()

@@ -67,7 +67,7 @@ const RAW_DEBUG_POISON: u64 = TAG_IMM_BASE + 4;
 /// Rejects every non-canonical positive NaN, every negative NaN (starting at
 /// `0xfff2_0000_0000_0001`, including x86_64 `-QNaN` `0xfffa_0000_0000_0000`),
 /// and all immediate/heap/niche bit patterns.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) const fn is_valid_encoded_number(bits: u64) -> bool {
     (bits >= DOUBLE_OFFSET && bits <= 0x7ff2_0000_0000_0000)
         || bits == ENCODED_CANON_NAN
@@ -94,7 +94,7 @@ const _: () = {
     assert!(std::mem::size_of::<BigIntRef>() == std::mem::size_of::<NonNull<HeapHeader>>());
 };
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 const fn non_heap_from_bits(bits: u64) -> RawValue {
     debug_assert!(bits >= TAG_IMM_BASE);
     // SAFETY: `bits >= TAG_IMM_BASE > 0`, so `without_provenance_mut(bits as usize)`
@@ -109,7 +109,7 @@ fn encoded_canon_nan_cold() -> u64 {
     ENCODED_CANON_NAN
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn encode_f64_bits(value: f64) -> u64 {
     let encoded = if value.is_nan() {
         encoded_canon_nan_cold()
@@ -124,37 +124,37 @@ fn encode_f64_bits(value: f64) -> u64 {
 }
 
 impl RawValue {
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn raw_bits(&self) -> u64 {
         self.0.addr().get() as u64
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) const fn undefined() -> Self {
         non_heap_from_bits(RAW_UNDEFINED)
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) const fn null() -> Self {
         non_heap_from_bits(RAW_NULL)
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) const fn boolean(value: bool) -> Self {
         non_heap_from_bits(if value { RAW_TRUE } else { RAW_FALSE })
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) const fn debug_poison() -> Self {
         non_heap_from_bits(RAW_DEBUG_POISON)
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn number(value: f64) -> Self {
         non_heap_from_bits(encode_f64_bits(value))
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn from_heap_rc<T: HeapPayload>(rc: HeapRc<T>) -> Self {
         let ptr = HeapRc::into_raw_header(rc);
         debug_assert!((ptr.addr().get() as u64) < TAG_IMM_BASE);
@@ -162,87 +162,87 @@ impl RawValue {
         Self(ptr)
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn string(value: JsString) -> Self {
         Self::from_heap_rc(value.into_heap_rc())
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn object(value: ObjectRef) -> Self {
         Self::from_heap_rc(value.into_heap_rc())
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn array(value: ArrayRef) -> Self {
         Self::from_heap_rc(value.into_heap_rc())
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn function(value: Function) -> Self {
         Self::from_heap_rc(value.into_heap_rc())
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn map(value: MapRef) -> Self {
         Self::from_heap_rc(value.into_heap_rc())
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn set(value: SetRef) -> Self {
         Self::from_heap_rc(value.into_heap_rc())
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn proxy(value: ProxyRef) -> Self {
         Self::from_heap_rc(value.into_heap_rc())
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn bigint(value: BigIntRef) -> Self {
         Self::from_heap_rc(value.into_heap_rc())
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn is_heap(&self) -> bool {
         (self.raw_bits() >> 48) == 0
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn is_primitive(&self) -> bool {
         (self.raw_bits() >> 48) != 0
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn is_undefined(&self) -> bool {
         self.raw_bits() == RAW_UNDEFINED
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn is_null(&self) -> bool {
         self.raw_bits() == RAW_NULL
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn is_nullish(&self) -> bool {
         (self.raw_bits() & !1) == RAW_NULL
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn is_debug_poison(&self) -> bool {
         self.raw_bits() == RAW_DEBUG_POISON
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn is_number(&self) -> bool {
         (self.raw_bits() >> 49) != 0
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn is_boolean(&self) -> bool {
         (self.raw_bits() & !1) == RAW_FALSE
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn heap_kind(&self) -> Option<HeapKind> {
         if !self.is_heap() {
             return None;
@@ -255,7 +255,7 @@ impl RawValue {
         })
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn as_number(&self) -> Option<f64> {
         let bits = self.raw_bits();
         let decoded = bits.checked_sub(DOUBLE_OFFSET)?;
@@ -266,7 +266,7 @@ impl RawValue {
         Some(f64::from_bits(decoded))
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn as_boolean(&self) -> Option<bool> {
         let bits = self.raw_bits();
         if (bits & !1) == RAW_FALSE {
@@ -278,7 +278,7 @@ impl RawValue {
 
     /// Sole guarded entry point for borrowing a typed `&HeapRc<T>` view from a
     /// `RawValue` slot: requires `self.is_heap()` and `header.kind == T::KIND`.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn as_heap_rc<T: HeapPayload>(&self) -> Option<&HeapRc<T>> {
         if !self.is_heap() {
             return None;
@@ -290,7 +290,7 @@ impl RawValue {
         unsafe { HeapRc::<T>::borrow_from_header(&self.0) }
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn as_js_string(&self) -> Option<&JsString> {
         let rc = self.as_heap_rc::<StringData>()?;
         // SAFETY: `as_heap_rc::<StringData>` verified `self.is_heap()` and
@@ -302,7 +302,7 @@ impl RawValue {
         }
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn as_js_string_mut(&mut self) -> Option<&mut JsString> {
         if !self.is_heap() {
             return None;
@@ -322,7 +322,7 @@ impl RawValue {
         }
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn as_object(&self) -> Option<&ObjectRef> {
         let rc = self.as_heap_rc::<ObjectData>()?;
         // SAFETY: `as_heap_rc::<ObjectData>` verified `self.is_heap()` and
@@ -334,7 +334,7 @@ impl RawValue {
         }
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn as_array(&self) -> Option<&ArrayRef> {
         let rc = self.as_heap_rc::<ArrayData>()?;
         // SAFETY: `as_heap_rc::<ArrayData>` verified `self.is_heap()` and
@@ -346,7 +346,7 @@ impl RawValue {
         }
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn as_function(&self) -> Option<&Function> {
         let rc = self.as_heap_rc::<FunctionData>()?;
         // SAFETY: `as_heap_rc::<FunctionData>` verified `self.is_heap()` and
@@ -358,7 +358,7 @@ impl RawValue {
         }
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn as_map(&self) -> Option<&MapRef> {
         let rc = self.as_heap_rc::<MapData>()?;
         // SAFETY: `as_heap_rc::<MapData>` verified `self.is_heap()` and
@@ -370,7 +370,7 @@ impl RawValue {
         }
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn as_set(&self) -> Option<&SetRef> {
         let rc = self.as_heap_rc::<SetData>()?;
         // SAFETY: `as_heap_rc::<SetData>` verified `self.is_heap()` and
@@ -382,7 +382,7 @@ impl RawValue {
         }
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn as_proxy(&self) -> Option<&ProxyRef> {
         let rc = self.as_heap_rc::<ProxyData>()?;
         // SAFETY: `as_heap_rc::<ProxyData>` verified `self.is_heap()` and
@@ -394,7 +394,7 @@ impl RawValue {
         }
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn as_bigint(&self) -> Option<&BigIntRef> {
         let rc = self.as_heap_rc::<BigInt>()?;
         // SAFETY: `as_heap_rc::<BigInt>` verified `self.is_heap()` and
@@ -406,7 +406,7 @@ impl RawValue {
         }
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn overwrite_if_number(&mut self, value: f64) -> bool {
         if self.is_number() {
             // Current slot holds a non-owning number word, so overwriting `self.0`
@@ -418,7 +418,7 @@ impl RawValue {
         }
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn add_if_number(&mut self, delta: f64) -> bool {
         if let Some(current) = self.as_number() {
             self.0 = Self::number(current + delta).0;
@@ -428,7 +428,7 @@ impl RawValue {
         }
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn overwrite_if_boolean(&mut self, value: bool) -> bool {
         if self.is_boolean() {
             self.0 = Self::boolean(value).0;
@@ -438,7 +438,7 @@ impl RawValue {
         }
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn into_heap_rc<T: HeapPayload>(self) -> Option<HeapRc<T>> {
         if !self.is_heap() {
             return None;
@@ -457,45 +457,45 @@ impl RawValue {
         Some(unsafe { HeapRc::<T>::from_raw_header(ptr) })
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn into_string(self) -> Option<JsString> {
         self.into_heap_rc::<StringData>()
             .map(JsString::from_heap_rc)
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn into_object(self) -> Option<ObjectRef> {
         self.into_heap_rc::<ObjectData>()
             .map(ObjectRef::from_heap_rc)
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn into_array(self) -> Option<ArrayRef> {
         self.into_heap_rc::<ArrayData>().map(ArrayRef::from_heap_rc)
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn into_function(self) -> Option<Function> {
         self.into_heap_rc::<FunctionData>()
             .map(Function::from_heap_rc)
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn into_map(self) -> Option<MapRef> {
         self.into_heap_rc::<MapData>().map(MapRef::from_heap_rc)
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn into_set(self) -> Option<SetRef> {
         self.into_heap_rc::<SetData>().map(SetRef::from_heap_rc)
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn into_proxy(self) -> Option<ProxyRef> {
         self.into_heap_rc::<ProxyData>().map(ProxyRef::from_heap_rc)
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn into_bigint(self) -> Option<BigIntRef> {
         self.into_heap_rc::<BigInt>().map(BigIntRef::from_heap_rc)
     }
@@ -509,7 +509,7 @@ impl RawValue {
     /// - Caller must have just matched `self.0.as_ref().kind() == T::KIND`.
     /// - `W` must be `#[repr(transparent)]` over `HeapRc<T>` (hence over
     ///   `NonNull<HeapHeader>`).
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     unsafe fn borrow_matched_heap_wrapper<T: HeapPayload, W>(&self) -> &W {
         // SAFETY: Caller just verified `self.is_heap()` and matched
         // `header.kind == T::KIND`, `strong >= 1` keeps the allocation alive
@@ -666,7 +666,7 @@ impl RawValue {
         }
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn into_owned(self) -> ValueOwned {
         let bits = self.raw_bits();
         if bits >= DOUBLE_OFFSET {
