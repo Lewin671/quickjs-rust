@@ -423,52 +423,6 @@ impl BindingCell {
         self.publish_object_value(Value::Number(number))
     }
 
-    /// Writes a numeric `ObjectStorage` binding in place under one `RefCell`
-    /// borrow when already initialized as `Value::Number`. `write_object` must
-    /// be callback-free and drop-free (e.g. in-place `f64` overwrite on
-    /// `globalThis`), leaving `self` unchanged if it returns `false`.
-    #[inline(always)]
-    pub(crate) fn try_write_active_object_number(
-        &self,
-        number: f64,
-        write_object: impl FnOnce(f64) -> bool,
-    ) -> bool {
-        if self.metadata().kind != BindingKind::ObjectStorage {
-            return false;
-        }
-        let mut state = self.0.state.borrow_mut();
-        if let BindingState::Initialized(Value::Number(slot)) = &mut *state
-            && write_object(number)
-        {
-            *slot = number;
-            return true;
-        }
-        false
-    }
-
-    /// Updates a numeric `ObjectStorage` binding by `delta` in place under one
-    /// `RefCell` borrow. `write_object` must be callback-free and drop-free,
-    /// leaving `self` unchanged if it returns `false`.
-    #[inline(always)]
-    pub(crate) fn try_update_active_object_number(
-        &self,
-        delta: f64,
-        write_object: impl FnOnce(f64) -> bool,
-    ) -> bool {
-        if self.metadata().kind != BindingKind::ObjectStorage {
-            return false;
-        }
-        let mut state = self.0.state.borrow_mut();
-        if let BindingState::Initialized(Value::Number(slot)) = &mut *state {
-            let next = *slot + delta;
-            if write_object(next) {
-                *slot = next;
-                return true;
-            }
-        }
-        false
-    }
-
     #[inline(always)]
     pub(crate) fn number_if_active_object_route(&self) -> Option<f64> {
         match &*self.0.state.borrow() {

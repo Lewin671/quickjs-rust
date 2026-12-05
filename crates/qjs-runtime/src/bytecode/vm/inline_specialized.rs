@@ -43,7 +43,7 @@ pub(super) fn try_add(
         }
         return true;
     }
-    inline_data::try_binary_specialized_miss(regs, active, meta, inst)
+    inline_data::try_binary_miss(regs, active, meta, inst)
 }
 
 #[cfg_attr(debug_assertions, inline(never))]
@@ -73,7 +73,7 @@ pub(super) fn try_sub(
         }
         return true;
     }
-    inline_data::try_binary_specialized_miss(regs, active, meta, inst)
+    inline_data::try_binary_miss(regs, active, meta, inst)
 }
 
 #[cfg_attr(debug_assertions, inline(never))]
@@ -103,7 +103,7 @@ pub(super) fn try_mul(
         }
         return true;
     }
-    inline_data::try_binary_specialized_miss(regs, active, meta, inst)
+    inline_data::try_binary_miss(regs, active, meta, inst)
 }
 
 #[cfg_attr(debug_assertions, inline(never))]
@@ -130,7 +130,7 @@ pub(super) fn try_add_const(
         }
         return true;
     }
-    inline_data::try_binary_const_specialized_miss(regs, active, meta, constants, inst)
+    inline_data::try_binary_const_miss(regs, active, meta, constants, inst)
 }
 
 #[cfg_attr(debug_assertions, inline(never))]
@@ -159,7 +159,7 @@ pub(super) fn try_strict_eq_const(
         }
         return true;
     }
-    inline_data::try_binary_const_specialized_miss(regs, active, meta, constants, inst)
+    inline_data::try_binary_const_miss(regs, active, meta, constants, inst)
 }
 
 #[cfg_attr(debug_assertions, inline(never))]

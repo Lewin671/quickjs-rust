@@ -366,8 +366,7 @@ impl NamedStore {
     pub(crate) fn test_set_epoch(&mut self, epoch: u64) {
         self.set_epoch(epoch);
     }
-    #[inline(always)]
-    pub(crate) fn epoch(&self) -> u64 {
+    pub(super) fn epoch(&self) -> u64 {
         self.layout.epoch.get()
     }
     pub(super) fn set_epoch(&self, epoch: u64) {
