@@ -403,3 +403,51 @@ Accepted by lead review (scope (a) only: opaque 8-byte `Value` + `HeapHeader`/`H
 8. **Auditable machine rewrite + per-pattern mutation proof.** Generate S9.1's rewrite via a committed script (`scripts/rewrite_value_facade.py`) with an explicit transformation pattern inventory, and cover every pattern at least twice in the mutation-testing proof (reported per pattern).
 9. **Audit observable NaN canonicalization.** Check `compare-qjs` fixtures and the complete Test262 scan for any NaN byte-pattern dependence and report any difference against QuickJS-NG explicitly.
 10. **Per-sub-step attempt budget.** One implementation pass plus at most one repair round per sub-step; §8.3 abort criteria apply to S9.3a and S9.3b separately.
+
+---
+
+## Implementation Receipts
+
+Branch `agent/t077-exec-core-s9/agy` atop `main` = `a7678211` (proposal freeze `c3da46c9`, not pushed to `origin`).
+
+### Sub-Step Commits, Screens, and Disassembly
+
+| Sub-step | Commit(s) | Targeted insns / wall (quotient vs `2.5×`) | Controls insns / wall | `dispatch::<false>` size | `subq` (`<false>`) | `shl $4` | `panic_bounds_check` | `ijmp` |
+| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Base (`main`) | `a7678211` | `1.0000` / `1.0000` | `1.0000` / `1.0000` | `20,112 B` | `440 B` | `98` | `97` | `15` |
+| S9.1a–e | `f6457f83`–`8aa7fb00` | `1.0074` / `1.0277` (`20261205T092950Z-t077-s91e-screen`, fail `>1.005`) | — | `21,644 B` | — | — | — | `40` |
+| S9.1e Repair 1 | `3056635e` | **`0.9801` / `0.9977`** (`0.12×`, `20261205T094902Z-t077-s91e-r1-screen`) | `0.9893` / `0.9962` | `19,712 B` | `440 B` | — | `97` | `18` |
+| S9.2 (`HeapRc`) | `836fd1cb` | **`0.9940` / `0.9940`** (`1.00×`, `20261205T101056Z-t077-s92-screen`) | `0.9532` / `0.9633` | `19,792 B` | `392 B` | — | `97` | `19` |
+| S9.3a (OOL flip) | `4d8b9dc3` | `1.0550` / `1.0306` (`20261205T104719Z-t077-s93a-screen`) | `1.0394` / `1.0250` | `25,376 B` | `440 B` | `1` | `97` | `34` |
+| S9.3a Repair 1 | `e4e07a1b` | **`1.0355` / `0.9841`** (10-dev wall `0.9645`, `20261205T110319Z-t077-s93a-r1-screen`) | `1.0210` / `0.9581` | `21,840 B` | `392 B` | `1` | `97` | `12` |
+| S9.3b (inline word) | `91325d86` | **`0.9755` / `0.9163`** (`3.42×`; 10-dev `0.9416`/`0.8855` `1.96×`, `20261205T111926Z-t077-s93b-screen`) | **`0.9560` / `0.8718`** (`2.91×`) | **`21,120 B`** (`<true>` `22,608 B`, combined `43,728 B`) | **`376 B`** | **`1`** | **`97`** | **`9`** |
+| S9.3b Repair 1 | `5a1a7b28` | GC active-register bound (`FrameStorage::visit_gc_edges`) for `QJS_POISON_RELEASED_SCOPES=1`; no dispatch codegen change | — | `21,120 B` | `376 B` | `1` | `97` | `9` |
+| S9.4 Debug depth | `c0ba645c` | Gate `#[inline(always)]` to `not(debug_assertions)` in `value/{access,repr/*}` & `frame_bank.rs`; zero release codegen change | — | `21,120 B` | `376 B` | `1` | `97` | `9` |
+
+All 9 OOL slot-switch helpers (`copy_non_number_reg_slot`, `clone_non_number_value_cold`, `drop_value_cold`, `clone_heap_value_cold`, `store_slot_drop_cold`, `store_number_slot_drop_cold`, `store_bool_slot_drop_cold`, `clear_slot_drop_cold`, `copy_non_number_into_slot`) are deleted; `drop_erased_header` is `112 B` cold. Disasm table verified in `20261205T121340Z-t077-s9-disasm-table`.
+
+### Struct Sizes & Measured RSS
+
+- **64-bit packed `size_of`**: `Value = 8 B` (was `16 B`; `16 B` under `--features portable-value`), `Option<Value> = 8 B` (was `16 B`), `HeapHeader = 12 B` (no `drop_fn`, Amendment 1), `ObjectData = 88 B` (was `96 B`), `ValueSlots = 24 B` (was `32 B`), `NamedStore = 56 B` (was `64 B`; `RefCell<NamedStore> = 64 B`), `Property = 24 B` (was `32 B`).
+- **Measured RSS (5 probes, median of 3 via `/usr/bin/time -l` on iMac vs `a7678211`)**:
+  - **S9.2 (`836fd1cb`, `20261205T102422Z-t077-s92-rss-disasm6`)**: `peak_rss_probe(1M)` `1.0007×`, `alloc-100k-objects` `1.0038×`, `alloc-500k-values` `1.0054×`, `alloc-100k-strings` `1.0034×`, `alloc-50k-closures` `1.0015×` — **geomean `1.0030×`** (zero per-object overhead from `12 B` `HeapHeader`).
+  - **S9.3b (`91325d86`, `20261205T111926Z-t077-s93b-screen`, identical release layouts to `c0ba645c`)**: `peak_rss_probe(1M)` `28,384 -> 12,388 KiB` (**`0.4364×`**), `alloc-100k-objects` `52,100 -> 49,280 KiB` (**`0.9459×`**), `alloc-500k-values` `11,880 -> 8,020 KiB` (**`0.6751×`**), `alloc-100k-strings` `17,608 -> 16,388 KiB` (**`0.9307×`**), `alloc-50k-closures` `39,248 -> 38,612 KiB` (**`0.9838×`**) — **geomean `0.7610×` (`-23.9%`)**.
+
+### 3-Block iMac Preview (`20261205T113618Z-t077-s9-preview`, `5a1a7b28` vs `a7678211`)
+
+- **Development (10/10 improved)**: **`0.8785×`** (**`-12.15%`**, **`1.5661× NG`**; per-case: `lodash` `0.8904`, `meriyah` `0.8721`, `immutable` `0.8457`, `moment` `0.8723`, `diff` `0.8877`, `papaparse` `0.9335`, `js-yaml` `0.8586`, `big.js` `0.9358`, `matter-js` `0.8357`, `graphlib` `0.8586`).
+- **External (45 cases, 39/45 improved)**: **`0.9269×`** (**`-7.31%`**, **`1.0375× NG`**; best `ai-astar 0.6842`, worst `imaging-desaturate 1.0784`).
+- **Broad+Sentinel (31 cases)**: **`0.9197×`** (**`-8.03%`**, **`1.2019× NG`**; broad 25 `0.9343×`, sentinel 6 `0.8615×`).
+- **86-case Portfolio**: **`0.9186×`** (**`-8.14%`**, **`1.1476× NG`**). `0` measurement issues. Formal 30-block, held-out, and formal RSS remain lead-owned.
+
+### Verification & Amendment Receipts
+
+- **S9.1a 48-bit address check (Amendment 5)**: `value::layout_tests::host_allocations_fit_48_bits` landed in `f6457f83` and passed on local arm64 macOS and iMac x86_64 (`20261205T090832Z-t077-s91a-addr-test`); Linux CI targets (`x86_64`/`aarch64-unknown-linux-gnu`) await lead push since this branch is not pushed to `origin`.
+- **Facade rewrite & mutation proof (Amendment 8)**: Committed scripts `scripts/rust_lexer.py`, `scripts/rewrite_value_facade.py`, and `scripts/lower_single_variant_views.py` applied 9,990 rewrites across 16 active transformation patterns; per-pattern mutation proof killed **32/32** mutants (2 per active pattern).
+- **Public API break (Amendment 6)**: `pub enum Value` became opaque `pub struct Value` with `pub` constructors/predicates/accessors (`Value::undefined()`, `null()`, `boolean()`, `number()`, `string()`, `string_from_utf8()`, `kind()`, `is_*()`, `as_number()`, `as_bool()`, `as_string()`, `into_string()`, `ValueKind`), documented in `docs/architecture.md`, `crates/qjs-runtime/src/lib.rs`, and `crates/qjs-runtime/src/value/mod.rs`; `qjs-cli` is the sole workspace consumer and builds cleanly.
+- **NaN canonicalization audit (Amendment 9)**: `compare-qjs` 349/349 × 4 and complete Test262 42,672/42,672 show **0 differences** vs QuickJS-NG. Direct byte-pattern checks match QuickJS-NG on `0/0` in `Float64Array`, `DataView.setFloat64(0, NaN)` / `setFloat32(0, NaN)`, and raw untouched `ArrayBuffer` reads; round-tripping non-canonical payload NaNs (`f[0] = f[0]`) and `-NaN` canonicalizes to `+QNaN` (`000000000000f87f`), whereas QuickJS-NG preserves payload/sign bits (`010203040506f87f` / `000000000000f8ff`), which is specification-legal under ES2025.
+- **Miri, ASan, `-Z ub-checks=yes` (and coverage limits)**:
+  - Miri (`-Zmiri-strict-provenance -Zmiri-tree-borrows -Zmiri-symbolic-alignment-check`): `value::heap_rc::tests` **9/9**, `value::repr::number_matrix_tests` pure-Rust packed **4/4** (`case_05`, `case_06`, `case_21`, `packed_encoded_number_tripwire`), `portable-value` **3/3** — 0 UB, 0 provenance/aliasing errors. Limit: Miri cannot execute full-realm JS `eval()` tests, Test262, or OS-page allocators.
+  - ASan (`-Z sanitizer=address`): **2,421/2,421** `qjs-runtime` unit tests, release ASan `compare-qjs.sh` **349/349**, release ASan depth probe **14/14**, and release ASan fuzzer slices (`fuzzarith`/`fuzzic`/`fuzzs8`, 150 seeds) — 0 ASan errors. Limit: ASan does not cover the 42,672-case Test262 scan or Rust aliasing/provenance UB.
+  - UB checks (`-Z ub-checks=yes -C overflow-checks=yes`, release): **2,416/2,416** non-debug-only tests passed with 0 UB/overflow (the 3 `debug_assertions`-only poison tests are inapplicable in `--release`).
+- **Correctness gates**: `./scripts/check.sh` (including `--features portable-value`, `agents`, `perf-counters`, `5,176` Test262 subset), `RUSTFLAGS="-D warnings" cargo build --release --workspace`, 4-way `compare-qjs.sh` **349/349 × 4**, complete Test262 `--all --exact --engine both` (`QJS_CLI_PROFILE=release QJS_AGENTS=1`) **42,672 / 42,672** (`0` actionable gaps, `0` fail, `0` timeout, counts unchanged vs `burndown.jsonl`), `T077-s3a-depth-probe.py` **28/28** (`0` lost depth, `0` stack aborts; debug `forEach 958->1043`, `map 930->1014`, `reduce 968->1058`, `yield_star 416->474`; release `yield_star 3970->4096 cap`) + Stage 8 `depthmine.py` **52/52** (`0` losses, `foreach` deeper in all 4 modes), dual debug stress **2,421/2,421 × 2** (`QJS_VERIFY_BINDINGS=1 QJS_POISON_RELEASED_SCOPES=1 QJS_VERIFY_IC=1` ± `QJS_FORCE_EVAL_EXPOSURE=1`), `tools.binding_fuzz.run` (200 seeds × 6 modes = 1,200 runs, `0` regressions), Stage 4 static matrices (`6/6`), and Stage 4–8 differential fuzzers (`1,260` seeds total across `fuzz`, `fuzz2`, `fuzzcb`, `recfuzz`, `fuzzic`, `fuzzcall`, `fuzzarith`, `myfuzz`, `fuzzs8`, `0` `H!=B` diffs).
