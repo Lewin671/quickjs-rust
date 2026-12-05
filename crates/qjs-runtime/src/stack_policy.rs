@@ -233,22 +233,6 @@ impl StackPolicy {
         }
     }
 
-    /// Fast-path JS frame reservation with no `RuntimeError` stack slot on the
-    /// hot path; returns `false` when an interrupt is active or `max_js_frames`
-    /// is reached so the caller can invoke `try_push_js_frame` cold.
-    #[inline(always)]
-    pub(crate) fn try_push_js_frame_fast(&self) -> bool {
-        if self.interrupt_state.get() != 0 {
-            return false;
-        }
-        let frames = self.js_frames.get();
-        if frames >= self.max_js_frames {
-            return false;
-        }
-        self.js_frames.set(frames + 1);
-        true
-    }
-
     /// Reserves one JS frame on the explicit heap activation stack where Rust
     /// call depth is flat.
     #[inline]

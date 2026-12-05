@@ -436,203 +436,14 @@ impl Vm<'_, '_> {
 
     #[cold]
     #[inline(never)]
-    fn try_push_js_frame_slow_direct(
+    fn fail_borrowed_leaf_overflow(
         &mut self,
-        caller_base: usize,
-        this_reg: Option<u16>,
-        arg_start: u16,
-        argc: usize,
-        func: &Function,
-    ) -> Result<bool, RuntimeError> {
-        match self
-            .runtime
-            .stack_policy
-            .try_push_js_frame(func.creation_realm())
-        {
-            Ok(()) => Ok(true),
-            Err(overflow_error) => {
-                if let Some(r) = this_reg {
-                    clear_slot(
-                        &mut self.runtime.active_storage.registers[caller_base + r as usize],
-                    );
-                }
-                clear_caller_arg_tail(
-                    &mut self.runtime.active_storage.registers,
-                    caller_base + arg_start as usize,
-                    argc,
-                );
-                self.raise_in_current_frame(overflow_error)?;
-                Ok(false)
-            }
-        }
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn fail_direct_leaf_push_err(
-        &mut self,
-        caller_base: usize,
-        arg_start: u16,
-        argc: usize,
+        func: Function,
         err: RuntimeError,
     ) -> Result<Option<Option<FrameExit>>, RuntimeError> {
-        self.load_active_from_top();
-        self.runtime.stack_policy.pop_js_frame();
-        clear_caller_arg_tail(
-            &mut self.runtime.active_storage.registers,
-            caller_base + arg_start as usize,
-            argc,
-        );
+        drop(func);
         self.raise_in_current_frame(err)?;
         Ok(Some(None))
-    }
-
-    #[cfg_attr(debug_assertions, inline(never))]
-    #[cfg_attr(not(debug_assertions), inline(always))]
-    pub(super) fn try_fast_direct_leaf_call(
-        &mut self,
-        dst: u16,
-        this_reg: Option<u16>,
-        callee_reg: u16,
-        arg_start: u16,
-        argc: usize,
-    ) -> Result<Option<Option<FrameExit>>, RuntimeError> {
-        let kind = {
-            let Some(func) = self.peek_reg(callee_reg).as_function() else {
-                return Ok(None);
-            };
-            let Some(k) = fast_call_kind_if_admitted(func) else {
-                return Ok(None);
-            };
-            k
-        };
-
-        let Some(func) = self.take_reg(callee_reg).into_function() else {
-            unreachable!("verified direct leaf function");
-        };
-        crate::diagnostics::count!(ordinary_call_attempts);
-        crate::diagnostics::count!(direct_leaf_frames);
-
-        let caller_base = self.top_base();
-        if !self.runtime.stack_policy.try_push_js_frame_fast()
-            && !self.try_push_js_frame_slow_direct(caller_base, this_reg, arg_start, argc, &func)?
-        {
-            drop(func);
-            return Ok(Some(None));
-        }
-
-        // Flush caller's `self.active` first so `install_clean_direct_leaf_active`
-        // can populate `self.active` in place with zero 136-byte stack copy.
-        self.flush_active_to_top();
-        let forcing = self.runtime.binding_debug.forcing();
-        let (width, need_this, lexical_this, param_count, contiguous_param_base, clean_meta) = {
-            let bc = func.bytecode.as_deref().expect("checked bytecode");
-            let tpl = bc
-                .direct_leaf_template()
-                .expect("checked direct leaf template");
-            let clean_meta = self.install_clean_direct_leaf_active(&func, tpl, kind, forcing);
-            (
-                usize::from(tpl.num_registers),
-                tpl.uses_this && !func.lexical_this,
-                func.lexical_this,
-                tpl.param_slots.len(),
-                tpl.contiguous_param_base,
-                clean_meta,
-            )
-        };
-
-        let recv = if need_this {
-            let raw_this = this_reg.map(|r| self.take_reg(r));
-            receiver_for_used_this(&func, raw_this, self.runtime)
-        } else {
-            if let Some(r) = this_reg {
-                clear_slot(&mut self.runtime.active_storage.registers[caller_base + r as usize]);
-            }
-            Value::undefined()
-        };
-
-        let (initial_flags, initial_written, is_clean) = match clean_meta {
-            Some((flags, written)) => (flags, written, true),
-            None => (0, 0, false),
-        };
-        let callee_base = match self
-            .runtime
-            .active_storage
-            .push_clean_direct_leaf_no_target(
-                Value::function(func),
-                recv,
-                width,
-                argc,
-                dst,
-                initial_flags,
-                initial_written,
-                lexical_this,
-            ) {
-            Ok(base) => base,
-            Err(err) => return self.fail_direct_leaf_push_err(caller_base, arg_start, argc, err),
-        };
-
-        let copy_count = argc.min(param_count);
-        let start = caller_base + arg_start as usize;
-        if copy_count > 0 {
-            if contiguous_param_base != NO_REG {
-                let param_base = usize::from(contiguous_param_base);
-                let (callers, callee_tail) = self
-                    .runtime
-                    .active_storage
-                    .registers
-                    .split_at_mut(callee_base);
-                for (i, dst_slot) in callee_tail[param_base..param_base + copy_count]
-                    .iter_mut()
-                    .enumerate()
-                {
-                    let val = std::mem::replace(&mut callers[start + i], Value::undefined());
-                    // Fresh callee window is guaranteed `Value::Undefined` by `push_clean_direct_leaf_no_target`,
-                    // and contiguous parameter slots `param_base..param_base + copy_count` are pairwise distinct.
-                    store_into_undefined_slot(dst_slot, val);
-                }
-            } else {
-                stage_non_contiguous_direct_leaf_args(
-                    &mut self.runtime.active_storage.registers,
-                    start,
-                    callee_base,
-                    copy_count,
-                );
-            }
-        }
-        if argc > copy_count {
-            clear_caller_arg_tail(
-                &mut self.runtime.active_storage.registers,
-                start + copy_count,
-                argc - copy_count,
-            );
-        }
-
-        self.finish_direct_leaf_push(is_clean, kind);
-        crate::diagnostics::count!(same_vm_frame_entries);
-        Ok(Some(Some(FrameExit::PushedFrame)))
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn try_push_js_frame_slow_borrowed(&mut self, func: &Function) -> Result<bool, RuntimeError> {
-        match self
-            .runtime
-            .stack_policy
-            .try_push_js_frame(func.creation_realm())
-        {
-            Ok(()) => Ok(true),
-            Err(overflow_error) => {
-                self.raise_in_current_frame(overflow_error)?;
-                Ok(false)
-            }
-        }
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn borrowed_leaf_receiver_cold(&mut self, func: &Function) -> Value {
-        receiver_for_used_this(func, None, self.runtime)
     }
 
     #[cold]
@@ -683,11 +494,12 @@ impl Vm<'_, '_> {
         arg1_slot: u16,
         argc: usize,
     ) -> Result<Option<Option<FrameExit>>, RuntimeError> {
-        if !self.runtime.stack_policy.try_push_js_frame_fast()
-            && !self.try_push_js_frame_slow_borrowed(&func)?
+        if let Err(overflow_error) = self
+            .runtime
+            .stack_policy
+            .try_push_js_frame(func.creation_realm())
         {
-            drop(func);
-            return Ok(Some(None));
+            return self.fail_borrowed_leaf_overflow(func, overflow_error);
         }
         crate::diagnostics::count!(ordinary_call_attempts);
         crate::diagnostics::count!(direct_leaf_frames);
@@ -721,7 +533,7 @@ impl Vm<'_, '_> {
         };
 
         let recv = if need_this {
-            self.borrowed_leaf_receiver_cold(&func)
+            receiver_for_used_this(&func, None, self.runtime)
         } else {
             Value::undefined()
         };
@@ -730,19 +542,17 @@ impl Vm<'_, '_> {
             Some((flags, written)) => (flags, written, true),
             None => (0, 0, false),
         };
-        let callee_base = match self
-            .runtime
-            .active_storage
-            .push_clean_direct_leaf_no_target(
-                Value::function(func),
-                recv,
-                width,
-                argc,
-                effective_dst,
-                initial_flags,
-                initial_written,
-                lexical_this,
-            ) {
+        let callee_base = match self.runtime.active_storage.push_clean_direct_leaf(
+            Value::function(func),
+            recv,
+            None,
+            width,
+            argc,
+            effective_dst,
+            initial_flags,
+            initial_written,
+            lexical_this,
+        ) {
             Ok(base) => base,
             Err(err) => return self.fail_borrowed_leaf_push_err(err),
         };
@@ -893,19 +703,17 @@ impl Vm<'_, '_> {
         };
         // Store `Value::Object(instance)` directly in `prefix[1]` with `CONSTRUCT`:
         // it serves as both `this` and the fallback return instance (zero ObjectRef clone).
-        let callee_base = match self
-            .runtime
-            .active_storage
-            .push_clean_direct_leaf_no_target(
-                Value::function(func),
-                Value::object(instance),
-                width,
-                argc,
-                effective_dst,
-                initial_flags,
-                initial_written,
-                lexical_this,
-            ) {
+        let callee_base = match self.runtime.active_storage.push_clean_direct_leaf(
+            Value::function(func),
+            Value::object(instance),
+            None,
+            width,
+            argc,
+            effective_dst,
+            initial_flags,
+            initial_written,
+            lexical_this,
+        ) {
             Ok(b) => b,
             Err(err) => {
                 self.load_active_from_top();
