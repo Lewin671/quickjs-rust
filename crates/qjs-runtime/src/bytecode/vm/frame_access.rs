@@ -19,9 +19,9 @@ use crate::{
 };
 
 use super::super::frame_bank::{
-    CLEAN_SIMPLE, CLEAN_SIMPLE_INIT_MASK_BITS, DIRECT_EVAL_WITH_STACK, DIRECT_MUTABLE_UPVALUES,
-    FrameHeader, HAS_GLOBAL_ROOT, HAS_MODULE_IMPORTS, PREFIX, READONLY_UPVALUES, REFERENCE_HOOKS,
-    ROOT_FULL_ENV, STOP_AT_PROLOGUE, STRICT, store_slot,
+    CLEAN_SIMPLE, DIRECT_EVAL_WITH_STACK, DIRECT_MUTABLE_UPVALUES, FAST_CAPTURED_CELLS,
+    FAST_RECEIVED_INDEX_BITS, FrameHeader, HAS_GLOBAL_ROOT, HAS_MODULE_IMPORTS, PREFIX,
+    READONLY_UPVALUES, REFERENCE_HOOKS, ROOT_FULL_ENV, STOP_AT_PROLOGUE, STRICT, store_slot,
 };
 use super::super::frame_program::FrameBytecode;
 use super::super::reference_admission::AdmissionContext;
@@ -553,7 +553,7 @@ pub(in crate::bytecode) fn resolve_local_upvalue_cell<'a>(
     if (header.flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0
         && let Some(owner) = (prefix[0]).as_function()
     {
-        if slot < CLEAN_SIMPLE_INIT_MASK_BITS {
+        if slot < FAST_RECEIVED_INDEX_BITS {
             let idx = bytecode.fast_received_index[slot];
             if idx != u8::MAX {
                 return owner.upvalues.get(idx as usize);
@@ -771,7 +771,7 @@ impl<'a> Vm<'a, '_> {
         }
         let flags = &mut self.top_header_mut().flags;
         if value {
-            *flags |= DIRECT_EVAL_WITH_STACK;
+            *flags = (*flags | DIRECT_EVAL_WITH_STACK) & !FAST_CAPTURED_CELLS;
         } else {
             *flags &= !DIRECT_EVAL_WITH_STACK;
         }
@@ -921,8 +921,12 @@ impl<'a> Vm<'a, '_> {
         &mut self,
         scope: Option<crate::binding::ScopeId>,
     ) {
-        if scope.is_some() && (self.top_header().flags & CLEAN_SIMPLE) != 0 {
-            self.demote_clean_simple_to_cold();
+        if scope.is_some() {
+            if (self.top_header().flags & CLEAN_SIMPLE) != 0 {
+                self.demote_clean_simple_to_cold();
+            } else {
+                self.top_header_mut().flags &= !FAST_CAPTURED_CELLS;
+            }
         }
         self.active.set_binding_scope(scope);
     }
@@ -1003,7 +1007,7 @@ impl<'a> Vm<'a, '_> {
             cold.local_init_extra.resize(num_locals - 128, false);
         }
         let header = self.top_header_mut();
-        header.flags &= !CLEAN_SIMPLE;
+        header.flags &= !(CLEAN_SIMPLE | FAST_CAPTURED_CELLS);
         header.cold = Some(cold);
     }
 

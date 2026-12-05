@@ -71,6 +71,23 @@ impl Vm<'_, '_> {
                     "CLEAN_SIMPLE high local_init_mask bits must match template"
                 );
             }
+            if (self.top_header().flags & super::frame_bank::FAST_CAPTURED_CELLS) != 0 {
+                let flags = self.top_header().flags;
+                debug_assert!(
+                    !self.active.has_binding_scope()
+                        && !bc.contains_direct_eval()
+                        && self.scope_cursor().is_none()
+                        && (flags
+                            & (super::frame_bank::HAS_GLOBAL_ROOT
+                                | super::frame_bank::DIRECT_EVAL_WITH_STACK))
+                            == 0
+                        && (flags
+                            & (super::frame_bank::READONLY_UPVALUES
+                                | super::frame_bank::DIRECT_MUTABLE_UPVALUES))
+                            != 0,
+                    "FAST_CAPTURED_CELLS invariant violated"
+                );
+            }
         }
         if !self.runtime.binding_debug.verifying() {
             return;

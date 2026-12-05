@@ -51,7 +51,7 @@ use std::rc::Rc;
 
 use crate::binding::ScopeId;
 use crate::bytecode::binding_plan::{BindingPlan, InitialSlot};
-use crate::bytecode::frame_bank::CLEAN_SIMPLE_INIT_MASK_BITS;
+use crate::bytecode::frame_bank::FAST_RECEIVED_INDEX_BITS;
 use crate::bytecode::ir::{Local, Op};
 use crate::bytecode::reg_code::{
     FLAG_BIN_ASSIGN_DST, FLAG_BIN_LHS_LOCAL, FLAG_BIN_RHS_LOCAL, FLAG_CMP_LHS_LOCAL,
@@ -165,7 +165,7 @@ impl<'a> Lowerer<'a> {
 
     pub(super) fn can_call_local_callee(&self, slot: usize) -> bool {
         self.can_fast_local(slot)
-            || (slot < CLEAN_SIMPLE_INIT_MASK_BITS
+            || (slot < FAST_RECEIVED_INDEX_BITS
                 && self
                     .locals
                     .get(slot)
