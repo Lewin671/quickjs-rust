@@ -591,7 +591,7 @@ impl GlobalBindingCache {
     }
 
     #[allow(clippy::too_many_arguments)]
-    #[inline(never)]
+    #[inline(always)]
     pub(super) fn try_store(
         &self,
         regs: &mut [Value],
@@ -605,6 +605,52 @@ impl GlobalBindingCache {
         if mirror_slot != NO_REG && mirror_slot >= 128 {
             return false;
         }
+        if let Value::Number(n) = regs[src_reg as usize] {
+            let state = self.state.borrow();
+            if let GlobalStoreEntry::ObjectData {
+                realm_addr: cached_addr,
+                realm_generation: cached_gen,
+                layout_id,
+                layout_epoch,
+                slot,
+                cell,
+                ..
+            } = &state.store
+                && *layout_id != 0
+                && *cached_addr == Rc::as_ptr(realm) as usize
+                && *cached_gen == realm.binding_cells().generation()
+                && let Some(global_this) = realm.global_object()
+                && global_this.named_kind() == Some(0)
+                && cell.try_write_active_object_number(n, |num| {
+                    global_this.write_number_in_place_by_id_epoch(
+                        realm.atoms(),
+                        *layout_id,
+                        *layout_epoch,
+                        *slot as usize,
+                        num,
+                    )
+                })
+            {
+                drop(state);
+                Self::clear_mirror_slot_if_needed(regs, active, header, bytecode, mirror_slot);
+                return true;
+            }
+        }
+        self.try_store_slow(regs, active, header, bytecode, realm, src_reg, mirror_slot)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
+    fn try_store_slow(
+        &self,
+        regs: &mut [Value],
+        active: &mut ActiveFrameCache,
+        header: &FrameHeader,
+        bytecode: &Bytecode,
+        realm: &Realm,
+        src_reg: u16,
+        mirror_slot: u16,
+    ) -> bool {
         let state = self.state.borrow();
         let entry_ok = match &state.store {
             GlobalStoreEntry::Empty => return false,
@@ -694,8 +740,42 @@ impl GlobalBindingCache {
         }
     }
 
-    #[inline(never)]
+    #[inline(always)]
     pub(super) fn try_store_in_realm(&self, realm: &Realm, value: Value) -> Result<(), Value> {
+        if let Value::Number(n) = value {
+            let state = self.state.borrow();
+            if let GlobalStoreEntry::ObjectData {
+                realm_addr: cached_addr,
+                realm_generation: cached_gen,
+                layout_id,
+                layout_epoch,
+                slot,
+                cell,
+                ..
+            } = &state.store
+                && *layout_id != 0
+                && *cached_addr == Rc::as_ptr(realm) as usize
+                && *cached_gen == realm.binding_cells().generation()
+                && let Some(global_this) = realm.global_object()
+                && global_this.named_kind() == Some(0)
+                && cell.try_write_active_object_number(n, |num| {
+                    global_this.write_number_in_place_by_id_epoch(
+                        realm.atoms(),
+                        *layout_id,
+                        *layout_epoch,
+                        *slot as usize,
+                        num,
+                    )
+                })
+            {
+                return Ok(());
+            }
+        }
+        self.try_store_in_realm_slow(realm, value)
+    }
+
+    #[inline(never)]
+    fn try_store_in_realm_slow(&self, realm: &Realm, value: Value) -> Result<(), Value> {
         let state = self.state.borrow();
         match &state.store {
             GlobalStoreEntry::Empty => Err(value),
@@ -765,12 +845,45 @@ impl GlobalBindingCache {
         }
     }
 
-    #[inline(never)]
+    #[inline(always)]
     pub(super) fn try_update_number_in_realm(&self, realm: &Realm, op: qjs_ast::UpdateOp) -> bool {
         let delta = match op {
             qjs_ast::UpdateOp::Increment => 1.0,
             qjs_ast::UpdateOp::Decrement => -1.0,
         };
+        let state = self.state.borrow();
+        if let GlobalStoreEntry::ObjectData {
+            realm_addr: cached_addr,
+            realm_generation: cached_gen,
+            layout_id,
+            layout_epoch,
+            slot,
+            cell,
+            ..
+        } = &state.store
+            && *layout_id != 0
+            && *cached_addr == Rc::as_ptr(realm) as usize
+            && *cached_gen == realm.binding_cells().generation()
+            && let Some(global_this) = realm.global_object()
+            && global_this.named_kind() == Some(0)
+            && cell.try_update_active_object_number(delta, |next| {
+                global_this.write_number_in_place_by_id_epoch(
+                    realm.atoms(),
+                    *layout_id,
+                    *layout_epoch,
+                    *slot as usize,
+                    next,
+                )
+            })
+        {
+            return true;
+        }
+        drop(state);
+        self.try_update_number_in_realm_slow(realm, delta)
+    }
+
+    #[inline(never)]
+    fn try_update_number_in_realm_slow(&self, realm: &Realm, delta: f64) -> bool {
         let state = self.state.borrow();
         match &state.store {
             GlobalStoreEntry::Empty => false,
@@ -798,7 +911,7 @@ impl GlobalBindingCache {
     }
 
     #[allow(clippy::too_many_arguments)]
-    #[inline(never)]
+    #[inline(always)]
     pub(super) fn try_update_number(
         &self,
         regs: &mut [Value],
@@ -816,6 +929,51 @@ impl GlobalBindingCache {
             qjs_ast::UpdateOp::Increment => 1.0,
             qjs_ast::UpdateOp::Decrement => -1.0,
         };
+        let state = self.state.borrow();
+        if let GlobalStoreEntry::ObjectData {
+            realm_addr: cached_addr,
+            realm_generation: cached_gen,
+            layout_id,
+            layout_epoch,
+            slot,
+            cell,
+            ..
+        } = &state.store
+            && *layout_id != 0
+            && *cached_addr == Rc::as_ptr(realm) as usize
+            && *cached_gen == realm.binding_cells().generation()
+            && let Some(global_this) = realm.global_object()
+            && global_this.named_kind() == Some(0)
+            && cell.try_update_active_object_number(delta, |next| {
+                global_this.write_number_in_place_by_id_epoch(
+                    realm.atoms(),
+                    *layout_id,
+                    *layout_epoch,
+                    *slot as usize,
+                    next,
+                )
+            })
+        {
+            drop(state);
+            Self::clear_mirror_slot_if_needed(regs, active, header, bytecode, mirror_slot);
+            return true;
+        }
+        drop(state);
+        self.try_update_number_slow(regs, active, header, bytecode, realm, delta, mirror_slot)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
+    fn try_update_number_slow(
+        &self,
+        regs: &mut [Value],
+        active: &mut ActiveFrameCache,
+        header: &FrameHeader,
+        bytecode: &Bytecode,
+        realm: &Realm,
+        delta: f64,
+        mirror_slot: u16,
+    ) -> bool {
         let state = self.state.borrow();
         let ok = match &state.store {
             GlobalStoreEntry::Empty => return false,

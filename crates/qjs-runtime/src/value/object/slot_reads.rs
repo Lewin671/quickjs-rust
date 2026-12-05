@@ -374,6 +374,34 @@ impl ObjectRef {
         Ok(())
     }
 
+    /// Direct monomorphic own writable numeric slot overwrite in place keyed by
+    /// `(LayoutId, epoch)` plus live `AtomDomain` identity. Returns `true` only
+    /// when the existing slot is already `Value::Number`, doing zero drop and
+    /// zero re-entrancy so callers may hold another `RefMut` safely.
+    #[inline(always)]
+    pub(crate) fn write_number_in_place_by_id_epoch(
+        &self,
+        domain: &AtomDomain,
+        expected_id: u64,
+        expected_epoch: u64,
+        slot: usize,
+        number: f64,
+    ) -> bool {
+        let mut store = self.0.properties.borrow_mut();
+        if store.layout_id().get() != expected_id
+            || store.epoch() != expected_epoch
+            || !store.domain().ptr_eq(domain)
+        {
+            return false;
+        }
+        store.prepare_guarded_write();
+        if let Some(Value::Number(dst_n)) = store.slot_value_mut(slot) {
+            *dst_n = number;
+            return true;
+        }
+        false
+    }
+
     /// Direct monomorphic own writable slot overwrite from `&Value` keyed by
     /// `(LayoutId, epoch)` plus live `AtomDomain` identity (shared or dictionary).
     #[inline(always)]

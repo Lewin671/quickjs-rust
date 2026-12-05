@@ -856,8 +856,8 @@ pub(super) fn try_assign_captured_value(
 }
 
 #[allow(clippy::too_many_arguments)]
-#[inline(never)]
-pub(super) fn try_binary_slow(
+#[inline(always)]
+fn try_binary_slow_body(
     regs: &mut [Value],
     active: &ActiveFrameCache,
     meta: &FrameMeta<'_>,
@@ -929,7 +929,21 @@ pub(super) fn try_binary_slow(
 
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
-pub(super) fn try_binary_const_slow(
+pub(super) fn try_binary_slow(
+    regs: &mut [Value],
+    active: &ActiveFrameCache,
+    meta: &FrameMeta<'_>,
+    dst: u16,
+    left_reg: u16,
+    right_reg: u16,
+    flags: u8,
+) -> bool {
+    try_binary_slow_body(regs, active, meta, dst, left_reg, right_reg, flags)
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+fn try_binary_const_slow_body(
     regs: &mut [Value],
     active: &ActiveFrameCache,
     meta: &FrameMeta<'_>,
@@ -979,7 +993,24 @@ pub(super) fn try_binary_const_slow(
 
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
-pub(super) fn try_non_number_binary_fast(
+pub(super) fn try_binary_const_slow(
+    regs: &mut [Value],
+    active: &ActiveFrameCache,
+    meta: &FrameMeta<'_>,
+    constants: &[Value],
+    dst: u16,
+    left_reg: u16,
+    const_idx: usize,
+    flags: u8,
+) -> bool {
+    try_binary_const_slow_body(
+        regs, active, meta, constants, dst, left_reg, const_idx, flags,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+fn try_non_number_binary_fast_body(
     regs: &mut [Value],
     dst: u16,
     left_reg: u16,
@@ -1012,7 +1043,19 @@ pub(super) fn try_non_number_binary_fast(
 
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
-pub(super) fn try_binary_const_non_number(
+pub(super) fn try_non_number_binary_fast(
+    regs: &mut [Value],
+    dst: u16,
+    left_reg: u16,
+    right_reg: u16,
+    flags: u8,
+) -> bool {
+    try_non_number_binary_fast_body(regs, dst, left_reg, right_reg, flags)
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+fn try_binary_const_non_number_body(
     regs: &mut [Value],
     constants: &[Value],
     dst: u16,
@@ -1039,6 +1082,74 @@ pub(super) fn try_binary_const_non_number(
     }
     store_slot(&mut regs[dst as usize], value);
     true
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+pub(super) fn try_binary_const_non_number(
+    regs: &mut [Value],
+    constants: &[Value],
+    dst: u16,
+    left_reg: u16,
+    const_idx: usize,
+    flags: u8,
+) -> bool {
+    try_binary_const_non_number_body(regs, constants, dst, left_reg, const_idx, flags)
+}
+
+/// Single-hop out-of-line miss handler for specialized `Add`/`Sub`/`Mul` ops:
+/// keeps the in-dispatch call site at 4 arguments (zero `dispatch::<false>`
+/// spill growth) while executing both the non-number and captured-local paths
+/// directly inline with zero secondary OOL hop.
+#[inline(never)]
+pub(super) fn try_binary_specialized_miss(
+    regs: &mut [Value],
+    active: &ActiveFrameCache,
+    meta: &FrameMeta<'_>,
+    inst: &RegInst,
+) -> bool {
+    let flags = inst.flags;
+    let lhs_local = (flags & FLAG_BIN_LHS_LOCAL) != 0;
+    let rhs_local = (flags & FLAG_BIN_RHS_LOCAL) != 0;
+    let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
+    let fast_ok =
+        active.fast_read_opt_two_hot(inst.b as usize, lhs_local, inst.c as usize, rhs_local)
+            && (!assign_dst || active.fast_assign_slot_hot(inst.a as usize));
+    if fast_ok {
+        try_non_number_binary_fast_body(regs, inst.a, inst.b, inst.c, flags)
+    } else {
+        try_binary_slow_body(regs, active, meta, inst.a, inst.b, inst.c, flags)
+    }
+}
+
+/// Single-hop out-of-line miss handler for specialized `AddConst`/`StrictEqConst`.
+#[inline(never)]
+pub(super) fn try_binary_const_specialized_miss(
+    regs: &mut [Value],
+    active: &ActiveFrameCache,
+    meta: &FrameMeta<'_>,
+    constants: &[Value],
+    inst: &RegInst,
+) -> bool {
+    let flags = inst.flags;
+    let lhs_local = (flags & FLAG_BIN_LHS_LOCAL) != 0;
+    let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
+    let fast_ok = (!lhs_local || active.fast_read_slot_hot(inst.b as usize))
+        && (!assign_dst || active.fast_assign_slot_hot(inst.a as usize));
+    if fast_ok {
+        try_binary_const_non_number_body(regs, constants, inst.a, inst.b, inst.c as usize, flags)
+    } else {
+        try_binary_const_slow_body(
+            regs,
+            active,
+            meta,
+            constants,
+            inst.a,
+            inst.b,
+            inst.c as usize,
+            flags,
+        )
+    }
 }
 
 #[inline(always)]
