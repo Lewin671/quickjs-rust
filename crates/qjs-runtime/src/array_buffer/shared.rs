@@ -25,7 +25,7 @@ pub(crate) fn install_shared_array_buffer(
         true,
         env.realm(),
     );
-    prototype.define_non_enumerable("constructor".to_owned(), Value::Function(function.clone()));
+    prototype.define_non_enumerable("constructor".to_owned(), Value::function(function.clone()));
     for (name, native) in [
         (
             "byteLength",
@@ -43,7 +43,7 @@ pub(crate) fn install_shared_array_buffer(
         prototype.define_property(
             name.to_owned(),
             Property::accessor(
-                Some(Value::Function(Function::new_native(
+                Some(Value::function(Function::new_native(
                     Some(&format!("get {name}")),
                     0,
                     native,
@@ -58,7 +58,7 @@ pub(crate) fn install_shared_array_buffer(
     }
     prototype.define_non_enumerable(
         "grow".to_owned(),
-        Value::Function(Function::new_native(
+        Value::function(Function::new_native(
             Some("grow"),
             1,
             NativeFunction::SharedArrayBufferPrototypeGrow,
@@ -68,7 +68,7 @@ pub(crate) fn install_shared_array_buffer(
     );
     prototype.define_non_enumerable(
         "slice".to_owned(),
-        Value::Function(Function::new_native(
+        Value::function(Function::new_native(
             Some("slice"),
             2,
             NativeFunction::SharedArrayBufferPrototypeSlice,
@@ -82,16 +82,16 @@ pub(crate) fn install_shared_array_buffer(
     );
     function.define_property(
         "prototype".to_owned(),
-        Property::fixed_non_enumerable(Value::Object(prototype)),
+        Property::fixed_non_enumerable(Value::object(prototype)),
     );
     symbol::define_species_accessor(env, &function);
     env.realm().initialize_intrinsic_constructor(
         crate::context::IntrinsicConstructor::SharedArrayBuffer,
         function.clone(),
     );
-    let value = Value::Function(function);
+    let value = Value::function(function);
     env.insert_realm("SharedArrayBuffer".to_owned(), value.clone());
-    if let Value::Object(global_object) = global_this {
+    if let crate::ValueView::Object(global_object) = global_this.view() {
         global_object.define_non_enumerable("SharedArrayBuffer".to_owned(), value);
     }
 }
@@ -109,7 +109,10 @@ pub(crate) fn native_shared_array_buffer(
         });
     }
     let length = to_index_unbounded(
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
     let max_byte_length = resizable_max_byte_length(argument_values.get(1).cloned(), env)?;
@@ -133,21 +136,21 @@ pub(crate) fn native_shared_array_buffer(
     if let Some(max) = max_byte_length {
         define_max_byte_length(&object, max);
     }
-    Ok(Value::Object(object))
+    Ok(Value::object(object))
 }
 
 pub(crate) fn native_shared_array_buffer_prototype_byte_length(
     this_value: Value,
 ) -> Result<Value, RuntimeError> {
     let object = object(&this_value)?;
-    Ok(Value::Number(buffer_bytes(&object).len() as f64))
+    Ok(Value::number(buffer_bytes(&object).len() as f64))
 }
 
 pub(crate) fn native_shared_array_buffer_prototype_max_byte_length(
     this_value: Value,
 ) -> Result<Value, RuntimeError> {
     let object = object(&this_value)?;
-    Ok(Value::Number(
+    Ok(Value::number(
         max_byte_length(&object).unwrap_or_else(|| buffer_bytes(&object).len()) as f64,
     ))
 }
@@ -156,7 +159,7 @@ pub(crate) fn native_shared_array_buffer_prototype_growable(
     this_value: Value,
 ) -> Result<Value, RuntimeError> {
     let object = object(&this_value)?;
-    Ok(Value::Boolean(max_byte_length(&object).is_some()))
+    Ok(Value::boolean(max_byte_length(&object).is_some()))
 }
 
 pub(crate) fn native_shared_array_buffer_prototype_grow(
@@ -172,7 +175,10 @@ pub(crate) fn native_shared_array_buffer_prototype_grow(
         });
     };
     let new_length = to_index(
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
     let current_length = buffer_bytes(&object).len();
@@ -191,7 +197,7 @@ pub(crate) fn native_shared_array_buffer_prototype_grow(
     let mut bytes = buffer_bytes(&object);
     bytes.resize(new_length, 0);
     set_bytes(&object, bytes);
-    Ok(Value::Undefined)
+    Ok(Value::undefined())
 }
 
 pub(crate) fn native_shared_array_buffer_prototype_slice(
@@ -202,13 +208,19 @@ pub(crate) fn native_shared_array_buffer_prototype_slice(
     let source_object = object(&this_value)?;
     let length = buffer_bytes(&source_object).len();
     let start = slice_index(
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         length,
         0,
         env,
     )?;
     let end = slice_index(
-        argument_values.get(1).cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .get(1)
+            .cloned()
+            .unwrap_or(Value::undefined()),
         length,
         length,
         env,
@@ -217,13 +229,13 @@ pub(crate) fn native_shared_array_buffer_prototype_slice(
     let default_constructor = env
         .realm()
         .intrinsic_constructor(crate::context::IntrinsicConstructor::SharedArrayBuffer)
-        .map(Value::Function)
-        .unwrap_or(Value::Undefined);
+        .map(Value::function)
+        .unwrap_or(Value::undefined());
     let constructor = species_constructor(this_value.clone(), default_constructor, env)?;
     let result_value = construct_function(
         constructor.clone(),
         constructor,
-        vec![Value::Number(new_length as f64)],
+        vec![Value::number(new_length as f64)],
         env,
     )?;
     if result_value.same_value(&this_value) {
@@ -247,7 +259,7 @@ pub(crate) fn native_shared_array_buffer_prototype_slice(
     let mut result_bytes = buffer_bytes(&result);
     result_bytes[..new_length].copy_from_slice(&slice);
     set_bytes(&result, result_bytes);
-    Ok(Value::Object(result))
+    Ok(Value::object(result))
 }
 
 fn define_data(object: &ObjectRef, bytes: Vec<u8>) {
@@ -325,8 +337,8 @@ pub(crate) fn is_object(object: &ObjectRef) -> bool {
 }
 
 fn object(value: &Value) -> Result<ObjectRef, RuntimeError> {
-    match value {
-        Value::Object(object) if is_object(object) => Ok(object.clone()),
+    match value.view() {
+        crate::ValueView::Object(object) if is_object(object) => Ok(object.clone()),
         _ => Err(RuntimeError {
             thrown: None,
             message: "TypeError: SharedArrayBuffer method called on incompatible receiver"

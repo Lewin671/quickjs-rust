@@ -99,7 +99,7 @@ impl VarHolder {
         }
         let cell = BindingCell::with_metadata(
             BindingMetaRef::dynamic(name.to_owned(), true, true),
-            Some(Value::Undefined),
+            Some(Value::undefined()),
         );
         self.entries
             .borrow_mut()
@@ -442,11 +442,11 @@ impl ScopeCursor {
                                 env,
                             )?;
                             if matches!(
-                                unscopables,
-                                Value::Object(_)
-                                    | Value::Array(_)
-                                    | Value::Function(_)
-                                    | Value::Proxy(_)
+                                unscopables.view(),
+                                crate::ValueView::Object(_)
+                                    | crate::ValueView::Array(_)
+                                    | crate::ValueView::Function(_)
+                                    | crate::ValueView::Proxy(_)
                             ) {
                                 crate::is_truthy(&crate::property_value(unscopables, name, env)?)
                             } else {
@@ -503,7 +503,7 @@ impl ResolvedReference {
                             message: format!("ReferenceError: undefined identifier `{name}`"),
                         });
                     }
-                    return Ok(Value::Undefined);
+                    return Ok(Value::undefined());
                 }
                 crate::property_value(base.clone(), name, env)
             }
@@ -541,7 +541,7 @@ impl ResolvedReference {
                 }
                 let written =
                     crate::bytecode::set_object_property(base.clone(), name.clone(), value, env)?;
-                if let Value::Object(object) = base {
+                if let Some(object) = base.as_object() {
                     env.sync_realm_global_object_property(object, name);
                 }
                 if !written && *strict {

@@ -121,7 +121,9 @@ impl Vm<'_, '_> {
         {
             return None;
         }
-        let Some(Value::Object(global_this)) = self.realm().global_this() else {
+        let Some(crate::ValueOwned::Object(global_this)) =
+            self.realm().global_this().map(crate::Value::into_owned)
+        else {
             return None;
         };
         match global_this.write_existing_own_data_property(name, value) {
@@ -217,7 +219,7 @@ impl Vm<'_, '_> {
         object: &Value,
         key: &crate::PropertyKey,
     ) -> bool {
-        let Value::Object(symbol_object) = object else {
+        let Some(symbol_object) = object.as_object() else {
             return false;
         };
         if !symbol::is_symbol_primitive(symbol_object) {
@@ -241,7 +243,7 @@ impl Vm<'_, '_> {
 
     #[inline(always)]
     pub(super) fn is_global_object(&self, value: &Value) -> bool {
-        let Value::Object(object) = value else {
+        let Some(object) = value.as_object() else {
             return false;
         };
         self.realm().is_global_object(object)
@@ -257,7 +259,7 @@ impl Vm<'_, '_> {
         let object = self.take_reg(obj_reg);
         let key = self.coerce_property_key(key_value)?;
         let result = self.with_context(|env| delete_property_key(object, &key, env))?;
-        if is_strict && matches!(result, Value::Boolean(false)) {
+        if is_strict && matches!(result.view(), crate::ValueView::Boolean(false)) {
             return Err(RuntimeError {
                 thrown: None,
                 message: "cannot delete non-configurable property in strict mode".to_owned(),
@@ -289,8 +291,8 @@ impl Vm<'_, '_> {
         object: &Value,
         key: &JsString,
     ) -> Option<Value> {
-        match object {
-            Value::Object(object) => {
+        match object.view() {
+            crate::ValueView::Object(object) => {
                 if symbol::is_symbol_primitive(object) {
                     let env = self.context();
                     return data_property_value(inherited_primitive_prototype_js_descriptor(
@@ -302,12 +304,12 @@ impl Vm<'_, '_> {
                         match crate::typed_array::indexed_element_value(object, ascii) {
                             crate::typed_array::IndexedRead::Present(value) => return Some(*value),
                             crate::typed_array::IndexedRead::Missing => {
-                                return Some(Value::Undefined);
+                                return Some(Value::undefined());
                             }
                             crate::typed_array::IndexedRead::NotIndexed => {}
                         }
                         if ascii == "length" && typed_array_default_length_accessor(object) {
-                            return Some(Value::Number(
+                            return Some(Value::number(
                                 crate::typed_array::typed_array_length(object) as f64,
                             ));
                         }
@@ -319,7 +321,7 @@ impl Vm<'_, '_> {
                 match ordinary_chain_data_value(object, key) {
                     Err(ProxyInChain) => None,
                     Ok(DirectPropertyRead::Data(value)) => Some(value),
-                    Ok(DirectPropertyRead::Missing) => Some(Value::Undefined),
+                    Ok(DirectPropertyRead::Missing) => Some(Value::undefined()),
                     Ok(DirectPropertyRead::NeedsSlowPath) => key.as_ascii().and_then(|ascii| {
                         crate::regexp::default_regexp_source_accessor_value(
                             object,
@@ -329,21 +331,21 @@ impl Vm<'_, '_> {
                     }),
                 }
             }
-            Value::Map(map) => match ordinary_chain_data_value(&map.object(), key) {
+            crate::ValueView::Map(map) => match ordinary_chain_data_value(&map.object(), key) {
                 Err(ProxyInChain) => None,
                 Ok(DirectPropertyRead::Data(value)) => Some(value),
-                Ok(DirectPropertyRead::Missing) => Some(Value::Undefined),
+                Ok(DirectPropertyRead::Missing) => Some(Value::undefined()),
                 Ok(DirectPropertyRead::NeedsSlowPath) => None,
             },
-            Value::Set(set) => match ordinary_chain_data_value(&set.object(), key) {
+            crate::ValueView::Set(set) => match ordinary_chain_data_value(&set.object(), key) {
                 Err(ProxyInChain) => None,
                 Ok(DirectPropertyRead::Data(value)) => Some(value),
-                Ok(DirectPropertyRead::Missing) => Some(Value::Undefined),
+                Ok(DirectPropertyRead::Missing) => Some(Value::undefined()),
                 Ok(DirectPropertyRead::NeedsSlowPath) => None,
             },
-            Value::Array(elements) => {
+            crate::ValueView::Array(elements) => {
                 if key.eq_str("length") {
-                    return Some(Value::Number(elements.len() as f64));
+                    return Some(Value::number(elements.len() as f64));
                 }
                 // Mirror the order in `property_value_key`: a present dense
                 // element wins, then an own (possibly accessor) descriptor, then
@@ -361,7 +363,7 @@ impl Vm<'_, '_> {
                         match ordinary_chain_data_value(&prototype, key) {
                             Err(ProxyInChain) | Ok(DirectPropertyRead::NeedsSlowPath) => None,
                             Ok(DirectPropertyRead::Data(value)) => Some(value),
-                            Ok(DirectPropertyRead::Missing) => Some(Value::Undefined),
+                            Ok(DirectPropertyRead::Missing) => Some(Value::undefined()),
                         }
                     }
                     Some(
@@ -369,7 +371,7 @@ impl Vm<'_, '_> {
                         | crate::Prototype::Function(_)
                         | crate::Prototype::Proxy(_),
                     ) => None,
-                    None => Some(Value::Undefined),
+                    None => Some(Value::undefined()),
 
                     Some(crate::Prototype::Map(_carrier)) => {
                         let prototype = _carrier.object();
@@ -377,7 +379,7 @@ impl Vm<'_, '_> {
                         match ordinary_chain_data_value(&prototype, key) {
                             Err(ProxyInChain) | Ok(DirectPropertyRead::NeedsSlowPath) => None,
                             Ok(DirectPropertyRead::Data(value)) => Some(value),
-                            Ok(DirectPropertyRead::Missing) => Some(Value::Undefined),
+                            Ok(DirectPropertyRead::Missing) => Some(Value::undefined()),
                         }
                     }
 
@@ -387,12 +389,12 @@ impl Vm<'_, '_> {
                         match ordinary_chain_data_value(&prototype, key) {
                             Err(ProxyInChain) | Ok(DirectPropertyRead::NeedsSlowPath) => None,
                             Ok(DirectPropertyRead::Data(value)) => Some(value),
-                            Ok(DirectPropertyRead::Missing) => Some(Value::Undefined),
+                            Ok(DirectPropertyRead::Missing) => Some(Value::undefined()),
                         }
                     }
                 }
             }
-            Value::Function(function) => {
+            crate::ValueView::Function(function) => {
                 let descriptor =
                     if let Some(property) = function_own_js_property_descriptor(function, key) {
                         Ok(Some(property))
@@ -410,13 +412,13 @@ impl Vm<'_, '_> {
                     // A function with no native-error parent (the only remaining
                     // generic branch) resolves to undefined; bail when a parent
                     // could contribute so the slow path stays authoritative.
-                    Ok(None) if function.native.is_none() => Some(Value::Undefined),
+                    Ok(None) if function.native.is_none() => Some(Value::undefined()),
                     Ok(None) => None,
                 }
             }
-            Value::String(value) => {
+            crate::ValueView::String(value) => {
                 if key.eq_str("length") {
-                    return Some(Value::Number(value.len_units() as f64));
+                    return Some(Value::number(value.len_units() as f64));
                 }
                 if let Some(ascii) = key.as_ascii()
                     && let Some(value) = string::string_property(value, ascii)
@@ -431,7 +433,7 @@ impl Vm<'_, '_> {
                 if let Some(prototype) = self.realm().string_prototype_ref() {
                     return match ordinary_chain_data_value(prototype, key) {
                         Ok(DirectPropertyRead::Data(value)) => Some(value),
-                        Ok(DirectPropertyRead::Missing) => Some(Value::Undefined),
+                        Ok(DirectPropertyRead::Missing) => Some(Value::undefined()),
                         Err(ProxyInChain) | Ok(DirectPropertyRead::NeedsSlowPath) => None,
                     };
                 }
@@ -440,26 +442,28 @@ impl Vm<'_, '_> {
                     &env, "String", key,
                 ))
             }
-            Value::Number(_) => {
+            crate::ValueView::Number(_) => {
                 let env = self.context();
                 data_property_value(inherited_primitive_prototype_js_descriptor(
                     &env, "Number", key,
                 ))
             }
-            Value::Boolean(_) => {
+            crate::ValueView::Boolean(_) => {
                 let env = self.context();
                 data_property_value(inherited_primitive_prototype_js_descriptor(
                     &env, "Boolean", key,
                 ))
             }
-            Value::BigInt(_) => {
+            crate::ValueView::BigInt(_) => {
                 let env = self.context();
                 data_property_value(inherited_primitive_prototype_js_descriptor(
                     &env, "BigInt", key,
                 ))
             }
             // Proxy needs trap dispatch; Null/Undefined raise catchable errors.
-            Value::Proxy(_) | Value::Null | Value::Undefined => None,
+            crate::ValueView::Proxy(_) | crate::ValueView::Null | crate::ValueView::Undefined => {
+                None
+            }
         }
     }
 
@@ -487,7 +491,7 @@ impl Vm<'_, '_> {
         if let Some(value) = object.unconditional_named_js_hook(name.js_string()) {
             return Some(value);
         }
-        if let Value::Object(receiver) = object
+        if let Some(receiver) = object.as_object()
             && receiver.is_typed_array_exotic()
             && name.js_string().eq_str("length")
         {
@@ -508,8 +512,8 @@ impl Vm<'_, '_> {
         use super::named_property_cache::ReadOutcome;
         match cache.read_outcome(value, "length")? {
             ReadOutcome::Value(value) => Some(value),
-            ReadOutcome::Accessor(property) if matches!(property.getter(), Some(Value::Function(getter)) if getter.native_kind() == Some(NativeFunction::TypedArrayPrototypeLength)) => {
-                Some(Value::Number(
+            ReadOutcome::Accessor(property) if matches!(property.getter().as_ref().map(|v| v.view()), Some(crate::ValueView::Function(getter)) if getter.native_kind() == Some(NativeFunction::TypedArrayPrototypeLength)) => {
+                Some(Value::number(
                     crate::typed_array::typed_array_length(object) as f64,
                 ))
             }
@@ -524,7 +528,7 @@ impl Vm<'_, '_> {
         name: &crate::property::atom::Atom,
         cache: &NamedPropertyCache,
     ) -> Option<Value> {
-        if let Value::String(_) = object {
+        if object.as_js_string().is_some() {
             let key = name.js_string();
             if !key.eq_str("length")
                 && key
@@ -544,22 +548,26 @@ impl Vm<'_, '_> {
     }
 
     fn try_direct_get_symbol(&mut self, object: &Value, symbol: &ObjectRef) -> Option<Value> {
-        match object {
-            Value::Object(object) if !symbol::is_symbol_primitive(object) => {
+        match object.view() {
+            crate::ValueView::Object(object) if !symbol::is_symbol_primitive(object) => {
                 match ordinary_chain_symbol_property(object, symbol) {
                     Err(ProxyInChain) => None,
                     Ok(property) => data_property_value(property),
                 }
             }
-            Value::Map(map) => match ordinary_chain_symbol_property(&map.object(), symbol) {
-                Err(ProxyInChain) => None,
-                Ok(property) => data_property_value(property),
-            },
-            Value::Set(set) => match ordinary_chain_symbol_property(&set.object(), symbol) {
-                Err(ProxyInChain) => None,
-                Ok(property) => data_property_value(property),
-            },
-            Value::Array(elements) => {
+            crate::ValueView::Map(map) => {
+                match ordinary_chain_symbol_property(&map.object(), symbol) {
+                    Err(ProxyInChain) => None,
+                    Ok(property) => data_property_value(property),
+                }
+            }
+            crate::ValueView::Set(set) => {
+                match ordinary_chain_symbol_property(&set.object(), symbol) {
+                    Err(ProxyInChain) => None,
+                    Ok(property) => data_property_value(property),
+                }
+            }
+            crate::ValueView::Array(elements) => {
                 if let Some(property) = elements.symbol_property(symbol) {
                     return data_property_value(Some(property));
                 }
@@ -575,7 +583,7 @@ impl Vm<'_, '_> {
                         | crate::Prototype::Function(_)
                         | crate::Prototype::Proxy(_),
                     ) => None,
-                    None => Some(Value::Undefined),
+                    None => Some(Value::undefined()),
 
                     Some(crate::Prototype::Map(_carrier)) => {
                         let prototype = _carrier.object();
@@ -716,7 +724,7 @@ impl Vm<'_, '_> {
 /// falls back to the clone-and-writeback get path.
 fn data_property_value(property: Option<Property>) -> Option<Value> {
     match property {
-        None => Some(Value::Undefined),
+        None => Some(Value::undefined()),
         Some(property) if property.is_accessor() => None,
         Some(property) => Some(property.value),
     }
@@ -728,8 +736,8 @@ fn typed_array_default_length_accessor(object: &ObjectRef) -> bool {
         return false;
     };
     matches!(
-        property.getter(),
-        Some(Value::Function(getter))
+        property.getter().as_ref().map(|v| v.view()),
+        Some(crate::ValueView::Function(getter))
             if getter.native_kind() == Some(NativeFunction::TypedArrayPrototypeLength)
     )
 }
@@ -829,9 +837,7 @@ pub(super) fn direct_leaf_getter(
     key: &JsString,
     env: &mut crate::context::Context<'_>,
 ) -> Option<Result<Value, RuntimeError>> {
-    let Value::Object(object) = receiver else {
-        return None;
-    };
+    let object = receiver.as_object()?;
     if symbol::is_symbol_primitive(object)
         || crate::typed_array::is_typed_array_object(object)
         || object.is_module_namespace_exotic()
@@ -1206,26 +1212,30 @@ pub(super) fn get_property(
     key: &JsString,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    match object {
-        Value::Array(elements) if key.eq_str("length") => Ok(Value::Number(elements.len() as f64)),
-        Value::Array(elements) => property_value_key(
-            Value::Array(elements),
+    match object.into_owned() {
+        crate::ValueOwned::Array(elements) if key.eq_str("length") => {
+            Ok(Value::number(elements.len() as f64))
+        }
+        crate::ValueOwned::Array(elements) => property_value_key(
+            Value::array(elements),
             &PropertyKey::String(key.clone()),
             env,
         ),
-        Value::Function(function) => property_value_key(
-            Value::Function(function),
+        crate::ValueOwned::Function(function) => property_value_key(
+            Value::function(function),
             &PropertyKey::String(key.clone()),
             env,
         ),
-        Value::String(value) if key.eq_str("length") => Ok(Value::Number(value.len_units() as f64)),
-        Value::String(value) => {
+        crate::ValueOwned::String(value) if key.eq_str("length") => {
+            Ok(Value::number(value.len_units() as f64))
+        }
+        crate::ValueOwned::String(value) => {
             if let Some(ascii) = key.as_ascii()
                 && let Some(value) = string::string_property(&value, ascii)
             {
                 return Ok(value);
             }
-            let receiver = Value::String(value);
+            let receiver = Value::string(value);
             property_value_key_with_receiver(
                 receiver.clone(),
                 &PropertyKey::String(key.clone()),
@@ -1233,7 +1243,10 @@ pub(super) fn get_property(
                 env,
             )
         }
-        object @ (Value::Boolean(_) | Value::Number(_) | Value::BigInt(_)) => {
+        object @ (crate::ValueOwned::Boolean(_)
+        | crate::ValueOwned::Number(_)
+        | crate::ValueOwned::BigInt(_)) => {
+            let object = object.into_value();
             property_value_key_with_receiver(
                 object.clone(),
                 &PropertyKey::String(key.clone()),
@@ -1241,14 +1254,17 @@ pub(super) fn get_property(
                 env,
             )
         }
-        Value::Map(_) | Value::Set(_) | Value::Proxy(_) | Value::Object(_) => {
-            property_value_key(object, &PropertyKey::String(key.clone()), env)
+        object @ (crate::ValueOwned::Map(_)
+        | crate::ValueOwned::Set(_)
+        | crate::ValueOwned::Proxy(_)
+        | crate::ValueOwned::Object(_)) => {
+            property_value_key(object.into_value(), &PropertyKey::String(key.clone()), env)
         }
-        Value::Undefined => Err(RuntimeError {
+        crate::ValueOwned::Undefined => Err(RuntimeError {
             thrown: None,
             message: format!("TypeError: Cannot read properties of undefined (reading '{key}')"),
         }),
-        Value::Null => Err(RuntimeError {
+        crate::ValueOwned::Null => Err(RuntimeError {
             thrown: None,
             message: format!("TypeError: Cannot read properties of null (reading '{key}')"),
         }),
@@ -1282,42 +1298,42 @@ fn delete_property(
     key: &JsString,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    match object {
-        Value::Object(object) if crate::symbol::is_symbol_primitive(&object) => {
-            Ok(Value::Boolean(true))
+    match object.into_owned() {
+        crate::ValueOwned::Object(object) if crate::symbol::is_symbol_primitive(&object) => {
+            Ok(Value::boolean(true))
         }
-        Value::Object(object) => {
+        crate::ValueOwned::Object(object) => {
             if crate::typed_array::is_typed_array_object(&object)
                 && let Some(ascii) = key.as_ascii()
                 && let crate::typed_array::IndexedDelete::Handled(success) =
                     crate::typed_array::delete_indexed_element(&object, ascii)
             {
-                return Ok(Value::Boolean(success));
+                return Ok(Value::boolean(success));
             }
             let deleted = object.delete_own_property_js(key);
             if deleted {
                 env.forget_deleted_global_object_js_property(&object, key);
             }
-            Ok(Value::Boolean(deleted))
+            Ok(Value::boolean(deleted))
         }
-        Value::Proxy(proxy) => Ok(Value::Boolean(crate::proxy::proxy_delete_property(
+        crate::ValueOwned::Proxy(proxy) => Ok(Value::boolean(crate::proxy::proxy_delete_property(
             proxy,
             &PropertyKey::String(key.clone()),
             env,
         )?)),
-        Value::Map(map) => Ok(Value::Boolean(map.object().delete_own_property_js(key))),
-        Value::Set(set) => Ok(Value::Boolean(set.object().delete_own_property_js(key))),
-        Value::Array(elements) => Ok(Value::Boolean(
+        crate::ValueOwned::Map(map) => Ok(Value::boolean(map.object().delete_own_property_js(key))),
+        crate::ValueOwned::Set(set) => Ok(Value::boolean(set.object().delete_own_property_js(key))),
+        crate::ValueOwned::Array(elements) => Ok(Value::boolean(
             if let Some(index) = key.as_ascii().and_then(crate::array_index_property_key) {
                 elements.delete_index(index)
             } else {
                 elements.delete_js_property(key)
             },
         )),
-        Value::Function(function) => Ok(Value::Boolean(function_delete_own_js_property(
-            &function, key,
-        ))),
-        Value::String(s) => {
+        crate::ValueOwned::Function(function) => Ok(Value::boolean(
+            function_delete_own_js_property(&function, key),
+        )),
+        crate::ValueOwned::String(s) => {
             // String objects have non-configurable indexed character properties.
             if let Some(index) = key.as_ascii().and_then(|ascii| {
                 (!ascii.is_empty()
@@ -1326,16 +1342,16 @@ fn delete_property(
                 .then(|| ascii.parse::<usize>().ok())
                 .flatten()
             }) {
-                Ok(Value::Boolean(index >= s.len_units()))
+                Ok(Value::boolean(index >= s.len_units()))
             } else {
-                Ok(Value::Boolean(true))
+                Ok(Value::boolean(true))
             }
         }
-        Value::Null | Value::Undefined => Err(RuntimeError {
+        crate::ValueOwned::Null | crate::ValueOwned::Undefined => Err(RuntimeError {
             thrown: None,
             message: "TypeError: cannot delete property of null or undefined".to_owned(),
         }),
-        _ => Ok(Value::Boolean(true)),
+        _ => Ok(Value::boolean(true)),
     }
 }
 
@@ -1344,31 +1360,35 @@ fn delete_symbol_property(
     symbol: &ObjectRef,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    match object {
-        Value::Object(object) if crate::symbol::is_symbol_primitive(&object) => {
-            Ok(Value::Boolean(true))
+    match object.into_owned() {
+        crate::ValueOwned::Object(object) if crate::symbol::is_symbol_primitive(&object) => {
+            Ok(Value::boolean(true))
         }
-        Value::Object(object) => Ok(Value::Boolean(object.delete_own_symbol_property(symbol))),
-        Value::Proxy(proxy) => Ok(Value::Boolean(crate::proxy::proxy_delete_property(
+        crate::ValueOwned::Object(object) => {
+            Ok(Value::boolean(object.delete_own_symbol_property(symbol)))
+        }
+        crate::ValueOwned::Proxy(proxy) => Ok(Value::boolean(crate::proxy::proxy_delete_property(
             proxy,
             &PropertyKey::Symbol(symbol.clone()),
             env,
         )?)),
-        Value::Map(map) => Ok(Value::Boolean(
+        crate::ValueOwned::Map(map) => Ok(Value::boolean(
             map.object().delete_own_symbol_property(symbol),
         )),
-        Value::Set(set) => Ok(Value::Boolean(
+        crate::ValueOwned::Set(set) => Ok(Value::boolean(
             set.object().delete_own_symbol_property(symbol),
         )),
-        Value::Function(function) => Ok(Value::Boolean(function_delete_own_symbol_property(
-            &function, symbol,
-        ))),
-        Value::Array(elements) => Ok(Value::Boolean(elements.delete_own_symbol_property(symbol))),
-        Value::Null | Value::Undefined => Err(RuntimeError {
+        crate::ValueOwned::Function(function) => Ok(Value::boolean(
+            function_delete_own_symbol_property(&function, symbol),
+        )),
+        crate::ValueOwned::Array(elements) => {
+            Ok(Value::boolean(elements.delete_own_symbol_property(symbol)))
+        }
+        crate::ValueOwned::Null | crate::ValueOwned::Undefined => Err(RuntimeError {
             thrown: None,
             message: "TypeError: cannot delete property of null or undefined".to_owned(),
         }),
-        _ => Ok(Value::Boolean(true)),
+        _ => Ok(Value::boolean(true)),
     }
 }
 
@@ -1389,18 +1409,21 @@ pub(super) fn enumerable_keys(
     let mut seen: crate::value::name_hash::NameSet<JsString> = <_>::default();
     // ForIn/OfHeadEvaluation applies ToObject to anything but null and
     // undefined: `for (i in "ab")` visits the wrapper's index keys.
-    let mut current = match value {
-        Value::String(_) | Value::Number(_) | Value::Boolean(_) | Value::BigInt(_) => {
-            crate::object::boxed_primitive(value, env).unwrap_or(Value::Null)
+    let mut current = match value.into_owned() {
+        value @ (crate::ValueOwned::String(_)
+        | crate::ValueOwned::Number(_)
+        | crate::ValueOwned::Boolean(_)
+        | crate::ValueOwned::BigInt(_)) => {
+            crate::object::boxed_primitive(value.into_value(), env).unwrap_or(Value::null())
         }
-        Value::Object(object) if crate::symbol::is_symbol_primitive(&object) => {
-            crate::object::boxed_primitive(Value::Object(object), env).unwrap_or(Value::Null)
+        crate::ValueOwned::Object(object) if crate::symbol::is_symbol_primitive(&object) => {
+            crate::object::boxed_primitive(Value::object(object), env).unwrap_or(Value::null())
         }
-        value => value,
+        value => value.into_value(),
     };
     loop {
-        let prototype = match &current {
-            Value::Proxy(proxy) => {
+        let prototype = match (current).view() {
+            crate::ValueView::Proxy(proxy) => {
                 proxy_enumerable_layer(proxy.clone(), &mut keys, &mut seen, env)?
             }
             // An ordinary object's layer comes straight from its storage: its
@@ -1408,7 +1431,7 @@ pub(super) fn enumerable_keys(
             // flag is all the walk needs from each descriptor. A prototype
             // with a library's methods on it (`Object.prototype.toJSONString`)
             // is walked for every object a `for-in` visits.
-            Value::Object(object)
+            crate::ValueView::Object(object)
                 if !object.is_module_namespace_exotic()
                     && !crate::typed_array::is_typed_array_object(object) =>
             {
@@ -1422,13 +1445,13 @@ pub(super) fn enumerable_keys(
                 }
                 crate::value_prototype_slot(current.clone(), env)
                     .map(|slot| slot.to_value())
-                    .unwrap_or(Value::Null)
+                    .unwrap_or(Value::null())
             }
-            Value::Object(_)
-            | Value::Array(_)
-            | Value::Function(_)
-            | Value::Map(_)
-            | Value::Set(_) => {
+            crate::ValueView::Object(_)
+            | crate::ValueView::Array(_)
+            | crate::ValueView::Function(_)
+            | crate::ValueView::Map(_)
+            | crate::ValueView::Set(_) => {
                 for key in own_string_keys(&current) {
                     if !seen.contains(&key) {
                         let property_key = PropertyKey::String(key.clone());
@@ -1446,9 +1469,9 @@ pub(super) fn enumerable_keys(
                 }
                 crate::value_prototype_slot(current.clone(), env)
                     .map(|slot| slot.to_value())
-                    .unwrap_or(Value::Null)
+                    .unwrap_or(Value::null())
             }
-            Value::Null | Value::Undefined => break,
+            crate::ValueView::Null | crate::ValueView::Undefined => break,
             _ => {
                 return Err(RuntimeError {
                     thrown: None,
@@ -1456,27 +1479,30 @@ pub(super) fn enumerable_keys(
                 });
             }
         };
-        match prototype {
-            Value::Null | Value::Undefined => break,
-            next => current = next,
+        match prototype.into_owned() {
+            crate::ValueOwned::Null | crate::ValueOwned::Undefined => break,
+            next => {
+                let next = next.into_value();
+                current = next
+            }
         }
     }
-    Ok(keys.into_iter().map(Value::String).collect())
+    Ok(keys.into_iter().map(Value::string).collect())
 }
 
 /// The ordinary own string key list for a prototype-chain layer. The caller
 /// observes each key through `[[GetOwnProperty]]`, which matters for module
 /// namespace TDZ bindings.
 fn own_string_keys(value: &Value) -> Vec<JsString> {
-    match value {
-        Value::Object(object) => {
+    match value.view() {
+        crate::ValueView::Object(object) => {
             if crate::typed_array::is_typed_array_object(object) {
                 crate::typed_array::typed_array_own_property_names(object)
             } else {
                 object.own_property_names()
             }
         }
-        Value::Array(elements) => {
+        crate::ValueView::Array(elements) => {
             let mut keys: Vec<_> = (0..elements.len())
                 .filter(|index| elements.has_index(*index))
                 .map(|index| JsString::from(index.to_string()))
@@ -1484,9 +1510,9 @@ fn own_string_keys(value: &Value) -> Vec<JsString> {
             keys.extend(elements.property_keys());
             keys
         }
-        Value::Function(function) => function_own_property_names(function),
-        Value::Map(map) => map.object().own_property_names(),
-        Value::Set(set) => set.object().own_property_names(),
+        crate::ValueView::Function(function) => function_own_property_names(function),
+        crate::ValueView::Map(map) => map.object().own_property_names(),
+        crate::ValueView::Set(set) => set.object().own_property_names(),
         _ => Vec::new(),
     }
 }
@@ -1525,10 +1551,10 @@ fn proxy_enumerable_layer(
 }
 
 pub(super) fn fast_number_binary(left: &Value, op: BinaryOp, right: &Value) -> Option<Value> {
-    let (Value::Number(left), Value::Number(right)) = (left, right) else {
+    let (Some(left), Some(right)) = (left.as_number(), right.as_number()) else {
         return None;
     };
-    fast_number_binary_numbers(*left, op, *right)
+    fast_number_binary_numbers(left, op, right)
 }
 
 #[cold]
@@ -1630,7 +1656,7 @@ pub(super) fn eval_number_binary_into(
 /// Evaluates a binary operation whose operands are already known to be
 /// ECMAScript Numbers. Used by non-hot slow-path helpers.
 pub(super) fn fast_number_binary_numbers(left: f64, op: BinaryOp, right: f64) -> Option<Value> {
-    let mut out = Value::Undefined;
+    let mut out = Value::undefined();
     if eval_number_binary_into(&mut out, left, op, right) {
         Some(out)
     } else {
@@ -1671,7 +1697,7 @@ pub(super) fn eval_number_unary_into(
         }
         _ => {}
     }
-    let Value::Number(number) = regs[src as usize] else {
+    let Some(number) = regs[src as usize].as_number() else {
         return false;
     };
     let result = match op {
@@ -1688,17 +1714,15 @@ pub(super) fn eval_number_unary_into(
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn fast_number_unary(op: UnaryOp, argument: &Value) -> Option<Value> {
     match op {
-        UnaryOp::Not => return Some(Value::Boolean(!crate::is_truthy(argument))),
-        UnaryOp::Void => return Some(Value::Undefined),
+        UnaryOp::Not => return Some(Value::boolean(!crate::is_truthy(argument))),
+        UnaryOp::Void => return Some(Value::undefined()),
         _ => {}
     }
-    let Value::Number(number) = argument else {
-        return None;
-    };
+    let number = argument.as_number()?;
     let value = match op {
-        UnaryOp::Plus => Value::Number(*number),
-        UnaryOp::Minus => Value::Number(-*number),
-        UnaryOp::BitwiseNot => Value::Number(f64::from(!to_int32_number(*number))),
+        UnaryOp::Plus => Value::number(number),
+        UnaryOp::Minus => Value::number(-number),
+        UnaryOp::BitwiseNot => Value::number(f64::from(!to_int32_number(number))),
         _ => return None,
     };
     Some(value)

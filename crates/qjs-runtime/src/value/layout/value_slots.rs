@@ -173,4 +173,7 @@ impl<'a> IntoIterator for &'a mut ValueSlots {
     }
 }
 #[cfg(target_pointer_width = "64")]
+#[cfg(all(target_pointer_width = "64", not(feature = "portable-value")))]
+const _: () = assert!(std::mem::size_of::<ValueSlots>() == 24);
+#[cfg(any(not(target_pointer_width = "64"), feature = "portable-value"))]
 const _: () = assert!(std::mem::size_of::<ValueSlots>() == 32);

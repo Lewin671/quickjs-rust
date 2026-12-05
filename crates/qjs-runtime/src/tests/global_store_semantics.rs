@@ -14,7 +14,7 @@ fn with_helpers(body: &str, expected: &str) {
     let source = format!("{HELPERS} {body}");
     assert_eq!(
         eval(&source),
-        Ok(Value::String(expected.into())),
+        Ok(Value::string(expected.into())),
         "{source}"
     );
 }

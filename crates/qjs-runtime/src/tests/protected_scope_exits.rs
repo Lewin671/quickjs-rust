@@ -1,7 +1,7 @@
 //! Region-owned cleanup preserves lexical visibility and eager disposal.
 use crate::{Value, eval};
 fn text(s: &str) -> Value {
-    Value::String(s.to_owned().into())
+    Value::string(s.to_owned().into())
 }
 
 #[test]
@@ -56,6 +56,6 @@ fn suspended_with_finalizers_keep_their_object_until_completion() {
         ),
         Ok(text("0:w:9"))
     );
-    let Value::Array(log) = eval("var log=[];async function f(){with({x:'w'}){try{return 1;}finally{await 0;log.push(x);}}}f().then(v=>log.push(v));log;").unwrap() else { panic!("expected array") };
-    assert_eq!(log.to_vec(), vec![text("w"), Value::Number(1.0)]);
+    let crate::ValueOwned::Array(log) = (eval("var log=[];async function f(){with({x:'w'}){try{return 1;}finally{await 0;log.push(x);}}}f().then(v=>log.push(v));log;").unwrap()).into_owned() else { panic!("expected array") };
+    assert_eq!(log.to_vec(), vec![text("w"), Value::number(1.0)]);
 }

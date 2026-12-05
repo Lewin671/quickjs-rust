@@ -16,11 +16,11 @@ pub(crate) fn install_array(
         Function::new_native(Some("Array"), 1, NativeFunction::Array, true, env.realm());
     array_prototype.define_property(
         "length".to_owned(),
-        Property::data(Value::Number(0.0), false, true, false),
+        Property::data(Value::number(0.0), false, true, false),
     );
     array_prototype.define_non_enumerable(
         "constructor".to_owned(),
-        Value::Function(array_function.clone()),
+        Value::function(array_function.clone()),
     );
     define_array_prototype_function(
         env.realm(),
@@ -285,7 +285,7 @@ pub(crate) fn install_array(
     // Share %Array.prototype.values% so an arguments object's
     // `[Symbol.iterator]` is the same function object (spec %ArrayProto_values%).
     if let Some(values) = array_prototype.own_property("values")
-        && let Value::Function(values_fn) = &values.value
+        && let crate::ValueView::Function(values_fn) = (values.value).view()
     {
         env.realm().initialize_array_proto_values(values_fn.clone());
     }
@@ -299,7 +299,7 @@ pub(crate) fn install_array(
     define_array_unscopables(env, &array_prototype);
     array_function.define_property(
         "prototype".to_owned(),
-        Property::fixed_non_enumerable(Value::Object(array_prototype)),
+        Property::fixed_non_enumerable(Value::object(array_prototype)),
     );
     symbol::define_species_accessor(env, &array_function);
     define_array_function(&array_function, "from", 1, NativeFunction::ArrayFrom);
@@ -316,9 +316,9 @@ pub(crate) fn install_array(
         crate::context::IntrinsicConstructor::Array,
         array_function.clone(),
     );
-    let array_value = Value::Function(array_function);
+    let array_value = Value::function(array_function);
     env.insert_realm("Array".to_owned(), array_value.clone());
-    if let Value::Object(global_object) = global_this {
+    if let crate::ValueView::Object(global_object) = global_this.view() {
         global_object.define_non_enumerable("Array".to_owned(), array_value);
     }
 }
@@ -332,7 +332,7 @@ fn define_array_prototype_function(
 ) {
     prototype.define_non_enumerable(
         key.to_owned(),
-        Value::Function(Function::new_native(
+        Value::function(Function::new_native(
             Some(key),
             length,
             native,
@@ -345,7 +345,7 @@ fn define_array_prototype_function(
 fn define_array_function(function: &Function, key: &str, length: usize, native: NativeFunction) {
     function.define_property(
         key.to_owned(),
-        Property::non_enumerable(Value::Function(Function::new_native(
+        Property::non_enumerable(Value::function(Function::new_native(
             Some(key),
             length,
             native,
@@ -378,11 +378,11 @@ fn define_array_unscopables(env: &crate::context::Context<'_>, prototype: &Objec
         "toSpliced",
         "values",
     ] {
-        unscopables.define_property(key.to_owned(), Property::enumerable(Value::Boolean(true)));
+        unscopables.define_property(key.to_owned(), Property::enumerable(Value::boolean(true)));
     }
 
     prototype.define_symbol_property(
         symbol,
-        Property::data(Value::Object(unscopables), false, false, true),
+        Property::data(Value::object(unscopables), false, false, true),
     );
 }

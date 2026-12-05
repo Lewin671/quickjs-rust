@@ -131,8 +131,8 @@ fn repeated_matches_advance_unit_offsets_and_split_boundaries() {
             let split = split_code_units(&input, &needle, limit);
             let actual: Vec<_> = split
                 .iter()
-                .map(|v| match v {
-                    Value::String(s) => s.clone(),
+                .map(|v| match v.view() {
+                    crate::ValueView::String(s) => s.clone(),
                     _ => unreachable!(),
                 })
                 .collect();
@@ -169,8 +169,8 @@ fn latin1_search_avoids_ascii_scans_and_handles_non_ascii_and_periodic_needles()
     let split = split_code_units(&hay, &needle2, usize::MAX);
     let split_strs: Vec<JsString> = split
         .into_iter()
-        .map(|v| match v {
-            Value::String(s) => s,
+        .map(|v| match v.into_owned() {
+            crate::ValueOwned::String(s) => s,
             _ => unreachable!(),
         })
         .collect();

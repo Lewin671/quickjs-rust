@@ -12,18 +12,18 @@ pub(crate) fn native_array_prototype_unshift(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    if matches!(this_value, Value::String(_)) {
+    if matches!(this_value.view(), crate::ValueView::String(_)) {
         return Err(unshift_length_error());
     }
 
-    if let Value::Array(array) = &this_value
+    if let crate::ValueView::Array(array) = (this_value).view()
         && let Some(length) =
             array.with_plain_dense_mutation(env, argument_values.len(), |elements| {
                 elements.splice(0..0, argument_values.iter().cloned());
                 elements.len()
             })
     {
-        return Ok(Value::Number(length as f64));
+        return Ok(Value::number(length as f64));
     }
 
     let source = array_like_length(this_value, "Array.prototype.unshift", env)?;
@@ -53,7 +53,7 @@ pub(crate) fn native_array_prototype_unshift(
     }
 
     unshift_set_length(receiver, new_length, env)?;
-    Ok(Value::Number(new_length as f64))
+    Ok(Value::number(new_length as f64))
 }
 
 fn unshift_set_property(
@@ -81,7 +81,7 @@ fn unshift_set_length(
     set_array_like_property_with_error(
         receiver,
         "length".to_owned(),
-        Value::Number(length as f64),
+        Value::number(length as f64),
         env,
         unshift_length_error,
     )

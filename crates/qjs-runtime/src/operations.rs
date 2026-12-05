@@ -1,4 +1,4 @@
-use std::{cmp::Ordering, rc::Rc};
+use std::cmp::Ordering;
 
 use num_bigint::{BigInt, Sign};
 use num_traits::{ToPrimitive, Zero};
@@ -17,23 +17,25 @@ pub(crate) fn eval_unary(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     match op {
-        UnaryOp::Not => Ok(Value::Boolean(!is_truthy(&argument))),
-        UnaryOp::Plus => Ok(Value::Number(to_number_with_env(argument, env)?)),
+        UnaryOp::Not => Ok(Value::boolean(!is_truthy(&argument))),
+        UnaryOp::Plus => Ok(Value::number(to_number_with_env(argument, env)?)),
         // Unary `-` and `~` coerce with ToNumeric, so an operand that becomes a
         // BigInt (including a wrapper object or a Symbol.toPrimitive that
         // returns a BigInt) uses the BigInt operation rather than ToNumber,
         // which would throw.
-        UnaryOp::Minus => match to_numeric_with_env(argument, env)? {
-            Value::BigInt(value) => Ok(Value::bigint(-std::rc::Rc::unwrap_or_clone(value))),
-            Value::Number(value) => Ok(Value::Number(-value)),
+        UnaryOp::Minus => match (to_numeric_with_env(argument, env)?).into_owned() {
+            crate::ValueOwned::BigInt(value) => Ok(Value::bigint(-value.unwrap_or_clone())),
+            crate::ValueOwned::Number(value) => Ok(Value::number(-value)),
             _ => unreachable!("ToNumeric yields a Number or BigInt"),
         },
-        UnaryOp::BitwiseNot => match to_numeric_with_env(argument, env)? {
-            Value::BigInt(value) => Ok(Value::bigint(!std::rc::Rc::unwrap_or_clone(value))),
-            Value::Number(value) => Ok(Value::Number(f64::from(!to_int32_number(value)))),
+        UnaryOp::BitwiseNot => match (to_numeric_with_env(argument, env)?).into_owned() {
+            crate::ValueOwned::BigInt(value) => Ok(Value::bigint(!value.unwrap_or_clone())),
+            crate::ValueOwned::Number(value) => {
+                Ok(Value::number(f64::from(!to_int32_number(value))))
+            }
             _ => unreachable!("ToNumeric yields a Number or BigInt"),
         },
-        UnaryOp::Void => Ok(Value::Undefined),
+        UnaryOp::Void => Ok(Value::undefined()),
         UnaryOp::Typeof | UnaryOp::Delete => {
             unreachable!("operator requires unevaluated operand handling")
         }
@@ -54,10 +56,10 @@ pub(crate) fn eval_binary(
     }
 
     match op {
-        BinaryOp::Eq => return Ok(Value::Boolean(abstract_eq(&left, &right, env)?)),
-        BinaryOp::Ne => return Ok(Value::Boolean(!abstract_eq(&left, &right, env)?)),
-        BinaryOp::StrictEq => return Ok(Value::Boolean(strict_eq(&left, &right))),
-        BinaryOp::StrictNe => return Ok(Value::Boolean(!strict_eq(&left, &right))),
+        BinaryOp::Eq => return Ok(Value::boolean(abstract_eq(&left, &right, env)?)),
+        BinaryOp::Ne => return Ok(Value::boolean(!abstract_eq(&left, &right, env)?)),
+        BinaryOp::StrictEq => return Ok(Value::boolean(strict_eq(&left, &right))),
+        BinaryOp::StrictNe => return Ok(Value::boolean(!strict_eq(&left, &right))),
         BinaryOp::Add => {
             let left = to_primitive_with_env(left, env)?;
             let right = to_primitive_with_env(right, env)?;
@@ -65,16 +67,20 @@ pub(crate) fn eval_binary(
                 Ok(concatenated) => return Ok(concatenated),
                 Err(operands) => operands,
             };
-            if matches!(left, Value::String(_)) || matches!(right, Value::String(_)) {
+            if matches!(left.view(), crate::ValueView::String(_))
+                || matches!(right.view(), crate::ValueView::String(_))
+            {
                 let mut accumulator = to_js_string_with_env(left, env)?;
                 let suffix = to_js_string_with_env(right, env)?;
                 accumulator.append_in_place(&suffix);
-                return Ok(Value::String(accumulator));
+                return Ok(Value::string(accumulator));
             }
-            if matches!(left, Value::BigInt(_)) || matches!(right, Value::BigInt(_)) {
+            if matches!(left.view(), crate::ValueView::BigInt(_))
+                || matches!(right.view(), crate::ValueView::BigInt(_))
+            {
                 return eval_bigint_binary(left, op, right);
             }
-            return Ok(Value::Number(
+            return Ok(Value::number(
                 to_number_with_env(left, env)? + to_number_with_env(right, env)?,
             ));
         }
@@ -87,11 +93,15 @@ pub(crate) fn eval_binary(
     let left = to_numeric_with_env(left, env)?;
     let right = to_numeric_with_env(right, env)?;
 
-    if matches!(left, Value::BigInt(_)) || matches!(right, Value::BigInt(_)) {
+    if matches!(left.view(), crate::ValueView::BigInt(_))
+        || matches!(right.view(), crate::ValueView::BigInt(_))
+    {
         return eval_bigint_binary(left, op, right);
     }
 
-    let (Value::Number(left), Value::Number(right)) = (left, right) else {
+    let (crate::ValueView::Number(left), crate::ValueView::Number(right)) =
+        (left.view(), right.view())
+    else {
         unreachable!("ToNumeric should return either Number or BigInt")
     };
 
@@ -103,32 +113,32 @@ pub(crate) fn eval_binary(
         BinaryOp::Div => left / right,
         BinaryOp::Rem => number_remainder(left, right),
         BinaryOp::Shl => {
-            return Ok(Value::Number(f64::from(
+            return Ok(Value::number(f64::from(
                 to_int32_number(left) << (to_uint32_number(right) & 0x1f),
             )));
         }
         BinaryOp::Shr => {
-            return Ok(Value::Number(f64::from(
+            return Ok(Value::number(f64::from(
                 to_int32_number(left) >> (to_uint32_number(right) & 0x1f),
             )));
         }
         BinaryOp::UShr => {
-            return Ok(Value::Number(f64::from(
+            return Ok(Value::number(f64::from(
                 to_uint32_number(left) >> (to_uint32_number(right) & 0x1f),
             )));
         }
         BinaryOp::BitwiseAnd => {
-            return Ok(Value::Number(f64::from(
+            return Ok(Value::number(f64::from(
                 to_int32_number(left) & to_int32_number(right),
             )));
         }
         BinaryOp::BitwiseXor => {
-            return Ok(Value::Number(f64::from(
+            return Ok(Value::number(f64::from(
                 to_int32_number(left) ^ to_int32_number(right),
             )));
         }
         BinaryOp::BitwiseOr => {
-            return Ok(Value::Number(f64::from(
+            return Ok(Value::number(f64::from(
                 to_int32_number(left) | to_int32_number(right),
             )));
         }
@@ -146,7 +156,7 @@ pub(crate) fn eval_binary(
         | BinaryOp::LogicalOr
         | BinaryOp::NullishCoalescing => unreachable!("handled before numeric binary evaluation"),
     };
-    Ok(Value::Number(value))
+    Ok(Value::number(value))
 }
 
 /// Number::remainder (the `%` operator). Integer-valued operands take the
@@ -194,27 +204,34 @@ fn to_numeric_with_env(
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let primitive = match value {
-        Value::Object(_)
-        | Value::Function(_)
-        | Value::Array(_)
-        | Value::Map(_)
-        | Value::Set(_)
-        | Value::Proxy(_) => to_primitive_with_hint(value, PreferredType::Number, env)?,
-        value => value,
+    let primitive = match value.into_owned() {
+        value @ (crate::ValueOwned::Object(_)
+        | crate::ValueOwned::Function(_)
+        | crate::ValueOwned::Array(_)
+        | crate::ValueOwned::Map(_)
+        | crate::ValueOwned::Set(_)
+        | crate::ValueOwned::Proxy(_)) => {
+            to_primitive_with_hint(value.into_value(), PreferredType::Number, env)?
+        }
+        value => value.into_value(),
     };
-    match primitive {
-        Value::BigInt(_) => Ok(primitive),
-        value => Ok(Value::Number(to_number_with_env(value, env)?)),
+    match primitive.into_owned() {
+        crate::ValueOwned::BigInt(b) => Ok(Value::bigint_ref(b)),
+        value => {
+            let value = value.into_value();
+            Ok(Value::number(to_number_with_env(value, env)?))
+        }
     }
 }
 
 fn eval_bigint_binary(left: Value, op: BinaryOp, right: Value) -> Result<Value, RuntimeError> {
-    let (Value::BigInt(left), Value::BigInt(right)) = (left, right) else {
+    let (crate::ValueOwned::BigInt(left), crate::ValueOwned::BigInt(right)) =
+        (left.into_owned(), right.into_owned())
+    else {
         return Err(bigint_mix_error());
     };
-    let left = Rc::unwrap_or_clone(left);
-    let right = Rc::unwrap_or_clone(right);
+    let left = left.unwrap_or_clone();
+    let right = right.unwrap_or_clone();
     let value = match op {
         BinaryOp::Add => left + right,
         BinaryOp::Sub => left - right,
@@ -300,7 +317,9 @@ fn eval_relational(
 ) -> Result<Value, RuntimeError> {
     let left = to_primitive_with_env(left, env)?;
     let right = to_primitive_with_env(right, env)?;
-    if let (Value::String(left), Value::String(right)) = (&left, &right) {
+    if let (crate::ValueView::String(left), crate::ValueView::String(right)) =
+        ((left).view(), (right).view())
+    {
         let ordering = left.cmp(right);
         let value = match op {
             BinaryOp::Lt => ordering == Ordering::Less,
@@ -309,9 +328,11 @@ fn eval_relational(
             BinaryOp::Ge => ordering != Ordering::Less,
             _ => unreachable!("relational operator required"),
         };
-        return Ok(Value::Boolean(value));
+        return Ok(Value::boolean(value));
     }
-    if let (Value::BigInt(left), Value::BigInt(right)) = (&left, &right) {
+    if let (crate::ValueView::BigInt(left), crate::ValueView::BigInt(right)) =
+        ((left).view(), (right).view())
+    {
         let value = match op {
             BinaryOp::Lt => left < right,
             BinaryOp::Le => left <= right,
@@ -319,9 +340,11 @@ fn eval_relational(
             BinaryOp::Ge => left >= right,
             _ => unreachable!("relational operator required"),
         };
-        return Ok(Value::Boolean(value));
+        return Ok(Value::boolean(value));
     }
-    if matches!(left, Value::BigInt(_)) || matches!(right, Value::BigInt(_)) {
+    if matches!(left.view(), crate::ValueView::BigInt(_))
+        || matches!(right.view(), crate::ValueView::BigInt(_))
+    {
         return eval_bigint_mixed_relational(left, op, right, env);
     }
 
@@ -334,7 +357,7 @@ fn eval_relational(
         BinaryOp::Ge => left >= right,
         _ => unreachable!("relational operator required"),
     };
-    Ok(Value::Boolean(value))
+    Ok(Value::boolean(value))
 }
 
 fn strict_eq(left: &Value, right: &Value) -> bool {
@@ -349,13 +372,13 @@ fn strict_eq(left: &Value, right: &Value) -> bool {
 pub(crate) fn eval_binary_without_env(left: &Value, op: BinaryOp, right: &Value) -> Option<Value> {
     if let (
         BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge,
-        Value::String(left),
-        Value::String(right),
-    ) = (op, left, right)
+        crate::ValueView::String(left),
+        crate::ValueView::String(right),
+    ) = (op, left.view(), right.view())
     {
         // Two strings compare by code units; no conversion can run.
         let ordering = left.cmp(right);
-        return Some(Value::Boolean(match op {
+        return Some(Value::boolean(match op {
             BinaryOp::Lt => ordering.is_lt(),
             BinaryOp::Le => ordering.is_le(),
             BinaryOp::Gt => ordering.is_gt(),
@@ -363,57 +386,60 @@ pub(crate) fn eval_binary_without_env(left: &Value, op: BinaryOp, right: &Value)
         }));
     }
     let equal = match op {
-        BinaryOp::StrictEq => return Some(Value::Boolean(strict_eq(left, right))),
-        BinaryOp::StrictNe => return Some(Value::Boolean(!strict_eq(left, right))),
-        BinaryOp::Eq | BinaryOp::Ne => match (left, right) {
-            (Value::Number(left), Value::Number(right)) => left == right,
-            (Value::String(left), Value::String(right)) => left == right,
-            (Value::Boolean(left), Value::Boolean(right)) => left == right,
-            (Value::BigInt(left), Value::BigInt(right)) => left == right,
+        BinaryOp::StrictEq => return Some(Value::boolean(strict_eq(left, right))),
+        BinaryOp::StrictNe => return Some(Value::boolean(!strict_eq(left, right))),
+        BinaryOp::Eq | BinaryOp::Ne => match (left.view(), right.view()) {
+            (crate::ValueView::Number(left), crate::ValueView::Number(right)) => left == right,
+            (crate::ValueView::String(left), crate::ValueView::String(right)) => left == right,
+            (crate::ValueView::Boolean(left), crate::ValueView::Boolean(right)) => left == right,
+            (crate::ValueView::BigInt(left), crate::ValueView::BigInt(right)) => left == right,
             // Symbols are represented as `Value::Object` internally, and
             // `symbol == Object(symbol)` must invoke `ToPrimitive` via `abstract_eq`.
-            (Value::Object(l), Value::Object(r))
+            (crate::ValueView::Object(l), crate::ValueView::Object(r))
                 if symbol::is_symbol_primitive(l) == symbol::is_symbol_primitive(r) =>
             {
                 strict_eq(left, right)
             }
-            (Value::Array(_), Value::Array(_))
-            | (Value::Function(_), Value::Function(_))
-            | (Value::Map(_), Value::Map(_))
-            | (Value::Set(_), Value::Set(_))
-            | (Value::Proxy(_), Value::Proxy(_)) => strict_eq(left, right),
-            (Value::Null | Value::Undefined, Value::Null | Value::Undefined) => true,
+            (crate::ValueView::Array(_), crate::ValueView::Array(_))
+            | (crate::ValueView::Function(_), crate::ValueView::Function(_))
+            | (crate::ValueView::Map(_), crate::ValueView::Map(_))
+            | (crate::ValueView::Set(_), crate::ValueView::Set(_))
+            | (crate::ValueView::Proxy(_), crate::ValueView::Proxy(_)) => strict_eq(left, right),
+            (
+                crate::ValueView::Null | crate::ValueView::Undefined,
+                crate::ValueView::Null | crate::ValueView::Undefined,
+            ) => true,
             // Exclude `Value::Function` so Annex B `IsHTMLDDA` (`== null`/`undefined`)
             // always routes through `abstract_eq`.
             (
-                Value::Null | Value::Undefined,
-                Value::Number(_)
-                | Value::Boolean(_)
-                | Value::String(_)
-                | Value::BigInt(_)
-                | Value::Object(_)
-                | Value::Array(_)
-                | Value::Map(_)
-                | Value::Set(_)
-                | Value::Proxy(_),
+                crate::ValueView::Null | crate::ValueView::Undefined,
+                crate::ValueView::Number(_)
+                | crate::ValueView::Boolean(_)
+                | crate::ValueView::String(_)
+                | crate::ValueView::BigInt(_)
+                | crate::ValueView::Object(_)
+                | crate::ValueView::Array(_)
+                | crate::ValueView::Map(_)
+                | crate::ValueView::Set(_)
+                | crate::ValueView::Proxy(_),
             )
             | (
-                Value::Number(_)
-                | Value::Boolean(_)
-                | Value::String(_)
-                | Value::BigInt(_)
-                | Value::Object(_)
-                | Value::Array(_)
-                | Value::Map(_)
-                | Value::Set(_)
-                | Value::Proxy(_),
-                Value::Null | Value::Undefined,
+                crate::ValueView::Number(_)
+                | crate::ValueView::Boolean(_)
+                | crate::ValueView::String(_)
+                | crate::ValueView::BigInt(_)
+                | crate::ValueView::Object(_)
+                | crate::ValueView::Array(_)
+                | crate::ValueView::Map(_)
+                | crate::ValueView::Set(_)
+                | crate::ValueView::Proxy(_),
+                crate::ValueView::Null | crate::ValueView::Undefined,
             ) => false,
             _ => return None,
         },
         _ => return None,
     };
-    Some(Value::Boolean(if op == BinaryOp::Eq {
+    Some(Value::boolean(if op == BinaryOp::Eq {
         equal
     } else {
         !equal
@@ -425,37 +451,44 @@ fn abstract_eq(
     right: &Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<bool, RuntimeError> {
-    match (left, right) {
-        (Value::Null, Value::Undefined) | (Value::Undefined, Value::Null) => Ok(true),
-        (left, Value::Null | Value::Undefined) if crate::html_dda::is_html_dda(left) => Ok(true),
-        (Value::Null | Value::Undefined, right) if crate::html_dda::is_html_dda(right) => Ok(true),
-        (Value::BigInt(left), Value::String(right))
-        | (Value::String(right), Value::BigInt(left)) => {
+    match (left.view(), right.view()) {
+        (crate::ValueView::Null, crate::ValueView::Undefined)
+        | (crate::ValueView::Undefined, crate::ValueView::Null) => Ok(true),
+        (_, crate::ValueView::Null | crate::ValueView::Undefined)
+            if crate::html_dda::is_html_dda(left) =>
+        {
+            Ok(true)
+        }
+        (crate::ValueView::Null | crate::ValueView::Undefined, _)
+            if crate::html_dda::is_html_dda(right) =>
+        {
+            Ok(true)
+        }
+        (crate::ValueView::BigInt(left), crate::ValueView::String(right))
+        | (crate::ValueView::String(right), crate::ValueView::BigInt(left)) => {
             Ok(crate::bigint::parse_bigint_js_string(right).is_some_and(|value| value == **left))
         }
-        (Value::BigInt(left), Value::Number(right))
-        | (Value::Number(right), Value::BigInt(left)) => Ok(number_bigint_eq(*right, left)),
-        (Value::Number(_), Value::String(value)) => {
-            Ok(left == &Value::Number(to_number_with_env(Value::String(value.clone()), env)?))
+        (crate::ValueView::BigInt(left), crate::ValueView::Number(right))
+        | (crate::ValueView::Number(right), crate::ValueView::BigInt(left)) => {
+            Ok(number_bigint_eq(right, left))
         }
-        (Value::String(value), Value::Number(_)) => {
-            Ok(&Value::Number(to_number_with_env(Value::String(value.clone()), env)?) == right)
+        (crate::ValueView::Number(_), crate::ValueView::String(value)) => {
+            Ok(left == &Value::number(to_number_with_env(Value::string(value.clone()), env)?))
         }
-        (Value::Boolean(value), _) => {
-            abstract_eq(&Value::Number(if *value { 1.0 } else { 0.0 }), right, env)
+        (crate::ValueView::String(value), crate::ValueView::Number(_)) => {
+            Ok(&Value::number(to_number_with_env(Value::string(value.clone()), env)?) == right)
         }
-        (_, Value::Boolean(value)) => {
-            abstract_eq(left, &Value::Number(if *value { 1.0 } else { 0.0 }), env)
+        (crate::ValueView::Boolean(value), _) => {
+            abstract_eq(&Value::number(if value { 1.0 } else { 0.0 }), right, env)
         }
-        (left, right)
-            if is_abstract_eq_object(left) && is_abstract_eq_primitive_for_object(right) =>
-        {
+        (_, crate::ValueView::Boolean(value)) => {
+            abstract_eq(left, &Value::number(if value { 1.0 } else { 0.0 }), env)
+        }
+        (_, _) if is_abstract_eq_object(left) && is_abstract_eq_primitive_for_object(right) => {
             let primitive = to_primitive_with_env(left.clone(), env)?;
             abstract_eq(&primitive, right, env)
         }
-        (left, right)
-            if is_abstract_eq_primitive_for_object(left) && is_abstract_eq_object(right) =>
-        {
+        (_, _) if is_abstract_eq_primitive_for_object(left) && is_abstract_eq_object(right) => {
             let primitive = to_primitive_with_env(right.clone(), env)?;
             abstract_eq(left, &primitive, env)
         }
@@ -465,23 +498,25 @@ fn abstract_eq(
 
 fn is_abstract_eq_primitive_for_object(value: &Value) -> bool {
     matches!(
-        value,
-        Value::String(_) | Value::Number(_) | Value::BigInt(_)
+        value.view(),
+        crate::ValueView::String(_) | crate::ValueView::Number(_) | crate::ValueView::BigInt(_)
     ) || is_symbol_primitive_value(value)
 }
 
 fn is_abstract_eq_object(value: &Value) -> bool {
-    match value {
-        Value::Object(object) => !symbol::is_symbol_primitive(object),
-        Value::Function(_) | Value::Array(_) | Value::Map(_) | Value::Set(_) | Value::Proxy(_) => {
-            true
-        }
+    match value.view() {
+        crate::ValueView::Object(object) => !symbol::is_symbol_primitive(object),
+        crate::ValueView::Function(_)
+        | crate::ValueView::Array(_)
+        | crate::ValueView::Map(_)
+        | crate::ValueView::Set(_)
+        | crate::ValueView::Proxy(_) => true,
         _ => false,
     }
 }
 
 fn is_symbol_primitive_value(value: &Value) -> bool {
-    matches!(value, Value::Object(object) if symbol::is_symbol_primitive(object))
+    matches!(value.view(), crate::ValueView::Object(object) if symbol::is_symbol_primitive(object))
 }
 
 fn eval_bigint_mixed_relational(
@@ -492,7 +527,7 @@ fn eval_bigint_mixed_relational(
 ) -> Result<Value, RuntimeError> {
     let left = bigint_relational_operand(left, env)?;
     let right = bigint_relational_operand(right, env)?;
-    Ok(Value::Boolean(match op {
+    Ok(Value::boolean(match op {
         BinaryOp::Lt => left.partial_cmp(&right) == Some(Ordering::Less),
         BinaryOp::Le => left
             .partial_cmp(&right)
@@ -509,21 +544,24 @@ fn bigint_relational_operand(
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<BigIntComparable, RuntimeError> {
-    Ok(match value {
-        Value::BigInt(value) => BigIntComparable::BigInt(value),
+    Ok(match value.into_owned() {
+        crate::ValueOwned::BigInt(value) => BigIntComparable::BigInt(value),
         // A String operand uses StringToBigInt: an integer literal compares
         // exactly as a BigInt (no f64 precision loss); any other string is
         // undefined, modelled here by NaN so every comparison yields false.
-        Value::String(value) => match crate::bigint::parse_bigint_js_string(&value) {
-            Some(parsed) => BigIntComparable::BigInt(Rc::new(parsed)),
+        crate::ValueOwned::String(value) => match crate::bigint::parse_bigint_js_string(&value) {
+            Some(parsed) => BigIntComparable::BigInt(crate::value::BigIntRef::new(parsed)),
             None => BigIntComparable::Number(f64::NAN),
         },
-        value => BigIntComparable::Number(to_number_with_env(value, env)?),
+        value => {
+            let value = value.into_value();
+            BigIntComparable::Number(to_number_with_env(value, env)?)
+        }
     })
 }
 
 enum BigIntComparable {
-    BigInt(Rc<BigInt>),
+    BigInt(crate::value::BigIntRef),
     Number(f64),
 }
 
@@ -626,49 +664,52 @@ fn eval_instanceof(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     if matches!(
-        &right,
-        Value::Function(function) if function.native.is_some_and(error::is_native_error)
+        (right).view(),
+        crate::ValueView::Function(function) if function.native.is_some_and(error::is_native_error)
     ) {
-        return ordinary_has_instance(left, right, env).map(Value::Boolean);
+        return ordinary_has_instance(left, right, env).map(Value::boolean);
     }
 
     if let Some(symbol) = symbol::has_instance_symbol(env) {
         // An ordinary function with no own @@hasInstance whose [[Prototype]]
         // is %Function.prototype% inherits that object's method, which is
         // non-writable and non-configurable: OrdinaryHasInstance.
-        if let Value::Function(function) = &right
+        if let crate::ValueView::Function(function) = (right).view()
             && function.bound.is_none()
             && !function.is_generator
             && !function.is_async
             && function.internal_prototype_slot().is_none()
             && function.own_symbol_property(&symbol).is_none()
         {
-            return ordinary_has_instance(left, right, env).map(Value::Boolean);
+            return ordinary_has_instance(left, right, env).map(Value::boolean);
         }
         let method = crate::property_value_key(right.clone(), &PropertyKey::Symbol(symbol), env)?;
         // `Function.prototype[Symbol.hasInstance]` is OrdinaryHasInstance, so
         // invoking it observably does nothing the direct call does not. Skipping
         // the call keeps the whole operation off the native-call path.
         if matches!(
-            &method,
-            Value::Function(function)
+            (method).view(),
+            crate::ValueView::Function(function)
                 if function.native == Some(crate::function::NativeFunction::FunctionPrototypeHasInstance)
         ) {
-            return ordinary_has_instance(left, right, env).map(Value::Boolean);
+            return ordinary_has_instance(left, right, env).map(Value::boolean);
         }
-        if !matches!(method, Value::Undefined | Value::Null) {
-            let Value::Function(_) = method else {
+        if !matches!(
+            method.view(),
+            crate::ValueView::Undefined | crate::ValueView::Null
+        ) {
+            let crate::ValueView::Function(_) = method.view() else {
                 return Err(RuntimeError {
                     thrown: None,
                     message: "TypeError: Symbol.hasInstance method is not callable".to_owned(),
                 });
             };
             let result = call_function(method, right, vec![left], env, false)?;
-            return Ok(Value::Boolean(is_truthy(&result)));
+            return Ok(Value::boolean(is_truthy(&result)));
         }
     }
 
-    ordinary_has_instance(left, right, env).map(Value::Boolean)
+    ordinary_has_instance(left, right, env).map(Value::boolean)
 }
 
 pub(crate) fn ordinary_has_instance(
@@ -676,7 +717,7 @@ pub(crate) fn ordinary_has_instance(
     right: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<bool, RuntimeError> {
-    let Value::Function(constructor) = right else {
+    let crate::ValueOwned::Function(constructor) = right.into_owned() else {
         return Err(RuntimeError {
             thrown: None,
             message: "right-hand side of instanceof is not callable".to_owned(),
@@ -690,7 +731,7 @@ pub(crate) fn ordinary_has_instance(
     if !instanceof_prototype_is_object(&left) {
         return Ok(false);
     }
-    let prototype = property_value(Value::Function(constructor), "prototype", env)?;
+    let prototype = property_value(Value::function(constructor), "prototype", env)?;
     if !instanceof_prototype_is_object(&prototype) {
         return Err(RuntimeError {
             thrown: None,
@@ -702,9 +743,10 @@ pub(crate) fn ordinary_has_instance(
     // structural walk over the raw prototype slots.
     let mut current = left;
     loop {
-        match value_get_prototype_of(current, env)? {
-            Value::Null => return Ok(false),
+        match (value_get_prototype_of(current, env)?).into_owned() {
+            crate::ValueOwned::Null => return Ok(false),
             proto => {
+                let proto = proto.into_value();
                 if proto.same_value(&prototype) {
                     return Ok(true);
                 }
@@ -720,22 +762,27 @@ fn value_get_prototype_of(
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    match value {
-        Value::Proxy(proxy) => crate::proxy::proxy_get_prototype_of(proxy, env),
-        other => Ok(value_prototype_slot(other, env)
-            .map(|prototype| prototype.to_value())
-            .unwrap_or(Value::Null)),
+    match value.into_owned() {
+        crate::ValueOwned::Proxy(proxy) => crate::proxy::proxy_get_prototype_of(proxy, env),
+        other => {
+            let other = other.into_value();
+            Ok(value_prototype_slot(other, env)
+                .map(|prototype| prototype.to_value())
+                .unwrap_or(Value::null()))
+        }
     }
 }
 
 fn instanceof_prototype_is_object(value: &Value) -> bool {
-    match value {
+    match value.view() {
         // Symbol primitives are represented as `Value::Object` internally but
         // are not objects for the purposes of OrdinaryHasInstance.
-        Value::Object(object) => !crate::symbol::is_symbol_primitive(object),
-        Value::Array(_) | Value::Function(_) | Value::Map(_) | Value::Set(_) | Value::Proxy(_) => {
-            true
-        }
+        crate::ValueView::Object(object) => !crate::symbol::is_symbol_primitive(object),
+        crate::ValueView::Array(_)
+        | crate::ValueView::Function(_)
+        | crate::ValueView::Map(_)
+        | crate::ValueView::Set(_)
+        | crate::ValueView::Proxy(_) => true,
         _ => false,
     }
 }
@@ -749,13 +796,13 @@ fn eval_in(
     // must propagate an abrupt completion from a Proxy `has` trap verbatim
     // rather than masking it as a "not an object" error.
     if !matches!(
-        right,
-        Value::Object(_)
-            | Value::Map(_)
-            | Value::Set(_)
-            | Value::Proxy(_)
-            | Value::Array(_)
-            | Value::Function(_)
+        right.view(),
+        crate::ValueView::Object(_)
+            | crate::ValueView::Map(_)
+            | crate::ValueView::Set(_)
+            | crate::ValueView::Proxy(_)
+            | crate::ValueView::Array(_)
+            | crate::ValueView::Function(_)
     ) {
         return Err(RuntimeError {
             thrown: None,
@@ -763,7 +810,7 @@ fn eval_in(
         });
     }
     let key = to_property_key_value(left, env)?;
-    has_property_key(right, env, &key).map(Value::Boolean)
+    has_property_key(right, env, &key).map(Value::boolean)
 }
 
 #[cfg(test)]
@@ -783,27 +830,27 @@ mod tests {
         // Strict equality: NaN, +0/-0, BigInt, strings, objects, cross-type.
         assert_eq!(
             eval_binary_without_env(
-                &Value::Number(f64::NAN),
+                &Value::number(f64::NAN),
                 BinaryOp::StrictEq,
-                &Value::Number(f64::NAN)
+                &Value::number(f64::NAN)
             ),
-            Some(Value::Boolean(false))
+            Some(Value::boolean(false))
         );
         assert_eq!(
             eval_binary_without_env(
-                &Value::Number(f64::NAN),
+                &Value::number(f64::NAN),
                 BinaryOp::StrictNe,
-                &Value::Number(f64::NAN)
+                &Value::number(f64::NAN)
             ),
-            Some(Value::Boolean(true))
+            Some(Value::boolean(true))
         );
         assert_eq!(
             eval_binary_without_env(
-                &Value::Number(0.0),
+                &Value::number(0.0),
                 BinaryOp::StrictEq,
-                &Value::Number(-0.0)
+                &Value::number(-0.0)
             ),
-            Some(Value::Boolean(true))
+            Some(Value::boolean(true))
         );
         assert_eq!(
             eval_binary_without_env(
@@ -811,84 +858,88 @@ mod tests {
                 BinaryOp::StrictEq,
                 &Value::bigint(BigInt::from(42))
             ),
-            Some(Value::Boolean(true))
+            Some(Value::boolean(true))
         );
         assert_eq!(
             eval_binary_without_env(
                 &Value::bigint(BigInt::from(42)),
                 BinaryOp::StrictEq,
-                &Value::Number(42.0)
+                &Value::number(42.0)
             ),
-            Some(Value::Boolean(false))
+            Some(Value::boolean(false))
         );
         assert_eq!(
             eval_binary_without_env(
-                &Value::String(JsString::from("abc")),
+                &Value::string(JsString::from("abc")),
                 BinaryOp::StrictEq,
-                &Value::String(JsString::from("abc"))
+                &Value::string(JsString::from("abc"))
             ),
-            Some(Value::Boolean(true))
+            Some(Value::boolean(true))
         );
         assert_eq!(
             eval_binary_without_env(
-                &Value::String(JsString::from("abc")),
+                &Value::string(JsString::from("abc")),
                 BinaryOp::StrictEq,
-                &Value::String(JsString::from("abd"))
+                &Value::string(JsString::from("abd"))
             ),
-            Some(Value::Boolean(false))
+            Some(Value::boolean(false))
         );
 
         // Loose equality vs null/undefined: non-Function returns false/true,
         // Function (including IsHTMLDDA) returns None so abstract_eq runs.
         assert_eq!(
-            eval_binary_without_env(&Value::Null, BinaryOp::Eq, &Value::Undefined),
-            Some(Value::Boolean(true))
+            eval_binary_without_env(
+                const { &Value::null() },
+                BinaryOp::Eq,
+                const { &Value::undefined() }
+            ),
+            Some(Value::boolean(true))
         );
         assert_eq!(
-            eval_binary_without_env(&obj_a, BinaryOp::Eq, &Value::Null),
-            Some(Value::Boolean(false))
+            eval_binary_without_env(&obj_a, BinaryOp::Eq, const { &Value::null() }),
+            Some(Value::boolean(false))
         );
         assert_eq!(
-            eval_binary_without_env(&Value::Undefined, BinaryOp::Ne, &obj_a),
-            Some(Value::Boolean(true))
+            eval_binary_without_env(const { &Value::undefined() }, BinaryOp::Ne, &obj_a),
+            Some(Value::boolean(true))
         );
         assert_eq!(
-            eval_binary_without_env(&sym_a, BinaryOp::Eq, &Value::Null),
-            Some(Value::Boolean(false))
+            eval_binary_without_env(&sym_a, BinaryOp::Eq, const { &Value::null() }),
+            Some(Value::boolean(false))
         );
         assert_eq!(
-            eval_binary_without_env(&func, BinaryOp::Eq, &Value::Null),
+            eval_binary_without_env(&func, BinaryOp::Eq, const { &Value::null() }),
             None
         );
         assert_eq!(
-            eval_binary_without_env(&Value::Undefined, BinaryOp::Ne, &func),
+            eval_binary_without_env(const { &Value::undefined() }, BinaryOp::Ne, &func),
             None
         );
         assert_eq!(
-            eval_binary_without_env(&html_dda, BinaryOp::Eq, &Value::Null),
+            eval_binary_without_env(&html_dda, BinaryOp::Eq, const { &Value::null() }),
             None
         );
         assert_eq!(
-            eval_binary_without_env(&Value::Null, BinaryOp::Eq, &html_dda),
+            eval_binary_without_env(const { &Value::null() }, BinaryOp::Eq, &html_dda),
             None
         );
 
         // Same-family object and symbol equality vs mixed symbol/object fallback.
         assert_eq!(
             eval_binary_without_env(&obj_a, BinaryOp::Eq, &obj_a),
-            Some(Value::Boolean(true))
+            Some(Value::boolean(true))
         );
         assert_eq!(
             eval_binary_without_env(&obj_a, BinaryOp::Eq, &obj_b),
-            Some(Value::Boolean(false))
+            Some(Value::boolean(false))
         );
         assert_eq!(
             eval_binary_without_env(&sym_a, BinaryOp::Eq, &sym_a),
-            Some(Value::Boolean(true))
+            Some(Value::boolean(true))
         );
         assert_eq!(
             eval_binary_without_env(&sym_a, BinaryOp::Eq, &sym_b),
-            Some(Value::Boolean(false))
+            Some(Value::boolean(false))
         );
         // Symbol vs non-symbol Object must fall back so `sym == Object(sym)` invokes ToPrimitive.
         assert_eq!(eval_binary_without_env(&sym_a, BinaryOp::Eq, &obj_a), None);

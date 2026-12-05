@@ -44,7 +44,7 @@ pub(crate) fn install_atomics(
     ] {
         atomics.define_non_enumerable(
             name.to_owned(),
-            Value::Function(Function::new_native(
+            Value::function(Function::new_native(
                 Some(name),
                 length,
                 native,
@@ -54,9 +54,9 @@ pub(crate) fn install_atomics(
         );
     }
 
-    let value = Value::Object(atomics);
+    let value = Value::object(atomics);
     env.insert_realm("Atomics".to_owned(), value.clone());
-    if let Value::Object(global_object) = global_this {
+    if let crate::ValueView::Object(global_object) = global_this.view() {
         global_object.define_non_enumerable("Atomics".to_owned(), value);
     }
 }
@@ -66,10 +66,13 @@ pub(crate) fn native_atomics_is_lock_free(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let size = to_number_with_env(
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
-    Ok(Value::Boolean(
+    Ok(Value::boolean(
         size.fract() == 0.0 && matches!(size as usize, 1 | 2 | 4 | 8),
     ))
 }
@@ -89,7 +92,10 @@ pub(crate) fn native_atomics_store(
     let access = validate_atomic_access(argument_values, AccessMode::Write, env)?;
     let value = to_atomic_store_value(
         access.kind,
-        argument_values.get(2).cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .get(2)
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
     let stored = coerce_atomic_value(access.kind, value.clone(), env)?;
@@ -98,10 +104,10 @@ pub(crate) fn native_atomics_store(
 }
 
 pub(crate) fn native_atomics_pause(argument_values: &[Value]) -> Result<Value, RuntimeError> {
-    match argument_values.first() {
-        None | Some(Value::Undefined) => Ok(Value::Undefined),
-        Some(Value::Number(number)) if number.is_finite() && number.fract() == 0.0 => {
-            Ok(Value::Undefined)
+    match argument_values.first().as_ref().map(|v| v.view()) {
+        None | Some(crate::ValueView::Undefined) => Ok(Value::undefined()),
+        Some(crate::ValueView::Number(number)) if number.is_finite() && number.fract() == 0.0 => {
+            Ok(Value::undefined())
         }
         _ => Err(RuntimeError {
             thrown: None,
@@ -115,7 +121,10 @@ pub(crate) fn native_atomics_notify(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let target = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let target = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     let (object, length) = typed_array::validate_typed_array(&target)?;
     let kind = typed_array::typed_array_kind(&object);
     if !is_waitable_kind(kind) {
@@ -125,7 +134,10 @@ pub(crate) fn native_atomics_notify(
         });
     }
     let index = to_atomic_index(
-        argument_values.get(1).cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .get(1)
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
     if index >= length {
@@ -135,10 +147,10 @@ pub(crate) fn native_atomics_notify(
         });
     }
     // ToIntegerOrInfinity(count) clamped to [0, +∞]; `None` means "wake all".
-    let count = match argument_values.get(2) {
-        None | Some(Value::Undefined) => None,
+    let count = match argument_values.get(2).as_ref().map(|v| v.view()) {
+        None | Some(crate::ValueView::Undefined) => None,
         Some(value) => {
-            let number = to_number_with_env(value.clone(), env)?;
+            let number = to_number_with_env(value.to_value(), env)?;
             if number == f64::INFINITY {
                 None
             } else {
@@ -147,10 +159,10 @@ pub(crate) fn native_atomics_notify(
         }
     };
     let Some(buffer) = typed_array::typed_array_buffer(&object) else {
-        return Ok(Value::Number(0.0));
+        return Ok(Value::number(0.0));
     };
     if !crate::array_buffer::is_shared_array_buffer_object(&buffer) {
-        return Ok(Value::Number(0.0));
+        return Ok(Value::number(0.0));
     }
     // With a real cross-thread backing, wake up to `count` agents waiting on this
     // location; without (single agent), there are never any waiters.
@@ -158,17 +170,20 @@ pub(crate) fn native_atomics_notify(
     if let Some(backing) = buffer.shared_backing() {
         let width = typed_array::bytes_per_element(kind);
         let byte_offset = typed_array::typed_array_byte_offset(&object) + index * width;
-        return Ok(Value::Number(backing.notify(byte_offset, count) as f64));
+        return Ok(Value::number(backing.notify(byte_offset, count) as f64));
     }
     let _ = count;
-    Ok(Value::Number(0.0))
+    Ok(Value::number(0.0))
 }
 
 pub(crate) fn native_atomics_wait(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let target = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let target = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     let (object, length) = typed_array::validate_typed_array(&target)?;
     let kind = typed_array::typed_array_kind(&object);
     if !is_waitable_kind(kind) {
@@ -190,7 +205,10 @@ pub(crate) fn native_atomics_wait(
         });
     }
     let index = to_atomic_index(
-        argument_values.get(1).cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .get(1)
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
     if index >= length {
@@ -201,13 +219,16 @@ pub(crate) fn native_atomics_wait(
     }
     let value = coerce_atomic_value(
         kind,
-        argument_values.get(2).cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .get(2)
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
-    let timeout = match argument_values.get(3) {
-        None | Some(Value::Undefined) => f64::INFINITY,
+    let timeout = match argument_values.get(3).as_ref().map(|v| v.view()) {
+        None | Some(crate::ValueView::Undefined) => f64::INFINITY,
         Some(value) => {
-            let number = to_number_with_env(value.clone(), env)?;
+            let number = to_number_with_env(value.to_value(), env)?;
             if number.is_nan() {
                 f64::INFINITY
             } else {
@@ -254,7 +275,7 @@ pub(crate) fn native_atomics_wait(
             crate::array_buffer::WaitOutcome::Ok => "ok",
             crate::array_buffer::WaitOutcome::TimedOut => "timed-out",
         };
-        return Ok(Value::String(result.to_owned().into()));
+        return Ok(Value::string(result.to_owned().into()));
     }
     // Single-agent fallback (no worker threads can notify a waiter): if the value
     // matches, the wait reaches its timeout — "timed-out"; otherwise "not-equal".
@@ -262,7 +283,7 @@ pub(crate) fn native_atomics_wait(
     let current = typed_array::get_view_element(&object, index);
     let equal = atomic_values_equal(&current, &value);
     let result = if equal { "timed-out" } else { "not-equal" };
-    Ok(Value::String(result.to_owned().into()))
+    Ok(Value::string(result.to_owned().into()))
 }
 
 pub(crate) fn native_atomics_read_modify_write(
@@ -273,7 +294,10 @@ pub(crate) fn native_atomics_read_modify_write(
     let access = validate_atomic_access(argument_values, AccessMode::Write, env)?;
     let value = coerce_atomic_value(
         access.kind,
-        argument_values.get(2).cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .get(2)
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
     // On a shared buffer the read-modify-write must be atomic: do it under one
@@ -314,12 +338,18 @@ pub(crate) fn native_atomics_compare_exchange(
     let access = validate_atomic_access(argument_values, AccessMode::Write, env)?;
     let expected = coerce_atomic_value(
         access.kind,
-        argument_values.get(2).cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .get(2)
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
     let replacement = coerce_atomic_value(
         access.kind,
-        argument_values.get(3).cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .get(3)
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
     // Atomic compare-exchange on a shared buffer: read, compare, and conditional
@@ -358,7 +388,10 @@ fn validate_atomic_access(
     access_mode: AccessMode,
     env: &mut crate::context::Context<'_>,
 ) -> Result<AtomicAccess, RuntimeError> {
-    let target = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let target = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     let (object, length) = match access_mode {
         AccessMode::Read => typed_array::validate_typed_array(&target)?,
         AccessMode::Write => typed_array::validate_typed_array_write(&target)?,
@@ -371,7 +404,10 @@ fn validate_atomic_access(
         });
     }
     let index = to_atomic_index(
-        argument_values.get(1).cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .get(1)
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
     if index >= length {
@@ -446,7 +482,7 @@ fn to_atomic_store_value(
         let integer = number.trunc();
         if integer == 0.0 { 0.0 } else { integer }
     };
-    Ok(Value::Number(integer))
+    Ok(Value::number(integer))
 }
 
 fn apply_atomic_op(kind: NativeFunction, old: &Value, value: &Value, op: AtomicOp) -> Value {
@@ -465,13 +501,13 @@ fn apply_atomic_op(kind: NativeFunction, old: &Value, value: &Value, op: AtomicO
         AtomicOp::Xor => old ^ value,
     };
     match kind {
-        NativeFunction::Uint8Array => Value::Number((result as u8) as f64),
-        NativeFunction::Int8Array => Value::Number((result as i8) as f64),
-        NativeFunction::Uint16Array => Value::Number((result as u16) as f64),
-        NativeFunction::Int16Array => Value::Number((result as i16) as f64),
-        NativeFunction::Uint32Array => Value::Number((result as u32) as f64),
-        NativeFunction::Int32Array => Value::Number((result as i32) as f64),
-        _ => Value::Number(result as f64),
+        NativeFunction::Uint8Array => Value::number((result as u8) as f64),
+        NativeFunction::Int8Array => Value::number((result as i8) as f64),
+        NativeFunction::Uint16Array => Value::number((result as u16) as f64),
+        NativeFunction::Int16Array => Value::number((result as i16) as f64),
+        NativeFunction::Uint32Array => Value::number((result as u32) as f64),
+        NativeFunction::Int32Array => Value::number((result as i32) as f64),
+        _ => Value::number(result as f64),
     }
 }
 
@@ -499,23 +535,23 @@ fn apply_big_int_atomic_op(
 }
 
 fn atomic_values_equal(left: &Value, right: &Value) -> bool {
-    match (left, right) {
-        (Value::BigInt(left), Value::BigInt(right)) => left == right,
-        (Value::Number(left), Value::Number(right)) => left == right,
+    match (left.view(), right.view()) {
+        (crate::ValueView::BigInt(left), crate::ValueView::BigInt(right)) => left == right,
+        (crate::ValueView::Number(left), crate::ValueView::Number(right)) => left == right,
         _ => false,
     }
 }
 
 fn number_to_i64(value: &Value) -> i64 {
-    match value {
-        Value::Number(number) => *number as i64,
+    match value.view() {
+        crate::ValueView::Number(number) => number as i64,
         _ => 0,
     }
 }
 
 fn big_int_to_i64(value: &Value) -> i64 {
-    match value {
-        Value::BigInt(value) => {
+    match value.view() {
+        crate::ValueView::BigInt(value) => {
             let modulo = BigInt::from(1u128 << 64);
             let wrapped = ((value.as_ref() % &modulo) + &modulo) % &modulo;
             wrapped.to_u64().map(|value| value as i64).unwrap_or(0)

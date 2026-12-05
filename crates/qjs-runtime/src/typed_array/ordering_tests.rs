@@ -8,7 +8,7 @@ fn fill_writes_and_refreshes_reads() {
         eval(
             "let a = new Uint8Array(4); a.fill(257, 1, 3); a.join(',') + '|' + a[1] + ':' + a[3];"
         ),
-        Ok(Value::String("0,1,1,0|1:0".to_owned().into()))
+        Ok(Value::string("0,1,1,0|1:0".to_owned().into()))
     );
 }
 
@@ -16,11 +16,11 @@ fn fill_writes_and_refreshes_reads() {
 fn set_from_array_like_and_typed_array() {
     assert_eq!(
         eval("let a = new Uint8Array([0, 0, 0, 0]); a.set([10, 20], 1); a.join(',');"),
-        Ok(Value::String("0,10,20,0".to_owned().into()))
+        Ok(Value::string("0,10,20,0".to_owned().into()))
     );
     assert_eq!(
         eval("let a = new Int16Array(3); a.set(new Uint8Array([5, 6])); a.join(',');"),
-        Ok(Value::String("5,6,0".to_owned().into()))
+        Ok(Value::string("5,6,0".to_owned().into()))
     );
     // Out-of-range source throws RangeError.
     assert!(eval("new Uint8Array(2).set([1, 2, 3]);").is_err());
@@ -31,7 +31,7 @@ fn set_from_array_like_and_typed_array() {
              catch (e) { caught = e instanceof RangeError; } \
              caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
@@ -40,7 +40,7 @@ fn set_from_array_like_and_typed_array() {
              catch (e) { caught = e instanceof RangeError; } \
              caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     // Negative offset throws RangeError.
     assert!(eval("new Uint8Array(4).set([1], -1);").is_err());
@@ -56,7 +56,7 @@ fn set_from_dense_primitive_array_batches_writes() {
              a.set([1n, 2n], 1); \
              Array.from(a).join(',');"
         ),
-        Ok(Value::String("0,1,2,0".to_owned().into()))
+        Ok(Value::string("0,1,2,0".to_owned().into()))
     );
 }
 
@@ -75,7 +75,7 @@ fn set_from_resizable_typed_array_validates_source_bounds() {
              target.set(tracking, 1); \
              fixedThrew + ':' + target.join(',');"
         ),
-        Ok(Value::String("true:0,1,2,3,0,0".to_owned().into()))
+        Ok(Value::string("true:0,1,2,3,0,0".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -91,7 +91,7 @@ fn set_from_resizable_typed_array_validates_source_bounds() {
              try { target.set(trackingOffset); } catch (e) { trackingThrew = e instanceof TypeError; } \
              fixedThrew + ':' + trackingThrew + ':' + target.join(',');"
         ),
-        Ok(Value::String("true:true:0,0,0,0".to_owned().into()))
+        Ok(Value::string("true:true:0,0,0,0".to_owned().into()))
     );
 }
 
@@ -105,7 +105,7 @@ fn set_rejects_immutable_buffer_before_arguments() {
              let offset = { valueOf() { calls += 'offset'; return 1; } }; \
              try { target.set(source, offset); } catch (e) { calls + ':' + (e instanceof TypeError) + ':' + target.join(','); }"
         ),
-        Ok(Value::String(":true:0,0,0,0".to_owned().into()))
+        Ok(Value::string(":true:0,0,0,0".to_owned().into()))
     );
 }
 
@@ -117,7 +117,7 @@ fn set_rechecks_target_after_offset_coercion() {
              let offset = { valueOf() { __quickjsRustDetachArrayBuffer(target.buffer); return 0; } }; \
              try { target.set([1], offset); false; } catch (e) { e instanceof TypeError; }"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval_test262(
@@ -125,7 +125,7 @@ fn set_rechecks_target_after_offset_coercion() {
              let offset = { valueOf() { __quickjsRustDetachArrayBuffer(target.buffer); return 0; } }; \
              try { target.set(source, offset); false; } catch (e) { e instanceof TypeError; }"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -144,7 +144,7 @@ fn set_from_array_like_writes_each_element_before_next_get() {
              target.set(source, 1); \
              seen.join('|') + ';' + target.join(',');"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "0,0,0,0,0|0,42,0,0,0|0,42,43,0,0;0,42,43,44,0"
                 .to_owned()
                 .into()
@@ -162,7 +162,7 @@ fn set_from_array_like_preserves_prior_writes_on_abrupt_get() {
              try { target.set(source); } catch (e) { threw = true; } \
              threw + ':' + target.join(',');"
         ),
-        Ok(Value::String("true:42,43,3,4".to_owned().into()))
+        Ok(Value::string("true:42,43,3,4".to_owned().into()))
     );
 }
 
@@ -176,7 +176,7 @@ fn set_from_array_like_continues_after_target_detach() {
              target.set(source); \
              called + ':' + target.length + ':' + target.byteLength + ':' + target.byteOffset;"
         ),
-        Ok(Value::String("true:0:0:0".to_owned().into()))
+        Ok(Value::string("true:0:0:0".to_owned().into()))
     );
 }
 
@@ -184,11 +184,11 @@ fn set_from_array_like_continues_after_target_detach() {
 fn copy_within_handles_overlap() {
     assert_eq!(
         eval("let a = new Uint8Array([1, 2, 3, 4, 5]); a.copyWithin(0, 3); a.join(',');"),
-        Ok(Value::String("4,5,3,4,5".to_owned().into()))
+        Ok(Value::string("4,5,3,4,5".to_owned().into()))
     );
     assert_eq!(
         eval("let a = new Uint8Array([1, 2, 3, 4, 5]); a.copyWithin(1, 0, 2); a.join(',');"),
-        Ok(Value::String("1,1,2,4,5".to_owned().into()))
+        Ok(Value::string("1,1,2,4,5".to_owned().into()))
     );
 }
 
@@ -204,7 +204,7 @@ fn copy_within_rejects_immutable_buffer_before_arguments() {
              try { target.copyWithin(to, from, end); } \
              catch (e) { calls + ':' + (e instanceof TypeError) + ':' + target.join(','); }"
         ),
-        Ok(Value::String(":true:0,0,0,0".to_owned().into()))
+        Ok(Value::string(":true:0,0,0,0".to_owned().into()))
     );
 }
 
@@ -216,7 +216,7 @@ fn copy_within_revalidates_after_argument_coercion() {
              let start = { valueOf() { __quickjsRustDetachArrayBuffer(target.buffer); return 1; } }; \
              try { target.copyWithin(0, start, 3); false; } catch (e) { e instanceof TypeError; }"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval_test262(
@@ -224,7 +224,7 @@ fn copy_within_revalidates_after_argument_coercion() {
              let end = { valueOf() { __quickjsRustDetachArrayBuffer(target.buffer); return 3; } }; \
              try { target.copyWithin(0, 1, end); false; } catch (e) { e instanceof TypeError; }"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -238,7 +238,7 @@ fn copy_within_recomputes_resizable_view_length_after_coercion() {
              let target = { valueOf() { buffer.resize(2); return 1; } }; \
              try { fixed.copyWithin(target, 0); false; } catch (e) { e instanceof TypeError; }"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
@@ -249,7 +249,7 @@ fn copy_within_recomputes_resizable_view_length_after_coercion() {
              tracking.copyWithin(0, start); \
              tracking.join(',');"
         ),
-        Ok(Value::String("2,1,2".to_owned().into()))
+        Ok(Value::string("2,1,2".to_owned().into()))
     );
 }
 
@@ -264,7 +264,7 @@ fn copy_within_does_not_extend_copy_range_after_grow() {
              tracking.copyWithin(target, 2); \
              tracking.join(',');"
         ),
-        Ok(Value::String("2,3,2,3,4,5".to_owned().into()))
+        Ok(Value::string("2,3,2,3,4,5".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -275,7 +275,7 @@ fn copy_within_does_not_extend_copy_range_after_grow() {
              tracking.copyWithin(2, start); \
              tracking.join(',');"
         ),
-        Ok(Value::String("0,1,0,1,4,5".to_owned().into()))
+        Ok(Value::string("0,1,0,1,4,5".to_owned().into()))
     );
 }
 
@@ -285,13 +285,13 @@ fn reverse_in_place_and_to_reversed_copies() {
         eval(
             "let a = new Int8Array([1, 2, 3]); let r = a.reverse(); (r === a) + ':' + a.join(',');"
         ),
-        Ok(Value::String("true:3,2,1".to_owned().into()))
+        Ok(Value::string("true:3,2,1".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let a = new Uint8Array([1, 2, 3]); let r = a.toReversed(); a.join(',') + '|' + r.join(',');"
         ),
-        Ok(Value::String("1,2,3|3,2,1".to_owned().into()))
+        Ok(Value::string("1,2,3|3,2,1".to_owned().into()))
     );
 }
 
@@ -302,7 +302,7 @@ fn reverse_rejects_immutable_buffer() {
             "let a = new Uint8Array(new ArrayBuffer(4).transferToImmutable()); \
              try { a.reverse(); } catch (e) { (e instanceof TypeError) + ':' + a.join(','); }"
         ),
-        Ok(Value::String("true:0,0,0,0".to_owned().into()))
+        Ok(Value::string("true:0,0,0,0".to_owned().into()))
     );
 }
 
@@ -311,19 +311,19 @@ fn sort_default_is_numeric_and_stable() {
     // Default ordering is numeric, not the string ordering used by Array.
     assert_eq!(
         eval("new Uint8Array([3, 20, 100, 1]).sort().join(',');"),
-        Ok(Value::String("1,3,20,100".to_owned().into()))
+        Ok(Value::string("1,3,20,100".to_owned().into()))
     );
     // NaN sorts last, -0 before +0.
     assert_eq!(
         eval(
             "[...new Float64Array([NaN, 1, -0, 0, -1]).sort()].map(x => Object.is(x, -0) ? 'n0' : x).join(',');"
         ),
-        Ok(Value::String("-1,n0,0,1,NaN".to_owned().into()))
+        Ok(Value::string("-1,n0,0,1,NaN".to_owned().into()))
     );
     // Comparator overrides ordering.
     assert_eq!(
         eval("new Uint8Array([1, 2, 3]).sort((a, b) => b - a).join(',');"),
-        Ok(Value::String("3,2,1".to_owned().into()))
+        Ok(Value::string("3,2,1".to_owned().into()))
     );
     // Stability matters for equal comparator buckets and should not require a
     // quadratic number of comparator calls.
@@ -334,7 +334,7 @@ fn sort_default_is_numeric_and_stable() {
              a.sort((left, right) => ((left / 4) | 0) - ((right / 4) | 0)); \
              a.slice(0, 8).join(',') + '|' + a.slice(120).join(',');"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "3,2,1,0,7,6,5,4|123,122,121,120,127,126,125,124"
                 .to_owned()
                 .into()
@@ -347,7 +347,7 @@ fn sort_default_is_numeric_and_stable() {
              try { a.sort(() => { calls++; throw new Error('stop'); }); } catch (_) {} \
              calls + ':' + a.join(',');"
         ),
-        Ok(Value::String("1:5,4,3,2,1".to_owned().into()))
+        Ok(Value::string("1:5,4,3,2,1".to_owned().into()))
     );
 }
 
@@ -360,7 +360,7 @@ fn sort_fast_paths_ordered_comparator_inputs() {
              a.sort((x, y) => { calls++; return x - y; }); \
              calls + ':' + a.join(',');"
         ),
-        Ok(Value::String("4:1,2,3,4,5".to_owned().into()))
+        Ok(Value::string("4:1,2,3,4,5".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -369,7 +369,7 @@ fn sort_fast_paths_ordered_comparator_inputs() {
              a.sort((x, y) => { calls++; return x - y; }); \
              calls + ':' + a.join(',');"
         ),
-        Ok(Value::String("5:1,2,3,4,5".to_owned().into()))
+        Ok(Value::string("5:1,2,3,4,5".to_owned().into()))
     );
 }
 
@@ -379,13 +379,13 @@ fn to_sorted_copies_and_with_replaces() {
         eval(
             "let a = new Int16Array([3, 1, 2]); let r = a.toSorted(); a.join(',') + '|' + r.join(',');"
         ),
-        Ok(Value::String("3,1,2|1,2,3".to_owned().into()))
+        Ok(Value::string("3,1,2|1,2,3".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let a = new Uint8Array([1, 2, 3]); let r = a.with(1, 99); a.join(',') + '|' + r.join(',');"
         ),
-        Ok(Value::String("1,2,3|1,99,3".to_owned().into()))
+        Ok(Value::string("1,2,3|1,99,3".to_owned().into()))
     );
     // Out-of-range index throws RangeError.
     assert!(eval("new Uint8Array(2).with(5, 1);").is_err());
@@ -400,7 +400,7 @@ fn with_coerces_value_before_validating_current_index() {
              try { new Uint8Array(1).with(100, value); false; } \
              catch (e) { e instanceof MyError; }"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
@@ -411,7 +411,7 @@ fn with_coerces_value_before_validating_current_index() {
              let result = ta.with(4, value); \
              ta.length + ':' + result.length + ':' + result.join(',');"
         ),
-        Ok(Value::String("5:2:11,22".to_owned().into()))
+        Ok(Value::string("5:2:11,22".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -421,7 +421,7 @@ fn with_coerces_value_before_validating_current_index() {
              let result = ta.with(0, value); \
              result.length + ':' + rab.byteLength;"
         ),
-        Ok(Value::String("0:1".to_owned().into()))
+        Ok(Value::string("0:1".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -431,7 +431,7 @@ fn with_coerces_value_before_validating_current_index() {
              try { ta.with(-1, value); false; } \
              catch (e) { (e instanceof RangeError) + ':' + rab.byteLength; }"
         ),
-        Ok(Value::String("true:1".to_owned().into()))
+        Ok(Value::string("true:1".to_owned().into()))
     );
 }
 
@@ -440,14 +440,14 @@ fn bigint_fill_rejects_number() {
     assert!(eval("new BigInt64Array(2).fill(5);").is_err());
     assert_eq!(
         eval("new BigInt64Array(2).fill(5n).join(',');"),
-        Ok(Value::String("5,5".to_owned().into()))
+        Ok(Value::string("5,5".to_owned().into()))
     );
     assert_eq!(
         eval(
             "try { new BigInt64Array(1).fill('nonsense'); false; } \
              catch (e) { e instanceof SyntaxError; }"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -459,7 +459,7 @@ fn fill_rechecks_buffer_after_argument_coercion() {
              let value = { valueOf() { __quickjsRustDetachArrayBuffer(b); return 7; } }; \
              try { a.fill(value, 0, 1); false; } catch (e) { e instanceof TypeError; }"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval_test262(
@@ -467,7 +467,7 @@ fn fill_rechecks_buffer_after_argument_coercion() {
              let start = { valueOf() { __quickjsRustDetachArrayBuffer(b); return 0; } }; \
              try { a.fill(7, start, 1); false; } catch (e) { e instanceof TypeError; }"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval_test262(
@@ -475,7 +475,7 @@ fn fill_rechecks_buffer_after_argument_coercion() {
              let end = { valueOf() { __quickjsRustDetachArrayBuffer(b); return 1; } }; \
              try { a.fill(7, 0, end); false; } catch (e) { e instanceof TypeError; }"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
@@ -483,7 +483,7 @@ fn fill_rechecks_buffer_after_argument_coercion() {
              let value = { valueOf() { b.resize(2); return 7; } }; \
              try { a.fill(value, 0, 1); false; } catch (e) { e instanceof TypeError; }"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -496,6 +496,6 @@ fn fill_rejects_immutable_buffer_before_argument_coercion() {
              let start = { valueOf() { calls += 'start'; return 0; } }; \
              try { a.fill(value, start, 1); } catch (e) { calls + ':' + (e instanceof TypeError); }"
         ),
-        Ok(Value::String(":true".to_owned().into()))
+        Ok(Value::string(":true".to_owned().into()))
     );
 }

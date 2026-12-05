@@ -15,7 +15,7 @@ fn releases_long_object_chains() {
              head = null;
              'done';"
         ),
-        Ok(Value::String("done".to_owned().into()))
+        Ok(Value::string("done".to_owned().into()))
     );
 }
 
@@ -30,7 +30,7 @@ fn releases_long_array_and_mixed_chains() {
              head = null;
              'done';"
         ),
-        Ok(Value::String("done".to_owned().into()))
+        Ok(Value::string("done".to_owned().into()))
     );
 }
 
@@ -48,7 +48,7 @@ fn releasing_a_chain_keeps_links_still_referenced_elsewhere() {
              for (var node = middle; node; node = node.next) count++;
              count;"
         ),
-        Ok(Value::Number(500.0))
+        Ok(Value::number(500.0))
     );
 }
 
@@ -59,6 +59,6 @@ fn releases_two_hundred_thousand_array_and_function_named_links() {
             env!("CARGO_MANIFEST_DIR"),
             "/../../tests/fixtures/compare-qjs/named-property-iterative-release.js"
         ))),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }

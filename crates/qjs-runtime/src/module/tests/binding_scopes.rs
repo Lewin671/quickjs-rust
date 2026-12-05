@@ -15,6 +15,6 @@ fn import_homonyms_do_not_replace_own_parameters_in_general_expressions() {
     .unwrap();
     assert_eq!(
         export(&namespace, "result"),
-        Value::String("x1|2|3:4|p5|c6|0|c".into())
+        Value::string("x1|2|3:4|p5|c6|0|c".into())
     );
 }

@@ -31,7 +31,7 @@ const KIND: &str = "function Kind() {}
 #[test]
 fn an_own_property_added_after_warming_shadows_the_cached_prototype_slot() {
     let source = through_one_site(KIND, "subject.probe = 'own';");
-    assert_eq!(eval(&source), Ok(Value::String("proto,own".into())));
+    assert_eq!(eval(&source), Ok(Value::string("proto,own".into())));
 }
 
 #[test]
@@ -39,13 +39,13 @@ fn reassigning_the_prototype_property_is_observed_without_reinstalling() {
     // The entry names a slot, not a value, so an ordinary assignment through
     // the prototype must be visible immediately.
     let source = through_one_site(KIND, "Kind.prototype.probe = 'second';");
-    assert_eq!(eval(&source), Ok(Value::String("proto,second".into())));
+    assert_eq!(eval(&source), Ok(Value::string("proto,second".into())));
 }
 
 #[test]
 fn deleting_the_prototype_property_stops_the_cached_answer() {
     let source = through_one_site(KIND, "delete Kind.prototype.probe;");
-    assert_eq!(eval(&source), Ok(Value::String("proto,undefined".into())));
+    assert_eq!(eval(&source), Ok(Value::string("proto,undefined".into())));
 }
 
 #[test]
@@ -59,13 +59,13 @@ fn a_property_inserted_before_the_cached_one_does_not_shift_the_answer() {
          Kind.prototype.inserted = 'other';
          Kind.prototype.probe = 'reinstalled';",
     );
-    assert_eq!(eval(&source), Ok(Value::String("proto,reinstalled".into())));
+    assert_eq!(eval(&source), Ok(Value::string("proto,reinstalled".into())));
 }
 
 #[test]
 fn replacing_the_receivers_prototype_stops_the_cached_answer() {
     let source = through_one_site(KIND, "Object.setPrototypeOf(subject, { probe: 'second' });");
-    assert_eq!(eval(&source), Ok(Value::String("proto,second".into())));
+    assert_eq!(eval(&source), Ok(Value::string("proto,second".into())));
 }
 
 #[test]
@@ -82,7 +82,7 @@ fn a_prototype_property_turned_into_an_accessor_runs_the_getter() {
          }});
          before + ',' + read(subject) + ',' + calls;"
     );
-    assert_eq!(eval(&source), Ok(Value::String("proto,accessor,1".into())));
+    assert_eq!(eval(&source), Ok(Value::string("proto,accessor,1".into())));
 }
 
 #[test]
@@ -100,7 +100,7 @@ fn one_site_serves_receivers_of_different_prototypes() {
          var all = '';
          for (var j = 0; j < 4; j++) { all += read(kinds[j]); }
          all;";
-    assert_eq!(eval(source), Ok(Value::String("abcd".into())));
+    assert_eq!(eval(source), Ok(Value::string("abcd".into())));
 }
 
 #[test]
@@ -115,7 +115,7 @@ fn a_receiver_whose_own_property_is_deleted_falls_back_to_the_prototype() {
          var after;
          for (var v = 0; v < 40; v++) { after = read(subject); }
          before + ',' + after;";
-    assert_eq!(eval(source), Ok(Value::String("own,proto".into())));
+    assert_eq!(eval(source), Ok(Value::string("own,proto".into())));
 }
 
 #[test]
@@ -131,7 +131,7 @@ fn an_inherited_accessor_is_never_answered_from_the_cache() {
          var last = 0;
          for (var i = 0; i < 40; i++) { last = read(subject); }
          last + ',' + calls;";
-    assert_eq!(eval(source), Ok(Value::String("40,40".into())));
+    assert_eq!(eval(source), Ok(Value::string("40,40".into())));
 }
 
 #[test]
@@ -167,7 +167,7 @@ fn dynamic_prototype_slots_revalidate_at_the_same_read_site() {
         let source = through_one_site(&setup, mutate);
         assert_eq!(
             eval(&source),
-            Ok(Value::String(expected.into())),
+            Ok(Value::string(expected.into())),
             "{mutate}"
         );
     }
@@ -227,7 +227,7 @@ fn literal_prototype_slots_revalidate_at_the_same_read_site_in_both_executors() 
                 };
                 assert_eq!(
                     eval(&source),
-                    Ok(Value::String(expected.into())),
+                    Ok(Value::string(expected.into())),
                     "{fields} fields, force_vm={force_vm}: {mutate}"
                 );
             }
@@ -251,6 +251,6 @@ fn literal_prototype_methods_observe_replacement_and_receiver_shadowing() {
              delete subjects[1].m;
              first + ',' + call(subjects[1]);"
         ),
-        Ok(Value::String("13,24,22".into()))
+        Ok(Value::string("13,24,22".into()))
     );
 }

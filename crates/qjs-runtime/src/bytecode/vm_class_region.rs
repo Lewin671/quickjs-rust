@@ -145,15 +145,21 @@ impl Vm<'_, '_> {
         // inherited static methods and static `super.x` resolve live (rather
         // than against a definition-time snapshot).
         let constructor_parent_slot = match &heritage {
-            Some(ClassHeritage::Parent(heritage_parent)) => match &heritage_parent.constructor {
-                Value::Function(parent) => Some(crate::Prototype::Function(parent.clone())),
-                Value::Object(parent) => Some(crate::Prototype::Object(parent.clone())),
+            Some(ClassHeritage::Parent(heritage_parent)) => match (heritage_parent.constructor)
+                .view()
+            {
+                crate::ValueView::Function(parent) => {
+                    Some(crate::Prototype::Function(parent.clone()))
+                }
+                crate::ValueView::Object(parent) => Some(crate::Prototype::Object(parent.clone())),
                 _ => None,
             },
             Some(ClassHeritage::Null) => {
-                function_prototype_value(&self.context()).and_then(|value| match value {
-                    Value::Object(parent) => Some(crate::Prototype::Object(parent)),
-                    _ => None,
+                function_prototype_value(&self.context()).and_then(|value| {
+                    match value.into_owned() {
+                        crate::ValueOwned::Object(parent) => Some(crate::Prototype::Object(parent)),
+                        _ => None,
+                    }
                 })
             }
             None => None,
@@ -192,7 +198,7 @@ impl Vm<'_, '_> {
 
         // The constructor's home object is its prototype; static `super.x`
         // resolves through it.
-        constructor_function.set_home_object(Value::Object(prototype.clone()));
+        constructor_function.set_home_object(Value::object(prototype.clone()));
 
         if let Some(private) = private {
             prototype.set_private_environment(private);
@@ -362,7 +368,7 @@ impl Vm<'_, '_> {
     ) -> Result<Value, RuntimeError> {
         let name = definition.name.as_deref();
         if let Some(slot) = definition.name_slot {
-            self.store_local(slot, Value::Function(constructor.clone()))?;
+            self.store_local(slot, Value::function(constructor.clone()))?;
         }
         self.install_private_elements(
             &definition.private_elements,
@@ -380,10 +386,10 @@ impl Vm<'_, '_> {
                         self.build_field_initializer(field, &prototype, &constructor, name);
                     let value = match initializer {
                         Some(thunk) => self
-                            .run_field_initializer(&thunk, Value::Function(constructor.clone()))?,
-                        None => Value::Undefined,
+                            .run_field_initializer(&thunk, Value::function(constructor.clone()))?,
+                        None => Value::undefined(),
                     };
-                    let ctor_value = Value::Function(constructor.clone());
+                    let ctor_value = Value::function(constructor.clone());
                     self.with_context(|env| install_field_value(&ctor_value, key, value, env))?;
                 }
                 PendingStaticItem::Private(index) => {
@@ -400,6 +406,6 @@ impl Vm<'_, '_> {
                 }
             }
         }
-        Ok(Value::Function(constructor))
+        Ok(Value::function(constructor))
     }
 }

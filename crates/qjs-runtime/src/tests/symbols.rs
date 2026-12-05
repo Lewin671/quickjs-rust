@@ -4,28 +4,32 @@ use crate::{ObjectRef, Value, eval};
 fn symbol_brand_is_independent_of_string_properties() {
     let domain = crate::property::atom::AtomDomain::new();
     let fake = ObjectRef::new_ordered(
-        vec![("\0SymbolData".to_owned(), Value::Boolean(true))],
+        vec![("\0SymbolData".to_owned(), Value::boolean(true))],
         &domain,
     );
     assert!(!crate::symbol::is_symbol_object(&fake));
     assert!(!crate::symbol::is_symbol_primitive(&fake));
 
-    let Ok(Value::Object(primitive)) = eval("Symbol('id');") else {
+    let Ok(crate::ValueOwned::Object(primitive)) =
+        (eval("Symbol('id');")).map(crate::Value::into_owned)
+    else {
         panic!("expected a symbol primitive");
     };
-    primitive.define_non_enumerable("\0SymbolBoxed".to_owned(), Value::Boolean(true));
+    primitive.define_non_enumerable("\0SymbolBoxed".to_owned(), Value::boolean(true));
     assert!(crate::symbol::is_symbol_object(&primitive));
     assert!(crate::symbol::is_symbol_primitive(&primitive));
 
-    let Ok(Value::Object(boxed)) = eval("Object(Symbol('id'));") else {
+    let Ok(crate::ValueOwned::Object(boxed)) =
+        (eval("Object(Symbol('id'));")).map(crate::Value::into_owned)
+    else {
         panic!("expected a boxed symbol");
     };
     boxed.delete_own_property("\0SymbolBoxed");
     boxed.set(
         "\0SymbolDescription".to_owned(),
-        Value::String("forged".into()),
+        Value::string("forged".into()),
     );
-    boxed.set("\0SymbolWrapped".to_owned(), Value::Number(1.0));
+    boxed.set("\0SymbolWrapped".to_owned(), Value::number(1.0));
     assert!(crate::symbol::is_symbol_object(&boxed));
     assert!(!crate::symbol::is_symbol_primitive(&boxed));
     assert_eq!(
@@ -36,7 +40,7 @@ fn symbol_brand_is_independent_of_string_properties() {
              boxed.description === 'real' && boxed.valueOf() === sym \
              && Object.getOwnPropertyNames(boxed).length === 2;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -44,52 +48,55 @@ fn symbol_brand_is_independent_of_string_properties() {
 fn evaluates_symbol_prototype_builtins() {
     assert_eq!(
         eval("typeof Symbol;"),
-        Ok(Value::String("function".to_owned().into()))
+        Ok(Value::string("function".to_owned().into()))
     );
-    assert_eq!(eval("Symbol.length;"), Ok(Value::Number(0.0)));
+    assert_eq!(eval("Symbol.length;"), Ok(Value::number(0.0)));
     assert_eq!(
         eval("Symbol('test').toString();"),
-        Ok(Value::String("Symbol(test)".to_owned().into()))
+        Ok(Value::string("Symbol(test)".to_owned().into()))
     );
     assert_eq!(
         eval("String(Symbol('test'));"),
-        Ok(Value::String("Symbol(test)".to_owned().into()))
+        Ok(Value::string("Symbol(test)".to_owned().into()))
     );
     assert!(eval("'' + Symbol('test');").is_err());
     assert!(eval("Symbol(Symbol('test'));").is_err());
     assert_eq!(
         eval("Symbol().toString();"),
-        Ok(Value::String("Symbol()".to_owned().into()))
+        Ok(Value::string("Symbol()".to_owned().into()))
     );
     assert_eq!(
         eval("Symbol('test').description;"),
-        Ok(Value::String("test".to_owned().into()))
+        Ok(Value::string("test".to_owned().into()))
     );
-    assert_eq!(eval("Symbol().description;"), Ok(Value::Undefined));
-    assert_eq!(eval("Symbol(undefined).description;"), Ok(Value::Undefined));
+    assert_eq!(eval("Symbol().description;"), Ok(Value::undefined()));
+    assert_eq!(
+        eval("Symbol(undefined).description;"),
+        Ok(Value::undefined())
+    );
     assert_eq!(
         eval("Symbol('').description;"),
-        Ok(Value::String(crate::JsString::default()))
+        Ok(Value::string(crate::JsString::default()))
     );
     assert_eq!(
         eval("let symbol = Symbol('id'); symbol.valueOf() === symbol;"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval("let symbol = Symbol.for('id'); Object(symbol).valueOf() === symbol;"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
             "let inFrame = function (s) { return s === Symbol.for('shared'); }; inFrame(Symbol.for('shared'));"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
             "let set = WeakMap.prototype.set; let wrap = function (k) { return set.call(new WeakMap(), k, 1); }; let caught = false; try { wrap(Symbol.for('reg')); } catch (error) { caught = error instanceof TypeError; } caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
@@ -97,7 +104,7 @@ fn evaluates_symbol_prototype_builtins() {
              && Symbol.toPrimitive[Symbol.toPrimitive]() === Symbol.toPrimitive \
              && symbol[Symbol.toPrimitive]() === symbol;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
@@ -107,13 +114,13 @@ fn evaluates_symbol_prototype_builtins() {
              try { (function() { 'use strict'; Symbol.toPrimitive[k] = 1; })(); } catch (e) { strictThrew = e instanceof TypeError; } \
              s[k] === undefined && Symbol.toPrimitive[k] === undefined && strictThrew && (delete s[Symbol.toPrimitive]);"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
             "let d = Object.getOwnPropertyDescriptor(Symbol.prototype, Symbol.toPrimitive); typeof d.value + ':' + d.value.length + ':' + d.value.name + ':' + d.writable + ':' + d.enumerable + ':' + d.configurable;"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "function:1:[Symbol.toPrimitive]:false:false:true"
                 .to_owned()
                 .into()
@@ -123,30 +130,30 @@ fn evaluates_symbol_prototype_builtins() {
         eval(
             "let get = Object.getOwnPropertyDescriptor(Symbol.prototype, 'description').get; get.call(Symbol('x'));"
         ),
-        Ok(Value::String("x".to_owned().into()))
+        Ok(Value::string("x".to_owned().into()))
     );
     assert_eq!(
         eval("Object.prototype.toString.call(Symbol('x'));"),
-        Ok(Value::String("[object Symbol]".to_owned().into()))
+        Ok(Value::string("[object Symbol]".to_owned().into()))
     );
     assert_eq!(
         eval("typeof Symbol.toStringTag;"),
-        Ok(Value::String("symbol".to_owned().into()))
+        Ok(Value::string("symbol".to_owned().into()))
     );
     assert_eq!(
         eval("typeof Symbol.iterator;"),
-        Ok(Value::String("symbol".to_owned().into()))
+        Ok(Value::string("symbol".to_owned().into()))
     );
     assert!(eval("new Symbol('test');").is_err());
     assert_eq!(
         eval("Reflect.construct(function() { this.marker = 1; }, [], Symbol).marker;"),
-        Ok(Value::Number(1.0))
+        Ok(Value::number(1.0))
     );
     assert_eq!(
         eval(
             "let descriptor = Object.getOwnPropertyDescriptor(Symbol, 'toStringTag'); descriptor.writable + ':' + descriptor.enumerable + ':' + descriptor.configurable;"
         ),
-        Ok(Value::String("false:false:false".to_owned().into()))
+        Ok(Value::string("false:false:false".to_owned().into()))
     );
     assert!(eval("Symbol.prototype.toString.call({});").is_err());
     assert!(eval("Symbol.prototype.valueOf.call({});").is_err());
@@ -156,27 +163,27 @@ fn evaluates_symbol_prototype_builtins() {
 fn evaluates_symbol_primitive_property_assignment() {
     assert_eq!(
         eval("let symbol = Symbol('id'); symbol.a = 1; symbol.a;"),
-        Ok(Value::Undefined)
+        Ok(Value::undefined())
     );
     assert_eq!(
         eval("let symbol = Symbol('id'); symbol['a' + 'b'] = 1; symbol.ab;"),
-        Ok(Value::Undefined)
+        Ok(Value::undefined())
     );
     assert_eq!(
         eval("let symbol = Symbol('id'); symbol[62] = 1; symbol[62];"),
-        Ok(Value::Undefined)
+        Ok(Value::undefined())
     );
     assert_eq!(
         eval(
             "\"use strict\"; let caught = false; try { Symbol('id').a = 1; } catch (error) { caught = error instanceof TypeError; } caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
             "let receiver; Object.defineProperty(Symbol.prototype, 'a', { set: function(value) { receiver = this; } }); let symbol = Symbol('id'); symbol.a = 1; receiver !== symbol && typeof receiver === 'object' && receiver.valueOf() === symbol && symbol.a === undefined;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -186,13 +193,13 @@ fn exposes_well_known_symbol_static_properties() {
         eval(
             "let names = ['asyncDispose', 'asyncIterator', 'dispose', 'hasInstance', 'isConcatSpreadable', 'iterator', 'match', 'matchAll', 'replace', 'search', 'species', 'split', 'toPrimitive', 'toStringTag', 'unscopables']; names.every(function(name) { let d = Object.getOwnPropertyDescriptor(Symbol, name); return typeof Symbol[name] === 'symbol' && d.writable === false && d.enumerable === false && d.configurable === false && String(Symbol[name]) === 'Symbol(Symbol.' + name + ')' && Symbol.keyFor(Symbol[name]) === undefined; });"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
             "Symbol.keyFor(Symbol.hasInstance) === undefined && Symbol.hasInstance !== Symbol('Symbol.hasInstance');"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -200,36 +207,36 @@ fn exposes_well_known_symbol_static_properties() {
 fn evaluates_symbol_registry_builtins() {
     assert_eq!(
         eval("typeof Symbol.for;"),
-        Ok(Value::String("function".to_owned().into()))
+        Ok(Value::string("function".to_owned().into()))
     );
-    assert_eq!(eval("Symbol.for.length;"), Ok(Value::Number(1.0)));
+    assert_eq!(eval("Symbol.for.length;"), Ok(Value::number(1.0)));
     assert_eq!(
         eval("typeof Symbol.keyFor;"),
-        Ok(Value::String("function".to_owned().into()))
+        Ok(Value::string("function".to_owned().into()))
     );
-    assert_eq!(eval("Symbol.keyFor.length;"), Ok(Value::Number(1.0)));
+    assert_eq!(eval("Symbol.keyFor.length;"), Ok(Value::number(1.0)));
     assert_eq!(
         eval(
             "let first = Symbol.for('shared'); let second = Symbol.for('shared'); first === second;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval("Symbol.for('shared') === Symbol('shared');"),
-        Ok(Value::Boolean(false))
+        Ok(Value::boolean(false))
     );
     assert_eq!(
         eval("let symbol = Symbol.for('shared'); Symbol.keyFor(symbol);"),
-        Ok(Value::String("shared".to_owned().into()))
+        Ok(Value::string("shared".to_owned().into()))
     );
     assert_eq!(
         eval("Symbol.keyFor(Symbol('local'));"),
-        Ok(Value::Undefined)
+        Ok(Value::undefined())
     );
     assert!(eval("Symbol.keyFor(Object(Symbol('local')));").is_err());
     assert_eq!(
         eval("let symbol = Symbol.for(7); symbol.description + ':' + Symbol.keyFor(symbol);"),
-        Ok(Value::String("7:7".to_owned().into()))
+        Ok(Value::string("7:7".to_owned().into()))
     );
     assert!(eval("Symbol.keyFor({});").is_err());
 }
@@ -240,7 +247,7 @@ fn exposes_builtin_to_string_tag_symbol_properties() {
         eval(
             "function attrs(object) { let d = Object.getOwnPropertyDescriptor(object, Symbol.toStringTag); return d.value + ':' + d.writable + ':' + d.enumerable + ':' + d.configurable; } attrs(Symbol.prototype) + '|' + attrs(Map.prototype) + '|' + attrs(Set.prototype) + '|' + attrs(WeakMap.prototype) + '|' + attrs(WeakSet.prototype) + '|' + attrs(Promise.prototype) + '|' + attrs(Math) + '|' + attrs(JSON);"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "Symbol:false:false:true|Map:false:false:true|Set:false:false:true|WeakMap:false:false:true|WeakSet:false:false:true|Promise:false:false:true|Math:false:false:true|JSON:false:false:true".to_owned().into()
         ))
     );
@@ -248,19 +255,19 @@ fn exposes_builtin_to_string_tag_symbol_properties() {
         eval(
             "Map.prototype[Symbol.toStringTag] = 'Changed'; Object.prototype.toString.call(new Map()) + ':' + Map.prototype[Symbol.toStringTag];"
         ),
-        Ok(Value::String("[object Map]:Map".to_owned().into()))
+        Ok(Value::string("[object Map]:Map".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let deleted = delete Set.prototype[Symbol.toStringTag]; deleted + ':' + (Object.getOwnPropertyDescriptor(Set.prototype, Symbol.toStringTag) === undefined) + ':' + Object.prototype.toString.call(new Set());"
         ),
-        Ok(Value::String("true:true:[object Object]".to_owned().into()))
+        Ok(Value::string("true:true:[object Object]".to_owned().into()))
     );
     assert_eq!(
         eval(
             "Object.getOwnPropertyDescriptor(RegExp.prototype, Symbol.toStringTag) === undefined;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -270,13 +277,13 @@ fn exposes_builtin_iterator_symbol_properties() {
         eval(
             "let d = Object.getOwnPropertyDescriptor(Symbol, 'iterator'); typeof Symbol.iterator + ':' + d.writable + ':' + d.enumerable + ':' + d.configurable;"
         ),
-        Ok(Value::String("symbol:false:false:false".to_owned().into()))
+        Ok(Value::string("symbol:false:false:false".to_owned().into()))
     );
     assert_eq!(
         eval(
             "function attrs(object, method) { let d = Object.getOwnPropertyDescriptor(object, Symbol.iterator); return (d.value === object[method]) + ':' + d.writable + ':' + d.enumerable + ':' + d.configurable; } attrs(Array.prototype, 'values') + '|' + attrs(Map.prototype, 'entries') + '|' + attrs(Set.prototype, 'values');"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "true:true:false:true|true:true:false:true|true:true:false:true"
                 .to_owned()
                 .into()
@@ -286,33 +293,33 @@ fn exposes_builtin_iterator_symbol_properties() {
         eval(
             "let iterator = [5][Symbol.iterator](); let first = iterator.next(); first.value + ':' + first.done + ':' + iterator.next().done;"
         ),
-        Ok(Value::String("5:false:true".to_owned().into()))
+        Ok(Value::string("5:false:true".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let iterator = new Map([['k', 7]])[Symbol.iterator](); let first = iterator.next(); first.value[0] + ':' + first.value[1] + ':' + first.done;"
         ),
-        Ok(Value::String("k:7:false".to_owned().into()))
+        Ok(Value::string("k:7:false".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let iterator = new Set(['v'])[Symbol.iterator](); let first = iterator.next(); first.value + ':' + first.done;"
         ),
-        Ok(Value::String("v:false".to_owned().into()))
+        Ok(Value::string("v:false".to_owned().into()))
     );
     assert_eq!(
         eval("let iterator = ['a'].keys(); iterator[Symbol.iterator]() === iterator;"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
             "let iterator = new Map([['k', 7]]).entries(); iterator[Symbol.iterator]() === iterator;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval("let iterator = new Set(['v']).values(); iterator[Symbol.iterator]() === iterator;"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -327,7 +334,7 @@ fn registered_symbol_checks_work_inside_function_frames() {
              };
              wrapped(new WeakMap(), Symbol.for('registered'));"
         ),
-        Ok(Value::String("threw:true".to_owned().into()))
+        Ok(Value::string("threw:true".to_owned().into()))
     );
 }
 
@@ -342,6 +349,6 @@ fn well_known_symbols_are_realm_intrinsics_not_the_symbol_binding() {
              for (var y of custom) sum += 10 * y;
              [sum, [1, 2] instanceof Array, [...'ab'].join('')].join(',');"
         ),
-        Ok(Value::String("16,true,ab".into()))
+        Ok(Value::string("16,true,ab".into()))
     );
 }

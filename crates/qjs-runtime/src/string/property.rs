@@ -6,7 +6,7 @@ pub(crate) fn string_property(value: &JsString, key: &str) -> Option<Value> {
     let index = canonical_string_index(key)?;
     value
         .unit_at(index)
-        .map(|code_unit| Value::String(JsString::from_code_unit(code_unit)))
+        .map(|code_unit| Value::string(JsString::from_code_unit(code_unit)))
 }
 
 pub(crate) fn string_has_own_property(value: &JsString, key: &str) -> bool {
@@ -21,7 +21,7 @@ pub(crate) fn string_has_own_js_property(value: &JsString, key: &JsString) -> bo
 pub(crate) fn string_own_property_descriptor(value: &JsString, key: &str) -> Option<Property> {
     if key == "length" {
         return Some(Property::data(
-            Value::Number(value.len_units() as f64),
+            Value::number(value.len_units() as f64),
             false,
             false,
             false,

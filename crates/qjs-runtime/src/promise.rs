@@ -93,14 +93,14 @@ pub(crate) fn install_promise(
     ));
     promise_prototype.define_non_enumerable(
         "constructor".to_owned(),
-        Value::Function(promise_function.clone()),
+        Value::function(promise_function.clone()),
     );
-    promise_prototype.define_non_enumerable("catch".to_owned(), Value::Function(promise_catch));
-    promise_prototype.define_non_enumerable("finally".to_owned(), Value::Function(promise_finally));
-    promise_prototype.define_non_enumerable("then".to_owned(), Value::Function(promise_then));
+    promise_prototype.define_non_enumerable("catch".to_owned(), Value::function(promise_catch));
+    promise_prototype.define_non_enumerable("finally".to_owned(), Value::function(promise_finally));
+    promise_prototype.define_non_enumerable("then".to_owned(), Value::function(promise_then));
     promise_function.define_property(
         "prototype".to_owned(),
-        Property::fixed_non_enumerable(Value::Object(promise_prototype.clone())),
+        Property::fixed_non_enumerable(Value::object(promise_prototype.clone())),
     );
     symbol::define_species_accessor(env, &promise_function);
     let promise_all = promise_static_function(
@@ -113,7 +113,7 @@ pub(crate) fn install_promise(
     );
     promise_function.define_property(
         "all".to_owned(),
-        Property::non_enumerable(Value::Function(promise_all)),
+        Property::non_enumerable(Value::function(promise_all)),
     );
 
     let promise_any = promise_static_function(
@@ -160,9 +160,9 @@ pub(crate) fn install_promise(
         crate::context::IntrinsicConstructor::Promise,
         promise_function.clone(),
     );
-    let value = Value::Function(promise_function);
+    let value = Value::function(promise_function);
     env.insert_realm("Promise".to_owned(), value.clone());
-    if let Value::Object(global_object) = global_this {
+    if let crate::ValueView::Object(global_object) = global_this.view() {
         global_object.define_non_enumerable("Promise".to_owned(), value);
     }
 }
@@ -184,7 +184,7 @@ fn promise_static_function(
                 .then(|| {
                     realm
                         .error_constructor(crate::context::ErrorKind::AggregateError)
-                        .map(Value::Function)
+                        .map(Value::function)
                 })
                 .flatten(),
         },
@@ -195,7 +195,7 @@ fn promise_static_function(
 fn define_promise_static(promise_function: &Function, name: &str, function: Function) {
     promise_function.define_property(
         name.to_owned(),
-        Property::non_enumerable(Value::Function(function)),
+        Property::non_enumerable(Value::function(function)),
     );
 }
 
@@ -212,15 +212,18 @@ pub(crate) fn native_promise(
             message: "TypeError: Constructor Promise requires 'new'".to_owned(),
         });
     }
-    let executor = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    if !matches!(executor, Value::Function(_)) {
+    let executor = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    if !matches!(executor.view(), crate::ValueView::Function(_)) {
         return Err(RuntimeError {
             thrown: None,
             message: "TypeError: Promise resolver must be callable".to_owned(),
         });
     }
-    let object = match this_value {
-        Value::Object(object) => object,
+    let object = match this_value.into_owned() {
+        crate::ValueOwned::Object(object) => object,
         _ => ObjectRef::with_prototype_slot(
             HashMap::new(),
             crate::native_construct_prototype_slot(function, env)?,
@@ -228,13 +231,13 @@ pub(crate) fn native_promise(
         ),
     };
     initialize_promise(&object);
-    let promise = Value::Object(object.clone());
+    let promise = Value::object(object.clone());
     // The resolve/reject functions are anonymous built-in functions (name "")
     // sharing one alreadyResolved guard.
     let (resolve, reject) = resolving_function_pair(env.realm(), promise, env.realm().atoms());
     if let Err(error) = call_function(
         executor,
-        Value::Undefined,
+        Value::undefined(),
         vec![resolve, reject.clone()],
         env,
         false,
@@ -243,9 +246,9 @@ pub(crate) fn native_promise(
         // alreadyResolved guard suppresses the rejection when resolve/reject was
         // already called (e.g. `resolve(x); throw e;`).
         let reason = crate::error::runtime_error_to_value(error, env);
-        call_function(reject, Value::Undefined, vec![reason], env, false)?;
+        call_function(reject, Value::undefined(), vec![reason], env, false)?;
     }
-    Ok(Value::Object(object))
+    Ok(Value::object(object))
 }
 
 pub(crate) fn native_promise_resolve(
@@ -257,7 +260,10 @@ pub(crate) fn native_promise_resolve(
     if !is_object_value(&this_value) {
         return Err(promise_receiver_not_object_error());
     }
-    let value = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let value = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     promise_resolve(&this_value, value, env)
 }
 
@@ -269,7 +275,10 @@ pub(crate) fn native_promise_reject(
     if !is_object_value(&this_value) {
         return Err(promise_receiver_not_object_error());
     }
-    let reason = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let reason = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     let capability = capability::new_promise_capability(&this_value, env)?;
     capability::capability_reject(&capability, reason, env)?;
     Ok(capability.promise)
@@ -299,7 +308,7 @@ pub(crate) fn native_promise_then(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let Value::Object(promise) = this_value else {
+    let crate::ValueOwned::Object(promise) = this_value.into_owned() else {
         return Err(not_a_promise_error());
     };
     if !is_promise_object(&promise) {
@@ -340,7 +349,7 @@ fn species_constructor(
     promise_function: &Function,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    species_constructor_of(Value::Object(object.clone()), promise_function, env)
+    species_constructor_of(Value::object(object.clone()), promise_function, env)
 }
 
 /// Like [`species_constructor`] but for any object-typed receiver (including a
@@ -352,7 +361,7 @@ fn species_constructor_of(
 ) -> Result<Value, RuntimeError> {
     let default = default_promise_constructor(promise_function, env);
     let constructor = property_value(object, "constructor", env)?;
-    if matches!(constructor, Value::Undefined) {
+    if matches!(constructor.view(), crate::ValueView::Undefined) {
         return Ok(default);
     }
     if !is_object_value(&constructor) {
@@ -365,7 +374,10 @@ fn species_constructor_of(
         Some(symbol) => property_value_key(constructor, &PropertyKey::Symbol(symbol), env)?,
         None => return Ok(default),
     };
-    if matches!(species, Value::Undefined | Value::Null) {
+    if matches!(
+        species.view(),
+        crate::ValueView::Undefined | crate::ValueView::Null
+    ) {
         return Ok(default);
     }
     ensure_constructor(&species)?;
@@ -385,8 +397,8 @@ fn default_promise_constructor(
             env.realm()
                 .intrinsic_constructor(crate::context::IntrinsicConstructor::Promise)
         })
-        .map(Value::Function)
-        .unwrap_or(Value::Undefined)
+        .map(Value::function)
+        .unwrap_or(Value::undefined())
 }
 
 pub(crate) fn native_promise_catch(
@@ -395,8 +407,11 @@ pub(crate) fn native_promise_catch(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let on_rejected = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    call_promise_then(this_value, vec![Value::Undefined, on_rejected], env)
+    let on_rejected = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    call_promise_then(this_value, vec![Value::undefined(), on_rejected], env)
 }
 
 pub(crate) fn native_promise_finally(
@@ -411,8 +426,12 @@ pub(crate) fn native_promise_finally(
     }
     // 3. Let C be SpeciesConstructor(promise, %Promise%).
     let constructor = species_constructor_of(this_value.clone(), function, env)?;
-    let on_finally = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    let (on_fulfilled, on_rejected) = if matches!(on_finally, Value::Function(_)) {
+    let on_finally = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    let (on_fulfilled, on_rejected) = if matches!(on_finally.view(), crate::ValueView::Function(_))
+    {
         (
             finally_reaction_function(
                 env.realm(),
@@ -444,7 +463,10 @@ pub(crate) fn native_promise_finally_fulfilled(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let value = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let value = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     let result = call_finally_handler(function, env)?;
     let constructor = finally_constructor(function);
     let promise = promise_resolve(&constructor, result, env)?;
@@ -464,7 +486,10 @@ pub(crate) fn native_promise_finally_rejected(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let reason = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let reason = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     let result = call_finally_handler(function, env)?;
     let constructor = finally_constructor(function);
     let promise = promise_resolve(&constructor, result, env)?;
@@ -483,7 +508,7 @@ pub(crate) fn native_promise_finally_value_thunk(
 ) -> Result<Value, RuntimeError> {
     Ok(match function.native_captures() {
         NativeCaptures::PromiseFinallyValue(value) => value.clone(),
-        _ => Value::Undefined,
+        _ => Value::undefined(),
     })
 }
 
@@ -493,7 +518,7 @@ pub(crate) fn native_promise_finally_thrower_thunk(
 ) -> Result<Value, RuntimeError> {
     let reason = match function.native_captures() {
         NativeCaptures::PromiseFinallyValue(value) => value.clone(),
-        _ => Value::Undefined,
+        _ => Value::undefined(),
     };
     Err(RuntimeError {
         thrown: Some(Box::new(reason)),
@@ -507,12 +532,15 @@ pub(crate) fn native_promise_resolve_function(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     if resolving_function_already_resolved(function) {
-        return Ok(Value::Undefined);
+        return Ok(Value::undefined());
     }
     let promise = promise_from_resolving_function(function)?;
-    let value = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let value = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     resolve_promise(&promise, value, env);
-    Ok(Value::Undefined)
+    Ok(Value::undefined())
 }
 
 pub(crate) fn native_promise_reject_function(
@@ -521,12 +549,15 @@ pub(crate) fn native_promise_reject_function(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     if resolving_function_already_resolved(function) {
-        return Ok(Value::Undefined);
+        return Ok(Value::undefined());
     }
     let promise = promise_from_resolving_function(function)?;
-    let reason = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let reason = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     settle_promise(&promise, PromiseState::Rejected, reason, env);
-    Ok(Value::Undefined)
+    Ok(Value::undefined())
 }
 
 pub(crate) fn is_promise_object(object: &ObjectRef) -> bool {
@@ -561,7 +592,7 @@ pub(crate) fn dynamic_import(
     let promise = new_pending_promise(env);
     let (resolve, reject) = resolving_function_pair(
         env.realm(),
-        Value::Object(promise.clone()),
+        Value::object(promise.clone()),
         env.realm().atoms(),
     );
     let specifier_string = match crate::to_js_string_with_env(specifier, env) {
@@ -569,8 +600,8 @@ pub(crate) fn dynamic_import(
         Err(error) => {
             // IfAbruptRejectPromise: a ToString failure rejects the promise.
             let reason = crate::error::runtime_error_to_value(error, env);
-            let _ = call_function(reject, Value::Undefined, vec![reason], env, false);
-            return Value::Object(promise);
+            let _ = call_function(reject, Value::undefined(), vec![reason], env, false);
+            return Value::object(promise);
         }
     };
     // EvaluateImportCall validates the options/attributes after ToString of the
@@ -581,14 +612,14 @@ pub(crate) fn dynamic_import(
             Ok(module_type) => module_type,
             Err(error) => {
                 let reason = crate::error::runtime_error_to_value(error, env);
-                let _ = call_function(reject, Value::Undefined, vec![reason], env, false);
-                return Value::Object(promise);
+                let _ = call_function(reject, Value::undefined(), vec![reason], env, false);
+                return Value::object(promise);
             }
         },
         None => None,
     };
     jobs::enqueue_dynamic_import_job(env, resolve, reject, specifier_string, module_type);
-    Value::Object(promise)
+    Value::object(promise)
 }
 
 /// Validates the second argument to `import(...)` (an options object whose
@@ -599,7 +630,7 @@ fn validate_import_options(
     options: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Option<String>, RuntimeError> {
-    if matches!(options, Value::Undefined) {
+    if matches!(options.view(), crate::ValueView::Undefined) {
         return Ok(None);
     }
     if !import_options_is_object(&options) {
@@ -608,7 +639,7 @@ fn validate_import_options(
         ));
     }
     let attributes = property_value(options, "with", env)?;
-    if matches!(attributes, Value::Undefined) {
+    if matches!(attributes.view(), crate::ValueView::Undefined) {
         return Ok(None);
     }
     if !import_options_is_object(&attributes) {
@@ -618,13 +649,13 @@ fn validate_import_options(
     }
     let mut module_type = None;
     for (key, value) in crate::object::enumerable_property_entries(attributes, env)? {
-        if !matches!(value, Value::String(_)) {
+        if !matches!(value.view(), crate::ValueView::String(_)) {
             return Err(import_options_type_error(
                 "import attribute value must be a string",
             ));
         }
         if key.eq_str("type")
-            && let Value::String(value) = value
+            && let crate::ValueOwned::String(value) = value.into_owned()
         {
             module_type = Some(
                 value
@@ -637,13 +668,15 @@ fn validate_import_options(
 }
 
 fn import_options_is_object(value: &Value) -> bool {
-    match value {
+    match value.view() {
         // Symbol primitives are boxed as objects internally, so they must be
         // excluded from the `Type(options) is Object` guard.
-        Value::Object(object) => !symbol::is_symbol_primitive(object),
-        Value::Array(_) | Value::Function(_) | Value::Proxy(_) | Value::Map(_) | Value::Set(_) => {
-            true
-        }
+        crate::ValueView::Object(object) => !symbol::is_symbol_primitive(object),
+        crate::ValueView::Array(_)
+        | crate::ValueView::Function(_)
+        | crate::ValueView::Proxy(_)
+        | crate::ValueView::Map(_)
+        | crate::ValueView::Set(_) => true,
         _ => false,
     }
 }
@@ -693,16 +726,19 @@ pub(crate) fn async_iterator_async_dispose(
         Err(error) => {
             let reason = crate::error::runtime_error_to_value(error, env);
             reject_promise_capability(&capability, reason, env);
-            return Ok(Value::Object(capability));
+            return Ok(Value::object(capability));
         }
     };
     // 5. GetMethod returns undefined for both undefined and null receivers.
-    if matches!(return_method, Value::Undefined | Value::Null) {
-        resolve_promise_capability(&capability, Value::Undefined, env);
-        return Ok(Value::Object(capability));
+    if matches!(
+        return_method.view(),
+        crate::ValueView::Undefined | crate::ValueView::Null
+    ) {
+        resolve_promise_capability(&capability, Value::undefined(), env);
+        return Ok(Value::object(capability));
     }
     // GetMethod throws a TypeError when the property is present but not callable.
-    if !matches!(return_method, Value::Function(_)) {
+    if !matches!(return_method.view(), crate::ValueView::Function(_)) {
         let reason = crate::error::runtime_error_to_value(
             RuntimeError {
                 thrown: None,
@@ -711,7 +747,7 @@ pub(crate) fn async_iterator_async_dispose(
             env,
         );
         reject_promise_capability(&capability, reason, env);
-        return Ok(Value::Object(capability));
+        return Ok(Value::object(capability));
     }
     // 6.a-b. result = Call(return, O); IfAbruptRejectPromise.
     let result = match call_function(return_method, this_value, Vec::new(), env, false) {
@@ -719,36 +755,36 @@ pub(crate) fn async_iterator_async_dispose(
         Err(error) => {
             let reason = crate::error::runtime_error_to_value(error, env);
             reject_promise_capability(&capability, reason, env);
-            return Ok(Value::Object(capability));
+            return Ok(Value::object(capability));
         }
     };
     // 6.c-d. resultWrapper = PromiseResolve(%Promise%, result); IfAbruptReject.
     let promise_constructor = env
         .realm()
         .intrinsic_constructor(crate::context::IntrinsicConstructor::Promise)
-        .map(Value::Function)
-        .unwrap_or(Value::Undefined);
+        .map(Value::function)
+        .unwrap_or(Value::undefined());
     let result_wrapper = match promise_resolve(&promise_constructor, result, env) {
         Ok(value) => value,
         Err(error) => {
             let reason = crate::error::runtime_error_to_value(error, env);
             reject_promise_capability(&capability, reason, env);
-            return Ok(Value::Object(capability));
+            return Ok(Value::object(capability));
         }
     };
     // 6.e-g. resultWrapper.then(unwrap), where unwrap discards the value and
     // yields undefined; the chained promise (undefined on fulfil, the reason on
     // reject) is adopted by the capability.
-    let unwrap = Value::Function(Function::new_native(
+    let unwrap = Value::function(Function::new_native(
         Some(""),
         1,
         NativeFunction::AsyncDisposeReturnUndefined,
         false,
         env.realm(),
     ));
-    let chained = call_promise_then(result_wrapper, vec![unwrap, Value::Undefined], env)?;
+    let chained = call_promise_then(result_wrapper, vec![unwrap, Value::undefined()], env)?;
     resolve_promise_capability(&capability, chained, env);
-    Ok(Value::Object(capability))
+    Ok(Value::object(capability))
 }
 
 /// Implements the `await` plumbing: resolves `value` to a promise via
@@ -772,17 +808,18 @@ pub(crate) fn perform_await(
     let promise_constructor = env
         .realm()
         .intrinsic_constructor(crate::context::IntrinsicConstructor::Promise)
-        .map(Value::Function)
-        .unwrap_or(Value::Undefined);
-    let promise = match promise_resolve(&promise_constructor, value, env) {
-        Ok(Value::Object(promise)) => promise,
-        Ok(_) => return,
-        Err(error) => {
-            let reason = crate::error::runtime_error_to_value(error, env);
-            enqueue_promise_reaction_job(env, reject_reaction, reason);
-            return;
-        }
-    };
+        .map(Value::function)
+        .unwrap_or(Value::undefined());
+    let promise =
+        match promise_resolve(&promise_constructor, value, env).map(crate::Value::into_owned) {
+            Ok(crate::ValueOwned::Object(promise)) => promise,
+            Ok(_) => return,
+            Err(error) => {
+                let reason = crate::error::runtime_error_to_value(error, env);
+                enqueue_promise_reaction_job(env, reject_reaction, reason);
+                return;
+            }
+        };
 
     perform_await_reactions_on_promise(promise, fulfill_reaction, reject_reaction, env);
 }
@@ -848,7 +885,8 @@ fn settle_promise(
 }
 
 fn resolve_promise(object: &ObjectRef, value: Value, env: &mut crate::context::Context<'_>) {
-    if matches!(&value, Value::Object(value_object) if value_object.ptr_eq(object)) {
+    if matches!((value).view(), crate::ValueView::Object(value_object) if value_object.ptr_eq(object))
+    {
         let reason = crate::error::runtime_error_to_value(
             RuntimeError {
                 thrown: None,
@@ -901,7 +939,7 @@ fn resolving_function_pair(
         promise,
         already_resolved,
     });
-    (Value::Function(resolve), Value::Function(reject))
+    (Value::function(resolve), Value::function(reject))
 }
 
 /// Reads-and-sets the shared single-settlement guard on a resolving function,
@@ -917,7 +955,7 @@ fn resolving_function_already_resolved(function: &Function) -> bool {
     if cell.own_property("resolved").is_some() {
         return true;
     }
-    cell.define_non_enumerable("resolved".to_owned(), Value::Boolean(true));
+    cell.define_non_enumerable("resolved".to_owned(), Value::boolean(true));
     false
 }
 
@@ -935,7 +973,7 @@ fn finally_reaction_function(
         handler,
         constructor,
     });
-    Value::Function(function)
+    Value::function(function)
 }
 
 /// Builds an anonymous value/thrower thunk capturing the original outcome.
@@ -947,13 +985,13 @@ fn finally_thunk(
 ) -> Value {
     let mut function = Function::new_native(None, 0, native, false, realm);
     function.set_native_captures(NativeCaptures::PromiseFinallyValue(value));
-    Value::Function(function)
+    Value::function(function)
 }
 
 fn finally_constructor(function: &Function) -> Value {
     match function.native_captures() {
         NativeCaptures::PromiseFinally { constructor, .. } => constructor.clone(),
-        _ => Value::Undefined,
+        _ => Value::undefined(),
     }
 }
 
@@ -963,9 +1001,9 @@ fn call_finally_handler(
 ) -> Result<Value, RuntimeError> {
     let handler = match function.native_captures() {
         NativeCaptures::PromiseFinally { handler, .. } => handler.clone(),
-        _ => Value::Undefined,
+        _ => Value::undefined(),
     };
-    call_function(handler, Value::Undefined, Vec::new(), env, false)
+    call_function(handler, Value::undefined(), Vec::new(), env, false)
 }
 
 fn call_promise_then(
@@ -979,10 +1017,18 @@ fn call_promise_then(
 
 fn promise_from_resolving_function(function: &Function) -> Result<ObjectRef, RuntimeError> {
     match function.native_captures() {
-        NativeCaptures::PromiseResolving {
-            promise: Value::Object(object),
-            ..
-        } if is_promise_object(object) => Ok(object.clone()),
+        NativeCaptures::PromiseResolving { promise, .. } => {
+            if let Some(object) = promise.as_object()
+                && is_promise_object(object)
+            {
+                Ok(object.clone())
+            } else {
+                Err(RuntimeError {
+                    thrown: None,
+                    message: "Promise resolving function is missing its promise".to_owned(),
+                })
+            }
+        }
         _ => Err(RuntimeError {
             thrown: None,
             message: "Promise resolving function is missing its promise".to_owned(),
@@ -991,7 +1037,7 @@ fn promise_from_resolving_function(function: &Function) -> Result<ObjectRef, Run
 }
 
 fn is_promise_value(value: &Value) -> bool {
-    matches!(value, Value::Object(object) if is_promise_object(object))
+    matches!(value.view(), crate::ValueView::Object(object) if is_promise_object(object))
 }
 
 /// Whether `value` is an Object in the ECMAScript sense (callable objects and
@@ -999,11 +1045,13 @@ fn is_promise_value(value: &Value) -> bool {
 /// internally, so they are excluded explicitly. Used for the `Type(C) is Object`
 /// guards in `Promise.resolve`/`Promise.reject`.
 fn is_object_value(value: &Value) -> bool {
-    match value {
-        Value::Object(object) => !symbol::is_symbol_primitive(object),
-        Value::Array(_) | Value::Function(_) | Value::Map(_) | Value::Set(_) | Value::Proxy(_) => {
-            true
-        }
+    match value.view() {
+        crate::ValueView::Object(object) => !symbol::is_symbol_primitive(object),
+        crate::ValueView::Array(_)
+        | crate::ValueView::Function(_)
+        | crate::ValueView::Map(_)
+        | crate::ValueView::Set(_)
+        | crate::ValueView::Proxy(_) => true,
         _ => false,
     }
 }
@@ -1023,9 +1071,9 @@ fn not_a_promise_error() -> RuntimeError {
 }
 
 fn callable_or_undefined(value: Option<&Value>) -> Value {
-    match value {
-        Some(Value::Function(function)) => Value::Function(function.clone()),
-        _ => Value::Undefined,
+    match value.as_ref().map(|v| v.view()) {
+        Some(crate::ValueView::Function(function)) => Value::function(function.clone()),
+        _ => Value::undefined(),
     }
 }
 
@@ -1068,7 +1116,7 @@ pub(crate) fn settled_outcome(promise: &ObjectRef) -> Option<Result<Value, Value
 
 #[cfg(test)]
 pub(crate) fn promise_debug_state_result(value: &Value) -> Option<(String, Value)> {
-    let Value::Object(object) = value else {
+    let crate::ValueView::Object(object) = value.view() else {
         return None;
     };
     let (state, result) = object.promise_state_and_result()?;
@@ -1083,7 +1131,7 @@ fn promise_thenable_then(
         return Ok(None);
     }
     let then = property_value(value, "then", env)?;
-    if matches!(then, Value::Function(_)) {
+    if matches!(then.view(), crate::ValueView::Function(_)) {
         Ok(Some(then))
     } else {
         Ok(None)
@@ -1092,12 +1140,12 @@ fn promise_thenable_then(
 
 fn is_thenable_candidate(value: &Value) -> bool {
     matches!(
-        value,
-        Value::Array(_)
-            | Value::Function(_)
-            | Value::Map(_)
-            | Value::Object(_)
-            | Value::Proxy(_)
-            | Value::Set(_)
+        value.view(),
+        crate::ValueView::Array(_)
+            | crate::ValueView::Function(_)
+            | crate::ValueView::Map(_)
+            | crate::ValueView::Object(_)
+            | crate::ValueView::Proxy(_)
+            | crate::ValueView::Set(_)
     )
 }

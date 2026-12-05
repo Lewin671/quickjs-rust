@@ -61,13 +61,16 @@ fn symbol_method(
         return Ok(absent);
     }
     let method = property_value_key(value, &key, env)?;
-    if matches!(method, Value::Null | Value::Undefined) {
+    if matches!(
+        method.view(),
+        crate::ValueView::Null | crate::ValueView::Undefined
+    ) {
         return Ok(SymbolMethod {
             present: true,
             method: None,
         });
     }
-    if !matches!(method, Value::Function(_)) {
+    if !matches!(method.view(), crate::ValueView::Function(_)) {
         return Err(RuntimeError {
             thrown: None,
             message: format!("TypeError: {name} method is not callable"),
@@ -81,7 +84,11 @@ fn symbol_method(
 
 fn is_object_value(value: &Value) -> bool {
     matches!(
-        value,
-        Value::Object(_) | Value::Array(_) | Value::Function(_) | Value::Map(_) | Value::Set(_)
+        value.view(),
+        crate::ValueView::Object(_)
+            | crate::ValueView::Array(_)
+            | crate::ValueView::Function(_)
+            | crate::ValueView::Map(_)
+            | crate::ValueView::Set(_)
     )
 }

@@ -49,7 +49,7 @@ impl Vm<'_, '_> {
         done_slot: usize,
     ) -> Result<(), RuntimeError> {
         let result = self.take_reg(src);
-        self.store_local(done_slot, Value::Boolean(true))?;
+        self.store_local(done_slot, Value::boolean(true))?;
         if !is_object_value(&result) {
             let error: Result<(), RuntimeError> = Err(RuntimeError {
                 thrown: None,
@@ -64,9 +64,9 @@ impl Vm<'_, '_> {
         let Some(done) = self.handle_runtime_result(done)? else {
             return Ok(());
         };
-        self.store_local(done_slot, Value::Boolean(done))?;
+        self.store_local(done_slot, Value::boolean(done))?;
         if done {
-            self.write_reg(dst, Value::Undefined);
+            self.write_reg(dst, Value::undefined());
             return Ok(());
         }
         let value = self.with_context(|env| property_value(result, "value", env));
@@ -85,14 +85,14 @@ impl Vm<'_, '_> {
     ) -> Result<(), RuntimeError> {
         let next = self.take_reg(next_reg);
         let iterator = self.take_reg(iter_reg);
-        self.store_local(done_slot, Value::Boolean(true))?;
+        self.store_local(done_slot, Value::boolean(true))?;
         let result = self.iterator_step_value(&iterator, &next);
         match self.handle_runtime_result(result)? {
             Some(Some(value)) => {
-                self.store_local(done_slot, Value::Boolean(false))?;
+                self.store_local(done_slot, Value::boolean(false))?;
                 self.write_reg(dst, value);
             }
-            Some(None) => self.write_reg(dst, Value::Undefined),
+            Some(None) => self.write_reg(dst, Value::undefined()),
             None => {}
         }
         Ok(())
@@ -131,16 +131,19 @@ impl Vm<'_, '_> {
     ) -> Result<(), RuntimeError> {
         let next = self.take_reg(next_reg);
         let iterator = self.take_reg(iter_reg);
-        if matches!(self.load_local(done_slot)?, Value::Boolean(true)) {
+        if matches!(
+            (self.load_local(done_slot)?).view(),
+            crate::ValueView::Boolean(true)
+        ) {
             let array = ArrayRef::new(self.realm(), Vec::new());
-            self.write_reg(dst, Value::Array(array));
+            self.write_reg(dst, Value::array(array));
             return Ok(());
         }
-        self.store_local(done_slot, Value::Boolean(true))?;
+        self.store_local(done_slot, Value::boolean(true))?;
         let result = self.with_context(|env| iterator_rest_values(&iterator, &next, env));
         if let Some(values) = self.handle_runtime_result(result)? {
             let array = ArrayRef::new(self.realm(), values);
-            self.write_reg(dst, Value::Array(array));
+            self.write_reg(dst, Value::array(array));
         }
         Ok(())
     }
@@ -190,7 +193,7 @@ impl Vm<'_, '_> {
                 }
             }
         }
-        self.write_reg(dst, Value::Object(rest));
+        self.write_reg(dst, Value::object(rest));
         Ok(())
     }
 
@@ -210,7 +213,7 @@ impl Vm<'_, '_> {
                 };
                 self.store_local(iterator_slot, iterator)?;
                 self.store_local(next_slot, next)?;
-                ResumeMode::Next(Value::Undefined)
+                ResumeMode::Next(Value::undefined())
             }
         };
         let iterator = self.load_local(iterator_slot)?;
@@ -300,7 +303,7 @@ impl Vm<'_, '_> {
         let Some(method) = self.handle_runtime_result(method)? else {
             return Ok(DelegateStep::Continue);
         };
-        if matches!(method, Value::Undefined | Value::Null) {
+        if method.is_nullish() {
             let close_result = self.with_context(|env| close_iterator(iterator, env));
             if self.handle_runtime_result(close_result)?.is_none() {
                 return Ok(DelegateStep::Continue);
@@ -338,7 +341,7 @@ impl Vm<'_, '_> {
         let Some(method) = self.handle_runtime_result(method)? else {
             return Ok(DelegateStep::Continue);
         };
-        if matches!(method, Value::Undefined | Value::Null) {
+        if method.is_nullish() {
             if async_delegate {
                 self.set_ip(self.ip() - 1);
                 return Ok(DelegateStep::AwaitReturnValue(value));
@@ -378,8 +381,8 @@ impl Vm<'_, '_> {
         // delegating `yield*` between generators skips `ParkedVmContext` and
         // preserves native recursion depth.
         if matches!(
-            method,
-            Value::Function(func)
+            method.view(),
+            crate::ValueView::Function(func)
                 if func.bound.is_none()
                     && matches!(
                         func.native,
@@ -470,7 +473,7 @@ impl Vm<'_, '_> {
     }
 
     pub(super) fn require_object_coercible(&mut self, reg: u16) -> Result<(), RuntimeError> {
-        if matches!(self.peek_reg(reg), Value::Undefined | Value::Null) {
+        if self.peek_reg(reg).is_nullish() {
             let result: Result<(), RuntimeError> = Err(RuntimeError {
                 thrown: None,
                 message: "TypeError: cannot destructure undefined or null".to_owned(),
@@ -491,9 +494,9 @@ fn iterator_result(
     object.define_property("value".to_owned(), Property::enumerable(value));
     object.define_property(
         "done".to_owned(),
-        Property::enumerable(Value::Boolean(done)),
+        Property::enumerable(Value::boolean(done)),
     );
-    Value::Object(object)
+    Value::object(object)
 }
 
 enum InnerStep {
@@ -521,10 +524,10 @@ fn get_iterator_method(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let method = property_value(iterator.clone(), name, env)?;
-    if matches!(method, Value::Undefined | Value::Null) {
-        return Ok(Value::Undefined);
+    if method.is_nullish() {
+        return Ok(Value::undefined());
     }
-    if !matches!(method, Value::Function(_)) {
+    if !matches!(method.view(), crate::ValueView::Function(_)) {
         return Err(RuntimeError {
             thrown: None,
             message: format!("TypeError: iterator '{name}' is not a function"),
@@ -544,7 +547,7 @@ fn iterator_for_value(
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    if matches!(value, Value::Undefined | Value::Null) {
+    if value.is_nullish() {
         return Err(RuntimeError {
             thrown: None,
             message: "TypeError: value is not iterable".to_owned(),
@@ -557,7 +560,7 @@ fn iterator_for_value(
         });
     };
     let method = property_value_key(value.clone(), &PropertyKey::Symbol(iterator_symbol), env)?;
-    if !matches!(method, Value::Function(_)) {
+    if !matches!(method.view(), crate::ValueView::Function(_)) {
         return Err(RuntimeError {
             thrown: None,
             message: "TypeError: value is not iterable".to_owned(),
@@ -575,7 +578,7 @@ fn iterator_for_value(
 
 fn is_iterator_result_object(value: &Value) -> bool {
     is_object_value(value)
-        && !matches!(value, Value::Object(object) if crate::symbol::is_symbol_primitive(object))
+        && !matches!(value.view(), crate::ValueView::Object(object) if crate::symbol::is_symbol_primitive(object))
 }
 
 fn iterator_step_value(
@@ -613,7 +616,7 @@ fn close_iterator(
     env: &mut crate::context::Context<'_>,
 ) -> Result<(), RuntimeError> {
     let return_method = property_value(iterator.clone(), "return", env)?;
-    if matches!(return_method, Value::Null | Value::Undefined) {
+    if return_method.is_nullish() {
         return Ok(());
     }
     let result = call_function(return_method, iterator.clone(), Vec::new(), env, false)?;

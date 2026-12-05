@@ -47,7 +47,7 @@ pub(crate) fn call_with_arguments(
     is_construct: bool,
     new_target: Option<&Value>,
 ) -> Result<Value, RuntimeError> {
-    if let Value::Proxy(proxy) = callee {
+    if let Some(proxy) = callee.as_proxy() {
         if is_construct {
             return crate::proxy::proxy_construct(
                 proxy.clone(),
@@ -58,7 +58,7 @@ pub(crate) fn call_with_arguments(
         }
         return crate::proxy::proxy_apply(proxy.clone(), this_value, argument_values.to_vec(), env);
     }
-    let Value::Function(function) = callee else {
+    let Some(function) = callee.as_function() else {
         return Err(RuntimeError {
             thrown: None,
             message: "value is not callable".to_owned(),
@@ -67,8 +67,8 @@ pub(crate) fn call_with_arguments(
     if let Some(bound) = &function.bound {
         if !is_construct
             && matches!(
-                &bound.target,
-                Value::Function(target)
+                (bound.target).view(),
+                crate::ValueView::Function(target)
                     if target.native == Some(NativeFunction::FunctionPrototypeCall)
             )
         {
@@ -77,7 +77,7 @@ pub(crate) fn call_with_arguments(
             let call_this = combined_arguments
                 .first()
                 .cloned()
-                .unwrap_or(Value::Undefined);
+                .unwrap_or(Value::undefined());
             let call_arguments = &combined_arguments[usize::from(!combined_arguments.is_empty())..];
             return call_with_arguments(
                 &bound.this_value,
@@ -343,7 +343,7 @@ pub(crate) fn call_direct_leaf_function(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     crate::diagnostics::count!(ordinary_call_attempts);
-    let Value::Function(function) = &callee else {
+    let Some(function) = (callee).as_function() else {
         unreachable!("direct leaf predicate only accepts functions");
     };
     crate::diagnostics::count!(direct_leaf_frames);
@@ -401,9 +401,7 @@ pub(crate) fn try_construct_direct_leaf_function(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Option<Result<Value, RuntimeError>> {
-    let Value::Function(function) = callee else {
-        return None;
-    };
+    let function = callee.as_function()?;
     if function.native.is_some() || function.bound.is_some() || !function.constructable {
         return None;
     }
@@ -434,7 +432,7 @@ pub(crate) fn try_construct_direct_leaf_function(
     let result = if let Some(raw_kind) = fast_construct_kind_if_admitted(function) {
         eval_shared_stack_direct_leaf(
             callee.clone(),
-            Value::Object(receiver.clone()),
+            Value::object(receiver.clone()),
             Some(callee.clone()),
             argument_values,
             env.runtime,
@@ -449,7 +447,7 @@ pub(crate) fn try_construct_direct_leaf_function(
         } = enter_indexed_function_activation(
             function,
             bytecode,
-            Value::Object(receiver.clone()),
+            Value::object(receiver.clone()),
             argument_values,
             env,
             Some(callee.clone()),
@@ -464,19 +462,22 @@ pub(crate) fn try_construct_direct_leaf_function(
             None,
         )
     };
-    Some(match result {
-        Ok(Value::Object(ref object)) if crate::symbol::is_symbol_primitive(object) => {
-            Ok(Value::Object(receiver))
+    Some(match result.map(crate::Value::into_owned) {
+        Ok(crate::ValueOwned::Object(ref object)) if crate::symbol::is_symbol_primitive(object) => {
+            Ok(Value::object(receiver))
         }
         Ok(
-            value @ (Value::Array(_)
-            | Value::Function(_)
-            | Value::Map(_)
-            | Value::Set(_)
-            | Value::Object(_)
-            | Value::Proxy(_)),
-        ) => Ok(value),
-        Ok(_) => Ok(Value::Object(receiver)),
+            value @ (crate::ValueOwned::Array(_)
+            | crate::ValueOwned::Function(_)
+            | crate::ValueOwned::Map(_)
+            | crate::ValueOwned::Set(_)
+            | crate::ValueOwned::Object(_)
+            | crate::ValueOwned::Proxy(_)),
+        ) => {
+            let value = value.into_value();
+            Ok(value)
+        }
+        Ok(_) => Ok(Value::object(receiver)),
         Err(error) => Err(error),
     })
 }
@@ -506,7 +507,7 @@ pub(crate) fn is_direct_construct_class(function: &Function) -> bool {
                                 .bytecode
                                 .as_ref()
                                 .is_some_and(|bytecode| bytecode.constant_return().is_some())
-                                || is_direct_leaf_function(&Value::Function(thunk.clone()))
+                                || is_direct_leaf_function(&Value::function(thunk.clone()))
                         })
                 }
                 InstanceElementInitializer::PrivateElement(_) => false,
@@ -542,7 +543,7 @@ pub(crate) fn initialize_direct_instance_fields(
             unreachable!("direct construct admission accepts public fields only");
         };
         let value = match &field.initializer {
-            None => Value::Undefined,
+            None => Value::undefined(),
             Some(thunk) => {
                 let bytecode = thunk
                     .bytecode
@@ -551,8 +552,8 @@ pub(crate) fn initialize_direct_instance_fields(
                 match bytecode.constant_return() {
                     Some(value) => value.clone(),
                     None => call_direct_leaf_function(
-                        Value::Function(thunk.clone()),
-                        Value::Object(receiver.clone()),
+                        Value::function(thunk.clone()),
+                        Value::object(receiver.clone()),
                         &[],
                         env,
                     )?,
@@ -565,7 +566,7 @@ pub(crate) fn initialize_direct_instance_fields(
         if !receiver.install_shared_class_field(key, &value, &field.definition_plan) {
             let define_env = &mut *env;
             crate::bytecode::install_field_value(
-                &Value::Object(receiver.clone()),
+                &Value::object(receiver.clone()),
                 field.property_key(),
                 value,
                 define_env,
@@ -591,7 +592,7 @@ pub(crate) fn is_direct_leaf_fn(function: &Function) -> bool {
 }
 
 pub(crate) fn is_direct_leaf_function(callee: &Value) -> bool {
-    matches!(callee, Value::Function(function) if is_direct_leaf_fn(function))
+    matches!(callee.view(), crate::ValueView::Function(function) if is_direct_leaf_fn(function))
 }
 
 /// Whether an indexed entry of `function` may run without its retained
@@ -679,7 +680,7 @@ pub(crate) fn initialize_instance_fields(
     let mut next = 0;
     let mut segments = ConstantFieldSegments::default();
     while next < elements.len() {
-        if let Value::Object(object) = this_value {
+        if let Some(object) = this_value.as_object() {
             let installed = segments.install(&elements, next, object);
             if installed != 0 {
                 for element in &elements[next..next + installed] {
@@ -697,10 +698,10 @@ pub(crate) fn initialize_instance_fields(
             InstanceElementInitializer::PublicField(field) => {
                 let value = match &field.initializer {
                     Some(thunk) => call_field_initializer(thunk, this_value.clone(), env)?,
-                    None => Value::Undefined,
+                    None => Value::undefined(),
                 };
                 if let Some(key) = field.shared_string_key()
-                    && let Value::Object(object) = this_value
+                    && let Some(object) = this_value.as_object()
                     && is_ordinary_public_field_receiver(object)
                     && object.install_shared_class_field(key, &value, &field.definition_plan)
                 {
@@ -736,17 +737,17 @@ fn constant_public_field(element: &InstanceElementInitializer) -> Option<Constan
         return None;
     };
     let value = match &field.initializer {
-        None => &Value::Undefined,
+        None => const { &Value::undefined() },
         Some(thunk) => thunk.bytecode.as_ref()?.constant_return()?,
     };
     if !matches!(
-        value,
-        Value::Undefined
-            | Value::Null
-            | Value::Boolean(_)
-            | Value::Number(_)
-            | Value::String(_)
-            | Value::BigInt(_)
+        value.view(),
+        crate::ValueView::Undefined
+            | crate::ValueView::Null
+            | crate::ValueView::Boolean(_)
+            | crate::ValueView::Number(_)
+            | crate::ValueView::String(_)
+            | crate::ValueView::BigInt(_)
     ) {
         return None;
     }
@@ -828,7 +829,7 @@ pub(crate) fn call_field_initializer(
     {
         return Ok(value.clone());
     }
-    let callee = Value::Function(thunk.clone());
+    let callee = Value::function(thunk.clone());
     if is_direct_leaf_function(&callee) {
         return call_direct_leaf_function(callee, this_value, &[], env);
     }
@@ -840,20 +841,20 @@ fn finish_derived_construct(
 ) -> Result<Value, RuntimeError> {
     let bound_this = result.bound_this;
     let value = result.value?;
-    match value {
+    match value.view() {
         // A Symbol (or BigInt) primitive is represented as an object reference
         // but is not an Object, so it does not override `this`; it is a TypeError
         // like any other primitive return.
-        Value::Object(ref object) if crate::symbol::is_symbol_primitive(object) => {
+        crate::ValueView::Object(object) if crate::symbol::is_symbol_primitive(object) => {
             Err(primitive_derived_return_error())
         }
-        Value::Array(_)
-        | Value::Function(_)
-        | Value::Map(_)
-        | Value::Set(_)
-        | Value::Object(_)
-        | Value::Proxy(_) => Ok(value),
-        Value::Undefined => match bound_this {
+        crate::ValueView::Array(_)
+        | crate::ValueView::Function(_)
+        | crate::ValueView::Map(_)
+        | crate::ValueView::Set(_)
+        | crate::ValueView::Object(_)
+        | crate::ValueView::Proxy(_) => Ok(value),
+        crate::ValueView::Undefined => match bound_this {
             Some(this_value) => Ok(this_value),
             None => Err(RuntimeError {
                 thrown: None,
@@ -893,7 +894,7 @@ pub(crate) fn construct_function_slice(
     // A constructor Proxy dispatches through its `construct` trap. The trap (or
     // a forwarded target construction) produces the instance directly, so the
     // ordinary receiver-allocation path below is skipped.
-    if let Value::Proxy(proxy) = &target {
+    if let Some(proxy) = (target).as_proxy() {
         ensure_constructor(&new_target)?;
         return crate::proxy::proxy_construct(
             proxy.clone(),
@@ -909,7 +910,7 @@ pub(crate) fn construct_function_slice(
     // not the bound wrapper. Reflect.construct with an explicit new.target keeps
     // it. Unwrapping here (before the receiver is allocated from
     // `new.target.prototype`) also handles chained binds.
-    if let Value::Function(function) = &target
+    if let Some(function) = (target).as_function()
         && let Some(bound) = &function.bound
     {
         let real_target = bound.target.clone();
@@ -927,7 +928,7 @@ pub(crate) fn construct_function_slice(
             env,
         );
     }
-    if let Value::Function(function) = &target
+    if let Some(function) = (target).as_function()
         && function.native.is_some()
         && target.same_value(&new_target)
         && let Some(result) = super::construct_intrinsic_directly(function, argument_values, env)
@@ -949,17 +950,16 @@ pub(crate) fn construct_function_slice(
     // receives no pre-built receiver. Some native constructors also need to run
     // argument validation before the user-observable `new.target.prototype`
     // access that allocates the receiver.
-    let is_derived =
-        matches!(&target, Value::Function(function) if function.is_derived_constructor);
+    let is_derived = matches!((target).view(), crate::ValueView::Function(function) if function.is_derived_constructor);
     let constructs_receiver_lazily = native_constructs_receiver_lazily(&target);
 
     (|| {
         let this_value = if is_derived || constructs_receiver_lazily {
-            Value::Undefined
+            Value::undefined()
         } else {
             let prototype = construct_prototype_slot(&target, &new_target, env)?;
-            Value::Object(match &new_target {
-                Value::Function(function) => {
+            Value::object(match (new_target).view() {
+                crate::ValueView::Function(function) => {
                     function.new_instance_receiver(prototype, env.realm().atoms())
                 }
                 _ => ObjectRef::with_prototype_slot(HashMap::new(), prototype, env.realm().atoms()),
@@ -977,20 +977,20 @@ pub(crate) fn construct_function_slice(
 
         let result = result?;
 
-        match result {
-            Value::Object(ref object) if crate::symbol::is_symbol_primitive(object) => {
+        match result.view() {
+            crate::ValueView::Object(object) if crate::symbol::is_symbol_primitive(object) => {
                 if is_derived || constructs_receiver_lazily {
                     Ok(result)
                 } else {
                     Ok(this_value)
                 }
             }
-            Value::Array(_)
-            | Value::Function(_)
-            | Value::Map(_)
-            | Value::Set(_)
-            | Value::Object(_)
-            | Value::Proxy(_) => Ok(result),
+            crate::ValueView::Array(_)
+            | crate::ValueView::Function(_)
+            | crate::ValueView::Map(_)
+            | crate::ValueView::Set(_)
+            | crate::ValueView::Object(_)
+            | crate::ValueView::Proxy(_) => Ok(result),
             // A derived constructor that returns no object must have called
             // `super(...)`, which bound `this` and is returned as the result.
             _ if is_derived || constructs_receiver_lazily => Ok(result),
@@ -1000,7 +1000,7 @@ pub(crate) fn construct_function_slice(
 }
 
 fn native_constructs_receiver_lazily(target: &Value) -> bool {
-    matches!(target, Value::Function(function) if function.native.is_some())
+    matches!(target.view(), crate::ValueView::Function(function) if function.native.is_some())
 }
 
 pub(crate) fn construct_prototype_slot(
@@ -1012,9 +1012,9 @@ pub(crate) fn construct_prototype_slot(
 }
 
 pub(crate) fn ensure_constructor(value: &Value) -> Result<(), RuntimeError> {
-    match value {
-        Value::Function(function) if function.constructable => Ok(()),
-        Value::Proxy(proxy) if crate::proxy::proxy_is_constructor(proxy) => Ok(()),
+    match value.view() {
+        crate::ValueView::Function(function) if function.constructable => Ok(()),
+        crate::ValueView::Proxy(proxy) if crate::proxy::proxy_is_constructor(proxy) => Ok(()),
         _ => Err(not_constructor_error()),
     }
 }
@@ -1055,7 +1055,7 @@ pub(crate) fn enter_indexed_function_activation<'a>(
             function.is_strict,
         )
     } else {
-        Value::Undefined
+        Value::undefined()
     };
     bind_indexed_call_owner(function, &mut frame_env, receiver, new_target);
     PreparedFunctionActivation {
@@ -1104,7 +1104,7 @@ pub(crate) fn enter_function_activation<'a>(
                 function.is_strict,
             )
         } else {
-            Value::Undefined
+            Value::undefined()
         };
         let derived = function.is_derived_constructor && is_construct;
         let this = if derived {
@@ -1206,7 +1206,9 @@ mod tests {
         let domain = crate::property::atom::AtomDomain::new();
         let count = 512;
         let fields = (0..count).map(|i| format!("p{i}={i};")).collect::<String>();
-        let Value::Function(class) = eval(&format!("(class {{ {fields} }})")).unwrap() else {
+        let crate::ValueOwned::Function(class) =
+            (eval(&format!("(class {{ {fields} }})")).unwrap()).into_owned()
+        else {
             panic!("expected class constructor");
         };
         let elements = class.instance_elements();
@@ -1215,7 +1217,7 @@ mod tests {
         // consumes any field. All sequential field definitions still succeed.
         receiver.define_property(
             "fixed".into(),
-            Property::data(Value::Null, false, false, false),
+            Property::data(Value::null(), false, false, false),
         );
         let mut segments = ConstantFieldSegments::default();
         for next in 0..elements.len() {
@@ -1224,15 +1226,15 @@ mod tests {
             receiver.define_js_property(key, Property::enumerable(value.clone()));
         }
         assert_eq!(segments.inspected, count);
-        assert_eq!(receiver.get("p511"), Some(Value::Number(511.0)));
+        assert_eq!(receiver.get("p511"), Some(Value::number(511.0)));
     }
 
     #[test]
     fn base_class_constructor_slot_eligibility_is_construct_only() {
-        let Value::Function(function) = eval(
+        let crate::ValueOwned::Function(function) = (eval(
             "(class { #value; constructor(value = 1) { this.#value = value; this.target = new.target; } })",
         )
-        .expect("class expression should evaluate")
+        .expect("class expression should evaluate")).into_owned()
         else {
             panic!("expected class constructor function");
         };
@@ -1247,10 +1249,11 @@ mod tests {
 
     #[test]
     fn derived_class_constructor_stays_out_of_slot_seeded_construction() {
-        let Value::Function(function) = eval(
+        let crate::ValueOwned::Function(function) = (eval(
             "(class extends class {} { constructor(value) { super(); this.value = value; } })",
         )
-        .expect("derived class expression should evaluate") else {
+        .expect("derived class expression should evaluate"))
+        .into_owned() else {
             panic!("expected derived class constructor function");
         };
         let bytecode = function
@@ -1288,7 +1291,8 @@ pub(crate) fn enter_indexed_activation_with_creation(
             home,
             super_constructor,
         } => {
-            let mut owner = crate::context::CallOwner::root(Value::Undefined, function.owner_kind);
+            let mut owner =
+                crate::context::CallOwner::root(Value::undefined(), function.owner_kind);
             owner.set_class_state(home, super_constructor, None);
             crate::context::LexicalCallContext::Inline(owner)
         }

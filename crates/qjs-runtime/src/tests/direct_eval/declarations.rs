@@ -25,7 +25,7 @@ fn eval_declarations_shadow_received_outer_cells() {
                 let after = if strict { "1" } else { "5" };
                 assert_eq!(
                     eval(&source),
-                    Ok(Value::String(format!("1:5:{after}:1").into())),
+                    Ok(Value::string(format!("1:5:{after}:1").into())),
                     "{source}"
                 );
             }
@@ -43,7 +43,7 @@ fn eval_shadowing_preserves_outer_and_retargets_existing_inner_closures() {
             return get() + ':' + child() + ':' + x;
         }, () => x];
     } const c = outer(1); c[0]() + ':' + c[1]();"#;
-    assert_eq!(eval(source), Ok(Value::String("5:7:5:1".into())));
+    assert_eq!(eval(source), Ok(Value::string("5:7:5:1".into())));
 }
 
 #[test]
@@ -52,7 +52,7 @@ fn eval_var_without_initializer_creates_an_undefined_inner_binding() {
         eval(
             "function outer(x) { return [function () { return String(eval('var x; x')); }, () => x]; } const c = outer(1); c[0]() + ':' + c[1]();"
         ),
-        Ok(Value::String("undefined:1".into()))
+        Ok(Value::string("undefined:1".into()))
     );
 }
 
@@ -62,7 +62,7 @@ fn eval_var_still_conflicts_with_an_owned_lexical_binding() {
         eval(
             "function outer(x) { return function () { let x = 2; eval('var x = 5'); }; } let result; try { outer(1)(); } catch(error) { result = error instanceof SyntaxError; } result;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -72,7 +72,7 @@ fn eval_var_shadow_of_an_outer_const_is_mutable() {
         eval(
             "const x = 1; function inner() { eval('var x = 5'); x = 6; return x; } inner() + ':' + x;"
         ),
-        Ok(Value::String("6:1".into()))
+        Ok(Value::string("6:1".into()))
     );
 }
 
@@ -82,7 +82,7 @@ fn eval_shadow_cells_survive_generator_suspension() {
         eval(
             "function outer(x) { return [function* () { const get = () => x; yield eval('var x = 5; x'); yield get(); }, () => x]; } const c = outer(1); const it = c[0](); it.next().value + ':' + it.next().value + ':' + c[1]();"
         ),
-        Ok(Value::String("5:5:1".into()))
+        Ok(Value::string("5:5:1".into()))
     );
 }
 
@@ -92,12 +92,12 @@ fn eval_initializer_keeps_the_selected_holder_after_delete_and_redeclaration() {
         eval(include_str!(
             "../../../../../tests/fixtures/compare-qjs/s3b-scope-selected-holder-redeclaration.js"
         )),
-        Ok(Value::String("9:1".into()))
+        Ok(Value::string("9:1".into()))
     );
     assert_eq!(
         eval(
             "(function(){eval('var value = 1'); function inner(){eval('var value = (delete value, 9)'); return value;} return inner()+':'+value;})()"
         ),
-        Ok(Value::String("9:1".into()))
+        Ok(Value::string("9:1".into()))
     );
 }

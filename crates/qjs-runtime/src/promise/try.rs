@@ -12,9 +12,12 @@ pub(crate) fn native_promise_try(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let capability = new_promise_capability(&this_value, env)?;
-    let callback = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let callback = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     let arguments = argument_values.get(1..).unwrap_or(&[]).to_vec();
-    match call_function(callback, Value::Undefined, arguments, env, false) {
+    match call_function(callback, Value::undefined(), arguments, env, false) {
         Ok(value) => {
             capability::capability_resolve(&capability, value, env)?;
         }

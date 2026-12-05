@@ -97,7 +97,7 @@ fn direct_readonly_received_upvalue_mask_requires_read_only_slots() {
     assert_eq!(read_only.direct_readonly_received_upvalue_index(0), Some(0));
 
     let writes = Bytecode::new(
-        vec![Value::Undefined],
+        vec![Value::undefined()],
         vec![captured],
         vec![Op::LoadConst(0), Op::StoreLocal(0)],
     );
@@ -170,34 +170,34 @@ fn named_property_cache_reuses_literal_shape_across_objects() {
         ObjectLiteralShape::new(vec![crate::JsString::from("a"), crate::JsString::from("b")]);
     let first = ObjectRef::with_literal_pair(
         shape.clone(),
-        [Value::Number(1.0), Value::Number(2.0)],
+        [Value::number(1.0), Value::number(2.0)],
         None,
         &domain,
     );
     let second = ObjectRef::with_literal_pair(
         shape.clone(),
-        [Value::Number(3.0), Value::Number(4.0)],
+        [Value::number(3.0), Value::number(4.0)],
         None,
         &domain,
     );
     let cache = NamedPropertyCache::default();
 
-    cache.update(&first, "a", &Value::Number(1.0));
-    assert_eq!(cache.get(&second), Some(Value::Number(3.0)));
+    cache.update(&first, "a", &Value::number(1.0));
+    assert_eq!(cache.get(&second), Some(Value::number(3.0)));
 
     second.define_property(
         "a".to_owned(),
-        Property::data(Value::Number(5.0), false, false, true),
+        Property::data(Value::number(5.0), false, false, true),
     );
     assert_eq!(cache.get(&second), None);
 
     let third = ObjectRef::with_literal_pair(
         shape,
-        [Value::Number(6.0), Value::Number(7.0)],
+        [Value::number(6.0), Value::number(7.0)],
         None,
         &domain,
     );
-    assert_eq!(cache.get(&third), Some(Value::Number(6.0)));
+    assert_eq!(cache.get(&third), Some(Value::number(6.0)));
 }
 
 #[test]
@@ -207,22 +207,22 @@ fn named_property_cache_remembers_two_alternating_receivers() {
     // objects (for example `a.f()`/`b.f()` behind a ternary) must not
     // thrash a single-entry cache: both identities should stay cached
     // rather than evicting each other on every access.
-    let first = ObjectRef::new_ordered(vec![("value".to_owned(), Value::Number(1.0))], &domain);
-    let second = ObjectRef::new_ordered(vec![("value".to_owned(), Value::Number(2.0))], &domain);
+    let first = ObjectRef::new_ordered(vec![("value".to_owned(), Value::number(1.0))], &domain);
+    let second = ObjectRef::new_ordered(vec![("value".to_owned(), Value::number(2.0))], &domain);
     let cache = NamedPropertyCache::default();
 
-    cache.update(&first, "value", &Value::Number(1.0));
-    cache.update(&second, "value", &Value::Number(2.0));
+    cache.update(&first, "value", &Value::number(1.0));
+    cache.update(&second, "value", &Value::number(2.0));
 
-    assert_eq!(cache.get(&first), Some(Value::Number(1.0)));
-    assert_eq!(cache.get(&second), Some(Value::Number(2.0)));
+    assert_eq!(cache.get(&first), Some(Value::number(1.0)));
+    assert_eq!(cache.get(&second), Some(Value::number(2.0)));
 
     // A third distinct receiver evicts the oldest slot (round robin),
     // not the most recently used one.
-    let third = ObjectRef::new_ordered(vec![("value".to_owned(), Value::Number(3.0))], &domain);
-    cache.update(&third, "value", &Value::Number(3.0));
-    assert_eq!(cache.get(&second), Some(Value::Number(2.0)));
-    assert_eq!(cache.get(&third), Some(Value::Number(3.0)));
+    let third = ObjectRef::new_ordered(vec![("value".to_owned(), Value::number(3.0))], &domain);
+    cache.update(&third, "value", &Value::number(3.0));
+    assert_eq!(cache.get(&second), Some(Value::number(2.0)));
+    assert_eq!(cache.get(&third), Some(Value::number(3.0)));
 }
 
 #[test]
@@ -231,13 +231,15 @@ fn named_property_cache_weakly_caches_object_values() {
     let child = ObjectRef::new(HashMap::new(), &domain);
     let child_weak = child.downgrade();
     let receiver = ObjectRef::new_ordered(
-        vec![("child".to_owned(), Value::Object(child.clone()))],
+        vec![("child".to_owned(), Value::object(child.clone()))],
         &domain,
     );
     let cache = NamedPropertyCache::default();
 
-    cache.update(&receiver, "child", &Value::Object(child.clone()));
-    let Some(Value::Object(cached)) = cache.get(&receiver) else {
+    cache.update(&receiver, "child", &Value::object(child.clone()));
+    let Some(crate::ValueOwned::Object(cached)) =
+        cache.get(&receiver).map(crate::Value::into_owned)
+    else {
         panic!("cached object value should remain reachable through its receiver");
     };
     assert!(cached.ptr_eq(&child));

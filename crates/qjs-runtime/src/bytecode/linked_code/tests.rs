@@ -208,9 +208,9 @@ fn repeated_eval_and_function_bodies_reuse_their_links() {
         )
     };
     let (value, few) = run_counting_atoms(&eval_source(2));
-    assert_eq!(value, Value::Number(6.0));
+    assert_eq!(value, Value::number(6.0));
     let (value, many) = run_counting_atoms(&eval_source(200));
-    assert_eq!(value, Value::Number(600.0));
+    assert_eq!(value, Value::number(600.0));
     assert_eq!(few, many);
 
     let function_source = |iterations: u32| {
@@ -222,9 +222,9 @@ fn repeated_eval_and_function_bodies_reuse_their_links() {
         )
     };
     let (value, few) = run_counting_atoms(&function_source(2));
-    assert_eq!(value, Value::Number(4.0));
+    assert_eq!(value, Value::number(4.0));
     let (value, many) = run_counting_atoms(&function_source(200));
-    assert_eq!(value, Value::Number(400.0));
+    assert_eq!(value, Value::number(400.0));
     assert_eq!(few, many);
 }
 
@@ -240,7 +240,7 @@ fn one_body_runs_under_two_independent_roots() {
     let mut second =
         Vm::new(&bytecode, &mut second_services, second_activation).expect("second root");
     assert_eq!(second.run().expect("runs"), first_result);
-    assert_eq!(first_result, Value::Number(21.0));
+    assert_eq!(first_result, Value::number(21.0));
     let (_, name) = named_operands(&bytecode)[0].clone();
     assert!(
         bytecode
@@ -255,7 +255,7 @@ fn a_dynamic_function_reuses_its_creators_realm_and_domain() {
     let bytecode = compile("new Function('o', 'return o.shared;');");
     let (mut vm_services, vm_activation) = crate::context::HostRoot::script().into_parts();
     let mut vm = Vm::new(&bytecode, &mut vm_services, vm_activation).expect("root frame");
-    let Value::Function(created) = vm.run().expect("runs") else {
+    let Some(created) = vm.run().expect("runs").into_function() else {
         panic!("expected a function");
     };
     let creation_realm = created.realm().expect("a user function has a realm");
@@ -315,7 +315,7 @@ fn shared_bytecode_resets_mono_poly_and_write_sites_across_domains() {
     let run_phase = |phase: f64| -> Value {
         let (mut services, activation) = crate::context::HostRoot::script().into_parts();
         if let Some(global) = activation.realm().global_object() {
-            global.set("__phase".into(), Value::Number(phase));
+            global.set("__phase".into(), Value::number(phase));
         }
         let mut vm = Vm::new(&bytecode, &mut services, activation).expect("root");
         vm.run().expect("runs")
@@ -323,16 +323,16 @@ fn shared_bytecode_resets_mono_poly_and_write_sites_across_domains() {
 
     assert_eq!(
         run_phase(1.0),
-        Value::String("a-mono|a-p1|a-p2|a-written".into())
+        Value::string("a-mono|a-p1|a-p2|a-written".into())
     );
     assert_eq!(
         run_phase(2.0),
-        Value::String("undefined|undefined|undefined|keep-r|b-written".into())
+        Value::string("undefined|undefined|undefined|keep-r|b-written".into())
     );
     // Switching back to phase 1 under a third fresh domain also stays exact.
     assert_eq!(
         run_phase(1.0),
-        Value::String("a-mono|a-p1|a-p2|a-written".into())
+        Value::string("a-mono|a-p1|a-p2|a-written".into())
     );
 }
 
@@ -394,13 +394,13 @@ fn shared_bytecode_many_domains_alternating_shapes_never_aliases_layout_id() {
     for run_idx in 1..=60 {
         let (mut services, activation) = crate::context::HostRoot::script().into_parts();
         if let Some(global) = activation.realm().global_object() {
-            global.set("__seed".into(), Value::Number(run_idx as f64));
+            global.set("__seed".into(), Value::number(run_idx as f64));
         }
         let mut vm = Vm::new(&bc, &mut services, activation).expect("root");
         let value = vm.run().expect("runs");
         assert_eq!(
             value,
-            Value::String("0:".into()),
+            Value::string("0:".into()),
             "cross-domain aliasing detected on run {run_idx}: {value:?}"
         );
     }
@@ -456,7 +456,7 @@ fn concurrently_live_domains_get_independent_ic_sites_for_shared_bytecode() {
             .expect("a")
             .run()
             .expect("runs a");
-        assert_eq!(res_a, Value::String("a-ok|a-poly|a-w".into()));
+        assert_eq!(res_a, Value::string("a-ok|a-poly|a-w".into()));
 
         let act = crate::context::ActivationContext::new(
             Rc::clone(&creation_b),
@@ -468,7 +468,7 @@ fn concurrently_live_domains_get_independent_ic_sites_for_shared_bytecode() {
             .expect("runs b");
         assert_eq!(
             res_b,
-            Value::String("undefined|undefined|b-w|b-wrong".into())
+            Value::string("undefined|undefined|b-w|b-wrong".into())
         );
     }
 }
@@ -502,7 +502,7 @@ fn closure_clones_are_bounded_to_at_most_one_per_domain_and_zero_after_dead_doma
     let inner_bc = nested_function_bytecode(&bc);
     for run in 0..6 {
         let v = crate::eval_bytecode(&bc).expect("eval_bytecode");
-        assert_eq!(v, Value::Number(1000.0));
+        assert_eq!(v, Value::number(1000.0));
         assert!(
             inner_bc.ic_domain_clone_count() <= run,
             "run {run}: expected at most 1 clone per foreign domain, got {}",
@@ -530,7 +530,7 @@ fn template_identity_across_closures_and_realm_prototype_after_domain_switch() {
     );
     for run in 0..3 {
         let v = crate::eval_bytecode(&closure_tmpl).expect("eval");
-        assert_eq!(v, Value::String("truetruetrue".into()), "run {run}");
+        assert_eq!(v, Value::string("truetruetrue".into()), "run {run}");
     }
 
     // 2. Root-level tagged template gets each run's realm Array.prototype.
@@ -543,7 +543,7 @@ fn template_identity_across_closures_and_realm_prototype_after_domain_switch() {
     );
     for run in 0..3 {
         let v = crate::eval_bytecode(&root_tmpl).expect("eval");
-        assert_eq!(v, Value::String("truetrue".into()), "run {run}");
+        assert_eq!(v, Value::string("truetrue".into()), "run {run}");
     }
 
     // 3. Concurrently live runtimes (both unpopulated and populated in A before B and C).
@@ -579,7 +579,7 @@ fn template_identity_across_closures_and_realm_prototype_after_domain_switch() {
     Vm::new(&shared, &mut svc_a, act_a).unwrap().run().unwrap();
     assert_eq!(
         eval_in(&mut svc_a, &cr_a, &check_bc),
-        Value::String("true true".into())
+        Value::string("true true".into())
     );
 
     let (mut svc_b, act_b) = crate::context::HostRoot::script().into_parts();
@@ -587,7 +587,7 @@ fn template_identity_across_closures_and_realm_prototype_after_domain_switch() {
     Vm::new(&shared, &mut svc_b, act_b).unwrap().run().unwrap();
     assert_eq!(
         eval_in(&mut svc_b, &cr_b, &check_bc),
-        Value::String("true true".into())
+        Value::string("true true".into())
     );
 
     let (mut svc_c, act_c) = crate::context::HostRoot::script().into_parts();
@@ -595,7 +595,7 @@ fn template_identity_across_closures_and_realm_prototype_after_domain_switch() {
     Vm::new(&shared, &mut svc_c, act_c).unwrap().run().unwrap();
     assert_eq!(
         eval_in(&mut svc_c, &cr_c, &check_bc),
-        Value::String("true true".into())
+        Value::string("true true".into())
     );
 
     // 4. Two realms sharing one AtomDomain respect per-(site, realm) template identity.
@@ -616,11 +616,11 @@ fn template_identity_across_closures_and_realm_prototype_after_domain_switch() {
     };
     assert_eq!(
         run_in_public_realm(&r1, &shared_realm_tmpl),
-        Value::String("true|true".into())
+        Value::string("true|true".into())
     );
     assert_eq!(
         run_in_public_realm(&r2, &shared_realm_tmpl),
-        Value::String("true|true".into())
+        Value::string("true|true".into())
     );
 }
 
@@ -652,13 +652,13 @@ fn two_live_domains_each_share_warm_ics_across_closures_of_one_literal() {
             Rc::clone(cr),
             crate::context::ExecutionMode::Script,
         );
-        let Value::Array(arr) = Vm::new(&make_pair, svc, act).unwrap().run().unwrap() else {
+        let Some(arr) = (Vm::new(&make_pair, svc, act).unwrap().run().unwrap()).into_array() else {
             panic!("expected array");
         };
-        let Value::Function(f1) = arr.get(0).unwrap() else {
+        let Some(f1) = arr.get(0).unwrap().into_function() else {
             panic!("f1");
         };
-        let Value::Function(f2) = arr.get(1).unwrap() else {
+        let Some(f2) = arr.get(1).unwrap().into_function() else {
             panic!("f2");
         };
         (f1, f2)
@@ -692,7 +692,7 @@ fn two_live_domains_each_share_warm_ics_across_closures_of_one_literal() {
     );
     assert_eq!(
         Vm::new(&warm_a, &mut svc_a, act).unwrap().run().unwrap(),
-        Value::String("ok-a|ok-a".into())
+        Value::string("ok-a|ok-a".into())
     );
     let act = crate::context::ActivationContext::new(
         Rc::clone(&cr_b),
@@ -700,7 +700,7 @@ fn two_live_domains_each_share_warm_ics_across_closures_of_one_literal() {
     );
     assert_eq!(
         Vm::new(&warm_b, &mut svc_b, act).unwrap().run().unwrap(),
-        Value::String("ok-b|ok-b".into())
+        Value::string("ok-b|ok-b".into())
     );
     assert_ne!(
         a2_bc.reg_code.named_get_sites[0]
@@ -732,7 +732,7 @@ fn clear_all_domain_state_releases_old_domain_global_cells_and_append_recipes() 
     let (mut svc, act) = crate::context::HostRoot::script().into_parts();
     assert_eq!(
         Vm::new(&bc, &mut svc, act).unwrap().run().unwrap(),
-        Value::Number(3.0)
+        Value::number(3.0)
     );
     // Verify clear_all_domain_state keeps only templates of live realms (they
     // are keyed by realm, not domain) and empties global and named add caches.

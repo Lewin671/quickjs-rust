@@ -155,7 +155,7 @@ impl NamedStorage {
                 let mut slots = Vec::with_capacity(4);
                 slots.push(length_value);
                 slots.push(name_value);
-                slots.push(Value::Undefined);
+                slots.push(Value::undefined());
                 ValueSlots::Heap(slots)
             } else {
                 ValueSlots::Two([length_value, name_value])
@@ -180,7 +180,7 @@ impl NamedStorage {
         if reserve_prototype {
             store.insert_text(
                 "prototype",
-                Property::data(Value::Undefined, false, true, false),
+                Property::data(Value::undefined(), false, true, false),
             );
         }
         owner

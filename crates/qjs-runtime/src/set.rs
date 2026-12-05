@@ -22,12 +22,12 @@ pub(crate) fn install_set(
     let set_function = Function::new_native(Some("Set"), 0, NativeFunction::Set, true, env.realm());
     set_prototype.define_non_enumerable(
         "constructor".to_owned(),
-        Value::Function(set_function.clone()),
+        Value::function(set_function.clone()),
     );
     set_prototype.define_property(
         "size".to_owned(),
         Property::accessor(
-            Some(Value::Function(Function::new_native(
+            Some(Value::function(Function::new_native(
                 Some("get size"),
                 0,
                 NativeFunction::SetPrototypeSize,
@@ -116,7 +116,7 @@ pub(crate) fn install_set(
         1,
         NativeFunction::SetPrototypeIsSupersetOf,
     );
-    let values_function = Value::Function(Function::new_native(
+    let values_function = Value::function(Function::new_native(
         Some("values"),
         0,
         NativeFunction::SetPrototypeValues,
@@ -146,13 +146,13 @@ pub(crate) fn install_set(
     );
     set_function.define_property(
         "prototype".to_owned(),
-        Property::fixed_non_enumerable(Value::Object(set_prototype)),
+        Property::fixed_non_enumerable(Value::object(set_prototype)),
     );
     symbol::define_species_accessor(env, &set_function);
 
-    let value = Value::Function(set_function);
+    let value = Value::function(set_function);
     env.insert_realm("Set".to_owned(), value.clone());
-    if let Value::Object(global_object) = global_this {
+    if let crate::ValueView::Object(global_object) = global_this.view() {
         global_object.define_non_enumerable("Set".to_owned(), value);
     }
 }
@@ -173,12 +173,15 @@ pub(crate) fn native_set(
         crate::native_construct_prototype_slot(function, env)?,
         env.realm().atoms(),
     );
-    let set_value = Value::Set(set);
+    let set_value = Value::set(set);
     if let Some(iterable) = argument_values.first().cloned()
-        && !matches!(iterable, Value::Undefined | Value::Null)
+        && !matches!(
+            iterable.view(),
+            crate::ValueView::Undefined | crate::ValueView::Null
+        )
     {
         let adder = property_value(set_value.clone(), "add", env)?;
-        if !matches!(adder, Value::Function(_)) {
+        if !matches!(adder.view(), crate::ValueView::Function(_)) {
             return Err(RuntimeError {
                 thrown: None,
                 message: "TypeError: Set constructor add adder must be callable".to_owned(),
@@ -194,7 +197,7 @@ pub(crate) fn native_set(
 
 pub(crate) fn native_set_prototype_size(this_value: Value) -> Result<Value, RuntimeError> {
     let set = this_set(this_value)?;
-    Ok(Value::Number(set.len() as f64))
+    Ok(Value::number(set.len() as f64))
 }
 
 pub(crate) fn native_set_prototype_add(
@@ -202,7 +205,10 @@ pub(crate) fn native_set_prototype_add(
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
     let set = this_set(this_value.clone())?;
-    let value = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let value = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     set.add(value);
     Ok(this_value)
 }
@@ -210,7 +216,7 @@ pub(crate) fn native_set_prototype_add(
 pub(crate) fn native_set_prototype_clear(this_value: Value) -> Result<Value, RuntimeError> {
     let set = this_set(this_value)?;
     set.clear();
-    Ok(Value::Undefined)
+    Ok(Value::undefined())
 }
 
 pub(crate) fn native_set_prototype_delete(
@@ -218,8 +224,11 @@ pub(crate) fn native_set_prototype_delete(
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
     let set = this_set(this_value)?;
-    let value = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    Ok(Value::Boolean(set.delete(&value)))
+    let value = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    Ok(Value::boolean(set.delete(&value)))
 }
 
 pub(crate) fn native_set_prototype_entries(
@@ -244,7 +253,7 @@ pub(crate) fn native_set_prototype_union(
     for value in other.keys(env)? {
         result.add(value);
     }
-    Ok(Value::Set(result))
+    Ok(Value::set(result))
 }
 
 pub(crate) fn native_set_prototype_intersection(
@@ -269,7 +278,7 @@ pub(crate) fn native_set_prototype_intersection(
             }
         }
     }
-    Ok(Value::Set(result))
+    Ok(Value::set(result))
 }
 
 pub(crate) fn native_set_prototype_difference(
@@ -296,7 +305,7 @@ pub(crate) fn native_set_prototype_difference(
             result.delete(&value);
         }
     }
-    Ok(Value::Set(result))
+    Ok(Value::set(result))
 }
 
 pub(crate) fn native_set_prototype_symmetric_difference(
@@ -318,7 +327,7 @@ pub(crate) fn native_set_prototype_symmetric_difference(
             result.add(value);
         }
     }
-    Ok(Value::Set(result))
+    Ok(Value::set(result))
 }
 
 pub(crate) fn native_set_prototype_is_subset_of(
@@ -329,7 +338,7 @@ pub(crate) fn native_set_prototype_is_subset_of(
     let set = this_set(this_value)?;
     let other = SetRecord::from_arguments(argument_values, env)?;
     if (set.len() as f64) > other.size() {
-        return Ok(Value::Boolean(false));
+        return Ok(Value::boolean(false));
     }
     let all_present = for_each_live_set_value(&set, |value| {
         if !other.has(&value, env)? {
@@ -337,7 +346,7 @@ pub(crate) fn native_set_prototype_is_subset_of(
         }
         Ok(true)
     })?;
-    Ok(Value::Boolean(all_present))
+    Ok(Value::boolean(all_present))
 }
 
 pub(crate) fn native_set_prototype_is_superset_of(
@@ -348,9 +357,9 @@ pub(crate) fn native_set_prototype_is_superset_of(
     let set = this_set(this_value)?;
     let other = SetRecord::from_arguments(argument_values, env)?;
     if (set.len() as f64) < other.size() {
-        return Ok(Value::Boolean(false));
+        return Ok(Value::boolean(false));
     }
-    Ok(Value::Boolean(other.all_in_set(&set, env)?))
+    Ok(Value::boolean(other.all_in_set(&set, env)?))
 }
 
 pub(crate) fn native_set_prototype_is_disjoint_from(
@@ -368,14 +377,14 @@ pub(crate) fn native_set_prototype_is_disjoint_from(
             Ok(true)
         })?;
         if !disjoint {
-            return Ok(Value::Boolean(false));
+            return Ok(Value::boolean(false));
         }
     } else {
         if other.has_any_in_set(&set, env)? {
-            return Ok(Value::Boolean(false));
+            return Ok(Value::boolean(false));
         }
     }
-    Ok(Value::Boolean(true))
+    Ok(Value::boolean(true))
 }
 
 pub(crate) fn native_set_prototype_for_each(
@@ -384,14 +393,20 @@ pub(crate) fn native_set_prototype_for_each(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let set = this_set(this_value.clone())?;
-    let callback = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    if !matches!(callback, Value::Function(_)) {
+    let callback = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    if !matches!(callback.view(), crate::ValueView::Function(_)) {
         return Err(RuntimeError {
             thrown: None,
             message: "TypeError: Set.prototype.forEach callback must be callable".to_owned(),
         });
     }
-    let this_arg = argument_values.get(1).cloned().unwrap_or(Value::Undefined);
+    let this_arg = argument_values
+        .get(1)
+        .cloned()
+        .unwrap_or(Value::undefined());
     // Walk storage positions, as `Map.prototype.forEach` does: a value added by
     // the callback is visited, one deleted by it is skipped, and positions stay
     // stable while any value is live.
@@ -408,7 +423,7 @@ pub(crate) fn native_set_prototype_for_each(
             false,
         )?;
     }
-    Ok(Value::Undefined)
+    Ok(Value::undefined())
 }
 
 pub(crate) fn native_set_prototype_has(
@@ -416,8 +431,11 @@ pub(crate) fn native_set_prototype_has(
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
     let set = this_set(this_value)?;
-    let value = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    Ok(Value::Boolean(set.has(&value)))
+    let value = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    Ok(Value::boolean(set.has(&value)))
 }
 
 pub(crate) fn native_set_prototype_values(
@@ -431,7 +449,7 @@ pub(crate) fn native_set_iterator_next(
     realm: &crate::function::Realm,
     this_value: Value,
 ) -> Result<Value, RuntimeError> {
-    let Value::Object(iterator) = this_value else {
+    let crate::ValueOwned::Object(iterator) = this_value.into_owned() else {
         return Err(RuntimeError {
             thrown: None,
             message: "Set iterator next called on non-object".to_owned(),
@@ -444,7 +462,11 @@ pub(crate) fn native_set_iterator_next(
         });
     };
     if slots.done {
-        return Ok(iterator_result(Value::Undefined, true, &iterator.domain()));
+        return Ok(iterator_result(
+            Value::undefined(),
+            true,
+            &iterator.domain(),
+        ));
     }
 
     // The cursor is a storage position, as in the Map iterator.
@@ -455,7 +477,11 @@ pub(crate) fn native_set_iterator_next(
                 state.done = true;
                 state.next_index = position;
             });
-            return Ok(iterator_result(Value::Undefined, true, &iterator.domain()));
+            return Ok(iterator_result(
+                Value::undefined(),
+                true,
+                &iterator.domain(),
+            ));
         }
         let entry = slots.set.value_at(position);
         position += 1;
@@ -467,14 +493,14 @@ pub(crate) fn native_set_iterator_next(
 
     let item = match slots.kind {
         SetIteratorKind::Value => value,
-        SetIteratorKind::KeyValue => Value::Array(ArrayRef::new(realm, vec![value.clone(), value])),
+        SetIteratorKind::KeyValue => Value::array(ArrayRef::new(realm, vec![value.clone(), value])),
     };
     Ok(iterator_result(item, false, &iterator.domain()))
 }
 
 fn this_set(this_value: Value) -> Result<SetRef, RuntimeError> {
-    match this_value {
-        Value::Set(set) => Ok(set),
+    match this_value.into_owned() {
+        crate::ValueOwned::Set(set) => Ok(set),
         _ => Err(RuntimeError {
             thrown: None,
             message: "TypeError: incompatible Set receiver".to_owned(),
@@ -522,15 +548,15 @@ fn set_iterator(
         done: false,
         kind,
     });
-    Ok(Value::Object(iterator))
+    Ok(Value::object(iterator))
 }
 
 fn iterator_result(value: Value, done: bool, domain: &crate::property::atom::AtomDomain) -> Value {
     let properties = vec![
         ("value".to_owned(), value),
-        ("done".to_owned(), Value::Boolean(done)),
+        ("done".to_owned(), Value::boolean(done)),
     ];
-    Value::Object(ObjectRef::new_ordered(properties, domain))
+    Value::object(ObjectRef::new_ordered(properties, domain))
 }
 
 fn define_set_prototype_function(
@@ -542,7 +568,7 @@ fn define_set_prototype_function(
 ) {
     prototype.define_non_enumerable(
         key.to_owned(),
-        Value::Function(Function::new_native(
+        Value::function(Function::new_native(
             Some(key),
             length,
             native,

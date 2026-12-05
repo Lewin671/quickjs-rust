@@ -100,20 +100,31 @@ suspension and resume; see [design/generator-suspension.md](design/generator-sus
 
 Defined in `value/`, `gc.rs`, `weak_*.rs`, and `finalization_registry.rs`.
 
-- `Value` is a 16-byte owning enum (`unsafe_code = "deny"`). `value/access.rs`
-  provides the `ValueKind` and borrowed-view facade.
+- `Value` (`value/mod.rs`, `value/repr/`) is an opaque handle: on 64-bit targets
+  (default) an 8-byte JSC-style pure-IEEE-754 NaN-boxed word
+  (`size_of::<Value>() == 8`, `size_of::<Option<Value>>() == 8`) storing
+  untagged `NonNull<HeapHeader>` pointers backed by intrusive 12-byte
+  [`HeapHeader`]/`HeapRc`/`HeapWeak` (`value/heap_rc.rs`), immediate tags, and
+  canonicalized `f64` numbers; `--features portable-value` selects a safe
+  16-byte enum fallback with identical semantics. All `unsafe` is confined to
+  `value/heap_rc.rs` and `value/repr/packed.rs` under workspace
+  `unsafe_code = "deny"`. External callers use `value/access.rs` constructors,
+  `ValueKind`, predicates, and typed accessors rather than matching enum
+  variants.
 - `JsString` (`value/js_string.rs`, 56-byte `StringData`) stores exact UTF-16
   code units in canonical width (`Latin1(Vec<u8>)` when all units `<= 0xFF`,
   `Wide(Vec<u16>)` otherwise), giving $O(1)$ `len_units`/`unit_at` and direct
   `StringUnits` execution across `string/`, `regexp/`, and `json/` with zero
   sentinel ambiguity.
-- `ObjectData` (96 bytes) owns `NamedStore` (`value/layout/`), packed flags
+- `ObjectData` (88 bytes packed; 96 bytes under `portable-value`) owns
+  `NamedStore` (`value/layout/`, with 24-byte `ValueSlots`), packed flags
   (including `Error` branding), index count, and cold `OnceCell<ColdPayload>`.
   All built-in internal slots (`Promise`, `RegExp`, `DataView`, wrappers,
   iterators, `DisposableStack`, `WeakMap`, `WeakSet`, `WeakRef`,
   `FinalizationRegistry`) live in typed Rust storage (`value/object/internal_slots.rs`),
   never in `NamedStore`; `'\0'` is an ordinary JS property character.
-- Acyclic values free immediately via `Rc` + iterative `value/teardown.rs`.
+- Acyclic values free immediately via `HeapRc` (and `Rc` for non-value runtime
+  metadata) + iterative `value/teardown.rs`.
   `gc.rs` runs strictly per-`AtomDomain` safe Bacon-Rajan trial deletion +
   $O(V + E)$ `WeakMap` ephemeron marking (`Runtime::collect_garbage`, `$262.gc`,
   and quiescent allocation-debt checkpoints; each non-first realm adds

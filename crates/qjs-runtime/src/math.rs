@@ -231,9 +231,9 @@ pub(super) fn install_math(
         1,
         NativeFunction::MathTrunc,
     );
-    let math_value = Value::Object(math_object);
+    let math_value = Value::object(math_object);
     env.insert_realm("Math".to_owned(), math_value.clone());
-    if let Value::Object(global_object) = global_this {
+    if let crate::ValueView::Object(global_object) = global_this.view() {
         global_object.define_non_enumerable("Math".to_owned(), math_value);
     }
 }
@@ -241,7 +241,7 @@ pub(super) fn install_math(
 fn define_math_constant(object: &ObjectRef, key: &str, value: f64) {
     object.define_property(
         key.to_owned(),
-        Property::data(Value::Number(value), false, false, false),
+        Property::data(Value::number(value), false, false, false),
     );
 }
 
@@ -254,7 +254,7 @@ fn define_math_function(
 ) {
     object.define_non_enumerable(
         key.to_owned(),
-        Value::Function(Function::new_native(
+        Value::function(Function::new_native(
             Some(key),
             length,
             native,
@@ -269,8 +269,11 @@ pub(super) fn native_math_unary(
     operation: fn(f64) -> f64,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let argument = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    Ok(Value::Number(operation(to_number_with_env(argument, env)?)))
+    let argument = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    Ok(Value::number(operation(to_number_with_env(argument, env)?)))
 }
 
 pub(super) fn native_math_atan2(
@@ -278,14 +281,20 @@ pub(super) fn native_math_atan2(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let y = to_number_with_env(
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
     let x = to_number_with_env(
-        argument_values.get(1).cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .get(1)
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
-    Ok(Value::Number(y.atan2(x)))
+    Ok(Value::number(y.atan2(x)))
 }
 
 pub(super) fn native_math_fround(
@@ -293,10 +302,13 @@ pub(super) fn native_math_fround(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let number = to_number_with_env(
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
-    Ok(Value::Number(f64::from(number as f32)))
+    Ok(Value::number(f64::from(number as f32)))
 }
 
 pub(super) fn native_math_f16round(
@@ -304,10 +316,13 @@ pub(super) fn native_math_f16round(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let number = to_number_with_env(
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
-    Ok(Value::Number(round_to_binary16(number)))
+    Ok(Value::number(round_to_binary16(number)))
 }
 
 pub(super) fn native_math_hypot(
@@ -331,12 +346,12 @@ pub(super) fn native_math_hypot(
         }
     }
     if has_infinity {
-        return Ok(Value::Number(f64::INFINITY));
+        return Ok(Value::number(f64::INFINITY));
     }
     if has_nan {
-        return Ok(Value::Number(f64::NAN));
+        return Ok(Value::number(f64::NAN));
     }
-    Ok(Value::Number(sum.sqrt()))
+    Ok(Value::number(sum.sqrt()))
 }
 
 pub(super) fn native_math_max(
@@ -344,7 +359,7 @@ pub(super) fn native_math_max(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     if argument_values.is_empty() {
-        return Ok(Value::Number(f64::NEG_INFINITY));
+        return Ok(Value::number(f64::NEG_INFINITY));
     }
 
     let mut coerced = Vec::with_capacity(argument_values.len());
@@ -355,13 +370,13 @@ pub(super) fn native_math_max(
     let mut maximum = f64::NEG_INFINITY;
     for number in coerced {
         if number.is_nan() {
-            return Ok(Value::Number(f64::NAN));
+            return Ok(Value::number(f64::NAN));
         }
         if number > maximum || (number == 0.0 && maximum == 0.0 && number.is_sign_positive()) {
             maximum = number;
         }
     }
-    Ok(Value::Number(maximum))
+    Ok(Value::number(maximum))
 }
 
 pub(super) fn native_math_min(
@@ -369,7 +384,7 @@ pub(super) fn native_math_min(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     if argument_values.is_empty() {
-        return Ok(Value::Number(f64::INFINITY));
+        return Ok(Value::number(f64::INFINITY));
     }
 
     let mut coerced = Vec::with_capacity(argument_values.len());
@@ -380,13 +395,13 @@ pub(super) fn native_math_min(
     let mut minimum = f64::INFINITY;
     for number in coerced {
         if number.is_nan() {
-            return Ok(Value::Number(f64::NAN));
+            return Ok(Value::number(f64::NAN));
         }
         if number < minimum || (number == 0.0 && minimum == 0.0 && number.is_sign_negative()) {
             minimum = number;
         }
     }
-    Ok(Value::Number(minimum))
+    Ok(Value::number(minimum))
 }
 
 pub(super) fn native_math_pow(
@@ -394,20 +409,26 @@ pub(super) fn native_math_pow(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let base = to_number_with_env(
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
     let exponent = to_number_with_env(
-        argument_values.get(1).cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .get(1)
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
-    Ok(Value::Number(crate::operations::number_exponentiate(
+    Ok(Value::number(crate::operations::number_exponentiate(
         base, exponent,
     )))
 }
 
 pub(super) fn native_math_random() -> Result<Value, RuntimeError> {
-    Ok(Value::Number(random_unit_interval()))
+    Ok(Value::number(random_unit_interval()))
 }
 
 pub(super) fn native_math_round(
@@ -415,10 +436,13 @@ pub(super) fn native_math_round(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let number = to_number_with_env(
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
-    Ok(Value::Number(round_number(number)))
+    Ok(Value::number(round_number(number)))
 }
 
 /// ECMAScript `Math.round` for an already-coerced Number.
@@ -446,15 +470,18 @@ pub(super) fn native_math_sign(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let number = to_number_with_env(
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
     if number.is_nan() || number == 0.0 {
-        Ok(Value::Number(number))
+        Ok(Value::number(number))
     } else if number.is_sign_negative() {
-        Ok(Value::Number(-1.0))
+        Ok(Value::number(-1.0))
     } else {
-        Ok(Value::Number(1.0))
+        Ok(Value::number(1.0))
     }
 }
 
@@ -463,10 +490,13 @@ pub(super) fn native_math_clz32(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let number = to_number_with_env(
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
-    Ok(Value::Number(f64::from(
+    Ok(Value::number(f64::from(
         to_uint32_number(number).leading_zeros(),
     )))
 }
@@ -476,15 +506,21 @@ pub(super) fn native_math_imul(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let left = to_number_with_env(
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
     let right = to_number_with_env(
-        argument_values.get(1).cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .get(1)
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
     let product = to_uint32_number(left).wrapping_mul(to_uint32_number(right));
-    Ok(Value::Number(f64::from(product as i32)))
+    Ok(Value::number(f64::from(product as i32)))
 }
 
 pub(super) fn native_math_sum_precise(
@@ -493,8 +529,8 @@ pub(super) fn native_math_sum_precise(
 ) -> Result<Value, RuntimeError> {
     let mut sum = SumPrecise::new();
     for_each_iterable_value_with_env(items, "Math.sumPrecise", env, |value, _| {
-        match value {
-            Value::Number(number) => sum.add(number),
+        match value.into_owned() {
+            crate::ValueOwned::Number(number) => sum.add(number),
             _ => {
                 return Err(RuntimeError {
                     thrown: None,
@@ -504,7 +540,7 @@ pub(super) fn native_math_sum_precise(
         }
         Ok(())
     })?;
-    Ok(Value::Number(sum.result()))
+    Ok(Value::number(sum.result()))
 }
 
 const SUM_PRECISE_ACC_LEN: usize = 34;

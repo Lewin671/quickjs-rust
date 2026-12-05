@@ -82,7 +82,9 @@ impl<'r> FrameMeta<'r> {
 
     #[inline(always)]
     pub(super) fn is_global_object(&self, object: &Value) -> bool {
-        matches!(object, Value::Object(obj) if self.realm.is_global_object(obj))
+        object
+            .as_object()
+            .is_some_and(|obj| self.realm.is_global_object(obj))
     }
 
     #[inline(always)]
@@ -286,7 +288,7 @@ pub(super) fn try_fast_global_op(
                 }
                 1 => {
                     if (active.fast_read_locals & (1_u128 << rhs_idx)) != 0 {
-                        let Value::Number(n) = regs[rhs_idx] else {
+                        let Some(n) = regs[rhs_idx].as_number() else {
                             return false;
                         };
                         n
@@ -298,10 +300,10 @@ pub(super) fn try_fast_global_op(
                     }
                 }
                 _ => {
-                    let Some(Value::Number(n)) = constants.get(rhs_idx) else {
+                    let Some(n) = constants.get(rhs_idx).and_then(crate::Value::as_number) else {
                         return false;
                     };
-                    *n
+                    n
                 }
             };
             let Some(value) =
@@ -406,7 +408,7 @@ fn try_captured_cell_load(
         );
         let idx = meta.bytecode.fast_received_index[slot];
         if idx != u8::MAX
-            && let Value::Function(owner) = &meta.prefix[0]
+            && let Some(owner) = (meta.prefix[0]).as_function()
             && let Some(cell) = owner.upvalues.get(idx as usize)
         {
             if cell.copy_value_into(&mut regs[dst as usize]) {
@@ -527,7 +529,7 @@ pub(super) fn try_private_store(
             }
             return try_private_store_local_src(regs, active, meta, slot, src, assign);
         }
-        let value = std::mem::replace(&mut regs[src as usize], Value::Undefined);
+        let value = std::mem::replace(&mut regs[src as usize], Value::undefined());
         store_slot(&mut regs[slot], value);
         if assign {
             crate::diagnostics::count!(authoritative_assign_local_hits);
@@ -612,7 +614,7 @@ fn try_store_local_slow(
             && (active.local_init_mask & bit) == 0
             && (slot < CLEAN_SIMPLE_INIT_MASK_BITS || (meta.header.flags & CLEAN_SIMPLE) == 0))
     {
-        let value = std::mem::replace(&mut regs[src as usize], Value::Undefined);
+        let value = std::mem::replace(&mut regs[src as usize], Value::undefined());
         set_local_under_128(regs, active, meta, slot, value);
         crate::diagnostics::count!(authoritative_store_local_hits);
         return true;
@@ -637,7 +639,7 @@ fn try_store_local_global_cache(
             .get(slot)
             .is_some_and(Option::is_some)
     {
-        let value = std::mem::replace(&mut regs[src as usize], Value::Undefined);
+        let value = std::mem::replace(&mut regs[src as usize], Value::undefined());
         let cache = meta.bytecode.reg_code.local_global_caches[slot]
             .as_ref()
             .expect("verified local global cache");
@@ -661,7 +663,7 @@ fn try_captured_cell_assign(
 ) -> bool {
     let bit = 1_u128 << slot;
     if (active.fast_assign_locals & bit) != 0 {
-        let value = std::mem::replace(&mut regs[src as usize], Value::Undefined);
+        let value = std::mem::replace(&mut regs[src as usize], Value::undefined());
         store_slot(&mut regs[slot], value);
         crate::diagnostics::count!(authoritative_assign_local_hits);
         return true;
@@ -672,7 +674,7 @@ fn try_captured_cell_assign(
     if !meta.direct_eval_with_stack() && !active.has_binding_scope() && meta.scope_cursor_is_none()
     {
         if (active.initialized_mutable_slots & bit) != 0 {
-            let value = std::mem::replace(&mut regs[src as usize], Value::Undefined);
+            let value = std::mem::replace(&mut regs[src as usize], Value::undefined());
             if let Some(cell) = meta.local_upvalue_cell(slot) {
                 cell.replace_initialized_mutable(value);
                 return true;
@@ -683,7 +685,7 @@ fn try_captured_cell_assign(
             && !meta.has_module_imports()
             && !meta.bytecode.is_direct_eval_code()
         {
-            let value = std::mem::replace(&mut regs[src as usize], Value::Undefined);
+            let value = std::mem::replace(&mut regs[src as usize], Value::undefined());
             if let Some(cell) = meta.local_upvalue_cell(slot) {
                 match cell.try_replace_initialized_lexical(value) {
                     Ok(()) => return true,
@@ -933,7 +935,7 @@ pub(super) fn try_binary_slow(
         || active.fast_read_slot_hot(left_reg as usize)
         || ((64..128).contains(&left_reg) && (active.fast_read_locals & (1_u128 << left_reg)) != 0)
     {
-        let Value::Number(n) = regs[left_reg as usize] else {
+        let Some(n) = regs[left_reg as usize].as_number() else {
             return false;
         };
         n
@@ -950,7 +952,7 @@ pub(super) fn try_binary_slow(
         || ((64..128).contains(&right_reg)
             && (active.fast_read_locals & (1_u128 << right_reg)) != 0)
     {
-        let Value::Number(n) = regs[right_reg as usize] else {
+        let Some(n) = regs[right_reg as usize].as_number() else {
             return false;
         };
         n
@@ -1001,13 +1003,13 @@ pub(super) fn try_binary_const_slow(
     let op_code = flags & FLAG_BIN_OP_MASK;
     let lhs_local = (flags & FLAG_BIN_LHS_LOCAL) != 0;
     let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
-    let Some(Value::Number(right)) = constants.get(const_idx) else {
+    let Some(right) = constants.get(const_idx).and_then(crate::Value::as_number) else {
         return false;
     };
     let left = if !lhs_local
         || (left_reg < 128 && (active.fast_read_locals & (1_u128 << left_reg)) != 0)
     {
-        let Value::Number(l) = regs[left_reg as usize] else {
+        let Some(l) = regs[left_reg as usize].as_number() else {
             return false;
         };
         l
@@ -1020,8 +1022,7 @@ pub(super) fn try_binary_const_slow(
         return false;
     };
     let op = decode_binary_op(op_code);
-    let Some(value) = crate::bytecode::vm_props::fast_number_binary_numbers(left, op, *right)
-    else {
+    let Some(value) = crate::bytecode::vm_props::fast_number_binary_numbers(left, op, right) else {
         return false;
     };
     if assign_dst {
@@ -1102,19 +1103,7 @@ pub(super) fn try_binary_const_non_number(
 
 #[inline(always)]
 pub(super) fn try_strict_eq_fast(left: &Value, right: &Value) -> Option<bool> {
-    if std::mem::discriminant(left) != std::mem::discriminant(right) {
-        return Some(false);
-    }
-    match (left, right) {
-        (Value::Number(l), Value::Number(r)) => Some(*l == *r),
-        (Value::Boolean(l), Value::Boolean(r)) => Some(*l == *r),
-        (Value::Null, Value::Null) | (Value::Undefined, Value::Undefined) => Some(true),
-        (Value::String(l), Value::String(r)) if crate::JsString::ptr_eq(l, r) => Some(true),
-        (Value::Object(l), Value::Object(r)) => Some(l.ptr_eq(r)),
-        (Value::Array(l), Value::Array(r)) => Some(l.ptr_eq(r)),
-        (Value::Function(l), Value::Function(r)) => Some(l.ptr_eq(r)),
-        _ => None,
-    }
+    Some(left.strict_eq(right))
 }
 
 /// Shared out-of-line miss handler for specialized `Add`/`Sub`/`Mul` ops:
@@ -1190,10 +1179,12 @@ pub(super) fn try_compare_jump_false(
     const BOTH_LOCAL_CMP: u8 = FLAG_CMP_LHS_LOCAL | FLAG_CMP_RHS_LOCAL;
     if flags >= HOT_LOCAL_CMP {
         if active.fast_read_two_hot(left_reg as usize, right_reg as usize)
-            && let (Value::Number(l), Value::Number(r)) =
-                (&regs[left_reg as usize], &regs[right_reg as usize])
+            && let (Some(l), Some(r)) = (
+                (regs[left_reg as usize]).as_number(),
+                (regs[right_reg as usize]).as_number(),
+            )
         {
-            let cond = eval_number_compare_code(*l, *r, flags & FLAG_CMP_OP_MASK)?;
+            let cond = eval_number_compare_code(l, r, flags & FLAG_CMP_OP_MASK)?;
             if !cond {
                 store_bool_slot(&mut regs[dst as usize], false);
             }
@@ -1201,10 +1192,12 @@ pub(super) fn try_compare_jump_false(
         }
     } else if (flags & BOTH_LOCAL_CMP) == BOTH_LOCAL_CMP
         && active.fast_read_two_hot(left_reg as usize, right_reg as usize)
-        && let (Value::Number(l), Value::Number(r)) =
-            (&regs[left_reg as usize], &regs[right_reg as usize])
+        && let (Some(l), Some(r)) = (
+            (regs[left_reg as usize]).as_number(),
+            (regs[right_reg as usize]).as_number(),
+        )
     {
-        let cond = eval_number_compare_code(*l, *r, flags & FLAG_CMP_OP_MASK)?;
+        let cond = eval_number_compare_code(l, r, flags & FLAG_CMP_OP_MASK)?;
         store_bool_slot(&mut regs[dst as usize], cond);
         return Some(cond);
     }
@@ -1216,55 +1209,49 @@ fn eval_non_number_compare_inline(left: &Value, right: &Value, op_code: u8) -> O
     match op_code {
         // StrictEq (10) / StrictNe (12)
         10 | 12 => {
-            let eq = match (left, right) {
-                (Value::Object(l), Value::Object(r)) => l.ptr_eq(r),
-                (Value::Array(l), Value::Array(r)) => l.ptr_eq(r),
-                (Value::Function(l), Value::Function(r)) => l.ptr_eq(r),
-                (Value::String(l), Value::String(r)) => l == r,
-                (Value::Undefined, Value::Undefined) | (Value::Null, Value::Null) => true,
-                (Value::Boolean(l), Value::Boolean(r)) => *l == *r,
-                (a, b) if std::mem::discriminant(a) != std::mem::discriminant(b) => false,
-                _ => return eval_non_number_compare_values(left, right, decode_binary_op(op_code)),
-            };
+            let eq = left.strict_eq(right);
             Some(if op_code == 10 { eq } else { !eq })
         }
         // Eq (9) / Ne (11)
         9 | 11 => {
-            let eq = match (left, right) {
+            let eq = match (left.view(), right.view()) {
                 // Symbols are Value::Object internally; symbol == Object(sym) must run ToPrimitive.
-                (Value::Object(l), Value::Object(r))
+                (crate::ValueView::Object(l), crate::ValueView::Object(r))
                     if crate::symbol::is_symbol_primitive(l)
                         == crate::symbol::is_symbol_primitive(r) =>
                 {
                     l.ptr_eq(r)
                 }
-                (Value::Array(l), Value::Array(r)) => l.ptr_eq(r),
-                (Value::Function(l), Value::Function(r)) => l.ptr_eq(r),
-                (Value::Null | Value::Undefined, Value::Null | Value::Undefined) => true,
-                (Value::Boolean(l), Value::Boolean(r)) => *l == *r,
+                (crate::ValueView::Array(l), crate::ValueView::Array(r)) => l.ptr_eq(r),
+                (crate::ValueView::Function(l), crate::ValueView::Function(r)) => l.ptr_eq(r),
                 (
-                    Value::Null | Value::Undefined,
-                    Value::Number(_)
-                    | Value::Boolean(_)
-                    | Value::String(_)
-                    | Value::BigInt(_)
-                    | Value::Object(_)
-                    | Value::Array(_)
-                    | Value::Map(_)
-                    | Value::Set(_)
-                    | Value::Proxy(_),
+                    crate::ValueView::Null | crate::ValueView::Undefined,
+                    crate::ValueView::Null | crate::ValueView::Undefined,
+                ) => true,
+                (crate::ValueView::Boolean(l), crate::ValueView::Boolean(r)) => l == r,
+                (
+                    crate::ValueView::Null | crate::ValueView::Undefined,
+                    crate::ValueView::Number(_)
+                    | crate::ValueView::Boolean(_)
+                    | crate::ValueView::String(_)
+                    | crate::ValueView::BigInt(_)
+                    | crate::ValueView::Object(_)
+                    | crate::ValueView::Array(_)
+                    | crate::ValueView::Map(_)
+                    | crate::ValueView::Set(_)
+                    | crate::ValueView::Proxy(_),
                 )
                 | (
-                    Value::Number(_)
-                    | Value::Boolean(_)
-                    | Value::String(_)
-                    | Value::BigInt(_)
-                    | Value::Object(_)
-                    | Value::Array(_)
-                    | Value::Map(_)
-                    | Value::Set(_)
-                    | Value::Proxy(_),
-                    Value::Null | Value::Undefined,
+                    crate::ValueView::Number(_)
+                    | crate::ValueView::Boolean(_)
+                    | crate::ValueView::String(_)
+                    | crate::ValueView::BigInt(_)
+                    | crate::ValueView::Object(_)
+                    | crate::ValueView::Array(_)
+                    | crate::ValueView::Map(_)
+                    | crate::ValueView::Set(_)
+                    | crate::ValueView::Proxy(_),
+                    crate::ValueView::Null | crate::ValueView::Undefined,
                 ) => false,
                 _ => return eval_non_number_compare_values(left, right, decode_binary_op(op_code)),
             };
@@ -1297,8 +1284,8 @@ pub(super) fn try_compare_jump_false_general(
     ) {
         let left = &regs[left_reg as usize];
         let right = &regs[right_reg as usize];
-        if let (Value::Number(l), Value::Number(r)) = (left, right) {
-            (eval_number_compare_code(*l, *r, op_code)?, true)
+        if let (Some(l), Some(r)) = (left.as_number(), right.as_number()) {
+            (eval_number_compare_code(l, r, op_code)?, true)
         } else {
             (eval_non_number_compare_inline(left, right, op_code)?, false)
         }
@@ -1349,8 +1336,8 @@ pub(super) fn try_compare_const_jump_false(
         if lhs_ok && let Some(right) = constants.get(const_idx) {
             let left = &regs[left_reg as usize];
             let op_code = flags & FLAG_CMP_OP_MASK;
-            if let (Value::Number(l), Value::Number(r)) = (left, right) {
-                let cond = eval_number_compare_code(*l, *r, op_code)?;
+            if let (Some(l), Some(r)) = (left.as_number(), right.as_number()) {
+                let cond = eval_number_compare_code(l, r, op_code)?;
                 if !cond {
                     store_bool_slot(&mut regs[dst as usize], false);
                 }
@@ -1390,8 +1377,8 @@ pub(super) fn try_compare_const_jump_false_general(
     let (cond, prim) = if !lhs_local || active.fast_read_slot_hot(left_reg as usize) {
         let right = constants.get(const_idx)?;
         let left = &regs[left_reg as usize];
-        if let (Value::Number(l), Value::Number(r)) = (left, right) {
-            (eval_number_compare_code(*l, *r, op_code)?, true)
+        if let (Some(l), Some(r)) = (left.as_number(), right.as_number()) {
+            (eval_number_compare_code(l, r, op_code)?, true)
         } else {
             (eval_non_number_compare_inline(left, right, op_code)?, false)
         }
@@ -1454,14 +1441,13 @@ pub(super) fn try_update_local_number(
     flags: u8,
 ) -> bool {
     if active.fast_assign_slot_hot(slot) {
-        if let Value::Number(number) = &mut regs[slot] {
-            let old = *number;
+        if let Some(old) = regs[slot].as_number() {
             let next = if (flags & FLAG_UPDATE_OP_MASK) == 0 {
                 old + 1.0
             } else {
                 old - 1.0
             };
-            *number = next;
+            regs[slot].overwrite_if_number(next);
             if (flags & FLAG_UPDATE_PRODUCE_VALUE) != 0 {
                 let out = if (flags & FLAG_UPDATE_POSTFIX) != 0 {
                     old
@@ -1493,10 +1479,7 @@ fn try_compare_numbers_slow(
         || active.fast_read_slot_hot(left_reg as usize)
         || ((64..128).contains(&left_reg) && (active.fast_read_locals & (1_u128 << left_reg)) != 0)
     {
-        let Value::Number(n) = regs[left_reg as usize] else {
-            return None;
-        };
-        n
+        regs[left_reg as usize].as_number()?
     } else {
         read_captured_number_inline(active, meta, left_reg as usize)?
     };
@@ -1505,10 +1488,7 @@ fn try_compare_numbers_slow(
         || ((64..128).contains(&right_reg)
             && (active.fast_read_locals & (1_u128 << right_reg)) != 0)
     {
-        let Value::Number(n) = regs[right_reg as usize] else {
-            return None;
-        };
-        n
+        regs[right_reg as usize].as_number()?
     } else {
         read_captured_number_inline(active, meta, right_reg as usize)?
     };
@@ -1525,20 +1505,15 @@ fn try_compare_const_numbers_slow(
     const_idx: usize,
     op_code: u8,
 ) -> Option<bool> {
-    let Some(Value::Number(right)) = constants.get(const_idx) else {
-        return None;
-    };
+    let right = constants.get(const_idx).and_then(crate::Value::as_number)?;
     let left = if active.fast_read_slot_hot(lhs_slot)
         || (lhs_slot >= 64 && (active.fast_read_locals & (1_u128 << lhs_slot)) != 0)
     {
-        let Value::Number(n) = regs[lhs_slot] else {
-            return None;
-        };
-        n
+        regs[lhs_slot].as_number()?
     } else {
         read_captured_number_inline(active, meta, lhs_slot)?
     };
-    eval_number_compare_code(left, *right, op_code)
+    eval_number_compare_code(left, right, op_code)
 }
 
 #[inline(never)]
@@ -1553,11 +1528,9 @@ pub(super) fn try_compare_global_const_numbers(
     if !meta.can_fast_read_global(active, cache) {
         return None;
     }
-    let Some(Value::Number(right)) = constants.get(const_idx) else {
-        return None;
-    };
+    let right = constants.get(const_idx).and_then(crate::Value::as_number)?;
     let left = cache.try_load_number(meta.realm)?;
-    eval_number_compare(left, *right, op)
+    eval_number_compare(left, right, op)
 }
 
 #[cfg_attr(debug_assertions, inline(never))]
@@ -1643,18 +1616,18 @@ pub(super) fn try_fast_to_property_key_for_access(
     {
         return false;
     }
-    let ok = match &regs[src as usize] {
-        Value::Number(number) => {
-            crate::bytecode::vm_props::array_index_from_number(*number).is_some()
+    let ok = match (regs[src as usize]).view() {
+        crate::ValueView::Number(number) => {
+            crate::bytecode::vm_props::array_index_from_number(number).is_some()
         }
-        Value::String(_) => true,
+        crate::ValueView::String(_) => true,
         _ => false,
     };
     if ok {
         if src_is_local {
             copy_reg_slot_fast(regs, dst as usize, src as usize);
         } else if dst != src {
-            let value = std::mem::replace(&mut regs[src as usize], Value::Undefined);
+            let value = std::mem::replace(&mut regs[src as usize], Value::undefined());
             store_slot(&mut regs[dst as usize], value);
         }
         if assign_dst {
@@ -1678,10 +1651,10 @@ pub(super) fn try_inline_general_op(
 ) -> bool {
     match inst.op {
         RegOp::Typeof => {
-            let value = std::mem::replace(&mut regs[inst.b as usize], Value::Undefined);
+            let value = std::mem::replace(&mut regs[inst.b as usize], Value::undefined());
             store_slot(
                 &mut regs[inst.a as usize],
-                Value::String(crate::bytecode::util::typeof_value(value)),
+                Value::string(crate::bytecode::util::typeof_value(value)),
             );
             true
         }
@@ -1714,7 +1687,7 @@ pub(super) fn try_inline_general_op(
             )
         }
         RegOp::ForInKeyIsEnumerable => {
-            let Value::String(key) = &regs[inst.c as usize] else {
+            let Some(key) = (regs[inst.c as usize]).as_js_string() else {
                 return false;
             };
             let Some(enumerable) = crate::bytecode::vm_ops::for_in_ordinary_property_is_enumerable(
@@ -1725,7 +1698,7 @@ pub(super) fn try_inline_general_op(
             };
             clear_slot(&mut regs[inst.c as usize]);
             clear_slot(&mut regs[inst.b as usize]);
-            store_slot(&mut regs[inst.a as usize], Value::Boolean(enumerable));
+            store_slot(&mut regs[inst.a as usize], Value::boolean(enumerable));
             true
         }
         _ => false,
@@ -1865,8 +1838,8 @@ pub(super) fn eval_non_number_compare_values(
     right: &Value,
     op: qjs_ast::BinaryOp,
 ) -> Option<bool> {
-    match crate::operations::eval_binary_without_env(left, op, right)? {
-        Value::Boolean(cond) => Some(cond),
+    match (crate::operations::eval_binary_without_env(left, op, right)?).into_owned() {
+        crate::ValueOwned::Boolean(cond) => Some(cond),
         _ => None,
     }
 }
@@ -1885,12 +1858,7 @@ pub(super) fn eval_primitive_compare_fast(
 ) -> Option<bool> {
     match op {
         qjs_ast::BinaryOp::StrictEq | qjs_ast::BinaryOp::StrictNe => {
-            let eq = match (left, right) {
-                (Value::Undefined, Value::Undefined) | (Value::Null, Value::Null) => true,
-                (Value::Boolean(l), Value::Boolean(r)) => *l == *r,
-                (a, b) if std::mem::discriminant(a) != std::mem::discriminant(b) => false,
-                _ => return None,
-            };
+            let eq = left.strict_eq(right);
             Some(if op == qjs_ast::BinaryOp::StrictEq {
                 eq
             } else {
@@ -1898,32 +1866,35 @@ pub(super) fn eval_primitive_compare_fast(
             })
         }
         qjs_ast::BinaryOp::Eq | qjs_ast::BinaryOp::Ne => {
-            let eq = match (left, right) {
-                (Value::Null | Value::Undefined, Value::Null | Value::Undefined) => true,
-                (Value::Boolean(l), Value::Boolean(r)) => *l == *r,
+            let eq = match (left.view(), right.view()) {
                 (
-                    Value::Null | Value::Undefined,
-                    Value::Number(_)
-                    | Value::Boolean(_)
-                    | Value::String(_)
-                    | Value::BigInt(_)
-                    | Value::Object(_)
-                    | Value::Array(_)
-                    | Value::Map(_)
-                    | Value::Set(_)
-                    | Value::Proxy(_),
+                    crate::ValueView::Null | crate::ValueView::Undefined,
+                    crate::ValueView::Null | crate::ValueView::Undefined,
+                ) => true,
+                (crate::ValueView::Boolean(l), crate::ValueView::Boolean(r)) => l == r,
+                (
+                    crate::ValueView::Null | crate::ValueView::Undefined,
+                    crate::ValueView::Number(_)
+                    | crate::ValueView::Boolean(_)
+                    | crate::ValueView::String(_)
+                    | crate::ValueView::BigInt(_)
+                    | crate::ValueView::Object(_)
+                    | crate::ValueView::Array(_)
+                    | crate::ValueView::Map(_)
+                    | crate::ValueView::Set(_)
+                    | crate::ValueView::Proxy(_),
                 )
                 | (
-                    Value::Number(_)
-                    | Value::Boolean(_)
-                    | Value::String(_)
-                    | Value::BigInt(_)
-                    | Value::Object(_)
-                    | Value::Array(_)
-                    | Value::Map(_)
-                    | Value::Set(_)
-                    | Value::Proxy(_),
-                    Value::Null | Value::Undefined,
+                    crate::ValueView::Number(_)
+                    | crate::ValueView::Boolean(_)
+                    | crate::ValueView::String(_)
+                    | crate::ValueView::BigInt(_)
+                    | crate::ValueView::Object(_)
+                    | crate::ValueView::Array(_)
+                    | crate::ValueView::Map(_)
+                    | crate::ValueView::Set(_)
+                    | crate::ValueView::Proxy(_),
+                    crate::ValueView::Null | crate::ValueView::Undefined,
                 ) => false,
                 _ => return None,
             };

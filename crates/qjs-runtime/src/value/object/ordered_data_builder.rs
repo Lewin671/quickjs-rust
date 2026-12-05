@@ -81,7 +81,7 @@ mod tests {
             for n in 0..width * 30 {
                 builder.insert(
                     Rc::from(format!("field{}", n % width)),
-                    Value::Number(n as f64),
+                    Value::number(n as f64),
                 );
             }
             assert_eq!(builder.properties.len(), width);
@@ -93,7 +93,7 @@ mod tests {
             for n in 0..width {
                 assert_eq!(
                     object.get(&format!("field{n}")),
-                    Some(Value::Number((width * 29 + n) as f64))
+                    Some(Value::number((width * 29 + n) as f64))
                 );
             }
         }
@@ -106,7 +106,7 @@ mod tests {
         for _ in 0..256 {
             let child = ObjectRef::new(HashMap::new(), owner.domain());
             let weak = child.downgrade();
-            builder.insert(Rc::from("123"), Value::Object(child));
+            builder.insert(Rc::from("123"), Value::object(child));
             if let Some(old) = previous.replace(weak) {
                 assert!(old.upgrade().is_none());
             }

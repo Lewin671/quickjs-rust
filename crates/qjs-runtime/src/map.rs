@@ -20,12 +20,12 @@ pub(crate) fn install_map(
     define_map_function(&map_function, "groupBy", 2, NativeFunction::MapGroupBy);
     map_prototype.define_non_enumerable(
         "constructor".to_owned(),
-        Value::Function(map_function.clone()),
+        Value::function(map_function.clone()),
     );
     map_prototype.define_property(
         "size".to_owned(),
         Property::accessor(
-            Some(Value::Function(Function::new_native(
+            Some(Value::function(Function::new_native(
                 Some("get size"),
                 0,
                 NativeFunction::MapPrototypeSize,
@@ -121,13 +121,13 @@ pub(crate) fn install_map(
     );
     map_function.define_property(
         "prototype".to_owned(),
-        Property::fixed_non_enumerable(Value::Object(map_prototype)),
+        Property::fixed_non_enumerable(Value::object(map_prototype)),
     );
     symbol::define_species_accessor(env, &map_function);
 
-    let value = Value::Function(map_function);
+    let value = Value::function(map_function);
     env.insert_realm("Map".to_owned(), value.clone());
-    if let Value::Object(global_object) = global_this {
+    if let crate::ValueView::Object(global_object) = global_this.view() {
         global_object.define_non_enumerable("Map".to_owned(), value);
     }
 }
@@ -148,12 +148,15 @@ pub(crate) fn native_map(
         crate::native_construct_prototype_slot(function, env)?,
         env.realm().atoms(),
     );
-    let map_value = Value::Map(map);
+    let map_value = Value::map(map);
     if let Some(iterable) = argument_values.first().cloned()
-        && !matches!(iterable, Value::Undefined | Value::Null)
+        && !matches!(
+            iterable.view(),
+            crate::ValueView::Undefined | crate::ValueView::Null
+        )
     {
         let adder = property_value(map_value.clone(), "set", env)?;
-        if !matches!(adder, Value::Function(_)) {
+        if !matches!(adder.view(), crate::ValueView::Function(_)) {
             return Err(RuntimeError {
                 thrown: None,
                 message: "TypeError: Map constructor set adder must be callable".to_owned(),
@@ -172,9 +175,15 @@ pub(crate) fn native_map_group_by(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let items = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    let callback = argument_values.get(1).cloned().unwrap_or(Value::Undefined);
-    if !matches!(callback, Value::Function(_)) {
+    let items = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    let callback = argument_values
+        .get(1)
+        .cloned()
+        .unwrap_or(Value::undefined());
+    if !matches!(callback.view(), crate::ValueView::Function(_)) {
         return Err(RuntimeError {
             thrown: None,
             message: "TypeError: Map.groupBy callback must be callable".to_owned(),
@@ -188,41 +197,44 @@ pub(crate) fn native_map_group_by(
     {
         let key = crate::function::call_function_slice(
             &callback,
-            Value::Undefined,
-            &[value.clone(), Value::Number(index as f64)],
+            Value::undefined(),
+            &[value.clone(), Value::number(index as f64)],
             env,
         )?;
         append_map_group(env.realm(), &map, key, value);
     }
 
-    Ok(Value::Map(map))
+    Ok(Value::map(map))
 }
 
 fn map_entry(
     entry: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<(Value, Value), RuntimeError> {
-    match entry {
-        Value::Object(object) if symbol::is_symbol_primitive(&object) => Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: Map constructor entry must be an object".to_owned(),
-        }),
-        Value::Object(_)
-        | Value::Array(_)
-        | Value::Function(_)
-        | Value::Map(_)
-        | Value::Set(_)
-        | Value::Proxy(_) => {
+    match entry.into_owned() {
+        crate::ValueOwned::Object(object) if symbol::is_symbol_primitive(&object) => {
+            Err(RuntimeError {
+                thrown: None,
+                message: "TypeError: Map constructor entry must be an object".to_owned(),
+            })
+        }
+        entry @ (crate::ValueOwned::Object(_)
+        | crate::ValueOwned::Array(_)
+        | crate::ValueOwned::Function(_)
+        | crate::ValueOwned::Map(_)
+        | crate::ValueOwned::Set(_)
+        | crate::ValueOwned::Proxy(_)) => {
+            let entry = entry.into_value();
             let key = property_value(entry.clone(), "0", env)?;
             let value = property_value(entry, "1", env)?;
             Ok((key, value))
         }
-        Value::Null
-        | Value::Undefined
-        | Value::String(_)
-        | Value::Number(_)
-        | Value::BigInt(_)
-        | Value::Boolean(_) => Err(RuntimeError {
+        crate::ValueOwned::Null
+        | crate::ValueOwned::Undefined
+        | crate::ValueOwned::String(_)
+        | crate::ValueOwned::Number(_)
+        | crate::ValueOwned::BigInt(_)
+        | crate::ValueOwned::Boolean(_) => Err(RuntimeError {
             thrown: None,
             message: "TypeError: Map constructor entry must be an object".to_owned(),
         }),
@@ -231,13 +243,13 @@ fn map_entry(
 
 pub(crate) fn native_map_prototype_size(this_value: Value) -> Result<Value, RuntimeError> {
     let map = this_map(this_value)?;
-    Ok(Value::Number(map.len() as f64))
+    Ok(Value::number(map.len() as f64))
 }
 
 pub(crate) fn native_map_prototype_clear(this_value: Value) -> Result<Value, RuntimeError> {
     let map = this_map(this_value)?;
     map.clear();
-    Ok(Value::Undefined)
+    Ok(Value::undefined())
 }
 
 pub(crate) fn native_map_prototype_delete(
@@ -245,8 +257,11 @@ pub(crate) fn native_map_prototype_delete(
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
     let map = this_map(this_value)?;
-    let key = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    Ok(Value::Boolean(map.delete(&key)))
+    let key = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    Ok(Value::boolean(map.delete(&key)))
 }
 
 pub(crate) fn native_map_prototype_get(
@@ -254,8 +269,11 @@ pub(crate) fn native_map_prototype_get(
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
     let map = this_map(this_value)?;
-    let key = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    Ok(map.get(&key).unwrap_or(Value::Undefined))
+    let key = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    Ok(map.get(&key).unwrap_or(Value::undefined()))
 }
 
 pub(crate) fn native_map_prototype_get_or_insert(
@@ -263,11 +281,17 @@ pub(crate) fn native_map_prototype_get_or_insert(
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
     let map = this_map(this_value)?;
-    let key = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let key = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     if let Some(value) = map.get(&key) {
         return Ok(value);
     }
-    let value = argument_values.get(1).cloned().unwrap_or(Value::Undefined);
+    let value = argument_values
+        .get(1)
+        .cloned()
+        .unwrap_or(Value::undefined());
     map.set(key, value.clone());
     Ok(value)
 }
@@ -278,9 +302,15 @@ pub(crate) fn native_map_prototype_get_or_insert_computed(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let map = this_map(this_value)?;
-    let key = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    let callback = argument_values.get(1).cloned().unwrap_or(Value::Undefined);
-    if !matches!(callback, Value::Function(_)) {
+    let key = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    let callback = argument_values
+        .get(1)
+        .cloned()
+        .unwrap_or(Value::undefined());
+    if !matches!(callback.view(), crate::ValueView::Function(_)) {
         return Err(RuntimeError {
             thrown: None,
             message: "TypeError: Map.prototype.getOrInsertComputed callback must be callable"
@@ -293,7 +323,7 @@ pub(crate) fn native_map_prototype_get_or_insert_computed(
     let canonical_key = canonical_map_key_value(key);
     let value = crate::call_function(
         callback,
-        Value::Undefined,
+        Value::undefined(),
         vec![canonical_key.clone()],
         env,
         false,
@@ -316,14 +346,20 @@ pub(crate) fn native_map_prototype_for_each(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let map = this_map(this_value.clone())?;
-    let callback = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    if !matches!(callback, Value::Function(_)) {
+    let callback = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    if !matches!(callback.view(), crate::ValueView::Function(_)) {
         return Err(RuntimeError {
             thrown: None,
             message: "TypeError: Map.prototype.forEach callback must be callable".to_owned(),
         });
     }
-    let this_arg = argument_values.get(1).cloned().unwrap_or(Value::Undefined);
+    let this_arg = argument_values
+        .get(1)
+        .cloned()
+        .unwrap_or(Value::undefined());
     // Walk storage positions: an entry added by the callback lands at the end
     // and is visited, one deleted by it becomes a hole and is skipped, and a
     // position never moves while any entry is live. Re-deriving the cursor from
@@ -340,7 +376,7 @@ pub(crate) fn native_map_prototype_for_each(
             env,
         )?;
     }
-    Ok(Value::Undefined)
+    Ok(Value::undefined())
 }
 
 pub(crate) fn native_map_prototype_has(
@@ -348,8 +384,11 @@ pub(crate) fn native_map_prototype_has(
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
     let map = this_map(this_value)?;
-    let key = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    Ok(Value::Boolean(map.has(&key)))
+    let key = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    Ok(Value::boolean(map.has(&key)))
 }
 
 pub(crate) fn native_map_prototype_keys(
@@ -364,8 +403,14 @@ pub(crate) fn native_map_prototype_set(
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
     let map = this_map(this_value.clone())?;
-    let key = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    let value = argument_values.get(1).cloned().unwrap_or(Value::Undefined);
+    let key = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    let value = argument_values
+        .get(1)
+        .cloned()
+        .unwrap_or(Value::undefined());
     map.set(key, value);
     Ok(this_value)
 }
@@ -381,7 +426,7 @@ pub(crate) fn native_map_iterator_next(
     realm: &crate::function::Realm,
     this_value: Value,
 ) -> Result<Value, RuntimeError> {
-    let Value::Object(iterator) = this_value else {
+    let crate::ValueOwned::Object(iterator) = this_value.into_owned() else {
         return Err(RuntimeError {
             thrown: None,
             message: "Map iterator next called on non-object".to_owned(),
@@ -394,7 +439,11 @@ pub(crate) fn native_map_iterator_next(
         });
     };
     if slots.done {
-        return Ok(iterator_result(Value::Undefined, true, &iterator.domain()));
+        return Ok(iterator_result(
+            Value::undefined(),
+            true,
+            &iterator.domain(),
+        ));
     }
 
     // The cursor is a storage position, so advancing costs one read instead of
@@ -406,7 +455,11 @@ pub(crate) fn native_map_iterator_next(
                 state.done = true;
                 state.next_index = position;
             });
-            return Ok(iterator_result(Value::Undefined, true, &iterator.domain()));
+            return Ok(iterator_result(
+                Value::undefined(),
+                true,
+                &iterator.domain(),
+            ));
         }
         let entry = slots.map.entry_at(position);
         position += 1;
@@ -420,14 +473,14 @@ pub(crate) fn native_map_iterator_next(
     let item = match slots.kind {
         MapIteratorKind::Key => key,
         MapIteratorKind::Value => value,
-        MapIteratorKind::KeyValue => Value::Array(ArrayRef::new(realm, vec![key, value])),
+        MapIteratorKind::KeyValue => Value::array(ArrayRef::new(realm, vec![key, value])),
     };
     Ok(iterator_result(item, false, &iterator.domain()))
 }
 
 fn this_map(this_value: Value) -> Result<MapRef, RuntimeError> {
-    match this_value {
-        Value::Map(map) => Ok(map),
+    match this_value.into_owned() {
+        crate::ValueOwned::Map(map) => Ok(map),
         _ => Err(RuntimeError {
             thrown: None,
             message: "TypeError: incompatible Map receiver".to_owned(),
@@ -450,31 +503,31 @@ fn map_iterator(
         done: false,
         kind,
     });
-    Ok(Value::Object(iterator))
+    Ok(Value::object(iterator))
 }
 
 fn iterator_result(value: Value, done: bool, domain: &crate::property::atom::AtomDomain) -> Value {
     let properties = vec![
         ("value".to_owned(), value),
-        ("done".to_owned(), Value::Boolean(done)),
+        ("done".to_owned(), Value::boolean(done)),
     ];
-    Value::Object(ObjectRef::new_ordered(properties, domain))
+    Value::object(ObjectRef::new_ordered(properties, domain))
 }
 
 fn canonical_map_key_value(key: Value) -> Value {
-    if matches!(key, Value::Number(value) if value == 0.0) {
-        Value::Number(0.0)
+    if matches!(key.view(), crate::ValueView::Number(value) if value == 0.0) {
+        Value::number(0.0)
     } else {
         key
     }
 }
 
 fn append_map_group(realm: &crate::function::Realm, map: &MapRef, key: Value, value: Value) {
-    match map.get(&key) {
-        Some(Value::Array(group)) => {
+    match map.get(&key).as_ref().map(|v| v.view()) {
+        Some(crate::ValueView::Array(group)) => {
             let _ = group.set(group.len(), value);
         }
-        _ => map.set(key, Value::Array(ArrayRef::new(realm, vec![value]))),
+        _ => map.set(key, Value::array(ArrayRef::new(realm, vec![value]))),
     }
 }
 
@@ -486,7 +539,7 @@ fn map_prototype(env: &crate::context::Context<'_>) -> Option<ObjectRef> {
 fn define_map_function(function: &Function, key: &str, length: usize, native: NativeFunction) {
     function.define_property(
         key.to_owned(),
-        Property::non_enumerable(Value::Function(Function::new_native(
+        Property::non_enumerable(Value::function(Function::new_native(
             Some(key),
             length,
             native,
@@ -505,7 +558,7 @@ fn define_map_prototype_function(
 ) {
     prototype.define_non_enumerable(
         key.to_owned(),
-        Value::Function(Function::new_native(
+        Value::function(Function::new_native(
             Some(key),
             length,
             native,

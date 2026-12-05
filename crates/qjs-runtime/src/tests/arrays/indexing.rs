@@ -2,86 +2,86 @@ use crate::{Value, eval};
 
 #[test]
 fn evaluates_array_indexing() {
-    assert_eq!(eval("[1, 2, 3].at(0);"), Ok(Value::Number(1.0)));
-    assert_eq!(eval("[1, 2, 3].at(2);"), Ok(Value::Number(3.0)));
-    assert_eq!(eval("[1, 2, 3].at(-1);"), Ok(Value::Number(3.0)));
-    assert_eq!(eval("[1, 2, 3].at(-3);"), Ok(Value::Number(1.0)));
-    assert_eq!(eval("[1, 2, 3].at(3);"), Ok(Value::Undefined));
-    assert_eq!(eval("[1, 2, 3].at(-4);"), Ok(Value::Undefined));
-    assert_eq!(eval("[1, 2, 3].at();"), Ok(Value::Number(1.0)));
-    assert_eq!(eval("[1, 2, 3].at(1.9);"), Ok(Value::Number(2.0)));
-    assert_eq!(eval("[1, 2, 3].at(-1.9);"), Ok(Value::Number(3.0)));
+    assert_eq!(eval("[1, 2, 3].at(0);"), Ok(Value::number(1.0)));
+    assert_eq!(eval("[1, 2, 3].at(2);"), Ok(Value::number(3.0)));
+    assert_eq!(eval("[1, 2, 3].at(-1);"), Ok(Value::number(3.0)));
+    assert_eq!(eval("[1, 2, 3].at(-3);"), Ok(Value::number(1.0)));
+    assert_eq!(eval("[1, 2, 3].at(3);"), Ok(Value::undefined()));
+    assert_eq!(eval("[1, 2, 3].at(-4);"), Ok(Value::undefined()));
+    assert_eq!(eval("[1, 2, 3].at();"), Ok(Value::number(1.0)));
+    assert_eq!(eval("[1, 2, 3].at(1.9);"), Ok(Value::number(2.0)));
+    assert_eq!(eval("[1, 2, 3].at(-1.9);"), Ok(Value::number(3.0)));
 }
 #[test]
 fn evaluates_array_literals() {
     assert_eq!(
         eval("let xs = [1, 2 + 3, true]; xs.length + ':' + xs[0] + ':' + xs[1] + ':' + xs[2];"),
-        Ok(Value::String("3:1:5:true".to_owned().into()))
+        Ok(Value::string("3:1:5:true".to_owned().into()))
     );
-    assert_eq!(eval("[] === [];"), Ok(Value::Boolean(false)));
+    assert_eq!(eval("[] === [];"), Ok(Value::boolean(false)));
     assert_eq!(
         eval("let xs = []; let ys = xs; xs === ys;"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval("let xs = [1, ...[2, 3], ...'ab']; xs.join('|');"),
-        Ok(Value::String("1|2|3|a|b".to_owned().into()))
+        Ok(Value::string("1|2|3|a|b".to_owned().into()))
     );
     assert_eq!(
         eval("let xs = [...[1], , ...[3]]; xs.length + ':' + (1 in xs) + ':' + xs[2];"),
-        Ok(Value::String("3:false:3".to_owned().into()))
+        Ok(Value::string("3:false:3".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let xs = [...new Set([1, 2]), ...new Map([['a', 3]]), ...{ [Symbol.iterator]: function() { return ['z'][Symbol.iterator](); } }]; xs[0] + ':' + xs[1] + ':' + xs[2][0] + ':' + xs[2][1] + ':' + xs[3];"
         ),
-        Ok(Value::String("1:2:a:3:z".to_owned().into()))
+        Ok(Value::string("1:2:a:3:z".to_owned().into()))
     );
     assert!(eval("[...{}];").is_err());
 }
 
 #[test]
 fn evaluates_array_member_access() {
-    assert_eq!(eval("let xs = [1, 2 + 3]; xs[1];"), Ok(Value::Number(5.0)));
+    assert_eq!(eval("let xs = [1, 2 + 3]; xs[1];"), Ok(Value::number(5.0)));
     assert_eq!(
         eval("let xs = [1, undefined, 3]; xs[0] + ':' + xs[1] + ':' + xs[2];"),
-        Ok(Value::String("1:undefined:3".to_owned().into()))
+        Ok(Value::string("1:undefined:3".to_owned().into()))
     );
-    assert_eq!(eval("[1, 2, 3].length;"), Ok(Value::Number(3.0)));
-    assert_eq!(eval("[1, , 3].length;"), Ok(Value::Number(3.0)));
-    assert_eq!(eval("[1, , 3][1];"), Ok(Value::Undefined));
-    assert_eq!(eval("1 in [1, , 3];"), Ok(Value::Boolean(false)));
+    assert_eq!(eval("[1, 2, 3].length;"), Ok(Value::number(3.0)));
+    assert_eq!(eval("[1, , 3].length;"), Ok(Value::number(3.0)));
+    assert_eq!(eval("[1, , 3][1];"), Ok(Value::undefined()));
+    assert_eq!(eval("1 in [1, , 3];"), Ok(Value::boolean(false)));
     assert_eq!(
         eval(
             "let xs = []; Object.defineProperty(xs, '0', { get: function() { return 9; }, configurable: true }); xs[0];"
         ),
-        Ok(Value::Number(9.0))
+        Ok(Value::number(9.0))
     );
     assert_eq!(
         eval(
             "let xs = []; Object.defineProperty(xs, '0', { set: function(_) {}, configurable: true }); xs[0];"
         ),
-        Ok(Value::Undefined)
+        Ok(Value::undefined())
     );
     assert_eq!(
         eval("Array.prototype[1] = 13; let xs = [, ,]; xs[1];"),
-        Ok(Value::Number(13.0))
+        Ok(Value::number(13.0))
     );
     assert_eq!(
         eval("Array.prototype[1] = 13; let xs = [11, 12]; xs[1];"),
-        Ok(Value::Number(12.0))
+        Ok(Value::number(12.0))
     );
     assert_eq!(
         eval(
             "let proto = { 0: 41 }; let xs = [7]; Object.setPrototypeOf(xs, proto); xs[0] + ':' + xs[1];"
         ),
-        Ok(Value::String("7:undefined".to_owned().into()))
+        Ok(Value::string("7:undefined".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let xs = [0, 1, 2]; xs[4294967294] = 4; xs.length = 2; xs[2] + ':' + xs[4294967294] + ':' + xs.length;"
         ),
-        Ok(Value::String("undefined:undefined:2".to_owned().into()))
+        Ok(Value::string("undefined:undefined:2".to_owned().into()))
     );
 }
 
@@ -106,7 +106,7 @@ fn present_dense_reads_ignore_unrelated_array_and_prototype_state() {
              let nullPrototype = [29]; Object.setPrototypeOf(nullPrototype, null); \
              present + ':' + inherited + ':' + described + ':' + nullPrototype[0];"
         ),
-        Ok(Value::String("10:0:17:1:23:29".to_owned().into()))
+        Ok(Value::string("10:0:17:1:23:29".to_owned().into()))
     );
 }
 
@@ -122,7 +122,7 @@ fn dense_read_falls_back_for_target_accessors_and_object_keys() {
              let key = { [Symbol.toPrimitive]: function() { keyHits++; return 1; } }; \
              values[0] + ':' + getterHits + ':' + values[key] + ':' + keyHits;"
         ),
-        Ok(Value::String("31:1:5:1".to_owned().into()))
+        Ok(Value::string("31:1:5:1".to_owned().into()))
     );
 }
 
@@ -136,7 +136,7 @@ fn numeric_literal_index_reads_preserve_generic_property_semantics() {
              let proxy = new Proxy({ 2: 31 }, { get: function(target, key, receiver) { hits.push(key); return Reflect.get(target, key, receiver); } }); \
              ordinary[0] + ':' + accessor[1] + ':' + proxy[2] + ':' + hits.join(',');"
         ),
-        Ok(Value::String("17:23:31:get,2".to_owned().into()))
+        Ok(Value::string("17:23:31:get,2".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -144,11 +144,11 @@ fn numeric_literal_index_reads_preserve_generic_property_semantics() {
              let custom = [7]; Object.setPrototypeOf(custom, { 1: 43 }); \
              holey[1] + ':' + custom[0] + ':' + custom[1];"
         ),
-        Ok(Value::String("41:7:43".to_owned().into()))
+        Ok(Value::string("41:7:43".to_owned().into()))
     );
     assert_eq!(
         eval("let values = new Uint8Array([5, 9]); values[0] + ':' + values[1] + ':' + values[2];"),
-        Ok(Value::String("5:9:undefined".to_owned().into()))
+        Ok(Value::string("5:9:undefined".to_owned().into()))
     );
 }
 
@@ -164,15 +164,15 @@ fn dense_index_store_preserves_prototype_set_semantics() {
              let xs = []; xs[7] = 99; let result = hits + ':' + xs.hasOwnProperty('7'); \
              delete Array.prototype['7']; let ys = []; ys[7] = 5; result + ':' + (ys[7] === 5);"
         ),
-        Ok(Value::String("1:false:true".to_owned().into()))
+        Ok(Value::string("1:false:true".to_owned().into()))
     );
     assert_eq!(
         eval("let xs = []; xs[0] = 1; xs[1] = 2; xs[0] = 3; xs.join(',');"),
-        Ok(Value::String("3,2".to_owned().into()))
+        Ok(Value::string("3,2".to_owned().into()))
     );
     assert_eq!(
         eval("let xs = []; xs[4294967295] = 'x'; xs.length + ':' + xs['4294967295'];"),
-        Ok(Value::String("0:x".to_owned().into()))
+        Ok(Value::string("0:x".to_owned().into()))
     );
 }
 
@@ -209,7 +209,7 @@ fn numeric_looking_noncanonical_keys_remain_ordinary_array_properties() {
                  && !Object.prototype.hasOwnProperty.call(reflected, '1') \
                  && defined.length === 0 && defined['01'] === 5;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -230,7 +230,7 @@ fn dense_index_store_does_not_treat_holes_as_own_elements() {
                  + Object.prototype.hasOwnProperty.call(strict, '0') + ':' \
                  + strict[0];"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "7:false:undefined:true:false:undefined".to_owned().into()
         ))
     );
@@ -252,7 +252,7 @@ fn non_extensible_array_can_grow_writable_length() {
                  + Object.keys(sloppy).length + ':' + strictThrew + ':' \
                  + strict.length + ':' + Object.keys(strict).length;"
         ),
-        Ok(Value::String("true:3:0:4:0:false:5:0".to_owned().into()))
+        Ok(Value::string("true:3:0:4:0:false:5:0".to_owned().into()))
     );
 }
 
@@ -270,7 +270,7 @@ fn dense_index_store_checks_the_complete_prototype_chain() {
              let restored = []; restored[0] = 9; \
              result + ':' + restored[0];"
         ),
-        Ok(Value::String("7:false:9".to_owned().into()))
+        Ok(Value::string("7:false:9".to_owned().into()))
     );
 
     assert_eq!(
@@ -294,7 +294,7 @@ fn dense_index_store_checks_the_complete_prototype_chain() {
              log + ':' + throughMiddle.hasOwnProperty('1') \
                  + ':' + throughProxy.hasOwnProperty('2');"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "middle:3|proxy:2:5:true:false:false".to_owned().into()
         ))
     );
@@ -311,7 +311,7 @@ fn dense_index_store_checks_the_complete_prototype_chain() {
              let result = blocked[3] + ':' + blocked.hasOwnProperty('3') + ':' + strictThrew; \
              delete Object.prototype['3']; result;"
         ),
-        Ok(Value::String("11:false:true".to_owned().into()))
+        Ok(Value::string("11:false:true".to_owned().into()))
     );
 }
 
@@ -332,7 +332,7 @@ fn indexed_store_walks_a_functions_effective_prototype_chain() {
              Object.setPrototypeOf(Function.prototype, original); \
              seen + ':' + receiverOk + ':' + array.hasOwnProperty('0');"
         ),
-        Ok(Value::String("0:17:true:false".to_owned().into()))
+        Ok(Value::string("0:17:true:false".to_owned().into()))
     );
 
     assert_eq!(
@@ -345,7 +345,7 @@ fn indexed_store_walks_a_functions_effective_prototype_chain() {
              Object.setPrototypeOf(Function.prototype, original); \
              array.hasOwnProperty('0') + ':' + array.length;"
         ),
-        Ok(Value::String("false:0".to_owned().into()))
+        Ok(Value::string("false:0".to_owned().into()))
     );
 }
 
@@ -366,7 +366,7 @@ fn array_prototype_nodes_remain_live_after_installation() {
              array[0] = 2; delete prototype[0]; array[0] = 3; \
              identity + ':' + log + ':' + array[0] + ':' + array.hasOwnProperty('0');"
         ),
-        Ok(Value::String("true:first:second:3:true".to_owned().into()))
+        Ok(Value::string("true:first:second:3:true".to_owned().into()))
     );
 }
 
@@ -405,7 +405,7 @@ fn live_array_prototype_preserves_proxy_internal_methods() {
                  + Object.prototype.hasOwnProperty.call(child, '0') + ':' \
                  + Object.prototype.hasOwnProperty.call(child, symbol);"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "42:41:true:true:get:answer:true;get:symbol:true;has:answer;has:symbol;set:0:7:true;set:symbol:9:true;:false:false"
                 .to_owned()
                 .into()
@@ -432,7 +432,7 @@ fn function_named_get_preserves_live_array_prototype_proxy_get() {
              functionValue.answer + ':' + calls + ':' + receiverOk + ':' \
                  + typedFunction[0] + ':' + typedFunction[1];"
         ),
-        Ok(Value::String("9:1:true:7:undefined".to_owned().into()))
+        Ok(Value::string("9:1:true:7:undefined".to_owned().into()))
     );
 }
 
@@ -447,7 +447,7 @@ fn indexed_store_walks_native_error_constructor_parent() {
              let array = []; Object.setPrototypeOf(array, TypeError); array[0] = 7; \
              seen + ':' + array.hasOwnProperty('0') + ':' + array[0];"
         ),
-        Ok(Value::String("7:false:undefined".to_owned().into()))
+        Ok(Value::string("7:false:undefined".to_owned().into()))
     );
 }
 
@@ -462,7 +462,7 @@ fn typed_array_prototypes_preserve_has_and_canonical_set_semantics() {
              array[0] + ':' + ('0' in array) + ':' \
                  + functionValue.hasOwnProperty('1') + ':' + functionValue[1];"
         ),
-        Ok(Value::String("7:true:false:undefined".to_owned().into()))
+        Ok(Value::string("7:true:false:undefined".to_owned().into()))
     );
 }
 
@@ -478,7 +478,7 @@ fn native_error_constructor_explicit_array_prototype_intercepts_set() {
              TypeError.x = 7; \
              hit + ':' + Object.prototype.hasOwnProperty.call(TypeError, 'x');"
         ),
-        Ok(Value::String("7:false".to_owned().into()))
+        Ok(Value::string("7:false".to_owned().into()))
     );
 }
 
@@ -493,7 +493,7 @@ fn dense_compound_index_store_preserves_property_semantics() {
             "let xs = new Array(8); xs[7] = 15; xs[7] &= 6; xs[7]++; \
              xs[7] + ':' + xs.length;"
         ),
-        Ok(Value::String("7:8".to_owned().into()))
+        Ok(Value::string("7:8".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -507,14 +507,14 @@ fn dense_compound_index_store_preserves_property_semantics() {
              let result = hits + ':' + xs.hasOwnProperty('7'); \
              delete Array.prototype['7']; result;"
         ),
-        Ok(Value::String("11:false".to_owned().into()))
+        Ok(Value::string("11:false".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let xs = [10, 20]; xs['1.0'] = 4; xs['1.0'] += 3; \
              xs[1] + ':' + xs['1.0'] + ':' + xs.length;"
         ),
-        Ok(Value::String("20:7:2".to_owned().into()))
+        Ok(Value::string("20:7:2".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -522,7 +522,7 @@ fn dense_compound_index_store_preserves_property_semantics() {
              let key = { [Symbol.toPrimitive]: function() { calls++; return 0; } }; \
              let xs = [4]; xs[key] += 3; calls + ':' + xs[0];"
         ),
-        Ok(Value::String("1:7".to_owned().into()))
+        Ok(Value::string("1:7".to_owned().into()))
     );
 }
 
@@ -536,7 +536,7 @@ fn indexed_assignment_below_non_writable_length_materializes_without_extending()
              values.length + ':' + values[0] + ':' + values[2] + ':' \
                  + values.hasOwnProperty('0') + ':' + values.hasOwnProperty('2');"
         ),
-        Ok(Value::String("2:7:undefined:true:false".to_owned().into()))
+        Ok(Value::string("2:7:undefined:true:false".to_owned().into()))
     );
 }
 
@@ -553,7 +553,7 @@ fn reads_past_new_array_storage_as_holes_the_prototype_can_answer() {
              delete Array.prototype[5];
              before + '|' + after + '|' + at(a, 5);"
         ),
-        Ok(Value::String("undefined:own|inherited|undefined".into()))
+        Ok(Value::string("undefined:own|inherited|undefined".into()))
     );
 }
 
@@ -582,7 +582,7 @@ fn strict_indexed_writes_reject_indices_at_or_past_non_writable_length() {
                return results.join(',') + '|' + a.length + '|' + a[1] + '|' + a[3] + '|' + a[4294967295];
              })();"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,false,false|3|20|undefined|not-index"
                 .into()
         ))
@@ -622,7 +622,7 @@ fn overwriting_described_array_indices_preserves_descriptor_attributes() {
                ].join('|');
              })();"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "str|false|false|TypeError|1|false|false|0,2|s1|false|false".into()
         ))
     );
@@ -655,7 +655,7 @@ fn array_mutators_and_species_reject_non_writable_length_before_corruption() {
                ].join('|');
              })();"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "TypeError|1,2,3|3|TypeError|1,2,3|3|TypeError|1,2,3|3|TypeError|TypeError".into()
         ))
     );
@@ -689,7 +689,7 @@ fn frozen_sealed_and_non_extensible_array_index_writes() {
                ].join('|');
              })();"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "TypeError|TypeError|ok|9|TypeError|TypeError|TypeError|ok|8|TypeError|5|3|TypeError|TypeError"
                 .into()
         ))

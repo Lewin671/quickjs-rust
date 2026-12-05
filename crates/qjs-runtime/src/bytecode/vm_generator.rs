@@ -582,7 +582,7 @@ fn finish(
 
 fn completed_outcome(resume: Resume) -> Result<GeneratorOutcome, RuntimeError> {
     match resume {
-        Resume::Next(_) => Ok(GeneratorOutcome::Return(Value::Undefined)),
+        Resume::Next(_) => Ok(GeneratorOutcome::Return(Value::undefined())),
         Resume::Return(value) => Ok(GeneratorOutcome::Return(value)),
         Resume::ReturnAlreadyAwaited(value) => Ok(GeneratorOutcome::ReturnAlreadyAwaited(value)),
         Resume::Throw(value) => Err(throw_completion(value)),

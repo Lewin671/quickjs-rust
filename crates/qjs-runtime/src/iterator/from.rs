@@ -18,7 +18,10 @@ pub(super) fn native_iterator_from(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let object = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let object = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
 
     // GetIteratorFlattenable(O, iterate-string-primitives): a string is iterated
     // through its own `Symbol.iterator`; a primitive other than a string is
@@ -36,7 +39,7 @@ pub(super) fn native_iterator_from(
     let wrapper =
         ObjectRef::with_prototype(HashMap::new(), wrap_prototype(env), env.realm().atoms());
     wrapper.set_wrap_for_valid_iterator_slots(WrapForValidIteratorSlots { iterator, next });
-    Ok(Value::Object(wrapper))
+    Ok(Value::object(wrapper))
 }
 
 /// GetIteratorFlattenable for `Iterator.from`: a string primitive is iterated;
@@ -45,18 +48,20 @@ fn iterator_flattenable(
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    match &value {
-        Value::String(_) => crate::bytecode::sync_iterator_for_value(value, env),
-        Value::Object(object) if symbol::is_symbol_primitive(object) => Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: Iterator.from called on a non-iterable primitive".to_owned(),
-        }),
-        Value::Object(_)
-        | Value::Array(_)
-        | Value::Function(_)
-        | Value::Map(_)
-        | Value::Set(_)
-        | Value::Proxy(_) => {
+    match (value).view() {
+        crate::ValueView::String(_) => crate::bytecode::sync_iterator_for_value(value, env),
+        crate::ValueView::Object(object) if symbol::is_symbol_primitive(object) => {
+            Err(RuntimeError {
+                thrown: None,
+                message: "TypeError: Iterator.from called on a non-iterable primitive".to_owned(),
+            })
+        }
+        crate::ValueView::Object(_)
+        | crate::ValueView::Array(_)
+        | crate::ValueView::Function(_)
+        | crate::ValueView::Map(_)
+        | crate::ValueView::Set(_)
+        | crate::ValueView::Proxy(_) => {
             let Some(iterator_symbol) = symbol::iterator_symbol(env) else {
                 return Err(RuntimeError {
                     thrown: None,
@@ -65,10 +70,13 @@ fn iterator_flattenable(
             };
             let method =
                 property_value_key(value.clone(), &PropertyKey::Symbol(iterator_symbol), env)?;
-            if matches!(method, Value::Undefined | Value::Null) {
+            if matches!(
+                method.view(),
+                crate::ValueView::Undefined | crate::ValueView::Null
+            ) {
                 return Ok(value);
             }
-            if !matches!(method, Value::Function(_)) {
+            if !matches!(method.view(), crate::ValueView::Function(_)) {
                 return Err(RuntimeError {
                     thrown: None,
                     message: "TypeError: value is not iterable".to_owned(),
@@ -92,13 +100,13 @@ fn iterator_flattenable(
 
 fn is_object_value(value: &Value) -> bool {
     matches!(
-        value,
-        Value::Object(_)
-            | Value::Array(_)
-            | Value::Function(_)
-            | Value::Map(_)
-            | Value::Set(_)
-            | Value::Proxy(_)
+        value.view(),
+        crate::ValueView::Object(_)
+            | crate::ValueView::Array(_)
+            | crate::ValueView::Function(_)
+            | crate::ValueView::Map(_)
+            | crate::ValueView::Set(_)
+            | crate::ValueView::Proxy(_)
     )
 }
 
@@ -114,10 +122,10 @@ fn iterator_inherits_iterator_prototype(
     let mut current =
         crate::object::native_object_get_prototype_of(std::slice::from_ref(iterator), env)?;
     loop {
-        if matches!(&current, Value::Object(object) if object.ptr_eq(&target)) {
+        if matches!((current).view(), crate::ValueView::Object(object) if object.ptr_eq(&target)) {
             return Ok(true);
         }
-        if matches!(&current, Value::Null) {
+        if matches!((current).view(), crate::ValueView::Null) {
             return Ok(false);
         }
         current =
@@ -141,7 +149,7 @@ pub(super) fn build_wrap_prototype(
     );
     prototype.define_non_enumerable(
         "next".to_owned(),
-        Value::Function(crate::Function::new_native(
+        Value::function(crate::Function::new_native(
             Some("next"),
             0,
             NativeFunction::WrapForValidIteratorPrototypeNext,
@@ -151,7 +159,7 @@ pub(super) fn build_wrap_prototype(
     );
     prototype.define_non_enumerable(
         "return".to_owned(),
-        Value::Function(crate::Function::new_native(
+        Value::function(crate::Function::new_native(
             Some("return"),
             0,
             NativeFunction::WrapForValidIteratorPrototypeReturn,
@@ -173,7 +181,7 @@ pub(super) fn native_wrap_next(
     this_value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let Value::Object(wrapper) = &this_value else {
+    let crate::ValueView::Object(wrapper) = (this_value).view() else {
         return Err(not_a_wrapper());
     };
     let Some(slots) = wrapper.wrap_for_valid_iterator_slots() else {
@@ -188,17 +196,20 @@ pub(super) fn native_wrap_return(
     this_value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let Value::Object(wrapper) = &this_value else {
+    let crate::ValueView::Object(wrapper) = (this_value).view() else {
         return Err(not_a_wrapper());
     };
     let Some(slots) = wrapper.wrap_for_valid_iterator_slots() else {
         return Err(not_a_wrapper());
     };
     let return_method = property_value(slots.iterator.clone(), "return", env)?;
-    if matches!(return_method, Value::Null | Value::Undefined) {
+    if matches!(
+        return_method.view(),
+        crate::ValueView::Null | crate::ValueView::Undefined
+    ) {
         return Ok(done_result(env));
     }
-    if !matches!(return_method, Value::Function(_)) {
+    if !matches!(return_method.view(), crate::ValueView::Function(_)) {
         return Err(RuntimeError {
             thrown: None,
             message: "TypeError: iterator return is not a function".to_owned(),
@@ -210,12 +221,12 @@ pub(super) fn native_wrap_return(
 fn done_result(env: &crate::context::Context<'_>) -> Value {
     let object =
         ObjectRef::with_prototype(HashMap::new(), object_prototype(env), env.realm().atoms());
-    object.define_property("value".to_owned(), Property::enumerable(Value::Undefined));
+    object.define_property("value".to_owned(), Property::enumerable(Value::undefined()));
     object.define_property(
         "done".to_owned(),
-        Property::enumerable(Value::Boolean(true)),
+        Property::enumerable(Value::boolean(true)),
     );
-    Value::Object(object)
+    Value::object(object)
 }
 
 fn not_a_wrapper() -> RuntimeError {

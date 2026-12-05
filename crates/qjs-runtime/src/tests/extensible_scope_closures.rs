@@ -20,7 +20,7 @@ fn eval_declared_names_shadow_and_deletion_unshadows_a_hot_closure() {
              for (var i = 0; i < n; i++) out += f(-i); \
              return out; } \
          make(100);",
-        Value::Number(109_900.0),
+        Value::number(109_900.0),
     );
 }
 
@@ -31,7 +31,7 @@ fn a_suspended_owner_declaring_mid_call_is_observed() {
              var f = function () { var a = Math.abs(-1); it.next(); return a + ':' + Math.abs(-1); }; \
              yield f; eval(\"var Math = { abs: function () { return 7; } }\"); yield 0; } \
          it = g(); var f = it.next().value; f();",
-        Value::String("1:7".into()),
+        Value::string("1:7".into()),
     );
 }
 
@@ -42,7 +42,7 @@ fn eval_created_closures_keep_fixed_cells_of_their_free_names() {
              return [f, function (v) { k = v; }]; } \
          var p = make(); var s = 0; for (var i = 0; i < 100; i++) s += p[0](-1); \
          p[1](10); s + ':' + p[0](-1);",
-        Value::String("200:11".into()),
+        Value::string("200:11".into()),
     );
 }
 
@@ -55,7 +55,7 @@ fn eval_declarations_shadow_captured_names_between_closure_and_capture() {
              eval('var x = 5'); for (var i = 0; i < 100; i++) s += get(); \
              return s; }; } \
          outer(1)();",
-        Value::Number(600.0),
+        Value::number(600.0),
     );
 }
 
@@ -70,7 +70,7 @@ fn class_constructors_over_eval_scopes_observe_eval_declarations() {
              var c; for (var i = 0; i < 50; i++) c = new C(); \
              eval('var Math = { abs: function () { return 7; } }'); return c.f() + new C().f(); } \
          p() + ':' + q();",
-        Value::String("350:14".into()),
+        Value::string("350:14".into()),
     );
 }
 
@@ -80,7 +80,7 @@ fn with_objects_in_the_chain_keep_live_resolution() {
         "function m(o) { eval(''); with (o) { return function () { return x; }; } } \
          var o = { x: 1 }; var f = m(o); var s = 0; for (var i = 0; i < 100; i++) s += f(); \
          o.x = 5; s + ':' + f();",
-        Value::String("100:5".into()),
+        Value::string("100:5".into()),
     );
 }
 
@@ -92,7 +92,7 @@ fn closures_that_create_closures_keep_their_chain_for_descendants() {
              var inner; for (var i = 0; i < 100; i++) inner = outer(); \
              var before = inner(); eval(\"var Math = 5\"); return before + ':' + inner(); } \
          make();",
-        Value::String("object:number".into()),
+        Value::string("object:number".into()),
     );
 }
 

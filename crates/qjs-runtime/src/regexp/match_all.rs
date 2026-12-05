@@ -14,7 +14,7 @@ pub(crate) fn install_regexp_prototype_match_all(
     if let Some(symbol) = symbol::match_all_symbol(env) {
         prototype.define_symbol_property(
             symbol,
-            Property::non_enumerable(Value::Function(Function::new_native(
+            Property::non_enumerable(Value::function(Function::new_native(
                 Some("[Symbol.matchAll]"),
                 1,
                 NativeFunction::RegExpPrototypeMatchAll,
@@ -38,7 +38,10 @@ pub(crate) fn native_regexp_prototype_match_all(
     }
 
     let input = to_js_string_value_with_env(
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
     let constructor = super::regexp_species_constructor(this_value.clone(), env)?;
@@ -48,11 +51,11 @@ pub(crate) fn native_regexp_prototype_match_all(
     let matcher = construct_function(
         constructor.clone(),
         constructor,
-        vec![this_value.clone(), Value::String(flags)],
+        vec![this_value.clone(), Value::string(flags)],
         env,
     )?;
     let last_index = to_length_with_env(property_value(this_value, "lastIndex", env)?, env)?;
-    set_last_index(matcher.clone(), Value::Number(last_index as f64), env)?;
+    set_last_index(matcher.clone(), Value::number(last_index as f64), env)?;
 
     let prototype = crate::iterator::builtin_iterator_prototype(
         env,
@@ -66,14 +69,14 @@ pub(crate) fn native_regexp_prototype_match_all(
         unicode,
         done: false,
     });
-    Ok(Value::Object(iterator))
+    Ok(Value::object(iterator))
 }
 
 pub(crate) fn native_regexp_string_iterator_next(
     this_value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let Value::Object(iterator) = this_value else {
+    let crate::ValueOwned::Object(iterator) = this_value.into_owned() else {
         return Err(RuntimeError {
             thrown: None,
             message: "RegExp String iterator next called on non-object".to_owned(),
@@ -86,13 +89,21 @@ pub(crate) fn native_regexp_string_iterator_next(
         });
     };
     if slots.done {
-        return Ok(iterator_result(Value::Undefined, true, env.realm().atoms()));
+        return Ok(iterator_result(
+            Value::undefined(),
+            true,
+            env.realm().atoms(),
+        ));
     }
 
     let result = regexp_exec(slots.regexp.clone(), &slots.string, env)?;
-    if matches!(result, Value::Null) {
+    if matches!(result.view(), crate::ValueView::Null) {
         iterator.mark_regexp_string_iterator_done();
-        return Ok(iterator_result(Value::Undefined, true, env.realm().atoms()));
+        return Ok(iterator_result(
+            Value::undefined(),
+            true,
+            env.realm().atoms(),
+        ));
     }
 
     let match_result = ensure_exec_result_object(result)?;
@@ -106,7 +117,7 @@ pub(crate) fn native_regexp_string_iterator_next(
         let last_index =
             to_length_with_env(property_value(slots.regexp.clone(), "lastIndex", env)?, env)?;
         let next_index = advance_string_index(&slots.string, last_index, slots.unicode);
-        set_last_index(slots.regexp, Value::Number(next_index as f64), env)?;
+        set_last_index(slots.regexp, Value::number(next_index as f64), env)?;
     }
     Ok(iterator_result(match_result, false, env.realm().atoms()))
 }
@@ -117,15 +128,15 @@ fn regexp_exec(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let exec = property_value(regexp.clone(), "exec", env)?;
-    if !matches!(exec, Value::Function(_)) {
-        return super::native_regexp_prototype_exec(regexp, &[Value::String(input.clone())], env);
+    if !matches!(exec.view(), crate::ValueView::Function(_)) {
+        return super::native_regexp_prototype_exec(regexp, &[Value::string(input.clone())], env);
     }
-    call_function(exec, regexp, vec![Value::String(input.clone())], env, false)
+    call_function(exec, regexp, vec![Value::string(input.clone())], env, false)
 }
 
 fn ensure_exec_result_object(value: Value) -> Result<Value, RuntimeError> {
     if is_object_value(&value)
-        && !matches!(&value, Value::Object(object) if symbol::is_symbol_primitive(object))
+        && !matches!((value).view(), crate::ValueView::Object(object) if symbol::is_symbol_primitive(object))
     {
         Ok(value)
     } else {
@@ -171,14 +182,18 @@ fn advance_string_index(input: &JsString, index: usize, unicode: bool) -> usize 
 fn iterator_result(value: Value, done: bool, domain: &crate::property::atom::AtomDomain) -> Value {
     let properties = vec![
         ("value".to_owned(), value),
-        ("done".to_owned(), Value::Boolean(done)),
+        ("done".to_owned(), Value::boolean(done)),
     ];
-    Value::Object(ObjectRef::new_ordered(properties, domain))
+    Value::object(ObjectRef::new_ordered(properties, domain))
 }
 
 fn is_object_value(value: &Value) -> bool {
     matches!(
-        value,
-        Value::Object(_) | Value::Array(_) | Value::Function(_) | Value::Map(_) | Value::Set(_)
+        value.view(),
+        crate::ValueView::Object(_)
+            | crate::ValueView::Array(_)
+            | crate::ValueView::Function(_)
+            | crate::ValueView::Map(_)
+            | crate::ValueView::Set(_)
     )
 }

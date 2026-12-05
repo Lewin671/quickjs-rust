@@ -4,44 +4,44 @@ use crate::{Value, eval};
 fn evaluates_string_objects() {
     assert_eq!(
         eval("typeof new String('abc');"),
-        Ok(Value::String("object".to_owned().into()))
+        Ok(Value::string("object".to_owned().into()))
     );
     assert_eq!(
         eval("let s = new String('abc'); s.constructor === String;"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval("let s = new String('abc'); s.valueOf();"),
-        Ok(Value::String("abc".to_owned().into()))
+        Ok(Value::string("abc".to_owned().into()))
     );
     assert_eq!(
         eval("let s = new String('abc'); s.toString();"),
-        Ok(Value::String("abc".to_owned().into()))
+        Ok(Value::string("abc".to_owned().into()))
     );
-    assert_eq!(eval("new String('abc').length;"), Ok(Value::Number(3.0)));
+    assert_eq!(eval("new String('abc').length;"), Ok(Value::number(3.0)));
     assert_eq!(
         eval("let s = new String('abc'); s[1];"),
-        Ok(Value::String("b".to_owned().into()))
+        Ok(Value::string("b".to_owned().into()))
     );
     assert_eq!(
         eval("let s = new String('abc'); try { s.length = 1; } catch (error) {} s.length;"),
-        Ok(Value::Number(3.0))
+        Ok(Value::number(3.0))
     );
     assert_eq!(
         eval("let s = new String('abc'); s == 'abc';"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval("let s = new String('abc'); s !== 'abc';"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval("Object.prototype.toString.call(new String('abc'));"),
-        Ok(Value::String("[object String]".to_owned().into()))
+        Ok(Value::string("[object String]".to_owned().into()))
     );
     assert_eq!(
         eval("new String('abc').charAt(2);"),
-        Ok(Value::String("c".to_owned().into()))
+        Ok(Value::string("c".to_owned().into()))
     );
 }
 
@@ -58,7 +58,7 @@ fn string_prototype_is_empty_string_object() {
                  Object.prototype.toString.call(String.prototype))
              ].join('|');"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "true||0|true|[object String]".to_owned().into()
         ))
     );
@@ -84,7 +84,7 @@ fn boxed_character_values_preserve_all_latin1_and_wide_code_units() {
              }
              true;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -110,7 +110,7 @@ fn boxed_character_sharing_preserves_copy_on_write_subclasses_and_proxy_invarian
               Reflect.getOwnPropertyDescriptor(proxy, '0').writable,
               same, rejected, first.valueOf() === original].join('|');"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "true|a|a|ax|55357|56960|0,1,2,3,4|false|false|false|true|true|true"
                 .to_owned()
                 .into()
@@ -134,7 +134,7 @@ fn string_objects_install_index_properties_with_shared_and_fresh_keys() {
               Object.getOwnPropertyDescriptor(new String('ab'), 'length').writable,
               Object.keys(new String('')).length].join('|');"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "0|dn|70|nfalsetruefalse|0,1,2,length|1|3|false|0"
                 .to_owned()
                 .into()
@@ -155,7 +155,7 @@ fn typeof_name_literals_compare_by_identity_and_by_text() {
               'number' === 'object', ('obj' + 'ect') == typeof null,
               ['number', 'object'].indexOf(typeof {})].join(',');"
         ),
-        Ok(crate::Value::String(
+        Ok(crate::Value::string(
             "true,false,true,true,true,false,true,1".to_owned().into()
         ))
     );
@@ -188,7 +188,7 @@ fn string_wrapper_index_properties_are_defined_when_observed() {
              out.push(Reflect.ownKeys(new String(\"12\")).join()); \
              out.join(\" \");"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "0,1,length,foo {\"value\":\"b\",\"writable\":false,\"enumerable\":true,\"configurable\":false} b true true false false a true 0,1,foo 0,1,foo b true 2:d:object:0,1 CdCD 0,1,5,length 2 0,o|1,k 0,1,length"
                 .to_owned()
                 .into()
@@ -222,7 +222,7 @@ fn string_wrapper_to_primitive_follows_overridden_methods() {
              r.push(new String(\"f\") + \"\"); \
              r.join(\",\");"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "a,x1,5,t,v,a,pv,b,c,pt,pt,sym:default,sym:string,true,f"
                 .to_owned()
                 .into()
@@ -251,7 +251,7 @@ fn addition_honours_to_primitive_anywhere_on_the_chain() {
              }
              run();"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "0w,w1,1w,Pdefault,Pdefault!,SP,OP,OP,own,3"
                 .to_owned()
                 .into()

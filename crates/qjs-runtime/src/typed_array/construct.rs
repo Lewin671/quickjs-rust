@@ -37,47 +37,53 @@ pub(crate) fn native_typed_array(
         });
     }
 
-    match argument_values.first().cloned() {
-        None | Some(Value::Undefined) => {
+    match argument_values
+        .first()
+        .cloned()
+        .map(crate::Value::into_owned)
+    {
+        None | Some(crate::ValueOwned::Undefined) => {
             let object = typed_array_allocation_object(function, this_value, env)?;
             initialize_from_length(&object, native, 0, env)?;
-            Ok(Value::Object(object))
+            Ok(Value::object(object))
         }
-        Some(Value::Object(source)) if symbol::is_symbol_primitive(&source) => {
-            let length = to_typed_array_length(Value::Object(source), env)?;
+        Some(crate::ValueOwned::Object(source)) if symbol::is_symbol_primitive(&source) => {
+            let length = to_typed_array_length(Value::object(source), env)?;
             let object = typed_array_allocation_object(function, this_value, env)?;
             initialize_from_length(&object, native, length, env)?;
-            Ok(Value::Object(object))
+            Ok(Value::object(object))
         }
-        Some(Value::Object(source)) if is_typed_array_object(&source) => {
+        Some(crate::ValueOwned::Object(source)) if is_typed_array_object(&source) => {
             let object = typed_array_allocation_object(function, this_value, env)?;
             initialize_from_typed_array(&object, native, &source, env)?;
-            Ok(Value::Object(object))
+            Ok(Value::object(object))
         }
-        Some(Value::Object(source))
+        Some(crate::ValueOwned::Object(source))
             if array_buffer::is_array_buffer_or_shared_array_buffer_object(&source) =>
         {
             let object = typed_array_allocation_object(function, this_value, env)?;
             initialize_from_buffer(&object, native, source, argument_values, env)?;
-            Ok(Value::Object(object))
+            Ok(Value::object(object))
         }
         Some(
-            source @ (Value::Object(_)
-            | Value::Array(_)
-            | Value::Function(_)
-            | Value::Map(_)
-            | Value::Set(_)
-            | Value::Proxy(_)),
+            source @ (crate::ValueOwned::Object(_)
+            | crate::ValueOwned::Array(_)
+            | crate::ValueOwned::Function(_)
+            | crate::ValueOwned::Map(_)
+            | crate::ValueOwned::Set(_)
+            | crate::ValueOwned::Proxy(_)),
         ) => {
+            let source = source.into_value();
             let object = typed_array_allocation_object(function, this_value, env)?;
             initialize_from_object(&object, native, source, env)?;
-            Ok(Value::Object(object))
+            Ok(Value::object(object))
         }
         Some(other) => {
+            let other = other.into_value();
             let length = to_typed_array_length(other, env)?;
             let object = typed_array_allocation_object(function, this_value, env)?;
             initialize_from_length(&object, native, length, env)?;
-            Ok(Value::Object(object))
+            Ok(Value::object(object))
         }
     }
 }
@@ -87,8 +93,8 @@ fn typed_array_allocation_object(
     this_value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<ObjectRef, RuntimeError> {
-    match this_value {
-        Value::Object(object) => Ok(object),
+    match this_value.into_owned() {
+        crate::ValueOwned::Object(object) => Ok(object),
         _ => Ok(ObjectRef::with_prototype_slot(
             HashMap::new(),
             crate::native_construct_prototype_slot(function, env)?,
@@ -112,7 +118,7 @@ fn initialize_from_length(
     let zero = if is_big_int_kind(native) {
         Value::bigint(num_bigint::BigInt::from(0))
     } else {
-        Value::Number(0.0)
+        Value::number(0.0)
     };
     let values = std::iter::repeat_n(zero, length).collect();
     install_view(object, native, buffer, 0, length, false, values);
@@ -126,7 +132,7 @@ fn initialize_from_typed_array(
     source: &ObjectRef,
     env: &mut crate::context::Context<'_>,
 ) -> Result<(), RuntimeError> {
-    let (_, length) = super::validate_typed_array(&Value::Object(source.clone()))?;
+    let (_, length) = super::validate_typed_array(&Value::object(source.clone()))?;
     let source_kind = typed_array_kind(source);
     // Cross-kind BigInt/Number conversion is forbidden by ToBigInt/ToNumber.
     if is_big_int_kind(native) != is_big_int_kind(source_kind) {
@@ -137,7 +143,7 @@ fn initialize_from_typed_array(
     }
     let mut values = Vec::with_capacity(length);
     for index in 0..length {
-        let element = property_value(Value::Object(source.clone()), &index.to_string(), env)?;
+        let element = property_value(Value::object(source.clone()), &index.to_string(), env)?;
         values.push(coerce_element(native, element, env)?);
     }
     let buffer = array_buffer_for(length * bytes_per_element(native), env);
@@ -155,15 +161,21 @@ fn initialize_from_buffer(
 ) -> Result<(), RuntimeError> {
     let element = bytes_per_element(native);
     let offset = to_index(
-        argument_values.get(1).cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .get(1)
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
     if offset % element != 0 {
         return Err(range_error("start offset is not aligned to element size"));
     }
 
-    let length_arg = argument_values.get(2).cloned().unwrap_or(Value::Undefined);
-    let explicit_length = if matches!(length_arg, Value::Undefined) {
+    let length_arg = argument_values
+        .get(2)
+        .cloned()
+        .unwrap_or(Value::undefined());
+    let explicit_length = if matches!(length_arg.view(), crate::ValueView::Undefined) {
         None
     } else {
         Some(to_index(length_arg, env)?)
@@ -218,30 +230,32 @@ fn initialize_from_object(
         Some(symbol) => {
             crate::property_value_key(source.clone(), &crate::PropertyKey::Symbol(symbol), env)?
         }
-        None => Value::Undefined,
+        None => Value::undefined(),
     };
 
-    let raw_values = match iterator_method {
-        Value::Undefined | Value::Null => {
+    let raw_values = match iterator_method.view() {
+        crate::ValueView::Undefined | crate::ValueView::Null => {
             let source = array::array_like_length(source, "TypedArray", env)?;
             if source.length > MAX_TYPED_ARRAY_LENGTH {
                 return Err(invalid_length_error());
             }
             array::array_like_values_from_receiver(source.receiver, source.length, env)?
         }
-        Value::Function(ref function)
+        crate::ValueView::Function(function)
             if function.native_kind() == Some(NativeFunction::ArrayPrototypeValues)
                 && array::array_iterator_next_is_native(env) =>
         {
-            match &source {
-                Value::Array(array) => match array.dense_argument_values(env) {
+            match (source).view() {
+                crate::ValueView::Array(array) => match array.dense_argument_values(env) {
                     Some(values) => values,
                     None => array::iterable_values_with_env(source, "TypedArray", env)?,
                 },
                 _ => array::iterable_values_with_env(source, "TypedArray", env)?,
             }
         }
-        Value::Function(_) => array::iterable_values_with_env(source, "TypedArray", env)?,
+        crate::ValueView::Function(_) => {
+            array::iterable_values_with_env(source, "TypedArray", env)?
+        }
         _ => {
             return Err(RuntimeError {
                 thrown: None,
@@ -371,13 +385,22 @@ pub(crate) fn native_typed_array_from(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     crate::ensure_constructor(&this_value)?;
-    let source = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    let map_fn = argument_values.get(1).cloned().unwrap_or(Value::Undefined);
-    let this_arg = argument_values.get(2).cloned().unwrap_or(Value::Undefined);
+    let source = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    let map_fn = argument_values
+        .get(1)
+        .cloned()
+        .unwrap_or(Value::undefined());
+    let this_arg = argument_values
+        .get(2)
+        .cloned()
+        .unwrap_or(Value::undefined());
 
-    let mapping = match &map_fn {
-        Value::Undefined => false,
-        Value::Function(_) => true,
+    let mapping = match (map_fn).view() {
+        crate::ValueView::Undefined => false,
+        crate::ValueView::Function(_) => true,
         _ => {
             return Err(RuntimeError {
                 thrown: None,
@@ -392,9 +415,9 @@ pub(crate) fn native_typed_array_from(
         Some(symbol) => {
             crate::property_value_key(source.clone(), &crate::PropertyKey::Symbol(symbol), env)?
         }
-        None => Value::Undefined,
+        None => Value::undefined(),
     };
-    if matches!(iterator_method, Value::Function(_)) {
+    if matches!(iterator_method.view(), crate::ValueView::Function(_)) {
         let raw_values = crate::array::iterable_values_from_method_with_env(
             source,
             iterator_method,
@@ -434,7 +457,7 @@ fn mapped_typed_array_from_value(
         crate::call_function(
             map_fn.clone(),
             this_arg.clone(),
-            vec![value, Value::Number(index as f64)],
+            vec![value, Value::number(index as f64)],
             env,
             false,
         )
@@ -453,7 +476,7 @@ fn typed_array_create(
     let result = crate::construct_function(
         constructor.clone(),
         constructor,
-        vec![Value::Number(length as f64)],
+        vec![Value::number(length as f64)],
         env,
     )?;
     let (object, actual_length) = super::validate_typed_array(&result)?;

@@ -17,13 +17,22 @@ pub(crate) fn native_object_define_property(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let target = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let target = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     let key = to_property_key_value(
-        argument_values.get(1).cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .get(1)
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
     let descriptor = to_property_descriptor_record(
-        argument_values.get(2).cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .get(2)
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
     if !define_property_descriptor_on_value_key(target.clone(), key, descriptor, env)? {
@@ -39,10 +48,16 @@ pub(crate) fn native_object_define_properties(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let target = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let target = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     ensure_define_property_target(&target)?;
     let descriptors = to_object_for_define_properties(
-        argument_values.get(1).cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .get(1)
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
     // ObjectDefineProperties walks props.[[OwnPropertyKeys]] (string and symbol)
@@ -64,17 +79,24 @@ fn to_object_for_define_properties(
     value: Value,
     env: &crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    match value {
-        value @ (Value::Array(_)
-        | Value::Object(_)
-        | Value::Function(_)
-        | Value::Map(_)
-        | Value::Set(_)
-        | Value::Proxy(_)) => Ok(value),
-        value @ (Value::String(_) | Value::Number(_) | Value::BigInt(_) | Value::Boolean(_)) => {
+    match value.into_owned() {
+        value @ (crate::ValueOwned::Array(_)
+        | crate::ValueOwned::Object(_)
+        | crate::ValueOwned::Function(_)
+        | crate::ValueOwned::Map(_)
+        | crate::ValueOwned::Set(_)
+        | crate::ValueOwned::Proxy(_)) => {
+            let value = value.into_value();
+            Ok(value)
+        }
+        value @ (crate::ValueOwned::String(_)
+        | crate::ValueOwned::Number(_)
+        | crate::ValueOwned::BigInt(_)
+        | crate::ValueOwned::Boolean(_)) => {
+            let value = value.into_value();
             Ok(boxed_primitive(value, env).expect("primitive value should box"))
         }
-        Value::Null | Value::Undefined => Err(RuntimeError {
+        crate::ValueOwned::Null | crate::ValueOwned::Undefined => Err(RuntimeError {
             thrown: None,
             message: "property descriptors must be an object".to_owned(),
         }),
@@ -86,8 +108,8 @@ pub(crate) fn own_property_descriptor_key(
     key: &PropertyKey,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Option<Property>, RuntimeError> {
-    match value {
-        Value::Object(object)
+    match value.into_owned() {
+        crate::ValueOwned::Object(object)
             if matches!(key, PropertyKey::String(_))
                 && crate::typed_array::is_typed_array_object(&object) =>
         {
@@ -98,43 +120,43 @@ pub(crate) fn own_property_descriptor_key(
                 &object, key,
             ))
         }
-        Value::Object(object) => Ok(match key {
+        crate::ValueOwned::Object(object) => Ok(match key {
             PropertyKey::String(key) => match module_namespace_export_descriptor(&object, key)? {
                 Some(property) => Some(property),
                 None => mapped_argument_external_descriptor(object.own_property_js(key), env)?,
             },
             PropertyKey::Symbol(symbol) => object.own_symbol_property(symbol),
         }),
-        Value::Map(map) => Ok(match key {
+        crate::ValueOwned::Map(map) => Ok(match key {
             PropertyKey::String(key) => map.object().own_property_js(key),
             PropertyKey::Symbol(symbol) => map.object().own_symbol_property(symbol),
         }),
-        Value::Set(set) => Ok(match key {
+        crate::ValueOwned::Set(set) => Ok(match key {
             PropertyKey::String(key) => set.object().own_property_js(key),
             PropertyKey::Symbol(symbol) => set.object().own_symbol_property(symbol),
         }),
-        Value::Proxy(proxy) => own_property_descriptor_key(proxy.target(), key, env),
-        Value::Function(function) => Ok(match key {
+        crate::ValueOwned::Proxy(proxy) => own_property_descriptor_key(proxy.target(), key, env),
+        crate::ValueOwned::Function(function) => Ok(match key {
             PropertyKey::String(key) => function_own_js_property_descriptor(&function, key),
             PropertyKey::Symbol(symbol) => {
                 function_own_symbol_property_descriptor(&function, symbol)
             }
         }),
-        Value::Array(elements) => Ok(match key {
+        crate::ValueOwned::Array(elements) => Ok(match key {
             PropertyKey::String(key) => crate::array_own_js_property_descriptor(&elements, key),
             PropertyKey::Symbol(symbol) => elements.own_symbol_property(symbol),
         }),
-        Value::String(value) => Ok(match key {
+        crate::ValueOwned::String(value) => Ok(match key {
             PropertyKey::String(key) => {
                 crate::string::string_own_js_property_descriptor(&value, key)
             }
             PropertyKey::Symbol(_) => None,
         }),
-        Value::Number(_)
-        | Value::BigInt(_)
-        | Value::Boolean(_)
-        | Value::Null
-        | Value::Undefined => Ok(None),
+        crate::ValueOwned::Number(_)
+        | crate::ValueOwned::BigInt(_)
+        | crate::ValueOwned::Boolean(_)
+        | crate::ValueOwned::Null
+        | crate::ValueOwned::Undefined => Ok(None),
     }
 }
 
@@ -150,8 +172,8 @@ pub(crate) fn define_property_descriptor_on_value_key(
             return define_symbol_property_descriptor_on_value(target, symbol, descriptor, env);
         }
     };
-    match &target {
-        Value::Object(object) => {
+    match (target).view() {
+        crate::ValueView::Object(object) => {
             if object.is_array_prototype_exotic() {
                 return super::define_array_prototype_property(object, &key, descriptor, env);
             }
@@ -211,7 +233,7 @@ pub(crate) fn define_property_descriptor_on_value_key(
             env.sync_realm_global_object_js_property(object, &key);
             Ok(true)
         }
-        Value::Map(map) => {
+        crate::ValueView::Map(map) => {
             let object = map.object();
             let existing = object.own_property_js(&key);
             let defines_new_property = existing.is_none();
@@ -224,7 +246,7 @@ pub(crate) fn define_property_descriptor_on_value_key(
             object.define_js_property(&key, property);
             Ok(true)
         }
-        Value::Set(set) => {
+        crate::ValueView::Set(set) => {
             let object = set.object();
             let existing = object.own_property_js(&key);
             let defines_new_property = existing.is_none();
@@ -237,7 +259,7 @@ pub(crate) fn define_property_descriptor_on_value_key(
             object.define_js_property(&key, property);
             Ok(true)
         }
-        Value::Function(function) => {
+        crate::ValueView::Function(function) => {
             let existing = function_own_js_property_descriptor(function, &key);
             let defines_new_property = existing.is_none();
             let Some(property) = resolve_property_definition(existing, descriptor) else {
@@ -249,7 +271,7 @@ pub(crate) fn define_property_descriptor_on_value_key(
             function.define_js_property(&key, property);
             Ok(true)
         }
-        Value::Array(elements) => {
+        crate::ValueView::Array(elements) => {
             if key.eq_str("length") {
                 return define_array_length_property(elements, descriptor, env);
             }
@@ -269,7 +291,7 @@ pub(crate) fn define_property_descriptor_on_value_key(
             elements.define_js_property(&key, property);
             Ok(true)
         }
-        Value::Proxy(proxy) => {
+        crate::ValueView::Proxy(proxy) => {
             let proxy_key = PropertyKey::String(key);
             let forward_descriptor = descriptor.clone();
             let forward_key = proxy_key.clone();
@@ -367,7 +389,7 @@ pub(super) fn freeze_mapped_argument_properties(
             continue;
         }
         if !define_property_descriptor_on_value_key(
-            Value::Object(object.clone()),
+            Value::object(object.clone()),
             PropertyKey::String(name),
             PropertyDescriptor::integrity_frozen_data(),
             env,
@@ -401,7 +423,7 @@ fn mapped_argument_accessors(property: Option<&Property>) -> Option<MappedArgume
 }
 
 fn is_mapped_argument_accessor(value: &Value, native: NativeFunction) -> bool {
-    let Value::Function(function) = value else {
+    let crate::ValueView::Function(function) = value.view() else {
         return false;
     };
     if function.native == Some(native) {
@@ -410,7 +432,7 @@ fn is_mapped_argument_accessor(value: &Value, native: NativeFunction) -> bool {
     let Some(bound) = function.bound.as_ref() else {
         return false;
     };
-    matches!(&bound.target, Value::Function(target) if target.native == Some(native))
+    matches!((bound.target).view(), crate::ValueView::Function(target) if target.native == Some(native))
 }
 
 fn mapped_argument_descriptor(
@@ -472,7 +494,7 @@ fn resolve_mapped_argument_non_writable_definition(
         .configurable_field()
         .unwrap_or(existing.configurable);
     Some(Property::data(
-        descriptor.value.unwrap_or(Value::Undefined),
+        descriptor.value.unwrap_or(Value::undefined()),
         enumerable,
         false,
         configurable,
@@ -485,7 +507,7 @@ fn get_mapped_argument_value(
 ) -> Result<Value, RuntimeError> {
     call_function(
         mapped_argument.get.clone(),
-        Value::Undefined,
+        Value::undefined(),
         Vec::new(),
         env,
         false,
@@ -499,7 +521,7 @@ fn set_mapped_argument_value(
 ) -> Result<(), RuntimeError> {
     call_function(
         mapped_argument.set.clone(),
-        Value::Undefined,
+        Value::undefined(),
         vec![value],
         env,
         false,
@@ -517,7 +539,7 @@ pub(crate) fn define_array_length_value(
 
 fn array_length_property(elements: &crate::ArrayRef) -> Property {
     Property::data(
-        Value::Number(elements.len() as f64),
+        Value::number(elements.len() as f64),
         false,
         elements.is_length_writable(),
         false,
@@ -564,8 +586,8 @@ fn define_symbol_property_descriptor_on_value(
     descriptor: PropertyDescriptor,
     env: &mut crate::context::Context<'_>,
 ) -> Result<bool, RuntimeError> {
-    match &target {
-        Value::Object(object) => {
+    match (target).view() {
+        crate::ValueView::Object(object) => {
             let existing = object.own_symbol_property(&symbol);
             let defines_new_property = existing.is_none();
             let Some(property) = resolve_property_definition(existing, descriptor) else {
@@ -577,7 +599,7 @@ fn define_symbol_property_descriptor_on_value(
             object.define_symbol_property(symbol, property);
             Ok(true)
         }
-        Value::Map(map) => {
+        crate::ValueView::Map(map) => {
             let object = map.object();
             let existing = object.own_symbol_property(&symbol);
             let defines_new_property = existing.is_none();
@@ -590,7 +612,7 @@ fn define_symbol_property_descriptor_on_value(
             object.define_symbol_property(symbol, property);
             Ok(true)
         }
-        Value::Set(set) => {
+        crate::ValueView::Set(set) => {
             let object = set.object();
             let existing = object.own_symbol_property(&symbol);
             let defines_new_property = existing.is_none();
@@ -603,7 +625,7 @@ fn define_symbol_property_descriptor_on_value(
             object.define_symbol_property(symbol, property);
             Ok(true)
         }
-        Value::Function(function) => {
+        crate::ValueView::Function(function) => {
             let existing = function.own_symbol_property(&symbol);
             let defines_new_property = existing.is_none();
             let Some(property) = resolve_property_definition(existing, descriptor) else {
@@ -615,7 +637,7 @@ fn define_symbol_property_descriptor_on_value(
             function.define_symbol_property(symbol, property);
             Ok(true)
         }
-        Value::Array(elements) => {
+        crate::ValueView::Array(elements) => {
             let existing = elements.own_symbol_property(&symbol);
             let defines_new_property = existing.is_none();
             let Some(property) = resolve_property_definition(existing, descriptor) else {
@@ -627,7 +649,7 @@ fn define_symbol_property_descriptor_on_value(
             elements.define_symbol_property(symbol, property);
             Ok(true)
         }
-        Value::Proxy(proxy) => {
+        crate::ValueView::Proxy(proxy) => {
             let proxy_key = PropertyKey::Symbol(symbol.clone());
             let forward_descriptor = descriptor.clone();
             crate::proxy::proxy_define_property(
@@ -706,8 +728,8 @@ pub(crate) fn define_property_on_value_key(
             return define_symbol_property_on_value(target, symbol, descriptor, env);
         }
     };
-    match &target {
-        Value::Object(object) => {
+    match (target).view() {
+        crate::ValueView::Object(object) => {
             if crate::typed_array::is_typed_array_object(object)
                 && let Some(ascii) = key.as_ascii()
             {
@@ -737,7 +759,7 @@ pub(crate) fn define_property_on_value_key(
             env.sync_realm_global_object_js_property(object, &key);
             Ok(true)
         }
-        Value::Map(map) => {
+        crate::ValueView::Map(map) => {
             let object = map.object();
             if !object.has_own_property_js(&key) && !object.is_extensible() {
                 return Ok(false);
@@ -751,7 +773,7 @@ pub(crate) fn define_property_on_value_key(
             object.define_js_property(&key, descriptor);
             Ok(true)
         }
-        Value::Set(set) => {
+        crate::ValueView::Set(set) => {
             let object = set.object();
             if !object.has_own_property_js(&key) && !object.is_extensible() {
                 return Ok(false);
@@ -765,7 +787,7 @@ pub(crate) fn define_property_on_value_key(
             object.define_js_property(&key, descriptor);
             Ok(true)
         }
-        Value::Function(function) => {
+        crate::ValueView::Function(function) => {
             let existing = function_own_js_property_descriptor(function, &key);
             if existing.is_none() && !function.is_extensible() {
                 return Ok(false);
@@ -776,7 +798,7 @@ pub(crate) fn define_property_on_value_key(
             function.define_js_property(&key, descriptor);
             Ok(true)
         }
-        Value::Array(elements) => {
+        crate::ValueView::Array(elements) => {
             let existing = crate::array_own_js_property_descriptor(elements, &key);
             if existing.is_none() && !elements.is_extensible() {
                 return Ok(false);
@@ -785,7 +807,7 @@ pub(crate) fn define_property_on_value_key(
                 return Ok(false);
             }
             if key.eq_str("length") {
-                if !matches!(descriptor.value, Value::Undefined) {
+                if !matches!(descriptor.value.view(), crate::ValueView::Undefined) {
                     elements.set_len(crate::to_length_with_env(descriptor.value, env)?);
                 }
                 elements.set_length_writable(descriptor.writable);
@@ -806,7 +828,7 @@ pub(crate) fn define_property_on_value_key(
             }
             Ok(true)
         }
-        Value::Proxy(proxy) => {
+        crate::ValueView::Proxy(proxy) => {
             let proxy_key = PropertyKey::String(key);
             let proxy_descriptor = PropertyDescriptor::from_complete_property(descriptor.clone());
             let forward_key = proxy_key.clone();
@@ -833,8 +855,8 @@ fn define_symbol_property_on_value(
     descriptor: Property,
     env: &mut crate::context::Context<'_>,
 ) -> Result<bool, RuntimeError> {
-    match &target {
-        Value::Object(object) => {
+    match (target).view() {
+        crate::ValueView::Object(object) => {
             if !object.has_own_symbol_property(&symbol) && !object.is_extensible() {
                 return Ok(false);
             }
@@ -847,7 +869,7 @@ fn define_symbol_property_on_value(
             object.define_symbol_property(symbol, descriptor);
             Ok(true)
         }
-        Value::Map(map) => {
+        crate::ValueView::Map(map) => {
             let object = map.object();
             if !object.has_own_symbol_property(&symbol) && !object.is_extensible() {
                 return Ok(false);
@@ -861,7 +883,7 @@ fn define_symbol_property_on_value(
             object.define_symbol_property(symbol, descriptor);
             Ok(true)
         }
-        Value::Set(set) => {
+        crate::ValueView::Set(set) => {
             let object = set.object();
             if !object.has_own_symbol_property(&symbol) && !object.is_extensible() {
                 return Ok(false);
@@ -875,7 +897,7 @@ fn define_symbol_property_on_value(
             object.define_symbol_property(symbol, descriptor);
             Ok(true)
         }
-        Value::Function(function) => {
+        crate::ValueView::Function(function) => {
             if !function.has_own_symbol_property(&symbol) && !function.is_extensible() {
                 return Ok(false);
             }
@@ -888,7 +910,7 @@ fn define_symbol_property_on_value(
             function.define_symbol_property(symbol, descriptor);
             Ok(true)
         }
-        Value::Array(elements) => {
+        crate::ValueView::Array(elements) => {
             if !elements.has_own_symbol_property(&symbol) && !elements.is_extensible() {
                 return Ok(false);
             }
@@ -901,7 +923,7 @@ fn define_symbol_property_on_value(
             elements.define_symbol_property(symbol, descriptor);
             Ok(true)
         }
-        Value::Proxy(proxy) => {
+        crate::ValueView::Proxy(proxy) => {
             let proxy_key = PropertyKey::Symbol(symbol.clone());
             let proxy_descriptor = PropertyDescriptor::from_complete_property(descriptor.clone());
             crate::proxy::proxy_define_property(
@@ -930,20 +952,21 @@ fn is_compatible_descriptor(existing: &Property, descriptor: &Property) -> bool 
 }
 
 fn ensure_define_property_target(target: &Value) -> Result<(), RuntimeError> {
-    match target {
-        Value::Object(_)
-        | Value::Function(_)
-        | Value::Array(_)
-        | Value::Map(_)
-        | Value::Set(_)
-        | Value::Proxy(_) => Ok(()),
-        Value::String(_) | Value::Number(_) | Value::BigInt(_) | Value::Boolean(_) => {
-            Err(RuntimeError {
-                thrown: None,
-                message: "Object.defineProperty primitive targets are not implemented".to_owned(),
-            })
-        }
-        Value::Null | Value::Undefined => Err(RuntimeError {
+    match target.view() {
+        crate::ValueView::Object(_)
+        | crate::ValueView::Function(_)
+        | crate::ValueView::Array(_)
+        | crate::ValueView::Map(_)
+        | crate::ValueView::Set(_)
+        | crate::ValueView::Proxy(_) => Ok(()),
+        crate::ValueView::String(_)
+        | crate::ValueView::Number(_)
+        | crate::ValueView::BigInt(_)
+        | crate::ValueView::Boolean(_) => Err(RuntimeError {
+            thrown: None,
+            message: "Object.defineProperty primitive targets are not implemented".to_owned(),
+        }),
+        crate::ValueView::Null | crate::ValueView::Undefined => Err(RuntimeError {
             thrown: None,
             message: "Object.defineProperty target must be an object".to_owned(),
         }),
@@ -967,16 +990,16 @@ mod tests {
         for (index, value) in [3.0, 5.0].into_iter().enumerate() {
             assert_eq!(
                 define_property_on_value_key(
-                    Value::Array(array.clone()),
+                    Value::array(array.clone()),
                     PropertyKey::String(index.to_string().into()),
-                    Property::data(Value::Number(value), true, true, true),
+                    Property::data(Value::number(value), true, true, true),
                     &mut env,
                 ),
                 Ok(true)
             );
         }
 
-        assert_eq!(array.direct_dense_index_value(0), Some(Value::Number(3.0)));
-        assert_eq!(array.direct_dense_index_value(1), Some(Value::Number(5.0)));
+        assert_eq!(array.direct_dense_index_value(0), Some(Value::number(3.0)));
+        assert_eq!(array.direct_dense_index_value(1), Some(Value::number(5.0)));
     }
 }

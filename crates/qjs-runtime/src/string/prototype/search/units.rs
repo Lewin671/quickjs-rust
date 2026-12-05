@@ -237,7 +237,7 @@ pub(in super::super) fn split_code_units(
         return input
             .code_units_iter()
             .take(limit)
-            .map(|unit| Value::String(JsString::from_code_unit(unit)))
+            .map(|unit| Value::string(JsString::from_code_unit(unit)))
             .collect();
     }
     if let (StringUnits::Latin1(hay), StringUnits::Latin1(sep)) = (input.units(), separator.units())
@@ -249,11 +249,11 @@ pub(in super::super) fn split_code_units(
                 break;
             };
             let position = start + offset;
-            parts.push(Value::String(input.slice_units(start, position)));
+            parts.push(Value::string(input.slice_units(start, position)));
             start = position + sep.len();
         }
         if parts.len() < limit {
-            parts.push(Value::String(input.slice_units(start, hay.len())));
+            parts.push(Value::string(input.slice_units(start, hay.len())));
         }
         return parts;
     }
@@ -261,7 +261,7 @@ pub(in super::super) fn split_code_units(
         (input.units(), separator.units()),
         (StringUnits::Latin1(_), StringUnits::Wide(_))
     ) {
-        return vec![Value::String(input.clone())];
+        return vec![Value::string(input.clone())];
     }
     let pattern = UnitPattern::from_js_string(separator);
     let mut parts = Vec::new();
@@ -271,11 +271,11 @@ pub(in super::super) fn split_code_units(
         let Some(position) = pattern.find_in_units(input_units, start, false) else {
             break;
         };
-        parts.push(Value::String(input.slice_units(start, position)));
+        parts.push(Value::string(input.slice_units(start, position)));
         start = position + pattern.units.len();
     }
     if parts.len() < limit {
-        parts.push(Value::String(input.slice_units(start, input.len_units())));
+        parts.push(Value::string(input.slice_units(start, input.len_units())));
     }
     parts
 }
@@ -356,7 +356,7 @@ pub(super) fn replace_matches(
 ) -> Result<Value, RuntimeError> {
     let input_len = input.len_units();
     if matches.is_empty() {
-        return Ok(Value::String(input));
+        return Ok(Value::string(input));
     }
     let replacement_is_function = matches!(&replacement, Replacement::Function(_));
     if let Replacement::String(replacement) = &replacement
@@ -421,7 +421,7 @@ pub(super) fn replace_matches(
     }
     super::checked_string_length(length, input_len - copied_until)?;
     builder.push_units_slice(input_units, copied_until, input_len);
-    Ok(Value::String(builder.finish()))
+    Ok(Value::string(builder.finish()))
 }
 
 #[cfg(test)]

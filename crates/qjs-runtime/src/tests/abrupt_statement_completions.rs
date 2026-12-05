@@ -7,7 +7,7 @@ fn unlabeled_break_skips_label_only_contexts() {
         eval(include_str!(
             "../../../../tests/fixtures/compare-qjs/unlabeled-break-through-labels.js"
         )),
-        Ok(Value::String("w1,end|f0|a0,a1,a2|switch".to_owned().into()))
+        Ok(Value::string("w1,end|f0|a0,a1,a2|switch".to_owned().into()))
     );
     assert!(qjs_parser::parse_script("L:{break;}").is_err());
 }
@@ -18,12 +18,12 @@ fn catch_abrupt_exits_publish_the_accumulated_statement_value() {
         eval(include_str!(
             "../../../../tests/fixtures/compare-qjs/catch-abrupt-completion-values.js"
         )),
-        Ok(Value::String("6|6|6|6|6|6".to_owned().into()))
+        Ok(Value::string("6|6|6|6|6|6".to_owned().into()))
     );
 }
 
 fn text(s: &str) -> Value {
-    Value::String(s.to_owned().into())
+    Value::string(s.to_owned().into())
 }
 
 /// A try statement completes with UpdateEmpty(C, undefined) (ES2025
@@ -43,11 +43,11 @@ fn catch_jumps_through_updateempty_statements_carry_undefined() {
     // the try block's earlier value is gone (node agrees; quickjs-ng keeps 3).
     assert_eq!(
         eval("var w = 0; while (w++ < 2) { 5; try { 3; throw 0 } catch { break; } }"),
-        Ok(Value::Undefined)
+        Ok(Value::undefined())
     );
     assert_eq!(
         eval("var w = 0; while (w++ < 2) { 5; try { 3; throw 0 } catch { } }"),
-        Ok(Value::Undefined)
+        Ok(Value::undefined())
     );
 }
 

@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 pub(super) fn object(domain: &AtomDomain, name: &str, value: f64) -> ObjectRef {
     let object = ObjectRef::new(HashMap::new(), domain);
-    object.set(name.into(), Value::Number(value));
+    object.set(name.into(), Value::number(value));
     object
 }
 #[test]
@@ -17,10 +17,10 @@ fn mono_hit_shares_layout_loads_live_values_and_does_not_pin_keys_or_receivers()
     let b = object(&domain, "old", 2.0);
     let id = domain.find("old").unwrap().id();
     let cache = NamedPropertyCache::default();
-    cache.update(&a, "old", &Value::Null);
-    assert_eq!(cache.get(&b), Some(Value::Number(2.0)));
-    b.set("old".into(), Value::Number(3.0));
-    assert_eq!(cache.get(&b), Some(Value::Number(3.0)));
+    cache.update(&a, "old", &Value::null());
+    assert_eq!(cache.get(&b), Some(Value::number(2.0)));
+    b.set("old".into(), Value::number(3.0));
+    assert_eq!(cache.get(&b), Some(Value::number(3.0)));
     let weak = a.downgrade();
     drop(a);
     drop(b);
@@ -42,9 +42,9 @@ fn site_promotes_to_four_ways_then_stays_megamorphic() {
     for index in 0..5 {
         let o = object(&domain, "x", index as f64);
         for extra in 0..index {
-            o.set(format!("extra{extra}"), Value::Null);
+            o.set(format!("extra{extra}"), Value::null());
         }
-        cache.update(&o, "x", &Value::Null);
+        cache.update(&o, "x", &Value::null());
         objects.push(o);
         if index < 4 {
             for o in &objects {
@@ -53,7 +53,7 @@ fn site_promotes_to_four_ways_then_stays_megamorphic() {
         }
     }
     assert!(matches!(cache.0.state.borrow().entries, Entries::Mega));
-    cache.update(&objects[0], "x", &Value::Null);
+    cache.update(&objects[0], "x", &Value::null());
     assert!(cache.get(&objects[0]).is_none());
 }
 #[test]
@@ -70,20 +70,20 @@ fn inherited_guards_first_edge_and_all_chain_nodes_and_value_writes() {
         "prototype identity belongs to the layout"
     );
     let cache = NamedPropertyCache::default();
-    assert_eq!(cache.read_object(&receiver, "x"), Some(Value::Number(1.0)));
+    assert_eq!(cache.read_object(&receiver, "x"), Some(Value::number(1.0)));
     assert!(
         cache.get(&other).is_none(),
         "equal layouts do not prove equal first edges"
     );
-    holder.set("x".into(), Value::Number(9.0));
+    holder.set("x".into(), Value::number(9.0));
     assert!(cache.get(&receiver).is_none());
-    assert_eq!(cache.read_object(&receiver, "x"), Some(Value::Number(9.0)));
-    middle.set("x".into(), Value::Number(2.0));
+    assert_eq!(cache.read_object(&receiver, "x"), Some(Value::number(9.0)));
+    middle.set("x".into(), Value::number(2.0));
     assert!(cache.get(&receiver).is_none());
-    assert_eq!(cache.read_object(&receiver, "x"), Some(Value::Number(2.0)));
+    assert_eq!(cache.read_object(&receiver, "x"), Some(Value::number(2.0)));
     middle.delete_own_property("x");
     assert!(cache.get(&receiver).is_none());
-    assert_eq!(cache.read_object(&receiver, "x"), Some(Value::Number(9.0)));
+    assert_eq!(cache.read_object(&receiver, "x"), Some(Value::number(9.0)));
     middle.set_prototype(None).unwrap();
     assert!(cache.get(&receiver).is_none());
 }
@@ -92,24 +92,24 @@ fn dictionary_reconfiguration_and_epoch_rollover_retire_slots_before_reuse() {
     let domain = AtomDomain::new();
     let o = object(&domain, "x", 1.0);
     for i in 0..130 {
-        o.set(format!("p{i}"), Value::Null);
+        o.set(format!("p{i}"), Value::null());
     }
     let cache = NamedPropertyCache::default();
-    cache.update(&o, "x", &Value::Null);
+    cache.update(&o, "x", &Value::null());
     o.test_set_layout_epoch(u64::MAX);
     o.delete_own_property("x");
-    o.set("other".into(), Value::Number(4.0));
+    o.set("other".into(), Value::number(4.0));
     assert!(cache.get(&o).is_none());
-    o.set("x".into(), Value::Number(5.0));
-    cache.update(&o, "x", &Value::Null);
+    o.set("x".into(), Value::number(5.0));
+    cache.update(&o, "x", &Value::null());
     o.define_property(
         "x".into(),
-        Property::data(Value::Number(6.0), true, false, true),
+        Property::data(Value::number(6.0), true, false, true),
     );
     assert!(cache.get(&o).is_none());
-    cache.update(&o, "x", &Value::Null);
+    cache.update(&o, "x", &Value::null());
     assert!(matches!(
-        cache.write(&o, "x", &Value::Null),
+        cache.write(&o, "x", &Value::null()),
         Some(OwnDataPropertyWrite::ReadOnly)
     ));
 }
@@ -117,34 +117,34 @@ fn dictionary_reconfiguration_and_epoch_rollover_retire_slots_before_reuse() {
 fn array_and_function_own_named_slots_use_the_same_cache_and_lazy_hooks() {
     let domain = AtomDomain::new();
     let array = crate::ArrayRef::new_in_domain(&domain, vec![]);
-    array.set_property("x".into(), Value::Number(1.0));
-    let value = Value::Array(array.clone());
+    array.set_property("x".into(), Value::number(1.0));
+    let value = Value::array(array.clone());
     let cache = NamedPropertyCache::default();
     let key = domain.intern("x");
     assert_eq!(
         cache.read_value(&value, &key, None),
-        Some(Value::Number(1.0))
+        Some(Value::number(1.0))
     );
-    array.set_property("x".into(), Value::Number(2.0));
-    assert_eq!(cache.get_value(&value, None), Some(Value::Number(2.0)));
+    array.set_property("x".into(), Value::number(2.0));
+    assert_eq!(cache.get_value(&value, None), Some(Value::number(2.0)));
     assert!(matches!(
-        cache.write_value(&value, &Value::Number(3.0)),
+        cache.write_value(&value, &Value::number(3.0)),
         Some(OwnDataPropertyWrite::Written)
     ));
     let f = Function::new_native_in_domain(Some("f"), 1, NativeFunction::MathAbs, false, &domain);
-    let fvalue = Value::Function(f.clone());
+    let fvalue = Value::function(f.clone());
     let names = NamedPropertyCache::default();
     assert_eq!(
         names.read_value(&fvalue, &domain.intern("name"), None),
-        Some(Value::String("f".into()))
+        Some(Value::string("f".into()))
     );
     f.define_property(
         "name".into(),
-        Property::data(Value::String("g".into()), false, false, true),
+        Property::data(Value::string("g".into()), false, false, true),
     );
     assert_eq!(
         names.read_value(&fvalue, &domain.intern("name"), None),
-        Some(Value::String("g".into()))
+        Some(Value::string("g".into()))
     );
     assert_eq!(f.own_property_names(), ["length", "name"]);
 }
@@ -155,7 +155,7 @@ fn accessors_are_never_admitted_and_inherited_entries_never_write_holder() {
     let receiver = ObjectRef::with_prototype(HashMap::new(), Some(holder.clone()), &domain);
     let cache = NamedPropertyCache::default();
     cache.read_object(&receiver, "x");
-    assert!(cache.write(&receiver, "x", &Value::Null).is_none());
+    assert!(cache.write(&receiver, "x", &Value::null()).is_none());
     holder.define_property("x".into(), Property::accessor(None, None, true, true));
     assert!(cache.get(&receiver).is_none());
     assert!(cache.read_object(&receiver, "x").is_none());
@@ -168,12 +168,12 @@ fn own_hit_has_no_id_probe_text_hash_or_descriptor_path() {
     let domain = AtomDomain::new();
     let o = object(&domain, "x", 1.0);
     let cache = NamedPropertyCache::default();
-    cache.update(&o, "x", &Value::Null);
+    cache.update(&o, "x", &Value::null());
     // Verification intentionally resolves the key and semantic result again.
     #[cfg(debug_assertions)]
     let cache = modified_first(&cache, |e| e.flags &= !VERIFY);
     crate::diagnostics::reset_counters();
-    assert_eq!(cache.get(&o), Some(Value::Number(1.0)));
+    assert_eq!(cache.get(&o), Some(Value::number(1.0)));
     let c = crate::diagnostics::counters().unwrap();
     assert_eq!(c.ic_object_hits, 1);
     assert_eq!(c.ic_object_probes, 0);
@@ -188,10 +188,10 @@ fn namespace_live_binding_hooks_cannot_borrow_an_ordinary_shape_entry() {
     let namespace = object(&domain, "x", 2.0);
     namespace.mark_module_namespace_exotic();
     let cache = NamedPropertyCache::default();
-    cache.update(&ordinary, "x", &Value::Null);
+    cache.update(&ordinary, "x", &Value::null());
     assert!(cache.get(&namespace).is_none());
     assert!(cache.read_object(&namespace, "x").is_none());
-    assert!(cache.write(&namespace, "x", &Value::Null).is_none());
+    assert!(cache.write(&namespace, "x", &Value::null()).is_none());
 }
 
 #[test]
@@ -214,7 +214,7 @@ fn absent_text_reads_never_create_key_records() {
     for _ in 0..10_000 {
         assert_eq!(
             cache.read_object(&object, "neverInstalled"),
-            Some(Value::Undefined)
+            Some(Value::undefined())
         );
     }
     assert!(domain.find("neverInstalled").is_none());
@@ -228,22 +228,22 @@ fn ordinary_root_churn_preserves_uncapped_shared_prototype_generation() {
     let receiver = ObjectRef::with_prototype(HashMap::new(), Some(middle.clone()), &domain);
     let sites: Vec<_> = (0..600).map(|_| NamedPropertyCache::default()).collect();
     for site in &sites {
-        assert_eq!(site.read_object(&receiver, "m"), Some(Value::Number(7.0)));
+        assert_eq!(site.read_object(&receiver, "m"), Some(Value::number(7.0)));
     }
     for i in 0..1000 {
         let ordinary = ObjectRef::with_prototype(HashMap::new(), Some(middle.clone()), &domain);
-        ordinary.set("v".into(), Value::Number(i as f64));
+        ordinary.set("v".into(), Value::number(i as f64));
     }
     for site in &sites {
-        assert_eq!(site.get(&receiver), Some(Value::Number(7.0)));
+        assert_eq!(site.get(&receiver), Some(Value::number(7.0)));
     }
-    holder.set("m".into(), Value::Number(8.0));
+    holder.set("m".into(), Value::number(8.0));
     assert!(sites[0].get(&receiver).is_none());
     assert_eq!(
         sites[0].read_object(&receiver, "m"),
-        Some(Value::Number(8.0))
+        Some(Value::number(8.0))
     );
-    holder.set("new".into(), Value::Null);
+    holder.set("new".into(), Value::null());
     assert!(sites.iter().all(|s| s.get(&receiver).is_none()));
 }
 
@@ -254,20 +254,20 @@ fn absent_and_accessor_entries_cache_pure_outcomes_and_invalidate_on_shadowing()
     let receiver = ObjectRef::with_prototype(HashMap::new(), Some(holder.clone()), &domain);
     let cache = NamedPropertyCache::default();
     cache.read_object(&receiver, "absent");
-    assert_eq!(cache.get(&receiver), Some(Value::Undefined));
+    assert_eq!(cache.get(&receiver), Some(Value::undefined()));
     holder.define_property("absent".into(), Property::accessor(None, None, true, true));
     assert!(cache.get(&receiver).is_none());
-    let value = Value::Object(receiver.clone());
+    let value = Value::object(receiver.clone());
     assert!(matches!(
         cache.read_outcome(&value, "absent"),
         Some(ReadOutcome::Accessor(_))
     ));
     assert!(cache.accessor(&value).is_some());
-    receiver.set("absent".into(), Value::Number(3.0));
+    receiver.set("absent".into(), Value::number(3.0));
     assert!(cache.accessor(&value).is_none());
     assert_eq!(
         cache.read_object(&receiver, "absent"),
-        Some(Value::Number(3.0))
+        Some(Value::number(3.0))
     );
 }
 
@@ -278,7 +278,7 @@ fn dead_dictionary_guards_do_not_make_a_site_megamorphic() {
     for _ in 0..20 {
         let object = object(&domain, "x", 1.0);
         for i in 0..130 {
-            object.set(format!("p{i}"), Value::Null);
+            object.set(format!("p{i}"), Value::null());
         }
         cache.read_object(&object, "x");
         assert!(matches!(
@@ -313,7 +313,7 @@ fn shared_poly_promotes_to_versioned_guards_when_a_dictionary_arrives() {
     let _owner = crate::value::layout::PropertyOwner::new(domain.clone());
     let a = object(&domain, "x", 1.0);
     let b = object(&domain, "x", 2.0);
-    b.set("y".into(), Value::Null);
+    b.set("y".into(), Value::null());
     let cache = NamedPropertyCache::default();
     cache.read_object(&a, "x");
     cache.read_object(&b, "x");
@@ -323,14 +323,14 @@ fn shared_poly_promotes_to_versioned_guards_when_a_dictionary_arrives() {
     ));
     let dict = object(&domain, "x", 3.0);
     for i in 0..130 {
-        dict.set(format!("p{i}"), Value::Null);
+        dict.set(format!("p{i}"), Value::null());
     }
     cache.read_object(&dict, "x");
     assert!(matches!(cache.0.state.borrow().entries, Entries::Poly(_)));
     dict.define_property("x".into(), Property::accessor(None, None, true, true));
     assert!(cache.get(&dict).is_none());
-    assert_eq!(cache.get(&a), Some(Value::Number(1.0)));
-    assert_eq!(cache.get(&b), Some(Value::Number(2.0)));
+    assert_eq!(cache.get(&a), Some(Value::number(1.0)));
+    assert_eq!(cache.get(&b), Some(Value::number(2.0)));
 }
 
 #[cfg(feature = "perf-counters")]
@@ -340,7 +340,7 @@ fn shared_poly_hits_use_no_text_id_or_descriptor_probe() {
     let _owner = crate::value::layout::PropertyOwner::new(domain.clone());
     let a = object(&domain, "x", 1.0);
     let b = object(&domain, "x", 2.0);
-    b.set("y".into(), Value::Null);
+    b.set("y".into(), Value::null());
     let cache = NamedPropertyCache::default();
     cache.read_object(&a, "x");
     cache.read_object(&b, "x");
@@ -351,8 +351,8 @@ fn shared_poly_hits_use_no_text_id_or_descriptor_probe() {
         }
     }
     crate::diagnostics::reset_counters();
-    assert_eq!(cache.get(&a), Some(Value::Number(1.0)));
-    assert_eq!(cache.get(&b), Some(Value::Number(2.0)));
+    assert_eq!(cache.get(&a), Some(Value::number(1.0)));
+    assert_eq!(cache.get(&b), Some(Value::number(2.0)));
     let c = crate::diagnostics::counters().unwrap();
     assert_eq!(c.ic_object_hits, 2);
     assert_eq!(c.property_text_probes, 0);
@@ -368,11 +368,11 @@ fn numeric_hits_read_live_types_without_invalidating_shared_shapes() {
     cache.read_object(&object, "x");
     let version = object.layout_revision();
     assert_eq!(cache.get_number(&object), Some(1.0));
-    object.set("x".into(), Value::String("changed".into()));
+    object.set("x".into(), Value::string("changed".into()));
     assert_eq!(object.layout_revision(), version);
     assert_eq!(cache.get_number(&object), None);
-    assert_eq!(cache.get(&object), Some(Value::String("changed".into())));
-    object.set("x".into(), Value::Number(7.0));
+    assert_eq!(cache.get(&object), Some(Value::string("changed".into())));
+    object.set("x".into(), Value::number(7.0));
     assert_eq!(cache.get_number(&object), Some(7.0));
 }
 
@@ -386,7 +386,7 @@ fn megamorphic_reads_reuse_static_names_without_pinning_dead_keys() {
     for i in 0..5 {
         let o = object(&domain, "x", i as f64);
         for j in 0..i {
-            o.set(format!("p{j}"), Value::Null);
+            o.set(format!("p{j}"), Value::null());
         }
         cache.read_object(&o, "x");
         objects.push(o);
@@ -396,7 +396,7 @@ fn megamorphic_reads_reuse_static_names_without_pinning_dead_keys() {
     for i in 0..1000 {
         assert_eq!(
             cache.read_object(&objects[i % 5], "x"),
-            Some(Value::Number((i % 5) as f64))
+            Some(Value::number((i % 5) as f64))
         );
     }
     let c = crate::diagnostics::counters().unwrap();
@@ -415,7 +415,7 @@ fn append_recipe_reuses_prefix_and_retires_on_prototype_and_integrity_changes() 
     let first = make();
     let key = domain.intern("x");
     let before = first.with_named(|s| s.version());
-    let write = first.write_or_create_data_key(&key, &Value::Number(1.0), false);
+    let write = first.write_or_create_data_key(&key, &Value::number(1.0), false);
     assert!(write.created);
     cache.record_data_slot(
         &first,
@@ -428,22 +428,22 @@ fn append_recipe_reuses_prefix_and_retires_on_prototype_and_integrity_changes() 
     assert!(cache.0.state.borrow().add.is_some());
     let next = make();
     assert!(
-        cache.write_hot(&next, &Value::Null).is_none(),
+        cache.write_hot(&next, &Value::null()).is_none(),
         "loop writes must not add"
     );
     assert!(matches!(
-        cache.write(&next, "x", &Value::Null),
+        cache.write(&next, "x", &Value::null()),
         Some(OwnDataPropertyWrite::Written)
     ));
-    assert_eq!(next.own_property("x").unwrap().value, Value::Null);
+    assert_eq!(next.own_property("x").unwrap().value, Value::null());
     assert_eq!(next.layout_revision(), first.layout_revision());
     let sealed = make();
     sealed.prevent_extensions();
-    assert!(cache.write(&sealed, "x", &Value::Null).is_none());
-    parent.define_property("x".into(), Property::data(Value::Null, true, false, true));
-    assert!(cache.write(&make(), "x", &Value::Null).is_none());
-    next.define_property("x".into(), Property::data(Value::Null, true, false, true));
-    assert!(cache.write(&next, "x", &Value::Null).is_none());
+    assert!(cache.write(&sealed, "x", &Value::null()).is_none());
+    parent.define_property("x".into(), Property::data(Value::null(), true, false, true));
+    assert!(cache.write(&make(), "x", &Value::null()).is_none());
+    next.define_property("x".into(), Property::data(Value::null(), true, false, true));
+    assert!(cache.write(&next, "x", &Value::null()).is_none());
 }
 
 #[test]
@@ -454,7 +454,7 @@ fn append_recipe_counts_indices_and_keeps_values_live_without_pinning_receiver()
     let first = ObjectRef::new(HashMap::new(), &domain);
     let key = domain.intern("2");
     let before = first.with_named(|s| s.version());
-    let write = first.write_or_create_data_key(&key, &Value::Null, false);
+    let write = first.write_or_create_data_key(&key, &Value::null(), false);
     cache.record_data_slot(
         &first,
         &key,
@@ -468,16 +468,16 @@ fn append_recipe_counts_indices_and_keeps_values_live_without_pinning_receiver()
     assert!(weak.upgrade().is_none());
     let next = ObjectRef::new(HashMap::new(), &domain);
     assert!(matches!(
-        cache.write(&next, "2", &Value::Number(2.0)),
+        cache.write(&next, "2", &Value::number(2.0)),
         Some(OwnDataPropertyWrite::Written)
     ));
     assert!(next.has_own_index_property());
     assert_eq!(next.own_property_names(), vec!["2"]);
     assert!(matches!(
-        cache.write(&next, "2", &Value::Null),
+        cache.write(&next, "2", &Value::null()),
         Some(OwnDataPropertyWrite::Written)
     ));
-    assert_eq!(next.own_property("2").unwrap().value, Value::Null);
+    assert_eq!(next.own_property("2").unwrap().value, Value::null());
 }
 
 #[test]
@@ -486,20 +486,22 @@ fn numeric_store_loads_live_types_and_rejects_reconfigured_descriptors() {
     let _owner = crate::value::layout::PropertyOwner::new(domain.clone());
     let o = object(&domain, "x", 1.0);
     let cache = NamedPropertyCache::default();
-    cache.update(&o, "x", &Value::Undefined);
+    cache.update(&o, "x", &Value::undefined());
     let version = o.layout_revision();
     assert!(cache.write_number(&o, -0.0));
-    assert!(o.get("x").unwrap().same_value(&Value::Number(-0.0)));
-    o.set("x".into(), Value::String("changed".into()));
+    assert!(o.get("x").unwrap().same_value(&Value::number(-0.0)));
+    o.set("x".into(), Value::string("changed".into()));
     assert!(cache.write_number(&o, f64::NAN));
-    assert!(matches!(o.get("x"), Some(Value::Number(n)) if n.is_nan()));
+    assert!(
+        matches!(o.get("x").as_ref().map(|v| v.view()), Some(crate::ValueView::Number(n)) if n.is_nan())
+    );
     assert_eq!(version, o.layout_revision());
     o.define_property(
         "x".into(),
-        Property::data(Value::Number(4.0), true, false, true),
+        Property::data(Value::number(4.0), true, false, true),
     );
     assert!(!cache.write_number(&o, 5.0));
-    assert_eq!(o.get("x"), Some(Value::Number(4.0)));
+    assert_eq!(o.get("x"), Some(Value::number(4.0)));
 }
 
 #[cfg(debug_assertions)]
@@ -522,17 +524,17 @@ fn immutable_mono_hits_read_live_slots_without_borrowing_mutable_metadata() {
     let domain = AtomDomain::new();
     let o = object(&domain, "x", 1.0);
     let cache = NamedPropertyCache::default();
-    cache.update(&o, "x", &Value::Undefined);
+    cache.update(&o, "x", &Value::undefined());
     #[cfg(debug_assertions)]
     let cache = modified_first(&cache, |e| e.flags &= !VERIFY);
     let clone = cache.clone();
     let _exclusive_metadata = cache.0.state.borrow_mut();
-    assert_eq!(clone.get(&o), Some(Value::Number(1.0)));
+    assert_eq!(clone.get(&o), Some(Value::number(1.0)));
     assert_eq!(clone.get_number(&o), Some(1.0));
     assert!(clone.write_number(&o, -0.0));
     assert!(clone.get_number(&o).unwrap().is_sign_negative());
-    o.set("x".into(), Value::String("live".into()));
-    assert_eq!(clone.get(&o), Some(Value::String("live".into())));
+    o.set("x".into(), Value::string("live".into()));
+    assert_eq!(clone.get(&o), Some(Value::string("live".into())));
     assert_eq!(clone.get_number(&o), None);
 }
 #[test]
@@ -540,18 +542,18 @@ fn first_guard_is_disabled_on_promotion_and_stays_disabled_after_clear() {
     let domain = AtomDomain::new();
     let a = object(&domain, "x", 1.0);
     let b = object(&domain, "before", 0.0);
-    b.set("x".into(), Value::Number(2.0));
+    b.set("x".into(), Value::number(2.0));
     let cache = NamedPropertyCache::default();
     cache.read_object(&a, "x");
     assert!(cache.0.first_active.get());
-    assert_eq!(cache.read_object(&b, "x"), Some(Value::Number(2.0)));
+    assert_eq!(cache.read_object(&b, "x"), Some(Value::number(2.0)));
     assert!(!cache.0.first_active.get());
-    assert_eq!(cache.get(&a), Some(Value::Number(1.0)));
+    assert_eq!(cache.get(&a), Some(Value::number(1.0)));
     cache.clear();
     cache.read_object(&b, "x");
     assert!(!cache.0.first_active.get());
     assert!(cache.get(&a).is_none());
-    assert_eq!(cache.get(&b), Some(Value::Number(2.0)));
+    assert_eq!(cache.get(&b), Some(Value::number(2.0)));
     let weak = a.downgrade();
     drop(a);
     assert!(
@@ -573,23 +575,23 @@ fn boxed_string_length_is_ordinary_data_while_indices_stay_exotic() {
     object.set_string_data("a😀".into());
     object.define_property(
         "length".into(),
-        Property::data(Value::Number(3.0), false, false, false),
+        Property::data(Value::number(3.0), false, false, false),
     );
     object.defer_string_indices();
     let cache = NamedPropertyCache::default();
     assert_eq!(
         cache.read_object(&object, "length"),
-        Some(Value::Number(3.0))
+        Some(Value::number(3.0))
     );
     assert_eq!(cache.get_number(&object), Some(3.0));
     assert!(!cache.write_number(&object, 9.0));
     assert_eq!(
         object.own_property("length").unwrap().value,
-        Value::Number(3.0)
+        Value::number(3.0)
     );
     let indices = NamedPropertyCache::default();
     assert!(indices.read_object(&object, "0").is_none());
-    assert_eq!(object.get("0"), Some(Value::String("a".into())));
+    assert_eq!(object.get("0"), Some(Value::string("a".into())));
 }
 
 #[test]
@@ -602,7 +604,7 @@ fn owned_and_shared_sites_use_the_same_live_slots_and_clear_protocol() {
         ..CacheData::local_site()
     };
     for cache in [&*shared, &owned] {
-        cache.update(&object, "x", &Value::Undefined);
+        cache.update(&object, "x", &Value::undefined());
     }
     assert!(owned.write_number(&object, -0.0));
     assert!(shared.get_number(&object).unwrap().is_sign_negative());
@@ -646,20 +648,20 @@ fn own_slot_admission_publishes_rebased_full_array_and_function_authorities() {
     let function =
         Function::new_native_in_domain(Some("f"), 0, NativeFunction::MathAbs, false, &domain);
     let fill = |store: &mut crate::value::layout::NamedStore| {
-        store.insert_text("old", Property::enumerable(Value::Null));
+        store.insert_text("old", Property::enumerable(Value::null()));
         store.remove_text("old");
         store.set_prototype(Some(crate::Prototype::Object(parent.clone())));
-        store.insert_text("x", Property::enumerable(Value::Number(9.0)));
+        store.insert_text("x", Property::enumerable(Value::number(9.0)));
     };
     array.with_named_mut(fill);
     function.with_named_mut(fill);
-    for value in [Value::Array(array), Value::Function(function)] {
+    for value in [Value::array(array), Value::function(function)] {
         let cache = NamedPropertyCache::default();
         assert_eq!(
             cache.read_value(&value, &domain.intern("x"), None),
-            Some(Value::Number(9.0))
+            Some(Value::number(9.0))
         );
-        assert_eq!(cache.get_value(&value, None), Some(Value::Number(9.0)));
+        assert_eq!(cache.get_value(&value, None), Some(Value::number(9.0)));
     }
 }
 
@@ -669,21 +671,21 @@ fn shared_own_witness_retires_on_dictionary_conversion_and_private_reconfigurati
     let _owner = crate::value::layout::PropertyOwner::new(domain.clone());
     let object = object(&domain, "x", 1.0);
     let shared = NamedPropertyCache::default();
-    assert_eq!(shared.read_object(&object, "x"), Some(Value::Number(1.0)));
+    assert_eq!(shared.read_object(&object, "x"), Some(Value::number(1.0)));
     assert_ne!(shared.0.first.get().unwrap().flags & SHARED, 0);
-    object.set("x".into(), Value::Number(2.0));
-    assert_eq!(shared.get(&object), Some(Value::Number(2.0)));
+    object.set("x".into(), Value::number(2.0));
+    assert_eq!(shared.get(&object), Some(Value::number(2.0)));
     for i in 0..130 {
-        object.set(format!("p{i}"), Value::Null);
+        object.set(format!("p{i}"), Value::null());
     }
     assert!(shared.get(&object).is_none());
     let private = NamedPropertyCache::default();
-    assert_eq!(private.read_object(&object, "x"), Some(Value::Number(2.0)));
+    assert_eq!(private.read_object(&object, "x"), Some(Value::number(2.0)));
     assert_eq!(private.0.first.get().unwrap().flags & SHARED, 0);
     object.delete_own_property("x");
-    object.set("x".into(), Value::Number(3.0));
+    object.set("x".into(), Value::number(3.0));
     assert!(private.get(&object).is_none());
-    assert_eq!(private.read_object(&object, "x"), Some(Value::Number(3.0)));
+    assert_eq!(private.read_object(&object, "x"), Some(Value::number(3.0)));
 }
 
 #[test]
@@ -706,28 +708,28 @@ fn layout_id_fast_paths_isolate_foreign_domains_and_handle_poly_and_writes() {
         .unwrap();
     cache.record_resolution(NamedTarget::Object(&obj_a), &name_x, &res, Some(&domain_a));
     assert_ne!(cache.0.mono_layout_id.get(), 0);
-    let mut dst = Value::Undefined;
+    let mut dst = Value::undefined();
     assert!(cache.get_hot_own_shared_into(&domain_a, None, None, &obj_a, &mut dst));
-    assert_eq!(dst, Value::Number(11.0));
+    assert_eq!(dst, Value::number(11.0));
     // Foreign domain with identical numeric LayoutId must NOT hit mono fast path.
-    let mut foreign_dst = Value::Undefined;
+    let mut foreign_dst = Value::undefined();
     assert!(!cache.get_hot_own_shared_into(&domain_a, None, None, &obj_b, &mut foreign_dst));
-    assert_eq!(foreign_dst, Value::Undefined);
+    assert_eq!(foreign_dst, Value::undefined());
     // Monomorphic owned write updates live slot and rejects foreign domain.
     assert!(matches!(
-        cache.write_owned_in_domain(&domain_a, &obj_a, Value::Number(22.0)),
+        cache.write_owned_in_domain(&domain_a, &obj_a, Value::number(22.0)),
         Ok(OwnDataPropertyWrite::Written)
     ));
-    assert_eq!(obj_a.get("x"), Some(Value::Number(22.0)));
+    assert_eq!(obj_a.get("x"), Some(Value::number(22.0)));
     assert!(
         cache
-            .write_owned_in_domain(&domain_a, &obj_b, Value::Number(33.0))
+            .write_owned_in_domain(&domain_a, &obj_b, Value::number(33.0))
             .is_err()
     );
-    assert_eq!(obj_b.get("y"), Some(Value::Number(99.0)));
+    assert_eq!(obj_b.get("y"), Some(Value::number(99.0)));
     // Promote to SharedPoly and verify parallel LayoutId lookup.
     let obj_a2 = object(&domain_a, "x", 44.0);
-    obj_a2.set("extra".into(), Value::Null);
+    obj_a2.set("extra".into(), Value::null());
     let res2 = cache
         .resolve_read(NamedTarget::Object(&obj_a2), &name_x, None)
         .unwrap();
@@ -743,9 +745,9 @@ fn layout_id_fast_paths_isolate_foreign_domains_and_handle_poly_and_writes() {
         Entries::SharedPoly(_)
     ));
     assert!(cache.get_hot_own_shared_into(&domain_a, None, None, &obj_a, &mut dst));
-    assert_eq!(dst, Value::Number(22.0));
+    assert_eq!(dst, Value::number(22.0));
     assert!(cache.get_hot_own_shared_into(&domain_a, None, None, &obj_a2, &mut dst));
-    assert_eq!(dst, Value::Number(44.0));
+    assert_eq!(dst, Value::number(44.0));
     assert!(!cache.get_hot_own_shared_into(&domain_a, None, None, &obj_b, &mut foreign_dst));
 }
 
@@ -765,9 +767,9 @@ fn mega_cache_is_lazy_keyed_by_layout_id_epoch_and_invalidates_mutations_and_rea
     for i in 0..5 {
         let o = ObjectRef::with_prototype(HashMap::new(), Some(proto.clone()), &domain);
         for e in 0..i {
-            o.set(format!("k{e}"), Value::Null);
+            o.set(format!("k{e}"), Value::null());
         }
-        o.set("x".into(), Value::Number(i as f64));
+        o.set("x".into(), Value::number(i as f64));
         let val = cache.read_target(
             NamedTarget::Object(&o),
             key_x.js_string(),
@@ -776,17 +778,17 @@ fn mega_cache_is_lazy_keyed_by_layout_id_epoch_and_invalidates_mutations_and_rea
         );
         assert_eq!(
             val.and_then(ReadOutcome::value),
-            Some(Value::Number(i as f64))
+            Some(Value::number(i as f64))
         );
         objs.push(o);
     }
     assert!(matches!(cache.0.state.borrow().entries, Entries::Mega));
     assert!(domain.has_mega_cache());
     // Own-data hit on MegaTable reads live value updates.
-    objs[4].set("x".into(), Value::Number(42.0));
-    let mut dst = Value::Undefined;
+    objs[4].set("x".into(), Value::number(42.0));
+    let mut dst = Value::undefined();
     assert!(domain.mega_lookup_into(&objs[4], &key_x, &mut dst));
-    assert_eq!(dst, Value::Number(42.0));
+    assert_eq!(dst, Value::number(42.0));
     // Deleting own property transitions layout and invalidates MegaTable hit.
     objs[4].delete_own_property("x");
     assert!(!domain.mega_lookup_into(&objs[4], &key_x, &mut dst));
@@ -801,12 +803,12 @@ fn mega_cache_is_lazy_keyed_by_layout_id_epoch_and_invalidates_mutations_and_rea
                 Some(&domain),
             )
             .and_then(ReadOutcome::value),
-        Some(Value::Number(100.0))
+        Some(Value::number(100.0))
     );
     assert!(domain.mega_lookup_into(&inherited_obj, &key_x, &mut dst));
-    assert_eq!(dst, Value::Number(100.0));
+    assert_eq!(dst, Value::number(100.0));
     // Mutating prototype value invalidates inherited constant.
-    proto.set("x".into(), Value::Number(200.0));
+    proto.set("x".into(), Value::number(200.0));
     assert!(!domain.mega_lookup_into(&inherited_obj, &key_x, &mut dst));
     // Re-populate with updated prototype value, then redefine as accessor -> never cached.
     assert_eq!(
@@ -818,7 +820,7 @@ fn mega_cache_is_lazy_keyed_by_layout_id_epoch_and_invalidates_mutations_and_rea
                 Some(&domain),
             )
             .and_then(ReadOutcome::value),
-        Some(Value::Number(200.0))
+        Some(Value::number(200.0))
     );
     assert!(domain.mega_lookup_into(&inherited_obj, &key_x, &mut dst));
     proto.define_property("x".into(), Property::accessor(None, None, true, true));
@@ -835,7 +837,7 @@ fn mega_cache_is_lazy_keyed_by_layout_id_epoch_and_invalidates_mutations_and_rea
     // Dictionary-mode object: MegaTable tracks epoch and retires on add/delete/redefine.
     let dict = object(&domain, "x", 7.0);
     for i in 0..130 {
-        dict.set(format!("d{i}"), Value::Null);
+        dict.set(format!("d{i}"), Value::null());
     }
     assert!(dict.with_named(|s| s.is_dictionary()));
     assert_eq!(
@@ -847,13 +849,13 @@ fn mega_cache_is_lazy_keyed_by_layout_id_epoch_and_invalidates_mutations_and_rea
                 Some(&domain),
             )
             .and_then(ReadOutcome::value),
-        Some(Value::Number(7.0))
+        Some(Value::number(7.0))
     );
     assert!(domain.mega_lookup_into(&dict, &key_x, &mut dst));
-    assert_eq!(dst, Value::Number(7.0));
-    dict.set("x".into(), Value::Number(8.0));
+    assert_eq!(dst, Value::number(7.0));
+    dict.set("x".into(), Value::number(8.0));
     assert!(domain.mega_lookup_into(&dict, &key_x, &mut dst));
-    assert_eq!(dst, Value::Number(8.0));
+    assert_eq!(dst, Value::number(8.0));
     dict.define_property("x".into(), Property::accessor(None, None, true, true));
     assert!(!domain.mega_lookup_into(&dict, &key_x, &mut dst));
     // Foreign domain with identical numeric LayoutId cannot hit this domain's MegaTable.
@@ -879,7 +881,7 @@ fn mega_cache_is_lazy_keyed_by_layout_id_epoch_and_invalidates_mutations_and_rea
                 Some(&lim),
             )
             .and_then(ReadOutcome::value),
-        Some(Value::Undefined)
+        Some(Value::undefined())
     );
     assert!(lim.mega_lookup_into(&empty_obj, &dead_key, &mut dst));
     drop(dead_key);
@@ -975,7 +977,7 @@ fn mega_cache_end_to_end_js_handles_prototypes_accessors_proxies_and_realms() {
         true;
         "#,
     );
-    assert_eq!(result, Ok(Value::Boolean(true)));
+    assert_eq!(result, Ok(Value::boolean(true)));
 }
 
 #[test]
@@ -1092,7 +1094,7 @@ fn mono_proto_const_ic_handles_same_shape_different_protos_set_proto_mutations_a
         true;
         "#,
     );
-    assert_eq!(result, Ok(Value::Boolean(true)));
+    assert_eq!(result, Ok(Value::boolean(true)));
 }
 
 #[test]
@@ -1105,7 +1107,7 @@ fn string_wrapper_non_index_mono_ic_and_invalidation() {
     let string_proto = ObjectRef::with_prototype(HashMap::new(), None, &domain);
     string_proto.set_string_data(crate::JsString::from("abc"));
     string_proto.defer_string_indices();
-    string_proto.set("slice".into(), Value::Number(7.0));
+    string_proto.set("slice".into(), Value::number(7.0));
     assert_eq!(string_proto.named_kind(), Some(3));
 
     let foreign_domain = AtomDomain::new();
@@ -1113,7 +1115,7 @@ fn string_wrapper_non_index_mono_ic_and_invalidation() {
     let foreign_string = ObjectRef::with_prototype(HashMap::new(), None, &foreign_domain);
     foreign_string.set_string_data(crate::JsString::from("abc"));
     foreign_string.defer_string_indices();
-    foreign_string.set("slice".into(), Value::Number(99.0));
+    foreign_string.set("slice".into(), Value::number(99.0));
 
     let slice_cache = NamedPropertyCache::default();
     let slice_name = crate::JsString::from("slice");
@@ -1137,11 +1139,11 @@ fn string_wrapper_non_index_mono_ic_and_invalidation() {
             0,
             "StringWrapper must never set MONO_WRITABLE_BIT"
         );
-        let mut dst = Value::Undefined;
+        let mut dst = Value::undefined();
         assert!(slice_cache.get_hot_own_shared_into(&domain, None, None, &string_proto, &mut dst));
-        assert_eq!(dst, Value::Number(7.0));
+        assert_eq!(dst, Value::number(7.0));
         // Foreign domain StringWrapper must miss cleanly.
-        let mut foreign_dst = Value::Undefined;
+        let mut foreign_dst = Value::undefined();
         assert!(!slice_cache.get_hot_own_shared_into(
             &domain,
             None,
@@ -1150,9 +1152,9 @@ fn string_wrapper_non_index_mono_ic_and_invalidation() {
             &mut foreign_dst
         ));
         // Live data overwrite is reflected immediately through the shared slot.
-        string_proto.set("slice".into(), Value::Number(11.0));
+        string_proto.set("slice".into(), Value::number(11.0));
         assert!(slice_cache.get_hot_own_shared_into(&domain, None, None, &string_proto, &mut dst));
-        assert_eq!(dst, Value::Number(11.0));
+        assert_eq!(dst, Value::number(11.0));
         // Deleting the property transitions layout and misses the old mono_layout_id.
         string_proto.delete_own_property("slice");
         assert!(!slice_cache.get_hot_own_shared_into(&domain, None, None, &string_proto, &mut dst));
@@ -1218,7 +1220,7 @@ fn string_wrapper_non_index_mono_ic_and_invalidation() {
         true;
         "#,
     );
-    assert_eq!(result, Ok(Value::Boolean(true)));
+    assert_eq!(result, Ok(Value::boolean(true)));
 }
 
 #[test]
@@ -1233,20 +1235,20 @@ fn s61b_shared_poly_mixed_outcomes_mega_sentinel_and_two_add_recipes() {
     let o_ro = ObjectRef::new(HashMap::new(), &domain);
     o_ro.define_property(
         "x".into(),
-        Property::data(Value::Number(20.0), true, false, true),
+        Property::data(Value::number(20.0), true, false, true),
     );
-    o_ro.set("tag".into(), Value::Number(1.0));
+    o_ro.set("tag".into(), Value::number(1.0));
     let o_miss = ObjectRef::with_prototype(HashMap::new(), None, &domain);
-    o_miss.set("other".into(), Value::Number(2.0));
+    o_miss.set("other".into(), Value::number(2.0));
     let o_inh = ObjectRef::with_prototype(HashMap::new(), Some(proto.clone()), &domain);
-    o_inh.set("inhTag".into(), Value::Number(3.0));
+    o_inh.set("inhTag".into(), Value::number(3.0));
 
     let cache = NamedPropertyCache::default();
     for (obj, expected) in [
-        (&o_own, Value::Number(10.0)),
-        (&o_ro, Value::Number(20.0)),
-        (&o_miss, Value::Undefined),
-        (&o_inh, Value::Number(77.0)),
+        (&o_own, Value::number(10.0)),
+        (&o_ro, Value::number(20.0)),
+        (&o_miss, Value::undefined()),
+        (&o_inh, Value::number(77.0)),
     ] {
         let res = cache
             .resolve_read(NamedTarget::Object(obj), key_x.js_string(), Some(&key_x))
@@ -1258,7 +1260,7 @@ fn s61b_shared_poly_mixed_outcomes_mega_sentinel_and_two_add_recipes() {
             Some(&domain),
         );
         if domain.ic_policy().enabled {
-            let mut dst = Value::Null;
+            let mut dst = Value::null();
             assert!(cache.get_hot_own_shared_into(&domain, None, None, obj, &mut dst));
             assert_eq!(dst, expected);
         }
@@ -1269,34 +1271,34 @@ fn s61b_shared_poly_mixed_outcomes_mega_sentinel_and_two_add_recipes() {
             Entries::SharedPoly(_)
         ));
         // All 4 ways hit through SharedPoly LayoutId fast path.
-        let mut dst = Value::Null;
+        let mut dst = Value::null();
         assert!(cache.get_hot_own_shared_into(&domain, None, None, &o_own, &mut dst));
-        assert_eq!(dst, Value::Number(10.0));
+        assert_eq!(dst, Value::number(10.0));
         assert!(cache.get_hot_own_shared_into(&domain, None, None, &o_ro, &mut dst));
-        assert_eq!(dst, Value::Number(20.0));
+        assert_eq!(dst, Value::number(20.0));
         assert!(cache.get_hot_own_shared_into(&domain, None, None, &o_miss, &mut dst));
-        assert_eq!(dst, Value::Undefined);
+        assert_eq!(dst, Value::undefined());
         assert!(cache.get_hot_own_shared_into(&domain, None, None, &o_inh, &mut dst));
-        assert_eq!(dst, Value::Number(77.0));
+        assert_eq!(dst, Value::number(77.0));
 
         // SharedPoly writes: writable way writes in-place, read-only returns ReadOnly,
         // missing/inherited return None.
         assert!(matches!(
-            cache.write_in_domain(&domain, &o_own, &Value::Number(15.0)),
+            cache.write_in_domain(&domain, &o_own, &Value::number(15.0)),
             Some(OwnDataPropertyWrite::Written)
         ));
-        assert_eq!(o_own.own_property("x").unwrap().value, Value::Number(15.0));
+        assert_eq!(o_own.own_property("x").unwrap().value, Value::number(15.0));
         assert!(matches!(
-            cache.write_in_domain(&domain, &o_ro, &Value::Number(99.0)),
+            cache.write_in_domain(&domain, &o_ro, &Value::number(99.0)),
             Some(OwnDataPropertyWrite::ReadOnly)
         ));
-        assert_eq!(o_ro.own_property("x").unwrap().value, Value::Number(20.0));
+        assert_eq!(o_ro.own_property("x").unwrap().value, Value::number(20.0));
         assert!(
             cache
-                .write_owned_in_domain(&domain, &o_own, Value::Number(18.0))
+                .write_owned_in_domain(&domain, &o_own, Value::number(18.0))
                 .is_ok()
         );
-        assert_eq!(o_own.own_property("x").unwrap().value, Value::Number(18.0));
+        assert_eq!(o_own.own_property("x").unwrap().value, Value::number(18.0));
 
         // Foreign domain with matching numeric LayoutId must NOT hit SharedPoly write.
         let foreign = AtomDomain::new();
@@ -1304,16 +1306,16 @@ fn s61b_shared_poly_mixed_outcomes_mega_sentinel_and_two_add_recipes() {
         let foreign_obj = object(&foreign, "x", 5.0);
         assert!(
             cache
-                .write_owned_in_domain(&domain, &foreign_obj, Value::Number(9.0))
+                .write_owned_in_domain(&domain, &foreign_obj, Value::number(9.0))
                 .is_err()
         );
         assert_eq!(
             foreign_obj.own_property("x").unwrap().value,
-            Value::Number(5.0)
+            Value::number(5.0)
         );
 
         // Mutating prototype invalidates InheritedConstant way cleanly.
-        proto.set("x".into(), Value::Number(88.0));
+        proto.set("x".into(), Value::number(88.0));
         assert!(!cache.get_hot_own_shared_into(&domain, None, None, &o_inh, &mut dst));
         // Re-record o_inh so all 4 ways are live, then a 5th distinct shape overflows to Mega.
         let res_inh2 = cache
@@ -1326,13 +1328,13 @@ fn s61b_shared_poly_mixed_outcomes_mega_sentinel_and_two_add_recipes() {
             Some(&domain),
         );
         assert!(cache.get_hot_own_shared_into(&domain, None, None, &o_inh, &mut dst));
-        assert_eq!(dst, Value::Number(88.0));
+        assert_eq!(dst, Value::number(88.0));
 
         // 5th distinct shape overflows SharedPoly -> Mega with MONO_MEGA_SENTINEL!
         let o5 = ObjectRef::new(HashMap::new(), &domain);
-        o5.set("z1".into(), Value::Null);
-        o5.set("z2".into(), Value::Null);
-        o5.set("x".into(), Value::Number(50.0));
+        o5.set("z1".into(), Value::null());
+        o5.set("z2".into(), Value::null());
+        o5.set("x".into(), Value::number(50.0));
         let res5 = cache
             .resolve_read(NamedTarget::Object(&o5), key_x.js_string(), Some(&key_x))
             .unwrap();
@@ -1350,32 +1352,32 @@ fn s61b_shared_poly_mixed_outcomes_mega_sentinel_and_two_add_recipes() {
     let add_cache = NamedPropertyCache::default();
     let key_z = domain.intern("z");
     let s1a = ObjectRef::new(HashMap::new(), &domain);
-    s1a.set("a".into(), Value::Number(1.0));
+    s1a.set("a".into(), Value::number(1.0));
     let before1 = add_cache.before_write_version(&s1a);
-    s1a.set("z".into(), Value::Number(10.0));
+    s1a.set("z".into(), Value::number(10.0));
     add_cache.record_data_slot(&s1a, &key_z, 1, before1, true, Some(&domain));
 
     let s2a = ObjectRef::new(HashMap::new(), &domain);
-    s2a.set("b".into(), Value::Number(2.0));
+    s2a.set("b".into(), Value::number(2.0));
     let before2 = add_cache.before_write_version(&s2a);
-    s2a.set("z".into(), Value::Number(20.0));
+    s2a.set("z".into(), Value::number(20.0));
     add_cache.record_data_slot(&s2a, &key_z, 1, before2, true, Some(&domain));
 
     if domain.ic_policy().enabled {
         let s1b = ObjectRef::new(HashMap::new(), &domain);
-        s1b.set("a".into(), Value::Number(3.0));
+        s1b.set("a".into(), Value::number(3.0));
         let s2b = ObjectRef::new(HashMap::new(), &domain);
-        s2b.set("b".into(), Value::Number(4.0));
+        s2b.set("b".into(), Value::number(4.0));
         assert!(matches!(
-            add_cache.write_in_domain(&domain, &s1b, &Value::Number(30.0)),
+            add_cache.write_in_domain(&domain, &s1b, &Value::number(30.0)),
             Some(OwnDataPropertyWrite::Written)
         ));
         assert!(matches!(
-            add_cache.write_in_domain(&domain, &s2b, &Value::Number(40.0)),
+            add_cache.write_in_domain(&domain, &s2b, &Value::number(40.0)),
             Some(OwnDataPropertyWrite::Written)
         ));
-        assert_eq!(s1b.own_property("z").unwrap().value, Value::Number(30.0));
-        assert_eq!(s2b.own_property("z").unwrap().value, Value::Number(40.0));
+        assert_eq!(s1b.own_property("z").unwrap().value, Value::number(30.0));
+        assert_eq!(s2b.own_property("z").unwrap().value, Value::number(40.0));
     }
 
     // 3. End-to-end JS: mixed 4-way poly (own/missing/proto-const), proto mutation,
@@ -1420,5 +1422,5 @@ fn s61b_shared_poly_mixed_outcomes_mega_sentinel_and_two_add_recipes() {
         true;
         "#,
     );
-    assert_eq!(result, Ok(Value::Boolean(true)));
+    assert_eq!(result, Ok(Value::boolean(true)));
 }

@@ -14,7 +14,7 @@ pub(super) fn array_species_create(
     if !is_array_species_receiver(&receiver)? {
         return default_array_species_create(length, env);
     }
-    if let Value::Array(array) = &receiver
+    if let crate::ValueView::Array(array) = (receiver).view()
         && species_is_intrinsic_array(array, env)
     {
         return default_array_species_create(length, env);
@@ -25,14 +25,14 @@ pub(super) fn array_species_create(
         let realm_c = crate::property::get_function_realm(&constructor, env)?;
         if !std::rc::Rc::ptr_eq(&realm_c, env.realm())
             && matches!(
-                &constructor,
-                Value::Function(function)
+                (constructor).view(),
+                crate::ValueView::Function(function)
                     if function.native == Some(crate::NativeFunction::Array)
                         && function.bound.is_none()
                         && std::rc::Rc::ptr_eq(function.creation_realm(), &realm_c)
             )
         {
-            constructor = Value::Undefined;
+            constructor = Value::undefined();
         }
     }
     if is_object_like(&constructor) {
@@ -40,11 +40,11 @@ pub(super) fn array_species_create(
             constructor =
                 property_value_key(constructor, &PropertyKey::Symbol(species_symbol), env)?;
         }
-        if matches!(constructor, Value::Null) {
-            constructor = Value::Undefined;
+        if matches!(constructor.view(), crate::ValueView::Null) {
+            constructor = Value::undefined();
         }
     }
-    if matches!(constructor, Value::Undefined) {
+    if matches!(constructor.view(), crate::ValueView::Undefined) {
         return default_array_species_create(length, env);
     }
     ensure_constructor(&constructor).map_err(|_| RuntimeError {
@@ -54,7 +54,7 @@ pub(super) fn array_species_create(
     construct_function(
         constructor.clone(),
         constructor,
-        vec![Value::Number(length as f64)],
+        vec![Value::number(length as f64)],
         env,
     )
 }
@@ -93,9 +93,12 @@ fn species_is_intrinsic_array_with_species(
     if !(array.uses_prototype_object(&prototype)) {
         return false;
     }
-    let crate::value::OwnDataPropertyRead::Data(Value::Function(constructor)) =
+    let crate::value::OwnDataPropertyRead::Data(constructor) =
         prototype.own_data_property_read("constructor")
     else {
+        return false;
+    };
+    let Some(constructor) = constructor.into_function() else {
         return false;
     };
     if constructor.native != Some(crate::NativeFunction::Array) || constructor.bound.is_some() {
@@ -108,8 +111,8 @@ fn species_is_intrinsic_array_with_species(
         .own_symbol_property(&species)
         .is_some_and(|property| {
             matches!(
-                property.getter(),
-                Some(Value::Function(getter))
+                property.getter().as_ref().map(|v| v.view()),
+                Some(crate::ValueView::Function(getter))
                     if getter.native == Some(crate::NativeFunction::SpeciesGetter)
             )
         })
@@ -125,7 +128,7 @@ fn default_array_species_create(
             message: "RangeError: invalid array length".to_owned(),
         });
     }
-    Ok(Value::Array(ArrayRef::new_with_length(env.realm(), length)))
+    Ok(Value::array(ArrayRef::new_with_length(env.realm(), length)))
 }
 
 pub(super) fn validate_array_species_constructor(
@@ -133,15 +136,17 @@ pub(super) fn validate_array_species_constructor(
     method: &str,
     env: &mut crate::context::Context<'_>,
 ) -> Result<(), RuntimeError> {
-    let Value::Array(array) = &receiver else {
+    let crate::ValueView::Array(array) = (receiver).view() else {
         return Ok(());
     };
     if species_is_intrinsic_array(array, env) {
         return Ok(());
     }
 
-    match property_value(receiver, "constructor", env)? {
-        Value::Undefined | Value::Function(_) | Value::Object(_) => Ok(()),
+    match (property_value(receiver, "constructor", env)?).into_owned() {
+        crate::ValueOwned::Undefined
+        | crate::ValueOwned::Function(_)
+        | crate::ValueOwned::Object(_) => Ok(()),
         _ => Err(RuntimeError {
             thrown: None,
             message: format!(
@@ -179,7 +184,7 @@ pub(super) fn set_array_like_length(
     if crate::object::define_property_on_value_key(
         target,
         PropertyKey::from("length"),
-        Property::data(Value::Number(length as f64), false, true, false),
+        Property::data(Value::number(length as f64), false, true, false),
         env,
     )? {
         return Ok(());
@@ -191,21 +196,26 @@ pub(super) fn set_array_like_length(
 }
 
 fn is_array_species_receiver(value: &Value) -> Result<bool, RuntimeError> {
-    if matches!(value, Value::Array(_)) {
+    if matches!(value.view(), crate::ValueView::Array(_)) {
         return Ok(true);
     }
-    match value {
-        Value::Proxy(proxy) => crate::proxy::proxy_target_is_array_result(proxy),
+    match value.view() {
+        crate::ValueView::Proxy(proxy) => crate::proxy::proxy_target_is_array_result(proxy),
         _ => Ok(false),
     }
 }
 
 fn is_object_like(value: &Value) -> bool {
-    if matches!(value, Value::Object(object) if symbol::is_symbol_primitive(object)) {
+    if matches!(value.view(), crate::ValueView::Object(object) if symbol::is_symbol_primitive(object))
+    {
         return false;
     }
     matches!(
-        value,
-        Value::Object(_) | Value::Function(_) | Value::Array(_) | Value::Map(_) | Value::Set(_)
-    ) || matches!(value, Value::Proxy(_))
+        value.view(),
+        crate::ValueView::Object(_)
+            | crate::ValueView::Function(_)
+            | crate::ValueView::Array(_)
+            | crate::ValueView::Map(_)
+            | crate::ValueView::Set(_)
+    ) || matches!(value.view(), crate::ValueView::Proxy(_))
 }

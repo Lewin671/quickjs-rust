@@ -23,87 +23,87 @@ fn every_callable_kind_still_produces_its_own_result() {
         (
             "ordinary",
             "function f(a) { return a + 1; } f(1);",
-            Value::Number(2.0),
+            Value::number(2.0),
         ),
         (
             "ordinary with default parameter",
             "function f(a, b = 10) { return a + b; } f(1);",
-            Value::Number(11.0),
+            Value::number(11.0),
         ),
         (
             "ordinary with rest parameter",
             "function f(...rest) { return rest.length; } f(1, 2, 3);",
-            Value::Number(3.0),
+            Value::number(3.0),
         ),
         (
             "prototype method reading this",
             "function C(v) { this.v = v; }
              C.prototype.get = function (a) { return this.v + a; };
              new C(1).get(2);",
-            Value::Number(3.0),
+            Value::number(3.0),
         ),
         (
             "capturing closure",
             "function make(step) { return function (a) { return a + step; }; }
              make(5)(1);",
-            Value::Number(6.0),
+            Value::number(6.0),
         ),
         (
             "named function expression recursion",
             "var f = function fact(n) { return n <= 1 ? 1 : n * fact(n - 1); };
              f(5);",
-            Value::Number(120.0),
+            Value::number(120.0),
         ),
-        ("native", "Math.max(1, 2, 3);", Value::Number(3.0)),
+        ("native", "Math.max(1, 2, 3);", Value::number(3.0)),
         (
             "bound",
             "function f(a, b) { return a + b; } f.bind(null, 1)(2);",
-            Value::Number(3.0),
+            Value::number(3.0),
         ),
         (
             "proxy apply",
             "new Proxy(function (a) { return a + 1; }, {})(1);",
-            Value::Number(2.0),
+            Value::number(2.0),
         ),
         (
             "base class construction",
             "class Base { constructor(v) { this.v = v; } } new Base(7).v;",
-            Value::Number(7.0),
+            Value::number(7.0),
         ),
         (
             "derived construction returning this",
             "class Base { constructor(v) { this.v = v; } }
              class Derived extends Base { constructor(v) { super(v + 1); } }
              new Derived(1).v;",
-            Value::Number(2.0),
+            Value::number(2.0),
         ),
         (
             "class field initializer",
             "class C { field = 4; } new C().field;",
-            Value::Number(4.0),
+            Value::number(4.0),
         ),
         (
             "generator resumed twice",
             "function* g() { yield 1; yield 2; }
              var it = g();
              it.next().value + it.next().value;",
-            Value::Number(3.0),
+            Value::number(3.0),
         ),
         (
             "direct-eval-capable body",
             "function f(a) { var local = a; eval('local = local + 1;'); return local; }
              f(1);",
-            Value::Number(2.0),
+            Value::number(2.0),
         ),
         (
             "with-statement body",
             "function f(o) { with (o) { return x + 1; } } f({ x: 1 });",
-            Value::Number(2.0),
+            Value::number(2.0),
         ),
         (
             "arguments object",
             "function f() { return arguments.length + arguments[0]; } f(5, 6);",
-            Value::Number(7.0),
+            Value::number(7.0),
         ),
     ];
     for (name, source, expected) in cases {
@@ -171,57 +171,57 @@ fn closed_form_receiver_arithmetic_declines_every_non_numeric_input() {
          Holder.prototype.advance = function (value) { return value + this.step; }; \
          Holder.prototype.sum = function (a, b) { return a + b + this.step; }; ";
     let cases: &[(&str, &str, Value)] = &[
-        ("numbers", "new Holder(1).advance(5);", Value::Number(6.0)),
+        ("numbers", "new Holder(1).advance(5);", Value::number(6.0)),
         (
             "string argument concatenates",
             "new Holder(1).advance('2');",
-            Value::String("21".to_owned().into()),
+            Value::string("21".to_owned().into()),
         ),
         (
             "string property concatenates",
             "new Holder('x').advance(5);",
-            Value::String("5x".to_owned().into()),
+            Value::string("5x".to_owned().into()),
         ),
         (
             "object argument coerces through valueOf",
             "new Holder(1).advance({valueOf: function () { return 9; }});",
-            Value::Number(10.0),
+            Value::number(10.0),
         ),
         (
             "missing argument is undefined, not absent",
             "String(new Holder(1).advance());",
-            Value::String("NaN".to_owned().into()),
+            Value::string("NaN".to_owned().into()),
         ),
         (
             "missing property is undefined, not absent",
             "String(new Holder(undefined).advance(5));",
-            Value::String("NaN".to_owned().into()),
+            Value::string("NaN".to_owned().into()),
         ),
         (
             "negative zero survives",
             "1 / new Holder(-0).advance(-0);",
-            Value::Number(f64::NEG_INFINITY),
+            Value::number(f64::NEG_INFINITY),
         ),
         (
             "two arguments and a receiver property",
             "new Holder(1).sum(2, 3);",
-            Value::Number(6.0),
+            Value::number(6.0),
         ),
         (
             "two arguments, one missing",
             "String(new Holder(1).sum(2));",
-            Value::String("NaN".to_owned().into()),
+            Value::string("NaN".to_owned().into()),
         ),
         (
             "an accessor receiver property still runs its getter",
             "var o = {get step() { return 3; }, advance: Holder.prototype.advance}; o.advance(5);",
-            Value::Number(8.0),
+            Value::number(8.0),
         ),
         (
             "an inherited receiver property still resolves",
             "var p = {step: 2}; var c = Object.create(p); c.advance = Holder.prototype.advance; \
              c.advance(5);",
-            Value::Number(7.0),
+            Value::number(7.0),
         ),
     ];
     for (label, source, expected) in cases {
@@ -249,7 +249,7 @@ fn natives_answer_the_same_on_repeated_calls_across_families() {
              }
              out.join(';');"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "1,x,{\"i\":0},0,1,2,ff,true,true,function,0,true,A,70;\
              1,y,{\"i\":1},2,2,2,ff,true,true,function,0,true,B,71;\
              2,z,{\"i\":2},4,3,2,ff,true,true,function,0,true,C,72"

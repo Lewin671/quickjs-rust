@@ -148,7 +148,10 @@ pub(crate) fn native_agent_start(
 ) -> Result<Value, RuntimeError> {
     let context = agent_context(env)?;
     let source = to_js_string_with_env(
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
     let worker_source = source.to_lexer_wtf16();
@@ -157,7 +160,7 @@ pub(crate) fn native_agent_start(
     // The worker builds its own engine, values, and SharedArrayBuffer objects on
     // its thread; only the `Send` cluster, receiver, and source string cross.
     std::thread::spawn(move || run_worker(&worker_source, cluster, inbox));
-    Ok(Value::Undefined)
+    Ok(Value::undefined())
 }
 
 /// `$262.agent.broadcast(sab)`: delivers `sab`'s shared backing to every worker.
@@ -166,7 +169,8 @@ pub(crate) fn native_agent_broadcast(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let context = agent_context(env)?;
-    let Some(Value::Object(object)) = argument_values.first() else {
+    let Some(crate::ValueView::Object(object)) = argument_values.first().as_ref().map(|v| v.view())
+    else {
         return Err(RuntimeError {
             thrown: None,
             message: "TypeError: $262.agent.broadcast requires a SharedArrayBuffer".to_owned(),
@@ -184,7 +188,7 @@ pub(crate) fn native_agent_broadcast(
         backing,
         max_byte_length,
     });
-    Ok(Value::Undefined)
+    Ok(Value::undefined())
 }
 
 /// `$262.agent.getReport()`: pops the oldest worker report, or `null`.
@@ -193,8 +197,8 @@ pub(crate) fn native_agent_get_report(
 ) -> Result<Value, RuntimeError> {
     let context = agent_context(env)?;
     Ok(match context.cluster.pop_report() {
-        Some(report) => Value::String(crate::JsString::from_u16_vec(report)),
-        None => Value::Null,
+        Some(report) => Value::string(crate::JsString::from_u16_vec(report)),
+        None => Value::null(),
     })
 }
 
@@ -205,11 +209,14 @@ pub(crate) fn native_agent_report(
 ) -> Result<Value, RuntimeError> {
     let context = agent_context(env)?;
     let report = to_js_string_with_env(
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
     context.cluster.push_report(report.to_code_units());
-    Ok(Value::Undefined)
+    Ok(Value::undefined())
 }
 
 /// `$262.agent.sleep(ms)`: blocks this agent's thread for `ms` milliseconds.
@@ -218,13 +225,16 @@ pub(crate) fn native_agent_sleep(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let ms = crate::to_number_with_env(
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
     if ms.is_finite() && ms > 0.0 {
         std::thread::sleep(Duration::from_millis(ms as u64));
     }
-    Ok(Value::Undefined)
+    Ok(Value::undefined())
 }
 
 /// `$262.agent.monotonicNow()`: milliseconds since the cluster started.
@@ -232,7 +242,7 @@ pub(crate) fn native_agent_monotonic_now(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let context = agent_context(env)?;
-    Ok(Value::Number(context.cluster.monotonic_now_ms()))
+    Ok(Value::number(context.cluster.monotonic_now_ms()))
 }
 
 /// `$262.agent.receiveBroadcast(callback)`: blocks until the main agent
@@ -243,7 +253,10 @@ pub(crate) fn native_agent_receive_broadcast(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let context = agent_context(env)?;
-    let callback = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let callback = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     let receiver = lock(&context.inbox).take().ok_or_else(|| RuntimeError {
         thrown: None,
         message: "TypeError: $262.agent.receiveBroadcast is only available to a worker agent once"
@@ -252,7 +265,7 @@ pub(crate) fn native_agent_receive_broadcast(
     // Block this worker thread until the main agent broadcasts. A dropped sender
     // (main agent finished) ends the worker quietly.
     let Ok(message) = receiver.recv() else {
-        return Ok(Value::Undefined);
+        return Ok(Value::undefined());
     };
     let buffer = crate::array_buffer::shared_array_buffer_from_backing(
         env,
@@ -261,18 +274,18 @@ pub(crate) fn native_agent_receive_broadcast(
     );
     call_function(
         callback,
-        Value::Undefined,
-        vec![Value::Object(buffer)],
+        Value::undefined(),
+        vec![Value::object(buffer)],
         env,
         false,
     )?;
-    Ok(Value::Undefined)
+    Ok(Value::undefined())
 }
 
 /// `$262.agent.leaving()`: signals the worker is done. The thread exits once the
 /// worker source returns, so this is a no-op acknowledgement.
 pub(crate) fn native_agent_leaving() -> Result<Value, RuntimeError> {
-    Ok(Value::Undefined)
+    Ok(Value::undefined())
 }
 
 /// JS prelude prepended to a worker's source so `$262.agent.*` resolves to the

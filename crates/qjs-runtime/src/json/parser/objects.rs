@@ -64,7 +64,7 @@ impl<'a> JsonParser<'a> {
         let (object, prediction) = OrderedDataPropertyBuilder::finish_sequence(properties);
         self.sequences[depth] = prediction;
         self.object_depth -= 1;
-        Ok(empty_node(Value::Object(object)))
+        Ok(empty_node(Value::object(object)))
     }
 }
 
@@ -82,7 +82,7 @@ mod tests {
                 && Object.getPrototypeOf(xs[0])===Object.prototype;
         "#
             ),
-            Ok(Value::Boolean(true))
+            Ok(Value::boolean(true))
         );
     }
     #[test]
@@ -97,7 +97,7 @@ mod tests {
             xs[1].__proto__===3 && Object.getPrototypeOf(xs[1])===Object.prototype && errors===3;
         "#
             ),
-            Ok(Value::Boolean(true))
+            Ok(Value::boolean(true))
         );
     }
 }

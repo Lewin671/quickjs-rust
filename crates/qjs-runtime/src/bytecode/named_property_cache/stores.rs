@@ -188,7 +188,7 @@ impl CacheData {
             object.note_cached_append(is_index);
             Ok(OwnDataPropertyWrite::Written)
         } else {
-            Err(cell.unwrap_or(Value::Undefined))
+            Err(cell.unwrap_or(Value::undefined()))
         }
     }
 
@@ -347,7 +347,7 @@ impl CacheData {
         if ok {
             Ok(OwnDataPropertyWrite::Written)
         } else {
-            Err(cell.unwrap_or(Value::Undefined))
+            Err(cell.unwrap_or(Value::undefined()))
         }
     }
 

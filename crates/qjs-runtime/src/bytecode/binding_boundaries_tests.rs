@@ -133,13 +133,13 @@ fn a_global_reference_keeps_its_selected_base_across_yield() {
         crate::eval_test262(
             "var ES=__quickjsRustEvalScript;function* g(){__boundaryName=(yield 1,ES('let __boundaryName=0;'),9);}var it=g();it.next();it.next();''+globalThis.__boundaryName+':'+__boundaryName"
         ),
-        Ok(Value::String("9:0".into()))
+        Ok(Value::string("9:0".into()))
     );
     assert_eq!(
         eval(
             "function f(){var a=[];for(let x=0;x<2;x++){a.push(()=>x);}return a.map(g=>g()).join(',');}f()"
         ),
-        Ok(Value::String("0,1".into()))
+        Ok(Value::string("0,1".into()))
     );
 }
 
@@ -182,7 +182,7 @@ fn non_captured_non_dynamic_scopes_elide_binding_boundaries_while_keeping_tdz() 
                 return seen.join(',');\
             } f();"
         ),
-        Ok(Value::String("10,ReferenceError,11".into()))
+        Ok(Value::string("10,ReferenceError,11".into()))
     );
 
     // 2. Switch case-block lexical TDZ (including loop `continue` skipping normal switch exit).
@@ -204,7 +204,7 @@ fn non_captured_non_dynamic_scopes_elide_binding_boundaries_while_keeping_tdz() 
                 return out.join(',');\
             } f();"
         ),
-        Ok(Value::String("42,ReferenceError".into()))
+        Ok(Value::string("42,ReferenceError".into()))
     );
 
     // 3. Catch parameter shadowing and re-entry isolation.
@@ -225,7 +225,7 @@ fn non_captured_non_dynamic_scopes_elide_binding_boundaries_while_keeping_tdz() 
                 return out.join(',');\
             } f();"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "err0,ReferenceError,mut0,outer,err1,ReferenceError,mut1,outer".into()
         ))
     );
@@ -246,7 +246,7 @@ fn non_captured_non_dynamic_scopes_elide_binding_boundaries_while_keeping_tdz() 
                 return out.join(',');\
             } f();"
         ),
-        Ok(Value::String("0,ReferenceError,10".into()))
+        Ok(Value::string("0,ReferenceError,10".into()))
     );
 }
 
@@ -259,10 +259,10 @@ fn top_level_reference_elision_respects_cross_script_global_mutations() {
         realm
             .eval("globalThis.shadowed = 10; function bump() { shadowed += 5; return shadowed; }")
             .unwrap();
-        assert_eq!(realm.eval("bump()"), Ok(Value::Number(15.0)));
+        assert_eq!(realm.eval("bump()"), Ok(Value::number(15.0)));
         realm.eval("let shadowed = 100;").unwrap();
-        assert_eq!(realm.eval("bump()"), Ok(Value::Number(105.0)));
-        assert_eq!(realm.eval("globalThis.shadowed"), Ok(Value::Number(15.0)));
+        assert_eq!(realm.eval("bump()"), Ok(Value::number(105.0)));
+        assert_eq!(realm.eval("globalThis.shadowed"), Ok(Value::number(15.0)));
     }
 
     // 2. Second script deletes a configurable global property read/updated by script 1.
@@ -272,11 +272,11 @@ fn top_level_reference_elision_respects_cross_script_global_mutations() {
         realm
             .eval("globalThis.cfg = 7; function incCfg() { cfg++; return cfg; }")
             .unwrap();
-        assert_eq!(realm.eval("incCfg()"), Ok(Value::Number(8.0)));
+        assert_eq!(realm.eval("incCfg()"), Ok(Value::number(8.0)));
         realm.eval("delete globalThis.cfg;").unwrap();
         assert_eq!(
             realm.eval("try { incCfg(); 'ok'; } catch (e) { e.name; }"),
-            Ok(Value::String("ReferenceError".into()))
+            Ok(Value::string("ReferenceError".into()))
         );
     }
 
@@ -290,7 +290,7 @@ fn top_level_reference_elision_respects_cross_script_global_mutations() {
                 "globalThis.acc = 1; var fixedVar = 2; function incAcc() { acc += 3; return acc; }",
             )
             .unwrap();
-        assert_eq!(realm.eval("incAcc()"), Ok(Value::Number(4.0)));
+        assert_eq!(realm.eval("incAcc()"), Ok(Value::number(4.0)));
         realm
             .eval(
                 "var gets = 0, sets = 0, backing = 20;\
@@ -303,19 +303,19 @@ fn top_level_reference_elision_respects_cross_script_global_mutations() {
             .unwrap();
         assert_eq!(
             realm.eval("incAcc() + ':' + gets + ':' + sets + ':' + backing"),
-            Ok(Value::String("23:2:1:23".into()))
+            Ok(Value::string("23:2:1:23".into()))
         );
         // Re-running a top-level compound update in a second script observes the accessor too.
         assert_eq!(
             realm.eval("acc++; acc + ':' + gets + ':' + sets + ':' + backing"),
-            Ok(Value::String("24:4:2:24".into()))
+            Ok(Value::string("24:4:2:24".into()))
         );
         // Non-configurable global `var` cannot be redefined as an accessor.
         assert_eq!(
             realm.eval(
                 "try { Object.defineProperty(globalThis, 'fixedVar', { get() { return 9; } }); 'ok'; } catch (e) { e.name; }"
             ),
-            Ok(Value::String("TypeError".into()))
+            Ok(Value::string("TypeError".into()))
         );
     }
 }

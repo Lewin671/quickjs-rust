@@ -4,45 +4,45 @@ use crate::{Value, eval};
 fn evaluates_error_builtins() {
     assert_eq!(
         eval("typeof Error;"),
-        Ok(Value::String("function".to_owned().into()))
+        Ok(Value::string("function".to_owned().into()))
     );
-    assert_eq!(eval("Error.length;"), Ok(Value::Number(1.0)));
-    assert_eq!(eval("Error.isError.length;"), Ok(Value::Number(1.0)));
+    assert_eq!(eval("Error.length;"), Ok(Value::number(1.0)));
+    assert_eq!(eval("Error.isError.length;"), Ok(Value::number(1.0)));
     assert_eq!(
         eval("Error.isError.name;"),
-        Ok(Value::String("isError".to_owned().into()))
+        Ok(Value::string("isError".to_owned().into()))
     );
     assert_eq!(
         eval("Error.prototype.constructor === Error;"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval("Error.prototype.name;"),
-        Ok(Value::String("Error".to_owned().into()))
+        Ok(Value::string("Error".to_owned().into()))
     );
     assert_eq!(
         eval("Error.prototype.message;"),
-        Ok(Value::String(crate::JsString::default()))
+        Ok(Value::string(crate::JsString::default()))
     );
     assert_eq!(
         eval("Error.prototype.toString.length;"),
-        Ok(Value::Number(0.0))
+        Ok(Value::number(0.0))
     );
     assert_eq!(
         eval("let error = new Error('boom'); error.message;"),
-        Ok(Value::String("boom".to_owned().into()))
+        Ok(Value::string("boom".to_owned().into()))
     );
     assert_eq!(
         eval("let error = new Error('boom'); error.constructor === Error;"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval("new Error('boom').toString();"),
-        Ok(Value::String("Error: boom".to_owned().into()))
+        Ok(Value::string("Error: boom".to_owned().into()))
     );
     assert_eq!(
         eval("Error('boom').toString();"),
-        Ok(Value::String("Error: boom".to_owned().into()))
+        Ok(Value::string("Error: boom".to_owned().into()))
     );
     assert!(
         eval("Error(Symbol('boom'));")
@@ -52,11 +52,11 @@ fn evaluates_error_builtins() {
     );
     assert_eq!(
         eval("new Error().toString();"),
-        Ok(Value::String("Error".to_owned().into()))
+        Ok(Value::string("Error".to_owned().into()))
     );
     assert_eq!(
         eval("let error = new Error('boom'); error.name = 'Custom'; error.toString();"),
-        Ok(Value::String("Custom: boom".to_owned().into()))
+        Ok(Value::string("Custom: boom".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -76,7 +76,7 @@ fn evaluates_error_builtins() {
                 }
              }).join('|');"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "true|true|true|true|true|true".to_owned().into()
         ))
     );
@@ -94,30 +94,30 @@ fn evaluates_error_builtins() {
     );
     assert_eq!(
         eval("Error.prototype.toString.call(Object(Symbol('boxed')));"),
-        Ok(Value::String("Error".to_owned().into()))
+        Ok(Value::string("Error".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let fn = function named() {}; fn.message = 'callable'; Error.prototype.toString.call(fn);"
         ),
-        Ok(Value::String("named: callable".to_owned().into()))
+        Ok(Value::string("named: callable".to_owned().into()))
     );
     assert_eq!(
         eval("Object.prototype.toString.call(new Error('boom'));"),
-        Ok(Value::String("[object Error]".to_owned().into()))
+        Ok(Value::string("[object Error]".to_owned().into()))
     );
     assert_eq!(
         eval("Error.isError(new Error('boom'));"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval("Error.isError(Error('boom'));"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
-    assert_eq!(eval("Error.isError({});"), Ok(Value::Boolean(false)));
-    assert_eq!(eval("Error.isError(Error);"), Ok(Value::Boolean(false)));
-    assert_eq!(eval("Error.isError();"), Ok(Value::Boolean(false)));
-    assert_eq!(eval("Error.isError('boom');"), Ok(Value::Boolean(false)));
+    assert_eq!(eval("Error.isError({});"), Ok(Value::boolean(false)));
+    assert_eq!(eval("Error.isError(Error);"), Ok(Value::boolean(false)));
+    assert_eq!(eval("Error.isError();"), Ok(Value::boolean(false)));
+    assert_eq!(eval("Error.isError('boom');"), Ok(Value::boolean(false)));
     assert!(
         eval("throw new Error('boom');")
             .expect_err("throwing an Error should fail evaluation")
@@ -138,62 +138,62 @@ fn evaluates_native_error_builtins() {
     ] {
         assert_eq!(
             eval(&format!("typeof {name};")),
-            Ok(Value::String("function".to_owned().into()))
+            Ok(Value::string("function".to_owned().into()))
         );
-        assert_eq!(eval(&format!("{name}.length;")), Ok(Value::Number(1.0)));
+        assert_eq!(eval(&format!("{name}.length;")), Ok(Value::number(1.0)));
         assert_eq!(
             eval(&format!("{name}.name;")),
-            Ok(Value::String(name.to_owned().into()))
+            Ok(Value::string(name.to_owned().into()))
         );
         assert_eq!(
             eval(&format!("{name}.prototype.name;")),
-            Ok(Value::String(name.to_owned().into()))
+            Ok(Value::string(name.to_owned().into()))
         );
         assert_eq!(
             eval(&format!("{name}.prototype.message;")),
-            Ok(Value::String(crate::JsString::default()))
+            Ok(Value::string(crate::JsString::default()))
         );
         assert_eq!(
             eval(&format!("{name}.prototype.constructor === {name};")),
-            Ok(Value::Boolean(true))
+            Ok(Value::boolean(true))
         );
         assert_eq!(
             eval(&format!("Object.getPrototypeOf({name}) === Error;")),
-            Ok(Value::Boolean(true))
+            Ok(Value::boolean(true))
         );
         assert_eq!(
             eval(&format!("Reflect.getPrototypeOf({name}) === Error;")),
-            Ok(Value::Boolean(true))
+            Ok(Value::boolean(true))
         );
         assert_eq!(
             eval(&format!("{name}.isError === Error.isError;")),
-            Ok(Value::Boolean(true))
+            Ok(Value::boolean(true))
         );
         assert_eq!(
             eval(&format!("let error = new {name}('boom'); error.message;")),
-            Ok(Value::String("boom".to_owned().into()))
+            Ok(Value::string("boom".to_owned().into()))
         );
         assert_eq!(
             eval(&format!("new {name}('boom') instanceof {name};")),
-            Ok(Value::Boolean(true))
+            Ok(Value::boolean(true))
         );
         assert_eq!(
             eval(&format!("new {name}('boom') instanceof Error;")),
-            Ok(Value::Boolean(true))
+            Ok(Value::boolean(true))
         );
         assert_eq!(
             eval(&format!("{name}('boom').toString();")),
-            Ok(Value::String(format!("{name}: boom").into()))
+            Ok(Value::string(format!("{name}: boom").into()))
         );
         assert_eq!(
             eval(&format!(
                 "Object.prototype.toString.call(new {name}('boom'));"
             )),
-            Ok(Value::String("[object Error]".to_owned().into()))
+            Ok(Value::string("[object Error]".to_owned().into()))
         );
         assert_eq!(
             eval(&format!("Error.isError(new {name}('boom'));")),
-            Ok(Value::Boolean(true))
+            Ok(Value::boolean(true))
         );
     }
 }
@@ -211,7 +211,7 @@ fn native_error_constructor_explicit_prototype_overrides_realm_error_parent() {
               TypeError.isError === undefined, \
               !('isError' in TypeError)].join(':');"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "true:true:true:true:true:true".to_owned().into()
         ))
     );
@@ -226,7 +226,7 @@ fn native_error_constructors_keep_their_realm_error_parent_after_rebinding() {
                  .map(function(constructor) { return Object.getPrototypeOf(constructor) === original; }) \
                  .join(':');"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "true:true:true:true:true:true:true:true".to_owned().into()
         ))
     );
@@ -245,7 +245,7 @@ fn native_error_constructor_named_set_walks_realm_error_parent() {
              TypeError.x = 7; \
              seen + ':' + receiverOk + ':' + TypeError.hasOwnProperty('x') + ':' + TypeError.x;"
         ),
-        Ok(Value::String("7:true:false:3".to_owned().into()))
+        Ok(Value::string("7:true:false:3".to_owned().into()))
     );
 }
 
@@ -257,7 +257,7 @@ fn native_error_constructor_get_and_has_walk_full_error_parent_chain() {
              Reflect.setPrototypeOf(Error, new Proxy({ x: 2 }, {})); \
              TypeError[key] + ':' + (key in TypeError) + ':' + TypeError.x + ':' + ('x' in TypeError);"
         ),
-        Ok(Value::String("4:true:2:true".to_owned().into()))
+        Ok(Value::string("4:true:2:true".to_owned().into()))
     );
 }
 
@@ -268,7 +268,7 @@ fn for_in_walks_native_error_constructor_parent() {
             "Error.enumProp = 1; let keys = ''; \
              for (let key in TypeError) keys += key; keys;"
         ),
-        Ok(Value::String("enumProp".to_owned().into()))
+        Ok(Value::string("enumProp".to_owned().into()))
     );
 }
 
@@ -283,7 +283,7 @@ fn error_constructors_use_new_target_realm_default_prototype() {
              delete other.Error; \
              Object.getPrototypeOf(Reflect.construct(Error, [], C)) === realmPrototype;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         crate::eval_test262(
@@ -294,7 +294,7 @@ fn error_constructors_use_new_target_realm_default_prototype() {
              delete other.SuppressedError; \
              Object.getPrototypeOf(Reflect.construct(SuppressedError, ['error', 'suppressed'], C)) === realmPrototype;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     for name in [
         "EvalError",
@@ -313,7 +313,7 @@ fn error_constructors_use_new_target_realm_default_prototype() {
                  delete other.{name}; \
                  Object.getPrototypeOf(Reflect.construct({name}, [], C)) === realmPrototype;"
             )),
-            Ok(Value::Boolean(true)),
+            Ok(Value::boolean(true)),
             "{name} should use newTarget's realm prototype"
         );
     }
@@ -323,20 +323,20 @@ fn error_constructors_use_new_target_realm_default_prototype() {
 fn evaluates_aggregate_error_builtin() {
     assert_eq!(
         eval("typeof AggregateError;"),
-        Ok(Value::String("function".to_owned().into()))
+        Ok(Value::string("function".to_owned().into()))
     );
-    assert_eq!(eval("AggregateError.length;"), Ok(Value::Number(2.0)));
+    assert_eq!(eval("AggregateError.length;"), Ok(Value::number(2.0)));
     assert_eq!(
         eval("AggregateError.prototype.name;"),
-        Ok(Value::String("AggregateError".to_owned().into()))
+        Ok(Value::string("AggregateError".to_owned().into()))
     );
     assert_eq!(
         eval("AggregateError.prototype.constructor === AggregateError;"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval("Object.getPrototypeOf(AggregateError) === Error;"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
@@ -344,63 +344,63 @@ fn evaluates_aggregate_error_builtin() {
              scanGlobal(); \
              Object.getOwnPropertyDescriptor(this, 'AggregateError').enumerable;"
         ),
-        Ok(Value::Boolean(false))
+        Ok(Value::boolean(false))
     );
     assert_eq!(
         eval("let error = new AggregateError([1, 2], 'boom'); error.message;"),
-        Ok(Value::String("boom".to_owned().into()))
+        Ok(Value::string("boom".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let error = new AggregateError([1, 2], 'boom'); error.errors.length + ':' + error.errors[0] + ':' + error.errors[1];"
         ),
-        Ok(Value::String("2:1:2".to_owned().into()))
+        Ok(Value::string("2:1:2".to_owned().into()))
     );
     assert_eq!(
         eval("new AggregateError([], 'boom') instanceof AggregateError;"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval("new AggregateError([], 'boom') instanceof Error;"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval("new AggregateError([], 'boom').toString();"),
-        Ok(Value::String("AggregateError: boom".to_owned().into()))
+        Ok(Value::string("AggregateError: boom".to_owned().into()))
     );
     assert_eq!(
         eval("Object.prototype.toString.call(new AggregateError([], 'boom'));"),
-        Ok(Value::String("[object Error]".to_owned().into()))
+        Ok(Value::string("[object Error]".to_owned().into()))
     );
     assert_eq!(
         eval("Error.isError(new AggregateError([], 'boom'));"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
             "let cause = { message: 'root' }; let error = new AggregateError([], 'boom', { cause: cause }); let desc = Object.getOwnPropertyDescriptor(error, 'cause'); (desc.value === cause) + ':' + desc.writable + ':' + desc.enumerable + ':' + desc.configurable;"
         ),
-        Ok(Value::String("true:true:false:true".to_owned().into()))
+        Ok(Value::string("true:true:false:true".to_owned().into()))
     );
     assert_eq!(
         eval("Object.hasOwn(new AggregateError([], 'boom', { cause: undefined }), 'cause');"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval("Object.hasOwn(new AggregateError([], 'boom'), 'cause');"),
-        Ok(Value::Boolean(false))
+        Ok(Value::boolean(false))
     );
     assert_eq!(
         eval(
             "let marker = {}; let message = { toString: function() { throw marker; } }; let caught = false; try { new AggregateError([], message); } catch (error) { caught = error === marker; } caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
             "let source = {}; source[Symbol.iterator] = function() { let index = 0; return { next: function() { index = index + 1; return index > 2 ? { done: true } : { value: index, done: false }; } }; }; let error = new AggregateError(source, 'boom'); error.errors.join();"
         ),
-        Ok(Value::String("1,2".to_owned().into()))
+        Ok(Value::string("1,2".to_owned().into()))
     );
     assert!(eval("new AggregateError();").is_err());
     assert!(eval("new AggregateError(null);").is_err());
@@ -421,7 +421,7 @@ fn aggregate_error_uses_new_target_prototype() {
              let error = Reflect.construct(AggregateError, [[]], newTarget); \
              Object.getPrototypeOf(error) === custom && error.x;"
         ),
-        Ok(Value::Number(42.0))
+        Ok(Value::number(42.0))
     );
     assert_eq!(
         eval(
@@ -438,7 +438,7 @@ fn aggregate_error_uses_new_target_prototype() {
                return Object.getPrototypeOf(error) === AggregateError.prototype; \
              });"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         crate::eval_test262(
@@ -449,7 +449,7 @@ fn aggregate_error_uses_new_target_prototype() {
              delete other.AggregateError; \
              Object.getPrototypeOf(Reflect.construct(AggregateError, [[]], C)) === realmPrototype;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -467,7 +467,7 @@ fn aggregate_error_evaluates_message_before_errors() {
              new AggregateError(errors, message); \
              sequence.join(',');"
         ),
-        Ok(Value::String("1,2,3".to_owned().into()))
+        Ok(Value::string("1,2,3".to_owned().into()))
     );
 }
 
@@ -483,7 +483,7 @@ fn suppressed_error_defines_message_before_error_properties() {
              let keys = Object.getOwnPropertyNames(e); \
              messageStringified + ':' + keys.indexOf('message') + ':' + keys.indexOf('error') + ':' + keys.indexOf('suppressed');"
         ),
-        Ok(Value::String("true:0:1:2".to_owned().into()))
+        Ok(Value::string("true:0:1:2".to_owned().into()))
     );
 }
 
@@ -492,7 +492,7 @@ fn error_cause_property() {
     // Basic cause on Error
     assert_eq!(
         eval("var e = new Error('msg', { cause: 'the cause' }); e.cause;"),
-        Ok(Value::String("the cause".to_owned().into()))
+        Ok(Value::string("the cause".to_owned().into()))
     );
     // cause property descriptor: non-enumerable, writable, configurable
     assert_eq!(
@@ -501,31 +501,31 @@ fn error_cause_property() {
              var desc = Object.getOwnPropertyDescriptor(e, 'cause'); \
              desc.value + ':' + desc.writable + ':' + desc.enumerable + ':' + desc.configurable;"
         ),
-        Ok(Value::String("42:true:false:true".to_owned().into()))
+        Ok(Value::string("42:true:false:true".to_owned().into()))
     );
     // cause is undefined value but present when options has cause: undefined
     assert_eq!(
         eval("Object.hasOwn(new Error('msg', { cause: undefined }), 'cause');"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     // no cause when no options
     assert_eq!(
         eval("Object.hasOwn(new Error('msg'), 'cause');"),
-        Ok(Value::Boolean(false))
+        Ok(Value::boolean(false))
     );
     // no cause when options is not an object
     assert_eq!(
         eval("Object.hasOwn(new Error('msg', 42), 'cause');"),
-        Ok(Value::Boolean(false))
+        Ok(Value::boolean(false))
     );
     assert_eq!(
         eval("Object.hasOwn(new Error('msg', Symbol()), 'cause');"),
-        Ok(Value::Boolean(false))
+        Ok(Value::boolean(false))
     );
     // no cause when options object has no cause property
     assert_eq!(
         eval("Object.hasOwn(new Error('msg', {}), 'cause');"),
-        Ok(Value::Boolean(false))
+        Ok(Value::boolean(false))
     );
     // cause works on all native error types
     for name in [
@@ -538,19 +538,19 @@ fn error_cause_property() {
     ] {
         assert_eq!(
             eval(&format!("new {name}('msg', {{ cause: 'root' }}).cause;")),
-            Ok(Value::String("root".to_owned().into())),
+            Ok(Value::string("root".to_owned().into())),
             "{name} should support cause"
         );
         assert_eq!(
             eval(&format!(
                 "Object.hasOwn(new {name}('msg', {{ cause: undefined }}), 'cause');"
             )),
-            Ok(Value::Boolean(true)),
+            Ok(Value::boolean(true)),
             "{name} should have cause when cause is undefined"
         );
         assert_eq!(
             eval(&format!("Object.hasOwn(new {name}('msg'), 'cause');")),
-            Ok(Value::Boolean(false)),
+            Ok(Value::boolean(false)),
             "{name} should not have cause when no options"
         );
     }
@@ -566,7 +566,7 @@ fn error_cause_property() {
              } \
              caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
@@ -585,12 +585,12 @@ fn error_cause_property() {
              } \
              caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     // Error() called as function also supports cause
     assert_eq!(
         eval("Error('msg', { cause: 'fn cause' }).cause;"),
-        Ok(Value::String("fn cause".to_owned().into()))
+        Ok(Value::string("fn cause".to_owned().into()))
     );
 }
 
@@ -598,15 +598,15 @@ fn error_cause_property() {
 fn method_call_on_null_or_undefined_is_catchable_type_error() {
     assert_eq!(
         eval("try { null.foo(); } catch (e) { e instanceof TypeError; }").expect("eval"),
-        Value::Boolean(true)
+        Value::boolean(true)
     );
     assert_eq!(
         eval("var u; try { u.bar(1, 2); } catch (e) { e instanceof TypeError; }").expect("eval"),
-        Value::Boolean(true)
+        Value::boolean(true)
     );
     assert_eq!(
         eval("try { undefined.baz; } catch (e) { e.message; }").expect("eval"),
-        Value::String(
+        Value::string(
             "Cannot read properties of undefined (reading 'baz')"
                 .to_owned()
                 .into()
@@ -624,26 +624,26 @@ fn spread_iterator_errors_are_catchable_at_top_level() {
         eval(&format!(
             "{throwing_iterable} var c = ''; try {{ [...bad]; }} catch (e) {{ c = e.name; }} c;"
         )),
-        Ok(Value::String("TypeError".to_owned().into()))
+        Ok(Value::string("TypeError".to_owned().into()))
     );
     assert_eq!(
         eval(&format!(
             "{throwing_iterable} var c = ''; try {{ Math.max(...bad); }} catch (e) {{ c = e.name; }} c;"
         )),
-        Ok(Value::String("TypeError".to_owned().into()))
+        Ok(Value::string("TypeError".to_owned().into()))
     );
     assert_eq!(
         eval(&format!(
             "{throwing_iterable} var c = ''; try {{ new (class {{}})(...bad); }} catch (e) {{ c = e.name; }} c;"
         )),
-        Ok(Value::String("TypeError".to_owned().into()))
+        Ok(Value::string("TypeError".to_owned().into()))
     );
     // Object spread invokes getters; a throwing getter is catchable too.
     assert_eq!(
         eval(
             "var c = ''; try { var o = { ...{ get x() { throw new TypeError('g'); } } }; } catch (e) { c = e.name; } c;"
         ),
-        Ok(Value::String("TypeError".to_owned().into()))
+        Ok(Value::string("TypeError".to_owned().into()))
     );
 }
 
@@ -656,12 +656,12 @@ fn template_literal_tostring_errors_are_catchable() {
             "var bad = { toString() { throw new TypeError('x'); } };
              var c = ''; try { `${bad}`; } catch (e) { c = e.name; } c;"
         ),
-        Ok(Value::String("TypeError".to_owned().into()))
+        Ok(Value::string("TypeError".to_owned().into()))
     );
     // Coercing a Symbol in a template is a catchable TypeError too.
     assert_eq!(
         eval("var c = ''; try { `${Symbol()}`; } catch (e) { c = e.name; } c;"),
-        Ok(Value::String("TypeError".to_owned().into()))
+        Ok(Value::string("TypeError".to_owned().into()))
     );
 }
 
@@ -671,14 +671,16 @@ fn internal_errors_use_stable_intrinsics_after_global_constructor_rebinding() {
         eval(include_str!(
             "../../../../tests/fixtures/compare-qjs/s3b-scope-error-intrinsics.js"
         )),
-        Ok(Value::String("true:true:true:true:true:true:true:0".into()))
+        Ok(Value::string("true:true:true:true:true:true:true:0".into()))
     );
 }
 
 #[cfg(feature = "perf-counters")]
 #[test]
 fn internal_rejection_error_materialization_constructs_no_execution_context() {
-    let Value::Function(function) = eval("(function retained() {})").unwrap() else {
+    let crate::ValueOwned::Function(function) =
+        (eval("(function retained() {})").unwrap()).into_owned()
+    else {
         panic!("ordinary function");
     };
     let creation = function.creation_context();
@@ -688,13 +690,15 @@ fn internal_rejection_error_materialization_constructs_no_execution_context() {
         .unwrap();
     let mut root = crate::context::HostRoot::new(creation.realm.clone());
     let env = root.context();
-    env.insert_realm("TypeError".into(), Value::Undefined);
+    env.insert_realm("TypeError".into(), Value::undefined());
     crate::reset_counters();
     let error = crate::RuntimeError {
         thrown: None,
         message: "TypeError: retained intrinsic".into(),
     };
-    let Value::Object(value) = crate::error::runtime_error_to_value(error, &env) else {
+    let crate::ValueOwned::Object(value) =
+        (crate::error::runtime_error_to_value(error, &env)).into_owned()
+    else {
         panic!("intrinsic error object");
     };
     assert!(
@@ -702,7 +706,7 @@ fn internal_rejection_error_materialization_constructs_no_execution_context() {
     );
     assert_eq!(
         value.own_property("message").unwrap().value,
-        Value::String("retained intrinsic".into())
+        Value::string("retained intrinsic".into())
     );
     assert!(crate::error::is_error_object(&value));
     let counts = crate::counters().unwrap();

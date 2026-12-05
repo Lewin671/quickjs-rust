@@ -203,7 +203,7 @@ mod tests {
             [outer('parameter').join(':'), nested(1)(2), own(3)()()].join('|');
         "#
             ),
-            Ok(crate::Value::String("parameter:body|2|3".into()))
+            Ok(crate::Value::string("parameter:body|2|3".into()))
         );
     }
 }

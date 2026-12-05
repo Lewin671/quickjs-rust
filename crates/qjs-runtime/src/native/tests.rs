@@ -14,7 +14,7 @@ fn retained_native_arguments_outlive_the_host_slice() {
     let mut root = empty_root();
     let mut env = root.context();
     let object = crate::ObjectRef::new(HashMap::new(), env.realm().atoms());
-    let native = Value::Function(Function::new_native(
+    let native = Value::function(Function::new_native(
         None,
         1,
         NativeFunction::Array,
@@ -22,28 +22,28 @@ fn retained_native_arguments_outlive_the_host_slice() {
         env.realm(),
     ));
     let result = {
-        let arguments = [Value::Object(object.clone()), Value::Boolean(true)];
-        call_function_slice(&native, Value::Undefined, &arguments, &mut env).unwrap()
+        let arguments = [Value::object(object.clone()), Value::boolean(true)];
+        call_function_slice(&native, Value::undefined(), &arguments, &mut env).unwrap()
     };
-    let Value::Array(array) = result else {
+    let crate::ValueOwned::Array(array) = result.into_owned() else {
         panic!("Array must return an array");
     };
-    assert!(array.get(0).unwrap().same_value(&Value::Object(object)));
-    assert_eq!(array.get(1), Some(Value::Boolean(true)));
+    assert!(array.get(0).unwrap().same_value(&Value::object(object)));
+    assert_eq!(array.get(1), Some(Value::boolean(true)));
 }
 
 #[test]
 fn native_bound_arguments_retain_values_after_the_host_list_drops() {
     let mut root = empty_root();
     let mut env = root.context();
-    let bind = Value::Function(Function::new_native(
+    let bind = Value::function(Function::new_native(
         None,
         1,
         NativeFunction::FunctionPrototypeBind,
         false,
         env.realm(),
     ));
-    let max = Value::Function(Function::new_native(
+    let max = Value::function(Function::new_native(
         None,
         2,
         NativeFunction::MathMax,
@@ -51,12 +51,12 @@ fn native_bound_arguments_retain_values_after_the_host_list_drops() {
         env.realm(),
     ));
     let bound = {
-        let arguments = [Value::Undefined, Value::Number(17.0)];
+        let arguments = [Value::undefined(), Value::number(17.0)];
         call_function_slice(&bind, max, &arguments, &mut env).unwrap()
     };
     assert_eq!(
-        call_function_slice(&bound, Value::Undefined, &[Value::Number(4.0)], &mut env).unwrap(),
-        Value::Number(17.0)
+        call_function_slice(&bound, Value::undefined(), &[Value::number(4.0)], &mut env).unwrap(),
+        Value::number(17.0)
     );
 }
 
@@ -76,7 +76,7 @@ fn nested_callbacks_leave_the_callers_operands_and_arguments_live() {
     "#
         )
         .unwrap(),
-        Value::Boolean(true)
+        Value::boolean(true)
     );
 }
 
@@ -99,7 +99,7 @@ fn callback_throw_restores_the_stack_before_catch_and_finally() {
     "#
         )
         .unwrap(),
-        Value::Boolean(true)
+        Value::boolean(true)
     );
 }
 
@@ -116,7 +116,7 @@ fn retained_async_reaction_arguments_survive_native_reentry() {
     .unwrap();
     assert_eq!(
         crate::promise::promise_debug_state_result(&promise),
-        Some(("fulfilled".to_owned(), Value::Number(13.0)))
+        Some(("fulfilled".to_owned(), Value::number(13.0)))
     );
 }
 
@@ -126,14 +126,14 @@ fn native_constructor_slice_preserves_a_cross_realm_new_target() {
     let mut env = root.context();
     let mut foreign_root = empty_root();
     let mut foreign_env = foreign_root.context();
-    let foreign_global = Value::Object(crate::ObjectRef::new(
+    let foreign_global = Value::object(crate::ObjectRef::new(
         HashMap::new(),
         foreign_env.realm().atoms(),
     ));
     crate::builtins::initialize_builtins(&mut foreign_env, &foreign_global);
     let target = foreign_env.get("Boolean").unwrap();
     let new_target = foreign_env.get("Object").unwrap();
-    let previous = Value::Function(Function::new_native(
+    let previous = Value::function(Function::new_native(
         None,
         0,
         NativeFunction::Array,
@@ -141,13 +141,13 @@ fn native_constructor_slice_preserves_a_cross_realm_new_target() {
         env.realm(),
     ));
     let mut owner =
-        crate::context::CallOwner::root(Value::Undefined, crate::context::OwnerKind::Function);
+        crate::context::CallOwner::root(Value::undefined(), crate::context::OwnerKind::Function);
     owner.set_new_target(Some(previous.clone()));
     env.set_call_owner(owner);
     let result = construct_function_slice(
         target,
         new_target.clone(),
-        &[Value::Boolean(true)],
+        &[Value::boolean(true)],
         &mut env,
     )
     .unwrap();
@@ -183,14 +183,19 @@ fn new_target_is_restored_when_prototype_lookup_throws() {
     "#
         )
         .unwrap(),
-        Value::Boolean(true)
+        Value::boolean(true)
     );
 }
 
 #[test]
 fn uninitialized_lexical_has_an_installed_throwing_entry() {
-    let native = Value::Function(Function::uninitialized_lexical_marker());
-    let error = call_function_slice(&native, Value::Undefined, &[], &mut empty_root().context())
-        .unwrap_err();
+    let native = Value::function(Function::uninitialized_lexical_marker());
+    let error = call_function_slice(
+        &native,
+        Value::undefined(),
+        &[],
+        &mut empty_root().context(),
+    )
+    .unwrap_err();
     assert!(error.message.starts_with("ReferenceError:"));
 }

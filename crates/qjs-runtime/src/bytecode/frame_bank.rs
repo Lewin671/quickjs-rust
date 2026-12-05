@@ -57,7 +57,7 @@ const _: () = {
 };
 
 impl FrameHeader {
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(in crate::bytecode) fn new(
         base: usize,
         width: usize,
@@ -107,7 +107,7 @@ impl FrameStorage {
     #[cold]
     #[inline(never)]
     fn grow_registers(&mut self, needed: usize) {
-        self.registers.resize(needed, Value::Undefined);
+        self.registers.resize(needed, Value::undefined());
     }
     #[cfg_attr(debug_assertions, inline(never))]
     #[cfg_attr(not(debug_assertions), inline(always))]
@@ -131,14 +131,14 @@ impl FrameStorage {
         if cfg!(debug_assertions) && self.poison {
             for value in &mut self.registers[start..base + width] {
                 assert!(
-                    matches!(value, Value::Undefined) || poisoned(value),
+                    value.is_undefined() || poisoned(value),
                     "released register poison changed"
                 );
-                *value = Value::Undefined;
+                *value = Value::undefined();
             }
         }
         store_slot(&mut self.registers[start], callee);
-        if matches!(receiver, Value::Undefined) {
+        if receiver.is_undefined() {
             std::mem::forget(receiver);
         } else {
             flags |= RECEIVER;
@@ -152,7 +152,9 @@ impl FrameStorage {
         };
         self.frames
             .push(FrameHeader::new(base, width, dst, argc, flags));
-        let lexical = matches!(&self.registers[start], Value::Function(f) if f.lexical_this);
+        let lexical = self.registers[start]
+            .as_function()
+            .is_some_and(|f| f.lexical_this);
         let routes = &self.frames.last().expect("pushed frame").service.routes;
         if lexical {
             routes.receiver.set(CallSlotRef::LEXICAL);
@@ -193,10 +195,10 @@ impl FrameStorage {
         if cfg!(debug_assertions) && self.poison {
             for value in &mut self.registers[start..base + width] {
                 assert!(
-                    matches!(value, Value::Undefined) || poisoned(value),
+                    value.is_undefined() || poisoned(value),
                     "released register poison changed"
                 );
-                *value = Value::Undefined;
+                *value = Value::undefined();
             }
         }
         // `registers[start..base + width]` is guaranteed `Value::Undefined`:
@@ -204,7 +206,7 @@ impl FrameStorage {
         // clears its window + prefix (`clear_written`/`pop_header`/`unwind_to`),
         // and the debug poison pass above resets poisoned slots to `Undefined`.
         store_into_undefined_slot(&mut self.registers[start], callee);
-        if matches!(receiver, Value::Undefined) {
+        if receiver.is_undefined() {
             std::mem::forget(receiver);
         } else {
             flags |= RECEIVER;
@@ -284,7 +286,7 @@ impl FrameStorage {
             }
         }
     }
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(in crate::bytecode) fn clear_full_window(&mut self, base: usize, width: usize) {
         let window = &mut self.registers[base..base + width];
         for slot in window.iter_mut() {
@@ -301,16 +303,7 @@ impl FrameStorage {
     pub(in crate::bytecode) fn pop_header(&mut self) -> FrameHeader {
         let frame = self.frames.pop().expect("current frame");
         let base = frame.service.base as usize;
-        // `prefix[0]` holds the callee `Value::Function` on popped JS frames
-        // (and `Value::Undefined` only on script/root frames); drop the
-        // `Function` `Rc` directly inline to skip the 8-way `drop_value_cold`
-        // variant dispatch on every JS return.
-        let old_callee = std::mem::replace(&mut self.registers[base - PREFIX], Value::Undefined);
-        match old_callee {
-            Value::Function(func) => drop(func),
-            Value::Undefined => {}
-            other => drop_value_cold(other),
-        }
+        clear_slot(&mut self.registers[base - PREFIX]);
         if frame.flags & RECEIVER != 0 {
             clear_slot(&mut self.registers[base - PREFIX + 1]);
         }
@@ -319,7 +312,7 @@ impl FrameStorage {
         }
         if cfg!(debug_assertions) && self.poison {
             for slot in &mut self.registers[base - PREFIX..base] {
-                assert!(matches!(slot, Value::Undefined), "unrecorded prefix write");
+                assert!(slot.is_undefined(), "unrecorded prefix write");
                 *slot = poison_value();
             }
         }
@@ -327,9 +320,19 @@ impl FrameStorage {
     }
 
     pub(in crate::bytecode) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
-        for value in &self.registers {
+        let active_end = self
+            .frames
+            .last()
+            .map_or(0, |f| f.service.base as usize + f.width as usize);
+        for value in &self.registers[..active_end] {
             visitor.visit_value(value);
         }
+        debug_assert!(
+            self.registers[active_end..]
+                .iter()
+                .all(|v| v.is_undefined() || poisoned(v)),
+            "released register slot held a live value during GC visit"
+        );
         for frame in &self.frames {
             if let Some(program) = &frame.program {
                 visitor.visit_bytecode(program);
@@ -352,10 +355,10 @@ fn stack_limit() -> RuntimeError {
     }
 }
 fn poison_value() -> Value {
-    Value::Number(f64::from_bits(0x7ff8_0000_cafe_f00d))
+    Value::debug_poison()
 }
 fn poisoned(value: &Value) -> bool {
-    matches!(value, Value::Number(n) if n.to_bits() == 0x7ff8_0000_cafe_f00d)
+    value.is_debug_poison()
 }
 pub(crate) struct StackPool {
     stacks: Vec<FrameStorage>,
@@ -396,7 +399,7 @@ impl StackPool {
             assert!(storage.frames.is_empty());
             for value in &mut storage.registers {
                 assert!(poisoned(value), "released stack poison changed");
-                *value = Value::Undefined;
+                *value = Value::undefined();
             }
         }
         storage.poison = cfg!(debug_assertions) && poison;
@@ -435,7 +438,7 @@ pub(in crate::bytecode) fn written_ranges(marks: Vec<bool>) -> Box<[std::ops::Ra
     ranges.into_boxed_slice()
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(in crate::bytecode) fn clear_written(
     window: &mut [Value],
     ranges: &[std::ops::Range<u16>],
@@ -448,243 +451,110 @@ pub(in crate::bytecode) fn clear_written(
     }
     if cfg!(debug_assertions) && poison {
         for slot in window {
-            assert!(
-                matches!(slot, Value::Undefined),
-                "unrecorded register write"
-            );
+            assert!(slot.is_undefined(), "unrecorded register write");
             *slot = poison_value();
         }
     }
 }
 impl FrameStorage {
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(in crate::bytecode) fn pop(&mut self) -> u32 {
         self.pop_header().dst
     }
 }
 
-#[cold]
-#[inline(never)]
-pub(crate) fn clone_heap_value_cold(value: &Value) -> Value {
+/// Clones a [`Value`] inline on the 8-byte word (no-op for primitives;
+/// single `strong += 1` bump for heap pointers).
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(crate) fn clone_value_fast(value: &Value) -> Value {
     value.clone()
 }
 
-/// Copies immediate primitive [`Value`] variants inline and routes heap
-/// refcount clones out-of-line so hot VM/array paths stay compact.
-#[cfg_attr(debug_assertions, inline(never))]
+/// Drops a [`Value`] inline on the 8-byte word (no-op for primitives;
+/// `strong -= 1` + cold `drop_erased_header` for heap pointers).
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(crate) fn clone_value_fast(value: &Value) -> Value {
-    match value {
-        Value::Number(value) => Value::Number(*value),
-        Value::Boolean(value) => Value::Boolean(*value),
-        Value::Null => Value::Null,
-        Value::Undefined => Value::Undefined,
-        value => clone_heap_value_cold(value),
-    }
-}
-
-/// Out-of-line drop for non-primitive [`Value`] variants so hot VM arms keep
-/// zero inline `Rc::drop_slow` ladders.
-#[cold]
-#[inline(never)]
-pub(crate) fn drop_value_cold(value: Value) {
+pub(crate) fn drop_value_fast(value: Value) {
     drop(value);
 }
 
-/// Drops a [`Value`] with an inline primitive tag check so `Number`, `Boolean`,
-/// `Null`, and `Undefined` values never emit an out-of-line `drop_in_place` call.
-#[cfg_attr(debug_assertions, inline(never))]
-#[cfg_attr(not(debug_assertions), inline(always))]
-pub(crate) fn drop_value_fast(value: Value) {
-    if value.is_primitive() {
-        std::mem::forget(value);
-    } else {
-        drop_value_cold(value);
-    }
-}
-
-#[cold]
-#[inline(never)]
-pub(crate) fn store_slot_drop_cold(dst: &mut Value, value: Value) {
-    let old = std::mem::replace(dst, value);
-    drop(old);
-}
-
-#[cold]
-#[inline(never)]
-fn store_number_slot_drop_cold(dst: &mut Value, number: f64) {
-    let old = std::mem::replace(dst, Value::Number(number));
-    drop(old);
-}
-
-#[cold]
-#[inline(never)]
-fn store_bool_slot_drop_cold(dst: &mut Value, value: bool) {
-    let old = std::mem::replace(dst, Value::Boolean(value));
-    drop(old);
-}
-
-#[cold]
-#[inline(never)]
-fn clear_slot_drop_cold(dst: &mut Value) {
-    let old = std::mem::replace(dst, Value::Undefined);
-    drop(old);
-}
-
-/// Out-of-line clone for any non-`Number` [`Value`], allowing hot `Number`-first
-/// property/register loads to avoid emitting a 4-way jump table per call site.
-#[inline(never)]
-pub(crate) fn clone_non_number_value_cold(value: &Value) -> Value {
-    match value {
-        Value::Boolean(boolean) => Value::Boolean(*boolean),
-        Value::Null => Value::Null,
-        Value::Undefined => Value::Undefined,
-        other => other.clone(),
-    }
-}
-
-/// Overwrites `dst` with `value`. Checking `dst.is_primitive()` (`tag < 4`)
-/// before replacing avoids reading and spilling the prior 16-byte `Value` on
-/// all primitive/temp overwrites.
-#[cfg_attr(debug_assertions, inline(never))]
+/// Overwrites `dst` with `value`, dropping any replaced heap value inline.
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn store_slot(dst: &mut Value, value: Value) {
-    if dst.is_primitive() {
-        std::mem::forget(std::mem::replace(dst, value));
-    } else {
-        store_slot_drop_cold(dst, value);
-    }
+    *dst = value;
 }
 
-/// Writes an `f64` directly into a register slot without reading/spilling a
-/// prior primitive `Value`, preserving aligned 8-byte `movsd` stores and
-/// x86-64 store-to-load forwarding.
-#[cfg_attr(debug_assertions, inline(never))]
+/// Writes an `f64` into `dst`, dropping any replaced heap value inline.
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn store_number_slot(dst: &mut Value, number: f64) {
-    if dst.is_primitive() {
-        std::mem::forget(std::mem::replace(dst, Value::Number(number)));
-    } else {
-        store_number_slot_drop_cold(dst, number);
-    }
+    *dst = Value::number(number);
 }
 
-/// Writes a `bool` directly into a register slot without reading/spilling a
-/// prior primitive `Value`.
-#[cfg_attr(debug_assertions, inline(never))]
+/// Writes a `bool` into `dst`, dropping any replaced heap value inline.
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn store_bool_slot(dst: &mut Value, value: bool) {
-    if dst.is_primitive() {
-        std::mem::forget(std::mem::replace(dst, Value::Boolean(value)));
-    } else {
-        store_bool_slot_drop_cold(dst, value);
-    }
+    *dst = Value::boolean(value);
 }
 
-#[inline(never)]
-fn copy_non_number_into_slot(dst: &mut Value, src: &Value) {
-    let value = match src {
-        Value::Boolean(value) => Value::Boolean(*value),
-        Value::Null => Value::Null,
-        Value::Undefined => Value::Undefined,
-        other => other.clone(),
-    };
-    let old = std::mem::replace(dst, value);
-    if old.is_primitive() {
-        std::mem::forget(old);
-    } else {
-        drop(old);
-    }
-}
-
-/// Copies a source value into `dst`, keeping the common `Number` copy inline
-/// without emitting a 4-way tag jump table at every VM call site.
-#[cfg_attr(debug_assertions, inline(never))]
+/// Copies a source value into `dst` directly on the 8-byte word without
+/// unboxing/reboxing numbers or calling out-of-line tag switches.
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn copy_value_into_slot(dst: &mut Value, src: &Value) {
-    if let Value::Number(number) = src {
-        store_number_slot(dst, *number);
-    } else {
-        copy_non_number_into_slot(dst, src);
-    }
+    *dst = src.clone();
 }
 
-#[inline(never)]
-fn copy_non_number_reg_slot(regs: &mut [Value], dst: usize, src: usize) {
-    let value = match &regs[src] {
-        Value::Boolean(value) => Value::Boolean(*value),
-        Value::Null => Value::Null,
-        Value::Undefined => Value::Undefined,
-        other => other.clone(),
-    };
-    let old = std::mem::replace(&mut regs[dst], value);
-    if old.is_primitive() {
-        std::mem::forget(old);
-    } else {
-        drop(old);
-    }
-}
-
-/// Copies `regs[src]` into `regs[dst]`, keeping the common `Number` copy inline
-/// without emitting a 4-way tag jump table at every VM call site.
-#[cfg_attr(debug_assertions, inline(never))]
+/// Copies `regs[src]` into `regs[dst]` directly on the 8-byte word.
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn copy_reg_slot_fast(regs: &mut [Value], dst: usize, src: usize) {
-    if let Value::Number(number) = regs[src] {
-        store_number_slot(&mut regs[dst], number);
-    } else {
-        copy_non_number_reg_slot(regs, dst, src);
-    }
+    regs[dst] = regs[src].clone();
 }
 
-#[cfg_attr(debug_assertions, inline(never))]
+/// Resets `dst` to `undefined`, dropping any replaced heap value inline.
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn clear_slot(dst: &mut Value) {
-    if dst.is_primitive() {
-        std::mem::forget(std::mem::replace(dst, Value::Undefined));
-    } else {
-        clear_slot_drop_cold(dst);
-    }
+    *dst = Value::undefined();
 }
 
 /// Stores `value` into a register slot guaranteed to hold `Value::Undefined`,
-/// avoiding an unnecessary `drop_value_cold` check.
-#[cfg_attr(debug_assertions, inline(never))]
+/// skipping the replaced slot's heap check.
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(in crate::bytecode) fn store_into_undefined_slot(dst: &mut Value, value: Value) {
     let old = std::mem::replace(dst, value);
     debug_assert!(
-        matches!(old, Value::Undefined),
+        old.is_undefined(),
         "store_into_undefined_slot requires an Undefined slot"
     );
     std::mem::forget(old);
 }
 
-#[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn discard(value: Value) {
-    drop_value_fast(value);
+    drop(value);
 }
 
 /// Receiver coercion when the caller already proved `uses_this && !function.lexical_this`.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(in crate::bytecode) fn receiver_for_used_this(
     function: &Function,
     value: Option<Value>,
     runtime: &mut RuntimeServices,
 ) -> Value {
     debug_assert!(!function.lexical_this);
-    match value {
-        Some(value @ (Value::Array(_) | Value::Function(_))) => value,
-        Some(Value::Object(object)) if !crate::symbol::is_symbol_primitive(&object) => {
-            Value::Object(object)
+    match value.map(crate::Value::into_owned) {
+        Some(value @ (crate::ValueOwned::Array(_) | crate::ValueOwned::Function(_))) => {
+            value.into_value()
         }
-        value => coerce_receiver(function, value, runtime),
+        Some(crate::ValueOwned::Object(object)) if !crate::symbol::is_symbol_primitive(&object) => {
+            Value::object(object)
+        }
+        value => {
+            let value = value.map(crate::ValueOwned::into_value);
+            coerce_receiver(function, value, runtime)
+        }
     }
 }
 
 /// Receiver coercion needs realm metadata, not an eager activation bind.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(in crate::bytecode) fn receiver(
     function: &Function,
     value: Option<Value>,
@@ -695,7 +565,7 @@ pub(in crate::bytecode) fn receiver(
         if let Some(v) = value {
             discard(v);
         }
-        return Value::Undefined;
+        return Value::undefined();
     }
     receiver_for_used_this(function, value, runtime)
 }
@@ -761,7 +631,8 @@ const _: fn(&crate::ArrayRef) = |a| {
 mod owner_tests {
     use super::*;
     fn function() -> Function {
-        let Value::Function(f) = crate::eval("(function(){'use strict';return 1;})").unwrap()
+        let crate::ValueOwned::Function(f) =
+            (crate::eval("(function(){'use strict';return 1;})").unwrap()).into_owned()
         else {
             panic!("function")
         };
@@ -777,8 +648,8 @@ mod owner_tests {
         runtime
             .active_storage
             .push(
-                Value::Function(f.clone()),
-                Value::Number(1.0),
+                Value::function(f.clone()),
+                Value::number(1.0),
                 None,
                 4,
                 0,
@@ -804,8 +675,8 @@ mod owner_tests {
         runtime
             .active_storage
             .push(
-                Value::Function(f.clone()),
-                Value::Undefined,
+                Value::function(f.clone()),
+                Value::undefined(),
                 None,
                 4,
                 0,
@@ -823,10 +694,10 @@ mod owner_tests {
             context
                 .activation
                 .this_value(&context.runtime.active_storage),
-            Ok(Value::Undefined)
+            Ok(Value::undefined())
         );
         assert_ne!(context.caller().variable_identity(), identity);
-        assert_eq!(view.this_value(), Ok(Value::Number(1.0)));
+        assert_eq!(view.this_value(), Ok(Value::number(1.0)));
     }
     fn poisoned_pool() -> StackPool {
         let mut storage = FrameStorage {
@@ -834,9 +705,9 @@ mod owner_tests {
             ..FrameStorage::default()
         };
         storage
-            .push(Value::Undefined, Value::Number(1.0), None, 4, 0, 0, 0)
+            .push(Value::undefined(), Value::number(1.0), None, 4, 0, 0, 0)
             .unwrap();
-        storage.registers[PREFIX] = Value::Number(42.0);
+        storage.registers[PREFIX] = Value::number(42.0);
         clear_written(
             &mut storage.registers[PREFIX..PREFIX + 4],
             std::slice::from_ref(&(0..4)),
@@ -852,18 +723,13 @@ mod owner_tests {
         let mut pool = poisoned_pool();
         let storage = pool.take(true);
         assert!(storage.frames.is_empty());
-        assert!(
-            storage
-                .registers
-                .iter()
-                .all(|v| matches!(v, Value::Undefined))
-        );
+        assert!(storage.registers.iter().all(|v| v.is_undefined()));
     }
     #[test]
     #[should_panic(expected = "released stack poison changed")]
     fn a_write_to_a_poisoned_release_is_caught_on_rebind() {
         let mut pool = poisoned_pool();
-        pool.stacks.last_mut().unwrap().registers[0] = Value::Number(2.0);
+        pool.stacks.last_mut().unwrap().registers[0] = Value::number(2.0);
         pool.take(true);
     }
     #[test]
@@ -882,24 +748,22 @@ mod owner_tests {
 
     #[test]
     fn store_and_clear_slot_drop_heap_values_and_overwrite_primitives() {
-        use std::rc::Rc;
-
         let make_tracked = || {
-            let rc = Rc::new(num_bigint::BigInt::from(123456));
-            let weak = Rc::downgrade(&rc);
-            (Value::BigInt(rc), weak)
+            let rc = crate::value::BigIntRef::new(num_bigint::BigInt::from(123456));
+            let weak = rc.downgrade();
+            (Value::bigint_ref(rc), weak)
         };
 
         // Primitive -> Primitive overwrites
-        let mut slot = Value::Undefined;
+        let mut slot = Value::undefined();
         store_number_slot(&mut slot, 3.5);
-        assert_eq!(slot, Value::Number(3.5));
+        assert_eq!(slot, Value::number(3.5));
         store_bool_slot(&mut slot, true);
-        assert_eq!(slot, Value::Boolean(true));
-        store_slot(&mut slot, Value::Null);
-        assert_eq!(slot, Value::Null);
+        assert_eq!(slot, Value::boolean(true));
+        store_slot(&mut slot, Value::null());
+        assert_eq!(slot, Value::null());
         clear_slot(&mut slot);
-        assert_eq!(slot, Value::Undefined);
+        assert_eq!(slot, Value::undefined());
 
         // Heap -> Number drops heap immediately
         let (heap, weak) = make_tracked();
@@ -907,7 +771,9 @@ mod owner_tests {
         assert!(weak.upgrade().is_some());
         store_number_slot(&mut slot, -0.0);
         assert!(weak.upgrade().is_none());
-        assert!(matches!(slot, Value::Number(n) if n == 0.0 && n.is_sign_negative()));
+        assert!(
+            matches!(slot.view(), crate::ValueView::Number(n) if n == 0.0 && n.is_sign_negative())
+        );
 
         // Heap -> Boolean drops heap immediately
         let (heap, weak) = make_tracked();
@@ -915,7 +781,7 @@ mod owner_tests {
         assert!(weak.upgrade().is_some());
         store_bool_slot(&mut slot, false);
         assert!(weak.upgrade().is_none());
-        assert_eq!(slot, Value::Boolean(false));
+        assert_eq!(slot, Value::boolean(false));
 
         // Heap -> Undefined (clear_slot) drops heap immediately
         let (heap, weak) = make_tracked();
@@ -923,7 +789,7 @@ mod owner_tests {
         assert!(weak.upgrade().is_some());
         clear_slot(&mut slot);
         assert!(weak.upgrade().is_none());
-        assert_eq!(slot, Value::Undefined);
+        assert_eq!(slot, Value::undefined());
 
         // Heap -> Heap drops old heap immediately
         let (heap1, weak1) = make_tracked();
@@ -934,20 +800,20 @@ mod owner_tests {
         assert!(weak2.upgrade().is_some());
         crate::value::teardown::clear_value(&mut slot);
         assert!(weak2.upgrade().is_none());
-        assert_eq!(slot, Value::Undefined);
+        assert_eq!(slot, Value::undefined());
 
         // copy_reg_slot_fast across primitive and heap sources
         let (heap, weak) = make_tracked();
         let mut regs = [
-            Value::Undefined,
-            Value::Number(7.0),
-            Value::Boolean(true),
+            Value::undefined(),
+            Value::number(7.0),
+            Value::boolean(true),
             heap,
         ];
         copy_reg_slot_fast(&mut regs, 0, 1);
-        assert_eq!(regs[0], Value::Number(7.0));
+        assert_eq!(regs[0], Value::number(7.0));
         copy_reg_slot_fast(&mut regs, 0, 2);
-        assert_eq!(regs[0], Value::Boolean(true));
+        assert_eq!(regs[0], Value::boolean(true));
         copy_reg_slot_fast(&mut regs, 0, 3);
         assert_eq!(weak.strong_count(), 2);
         copy_reg_slot_fast(&mut regs, 0, 1);
@@ -959,22 +825,19 @@ mod owner_tests {
         let (heap, weak) = make_tracked();
         store_slot(&mut slot, heap);
         assert!(weak.upgrade().is_some());
-        copy_value_into_slot(&mut slot, &Value::Null);
+        copy_value_into_slot(&mut slot, &Value::null());
         assert!(weak.upgrade().is_none());
-        assert_eq!(slot, Value::Null);
+        assert_eq!(slot, Value::null());
 
-        // clone_non_number_value_cold preserves Boolean, Null, Undefined, and heap Rc
+        // clone_value_fast preserves Boolean, Null, Undefined, and heap Rc
         let (heap, weak) = make_tracked();
         assert_eq!(
-            clone_non_number_value_cold(&Value::Boolean(true)),
-            Value::Boolean(true)
+            clone_value_fast(&Value::boolean(true)),
+            Value::boolean(true)
         );
-        assert_eq!(clone_non_number_value_cold(&Value::Null), Value::Null);
-        assert_eq!(
-            clone_non_number_value_cold(&Value::Undefined),
-            Value::Undefined
-        );
-        let cloned = clone_non_number_value_cold(&heap);
+        assert_eq!(clone_value_fast(&Value::null()), Value::null());
+        assert_eq!(clone_value_fast(&Value::undefined()), Value::undefined());
+        let cloned = clone_value_fast(&heap);
         assert_eq!(weak.strong_count(), 2);
         drop(cloned);
         drop(heap);
@@ -1014,5 +877,45 @@ mod owner_tests {
                 "-2,-1,2147483647,1,-2,-1,0,-2,false,true,false|10,2,2,1,36,37,-6,-34,false,true,false|0,0,0,0,0,0,-1,-1,false,true,false|1:lo:false::|41:hi:true::"
             )
         );
+    }
+
+    #[test]
+    fn visit_gc_edges_skips_released_poisoned_register_slots() {
+        let mut root = crate::context::HostRoot::script();
+        root.runtime.binding_debug.poison = true;
+        // Nested helper call inside the generator pops and poisons slots above
+        // the suspended generator frame; GC cycle sweep must walk only active
+        // slots and still collect the suspended generator's object cycle.
+        let program = qjs_parser::parse_script(
+            "function helper(x) { let a = x + 1; return a; }\n\
+             function* g() {\n\
+                 let held = { selfRef: null };\n\
+                 held.selfRef = held;\n\
+                 let n = helper(41);\n\
+                 yield n;\n\
+                 return held;\n\
+             }\n\
+             let it = g();\n\
+             it.next().value;",
+        )
+        .expect("script parses");
+        let code = crate::compile_script(&program).expect("script compiles");
+        let value = crate::bytecode::eval_bytecode_in_realm(
+            &code,
+            root.activation.realm(),
+            &mut root.runtime,
+            None,
+        )
+        .expect("generator evaluates");
+        assert_eq!(value, Value::number(42.0));
+        let group = root
+            .activation
+            .realm()
+            .atoms()
+            .runtime_group_if_live()
+            .unwrap();
+        let _ = crate::gc::collect_cycles_and_sweep(&group);
+        drop(group);
+        drop(root);
     }
 }

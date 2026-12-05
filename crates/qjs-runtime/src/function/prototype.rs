@@ -37,7 +37,7 @@ pub(crate) fn native_function(
             thrown: None,
             message: "TypeError: dynamic function prototype could not be set".to_owned(),
         })?;
-    Ok(Value::Function(created))
+    Ok(Value::function(created))
 }
 
 pub(crate) fn native_generator_function(
@@ -63,7 +63,7 @@ pub(crate) fn native_generator_function(
             thrown: None,
             message: "TypeError: dynamic generator function prototype could not be set".to_owned(),
         })?;
-    Ok(Value::Function(created))
+    Ok(Value::function(created))
 }
 
 pub(crate) fn native_async_function_constructor(
@@ -89,7 +89,7 @@ pub(crate) fn native_async_function_constructor(
             thrown: None,
             message: "TypeError: dynamic async function prototype could not be set".to_owned(),
         })?;
-    Ok(Value::Function(created))
+    Ok(Value::function(created))
 }
 
 pub(crate) fn native_async_generator_function_constructor(
@@ -116,7 +116,7 @@ pub(crate) fn native_async_generator_function_constructor(
             message: "TypeError: dynamic async generator function prototype could not be set"
                 .to_owned(),
         })?;
-    Ok(Value::Function(created))
+    Ok(Value::function(created))
 }
 
 fn dynamic_function_prototype_slot(
@@ -241,9 +241,9 @@ fn dynamic_function_creation(
 }
 
 pub(crate) fn is_callable_value(value: &Value) -> bool {
-    match value {
-        Value::Function(_) => true,
-        Value::Proxy(proxy) => crate::proxy::proxy_is_callable(proxy),
+    match value.view() {
+        crate::ValueView::Function(_) => true,
+        crate::ValueView::Proxy(proxy) => crate::proxy::proxy_is_callable(proxy),
         _ => false,
     }
 }
@@ -280,12 +280,18 @@ pub(crate) fn native_function_prototype_apply(
         });
     }
 
-    let call_this = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let call_this = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     if let Some(result) = apply_dense_native_fast_path(&this_value, argument_values, env) {
         return result;
     }
     let apply_arguments = apply_argument_list(
-        argument_values.get(1).cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .get(1)
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
 
@@ -301,18 +307,14 @@ pub(crate) fn apply_dense_native_fast_path(
     argument_values: &[Value],
     env: &crate::context::Context<'_>,
 ) -> Option<Result<Value, RuntimeError>> {
-    let Value::Function(function) = target else {
-        return None;
-    };
+    let function = target.as_function()?;
     if function.native_kind() != Some(NativeFunction::StringFromCodePoint) {
         return None;
     }
-    let Some(Value::Array(array)) = argument_values.get(1) else {
-        return None;
-    };
+    let array = argument_values.get(1).and_then(crate::Value::as_array)?;
     array.with_dense_argument_elements(env, |elements| {
         crate::string::string_from_code_point_numbers(elements)
-            .map(|result| result.map(Value::String))
+            .map(|result| result.map(Value::string))
     })?
 }
 
@@ -320,36 +322,41 @@ pub(crate) fn apply_argument_list(
     arg_array: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Vec<Value>, RuntimeError> {
-    match arg_array {
-        Value::Null | Value::Undefined => Ok(Vec::new()),
-        Value::Array(array) => {
+    match arg_array.into_owned() {
+        crate::ValueOwned::Null | crate::ValueOwned::Undefined => Ok(Vec::new()),
+        crate::ValueOwned::Array(array) => {
             if let Some(values) = array.dense_argument_values(env) {
                 return Ok(values);
             }
-            let receiver = Value::Array(array.clone());
+            let receiver = Value::array(array.clone());
             (0..array.len())
                 .map(|index| property_value(receiver.clone(), &index.to_string(), env))
                 .collect()
         }
-        Value::Object(object) if crate::symbol::is_symbol_primitive(&object) => {
+        crate::ValueOwned::Object(object) if crate::symbol::is_symbol_primitive(&object) => {
             Err(apply_argument_list_type_error())
         }
-        Value::Object(_) | Value::Proxy(_) => {
-            array_like_values_with_env(arg_array, "Function.prototype.apply argument list", env)
+        arg_array @ (crate::ValueOwned::Object(_) | crate::ValueOwned::Proxy(_)) => {
+            array_like_values_with_env(
+                arg_array.into_value(),
+                "Function.prototype.apply argument list",
+                env,
+            )
         }
-        Value::Function(_) => {
+        arg_array @ crate::ValueOwned::Function(_) => {
+            let arg_array = arg_array.into_value();
             let length =
                 to_length_with_env(property_value(arg_array.clone(), "length", env)?, env)?;
             (0..length)
                 .map(|index| property_value(arg_array.clone(), &index.to_string(), env))
                 .collect()
         }
-        Value::String(_)
-        | Value::Number(_)
-        | Value::BigInt(_)
-        | Value::Boolean(_)
-        | Value::Map(_)
-        | Value::Set(_) => Err(apply_argument_list_type_error()),
+        crate::ValueOwned::String(_)
+        | crate::ValueOwned::Number(_)
+        | crate::ValueOwned::BigInt(_)
+        | crate::ValueOwned::Boolean(_)
+        | crate::ValueOwned::Map(_)
+        | crate::ValueOwned::Set(_) => Err(apply_argument_list_type_error()),
     }
 }
 
@@ -372,7 +379,10 @@ pub(crate) fn native_function_prototype_call(
         });
     }
 
-    let call_this = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let call_this = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     super::call_function_slice(
         &this_value,
         call_this,
@@ -393,21 +403,27 @@ pub(crate) fn native_function_prototype_bind(
         });
     }
 
-    let bound_this = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let bound_this = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     let bound_arguments = argument_values.iter().skip(1).cloned().collect::<Vec<_>>();
     let arg_count = bound_arguments.len() as f64;
 
     let proto_value =
         crate::object::native_object_get_prototype_of(std::slice::from_ref(&this_value), env)?;
-    let proto_slot = match proto_value {
-        Value::Null => None,
-        other => crate::property::prototype_value_to_slot(other, env),
+    let proto_slot = match proto_value.into_owned() {
+        crate::ValueOwned::Null => None,
+        other => {
+            let other = other.into_value();
+            crate::property::prototype_value_to_slot(other, env)
+        }
     };
 
     let length_key = PropertyKey::String(JsString::from("length"));
-    let has_own_length = match &this_value {
-        Value::Function(function) => function.own_property("length").is_some(),
-        Value::Proxy(proxy) => crate::proxy::proxy_get_own_property_descriptor(
+    let has_own_length = match (this_value).view() {
+        crate::ValueView::Function(function) => function.own_property("length").is_some(),
+        crate::ValueView::Proxy(proxy) => crate::proxy::proxy_get_own_property_descriptor(
             proxy.clone(),
             &length_key,
             env,
@@ -419,12 +435,12 @@ pub(crate) fn native_function_prototype_bind(
     let target_length = if has_own_length {
         property_value(this_value.clone(), "length", env)?
     } else {
-        Value::Number(0.0)
+        Value::number(0.0)
     };
-    let bound_length = match target_length {
-        Value::Number(value) if value == f64::INFINITY => f64::INFINITY,
-        Value::Number(value) if value == f64::NEG_INFINITY => 0.0,
-        Value::Number(value) => {
+    let bound_length = match target_length.into_owned() {
+        crate::ValueOwned::Number(value) if value == f64::INFINITY => f64::INFINITY,
+        crate::ValueOwned::Number(value) if value == f64::NEG_INFINITY => 0.0,
+        crate::ValueOwned::Number(value) => {
             let as_int = if value.is_nan() { 0.0 } else { value.trunc() };
             (as_int - arg_count).max(0.0)
         }
@@ -432,8 +448,8 @@ pub(crate) fn native_function_prototype_bind(
     };
 
     let target_name = property_value(this_value.clone(), "name", env)?;
-    let bound_name = match target_name {
-        Value::String(name) => {
+    let bound_name = match target_name.into_owned() {
+        crate::ValueOwned::String(name) => {
             let mut builder = JsStringBuilder::with_capacity(6 + name.len_units());
             builder.push_str("bound ");
             builder.push_js_string(&name);
@@ -446,13 +462,13 @@ pub(crate) fn native_function_prototype_bind(
     let _ = bound.set_internal_prototype_slot(proto_slot);
     bound.define_property(
         "length".to_owned(),
-        Property::data(Value::Number(bound_length), false, false, true),
+        Property::data(Value::number(bound_length), false, false, true),
     );
     bound.define_property(
         "name".to_owned(),
-        Property::data(Value::String(bound_name), false, false, true),
+        Property::data(Value::string(bound_name), false, false, true),
     );
-    Ok(Value::Function(bound))
+    Ok(Value::function(bound))
 }
 
 pub(crate) fn native_function_prototype_has_instance(
@@ -461,27 +477,30 @@ pub(crate) fn native_function_prototype_has_instance(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     if !is_callable_value(&this_value) {
-        return Ok(Value::Boolean(false));
+        return Ok(Value::boolean(false));
     }
-    let value = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    crate::operations::ordinary_has_instance(value, this_value, env).map(Value::Boolean)
+    let value = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    crate::operations::ordinary_has_instance(value, this_value, env).map(Value::boolean)
 }
 
 pub(crate) fn native_function_prototype_to_string(
     this_value: Value,
 ) -> Result<Value, RuntimeError> {
-    let source_function = match &this_value {
-        Value::Function(function) => Some(function.clone()),
+    let source_function = match (this_value).view() {
+        crate::ValueView::Function(function) => Some(function.clone()),
         _ => None,
     };
     if let Some(function) = source_function
         && let Some(source) = function.source_text()
     {
-        return Ok(Value::String(source.clone()));
+        return Ok(Value::string(source.clone()));
     }
-    let name = match &this_value {
-        Value::Function(function) => function.name.clone().unwrap_or_default(),
-        Value::Proxy(proxy) if crate::proxy::proxy_is_callable(proxy) => {
+    let name = match (this_value).view() {
+        crate::ValueView::Function(function) => function.name.clone().unwrap_or_default(),
+        crate::ValueView::Proxy(proxy) if crate::proxy::proxy_is_callable(proxy) => {
             callable_proxy_target_name(proxy)
         }
         _ => {
@@ -496,15 +515,17 @@ pub(crate) fn native_function_prototype_to_string(
     out.push_str("function ");
     out.push_js_string(&name);
     out.push_str("() { [native code] }");
-    Ok(Value::String(out.finish()))
+    Ok(Value::string(out.finish()))
 }
 
 fn callable_proxy_target_name(proxy: &crate::proxy::ProxyRef) -> JsString {
     let mut target = proxy.target();
     loop {
-        match target {
-            Value::Function(function) => return function.name.clone().unwrap_or_default(),
-            Value::Proxy(inner) => target = inner.target(),
+        match target.into_owned() {
+            crate::ValueOwned::Function(function) => {
+                return function.name.clone().unwrap_or_default();
+            }
+            crate::ValueOwned::Proxy(inner) => target = inner.target(),
             _ => return JsString::default(),
         }
     }
@@ -522,19 +543,24 @@ pub(crate) fn function_call_this(
     env: &crate::context::Context<'_>,
     is_strict: bool,
 ) -> Value {
-    let this_value = this_arg.unwrap_or(Value::Undefined);
-    match this_value {
-        Value::Null | Value::Undefined if !is_strict => {
-            env.global_this().unwrap_or(Value::Undefined)
+    let this_value = this_arg.unwrap_or(Value::undefined());
+    match this_value.view() {
+        crate::ValueView::Null | crate::ValueView::Undefined if !is_strict => {
+            env.global_this().unwrap_or(Value::undefined())
         }
-        Value::String(_) | Value::Number(_) | Value::Boolean(_) | Value::BigInt(_)
+        crate::ValueView::String(_)
+        | crate::ValueView::Number(_)
+        | crate::ValueView::Boolean(_)
+        | crate::ValueView::BigInt(_)
             if !is_strict =>
         {
             boxed_primitive(this_value, env).expect("primitive value should box")
         }
-        Value::Object(ref object) if !is_strict && crate::symbol::is_symbol_primitive(object) => {
+        crate::ValueView::Object(object)
+            if !is_strict && crate::symbol::is_symbol_primitive(object) =>
+        {
             boxed_primitive(this_value, env).expect("primitive value should box")
         }
-        value => value,
+        _ => this_value,
     }
 }

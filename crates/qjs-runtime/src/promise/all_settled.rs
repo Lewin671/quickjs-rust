@@ -20,7 +20,10 @@ pub(crate) fn native_promise_all_settled(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let iterable = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let iterable = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     let handler = AllSettledHandler {
         values: ArrayRef::new(env.realm(), Vec::new()),
         remaining: perform::new_remaining(1, env.realm().atoms()),
@@ -40,7 +43,7 @@ impl ElementHandler for AllSettledHandler {
         capability: &PromiseCapability,
         _env: &mut crate::context::Context<'_>,
     ) -> Result<(Value, Value), RuntimeError> {
-        let _ = self.values.set(index, Value::Undefined);
+        let _ = self.values.set(index, Value::undefined());
         perform::increment_remaining(&self.remaining);
 
         // A single alreadyCalled record is shared by the resolve and reject
@@ -65,7 +68,7 @@ impl ElementHandler for AllSettledHandler {
             &already_called,
             capability,
         );
-        Ok((Value::Function(on_fulfilled), Value::Function(on_rejected)))
+        Ok((Value::function(on_fulfilled), Value::function(on_rejected)))
     }
 
     fn on_complete(
@@ -77,7 +80,7 @@ impl ElementHandler for AllSettledHandler {
         if perform::decrement_remaining(&self.remaining) == 0.0 {
             super::capability::capability_resolve(
                 capability,
-                Value::Array(self.values.clone()),
+                Value::array(self.values.clone()),
                 env,
             )?;
         }
@@ -129,7 +132,7 @@ fn settle_element(
     state: &str,
 ) -> Result<Value, RuntimeError> {
     if already_called(function) {
-        return Ok(Value::Undefined);
+        return Ok(Value::undefined());
     }
     let captures = function
         .native_captures()
@@ -142,19 +145,22 @@ fn settle_element(
     let values = captures.values.clone();
     let remaining = captures.remaining.clone();
 
-    let settled_value = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let settled_value = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     let _ = values.set(index, settled_result_object(state, settled_value, env));
     if perform::decrement_remaining(&remaining) == 0.0 {
         let resolve = captures.settle.clone();
         call_function(
             resolve,
-            Value::Undefined,
-            vec![Value::Array(values)],
+            Value::undefined(),
+            vec![Value::array(values)],
             env,
             false,
         )?;
     }
-    Ok(Value::Undefined)
+    Ok(Value::undefined())
 }
 
 /// Builds an ordinary object `{ status, value }` or `{ status, reason }` with
@@ -168,7 +174,7 @@ fn settled_result_object(state: &str, value: Value, env: &crate::context::Contex
     );
     object.define_property(
         "status".to_owned(),
-        Property::data(Value::String(state.to_owned().into()), true, true, true),
+        Property::data(Value::string(state.to_owned().into()), true, true, true),
     );
     let (key, value_key) = if state == PROMISE_FULFILLED {
         ("value", value)
@@ -176,5 +182,5 @@ fn settled_result_object(state: &str, value: Value, env: &crate::context::Contex
         ("reason", value)
     };
     object.define_property(key.to_owned(), Property::data(value_key, true, true, true));
-    Value::Object(object)
+    Value::object(object)
 }

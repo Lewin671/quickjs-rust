@@ -7,29 +7,29 @@ fn class_members_write_enclosing_bindings() {
             "let count = 0; class C { m() { count++; } } \
              function run(fn) { fn(); } run(() => { new C().m(); }); count;"
         ),
-        Ok(Value::Number(1.0))
+        Ok(Value::number(1.0))
     );
     assert_eq!(
         eval("let count = 0; class C { constructor() { count++; } } new C(); count;"),
-        Ok(Value::Number(1.0))
+        Ok(Value::number(1.0))
     );
     assert_eq!(
         eval("let count = 0; class C { [count++]() {} } count;"),
-        Ok(Value::Number(1.0))
+        Ok(Value::number(1.0))
     );
     assert_eq!(
         eval("let count = 0; class C { static { count++; } } count;"),
-        Ok(Value::Number(1.0))
+        Ok(Value::number(1.0))
     );
     assert_eq!(
         eval(
             "let count = 0; class C { #m() { count++; } run() { this.#m(); } } new C().run(); count;"
         ),
-        Ok(Value::Number(1.0))
+        Ok(Value::number(1.0))
     );
     assert_eq!(
         eval("let count = 0; class C { #x = count++; } new C(); count;"),
-        Ok(Value::Number(1.0))
+        Ok(Value::number(1.0))
     );
     assert_eq!(
         eval(
@@ -42,7 +42,7 @@ fn class_members_write_enclosing_bindings() {
                catch (e) { count++; if (e instanceof TypeError) throw new Test262Error(); } } } \
              try { new C().method.call(15); } catch (e) {} count;"
         ),
-        Ok(Value::Number(3.0))
+        Ok(Value::number(3.0))
     );
 }
 
@@ -55,7 +55,7 @@ fn class_members_keep_inner_name_binding_after_outer_mutation() {
              C = null; \
              [C === null, cls.prototype.method() === cls].join(':');"
         ),
-        Ok(Value::String("true:true".to_owned().into()))
+        Ok(Value::string("true:true".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -71,7 +71,7 @@ fn class_members_keep_inner_name_binding_after_outer_mutation() {
              try { cls.prototype.modify(); } catch (e) { modifyThrows = e instanceof TypeError; } \
              [probeBefore() === null, cls.prototype.probe() === cls, modifyThrows, typeof cls.prototype.probe()].join(':');"
         ),
-        Ok(Value::String("true:true:true:function".to_owned().into()))
+        Ok(Value::string("true:true:true:function".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -90,7 +90,7 @@ fn class_members_keep_inner_name_binding_after_outer_mutation() {
              try { setHeritage(); } catch (e) { heritageSetThrows = e instanceof TypeError; } \
              [probeBefore() === null, probeHeritage() === cls, heritageSetThrows, cls.prototype.method() === cls].join(':');"
         ),
-        Ok(Value::String("true:true:true:true".to_owned().into()))
+        Ok(Value::string("true:true:true:true".to_owned().into()))
     );
 }
 
@@ -103,57 +103,57 @@ fn class_inner_name_stays_visible_to_every_member_that_uses_it() {
         eval(
             "class A { self() { return A; } } var K = A; A = 1; (K.prototype.self() === K) + ':' + A;"
         ),
-        Ok(Value::String("true:1".to_owned().into()))
+        Ok(Value::string("true:1".to_owned().into()))
     );
     assert_eq!(
         eval("class A { name2() { return A.name; } } A.prototype.name2();"),
-        Ok(Value::String("A".to_owned().into()))
+        Ok(Value::string("A".to_owned().into()))
     );
     // Through a nested closure.
     assert_eq!(
         eval(
             "class A { boxed() { var f = function () { return A; }; return f(); } } var K = A; A = 0; K.prototype.boxed() === K;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     // Through a direct eval.
     assert_eq!(
         eval("class A { ev() { return eval('A'); } } var K = A; A = 0; K.prototype.ev() === K;"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     // Static methods, accessors, constructors, and field initializers.
     assert_eq!(
         eval(
             "class A { static make() { return new A(); } } var K = A; A = 0; K.make() instanceof K;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval("class A { get own() { return A; } } var K = A; A = 0; (new K()).own === K;"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval("class A { constructor() { this.k = A; } } var K = A; A = 0; (new K()).k === K;"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval("class A { k = A; } var K = A; A = 0; (new K()).k === K;"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     // A named class expression, and a member that shadows the inner name.
     assert_eq!(
         eval("var C = class Inner { self() { return Inner; } }; C.prototype.self() === C;"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval("class A { shadow(A) { return A; } } A.prototype.shadow(7);"),
-        Ok(Value::Number(7.0))
+        Ok(Value::number(7.0))
     );
     // The common case: a member that never mentions the name still runs.
     assert_eq!(
         eval(
             "class A { constructor(v) { this.v = v; } get2() { return this.v * 2; } } (new A(21)).get2();"
         ),
-        Ok(Value::Number(42.0))
+        Ok(Value::number(42.0))
     );
 }

@@ -111,7 +111,7 @@ fn dropping_host_root_and_eval_keep_jobs_leaves_zero_live_realms() {
     for _ in 0..10 {
         let outcome =
             eval_keep_jobs("var p = Promise.resolve(1); var q = p.then(v => v + 1); 42;").unwrap();
-        assert_eq!(outcome.value, Value::Number(42.0));
+        assert_eq!(outcome.value, Value::number(42.0));
         drop(outcome);
     }
 }
@@ -371,7 +371,7 @@ fn unreachable_child_realm_is_collected_while_runtime_stays_alive() {
     assert_eq!(child_watch.global.strong_count(), 0);
     assert!(main_watch.is_realm_alive());
     assert!(main_watch.is_atoms_alive());
-    assert_eq!(rt.main_realm().eval("1 + 2"), Ok(Value::Number(3.0)));
+    assert_eq!(rt.main_realm().eval("1 + 2"), Ok(Value::number(3.0)));
 
     drop(rt);
     main_watch.assert_fully_reclaimed("parent runtime after drop");
@@ -485,7 +485,7 @@ fn cloned_or_child_realm_outliving_runtime_stays_usable_and_frees_on_final_drop(
         (watch, cloned)
     };
     assert!(main_watch.is_realm_alive());
-    assert_eq!(main_clone.eval("20 + 22"), Ok(Value::Number(42.0)));
+    assert_eq!(main_clone.eval("20 + 22"), Ok(Value::number(42.0)));
     drop(main_clone);
     main_watch.assert_fully_reclaimed("cloned main realm after final drop");
 
@@ -497,7 +497,7 @@ fn cloned_or_child_realm_outliving_runtime_stays_usable_and_frees_on_final_drop(
         (main_watch, child_watch, child)
     };
     assert!(child_watch.is_realm_alive());
-    assert_eq!(child.eval("3 * 14"), Ok(Value::Number(42.0)));
+    assert_eq!(child.eval("3 * 14"), Ok(Value::number(42.0)));
     drop(child);
     main_watch.assert_fully_reclaimed("main realm after child realm final drop");
     child_watch.assert_fully_reclaimed("child realm after final drop");
@@ -533,19 +533,19 @@ fn host_held_values_outliving_runtime_stay_usable_and_reclaim_domain_when_droppe
             let val = rt.main_realm().eval(source).unwrap();
             (watch, val)
         };
-        match &val {
-            Value::Object(obj) => assert_eq!(obj.get("a"), Some(Value::Number(42.0))),
-            Value::Array(arr) => assert!(arr.len() >= 3),
-            Value::Function(func) => {
+        match (val).view() {
+            crate::ValueView::Object(obj) => assert_eq!(obj.get("a"), Some(Value::number(42.0))),
+            crate::ValueView::Array(arr) => assert!(arr.len() >= 3),
+            crate::ValueView::Function(func) => {
                 assert_eq!(
                     func.name.as_ref().map(|n| n.to_utf8_lossy()),
                     Some("keepMe".into())
                 );
                 assert!(func.creation_realm().object_prototype().is_some());
             }
-            Value::Proxy(_) => {}
-            Value::Map(map) => assert_eq!(map.len(), 1),
-            Value::Set(set) => assert_eq!(set.len(), 2),
+            crate::ValueView::Proxy(_) => {}
+            crate::ValueView::Map(map) => assert_eq!(map.len(), 1),
+            crate::ValueView::Set(set) => assert_eq!(set.len(), 2),
             other => panic!("{label}: unexpected value kind {other:?}"),
         }
         drop(val);
@@ -585,8 +585,8 @@ fn host_held_values_outliving_runtime_stay_usable_and_reclaim_domain_when_droppe
             .eval("var c = { a: 42 }; c.self = c; c")
             .unwrap()
     };
-    if let Value::Object(obj) = &cyclic_outliving {
-        assert_eq!(obj.get("a"), Some(Value::Number(42.0)));
+    if let crate::ValueView::Object(obj) = (cyclic_outliving).view() {
+        assert_eq!(obj.get("a"), Some(Value::number(42.0)));
     } else {
         panic!("expected cyclic object");
     }
@@ -606,8 +606,8 @@ fn host_held_values_outliving_runtime_stay_usable_and_reclaim_domain_when_droppe
         watch.is_realm_alive(),
         "second host value still pins prototype/realm"
     );
-    if let Value::Object(obj) = &v2 {
-        assert_eq!(obj.get("second"), Some(Value::Number(2.0)));
+    if let crate::ValueView::Object(obj) = (v2).view() {
+        assert_eq!(obj.get("second"), Some(Value::number(2.0)));
     } else {
         panic!("expected object");
     }
@@ -622,9 +622,9 @@ fn host_held_values_outliving_runtime_stay_usable_and_reclaim_domain_when_droppe
         Box::new(MapResolver::new()),
     )
     .unwrap();
-    let ns_weak = match &ns {
-        Value::Object(obj) => {
-            assert_eq!(obj.get("answer"), Some(Value::Number(42.0)));
+    let ns_weak = match (ns).view() {
+        crate::ValueView::Object(obj) => {
+            assert_eq!(obj.get("answer"), Some(Value::number(42.0)));
             obj.downgrade()
         }
         _ => panic!("expected module namespace object"),
@@ -666,15 +666,15 @@ fn shared_bytecode_across_runtimes_reclaims_each_dropped_runtime_without_disturb
 
     assert_eq!(
         rt_a.main_realm().eval_bytecode_for_test(&shared),
-        Ok(Value::Number(3.0))
+        Ok(Value::number(3.0))
     );
     assert_eq!(
         rt_b.main_realm().eval_bytecode_for_test(&shared),
-        Ok(Value::Number(3.0))
+        Ok(Value::number(3.0))
     );
     assert_eq!(
         rt_c.main_realm().eval_bytecode_for_test(&shared),
-        Ok(Value::Number(3.0))
+        Ok(Value::number(3.0))
     );
 
     // Drop C while A, B, and `shared` stay alive.
@@ -682,14 +682,14 @@ fn shared_bytecode_across_runtimes_reclaims_each_dropped_runtime_without_disturb
     watch_c.assert_fully_reclaimed("runtime C dropped while A, B, and shared Bytecode live");
     assert!(watch_a.is_realm_alive());
     assert!(watch_b.is_realm_alive());
-    assert_eq!(rt_a.main_realm().eval("mk()()[0]"), Ok(Value::Number(3.0)));
-    assert_eq!(rt_b.main_realm().eval("mk()()[0]"), Ok(Value::Number(3.0)));
+    assert_eq!(rt_a.main_realm().eval("mk()()[0]"), Ok(Value::number(3.0)));
+    assert_eq!(rt_b.main_realm().eval("mk()()[0]"), Ok(Value::number(3.0)));
 
     // Drop B while A and `shared` stay alive.
     drop(rt_b);
     watch_b.assert_fully_reclaimed("runtime B dropped while A and shared Bytecode live");
     assert!(watch_a.is_realm_alive());
-    assert_eq!(rt_a.main_realm().eval("mk()()[0]"), Ok(Value::Number(3.0)));
+    assert_eq!(rt_a.main_realm().eval("mk()()[0]"), Ok(Value::number(3.0)));
 
     // Drop A while `shared` stays alive, then drop `shared`.
     drop(rt_a);
@@ -843,7 +843,7 @@ fn symbols_disposables_iterators_and_buffers_reclaim_cleanly() {
         let sym = rt.main_realm().eval("Object(Symbol('boxed'))").unwrap();
         (watch, sym)
     };
-    assert!(matches!(boxed_sym, Value::Object(_)));
+    assert!(matches!(boxed_sym.view(), crate::ValueView::Object(_)));
     drop(boxed_sym);
     boxed_watch.assert_fully_reclaimed("boxed Symbol dropped after runtime");
 }
@@ -857,8 +857,8 @@ fn realm_teardown_reclaims_global_var_function_thrown_and_global_this_in_both_dr
         let val = rt.main_realm().eval("var o = { a: 1 }; o").unwrap();
         (watch, val)
     };
-    if let Value::Object(obj) = &val {
-        assert_eq!(obj.get("a"), Some(Value::Number(1.0)));
+    if let crate::ValueView::Object(obj) = (val).view() {
+        assert_eq!(obj.get("a"), Some(Value::number(1.0)));
         assert!(obj.prototype_slot().is_some());
     } else {
         panic!("expected object");
@@ -886,7 +886,7 @@ fn realm_teardown_reclaims_global_var_function_thrown_and_global_this_in_both_dr
             .unwrap();
         (watch, val)
     };
-    assert!(matches!(val, Value::Function(_)));
+    assert!(matches!(val.view(), crate::ValueView::Function(_)));
     drop(val);
     watch.assert_fully_reclaimed("global function declaration dropped after runtime");
 
@@ -913,8 +913,8 @@ fn realm_teardown_reclaims_global_var_function_thrown_and_global_this_in_both_dr
             .unwrap_err();
         (watch, err)
     };
-    if let Some(Value::Object(obj)) = err.thrown.as_deref() {
-        assert_eq!(obj.get("tag"), Some(Value::Number(9.0)));
+    if let Some(crate::ValueView::Object(obj)) = err.thrown.as_deref().as_ref().map(|v| v.view()) {
+        assert_eq!(obj.get("tag"), Some(Value::number(9.0)));
         assert!(obj.prototype_slot().is_some());
     } else {
         panic!("expected thrown object");
@@ -949,24 +949,24 @@ fn realm_teardown_reclaims_global_var_function_thrown_and_global_this_in_both_dr
 
     // 5. Free-function `crate::eval` for common global return shapes.
     let var_val = crate::eval("var o = { a: 1 }; o").unwrap();
-    let var_weak = match &var_val {
-        Value::Object(obj) => obj.downgrade(),
+    let var_weak = match (var_val).view() {
+        crate::ValueView::Object(obj) => obj.downgrade(),
         _ => panic!("expected object"),
     };
     drop(var_val);
     assert_eq!(var_weak.strong_count(), 0, "eval var object leaked");
 
     let fn_val = crate::eval("function f() {}; f").unwrap();
-    let fn_weak = match &fn_val {
-        Value::Function(func) => func.downgrade(),
+    let fn_weak = match (fn_val).view() {
+        crate::ValueView::Function(func) => func.downgrade(),
         _ => panic!("expected function"),
     };
     drop(fn_val);
     assert_eq!(fn_weak.strong_count(), 0, "eval function decl leaked");
 
     let err_val = crate::eval("var t = {}; throw t").unwrap_err();
-    let err_weak = match err_val.thrown.as_deref() {
-        Some(Value::Object(obj)) => obj.downgrade(),
+    let err_weak = match err_val.thrown.as_deref().as_ref().map(|v| v.view()) {
+        Some(crate::ValueView::Object(obj)) => obj.downgrade(),
         _ => panic!("expected thrown object"),
     };
     drop(err_val);
@@ -1034,11 +1034,11 @@ fn held_function_reading_global_observes_torn_down_realm_and_reclaims_on_drop() 
             .unwrap();
         assert_eq!(
             origin.main_realm().eval("readVar()"),
-            Ok(Value::Number(42.0))
+            Ok(Value::number(42.0))
         );
         assert_eq!(
             origin.main_realm().eval("readLet()"),
-            Ok(Value::Number(99.0))
+            Ok(Value::number(99.0))
         );
         let read_var = origin.main_realm().eval("readVar").unwrap();
         let read_let = origin.main_realm().eval("readLet").unwrap();
@@ -1077,13 +1077,13 @@ fn held_function_reading_global_observes_torn_down_realm_and_reclaims_on_drop() 
 
     assert_eq!(
         caller.main_realm().eval("pureFn()"),
-        Ok(Value::Number(15.0)),
+        Ok(Value::number(15.0)),
         "held closure without global lookups keeps its own captured data"
     );
 
     assert_eq!(
         caller.main_realm().eval("runSyntax()"),
-        Ok(Value::String(
+        Ok(Value::string(
             "1,2|7|5:6|b|7,8|2|v=9|undefined|function".into()
         )),
         "held function keeps working on syntax and realm intrinsics after teardown"
@@ -1179,7 +1179,7 @@ fn cross_runtime_module_call_preserves_namespace_identity_across_teardown() {
                 Box::new(resolver),
             )
             .unwrap();
-        let Value::Object(main_obj) = ns_main else {
+        let crate::ValueOwned::Object(main_obj) = ns_main.into_owned() else {
             panic!("expected namespace object");
         };
         let ns_b = main_obj.get("cachedNs").expect("cachedNs export");
@@ -1189,10 +1189,10 @@ fn cross_runtime_module_call_preserves_namespace_identity_across_teardown() {
         (origin_watch, ns_b, imp_b, extra)
     };
 
-    let Value::Object(ref ns_b_obj) = ns_b else {
+    let crate::ValueView::Object(ns_b_obj) = ns_b.view() else {
         panic!("expected namespace object for b");
     };
-    let Value::Function(ref imp_fn) = imp_b else {
+    let crate::ValueView::Function(imp_fn) = imp_b.view() else {
         panic!("expected impB function");
     };
     let host = imp_fn
@@ -1216,7 +1216,7 @@ fn cross_runtime_module_call_preserves_namespace_identity_across_teardown() {
         .ok()
         .expect("import 'b' after first teardown");
     assert!(
-        matches!(&imported_1, Value::Object(obj) if ns_b_weak.upgrade().is_some_and(|orig| obj.ptr_eq(&orig))),
+        matches!((imported_1).view(), crate::ValueView::Object(obj) if ns_b_weak.upgrade().is_some_and(|orig| obj.ptr_eq(&orig))),
         "namespace identity must survive first orphan teardown"
     );
     drop(imported_1);
@@ -1229,7 +1229,7 @@ fn cross_runtime_module_call_preserves_namespace_identity_across_teardown() {
         .ok()
         .expect("import 'b' after second teardown");
     assert!(
-        matches!(&imported_2, Value::Object(obj) if ns_b_weak.upgrade().is_some_and(|orig| obj.ptr_eq(&orig))),
+        matches!((imported_2).view(), crate::ValueView::Object(obj) if ns_b_weak.upgrade().is_some_and(|orig| obj.ptr_eq(&orig))),
         "namespace identity must survive repeated orphan teardowns"
     );
     drop(imported_2);
@@ -1293,7 +1293,7 @@ fn known_limit_host_held_self_cyclic_value_outliving_runtime_retains_domain() {
         let global_val = rt.main_realm().global_this();
         (watch, global_val)
     };
-    if let Value::Object(global_obj) = &global_val {
+    if let crate::ValueView::Object(global_obj) = (global_val).view() {
         assert!(
             global_obj.own_property("marker").is_none(),
             "global object own properties must be emptied on realm teardown"
@@ -1380,7 +1380,7 @@ fn dropping_runtimes_after_callback_heavy_and_abrupt_reentry_reclaims_all_realms
             mapped.length;
             "#,
         );
-        assert_eq!(result.unwrap(), Value::Number(4.0));
+        assert_eq!(result.unwrap(), Value::number(4.0));
         drop(rt);
     }
     for (idx, watch) in watches.iter().enumerate() {

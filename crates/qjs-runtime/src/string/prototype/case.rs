@@ -6,7 +6,7 @@ use super::super::indexing::this_js_string_value;
 /// Case-maps an ASCII string receiver without decoding it: an ASCII
 /// string maps to ASCII, and one with nothing to map is returned as it is.
 fn ascii_case(this_value: &Value, upper: bool) -> Option<Value> {
-    let Value::String(text) = this_value else {
+    let crate::ValueView::String(text) = this_value.view() else {
         return None;
     };
     let ascii = text.as_ascii()?;
@@ -26,7 +26,7 @@ fn ascii_case(this_value: &Value, upper: bool) -> Option<Value> {
     } else {
         bytes.iter().map(u8::to_ascii_lowercase).collect()
     };
-    Some(Value::String(JsString::from_latin1(mapped)))
+    Some(Value::string(JsString::from_latin1(mapped)))
 }
 
 pub(crate) fn native_string_prototype_to_lower_case(
@@ -37,7 +37,7 @@ pub(crate) fn native_string_prototype_to_lower_case(
         return Ok(value);
     }
     let text = this_js_string_value(this_value, env)?;
-    Ok(Value::String(transform_scalar_runs(
+    Ok(Value::string(transform_scalar_runs(
         &text,
         str::to_lowercase,
     )))
@@ -51,7 +51,7 @@ pub(crate) fn native_string_prototype_to_upper_case(
         return Ok(value);
     }
     let text = this_js_string_value(this_value, env)?;
-    Ok(Value::String(transform_scalar_runs(
+    Ok(Value::string(transform_scalar_runs(
         &text,
         str::to_uppercase,
     )))
@@ -64,7 +64,10 @@ pub(crate) fn native_string_prototype_locale_compare(
 ) -> Result<Value, RuntimeError> {
     let value = this_js_string_value(this_value, env)?;
     let that = to_js_string_with_env(
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
 
@@ -74,7 +77,7 @@ pub(crate) fn native_string_prototype_locale_compare(
             std::cmp::Ordering::Equal => 0.0,
             std::cmp::Ordering::Greater => 1.0,
         };
-        return Ok(Value::Number(result));
+        return Ok(Value::number(result));
     }
 
     let left = normalize_js_string(&value, |s| s.nfc().collect());
@@ -87,7 +90,7 @@ pub(crate) fn native_string_prototype_locale_compare(
         std::cmp::Ordering::Equal => 0.0,
         std::cmp::Ordering::Greater => 1.0,
     };
-    Ok(Value::Number(result))
+    Ok(Value::number(result))
 }
 
 pub(crate) fn native_string_prototype_normalize(
@@ -96,9 +99,9 @@ pub(crate) fn native_string_prototype_normalize(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let value = this_js_string_value(this_value, env)?;
-    let form = match argument_values.first() {
-        None | Some(Value::Undefined) => JsString::from("NFC"),
-        Some(value) => to_js_string_with_env(value.clone(), env)?,
+    let form = match argument_values.first().as_ref().map(|v| v.view()) {
+        None | Some(crate::ValueView::Undefined) => JsString::from("NFC"),
+        Some(value) => to_js_string_with_env(value.to_value(), env)?,
     };
     let normalized = match form.as_ascii() {
         Some("NFC") => normalize_js_string(&value, |s| s.nfc().collect()),
@@ -112,7 +115,7 @@ pub(crate) fn native_string_prototype_normalize(
             });
         }
     };
-    Ok(Value::String(normalized))
+    Ok(Value::string(normalized))
 }
 
 fn normalize_js_string(value: &JsString, normalize: impl Fn(&str) -> String) -> JsString {
@@ -168,19 +171,19 @@ mod tests {
     fn case_conversion_iterates_over_utf16_code_points() {
         assert_eq!(
             eval("'\\uD801\\uDC00'.toLowerCase() === '\\uD801\\uDC28';"),
-            Ok(Value::Boolean(true))
+            Ok(Value::boolean(true))
         );
         assert_eq!(
             eval("'\\uD801\\uDC28'.toUpperCase() === '\\uD801\\uDC00';"),
-            Ok(Value::Boolean(true))
+            Ok(Value::boolean(true))
         );
         assert_eq!(
             eval("'\\uD835\\uDCA2\\u03A3'.toLowerCase() === '\\uD835\\uDCA2\\u03C2';"),
-            Ok(Value::Boolean(true))
+            Ok(Value::boolean(true))
         );
         assert_eq!(
             eval("'A\\u03A3\\uD835\\uDCA2'.toLowerCase() === 'a\\u03C3\\uD835\\uDCA2';"),
-            Ok(Value::Boolean(true))
+            Ok(Value::boolean(true))
         );
     }
 
@@ -188,31 +191,31 @@ mod tests {
     fn locale_compare_returns_ordering_number() {
         assert_eq!(
             eval("'abc'.localeCompare('abc') === 0;"),
-            Ok(Value::Boolean(true))
+            Ok(Value::boolean(true))
         );
         assert_eq!(
             eval("'abc'.localeCompare('abd') < 0;"),
-            Ok(Value::Boolean(true))
+            Ok(Value::boolean(true))
         );
         assert_eq!(
             eval("'abd'.localeCompare('abc') > 0;"),
-            Ok(Value::Boolean(true))
+            Ok(Value::boolean(true))
         );
         assert_eq!(
             eval("'undefined'.localeCompare() === 0;"),
-            Ok(Value::Boolean(true))
+            Ok(Value::boolean(true))
         );
         assert_eq!(
             eval(r#"'o\u0308'.localeCompare('ö') === 0;"#),
-            Ok(Value::Boolean(true))
+            Ok(Value::boolean(true))
         );
         assert_eq!(
             eval(r#"'Å'.localeCompare('A\u030A') === 0;"#),
-            Ok(Value::Boolean(true))
+            Ok(Value::boolean(true))
         );
         assert_eq!(
             eval(r#"'가'.localeCompare('\u1100\u1161') === 0;"#),
-            Ok(Value::Boolean(true))
+            Ok(Value::boolean(true))
         );
     }
 
@@ -220,19 +223,19 @@ mod tests {
     fn normalize_supports_unicode_forms() {
         assert_eq!(
             eval(r#"'o\u0308'.normalize() === 'ö';"#),
-            Ok(Value::Boolean(true))
+            Ok(Value::boolean(true))
         );
         assert_eq!(
             eval(r#"'ö'.normalize('NFD') === 'o\u0308';"#),
-            Ok(Value::Boolean(true))
+            Ok(Value::boolean(true))
         );
         assert_eq!(
             eval(r#"'\uFB00'.normalize('NFKC') === 'ff';"#),
-            Ok(Value::Boolean(true))
+            Ok(Value::boolean(true))
         );
         assert_eq!(
             eval(r#"'\u1E9B\u0323'.normalize('NFKD') === 's\u0323\u0307';"#),
-            Ok(Value::Boolean(true))
+            Ok(Value::boolean(true))
         );
     }
 
@@ -242,7 +245,7 @@ mod tests {
             eval(
                 "let caught = false; try { 'x'.normalize('bad'); } catch (error) { caught = error instanceof RangeError; } caught;"
             ),
-            Ok(Value::Boolean(true))
+            Ok(Value::boolean(true))
         );
     }
 }

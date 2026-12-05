@@ -47,7 +47,7 @@ pub(crate) fn install_symbol(
         symbol_prototype.define_symbol_property(
             to_primitive,
             Property::data(
-                Value::Function(Function::new_native(
+                Value::function(Function::new_native(
                     Some("[Symbol.toPrimitive]"),
                     1,
                     NativeFunction::SymbolPrototypeToPrimitive,
@@ -62,7 +62,7 @@ pub(crate) fn install_symbol(
     }
     symbol_function.define_property(
         "for".to_owned(),
-        Property::non_enumerable(Value::Function(Function::new_native(
+        Property::non_enumerable(Value::function(Function::new_native(
             Some("for"),
             1,
             NativeFunction::SymbolFor,
@@ -72,7 +72,7 @@ pub(crate) fn install_symbol(
     );
     symbol_function.define_property(
         "keyFor".to_owned(),
-        Property::non_enumerable(Value::Function(Function::new_native(
+        Property::non_enumerable(Value::function(Function::new_native(
             Some("keyFor"),
             1,
             NativeFunction::SymbolKeyFor,
@@ -82,11 +82,11 @@ pub(crate) fn install_symbol(
     );
     symbol_prototype.define_non_enumerable(
         "constructor".to_owned(),
-        Value::Function(symbol_function.clone()),
+        Value::function(symbol_function.clone()),
     );
     symbol_prototype.define_non_enumerable(
         "toString".to_owned(),
-        Value::Function(Function::new_native(
+        Value::function(Function::new_native(
             Some("toString"),
             0,
             NativeFunction::SymbolPrototypeToString,
@@ -96,7 +96,7 @@ pub(crate) fn install_symbol(
     );
     symbol_prototype.define_non_enumerable(
         "valueOf".to_owned(),
-        Value::Function(Function::new_native(
+        Value::function(Function::new_native(
             Some("valueOf"),
             0,
             NativeFunction::SymbolPrototypeValueOf,
@@ -107,7 +107,7 @@ pub(crate) fn install_symbol(
     symbol_prototype.define_property(
         "description".to_owned(),
         Property::accessor(
-            Some(Value::Function(Function::new_native(
+            Some(Value::function(Function::new_native(
                 Some("get description"),
                 0,
                 NativeFunction::SymbolPrototypeDescription,
@@ -121,12 +121,12 @@ pub(crate) fn install_symbol(
     );
     symbol_function.define_property(
         "prototype".to_owned(),
-        Property::fixed_non_enumerable(Value::Object(symbol_prototype)),
+        Property::fixed_non_enumerable(Value::object(symbol_prototype)),
     );
 
-    let symbol_value = Value::Function(symbol_function);
+    let symbol_value = Value::function(symbol_function);
     env.insert_realm("Symbol".to_owned(), symbol_value.clone());
-    if let Value::Object(global_object) = global_this {
+    if let crate::ValueView::Object(global_object) = global_this.view() {
         global_object.define_non_enumerable("Symbol".to_owned(), symbol_value);
     }
 }
@@ -148,7 +148,7 @@ fn install_well_known_symbols(
     for (name, symbol) in WELL_KNOWN_SYMBOL_NAMES.iter().zip(&symbols) {
         symbol_function.define_property(
             (*name).to_owned(),
-            Property::data(Value::Object(symbol.clone()), false, false, false),
+            Property::data(Value::object(symbol.clone()), false, false, false),
         );
     }
     symbols
@@ -167,11 +167,19 @@ pub(crate) fn native_symbol(
         });
     }
 
-    let description = match argument_values.first().cloned().unwrap_or(Value::Undefined) {
-        Value::Undefined => None,
-        value => Some(to_js_string_with_env(value, env)?),
+    let description = match argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined())
+        .into_owned()
+    {
+        crate::ValueOwned::Undefined => None,
+        value => {
+            let value = value.into_value();
+            Some(to_js_string_with_env(value, env)?)
+        }
     };
-    Ok(Value::Object(symbol_object(
+    Ok(Value::object(symbol_object(
         None,
         description,
         env.realm().atoms(),
@@ -183,7 +191,10 @@ pub(crate) fn native_symbol_for(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let key = to_js_string_with_env(
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
     let registry = symbol_registry(env);
@@ -191,7 +202,7 @@ pub(crate) fn native_symbol_for(
         return Ok(property.value);
     }
 
-    let symbol = Value::Object(symbol_object(None, Some(key.clone()), env.realm().atoms()));
+    let symbol = Value::object(symbol_object(None, Some(key.clone()), env.realm().atoms()));
     registry.define_js_property(&key, Property::non_enumerable(symbol.clone()));
     Ok(symbol)
 }
@@ -200,8 +211,11 @@ pub(crate) fn native_symbol_key_for(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let target = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    let Value::Object(target_object) = target else {
+    let target = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    let crate::ValueOwned::Object(target_object) = target.into_owned() else {
         return Err(symbol_method_error());
     };
     if !is_symbol_primitive(&target_object) {
@@ -211,13 +225,13 @@ pub(crate) fn native_symbol_key_for(
     let registry = symbol_registry(env);
     for key in registry.own_property_names() {
         if matches!(
-            registry.own_property_js(&key).map(|property| property.value),
-            Some(Value::Object(symbol)) if symbol.ptr_eq(&target_object)
+            registry.own_property_js(&key).map(|property| property.value).as_ref().map(|v| v.view()),
+            Some(crate::ValueView::Object(symbol)) if symbol.ptr_eq(&target_object)
         ) {
-            return Ok(Value::String(key));
+            return Ok(Value::string(key));
         }
     }
-    Ok(Value::Undefined)
+    Ok(Value::undefined())
 }
 
 pub(crate) fn is_symbol_object(object: &ObjectRef) -> bool {
@@ -239,8 +253,8 @@ pub(crate) fn is_registered_symbol(object: &ObjectRef, env: &crate::context::Con
     };
     registry.own_property_names().into_iter().any(|key| {
         matches!(
-            registry.own_property_js(&key).map(|property| property.value),
-            Some(Value::Object(symbol)) if symbol.ptr_eq(object)
+            registry.own_property_js(&key).map(|property| property.value).as_ref().map(|v| v.view()),
+            Some(crate::ValueView::Object(symbol)) if symbol.ptr_eq(object)
         )
     })
 }
@@ -250,7 +264,7 @@ pub(crate) fn boxed_symbol(object: &ObjectRef, env: &crate::context::Context<'_>
         ObjectRef::with_prototype(HashMap::new(), symbol_prototype(env), env.realm().atoms());
     boxed.mark_symbol_boxed();
     boxed.set_symbol_slots(object.symbol_description(), Some(object.clone()));
-    Value::Object(boxed)
+    Value::object(boxed)
 }
 
 pub(crate) fn symbol_descriptive_string(object: &ObjectRef) -> crate::JsString {
@@ -258,8 +272,8 @@ pub(crate) fn symbol_descriptive_string(object: &ObjectRef) -> crate::JsString {
 }
 
 pub(crate) fn symbol_function_name_description(object: &ObjectRef) -> Option<crate::JsString> {
-    match symbol_description(object) {
-        Value::String(description) => Some(description),
+    match symbol_description(object).into_owned() {
+        crate::ValueOwned::String(description) => Some(description),
         _ => None,
     }
 }
@@ -350,13 +364,9 @@ fn well_known_symbol(env: &crate::context::Context<'_>, name: &str) -> Option<Ob
 }
 
 fn well_known_symbol_from_function(symbol_function: &Function, name: &str) -> Option<ObjectRef> {
-    match symbol_function.own_property(name) {
-        Some(Property {
-            value: Value::Object(symbol),
-            ..
-        }) => Some(symbol.clone()),
-        _ => None,
-    }
+    symbol_function
+        .own_property(name)
+        .and_then(|property| property.value.into_object())
 }
 
 fn install_function_has_instance(env: &crate::context::Context<'_>, symbol_function: &Function) {
@@ -367,7 +377,7 @@ fn install_function_has_instance(env: &crate::context::Context<'_>, symbol_funct
         return;
     };
     let property = Property::data(
-        Value::Function(Function::new_native(
+        Value::function(Function::new_native(
             Some("[Symbol.hasInstance]"),
             1,
             NativeFunction::FunctionPrototypeHasInstance,
@@ -421,7 +431,7 @@ pub(crate) fn define_species_accessor(env: &crate::context::Context<'_>, functio
     function.define_symbol_property(
         symbol,
         Property::accessor(
-            Some(Value::Function(Function::new_native(
+            Some(Value::function(Function::new_native(
                 Some("get [Symbol.species]"),
                 0,
                 NativeFunction::SpeciesGetter,
@@ -448,7 +458,7 @@ pub(crate) fn define_well_known_to_string_tag(
 fn define_to_string_tag_property(object: &ObjectRef, symbol: ObjectRef, tag: &str) {
     object.define_symbol_property(
         symbol,
-        Property::data(Value::String(tag.to_owned().into()), false, false, true),
+        Property::data(Value::string(tag.to_owned().into()), false, false, true),
     );
 }
 
@@ -461,27 +471,27 @@ pub(crate) fn native_symbol_prototype_description(
 pub(crate) fn native_symbol_prototype_to_primitive(
     this_value: Value,
 ) -> Result<Value, RuntimeError> {
-    let Value::Object(object) = this_value else {
+    let crate::ValueOwned::Object(object) = this_value.into_owned() else {
         return Err(symbol_method_error());
     };
     symbol_primitive_value(&object).ok_or_else(symbol_method_error)
 }
 
 pub(crate) fn native_symbol_prototype_to_string(this_value: Value) -> Result<Value, RuntimeError> {
-    Ok(Value::String(symbol_description_string(
+    Ok(Value::string(symbol_description_string(
         this_symbol_description(this_value)?,
     )))
 }
 
 pub(crate) fn native_symbol_prototype_value_of(this_value: Value) -> Result<Value, RuntimeError> {
-    let Value::Object(object) = this_value else {
+    let crate::ValueOwned::Object(object) = this_value.into_owned() else {
         return Err(symbol_method_error());
     };
     symbol_primitive_value(&object).ok_or_else(symbol_method_error)
 }
 
 fn this_symbol_description(this_value: Value) -> Result<Value, RuntimeError> {
-    let Value::Object(object) = this_value else {
+    let crate::ValueOwned::Object(object) = this_value.into_owned() else {
         return Err(symbol_method_error());
     };
     if !is_symbol_object(&object) {
@@ -493,7 +503,7 @@ fn this_symbol_description(this_value: Value) -> Result<Value, RuntimeError> {
 fn symbol_description(object: &ObjectRef) -> Value {
     object
         .symbol_description()
-        .map_or(Value::Undefined, Value::String)
+        .map_or(Value::undefined(), Value::string)
 }
 
 fn symbol_primitive_value(object: &ObjectRef) -> Option<Value> {
@@ -501,17 +511,17 @@ fn symbol_primitive_value(object: &ObjectRef) -> Option<Value> {
         return None;
     }
     if is_symbol_primitive(object) {
-        return Some(Value::Object(object.clone()));
+        return Some(Value::object(object.clone()));
     }
     object
         .symbol_wrapped()
         .filter(is_symbol_primitive)
-        .map(Value::Object)
+        .map(Value::object)
 }
 
 fn symbol_description_string(description: Value) -> crate::JsString {
-    match description {
-        Value::String(description) => {
+    match description.into_owned() {
+        crate::ValueOwned::String(description) => {
             let mut builder =
                 crate::value::JsStringBuilder::with_capacity(8 + description.len_units());
             builder.push_str("Symbol(");

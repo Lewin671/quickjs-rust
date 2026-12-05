@@ -34,7 +34,7 @@ fn a_read_only_direct_eval_leaves_its_caller_current() {
              out.push(r()); gv = 7; out.push(r(), eval('gv'));
              out.join(',');"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "2,2,1,12,3,3,2,13,4,4,3,14,20,20,2,2,5,12,3,3,7,13,4,4,9,14,20,20,4,4,9,1,7,7"
                 .to_owned()
                 .into()
@@ -62,7 +62,7 @@ fn eval_created_closures_resolve_the_same_names_with_or_without_the_eval_scope()
              }
              out.join();"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "LAfunction,4,Go,2:7,number,4,String,"
                 .repeat(3)
                 .trim_end_matches(',')
@@ -97,7 +97,7 @@ fn closures_see_names_a_later_eval_adds_to_their_function() {
              }
              out.join('|');"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "function number|undefined number|8|undefined number|number number|{\"a\":[10,20,{\"b\":30}],\"c\":40}|"
                 .repeat(2)
                 .trim_end_matches('|')

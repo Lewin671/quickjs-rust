@@ -90,7 +90,7 @@ pub(crate) fn install_string(
         Function::new_native(Some("String"), 1, NativeFunction::String, true, env.realm());
     string_prototype.define_non_enumerable(
         "constructor".to_owned(),
-        Value::Function(string_function.clone()),
+        Value::function(string_function.clone()),
     );
     for (name, length, native) in STRING_PROTOTYPE_METHODS {
         define_object_method(env.realm(), &string_prototype, name, *length, *native);
@@ -99,7 +99,7 @@ pub(crate) fn install_string(
     define_object_alias(&string_prototype, "trimRight", "trimEnd");
     string_function.define_property(
         "prototype".to_owned(),
-        Property::fixed_non_enumerable(Value::Object(string_prototype)),
+        Property::fixed_non_enumerable(Value::object(string_prototype)),
     );
     define_function_property(
         &string_function,
@@ -114,9 +114,9 @@ pub(crate) fn install_string(
         NativeFunction::StringFromCodePoint,
     );
     define_function_property(&string_function, "raw", 1, NativeFunction::StringRaw);
-    let string_value = Value::Function(string_function);
+    let string_value = Value::function(string_function);
     env.insert_realm("String".to_owned(), string_value.clone());
-    if let Value::Object(global_object) = global_this {
+    if let crate::ValueView::Object(global_object) = global_this.view() {
         global_object.define_non_enumerable("String".to_owned(), string_value);
     }
 }
@@ -130,7 +130,7 @@ pub(crate) fn install_string_well_known_symbols(env: &crate::context::Context<'_
     };
     prototype.define_symbol_property(
         iterator,
-        Property::non_enumerable(Value::Function(Function::new_native(
+        Property::non_enumerable(Value::function(Function::new_native(
             Some("[Symbol.iterator]"),
             0,
             NativeFunction::StringPrototypeIterator,
@@ -149,7 +149,7 @@ fn define_object_method(
 ) {
     object.define_non_enumerable(
         key.to_owned(),
-        Value::Function(Function::new_native(
+        Value::function(Function::new_native(
             Some(key),
             length,
             native,
@@ -168,7 +168,7 @@ fn define_object_alias(object: &ObjectRef, key: &str, target: &str) {
 fn define_function_property(function: &Function, key: &str, length: usize, native: NativeFunction) {
     function.define_property(
         key.to_owned(),
-        Property::non_enumerable(Value::Function(Function::new_native(
+        Property::non_enumerable(Value::function(Function::new_native(
             Some(key),
             length,
             native,

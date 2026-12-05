@@ -7,13 +7,13 @@ use crate::{RuntimeError, Value, call_function, is_truthy, property_value};
 
 fn is_object_value(value: &Value) -> bool {
     matches!(
-        value,
-        Value::Object(_)
-            | Value::Array(_)
-            | Value::Function(_)
-            | Value::Map(_)
-            | Value::Set(_)
-            | Value::Proxy(_)
+        value.view(),
+        crate::ValueView::Object(_)
+            | crate::ValueView::Array(_)
+            | crate::ValueView::Function(_)
+            | crate::ValueView::Map(_)
+            | crate::ValueView::Set(_)
+            | crate::ValueView::Proxy(_)
     )
 }
 
@@ -55,7 +55,10 @@ pub(super) fn iterator_close(
     env: &mut crate::context::Context<'_>,
 ) -> Result<(), RuntimeError> {
     let return_method = property_value(iterator.clone(), "return", env)?;
-    if matches!(return_method, Value::Null | Value::Undefined) {
+    if matches!(
+        return_method.view(),
+        crate::ValueView::Null | crate::ValueView::Undefined
+    ) {
         return Ok(());
     }
     let result = call_function(return_method, iterator.clone(), Vec::new(), env, false)?;
@@ -78,7 +81,10 @@ pub(super) fn iterator_close_on_throw(
     env: &mut crate::context::Context<'_>,
 ) -> RuntimeError {
     if let Ok(return_method) = property_value(iterator.clone(), "return", env)
-        && !matches!(return_method, Value::Null | Value::Undefined)
+        && !matches!(
+            return_method.view(),
+            crate::ValueView::Null | crate::ValueView::Undefined
+        )
     {
         let _ = call_function(return_method, iterator.clone(), Vec::new(), env, false);
     }

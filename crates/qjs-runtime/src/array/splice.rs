@@ -12,10 +12,10 @@ pub(crate) fn native_array_prototype_splice(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    if matches!(this_value, Value::String(_)) {
+    if matches!(this_value.view(), crate::ValueView::String(_)) {
         return Err(splice_length_error());
     }
-    if let Value::Array(array) = &this_value
+    if let crate::ValueView::Array(array) = (this_value).view()
         && let Some(removed) = splice_plain_dense(array, argument_values, env)
     {
         return Ok(removed);
@@ -26,7 +26,10 @@ pub(crate) fn native_array_prototype_splice(
     let length = source.length;
     let start = splice_start_with_env(
         length,
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
     let delete_count = splice_delete_count(length, start, argument_values, env)?;
@@ -55,7 +58,7 @@ pub(crate) fn native_array_prototype_splice(
     set_array_like_property(
         receiver,
         "length".to_owned(),
-        Value::Number(new_length as f64),
+        Value::number(new_length as f64),
         env,
     )?;
     Ok(removed)
@@ -73,18 +76,22 @@ fn splice_plain_dense(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Option<Value> {
-    if !argument_values
-        .iter()
-        .take(2)
-        .all(|value| matches!(value, Value::Number(_) | Value::Undefined))
-        || !super::species::species_is_intrinsic_array(array, env)
+    if !argument_values.iter().take(2).all(|value| {
+        matches!(
+            value.view(),
+            crate::ValueView::Number(_) | crate::ValueView::Undefined
+        )
+    }) || !super::species::species_is_intrinsic_array(array, env)
     {
         return None;
     }
     let length = array.len();
     let start = splice_start_with_env(
         length,
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )
     .ok()?;
@@ -101,7 +108,7 @@ fn splice_plain_dense(
             })
         },
     )??;
-    Some(Value::Array(crate::ArrayRef::new(env.realm(), removed)))
+    Some(Value::array(crate::ArrayRef::new(env.realm(), removed)))
 }
 
 pub(super) fn splice_start_with_env(
@@ -109,9 +116,12 @@ pub(super) fn splice_start_with_env(
     start: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<usize, RuntimeError> {
-    let number = match start {
-        Value::Undefined => 0.0,
-        value => to_number_with_env(value, env)?,
+    let number = match start.into_owned() {
+        crate::ValueOwned::Undefined => 0.0,
+        value => {
+            let value = value.into_value();
+            to_number_with_env(value, env)?
+        }
     };
     if number.is_nan() {
         return Ok(0);
@@ -172,7 +182,7 @@ fn splice_removed_elements(
     set_array_like_property(
         removed.clone(),
         "length".to_owned(),
-        Value::Number(delete_count as f64),
+        Value::number(delete_count as f64),
         env,
     )?;
     Ok(removed)

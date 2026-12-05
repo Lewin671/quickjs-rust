@@ -9,9 +9,15 @@ pub(crate) fn native_object_group_by(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let items = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    let callback = argument_values.get(1).cloned().unwrap_or(Value::Undefined);
-    if !matches!(callback, Value::Function(_)) {
+    let items = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    let callback = argument_values
+        .get(1)
+        .cloned()
+        .unwrap_or(Value::undefined());
+    if !matches!(callback.view(), crate::ValueView::Function(_)) {
         return Err(RuntimeError {
             thrown: None,
             message: "TypeError: Object.groupBy callback must be callable".to_owned(),
@@ -25,8 +31,8 @@ pub(crate) fn native_object_group_by(
     {
         let key = crate::call_function(
             callback.clone(),
-            Value::Undefined,
-            vec![value.clone(), Value::Number(index as f64)],
+            Value::undefined(),
+            vec![value.clone(), Value::number(index as f64)],
             env,
             false,
         )?;
@@ -34,7 +40,7 @@ pub(crate) fn native_object_group_by(
         append_group(env.realm(), &result, key, value);
     }
 
-    Ok(Value::Object(result))
+    Ok(Value::object(result))
 }
 
 fn append_group(
@@ -45,8 +51,12 @@ fn append_group(
 ) {
     match key {
         PropertyKey::String(key) => {
-            match result.own_property_js(&key).map(|property| property.value) {
-                Some(Value::Array(group)) => {
+            match result
+                .own_property_js(&key)
+                .map(|property| property.value)
+                .map(crate::Value::into_owned)
+            {
+                Some(crate::ValueOwned::Array(group)) => {
                     let _ = group.set(group.len(), value);
                 }
                 _ => result.define_js_property(
@@ -56,11 +66,12 @@ fn append_group(
             }
         }
         PropertyKey::Symbol(symbol) => {
-            match result
+            match (result
                 .own_symbol_property(&symbol)
-                .map(|property| property.value)
+                .map(|property| property.value))
+            .map(crate::Value::into_owned)
             {
-                Some(Value::Array(group)) => {
+                Some(crate::ValueOwned::Array(group)) => {
                     let _ = group.set(group.len(), value);
                 }
                 _ => result.define_symbol_property(
@@ -77,5 +88,5 @@ fn group_array(
     value: Value,
     _domain: &crate::property::atom::AtomDomain,
 ) -> Value {
-    Value::Array(ArrayRef::new(realm, vec![value]))
+    Value::array(ArrayRef::new(realm, vec![value]))
 }

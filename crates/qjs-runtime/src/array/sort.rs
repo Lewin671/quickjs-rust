@@ -37,7 +37,7 @@ pub(crate) fn native_array_prototype_to_sorted(
     let comparator = array_sort_comparator(argument_values, "Array.prototype.toSorted")?;
     let values = to_sorted_array_like_values(this_value, env)?;
     let sorted = sorted_array_values(values, comparator.as_ref(), env)?;
-    Ok(Value::Array(ArrayRef::new(env.realm(), sorted)))
+    Ok(Value::array(ArrayRef::new(env.realm(), sorted)))
 }
 
 fn to_sorted_array_like_values(
@@ -70,7 +70,7 @@ fn sorted_array_values(
     let mut defined = Vec::new();
     let mut undefined_count = 0;
     for value in values {
-        if matches!(value, Value::Undefined) {
+        if matches!(value.view(), crate::ValueView::Undefined) {
             undefined_count += 1;
         } else {
             defined.push(value);
@@ -78,7 +78,7 @@ fn sorted_array_values(
     }
 
     merge_sort(&mut defined, comparator, env)?;
-    defined.extend(std::iter::repeat_n(Value::Undefined, undefined_count));
+    defined.extend(std::iter::repeat_n(Value::undefined(), undefined_count));
     Ok(defined)
 }
 
@@ -90,7 +90,7 @@ fn sorted_present_array_like_values(
 ) -> Result<Vec<Value>, RuntimeError> {
     // A fully dense array's elements are all present own data values, so the
     // per-index HasProperty/Get pairs read exactly its storage.
-    if let Value::Array(array) = &receiver
+    if let crate::ValueView::Array(array) = (receiver).view()
         && let Some(values) = array.with_dense_readable_elements(|elements| {
             (elements.len() == length).then(|| elements.to_vec())
         })
@@ -116,7 +116,7 @@ fn write_sorted_array_like_values(
 ) -> Result<(), RuntimeError> {
     // Writing every index of a fully dense, writable array whose indices no
     // setter or read-only descriptor intercepts is replacing its storage.
-    if let Value::Array(array) = &receiver
+    if let crate::ValueView::Array(array) = (receiver).view()
         && values.len() == length
         && array.replace_dense_elements(&values)
     {
@@ -136,9 +136,14 @@ fn array_sort_comparator(
     argument_values: &[Value],
     context: &str,
 ) -> Result<Option<Function>, RuntimeError> {
-    match argument_values.first().cloned().unwrap_or(Value::Undefined) {
-        Value::Undefined => Ok(None),
-        Value::Function(function) => Ok(Some(function)),
+    match argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined())
+        .into_owned()
+    {
+        crate::ValueOwned::Undefined => Ok(None),
+        crate::ValueOwned::Function(function) => Ok(Some(function)),
         _ => Err(RuntimeError {
             thrown: None,
             message: format!("{context} comparator must be callable"),
@@ -223,18 +228,18 @@ fn compare_values(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Ordering, RuntimeError> {
     if let Some(function) = comparator {
-        let callee = Value::Function(function.clone());
+        let callee = Value::function(function.clone());
         let result = if crate::function::is_direct_leaf_function(&callee) {
             crate::function::call_direct_leaf_function(
                 callee,
-                Value::Undefined,
+                Value::undefined(),
                 &[left.clone(), right.clone()],
                 env,
             )?
         } else {
             call_function(
                 callee,
-                Value::Undefined,
+                Value::undefined(),
                 vec![left.clone(), right.clone()],
                 env,
                 false,
@@ -252,7 +257,9 @@ fn compare_values(
         // SortCompare orders the ToString results by UTF-16 code units, which
         // differs from Rust's code-point order once astral characters meet
         // U+E000..U+FFFF.
-        if let (Value::String(left), Value::String(right)) = (left, right) {
+        if let (crate::ValueView::String(left), crate::ValueView::String(right)) =
+            (left.view(), right.view())
+        {
             return Ok(left.cmp(right));
         }
         let left = to_js_string_with_env(left.clone(), env)?;

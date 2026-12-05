@@ -34,19 +34,21 @@ impl Vm<'_, '_> {
             return Ok(value);
         }
         let (left, right) = if op == BinaryOp::Add {
-            match (left, right) {
-                (Value::String(left), right) if super::vm_string_append::is_appendable(&right) => {
+            match (left.into_owned(), right) {
+                (crate::ValueOwned::String(left), right)
+                    if super::vm_string_append::is_appendable(&right) =>
+                {
                     if let Some(slot) = fused_assign_slot {
                         self.prepare_fused_local_string_reuse(slot, &left);
                     } else {
                         self.prepare_compound_string_reuse(&left);
                     }
-                    match super::vm_string_append::concat_primitives(Value::String(left), right) {
+                    match super::vm_string_append::concat_primitives(Value::string(left), right) {
                         Ok(value) => return Ok(value),
                         Err(operands) => operands,
                     }
                 }
-                operands => operands,
+                (left, right) => (left.into_value(), right),
             }
         } else {
             (left, right)
@@ -62,7 +64,7 @@ impl Vm<'_, '_> {
             && is_object_like(&right)
         {
             let equal = fast_reference_eq(&left, &right);
-            return Ok(Value::Boolean(if op == BinaryOp::Eq {
+            return Ok(Value::boolean(if op == BinaryOp::Eq {
                 equal
             } else {
                 !equal
@@ -71,7 +73,7 @@ impl Vm<'_, '_> {
         if matches!(op, BinaryOp::StrictEq | BinaryOp::StrictNe)
             && let Some(equal) = fast_strict_eq(&left, &right)
         {
-            return Ok(Value::Boolean(if op == BinaryOp::StrictEq {
+            return Ok(Value::boolean(if op == BinaryOp::StrictEq {
                 equal
             } else {
                 !equal
@@ -97,11 +99,11 @@ impl Vm<'_, '_> {
         self.with_context(|env| {
             if op == BinaryOp::Instanceof
                 && matches!(
-                    &right,
-                    Value::Function(function) if function.native.is_some_and(error::is_native_error)
+                    (right).view(),
+                    crate::ValueView::Function(function) if function.native.is_some_and(error::is_native_error)
                 )
             {
-                return operations::ordinary_has_instance(left, right, env).map(Value::Boolean);
+                return operations::ordinary_has_instance(left, right, env).map(Value::boolean);
             }
             operations::eval_binary(left, op, right, env)
         })
@@ -113,8 +115,8 @@ impl Vm<'_, '_> {
         value: Value,
     ) -> Result<Value, RuntimeError> {
         match op {
-            UnaryOp::Not => return Ok(Value::Boolean(!is_truthy(&value))),
-            UnaryOp::Void => return Ok(Value::Undefined),
+            UnaryOp::Not => return Ok(Value::boolean(!is_truthy(&value))),
+            UnaryOp::Void => return Ok(Value::undefined()),
             _ => {}
         }
         if let Some(value) = fast_number_unary(op, &value) {
@@ -128,18 +130,24 @@ impl Vm<'_, '_> {
     }
 
     pub(super) fn eval_to_numeric_value(&mut self, value: Value) -> Result<Value, RuntimeError> {
-        if matches!(value, Value::Number(_) | Value::BigInt(_)) {
+        if matches!(
+            value.view(),
+            crate::ValueView::Number(_) | crate::ValueView::BigInt(_)
+        ) {
             return Ok(value);
         }
         if is_non_reentrant_primitive(&value) {
             let mut env = self.context();
-            return Ok(Value::Number(to_number_with_env(value, &mut env)?));
+            return Ok(Value::number(to_number_with_env(value, &mut env)?));
         }
         self.with_context(|env| {
             let primitive = to_primitive_with_hint(value, PreferredType::Number, env)?;
-            let result = match primitive {
-                Value::BigInt(_) => primitive,
-                value => Value::Number(to_number_with_env(value, env)?),
+            let result = match primitive.into_owned() {
+                crate::ValueOwned::BigInt(b) => Value::bigint_ref(b),
+                value => {
+                    let value = value.into_value();
+                    Value::number(to_number_with_env(value, env)?)
+                }
             };
             Ok(result)
         })
@@ -150,36 +158,36 @@ impl Vm<'_, '_> {
         op: UpdateOp,
         value: Value,
     ) -> Result<Value, RuntimeError> {
-        let value = match value {
-            Value::Number(number) => {
+        let value = match value.into_owned() {
+            crate::ValueOwned::Number(number) => {
                 return Ok(match op {
-                    UpdateOp::Increment => Value::Number(number + 1.0),
-                    UpdateOp::Decrement => Value::Number(number - 1.0),
+                    UpdateOp::Increment => Value::number(number + 1.0),
+                    UpdateOp::Decrement => Value::number(number - 1.0),
                 });
             }
-            Value::BigInt(value) => {
-                let value = std::rc::Rc::unwrap_or_clone(value);
+            crate::ValueOwned::BigInt(value) => {
+                let value = value.unwrap_or_clone();
                 let one = BigInt::from(1);
                 return Ok(match op {
                     UpdateOp::Increment => Value::bigint(value + one),
                     UpdateOp::Decrement => Value::bigint(value - one),
                 });
             }
-            value => value,
+            value => value.into_value(),
         };
         if is_non_reentrant_primitive(&value) {
             let mut env = self.context();
             let number = to_number_with_env(value, &mut env)?;
             return Ok(match op {
-                UpdateOp::Increment => Value::Number(number + 1.0),
-                UpdateOp::Decrement => Value::Number(number - 1.0),
+                UpdateOp::Increment => Value::number(number + 1.0),
+                UpdateOp::Decrement => Value::number(number - 1.0),
             });
         }
         self.with_context(|env| {
             let primitive = to_primitive_with_hint(value, PreferredType::Number, env)?;
-            let result = match primitive {
-                Value::BigInt(value) => {
-                    let value = std::rc::Rc::unwrap_or_clone(value);
+            let result = match primitive.into_owned() {
+                crate::ValueOwned::BigInt(value) => {
+                    let value = value.unwrap_or_clone();
                     let one = BigInt::from(1);
                     match op {
                         UpdateOp::Increment => Value::bigint(value + one),
@@ -187,10 +195,11 @@ impl Vm<'_, '_> {
                     }
                 }
                 value => {
+                    let value = value.into_value();
                     let number = to_number_with_env(value, env)?;
                     match op {
-                        UpdateOp::Increment => Value::Number(number + 1.0),
-                        UpdateOp::Decrement => Value::Number(number - 1.0),
+                        UpdateOp::Increment => Value::number(number + 1.0),
+                        UpdateOp::Decrement => Value::number(number - 1.0),
                     }
                 }
             };
@@ -206,7 +215,7 @@ impl Vm<'_, '_> {
     ) -> Result<(), RuntimeError> {
         let value = self.take_reg(src);
         let keys = self.with_context(|env| enumerate_keys_cached(&value, cache, env))?;
-        self.write_reg(dst, Value::Array(keys));
+        self.write_reg(dst, Value::array(keys));
         Ok(())
     }
 
@@ -218,17 +227,17 @@ impl Vm<'_, '_> {
     ) -> Result<(), RuntimeError> {
         let key = self.take_reg(key_reg);
         let target = self.take_reg(target_reg);
-        let Value::String(key) = key else {
+        let Some(key) = key.as_js_string() else {
             return Err(RuntimeError {
                 thrown: None,
                 message: "for-in key must be a string".to_owned(),
             });
         };
-        let enumerable = match for_in_ordinary_property_is_enumerable(&target, &key) {
+        let enumerable = match for_in_ordinary_property_is_enumerable(&target, key) {
             Some(enumerable) => enumerable,
-            None => self.with_context(|env| for_in_property_is_enumerable(target, &key, env))?,
+            None => self.with_context(|env| for_in_property_is_enumerable(target, key, env))?,
         };
-        self.write_reg(dst, Value::Boolean(enumerable));
+        self.write_reg(dst, Value::boolean(enumerable));
         Ok(())
     }
 }
@@ -238,13 +247,13 @@ impl Vm<'_, '_> {
 #[inline(always)]
 pub(super) fn is_non_reentrant_primitive(value: &Value) -> bool {
     matches!(
-        value,
-        Value::Undefined
-            | Value::Null
-            | Value::Boolean(_)
-            | Value::Number(_)
-            | Value::String(_)
-            | Value::BigInt(_)
+        value.view(),
+        crate::ValueView::Undefined
+            | crate::ValueView::Null
+            | crate::ValueView::Boolean(_)
+            | crate::ValueView::Number(_)
+            | crate::ValueView::String(_)
+            | crate::ValueView::BigInt(_)
     )
 }
 
@@ -280,9 +289,7 @@ pub(in crate::bytecode) fn for_in_ordinary_property_is_enumerable(
     target: &Value,
     key: &JsString,
 ) -> Option<bool> {
-    let Value::Object(object) = target else {
-        return None;
-    };
+    let object = target.as_object()?;
     let mut current = object.clone();
     loop {
         if current.is_module_namespace_exotic() || current.is_typed_array_exotic() {
@@ -319,16 +326,19 @@ pub(in crate::bytecode) fn for_in_property_is_enumerable(
     // an exotic [[GetOwnProperty]] could observe is skipped.
     // A primitive target was enumerated through its wrapper (ToObject), so
     // its keys are rechecked there too, inherited ones included.
-    let target = match target {
-        Value::String(_) | Value::Number(_) | Value::Boolean(_) | Value::BigInt(_) => {
-            crate::object::boxed_primitive(target, env).unwrap_or(Value::Null)
+    let target = match target.into_owned() {
+        other @ (crate::ValueOwned::String(_)
+        | crate::ValueOwned::Number(_)
+        | crate::ValueOwned::Boolean(_)
+        | crate::ValueOwned::BigInt(_)) => {
+            crate::object::boxed_primitive(other.into_value(), env).unwrap_or(Value::null())
         }
-        target => target,
+        target => target.into_value(),
     };
     let mut current = target;
     loop {
-        match current {
-            Value::Object(object)
+        match current.into_owned() {
+            crate::ValueOwned::Object(object)
                 if !object.is_module_namespace_exotic() && !object.is_typed_array_exotic() =>
             {
                 if let Some(enumerable) = object.own_property_enumerable_js(key) {
@@ -337,7 +347,7 @@ pub(in crate::bytecode) fn for_in_property_is_enumerable(
                 match object.prototype_slot() {
                     None => return Ok(false),
                     Some(crate::value::Prototype::Object(prototype)) => {
-                        current = Value::Object(prototype);
+                        current = Value::object(prototype);
                     }
                     Some(prototype) => {
                         current = prototype.to_value();
@@ -345,8 +355,9 @@ pub(in crate::bytecode) fn for_in_property_is_enumerable(
                     }
                 }
             }
-            Value::Null | Value::Undefined => return Ok(false),
+            crate::ValueOwned::Null | crate::ValueOwned::Undefined => return Ok(false),
             other => {
+                let other = other.into_value();
                 current = other;
                 break;
             }
@@ -354,7 +365,7 @@ pub(in crate::bytecode) fn for_in_property_is_enumerable(
     }
     let property_key = crate::PropertyKey::String(key.clone());
     loop {
-        if matches!(current, Value::Null | Value::Undefined) {
+        if current.is_nullish() {
             return Ok(false);
         }
         if let Some(property) =
@@ -362,23 +373,28 @@ pub(in crate::bytecode) fn for_in_property_is_enumerable(
         {
             return Ok(property.enumerable);
         }
-        current = match current {
-            Value::Proxy(proxy) => crate::proxy::proxy_get_prototype_of(proxy, env)?,
-            value => crate::value_prototype_slot(value, env)
-                .map(|prototype| prototype.to_value())
-                .unwrap_or(Value::Null),
+        current = match current.into_owned() {
+            crate::ValueOwned::Proxy(proxy) => crate::proxy::proxy_get_prototype_of(proxy, env)?,
+            value => {
+                let value = value.into_value();
+                crate::value_prototype_slot(value, env)
+                    .map(|prototype| prototype.to_value())
+                    .unwrap_or(Value::null())
+            }
         };
     }
 }
 
 fn fast_primitive_string_binary(left: &Value, op: BinaryOp, right: &Value) -> Option<Value> {
-    if let (Value::String(left), Value::String(right)) = (left, right) {
+    if let (crate::ValueView::String(left), crate::ValueView::String(right)) =
+        (left.view(), right.view())
+    {
         let value = match op {
-            BinaryOp::Eq | BinaryOp::StrictEq => Value::Boolean(left == right),
-            BinaryOp::Ne | BinaryOp::StrictNe => Value::Boolean(left != right),
+            BinaryOp::Eq | BinaryOp::StrictEq => Value::boolean(left == right),
+            BinaryOp::Ne | BinaryOp::StrictNe => Value::boolean(left != right),
             BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => {
                 let ordering = left.cmp(right);
-                Value::Boolean(match op {
+                Value::boolean(match op {
                     BinaryOp::Lt => ordering.is_lt(),
                     BinaryOp::Le => ordering.is_le(),
                     BinaryOp::Gt => ordering.is_gt(),
@@ -392,15 +408,13 @@ fn fast_primitive_string_binary(left: &Value, op: BinaryOp, right: &Value) -> Op
                 );
                 result.push_js_string(left);
                 result.push_js_string(right);
-                Value::String(result.finish())
+                Value::string(result.finish())
             }
             _ => return None,
         };
         return Some(value);
     }
-    if op != BinaryOp::Add
-        || (!matches!(left, Value::String(_)) && !matches!(right, Value::String(_)))
-    {
+    if op != BinaryOp::Add || (!left.is_string() && !right.is_string()) {
         return None;
     }
     // Both operands are written straight into the result, rather than each
@@ -410,39 +424,40 @@ fn fast_primitive_string_binary(left: &Value, op: BinaryOp, right: &Value) -> Op
     {
         return None;
     }
-    let estimate = |value: &Value| match value {
-        Value::String(text) => text.len_units(),
+    let estimate = |value: &Value| match value.view() {
+        crate::ValueView::String(text) => text.len_units(),
         _ => 24,
     };
     let mut result = JsStringBuilder::with_capacity(estimate(left).checked_add(estimate(right))?);
     super::vm_string_append::push_primitive(&mut result, left);
     super::vm_string_append::push_primitive(&mut result, right);
-    Some(Value::String(result.finish()))
+    Some(Value::string(result.finish()))
 }
 
 pub(super) fn fast_strict_eq(left: &Value, right: &Value) -> Option<bool> {
-    match (left, right) {
-        (Value::String(left), Value::String(right)) => Some(left == right),
-        (Value::Boolean(left), Value::Boolean(right)) => Some(left == right),
-        (Value::Null, Value::Null) | (Value::Undefined, Value::Undefined) => Some(true),
-        (Value::BigInt(left), Value::BigInt(right)) => Some(left == right),
-        (Value::Number(_), Value::Number(_)) => None,
+    match (left.view(), right.view()) {
+        (crate::ValueView::String(left), crate::ValueView::String(right)) => Some(left == right),
+        (crate::ValueView::Boolean(left), crate::ValueView::Boolean(right)) => Some(left == right),
+        (crate::ValueView::Null, crate::ValueView::Null)
+        | (crate::ValueView::Undefined, crate::ValueView::Undefined) => Some(true),
+        (crate::ValueView::BigInt(left), crate::ValueView::BigInt(right)) => Some(left == right),
+        (crate::ValueView::Number(_), crate::ValueView::Number(_)) => None,
         // Strict equality on the object-like variants is reference identity,
         // and an object is never strictly equal to a primitive. Answering both
         // here keeps `a === b` off the realm-building slow path, which used to
         // cost an order of magnitude more than the comparison itself.
-        (Value::Array(_), _)
-        | (Value::Function(_), _)
-        | (Value::Map(_), _)
-        | (Value::Set(_), _)
-        | (Value::Object(_), _)
-        | (Value::Proxy(_), _)
-        | (_, Value::Array(_))
-        | (_, Value::Function(_))
-        | (_, Value::Map(_))
-        | (_, Value::Set(_))
-        | (_, Value::Object(_))
-        | (_, Value::Proxy(_)) => Some(fast_reference_eq(left, right)),
+        (crate::ValueView::Array(_), _)
+        | (crate::ValueView::Function(_), _)
+        | (crate::ValueView::Map(_), _)
+        | (crate::ValueView::Set(_), _)
+        | (crate::ValueView::Object(_), _)
+        | (crate::ValueView::Proxy(_), _)
+        | (_, crate::ValueView::Array(_))
+        | (_, crate::ValueView::Function(_))
+        | (_, crate::ValueView::Map(_))
+        | (_, crate::ValueView::Set(_))
+        | (_, crate::ValueView::Object(_))
+        | (_, crate::ValueView::Proxy(_)) => Some(fast_reference_eq(left, right)),
         _ => Some(false),
     }
 }
@@ -452,10 +467,13 @@ pub(super) fn fast_strict_eq(left: &Value, right: &Value) -> Option<bool> {
 /// primitive is stored as an object but has its own language type, so
 /// `symbol == object` still coerces the object side and is excluded here.
 pub(super) fn is_object_like(value: &Value) -> bool {
-    match value {
-        Value::Object(object) => !crate::symbol::is_symbol_primitive(object),
-        Value::Array(_) | Value::Function(_) | Value::Map(_) | Value::Set(_) => true,
-        Value::Proxy(_) => false,
+    match value.view() {
+        crate::ValueView::Object(object) => !crate::symbol::is_symbol_primitive(object),
+        crate::ValueView::Array(_)
+        | crate::ValueView::Function(_)
+        | crate::ValueView::Map(_)
+        | crate::ValueView::Set(_) => true,
+        crate::ValueView::Proxy(_) => false,
         _ => false,
     }
 }
@@ -464,13 +482,13 @@ pub(super) fn is_object_like(value: &Value) -> bool {
 /// are distinct objects, and an object-like value is never identical to a
 /// primitive.
 pub(super) fn fast_reference_eq(left: &Value, right: &Value) -> bool {
-    match (left, right) {
-        (Value::Object(left), Value::Object(right)) => left.ptr_eq(right),
-        (Value::Array(left), Value::Array(right)) => left.ptr_eq(right),
-        (Value::Function(left), Value::Function(right)) => left == right,
-        (Value::Map(left), Value::Map(right)) => left.ptr_eq(right),
-        (Value::Set(left), Value::Set(right)) => left.ptr_eq(right),
-        (Value::Proxy(left), Value::Proxy(right)) => left.ptr_eq(right),
+    match (left.view(), right.view()) {
+        (crate::ValueView::Object(left), crate::ValueView::Object(right)) => left.ptr_eq(right),
+        (crate::ValueView::Array(left), crate::ValueView::Array(right)) => left.ptr_eq(right),
+        (crate::ValueView::Function(left), crate::ValueView::Function(right)) => left == right,
+        (crate::ValueView::Map(left), crate::ValueView::Map(right)) => left.ptr_eq(right),
+        (crate::ValueView::Set(left), crate::ValueView::Set(right)) => left.ptr_eq(right),
+        (crate::ValueView::Proxy(left), crate::ValueView::Proxy(right)) => left.ptr_eq(right),
         _ => false,
     }
 }

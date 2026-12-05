@@ -170,7 +170,7 @@ impl ModuleGraph {
         for module in self.modules.values_mut() {
             if let Some(CachedNamespace::Strong(ns)) = module.namespace.take() {
                 let weak = ns.downgrade();
-                let mut value = Value::Object(ns);
+                let mut value = Value::object(ns);
                 crate::value::teardown::defer_if_last(&mut value, pending);
                 module.namespace = Some(CachedNamespace::Weak(weak));
             }
@@ -181,7 +181,7 @@ impl ModuleGraph {
         for (_, mut module) in self.modules.drain() {
             module.live_lexical.clear_cycle_edges();
             if let Some(CachedNamespace::Strong(ns)) = module.namespace.take() {
-                let mut value = Value::Object(ns);
+                let mut value = Value::object(ns);
                 crate::value::teardown::defer_if_last(&mut value, pending);
             }
             if let Ok(mut meta) = module.import_meta.try_borrow_mut() {
@@ -378,7 +378,7 @@ impl ModuleGraph {
 
     fn insert_bytes_module(&mut self, key: String, bytes: Vec<u8>) {
         let mut root = crate::context::HostRoot::new(self.realm.clone());
-        let value = Value::Object(crate::typed_array::create_immutable_uint8_array(
+        let value = Value::object(crate::typed_array::create_immutable_uint8_array(
             &bytes,
             &root.context(),
         ));
@@ -777,7 +777,7 @@ impl ModuleGraph {
                 module_key,
                 export_name,
             })) => self.live_export_value(&module_key, &export_name),
-            _ => Value::Undefined,
+            _ => Value::undefined(),
         }
     }
 
@@ -794,7 +794,7 @@ impl ModuleGraph {
                 return value;
             }
         }
-        Value::Undefined
+        Value::undefined()
     }
 
     /// The module namespace object for `key`, built (and cached) lazily from its
@@ -803,10 +803,10 @@ impl ModuleGraph {
     pub(super) fn namespace(&mut self, key: &str) -> Value {
         if let Some(cached) = &self.modules[key].namespace {
             match cached {
-                CachedNamespace::Strong(ns) => return Value::Object(ns.clone()),
+                CachedNamespace::Strong(ns) => return Value::object(ns.clone()),
                 CachedNamespace::Weak(weak) => {
                     if let Some(ns) = weak.upgrade() {
-                        return Value::Object(ns);
+                        return Value::object(ns);
                     }
                 }
             }
@@ -859,7 +859,7 @@ impl ModuleGraph {
             ModuleNamespaceBindings::new(self.modules[key].live_lexical.clone(), aliases);
         namespace.set_module_namespace_bindings(live_bindings);
         populate_namespace(&namespace, &mut bindings, &self.realm);
-        Value::Object(namespace)
+        Value::object(namespace)
     }
 
     /// The exported names of `key` (GetExportedNames), including names
@@ -942,10 +942,13 @@ impl ModuleGraph {
 }
 
 fn rejection_message(reason: Value) -> String {
-    match reason {
-        Value::Object(object) => crate::error::error_object_to_string(&object)
+    match reason.into_owned() {
+        crate::ValueOwned::Object(object) => crate::error::error_object_to_string(&object)
             .unwrap_or_else(|| "module top-level await rejected".to_owned()),
-        Value::String(text) => text.to_string(),
-        other => format!("{other:?}"),
+        crate::ValueOwned::String(text) => text.to_string(),
+        other => {
+            let other = other.into_value();
+            format!("{other:?}")
+        }
     }
 }

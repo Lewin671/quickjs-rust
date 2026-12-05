@@ -25,17 +25,17 @@ pub(crate) fn install_error(
         Function::new_native(Some("Error"), 1, NativeFunction::Error, true, env.realm());
     error_prototype.define_non_enumerable(
         "constructor".to_owned(),
-        Value::Function(error_function.clone()),
+        Value::function(error_function.clone()),
     );
     error_prototype
-        .define_non_enumerable("name".to_owned(), Value::String("Error".to_owned().into()));
+        .define_non_enumerable("name".to_owned(), Value::string("Error".to_owned().into()));
     error_prototype.define_non_enumerable(
         "message".to_owned(),
-        Value::String(crate::JsString::default()),
+        Value::string(crate::JsString::default()),
     );
     error_prototype.define_non_enumerable(
         "toString".to_owned(),
-        Value::Function(Function::new_native(
+        Value::function(Function::new_native(
             Some("toString"),
             0,
             NativeFunction::ErrorPrototypeToString,
@@ -53,11 +53,11 @@ pub(crate) fn install_error(
     define_function_name(&is_error_function, "isError");
     error_function.define_property(
         "isError".to_owned(),
-        Property::non_enumerable(Value::Function(is_error_function)),
+        Property::non_enumerable(Value::function(is_error_function)),
     );
     error_function.define_property(
         "prototype".to_owned(),
-        Property::fixed_non_enumerable(Value::Object(error_prototype.clone())),
+        Property::fixed_non_enumerable(Value::object(error_prototype.clone())),
     );
     define_function_name(&error_function, "Error");
 
@@ -66,19 +66,19 @@ pub(crate) fn install_error(
         error_function.clone(),
         error_prototype,
     );
-    let error_value = Value::Function(error_function);
+    let error_value = Value::function(error_function);
     env.insert_realm("Error".to_owned(), error_value.clone());
-    if let Value::Object(global_object) = global_this {
+    if let crate::ValueView::Object(global_object) = global_this.view() {
         global_object.define_non_enumerable("Error".to_owned(), error_value.clone());
     }
 
-    let Value::Function(error_function) = error_value else {
+    let crate::ValueOwned::Function(error_function) = error_value.into_owned() else {
         unreachable!("Error constructor must be a function");
     };
-    let Some(Value::Object(error_prototype)) = error_function
+    let Some(crate::ValueOwned::Object(error_prototype)) = (error_function
         .own_property("prototype")
-        .map(|property| property.value.clone())
-    else {
+        .map(|property| property.value.clone()))
+    .map(crate::Value::into_owned) else {
         unreachable!("Error constructor must have a prototype");
     };
 
@@ -121,11 +121,11 @@ pub(crate) fn native_error(
     ensure_default_error_prototype(&object, function);
     define_error_data(&object);
     if let Some(message) = argument_values.first() {
-        if !matches!(message, Value::Undefined) {
+        if !matches!(message.view(), crate::ValueView::Undefined) {
             object.define_property(
                 "message".to_owned(),
                 Property::data(
-                    Value::String(to_js_string_with_env(message.clone(), env)?),
+                    Value::string(to_js_string_with_env(message.clone(), env)?),
                     false,
                     true,
                     true,
@@ -134,7 +134,7 @@ pub(crate) fn native_error(
         }
     }
     install_error_cause(&object, argument_values.get(1).cloned(), env)?;
-    Ok(Value::Object(object))
+    Ok(Value::object(object))
 }
 
 pub(crate) fn native_aggregate_error(
@@ -148,11 +148,11 @@ pub(crate) fn native_aggregate_error(
     ensure_default_error_prototype(&object, function);
     define_error_data(&object);
     if let Some(message) = argument_values.get(1) {
-        if !matches!(message, Value::Undefined) {
+        if !matches!(message.view(), crate::ValueView::Undefined) {
             object.define_property(
                 "message".to_owned(),
                 Property::data(
-                    Value::String(to_js_string_with_env(message.clone(), env)?),
+                    Value::string(to_js_string_with_env(message.clone(), env)?),
                     false,
                     true,
                     true,
@@ -166,7 +166,7 @@ pub(crate) fn native_aggregate_error(
         "errors".to_owned(),
         Property::data(errors, false, true, true),
     );
-    Ok(Value::Object(object))
+    Ok(Value::object(object))
 }
 
 pub(crate) fn native_suppressed_error(
@@ -180,11 +180,11 @@ pub(crate) fn native_suppressed_error(
     ensure_default_error_prototype(&object, function);
     define_error_data(&object);
     if let Some(message) = argument_values.get(2) {
-        if !matches!(message, Value::Undefined) {
+        if !matches!(message.view(), crate::ValueView::Undefined) {
             object.define_property(
                 "message".to_owned(),
                 Property::data(
-                    Value::String(to_js_string_with_env(message.clone(), env)?),
+                    Value::string(to_js_string_with_env(message.clone(), env)?),
                     false,
                     true,
                     true,
@@ -195,7 +195,10 @@ pub(crate) fn native_suppressed_error(
     object.define_property(
         "error".to_owned(),
         Property::data(
-            argument_values.first().cloned().unwrap_or(Value::Undefined),
+            argument_values
+                .first()
+                .cloned()
+                .unwrap_or(Value::undefined()),
             false,
             true,
             true,
@@ -204,13 +207,16 @@ pub(crate) fn native_suppressed_error(
     object.define_property(
         "suppressed".to_owned(),
         Property::data(
-            argument_values.get(1).cloned().unwrap_or(Value::Undefined),
+            argument_values
+                .get(1)
+                .cloned()
+                .unwrap_or(Value::undefined()),
             false,
             true,
             true,
         ),
     );
-    Ok(Value::Object(object))
+    Ok(Value::object(object))
 }
 
 fn allocate_error_receiver(
@@ -220,8 +226,8 @@ fn allocate_error_receiver(
     env: &mut crate::context::Context<'_>,
 ) -> Result<ObjectRef, RuntimeError> {
     if is_construct {
-        match this_value {
-            Value::Object(object) => Ok(object),
+        match this_value.into_owned() {
+            crate::ValueOwned::Object(object) => Ok(object),
             _ => Ok(ObjectRef::with_prototype_slot(
                 HashMap::new(),
                 crate::native_construct_prototype_slot(function, env)?,
@@ -249,12 +255,12 @@ pub(crate) fn create_suppressed_error(
         .realm()
         .error_constructor(crate::context::ErrorKind::SuppressedError)
     else {
-        return Ok(Value::String("SuppressedError".to_owned().into()));
+        return Ok(Value::string("SuppressedError".to_owned().into()));
     };
     native_suppressed_error(
         &function,
-        Value::Undefined,
-        &[error, suppressed, Value::String(crate::JsString::default())],
+        Value::undefined(),
+        &[error, suppressed, Value::string(crate::JsString::default())],
         false,
         env,
     )
@@ -273,16 +279,19 @@ fn aggregate_error_errors(
     let Some(errors) = errors else {
         return Err(aggregate_error_errors_not_iterable());
     };
-    match errors {
-        Value::Array(errors) => Ok(Value::Array(errors)),
-        Value::Undefined | Value::Null => Err(aggregate_error_errors_not_iterable()),
+    match errors.into_owned() {
+        crate::ValueOwned::Array(errors) => Ok(Value::array(errors)),
+        crate::ValueOwned::Undefined | crate::ValueOwned::Null => {
+            Err(aggregate_error_errors_not_iterable())
+        }
         value => {
+            let value = value.into_value();
             if aggregate_errors_is_iterable(value.clone(), env)? {
                 let array_constructor = env
                     .realm()
                     .intrinsic_constructor(crate::context::IntrinsicConstructor::Array)
-                    .map(Value::Function)
-                    .unwrap_or(Value::Undefined);
+                    .map(Value::function)
+                    .unwrap_or(Value::undefined());
                 crate::array::native_array_from(array_constructor, &[value], env)
             } else {
                 Err(aggregate_error_errors_not_iterable())
@@ -307,7 +316,10 @@ fn aggregate_errors_is_iterable(
     };
     let iterator_method =
         property_value_key(value, &crate::PropertyKey::Symbol(iterator_symbol), env)?;
-    Ok(!matches!(iterator_method, Value::Undefined | Value::Null))
+    Ok(!matches!(
+        iterator_method.view(),
+        crate::ValueView::Undefined | crate::ValueView::Null
+    ))
 }
 
 fn install_error_cause(
@@ -327,11 +339,13 @@ fn install_error_cause(
 }
 
 fn is_object_value(value: &Value) -> bool {
-    match value {
-        Value::Object(object) => !symbol::is_symbol_primitive(object),
-        Value::Array(_) | Value::Function(_) | Value::Map(_) | Value::Set(_) | Value::Proxy(_) => {
-            true
-        }
+    match value.view() {
+        crate::ValueView::Object(object) => !symbol::is_symbol_primitive(object),
+        crate::ValueView::Array(_)
+        | crate::ValueView::Function(_)
+        | crate::ValueView::Map(_)
+        | crate::ValueView::Set(_)
+        | crate::ValueView::Proxy(_) => true,
         _ => false,
     }
 }
@@ -351,16 +365,22 @@ pub(crate) fn native_error_prototype_to_string(
         });
     }
 
-    let name = match property_value(this_value.clone(), "name", env)? {
-        Value::Undefined => crate::JsString::from("Error"),
-        value => to_js_string_with_env(value, env)?,
+    let name = match (property_value(this_value.clone(), "name", env)?).into_owned() {
+        crate::ValueOwned::Undefined => crate::JsString::from("Error"),
+        value => {
+            let value = value.into_value();
+            to_js_string_with_env(value, env)?
+        }
     };
-    let message = match property_value(this_value, "message", env)? {
-        Value::Undefined => crate::JsString::default(),
-        value => to_js_string_with_env(value, env)?,
+    let message = match (property_value(this_value, "message", env)?).into_owned() {
+        crate::ValueOwned::Undefined => crate::JsString::default(),
+        value => {
+            let value = value.into_value();
+            to_js_string_with_env(value, env)?
+        }
     };
 
-    Ok(Value::String(match (name.is_empty(), message.is_empty()) {
+    Ok(Value::string(match (name.is_empty(), message.is_empty()) {
         (true, true) => crate::JsString::default(),
         (true, false) => message,
         (false, true) => name,
@@ -377,19 +397,21 @@ pub(crate) fn native_error_prototype_to_string(
 }
 
 fn is_error_to_string_receiver_object(value: &Value) -> bool {
-    match value {
-        Value::Object(object) => !symbol::is_symbol_primitive(object),
-        Value::Array(_) | Value::Function(_) | Value::Map(_) | Value::Set(_) | Value::Proxy(_) => {
-            true
-        }
+    match value.view() {
+        crate::ValueView::Object(object) => !symbol::is_symbol_primitive(object),
+        crate::ValueView::Array(_)
+        | crate::ValueView::Function(_)
+        | crate::ValueView::Map(_)
+        | crate::ValueView::Set(_)
+        | crate::ValueView::Proxy(_) => true,
         _ => false,
     }
 }
 
 pub(crate) fn native_error_is_error(argument_values: &[Value]) -> Value {
-    Value::Boolean(matches!(
-        argument_values.first(),
-        Some(Value::Object(object)) if is_error_object(object)
+    Value::boolean(matches!(
+        argument_values.first().as_ref().map(|v| v.view()),
+        Some(crate::ValueView::Object(object)) if is_error_object(object)
     ))
 }
 
@@ -421,7 +443,7 @@ pub(crate) fn runtime_error_to_value(
     {
         return value;
     }
-    Value::String(message.to_owned().into())
+    Value::string(message.to_owned().into())
 }
 
 /// Preserve the intrinsic realm while its originating execution context is live.
@@ -465,9 +487,9 @@ pub(crate) fn error_value_with_prototype(prototype: ObjectRef, message: &str) ->
     define_error_data(&object);
     object.define_property(
         "message".into(),
-        Property::data(Value::String(message.to_owned().into()), false, true, true),
+        Property::data(Value::string(message.to_owned().into()), false, true, true),
     );
-    Value::Object(object)
+    Value::object(object)
 }
 
 /// Splits a `"TypeError: detail"`-style message into its constructor name and
@@ -494,10 +516,10 @@ pub(crate) fn error_object_to_string(object: &ObjectRef) -> Option<String> {
     if !is_error_object(object) {
         return None;
     }
-    let name = match object.get("name") {
-        Some(Value::String(value)) if !value.is_empty() => value.to_string(),
-        Some(Value::String(_)) => return object_message(object),
-        Some(Value::Undefined) | None => "Error".to_owned(),
+    let name = match object.get("name").as_ref().map(|v| v.view()) {
+        Some(crate::ValueView::String(value)) if !value.is_empty() => value.to_string(),
+        Some(crate::ValueView::String(_)) => return object_message(object),
+        Some(crate::ValueView::Undefined) | None => "Error".to_owned(),
         _ => "Error".to_owned(),
     };
     let Some(message) = object_message(object) else {
@@ -538,24 +560,24 @@ fn install_native_error(
     function
         .set_internal_prototype_slot(Some(crate::Prototype::Function(error_function.clone())))
         .expect("native Error constructor prototype initialized once");
-    prototype.define_non_enumerable("constructor".to_owned(), Value::Function(function.clone()));
-    prototype.define_non_enumerable("name".to_owned(), Value::String(name.to_owned().into()));
+    prototype.define_non_enumerable("constructor".to_owned(), Value::function(function.clone()));
+    prototype.define_non_enumerable("name".to_owned(), Value::string(name.to_owned().into()));
     prototype.define_non_enumerable(
         "message".to_owned(),
-        Value::String(crate::JsString::default()),
+        Value::string(crate::JsString::default()),
     );
     function.define_property(
         "prototype".to_owned(),
-        Property::fixed_non_enumerable(Value::Object(prototype.clone())),
+        Property::fixed_non_enumerable(Value::object(prototype.clone())),
     );
     define_function_name(&function, name);
 
     let kind = crate::context::ErrorKind::from_name(name).expect("installed native error kind");
     env.realm()
         .initialize_error_intrinsic(kind, function.clone(), prototype);
-    let value = Value::Function(function);
+    let value = Value::function(function);
     env.insert_realm(name.to_owned(), value.clone());
-    if let Value::Object(global_object) = global_this {
+    if let crate::ValueView::Object(global_object) = global_this.view() {
         global_object.define_non_enumerable(name.to_owned(), value);
     }
 }
@@ -577,14 +599,14 @@ fn native_error_name(native: NativeFunction) -> Option<&'static str> {
 fn define_function_name(function: &Function, name: &str) {
     function.define_property(
         "name".to_owned(),
-        Property::data(Value::String(name.to_owned().into()), false, false, true),
+        Property::data(Value::string(name.to_owned().into()), false, false, true),
     );
 }
 
 fn object_message(object: &ObjectRef) -> Option<String> {
-    match object.get("message") {
-        Some(Value::String(value)) => Some(value.to_string()),
-        Some(Value::Undefined) | None => Some(String::new()),
+    match object.get("message").as_ref().map(|v| v.view()) {
+        Some(crate::ValueView::String(value)) => Some(value.to_string()),
+        Some(crate::ValueView::Undefined) | None => Some(String::new()),
         _ => None,
     }
 }

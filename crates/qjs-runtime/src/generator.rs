@@ -38,7 +38,7 @@ pub(crate) fn install_generator(
     ] {
         generator_prototype.define_non_enumerable(
             name.to_owned(),
-            Value::Function(Function::new_native(
+            Value::function(Function::new_native(
                 Some(name),
                 1,
                 native,
@@ -52,7 +52,7 @@ pub(crate) fn install_generator(
     if let Some(iterator) = symbol::iterator_symbol(env) {
         generator_prototype.define_symbol_property(
             iterator,
-            Property::non_enumerable(Value::Function(Function::new_native(
+            Property::non_enumerable(Value::function(Function::new_native(
                 Some("[Symbol.iterator]"),
                 0,
                 NativeFunction::IteratorPrototypeIterator,
@@ -85,7 +85,7 @@ pub(crate) fn install_generator(
     generator_function.define_property(
         "prototype".to_owned(),
         Property::data(
-            Value::Object(generator_function_prototype.clone()),
+            Value::object(generator_function_prototype.clone()),
             false,
             false,
             false,
@@ -94,7 +94,7 @@ pub(crate) fn install_generator(
     generator_function_prototype.define_property(
         "prototype".to_owned(),
         Property::data(
-            Value::Object(generator_prototype.clone()),
+            Value::object(generator_prototype.clone()),
             false,
             false,
             true,
@@ -109,7 +109,7 @@ pub(crate) fn install_generator(
     generator_function_prototype.define_property(
         "constructor".to_owned(),
         Property::data(
-            Value::Function(generator_function.clone()),
+            Value::function(generator_function.clone()),
             false,
             false,
             true,
@@ -119,7 +119,7 @@ pub(crate) fn install_generator(
     generator_prototype.define_property(
         "constructor".to_owned(),
         Property::data(
-            Value::Object(generator_function_prototype.clone()),
+            Value::object(generator_function_prototype.clone()),
             false,
             false,
             true,
@@ -176,7 +176,7 @@ pub(crate) fn wire_generator_function_intrinsics(
         );
         function.define_property(
             "prototype".to_owned(),
-            Property::data(Value::Object(prototype), false, true, false),
+            Property::data(Value::object(prototype), false, true, false),
         );
     }
 }
@@ -196,7 +196,7 @@ pub(crate) fn make_generator_object(
     let prototype = generator_object_prototype_slot(function, env)?;
     let generator = ObjectRef::with_prototype_slot(HashMap::new(), prototype, env.realm().atoms());
     *generator.generator_state().borrow_mut() = Some(state);
-    Ok(Value::Object(generator))
+    Ok(Value::object(generator))
 }
 
 /// Resolves the [[Prototype]] for a generator object per
@@ -205,7 +205,7 @@ fn generator_object_prototype_slot(
     function: &Function,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Option<crate::Prototype>, RuntimeError> {
-    let proto_value = crate::property_value(Value::Function(function.clone()), "prototype", env)?;
+    let proto_value = crate::property_value(Value::function(function.clone()), "prototype", env)?;
     if let Some(slot) = crate::property::prototype_value_to_slot(proto_value, env) {
         return Ok(Some(slot));
     }
@@ -224,7 +224,12 @@ pub(crate) fn generator_prototype_next(
 ) -> Result<Value, RuntimeError> {
     resume_method(
         info.this_value,
-        Resume::Next(argument_values.first().cloned().unwrap_or(Value::Undefined)),
+        Resume::Next(
+            argument_values
+                .first()
+                .cloned()
+                .unwrap_or(Value::undefined()),
+        ),
         env,
     )
 }
@@ -236,7 +241,12 @@ pub(crate) fn generator_prototype_return(
 ) -> Result<Value, RuntimeError> {
     resume_method(
         info.this_value,
-        Resume::Return(argument_values.first().cloned().unwrap_or(Value::Undefined)),
+        Resume::Return(
+            argument_values
+                .first()
+                .cloned()
+                .unwrap_or(Value::undefined()),
+        ),
         env,
     )
 }
@@ -248,7 +258,12 @@ pub(crate) fn generator_prototype_throw(
 ) -> Result<Value, RuntimeError> {
     resume_method(
         info.this_value,
-        Resume::Throw(argument_values.first().cloned().unwrap_or(Value::Undefined)),
+        Resume::Throw(
+            argument_values
+                .first()
+                .cloned()
+                .unwrap_or(Value::undefined()),
+        ),
         env,
     )
 }
@@ -258,7 +273,7 @@ fn resume_method(
     resume: Resume,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let Value::Object(generator) = this_value else {
+    let crate::ValueView::Object(generator) = this_value.view() else {
         return Err(not_a_generator());
     };
     if generator.generator_state().borrow().is_none() {
@@ -292,9 +307,9 @@ fn iterator_result(
     object.define_property("value".to_owned(), Property::enumerable(value));
     object.define_property(
         "done".to_owned(),
-        Property::enumerable(Value::Boolean(done)),
+        Property::enumerable(Value::boolean(done)),
     );
-    Value::Object(object)
+    Value::object(object)
 }
 
 fn not_a_generator() -> RuntimeError {

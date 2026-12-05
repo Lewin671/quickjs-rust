@@ -19,7 +19,7 @@ pub(crate) fn native_promise_with_resolvers(
         object_prototype(function),
         env.realm().atoms(),
     );
-    Ok(Value::Object(result))
+    Ok(Value::object(result))
 }
 
 fn object_prototype(function: &Function) -> Option<ObjectRef> {

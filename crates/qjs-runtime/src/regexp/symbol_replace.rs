@@ -15,7 +15,7 @@ pub(crate) fn install_regexp_prototype_replace(
     if let Some(symbol) = symbol::replace_symbol(env) {
         prototype.define_symbol_property(
             symbol,
-            Property::non_enumerable(Value::Function(Function::new_native(
+            Property::non_enumerable(Value::function(Function::new_native(
                 Some("[Symbol.replace]"),
                 2,
                 NativeFunction::RegExpPrototypeReplace,
@@ -40,11 +40,17 @@ pub(crate) fn native_regexp_prototype_replace(
     }
 
     let input = to_js_string_value_with_env(
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
-    let replace_value = argument_values.get(1).cloned().unwrap_or(Value::Undefined);
-    let replacement = if matches!(replace_value, Value::Function(_)) {
+    let replace_value = argument_values
+        .get(1)
+        .cloned()
+        .unwrap_or(Value::undefined());
+    let replacement = if matches!(replace_value.view(), crate::ValueView::Function(_)) {
         Replacement::Function(Box::new(replace_value))
     } else {
         Replacement::String(to_js_string_with_env(replace_value, env)?)
@@ -54,7 +60,7 @@ pub(crate) fn native_regexp_prototype_replace(
     let global = flags.contains_ascii(b'g');
     let unicode = flags.contains_ascii(b'u') || flags.contains_ascii(b'v');
     if global {
-        set_last_index(this_value.clone(), Value::Number(0.0), env)?;
+        set_last_index(this_value.clone(), Value::number(0.0), env)?;
     }
 
     let matches = collect_matches(this_value, &input, global, unicode, env)?;
@@ -88,7 +94,7 @@ fn collect_matches(
     let mut matches = Vec::new();
     loop {
         let exec_result = regexp_exec(regexp.clone(), input, env)?;
-        if matches!(exec_result, Value::Null) {
+        if matches!(exec_result.view(), crate::ValueView::Null) {
             break;
         }
         let match_record = match_record(exec_result, input, env)?;
@@ -101,7 +107,7 @@ fn collect_matches(
             let last_index =
                 to_length_with_env(property_value(regexp.clone(), "lastIndex", env)?, env)?;
             let next_index = advance_js_string_index(input, last_index, unicode);
-            set_last_index(regexp.clone(), Value::Number(next_index as f64), env)?;
+            set_last_index(regexp.clone(), Value::number(next_index as f64), env)?;
         }
     }
     Ok(matches)
@@ -162,8 +168,8 @@ fn prepared_native_global_matches(
             .iter()
             .map(|capture| {
                 capture
-                    .map(|(start, end)| Value::String(input.slice_units(start, end)))
-                    .unwrap_or(Value::Undefined)
+                    .map(|(start, end)| Value::string(input.slice_units(start, end)))
+                    .unwrap_or(Value::undefined())
             })
             .collect();
         let groups = super::regexp_groups_object(
@@ -192,7 +198,7 @@ fn original_native_regexp(
     regexp: &Value,
     env: &crate::context::Context<'_>,
 ) -> Option<(ObjectRef, JsString, JsString)> {
-    let Value::Object(object) = regexp else {
+    let crate::ValueView::Object(object) = regexp.view() else {
         return None;
     };
     if object.own_property("exec").is_some() {
@@ -210,8 +216,8 @@ fn original_native_regexp(
     let exec = prototype.own_property("exec")?;
     if exec.is_accessor()
         || !matches!(
-            exec.value,
-            Value::Function(function)
+            exec.value.view(),
+            crate::ValueView::Function(function)
                 if function.native_kind() == Some(NativeFunction::RegExpPrototypeExec)
         )
     {
@@ -227,14 +233,14 @@ fn regexp_exec(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let exec = property_value(regexp.clone(), "exec", env)?;
-    if !matches!(exec, Value::Function(_)) {
+    if !matches!(exec.view(), crate::ValueView::Function(_)) {
         return Err(RuntimeError {
             thrown: None,
             message: "TypeError: RegExp exec method is not callable".to_owned(),
         });
     }
-    let result = call_function(exec, regexp, vec![Value::String(input.clone())], env, false)?;
-    if matches!(result, Value::Null) || is_object_value(&result) {
+    let result = call_function(exec, regexp, vec![Value::string(input.clone())], env, false)?;
+    if matches!(result.view(), crate::ValueView::Null) || is_object_value(&result) {
         Ok(result)
     } else {
         Err(RuntimeError {
@@ -256,9 +262,12 @@ fn match_record(
     let mut captures = Vec::new();
     for index in 1..length {
         let capture = property_value(exec_result.clone(), &index.to_string(), env)?;
-        captures.push(match capture {
-            Value::Undefined => Value::Undefined,
-            value => Value::String(to_js_string_with_env(value, env)?),
+        captures.push(match capture.into_owned() {
+            crate::ValueOwned::Undefined => Value::undefined(),
+            value => {
+                let value = value.into_value();
+                Value::string(to_js_string_with_env(value, env)?)
+            }
         });
     }
     let groups = property_value(exec_result, "groups", env)?;
@@ -329,7 +338,7 @@ fn replace_matches(
     }
     checked_string_length(result_len, input_len.saturating_sub(copied_until))?;
     result.push_slice(&input, copied_until.min(input_len), input_len);
-    Ok(Value::String(result.finish()))
+    Ok(Value::string(result.finish()))
 }
 
 fn checked_string_length(current: usize, added: usize) -> Result<usize, RuntimeError> {
@@ -350,7 +359,7 @@ fn invalid_string_length() -> RuntimeError {
 }
 
 fn coerce_named_captures(groups: Value) -> Result<Value, RuntimeError> {
-    if matches!(groups, Value::Null) {
+    if matches!(groups.view(), crate::ValueView::Null) {
         return Err(RuntimeError {
             thrown: None,
             message: "TypeError: Cannot convert null named captures to object".to_owned(),
@@ -366,14 +375,14 @@ fn functional_replacement(
     env: &mut crate::context::Context<'_>,
 ) -> Result<JsString, RuntimeError> {
     let mut arguments = Vec::with_capacity(4 + match_record.captures.len());
-    arguments.push(Value::String(match_record.matched.clone()));
+    arguments.push(Value::string(match_record.matched.clone()));
     arguments.extend(match_record.captures.iter().cloned());
-    arguments.push(Value::Number(match_record.start as f64));
-    arguments.push(Value::String(input));
-    if !matches!(match_record.groups, Value::Undefined) {
+    arguments.push(Value::number(match_record.start as f64));
+    arguments.push(Value::string(input));
+    if !matches!(match_record.groups.view(), crate::ValueView::Undefined) {
         arguments.push(match_record.groups.clone());
     }
-    let value = call_function(function, Value::Undefined, arguments, env, false)?;
+    let value = call_function(function, Value::undefined(), arguments, env, false)?;
     to_js_string_with_env(value, env)
 }
 
@@ -417,7 +426,7 @@ fn get_substitution(
                 index =
                     substitute_capture(&mut result, units, index, captures, (next - 0x0030) as u8);
             }
-            0x003C if !matches!(named_captures, Value::Undefined) => {
+            0x003C if !matches!(named_captures.view(), crate::ValueView::Undefined) => {
                 index =
                     substitute_named_capture(&mut result, replacement, index, named_captures, env)?;
             }
@@ -445,8 +454,8 @@ fn substitution_length(
     let suffix_len = input_len.saturating_sub(position + matched_len);
     let capture_lengths: Vec<_> = captures
         .iter()
-        .map(|capture| match capture {
-            Value::String(capture) => capture.len_units(),
+        .map(|capture| match capture.view() {
+            crate::ValueView::String(capture) => capture.len_units(),
             _ => 0,
         })
         .collect();
@@ -478,7 +487,7 @@ fn substitution_length(
                 index = next_index;
                 length = length.checked_add(added)?;
             }
-            0x003C if !matches!(named_captures, Value::Undefined) => return None,
+            0x003C if !matches!(named_captures.view(), crate::ValueView::Undefined) => return None,
             _ => length = length.checked_add(2)?,
         }
     }
@@ -532,7 +541,7 @@ fn substitute_named_capture(
             let name = replacement.slice_units(start, cursor);
             let capture =
                 property_value_key(named_captures.clone(), &PropertyKey::String(name), env)?;
-            if !matches!(capture, Value::Undefined) {
+            if !matches!(capture.view(), crate::ValueView::Undefined) {
                 result.push_js_string(&to_js_string_with_env(capture, env)?);
             }
             return Ok(cursor + 1);
@@ -579,7 +588,9 @@ fn substitute_capture(
 }
 
 fn push_capture(result: &mut JsStringBuilder, captures: &[Value], index: usize) {
-    if let Some(Value::String(capture)) = captures.get(index - 1) {
+    if let Some(crate::ValueView::String(capture)) =
+        captures.get(index - 1).as_ref().map(|v| v.view())
+    {
         result.push_js_string(capture);
     }
 }
@@ -607,7 +618,11 @@ fn set_last_index(
 
 fn is_object_value(value: &Value) -> bool {
     matches!(
-        value,
-        Value::Object(_) | Value::Array(_) | Value::Function(_) | Value::Map(_) | Value::Set(_)
+        value.view(),
+        crate::ValueView::Object(_)
+            | crate::ValueView::Array(_)
+            | crate::ValueView::Function(_)
+            | crate::ValueView::Map(_)
+            | crate::ValueView::Set(_)
     )
 }

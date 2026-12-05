@@ -770,19 +770,19 @@ impl<'a> GcVisitor<'a> {
 
     #[inline]
     pub(crate) fn visit_value(&mut self, value: &Value) {
-        match value {
-            Value::Object(v) => self.visit_object(v),
-            Value::Array(v) => self.visit_array(v),
-            Value::Function(v) => self.visit_function(v),
-            Value::Proxy(v) => self.visit_proxy(v),
-            Value::Map(v) => self.visit_map(v),
-            Value::Set(v) => self.visit_set(v),
-            Value::Number(_)
-            | Value::BigInt(_)
-            | Value::String(_)
-            | Value::Boolean(_)
-            | Value::Null
-            | Value::Undefined => {}
+        match value.view() {
+            crate::ValueView::Object(v) => self.visit_object(v),
+            crate::ValueView::Array(v) => self.visit_array(v),
+            crate::ValueView::Function(v) => self.visit_function(v),
+            crate::ValueView::Proxy(v) => self.visit_proxy(v),
+            crate::ValueView::Map(v) => self.visit_map(v),
+            crate::ValueView::Set(v) => self.visit_set(v),
+            crate::ValueView::Number(_)
+            | crate::ValueView::BigInt(_)
+            | crate::ValueView::String(_)
+            | crate::ValueView::Boolean(_)
+            | crate::ValueView::Null
+            | crate::ValueView::Undefined => {}
         }
     }
 

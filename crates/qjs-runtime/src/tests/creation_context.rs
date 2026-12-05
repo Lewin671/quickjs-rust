@@ -18,7 +18,7 @@ fn dynamic_functions_retain_live_creation_realm_globals_without_overwriting_the_
         got += ':' + remove() + ':' + origin();
         got;"#
         ),
-        Ok(Value::String("2:3:7:1:4:1:true:1".into()))
+        Ok(Value::string("2:3:7:1:4:1:true:1".into()))
     );
 }
 
@@ -32,7 +32,7 @@ fn primitive_this_boxing_uses_intrinsics_after_public_constructor_rebinding() {
         Boolean = Number = String = BigInt = Symbol = function Replacement() {};
         values.map((value, i) => f.call(value) === p[i]).join(':');"#
         ),
-        Ok(Value::String("true:true:true:true:true".into()))
+        Ok(Value::string("true:true:true:true:true".into()))
     );
 }
 
@@ -42,7 +42,7 @@ fn nested_heritage_and_keys_retain_distinct_private_creation_contexts() {
         eval(include_str!(
             "../../../../tests/fixtures/compare-qjs/s3b-scope-class-heritage-private-parent.js"
         )),
-        Ok(Value::String("true:false:false:true".into()))
+        Ok(Value::string("true:false:false:true".into()))
     );
 }
 
@@ -50,7 +50,7 @@ fn nested_heritage_and_keys_retain_distinct_private_creation_contexts() {
 fn dynamic_function_nested_source_text_retains_the_parsed_source() {
     assert_eq!(
         eval("Function('return function inner(value) { return value + 1; };')().toString();"),
-        Ok(Value::String(
+        Ok(Value::string(
             "function inner(value) { return value + 1; }".into()
         ))
     );
@@ -69,7 +69,7 @@ fn indirect_eval_uses_live_creation_realm_getters_and_deletion() {
         result + ':' + reads;
     "#
         ),
-        Ok(Value::String("1:2:undefined:2".into()))
+        Ok(Value::string("1:2:undefined:2".into()))
     );
 }
 
@@ -78,8 +78,8 @@ fn production_realm_exposes_zero_internal_test262_globals() {
     let runtime = crate::Runtime::new();
     let other = runtime.create_realm();
     let check = r#"Object.getOwnPropertyNames(globalThis).filter(k => k.startsWith('__quickjsRust')).length"#;
-    assert_eq!(runtime.main_realm().eval(check), Ok(Value::Number(0.0)));
-    assert_eq!(other.eval(check), Ok(Value::Number(0.0)));
+    assert_eq!(runtime.main_realm().eval(check), Ok(Value::number(0.0)));
+    assert_eq!(other.eval(check), Ok(Value::number(0.0)));
 }
 
 #[test]
@@ -128,7 +128,7 @@ fn get_prototype_from_constructor_revoked_proxy_ordering_and_error_realm() {
             && nonObjectThrowsOtherTypeError;
     "#
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -181,7 +181,7 @@ fn all_constructible_builtins_resolve_cross_realm_intrinsic_prototypes() {
         );
     "#
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -209,6 +209,6 @@ fn test262_create_realm_exposes_complete_host_object() {
             && r.global.Symbol.keyFor(Symbol.for('shared-key')) === 'shared-key';
     "#
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }

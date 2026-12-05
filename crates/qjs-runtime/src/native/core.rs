@@ -364,7 +364,7 @@ pub(super) fn function_prototype(
     _info: CallInfo<'_>,
     _argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
-    Ok(Value::Undefined)
+    Ok(Value::undefined())
 }
 
 pub(super) fn generator_function(

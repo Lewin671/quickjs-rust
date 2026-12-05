@@ -47,7 +47,7 @@ pub(crate) fn install_async_function(
     async_function.define_property(
         "prototype".to_owned(),
         Property::data(
-            Value::Object(async_function_prototype.clone()),
+            Value::object(async_function_prototype.clone()),
             false,
             false,
             false,
@@ -57,7 +57,7 @@ pub(crate) fn install_async_function(
     symbol::define_well_known_to_string_tag(env, &async_function_prototype, "AsyncFunction");
     async_function_prototype.define_property(
         "constructor".to_owned(),
-        Property::data(Value::Function(async_function), false, false, true),
+        Property::data(Value::function(async_function), false, false, true),
     );
     env.realm().initialize_constructor_prototype(
         crate::context::ConstructorIntrinsic::AsyncFunction,
@@ -99,9 +99,9 @@ pub(crate) fn call_async_function(
     ));
 
     let result_promise = promise::new_pending_promise_in_realm(function.creation_realm());
-    let outcome = resume_generator(&context, Resume::Next(Value::Undefined), env);
+    let outcome = resume_generator(&context, Resume::Next(Value::undefined()), env);
     settle_outcome(outcome, &context, &result_promise, env);
-    Value::Object(result_promise)
+    Value::object(result_promise)
 }
 
 /// Drives a module body with top-level `await` as an async evaluation: the
@@ -118,7 +118,7 @@ pub(crate) fn drive_async_module(
     drive(
         context,
         &result_promise,
-        Resume::Next(Value::Undefined),
+        Resume::Next(Value::undefined()),
         env,
     );
     result_promise
@@ -198,7 +198,7 @@ fn await_reaction(
         context: context.clone(),
         result_promise: result_promise.clone(),
     });
-    Value::Function(function)
+    Value::function(function)
 }
 
 /// Dispatches the await-resume reactions: delivers the fulfillment value (or an
@@ -210,7 +210,12 @@ pub(crate) fn async_function_await_fulfilled(
 ) -> Result<Value, RuntimeError> {
     resume_await(
         info.callee,
-        Resume::Next(argument_values.first().cloned().unwrap_or(Value::Undefined)),
+        Resume::Next(
+            argument_values
+                .first()
+                .cloned()
+                .unwrap_or(Value::undefined()),
+        ),
         env,
     )
 }
@@ -222,7 +227,12 @@ pub(crate) fn async_function_await_rejected(
 ) -> Result<Value, RuntimeError> {
     resume_await(
         info.callee,
-        Resume::Throw(argument_values.first().cloned().unwrap_or(Value::Undefined)),
+        Resume::Throw(
+            argument_values
+                .first()
+                .cloned()
+                .unwrap_or(Value::undefined()),
+        ),
         env,
     )
 }
@@ -245,7 +255,7 @@ fn resume_await(
     let context = context.clone();
     let result_promise = result_promise.clone();
     drive(&context, &result_promise, resume, env);
-    Ok(Value::Undefined)
+    Ok(Value::undefined())
 }
 
 /// Wires a freshly created async function into the async intrinsic chain: its

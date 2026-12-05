@@ -4,7 +4,7 @@ use crate::{Value, eval};
 fn default_constructor_creates_instance() {
     assert_eq!(
         eval("class C {} typeof new C();"),
-        Ok(Value::String("object".to_owned().into()))
+        Ok(Value::string("object".to_owned().into()))
     );
 }
 
@@ -28,7 +28,7 @@ fn base_constructor_slot_frame_preserves_construct_context() {
              let called; try { C(); } catch (error) { called = error.name; } \
              [trace.join(','), C.prototype.read.call(instance), instance.target === NewTarget, Object.getPrototypeOf(instance) === NewTarget.prototype, called].join(':');"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "field,constructor:7:true:true:TypeError".to_owned().into()
         ))
     );
@@ -44,7 +44,7 @@ fn default_derived_constructor_arguments_do_not_shadow_outer_bindings() {
              new Derived(0, 1, 2); \
              args.length + ':' + (that instanceof Derived);"
         ),
-        Ok(Value::String("3:true".to_owned().into()))
+        Ok(Value::string("3:true".to_owned().into()))
     );
 }
 
@@ -57,7 +57,7 @@ fn default_derived_constructor_forwards_arguments_without_spread_iteration() {
              class Derived extends Base {} \
              new Derived(5).value;"
         ),
-        Ok(Value::Number(5.0))
+        Ok(Value::number(5.0))
     );
 }
 
@@ -122,7 +122,7 @@ fn native_super_constructors_use_derived_new_target_prototype() {
             "true:true:true:true",
         ),
     ] {
-        assert_eq!(eval(source), Ok(Value::String(expected.to_owned().into())));
+        assert_eq!(eval(source), Ok(Value::string(expected.to_owned().into())));
     }
 }
 
@@ -135,7 +135,7 @@ fn array_buffer_constructors_read_bound_new_target_prototype_lazily() {
              Object.defineProperty(newTarget, 'prototype', { get() { return proto; } }); \
              Object.getPrototypeOf(Reflect.construct(ArrayBuffer, [8], newTarget)) === proto;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
@@ -144,7 +144,7 @@ fn array_buffer_constructors_read_bound_new_target_prototype_lazily() {
              Object.defineProperty(newTarget, 'prototype', { get() { return proto; } }); \
              Object.getPrototypeOf(Reflect.construct(SharedArrayBuffer, [8], newTarget)) === proto;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -159,7 +159,7 @@ fn array_buffer_constructor_reads_new_target_prototype_before_large_allocation()
              try { Reflect.construct(ArrayBuffer, [7 * 1125899906842624], newTarget); } catch (e) { caught = e === marker; } \
              caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
@@ -170,7 +170,7 @@ fn array_buffer_constructor_reads_new_target_prototype_before_large_allocation()
              try { Reflect.construct(ArrayBuffer, [0, { maxByteLength: 7 * 1125899906842624 }], newTarget); } catch (e) { caught = e === marker; } \
              caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -183,7 +183,7 @@ fn proxy_constructor_has_no_class_heritage_prototype() {
              catch (error) { result = error.name; } \
              [Proxy.hasOwnProperty('prototype'), result].join(':');"
         ),
-        Ok(Value::String("false:TypeError".to_owned().into()))
+        Ok(Value::string("false:TypeError".to_owned().into()))
     );
 }
 
@@ -206,7 +206,7 @@ fn null_extending_class_uses_function_prototype_as_constructor_parent() {
              new C('super'); \
              [Object.getPrototypeOf(C) === Function.prototype, superError, returnError, reached, after].join(':');"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "true:TypeError:ReferenceError:1:1".to_owned().into()
         ))
     );
@@ -226,7 +226,7 @@ fn null_extending_constructor_arrows_keep_this_uninitialized() {
              try { new C(); } catch (error) { outer = error.name; } \
              inner + ':' + outer;"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "ReferenceError:ReferenceError".to_owned().into()
         ))
     );
@@ -267,7 +267,7 @@ fn repeated_super_call_runs_parent_before_reference_error() {
              } \
              new C(); calls;"
         ),
-        Ok(Value::Number(2.0))
+        Ok(Value::number(2.0))
     );
 }
 
@@ -283,7 +283,7 @@ fn derived_constructor_return_waits_for_lexical_super_in_cleanup() {
              } \
              typeof new C();"
         ),
-        Ok(Value::String("object".to_owned().into()))
+        Ok(Value::string("object".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -295,7 +295,7 @@ fn derived_constructor_return_waits_for_lexical_super_in_cleanup() {
              } \
              typeof new C();"
         ),
-        Ok(Value::String("object".to_owned().into()))
+        Ok(Value::string("object".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -312,7 +312,7 @@ fn derived_constructor_return_waits_for_lexical_super_in_cleanup() {
              } \
              typeof new C();"
         ),
-        Ok(Value::String("object".to_owned().into()))
+        Ok(Value::string("object".to_owned().into()))
     );
 }
 
@@ -325,55 +325,55 @@ fn new_target_is_visible_exactly_where_the_spec_requires() {
     // `Reflect.construct` was given.
     assert_eq!(
         eval("function F() { return typeof new.target; } (new F()).valueOf ? 'obj' : 'obj';"),
-        Ok(Value::String("obj".to_owned().into()))
+        Ok(Value::string("obj".to_owned().into()))
     );
     assert_eq!(
         eval("function F() { this.t = new.target; } (new F()).t === F;"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval("function F() { return new.target; } F();"),
-        Ok(Value::Undefined)
+        Ok(Value::undefined())
     );
     assert_eq!(
         eval(
             "function inner() { return new.target; } function F() { this.t = inner(); } (new F()).t;"
         ),
-        Ok(Value::Undefined)
+        Ok(Value::undefined())
     );
     assert_eq!(
         eval(
             "class A { constructor() { this.t = new.target; } } class B extends A {} (new B()).t === B;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
             "function A() { this.t = new.target; } function B() {} Reflect.construct(A, [], B).t === B;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval("class A { constructor() { this.t = new.target.name; } } (new A()).t;"),
-        Ok(Value::String("A".to_owned().into()))
+        Ok(Value::string("A".to_owned().into()))
     );
     // A construct nested inside another construct restores the outer value.
     assert_eq!(
         eval(
             "function Inner() { this.t = new.target; } function Outer() { this.inner = new Inner(); this.t = new.target; } var o = new Outer(); (o.t === Outer) + ':' + (o.inner.t === Inner);"
         ),
-        Ok(Value::String("true:true".to_owned().into()))
+        Ok(Value::string("true:true".to_owned().into()))
     );
     // A constructor that throws must not leave the caller's value behind.
     assert_eq!(
         eval(
             "function Bad() { throw 'x'; } function Outer() { try { new Bad(); } catch (e) {} this.t = new.target; } (new Outer()).t === Outer;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     // Arrow functions take `new.target` from their enclosing frame.
     assert_eq!(
         eval("function F() { var a = () => new.target; this.t = a(); } (new F()).t === F;"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }

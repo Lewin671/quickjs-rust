@@ -1,7 +1,6 @@
 use std::{
     cell::{Cell, RefCell},
     fmt,
-    rc::Rc,
 };
 
 use crate::{
@@ -9,15 +8,17 @@ use crate::{
     has_property_key, is_truthy,
     private::{PrivateState, PrivateStorage},
     property_value, property_value_key_with_receiver, to_length_with_env,
+    value::heap_rc::{HeapRc, HeapWeak},
 };
 
+#[repr(transparent)]
 #[derive(Clone)]
 pub struct ProxyRef {
-    inner: Rc<ProxyData>,
+    inner: HeapRc<ProxyData>,
 }
 
 #[derive(Clone)]
-pub(crate) struct ProxyWeakRef(std::rc::Weak<ProxyData>);
+pub(crate) struct ProxyWeakRef(HeapWeak<ProxyData>);
 impl ProxyWeakRef {
     pub(crate) fn upgrade(&self) -> Option<ProxyRef> {
         self.0.upgrade().map(|inner| ProxyRef { inner })
@@ -35,7 +36,7 @@ impl ProxyWeakRef {
     }
     #[inline]
     pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        std::rc::Weak::ptr_eq(&self.0, &other.0)
+        HeapWeak::ptr_eq(&self.0, &other.0)
     }
 }
 impl std::fmt::Debug for ProxyWeakRef {
@@ -44,7 +45,7 @@ impl std::fmt::Debug for ProxyWeakRef {
     }
 }
 
-struct ProxyData {
+pub(crate) struct ProxyData {
     state: RefCell<Option<ProxyState>>,
     private_state: RefCell<PrivateState>,
     domain: Option<crate::property::atom::AtomDomain>,
@@ -103,13 +104,13 @@ impl fmt::Debug for ProxyRef {
 }
 
 fn value_atom_domain(value: &Value) -> Option<crate::property::atom::AtomDomain> {
-    match value {
-        Value::Object(o) => Some(o.domain()),
-        Value::Array(a) => a.domain(),
-        Value::Function(f) => f.realm().map(|r| r.atoms().clone()),
-        Value::Map(m) => Some(m.object_ref().domain()),
-        Value::Set(s) => Some(s.object_ref().domain()),
-        Value::Proxy(p) => p.inner.domain.clone(),
+    match value.view() {
+        crate::ValueView::Object(o) => Some(o.domain()),
+        crate::ValueView::Array(a) => a.domain(),
+        crate::ValueView::Function(f) => f.realm().map(|r| r.atoms().clone()),
+        crate::ValueView::Map(m) => Some(m.object_ref().domain()),
+        crate::ValueView::Set(s) => Some(s.object_ref().domain()),
+        crate::ValueView::Proxy(p) => p.inner.domain.clone(),
         _ => None,
     }
 }
@@ -120,7 +121,7 @@ impl ProxyRef {
         let constructor = target_is_constructor(&target);
         let domain = value_atom_domain(&target).or_else(|| value_atom_domain(&handler));
         let proxy = Self {
-            inner: Rc::new(ProxyData {
+            inner: HeapRc::new(ProxyData {
                 state: RefCell::new(Some(ProxyState { target, handler })),
                 private_state: RefCell::new(PrivateState::default()),
                 domain: domain.clone(),
@@ -135,23 +136,35 @@ impl ProxyRef {
         proxy
     }
 
+    #[inline(always)]
+    #[allow(dead_code)]
+    pub(crate) fn into_heap_rc(self) -> HeapRc<ProxyData> {
+        self.inner
+    }
+
+    #[inline(always)]
+    #[allow(dead_code)]
+    pub(crate) fn from_heap_rc(inner: HeapRc<ProxyData>) -> Self {
+        Self { inner }
+    }
+
     pub(crate) fn downgrade(&self) -> ProxyWeakRef {
-        ProxyWeakRef(Rc::downgrade(&self.inner))
+        ProxyWeakRef(HeapRc::downgrade(&self.inner))
     }
     pub(crate) fn strong_count(&self) -> usize {
-        Rc::strong_count(&self.inner)
+        HeapRc::strong_count(&self.inner)
     }
     pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.inner, &other.inner)
+        HeapRc::ptr_eq(&self.inner, &other.inner)
     }
 
     /// Identity of the shared storage, for hashing this reference as a key.
     pub(crate) fn address(&self) -> usize {
-        Rc::as_ptr(&self.inner) as usize
+        HeapRc::as_ptr(&self.inner) as usize
     }
 
     pub(crate) fn target(&self) -> Value {
-        self.target_result().unwrap_or(Value::Undefined)
+        self.target_result().unwrap_or(Value::undefined())
     }
 
     pub(crate) fn target_result(&self) -> Result<Value, RuntimeError> {
@@ -177,11 +190,11 @@ impl ProxyRef {
     }
 
     pub(crate) fn is_last_reference(&self) -> bool {
-        Rc::strong_count(&self.inner) == 1
+        HeapRc::strong_count(&self.inner) == 1
     }
 
     pub(crate) fn release_into(self, pending: &mut Vec<Value>) {
-        if let Some(mut data) = Rc::into_inner(self.inner) {
+        if let Some(mut data) = HeapRc::into_inner(self.inner) {
             if let Some(mut state) = data.state.get_mut().take() {
                 crate::value::teardown::defer_if_last(&mut state.target, pending);
                 crate::value::teardown::defer_if_last(&mut state.handler, pending);
@@ -257,7 +270,7 @@ pub(crate) fn install_proxy(
     proxy_function.remove_own_property_unchecked("prototype");
     proxy_function.define_property(
         "revocable".to_owned(),
-        Property::non_enumerable(Value::Function(Function::new_native(
+        Property::non_enumerable(Value::function(Function::new_native(
             Some("revocable"),
             2,
             NativeFunction::ProxyRevocable,
@@ -265,9 +278,9 @@ pub(crate) fn install_proxy(
             env.realm(),
         ))),
     );
-    let proxy_value = Value::Function(proxy_function);
+    let proxy_value = Value::function(proxy_function);
     env.insert_realm("Proxy".to_owned(), proxy_value.clone());
-    if let Value::Object(global_object) = global_this {
+    if let crate::ValueView::Object(global_object) = global_this.view() {
         global_object.define_non_enumerable("Proxy".to_owned(), proxy_value);
     }
 }
@@ -282,15 +295,21 @@ pub(crate) fn native_proxy(
             message: "TypeError: Proxy constructor requires new".to_owned(),
         });
     }
-    let target = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    let handler = argument_values.get(1).cloned().unwrap_or(Value::Undefined);
+    let target = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    let handler = argument_values
+        .get(1)
+        .cloned()
+        .unwrap_or(Value::undefined());
     if !is_proxy_object_target(&target) || !is_proxy_object_target(&handler) {
         return Err(RuntimeError {
             thrown: None,
             message: "TypeError: Proxy target and handler must be objects".to_owned(),
         });
     }
-    Ok(Value::Proxy(ProxyRef::new(target, handler)))
+    Ok(Value::proxy(ProxyRef::new(target, handler)))
 }
 
 pub(crate) fn native_proxy_revocable(
@@ -298,8 +317,14 @@ pub(crate) fn native_proxy_revocable(
     argument_values: &[Value],
     domain: &crate::property::atom::AtomDomain,
 ) -> Result<Value, RuntimeError> {
-    let target = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    let handler = argument_values.get(1).cloned().unwrap_or(Value::Undefined);
+    let target = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    let handler = argument_values
+        .get(1)
+        .cloned()
+        .unwrap_or(Value::undefined());
     if !is_proxy_object_target(&target) || !is_proxy_object_target(&handler) {
         return Err(RuntimeError {
             thrown: None,
@@ -313,31 +338,29 @@ pub(crate) fn native_proxy_revocable(
     let revoke = Function::new_native(Some(""), 0, NativeFunction::ProxyRevoke, false, realm);
     revoke.define_property(
         "[[RevocableProxy]]".to_owned(),
-        Property::non_enumerable(Value::Proxy(proxy.clone())),
+        Property::non_enumerable(Value::proxy(proxy.clone())),
     );
 
-    Ok(Value::Object(ObjectRef::new_ordered(
+    Ok(Value::object(ObjectRef::new_ordered(
         vec![
-            ("proxy".to_owned(), Value::Proxy(proxy)),
-            ("revoke".to_owned(), Value::Function(revoke)),
+            ("proxy".to_owned(), Value::proxy(proxy)),
+            ("revoke".to_owned(), Value::function(revoke)),
         ],
         domain,
     )))
 }
 
 pub(crate) fn native_proxy_revoke(function: &Function) -> Result<Value, RuntimeError> {
-    if let Some(Property {
-        value: Value::Proxy(proxy),
-        ..
-    }) = function.own_property("[[RevocableProxy]]")
+    if let Some(Property { value, .. }) = function.own_property("[[RevocableProxy]]")
+        && let Some(proxy) = value.as_proxy()
     {
         proxy.revoke();
         function.define_property(
             "[[RevocableProxy]]".to_owned(),
-            Property::non_enumerable(Value::Undefined),
+            Property::non_enumerable(Value::undefined()),
         );
     }
-    Ok(Value::Undefined)
+    Ok(Value::undefined())
 }
 
 pub(crate) fn proxy_get(
@@ -367,7 +390,9 @@ pub(crate) fn proxy_get(
         && !target_descriptor.configurable
     {
         if target_descriptor.is_accessor() {
-            if target_descriptor.getter().is_none() && !matches!(result, Value::Undefined) {
+            if target_descriptor.getter().is_none()
+                && !matches!(result.view(), crate::ValueView::Undefined)
+            {
                 return Err(invariant_error(
                     "get trap returned a value for a non-configurable accessor without a getter",
                 ));
@@ -479,8 +504,8 @@ pub(crate) fn proxy_delete_property(
     let target = proxy.target_result()?;
     let handler = proxy.handler_result()?;
     let Some(trap) = proxy_trap(handler.clone(), "deleteProperty", env)? else {
-        if let Value::Proxy(inner) = target {
-            return proxy_delete_property(inner, key, env);
+        if let crate::ValueView::Proxy(inner) = target.view() {
+            return proxy_delete_property(inner.clone(), key, env);
         }
         return Ok(ordinary_delete_property(target, key));
     };
@@ -528,7 +553,7 @@ pub(crate) fn proxy_define_property(
     let Some(trap) = proxy_trap(handler.clone(), "defineProperty", env)? else {
         return forward(target, env);
     };
-    let descriptor_object = Value::Object(crate::object::property_descriptor_record_object(
+    let descriptor_object = Value::object(crate::object::property_descriptor_record_object(
         descriptor, env,
     ));
     let result = call_function(
@@ -619,8 +644,8 @@ pub(crate) fn proxy_get_own_property_descriptor(
     let target = proxy.target_result()?;
     let handler = proxy.handler_result()?;
     let Some(trap) = proxy_trap(handler.clone(), "getOwnPropertyDescriptor", env)? else {
-        if let Value::Proxy(inner) = target {
-            return proxy_get_own_property_descriptor(inner, key, env, forward);
+        if let crate::ValueView::Proxy(inner) = target.view() {
+            return proxy_get_own_property_descriptor(inner.clone(), key, env, forward);
         }
         return forward(target, env);
     };
@@ -635,7 +660,7 @@ pub(crate) fn proxy_get_own_property_descriptor(
     // ECMA-262 10.5.5 validates the trap's result type before observing the
     // target's own descriptor. In particular, an invalid primitive result
     // must not run an inner Proxy target's `getOwnPropertyDescriptor` trap.
-    if !matches!(&result, Value::Undefined) && !is_proxy_object_target(&result) {
+    if !matches!((result).view(), crate::ValueView::Undefined) && !is_proxy_object_target(&result) {
         return Err(invariant_error(
             "getOwnPropertyDescriptor trap must return an object or undefined",
         ));
@@ -644,7 +669,7 @@ pub(crate) fn proxy_get_own_property_descriptor(
     let target_descriptor =
         crate::object::observable_own_property_descriptor(target.clone(), key, env)?;
 
-    if matches!(&result, Value::Undefined) {
+    if matches!((result).view(), crate::ValueView::Undefined) {
         // An absent target descriptor returns immediately. For a present
         // descriptor, reject non-configurable properties before consulting
         // [[IsExtensible]], preserving the specification's observable order.
@@ -709,8 +734,8 @@ pub(crate) fn proxy_is_extensible(
     let target = proxy.target_result()?;
     let handler = proxy.handler_result()?;
     let Some(trap) = proxy_trap(handler.clone(), "isExtensible", env)? else {
-        if let Value::Proxy(inner) = target {
-            return proxy_is_extensible(inner, env);
+        if let crate::ValueView::Proxy(inner) = target.view() {
+            return proxy_is_extensible(inner.clone(), env);
         }
         return Ok(crate::object::ordinary_value_is_extensible(&target));
     };
@@ -735,8 +760,8 @@ pub(crate) fn proxy_prevent_extensions(
     let target = proxy.target_result()?;
     let handler = proxy.handler_result()?;
     let Some(trap) = proxy_trap(handler.clone(), "preventExtensions", env)? else {
-        if let Value::Proxy(inner) = target {
-            return proxy_prevent_extensions(inner, env);
+        if let crate::ValueView::Proxy(inner) = target.view() {
+            return proxy_prevent_extensions(inner.clone(), env);
         }
         return Ok(crate::object::ordinary_prevent_extensions(&target));
     };
@@ -758,7 +783,7 @@ pub(crate) fn proxy_prevent_extensions(
 fn ordinary_prototype_value(target: &Value, env: &crate::context::Context<'_>) -> Value {
     crate::value_prototype_slot(target.clone(), env)
         .map(|prototype| prototype.to_value())
-        .unwrap_or(Value::Null)
+        .unwrap_or(Value::null())
 }
 
 /// `[[GetPrototypeOf]]` for an exotic Proxy: invoke the `getPrototypeOf` trap.
@@ -772,16 +797,20 @@ pub(crate) fn proxy_get_prototype_of(
     let target = proxy.target_result()?;
     let handler = proxy.handler_result()?;
     let Some(trap) = proxy_trap(handler.clone(), "getPrototypeOf", env)? else {
-        if let Value::Proxy(inner) = target {
-            return proxy_get_prototype_of(inner, env);
+        if let crate::ValueView::Proxy(inner) = target.view() {
+            return proxy_get_prototype_of(inner.clone(), env);
         }
         return Ok(ordinary_prototype_value(&target, env));
     };
     let result = call_function(trap, handler, vec![target.clone()], env, false)?;
-    match &result {
-        Value::Null => {}
-        Value::Object(object) if !crate::symbol::is_symbol_primitive(object) => {}
-        Value::Array(_) | Value::Function(_) | Value::Map(_) | Value::Set(_) | Value::Proxy(_) => {}
+    match (result).view() {
+        crate::ValueView::Null => {}
+        crate::ValueView::Object(object) if !crate::symbol::is_symbol_primitive(object) => {}
+        crate::ValueView::Array(_)
+        | crate::ValueView::Function(_)
+        | crate::ValueView::Map(_)
+        | crate::ValueView::Set(_)
+        | crate::ValueView::Proxy(_) => {}
         _ => {
             return Err(invariant_error(
                 "getPrototypeOf trap must return an object or null",
@@ -814,8 +843,8 @@ pub(crate) fn proxy_set_prototype_of(
     let target = proxy.target_result()?;
     let handler = proxy.handler_result()?;
     let Some(trap) = proxy_trap(handler.clone(), "setPrototypeOf", env)? else {
-        if let Value::Proxy(inner) = target {
-            return proxy_set_prototype_of(inner, prototype_value, env);
+        if let crate::ValueView::Proxy(inner) = target.view() {
+            return proxy_set_prototype_of(inner.clone(), prototype_value, env);
         }
         return crate::object::ordinary_set_prototype_of(&target, prototype_value, env);
     };
@@ -848,8 +877,8 @@ fn target_prototype_value(
     target: &Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    match target {
-        Value::Proxy(inner) => proxy_get_prototype_of(inner.clone(), env),
+    match target.view() {
+        crate::ValueView::Proxy(inner) => proxy_get_prototype_of(inner.clone(), env),
         _ => Ok(ordinary_prototype_value(target, env)),
     }
 }
@@ -866,8 +895,8 @@ pub(crate) fn proxy_own_keys(
     let target = proxy.target_result()?;
     let handler = proxy.handler_result()?;
     let Some(trap) = proxy_trap(handler.clone(), "ownKeys", env)? else {
-        if let Value::Proxy(inner) = target {
-            return proxy_own_keys(inner, env);
+        if let crate::ValueView::Proxy(inner) = target.view() {
+            return proxy_own_keys(inner.clone(), env);
         }
         return Ok(ordinary_own_keys(&target));
     };
@@ -880,14 +909,14 @@ pub(crate) fn proxy_own_keys(
         std::collections::HashSet::with_capacity(elements.len());
     let mut seen_symbols: Vec<ObjectRef> = Vec::new();
     for element in elements {
-        match element {
-            Value::String(name) => {
+        match element.into_owned() {
+            crate::ValueOwned::String(name) => {
                 if !seen_strings.insert(name.clone()) {
                     return Err(invariant_error("ownKeys trap returned duplicate keys"));
                 }
                 keys.push(PropertyKey::String(name));
             }
-            Value::Object(object) if crate::symbol::is_symbol_primitive(&object) => {
+            crate::ValueOwned::Object(object) if crate::symbol::is_symbol_primitive(&object) => {
                 if seen_symbols.iter().any(|seen| seen.ptr_eq(&object)) {
                     return Err(invariant_error("ownKeys trap returned duplicate keys"));
                 }
@@ -950,20 +979,26 @@ fn create_list_from_array_like(
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Vec<Value>, RuntimeError> {
-    match value {
-        Value::Array(array) => Ok(array.to_vec()),
-        Value::Object(_) | Value::Function(_) | Value::Map(_) | Value::Set(_) | Value::Proxy(_) => {
+    match value.view() {
+        crate::ValueView::Array(array) => Ok(array.to_vec()),
+        crate::ValueView::Object(_)
+        | crate::ValueView::Function(_)
+        | crate::ValueView::Map(_)
+        | crate::ValueView::Set(_)
+        | crate::ValueView::Proxy(_) => {
             let length = to_length_with_env(property_value(value.clone(), "length", env)?, env)?;
             (0..length)
                 .map(|index| property_value(value.clone(), &index.to_string(), env))
                 .collect()
         }
-        Value::String(_)
-        | Value::Number(_)
-        | Value::BigInt(_)
-        | Value::Boolean(_)
-        | Value::Null
-        | Value::Undefined => Err(invariant_error("ownKeys trap result must be an array-like")),
+        crate::ValueView::String(_)
+        | crate::ValueView::Number(_)
+        | crate::ValueView::BigInt(_)
+        | crate::ValueView::Boolean(_)
+        | crate::ValueView::Null
+        | crate::ValueView::Undefined => {
+            Err(invariant_error("ownKeys trap result must be an array-like"))
+        }
     }
 }
 
@@ -987,8 +1022,8 @@ fn observable_own_keys(
     target: &Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Vec<PropertyKey>, RuntimeError> {
-    match target {
-        Value::Proxy(proxy) => proxy_own_keys(proxy.clone(), env),
+    match target.view() {
+        crate::ValueView::Proxy(proxy) => proxy_own_keys(proxy.clone(), env),
         _ => Ok(ordinary_own_keys(target)),
     }
 }
@@ -1016,7 +1051,7 @@ pub(crate) fn proxy_apply(
     let Some(trap) = proxy_trap(handler.clone(), "apply", env)? else {
         return crate::call_function(target, this_value, arguments, env, false);
     };
-    let arguments_array = Value::Array(crate::ArrayRef::new(env.realm(), arguments));
+    let arguments_array = Value::array(crate::ArrayRef::new(env.realm(), arguments));
     crate::call_function(
         trap,
         handler,
@@ -1041,7 +1076,7 @@ pub(crate) fn proxy_construct(
     let Some(trap) = proxy_trap(handler.clone(), "construct", env)? else {
         return crate::construct_function(target, new_target, arguments, env);
     };
-    let arguments_array = Value::Array(crate::ArrayRef::new(env.realm(), arguments));
+    let arguments_array = Value::array(crate::ArrayRef::new(env.realm(), arguments));
     let result = crate::call_function(
         trap,
         handler,
@@ -1073,18 +1108,18 @@ pub(crate) fn proxy_is_constructor(proxy: &ProxyRef) -> bool {
 /// Whether `target` exposes `[[Call]]` for ProxyCreate. A proxy target reports
 /// its own recorded callability (so a revoked function proxy still counts).
 fn target_is_callable(target: &Value) -> bool {
-    match target {
-        Value::Function(_) => true,
-        Value::Proxy(inner) => inner.inner.callable,
+    match target.view() {
+        crate::ValueView::Function(_) => true,
+        crate::ValueView::Proxy(inner) => inner.inner.callable,
         _ => false,
     }
 }
 
 /// Whether `target` exposes `[[Construct]]` for ProxyCreate.
 fn target_is_constructor(target: &Value) -> bool {
-    match target {
-        Value::Function(function) => function.constructable,
-        Value::Proxy(inner) => inner.inner.constructor,
+    match target.view() {
+        crate::ValueView::Function(function) => function.constructable,
+        crate::ValueView::Proxy(inner) => inner.inner.constructor,
         _ => false,
     }
 }
@@ -1102,9 +1137,9 @@ pub(crate) fn proxy_target_is_array_result(proxy: &ProxyRef) -> Result<bool, Run
                 ),
             });
         }
-        match current.target_result()? {
-            Value::Array(_) => return Ok(true),
-            Value::Proxy(inner) => {
+        match (current.target_result()?).into_owned() {
+            crate::ValueOwned::Array(_) => return Ok(true),
+            crate::ValueOwned::Proxy(inner) => {
                 current = inner;
                 depth += 1;
             }
@@ -1132,9 +1167,9 @@ fn proxy_trap(
     name: &str,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Option<Value>, RuntimeError> {
-    match property_value(handler, name, env)? {
-        Value::Undefined | Value::Null => Ok(None),
-        Value::Function(function) => Ok(Some(Value::Function(function))),
+    match (property_value(handler, name, env)?).into_owned() {
+        crate::ValueOwned::Undefined | crate::ValueOwned::Null => Ok(None),
+        crate::ValueOwned::Function(function) => Ok(Some(Value::function(function))),
         _ => Err(RuntimeError {
             thrown: None,
             message: format!("TypeError: Proxy {name} trap is not callable"),
@@ -1143,8 +1178,8 @@ fn proxy_trap(
 }
 
 fn ordinary_delete_property(target: Value, key: &PropertyKey) -> bool {
-    match (target, key) {
-        (Value::Object(object), PropertyKey::String(key)) => {
+    match (target.into_owned(), key) {
+        (crate::ValueOwned::Object(object), PropertyKey::String(key)) => {
             if crate::typed_array::is_typed_array_object(&object)
                 && let Some(ascii) = key.as_ascii()
                 && let crate::typed_array::IndexedDelete::Handled(success) =
@@ -1154,50 +1189,56 @@ fn ordinary_delete_property(target: Value, key: &PropertyKey) -> bool {
             }
             object.delete_own_property_js(key)
         }
-        (Value::Object(object), PropertyKey::Symbol(symbol)) => {
+        (crate::ValueOwned::Object(object), PropertyKey::Symbol(symbol)) => {
             object.delete_own_symbol_property(symbol)
         }
-        (Value::Array(array), PropertyKey::String(key)) => {
+        (crate::ValueOwned::Array(array), PropertyKey::String(key)) => {
             if let Some(index) = key.as_ascii().and_then(crate::array_index_property_key) {
                 array.delete_index(index)
             } else {
                 !key.eq_str("length") && array.delete_js_property(key)
             }
         }
-        (Value::Array(array), PropertyKey::Symbol(symbol)) => {
+        (crate::ValueOwned::Array(array), PropertyKey::Symbol(symbol)) => {
             array.delete_own_symbol_property(symbol)
         }
-        (Value::Function(function), PropertyKey::String(key)) => {
+        (crate::ValueOwned::Function(function), PropertyKey::String(key)) => {
             crate::function_delete_own_js_property(&function, key)
         }
-        (Value::Function(function), PropertyKey::Symbol(symbol)) => {
+        (crate::ValueOwned::Function(function), PropertyKey::Symbol(symbol)) => {
             crate::function_delete_own_symbol_property(&function, symbol)
         }
-        (Value::Map(map), key) => ordinary_delete_property(Value::Object(map.object()), key),
-        (Value::Set(set), key) => ordinary_delete_property(Value::Object(set.object()), key),
-        (Value::Proxy(proxy), key) => ordinary_delete_property(proxy.target(), key),
+        (crate::ValueOwned::Map(map), key) => {
+            ordinary_delete_property(Value::object(map.object()), key)
+        }
+        (crate::ValueOwned::Set(set), key) => {
+            ordinary_delete_property(Value::object(set.object()), key)
+        }
+        (crate::ValueOwned::Proxy(proxy), key) => ordinary_delete_property(proxy.target(), key),
         _ => true,
     }
 }
 
 fn property_key_to_value(key: &PropertyKey) -> Value {
     match key {
-        PropertyKey::String(key) => Value::String(key.clone()),
-        PropertyKey::Symbol(symbol) => Value::Object(symbol.clone()),
+        PropertyKey::String(key) => Value::string(key.clone()),
+        PropertyKey::Symbol(symbol) => Value::object(symbol.clone()),
     }
 }
 
 fn is_proxy_object_target(value: &Value) -> bool {
-    match value {
-        Value::Object(object) => !crate::symbol::is_symbol_primitive(object),
-        Value::Array(_) | Value::Function(_) | Value::Map(_) | Value::Set(_) | Value::Proxy(_) => {
-            true
-        }
-        Value::String(_)
-        | Value::Number(_)
-        | Value::BigInt(_)
-        | Value::Boolean(_)
-        | Value::Null
-        | Value::Undefined => false,
+    match value.view() {
+        crate::ValueView::Object(object) => !crate::symbol::is_symbol_primitive(object),
+        crate::ValueView::Array(_)
+        | crate::ValueView::Function(_)
+        | crate::ValueView::Map(_)
+        | crate::ValueView::Set(_)
+        | crate::ValueView::Proxy(_) => true,
+        crate::ValueView::String(_)
+        | crate::ValueView::Number(_)
+        | crate::ValueView::BigInt(_)
+        | crate::ValueView::Boolean(_)
+        | crate::ValueView::Null
+        | crate::ValueView::Undefined => false,
     }
 }

@@ -16,7 +16,10 @@ pub(crate) fn native_promise_all(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let iterable = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let iterable = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     let handler = AllHandler {
         values: ArrayRef::new(env.realm(), Vec::new()),
         remaining: perform::new_remaining(1, env.realm().atoms()),
@@ -37,7 +40,7 @@ impl ElementHandler for AllHandler {
         _env: &mut crate::context::Context<'_>,
     ) -> Result<(Value, Value), RuntimeError> {
         // Reserve the slot so out-of-order fulfilment writes the right index.
-        let _ = self.values.set(index, Value::Undefined);
+        let _ = self.values.set(index, Value::undefined());
         perform::increment_remaining(&self.remaining);
 
         let already_called = ObjectRef::new(HashMap::new(), _env.realm().atoms());
@@ -57,7 +60,7 @@ impl ElementHandler for AllHandler {
             aggregate_error: None,
         }));
 
-        Ok((Value::Function(on_fulfilled), capability.reject.clone()))
+        Ok((Value::function(on_fulfilled), capability.reject.clone()))
     }
 
     fn on_complete(
@@ -70,7 +73,7 @@ impl ElementHandler for AllHandler {
         if perform::decrement_remaining(&self.remaining) == 0.0 {
             super::capability::capability_resolve(
                 capability,
-                Value::Array(self.values.clone()),
+                Value::array(self.values.clone()),
                 env,
             )?;
         }
@@ -88,7 +91,7 @@ pub(crate) fn native_promise_all_resolve_element(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     if already_called(function) {
-        return Ok(Value::Undefined);
+        return Ok(Value::undefined());
     }
     let captures = function
         .native_captures()
@@ -101,19 +104,22 @@ pub(crate) fn native_promise_all_resolve_element(
     let values = captures.values.clone();
     let remaining = captures.remaining.clone();
 
-    let value = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let value = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     let _ = values.set(index, value);
     if perform::decrement_remaining(&remaining) == 0.0 {
         let resolve = captures.settle.clone();
         call_function(
             resolve,
-            Value::Undefined,
-            vec![Value::Array(values)],
+            Value::undefined(),
+            vec![Value::array(values)],
             env,
             false,
         )?;
     }
-    Ok(Value::Undefined)
+    Ok(Value::undefined())
 }
 
 /// Reads-and-sets the single-call guard, returning whether it was already set.
@@ -125,6 +131,6 @@ pub(super) fn already_called(function: &Function) -> bool {
     if cell.own_property("called").is_some() {
         return true;
     }
-    cell.define_non_enumerable("called".to_owned(), Value::Boolean(true));
+    cell.define_non_enumerable("called".to_owned(), Value::boolean(true));
     false
 }

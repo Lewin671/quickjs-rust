@@ -17,9 +17,7 @@ impl fmt::Debug for EnumerateKeysCache {
 }
 impl EnumerateKeysCache {
     pub(super) fn get(&self, target: &Value) -> Option<ArrayRef> {
-        let Value::Object(o) = target else {
-            return None;
-        };
+        let o = target.as_object()?;
         if !cacheable(o) {
             return None;
         }
@@ -40,9 +38,7 @@ impl EnumerateKeysCache {
     }
 }
 fn capture(target: &Value, keys: ArrayRef) -> Option<Entry> {
-    let Value::Object(o) = target else {
-        return None;
-    };
+    let o = target.as_object()?;
     if !cacheable(o) || !o.with_named(|s| s.domain().ic_policy().enabled) {
         return None;
     }

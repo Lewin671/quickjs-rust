@@ -31,9 +31,9 @@ impl Vm<'_, '_> {
         // A method's home object resolves `super.x`: instance methods and
         // accessors use the prototype; static members use the constructor.
         let home_object = if method.is_static {
-            Value::Function(constructor_function.clone())
+            Value::function(constructor_function.clone())
         } else {
-            Value::Object(prototype.clone())
+            Value::object(prototype.clone())
         };
         let class_upvalue = self.class_inner_upvalue(constructor_function, name);
         let method_function = Function::new_user_compiled(CompiledUserFunction {
@@ -73,7 +73,7 @@ impl Vm<'_, '_> {
         } else if method.is_async {
             self.wire_async_function_intrinsics(&method_function);
         }
-        let function_value = Value::Function(method_function);
+        let function_value = Value::function(method_function);
 
         // Static members live on the constructor; instance members on the
         // prototype.
@@ -126,9 +126,9 @@ impl Vm<'_, '_> {
             bytecode,
         } = field.initializer.as_ref()?;
         let home_object = if field.is_static {
-            Value::Function(constructor_function.clone())
+            Value::function(constructor_function.clone())
         } else {
-            Value::Object(prototype.clone())
+            Value::object(prototype.clone())
         };
         let class_upvalue = self.class_inner_upvalue(constructor_function, name);
         Some(Function::new_user_compiled(CompiledUserFunction {
@@ -193,7 +193,7 @@ impl Vm<'_, '_> {
             is_class_constructor: false,
             is_derived_constructor: false,
             owner_kind: crate::context::OwnerKind::StaticBlock,
-            home_object: Some(Value::Function(constructor_function.clone())),
+            home_object: Some(Value::function(constructor_function.clone())),
             super_constructor: None,
             lexical_scope: self.closure_scope_cursor(bytecode),
             upvalues: self.captured_upvalues_for_function_with_override(
@@ -202,7 +202,7 @@ impl Vm<'_, '_> {
                 name.zip(class_upvalue.as_ref()),
             ),
         });
-        self.run_field_initializer(&thunk, Value::Function(constructor_function.clone()))?;
+        self.run_field_initializer(&thunk, Value::function(constructor_function.clone()))?;
         Ok(())
     }
 
@@ -234,7 +234,7 @@ impl Vm<'_, '_> {
         // GetSuperBase yields the home object's [[Prototype]]; reading a property
         // off it requires RequireObjectCoercible, so a `null` super base (e.g.
         // `extends null` or a null-proto home object) throws a TypeError.
-        if matches!(lookup_base, Value::Null | Value::Undefined) {
+        if lookup_base.is_nullish() {
             return Err(RuntimeError {
                 thrown: None,
                 message: "TypeError: cannot read property of null or undefined super base"
@@ -278,7 +278,7 @@ impl Vm<'_, '_> {
         value: Value,
         is_strict: bool,
     ) -> Result<Value, RuntimeError> {
-        if matches!(lookup_base, Value::Null | Value::Undefined) {
+        if lookup_base.is_nullish() {
             return Err(RuntimeError {
                 thrown: None,
                 message: "TypeError: cannot set property on null or undefined super base"
@@ -349,13 +349,17 @@ impl Vm<'_, '_> {
         &mut self,
         this_value: &Value,
     ) -> Result<Value, RuntimeError> {
-        let Some(Value::Function(constructor)) = self.env_mut().active_constructor() else {
-            return Ok(Value::Undefined);
+        let Some(crate::ValueOwned::Function(constructor)) = self
+            .env_mut()
+            .active_constructor()
+            .map(crate::Value::into_owned)
+        else {
+            return Ok(Value::undefined());
         };
         let result = self.with_context(|env| {
             crate::function::initialize_instance_fields(&constructor, this_value, env)
         });
-        result.map(|()| Value::Undefined)
+        result.map(|()| Value::undefined())
     }
 
     fn super_call_inner(&mut self, arguments: Vec<Value>) -> Result<Value, RuntimeError> {
@@ -413,7 +417,7 @@ impl Vm<'_, '_> {
         };
         match value_prototype_slot(home, &self.context()) {
             Some(prototype) => Ok(prototype.to_value()),
-            None => Ok(Value::Undefined),
+            None => Ok(Value::undefined()),
         }
     }
 
@@ -455,10 +459,10 @@ impl ClassHeritage {
         value: Value,
         env: &mut crate::context::Context<'_>,
     ) -> Result<Self, RuntimeError> {
-        match value {
-            Value::Null => Ok(Self::Null),
-            Value::Function(function) if function.constructable => {
-                let constructor = Value::Function(function);
+        match value.into_owned() {
+            crate::ValueOwned::Null => Ok(Self::Null),
+            crate::ValueOwned::Function(function) if function.constructable => {
+                let constructor = Value::function(function);
                 let prototype = class_heritage_prototype_slot(
                     property_value(constructor.clone(), "prototype", env)?,
                     env,
@@ -480,14 +484,14 @@ fn class_heritage_prototype_slot(
     value: Value,
     env: &crate::context::Context<'_>,
 ) -> Result<Option<crate::Prototype>, RuntimeError> {
-    match value {
-        Value::Null => Ok(None),
-        Value::Object(prototype) if crate::symbol::is_symbol_primitive(&prototype) => {
+    match value.into_owned() {
+        crate::ValueOwned::Null => Ok(None),
+        crate::ValueOwned::Object(prototype) if crate::symbol::is_symbol_primitive(&prototype) => {
             Err(class_heritage_prototype_error())
         }
-        Value::Object(prototype) => Ok(Some(crate::Prototype::Object(prototype))),
-        Value::Function(prototype) => Ok(Some(crate::Prototype::Function(prototype))),
-        Value::Array(array) => Ok(Some(array_as_prototype_slot(&array, env))),
+        crate::ValueOwned::Object(prototype) => Ok(Some(crate::Prototype::Object(prototype))),
+        crate::ValueOwned::Function(prototype) => Ok(Some(crate::Prototype::Function(prototype))),
+        crate::ValueOwned::Array(array) => Ok(Some(array_as_prototype_slot(&array, env))),
         _ => Err(class_heritage_prototype_error()),
     }
 }
@@ -583,15 +587,17 @@ fn merge_accessor(target: &Value, key: &PropertyKey, mut descriptor: Property) -
 }
 
 fn own_property_for_key(target: &Value, key: &PropertyKey) -> Option<Property> {
-    match (target, key) {
-        (Value::Function(function), PropertyKey::String(key)) => {
+    match (target.view(), key) {
+        (crate::ValueView::Function(function), PropertyKey::String(key)) => {
             function_own_js_property_descriptor(function, key)
         }
-        (Value::Function(function), PropertyKey::Symbol(symbol)) => {
+        (crate::ValueView::Function(function), PropertyKey::Symbol(symbol)) => {
             function.own_symbol_property(symbol)
         }
-        (Value::Object(object), PropertyKey::String(key)) => object.own_property_js(key),
-        (Value::Object(object), PropertyKey::Symbol(symbol)) => object.own_symbol_property(symbol),
+        (crate::ValueView::Object(object), PropertyKey::String(key)) => object.own_property_js(key),
+        (crate::ValueView::Object(object), PropertyKey::Symbol(symbol)) => {
+            object.own_symbol_property(symbol)
+        }
         _ => None,
     }
 }

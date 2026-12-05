@@ -20,10 +20,10 @@ pub(crate) fn install_weak_ref(
         true,
         env.realm(),
     );
-    prototype.define_non_enumerable("constructor".to_owned(), Value::Function(function.clone()));
+    prototype.define_non_enumerable("constructor".to_owned(), Value::function(function.clone()));
     prototype.define_non_enumerable(
         "deref".to_owned(),
-        Value::Function(Function::new_native(
+        Value::function(Function::new_native(
             Some("deref"),
             0,
             NativeFunction::WeakRefPrototypeDeref,
@@ -37,12 +37,12 @@ pub(crate) fn install_weak_ref(
     );
     function.define_property(
         "prototype".to_owned(),
-        Property::fixed_non_enumerable(Value::Object(prototype)),
+        Property::fixed_non_enumerable(Value::object(prototype)),
     );
 
-    let value = Value::Function(function);
+    let value = Value::function(function);
     env.insert_realm("WeakRef".to_owned(), value.clone());
-    if let Value::Object(global_object) = global_this {
+    if let crate::ValueView::Object(global_object) = global_this.view() {
         global_object.define_non_enumerable("WeakRef".to_owned(), value);
     }
 }
@@ -60,7 +60,10 @@ pub(crate) fn native_weak_ref(
         });
     }
     // CanBeHeldWeakly: an object, or a non-registered symbol (ES2023).
-    let target = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let target = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     if !crate::finalization_registry::can_be_held_weakly(&target, env) {
         return Err(RuntimeError {
             thrown: None,
@@ -76,14 +79,14 @@ pub(crate) fn native_weak_ref(
         WeakTarget::from_value(&target).expect("CanBeHeldWeakly guarantees WeakTarget");
     env.runtime.group.keep_alive(target);
     object.set_weak_ref_target(weak_target);
-    Ok(Value::Object(object))
+    Ok(Value::object(object))
 }
 
 pub(crate) fn native_weak_ref_prototype_deref(
     this_value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let Value::Object(object) = &this_value else {
+    let crate::ValueView::Object(object) = (this_value).view() else {
         return Err(incompatible_receiver());
     };
     let weak_target = object.weak_ref_target().ok_or_else(incompatible_receiver)?;
@@ -91,7 +94,7 @@ pub(crate) fn native_weak_ref_prototype_deref(
         env.runtime.group.keep_alive(value.clone());
         Ok(value)
     } else {
-        Ok(Value::Undefined)
+        Ok(Value::undefined())
     }
 }
 

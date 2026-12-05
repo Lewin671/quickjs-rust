@@ -64,14 +64,20 @@ pub(super) fn native_iterator_zip(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let iterables = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let iterables = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     if !is_object_value(&iterables) {
         return Err(RuntimeError {
             thrown: None,
             message: "TypeError: Iterator.zip iterables must be an object".to_owned(),
         });
     }
-    let options = argument_values.get(1).cloned().unwrap_or(Value::Undefined);
+    let options = argument_values
+        .get(1)
+        .cloned()
+        .unwrap_or(Value::undefined());
     let (mode, padding_option) = zip_options(options, env)?;
 
     let input_record = get_iterator(iterables, env)?;
@@ -109,7 +115,7 @@ pub(super) fn native_iterator_zip(
         Vec::new()
     };
 
-    Ok(Value::Object(zip_helper(
+    Ok(Value::object(zip_helper(
         records,
         Vec::new(),
         padding,
@@ -124,14 +130,20 @@ pub(super) fn native_iterator_zip_keyed(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let iterables = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let iterables = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     if !is_object_value(&iterables) {
         return Err(RuntimeError {
             thrown: None,
             message: "TypeError: Iterator.zipKeyed iterables must be an object".to_owned(),
         });
     }
-    let options = argument_values.get(1).cloned().unwrap_or(Value::Undefined);
+    let options = argument_values
+        .get(1)
+        .cloned()
+        .unwrap_or(Value::undefined());
     let (mode, padding_option) = zip_options(options, env)?;
 
     let all_keys = own_property_keys(iterables.clone(), env)?;
@@ -149,7 +161,7 @@ pub(super) fn native_iterator_zip_keyed(
             Ok(value) => value,
             Err(error) => return Err(close_zip_records(records.iter(), error, env)),
         };
-        if matches!(value, Value::Undefined) {
+        if matches!(value.view(), crate::ValueView::Undefined) {
             continue;
         }
         let record = match get_iterator_flattenable_record(value, env) {
@@ -169,7 +181,7 @@ pub(super) fn native_iterator_zip_keyed(
         Vec::new()
     };
 
-    Ok(Value::Object(zip_helper(
+    Ok(Value::object(zip_helper(
         records,
         keys,
         padding,
@@ -183,24 +195,24 @@ fn zip_options(
     options: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<(ZipMode, Value), RuntimeError> {
-    if !matches!(options, Value::Undefined) && !is_object_value(&options) {
+    if !matches!(options.view(), crate::ValueView::Undefined) && !is_object_value(&options) {
         return Err(RuntimeError {
             thrown: None,
             message: "TypeError: Iterator.zip options must be undefined or an object".to_owned(),
         });
     }
-    let options = if matches!(options, Value::Undefined) {
+    let options = if matches!(options.view(), crate::ValueView::Undefined) {
         None
     } else {
         Some(options)
     };
     let raw_mode = match &options {
         Some(options) => property_value(options.clone(), "mode", env)?,
-        None => Value::Undefined,
+        None => Value::undefined(),
     };
-    let mode = match raw_mode {
-        Value::Undefined => ZipMode::Shortest,
-        Value::String(mode) => {
+    let mode = match raw_mode.into_owned() {
+        crate::ValueOwned::Undefined => ZipMode::Shortest,
+        crate::ValueOwned::String(mode) => {
             mode.as_ascii()
                 .and_then(ZipMode::from_tag)
                 .ok_or_else(|| RuntimeError {
@@ -219,7 +231,9 @@ fn zip_options(
         match &options {
             Some(options) => {
                 let padding = property_value(options.clone(), "padding", env)?;
-                if !matches!(padding, Value::Undefined) && !is_object_value(&padding) {
+                if !matches!(padding.view(), crate::ValueView::Undefined)
+                    && !is_object_value(&padding)
+                {
                     return Err(RuntimeError {
                         thrown: None,
                         message: "TypeError: Iterator.zip padding must be undefined or an object"
@@ -228,10 +242,10 @@ fn zip_options(
                 }
                 padding
             }
-            None => Value::Undefined,
+            None => Value::undefined(),
         }
     } else {
-        Value::Undefined
+        Value::undefined()
     };
     Ok((mode, padding))
 }
@@ -247,7 +261,11 @@ fn get_iterator(
         });
     };
     let method = property_value_key(value.clone(), &PropertyKey::Symbol(iterator_symbol), env)?;
-    if matches!(method, Value::Undefined | Value::Null) || !is_callable_value(&method) {
+    if matches!(
+        method.view(),
+        crate::ValueView::Undefined | crate::ValueView::Null
+    ) || !is_callable_value(&method)
+    {
         return Err(RuntimeError {
             thrown: None,
             message: "TypeError: value is not iterable".to_owned(),
@@ -281,12 +299,18 @@ fn get_iterator_flattenable_record(
         });
     };
     let method = property_value_key(value.clone(), &PropertyKey::Symbol(iterator_symbol), env)?;
-    if matches!(method, Value::Function(ref function) if function.native_kind() == Some(NativeFunction::ArrayPrototypeValues))
-        && let Value::Array(elements) = value
+    if matches!(method.view(), crate::ValueView::Function(function) if function.native_kind() == Some(NativeFunction::ArrayPrototypeValues))
+        && let crate::ValueView::Array(elements) = value.view()
     {
-        return Ok(ZipRecord::Array { elements, index: 0 });
+        return Ok(ZipRecord::Array {
+            elements: elements.clone(),
+            index: 0,
+        });
     }
-    let iterator = if matches!(method, Value::Undefined | Value::Null) {
+    let iterator = if matches!(
+        method.view(),
+        crate::ValueView::Undefined | crate::ValueView::Null
+    ) {
         value
     } else {
         if !is_callable_value(&method) {
@@ -361,8 +385,8 @@ fn zip_padding(
     count: usize,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Vec<Value>, RuntimeError> {
-    if matches!(padding_option, Value::Undefined) {
-        return Ok(vec![Value::Undefined; count]);
+    if matches!(padding_option.view(), crate::ValueView::Undefined) {
+        return Ok(vec![Value::undefined(); count]);
     }
     let record = get_iterator(padding_option, env)?;
     let mut padding = Vec::with_capacity(count);
@@ -373,11 +397,11 @@ fn zip_padding(
                 Some(value) => padding.push(value),
                 None => {
                     using_iterator = false;
-                    padding.push(Value::Undefined);
+                    padding.push(Value::undefined());
                 }
             }
         } else {
-            padding.push(Value::Undefined);
+            padding.push(Value::undefined());
         }
     }
     if using_iterator {
@@ -391,8 +415,8 @@ fn keyed_zip_padding(
     keys: &[PropertyKey],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Vec<Value>, RuntimeError> {
-    if matches!(padding_option, Value::Undefined) {
-        return Ok(vec![Value::Undefined; keys.len()]);
+    if matches!(padding_option.view(), crate::ValueView::Undefined) {
+        return Ok(vec![Value::undefined(); keys.len()]);
     }
     keys.iter()
         .map(|key| property_value_key(padding_option.clone(), key, env))
@@ -616,7 +640,7 @@ fn zip_record_step_value(
             let index = *next_index;
             *next_index += 1;
             let value = elements.plain_dense_index_value(index).map_or_else(
-                || property_value(Value::Array(elements.clone()), &index.to_string(), env),
+                || property_value(Value::array(elements.clone()), &index.to_string(), env),
                 Ok,
             )?;
             Ok(Some(value))
@@ -629,7 +653,7 @@ fn zip_padding_value(state: &ZipState, index: usize) -> Value {
         .padding
         .get(index)
         .cloned()
-        .unwrap_or(Value::Undefined)
+        .unwrap_or(Value::undefined())
 }
 
 fn zip_result(
@@ -640,7 +664,7 @@ fn zip_result(
     domain: &crate::property::atom::AtomDomain,
 ) -> Value {
     if result_kind == ZipResultKind::Array {
-        return Value::Array(ArrayRef::new(realm, values));
+        return Value::array(ArrayRef::new(realm, values));
     }
 
     let result = ObjectRef::with_prototype(HashMap::new(), None, domain);
@@ -657,7 +681,7 @@ fn zip_result(
             }
         }
     }
-    Value::Object(result)
+    Value::object(result)
 }
 
 fn invalid_zip_state() -> RuntimeError {
@@ -671,15 +695,15 @@ fn own_property_keys(
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Vec<PropertyKey>, RuntimeError> {
-    if let Value::Proxy(proxy) = value.clone() {
+    if let crate::ValueOwned::Proxy(proxy) = value.clone().into_owned() {
         return crate::proxy::proxy_own_keys(proxy, env);
     }
-    let names = match value.clone() {
-        Value::Object(object) => object.own_property_names(),
-        Value::Map(map) => map.object().own_property_names(),
-        Value::Set(set) => set.object().own_property_names(),
-        Value::Array(elements) => crate::array_own_property_names(&elements),
-        Value::Function(function) => crate::function_own_property_names(&function),
+    let names = match value.clone().into_owned() {
+        crate::ValueOwned::Object(object) => object.own_property_names(),
+        crate::ValueOwned::Map(map) => map.object().own_property_names(),
+        crate::ValueOwned::Set(set) => set.object().own_property_names(),
+        crate::ValueOwned::Array(elements) => crate::array_own_property_names(&elements),
+        crate::ValueOwned::Function(function) => crate::function_own_property_names(&function),
         _ => {
             return Err(RuntimeError {
                 thrown: None,
@@ -687,12 +711,12 @@ fn own_property_keys(
             });
         }
     };
-    let symbols = match value {
-        Value::Object(object) => object.own_property_symbols(),
-        Value::Map(map) => map.object().own_property_symbols(),
-        Value::Set(set) => set.object().own_property_symbols(),
-        Value::Array(elements) => elements.own_property_symbols(),
-        Value::Function(function) => crate::function_own_property_symbols(&function),
+    let symbols = match value.into_owned() {
+        crate::ValueOwned::Object(object) => object.own_property_symbols(),
+        crate::ValueOwned::Map(map) => map.object().own_property_symbols(),
+        crate::ValueOwned::Set(set) => set.object().own_property_symbols(),
+        crate::ValueOwned::Array(elements) => elements.own_property_symbols(),
+        crate::ValueOwned::Function(function) => crate::function_own_property_symbols(&function),
         _ => Vec::new(),
     };
     Ok(names
@@ -707,7 +731,7 @@ fn own_property_descriptor_key_trap(
     key: &PropertyKey,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Option<Property>, RuntimeError> {
-    if let Value::Proxy(proxy) = value.clone() {
+    if let crate::ValueOwned::Proxy(proxy) = value.clone().into_owned() {
         crate::proxy::proxy_get_own_property_descriptor(proxy, key, env, |target, env| {
             crate::object::own_property_descriptor_key(target, key, env)
         })
@@ -717,19 +741,21 @@ fn own_property_descriptor_key_trap(
 }
 
 fn is_object_value(value: &Value) -> bool {
-    match value {
-        Value::Object(object) => !symbol::is_symbol_primitive(object),
-        Value::Array(_) | Value::Function(_) | Value::Map(_) | Value::Set(_) | Value::Proxy(_) => {
-            true
-        }
+    match value.view() {
+        crate::ValueView::Object(object) => !symbol::is_symbol_primitive(object),
+        crate::ValueView::Array(_)
+        | crate::ValueView::Function(_)
+        | crate::ValueView::Map(_)
+        | crate::ValueView::Set(_)
+        | crate::ValueView::Proxy(_) => true,
         _ => false,
     }
 }
 
 fn is_callable_value(value: &Value) -> bool {
-    match value {
-        Value::Function(_) => true,
-        Value::Proxy(proxy) => crate::proxy::proxy_is_callable(proxy),
+    match value.view() {
+        crate::ValueView::Function(_) => true,
+        crate::ValueView::Proxy(proxy) => crate::proxy::proxy_is_callable(proxy),
         _ => false,
     }
 }
@@ -766,7 +792,7 @@ impl ZipState {
                 }
                 ZipRecord::Array { elements, .. } => {
                     if elements.is_last_reference() {
-                        pending.push(Value::Array(elements.clone()));
+                        pending.push(Value::array(elements.clone()));
                     }
                 }
             }

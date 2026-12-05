@@ -9,7 +9,7 @@ use std::{
     cell::{Cell, OnceCell, RefCell},
     collections::HashMap,
     fmt,
-    rc::{Rc, Weak},
+    rc::Rc,
 };
 
 use crate::private::{PrivateEnvironment, PrivateStorage};
@@ -32,6 +32,7 @@ mod slot_reads;
 mod teardown;
 mod typed_array_methods;
 
+use super::heap_rc::{HeapRc, HeapWeak};
 use super::layout::NamedStore;
 pub(crate) use internal_slots::{
     ArrayIteratorKind, ArrayIteratorSlots, DataViewSlots, DisposableResource,
@@ -193,12 +194,12 @@ impl Prototype {
     }
     pub(crate) fn into_value(self) -> Value {
         match self {
-            Self::Object(v) => Value::Object(v),
-            Self::Array(v) => Value::Array(v.0),
-            Self::Function(v) => Value::Function(v),
-            Self::Proxy(v) => Value::Proxy(v),
-            Self::Map(v) => Value::Map(v),
-            Self::Set(v) => Value::Set(v),
+            Self::Object(v) => Value::object(v),
+            Self::Array(v) => Value::array(v.0),
+            Self::Function(v) => Value::function(v),
+            Self::Proxy(v) => Value::proxy(v),
+            Self::Map(v) => Value::map(v),
+            Self::Set(v) => Value::set(v),
         }
     }
 
@@ -351,22 +352,23 @@ impl Prototype {
     /// The prototype as a JavaScript value, for `getPrototypeOf` and friends.
     pub(crate) fn to_value(&self) -> Value {
         match self {
-            Self::Object(object) => Value::Object(object.clone()),
-            Self::Array(array) => Value::Array(array.array()),
-            Self::Function(function) => Value::Function(function.clone()),
-            Self::Proxy(proxy) => Value::Proxy(proxy.clone()),
-            Self::Map(map) => Value::Map(map.clone()),
-            Self::Set(set) => Value::Set(set.clone()),
+            Self::Object(object) => Value::object(object.clone()),
+            Self::Array(array) => Value::array(array.array()),
+            Self::Function(function) => Value::function(function.clone()),
+            Self::Proxy(proxy) => Value::proxy(proxy.clone()),
+            Self::Map(map) => Value::map(map.clone()),
+            Self::Set(set) => Value::set(set.clone()),
         }
     }
 }
 
 /// Object storage reference.
+#[repr(transparent)]
 #[derive(Clone)]
-pub struct ObjectRef(Rc<ObjectData>);
+pub struct ObjectRef(HeapRc<ObjectData>);
 
 #[derive(Clone)]
-pub(crate) struct ObjectWeakRef(Weak<ObjectData>);
+pub(crate) struct ObjectWeakRef(HeapWeak<ObjectData>);
 
 impl fmt::Debug for ObjectWeakRef {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -394,7 +396,7 @@ mod flags {
     pub(super) const ORPHAN_SWEEP: u16 = 1 << 15;
 }
 
-struct ObjectData {
+pub(crate) struct ObjectData {
     properties: RefCell<NamedStore>,
     /// Count of own string keys that parse as array indices. Maintained as keys
     /// are added and removed so `has_own_index_property` is an O(1) check; this
@@ -405,7 +407,9 @@ struct ObjectData {
     cold: OnceCell<ColdPayload>,
 }
 
-#[cfg(target_pointer_width = "64")]
+#[cfg(all(target_pointer_width = "64", not(feature = "portable-value")))]
+const _: () = assert!(std::mem::size_of::<ObjectData>() <= 88);
+#[cfg(all(target_pointer_width = "64", feature = "portable-value"))]
 const _: () = assert!(std::mem::size_of::<ObjectData>() == 96);
 
 #[derive(Default)]
@@ -524,7 +528,7 @@ impl ObjectRef {
     }
     /// The store already owns its final explicit prototype.
     fn from_ready_named(properties: NamedStore, index_property_count: usize) -> Self {
-        let object = Self(Rc::new(ObjectData {
+        let object = Self(HeapRc::new(ObjectData {
             properties: RefCell::new(properties),
             index_property_count: Cell::new(
                 u32::try_from(index_property_count).expect("index count bounded by key namespace"),
@@ -681,7 +685,7 @@ impl ObjectRef {
         if shape.input_len() != shape.unique_len() {
             for (input, slot) in shape.input_slots.iter().copied().enumerate() {
                 if input != slot {
-                    let value = std::mem::replace(&mut values[input], Value::Undefined);
+                    let value = std::mem::replace(&mut values[input], Value::undefined());
                     values[slot] = value;
                 }
             }
@@ -760,17 +764,29 @@ impl ObjectRef {
         self.0.properties.borrow().domain().clone()
     }
 
+    #[inline(always)]
+    #[allow(dead_code)]
+    pub(crate) fn into_heap_rc(self) -> HeapRc<ObjectData> {
+        self.0
+    }
+
+    #[inline(always)]
+    #[allow(dead_code)]
+    pub(crate) fn from_heap_rc(inner: HeapRc<ObjectData>) -> Self {
+        Self(inner)
+    }
+
     pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.0, &other.0)
+        HeapRc::ptr_eq(&self.0, &other.0)
     }
 
     /// Identity of the shared storage, for hashing this reference as a key.
     pub(crate) fn address(&self) -> usize {
-        Rc::as_ptr(&self.0) as usize
+        HeapRc::as_ptr(&self.0) as usize
     }
 
     pub(crate) fn downgrade(&self) -> ObjectWeakRef {
-        ObjectWeakRef(Rc::downgrade(&self.0))
+        ObjectWeakRef(HeapRc::downgrade(&self.0))
     }
 
     pub(crate) fn layout_revision(&self) -> super::layout::LayoutVersion {
@@ -1053,7 +1069,7 @@ impl ObjectColdData {
 
 impl ObjectRef {
     pub(crate) fn strong_count(&self) -> usize {
-        Rc::strong_count(&self.0)
+        HeapRc::strong_count(&self.0)
     }
 
     pub(crate) fn arm_orphan_sweep(&self) {
@@ -1126,7 +1142,7 @@ impl ObjectWeakRef {
 
     #[inline]
     pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        Weak::ptr_eq(&self.0, &other.0)
+        HeapWeak::ptr_eq(&self.0, &other.0)
     }
 }
 

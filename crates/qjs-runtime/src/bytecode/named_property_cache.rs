@@ -156,7 +156,7 @@ impl Resolution {
     }
     fn fetch(&self, target: NamedTarget<'_>) -> Option<ReadOutcome> {
         if self.probe == Probe::Missing {
-            return Some(ReadOutcome::Value(Value::Undefined));
+            return Some(ReadOutcome::Value(Value::undefined()));
         }
         if self.inherited {
             self.holder
@@ -173,7 +173,7 @@ fn fetch_probe(target: NamedTarget<'_>, probe: Probe) -> Option<ReadOutcome> {
         Probe::Data { slot, .. } => ReadOutcome::Value(target.load_data(slot)?),
         Probe::Accessor { slot } => ReadOutcome::Accessor(target.load_accessor(slot)?),
         Probe::Virtual(hook) => ReadOutcome::Value(target.virtual_value(hook)?),
-        Probe::Missing => ReadOutcome::Value(Value::Undefined),
+        Probe::Missing => ReadOutcome::Value(Value::undefined()),
         Probe::Exotic => return None,
     })
 }
@@ -293,7 +293,7 @@ impl Entry {
     }
     fn fetch(&self, target: NamedTarget<'_>) -> Option<ReadOutcome> {
         if self.probe() == Probe::Missing {
-            return Some(ReadOutcome::Value(Value::Undefined));
+            return Some(ReadOutcome::Value(Value::undefined()));
         }
         if let Some(chain) = &self.chain {
             if let Some(constant) = &chain.constant {
@@ -759,7 +759,7 @@ impl CacheData {
         }
         count_event(target, Event::Hit);
         if probe == Probe::Missing {
-            return Some(Value::Undefined);
+            return Some(Value::undefined());
         }
         let load = |t: NamedTarget<'_>| match probe {
             Probe::Data { slot, .. } => t.load_data(slot),
@@ -778,7 +778,7 @@ impl CacheData {
         value: &Value,
         _env: Option<&crate::context::Context<'_>>,
     ) -> Option<Value> {
-        if let Value::Object(object) = value {
+        if let Some(object) = value.as_object() {
             return self.data_value(NamedTarget::Object(object));
         }
         self.get_non_object(value)

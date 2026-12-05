@@ -8,7 +8,7 @@ fn repeated_declaration_free_direct_eval_uses_fresh_cached_blueprints() {
     let mut caller = root.context();
     let eval_function =
         crate::Function::new_native(None, 1, crate::NativeFunction::Eval, false, caller.realm());
-    let receiver = Value::Undefined;
+    let receiver = Value::undefined();
     let info = crate::native::CallInfo {
         callee: &eval_function,
         this_value: &receiver,
@@ -26,35 +26,37 @@ fn repeated_declaration_free_direct_eval_uses_fresh_cached_blueprints() {
         direct_eval: Some(&site),
     };
     let mut env = caller.with_native(&native_site);
-    env.insert_realm("value".to_owned(), Value::Number(1.0));
+    env.insert_realm("value".to_owned(), Value::number(1.0));
 
     assert_eq!(
         crate::global::native_global_eval(
-            &[Value::String("value + 1".to_owned().into())],
+            &[Value::string("value + 1".to_owned().into())],
             &mut env,
         ),
-        Ok(Value::Number(2.0))
+        Ok(Value::number(2.0))
     );
     assert_eq!(env.direct_eval_cache_len(), 1);
 
-    env.insert_realm("value".to_owned(), Value::Number(41.0));
+    env.insert_realm("value".to_owned(), Value::number(41.0));
     assert_eq!(
         crate::global::native_global_eval(
-            &[Value::String("value + 1".to_owned().into())],
+            &[Value::string("value + 1".to_owned().into())],
             &mut env,
         ),
-        Ok(Value::Number(42.0))
+        Ok(Value::number(42.0))
     );
     assert_eq!(env.direct_eval_cache_len(), 1);
 
     let first_object =
-        crate::global::native_global_eval(&[Value::String("({})".to_owned().into())], &mut env)
+        crate::global::native_global_eval(&[Value::string("({})".to_owned().into())], &mut env)
             .expect("first direct eval object literal should succeed");
     let second_object =
-        crate::global::native_global_eval(&[Value::String("({})".to_owned().into())], &mut env)
+        crate::global::native_global_eval(&[Value::string("({})".to_owned().into())], &mut env)
             .expect("second direct eval object literal should succeed");
-    match (&first_object, &second_object) {
-        (Value::Object(first), Value::Object(second)) => assert!(!first.ptr_eq(second)),
+    match ((first_object).view(), (second_object).view()) {
+        (crate::ValueView::Object(first), crate::ValueView::Object(second)) => {
+            assert!(!first.ptr_eq(second))
+        }
         _ => panic!("direct eval object literals should produce objects"),
     }
     assert_eq!(env.direct_eval_cache_len(), 2);
@@ -68,17 +70,17 @@ fn repeated_declaration_free_direct_eval_uses_fresh_cached_blueprints() {
              } \
              cachedWriteback();"
         ),
-        Ok(Value::Number(3.0))
+        Ok(Value::number(3.0))
     );
 
     assert_eq!(
         crate::global::native_global_eval(
-            &[Value::String(
+            &[Value::string(
                 "var uncached = 1; uncached".to_owned().into()
             )],
             &mut env,
         ),
-        Ok(Value::Number(1.0))
+        Ok(Value::number(1.0))
     );
     assert_eq!(env.direct_eval_cache_len(), 2);
 }
@@ -99,7 +101,7 @@ fn cached_direct_eval_keeps_only_referenced_outer_bindings() {
              } \
              selectedBindings.call({ offset: 4 }, 5);"
         ),
-        Ok(Value::String("7:9:9:23:100".to_owned().into()))
+        Ok(Value::string("7:9:9:23:100".to_owned().into()))
     );
 
     // The declaration-bearing first eval must remain on the conservative
@@ -113,6 +115,6 @@ fn cached_direct_eval_keeps_only_referenced_outer_bindings() {
              } \
              readsPriorEvalBinding();"
         ),
-        Ok(Value::Number(22.0))
+        Ok(Value::number(22.0))
     );
 }

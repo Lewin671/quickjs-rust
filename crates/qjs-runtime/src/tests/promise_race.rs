@@ -5,7 +5,7 @@ fn drains_promise_race_jobs_after_script() {
     let empty = eval("Promise.race([]);").unwrap();
     assert_eq!(
         promise::promise_debug_state_result(&empty),
-        Some(("pending".to_owned(), Value::Undefined))
+        Some(("pending".to_owned(), Value::undefined()))
     );
 
     let resolved = eval(
@@ -14,7 +14,7 @@ fn drains_promise_race_jobs_after_script() {
     .unwrap();
     assert_eq!(
         promise::promise_debug_state_result(&resolved),
-        Some(("fulfilled".to_owned(), Value::Number(11.0)))
+        Some(("fulfilled".to_owned(), Value::number(11.0)))
     );
 
     let thenable = eval(
@@ -23,7 +23,7 @@ fn drains_promise_race_jobs_after_script() {
     .unwrap();
     assert_eq!(
         promise::promise_debug_state_result(&thenable),
-        Some(("fulfilled".to_owned(), Value::Number(4.0)))
+        Some(("fulfilled".to_owned(), Value::number(4.0)))
     );
 }
 
@@ -35,6 +35,6 @@ fn drains_promise_race_rejections_after_script() {
     .unwrap();
     assert_eq!(
         promise::promise_debug_state_result(&rejected),
-        Some(("fulfilled".to_owned(), Value::Number(3.0)))
+        Some(("fulfilled".to_owned(), Value::number(3.0)))
     );
 }

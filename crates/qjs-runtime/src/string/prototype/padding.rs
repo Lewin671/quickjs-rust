@@ -19,12 +19,15 @@ pub(crate) fn native_string_prototype_pad(
 ) -> Result<Value, RuntimeError> {
     let value = this_js_string_value(this_value, env)?;
     let max_length = to_length_with_env(
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
     let string_length = value.len_units();
     if max_length <= string_length {
-        return Ok(Value::String(value));
+        return Ok(Value::string(value));
     }
     if max_length > super::MAX_STRING_LENGTH {
         return Err(RuntimeError {
@@ -33,12 +36,20 @@ pub(crate) fn native_string_prototype_pad(
         });
     }
 
-    let fill_string = match argument_values.get(1).cloned().unwrap_or(Value::Undefined) {
-        Value::Undefined => JsString::from(" "),
-        value => to_js_string_with_env(value, env)?,
+    let fill_string = match argument_values
+        .get(1)
+        .cloned()
+        .unwrap_or(Value::undefined())
+        .into_owned()
+    {
+        crate::ValueOwned::Undefined => JsString::from(" "),
+        value => {
+            let value = value.into_value();
+            to_js_string_with_env(value, env)?
+        }
     };
     if fill_string.is_empty() {
-        return Ok(Value::String(value));
+        return Ok(Value::string(value));
     }
 
     let fill_length = max_length - string_length;
@@ -53,7 +64,7 @@ pub(crate) fn native_string_prototype_pad(
             push_repeated_prefix(&mut builder, &fill_string, fill_length);
         }
     }
-    Ok(Value::String(builder.finish()))
+    Ok(Value::string(builder.finish()))
 }
 
 fn push_repeated_prefix(builder: &mut JsStringBuilder, pattern: &JsString, length: usize) {

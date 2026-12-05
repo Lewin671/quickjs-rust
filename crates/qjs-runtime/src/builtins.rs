@@ -7,7 +7,7 @@ use crate::{
 
 pub(crate) fn initialize_builtins(env: &mut crate::context::Context<'_>, global_this: &Value) {
     let object_prototype = object::install_object(env, global_this);
-    if let Value::Object(global_object) = global_this {
+    if let crate::ValueView::Object(global_object) = global_this.view() {
         let _ = global_object.set_prototype(Some(object_prototype.clone()));
     }
 

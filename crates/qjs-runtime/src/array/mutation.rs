@@ -17,15 +17,24 @@ pub(crate) fn native_array_prototype_fill(
     let length = source.length;
     let start = array_slice_start(
         length,
-        argument_values.get(1).cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .get(1)
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
     let end = array_slice_end(
         length,
-        argument_values.get(2).cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .get(2)
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
-    let value = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let value = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     for index in start..end {
         set_array_like_property(receiver.clone(), index.to_string(), value.clone(), env)?;
     }
@@ -42,17 +51,26 @@ pub(crate) fn native_array_prototype_copy_within(
     let length = source.length;
     let target = array_slice_start(
         length,
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
     let start = array_slice_start(
         length,
-        argument_values.get(1).cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .get(1)
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
     let end = array_slice_end(
         length,
-        argument_values.get(2).cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .get(2)
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
     let count = (end.saturating_sub(start)).min(length.saturating_sub(target));
@@ -142,20 +160,20 @@ pub(crate) fn native_array_prototype_push(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    if matches!(this_value, Value::String(_)) {
+    if matches!(this_value.view(), crate::ValueView::String(_)) {
         return Err(push_length_error());
     }
 
     // An ordinary dense array cannot observe the per-index property protocol
     // the specification describes, so append straight to its elements.
-    if let Value::Array(array) = &this_value
+    if let crate::ValueView::Array(array) = (this_value).view()
         && let Some(length) =
             array.with_plain_dense_mutation(env, argument_values.len(), |elements| {
                 elements.extend(argument_values.iter().cloned());
                 elements.len()
             })
     {
-        return Ok(Value::Number(length as f64));
+        return Ok(Value::number(length as f64));
     }
 
     let source = array_like_length(this_value, "Array.prototype.push", env)?;
@@ -169,7 +187,7 @@ pub(crate) fn native_array_prototype_push(
         push_set_property(receiver.clone(), length + offset, value, env)?;
     }
     push_set_length(receiver, new_length, env)?;
-    Ok(Value::Number(new_length as f64))
+    Ok(Value::number(new_length as f64))
 }
 
 fn push_set_property(
@@ -189,7 +207,7 @@ fn push_set_length(
     set_array_like_property_with_error(
         receiver,
         "length".to_owned(),
-        Value::Number(length as f64),
+        Value::number(length as f64),
         env,
         push_length_error,
     )
@@ -213,25 +231,25 @@ pub(crate) fn native_array_prototype_pop(
     this_value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    if matches!(this_value, Value::String(_)) {
+    if matches!(this_value.view(), crate::ValueView::String(_)) {
         return Err(pop_length_error());
     }
 
-    if let Value::Array(array) = &this_value
+    if let crate::ValueView::Array(array) = (this_value).view()
         && let Some(last) = array.with_plain_dense_mutation(env, 0, |elements| elements.pop())
     {
-        return Ok(last.unwrap_or(Value::Undefined));
+        return Ok(last.unwrap_or(Value::undefined()));
     }
 
     let source = array_like_length(this_value, "Array.prototype.pop", env)?;
     let receiver = source.receiver;
     let length = source.length;
     if length == 0 {
-        if let Value::Array(elements) = receiver.clone() {
+        if let crate::ValueOwned::Array(elements) = receiver.clone().into_owned() {
             let _ = elements.pop();
         }
         pop_set_length(receiver, 0, env)?;
-        return Ok(Value::Undefined);
+        return Ok(Value::undefined());
     }
 
     let new_length = length - 1;
@@ -258,7 +276,7 @@ fn pop_set_length(
     set_array_like_property_with_error(
         receiver,
         "length".to_owned(),
-        Value::Number(length as f64),
+        Value::number(length as f64),
         env,
         pop_length_error,
     )

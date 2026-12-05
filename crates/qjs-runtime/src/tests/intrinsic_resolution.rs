@@ -26,7 +26,7 @@ fn regexp_literal_ignores_deleted_or_shadowed_regexp_global() {
             m2[1],
         ].join("|");
     "#;
-    assert_eq!(eval(source), Ok(Value::String("true|ab|b|true|42".into())));
+    assert_eq!(eval(source), Ok(Value::string("true|ab|b|true|42".into())));
 }
 
 #[test]
@@ -69,11 +69,11 @@ fn async_await_and_async_generator_ignore_deleted_promise_global() {
     let rt = Runtime::new();
     let realm = rt.main_realm();
     let result = realm.eval(source).expect("script succeeds");
-    assert!(matches!(result, Value::Array(_)));
+    assert!(matches!(result.view(), crate::ValueView::Array(_)));
     let joined = realm
         .eval("log.join('|');")
         .expect("read log after jobs drain");
-    assert_eq!(joined, Value::String("true|sum:30|items:3,4,1,2".into()));
+    assert_eq!(joined, Value::string("true|sum:30|items:3,4,1,2".into()));
 }
 
 #[test]
@@ -119,7 +119,7 @@ fn promise_any_and_array_from_async_and_async_dispose_ignore_deleted_globals() {
     realm.eval(source).expect("script succeeds");
     assert_eq!(
         realm.eval("log.join('|');"),
-        Ok(Value::String(
+        Ok(Value::string(
             "any:true:e1,e2|dispose:true:undefined|fromAsync:1,2".into()
         ))
     );
@@ -150,8 +150,8 @@ fn promise_species_default_ignores_mutated_promise_prototype_constructor() {
     let rt = Runtime::new();
     let realm = rt.main_realm();
     let sync = realm.eval(source).expect("script succeeds");
-    assert_eq!(sync, Value::String("true:true:false".into()));
-    assert_eq!(realm.eval("result;"), Ok(Value::String("v=8|f=7".into())));
+    assert_eq!(sync, Value::string("true:true:false".into()));
+    assert_eq!(realm.eval("result;"), Ok(Value::string("v=8|f=7".into())));
 }
 
 #[test]
@@ -173,6 +173,6 @@ fn dynamic_import_ignores_deleted_promise_global() {
             Box::new(resolver),
         )
         .expect("dynamic import module succeeds");
-    assert_eq!(realm.eval("protoOk"), Ok(Value::Boolean(true)));
-    assert_eq!(realm.eval("imported"), Ok(Value::Number(99.0)));
+    assert_eq!(realm.eval("protoOk"), Ok(Value::boolean(true)));
+    assert_eq!(realm.eval("imported"), Ok(Value::number(99.0)));
 }

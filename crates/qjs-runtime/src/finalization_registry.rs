@@ -21,7 +21,7 @@ pub(crate) fn install_finalization_registry(
         true,
         env.realm(),
     );
-    prototype.define_non_enumerable("constructor".to_owned(), Value::Function(function.clone()));
+    prototype.define_non_enumerable("constructor".to_owned(), Value::function(function.clone()));
     define_finalization_registry_prototype_function(
         env.realm(),
         &prototype,
@@ -42,12 +42,12 @@ pub(crate) fn install_finalization_registry(
     );
     function.define_property(
         "prototype".to_owned(),
-        Property::fixed_non_enumerable(Value::Object(prototype)),
+        Property::fixed_non_enumerable(Value::object(prototype)),
     );
 
-    let value = Value::Function(function);
+    let value = Value::function(function);
     env.insert_realm("FinalizationRegistry".to_owned(), value.clone());
-    if let Value::Object(global_object) = global_this {
+    if let crate::ValueView::Object(global_object) = global_this.view() {
         global_object.define_non_enumerable("FinalizationRegistry".to_owned(), value);
     }
 }
@@ -64,8 +64,11 @@ pub(crate) fn native_finalization_registry(
             message: "TypeError: Constructor FinalizationRegistry requires 'new'".to_owned(),
         });
     }
-    let cleanup_callback = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    let Value::Function(cleanup_callback) = cleanup_callback else {
+    let cleanup_callback = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    let crate::ValueView::Function(cleanup_callback) = cleanup_callback.view() else {
         return Err(RuntimeError {
             thrown: None,
             message: "TypeError: FinalizationRegistry cleanup callback must be callable".to_owned(),
@@ -77,12 +80,12 @@ pub(crate) fn native_finalization_registry(
         env.realm().atoms(),
     );
     object.set_to_string_tag("FinalizationRegistry");
-    object.init_finalization_registry(cleanup_callback);
+    object.init_finalization_registry(cleanup_callback.clone());
     env.realm()
         .atoms()
         .gc()
         .register_finalization_registry(&object);
-    Ok(Value::Object(object))
+    Ok(Value::object(object))
 }
 
 pub(crate) fn native_finalization_registry_prototype_register(
@@ -91,7 +94,10 @@ pub(crate) fn native_finalization_registry_prototype_register(
     env: &crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let object = finalization_registry_object(&this_value)?;
-    let target = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let target = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     if !can_be_held_weakly(&target, env) {
         return Err(RuntimeError {
             thrown: None,
@@ -99,7 +105,10 @@ pub(crate) fn native_finalization_registry_prototype_register(
         });
     }
 
-    let holdings = argument_values.get(1).cloned().unwrap_or(Value::Undefined);
+    let holdings = argument_values
+        .get(1)
+        .cloned()
+        .unwrap_or(Value::undefined());
     if target.same_value(&holdings) {
         return Err(RuntimeError {
             thrown: None,
@@ -107,8 +116,11 @@ pub(crate) fn native_finalization_registry_prototype_register(
         });
     }
 
-    let unregister_token = argument_values.get(2).cloned().unwrap_or(Value::Undefined);
-    let weak_token = if matches!(unregister_token, Value::Undefined) {
+    let unregister_token = argument_values
+        .get(2)
+        .cloned()
+        .unwrap_or(Value::undefined());
+    let weak_token = if matches!(unregister_token.view(), crate::ValueView::Undefined) {
         None
     } else if can_be_held_weakly(&unregister_token, env) {
         WeakTarget::from_value(&unregister_token)
@@ -123,7 +135,7 @@ pub(crate) fn native_finalization_registry_prototype_register(
     let weak_target =
         WeakTarget::from_value(&target).expect("CanBeHeldWeakly guarantees WeakTarget");
     finalization_registry_register(&object, weak_target, holdings, weak_token)?;
-    Ok(Value::Undefined)
+    Ok(Value::undefined())
 }
 
 pub(crate) fn native_finalization_registry_prototype_unregister(
@@ -132,7 +144,10 @@ pub(crate) fn native_finalization_registry_prototype_unregister(
     env: &crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let object = finalization_registry_object(&this_value)?;
-    let unregister_token = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let unregister_token = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     if !can_be_held_weakly(&unregister_token, env) {
         return Err(RuntimeError {
             thrown: None,
@@ -140,7 +155,7 @@ pub(crate) fn native_finalization_registry_prototype_unregister(
                 .to_owned(),
         });
     }
-    Ok(Value::Boolean(finalization_registry_unregister(
+    Ok(Value::boolean(finalization_registry_unregister(
         &object,
         &unregister_token,
     )?))
@@ -167,8 +182,8 @@ pub(crate) fn run_finalization_cleanup_job(
             break;
         };
         let result = call_function(
-            Value::Function(callback),
-            Value::Undefined,
+            Value::function(callback),
+            Value::undefined(),
             vec![holdings],
             env,
             false,
@@ -198,7 +213,7 @@ pub(crate) fn run_finalization_cleanup_job(
 }
 
 fn finalization_registry_object(value: &Value) -> Result<ObjectRef, RuntimeError> {
-    let Value::Object(object) = value else {
+    let crate::ValueView::Object(object) = value.view() else {
         return Err(incompatible_receiver());
     };
     if object.is_finalization_registry() {
@@ -262,22 +277,22 @@ fn finalization_registry_unregister(
 }
 
 pub(crate) fn can_be_held_weakly(value: &Value, env: &crate::context::Context<'_>) -> bool {
-    match value {
-        Value::Object(object) if symbol::is_symbol_primitive(object) => {
+    match value.view() {
+        crate::ValueView::Object(object) if symbol::is_symbol_primitive(object) => {
             !symbol::is_registered_symbol(object, env)
         }
-        Value::Object(_)
-        | Value::Array(_)
-        | Value::Function(_)
-        | Value::Map(_)
-        | Value::Set(_)
-        | Value::Proxy(_) => true,
-        Value::Null
-        | Value::Undefined
-        | Value::String(_)
-        | Value::Number(_)
-        | Value::BigInt(_)
-        | Value::Boolean(_) => false,
+        crate::ValueView::Object(_)
+        | crate::ValueView::Array(_)
+        | crate::ValueView::Function(_)
+        | crate::ValueView::Map(_)
+        | crate::ValueView::Set(_)
+        | crate::ValueView::Proxy(_) => true,
+        crate::ValueView::Null
+        | crate::ValueView::Undefined
+        | crate::ValueView::String(_)
+        | crate::ValueView::Number(_)
+        | crate::ValueView::BigInt(_)
+        | crate::ValueView::Boolean(_) => false,
     }
 }
 
@@ -297,7 +312,7 @@ fn define_finalization_registry_prototype_function(
 ) {
     prototype.define_non_enumerable(
         key.to_owned(),
-        Value::Function(Function::new_native(
+        Value::function(Function::new_native(
             Some(key),
             length,
             native,

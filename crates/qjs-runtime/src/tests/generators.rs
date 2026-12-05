@@ -1,23 +1,32 @@
 use crate::{Value, eval};
 
 fn number(source: &str) -> f64 {
-    match eval(source) {
-        Ok(Value::Number(value)) => value,
-        other => panic!("expected number from {source:?}, got {other:?}"),
+    match eval(source).map(crate::Value::into_owned) {
+        Ok(crate::ValueOwned::Number(value)) => value,
+        other => {
+            let other = other.map(crate::ValueOwned::into_value);
+            panic!("expected number from {source:?}, got {other:?}")
+        }
     }
 }
 
 fn boolean(source: &str) -> bool {
-    match eval(source) {
-        Ok(Value::Boolean(value)) => value,
-        other => panic!("expected boolean from {source:?}, got {other:?}"),
+    match eval(source).map(crate::Value::into_owned) {
+        Ok(crate::ValueOwned::Boolean(value)) => value,
+        other => {
+            let other = other.map(crate::ValueOwned::into_value);
+            panic!("expected boolean from {source:?}, got {other:?}")
+        }
     }
 }
 
 fn string(source: &str) -> String {
-    match eval(source) {
-        Ok(Value::String(value)) => value.to_string(),
-        other => panic!("expected string from {source:?}, got {other:?}"),
+    match eval(source).map(crate::Value::into_owned) {
+        Ok(crate::ValueOwned::String(value)) => value.to_string(),
+        other => {
+            let other = other.map(crate::ValueOwned::into_value);
+            panic!("expected string from {source:?}, got {other:?}")
+        }
     }
 }
 
@@ -639,7 +648,7 @@ fn yield_star_delegate_reads_updated_global_done_after_suspend() {
              iter.next(5555); \
              exprValue + ':' + nextReceived;"
         ),
-        Ok(Value::String("3333:5555".to_owned().into()))
+        Ok(Value::string("3333:5555".to_owned().into()))
     );
 }
 
@@ -885,7 +894,7 @@ fn generator_function_constructor_realm_surface() {
              C.prototype = null; \
              Object.getPrototypeOf(Reflect.construct(GeneratorFunction, [], C)) === otherGeneratorFunctionPrototype;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         crate::eval_test262(
@@ -895,7 +904,7 @@ fn generator_function_constructor_realm_surface() {
              g.prototype = null; \
              Object.getPrototypeOf(g()) === otherGeneratorPrototype;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         crate::eval_test262(
@@ -905,7 +914,7 @@ fn generator_function_constructor_realm_surface() {
              let g = OtherGeneratorFunction('calls += 1;'); \
              g().next(); other.calls;"
         ),
-        Ok(Value::Number(1.0))
+        Ok(Value::number(1.0))
     );
 }
 
@@ -921,6 +930,6 @@ fn yield_without_operand_before_a_template_middle() {
              function* g() { str = `1${ yield }3${ 4 }5`; } \
              let it = g(); it.next(); it.next(2); str;"
         ),
-        Ok(Value::String("12345".to_owned().into()))
+        Ok(Value::string("12345".to_owned().into()))
     );
 }

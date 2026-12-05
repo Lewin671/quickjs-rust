@@ -174,7 +174,7 @@ fn push_shared_stack_direct_leaf<'s>(
     raw_kind: u8,
     is_construct: bool,
 ) -> Result<Vm<'static, 's>, RuntimeError> {
-    let Value::Function(ref func) = callee else {
+    let Some(func) = callee.as_function() else {
         unreachable!("eval_shared_stack_direct_leaf requires a Function callee");
     };
     let (width, uses_this, lexical_this, copy_count, identity_params) = {
@@ -238,7 +238,7 @@ fn push_shared_stack_direct_leaf<'s>(
             }
         } else {
             let (before, callee_tail) = runtime.active_storage.registers.split_at_mut(callee_base);
-            let Value::Function(callee_fn) = &before[callee_base - PREFIX] else {
+            let Some(callee_fn) = (before[callee_base - PREFIX]).as_function() else {
                 unreachable!("pushed direct-leaf callee");
             };
             let param_slots = &callee_fn
@@ -699,10 +699,9 @@ impl Vm<'_, '_> {
                                     let argc = inst.imm as usize;
                                     let discard = (inst.flags & 0x40) != 0;
                                     let eff_dst = if discard { NO_REG } else { inst.a };
-                                    if matches!(
-                                        &regs[inst.b as usize],
-                                        Value::Function(f) if f.native_entry.is_some()
-                                    )
+                                    if regs[inst.b as usize]
+                                        .as_function()
+                                        .is_some_and(|f| f.native_entry.is_some())
                                         && super::vm_fast_native::try_fast_native_slice_call_in_regs(
                                             regs,
                                             realm,
@@ -726,10 +725,9 @@ impl Vm<'_, '_> {
                                     let argc = inst.imm as usize;
                                     let discard = (inst.flags & 0x40) != 0;
                                     let eff_dst = if discard { NO_REG } else { inst.a };
-                                    if matches!(
-                                        &regs[inst.b as usize + 1],
-                                        Value::Function(f) if f.native_entry.is_some()
-                                    )
+                                    if regs[inst.b as usize + 1]
+                                        .as_function()
+                                        .is_some_and(|f| f.native_entry.is_some())
                                         && super::vm_fast_native::try_fast_native_slice_call_in_regs(
                                             regs,
                                             realm,
@@ -773,7 +771,7 @@ impl Vm<'_, '_> {
                                 }
                                 RegOp::ToNumeric => {
                                     crate::diagnostics::count!(dispatched_numeric_ops);
-                                    if let Value::Number(number) = regs[inst.b as usize] {
+                                    if let Some(number) = regs[inst.b as usize].as_number() {
                                         if inst.a != inst.b {
                                             super::frame_bank::store_number_slot(
                                                 &mut regs[inst.a as usize],
@@ -787,10 +785,10 @@ impl Vm<'_, '_> {
                                 RegOp::Update => {
                                     crate::diagnostics::count!(dispatched_numeric_ops);
                                     let op = decode_update_op(inst.flags);
-                                    if let Value::Number(number) = &regs[inst.b as usize] {
+                                    if let Some(number) = (regs[inst.b as usize]).as_number() {
                                         let next = match op {
-                                            qjs_ast::UpdateOp::Increment => *number + 1.0,
-                                            qjs_ast::UpdateOp::Decrement => *number - 1.0,
+                                            qjs_ast::UpdateOp::Increment => number + 1.0,
+                                            qjs_ast::UpdateOp::Decrement => number - 1.0,
                                         };
                                         super::frame_bank::store_number_slot(
                                             &mut regs[inst.a as usize],
@@ -880,11 +878,11 @@ impl Vm<'_, '_> {
                                             || active.fast_assign_slot_hot(inst.a as usize))
                                     };
                                     if fast_ok {
-                                        if let (Value::Number(left), Value::Number(right)) =
-                                            (&regs[lhs], &regs[rhs])
+                                        if let (Some(left), Some(right)) =
+                                            ((regs[lhs]).as_number(), (regs[rhs]).as_number())
                                         {
                                             break 'num_bin (
-                                                *left, *right, op_code, inst.a, assign_dst,
+                                                left, right, op_code, inst.a, assign_dst,
                                             );
                                         }
                                         if inline_data::try_non_number_binary_fast(
@@ -921,11 +919,14 @@ impl Vm<'_, '_> {
                                         !assign_dst || active.fast_assign_slot_hot(inst.a as usize)
                                     };
                                     if fast_ok {
-                                        if let (Value::Number(left), Some(Value::Number(right))) =
-                                            (&regs[inst.b as usize], constants.get(const_idx))
-                                        {
+                                        if let (Some(left), Some(right)) = (
+                                            (regs[inst.b as usize]).as_number(),
+                                            constants
+                                                .get(const_idx)
+                                                .and_then(crate::Value::as_number),
+                                        ) {
                                             break 'num_bin (
-                                                *left, *right, op_code, inst.a, assign_dst,
+                                                left, right, op_code, inst.a, assign_dst,
                                             );
                                         }
                                         if inline_data::try_binary_const_non_number(
@@ -1060,10 +1061,7 @@ impl Vm<'_, '_> {
                                     {
                                         break 'dispatch false;
                                     }
-                                    if !matches!(
-                                        &regs[inst.a as usize],
-                                        Value::Null | Value::Undefined
-                                    ) {
+                                    if !(regs[inst.a as usize]).is_nullish() {
                                         break 'branch inst.imm as usize;
                                     }
                                     continue 'dispatch;
@@ -1075,17 +1073,14 @@ impl Vm<'_, '_> {
                                     {
                                         break 'dispatch false;
                                     }
-                                    if !matches!(
-                                        &regs[inst.a as usize],
-                                        Value::Undefined | Value::Null
-                                    ) {
+                                    if !(regs[inst.a as usize]).is_nullish() {
                                         continue 'dispatch;
                                     }
                                     break 'dispatch false;
                                 }
                                 RegOp::RequireCallable => {
                                     crate::diagnostics::count!(dispatched_general_ops);
-                                    if matches!(&regs[inst.a as usize], Value::Function(_)) {
+                                    if regs[inst.a as usize].as_function().is_some() {
                                         continue 'dispatch;
                                     }
                                     break 'dispatch false;

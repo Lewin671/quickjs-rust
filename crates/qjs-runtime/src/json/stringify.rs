@@ -12,9 +12,18 @@ pub(crate) fn native_json_stringify(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let value = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    let replacer = argument_values.get(1).cloned().unwrap_or(Value::Undefined);
-    let space = argument_values.get(2).cloned().unwrap_or(Value::Undefined);
+    let value = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    let replacer = argument_values
+        .get(1)
+        .cloned()
+        .unwrap_or(Value::undefined());
+    let space = argument_values
+        .get(2)
+        .cloned()
+        .unwrap_or(Value::undefined());
     let property_list = build_property_list(replacer.clone(), env)?;
     let replacer_fn = if is_callable(&replacer) {
         Some(replacer)
@@ -36,14 +45,14 @@ pub(crate) fn native_json_stringify(
     let mut output = JsStringBuilder::new();
     if serialize_json_property_into(
         &JsString::default(),
-        Value::Object(wrapper),
+        Value::object(wrapper),
         &mut state,
         env,
         &mut output,
     )? {
-        Ok(Value::String(output.finish()))
+        Ok(Value::string(output.finish()))
     } else {
-        Ok(Value::Undefined)
+        Ok(Value::undefined())
     }
 }
 
@@ -67,14 +76,16 @@ fn build_property_list(
     let mut list = Vec::new();
     for index in 0..length {
         let item = property_value(replacer.clone(), &index.to_string(), env)?;
-        let key = match item {
-            Value::String(value) => Some(value),
-            Value::Number(value) => Some(JsString::from(number::number_to_js_string(value))),
-            Value::Object(object)
+        let key = match item.into_owned() {
+            crate::ValueOwned::String(value) => Some(value),
+            crate::ValueOwned::Number(value) => {
+                Some(JsString::from(number::number_to_js_string(value)))
+            }
+            crate::ValueOwned::Object(object)
                 if wrapper_string_value(&object).is_some()
                     || wrapper_number_value(&object).is_some() =>
             {
-                Some(to_js_string_with_env(Value::Object(object), env)?)
+                Some(to_js_string_with_env(Value::object(object), env)?)
             }
             _ => None,
         };
@@ -91,17 +102,17 @@ fn stringify_gap(
     space: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<JsString, RuntimeError> {
-    match space {
-        Value::Object(object) if wrapper_number_value(&object).is_some() => {
-            let number = to_number_with_env(Value::Object(object), env)?;
+    match space.into_owned() {
+        crate::ValueOwned::Object(object) if wrapper_number_value(&object).is_some() => {
+            let number = to_number_with_env(Value::object(object), env)?;
             Ok(number_gap(number))
         }
-        Value::Object(object) if wrapper_string_value(&object).is_some() => {
-            let value = to_js_string_with_env(Value::Object(object), env)?;
+        crate::ValueOwned::Object(object) if wrapper_string_value(&object).is_some() => {
+            let value = to_js_string_with_env(Value::object(object), env)?;
             Ok(value.slice_units(0, value.len_units().min(10)))
         }
-        Value::Number(number) => Ok(number_gap(number)),
-        Value::String(value) => Ok(value.slice_units(0, value.len_units().min(10))),
+        crate::ValueOwned::Number(number) => Ok(number_gap(number)),
+        crate::ValueOwned::String(value) => Ok(value.slice_units(0, value.len_units().min(10))),
         _ => Ok(JsString::default()),
     }
 }
@@ -140,19 +151,19 @@ fn serialize_json_value_into(
     output: &mut JsStringBuilder,
 ) -> Result<bool, RuntimeError> {
     if matches!(
-        value,
-        Value::Array(_)
-            | Value::Object(_)
-            | Value::Function(_)
-            | Value::Proxy(_)
-            | Value::Map(_)
-            | Value::Set(_)
-            | Value::BigInt(_)
+        value.view(),
+        crate::ValueView::Array(_)
+            | crate::ValueView::Object(_)
+            | crate::ValueView::Function(_)
+            | crate::ValueView::Proxy(_)
+            | crate::ValueView::Map(_)
+            | crate::ValueView::Set(_)
+            | crate::ValueView::BigInt(_)
     ) {
         env.check_call_entry()?;
         let to_json = property_value(value.clone(), "toJSON", env)?;
         if is_callable(&to_json) {
-            value = call_function(to_json, value, vec![Value::String(key())], env, false)?;
+            value = call_function(to_json, value, vec![Value::string(key())], env, false)?;
         }
     }
     if let Some(replacer) = &ctx.replacer_fn {
@@ -160,47 +171,48 @@ fn serialize_json_value_into(
         value = call_function(
             replacer.clone(),
             holder,
-            vec![Value::String(key()), value],
+            vec![Value::string(key()), value],
             env,
             false,
         )?;
     }
 
     value = unbox_json_wrapper(value, env)?;
-    match value {
-        Value::String(value) => {
+    match value.into_owned() {
+        crate::ValueOwned::String(value) => {
             push_quoted_json_string(output, &value);
             Ok(true)
         }
-        Value::Number(value) if value.is_finite() => {
+        crate::ValueOwned::Number(value) if value.is_finite() => {
             number::push_number_to_builder(output, value);
             Ok(true)
         }
-        Value::Number(_) | Value::Null => {
+        crate::ValueOwned::Number(_) | crate::ValueOwned::Null => {
             output.push_str("null");
             Ok(true)
         }
-        Value::Boolean(true) => {
+        crate::ValueOwned::Boolean(true) => {
             output.push_str("true");
             Ok(true)
         }
-        Value::Boolean(false) => {
+        crate::ValueOwned::Boolean(false) => {
             output.push_str("false");
             Ok(true)
         }
-        Value::BigInt(_) => Err(RuntimeError {
+        crate::ValueOwned::BigInt(_) => Err(RuntimeError {
             thrown: None,
             message: "TypeError: cannot serialize BigInt".to_owned(),
         }),
-        Value::Array(_) | Value::Proxy(_) if is_array_like(&value, env)? => {
-            serialize_json_array_into(value, ctx, env, output)?;
+        value @ (crate::ValueOwned::Array(_) | crate::ValueOwned::Proxy(_)) => {
+            let value = value.into_value();
+            if is_array_like(&value, env)? {
+                serialize_json_array_into(value, ctx, env, output)?;
+            } else {
+                serialize_json_object_into(value, ctx, env, output)?;
+            }
             Ok(true)
         }
-        Value::Array(_) => {
-            serialize_json_object_into(value, ctx, env, output)?;
-            Ok(true)
-        }
-        Value::Object(object) => {
+        crate::ValueOwned::Object(object) => {
             if crate::symbol::is_symbol_primitive(&object) {
                 return Ok(false);
             }
@@ -208,19 +220,15 @@ fn serialize_json_value_into(
                 output.push_js_string(&raw_json);
                 Ok(true)
             } else {
-                serialize_json_object_into(Value::Object(object), ctx, env, output)?;
+                serialize_json_object_into(Value::object(object), ctx, env, output)?;
                 Ok(true)
             }
         }
-        Value::Map(_) | Value::Set(_) => {
-            serialize_json_object_into(value, ctx, env, output)?;
+        value @ (crate::ValueOwned::Map(_) | crate::ValueOwned::Set(_)) => {
+            serialize_json_object_into(value.into_value(), ctx, env, output)?;
             Ok(true)
         }
-        Value::Function(_) | Value::Undefined => Ok(false),
-        Value::Proxy(_) => {
-            serialize_json_object_into(value, ctx, env, output)?;
-            Ok(true)
-        }
+        crate::ValueOwned::Function(_) | crate::ValueOwned::Undefined => Ok(false),
     }
 }
 
@@ -245,8 +253,8 @@ fn serialize_json_array_into(
         }
         // A present element of a plain array is read by index, without
         // formatting the index as a key.
-        let element = match &value {
-            Value::Array(elements) => elements.direct_dense_index_value(index),
+        let element = match (value).view() {
+            crate::ValueView::Array(elements) => elements.direct_dense_index_value(index),
             _ => None,
         };
         let written = match element {
@@ -351,15 +359,17 @@ fn own_property_keys(
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Vec<PropertyKey>, RuntimeError> {
-    match value {
-        Value::Proxy(proxy) => crate::proxy::proxy_own_keys(proxy, env),
-        Value::Object(_) | Value::Map(_) | Value::Set(_) | Value::Function(_) | Value::Array(_) => {
-            Ok(crate::object::own_property_names(value)
-                .into_iter()
-                .map(PropertyKey::String)
-                .collect())
-        }
-        Value::String(value) => Ok(crate::string::string_own_property_keys(&value)
+    match value.into_owned() {
+        crate::ValueOwned::Proxy(proxy) => crate::proxy::proxy_own_keys(proxy, env),
+        value @ (crate::ValueOwned::Object(_)
+        | crate::ValueOwned::Map(_)
+        | crate::ValueOwned::Set(_)
+        | crate::ValueOwned::Function(_)
+        | crate::ValueOwned::Array(_)) => Ok(crate::object::own_property_names(value.into_value())
+            .into_iter()
+            .map(PropertyKey::String)
+            .collect()),
+        crate::ValueOwned::String(value) => Ok(crate::string::string_own_property_keys(&value)
             .into_iter()
             .map(PropertyKey::String)
             .collect()),
@@ -372,13 +382,16 @@ fn own_property_descriptor(
     key: &PropertyKey,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Option<Property>, RuntimeError> {
-    match value {
-        Value::Proxy(proxy) => {
+    match value.into_owned() {
+        crate::ValueOwned::Proxy(proxy) => {
             crate::proxy::proxy_get_own_property_descriptor(proxy, key, env, |target, env| {
                 crate::object::own_property_descriptor_key(target, key, env)
             })
         }
-        value => crate::object::own_property_descriptor_key(value, key, env),
+        value => {
+            let value = value.into_value();
+            crate::object::own_property_descriptor_key(value, key, env)
+        }
     }
 }
 
@@ -405,13 +418,13 @@ fn push_stack(
 }
 
 fn same_json_object(left: &Value, right: &Value) -> bool {
-    match (left, right) {
-        (Value::Array(left), Value::Array(right)) => left.ptr_eq(right),
-        (Value::Object(left), Value::Object(right)) => left.ptr_eq(right),
-        (Value::Function(left), Value::Function(right)) => left.ptr_eq(right),
-        (Value::Proxy(left), Value::Proxy(right)) => left.ptr_eq(right),
-        (Value::Map(left), Value::Map(right)) => left.ptr_eq(right),
-        (Value::Set(left), Value::Set(right)) => left.ptr_eq(right),
+    match (left.view(), right.view()) {
+        (crate::ValueView::Array(left), crate::ValueView::Array(right)) => left.ptr_eq(right),
+        (crate::ValueView::Object(left), crate::ValueView::Object(right)) => left.ptr_eq(right),
+        (crate::ValueView::Function(left), crate::ValueView::Function(right)) => left.ptr_eq(right),
+        (crate::ValueView::Proxy(left), crate::ValueView::Proxy(right)) => left.ptr_eq(right),
+        (crate::ValueView::Map(left), crate::ValueView::Map(right)) => left.ptr_eq(right),
+        (crate::ValueView::Set(left), crate::ValueView::Set(right)) => left.ptr_eq(right),
         _ => false,
     }
 }
@@ -420,18 +433,21 @@ fn unbox_json_wrapper(
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    match value {
-        Value::Object(object) if wrapper_number_value(&object).is_some() => Ok(Value::Number(
-            to_number_with_env(Value::Object(object), env)?,
-        )),
-        Value::Object(object) if wrapper_string_value(&object).is_some() => Ok(Value::String(
-            to_js_string_with_env(Value::Object(object), env)?,
-        )),
-        Value::Object(object) => Ok(wrapper_boolean_value(&object)
-            .map(Value::Boolean)
+    match value.into_owned() {
+        crate::ValueOwned::Object(object) if wrapper_number_value(&object).is_some() => Ok(
+            Value::number(to_number_with_env(Value::object(object), env)?),
+        ),
+        crate::ValueOwned::Object(object) if wrapper_string_value(&object).is_some() => Ok(
+            Value::string(to_js_string_with_env(Value::object(object), env)?),
+        ),
+        crate::ValueOwned::Object(object) => Ok(wrapper_boolean_value(&object)
+            .map(Value::boolean)
             .or_else(|| wrapper_bigint_value(&object).map(Value::bigint))
-            .unwrap_or(Value::Object(object))),
-        value => Ok(value),
+            .unwrap_or(Value::object(object))),
+        value => {
+            let value = value.into_value();
+            Ok(value)
+        }
     }
 }
 
@@ -452,9 +468,9 @@ fn wrapper_bigint_value(object: &ObjectRef) -> Option<num_bigint::BigInt> {
 }
 
 fn is_callable(value: &Value) -> bool {
-    match value {
-        Value::Function(_) => true,
-        Value::Proxy(proxy) => crate::proxy::proxy_is_callable(proxy),
+    match value.view() {
+        crate::ValueView::Function(_) => true,
+        crate::ValueView::Proxy(proxy) => crate::proxy::proxy_is_callable(proxy),
         _ => false,
     }
 }
@@ -463,17 +479,20 @@ fn is_array_like(
     value: &Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<bool, RuntimeError> {
-    match value {
-        Value::Array(_) => Ok(true),
-        Value::Proxy(proxy) => crate::proxy::proxy_target_is_array_result(proxy),
-        Value::Object(object) if crate::symbol::is_symbol_primitive(object) => Ok(false),
-        Value::Object(_) | Value::Function(_) | Value::Map(_) | Value::Set(_) => Ok(false),
-        Value::String(_)
-        | Value::Number(_)
-        | Value::BigInt(_)
-        | Value::Boolean(_)
-        | Value::Null
-        | Value::Undefined => {
+    match value.view() {
+        crate::ValueView::Array(_) => Ok(true),
+        crate::ValueView::Proxy(proxy) => crate::proxy::proxy_target_is_array_result(proxy),
+        crate::ValueView::Object(object) if crate::symbol::is_symbol_primitive(object) => Ok(false),
+        crate::ValueView::Object(_)
+        | crate::ValueView::Function(_)
+        | crate::ValueView::Map(_)
+        | crate::ValueView::Set(_) => Ok(false),
+        crate::ValueView::String(_)
+        | crate::ValueView::Number(_)
+        | crate::ValueView::BigInt(_)
+        | crate::ValueView::Boolean(_)
+        | crate::ValueView::Null
+        | crate::ValueView::Undefined => {
             let _ = env;
             Ok(false)
         }

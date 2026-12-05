@@ -29,14 +29,14 @@ impl Function {
     pub(crate) fn virtual_named_value(&self, hook: crate::value::named::Virtual) -> Option<Value> {
         use crate::value::named::Virtual;
         Some(match hook {
-            Virtual::FunctionLength => Value::Number(self.params.length() as f64),
-            Virtual::FunctionName => Value::String(self.name.clone().unwrap_or_default()),
+            Virtual::FunctionLength => Value::number(self.params.length() as f64),
+            Virtual::FunctionName => Value::string(self.name.clone().unwrap_or_default()),
             Virtual::FunctionPrototype => {
                 self.ensure_default_prototype();
                 self.own_property("prototype")?.value
             }
-            Virtual::FunctionCaller => Value::Undefined,
-            Virtual::FunctionArguments => Value::Null,
+            Virtual::FunctionCaller => Value::undefined(),
+            Virtual::FunctionArguments => Value::null(),
             _ => return None,
         })
     }
@@ -122,8 +122,8 @@ impl Function {
         }
         let flavor = self.named_shape_flavor();
         if length && name {
-            let length_value = Value::Number(self.params.length() as f64);
-            let name_value = Value::String(self.name.clone().unwrap_or_default());
+            let length_value = Value::number(self.params.length() as f64);
+            let name_value = Value::string(self.name.clone().unwrap_or_default());
             if self.named.borrow_mut().materialize_function_defaults(
                 flavor,
                 length_value,
@@ -151,7 +151,7 @@ impl Function {
             if prototype && store.get_text("prototype").is_none() {
                 store.insert_text(
                     "prototype",
-                    Property::data(Value::Undefined, false, true, false),
+                    Property::data(Value::undefined(), false, true, false),
                 );
             }
         });
@@ -171,11 +171,11 @@ impl Function {
                 .and_then(|creation| creation.realm.object_prototype()),
             self.property_domain(),
         );
-        prototype.define_non_enumerable("constructor".to_owned(), Value::Function(self.clone()));
+        prototype.define_non_enumerable("constructor".to_owned(), Value::function(self.clone()));
         self.with_named_mut(|store| {
             store.insert_text(
                 "prototype",
-                Property::data(Value::Object(prototype), false, true, false),
+                Property::data(Value::object(prototype), false, true, false),
             );
         });
     }
@@ -184,10 +184,10 @@ impl Function {
         self.auxiliary.extensible.get()
     }
     pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.0, &other.0)
+        crate::value::heap_rc::HeapRc::ptr_eq(&self.0, &other.0)
     }
     pub(crate) fn address(&self) -> usize {
-        Rc::as_ptr(&self.0) as usize
+        crate::value::heap_rc::HeapRc::as_ptr(&self.0) as usize
     }
 
     pub(crate) fn prevent_extensions(&self) {

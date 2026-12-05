@@ -17,13 +17,13 @@ pub(crate) fn define_array_prototype_property(
             .map(|value| super::descriptor::array_length_from_array_set_length_value(value, env))
             .transpose()?;
         if let Some(length) = new_len {
-            descriptor.value = Some(Value::Number(length as f64));
+            descriptor.value = Some(Value::number(length as f64));
         }
         let old = object
             .own_property("length")
             .expect("intrinsic array length");
-        let old_len = match old.value {
-            Value::Number(n) => n as usize,
+        let old_len = match old.value.view() {
+            crate::ValueView::Number(n) => n as usize,
             _ => unreachable!("array length is numeric"),
         };
         let Some(mut next) = resolve_property_definition(Some(old), descriptor) else {
@@ -44,7 +44,7 @@ pub(crate) fn define_array_prototype_property(
             indices.sort_unstable_by(|a, b| b.cmp(a));
             for index in indices {
                 if !object.delete_own_property(&index.to_string()) {
-                    next.value = Value::Number((index as f64) + 1.0);
+                    next.value = Value::number((index as f64) + 1.0);
                     next.writable = writable;
                     object.define_property("length".into(), next);
                     return Ok(false);
@@ -58,8 +58,8 @@ pub(crate) fn define_array_prototype_property(
     let length = object
         .own_property("length")
         .expect("intrinsic array length");
-    let old_len = match length.value {
-        Value::Number(n) => n as usize,
+    let old_len = match length.value.view() {
+        crate::ValueView::Number(n) => n as usize,
         _ => unreachable!("array length is numeric"),
     };
     let index = key.as_ascii().and_then(crate::array_index_property_key);
@@ -78,7 +78,7 @@ pub(crate) fn define_array_prototype_property(
         && index >= old_len
     {
         let mut length = length;
-        length.value = Value::Number((index + 1) as f64);
+        length.value = Value::number((index + 1) as f64);
         object.define_property("length".into(), length);
     }
     Ok(true)

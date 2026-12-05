@@ -7,14 +7,16 @@ use crate::{JsString, Value, eval};
 /// Evaluates `source`, whose completion value is an array of strings, and
 /// returns those handles.
 fn string_handles(source: &str) -> Vec<JsString> {
-    let Ok(Value::Array(array)) = eval(source) else {
+    let Ok(crate::ValueOwned::Array(array)) = eval(source).map(crate::Value::into_owned) else {
         panic!("expected an array completion from {source}");
     };
     (0..array.len())
-        .map(|index| match array.get(index) {
-            Some(Value::String(value)) => value,
-            other => panic!("element {index} is not a string: {other:?}"),
-        })
+        .map(
+            |index| match array.get(index).map(crate::Value::into_owned) {
+                Some(crate::ValueOwned::String(value)) => value,
+                other => panic!("element {index} is not a string: {other:?}"),
+            },
+        )
         .collect()
 }
 
@@ -29,9 +31,12 @@ fn assert_all_share_first(handles: &[JsString], expected_len: usize) {
 }
 
 fn string_completion(source: &str) -> JsString {
-    match eval(source) {
-        Ok(Value::String(value)) => value,
-        other => panic!("expected a string completion from {source}: {other:?}"),
+    match eval(source).map(crate::Value::into_owned) {
+        Ok(crate::ValueOwned::String(value)) => value,
+        other => {
+            let other = other.map(crate::ValueOwned::into_value);
+            panic!("expected a string completion from {source}: {other:?}")
+        }
     }
 }
 
@@ -54,7 +59,7 @@ fn string_coercion_preserves_hook_order() {
              var searched = RegExp.prototype[Symbol.search].call(/b/, searchInput);\
              [found, matched, included, searched, log.join(',')].join('|');"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "1|2|true|2|needle,position,input,flags,primitive:string,search-input"
                 .to_owned()
                 .into()
@@ -66,7 +71,7 @@ fn string_coercion_preserves_hook_order() {
              try { RegExp.prototype[Symbol.match].call(/a/, Symbol('s')); }\
              catch (error) { caught = error instanceof TypeError; } caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -159,7 +164,7 @@ fn custom_exec_observes_every_lookup() {
              var searched = 'abab'.search(re);\
              [count, replaced, searched, log.length, calls].join(':');"
         ),
-        Ok(Value::String("2:axax:1:7:7".to_owned().into()))
+        Ok(Value::string("2:axax:1:7:7".to_owned().into()))
     );
     // A RegExp-like object observes every lastIndex read and write while
     // empty matches advance through an ASCII subject.
@@ -177,7 +182,7 @@ fn custom_exec_observes_every_lookup() {
              var replaced = RegExp.prototype[Symbol.replace].call(regexpLike(replaceLog), 'aaa', '-');\
              [matched, matchLog.join(','), replaced, replaceLog.join(',')].join('|');"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "2|set 0,exec,get 0,set 1,exec,get 1,set 2,exec|-a-aa|set 0,exec,get 0,set 1,exec,get 1,set 2,exec"
                 .to_owned()
                 .into()
@@ -201,7 +206,7 @@ fn functional_replace_shares_input() {
             "var s = 'x-y-z';\
              [s.replaceAll('-', \"[$`|$&|$']\"), s.replace('-', \"<$'>\"), s.replaceAll('-', '$$')].join(' ');"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "x[x|-|y-z]y[x-y|-|z]z x<y-z>y-z x$y$z".to_owned().into()
         ))
     );
@@ -233,7 +238,7 @@ fn ascii_search_offset_does_not_rescan_subject() {
               'abc'.endsWith('a', 1), 'abc'.includes('a', 1), '\\u00e9a\\u00e9a'.indexOf('a', 2),\
               'caf\\u00e9!'.endsWith('\\u00e9', 4)].join(',');"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "5,3,true,true,false,3,true".to_owned().into()
         ))
     );

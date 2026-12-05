@@ -24,11 +24,11 @@ pub(crate) enum WeakTarget {
 impl WeakTarget {
     pub(crate) fn upgrade(&self) -> Option<Value> {
         match self {
-            Self::Object(w) => w.upgrade().map(Value::Object),
-            Self::Array(w) => w.upgrade().map(Value::Array),
-            Self::Function(w) => w.upgrade().map(Value::Function),
-            Self::Map(w) => w.upgrade().map(Value::Map),
-            Self::Set(w) => w.upgrade().map(Value::Set),
+            Self::Object(w) => w.upgrade().map(Value::object),
+            Self::Array(w) => w.upgrade().map(Value::array),
+            Self::Function(w) => w.upgrade().map(Value::function),
+            Self::Map(w) => w.upgrade().map(Value::map),
+            Self::Set(w) => w.upgrade().map(Value::set),
         }
     }
     #[cfg(any(test, debug_assertions))]
@@ -67,21 +67,22 @@ impl Value {
         if !name.eq_str("length") {
             return None;
         }
-        match self {
-            Self::Array(array) => Some(Self::Number(array.len() as f64)),
-            Self::String(text) => Some(Self::Number(text.len_units() as f64)),
-            _ => None,
+        if let Some(array) = self.as_array() {
+            Some(Self::number(array.len() as f64))
+        } else {
+            self.as_js_string()
+                .map(|text| Self::number(text.len_units() as f64))
         }
     }
 
     #[inline(always)]
     pub(crate) fn with_named_target<R>(&self, f: impl FnOnce(NamedTarget<'_>) -> R) -> Option<R> {
-        Some(match self {
-            Self::Object(o) => f(NamedTarget::Object(o)),
-            Self::Array(a) => f(NamedTarget::Array(a)),
-            Self::Function(fun) => f(NamedTarget::Function(fun)),
-            Self::Map(m) => f(NamedTarget::Map(m)),
-            Self::Set(s) => f(NamedTarget::Set(s)),
+        Some(match self.view() {
+            crate::ValueView::Object(o) => f(NamedTarget::Object(o)),
+            crate::ValueView::Array(a) => f(NamedTarget::Array(a)),
+            crate::ValueView::Function(fun) => f(NamedTarget::Function(fun)),
+            crate::ValueView::Map(m) => f(NamedTarget::Map(m)),
+            crate::ValueView::Set(s) => f(NamedTarget::Set(s)),
             _ => return None,
         })
     }
@@ -309,7 +310,7 @@ impl<'a> NamedTarget<'a> {
     }
     pub(crate) fn virtual_value(self, hook: Virtual) -> Option<Value> {
         match (self, hook) {
-            (Self::Array(a), Virtual::ArrayLength) => Some(Value::Number(a.len() as f64)),
+            (Self::Array(a), Virtual::ArrayLength) => Some(Value::number(a.len() as f64)),
             (Self::Function(f), _) => f.virtual_named_value(hook),
             _ => None,
         }

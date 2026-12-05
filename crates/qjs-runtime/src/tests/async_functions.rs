@@ -13,18 +13,27 @@ use crate::{Value, eval, promise};
 /// Evaluates `source` and returns the joined string elements of the array it
 /// produced, after the job queue drained.
 fn eval_log(source: &str) -> String {
-    match eval(source).expect("async evaluation should succeed") {
-        Value::Array(array) => array
+    match eval(source)
+        .expect("async evaluation should succeed")
+        .into_owned()
+    {
+        crate::ValueOwned::Array(array) => array
             .to_vec()
             .into_iter()
-            .map(|value| match value {
-                Value::String(text) => text.to_string(),
-                Value::Number(number) => number.to_string(),
-                other => format!("{other:?}"),
+            .map(|value| match value.into_owned() {
+                crate::ValueOwned::String(text) => text.to_string(),
+                crate::ValueOwned::Number(number) => number.to_string(),
+                other => {
+                    let other = other.into_value();
+                    format!("{other:?}")
+                }
             })
             .collect::<Vec<_>>()
             .join(","),
-        other => panic!("expected an array log, got {other:?}"),
+        other => {
+            let other = other.into_value();
+            panic!("expected an array log, got {other:?}")
+        }
     }
 }
 
@@ -200,7 +209,7 @@ fn async_function_with_global_this_unscopables_updates_outer_lexical() {
              ref(10); \
              [count, callCount, globalThis.hasOwnProperty('count')].join(':');"
         ),
-        Ok(Value::String("4:1:false".to_owned().into()))
+        Ok(Value::string("4:1:false".to_owned().into()))
     );
 }
 
@@ -405,7 +414,7 @@ fn async_function_not_constructable() {
 fn async_function_has_no_prototype_property() {
     assert_eq!(
         eval("async function f() {} typeof f.prototype;").expect("eval"),
-        Value::String("undefined".to_owned().into())
+        Value::string("undefined".to_owned().into())
     );
 }
 
@@ -420,7 +429,7 @@ fn async_function_prototype_chain() {
              Object.prototype.toString.call(Object.getPrototypeOf(f));"
         )
         .expect("eval"),
-        Value::String("[object AsyncFunction]".to_owned().into())
+        Value::string("[object AsyncFunction]".to_owned().into())
     );
     assert_eq!(
         eval(
@@ -428,7 +437,7 @@ fn async_function_prototype_chain() {
              Object.getPrototypeOf(Object.getPrototypeOf(f)) === Function.prototype;"
         )
         .expect("eval"),
-        Value::Boolean(true)
+        Value::boolean(true)
     );
 }
 
@@ -441,7 +450,7 @@ fn async_function_constructor_creates_async_functions() {
              Object.prototype.toString.call(Object.getPrototypeOf(fn)) + ':' + typeof fn.prototype;"
         )
         .expect("eval"),
-        Value::String("[object AsyncFunction]:undefined".to_owned().into())
+        Value::string("[object AsyncFunction]:undefined".to_owned().into())
     );
 }
 
@@ -455,7 +464,7 @@ fn async_function_constructor_is_a_subclass_of_function() {
              (Object.getPrototypeOf(AsyncFunction) === Function) + ':' + \
              (Object.getPrototypeOf(AsyncFunction.prototype) === Function.prototype);"
         ),
-        Ok(Value::String("true:true".to_owned().into()))
+        Ok(Value::string("true:true".to_owned().into()))
     );
     // Its `prototype` own property is non-writable, non-enumerable, and
     // non-configurable.
@@ -465,7 +474,7 @@ fn async_function_constructor_is_a_subclass_of_function() {
              var d = Object.getOwnPropertyDescriptor(AsyncFunction, 'prototype'); \
              d.writable + ':' + d.enumerable + ':' + d.configurable;"
         ),
-        Ok(Value::String("false:false:false".to_owned().into()))
+        Ok(Value::string("false:false:false".to_owned().into()))
     );
 }
 

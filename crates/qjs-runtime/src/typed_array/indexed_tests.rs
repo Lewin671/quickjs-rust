@@ -10,19 +10,19 @@ fn indexed_write_routes_through_per_kind_conversion() {
              a[0] + ',' + a[1] + ',' + a[2] + '|' \
              + Array.prototype.join.call(new Uint8Array(a.buffer));"
         ),
-        Ok(Value::String("1,255,3|1,255,3".to_owned().into()))
+        Ok(Value::string("1,255,3|1,255,3".to_owned().into()))
     );
     assert_eq!(
         eval("let c = new Uint8ClampedArray(1); c[0] = 300; c[0];"),
-        Ok(Value::Number(255.0))
+        Ok(Value::number(255.0))
     );
     assert_eq!(
         eval("let b = new BigInt64Array(1); b[0] = 5n; typeof b[0] + ':' + b[0];"),
-        Ok(Value::String("bigint:5".to_owned().into()))
+        Ok(Value::string("bigint:5".to_owned().into()))
     );
     assert_eq!(
         eval("let a = new Uint8Array([1]); Reflect.set(a, 0, 257) + ':' + a[0];"),
-        Ok(Value::String("true:1".to_owned().into()))
+        Ok(Value::string("true:1".to_owned().into()))
     );
 }
 
@@ -37,7 +37,7 @@ fn immutable_typed_array_indexed_assignment_rejects_before_value_coercion() {
              catch (error) { strict = error instanceof TypeError; } \
              sloppy + ':' + strict + ':' + a[0];"
         ),
-        Ok(Value::String("9:true:3".to_owned().into()))
+        Ok(Value::string("9:true:3".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -47,7 +47,7 @@ fn immutable_typed_array_indexed_assignment_rejects_before_value_coercion() {
              let key = '0', stringResult = (a[key] = poison); \
              (integerResult === poison) + ':' + (stringResult === poison) + ':' + calls + ':' + a[0];"
         ),
-        Ok(Value::String("true:true:0:0".to_owned().into()))
+        Ok(Value::string("true:true:0:0".to_owned().into()))
     );
 }
 
@@ -60,7 +60,7 @@ fn reflect_set_immutable_typed_array_canonical_keys_return_false_without_coercio
              let results = ['0', '99', '1.5', '-0'].map(key => Reflect.set(a, key, poison)); \
              results.join(':') + ':' + calls + ':' + a[0];"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "false:false:false:false:0:0".to_owned().into()
         ))
     );
@@ -69,7 +69,7 @@ fn reflect_set_immutable_typed_array_canonical_keys_return_false_without_coercio
             "let a = new Uint8Array(new ArrayBuffer(1).transferToImmutable()); \
              Reflect.set(a, '01', 7) + ':' + Reflect.set(a, 'foo', 8) + ':' + a['01'] + ':' + a.foo;"
         ),
-        Ok(Value::String("true:true:7:8".to_owned().into()))
+        Ok(Value::string("true:true:7:8".to_owned().into()))
     );
 }
 
@@ -85,7 +85,7 @@ fn mutable_typed_array_invalid_index_sets_still_coerce_and_succeed() {
              let detached = Reflect.set(a, '0', value); \
              out + ':' + fractional + ':' + detached + ':' + calls;"
         ),
-        Ok(Value::String("true:true:true:3".to_owned().into()))
+        Ok(Value::string("true:true:true:3".to_owned().into()))
     );
 }
 
@@ -98,7 +98,7 @@ fn reflect_set_rejects_immutable_typed_array_receiver_before_coercion() {
              let calls = 0, poison = { valueOf() { calls++; throw 'coerced'; } }; \
              Reflect.set(target, '0', poison, receiver) + ':' + calls + ':' + target[0] + ':' + receiver[0];"
         ),
-        Ok(Value::String("false:0:1:2".to_owned().into()))
+        Ok(Value::string("false:0:1:2".to_owned().into()))
     );
 }
 
@@ -117,7 +117,7 @@ fn immutable_typed_array_define_accepts_only_compatible_descriptors() {
              same + ':' + compatible + ':' + changed + ':' + writable + ':' + configurable + ':' + hidden + '|' \
              + descriptor.value + ':' + descriptor.enumerable + ':' + descriptor.writable + ':' + descriptor.configurable;"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "true:true:false:false:false:false|3:true:false:false"
                 .to_owned()
                 .into()
@@ -143,7 +143,7 @@ fn immutable_array_buffer_state_is_not_a_javascript_property() {
              let view = new Uint8Array(buffer); view[0] = 9; \
              hidden + ':' + buffer.immutable + ':' + view[0];"
         ),
-        Ok(Value::String("true:true:3".to_owned().into()))
+        Ok(Value::string("true:true:3".to_owned().into()))
     );
 }
 
@@ -160,7 +160,7 @@ fn immutable_typed_arrays_freeze_directly_and_through_proxy() {
              let proxyResult = Object.freeze(proxy) === proxy; \
              [directResult, Object.isFrozen(direct), proxyResult, Object.isFrozen(proxy), Object.isFrozen(target), direct[0], proxy[0]].join(':');"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "true:true:true:true:true:3:4".to_owned().into()
         ))
     );
@@ -187,7 +187,7 @@ fn mutable_typed_array_integrity_accounts_for_virtual_indices_after_failure() {
               proxySealThrew, state(sealTarget), Object.isSealed(sealProxy), Object.isFrozen(sealProxy), \
               proxyFreezeThrew, state(freezeTarget), Object.isSealed(freezeProxy), Object.isFrozen(freezeProxy)].join('|');"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "true|false:false:false|7|true|false:false:false|8|false:false:false|true|false:false:false|false|false|true|false:false:false|false|false"
                 .to_owned()
                 .into()
@@ -208,7 +208,7 @@ fn typed_array_integrity_tracks_empty_and_detached_views() {
              let detachedPrevent = new Uint8Array(2); __quickjsRustDetachArrayBuffer(detachedPrevent.buffer); Object.preventExtensions(detachedPrevent); \
              [state(emptySeal), state(emptyFreeze), state(emptyPrevent), state(detachedSeal), state(detachedFreeze), state(detachedPrevent)].join('|');"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "false:true:true|false:true:true|false:true:true|false:true:true|false:true:true|false:true:true"
                 .to_owned()
                 .into()
@@ -238,7 +238,7 @@ fn variable_length_typed_arrays_reject_integrity_without_side_effects() {
              function gsabTracking() { let buffer = new SharedArrayBuffer(0, { maxByteLength: 8 }); return new Uint8Array(buffer); } \
              [probe(rabFixedZero), probe(rabTracking), probe(gsabFixedZero), probe(gsabTracking)].join('|');"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "true:true:false:true:true:true:false:false:true:true:false:false|true:true:false:true:true:true:false:false:true:true:false:false|false:false:true:false:false:false:true:true:false:false:true:true|true:true:false:true:true:true:false:false:true:true:false:false"
                 .to_owned()
                 .into()
@@ -256,7 +256,7 @@ fn immutable_typed_arrays_seal_directly_and_through_proxy() {
              Object.preventExtensions(prevented); \
              [directResult, Object.isSealed(direct), Object.isFrozen(direct), proxyResult, Object.isSealed(proxy), Object.isFrozen(proxy), Object.isSealed(target), Object.isFrozen(target), Object.isSealed(prevented), Object.isFrozen(prevented)].join(':');"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "true:true:true:true:true:true:true:true:true:true"
                 .to_owned()
                 .into()
@@ -274,14 +274,14 @@ fn numeric_index_loop_writes_through_backing_buffer() {
              } \
              calls + ':' + Array.prototype.join.call(new Uint8Array(a.buffer));"
         ),
-        Ok(Value::String("4:0,1,2,3".to_owned().into()))
+        Ok(Value::string("4:0,1,2,3".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let a = new Uint8Array(1); a[3] = { valueOf() { return 9; } }; \
              a[3] === undefined && a.length === 1;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -298,7 +298,7 @@ fn numeric_index_loops_observe_overridden_length_accessor() {
              finally { Object.defineProperty(proto, 'length', descriptor); } \
              calls + ':' + seen;"
         ),
-        Ok(Value::String("3:2".to_owned().into()))
+        Ok(Value::string("3:2".to_owned().into()))
     );
 }
 
@@ -310,14 +310,14 @@ fn reflect_set_typed_array_index_uses_receiver_define_semantics() {
              let value = { valueOf() { throw 'coerced'; } }; \
              Reflect.set(target, 0, value, receiver) + ':' + target[0] + ':' + (receiver[0] === value);"
         ),
-        Ok(Value::String("true:0:true".to_owned().into()))
+        Ok(Value::string("true:0:true".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let target = new Uint8Array([0]); let receiver = new Uint8Array([1]); \
              Reflect.set(target, 0, 257, receiver) + ':' + target[0] + ':' + receiver[0];"
         ),
-        Ok(Value::String("true:0:1".to_owned().into()))
+        Ok(Value::string("true:0:1".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -326,14 +326,14 @@ fn reflect_set_typed_array_index_uses_receiver_define_semantics() {
              Reflect.set(target, 1, value, receiver) + ':' + target[1] + ':' \
              + receiver.hasOwnProperty(1) + ':' + calls;"
         ),
-        Ok(Value::String("false:0:false:0".to_owned().into()))
+        Ok(Value::string("false:0:false:0".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let target = new BigInt64Array([0n]); let receiver = new BigInt64Array([1n]); \
              Reflect.set(target, 0, Object(2n), receiver) + ':' + target[0] + ':' + receiver[0];"
         ),
-        Ok(Value::String("true:0:2".to_owned().into()))
+        Ok(Value::string("true:0:2".to_owned().into()))
     );
 }
 
@@ -343,11 +343,11 @@ fn indexed_write_drops_out_of_range_and_canonical_indices() {
     // property, but coercion side effects still run.
     assert_eq!(
         eval("let a = new Uint8Array(2); a[5] = 9; a[5] === undefined && a.length === 2;"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval("let a = new Uint8Array(2); a['1.5'] = 7; a['1.5'];"),
-        Ok(Value::Undefined)
+        Ok(Value::undefined())
     );
     // ToNumber side effects fire even for an out-of-range index.
     assert_eq!(
@@ -355,7 +355,7 @@ fn indexed_write_drops_out_of_range_and_canonical_indices() {
             "let log = []; let a = new Uint8Array(1); \
              a[3] = { valueOf() { log.push('x'); return 0; } }; log.join(',');"
         ),
-        Ok(Value::String("x".to_owned().into()))
+        Ok(Value::string("x".to_owned().into()))
     );
 }
 
@@ -363,7 +363,7 @@ fn indexed_write_drops_out_of_range_and_canonical_indices() {
 fn non_numeric_property_writes_still_work() {
     assert_eq!(
         eval("let a = new Uint8Array(1); a.foo = 'bar'; a.foo;"),
-        Ok(Value::String("bar".to_owned().into()))
+        Ok(Value::string("bar".to_owned().into()))
     );
 }
 
@@ -374,21 +374,21 @@ fn detached_typed_array_numeric_delete_succeeds() {
             "let a = new Uint8Array([1]); a.buffer.transfer(); \
              delete a[0] && delete a['-0'] && delete a['1.1'];"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
             "let a = new BigInt64Array([1n]); a.buffer.transfer(); \
              Reflect.deleteProperty(a, 0) + ':' + Reflect.deleteProperty(a, '-0');"
         ),
-        Ok(Value::String("true:true".to_owned().into()))
+        Ok(Value::string("true:true".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let a = new BigInt64Array([1n]); a.extra = 1; a.buffer.transfer(); \
              delete a.extra + ':' + a.hasOwnProperty('extra');"
         ),
-        Ok(Value::String("true:false".to_owned().into()))
+        Ok(Value::string("true:false".to_owned().into()))
     );
 }
 
@@ -406,7 +406,7 @@ fn typed_array_numeric_delete_uses_integer_indexed_semantics() {
              delete Uint8Array.prototype[0]; \
              valid + ':' + out + ':' + minusZero + ':' + a[0];"
         ),
-        Ok(Value::String("false:true:true:3".to_owned().into()))
+        Ok(Value::string("false:true:true:3".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -415,7 +415,7 @@ fn typed_array_numeric_delete_uses_integer_indexed_semantics() {
              let out = Reflect.deleteProperty(a, '1'); \
              valid + ':' + out + ':' + a[0];"
         ),
-        Ok(Value::String("false:true:3".to_owned().into()))
+        Ok(Value::string("false:true:3".to_owned().into()))
     );
 }
 
@@ -439,7 +439,7 @@ fn typed_array_prototype_chain_set_writes_receiver_property() {
              target[0] + ':' + (receiver[0] === value) + ':' \
              + (arrayReceiver[0] === value) + ':' + arrayReceiver.length + ':' + calls;"
         ),
-        Ok(Value::String("0:true:true:1:0".to_owned().into()))
+        Ok(Value::string("0:true:true:1:0".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -459,7 +459,7 @@ fn typed_array_prototype_chain_set_writes_receiver_property() {
              target[0] + ':' + (receiver[0] === value) + ':' \
              + (arrayReceiver[0] === value) + ':' + arrayReceiver.length + ':' + calls;"
         ),
-        Ok(Value::String("0:true:true:1:0".to_owned().into()))
+        Ok(Value::string("0:true:true:1:0".to_owned().into()))
     );
 }
 
@@ -477,14 +477,14 @@ fn own_property_descriptor_uses_current_indexed_element_state() {
              before.value + ':' + before.enumerable + ':' + before.writable + ':' \
              + before.configurable + '|' + grown.value + '|' + (detached === undefined);"
         ),
-        Ok(Value::String("7:true:true:true|9|true".to_owned().into()))
+        Ok(Value::string("7:true:true:true|9|true".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let a = new BigInt64Array([1n]); a.buffer.transfer(); \
              Object.getOwnPropertyDescriptor(a, 0) === undefined;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -503,7 +503,7 @@ fn indexed_reads_use_current_resizable_buffer_bounds() {
              shrunk + '|' + fixed.length + ':' + fixed[2] + ':' \
                + tracking.length + ':' + tracking[3];"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "true:true:1:20:true|4:0:4:0".to_owned().into()
         ))
     );
@@ -530,7 +530,7 @@ fn define_own_property_uses_integer_indexed_semantics() {
              + rejectOutOfRange + ':' + (a[2] === undefined) + ':' \
              + rejectFractional + ':' + (a['0.5'] === undefined);"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "true:1:false:2:false:true:false:true".to_owned().into()
         ))
     );
@@ -539,7 +539,7 @@ fn define_own_property_uses_integer_indexed_semantics() {
             "let a = new BigInt64Array([1n]); \
              Reflect.defineProperty(a, '0', { value: Object(2n) }) + ':' + a[0];"
         ),
-        Ok(Value::String("true:2".to_owned().into()))
+        Ok(Value::string("true:2".to_owned().into()))
     );
 }
 
@@ -555,7 +555,7 @@ fn object_define_property_throws_for_rejected_typed_array_indices() {
              catch (e) { badAttrs = e instanceof TypeError; } \
              badIndex + ':' + badAttrs + ':' + a[0];"
         ),
-        Ok(Value::String("true:true:1".to_owned().into()))
+        Ok(Value::string("true:true:1".to_owned().into()))
     );
 }
 
@@ -569,7 +569,7 @@ fn typed_array_define_property_coercion_order_matches_integer_indexed_set() {
              let rejected = Reflect.defineProperty(a, '1', { value }); \
              ok + ':' + rejected + ':' + calls + ':' + a[0] + ':' + (a[1] === undefined);"
         ),
-        Ok(Value::String("true:false:1:2:true".to_owned().into()))
+        Ok(Value::string("true:false:1:2:true".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -579,7 +579,7 @@ fn typed_array_define_property_coercion_order_matches_integer_indexed_set() {
              }); \
              ok + ':' + (a[0] === undefined);"
         ),
-        Ok(Value::String("true:true".to_owned().into()))
+        Ok(Value::string("true:true".to_owned().into()))
     );
 }
 
@@ -593,7 +593,7 @@ fn detached_typed_array_for_in_skips_stale_index_descriptors() {
              for (let key in a) { after += 1; } \
              before + ':' + after;"
         ),
-        Ok(Value::String("4:0".to_owned().into()))
+        Ok(Value::string("4:0".to_owned().into()))
     );
 }
 
@@ -609,7 +609,7 @@ fn own_keys_track_resizable_typed_array_length() {
              b.resize(1); let boundary = Reflect.ownKeys(a).join(','); \
              grown + '|' + shrunk + '|' + boundary;"
         ),
-        Ok(Value::String("0,1,2,3,4|0,1|".to_owned().into()))
+        Ok(Value::string("0,1,2,3,4|0,1|".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -620,7 +620,7 @@ fn own_keys_track_resizable_typed_array_length() {
              b.resize(2); let out = Reflect.ownKeys(a).join(','); \
              initial + '|' + grown + '|' + out;"
         ),
-        Ok(Value::String("0,1|0,1|".to_owned().into()))
+        Ok(Value::string("0,1|0,1|".to_owned().into()))
     );
 }
 
@@ -633,7 +633,7 @@ fn own_keys_keep_non_index_properties_after_dynamic_indices() {
              b.resize(2); \
              Object.keys(a).join(',') + '|' + Object.getOwnPropertyNames(a).join(',');"
         ),
-        Ok(Value::String("0,1,extra|0,1,extra".to_owned().into()))
+        Ok(Value::string("0,1,extra|0,1,extra".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -642,7 +642,7 @@ fn own_keys_keep_non_index_properties_after_dynamic_indices() {
              b.resize(3); let keys = Reflect.ownKeys(a); \
              keys.length + ':' + keys.slice(0, 3).join(',') + ':' + (keys[3] === s);"
         ),
-        Ok(Value::String("4:0,1,2:true".to_owned().into()))
+        Ok(Value::string("4:0,1,2:true".to_owned().into()))
     );
 }
 
@@ -653,23 +653,23 @@ fn integer_index_read_fast_path_matches_spec() {
     // prototype getter at an integer key never fires.
     assert_eq!(
         eval("var ta = new Uint8Array(3); ta[1] = 7; ta[1];"),
-        Ok(Value::Number(7.0))
+        Ok(Value::number(7.0))
     );
     assert_eq!(
         eval("var ta = new Uint8Array(3); typeof ta[5];"),
-        Ok(Value::String("undefined".to_owned().into()))
+        Ok(Value::string("undefined".to_owned().into()))
     );
     assert_eq!(
         eval(
             "Object.defineProperty(Uint8Array.prototype, '0', { get() { return 999; }, configurable: true });
              var ta = new Uint8Array(1); ta[0] = 5; var r = ta[0]; delete Uint8Array.prototype[0]; r;"
         ),
-        Ok(Value::Number(5.0))
+        Ok(Value::number(5.0))
     );
     // A non-canonical numeric-looking key is an ordinary property.
     assert_eq!(
         eval("var ta = new Uint8Array(2); ta['01'] = 'x'; ta['01'];"),
-        Ok(Value::String("x".to_owned().into()))
+        Ok(Value::string("x".to_owned().into()))
     );
 }
 
@@ -683,6 +683,6 @@ fn indexed_elements_are_observable_without_materialized_properties() {
              + Object.getOwnPropertyDescriptor(a, '0').value + ':' \
              + Reflect.ownKeys(a)[0];"
         ),
-        Ok(Value::String("true:true:7:0".to_owned().into()))
+        Ok(Value::string("true:true:7:0".to_owned().into()))
     );
 }

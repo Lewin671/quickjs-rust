@@ -143,7 +143,7 @@ impl Compiler {
     ) {
         match key {
             AssignmentTargetPropertyKey::Literal(key) => {
-                let key = self.const_slot(Value::String(crate::JsString::from_lexer_wtf16(key)));
+                let key = self.const_slot(Value::string(crate::JsString::from_lexer_wtf16(key)));
                 self.emit(Op::LoadConst(key));
             }
             AssignmentTargetPropertyKey::Computed(_) => {

@@ -14,8 +14,14 @@ pub(crate) fn native_object_get_own_property_descriptor(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let target = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    if matches!(target, Value::Null | Value::Undefined) {
+    let target = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    if matches!(
+        target.view(),
+        crate::ValueView::Null | crate::ValueView::Undefined
+    ) {
         return Err(RuntimeError {
             thrown: None,
             message: "Object.getOwnPropertyDescriptor target must not be null or undefined"
@@ -23,12 +29,15 @@ pub(crate) fn native_object_get_own_property_descriptor(
         });
     }
     let key = to_property_key_value(
-        argument_values.get(1).cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .get(1)
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
     // An exotic Proxy consults its `getOwnPropertyDescriptor` trap; an absent
     // trap forwards to the ordinary descriptor lookup on the target.
-    let property = if let Value::Proxy(proxy) = &target {
+    let property = if let crate::ValueView::Proxy(proxy) = (target).view() {
         crate::proxy::proxy_get_own_property_descriptor(proxy.clone(), &key, env, |target, env| {
             own_property_descriptor_key(target, &key, env)
         })?
@@ -36,9 +45,9 @@ pub(crate) fn native_object_get_own_property_descriptor(
         own_property_descriptor_key(target, &key, env)?
     };
     let Some(property) = property else {
-        return Ok(Value::Undefined);
+        return Ok(Value::undefined());
     };
-    Ok(Value::Object(property_descriptor_object(
+    Ok(Value::object(property_descriptor_object(
         property,
         object_prototype(env),
         env.realm().atoms(),
@@ -49,8 +58,14 @@ pub(crate) fn native_object_get_own_property_descriptors(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let target = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    if matches!(target, Value::Null | Value::Undefined) {
+    let target = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    if matches!(
+        target.view(),
+        crate::ValueView::Null | crate::ValueView::Undefined
+    ) {
         return Err(RuntimeError {
             thrown: None,
             message: "Object.getOwnPropertyDescriptors target must not be null or undefined"
@@ -62,7 +77,7 @@ pub(crate) fn native_object_get_own_property_descriptors(
     // Per spec: ownKeys = ? O.[[OwnPropertyKeys]](); then for each key in that
     // order, ? O.[[GetOwnProperty]](key). Both run a Proxy's traps. This covers
     // every own key (enumerable or not), unlike for-in enumeration.
-    let keys: Vec<PropertyKey> = if let Value::Proxy(proxy) = &target {
+    let keys: Vec<PropertyKey> = if let crate::ValueView::Proxy(proxy) = (target).view() {
         crate::proxy::proxy_own_keys(proxy.clone(), env)?
     } else {
         own_property_names(target.clone())
@@ -81,7 +96,7 @@ pub(crate) fn native_object_get_own_property_descriptors(
         else {
             continue;
         };
-        let descriptor = Value::Object(property_descriptor_object(
+        let descriptor = Value::object(property_descriptor_object(
             property,
             prototype.clone(),
             env.realm().atoms(),
@@ -95,5 +110,5 @@ pub(crate) fn native_object_get_own_property_descriptors(
             }
         }
     }
-    Ok(Value::Object(result))
+    Ok(Value::object(result))
 }

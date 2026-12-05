@@ -6,7 +6,7 @@ fn derived_eval_program_escaping_callbacks_keep_activation_cells_distinct() {
         eval(include_str!(
             "../../../../../tests/fixtures/compare-qjs/derived-eval-derived_callback_super_effects_survive_eval_success_and_exception.js"
         )),
-        Ok(Value::String(
+        Ok(Value::string(
             "base|field|after-bind|base|field|after-bind;4;4;7;7;true".into()
         ))
     );
@@ -20,7 +20,7 @@ fn derived_native_eval_super_initializes_each_activation() {
               class D extends B { constructor() { eval('super()'); } }
               [new D().x, new D().x].join(',');"
         ),
-        Ok(Value::String("4,4".into()))
+        Ok(Value::string("4,4".into()))
     );
 }
 
@@ -37,7 +37,7 @@ fn derived_native_eval_this_preserves_cold_and_warm_tdz() {
               }}
               [new D().ok,new D().ok].join('|');"
         ),
-        Ok(Value::String("true,true|true,true".into()))
+        Ok(Value::string("true,true|true,true".into()))
     );
 }
 
@@ -51,12 +51,12 @@ fn derived_native_unbound_completion_throws_but_object_return_is_legal() {
               var error; try { new Unbound(); } catch(e) { error=e instanceof ReferenceError; }
               error && typeof new ObjectReturn() === 'object';"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
 fn assert_string(source: &str, expected: &str) {
-    assert_eq!(eval(source), Ok(Value::String(expected.into())));
+    assert_eq!(eval(source), Ok(Value::string(expected.into())));
 }
 
 #[test]
@@ -162,7 +162,7 @@ fn derived_callback_super_effects_survive_eval_success_and_exception() {
     );
     assert_eq!(
         result,
-        Ok(Value::String(
+        Ok(Value::string(
             "base|field|after-bind|base|field|after-bind;4;4;7;7;true".into()
         ))
     );

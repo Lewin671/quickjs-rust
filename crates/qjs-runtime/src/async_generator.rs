@@ -68,7 +68,7 @@ pub(crate) fn install_async_generator(
     if let Some(async_iterator) = symbol::async_iterator_symbol(env) {
         async_iterator_prototype.define_symbol_property(
             async_iterator,
-            Property::non_enumerable(Value::Function(Function::new_native(
+            Property::non_enumerable(Value::function(Function::new_native(
                 Some("[Symbol.asyncIterator]"),
                 0,
                 NativeFunction::AsyncGeneratorPrototypeAsyncIterator,
@@ -80,7 +80,7 @@ pub(crate) fn install_async_generator(
     if let Some(async_dispose) = symbol::async_dispose_symbol(env) {
         async_iterator_prototype.define_symbol_property(
             async_dispose,
-            Property::non_enumerable(Value::Function(Function::new_native(
+            Property::non_enumerable(Value::function(Function::new_native(
                 Some("[Symbol.asyncDispose]"),
                 0,
                 NativeFunction::AsyncIteratorPrototypeAsyncDispose,
@@ -102,7 +102,7 @@ pub(crate) fn install_async_generator(
     ] {
         async_generator_prototype.define_non_enumerable(
             name.to_owned(),
-            Value::Function(Function::new_native(
+            Value::function(Function::new_native(
                 Some(name),
                 1,
                 native,
@@ -114,7 +114,7 @@ pub(crate) fn install_async_generator(
     if let Some(async_iterator) = symbol::async_iterator_symbol(env) {
         async_generator_prototype.define_symbol_property(
             async_iterator,
-            Property::non_enumerable(Value::Function(Function::new_native(
+            Property::non_enumerable(Value::function(Function::new_native(
                 Some("[Symbol.asyncIterator]"),
                 0,
                 NativeFunction::AsyncGeneratorPrototypeAsyncIterator,
@@ -143,7 +143,7 @@ pub(crate) fn install_async_generator(
     async_generator_function.define_property(
         "prototype".to_owned(),
         Property::data(
-            Value::Object(async_generator_function_prototype.clone()),
+            Value::object(async_generator_function_prototype.clone()),
             false,
             false,
             false,
@@ -152,7 +152,7 @@ pub(crate) fn install_async_generator(
     async_generator_function_prototype.define_property(
         "prototype".to_owned(),
         Property::data(
-            Value::Object(async_generator_prototype.clone()),
+            Value::object(async_generator_prototype.clone()),
             false,
             false,
             true,
@@ -167,7 +167,7 @@ pub(crate) fn install_async_generator(
     async_generator_function_prototype.define_property(
         "constructor".to_owned(),
         Property::data(
-            Value::Function(async_generator_function.clone()),
+            Value::function(async_generator_function.clone()),
             false,
             false,
             true,
@@ -176,7 +176,7 @@ pub(crate) fn install_async_generator(
     async_generator_prototype.define_property(
         "constructor".to_owned(),
         Property::data(
-            Value::Object(async_generator_function_prototype.clone()),
+            Value::object(async_generator_function_prototype.clone()),
             false,
             false,
             true,
@@ -230,14 +230,14 @@ pub(crate) fn make_async_generator_object(
         queue: Vec::new(),
         draining: false,
     });
-    Ok(Value::Object(generator))
+    Ok(Value::object(generator))
 }
 
 fn async_generator_object_prototype_slot(
     function: &Function,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Option<crate::Prototype>, RuntimeError> {
-    let proto_value = crate::property_value(Value::Function(function.clone()), "prototype", env)?;
+    let proto_value = crate::property_value(Value::function(function.clone()), "prototype", env)?;
     if let Some(slot) = crate::property::prototype_value_to_slot(proto_value, env) {
         return Ok(Some(slot));
     }
@@ -257,7 +257,12 @@ pub(crate) fn async_generator_prototype_next(
 ) -> Result<Value, RuntimeError> {
     request_method(
         info.this_value,
-        RequestKind::Next(argument_values.first().cloned().unwrap_or(Value::Undefined)),
+        RequestKind::Next(
+            argument_values
+                .first()
+                .cloned()
+                .unwrap_or(Value::undefined()),
+        ),
         env,
     )
 }
@@ -269,7 +274,12 @@ pub(crate) fn async_generator_prototype_return(
 ) -> Result<Value, RuntimeError> {
     request_method(
         info.this_value,
-        RequestKind::Return(argument_values.first().cloned().unwrap_or(Value::Undefined)),
+        RequestKind::Return(
+            argument_values
+                .first()
+                .cloned()
+                .unwrap_or(Value::undefined()),
+        ),
         env,
     )
 }
@@ -281,7 +291,12 @@ pub(crate) fn async_generator_prototype_throw(
 ) -> Result<Value, RuntimeError> {
     request_method(
         info.this_value,
-        RequestKind::Throw(argument_values.first().cloned().unwrap_or(Value::Undefined)),
+        RequestKind::Throw(
+            argument_values
+                .first()
+                .cloned()
+                .unwrap_or(Value::undefined()),
+        ),
         env,
     )
 }
@@ -307,7 +322,7 @@ pub(crate) fn async_dispose_return_undefined(
     _info: crate::native::CallInfo<'_>,
     _argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
-    Ok(Value::Undefined)
+    Ok(Value::undefined())
 }
 
 fn request_method(
@@ -316,19 +331,19 @@ fn request_method(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let capability = promise::new_pending_promise(env);
-    let Value::Object(generator) = this_value else {
+    let crate::ValueView::Object(generator) = this_value.view() else {
         let reason = not_an_async_generator_value(env);
         promise::reject_promise_capability(&capability, reason, env);
-        return Ok(Value::Object(capability));
+        return Ok(Value::object(capability));
     };
     if generator.async_generator_state().borrow().is_none() {
         let reason = not_an_async_generator_value(env);
         promise::reject_promise_capability(&capability, reason, env);
-        return Ok(Value::Object(capability));
+        return Ok(Value::object(capability));
     }
 
     enqueue(generator, kind, capability.clone(), env);
-    Ok(Value::Object(capability))
+    Ok(Value::object(capability))
 }
 
 /// AsyncGeneratorEnqueue: appends a request and, unless the queue is already
@@ -436,7 +451,7 @@ fn settle_completed_front(generator: &ObjectRef, env: &mut crate::context::Conte
     match kind {
         RequestKind::Next(_) => {
             if let Some(request) = dequeue_front(generator) {
-                settle_resolve(&request.capability, Value::Undefined, true, env);
+                settle_resolve(&request.capability, Value::undefined(), true, env);
             }
         }
         RequestKind::Return(value) => {
@@ -624,7 +639,7 @@ fn reaction(
 ) -> Value {
     let mut function = Function::new_native(None, 1, native, false, realm);
     function.set_native_captures(NativeCaptures::AsyncGenerator(generator.clone()));
-    Value::Function(function)
+    Value::function(function)
 }
 
 pub(crate) fn async_generator_await_fulfilled(
@@ -632,7 +647,10 @@ pub(crate) fn async_generator_await_fulfilled(
     info: crate::native::CallInfo<'_>,
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
-    let value = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let value = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     {
         let NativeCaptures::AsyncGenerator(generator) = info.callee.native_captures() else {
             return Err(RuntimeError {
@@ -643,7 +661,7 @@ pub(crate) fn async_generator_await_fulfilled(
         let generator = generator.clone();
         let resume = Resume::Next(value);
         resume_body(&generator, resume, env);
-        Ok(Value::Undefined)
+        Ok(Value::undefined())
     }
 }
 
@@ -652,7 +670,10 @@ pub(crate) fn async_generator_await_rejected(
     info: crate::native::CallInfo<'_>,
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
-    let value = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let value = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     {
         let NativeCaptures::AsyncGenerator(generator) = info.callee.native_captures() else {
             return Err(RuntimeError {
@@ -663,7 +684,7 @@ pub(crate) fn async_generator_await_rejected(
         let generator = generator.clone();
         let resume = Resume::Throw(value);
         resume_body(&generator, resume, env);
-        Ok(Value::Undefined)
+        Ok(Value::undefined())
     }
 }
 
@@ -672,7 +693,10 @@ pub(crate) fn async_generator_yield_fulfilled(
     info: crate::native::CallInfo<'_>,
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
-    let value = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let value = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     {
         let NativeCaptures::AsyncGenerator(generator) = info.callee.native_captures() else {
             return Err(RuntimeError {
@@ -686,7 +710,7 @@ pub(crate) fn async_generator_yield_fulfilled(
         resolve_front(&generator, value, false, env);
         set_draining(&generator, true);
         drain(&generator, env);
-        Ok(Value::Undefined)
+        Ok(Value::undefined())
     }
 }
 
@@ -695,7 +719,10 @@ pub(crate) fn async_generator_yield_rejected(
     info: crate::native::CallInfo<'_>,
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
-    let value = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let value = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     {
         let NativeCaptures::AsyncGenerator(generator) = info.callee.native_captures() else {
             return Err(RuntimeError {
@@ -706,7 +733,7 @@ pub(crate) fn async_generator_yield_rejected(
         let generator = generator.clone();
         // The implicit yield await rejected: throw at the yield site.
         resume_body(&generator, Resume::Throw(value), env);
-        Ok(Value::Undefined)
+        Ok(Value::undefined())
     }
 }
 
@@ -715,7 +742,10 @@ pub(crate) fn async_generator_return_resume_fulfilled(
     info: crate::native::CallInfo<'_>,
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
-    let value = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let value = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     {
         let NativeCaptures::AsyncGenerator(generator) = info.callee.native_captures() else {
             return Err(RuntimeError {
@@ -725,7 +755,7 @@ pub(crate) fn async_generator_return_resume_fulfilled(
         };
         let generator = generator.clone();
         resume_body(&generator, Resume::ReturnAlreadyAwaited(value), env);
-        Ok(Value::Undefined)
+        Ok(Value::undefined())
     }
 }
 
@@ -734,7 +764,10 @@ pub(crate) fn async_generator_return_resume_rejected(
     info: crate::native::CallInfo<'_>,
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
-    let value = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let value = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     {
         let NativeCaptures::AsyncGenerator(generator) = info.callee.native_captures() else {
             return Err(RuntimeError {
@@ -744,7 +777,7 @@ pub(crate) fn async_generator_return_resume_rejected(
         };
         let generator = generator.clone();
         resume_body(&generator, Resume::Throw(value), env);
-        Ok(Value::Undefined)
+        Ok(Value::undefined())
     }
 }
 
@@ -753,7 +786,10 @@ pub(crate) fn async_generator_return_fulfilled(
     info: crate::native::CallInfo<'_>,
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
-    let value = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let value = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     {
         let NativeCaptures::AsyncGenerator(generator) = info.callee.native_captures() else {
             return Err(RuntimeError {
@@ -765,7 +801,7 @@ pub(crate) fn async_generator_return_fulfilled(
         resolve_front(&generator, value, true, env);
         set_draining(&generator, true);
         drain(&generator, env);
-        Ok(Value::Undefined)
+        Ok(Value::undefined())
     }
 }
 
@@ -774,7 +810,10 @@ pub(crate) fn async_generator_return_rejected(
     info: crate::native::CallInfo<'_>,
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
-    let value = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let value = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     {
         let NativeCaptures::AsyncGenerator(generator) = info.callee.native_captures() else {
             return Err(RuntimeError {
@@ -786,7 +825,7 @@ pub(crate) fn async_generator_return_rejected(
         reject_front(&generator, value, env);
         set_draining(&generator, true);
         drain(&generator, env);
-        Ok(Value::Undefined)
+        Ok(Value::undefined())
     }
 }
 
@@ -795,10 +834,13 @@ pub(crate) fn async_from_sync_iterator_value_fulfilled(
     info: crate::native::CallInfo<'_>,
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
-    let value = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let value = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     {
         async_from_sync_value_fulfilled(info.callee, value, env);
-        Ok(Value::Undefined)
+        Ok(Value::undefined())
     }
 }
 
@@ -807,10 +849,13 @@ pub(crate) fn async_from_sync_iterator_value_rejected(
     info: crate::native::CallInfo<'_>,
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
-    let value = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let value = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     {
         async_from_sync_value_rejected(info.callee, value, env);
-        Ok(Value::Undefined)
+        Ok(Value::undefined())
     }
 }
 
@@ -907,7 +952,7 @@ pub(crate) fn wire_async_generator_function_intrinsics(
         );
         function.define_property(
             "prototype".to_owned(),
-            Property::data(Value::Object(prototype), false, true, false),
+            Property::data(Value::object(prototype), false, true, false),
         );
     }
 }
@@ -922,9 +967,9 @@ fn iterator_result(
     object.define_property("value".to_owned(), Property::enumerable(value));
     object.define_property(
         "done".to_owned(),
-        Property::enumerable(Value::Boolean(done)),
+        Property::enumerable(Value::boolean(done)),
     );
-    Value::Object(object)
+    Value::object(object)
 }
 
 fn not_an_async_generator_value(env: &mut crate::context::Context<'_>) -> Value {
@@ -950,7 +995,10 @@ pub(crate) fn get_async_iterator(
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    if matches!(value, Value::Undefined | Value::Null) {
+    if matches!(
+        value.view(),
+        crate::ValueView::Undefined | crate::ValueView::Null
+    ) {
         return Err(RuntimeError {
             thrown: None,
             message: "TypeError: value is not async iterable".to_owned(),
@@ -962,11 +1010,13 @@ pub(crate) fn get_async_iterator(
             &crate::PropertyKey::Symbol(async_iterator_symbol),
             env,
         )?;
-        if matches!(method, Value::Function(_)) {
+        if matches!(method.view(), crate::ValueView::Function(_)) {
             let iterator = call_function(method, value, Vec::new(), env, false)?;
             if !matches!(
-                iterator,
-                Value::Object(_) | Value::Array(_) | Value::Function(_)
+                iterator.view(),
+                crate::ValueView::Object(_)
+                    | crate::ValueView::Array(_)
+                    | crate::ValueView::Function(_)
             ) {
                 return Err(RuntimeError {
                     thrown: None,
@@ -975,7 +1025,10 @@ pub(crate) fn get_async_iterator(
             }
             return Ok(iterator);
         }
-        if !matches!(method, Value::Undefined | Value::Null) {
+        if !matches!(
+            method.view(),
+            crate::ValueView::Undefined | crate::ValueView::Null
+        ) {
             return Err(RuntimeError {
                 thrown: None,
                 message: "TypeError: Symbol.asyncIterator is not a function".to_owned(),
@@ -1006,9 +1059,9 @@ pub(crate) fn create_async_from_sync_iterator(
             iterator: sync_iterator.clone(),
             next: matches!(native, NativeFunction::AsyncFromSyncIteratorNext).then(|| next.clone()),
         });
-        wrapper.define_non_enumerable(name.to_owned(), Value::Function(method));
+        wrapper.define_non_enumerable(name.to_owned(), Value::function(method));
     }
-    Ok(Value::Object(wrapper))
+    Ok(Value::object(wrapper))
 }
 
 /// Builds a `TypeError` value with the given message, suitable for rejecting a
@@ -1036,14 +1089,20 @@ fn close_sync_iterator(
         Ok(value) => value,
         Err(error) => return Some(crate::error::runtime_error_to_value(error, env)),
     };
-    if matches!(return_method, Value::Undefined | Value::Null) {
+    if matches!(
+        return_method.view(),
+        crate::ValueView::Undefined | crate::ValueView::Null
+    ) {
         return None;
     }
     let result = match call_function(return_method, sync_iterator.clone(), Vec::new(), env, false) {
         Ok(value) => value,
         Err(error) => return Some(crate::error::runtime_error_to_value(error, env)),
     };
-    if !matches!(result, Value::Object(_) | Value::Array(_)) {
+    if !matches!(
+        result.view(),
+        crate::ValueView::Object(_) | crate::ValueView::Array(_)
+    ) {
         return Some(type_error_value(
             "iterator return result is not an object",
             env,
@@ -1062,7 +1121,10 @@ fn async_from_sync_method(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Value {
-    let argument = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let argument = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     let capability = promise::new_pending_promise(env);
     let NativeCaptures::AsyncFromSync {
         iterator: sync_iterator,
@@ -1071,7 +1133,7 @@ fn async_from_sync_method(
     else {
         let reason = not_an_async_generator_value(env);
         promise::reject_promise_capability(&capability, reason, env);
-        return Value::Object(capability);
+        return Value::object(capability);
     };
 
     let sync_iterator = sync_iterator.clone();
@@ -1084,7 +1146,7 @@ fn async_from_sync_method(
     };
 
     let method = if matches!(native, NativeFunction::AsyncFromSyncIteratorNext) {
-        next.clone().unwrap_or(Value::Undefined)
+        next.clone().unwrap_or(Value::undefined())
     } else {
         match property_value(sync_iterator.clone(), method_name, env) {
             Ok(method) => method,
@@ -1094,21 +1156,27 @@ fn async_from_sync_method(
                     crate::error::runtime_error_to_value(error, env),
                     env,
                 );
-                return Value::Object(capability);
+                return Value::object(capability);
             }
         }
     };
 
     if matches!(native, NativeFunction::AsyncFromSyncIteratorReturn)
-        && matches!(method, Value::Undefined | Value::Null)
+        && matches!(
+            method.view(),
+            crate::ValueView::Undefined | crate::ValueView::Null
+        )
     {
         // No `return`: resolve with `{ value: argument, done: true }`.
         let result = iterator_result(argument, true, env, env.realm().atoms());
         promise::resolve_promise_capability(&capability, result, env);
-        return Value::Object(capability);
+        return Value::object(capability);
     }
     if matches!(native, NativeFunction::AsyncFromSyncIteratorThrow)
-        && matches!(method, Value::Undefined | Value::Null)
+        && matches!(
+            method.view(),
+            crate::ValueView::Undefined | crate::ValueView::Null
+        )
     {
         // No `throw` method (GetMethod treats null as absent): close the sync
         // iterator, then reject with a TypeError. An abrupt close (a poisoned
@@ -1116,14 +1184,14 @@ fn async_from_sync_method(
         // with that completion instead (spec 27.1.6.2.3, step 7).
         if let Some(reason) = close_sync_iterator(&sync_iterator, env) {
             promise::reject_promise_capability(&capability, reason, env);
-            return Value::Object(capability);
+            return Value::object(capability);
         }
         promise::reject_promise_capability(
             &capability,
             type_error_value("The iterator does not provide a throw method", env),
             env,
         );
-        return Value::Object(capability);
+        return Value::object(capability);
     }
 
     let sync_arguments = argument_values.to_vec();
@@ -1139,16 +1207,19 @@ fn async_from_sync_method(
                 crate::error::runtime_error_to_value(error, env),
                 env,
             );
-            return Value::Object(capability);
+            return Value::object(capability);
         }
     };
-    if !matches!(result, Value::Object(_) | Value::Array(_)) {
+    if !matches!(
+        result.view(),
+        crate::ValueView::Object(_) | crate::ValueView::Array(_)
+    ) {
         promise::reject_promise_capability(
             &capability,
             type_error_value("iterator result is not an object", env),
             env,
         );
-        return Value::Object(capability);
+        return Value::object(capability);
     }
     let done = match property_value(result.clone(), "done", env) {
         Ok(done) => is_truthy(&done),
@@ -1158,7 +1229,7 @@ fn async_from_sync_method(
                 crate::error::runtime_error_to_value(error, env),
                 env,
             );
-            return Value::Object(capability);
+            return Value::object(capability);
         }
     };
     let value = match property_value(result, "value", env) {
@@ -1169,7 +1240,7 @@ fn async_from_sync_method(
                 crate::error::runtime_error_to_value(error, env),
                 env,
             );
-            return Value::Object(capability);
+            return Value::object(capability);
         }
     };
 
@@ -1187,11 +1258,13 @@ fn async_from_sync_method(
     let promise_constructor = env
         .realm()
         .intrinsic_constructor(crate::context::IntrinsicConstructor::Promise)
-        .map(Value::Function)
-        .unwrap_or(Value::Undefined);
-    let value_wrapper = match promise::promise_resolve(&promise_constructor, value, env) {
-        Ok(Value::Object(promise)) => promise,
-        Ok(_) => return Value::Object(capability),
+        .map(Value::function)
+        .unwrap_or(Value::undefined());
+    let value_wrapper = match (promise::promise_resolve(&promise_constructor, value, env))
+        .map(crate::Value::into_owned)
+    {
+        Ok(crate::ValueOwned::Object(promise)) => promise,
+        Ok(_) => return Value::object(capability),
         Err(error) => {
             let reason = crate::error::runtime_error_to_value(error, env);
             // AsyncFromSyncIteratorContinuation step 6: an abrupt value-wrapping
@@ -1201,7 +1274,7 @@ fn async_from_sync_method(
                 let _ = close_sync_iterator(&sync_iterator_for_close, env);
             }
             promise::reject_promise_capability(&capability, reason, env);
-            return Value::Object(capability);
+            return Value::object(capability);
         }
     };
 
@@ -1222,7 +1295,7 @@ fn async_from_sync_method(
         close_on_rejection.then_some(&sync_iterator_for_close),
     );
     promise::perform_await_on_promise(value_wrapper, on_fulfilled, on_rejected, env);
-    Value::Object(capability)
+    Value::object(capability)
 }
 
 /// Builds an async-from-sync value-await reaction carrying the wrapper promise
@@ -1241,7 +1314,7 @@ fn value_await_reaction(
         done,
         close_iterator: close_sync.cloned(),
     });
-    Value::Function(function)
+    Value::function(function)
 }
 
 fn async_from_sync_value_rejected(
@@ -1329,7 +1402,7 @@ impl AsyncGeneratorInternal {
                 }
             }
             if req.capability.is_last_reference() {
-                pending.push(Value::Object(req.capability));
+                pending.push(Value::object(req.capability));
             }
         }
     }

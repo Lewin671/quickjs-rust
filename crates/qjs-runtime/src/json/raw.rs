@@ -11,12 +11,15 @@ pub(crate) fn native_json_raw_json(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let text = to_js_string_with_env(
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
     reject_empty_or_padded_raw_json(&text)?;
-    match parse_json_text(&text, env)? {
-        Value::Array(_) | Value::Object(_) => {
+    match (parse_json_text(&text, env)?).into_owned() {
+        crate::ValueOwned::Array(_) | crate::ValueOwned::Object(_) => {
             return Err(RuntimeError {
                 thrown: None,
                 message: "SyntaxError: JSON.rawJSON cannot wrap arrays or objects".to_owned(),
@@ -26,10 +29,10 @@ pub(crate) fn native_json_raw_json(
     }
 
     let object = ObjectRef::with_prototype(HashMap::new(), None, env.realm().atoms());
-    object.set(RAW_JSON_PROPERTY.to_owned(), Value::String(text));
+    object.set(RAW_JSON_PROPERTY.to_owned(), Value::string(text));
     object.mark_raw_json();
     object.freeze();
-    Ok(Value::Object(object))
+    Ok(Value::object(object))
 }
 
 fn reject_empty_or_padded_raw_json(text: &JsString) -> Result<(), RuntimeError> {
@@ -56,9 +59,9 @@ fn raw_json_syntax_error() -> RuntimeError {
 }
 
 pub(crate) fn native_json_is_raw_json(argument_values: &[Value]) -> Result<Value, RuntimeError> {
-    Ok(Value::Boolean(matches!(
-        argument_values.first(),
-        Some(Value::Object(object)) if object.is_raw_json()
+    Ok(Value::boolean(matches!(
+        argument_values.first().as_ref().map(|v| v.view()),
+        Some(crate::ValueView::Object(object)) if object.is_raw_json()
     )))
 }
 
@@ -67,8 +70,8 @@ pub(crate) fn raw_json_value(object: &ObjectRef) -> Option<JsString> {
         return None;
     }
     match object.own_property(RAW_JSON_PROPERTY) {
-        Some(property) => match property.value {
-            Value::String(value) => Some(value),
+        Some(property) => match property.value.into_owned() {
+            crate::ValueOwned::String(value) => Some(value),
             _ => None,
         },
         None => None,

@@ -126,9 +126,13 @@ impl Function {
     }
 }
 fn admitted_prototype(value: Value, allow_function: bool) -> Option<Prototype> {
-    match value {
-        Value::Object(object) if !object.is_symbol_primitive() => Some(Prototype::Object(object)),
-        Value::Function(function) if allow_function => Some(Prototype::Function(function)),
+    match value.into_owned() {
+        crate::ValueOwned::Object(object) if !object.is_symbol_primitive() => {
+            Some(Prototype::Object(object))
+        }
+        crate::ValueOwned::Function(function) if allow_function => {
+            Some(Prototype::Function(function))
+        }
         _ => None,
     }
 }

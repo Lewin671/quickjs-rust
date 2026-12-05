@@ -26,7 +26,7 @@ pub(crate) fn install_object(
         Function::new_native(Some("Object"), 1, NativeFunction::Object, true, env.realm());
     object_prototype.define_non_enumerable(
         "constructor".to_owned(),
-        Value::Function(object_function.clone()),
+        Value::function(object_function.clone()),
     );
     define_object_prototype_function(
         env.realm(),
@@ -101,14 +101,14 @@ pub(crate) fn install_object(
     object_prototype.define_property(
         "__proto__".to_owned(),
         Property::accessor(
-            Some(Value::Function(Function::new_native(
+            Some(Value::function(Function::new_native(
                 Some("get __proto__"),
                 0,
                 NativeFunction::ObjectPrototypeGetProto,
                 false,
                 env.realm(),
             ))),
-            Some(Value::Function(Function::new_native(
+            Some(Value::function(Function::new_native(
                 Some("set __proto__"),
                 1,
                 NativeFunction::ObjectPrototypeSetProto,
@@ -121,7 +121,7 @@ pub(crate) fn install_object(
     );
     object_function.define_property(
         "prototype".to_owned(),
-        Property::fixed_non_enumerable(Value::Object(object_prototype.clone())),
+        Property::fixed_non_enumerable(Value::object(object_prototype.clone())),
     );
     define_object_function(&object_function, "assign", 2, NativeFunction::ObjectAssign);
     define_object_function(&object_function, "create", 2, NativeFunction::ObjectCreate);
@@ -222,9 +222,9 @@ pub(crate) fn install_object(
     define_object_function(&object_function, "keys", 1, NativeFunction::ObjectKeys);
     define_object_function(&object_function, "values", 1, NativeFunction::ObjectValues);
 
-    let object_value = Value::Function(object_function);
+    let object_value = Value::function(object_function);
     env.insert_realm("Object".to_owned(), object_value.clone());
-    if let Value::Object(global_object) = global_this {
+    if let crate::ValueView::Object(global_object) = global_this.view() {
         global_object.define_non_enumerable("Object".to_owned(), object_value);
     }
 
@@ -239,14 +239,14 @@ fn define_object_prototype_function(
     native: NativeFunction,
 ) -> Function {
     let function = Function::new_native(Some(key), length, native, false, realm);
-    prototype.define_non_enumerable(key.to_owned(), Value::Function(function.clone()));
+    prototype.define_non_enumerable(key.to_owned(), Value::function(function.clone()));
     function
 }
 
 fn define_object_function(function: &Function, key: &str, length: usize, native: NativeFunction) {
     function.define_property(
         key.to_owned(),
-        Property::non_enumerable(Value::Function(Function::new_native(
+        Property::non_enumerable(Value::function(Function::new_native(
             Some(key),
             length,
             native,

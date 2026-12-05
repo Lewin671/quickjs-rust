@@ -12,14 +12,14 @@ fn super_property_read_on_null_base_throws_type_error() {
              try { o.m(); } catch (error) { caught = error instanceof TypeError; } \
              caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     // A non-null super base still reads normally.
     assert_eq!(
         eval(
             "class A { foo() { return 7; } } class B extends A { bar() { return super.foo(); } } new B().bar();"
         ),
-        Ok(Value::Number(7.0))
+        Ok(Value::number(7.0))
     );
 }
 
@@ -34,7 +34,7 @@ fn super_property_assignment_to_null_base_evaluates_rhs_before_type_error() {
              try { C.m(); } catch (error) { caught = error instanceof TypeError; } \
              caught + ':' + count;"
         ),
-        Ok(Value::String("true:1".to_owned().into()))
+        Ok(Value::string("true:1".to_owned().into()))
     );
 }
 
@@ -49,7 +49,7 @@ fn computed_super_property_assignment_to_null_base_evaluates_rhs_before_type_err
              try { C.m(); } catch (error) { caught = error instanceof TypeError; } \
              caught + ':' + count;"
         ),
-        Ok(Value::String("true:1".to_owned().into()))
+        Ok(Value::string("true:1".to_owned().into()))
     );
 }
 
@@ -65,7 +65,7 @@ fn computed_super_property_checks_this_before_key() {
              } \
              try { new Derived(); } catch (error) { error.name + ':' + keyEvaluated; }"
         ),
-        Ok(Value::String("ReferenceError:false".to_owned().into()))
+        Ok(Value::string("ReferenceError:false".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -77,7 +77,7 @@ fn computed_super_property_checks_this_before_key() {
              } \
              try { new Derived(); } catch (error) { error.name + ':' + keyEvaluated; }"
         ),
-        Ok(Value::String("ReferenceError:false".to_owned().into()))
+        Ok(Value::string("ReferenceError:false".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -90,7 +90,7 @@ fn computed_super_property_checks_this_before_key() {
              } \
              try { new Derived(); } catch (error) { error.name + ':' + keyEvaluated; }"
         ),
-        Ok(Value::String("ReferenceError:false".to_owned().into()))
+        Ok(Value::string("ReferenceError:false".to_owned().into()))
     );
 }
 
@@ -110,7 +110,7 @@ fn computed_super_property_evaluates_key_after_super_call() {
              new Derived(); \
              result;"
         ),
-        Ok(Value::String("7:1".to_owned().into()))
+        Ok(Value::string("7:1".to_owned().into()))
     );
 }
 
@@ -133,7 +133,7 @@ fn computed_super_property_captures_base_before_key_coercion() {
              Object.setPrototypeOf(obj, proto); \
              read + ':' + (obj.set(), result);"
         ),
-        Ok(Value::String("ok:ok".to_owned().into()))
+        Ok(Value::string("ok:ok".to_owned().into()))
     );
 }
 
@@ -152,7 +152,7 @@ fn super_call_uses_current_constructor_prototype_after_argument_evaluation() {
              try { new C(); } catch (_) {} \
              (caught instanceof TypeError) + ':' + evaluatedArg;"
         ),
-        Ok(Value::String("true:true".to_owned().into()))
+        Ok(Value::string("true:true".to_owned().into()))
     );
 }
 
@@ -169,7 +169,7 @@ fn super_property_compound_assignment_reads_and_writes_through_super() {
              } \
              new B().run();"
         ),
-        Ok(Value::Number(15.0))
+        Ok(Value::number(15.0))
     );
     // Computed key is evaluated exactly once.
     assert_eq!(
@@ -182,7 +182,7 @@ fn super_property_compound_assignment_reads_and_writes_through_super() {
              } \
              new B().run();"
         ),
-        Ok(Value::String("101:1".to_owned().into()))
+        Ok(Value::string("101:1".to_owned().into()))
     );
 }
 
@@ -198,7 +198,7 @@ fn super_property_update_returns_old_or_new_value() {
              } \
              var b = new B(); var old = b.post(); old + ':' + b.peek();"
         ),
-        Ok(Value::String("4:5".to_owned().into()))
+        Ok(Value::string("4:5".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -209,7 +209,7 @@ fn super_property_update_returns_old_or_new_value() {
              } \
              new B().pre();"
         ),
-        Ok(Value::Number(5.0))
+        Ok(Value::number(5.0))
     );
 }
 
@@ -224,7 +224,7 @@ fn super_property_logical_assignment_short_circuits() {
              } \
              new B().run();"
         ),
-        Ok(Value::Number(7.0))
+        Ok(Value::number(7.0))
     );
 }
 
@@ -238,7 +238,7 @@ fn delete_super_property_throws_reference_error_without_evaluating_key() {
             "var obj = { m() { delete super.x; return 'no throw'; } }; \
              try { obj.m(); } catch (e) { e.name; }"
         ),
-        Ok(Value::String("ReferenceError".to_owned().into()))
+        Ok(Value::string("ReferenceError".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -246,7 +246,7 @@ fn delete_super_property_throws_reference_error_without_evaluating_key() {
              var obj = { m() { delete super[keyEvaluated = true]; } }; \
              try { obj.m(); } catch (e) { e.name + ':' + keyEvaluated; }"
         ),
-        Ok(Value::String("ReferenceError:false".to_owned().into()))
+        Ok(Value::string("ReferenceError:false".to_owned().into()))
     );
 }
 
@@ -266,6 +266,6 @@ fn computed_super_assignment_key_coercion_error_is_catchable() {
              } \
              new B().run();"
         ),
-        Ok(Value::String("TypeError".to_owned().into()))
+        Ok(Value::string("TypeError".to_owned().into()))
     );
 }

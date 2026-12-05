@@ -93,11 +93,11 @@ impl Vm<'_, '_> {
                     match step {
                         Some(awaited) => {
                             self.write_reg(inst.a, awaited);
-                            self.write_reg(inst.a + 1, Value::Boolean(true));
+                            self.write_reg(inst.a + 1, Value::boolean(true));
                         }
                         None => {
-                            self.write_reg(inst.a, Value::Undefined);
-                            self.write_reg(inst.a + 1, Value::Boolean(false));
+                            self.write_reg(inst.a, Value::undefined());
+                            self.write_reg(inst.a + 1, Value::boolean(false));
                         }
                     }
                 }
@@ -114,7 +114,7 @@ impl Vm<'_, '_> {
 
     fn register_disposable(&mut self, reg: u16, hint: DisposeHint) -> Result<(), RuntimeError> {
         let value = self.peek_reg(reg).clone();
-        if matches!(value, Value::Null | Value::Undefined) {
+        if value.is_nullish() {
             if hint == DisposeHint::Async {
                 self.cold_mut()
                     .disposable_scopes
@@ -123,7 +123,7 @@ impl Vm<'_, '_> {
                     .resources
                     .push(DisposeResource {
                         value,
-                        method: Value::Undefined,
+                        method: Value::undefined(),
                         hint,
                         sync_fallback: false,
                     });
@@ -138,7 +138,7 @@ impl Vm<'_, '_> {
         }
         let (method, sync_fallback) =
             self.with_context(|env| resolve_dispose_method(value.clone(), hint, env))?;
-        if matches!(method, Value::Null | Value::Undefined) {
+        if method.is_nullish() {
             return Err(RuntimeError {
                 thrown: None,
                 message: missing_dispose_message(hint).to_owned(),
@@ -216,17 +216,17 @@ impl Vm<'_, '_> {
             let Some(resource) = scope.resources.last() else {
                 if scope.needs_await && !scope.has_awaited {
                     scope.needs_await = false;
-                    return Ok(Some(Value::Undefined));
+                    return Ok(Some(Value::undefined()));
                 }
                 self.cold_mut().disposable_scopes.pop();
                 return Ok(None);
             };
             if resource.hint == DisposeHint::Sync && scope.needs_await && !scope.has_awaited {
                 scope.needs_await = false;
-                return Ok(Some(Value::Undefined));
+                return Ok(Some(Value::undefined()));
             }
             let resource = scope.resources.pop().expect("checked above");
-            if matches!(resource.method, Value::Undefined) {
+            if resource.method.is_undefined() {
                 scope.needs_await = true;
                 continue;
             }
@@ -238,7 +238,7 @@ impl Vm<'_, '_> {
                 Ok(value) => {
                     self.current_disposable_scope().has_awaited = true;
                     let awaited = if resource.sync_fallback {
-                        Value::Undefined
+                        Value::undefined()
                     } else {
                         value
                     };
@@ -250,7 +250,7 @@ impl Vm<'_, '_> {
                     let scope = self.current_disposable_scope();
                     scope.has_awaited = true;
                     scope.deferred_error = Some(error);
-                    return Ok(Some(Value::Undefined));
+                    return Ok(Some(Value::undefined()));
                 }
                 Err(error) => {
                     let env = self.context();
@@ -325,7 +325,7 @@ fn resolve_dispose_method(
             &PropertyKey::Symbol(async_dispose_symbol),
             env,
         )?;
-        if !matches!(method, Value::Null | Value::Undefined) {
+        if !method.is_nullish() {
             return Ok((method, false));
         }
     }
@@ -357,20 +357,20 @@ fn not_callable_message(hint: DisposeHint) -> &'static str {
 
 fn is_disposable_object(value: &Value) -> bool {
     matches!(
-        value,
-        Value::Object(_)
-            | Value::Array(_)
-            | Value::Function(_)
-            | Value::Map(_)
-            | Value::Set(_)
-            | Value::Proxy(_)
+        value.view(),
+        crate::ValueView::Object(_)
+            | crate::ValueView::Array(_)
+            | crate::ValueView::Function(_)
+            | crate::ValueView::Map(_)
+            | crate::ValueView::Set(_)
+            | crate::ValueView::Proxy(_)
     )
 }
 
 fn is_callable(value: &Value) -> bool {
-    match value {
-        Value::Function(_) => true,
-        Value::Proxy(proxy) => crate::proxy::proxy_is_callable(proxy),
+    match value.view() {
+        crate::ValueView::Function(_) => true,
+        crate::ValueView::Proxy(proxy) => crate::proxy::proxy_is_callable(proxy),
         _ => false,
     }
 }

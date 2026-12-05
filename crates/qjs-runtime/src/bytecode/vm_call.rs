@@ -24,8 +24,8 @@ use crate::{
 };
 
 use super::frame_bank::{
-    CONSTRUCT, clear_slot, drop_value_cold, drop_value_fast, receiver_for_used_this,
-    store_into_undefined_slot, store_slot,
+    CONSTRUCT, clear_slot, drop_value_fast, receiver_for_used_this, store_into_undefined_slot,
+    store_slot,
 };
 use super::frame_stack::FrameExit;
 use super::vm::Vm;
@@ -47,15 +47,15 @@ pub(super) fn guarded_math_unary_hits() -> usize {
 
 #[inline]
 pub(super) fn try_guarded_math_unary_in_regs(regs: &mut [Value], dst: u16, base: u16) -> bool {
-    if let Value::Function(function) = &regs[(base + 1) as usize]
+    if let Some(function) = (regs[(base + 1) as usize]).as_function()
         && let Some(native) = function.native_kind()
-        && let Value::Number(argument) = &regs[(base + 2) as usize]
-        && let Some(result) = math_unary(native, *argument)
+        && let Some(argument) = (regs[(base + 2) as usize]).as_number()
+        && let Some(result) = math_unary(native, argument)
     {
-        let _ = std::mem::replace(&mut regs[base as usize], Value::Undefined);
-        let _ = std::mem::replace(&mut regs[(base + 1) as usize], Value::Undefined);
-        let _ = std::mem::replace(&mut regs[(base + 2) as usize], Value::Undefined);
-        store_slot(&mut regs[dst as usize], Value::Number(result));
+        let _ = std::mem::replace(&mut regs[base as usize], Value::undefined());
+        let _ = std::mem::replace(&mut regs[(base + 1) as usize], Value::undefined());
+        let _ = std::mem::replace(&mut regs[(base + 2) as usize], Value::undefined());
+        store_slot(&mut regs[dst as usize], Value::number(result));
         #[cfg(test)]
         GUARDED_MATH_UNARY_HITS.with(|hits| hits.set(hits.get() + 1));
         return true;
@@ -101,7 +101,8 @@ impl Vm<'_, '_> {
         let abs_arg_start = base + arg_start as usize;
         let abs_this = this_reg.map(|r| base + r as usize);
         let entry = {
-            let Value::Function(func) = &self.runtime.active_storage.registers[abs_callee] else {
+            let Some(func) = (self.runtime.active_storage.registers[abs_callee]).as_function()
+            else {
                 return Ok(false);
             };
             if func.bound.is_some() || func.is_class_constructor {
@@ -127,19 +128,19 @@ impl Vm<'_, '_> {
         let result = if argc <= 2 {
             let regs = self.runtime.active_storage.registers.as_mut_slice();
             let this_val = match abs_this {
-                Some(i) => std::mem::replace(&mut regs[i], Value::Undefined),
-                None => Value::Undefined,
+                Some(i) => std::mem::replace(&mut regs[i], Value::undefined()),
+                None => Value::undefined(),
             };
-            let callee_val = std::mem::replace(&mut regs[abs_callee], Value::Undefined);
+            let callee_val = std::mem::replace(&mut regs[abs_callee], Value::undefined());
             let stack_args: [Value; 2] = match argc {
-                0 => [Value::Undefined, Value::Undefined],
+                0 => [Value::undefined(), Value::undefined()],
                 1 => [
-                    std::mem::replace(&mut regs[abs_arg_start], Value::Undefined),
-                    Value::Undefined,
+                    std::mem::replace(&mut regs[abs_arg_start], Value::undefined()),
+                    Value::undefined(),
                 ],
                 _ => [
-                    std::mem::replace(&mut regs[abs_arg_start], Value::Undefined),
-                    std::mem::replace(&mut regs[abs_arg_start + 1], Value::Undefined),
+                    std::mem::replace(&mut regs[abs_arg_start], Value::undefined()),
+                    std::mem::replace(&mut regs[abs_arg_start + 1], Value::undefined()),
                 ],
             };
             let res =
@@ -161,7 +162,7 @@ impl Vm<'_, '_> {
             } else {
                 std::mem::forget(this_val);
             }
-            drop_value_cold(callee_val);
+            drop(callee_val);
             res
         } else if argc <= 8 {
             self.invoke_direct_native_medium(entry, abs_this, abs_callee, abs_arg_start, argc)
@@ -187,7 +188,7 @@ impl Vm<'_, '_> {
         if let Some(fast_res) = try_fast_global_native_call(callee_val, this_val, args, &mut ctx) {
             return fast_res;
         }
-        let Value::Function(func) = callee_val else {
+        let Some(func) = callee_val.as_function() else {
             unreachable!("checked native function");
         };
         crate::diagnostics::count!(native_calls);
@@ -216,15 +217,15 @@ impl Vm<'_, '_> {
     ) -> Result<Value, RuntimeError> {
         let regs = self.runtime.active_storage.registers.as_mut_slice();
         let this_val = match abs_this {
-            Some(i) => std::mem::replace(&mut regs[i], Value::Undefined),
-            None => Value::Undefined,
+            Some(i) => std::mem::replace(&mut regs[i], Value::undefined()),
+            None => Value::undefined(),
         };
-        let callee_val = std::mem::replace(&mut regs[abs_callee], Value::Undefined);
+        let callee_val = std::mem::replace(&mut regs[abs_callee], Value::undefined());
         let stack_args: [Value; 8] = std::array::from_fn(|i| {
             if i < argc {
-                std::mem::replace(&mut regs[abs_arg_start + i], Value::Undefined)
+                std::mem::replace(&mut regs[abs_arg_start + i], Value::undefined())
             } else {
-                Value::Undefined
+                Value::undefined()
             }
         });
         let res =
@@ -241,7 +242,7 @@ impl Vm<'_, '_> {
         } else {
             std::mem::forget(this_val);
         }
-        drop_value_cold(callee_val);
+        drop(callee_val);
         res
     }
 
@@ -257,13 +258,13 @@ impl Vm<'_, '_> {
     ) -> Result<Value, RuntimeError> {
         let regs = self.runtime.active_storage.registers.as_mut_slice();
         let this_val = match abs_this {
-            Some(i) => std::mem::replace(&mut regs[i], Value::Undefined),
-            None => Value::Undefined,
+            Some(i) => std::mem::replace(&mut regs[i], Value::undefined()),
+            None => Value::undefined(),
         };
-        let callee_val = std::mem::replace(&mut regs[abs_callee], Value::Undefined);
+        let callee_val = std::mem::replace(&mut regs[abs_callee], Value::undefined());
         let mut vec_args = Vec::with_capacity(argc);
         for src_reg in &mut regs[abs_arg_start..abs_arg_start + argc] {
-            vec_args.push(std::mem::replace(src_reg, Value::Undefined));
+            vec_args.push(std::mem::replace(src_reg, Value::undefined()));
         }
         self.invoke_direct_native_slice(entry, &callee_val, &this_val, &vec_args)
     }
@@ -302,14 +303,14 @@ impl Vm<'_, '_> {
         }
         let callee = self.take_reg(base);
         if argc <= 8 {
-            let mut buf = [const { Value::Undefined }; 8];
+            let mut buf = [const { Value::undefined() }; 8];
             for (i, slot) in buf.iter_mut().take(argc).enumerate() {
                 *slot = self.take_reg(base + 1 + i as u16);
             }
-            self.dispatch_call_slice(effective_dst, callee, Value::Undefined, &buf[..argc])
+            self.dispatch_call_slice(effective_dst, callee, Value::undefined(), &buf[..argc])
         } else {
             let args = self.take_arg_vec(base + 1, argc);
-            self.dispatch_call_slice(effective_dst, callee, Value::Undefined, &args)
+            self.dispatch_call_slice(effective_dst, callee, Value::undefined(), &args)
         }
     }
 
@@ -356,13 +357,13 @@ impl Vm<'_, '_> {
         // `regs[base + 2]` holds `thisArg`, and `regs[base + 3 ..]` holds `fn`'s args.
         if argc >= 1
             && matches!(
-                self.peek_reg(base + 1),
-                Value::Function(f)
+                self.peek_reg(base + 1).view(),
+                crate::ValueView::Function(f)
                     if f.bound.is_none()
                         && f.native == Some(NativeFunction::FunctionPrototypeCall)
                         && Rc::ptr_eq(f.creation_realm(), self.realm())
             )
-            && matches!(self.peek_reg(base), Value::Function(_))
+            && matches!(self.peek_reg(base).view(), crate::ValueView::Function(_))
         {
             if self.try_fast_native_slice_call(
                 effective_dst,
@@ -372,7 +373,7 @@ impl Vm<'_, '_> {
                 argc - 1,
             ) {
                 crate::diagnostics::count!(native_calls);
-                self.write_reg(base + 1, Value::Undefined);
+                self.write_reg(base + 1, Value::undefined());
                 return Ok(None);
             }
             let caller_base = self.top_base();
@@ -386,7 +387,7 @@ impl Vm<'_, '_> {
                 crate::diagnostics::count!(native_calls);
                 store_slot(
                     &mut self.runtime.active_storage.registers[caller_base + (base + 1) as usize],
-                    Value::Undefined,
+                    Value::undefined(),
                 );
                 return Ok(exit);
             }
@@ -400,7 +401,7 @@ impl Vm<'_, '_> {
                 crate::diagnostics::count!(native_calls);
                 store_slot(
                     &mut self.runtime.active_storage.registers[caller_base + (base + 1) as usize],
-                    Value::Undefined,
+                    Value::undefined(),
                 );
                 return Ok(None);
             }
@@ -427,7 +428,7 @@ impl Vm<'_, '_> {
         let this_value = self.take_reg(base);
         let callee = self.take_reg(base + 1);
         if argc <= 8 {
-            let mut buf = [const { Value::Undefined }; 8];
+            let mut buf = [const { Value::undefined() }; 8];
             for (i, slot) in buf.iter_mut().take(argc).enumerate() {
                 *slot = self.take_reg(base + 2 + i as u16);
             }
@@ -505,7 +506,7 @@ impl Vm<'_, '_> {
         argc: usize,
     ) -> Result<Option<Option<FrameExit>>, RuntimeError> {
         let kind = {
-            let Value::Function(func) = self.peek_reg(callee_reg) else {
+            let Some(func) = self.peek_reg(callee_reg).as_function() else {
                 return Ok(None);
             };
             let Some(k) = super::vm_call_fast::fast_call_kind_if_admitted(func) else {
@@ -514,7 +515,7 @@ impl Vm<'_, '_> {
             k
         };
 
-        let Value::Function(func) = self.take_reg(callee_reg) else {
+        let Some(func) = self.take_reg(callee_reg).into_function() else {
             unreachable!("verified direct leaf function");
         };
         crate::diagnostics::count!(ordinary_call_attempts);
@@ -563,7 +564,7 @@ impl Vm<'_, '_> {
             if let Some(r) = this_reg {
                 clear_slot(&mut self.runtime.active_storage.registers[caller_base + r as usize]);
             }
-            Value::Undefined
+            Value::undefined()
         };
 
         let (initial_flags, initial_written, is_clean) = match clean_meta {
@@ -571,7 +572,7 @@ impl Vm<'_, '_> {
             None => (0, 0, false),
         };
         let callee_base = match self.runtime.active_storage.push_clean_direct_leaf(
-            Value::Function(func),
+            Value::function(func),
             recv,
             None,
             width,
@@ -595,7 +596,7 @@ impl Vm<'_, '_> {
                     .registers
                     .split_at_mut(callee_base);
                 for (i, dst_slot) in callee_tail.iter_mut().take(copy_count).enumerate() {
-                    let val = std::mem::replace(&mut callers[start + i], Value::Undefined);
+                    let val = std::mem::replace(&mut callers[start + i], Value::undefined());
                     // Fresh callee window is guaranteed `Value::Undefined` by `push_clean_direct_leaf`,
                     // and identity parameter slots `0..copy_count` are pairwise distinct.
                     store_into_undefined_slot(dst_slot, val);
@@ -641,7 +642,7 @@ impl Vm<'_, '_> {
     ) -> Result<Option<FrameExit>, RuntimeError> {
         let arguments = self.pop_argument_array(args_reg, "function call spread")?;
         let callee = self.take_reg(callee_reg);
-        self.dispatch_call_slice(dst, callee, Value::Undefined, &arguments)
+        self.dispatch_call_slice(dst, callee, Value::undefined(), &arguments)
     }
 
     pub(super) fn call_resolved_spread(
@@ -688,17 +689,20 @@ impl Vm<'_, '_> {
         direct_eval_strict: bool,
     ) -> Result<Option<FrameExit>, RuntimeError> {
         let effective_direct_eval = matches!(
-            &callee,
-            Value::Function(function)
+            (callee).view(),
+            crate::ValueView::Function(function)
                 if function.native == Some(NativeFunction::Eval)
                     && Rc::ptr_eq(function.creation_realm(), self.realm())
         );
         if !effective_direct_eval {
-            return self.dispatch_call_slice(dst, callee, Value::Undefined, arguments);
+            return self.dispatch_call_slice(dst, callee, Value::undefined(), arguments);
         }
-        if let Some(result) =
-            try_fast_global_native_call(&callee, &Value::Undefined, arguments, &mut self.context())
-        {
+        if let Some(result) = try_fast_global_native_call(
+            &callee,
+            &Value::undefined(),
+            arguments,
+            &mut self.context(),
+        ) {
             if let Some(value) = self.handle_call_result(result)? {
                 self.write_reg(dst, value);
             }
@@ -712,7 +716,7 @@ impl Vm<'_, '_> {
             scope: scope.as_ref(),
             private: private.as_ref(),
         };
-        let Value::Function(function) = &callee else {
+        let Some(function) = (callee).as_function() else {
             unreachable!("direct eval function");
         };
         let result = self.with_context(|ctx| {
@@ -720,7 +724,7 @@ impl Vm<'_, '_> {
                 function.native_entry.expect("eval entry"),
                 crate::native::CallInfo {
                     callee: function,
-                    this_value: &Value::Undefined,
+                    this_value: &Value::undefined(),
                     is_construct: false,
                 },
                 arguments,
@@ -753,8 +757,8 @@ impl Vm<'_, '_> {
         let callee = self.take_reg(base);
         if argc <= 2 {
             let buf: [Value; 2] = match argc {
-                0 => [Value::Undefined, Value::Undefined],
-                1 => [self.take_reg(base + 1), Value::Undefined],
+                0 => [Value::undefined(), Value::undefined()],
+                1 => [self.take_reg(base + 1), Value::undefined()],
                 _ => [self.take_reg(base + 1), self.take_reg(base + 2)],
             };
             let res =
@@ -777,7 +781,7 @@ impl Vm<'_, '_> {
                 if i < argc {
                     self.take_reg(base + 1 + i as u16)
                 } else {
-                    Value::Undefined
+                    Value::undefined()
                 }
             });
             let res =
@@ -828,7 +832,7 @@ impl Vm<'_, '_> {
         let mut owned_args: Option<Vec<Value>> = None;
         loop {
             let args: &[Value] = owned_args.as_deref().unwrap_or(initial_args);
-            let Value::Function(func) = &callee else {
+            let Some(func) = (callee).as_function() else {
                 let result = self.with_context(|ctx| {
                     crate::function::call_with_arguments(
                         &callee, this_value, args, ctx, false, None,
@@ -842,15 +846,15 @@ impl Vm<'_, '_> {
 
             if let Some(bound) = &func.bound {
                 if matches!(
-                    &bound.target,
-                    Value::Function(target)
+                    (bound.target).view(),
+                    crate::ValueView::Function(target)
                         if target.native == Some(NativeFunction::FunctionPrototypeCall)
                             && Rc::ptr_eq(target.creation_realm(), self.realm())
                 ) {
                     let mut combined = Vec::with_capacity(bound.arguments.len() + args.len());
                     combined.extend_from_slice(&bound.arguments);
                     combined.extend_from_slice(args);
-                    let next_this = combined.first().cloned().unwrap_or(Value::Undefined);
+                    let next_this = combined.first().cloned().unwrap_or(Value::undefined());
                     let next_args = combined.get(1..).unwrap_or_default().to_vec();
                     let next_callee = bound.this_value.clone();
                     callee = next_callee;
@@ -901,7 +905,7 @@ impl Vm<'_, '_> {
                             if crate::function::is_callable_value(&this_value) =>
                         {
                             crate::diagnostics::count!(native_calls);
-                            let next_this = args.first().cloned().unwrap_or(Value::Undefined);
+                            let next_this = args.first().cloned().unwrap_or(Value::undefined());
                             let next_args = args.get(1..).unwrap_or_default().to_vec();
                             callee = this_value;
                             this_value = next_this;
@@ -912,8 +916,8 @@ impl Vm<'_, '_> {
                             if crate::function::is_callable_value(&this_value) =>
                         {
                             crate::diagnostics::count!(native_calls);
-                            let next_this = args.first().cloned().unwrap_or(Value::Undefined);
-                            let arg_array = args.get(1).cloned().unwrap_or(Value::Undefined);
+                            let next_this = args.first().cloned().unwrap_or(Value::undefined());
+                            let arg_array = args.get(1).cloned().unwrap_or(Value::undefined());
                             let list_res = self.with_context(|ctx| {
                                 crate::function::apply_argument_list(arg_array, ctx)
                             });
@@ -926,11 +930,11 @@ impl Vm<'_, '_> {
                             continue;
                         }
                         Some(NativeFunction::ReflectApply) => {
-                            let target = args.first().cloned().unwrap_or(Value::Undefined);
+                            let target = args.first().cloned().unwrap_or(Value::undefined());
                             if crate::function::is_callable_value(&target) {
                                 crate::diagnostics::count!(native_calls);
-                                let next_this = args.get(1).cloned().unwrap_or(Value::Undefined);
-                                let arg_list = args.get(2).cloned().unwrap_or(Value::Undefined);
+                                let next_this = args.get(1).cloned().unwrap_or(Value::undefined());
+                                let arg_list = args.get(2).cloned().unwrap_or(Value::undefined());
                                 let list_res = self.with_context(|ctx| {
                                     crate::reflect::reflect_argument_list(
                                         arg_list,
@@ -948,7 +952,7 @@ impl Vm<'_, '_> {
                             }
                         }
                         Some(NativeFunction::ReflectConstruct) => {
-                            let target = args.first().cloned().unwrap_or(Value::Undefined);
+                            let target = args.first().cloned().unwrap_or(Value::undefined());
                             let new_target = args.get(2).cloned().unwrap_or_else(|| target.clone());
                             if crate::reflect::ensure_reflect_constructor(&target, "target").is_ok()
                                 && crate::reflect::ensure_reflect_constructor(
@@ -958,7 +962,7 @@ impl Vm<'_, '_> {
                                 .is_ok()
                             {
                                 crate::diagnostics::count!(native_calls);
-                                let arg_list = args.get(1).cloned().unwrap_or(Value::Undefined);
+                                let arg_list = args.get(1).cloned().unwrap_or(Value::undefined());
                                 let list_res = self.with_context(|ctx| {
                                     crate::reflect::reflect_argument_list(
                                         arg_list,
@@ -1085,7 +1089,7 @@ impl Vm<'_, '_> {
         let mut owned_args: Option<Vec<Value>> = None;
         loop {
             let args: &[Value] = owned_args.as_deref().unwrap_or(initial_args);
-            if let Value::Function(func) = &target
+            if let Some(func) = (target).as_function()
                 && let Some(bound) = &func.bound
             {
                 let real_target = bound.target.clone();
@@ -1100,16 +1104,17 @@ impl Vm<'_, '_> {
                 continue;
             }
 
-            if let [Value::Number(date_value)] = args
+            if let [__qjs_v0] = args
+                && let Some(date_value) = __qjs_v0.as_number()
                 && matches!(
-                    &target,
-                    Value::Function(func) if func.native_kind() == Some(NativeFunction::Date)
+                    (target).view(),
+                    crate::ValueView::Function(func) if func.native_kind() == Some(NativeFunction::Date)
                 )
                 && target.same_value(&new_target)
             {
                 let result = crate::date::fast_construct_date_from_number(
                     target,
-                    *date_value,
+                    date_value,
                     &mut self.context(),
                 );
                 if let Some(value) = self.handle_call_result(result)? {
@@ -1118,7 +1123,7 @@ impl Vm<'_, '_> {
                 return Ok(None);
             }
 
-            let Value::Function(func) = &target else {
+            let Some(func) = (target).as_function() else {
                 let result = self.with_context(|ctx| {
                     crate::function::construct_function_slice(target, new_target, args, ctx)
                 });
@@ -1181,7 +1186,7 @@ impl Vm<'_, '_> {
                         let prepared = crate::function::enter_indexed_function_activation(
                             func,
                             &bytecode,
-                            Value::Object(receiver.clone()),
+                            Value::object(receiver.clone()),
                             args,
                             &mut self.context(),
                             new_target_arg,
@@ -1225,7 +1230,7 @@ impl Vm<'_, '_> {
                     let prepared = crate::function::enter_indexed_function_activation(
                         func,
                         &bytecode,
-                        Value::Object(receiver.clone()),
+                        Value::object(receiver.clone()),
                         args,
                         &mut self.context(),
                         new_target_arg,
@@ -1267,7 +1272,7 @@ impl Vm<'_, '_> {
                     func,
                     &bytecode,
                     &target,
-                    Value::Undefined,
+                    Value::undefined(),
                     args,
                     &mut self.context(),
                     Some(&new_target),
@@ -1303,11 +1308,11 @@ impl Vm<'_, '_> {
                 return Ok(None);
             };
             let atoms = self.realm().atoms();
-            let receiver = match &new_target {
-                Value::Function(nt_fn) => nt_fn.new_instance_receiver(prototype, atoms),
+            let receiver = match (new_target).view() {
+                crate::ValueView::Function(nt_fn) => nt_fn.new_instance_receiver(prototype, atoms),
                 _ => ObjectRef::with_prototype_slot(HashMap::new(), prototype, atoms),
             };
-            let this_value = Value::Object(receiver.clone());
+            let this_value = Value::object(receiver.clone());
             if func.is_class_constructor {
                 let init_res = self.with_context(|ctx| {
                     crate::function::initialize_instance_fields(func, &this_value, ctx)
@@ -1406,9 +1411,7 @@ pub(super) fn try_fast_global_native_call(
     arguments: &[Value],
     context: &mut crate::context::Context<'_>,
 ) -> Option<Result<Value, RuntimeError>> {
-    let Value::Function(function) = callee else {
-        return None;
-    };
+    let function = callee.as_function()?;
     let native = function.native?;
     let info = crate::native::CallInfo {
         callee: function,
@@ -1427,9 +1430,14 @@ pub(super) fn try_fast_global_native_call(
         | NativeFunction::DecodeUriComponent
         | NativeFunction::EncodeUri
         | NativeFunction::EncodeUriComponent => {
-            let source = match arguments.first().cloned().unwrap_or(Value::Undefined) {
-                Value::String(source) => source,
-                Value::Undefined => "undefined".to_owned().into(),
+            let source = match arguments
+                .first()
+                .cloned()
+                .unwrap_or(Value::undefined())
+                .into_owned()
+            {
+                crate::ValueOwned::String(source) => source,
+                crate::ValueOwned::Undefined => "undefined".to_owned().into(),
                 _ => return None,
             };
             let result = match native {
@@ -1443,43 +1451,60 @@ pub(super) fn try_fast_global_native_call(
                 }
                 _ => unreachable!("URI native matched above"),
             };
-            result.map(Value::String)
+            result.map(Value::string)
         }
         NativeFunction::StringFromCharCode => {
-            if let [Value::Number(number)] = arguments {
-                let code_unit = crate::to_uint32_number(*number) as u16;
+            if let [__qjs_v0] = arguments
+                && let Some(number) = __qjs_v0.as_number()
+            {
+                let code_unit = crate::to_uint32_number(number) as u16;
                 crate::diagnostics::count!(native_calls);
-                return Some(Ok(Value::String(crate::JsString::from_code_unit(
+                return Some(Ok(Value::string(crate::JsString::from_code_unit(
                     code_unit,
                 ))));
             }
             let result = fast_string_from_char_code_primitives(arguments)?;
-            result.map(Value::String)
+            result.map(Value::string)
         }
         NativeFunction::ParseInt => {
-            let source = match arguments.first().cloned().unwrap_or(Value::Undefined) {
-                Value::String(source) => source,
-                Value::Undefined => "undefined".to_owned().into(),
+            let source = match arguments
+                .first()
+                .cloned()
+                .unwrap_or(Value::undefined())
+                .into_owned()
+            {
+                crate::ValueOwned::String(source) => source,
+                crate::ValueOwned::Undefined => "undefined".to_owned().into(),
                 _ => return None,
             };
-            let radix = match arguments.get(1).cloned().unwrap_or(Value::Undefined) {
-                Value::Undefined => 0,
-                Value::Number(number) => to_int32_number(number),
+            let radix = match arguments
+                .get(1)
+                .cloned()
+                .unwrap_or(Value::undefined())
+                .into_owned()
+            {
+                crate::ValueOwned::Undefined => 0,
+                crate::ValueOwned::Number(number) => to_int32_number(number),
                 _ => return None,
             };
             let prefix = source.units().trim_start_ecmascript().ascii_prefix_cow();
-            Ok(Value::Number(crate::number::parse_int_string(
+            Ok(Value::number(crate::number::parse_int_string(
                 &prefix, radix,
             )))
         }
         NativeFunction::ParseFloat => {
-            let source = match arguments.first().cloned().unwrap_or(Value::Undefined) {
-                Value::String(source) => source,
-                Value::Undefined => "undefined".to_owned().into(),
+            let source = match arguments
+                .first()
+                .cloned()
+                .unwrap_or(Value::undefined())
+                .into_owned()
+            {
+                crate::ValueOwned::String(source) => source,
+                crate::ValueOwned::Undefined => "undefined".to_owned().into(),
                 _ => return None,
             };
             let prefix = source.units().trim_start_ecmascript().ascii_prefix_cow();
-            Ok(Value::Number(crate::number::parse_float_string(&prefix)))
+            Ok(Value::number(crate::number::parse_float_string(&prefix)))
         }
         NativeFunction::MathAbs
         | NativeFunction::MathAcos
@@ -1505,20 +1530,18 @@ pub(super) fn try_fast_global_native_call(
         | NativeFunction::MathTan
         | NativeFunction::MathTanh
         | NativeFunction::MathTrunc => {
-            Ok(Value::Number(fast_primitive_unary_math(native, arguments)?))
+            Ok(Value::number(fast_primitive_unary_math(native, arguments)?))
         }
-        NativeFunction::MathPow => Ok(Value::Number(fast_primitive_math_pow(arguments)?)),
+        NativeFunction::MathPow => Ok(Value::number(fast_primitive_math_pow(arguments)?)),
         NativeFunction::MathRandom if arguments.is_empty() => crate::math::native_math_random(),
         NativeFunction::ArrayPrototypeIndexOf => Ok(crate::array::fast_dense_array_index_of(
             this_value, arguments, context,
         )?),
         NativeFunction::Eval => {
-            let Some(Value::String(source)) = arguments.first() else {
-                return None;
-            };
+            let source = arguments.first().and_then(crate::Value::as_js_string)?;
             if crate::global::eval_source_is_only_comments_and_whitespace(source) {
                 crate::diagnostics::count!(native_calls);
-                return Some(Ok(Value::Undefined));
+                return Some(Ok(Value::undefined()));
             }
             match crate::global::try_eval_regexp_literal_source(source, context) {
                 Ok(Some(value)) => Ok(value),
@@ -1527,20 +1550,18 @@ pub(super) fn try_fast_global_native_call(
             }
         }
         NativeFunction::NumberPrototypeToString => {
-            let Value::Number(number) = this_value else {
-                return None;
-            };
-            let radix = match arguments.first() {
-                None | Some(Value::Undefined) => 10,
-                Some(Value::Number(radix)) if radix.fract() == 0.0 => {
-                    if !(2.0..=36.0).contains(radix) {
+            let number = this_value.as_number()?;
+            let radix = match arguments.first().as_ref().map(|v| v.view()) {
+                None | Some(crate::ValueView::Undefined) => 10,
+                Some(crate::ValueView::Number(radix)) if radix.fract() == 0.0 => {
+                    if !(2.0..=36.0).contains(&radix) {
                         return None;
                     }
-                    *radix as u32
+                    radix as u32
                 }
                 _ => return None,
             };
-            crate::number::number_to_radix_string(*number, radix).map(|s| Value::String(s.into()))
+            crate::number::number_to_radix_string(number, radix).map(|s| Value::string(s.into()))
         }
         NativeFunction::DatePrototypeGetTime => {
             crate::date::native_date_prototype_get_time(this_value.clone())
@@ -1579,11 +1600,10 @@ pub(super) fn try_fast_global_native_call(
             crate::date::native_date_prototype_value_of(this_value.clone())
         }
         NativeFunction::DatePrototypeSetTime => {
-            if !matches!(arguments.first(), Some(Value::Number(_)))
-                || arguments
-                    .iter()
-                    .skip(1)
-                    .any(|value| !matches!(value, Value::Undefined))
+            if !matches!(
+                arguments.first().as_ref().map(|v| v.view()),
+                Some(crate::ValueView::Number(_))
+            ) || arguments.iter().skip(1).any(|value| !value.is_undefined())
             {
                 return None;
             }
@@ -1596,13 +1616,11 @@ pub(super) fn try_fast_global_native_call(
             fast_string_sequence_native(native, this_value, arguments, context)?
         }
         NativeFunction::StringPrototypeCharAt => {
-            let Value::String(text) = this_value else {
-                return None;
-            };
-            let position = match arguments.first() {
-                None | Some(Value::Undefined) => 0.0,
-                Some(Value::Number(number)) if number.is_nan() => 0.0,
-                Some(Value::Number(number)) => number.trunc(),
+            let text = this_value.as_js_string()?;
+            let position = match arguments.first().as_ref().map(|v| v.view()) {
+                None | Some(crate::ValueView::Undefined) => 0.0,
+                Some(crate::ValueView::Number(number)) if number.is_nan() => 0.0,
+                Some(crate::ValueView::Number(number)) => number.trunc(),
                 _ => return None,
             };
             let code_unit = if position < 0.0 || position >= usize::MAX as f64 {
@@ -1610,7 +1628,7 @@ pub(super) fn try_fast_global_native_call(
             } else {
                 text.unit_at(position as usize)
             };
-            Ok(Value::String(match code_unit {
+            Ok(Value::string(match code_unit {
                 Some(code_unit) => crate::JsString::from_code_unit(code_unit),
                 None => crate::JsString::default(),
             }))
@@ -1619,28 +1637,27 @@ pub(super) fn try_fast_global_native_call(
             Ok(fast_primitive_string_char_code_at(this_value, arguments)?)
         }
         NativeFunction::StringPrototypeConcat => {
-            let Value::String(_) = this_value else {
-                return None;
-            };
-            if !arguments
-                .iter()
-                .all(|value| matches!(value, Value::String(_) | Value::Number(_)))
-            {
+            let _ = this_value.as_js_string()?;
+            if !arguments.iter().all(|value| {
+                matches!(
+                    value.view(),
+                    crate::ValueView::String(_) | crate::ValueView::Number(_)
+                )
+            }) {
                 return None;
             }
             let env = &mut *context;
             crate::string::native_string_prototype_concat(this_value.clone(), arguments, env)
         }
         NativeFunction::RegExpPrototypeTest => {
-            let Value::Object(obj) = this_value else {
-                return None;
-            };
-            if !matches!(arguments.first(), Some(Value::String(_)))
-                || !matches!(
-                    obj.own_data_property_read("lastIndex"),
-                    crate::value::OwnDataPropertyRead::Data(Value::Number(_))
-                )
-            {
+            let obj = this_value.as_object()?;
+            if !matches!(
+                arguments.first().as_ref().map(|v| v.view()),
+                Some(crate::ValueView::String(_))
+            ) || !matches!(
+                obj.own_data_property_read("lastIndex"),
+                crate::value::OwnDataPropertyRead::Data(v) if v.is_number()
+            ) {
                 return None;
             }
             let env = &mut *context;
@@ -1656,9 +1673,9 @@ pub(super) fn try_fast_global_native_call(
 }
 
 fn fast_primitive_unary_math(native: NativeFunction, arguments: &[Value]) -> Option<f64> {
-    let number = match arguments.first() {
-        Some(Value::Number(number)) => *number,
-        None | Some(Value::Undefined) => f64::NAN,
+    let number = match arguments.first().as_ref().map(|v| v.view()) {
+        Some(crate::ValueView::Number(number)) => number,
+        None | Some(crate::ValueView::Undefined) => f64::NAN,
         _ => return None,
     };
     let result = match native {
@@ -1692,9 +1709,9 @@ fn fast_primitive_unary_math(native: NativeFunction, arguments: &[Value]) -> Opt
 }
 
 fn fast_primitive_math_pow(arguments: &[Value]) -> Option<f64> {
-    let primitive_number = |value: Option<&Value>| match value {
-        Some(Value::Number(number)) => Some(*number),
-        None | Some(Value::Undefined) => Some(f64::NAN),
+    let primitive_number = |value: Option<&Value>| match value.as_ref().map(|v| v.view()) {
+        Some(crate::ValueView::Number(number)) => Some(number),
+        None | Some(crate::ValueView::Undefined) => Some(f64::NAN),
         _ => None,
     };
     let base = primitive_number(arguments.first())?;
@@ -1703,12 +1720,10 @@ fn fast_primitive_math_pow(arguments: &[Value]) -> Option<f64> {
 }
 
 fn fast_primitive_string_char_code_at(this_value: &Value, arguments: &[Value]) -> Option<Value> {
-    let Value::String(value) = this_value else {
-        return None;
-    };
-    let number = match arguments.first() {
-        Some(Value::Number(number)) => *number,
-        None | Some(Value::Undefined) => 0.0,
+    let value = this_value.as_js_string()?;
+    let number = match arguments.first().as_ref().map(|v| v.view()) {
+        Some(crate::ValueView::Number(number)) => number,
+        None | Some(crate::ValueView::Undefined) => 0.0,
         _ => return None,
     };
     let position = if number.is_nan() { 0.0 } else { number.trunc() };
@@ -1717,7 +1732,7 @@ fn fast_primitive_string_char_code_at(this_value: &Value, arguments: &[Value]) -
     } else {
         value.unit_at(position as usize)
     };
-    Some(Value::Number(code_unit.map_or(f64::NAN, f64::from)))
+    Some(Value::number(code_unit.map_or(f64::NAN, f64::from)))
 }
 
 fn fast_string_sequence_native(
@@ -1726,13 +1741,15 @@ fn fast_string_sequence_native(
     arguments: &[Value],
     context: &mut crate::context::Context<'_>,
 ) -> Option<Result<Value, RuntimeError>> {
-    if !matches!(this_value, Value::String(_)) {
+    if !this_value.is_string() {
         return None;
     }
-    if !arguments
-        .iter()
-        .all(|value| matches!(value, Value::Number(_) | Value::Undefined))
-    {
+    if !arguments.iter().all(|value| {
+        matches!(
+            value.view(),
+            crate::ValueView::Number(_) | crate::ValueView::Undefined
+        )
+    }) {
         return None;
     }
     let env = &mut *context;
@@ -1754,11 +1771,11 @@ fn fast_string_sequence_native(
 fn fast_string_from_char_code_numbers(arguments: &[Value]) -> crate::JsString {
     let mut result = crate::value::JsStringBuilder::with_capacity(arguments.len());
     for value in arguments {
-        let code_unit = match value {
-            Value::Number(number) if number.is_finite() && *number != 0.0 => {
+        let code_unit = match value.view() {
+            crate::ValueView::Number(number) if number.is_finite() && number != 0.0 => {
                 number.trunc().rem_euclid(65_536.0) as u16
             }
-            Value::Number(_) => 0,
+            crate::ValueView::Number(_) => 0,
             _ => unreachable!("fast path only accepts numeric arguments"),
         };
         result.push_unit(code_unit);
@@ -1769,36 +1786,35 @@ fn fast_string_from_char_code_numbers(arguments: &[Value]) -> crate::JsString {
 pub(super) fn fast_string_from_char_code_primitives(
     arguments: &[Value],
 ) -> Option<Result<crate::JsString, RuntimeError>> {
-    if arguments
-        .iter()
-        .all(|value| matches!(value, Value::Number(_)))
-    {
+    if arguments.iter().all(|value| value.is_number()) {
         return Some(Ok(fast_string_from_char_code_numbers(arguments)));
     }
 
     let mut result = crate::value::JsStringBuilder::with_capacity(arguments.len());
     for value in arguments {
-        let number = match value {
-            Value::Number(number) => *number,
-            Value::String(source) => match crate::conversion::js_string_to_number(source) {
-                Ok(number) => number,
-                Err(error) => return Some(Err(error)),
-            },
-            Value::Boolean(true) => 1.0,
-            Value::Boolean(false) | Value::Null => 0.0,
-            Value::Undefined => f64::NAN,
-            Value::BigInt(_) => {
+        let number = match value.view() {
+            crate::ValueView::Number(number) => number,
+            crate::ValueView::String(source) => {
+                match crate::conversion::js_string_to_number(source) {
+                    Ok(number) => number,
+                    Err(error) => return Some(Err(error)),
+                }
+            }
+            crate::ValueView::Boolean(true) => 1.0,
+            crate::ValueView::Boolean(false) | crate::ValueView::Null => 0.0,
+            crate::ValueView::Undefined => f64::NAN,
+            crate::ValueView::BigInt(_) => {
                 return Some(Err(RuntimeError {
                     thrown: None,
                     message: "TypeError: cannot convert BigInt to number".to_owned(),
                 }));
             }
-            Value::Object(_)
-            | Value::Function(_)
-            | Value::Array(_)
-            | Value::Map(_)
-            | Value::Set(_)
-            | Value::Proxy(_) => return None,
+            crate::ValueView::Object(_)
+            | crate::ValueView::Function(_)
+            | crate::ValueView::Array(_)
+            | crate::ValueView::Map(_)
+            | crate::ValueView::Set(_)
+            | crate::ValueView::Proxy(_) => return None,
         };
         let code_unit = if number.is_finite() && number != 0.0 {
             number.trunc().rem_euclid(65_536.0) as u16
@@ -1826,7 +1842,7 @@ mod tests {
                 crate::context::ExecutionMode::Script,
             );
             let mut vm = super::super::vm::Vm::new(&code, &mut runtime, activation).unwrap();
-            assert_eq!(vm.run().unwrap(), crate::Value::Number(2.0));
+            assert_eq!(vm.run().unwrap(), crate::Value::number(2.0));
             drop(vm);
             let storage = runtime.frame_stacks.take(false);
             assert!(
@@ -1856,7 +1872,7 @@ mod tests {
                  }\
                  runLet() + '|' + runVarAndMethod();"
             ),
-            Ok(crate::Value::String("500500:500500|501500".into()))
+            Ok(crate::Value::string("500500:500500|501500".into()))
         );
 
         // TDZ on uninitialized outer `let` capture (both read and write).
@@ -1874,7 +1890,7 @@ mod tests {
                  }\
                  checkTdz();"
             ),
-            Ok(crate::Value::String("true:true:9".into()))
+            Ok(crate::Value::string("true:true:9".into()))
         );
 
         // `const` capture throws TypeError on write while leaving binding intact.
@@ -1889,7 +1905,7 @@ mod tests {
                  }\
                  checkConst();"
             ),
-            Ok(crate::Value::String("true:42".into()))
+            Ok(crate::Value::string("true:42".into()))
         );
 
         // Stack-overflow unwinds cleanly and leaves subsequent calls functional.
@@ -1905,7 +1921,7 @@ mod tests {
                  }\
                  checkOverflow();"
             ),
-            Ok(crate::Value::Boolean(true))
+            Ok(crate::Value::boolean(true))
         );
     }
 
@@ -1923,7 +1939,7 @@ mod tests {
              driver();",
         )
         .unwrap();
-        assert_eq!(val, crate::Value::Number(500_500.0));
+        assert_eq!(val, crate::Value::number(500_500.0));
         let c = crate::counters().unwrap();
         // `driver` creates a capturing closure (1 generic frame); all 1,000 `add`
         // invocations enter as mutable-upvalue direct-leaf frames.

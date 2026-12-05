@@ -183,7 +183,7 @@ impl Realm {
     /// Returns this realm's `globalThis` object value.
     #[must_use]
     pub fn global_this(&self) -> Value {
-        self.realm.global_this().unwrap_or(Value::Undefined)
+        self.realm.global_this().unwrap_or(Value::undefined())
     }
 
     #[cfg(test)]
@@ -205,7 +205,9 @@ impl Realm {
     pub fn define_global(&self, name: impl Into<String>, value: Value) {
         let key = name.into();
         self.realm.insert_value(key.clone(), value.clone());
-        if let Some(Value::Object(global)) = self.realm.global_this() {
+        if let Some(crate::ValueOwned::Object(global)) =
+            self.realm.global_this().map(crate::Value::into_owned)
+        {
             global.define_property(key, Property::data(value, true, true, true));
         }
     }
@@ -215,7 +217,9 @@ impl Realm {
     pub fn define_non_enumerable_global(&self, name: impl Into<String>, value: Value) {
         let key = name.into();
         self.realm.insert_value(key.clone(), value.clone());
-        if let Some(Value::Object(global)) = self.realm.global_this() {
+        if let Some(crate::ValueOwned::Object(global)) =
+            self.realm.global_this().map(crate::Value::into_owned)
+        {
             global.define_non_enumerable(key, value);
         }
     }
@@ -228,7 +232,8 @@ impl Realm {
         {
             return cell.read().ok();
         }
-        if let Some(Value::Object(global)) = self.realm.global_this()
+        if let Some(crate::ValueOwned::Object(global)) =
+            self.realm.global_this().map(crate::Value::into_owned)
             && let Some(prop) = global.own_property(name)
             && !prop.is_accessor()
         {
@@ -245,7 +250,7 @@ impl Realm {
             .map(|arg| Value::string_from_utf8(arg))
             .collect();
         let array = ArrayRef::new(&self.realm, elements);
-        self.define_global("scriptArgs", Value::Array(array));
+        self.define_global("scriptArgs", Value::array(array));
     }
 
     /// Installs the Test262 `__quickjsRust*` host primitives on this realm.
@@ -358,10 +363,10 @@ impl Realm {
 }
 
 fn new_uninitialized_realm(atoms: &AtomDomain) -> (crate::function::Realm, Value) {
-    let global = Value::Object(ObjectRef::new(HashMap::new(), atoms));
+    let global = Value::object(ObjectRef::new(HashMap::new(), atoms));
     let mut values = HashMap::new();
     values.insert(GLOBAL_THIS_BINDING.into(), global.clone());
-    values.insert("undefined".into(), Value::Undefined);
+    values.insert("undefined".into(), Value::undefined());
     let realm = new_realm_sharing_atoms(values, atoms.clone());
     (realm, global)
 }

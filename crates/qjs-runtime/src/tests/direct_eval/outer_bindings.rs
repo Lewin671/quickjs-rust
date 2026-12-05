@@ -3,7 +3,7 @@
 use crate::{Value, eval};
 
 fn result(source: &str, expected: &str) {
-    assert_eq!(eval(source), Ok(Value::String(expected.into())), "{source}");
+    assert_eq!(eval(source), Ok(Value::string(expected.into())), "{source}");
 }
 
 #[test]

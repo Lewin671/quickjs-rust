@@ -135,7 +135,7 @@ mod tests {
             crate::eval(
                 "var t = 'abc'; t[0] + t[2] + t[3] + t[-1] + 'é'[0] + t.charAt(1) + t.charAt(-1) + t.charAt(NaN) + t.charAt() + t.charAt(9) + String.fromCharCode(65) + String.fromCharCode(0x1F600) + String.fromCharCode(-1).charCodeAt(0);"
             ),
-            Ok(crate::Value::String(
+            Ok(crate::Value::string(
                 "acundefinedundefinedébaaA\u{f600}65535".into()
             ))
         );

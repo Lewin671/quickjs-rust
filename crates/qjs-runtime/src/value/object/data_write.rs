@@ -162,29 +162,29 @@ mod tests {
         let mut live = Vec::new();
         for i in 0..9 {
             let object = ObjectRef::new(HashMap::new(), &domain);
-            object.set(format!("k{i}"), Value::Null);
+            object.set(format!("k{i}"), Value::null());
             live.push(object);
         }
         let object = ObjectRef::new(HashMap::new(), &domain);
         let key = domain.intern("new");
         assert!(matches!(
             object
-                .write_or_create_computed_data_key(&key, &Value::Number(1.0))
+                .write_or_create_computed_data_key(&key, &Value::number(1.0))
                 .result,
             OwnDataPropertyWrite::Written
         ));
         assert!(object.with_named(|store| store.is_dictionary()));
         let other = domain.intern("0");
-        object.write_or_create_computed_data_key(&other, &Value::Null);
-        object.write_or_create_computed_data_key(&key, &Value::Number(2.0));
+        object.write_or_create_computed_data_key(&other, &Value::null());
+        object.write_or_create_computed_data_key(&key, &Value::number(2.0));
         assert_eq!(object.own_property_names(), vec!["0", "new"]);
-        assert_eq!(object.get("new"), Some(Value::Number(2.0)));
+        assert_eq!(object.get("new"), Some(Value::number(2.0)));
         let repeated = ObjectRef::new(HashMap::new(), &domain);
         let key = domain.intern("k0");
-        repeated.write_or_create_computed_data_key(&key, &Value::Null);
+        repeated.write_or_create_computed_data_key(&key, &Value::null());
         assert!(!repeated.with_named(|store| store.is_dictionary()));
         let named = ObjectRef::new(HashMap::new(), &domain);
-        named.write_or_create_data_key(&domain.intern("stable"), &Value::Null, false);
+        named.write_or_create_data_key(&domain.intern("stable"), &Value::null(), false);
         assert!(!named.with_named(|store| store.is_dictionary()));
     }
     #[test]
@@ -196,7 +196,7 @@ mod tests {
             object
                 .write_or_create_computed_data_key_without_index_creation(
                     key,
-                    &Value::Number(value),
+                    &Value::number(value),
                 )
                 .result
         };
@@ -211,31 +211,31 @@ mod tests {
         assert!(matches!(write(&name, 2.0), OwnDataPropertyWrite::Written));
         assert!(!object.has_own_index_property());
         // An existing index property is overwritten in place.
-        object.write_or_create_computed_data_key(&index, &Value::Null);
+        object.write_or_create_computed_data_key(&index, &Value::null());
         assert!(matches!(write(&index, 3.0), OwnDataPropertyWrite::Written));
-        assert_eq!(object.get("3"), Some(Value::Number(3.0)));
+        assert_eq!(object.get("3"), Some(Value::number(3.0)));
     }
     #[test]
     fn computed_write_declines_accessors_and_inherited_readonly_before_effects() {
         let domain = crate::property::atom::AtomDomain::new();
         let parent = ObjectRef::new(HashMap::new(), &domain);
-        parent.define_property("x".into(), Property::data(Value::Null, true, false, true));
+        parent.define_property("x".into(), Property::data(Value::null(), true, false, true));
         let object = ObjectRef::with_prototype(HashMap::new(), Some(parent), &domain);
         let key = domain.intern("x");
         assert!(matches!(
             object
-                .write_or_create_computed_data_key(&key, &Value::Null)
+                .write_or_create_computed_data_key(&key, &Value::null())
                 .result,
             OwnDataPropertyWrite::NeedsSlowPath
         ));
         assert!(!object.has_own_property("x"));
         object.define_property(
             "x".into(),
-            Property::accessor(Some(Value::Undefined), None, true, true),
+            Property::accessor(Some(Value::undefined()), None, true, true),
         );
         assert!(matches!(
             object
-                .write_or_create_computed_data_key(&key, &Value::Null)
+                .write_or_create_computed_data_key(&key, &Value::null())
                 .result,
             OwnDataPropertyWrite::NeedsSlowPath
         ));

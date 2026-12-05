@@ -97,46 +97,9 @@ pub(crate) enum MegaAdmission {
 }
 
 /// Extracted hit payload returned after dropping both `NamedStore` and
-/// `MegaTable` `RefCell` borrows, ensuring `drop_value_cold(old)` never runs
-/// while any runtime table is borrowed.
-pub(crate) enum MegaHit {
-    Miss,
-    Number(f64),
-    Boolean(bool),
-    Null,
-    Undefined,
-    Heap(Value),
-}
-
-impl MegaHit {
-    #[inline(always)]
-    pub(crate) fn write_into(self, dst: &mut Value) -> bool {
-        match self {
-            Self::Miss => false,
-            Self::Number(n) => {
-                crate::bytecode::frame_bank::store_number_slot(dst, n);
-                true
-            }
-            Self::Boolean(b) => {
-                crate::bytecode::frame_bank::store_bool_slot(dst, b);
-                true
-            }
-            Self::Null => {
-                crate::bytecode::frame_bank::store_slot(dst, Value::Null);
-                true
-            }
-            Self::Undefined => {
-                crate::bytecode::frame_bank::clear_slot(dst);
-                true
-            }
-            Self::Heap(v) => {
-                crate::bytecode::frame_bank::store_slot(dst, v);
-                true
-            }
-        }
-    }
-}
-
+/// Probes the table under a single `NamedStore` borrow on `object` and returns
+/// an 8-byte `Option<Value>` in a single register so callers release all
+/// `RefCell` borrows before dropping any overwritten value in `dst`.
 impl MegaTable {
     pub(crate) fn insert(
         &mut self,
@@ -191,42 +154,40 @@ impl MegaTable {
     }
 
     /// Probes the table under a single `NamedStore` borrow on `object` and
-    /// returns the extracted [`MegaHit`] so callers release all `RefCell`
+    /// returns the extracted `Option<Value>` so callers release all `RefCell`
     /// borrows before overwriting `dst`.
     #[inline]
-    pub(crate) fn probe(&self, domain: &AtomDomain, object: &ObjectRef, key: &KeyLease) -> MegaHit {
+    pub(crate) fn probe(
+        &self,
+        domain: &AtomDomain,
+        object: &ObjectRef,
+        key: &KeyLease,
+    ) -> Option<Value> {
         let key_id = key.id().get();
         object.with_named(|store| {
             if !store.domain().ptr_eq(domain) || !store.is_published() {
                 crate::diagnostics::count!(ic_mega_misses_invalid);
-                return MegaHit::Miss;
+                return None;
             }
             let layout_id = store.layout_id().get();
             let epoch = store.mega_epoch();
             let entry = &self.entries[mega_index(layout_id, key_id)];
             if entry.kind == MegaKind::Empty {
                 crate::diagnostics::count!(ic_mega_misses_empty);
-                return MegaHit::Miss;
+                return None;
             }
             if entry.layout_id != layout_id || entry.epoch != epoch || entry.key_id != key_id {
                 crate::diagnostics::count!(ic_mega_misses_conflict);
-                return MegaHit::Miss;
+                return None;
             }
             let hit = match entry.kind {
-                MegaKind::Empty => MegaHit::Miss,
+                MegaKind::Empty => return None,
                 MegaKind::OwnData => {
-                    let Some(value) = store.slot_value(entry.slot as usize) else {
+                    if let Some(value) = store.slot_value(entry.slot as usize) {
+                        value.clone()
+                    } else {
                         crate::diagnostics::count!(ic_mega_misses_invalid);
-                        return MegaHit::Miss;
-                    };
-                    match value {
-                        Value::Number(n) => MegaHit::Number(*n),
-                        Value::Boolean(b) => MegaHit::Boolean(*b),
-                        Value::Null => MegaHit::Null,
-                        Value::Undefined => MegaHit::Undefined,
-                        heap => {
-                            MegaHit::Heap(crate::bytecode::frame_bank::clone_heap_value_cold(heap))
-                        }
+                        return None;
                     }
                 }
                 MegaKind::Missing => {
@@ -237,9 +198,9 @@ impl MegaTable {
                             .is_none_or(StructuralDependency::is_valid)
                     {
                         crate::diagnostics::count!(ic_mega_misses_invalid);
-                        return MegaHit::Miss;
+                        return None;
                     }
-                    MegaHit::Undefined
+                    Value::undefined()
                 }
                 MegaKind::InheritedConstant => {
                     if entry.key_recycle_gen != domain.key_recycle_gen()
@@ -249,23 +210,19 @@ impl MegaTable {
                             .is_some_and(StructuralDependency::is_valid)
                     {
                         crate::diagnostics::count!(ic_mega_misses_invalid);
-                        return MegaHit::Miss;
+                        return None;
                     }
                     match entry.constant.as_ref().and_then(Constant::data) {
-                        Some(Value::Number(n)) => MegaHit::Number(n),
-                        Some(Value::Boolean(b)) => MegaHit::Boolean(b),
-                        Some(Value::Null) => MegaHit::Null,
-                        Some(Value::Undefined) => MegaHit::Undefined,
-                        Some(v) => MegaHit::Heap(v),
+                        Some(v) => v,
                         None => {
                             crate::diagnostics::count!(ic_mega_misses_invalid);
-                            return MegaHit::Miss;
+                            return None;
                         }
                     }
                 }
             };
             crate::diagnostics::count!(ic_mega_hits);
-            hit
+            Some(hit)
         })
     }
 }

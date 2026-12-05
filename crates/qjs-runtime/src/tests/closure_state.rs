@@ -11,7 +11,7 @@ fn nested_closures_capture_live_outer_bindings() {
             "function make() { var n = 0; return function () { n += 1; return n; }; }
              var inc = make(); inc(); inc(); inc();"
         ),
-        Ok(Value::Number(3.0))
+        Ok(Value::number(3.0))
     );
     assert_eq!(
         eval(
@@ -24,7 +24,7 @@ fn nested_closures_capture_live_outer_bindings() {
              }
              build()();"
         ),
-        Ok(Value::Number(5.0))
+        Ok(Value::number(5.0))
     );
     assert_eq!(
         eval(
@@ -37,7 +37,7 @@ fn nested_closures_capture_live_outer_bindings() {
              }
              counters();"
         ),
-        Ok(Value::String("0:1:2".to_owned().into()))
+        Ok(Value::string("0:1:2".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -51,7 +51,7 @@ fn nested_closures_capture_live_outer_bindings() {
              keyed(function () { count += 1; });
              count;"
         ),
-        Ok(Value::Number(1.0))
+        Ok(Value::number(1.0))
     );
     assert_eq!(
         eval(
@@ -68,7 +68,7 @@ fn nested_closures_capture_live_outer_bindings() {
              }
              outer();"
         ),
-        Ok(Value::String("updated".to_owned().into()))
+        Ok(Value::string("updated".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -80,7 +80,7 @@ fn nested_closures_capture_live_outer_bindings() {
              let read = make();
              read() + ':' + src.join(',');"
         ),
-        Ok(Value::String("1:42,43".to_owned().into()))
+        Ok(Value::string("1:42,43".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -92,7 +92,7 @@ fn nested_closures_capture_live_outer_bindings() {
              let write = make();
              write() + ':' + src;"
         ),
-        Ok(Value::String("2:1".to_owned().into()))
+        Ok(Value::string("2:1".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -107,7 +107,7 @@ fn nested_closures_capture_live_outer_bindings() {
              sample.set(src, 0);
              src.join(',') + '|' + sample.join(',');"
         ),
-        Ok(Value::String("42,43|42,43,3,4".to_owned().into()))
+        Ok(Value::string("42,43|42,43,3,4".to_owned().into()))
     );
 }
 
@@ -129,7 +129,7 @@ fn captured_lexical_cell_is_shared_by_parent_and_sibling_closures() {
              }
              outer();"
         ),
-        Ok(Value::String("2:3:3".to_owned().into()))
+        Ok(Value::string("2:3:3".to_owned().into()))
     );
 }
 
@@ -149,7 +149,7 @@ fn sibling_string_appends_read_the_latest_shared_cell_value() {
              }
              outer();"
         ),
-        Ok(Value::String("ab".to_owned().into()))
+        Ok(Value::string("ab".to_owned().into()))
     );
 }
 
@@ -163,7 +163,7 @@ fn captured_const_read_uses_the_shared_lexical_cell() {
              }
              outer()();"
         ),
-        Ok(Value::Number(42.0))
+        Ok(Value::number(42.0))
     );
 }
 
@@ -180,7 +180,7 @@ fn captured_rest_parameter_shadows_same_named_caller_rest_parameter() {
              var value = inner('', 1);
              outer('', value);"
         ),
-        Ok(Value::String("number:1".to_owned().into()))
+        Ok(Value::string("number:1".to_owned().into()))
     );
 }
 
@@ -200,7 +200,7 @@ fn object_to_string_uses_callee_rest_capture_not_caller_rest_parameter() {
              var value = deferred(['x: ', ''], 1);
              outer([value]);"
         ),
-        Ok(Value::String("x: 1".to_owned().into()))
+        Ok(Value::string("x: 1".to_owned().into()))
     );
 }
 
@@ -213,7 +213,7 @@ fn object_to_string_preserves_shared_cell_side_effects() {
              String(object);
              value;"
         ),
-        Ok(Value::Number(7.0))
+        Ok(Value::number(7.0))
     );
 }
 
@@ -230,7 +230,7 @@ fn constructed_closure_uses_callee_capture_not_caller_same_named_local() {
              }
              caller('caller');"
         ),
-        Ok(Value::String("captured".to_owned().into()))
+        Ok(Value::string("captured".to_owned().into()))
     );
 }
 
@@ -246,7 +246,7 @@ fn loop_body_lexicals_get_per_iteration_environment() {
              while (i < 3) { let x = i; fns.push(function () { return x; }); i++; }
              fns.map(function (f) { return f(); }).join(',');"
         ),
-        Ok(Value::String("0,1,2".to_owned().into()))
+        Ok(Value::string("0,1,2".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -255,7 +255,7 @@ fn loop_body_lexicals_get_per_iteration_environment() {
              do { let x = i; fns.push(function () { return x; }); i++; } while (i < 3);
              fns.map(function (f) { return f(); }).join(',');"
         ),
-        Ok(Value::String("0,1,2".to_owned().into()))
+        Ok(Value::string("0,1,2".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -263,7 +263,7 @@ fn loop_body_lexicals_get_per_iteration_environment() {
              for (var i = 0; i < 3; i++) { let x = i; fns.push(function () { return x; }); }
              fns.map(function (f) { return f(); }).join(',');"
         ),
-        Ok(Value::String("0,1,2".to_owned().into()))
+        Ok(Value::string("0,1,2".to_owned().into()))
     );
     // A lexical declared in a nested block of the body is still per-iteration.
     assert_eq!(
@@ -273,7 +273,7 @@ fn loop_body_lexicals_get_per_iteration_environment() {
              while (i < 3) { { let x = i; fns.push(function () { return x; }); } i++; }
              fns.map(function (f) { return f(); }).join(',');"
         ),
-        Ok(Value::String("0,1,2".to_owned().into()))
+        Ok(Value::string("0,1,2".to_owned().into()))
     );
     // `continue` must still pass through the per-iteration refresh.
     assert_eq!(
@@ -288,7 +288,7 @@ fn loop_body_lexicals_get_per_iteration_environment() {
              }
              fns.map(function (f) { return f(); }).join(',');"
         ),
-        Ok(Value::String("0,2,3".to_owned().into()))
+        Ok(Value::string("0,2,3".to_owned().into()))
     );
     // A conditionally-assigned body lexical starts fresh (uninitialized) each
     // iteration rather than carrying the previous iteration's value.
@@ -302,7 +302,7 @@ fn loop_body_lexicals_get_per_iteration_environment() {
              }
              fns.map(function (f) { return String(f()); }).join(',');"
         ),
-        Ok(Value::String("10,undefined,undefined".to_owned().into()))
+        Ok(Value::string("10,undefined,undefined".to_owned().into()))
     );
 }
 
@@ -321,7 +321,7 @@ fn loop_body_iteration_environment_preserves_outer_captures() {
              while (i < 3) { let x = i; fns.push(function () { return s; }); s++; i++; }
              fns.map(function (f) { return f(); }).join(',');"
         ),
-        Ok(Value::String("3,3,3".to_owned().into()))
+        Ok(Value::string("3,3,3".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -330,7 +330,7 @@ fn loop_body_iteration_environment_preserves_outer_captures() {
              for (var i = 0; i < 3; i++) { let x = i; fns.push(function () { return s; }); s += 1; }
              fns.map(function (f) { return f(); }).join(',');"
         ),
-        Ok(Value::String("3,3,3".to_owned().into()))
+        Ok(Value::string("3,3,3".to_owned().into()))
     );
 }
 
@@ -348,7 +348,7 @@ fn for_let_initializer_closure_keeps_initial_iteration_environment() {
                  probeBody = function () { return x; }, run = false;
              probeBefore() + ':' + probeTest() + ':' + probeBody() + ':' + probeIncr();"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "outside:inside:inside:inside".to_owned().into()
         ))
     );
@@ -371,7 +371,7 @@ fn for_let_head_blocks_annex_b_function_hoist() {
                 return 'leaked';
              }());"
         ),
-        Ok(Value::String("ReferenceError:undefined".to_owned().into()))
+        Ok(Value::string("ReferenceError:undefined".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -388,7 +388,7 @@ fn for_let_head_blocks_annex_b_function_hoist() {
                 return 'leaked';
              }());"
         ),
-        Ok(Value::String("ReferenceError:undefined".to_owned().into()))
+        Ok(Value::string("ReferenceError:undefined".to_owned().into()))
     );
 }
 
@@ -401,7 +401,7 @@ fn sibling_closure_mutation_observes_latest_var_binding() {
              function f() { c = 0; var r = inc(); return r + ':' + c; }
              f() + ':' + c;"
         ),
-        Ok(Value::String("1:1:1".to_owned().into()))
+        Ok(Value::string("1:1:1".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -414,7 +414,7 @@ fn sibling_closure_mutation_observes_latest_var_binding() {
              }
              outer();"
         ),
-        Ok(Value::Number(1.0))
+        Ok(Value::number(1.0))
     );
     assert_eq!(
         eval(
@@ -427,7 +427,7 @@ fn sibling_closure_mutation_observes_latest_var_binding() {
              }
              outer() + ':' + c;"
         ),
-        Ok(Value::String("1:1:100".to_owned().into()))
+        Ok(Value::string("1:1:100".to_owned().into()))
     );
 }
 
@@ -442,7 +442,7 @@ fn forwarded_closure_write_is_visible_to_a_later_read_in_the_same_frame() {
             "var c = 0; function fwd(f) { f(); } \
              (function () { 'use strict'; fwd(() => { c++; }); c++; })(); c;"
         ),
-        Ok(Value::Number(2.0))
+        Ok(Value::number(2.0))
     );
     assert_eq!(
         eval(
@@ -452,7 +452,7 @@ fn forwarded_closure_write_is_visible_to_a_later_read_in_the_same_frame() {
                return c; \
              } outer();"
         ),
-        Ok(Value::Number(11.0))
+        Ok(Value::number(11.0))
     );
     // The compound-assignment-operator-calls-putvalue idiom: an inner arrow
     // (run via assert.throws-style forwarding) and a sibling update share the
@@ -462,7 +462,7 @@ fn forwarded_closure_write_is_visible_to_a_later_read_in_the_same_frame() {
             "var count = 0; function run(f) { f(); } \
              (function () { 'use strict'; run(() => { count += 1; }); count += 1; })(); count;"
         ),
-        Ok(Value::Number(2.0))
+        Ok(Value::number(2.0))
     );
 }
 
@@ -477,7 +477,7 @@ fn arrow_created_after_direct_eval_reads_updated_global_fallback() {
              } \
              foo()();"
         ),
-        Ok(Value::Number(10.0))
+        Ok(Value::number(10.0))
     );
 }
 
@@ -496,7 +496,7 @@ fn direct_eval_and_closures_share_the_same_local_cell() {
              }
              outer();"
         ),
-        Ok(Value::String("3:3:3".to_owned().into()))
+        Ok(Value::string("3:3:3".to_owned().into()))
     );
 }
 
@@ -509,7 +509,7 @@ fn sibling_calls_share_a_captured_global_var_cell() {
              function readAfterCall() { count = 0; increment(); return count; } \
              readAfterCall();"
         ),
-        Ok(Value::Number(1.0))
+        Ok(Value::number(1.0))
     );
 }
 
@@ -539,7 +539,7 @@ evaluated(); note();
 seen.join(' ');"#;
     assert_eq!(
         eval(source),
-        Ok(Value::String(
+        Ok(Value::string(
             "5:5 6:6 18:18 9:9 4:4 6:6 7:7".to_owned().into()
         ))
     );
@@ -560,7 +560,7 @@ var result = eval(...iter);
 String(result) + ' ' + nextCount + ' ' + globalThis.nextCount;"#;
     assert_eq!(
         eval(source),
-        Ok(Value::String("undefined 1 1".to_owned().into()))
+        Ok(Value::string("undefined 1 1".to_owned().into()))
     );
 }
 
@@ -574,7 +574,7 @@ n = 1; seen.push(outer());
 globalThis.n = 2; seen.push(outer());
 (function () { n = 3; })(); seen.push(outer());
 seen.join(' ');"#;
-    assert_eq!(eval(source), Ok(Value::String("0 1 2 3".to_owned().into())));
+    assert_eq!(eval(source), Ok(Value::string("0 1 2 3".to_owned().into())));
 }
 
 #[test]
@@ -586,7 +586,7 @@ fn global_descriptor_write_updates_a_captured_global_var_cell() {
              Object.defineProperty(globalThis, 'value', { value: 3 }); \
              read();"
         ),
-        Ok(Value::Number(3.0))
+        Ok(Value::number(3.0))
     );
 }
 
@@ -600,7 +600,7 @@ fn deleting_a_sloppy_global_invalidates_its_cached_cell() {
              delete leaked; \
              before + ':' + read();"
         ),
-        Ok(Value::String("number:undefined".to_owned().into()))
+        Ok(Value::string("number:undefined".to_owned().into()))
     );
 }
 
@@ -616,7 +616,7 @@ fn global_accessor_definition_deopts_a_cached_sloppy_global_cell() {
              }); \
              before + ':' + read();"
         ),
-        Ok(Value::String("1:5".to_owned().into()))
+        Ok(Value::string("1:5".to_owned().into()))
     );
 }
 
@@ -630,7 +630,7 @@ fn closure_created_inside_with_resolves_the_retained_with_object() {
              } \
              read()();"
         ),
-        Ok(Value::Number(10.0))
+        Ok(Value::number(10.0))
     );
 }
 
@@ -645,7 +645,7 @@ fn native_calls_do_not_write_a_shadowing_catch_cell_into_the_realm() {
              catch ([value, unused = parameter = function() { return value; }]) {} \
              value + ':' + before() + ':' + parameter();"
         ),
-        Ok(Value::String("outside:outside:inside".to_owned().into()))
+        Ok(Value::string("outside:outside:inside".to_owned().into()))
     );
 }
 
@@ -662,7 +662,7 @@ fn with_fallback_assignment_updates_the_outer_local_cell() {
              }
              outer();"
         ),
-        Ok(Value::String("2:2:false".to_owned().into()))
+        Ok(Value::string("2:2:false".to_owned().into()))
     );
 }
 
@@ -683,7 +683,7 @@ fn for_of_let_body_write_reaches_outer_closure() {
              for (let i of [1, 2]) { values = []; [10, 20].every(cb); out += values.join('|') + ';'; } \
              out;"
         ),
-        Ok(Value::String("10|20;10|20;".to_owned().into()))
+        Ok(Value::string("10|20;10|20;".to_owned().into()))
     );
 }
 
@@ -702,7 +702,7 @@ fn for_of_loop_variable_shadowing_outer_does_not_leak_into_the_outer_binding() {
                return x; \
              } f();"
         ),
-        Ok(Value::String("outer".to_owned().into()))
+        Ok(Value::string("outer".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -713,7 +713,7 @@ fn for_of_loop_variable_shadowing_outer_does_not_leak_into_the_outer_binding() {
                return probe(); \
              } f();"
         ),
-        Ok(Value::String("outer".to_owned().into()))
+        Ok(Value::string("outer".to_owned().into()))
     );
     // for-in over an object key set leaks the same way without the fix.
     assert_eq!(
@@ -724,7 +724,7 @@ fn for_of_loop_variable_shadowing_outer_does_not_leak_into_the_outer_binding() {
                return x; \
              } f();"
         ),
-        Ok(Value::String("outer".to_owned().into()))
+        Ok(Value::string("outer".to_owned().into()))
     );
 }
 
@@ -747,7 +747,7 @@ fn call_env_tdz_alias_does_not_clobber_initialized_for_of_binding() {
              } \
              'ok';"
         ),
-        Ok(Value::String("ok".to_owned().into()))
+        Ok(Value::string("ok".to_owned().into()))
     );
 }
 
@@ -765,7 +765,7 @@ fn for_of_let_body_write_to_distinct_outer_does_not_disturb_loop_variable() {
              for (let n of [1, 2, 3]) { add(n); seen += n; } \
              seen + ':' + total;"
         ),
-        Ok(Value::String("123:6".to_owned().into()))
+        Ok(Value::string("123:6".to_owned().into()))
     );
 }
 
@@ -787,7 +787,7 @@ fn shadowed_lexical_closures_keep_distinct_shared_cells() {
              } \
              make();"
         ),
-        Ok(Value::String("outer:changed:outer".to_owned().into()))
+        Ok(Value::string("outer:changed:outer".to_owned().into()))
     );
 }
 
@@ -805,7 +805,7 @@ fn for_let_head_allocates_a_cell_after_the_initializer_and_each_back_edge() {
              initializerProbe() + ':' + \
                iterationProbes.map(function(probe) { return probe(); }).join(',');"
         ),
-        Ok(Value::String("0:0,1,2".to_owned().into()))
+        Ok(Value::string("0:0,1,2".to_owned().into()))
     );
 }
 
@@ -817,67 +817,67 @@ fn direct_call_frames_host_only_non_capturing_closures() {
     // to an upvalue cell.
     assert_eq!(
         eval("function f() { var g = function () { return 7; }; return g(); } f() + ':' + f();"),
-        Ok(Value::String("7:7".to_owned().into()))
+        Ok(Value::string("7:7".to_owned().into()))
     );
     // Captured parameter and captured local must stay live and per-call.
     assert_eq!(
         eval(
             "function f(a) { var g = function () { return a; }; a = a + 1; return g(); } f(1) + ':' + f(10);"
         ),
-        Ok(Value::String("2:11".to_owned().into()))
+        Ok(Value::string("2:11".to_owned().into()))
     );
     assert_eq!(
         eval(
             "function f() { var n = 0; var inc = function () { n = n + 1; return n; }; inc(); inc(); return n; } f() + ':' + f();"
         ),
-        Ok(Value::String("2:2".to_owned().into()))
+        Ok(Value::string("2:2".to_owned().into()))
     );
     // Each call's closure must see its own frame, not a shared one.
     assert_eq!(
         eval(
             "function mk(v) { return function () { return v; }; } var a = mk(1), b = mk(2); a() + ':' + b();"
         ),
-        Ok(Value::String("1:2".to_owned().into()))
+        Ok(Value::string("1:2".to_owned().into()))
     );
     // An arrow captures `this` from the frame.
     assert_eq!(
         eval("var o = { v: 5, get: function () { var a = () => this.v; return a(); } }; o.get();"),
-        Ok(Value::Number(5.0))
+        Ok(Value::number(5.0))
     );
     // A nested closure over `arguments`.
     assert_eq!(
         eval(
             "function f() { var g = function () { return arguments.length; }; return g(1, 2) + ':' + arguments.length; } f(9);"
         ),
-        Ok(Value::String("2:1".to_owned().into()))
+        Ok(Value::string("2:1".to_owned().into()))
     );
     // A closure over the enclosing function expression's own name.
     assert_eq!(
         eval(
             "var f = function self(n) { var g = function () { return typeof self; }; return n ? g() : 'x'; }; f(1);"
         ),
-        Ok(Value::String("function".to_owned().into()))
+        Ok(Value::string("function".to_owned().into()))
     );
     // A closure created inside a loop captures the per-iteration binding.
     assert_eq!(
         eval(
             "function f() { var out = []; for (let i = 0; i < 3; i++) { out.push(function () { return i; }); } return out.map(function (g) { return g(); }).join(','); } f();"
         ),
-        Ok(Value::String("0,1,2".to_owned().into()))
+        Ok(Value::string("0,1,2".to_owned().into()))
     );
     // A class declared inside a call frame.
     assert_eq!(
         eval(
             "function f(v) { class C { get() { return v; } } return new C().get(); } f(3) + ':' + f(4);"
         ),
-        Ok(Value::String("3:4".to_owned().into()))
+        Ok(Value::string("3:4".to_owned().into()))
     );
     // A non-capturing closure alongside a captured local in the same body.
     assert_eq!(
         eval(
             "function f(a) { var pure = function () { return 1; }; var cap = function () { return a; }; return pure() + cap(); } f(41);"
         ),
-        Ok(Value::Number(42.0))
+        Ok(Value::number(42.0))
     );
 }
 
@@ -910,7 +910,7 @@ fn closures_made_beside_a_direct_eval_see_every_rebinding() {
              }
              run() + '|' + run();"
         ),
-        Ok(Value::String("1,2,0,11,22,5,5,7|1,2,0,11,22,5,5,7".into()))
+        Ok(Value::string("1,2,0,11,22,5,5,7|1,2,0,11,22,5,5,7".into()))
     );
 }
 
@@ -920,7 +920,7 @@ fn mutable_parameter_capture_does_not_inherit_an_unrelated_global_const_policy()
         eval(
             "const x = 1; function outer(x) { return () => ++x; } const write = outer(8); write() + ':' + write() + ':' + x;"
         ),
-        Ok(Value::String("9:10:1".into()))
+        Ok(Value::string("9:10:1".into()))
     );
 }
 
@@ -930,13 +930,13 @@ fn string_compound_assignment_checks_const_after_coercion() {
         eval(
             "(function() { let calls = 0; const value = { valueOf() { calls++; return 1; } }; try { value += 's'; } catch (error) { return error.name + ':' + calls; } })();"
         ),
-        Ok(Value::String("TypeError:1".into()))
+        Ok(Value::string("TypeError:1".into()))
     );
     assert_eq!(
         eval(
             "const text = 'a'; let result = 'none'; try { Function(\"text += 'b'\")(); } catch (error) { result = error.name; } result + ':' + text;"
         ),
-        Ok(Value::String("TypeError:a".into()))
+        Ok(Value::string("TypeError:a".into()))
     );
 }
 
@@ -946,7 +946,7 @@ fn sloppy_self_string_compound_assignment_preserves_expression_value() {
         eval(
             "(function named() { let calls = 0; named[Symbol.toPrimitive] = function() { calls++; return 'n'; }; const result = (named += 's'); return result + ':' + calls + ':' + typeof named; })();"
         ),
-        Ok(Value::String("ns:1:function".into()))
+        Ok(Value::string("ns:1:function".into()))
     );
 }
 
@@ -956,7 +956,7 @@ fn escaped_uninitialized_block_cells_survive_later_iteration_initialization() {
         eval(
             "(function() { const reads = []; for (let i = 0; i < 2; i++) { reads.push(() => value); if (i === 0) continue; let value = 7; } return reads.map(read => { try { return read(); } catch(error) { return error.name; } }).join(':'); })();"
         ),
-        Ok(Value::String("ReferenceError:7".into()))
+        Ok(Value::string("ReferenceError:7".into()))
     );
 }
 
@@ -966,7 +966,7 @@ fn global_string_compound_assignment_respects_property_descriptors() {
         eval(
             "(function() { Object.defineProperty(globalThis, 's3bText', { value: 'a', configurable: true }); const result = []; for (const source of [\"s3bText += 'b'\", \"'use strict'; s3bText += 'b'\"]) { try { Function(source)(); result.push('ignored'); } catch(error) { result.push(error.name); } result.push(globalThis.s3bText); } delete globalThis.s3bText; return result.join(':'); })();"
         ),
-        Ok(Value::String("ignored:a:TypeError:a".into()))
+        Ok(Value::string("ignored:a:TypeError:a".into()))
     );
 }
 
@@ -976,6 +976,6 @@ fn global_lexical_tdz_precedes_a_same_named_object_property_in_function_reads() 
         eval(
             "globalThis.hidden = 10; let result; function read() { return typeof hidden; } try { result = read(); } catch(error) { result = error.name; } let hidden = 3; result + ':' + hidden;"
         ),
-        Ok(Value::String("ReferenceError:3".into()))
+        Ok(Value::string("ReferenceError:3".into()))
     );
 }

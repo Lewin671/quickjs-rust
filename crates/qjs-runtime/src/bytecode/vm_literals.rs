@@ -39,10 +39,13 @@ pub(super) fn try_new_dense_array_in_regs(
     let base = dst as usize;
     let mut element_values = Vec::with_capacity(count);
     for index in 0..count {
-        element_values.push(std::mem::replace(&mut regs[base + index], Value::Undefined));
+        element_values.push(std::mem::replace(
+            &mut regs[base + index],
+            Value::undefined(),
+        ));
     }
     let array = ArrayRef::new(realm, element_values);
-    store_slot(&mut regs[base], Value::Array(array));
+    store_slot(&mut regs[base], Value::array(array));
     true
 }
 
@@ -54,7 +57,7 @@ pub(super) fn new_const_array_in_regs(
     template: &[Value],
 ) {
     let array = ArrayRef::new(realm, template.to_vec());
-    store_slot(&mut regs[dst as usize], Value::Array(array));
+    store_slot(&mut regs[dst as usize], Value::array(array));
 }
 
 #[inline(never)]
@@ -67,7 +70,7 @@ pub(super) fn try_new_object_literal_in_regs(
         return false;
     };
     let object = ObjectRef::with_prototype(HashMap::new(), Some(prototype), realm.atoms());
-    store_slot(&mut regs[dst as usize], Value::Object(object));
+    store_slot(&mut regs[dst as usize], Value::object(object));
     true
 }
 
@@ -96,36 +99,43 @@ fn build_object_data_literal_in_regs(
 ) {
     let base = dst as usize;
     if count == 2 && shape.unique_len() == 2 {
-        let first = std::mem::replace(&mut regs[base], Value::Undefined);
-        let second = std::mem::replace(&mut regs[base + 1], Value::Undefined);
-        let home_functions = [&first, &second].map(|value| match value {
-            Value::Function(function) if !function.constructable => Some(function.clone()),
+        let first = std::mem::replace(&mut regs[base], Value::undefined());
+        let second = std::mem::replace(&mut regs[base + 1], Value::undefined());
+        let home_functions = [&first, &second].map(|value| match value.view() {
+            crate::ValueView::Function(function) if !function.constructable => {
+                Some(function.clone())
+            }
             _ => None,
         });
         let object = ObjectRef::with_literal_pair(shape, [first, second], prototype, realm.atoms());
         for function in home_functions.into_iter().flatten() {
-            function.set_home_object(Value::Object(object.clone()));
+            function.set_home_object(Value::object(object.clone()));
         }
-        store_slot(&mut regs[base], Value::Object(object));
+        store_slot(&mut regs[base], Value::object(object));
         return;
     }
 
     let mut values = Vec::with_capacity(count);
     for index in 0..count {
-        values.push(std::mem::replace(&mut regs[base + index], Value::Undefined));
+        values.push(std::mem::replace(
+            &mut regs[base + index],
+            Value::undefined(),
+        ));
     }
     let home_functions = values
         .iter()
-        .filter_map(|value| match value {
-            Value::Function(function) if !function.constructable => Some(function.clone()),
+        .filter_map(|value| match value.view() {
+            crate::ValueView::Function(function) if !function.constructable => {
+                Some(function.clone())
+            }
             _ => None,
         })
         .collect::<Vec<_>>();
     let object = ObjectRef::with_literal_properties(shape, values, prototype, realm.atoms());
     for function in home_functions {
-        function.set_home_object(Value::Object(object.clone()));
+        function.set_home_object(Value::object(object.clone()));
     }
-    store_slot(&mut regs[base], Value::Object(object));
+    store_slot(&mut regs[base], Value::object(object));
 }
 
 impl Vm<'_, '_> {
@@ -147,7 +157,7 @@ impl Vm<'_, '_> {
                 .all(|element| matches!(element, ArrayElementKind::Expr))
         {
             let array = ArrayRef::new(self.realm(), element_values);
-            self.write_reg(dst, Value::Array(array));
+            self.write_reg(dst, Value::array(array));
             return Ok(());
         }
 
@@ -161,7 +171,7 @@ impl Vm<'_, '_> {
                 }
                 ArrayElementKind::Elision => {
                     holes.push(values.len());
-                    values.push(Value::Undefined);
+                    values.push(Value::undefined());
                 }
                 ArrayElementKind::Spread => {
                     let value = next_value.next().ok_or_else(stack_underflow)?;
@@ -175,13 +185,13 @@ impl Vm<'_, '_> {
             }
         }
         let array = ArrayRef::new_sparse(self.realm(), values, holes);
-        self.write_reg(dst, Value::Array(array));
+        self.write_reg(dst, Value::array(array));
         Ok(())
     }
 
     pub(super) fn new_const_array(&mut self, dst: u16, template: &[Value]) {
         let array = ArrayRef::new(self.realm(), template.to_vec());
-        self.write_reg(dst, Value::Array(array));
+        self.write_reg(dst, Value::array(array));
     }
 
     pub(super) fn extend_array(
@@ -195,7 +205,7 @@ impl Vm<'_, '_> {
         for index in 0..count {
             element_values.push(self.take_reg((base + index) as u16));
         }
-        let Value::Array(array) = self.peek_reg(array_reg).clone() else {
+        let Some(array) = self.peek_reg(array_reg).clone().into_array() else {
             return Err(stack_underflow());
         };
         let mut next_value = element_values.into_iter();
@@ -249,20 +259,20 @@ impl Vm<'_, '_> {
             .iter()
             .cloned()
             .map(|s| match s {
-                Some(s) => Value::String(s),
-                None => Value::Undefined,
+                Some(s) => Value::string(s),
+                None => Value::undefined(),
             })
             .collect::<Vec<_>>();
-        let raw_values = raw.iter().cloned().map(Value::String).collect::<Vec<_>>();
+        let raw_values = raw.iter().cloned().map(Value::string).collect::<Vec<_>>();
         let cooked_array = ArrayRef::new(self.realm(), cooked_values);
         let raw_array = ArrayRef::new(self.realm(), raw_values);
         raw_array.freeze();
         cooked_array.define_property(
             "raw".to_owned(),
-            Property::fixed_non_enumerable(Value::Array(raw_array)),
+            Property::fixed_non_enumerable(Value::array(raw_array)),
         );
         cooked_array.freeze();
-        let template_object = Value::Array(cooked_array);
+        let template_object = Value::array(cooked_array);
         let realm_weak = Rc::downgrade(self.realm());
         self.current_bytecode()
             .template_objects
@@ -278,7 +288,7 @@ impl Vm<'_, '_> {
     pub(super) fn new_object_literal(&mut self, dst: u16) {
         let prototype = self.cached_object_prototype();
         let object = ObjectRef::with_prototype(HashMap::new(), prototype, self.realm().atoms());
-        self.write_reg(dst, Value::Object(object));
+        self.write_reg(dst, Value::object(object));
     }
 
     pub(super) fn new_object_data_literal(
@@ -302,7 +312,7 @@ impl Vm<'_, '_> {
         let value = self.take_reg(fn_reg);
         let key_value = self.take_reg(key_reg);
         let key = self.with_context(|key_env| to_property_key_value(key_value, key_env))?;
-        if let Value::Function(ref function) = value {
+        if let Some(function) = value.as_function() {
             let base = function_name_from_property_key(&key).unwrap_or_default();
             let name = match kind {
                 ComputedNameKind::Plain => base,
@@ -321,7 +331,7 @@ impl Vm<'_, '_> {
             };
             function.define_property(
                 "name".to_owned(),
-                Property::data(Value::String(name), false, false, true),
+                Property::data(Value::string(name), false, false, true),
             );
         }
         self.write_reg(key_reg, key.into_value());
@@ -343,9 +353,9 @@ impl Vm<'_, '_> {
             apply_object_literal_proto(&object, value, &self.context())?;
             return Ok(());
         }
-        if let Value::Function(ref function) = value {
+        if let Some(function) = value.as_function() {
             if !function.constructable {
-                function.set_home_object(Value::Object(object.clone()));
+                function.set_home_object(Value::object(object.clone()));
             }
         }
         let key = self.with_context(|key_env| to_property_key_value(key_value, key_env))?;
@@ -359,7 +369,7 @@ impl Vm<'_, '_> {
         src_reg: u16,
     ) -> Result<(), RuntimeError> {
         let source = self.take_reg(src_reg);
-        if matches!(source, Value::Null | Value::Undefined) {
+        if source.is_nullish() {
             self.object_literal_target(obj_reg)?;
             return Ok(());
         }
@@ -378,8 +388,8 @@ impl Vm<'_, '_> {
     }
 
     fn object_literal_target(&self, obj_reg: u16) -> Result<ObjectRef, RuntimeError> {
-        match self.peek_reg(obj_reg) {
-            Value::Object(object) => Ok(object.clone()),
+        match self.peek_reg(obj_reg).view() {
+            crate::ValueView::Object(object) => Ok(object.clone()),
             _ => Err(RuntimeError {
                 thrown: None,
                 message: "object literal target missing".to_owned(),
@@ -408,14 +418,14 @@ fn apply_object_literal_proto(
     proto: Value,
     env: &crate::context::Context<'_>,
 ) -> Result<(), RuntimeError> {
-    let prototype = match proto {
-        Value::Null => Some(None),
-        Value::Object(object) if crate::symbol::is_symbol_primitive(&object) => None,
-        Value::Object(object) => Some(Some(Prototype::Object(object))),
-        Value::Function(function) => Some(Some(Prototype::Function(function))),
-        Value::Array(array) => Some(Some(crate::array_as_prototype_slot(&array, env))),
-        Value::Map(map) => Some(Some(Prototype::Object(map.object()))),
-        Value::Set(set) => Some(Some(Prototype::Object(set.object()))),
+    let prototype = match proto.into_owned() {
+        crate::ValueOwned::Null => Some(None),
+        crate::ValueOwned::Object(object) if crate::symbol::is_symbol_primitive(&object) => None,
+        crate::ValueOwned::Object(object) => Some(Some(Prototype::Object(object))),
+        crate::ValueOwned::Function(function) => Some(Some(Prototype::Function(function))),
+        crate::ValueOwned::Array(array) => Some(Some(crate::array_as_prototype_slot(&array, env))),
+        crate::ValueOwned::Map(map) => Some(Some(Prototype::Object(map.object()))),
+        crate::ValueOwned::Set(set) => Some(Some(Prototype::Object(set.object()))),
         _ => None,
     };
     if let Some(prototype) = prototype {
@@ -445,7 +455,7 @@ fn define_object_literal_property(
         descriptor.merge_missing_accessor_halves(existing);
     }
     let success =
-        object::define_property_on_value_key(Value::Object(object.clone()), key, descriptor, env)?;
+        object::define_property_on_value_key(Value::object(object.clone()), key, descriptor, env)?;
     if !success {
         return Err(RuntimeError {
             thrown: None,

@@ -104,9 +104,9 @@ pub(crate) fn install_reflect(
     reflect_object.set_to_string_tag("Reflect");
     crate::symbol::define_well_known_to_string_tag(env, &reflect_object, "Reflect");
 
-    let reflect_value = Value::Object(reflect_object);
+    let reflect_value = Value::object(reflect_object);
     env.insert_realm("Reflect".to_owned(), reflect_value.clone());
-    if let Value::Object(global_object) = global_this {
+    if let crate::ValueView::Object(global_object) = global_this.view() {
         global_object.define_non_enumerable("Reflect".to_owned(), reflect_value);
     }
 }
@@ -120,7 +120,7 @@ fn define_reflect_function(
 ) {
     object.define_non_enumerable(
         key.to_owned(),
-        Value::Function(Function::new_native(
+        Value::function(Function::new_native(
             Some(key),
             length,
             native,

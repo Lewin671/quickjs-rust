@@ -17,7 +17,7 @@ fn accumulates_stable_properties_and_dense_indices() {
              properties(0) + ':' + properties(1) + ':' + properties(5) + ':' + \
                indices(0) + ':' + indices(1) + ':' + indices(5);"
         ),
-        Ok(Value::String("0:3:15:0:6:30".to_owned().into()))
+        Ok(Value::string("0:3:15:0:6:30".to_owned().into()))
     );
 }
 
@@ -38,7 +38,7 @@ fn accumulates_stable_local_reads_without_freezing_mutating_slots() {
              } \
              stable(5) + ':' + accumulator(4) + ':' + counter(5);"
         ),
-        Ok(Value::String("15:16:10".to_owned().into()))
+        Ok(Value::string("15:16:10".to_owned().into()))
     );
 }
 
@@ -60,7 +60,7 @@ fn accumulates_stable_global_reads_but_preserves_global_accessors() {
              } \
              stable(5) + ':' + observed(4) + ':' + reads;"
         ),
-        Ok(Value::String("15:8:4".to_owned().into()))
+        Ok(Value::string("15:8:4".to_owned().into()))
     );
 }
 
@@ -78,7 +78,7 @@ fn empty_and_bitwise_branch_counted_loops_keep_their_results() {
              } \
              empty(0) + ':' + empty(7) + ':' + branch(0) + ':' + branch(7);"
         ),
-        Ok(Value::String("0:7:0:10".to_owned().into()))
+        Ok(Value::string("0:7:0:10".to_owned().into()))
     );
 }
 
@@ -99,7 +99,7 @@ fn accumulation_loops_observe_accessors_and_concatenate_string_reads() {
              } \
              accessor(4) + ':' + reads + ':' + stringValue(3);"
         ),
-        Ok(Value::String("10:4:0xxx".to_owned().into()))
+        Ok(Value::string("10:4:0xxx".to_owned().into()))
     );
 }
 
@@ -119,7 +119,7 @@ fn accumulation_loops_coerce_string_limits_and_read_holes_as_undefined() {
              } \
              stringLimit('3') + ':' + String(sparse(3));"
         ),
-        Ok(Value::String("3:NaN".to_owned().into()))
+        Ok(Value::string("3:NaN".to_owned().into()))
     );
 }
 
@@ -136,7 +136,7 @@ fn accumulates_numeric_global_local_method_and_stateful_calls() {
              function statefulCall(n) { var f = makeWriter(); var sum = 0; for (var i = 0; i < n; i++) sum += f(); return sum + ':' + f(); } \
              globalCall(6) + ':' + localCall(6) + ':' + methodCall(6) + ':' + statefulCall(6);"
         ),
-        Ok(Value::String("21:33:27:21:7".to_owned().into()))
+        Ok(Value::string("21:33:27:21:7".to_owned().into()))
     );
 }
 
@@ -150,7 +150,7 @@ fn accumulates_two_argument_numeric_global_local_and_method_calls() {
              function methodCall(n) { var object = { f: add }; var sum = 0; for (var i = 0; i < n; i++) sum += object.f(i, 4); return sum; } \
              globalCall(4) + ':' + localCall(4) + ':' + methodCall(4);"
         ),
-        Ok(Value::String("14:18:22".to_owned().into()))
+        Ok(Value::string("14:18:22".to_owned().into()))
     );
 }
 
@@ -162,7 +162,7 @@ fn two_argument_call_loops_concatenate_string_arguments() {
              function run(n) { var result = ''; for (var i = 0; i < n; i++) result += append(i, 'x'); return result; } \
              run(4);"
         ),
-        Ok(Value::String("0x1x2x3x".to_owned().into()))
+        Ok(Value::string("0x1x2x3x".to_owned().into()))
     );
 }
 
@@ -181,7 +181,7 @@ fn call_loops_observe_accessor_callees_and_add_boolean_results() {
              } \
              accessorCall(4) + ':' + gets + ':' + booleanCall(4);"
         ),
-        Ok(Value::String("10:4:2".to_owned().into()))
+        Ok(Value::string("10:4:2".to_owned().into()))
     );
 }
 
@@ -198,7 +198,7 @@ fn call_loops_see_callee_writes_to_a_captured_loop_limit() {
              } \
              shrinkingLimit(6);"
         ),
-        Ok(Value::String("3:3".to_owned().into()))
+        Ok(Value::string("3:3".to_owned().into()))
     );
 }
 
@@ -225,7 +225,7 @@ fn dense_array_loops_keep_results_when_calls_alternate_numeric_and_mixed_inputs(
              } \
              out.join(',');"
         ),
-        Ok(Value::String("10,1a34,10,1a34,10,1a34".to_owned().into()))
+        Ok(Value::string("10,1a34,10,1a34,10,1a34".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -237,7 +237,7 @@ fn dense_array_loops_keep_results_when_calls_alternate_numeric_and_mixed_inputs(
              var second = [1, 2, 3]; \
              mutate(first, 3) + '|' + mutate(second, 3) + '|' + mutate(first, 3);"
         ),
-        Ok(Value::String("2-4-6|2-4-6|4-8-12".to_owned().into()))
+        Ok(Value::string("2-4-6|2-4-6|4-8-12".to_owned().into()))
     );
 }
 
@@ -252,38 +252,38 @@ fn counted_loop_headers_preserve_coercion_break_continue_and_capture_semantics()
         eval(
             "function run(n) { var s = 0; for (var i = 0; i < n; i++) { s += 2; } return s; } run(0) + ':' + run(1) + ':' + run(5);"
         ),
-        Ok(Value::String("0:2:10".to_owned().into()))
+        Ok(Value::string("0:2:10".to_owned().into()))
     );
     assert_eq!(
         eval(
             "function run(limit) { var s = 0; for (var i = 0; i < limit; i++) { s += 1; } return s; } run('3');"
         ),
-        Ok(Value::Number(3.0))
+        Ok(Value::number(3.0))
     );
     assert_eq!(
         eval(
             "function run(n) { var s = 0; for (var i = 0; i < n; i++) { if (i === 2) { continue; } if (i === 4) { break; } s += i; } return s; } run(9);"
         ),
-        Ok(Value::Number(4.0))
+        Ok(Value::number(4.0))
     );
     assert_eq!(
         eval(
             "function run(n) { var fns = []; for (let i = 0; i < n; i++) { fns.push(function () { return i; }); } return fns.map(function (f) { return f(); }).join(','); } run(3);"
         ),
-        Ok(Value::String("0,1,2".to_owned().into()))
+        Ok(Value::string("0,1,2".to_owned().into()))
     );
     assert_eq!(
         eval(
             "function run(n) { var s = 0; var i = 0; while (i < n) { s += i; i = i + 1; } return s + ':' + i; } run(4);"
         ),
-        Ok(Value::String("6:4".to_owned().into()))
+        Ok(Value::string("6:4".to_owned().into()))
     );
     // An operand that throws on coercion must still throw from the fused op.
     assert_eq!(
         eval(
             "function run(n) { var s = 0; for (var i = 0; i < n; i++) { s += 1; } return s; } var bad = { valueOf: function () { throw new RangeError('x'); } }; var caught = ''; try { run(bad); } catch (e) { caught = e.constructor.name; } caught;"
         ),
-        Ok(Value::String("RangeError".to_owned().into()))
+        Ok(Value::string("RangeError".to_owned().into()))
     );
 }
 
@@ -300,7 +300,7 @@ fn loops_with_allocating_type_changing_or_mixed_store_bodies_keep_their_results(
              function run(n) { var s = 0; for (var i = 0; i < n; i++) { s += helper(i).n; } return s; } \
              run(50);"
         ),
-        Ok(Value::Number(1225.0))
+        Ok(Value::number(1225.0))
     );
     assert_eq!(
         eval(
@@ -309,7 +309,7 @@ fn loops_with_allocating_type_changing_or_mixed_store_bodies_keep_their_results(
                return s; } \
              run(20);"
         ),
-        Ok(Value::Number(30.0))
+        Ok(Value::number(30.0))
     );
     assert_eq!(
         eval(
@@ -319,7 +319,7 @@ fn loops_with_allocating_type_changing_or_mixed_store_bodies_keep_their_results(
                return s; } \
              run(40);"
         ),
-        Ok(Value::Number(380.0))
+        Ok(Value::number(380.0))
     );
     // Repeated invocations must each start with a fresh retry budget.
     assert_eq!(
@@ -327,7 +327,7 @@ fn loops_with_allocating_type_changing_or_mixed_store_bodies_keep_their_results(
             "function run(n) { var s = 0; for (var i = 0; i < n; i++) { s += i; } return s; } \
              run(10) + ':' + run(10) + ':' + run(100);"
         ),
-        Ok(Value::String("45:45:4950".to_owned().into()))
+        Ok(Value::string("45:45:4950".to_owned().into()))
     );
 }
 
@@ -341,25 +341,25 @@ fn counted_loops_with_literal_bounds_match_local_bound_results() {
         eval(
             "function run() { var s = 0; for (var i = 0; i < 5; i++) { s += i; } return s + ':' + i; } run();"
         ),
-        Ok(Value::String("10:5".to_owned().into()))
+        Ok(Value::string("10:5".to_owned().into()))
     );
     assert_eq!(
         eval(
             "function run() { var s = 0; for (var i = 0; i < 0; i++) { s += 1; } return s + ':' + i; } run();"
         ),
-        Ok(Value::String("0:0".to_owned().into()))
+        Ok(Value::string("0:0".to_owned().into()))
     );
     assert_eq!(
         eval(
             "function run() { var s = 0; for (var i = 0; i < 2.5; i++) { s += 1; } return s; } run();"
         ),
-        Ok(Value::Number(3.0))
+        Ok(Value::number(3.0))
     );
     assert_eq!(
         eval(
             "function run() { var s = 0; for (var i = 0; i < -1; i++) { s += 1; } return s; } run();"
         ),
-        Ok(Value::Number(0.0))
+        Ok(Value::number(0.0))
     );
     // A body that reassigns the counter still terminates against the same
     // bound, and `break`/`continue` are unaffected.
@@ -367,7 +367,7 @@ fn counted_loops_with_literal_bounds_match_local_bound_results() {
         eval(
             "function run() { var s = 0; for (var i = 0; i < 10; i++) { if (i === 3) { i = 8; continue; } if (i === 9) break; s += i; } return s + ':' + i; } run();"
         ),
-        Ok(Value::String("3:9".to_owned().into()))
+        Ok(Value::string("3:9".to_owned().into()))
     );
     // The bound is read once, so a body that shadows or deletes nothing can
     // observe no difference; a `with` scope keeps the unnormalized path.
@@ -375,7 +375,7 @@ fn counted_loops_with_literal_bounds_match_local_bound_results() {
         eval(
             "var limit = { i: 0 }; var total = 0; with (limit) { for (i = 0; i < 4; i++) { total += i; } } total + ':' + limit.i;"
         ),
-        Ok(Value::String("6:4".to_owned().into()))
+        Ok(Value::string("6:4".to_owned().into()))
     );
 }
 
@@ -386,27 +386,27 @@ fn brace_less_loop_bodies_match_braced_ones() {
     // append quadratic.
     assert_eq!(
         eval("function m(){ var s = ''; for (var i = 0; i < 4; i++) s += 'ab'; return s; } m();"),
-        Ok(Value::String("abababab".to_owned().into()))
+        Ok(Value::string("abababab".to_owned().into()))
     );
     assert_eq!(
         eval("function m(){ var s = 0; for (var i = 0; i < 5; i++) s += i; return s; } m();"),
-        Ok(Value::Number(10.0))
+        Ok(Value::number(10.0))
     );
     // The loop's own completion value is still observable at script level.
     assert_eq!(
         eval("var t = 0; for (var i = 0; i < 3; i++) t += i;"),
-        Ok(Value::Number(3.0))
+        Ok(Value::number(3.0))
     );
     assert_eq!(
         eval("eval('var u = 0; for (var i = 0; i < 3; i++) u += i;');"),
-        Ok(Value::Number(3.0))
+        Ok(Value::number(3.0))
     );
     // `break`, `continue`, and a nested brace-less body keep working.
     assert_eq!(
         eval(
             "function m(){ var s = ''; outer: for (var i = 0; i < 4; i++) for (var j = 0; j < 4; j++) { if (j > i) continue outer; s += i + '' + j; } return s; } m();"
         ),
-        Ok(Value::String("00101120212230313233".to_owned().into()))
+        Ok(Value::string("00101120212230313233".to_owned().into()))
     );
 }
 
@@ -438,7 +438,7 @@ s = 0; for (var i = 0; i < 5; i++) s += fib(i % 2 ? true : 3); out.push(s);
 out.join(',');"#;
     assert_eq!(
         eval(source),
-        Ok(Value::String(
+        Ok(Value::string(
             "1275,10945,15,1010,45,18,4.96875,8".to_owned().into()
         ))
     );
@@ -471,7 +471,7 @@ function run(n) {
 run(6);"#;
     assert_eq!(
         eval(source),
-        Ok(Value::String(
+        Ok(Value::string(
             "6,1/2/3/undefined,1/2/3/undefined,2/3/4/NaN,3"
                 .to_owned()
                 .into()
@@ -505,7 +505,7 @@ function computed(n) {
 [plain(6), declared(6), subtracted(6), computed(6), plain(0), declared(1)].join(' ');"#;
     assert_eq!(
         eval(source),
-        Ok(Value::String("21 48 -21 27 0 0".to_owned().into()))
+        Ok(Value::string("21 48 -21 27 0 0".to_owned().into()))
     );
 }
 
@@ -554,38 +554,38 @@ fn counted_loops_updating_one_scalar_with_a_bitwise_operator_match_int32_semanti
     ] {
         assert_eq!(
             eval(source),
-            Ok(Value::String(expected.to_owned().into())),
+            Ok(Value::string(expected.to_owned().into())),
             "{source}"
         );
     }
     for (source, expected) in [
         (
             "function run(value, rhs) { for (var i = 0; i < 3; i++) value = value | rhs; return value; } run(NaN, Infinity);",
-            Value::Number(0.0),
+            Value::number(0.0),
         ),
         (
             "function run(value, rhs) { for (var i = 0; i < 3; i++) value = value ^ rhs; return Object.is(value, -0); } run(-0, -0);",
-            Value::Boolean(false),
+            Value::boolean(false),
         ),
         (
             "function run(value) { for (var i = 0; i < 3; i++) value = value >>> 0; return value; } run(-1);",
-            Value::Number(4_294_967_295.0),
+            Value::number(4_294_967_295.0),
         ),
         (
             "function run(value) { for (var i = 0; i < 3; i++) value = value << 33; return value; } run(1);",
-            Value::Number(8.0),
+            Value::number(8.0),
         ),
         (
             "function run(value, rhs) { for (var i = 0; i < 2; i++) value = value << rhs; return value; } run(1, -1);",
-            Value::Number(0.0),
+            Value::number(0.0),
         ),
         (
             "function run(value) { for (var i = 0; i < 3; i++) value = value << 32; return value; } run(1);",
-            Value::Number(1.0),
+            Value::number(1.0),
         ),
         (
             "function run(value) { for (var i = 0; i < 3; i++) value = value >> 1.9; return value; } run(8);",
-            Value::Number(1.0),
+            Value::number(1.0),
         ),
     ] {
         assert_eq!(eval(source), Ok(expected), "{source}");
@@ -601,7 +601,7 @@ fn bitwise_update_loop_on_an_undeclared_sloppy_global_updates_the_global() {
                bitwiseValue = bitwiseValue & arbitraryCounter; \
              bitwiseValue + ':' + arbitraryCounter + ':' + globalThis.bitwiseValue;"
         ),
-        Ok(Value::String("0:600000:0".to_owned().into()))
+        Ok(Value::string("0:600000:0".to_owned().into()))
     );
 }
 
@@ -613,13 +613,13 @@ fn bitwise_update_loops_coerce_objects_each_iteration_and_keep_bigint_rules() {
              function run(value) { for (var i = 0; i < 4; i++) value = value & operand; return value + ':' + i; } \
              run(7) + ':' + coercions;"
         ),
-        Ok(Value::String("3:4:4".to_owned().into()))
+        Ok(Value::string("3:4:4".to_owned().into()))
     );
     assert_eq!(
         eval(
             "function run(value, rhs) { for (var i = 0; i < 4; i++) value = value & rhs; return value === 1n; } run(5n, 3n);"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert!(eval(
         "function run(value, rhs) { for (var i = 0; i < 4; i++) value = value & rhs; return value; } run(5, 3n);"
@@ -641,7 +641,7 @@ fn bitwise_update_loops_respect_accessors_readonly_globals_eval_and_captures() {
              for (var i = 0; i < 4; i++) guardedValue = guardedValue & i; \
              gets + ':' + i;"
         ),
-        Ok(Value::String("4:4".to_owned().into()))
+        Ok(Value::string("4:4".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -649,19 +649,19 @@ fn bitwise_update_loops_respect_accessors_readonly_globals_eval_and_captures() {
              for (var i = 0; i < 4; i++) readOnlyValue = readOnlyValue & i; \
              readOnlyValue + ':' + i;"
         ),
-        Ok(Value::String("7:4".to_owned().into()))
+        Ok(Value::string("7:4".to_owned().into()))
     );
     assert_eq!(
         eval(
             "function run(value) { eval('value = value'); for (var i = 0; i < 4; i++) value = value ^ i; return value; } run(0);"
         ),
-        Ok(Value::Number(0.0))
+        Ok(Value::number(0.0))
     );
     assert_eq!(
         eval(
             "function run(value) { function read() { return value; } for (var i = 0; i < 4; i++) value = value | i; return value + read(); } run(0);"
         ),
-        Ok(Value::Number(6.0))
+        Ok(Value::number(6.0))
     );
 }
 
@@ -671,13 +671,13 @@ fn bitwise_update_loops_handle_fractional_limits_and_single_iterations() {
         eval(
             "function run(limit, value) { for (var i = 0; i < limit; i++) value = value ^ i; return value + ':' + i; } run(3.5, 0);"
         ),
-        Ok(Value::String("0:4".to_owned().into()))
+        Ok(Value::string("0:4".to_owned().into()))
     );
     assert_eq!(
         eval(
             "function run(value) { for (var i = 0; i < 1; i++) value = value | i; return value + ':' + i; } run(3);"
         ),
-        Ok(Value::String("3:1".to_owned().into()))
+        Ok(Value::string("3:1".to_owned().into()))
     );
 }
 
@@ -688,13 +688,13 @@ fn bitwise_update_loops_handle_fractional_limits_and_single_iterations() {
 fn assert_string(source: &str, expected: &str) {
     assert_eq!(
         eval(source),
-        Ok(Value::String(expected.to_owned().into())),
+        Ok(Value::string(expected.to_owned().into())),
         "{source}"
     );
 }
 
 fn assert_number(source: &str, expected: f64) {
-    assert_eq!(eval(source), Ok(Value::Number(expected)), "{source}");
+    assert_eq!(eval(source), Ok(Value::number(expected)), "{source}");
 }
 
 #[test]

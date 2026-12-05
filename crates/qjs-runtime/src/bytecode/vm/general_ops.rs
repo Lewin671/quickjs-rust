@@ -53,7 +53,7 @@ impl Vm<'_, '_> {
                 self.run_string_append_op(inst, reg_code)?;
             }
             RegOp::ClearReg => {
-                self.write_reg(inst.a, Value::Undefined);
+                self.write_reg(inst.a, Value::undefined());
             }
             RegOp::Dup => {
                 let value = crate::bytecode::vm_bindings::clone_local_value(self.peek_reg(inst.b));
@@ -93,7 +93,7 @@ impl Vm<'_, '_> {
             }
             RegOp::Typeof => {
                 let value = self.take_reg(inst.b);
-                self.write_reg(inst.a, Value::String(typeof_value(value)));
+                self.write_reg(inst.a, Value::string(typeof_value(value)));
             }
             RegOp::FreshIterationScope => {
                 let slots = &reg_code.iter_scopes[inst.imm as usize];
@@ -679,7 +679,7 @@ impl Vm<'_, '_> {
         let Some(object) = self.handle_runtime_result(this_res)? else {
             return Ok(());
         };
-        if matches!(&object, Value::String(_))
+        if (object).is_string()
             && site.is_non_index
             && let Some(proto) = self.realm().string_prototype_ref()
             && let Some(value) = site.cache.get(proto)
@@ -712,7 +712,7 @@ impl Vm<'_, '_> {
         };
         let recv_copy = crate::bytecode::vm_bindings::clone_local_value(&object);
         self.write_reg(dst, recv_copy);
-        if matches!(&object, Value::String(_))
+        if (object).is_string()
             && site.is_non_index
             && let Some(proto) = self.realm().string_prototype_ref()
             && let Some(value) = site.cache.get(proto)
@@ -758,7 +758,7 @@ impl Vm<'_, '_> {
                 dst,
             )
         };
-        if matches!(&object, Value::String(_))
+        if (object).is_string()
             && site.is_non_index
             && let Some(proto) = self.realm().string_prototype_ref()
             && let Some(value) = site.cache.get(proto)
@@ -839,8 +839,8 @@ impl Vm<'_, '_> {
                 let regs = self.regs();
                 let obj_ref = temp_obj.as_ref().unwrap_or_else(|| &regs[obj_reg as usize]);
                 let key_ref = temp_key.as_ref().unwrap_or_else(|| &regs[key_reg as usize]);
-                match (obj_ref, key_ref) {
-                    (Value::Object(receiver), Value::String(name))
+                match (obj_ref.view(), key_ref.view()) {
+                    (crate::ValueView::Object(receiver), crate::ValueView::String(name))
                         if !crate::symbol::is_symbol_primitive(receiver)
                             && !receiver.is_typed_array_exotic()
                             && !receiver.is_module_namespace_exotic() =>
@@ -850,7 +850,7 @@ impl Vm<'_, '_> {
                                 Some(value)
                             }
                             Ok(crate::bytecode::vm_props::DirectPropertyRead::Missing) => {
-                                Some(Value::Undefined)
+                                Some(Value::undefined())
                             }
                             Ok(crate::bytecode::vm_props::DirectPropertyRead::NeedsSlowPath)
                             | Err(_) => None,
@@ -1035,9 +1035,9 @@ impl Vm<'_, '_> {
             };
             v
         } else {
-            match self.peek_reg(src) {
-                Value::Number(number)
-                    if crate::bytecode::vm_props::array_index_from_number(*number).is_some() =>
+            match self.peek_reg(src).view() {
+                crate::ValueView::Number(number)
+                    if crate::bytecode::vm_props::array_index_from_number(number).is_some() =>
                 {
                     if assign_dst || dst != src {
                         let value = self.take_reg(src);
@@ -1045,7 +1045,7 @@ impl Vm<'_, '_> {
                     }
                     return Ok(());
                 }
-                Value::String(_) => {
+                crate::ValueView::String(_) => {
                     if assign_dst || dst != src {
                         let value = self.take_reg(src);
                         self.write_dst_or_assign(dst, value, assign_dst)?;
@@ -1055,14 +1055,17 @@ impl Vm<'_, '_> {
                 _ => self.take_reg(src),
             }
         };
-        if matches!(&value, Value::String(_) | Value::Number(_)) {
-            if let Value::Number(number) = &value
-                && crate::bytecode::vm_props::array_index_from_number(*number).is_some()
+        if matches!(
+            (value).view(),
+            crate::ValueView::String(_) | crate::ValueView::Number(_)
+        ) {
+            if let Some(number) = (value).as_number()
+                && crate::bytecode::vm_props::array_index_from_number(number).is_some()
             {
                 self.write_dst_or_assign(dst, value, assign_dst)?;
                 return Ok(());
             }
-            if matches!(&value, Value::String(_)) {
+            if (value).is_string() {
                 self.write_dst_or_assign(dst, value, assign_dst)?;
                 return Ok(());
             }
@@ -1372,7 +1375,7 @@ impl Vm<'_, '_> {
         let take = match op {
             RegOp::JumpIfFalse => !is_truthy(&value),
             RegOp::JumpIfTrue => is_truthy(&value),
-            RegOp::JumpIfNotNullish => !matches!(value, Value::Null | Value::Undefined),
+            RegOp::JumpIfNotNullish => !value.is_nullish(),
             _ => unreachable!("non-branch passed to op_jump_if_local"),
         };
         if take {
@@ -1396,7 +1399,7 @@ impl Vm<'_, '_> {
             let Some(value) = self.handle_runtime_result(load)? else {
                 return Ok(());
             };
-            if matches!(value, Value::Undefined | Value::Null) {
+            if value.is_nullish() {
                 let result: Result<(), RuntimeError> = Err(RuntimeError {
                     thrown: None,
                     message: "TypeError: cannot destructure undefined or null".to_owned(),

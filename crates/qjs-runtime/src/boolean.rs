@@ -23,11 +23,11 @@ pub(super) fn install_boolean(
     boolean_prototype.set_boolean_data(false);
     boolean_prototype.define_non_enumerable(
         "constructor".to_owned(),
-        Value::Function(boolean_function.clone()),
+        Value::function(boolean_function.clone()),
     );
     boolean_prototype.define_non_enumerable(
         "toString".to_owned(),
-        Value::Function(Function::new_native(
+        Value::function(Function::new_native(
             Some("toString"),
             0,
             NativeFunction::BooleanPrototypeToString,
@@ -37,7 +37,7 @@ pub(super) fn install_boolean(
     );
     boolean_prototype.define_non_enumerable(
         "valueOf".to_owned(),
-        Value::Function(Function::new_native(
+        Value::function(Function::new_native(
             Some("valueOf"),
             0,
             NativeFunction::BooleanPrototypeValueOf,
@@ -47,11 +47,11 @@ pub(super) fn install_boolean(
     );
     boolean_function.define_property(
         "prototype".to_owned(),
-        Property::fixed_non_enumerable(Value::Object(boolean_prototype)),
+        Property::fixed_non_enumerable(Value::object(boolean_prototype)),
     );
-    let boolean_value = Value::Function(boolean_function);
+    let boolean_value = Value::function(boolean_function);
     env.insert_realm("Boolean".to_owned(), boolean_value.clone());
-    if let Value::Object(global_object) = global_this {
+    if let crate::ValueView::Object(global_object) = global_this.view() {
         global_object.define_non_enumerable("Boolean".to_owned(), boolean_value);
     }
 }
@@ -65,11 +65,11 @@ pub(super) fn native_boolean(
 ) -> Result<Value, RuntimeError> {
     let value = argument_values.first().is_some_and(is_truthy);
     if !is_construct {
-        return Ok(Value::Boolean(value));
+        return Ok(Value::boolean(value));
     }
 
-    let object = match this_value {
-        Value::Object(object) => object,
+    let object = match this_value.into_owned() {
+        crate::ValueOwned::Object(object) => object,
         _ => ObjectRef::with_prototype_slot(
             HashMap::new(),
             crate::native_construct_prototype_slot(function, env)?,
@@ -77,11 +77,11 @@ pub(super) fn native_boolean(
         ),
     };
     object.set_boolean_data(value);
-    Ok(Value::Object(object))
+    Ok(Value::object(object))
 }
 
 pub(super) fn native_boolean_prototype_to_string(this_value: Value) -> Result<Value, RuntimeError> {
-    Ok(Value::String(
+    Ok(Value::string(
         if this_boolean_value(this_value)? {
             "true".to_owned()
         } else {
@@ -92,13 +92,13 @@ pub(super) fn native_boolean_prototype_to_string(this_value: Value) -> Result<Va
 }
 
 pub(super) fn native_boolean_prototype_value_of(this_value: Value) -> Result<Value, RuntimeError> {
-    Ok(Value::Boolean(this_boolean_value(this_value)?))
+    Ok(Value::boolean(this_boolean_value(this_value)?))
 }
 
 fn this_boolean_value(value: Value) -> Result<bool, RuntimeError> {
-    match value {
-        Value::Boolean(value) => Ok(value),
-        Value::Object(object) => object.boolean_data().ok_or_else(|| RuntimeError {
+    match value.into_owned() {
+        crate::ValueOwned::Boolean(value) => Ok(value),
+        crate::ValueOwned::Object(object) => object.boolean_data().ok_or_else(|| RuntimeError {
             thrown: None,
             message: "Boolean.prototype method called on non-boolean object".to_owned(),
         }),

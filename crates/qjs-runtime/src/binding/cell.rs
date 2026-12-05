@@ -76,7 +76,7 @@ impl BindingCell {
 
     #[cfg(test)]
     pub(crate) fn undefined() -> Self {
-        Self::new(Value::Undefined)
+        Self::new(Value::undefined())
     }
 
     pub(crate) fn with_metadata(meta: BindingMetaRef, value: Option<Value>) -> Self {
@@ -107,12 +107,7 @@ impl BindingCell {
     pub(crate) fn replace_initialized_mutable(&self, value: Value) {
         debug_assert!(self.validates_initialized_mutable(&self.metadata().name));
         let mut state = self.0.state.borrow_mut();
-        if matches!(
-            &*state,
-            BindingState::Initialized(
-                Value::Number(_) | Value::Boolean(_) | Value::Null | Value::Undefined
-            )
-        ) {
+        if matches!(&*state, BindingState::Initialized(v) if v.is_primitive()) {
             let old = std::mem::replace(&mut *state, BindingState::Initialized(value));
             std::mem::forget(old);
         } else {
@@ -138,9 +133,7 @@ impl BindingCell {
         }
         let mut state = self.0.state.borrow_mut();
         match &*state {
-            BindingState::Initialized(
-                Value::Number(_) | Value::Boolean(_) | Value::Null | Value::Undefined,
-            ) => {
+            BindingState::Initialized(v) if v.is_primitive() => {
                 let old = std::mem::replace(&mut *state, BindingState::Initialized(value));
                 std::mem::forget(old);
                 Ok(())
@@ -315,31 +308,9 @@ impl BindingCell {
         let state = self.0.state.borrow();
         match &*state {
             BindingState::Initialized(value) => {
-                match value {
-                    Value::Number(number) => {
-                        let number = *number;
-                        drop(state);
-                        crate::bytecode::frame_bank::store_number_slot(dst, number);
-                    }
-                    Value::Boolean(boolean) => {
-                        let boolean = *boolean;
-                        drop(state);
-                        crate::bytecode::frame_bank::store_bool_slot(dst, boolean);
-                    }
-                    Value::Null => {
-                        drop(state);
-                        crate::bytecode::frame_bank::store_slot(dst, Value::Null);
-                    }
-                    Value::Undefined => {
-                        drop(state);
-                        crate::bytecode::frame_bank::clear_slot(dst);
-                    }
-                    heap => {
-                        let cloned = crate::bytecode::frame_bank::clone_heap_value_cold(heap);
-                        drop(state);
-                        crate::bytecode::frame_bank::store_slot(dst, cloned);
-                    }
-                }
+                let cloned = value.clone();
+                drop(state);
+                *dst = cloned;
                 true
             }
             BindingState::Uninitialized | BindingState::InvalidatedObjectRoute => false,
@@ -393,12 +364,7 @@ impl BindingCell {
             return false;
         }
         let mut state = self.0.state.borrow_mut();
-        if matches!(
-            &*state,
-            BindingState::Initialized(
-                Value::Number(_) | Value::Boolean(_) | Value::Null | Value::Undefined
-            )
-        ) {
+        if matches!(&*state, BindingState::Initialized(v) if v.is_primitive()) {
             let old = std::mem::replace(&mut *state, BindingState::Initialized(value));
             std::mem::forget(old);
         } else {
@@ -415,18 +381,19 @@ impl BindingCell {
             return false;
         }
         let mut state = self.0.state.borrow_mut();
-        if let BindingState::Initialized(Value::Number(slot)) = &mut *state {
-            *slot = number;
+        if let BindingState::Initialized(slot) = &mut *state
+            && slot.overwrite_if_number(number)
+        {
             return true;
         }
         drop(state);
-        self.publish_object_value(Value::Number(number))
+        self.publish_object_value(Value::number(number))
     }
 
     #[inline(always)]
     pub(crate) fn number_if_active_object_route(&self) -> Option<f64> {
         match &*self.0.state.borrow() {
-            BindingState::Initialized(Value::Number(n)) => Some(*n),
+            BindingState::Initialized(v) => v.as_number(),
             _ => None,
         }
     }
@@ -434,8 +401,9 @@ impl BindingCell {
     #[inline(always)]
     pub(crate) fn try_update_initialized_mutable_number(&self, delta: f64) -> bool {
         let mut state = self.0.state.borrow_mut();
-        if let BindingState::Initialized(Value::Number(n)) = &mut *state {
-            *n += delta;
+        if let BindingState::Initialized(slot) = &mut *state
+            && slot.add_if_number(delta)
+        {
             crate::diagnostics::count!(initialized_mutable_writes);
             true
         } else {
@@ -454,8 +422,9 @@ impl BindingCell {
             return false;
         }
         let mut state = self.0.state.borrow_mut();
-        if let BindingState::Initialized(Value::Number(n)) = &mut *state {
-            *n += delta;
+        if let BindingState::Initialized(slot) = &mut *state
+            && slot.add_if_number(delta)
+        {
             true
         } else {
             false
@@ -541,45 +510,46 @@ mod tests {
 
     #[test]
     fn new_then_get_roundtrips() {
-        let cell = BindingCell::new(Value::Number(1.0));
-        assert!(matches!(cell.read().unwrap(), Value::Number(n) if n == 1.0));
+        let cell = BindingCell::new(Value::number(1.0));
+        assert!(matches!(cell.read().unwrap().view(), crate::ValueView::Number(n) if n == 1.0));
     }
 
     #[test]
     fn undefined_starts_undefined() {
-        assert!(matches!(
-            BindingCell::undefined().read().unwrap(),
-            Value::Undefined
-        ));
+        assert!((BindingCell::undefined().read().unwrap()).is_undefined());
     }
 
     #[test]
     fn set_is_visible_through_a_shared_clone() {
-        let declaring = BindingCell::new(Value::Number(0.0));
+        let declaring = BindingCell::new(Value::number(0.0));
         // A closure capturing the same binding clones the cell.
         let captured = declaring.clone();
-        captured.assign(Value::Number(42.0), false).unwrap();
+        captured.assign(Value::number(42.0), false).unwrap();
         // The declaring frame observes the closure's write — the whole point of
         // a shared cell vs. the old snapshot model.
-        assert!(matches!(declaring.read().unwrap(), Value::Number(n) if n == 42.0));
+        assert!(
+            matches!(declaring.read().unwrap().view(), crate::ValueView::Number(n) if n == 42.0)
+        );
     }
 
     #[test]
     fn with_value_reads_without_changing_the_cell() {
-        let cell = BindingCell::new(Value::Number(42.0));
-        let number = cell.with_value(|value| match value {
-            Value::Number(number) => Some(*number),
+        let cell = BindingCell::new(Value::number(42.0));
+        let number = cell.with_value(|value| match value.view() {
+            crate::ValueView::Number(number) => Some(number),
             _ => None,
         });
         assert_eq!(number, Some(Some(42.0)));
-        assert!(matches!(cell.read().unwrap(), Value::Number(number) if number == 42.0));
+        assert!(
+            matches!(cell.read().unwrap().view(), crate::ValueView::Number(number) if number == 42.0)
+        );
     }
 
     #[test]
     fn ptr_eq_tracks_cell_identity_not_value() {
-        let cell = BindingCell::new(Value::Number(1.0));
+        let cell = BindingCell::new(Value::number(1.0));
         let same = cell.clone();
-        let distinct = BindingCell::new(Value::Number(1.0));
+        let distinct = BindingCell::new(Value::number(1.0));
         assert!(cell.ptr_eq(&same));
         assert!(!cell.ptr_eq(&distinct));
     }
@@ -603,17 +573,17 @@ mod policy_tests {
         );
         assert!(
             captured
-                .assign(Value::Number(2.0), false)
+                .assign(Value::number(2.0), false)
                 .unwrap_err()
                 .message
                 .starts_with("ReferenceError")
         );
         assert!(!cell.is_initialized());
-        cell.initialize(Value::Number(3.0)).unwrap();
-        assert_eq!(captured.read(), Ok(Value::Number(3.0)));
+        cell.initialize(Value::number(3.0)).unwrap();
+        assert_eq!(captured.read(), Ok(Value::number(3.0)));
         assert!(cell.ptr_eq(&captured));
-        assert!(cell.initialize(Value::Number(4.0)).is_err());
-        assert_eq!(captured.read(), Ok(Value::Number(3.0)));
+        assert!(cell.initialize(Value::number(4.0)).is_err());
+        assert_eq!(captured.read(), Ok(Value::number(3.0)));
     }
 
     #[test]
@@ -622,15 +592,15 @@ mod policy_tests {
             BindingMetaRef::dynamic("constant".into(), false, false),
             None,
         );
-        cell.initialize(Value::Number(3.0)).unwrap();
+        cell.initialize(Value::number(3.0)).unwrap();
         for strict in [false, true] {
             assert!(
-                cell.assign(Value::Number(3.0), strict)
+                cell.assign(Value::number(3.0), strict)
                     .unwrap_err()
                     .message
                     .starts_with("TypeError")
             );
-            assert_eq!(cell.read(), Ok(Value::Number(3.0)));
+            assert_eq!(cell.read(), Ok(Value::number(3.0)));
         }
     }
 }
@@ -650,8 +620,9 @@ mod arguments_tests {
 
     #[test]
     fn escaping_arguments_materialize_one_identity_on_first_read() {
-        let Value::Function(read) =
-            crate::eval("function make(value) { return () => arguments; } make(8);").unwrap()
+        let crate::ValueOwned::Function(read) =
+            (crate::eval("function make(value) { return () => arguments; } make(8);").unwrap())
+                .into_owned()
         else {
             panic!("arguments reader");
         };
@@ -667,14 +638,15 @@ mod arguments_tests {
             BindingState::LazyArguments(_)
         ));
         let first = cell.read().unwrap();
-        assert!(matches!(first, Value::Object(_)));
+        assert!(matches!(first.view(), crate::ValueView::Object(_)));
         assert_eq!(cell.read(), Ok(first));
     }
 
     #[test]
     fn overwriting_an_unread_arguments_binding_discards_its_recipe() {
-        let Value::Function(read) =
-            crate::eval("function make(value) { return () => arguments; } make(8);").unwrap()
+        let crate::ValueOwned::Function(read) =
+            (crate::eval("function make(value) { return () => arguments; } make(8);").unwrap())
+                .into_owned()
         else {
             panic!("arguments reader");
         };
@@ -683,17 +655,17 @@ mod arguments_tests {
             *cell.0.state.borrow(),
             BindingState::LazyArguments(_)
         ));
-        cell.assign(Value::Number(7.0), false).unwrap();
-        assert_eq!(cell.read(), Ok(Value::Number(7.0)));
+        cell.assign(Value::number(7.0), false).unwrap();
+        assert_eq!(cell.read(), Ok(Value::number(7.0)));
     }
 
     #[test]
     fn suspended_arguments_keep_mapped_cells_before_first_read() {
-        let Value::Array(values) = crate::eval(
+        let crate::ValueOwned::Array(values) = (crate::eval(
             "function* g(value) { yield () => arguments; value = 9; } const it = g(2); [it.next().value, it];"
-        ).unwrap() else { panic!("generator and reader"); };
+        ).unwrap()).into_owned() else { panic!("generator and reader"); };
         let values = values.to_vec();
-        let Value::Function(read) = &values[0] else {
+        let Some(read) = (values[0]).as_function() else {
             panic!("reader");
         };
         let cell = arguments_cell(read);
@@ -712,7 +684,7 @@ mod arguments_tests {
         let args = cell.read().unwrap();
         assert_eq!(
             crate::property_value(args, "0", &mut root),
-            Ok(Value::Number(9.0))
+            Ok(Value::number(9.0))
         );
     }
 
@@ -726,7 +698,7 @@ mod arguments_tests {
             "function f(read = () => arguments) { var arguments; arguments = 5; return 2; } f();",
         ] {
             crate::reset_counters();
-            assert_eq!(crate::eval(source), Ok(Value::Number(2.0)));
+            assert_eq!(crate::eval(source), Ok(Value::number(2.0)));
             let counters = crate::counters().unwrap();
             assert_eq!(counters.arguments_recipes, 1, "{source}");
             assert_eq!(counters.arguments_materializations, 0, "{source}");
@@ -741,7 +713,7 @@ mod arguments_tests {
             crate::eval(
                 "function f(read = () => arguments) { var arguments; const own = arguments; return read() === own; } f();"
             ),
-            Ok(Value::Boolean(true))
+            Ok(Value::boolean(true))
         );
         let counters = crate::counters().unwrap();
         assert_eq!(counters.arguments_recipes, 1);
@@ -749,7 +721,7 @@ mod arguments_tests {
         crate::reset_counters();
         assert_eq!(
             crate::eval("function f(value) { return item => value + item; } f(2)(3);"),
-            Ok(Value::Number(5.0))
+            Ok(Value::number(5.0))
         );
         let counters = crate::counters().unwrap();
         assert_eq!(counters.arguments_recipes, 0);
@@ -763,37 +735,40 @@ mod object_route_tests {
 
     #[test]
     fn invalidation_drops_only_object_routes_without_manufacturing_tdz_values() {
-        let cache = BindingCell::new_object_storage("name".into(), Value::Number(1.0));
+        let cache = BindingCell::new_object_storage("name".into(), Value::number(1.0));
         cache.invalidate_object_route();
         assert!(cache.object_route_is_invalidated());
         assert!(cache.value_if_initialized().is_none());
-        assert!(cache.publish_object_value(Value::Number(2.0)));
-        assert_eq!(cache.read(), Ok(Value::Number(2.0)));
+        assert!(cache.publish_object_value(Value::number(2.0)));
+        assert_eq!(cache.read(), Ok(Value::number(2.0)));
         let lexical =
             BindingCell::with_metadata(BindingMetaRef::dynamic("name".into(), false, false), None);
         lexical.invalidate_object_route();
         assert!(!lexical.object_route_is_invalidated());
-        assert!(!lexical.publish_object_value(Value::Number(9.0)));
+        assert!(!lexical.publish_object_value(Value::number(9.0)));
         assert!(!lexical.is_initialized());
-        lexical.initialize(Value::Number(3.0)).unwrap();
-        assert!(lexical.assign(Value::Number(4.0), false).is_err());
-        assert_eq!(lexical.read(), Ok(Value::Number(3.0)));
+        lexical.initialize(Value::number(3.0)).unwrap();
+        assert!(lexical.assign(Value::number(4.0), false).is_err());
+        assert_eq!(lexical.read(), Ok(Value::number(3.0)));
     }
 }
 
 #[inline(never)]
 fn drop_owned_state(state: BindingState) {
     match state {
-        BindingState::Initialized(value) => match value {
-            Value::Undefined | Value::Null | Value::Number(_) | Value::Boolean(_) => {}
-            Value::BigInt(v) => drop(v),
-            Value::String(v) => drop(v),
-            Value::Function(v) => drop(v),
-            Value::Array(v) => drop(v),
-            Value::Object(v) => drop(v),
-            Value::Proxy(v) => drop(v),
-            Value::Map(v) => drop(v),
-            Value::Set(v) => drop(v),
+        BindingState::Initialized(value) => match value.into_owned() {
+            crate::ValueOwned::Undefined
+            | crate::ValueOwned::Null
+            | crate::ValueOwned::Number(_)
+            | crate::ValueOwned::Boolean(_) => {}
+            crate::ValueOwned::BigInt(v) => drop(v),
+            crate::ValueOwned::String(v) => drop(v),
+            crate::ValueOwned::Function(v) => drop(v),
+            crate::ValueOwned::Array(v) => drop(v),
+            crate::ValueOwned::Object(v) => drop(v),
+            crate::ValueOwned::Proxy(v) => drop(v),
+            crate::ValueOwned::Map(v) => drop(v),
+            crate::ValueOwned::Set(v) => drop(v),
         },
         BindingState::LazyArguments(v) => drop(v),
         BindingState::Uninitialized | BindingState::InvalidatedObjectRoute => {}

@@ -27,7 +27,7 @@ mod tests {
             Some(Prototype::Object(parent.clone())),
         );
         for key in ["a", "b", "c", "d", "e"] {
-            first.set(key.into(), Value::Null);
+            first.set(key.into(), Value::null());
         }
         let root = cache.as_ref().unwrap().clone();
         let next = ObjectRef::with_constructor_layout(

@@ -39,7 +39,7 @@ fn generators_interleaved_with_native_callbacks_keep_independent_stacks() {
     .expect("script succeeds");
     assert_eq!(
         value,
-        Value::String(
+        Value::string(
             r#"{"first":11,"inMap":[12,13],"startedInMap":[101],"resumedAtTop":[102,103],"nested":["201-202",203]}"#
                 .into()
         )
@@ -100,7 +100,7 @@ fn generator_throw_return_and_sort_comparator_unwind_cleanly() {
     .expect("script succeeds");
     assert_eq!(
         value,
-        Value::String(
+        Value::string(
             r#"{"sortCaught":"TypeError:gen-sort-boom","log":["R:1","R:finally","R:done:true","T:1","T:catch:T:err","T:after-catch:false","T:finally","undefined:true"],"post":60}"#
                 .into()
         )
@@ -133,7 +133,7 @@ fn async_function_awaits_inside_callback_and_resumes_at_depth_zero() {
         "#,
     )
     .expect("script succeeds");
-    assert_eq!(value, Value::String("ok".into()));
+    assert_eq!(value, Value::string("ok".into()));
 
     // Verify microtask completion order directly via a throwing check if mismatched.
     let verified = eval_script(
@@ -159,7 +159,7 @@ fn async_function_awaits_inside_callback_and_resumes_at_depth_zero() {
         "#,
     )
     .expect("async resume check succeeds");
-    assert_eq!(verified, Value::String("verified".into()));
+    assert_eq!(verified, Value::string("verified".into()));
 }
 
 #[test]
@@ -190,7 +190,7 @@ fn unbounded_native_js_recursion_raises_catchable_range_error() {
     .expect("script succeeds");
     assert_eq!(
         value,
-        Value::String("direct:true,args:true,eval:true,post:2-3-4".into())
+        Value::string("direct:true,args:true,eval:true,post:2-3-4".into())
     );
 }
 
@@ -288,7 +288,7 @@ fn nested_reentry_across_throws_finally_accessors_proxies_eval_with_and_regexp()
     .expect("script succeeds");
     assert_eq!(
         value,
-        Value::String(
+        Value::string(
             r#"{"events":["inner-fin:1","inner-fin:2","mid-fin","caught:RangeError:deep-2"],"getterSum":32,"pxRes":"true:110","spreadRes":"10+20","weRes":42,"reOk":true,"reCalls":1,"errInfo":"TypeError:rep-fail:undefined"}"#
                 .into()
         )

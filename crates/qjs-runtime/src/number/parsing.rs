@@ -5,11 +5,14 @@ pub(crate) fn native_parse_float(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let input = to_js_string_with_env(
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
     let prefix = input.units().trim_start_ecmascript().ascii_prefix_cow();
-    Ok(Value::Number(parse_float_string(&prefix)))
+    Ok(Value::number(parse_float_string(&prefix)))
 }
 
 pub(crate) fn parse_float_string(input: &str) -> f64 {
@@ -74,7 +77,10 @@ pub(crate) fn native_parse_int(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let input = to_js_string_with_env(
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
     let radix = argument_values
@@ -84,7 +90,7 @@ pub(crate) fn native_parse_int(
         .transpose()?
         .unwrap_or(0);
     let prefix = input.units().trim_start_ecmascript().ascii_prefix_cow();
-    Ok(Value::Number(parse_int_string(&prefix, radix)))
+    Ok(Value::number(parse_int_string(&prefix, radix)))
 }
 
 pub(crate) fn parse_int_string(input: &str, radix: i32) -> f64 {

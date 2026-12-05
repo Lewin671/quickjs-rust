@@ -402,7 +402,7 @@ mod tests {
                 "#,
             )
             .expect("eval and Function constructor should catch SyntaxError");
-        assert_eq!(js_eval_result, Value::Boolean(true));
+        assert_eq!(js_eval_result, Value::boolean(true));
     }
 
     #[test]
@@ -450,7 +450,7 @@ mod tests {
                 "#,
             )
             .expect("JSON depth guards must throw catchable RangeError");
-        assert_eq!(result, Value::Boolean(true));
+        assert_eq!(result, Value::boolean(true));
     }
 
     #[test]
@@ -479,7 +479,7 @@ mod tests {
                 "#,
             )
             .expect("RegExp guards must reject deep group syntax and run long sequences");
-        assert_eq!(result, Value::Boolean(true));
+        assert_eq!(result, Value::boolean(true));
     }
 
     #[test]
@@ -542,10 +542,10 @@ mod tests {
                 "#,
             )
             .expect("all recursion shapes must throw catchable RangeError");
-        assert_eq!(result, Value::Boolean(true));
+        assert_eq!(result, Value::boolean(true));
 
         // Verify runtime state (anchor + js_frames) recovered cleanly for subsequent turns.
-        assert_eq!(realm.eval("20 + 22"), Ok(Value::Number(42.0)));
+        assert_eq!(realm.eval("20 + 22"), Ok(Value::number(42.0)));
     }
 
     #[test]
@@ -581,8 +581,8 @@ mod tests {
                 "#,
             )
             .expect("catch re-entry must stay bounded by max_js_frames");
-        assert_eq!(result, Value::Boolean(true));
-        assert_eq!(realm.eval("6 * 7"), Ok(Value::Number(42.0)));
+        assert_eq!(result, Value::boolean(true));
+        assert_eq!(realm.eval("6 * 7"), Ok(Value::number(42.0)));
     }
 
     #[test]
@@ -625,7 +625,7 @@ mod tests {
         runtime.set_interrupt_handler(None);
         assert_eq!(
             realm.eval("globalThis.ranFinally === undefined && 40 + 2 === 42"),
-            Ok(Value::Boolean(true))
+            Ok(Value::boolean(true))
         );
     }
 
@@ -652,7 +652,7 @@ mod tests {
         runtime.set_interrupt_handler(None);
         assert_eq!(
             realm.eval("globalThis.iters <= 6"),
-            Ok(Value::Boolean(true))
+            Ok(Value::boolean(true))
         );
 
         // Deep JS recursion: hook fires on call entry well before max_js_frames.
@@ -680,11 +680,11 @@ mod tests {
         runtime.set_interrupt_handler(None);
         assert_eq!(
             realm.eval("globalThis.depth <= 10"),
-            Ok(Value::Boolean(true))
+            Ok(Value::boolean(true))
         );
         assert_eq!(
             realm.eval("let s = 0; for (let i = 0; i < 100; i++) s += i; s"),
-            Ok(Value::Number(4950.0))
+            Ok(Value::number(4950.0))
         );
     }
 }

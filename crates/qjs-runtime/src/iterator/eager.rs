@@ -11,7 +11,7 @@ use crate::{
 use super::protocol::{iterator_close_on_throw, iterator_step, iterator_value};
 
 fn iterator_receiver(this_value: &Value, method: &str) -> Result<Value, RuntimeError> {
-    if !matches!(this_value, Value::Object(_)) {
+    if !matches!(this_value.view(), crate::ValueView::Object(_)) {
         return Err(RuntimeError {
             thrown: None,
             message: format!("TypeError: Iterator.prototype.{method} called on a non-object"),
@@ -37,8 +37,11 @@ fn require_callback(
     method: &str,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let callback = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    if !matches!(callback, Value::Function(_)) {
+    let callback = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    if !matches!(callback.view(), crate::ValueView::Function(_)) {
         let err = RuntimeError {
             thrown: None,
             message: format!("TypeError: Iterator.prototype.{method} callback is not a function"),
@@ -96,7 +99,7 @@ fn reduce(
     let mut counter = 0.0_f64;
     let (mut accumulator, has_initial) = match argument_values.get(1) {
         Some(initial) => (initial.clone(), true),
-        None => (Value::Undefined, false),
+        None => (Value::undefined(), false),
     };
 
     if !has_initial {
@@ -119,8 +122,8 @@ fn reduce(
         let value = iterator_value(result, env)?;
         let outcome = call_function(
             reducer.clone(),
-            Value::Undefined,
-            vec![accumulator.clone(), value, Value::Number(counter)],
+            Value::undefined(),
+            vec![accumulator.clone(), value, Value::number(counter)],
             env,
             false,
         );
@@ -142,7 +145,7 @@ fn to_array(
     while let Some(result) = iterator_step(&iterator, &next, env)? {
         items.push(iterator_value(result, env)?);
     }
-    Ok(Value::Array(ArrayRef::new(env.realm(), items)))
+    Ok(Value::array(ArrayRef::new(env.realm(), items)))
 }
 
 fn for_each(
@@ -158,8 +161,8 @@ fn for_each(
         let value = iterator_value(result, env)?;
         let outcome = call_function(
             callback.clone(),
-            Value::Undefined,
-            vec![value, Value::Number(counter)],
+            Value::undefined(),
+            vec![value, Value::number(counter)],
             env,
             false,
         );
@@ -168,7 +171,7 @@ fn for_each(
         }
         counter += 1.0;
     }
-    Ok(Value::Undefined)
+    Ok(Value::undefined())
 }
 
 enum PredicateKind {
@@ -192,8 +195,8 @@ fn predicate(
         let value = iterator_value(result, env)?;
         let outcome = call_function(
             callback.clone(),
-            Value::Undefined,
-            vec![value.clone(), Value::Number(counter)],
+            Value::undefined(),
+            vec![value.clone(), Value::number(counter)],
             env,
             false,
         );
@@ -206,13 +209,13 @@ fn predicate(
                 if truthy {
                     // A `true` result closes the iterator and returns true.
                     super::protocol::iterator_close(&iterator, env)?;
-                    return Ok(Value::Boolean(true));
+                    return Ok(Value::boolean(true));
                 }
             }
             PredicateKind::Every => {
                 if !truthy {
                     super::protocol::iterator_close(&iterator, env)?;
-                    return Ok(Value::Boolean(false));
+                    return Ok(Value::boolean(false));
                 }
             }
             PredicateKind::Find => {
@@ -225,8 +228,8 @@ fn predicate(
         counter += 1.0;
     }
     Ok(match kind {
-        PredicateKind::Some => Value::Boolean(false),
-        PredicateKind::Every => Value::Boolean(true),
-        PredicateKind::Find => Value::Undefined,
+        PredicateKind::Some => Value::boolean(false),
+        PredicateKind::Every => Value::boolean(true),
+        PredicateKind::Find => Value::undefined(),
     })
 }

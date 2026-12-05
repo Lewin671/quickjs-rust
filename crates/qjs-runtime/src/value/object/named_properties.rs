@@ -149,11 +149,9 @@ impl ObjectRef {
         let mut store = self.0.properties.borrow_mut();
         let lease = store.domain().find(key)?;
         let slot = store.data_slot(&lease).expect("own domain")?;
-        let Value::String(text) = store.data_value_mut(slot)? else {
-            return None;
-        };
+        let text = (store.data_value_mut(slot)?).as_js_string_mut()?;
         text.append_in_place(suffix);
-        let result = Value::String(text.clone());
+        let result = Value::string(text.clone());
 
         Some(result)
     }

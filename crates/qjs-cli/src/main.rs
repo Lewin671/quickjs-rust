@@ -586,7 +586,7 @@ mod tests {
             HostOptions::default(),
         )
         .expect("lexical scriptArgs must not collide with host global");
-        assert_eq!(shadowed, Value::Number(42.0));
+        assert_eq!(shadowed, Value::number(42.0));
     }
 
     #[test]
@@ -598,7 +598,7 @@ mod tests {
             HostOptions::default(),
         )
         .expect("clean realm check");
-        assert_eq!(clean, Value::Number(0.0));
+        assert_eq!(clean, Value::number(0.0));
 
         let opted_in = eval_script(
             "typeof __quickjsRustEvalScript + ':' + typeof __quickjsRustDetachArrayBuffer",
@@ -710,7 +710,7 @@ mod tests {
                     HostOptions::default(),
                 )
                 .expect("CLI recursion should catch RangeError cleanly");
-                assert_eq!(value, Value::Boolean(true));
+                assert_eq!(value, Value::boolean(true));
             })
             .expect("spawn 16 MiB qjs-main thread")
             .join()

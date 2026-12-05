@@ -33,7 +33,7 @@ fn resolve_existing_property_definition(
     }
     if descriptor.is_data_descriptor() && existing.is_accessor() {
         return Some(Property::data(
-            descriptor.value.unwrap_or(Value::Undefined),
+            descriptor.value.unwrap_or(Value::undefined()),
             descriptor.enumerable.unwrap_or(existing.enumerable),
             descriptor.writable.unwrap_or(false),
             descriptor.configurable.unwrap_or(existing.configurable),
@@ -71,11 +71,13 @@ pub(crate) fn to_property_descriptor_record(
 ) -> Result<PropertyDescriptor, RuntimeError> {
     // Symbols are represented as `Value::Object` wrappers, but a Symbol is a
     // primitive and is not a valid property descriptor object.
-    let is_object = match &value {
-        Value::Object(object) => !crate::symbol::is_symbol_primitive(object),
-        Value::Function(_) | Value::Array(_) | Value::Map(_) | Value::Set(_) | Value::Proxy(_) => {
-            true
-        }
+    let is_object = match (value).view() {
+        crate::ValueView::Object(object) => !crate::symbol::is_symbol_primitive(object),
+        crate::ValueView::Function(_)
+        | crate::ValueView::Array(_)
+        | crate::ValueView::Map(_)
+        | crate::ValueView::Set(_)
+        | crate::ValueView::Proxy(_) => true,
         _ => false,
     };
     if !is_object {
@@ -178,31 +180,31 @@ pub(crate) fn property_descriptor_record_object(
     if let Some(writable) = descriptor.writable {
         result.define_property(
             "writable".to_owned(),
-            Property::enumerable(Value::Boolean(writable)),
+            Property::enumerable(Value::boolean(writable)),
         );
     }
     if let Some(get) = &descriptor.get {
         result.define_property(
             "get".to_owned(),
-            Property::enumerable(get.clone().unwrap_or(Value::Undefined)),
+            Property::enumerable(get.clone().unwrap_or(Value::undefined())),
         );
     }
     if let Some(set) = &descriptor.set {
         result.define_property(
             "set".to_owned(),
-            Property::enumerable(set.clone().unwrap_or(Value::Undefined)),
+            Property::enumerable(set.clone().unwrap_or(Value::undefined())),
         );
     }
     if let Some(enumerable) = descriptor.enumerable {
         result.define_property(
             "enumerable".to_owned(),
-            Property::enumerable(Value::Boolean(enumerable)),
+            Property::enumerable(Value::boolean(enumerable)),
         );
     }
     if let Some(configurable) = descriptor.configurable {
         result.define_property(
             "configurable".to_owned(),
-            Property::enumerable(Value::Boolean(configurable)),
+            Property::enumerable(Value::boolean(configurable)),
         );
     }
     result
@@ -371,7 +373,7 @@ impl PropertyDescriptor {
             );
         }
         Property::data(
-            self.value.unwrap_or(Value::Undefined),
+            self.value.unwrap_or(Value::undefined()),
             self.enumerable.unwrap_or(false),
             self.writable.unwrap_or(false),
             self.configurable.unwrap_or(false),
@@ -428,9 +430,9 @@ fn same_optional_value(left: Option<&Value>, right: Option<&Value>) -> bool {
 }
 
 fn accessor_function(value: Value, name: &str) -> Result<Option<Value>, RuntimeError> {
-    match value {
-        Value::Undefined => Ok(None),
-        Value::Function(_) => Ok(Some(value)),
+    match value.into_owned() {
+        crate::ValueOwned::Undefined => Ok(None),
+        crate::ValueOwned::Function(f) => Ok(Some(Value::function(f))),
         _ => Err(RuntimeError {
             thrown: None,
             message: format!("property descriptor {name} must be callable or undefined"),
@@ -452,34 +454,34 @@ pub(crate) fn property_descriptor_object(
             .expect("accessor properties have accessor state");
         result.define_property(
             "get".to_owned(),
-            Property::enumerable(get.unwrap_or(Value::Undefined)),
+            Property::enumerable(get.unwrap_or(Value::undefined())),
         );
         result.define_property(
             "set".to_owned(),
-            Property::enumerable(set.unwrap_or(Value::Undefined)),
+            Property::enumerable(set.unwrap_or(Value::undefined())),
         );
         result.define_property(
             "enumerable".to_owned(),
-            Property::enumerable(Value::Boolean(enumerable)),
+            Property::enumerable(Value::boolean(enumerable)),
         );
         result.define_property(
             "configurable".to_owned(),
-            Property::enumerable(Value::Boolean(configurable)),
+            Property::enumerable(Value::boolean(configurable)),
         );
         return result;
     }
     result.define_property("value".to_owned(), Property::enumerable(property.value));
     result.define_property(
         "writable".to_owned(),
-        Property::enumerable(Value::Boolean(property.writable)),
+        Property::enumerable(Value::boolean(property.writable)),
     );
     result.define_property(
         "enumerable".to_owned(),
-        Property::enumerable(Value::Boolean(property.enumerable)),
+        Property::enumerable(Value::boolean(property.enumerable)),
     );
     result.define_property(
         "configurable".to_owned(),
-        Property::enumerable(Value::Boolean(property.configurable)),
+        Property::enumerable(Value::boolean(property.configurable)),
     );
     result
 }

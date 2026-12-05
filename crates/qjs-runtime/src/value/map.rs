@@ -1,10 +1,14 @@
-use std::{cell::Cell, cell::RefCell, collections::HashMap, fmt, rc::Rc};
+use std::{cell::Cell, cell::RefCell, collections::HashMap, fmt};
 
-use super::{CollectionKey, ObjectRef, Prototype, Value};
+use super::{
+    CollectionKey, ObjectRef, Prototype, Value,
+    heap_rc::{HeapRc, HeapWeak},
+};
 
 /// Map storage reference.
+#[repr(transparent)]
 #[derive(Clone)]
-pub struct MapRef(Rc<MapData>);
+pub struct MapRef(HeapRc<MapData>);
 
 /// Insertion-ordered entries plus a key index.
 ///
@@ -13,7 +17,7 @@ pub struct MapRef(Rc<MapData>);
 /// index answers `get`/`has`/`set`/`delete` in constant time — the vector alone
 /// made every operation a scan, so filling a map was quadratic.
 #[derive(Clone)]
-pub(crate) struct MapWeakRef(std::rc::Weak<MapData>);
+pub(crate) struct MapWeakRef(HeapWeak<MapData>);
 impl MapWeakRef {
     pub(crate) fn upgrade(&self) -> Option<MapRef> {
         self.0.upgrade().map(MapRef)
@@ -31,7 +35,7 @@ impl MapWeakRef {
     }
     #[inline]
     pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        std::rc::Weak::ptr_eq(&self.0, &other.0)
+        HeapWeak::ptr_eq(&self.0, &other.0)
     }
 }
 impl std::fmt::Debug for MapWeakRef {
@@ -40,7 +44,7 @@ impl std::fmt::Debug for MapWeakRef {
     }
 }
 
-struct MapData {
+pub(crate) struct MapData {
     entries: RefCell<Vec<Option<(Value, Value)>>>,
     index: RefCell<HashMap<CollectionKey, usize>>,
     live: Cell<usize>,
@@ -99,7 +103,7 @@ impl MapRef {
     ) -> Self {
         let object = ObjectRef::with_prototype_slot(HashMap::new(), prototype, domain);
         object.set_to_string_tag("Map");
-        let map = Self(Rc::new(MapData {
+        let map = Self(HeapRc::new(MapData {
             entries: RefCell::new(Vec::new()),
             index: RefCell::new(HashMap::new()),
             live: Cell::new(0),
@@ -110,24 +114,36 @@ impl MapRef {
         map
     }
 
+    #[inline(always)]
+    #[allow(dead_code)]
+    pub(crate) fn into_heap_rc(self) -> HeapRc<MapData> {
+        self.0
+    }
+
+    #[inline(always)]
+    #[allow(dead_code)]
+    pub(crate) fn from_heap_rc(inner: HeapRc<MapData>) -> Self {
+        Self(inner)
+    }
+
     pub(crate) fn downgrade(&self) -> MapWeakRef {
-        MapWeakRef(Rc::downgrade(&self.0))
+        MapWeakRef(HeapRc::downgrade(&self.0))
     }
     pub(crate) fn strong_count(&self) -> usize {
-        Rc::strong_count(&self.0)
+        HeapRc::strong_count(&self.0)
     }
     pub(crate) fn is_last_reference(&self) -> bool {
-        Rc::strong_count(&self.0) == 1
+        HeapRc::strong_count(&self.0) == 1
     }
     pub(super) fn release_into(self, pending: &mut Vec<Value>) {
-        if let Some(mut data) = Rc::into_inner(self.0) {
+        if let Some(mut data) = HeapRc::into_inner(self.0) {
             for (mut key, mut value) in data.entries.get_mut().drain(..).flatten() {
                 super::teardown::defer_if_last(&mut key, pending);
                 super::teardown::defer_if_last(&mut value, pending);
             }
             data.index.get_mut().clear();
             if !data.orphan_sweep.get() && data.object.is_last_reference() {
-                pending.push(Value::Object(data.object.clone()));
+                pending.push(Value::object(data.object.clone()));
             }
         }
     }
@@ -174,12 +190,12 @@ impl MapRef {
         self.0.live.set(0);
     }
     pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.0, &other.0)
+        HeapRc::ptr_eq(&self.0, &other.0)
     }
 
     /// Identity of the shared storage, for hashing this reference as a key.
     pub(crate) fn address(&self) -> usize {
-        Rc::as_ptr(&self.0) as usize
+        HeapRc::as_ptr(&self.0) as usize
     }
 
     /// Borrow the ordinary named-property carrier without cloning its handle.
@@ -279,8 +295,8 @@ impl fmt::Debug for MapRef {
 }
 
 fn canonical_map_key(key: Value) -> Value {
-    if matches!(key, Value::Number(value) if value == 0.0) {
-        Value::Number(0.0)
+    if matches!(key.view(), crate::ValueView::Number(value) if value == 0.0) {
+        Value::number(0.0)
     } else {
         key
     }

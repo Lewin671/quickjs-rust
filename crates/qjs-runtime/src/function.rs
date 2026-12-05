@@ -13,6 +13,7 @@ pub(crate) use native_captures::{
 mod prototype;
 mod strict;
 mod value;
+pub(crate) use value::FunctionData;
 
 pub(crate) use arguments::{native_mapped_argument_get, native_mapped_argument_set};
 pub(crate) use call::{

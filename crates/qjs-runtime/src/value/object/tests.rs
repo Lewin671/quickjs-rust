@@ -39,7 +39,7 @@ fn cloned_object_is_a_pointer_sized_shared_handle() {
     let object = ObjectRef::new(HashMap::new(), &domain);
     let cloned = object.clone();
 
-    assert!(Rc::ptr_eq(&object.0, &cloned.0));
+    assert!(object.ptr_eq(&cloned));
     assert!(object.ptr_eq(&cloned));
     assert_eq!(
         mem::size_of::<ObjectRef>(),
@@ -52,16 +52,19 @@ fn ordinary_object_keeps_cold_state_unallocated() {
     let domain = crate::property::atom::AtomDomain::new();
     let object = ObjectRef::new_ordered(
         vec![
-            ("a".to_owned(), Value::Number(1.0)),
-            ("b".to_owned(), Value::Number(2.0)),
+            ("a".to_owned(), Value::number(1.0)),
+            ("b".to_owned(), Value::number(2.0)),
         ],
         &domain,
     );
 
-    assert_eq!(object.get("a"), Some(Value::Number(1.0)));
+    assert_eq!(object.get("a"), Some(Value::number(1.0)));
     assert!(object.own_property_symbols().is_empty());
     assert!(object.to_string_tag().is_none());
     assert!(object.0.cold.get().is_none());
+    #[cfg(all(target_pointer_width = "64", not(feature = "portable-value")))]
+    assert_eq!(mem::size_of::<ObjectData>(), 88);
+    #[cfg(any(not(target_pointer_width = "64"), feature = "portable-value"))]
     assert_eq!(mem::size_of::<ObjectData>(), 96);
 }
 
@@ -71,13 +74,13 @@ fn ordinary_object_enters_dictionary_above_shared_shape_width() {
     let object = ObjectRef::new(HashMap::new(), &domain);
 
     for index in 0..128 {
-        object.set(format!("field{index}"), Value::Number(index as f64));
+        object.set(format!("field{index}"), Value::number(index as f64));
     }
 
     let dynamic_index = 128;
     object.set(
         format!("field{dynamic_index}"),
-        Value::Number(dynamic_index as f64),
+        Value::number(dynamic_index as f64),
     );
 
     assert_eq!(
@@ -94,21 +97,21 @@ fn ordinary_object_retains_shared_static_property_key() {
     let object = ObjectRef::new(HashMap::new(), &domain);
     let key: Rc<str> = Rc::from("field");
 
-    object.set_shared_key(Rc::clone(&key), Value::Number(1.0));
+    object.set_shared_key(Rc::clone(&key), Value::number(1.0));
 
-    assert_eq!(object.get("field"), Some(Value::Number(1.0)));
+    assert_eq!(object.get("field"), Some(Value::number(1.0)));
 }
 
 #[test]
 fn small_object_removal_preserves_property_order() {
     let domain = crate::property::atom::AtomDomain::new();
     let object = ObjectRef::new(HashMap::new(), &domain);
-    object.set("first".to_owned(), Value::Number(1.0));
-    object.set("second".to_owned(), Value::Number(2.0));
-    object.set("third".to_owned(), Value::Number(3.0));
+    object.set("first".to_owned(), Value::number(1.0));
+    object.set("second".to_owned(), Value::number(2.0));
+    object.set("third".to_owned(), Value::number(3.0));
 
     assert!(object.delete_own_property("second"));
-    object.set("second".to_owned(), Value::Number(4.0));
+    object.set("second".to_owned(), Value::number(4.0));
 
     assert_eq!(object.own_property_names(), ["first", "third", "second"]);
 }
@@ -117,9 +120,9 @@ fn small_object_removal_preserves_property_order() {
 fn small_object_enumerates_indices_before_strings() {
     let domain = crate::property::atom::AtomDomain::new();
     let object = ObjectRef::new(HashMap::new(), &domain);
-    object.set("10".to_owned(), Value::Number(10.0));
-    object.set("label".to_owned(), Value::Number(0.0));
-    object.set("2".to_owned(), Value::Number(2.0));
+    object.set("10".to_owned(), Value::number(10.0));
+    object.set("label".to_owned(), Value::number(0.0));
+    object.set("2".to_owned(), Value::number(2.0));
 
     assert_eq!(object.own_property_names(), ["2", "10", "label"]);
 }
@@ -127,24 +130,24 @@ fn small_object_enumerates_indices_before_strings() {
 #[test]
 fn existing_own_data_write_updates_or_rejects_without_slow_path() {
     let domain = crate::property::atom::AtomDomain::new();
-    let object = ObjectRef::new_ordered(vec![("writable".to_owned(), Value::Number(1.0))], &domain);
+    let object = ObjectRef::new_ordered(vec![("writable".to_owned(), Value::number(1.0))], &domain);
     object.define_property(
         "readonly".to_owned(),
-        Property::data(Value::Number(2.0), true, false, true),
+        Property::data(Value::number(2.0), true, false, true),
     );
 
     assert!(matches!(
-        object.write_existing_own_data_property("writable", &Value::Number(3.0)),
+        object.write_existing_own_data_property("writable", &Value::number(3.0)),
         OwnDataPropertyWrite::Written
     ));
-    assert_eq!(object.get("writable"), Some(Value::Number(3.0)));
+    assert_eq!(object.get("writable"), Some(Value::number(3.0)));
     assert!(matches!(
-        object.write_existing_own_data_property("readonly", &Value::Number(4.0)),
+        object.write_existing_own_data_property("readonly", &Value::number(4.0)),
         OwnDataPropertyWrite::ReadOnly
     ));
-    assert_eq!(object.get("readonly"), Some(Value::Number(2.0)));
+    assert_eq!(object.get("readonly"), Some(Value::number(2.0)));
     assert!(matches!(
-        object.write_existing_own_data_property("missing", &Value::Number(5.0)),
+        object.write_existing_own_data_property("missing", &Value::number(5.0)),
         OwnDataPropertyWrite::NeedsSlowPath
     ));
 }
@@ -155,24 +158,24 @@ fn literal_data_writes_preserve_slots_until_descriptor_mutation() {
     let shape = ObjectLiteralShape::new(vec!["a".into(), "b".into()]);
     let object = ObjectRef::with_literal_pair(
         shape,
-        [Value::Number(1.0), Value::Number(2.0)],
+        [Value::number(1.0), Value::number(2.0)],
         None,
         &domain,
     );
 
     assert!(matches!(
-        object.write_existing_own_data_property("a", &Value::Number(3.0)),
+        object.write_existing_own_data_property("a", &Value::number(3.0)),
         OwnDataPropertyWrite::Written
     ));
-    assert_eq!(object.get("a"), Some(Value::Number(3.0)));
+    assert_eq!(object.get("a"), Some(Value::number(3.0)));
 
     object.define_property(
         "a".to_owned(),
-        Property::data(Value::Number(4.0), false, false, true),
+        Property::data(Value::number(4.0), false, false, true),
     );
 
     let descriptor = object.own_property("a").expect("defined property");
-    assert_eq!(descriptor.value, Value::Number(4.0));
+    assert_eq!(descriptor.value, Value::number(4.0));
     assert!(!descriptor.enumerable);
     assert!(!descriptor.writable);
 }
@@ -180,14 +183,14 @@ fn literal_data_writes_preserve_slots_until_descriptor_mutation() {
 #[test]
 fn module_namespace_own_data_write_stays_on_slow_path() {
     let domain = crate::property::atom::AtomDomain::new();
-    let object = ObjectRef::new_ordered(vec![("exported".to_owned(), Value::Number(1.0))], &domain);
+    let object = ObjectRef::new_ordered(vec![("exported".to_owned(), Value::number(1.0))], &domain);
     object.mark_module_namespace_exotic();
 
     assert!(matches!(
-        object.write_existing_own_data_property("exported", &Value::Number(2.0)),
+        object.write_existing_own_data_property("exported", &Value::number(2.0)),
         OwnDataPropertyWrite::NeedsSlowPath
     ));
-    assert_eq!(object.get("exported"), Some(Value::Number(1.0)));
+    assert_eq!(object.get("exported"), Some(Value::number(1.0)));
 }
 
 /// A literal's shared shape identifies its layout, so a value overwritten in
@@ -199,25 +202,25 @@ fn literal_slot_survives_value_writes_and_misses_on_accessors() {
     let shape = ObjectLiteralShape::new(vec!["a".into(), "b".into()]);
     let object = ObjectRef::with_literal_pair(
         shape,
-        [Value::Number(1.0), Value::Number(2.0)],
+        [Value::number(1.0), Value::number(2.0)],
         None,
         &domain,
     );
     let (cached_shape, slot) = object.layout_data_slot("b").expect("literal slot");
     assert_eq!(slot, 1);
     assert!(matches!(
-        object.write_existing_own_data_property("b", &Value::Number(5.0)),
+        object.write_existing_own_data_property("b", &Value::number(5.0)),
         OwnDataPropertyWrite::Written
     ));
     assert_eq!(
         object.layout_data_slot_value(&cached_shape, slot),
-        Some(Value::Number(5.0))
+        Some(Value::number(5.0))
     );
     assert!(object.layout_data_slot("b").is_some());
 
     object.define_property(
         "b".to_owned(),
-        Property::accessor(Some(Value::Undefined), None, true, true),
+        Property::accessor(Some(Value::undefined()), None, true, true),
     );
     assert_eq!(object.layout_data_slot_value(&cached_shape, slot), None);
     assert!(object.layout_data_slot("b").is_none());
@@ -229,7 +232,7 @@ fn dictionary_keeps_order_values_and_slots_across_a_removal() {
     let object = ObjectRef::with_prototype(HashMap::new(), None, &domain);
     let count = 132;
     for index in 0..count {
-        object.set(format!("k{index}"), Value::Number(index as f64));
+        object.set(format!("k{index}"), Value::number(index as f64));
     }
     let last = format!("k{}", count - 1);
     assert_eq!(object.any_storage_data_slot(&last), Some(count - 1));
@@ -238,17 +241,17 @@ fn dictionary_keeps_order_values_and_slots_across_a_removal() {
     assert_ne!(object.layout_revision(), layout);
     // The last property moved into the removed slot; the order is unchanged.
     assert_eq!(object.any_storage_data_slot(&last), Some(2));
-    assert_eq!(object.get(&last), Some(Value::Number((count - 1) as f64)));
+    assert_eq!(object.get(&last), Some(Value::number((count - 1) as f64)));
     let expected: Vec<String> = (0..count)
         .filter(|&index| index != 2)
         .map(|index| format!("k{index}"))
         .collect();
     assert_eq!(object.own_property_names(), expected);
     assert!(matches!(
-        object.with_named_mut(|store| store.replace_data(2, Value::Number(-1.0))),
+        object.with_named_mut(|store| store.replace_data(2, Value::number(-1.0))),
         Some(true)
     ));
-    assert_eq!(object.get(&last), Some(Value::Number(-1.0)));
+    assert_eq!(object.get(&last), Some(Value::number(-1.0)));
 }
 
 #[test]
@@ -260,27 +263,27 @@ fn ordinary_creation_paths_share_surrogate_pair_key_identity() {
     let small = ObjectRef::new(HashMap::new(), &domain);
     let dynamic = ObjectRef::new(HashMap::new(), &domain);
     for index in 0..13 {
-        dynamic.set(format!("p{index}"), Value::Undefined);
+        dynamic.set(format!("p{index}"), Value::undefined());
     }
     let shaped = ObjectRef::with_literal_properties(
         ObjectLiteralShape::new(vec![literal.clone()]),
-        vec![Value::Number(0.0)],
+        vec![Value::number(0.0)],
         None,
         &domain,
     );
     let pair = ObjectRef::with_literal_pair(
         ObjectLiteralShape::new(vec![literal.clone(), "other".into()]),
-        [Value::Number(0.0), Value::Undefined],
+        [Value::number(0.0), Value::undefined()],
         None,
         &domain,
     );
 
     for object in [small, dynamic, shaped, pair] {
         for (stored, queried) in [(&literal, &built), (&built, &literal)] {
-            object.set_js_string(stored, Value::Number(1.0));
-            assert_eq!(object.get_js(queried), Some(Value::Number(1.0)));
-            object.set_js_string(queried, Value::Number(2.0));
-            assert_eq!(object.get_js(stored), Some(Value::Number(2.0)));
+            object.set_js_string(stored, Value::number(1.0));
+            assert_eq!(object.get_js(queried), Some(Value::number(1.0)));
+            object.set_js_string(queried, Value::number(2.0));
+            assert_eq!(object.get_js(stored), Some(Value::number(2.0)));
             assert_eq!(
                 object
                     .own_property_names()
@@ -298,8 +301,8 @@ fn explicit_host_order_is_validated_before_key_creation() {
     let domain = crate::property::atom::AtomDomain::new();
     let make = || {
         HashMap::from([
-            ("a".to_owned(), Value::Number(1.0)),
-            ("b".to_owned(), Value::Number(2.0)),
+            ("a".to_owned(), Value::number(1.0)),
+            ("b".to_owned(), Value::number(2.0)),
         ])
     };
     assert!(
@@ -320,7 +323,7 @@ fn string_virtual_indices_do_not_intern_or_materialize_on_reads() {
     object.set_string_data("a😀".into());
     object.defer_string_indices();
     let count = domain.created_count();
-    assert_eq!(object.get("0"), Some(Value::String("a".into())));
+    assert_eq!(object.get("0"), Some(Value::string("a".into())));
     assert!(object.own_property("1").is_some());
     assert_eq!(object.own_property_keys(), ["0", "1", "2"]);
     assert_eq!(object.0.properties.borrow().len(), 0);
@@ -333,10 +336,10 @@ fn string_virtual_indices_do_not_intern_or_materialize_on_reads() {
 fn ordinary_constructor_append_hit_uses_one_probe_and_no_interns_or_copies() {
     let owner = crate::value::layout::PropertyOwner::new(crate::property::atom::AtomDomain::new());
     let first = ObjectRef::new(HashMap::new(), owner.domain());
-    first.set("x".into(), Value::Number(1.0));
+    first.set("x".into(), Value::number(1.0));
     let second = ObjectRef::new(HashMap::new(), owner.domain());
     let before = crate::diagnostics::counters().unwrap();
-    second.set("x".into(), Value::Number(2.0));
+    second.set("x".into(), Value::number(2.0));
     let after = crate::diagnostics::counters().unwrap();
     assert_eq!(after.property_id_probes - before.property_id_probes, 1);
     assert_eq!(after.property_key_interns - before.property_key_interns, 0);
@@ -356,16 +359,16 @@ fn nonextensible_receiver_still_calls_an_inherited_setter() {
         crate::eval(
             "let hit = 0; let parent = { set x(v) { hit = v; } }; let child = Object.create(parent); Object.preventExtensions(child); child.x = 7; hit;"
         ),
-        Ok(Value::Number(7.0))
+        Ok(Value::number(7.0))
     );
 }
 
 #[test]
 fn construction_routes_share_a_layout_only_after_prototypes_match() {
-    let Value::Array(values) = crate::eval("function C() { this.a = 1; this.b = 2; } class K { a = 3; b = 4; } const n = Object.create(null); n.a = 5; n.b = 6; [new C(), new K(), JSON.parse('{\"a\":7,\"b\":8}'), {a:9,b:10}, n];").unwrap() else { panic!("expected objects"); };
+    let crate::ValueOwned::Array(values) = (crate::eval("function C() { this.a = 1; this.b = 2; } class K { a = 3; b = 4; } const n = Object.create(null); n.a = 5; n.b = 6; [new C(), new K(), JSON.parse('{\"a\":7,\"b\":8}'), {a:9,b:10}, n];").unwrap()).into_owned() else { panic!("expected objects"); };
     let mut layouts = Vec::new();
     for index in 0..values.len() {
-        let Value::Object(object) = values.get(index).unwrap() else {
+        let Some(object) = values.get(index).unwrap().into_object() else {
             panic!("expected ordinary object");
         };
         assert_eq!(object.own_property_names(), ["a", "b"]);
@@ -375,11 +378,11 @@ fn construction_routes_share_a_layout_only_after_prototypes_match() {
     assert!(!Rc::ptr_eq(&layouts[0], &layouts[2]));
     assert!(!Rc::ptr_eq(&layouts[1], &layouts[2]));
     assert!(!Rc::ptr_eq(&layouts[4], &layouts[2]));
-    let Value::Object(reference) = values.get(2).unwrap() else {
+    let Some(reference) = values.get(2).unwrap().into_object() else {
         unreachable!()
     };
     for index in 0..values.len() {
-        let Value::Object(object) = values.get(index).unwrap() else {
+        let Some(object) = values.get(index).unwrap().into_object() else {
             unreachable!()
         };
         object
@@ -397,23 +400,23 @@ fn ordered_host_input_preserves_duplicates_and_observable_insertion_order() {
     let domain = crate::property::atom::AtomDomain::new();
     let object = ObjectRef::new_ordered(
         vec![
-            ("value".into(), Value::Number(1.0)),
-            ("done".into(), Value::Boolean(false)),
-            ("value".into(), Value::Number(2.0)),
+            ("value".into(), Value::number(1.0)),
+            ("done".into(), Value::boolean(false)),
+            ("value".into(), Value::number(2.0)),
         ],
         &domain,
     );
     assert_eq!(object.own_property_names(), ["value", "done"]);
-    assert_eq!(object.get("value"), Some(Value::Number(2.0)));
+    assert_eq!(object.get("value"), Some(Value::number(2.0)));
 }
 
 #[test]
 fn string_data_cannot_be_forged_or_overwritten_by_an_ordinary_key() {
     let object = ObjectRef::new(HashMap::new(), &crate::property::atom::AtomDomain::new());
-    object.set("\0StringData".into(), Value::String("forged".into()));
+    object.set("\0StringData".into(), Value::string("forged".into()));
     assert!(object.string_data().is_none());
     object.set_string_data("actual".into());
-    object.set("\0StringData".into(), Value::String("changed".into()));
+    object.set("\0StringData".into(), Value::string("changed".into()));
     assert_eq!(object.string_data().unwrap(), "actual");
     assert_eq!(object.own_property_names(), ["\0StringData"]);
 }

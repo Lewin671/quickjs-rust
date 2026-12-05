@@ -3,27 +3,27 @@ use crate::{Value, eval};
 #[test]
 fn with_statement_resolves_object_bindings() {
     // The with-object shadows outer and global names for free references.
-    assert_eq!(eval("with ({ a: 1 }) { a; }"), Ok(Value::Number(1.0)));
-    assert_eq!(eval("var x = 5; with ({}) { x; }"), Ok(Value::Number(5.0)));
+    assert_eq!(eval("with ({ a: 1 }) { a; }"), Ok(Value::number(1.0)));
+    assert_eq!(eval("var x = 5; with ({}) { x; }"), Ok(Value::number(5.0)));
     // Assignments inside the body write back to the with-object property.
     assert_eq!(
         eval("var o = { a: 1 }; with (o) { a = 2; } o.a;"),
-        Ok(Value::Number(2.0))
+        Ok(Value::number(2.0))
     );
     // Getters on the with-object run during identifier resolution.
     assert_eq!(
         eval("with ({ get a() { return 42; } }) { a; }"),
-        Ok(Value::Number(42.0))
+        Ok(Value::number(42.0))
     );
     // typeof inside the body consults the with-object.
     assert_eq!(
         eval("with ({ a: 1 }) { typeof a; }"),
-        Ok(Value::String("number".to_owned().into()))
+        Ok(Value::string("number".to_owned().into()))
     );
     // The body resolves `this` from the surrounding scope, not the object.
     assert_eq!(
         eval("function f() { with ({ x: 10 }) { return x; } } f();"),
-        Ok(Value::Number(10.0))
+        Ok(Value::number(10.0))
     );
 }
 
@@ -40,7 +40,7 @@ fn with_statement_method_call_uses_with_object_as_this() {
              with (o) { m(); } \
              seen === o;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
@@ -48,7 +48,7 @@ fn with_statement_method_call_uses_with_object_as_this() {
              function f() { return this === globalThis || this === undefined; } \
              var ok; with (o) { ok = f(); } ok;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -59,20 +59,20 @@ fn with_statement_var_initializer_targets_with_object() {
     // and no global binding is created.
     assert_eq!(
         eval("var o = { foo: 1 }; with (o) { var foo = 2; } o.foo;"),
-        Ok(Value::Number(2.0))
+        Ok(Value::number(2.0))
     );
     assert_eq!(
         eval("var o = { foo: 1 }; with (o) { var foo = 2; } typeof globalThis.foo;"),
-        Ok(Value::String("undefined".to_owned().into()))
+        Ok(Value::string("undefined".to_owned().into()))
     );
     // When the with-object lacks the name, the hoisted var binding is written.
     assert_eq!(
         eval("var o = { foo: 1 }; with (o) { var bar = 7; } bar;"),
-        Ok(Value::Number(7.0))
+        Ok(Value::number(7.0))
     );
     assert_eq!(
         eval("var o = { foo: 1 }; with (o) { var bar = 7; } 'bar' in o;"),
-        Ok(Value::Boolean(false))
+        Ok(Value::boolean(false))
     );
     // At function scope the hoisted local is the fallback target.
     assert_eq!(
@@ -80,7 +80,7 @@ fn with_statement_var_initializer_targets_with_object() {
             "function f() { var o = { foo: 1 }; with (o) { var foo = 2; var bar = 3; } \
              return o.foo + ':' + bar; } f();"
         ),
-        Ok(Value::String("2:3".to_owned().into()))
+        Ok(Value::string("2:3".to_owned().into()))
     );
     // The PutValue target is resolved before the initializer runs, so a RHS
     // side effect cannot redirect the store after deleting the property.
@@ -89,7 +89,7 @@ fn with_statement_var_initializer_targets_with_object() {
             "var o = { foo: 1 }; with (o) { var foo = delete o.foo; } \
              String(o.foo) + ':' + String(foo);"
         ),
-        Ok(Value::String("true:undefined".to_owned().into()))
+        Ok(Value::string("true:undefined".to_owned().into()))
     );
 }
 
@@ -103,7 +103,7 @@ fn for_in_assignment_targets_respect_lexical_tdz() {
              let x;
              result;"
         ),
-        Ok(Value::String("reference".to_owned().into()))
+        Ok(Value::string("reference".to_owned().into()))
     );
 }
 
@@ -116,7 +116,7 @@ fn for_in_lexical_heads_create_tdz_for_rhs() {
              catch (error) { result = error instanceof ReferenceError ? 'reference' : error.name; }
              result;"
         ),
-        Ok(Value::String("reference".to_owned().into()))
+        Ok(Value::string("reference".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -125,7 +125,7 @@ fn for_in_lexical_heads_create_tdz_for_rhs() {
              catch (error) { result = error instanceof ReferenceError ? 'reference' : error.name; }
              result;"
         ),
-        Ok(Value::String("reference".to_owned().into()))
+        Ok(Value::string("reference".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -139,13 +139,13 @@ fn for_in_lexical_heads_create_tdz_for_rhs() {
              catch (error) { exprResult = error instanceof ReferenceError ? 'reference' : error.name; }
              exprResult + ':' + probeDecl() + ':' + probeBody();"
         ),
-        Ok(Value::String("reference:i:i".to_owned().into()))
+        Ok(Value::string("reference:i:i".to_owned().into()))
     );
 }
 
 #[test]
 fn var_declarations_without_initializers_do_not_reset_bindings() {
-    assert_eq!(eval("var x = 1; var x; x;"), Ok(Value::Number(1.0)));
+    assert_eq!(eval("var x = 1; var x; x;"), Ok(Value::number(1.0)));
     assert_eq!(
         eval(
             "var iterCount = 0;
@@ -155,7 +155,7 @@ fn var_declarations_without_initializers_do_not_reset_bindings() {
              }
              iterCount;"
         ),
-        Ok(Value::Number(1.0))
+        Ok(Value::number(1.0))
     );
 }
 
@@ -170,7 +170,7 @@ fn with_statement_honors_symbol_unscopables() {
              o[Symbol.unscopables] = { a: true };
              with (o) { a; }"
         ),
-        Ok(Value::Number(1.0))
+        Ok(Value::number(1.0))
     );
     // A falsy entry leaves the property visible.
     assert_eq!(
@@ -180,7 +180,7 @@ fn with_statement_honors_symbol_unscopables() {
              o[Symbol.unscopables] = { a: false };
              with (o) { a; }"
         ),
-        Ok(Value::Number(2.0))
+        Ok(Value::number(2.0))
     );
 }
 
@@ -198,7 +198,7 @@ fn with_captured_by_function_does_not_capture_function_var_initializers() {
              }
              f() + ':' + scope.value + ':' + scope.p;"
         ),
-        Ok(Value::String("local:outer:2".to_owned().into()))
+        Ok(Value::string("local:outer:2".to_owned().into()))
     );
 }
 
@@ -216,7 +216,7 @@ fn function_created_in_with_resolves_object_before_captured_outer_slot() {
              }
              objectWins()() + ':' + outerFallback()();"
         ),
-        Ok(Value::String("10:7".to_owned().into()))
+        Ok(Value::string("10:7".to_owned().into()))
     );
 }
 
@@ -235,7 +235,7 @@ fn with_update_expression_uses_resolved_unscopables_binding_once() {
              }
              calls + ':' + outer.x + ':' + inner.x;"
         ),
-        Ok(Value::String("1:7:5".to_owned().into()))
+        Ok(Value::string("1:7:5".to_owned().into()))
     );
 }
 
@@ -243,19 +243,19 @@ fn with_update_expression_uses_resolved_unscopables_binding_once() {
 fn with_empty_abrupt_completion_updates_to_undefined() {
     assert_eq!(
         eval("eval('1; do { 2; with({}) { 3; break; } 4; } while (false);');"),
-        Ok(Value::Number(3.0))
+        Ok(Value::number(3.0))
     );
     assert_eq!(
         eval("eval('5; do { 6; with({}) { break; } 7; } while (false);');"),
-        Ok(Value::Undefined)
+        Ok(Value::undefined())
     );
     assert_eq!(
         eval("eval('8; do { 9; with({}) { 10; continue; } 11; } while (false)');"),
-        Ok(Value::Number(10.0))
+        Ok(Value::number(10.0))
     );
     assert_eq!(
         eval("eval('12; do { 13; with({}) { continue; } 14; } while (false)');"),
-        Ok(Value::Undefined)
+        Ok(Value::undefined())
     );
 }
 
@@ -270,7 +270,7 @@ fn with_statement_unwinds_on_abrupt_completion() {
              }
              r;"
         ),
-        Ok(Value::Number(0.0))
+        Ok(Value::number(0.0))
     );
     // A throw crossing a with body restores the outer scope.
     assert_eq!(
@@ -279,7 +279,7 @@ fn with_statement_unwinds_on_abrupt_completion() {
              try { with ({ x: 1 }) { throw 0; } } catch (e) {}
              x;"
         ),
-        Ok(Value::Number(7.0))
+        Ok(Value::number(7.0))
     );
 }
 
@@ -294,11 +294,11 @@ fn block_scoped_function_hoisting_respects_strict_mode() {
     // var scope, so the name is visible after the block.
     assert_eq!(
         eval("{ function f() { return 1; } } typeof f;"),
-        Ok(Value::String("function".to_owned().into()))
+        Ok(Value::string("function".to_owned().into()))
     );
     assert_eq!(
         eval("eval('{ function g() {} }'); typeof g;"),
-        Ok(Value::String("function".to_owned().into()))
+        Ok(Value::string("function".to_owned().into()))
     );
     // Strict mode: the block function stays lexically scoped to the block.
     assert!(
@@ -308,13 +308,13 @@ fn block_scoped_function_hoisting_respects_strict_mode() {
     // Direct eval in strict code is strict even without its own prologue.
     assert!(
         eval("'use strict'; eval('{ function f() {} }'); typeof f;")
-            .is_ok_and(|value| value == Value::String("undefined".to_owned().into())),
+            .is_ok_and(|value| value == Value::string("undefined".to_owned().into())),
         "strict direct eval block function must not leak to global scope"
     );
     // A strict prologue inside the eval body has the same effect.
     assert!(
         eval("eval('\"use strict\"; { function f() {} }'); typeof f;")
-            .is_ok_and(|value| value == Value::String("undefined".to_owned().into()))
+            .is_ok_and(|value| value == Value::string("undefined".to_owned().into()))
     );
 }
 
@@ -322,45 +322,45 @@ fn block_scoped_function_hoisting_respects_strict_mode() {
 fn evaluates_variable_declarations() {
     assert_eq!(
         eval("let x = 2; const y = 3; x * y;"),
-        Ok(Value::Number(6.0))
+        Ok(Value::number(6.0))
     );
-    assert_eq!(eval("var missing; missing;"), Ok(Value::Undefined));
-    assert_eq!(eval("x; var x;"), Ok(Value::Undefined));
-    assert_eq!(eval("x; var x = 1; x;"), Ok(Value::Number(1.0)));
-    assert_eq!(eval("if (false) { var x = 1; } x;"), Ok(Value::Undefined));
+    assert_eq!(eval("var missing; missing;"), Ok(Value::undefined()));
+    assert_eq!(eval("x; var x;"), Ok(Value::undefined()));
+    assert_eq!(eval("x; var x = 1; x;"), Ok(Value::number(1.0)));
+    assert_eq!(eval("if (false) { var x = 1; } x;"), Ok(Value::undefined()));
     assert_eq!(
         eval("function f() { return x; var x = 2; } f();"),
-        Ok(Value::Undefined)
+        Ok(Value::undefined())
     );
     assert!(eval("x; let x;").is_err());
     assert_eq!(
         eval("var x = 1, y = 2, missing; x + y;"),
-        Ok(Value::Number(3.0))
+        Ok(Value::number(3.0))
     );
     assert_eq!(
         eval("{ const value = 1; Object.is(value, 1); } { const value = 2; Object.is(value, 2); }"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
 #[test]
 fn script_completion_ignores_empty_declarations() {
-    assert_eq!(eval("eval('class C {}');"), Ok(Value::Undefined));
-    assert_eq!(eval("eval('1; class C {}');"), Ok(Value::Number(1.0)));
-    assert_eq!(eval("eval('1; function f() {}');"), Ok(Value::Number(1.0)));
-    assert_eq!(eval("eval('1; var x;');"), Ok(Value::Number(1.0)));
-    assert_eq!(eval("eval('1; ;');"), Ok(Value::Number(1.0)));
+    assert_eq!(eval("eval('class C {}');"), Ok(Value::undefined()));
+    assert_eq!(eval("eval('1; class C {}');"), Ok(Value::number(1.0)));
+    assert_eq!(eval("eval('1; function f() {}');"), Ok(Value::number(1.0)));
+    assert_eq!(eval("eval('1; var x;');"), Ok(Value::number(1.0)));
+    assert_eq!(eval("eval('1; ;');"), Ok(Value::number(1.0)));
 }
 
 #[test]
 fn evaluates_variable_declaration_destructuring() {
     assert_eq!(
         eval("let [first = 1, , third] = [undefined, 2, 3]; first + third;"),
-        Ok(Value::Number(4.0))
+        Ok(Value::number(4.0))
     );
     assert_eq!(
         eval("const {value, key: renamed = 2} = {value: 5}; value + renamed;"),
-        Ok(Value::Number(7.0))
+        Ok(Value::number(7.0))
     );
 }
 
@@ -389,7 +389,7 @@ fn var_destructuring_resolves_with_binding_before_value_read() {
              }
              log.join(',');"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "binding::source,binding::sourceKey,sourceKey,binding::varTarget,get source,binding::defaultValue"
                 .to_owned()
                 .into()
@@ -401,11 +401,11 @@ fn var_destructuring_resolves_with_binding_before_value_read() {
 fn evaluates_variable_declaration_rest_destructuring() {
     assert_eq!(
         eval("let [first, ...others] = [1, 2, 3]; first + ':' + others.join('|');"),
-        Ok(Value::String("1:2|3".to_owned().into()))
+        Ok(Value::string("1:2|3".to_owned().into()))
     );
     assert_eq!(
         eval("const {p, ...rest} = {p: 1, q: 2, r: 3}; p + ':' + Object.keys(rest).join('|');"),
-        Ok(Value::String("1:q|r".to_owned().into()))
+        Ok(Value::string("1:q|r".to_owned().into()))
     );
     // A hand-rolled iterable exercises the iterator protocol without a
     // generator.
@@ -418,7 +418,7 @@ fn evaluates_variable_declaration_rest_destructuring() {
              }
              let [x, y] = range(); x + y;"
         ),
-        Ok(Value::Number(3.0))
+        Ok(Value::number(3.0))
     );
 }
 
@@ -437,7 +437,7 @@ fn array_destructuring_steps_iterator_lazily_and_closes_when_unfinished() {
              var [first, , third] = iterable;
              steps.join(',') + '|' + first + '|' + third;"
         ),
-        Ok(Value::String("next1,next2,next3,return|1|3".to_owned().into()))
+        Ok(Value::string("next1,next2,next3,return|1|3".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -452,7 +452,7 @@ fn array_destructuring_steps_iterator_lazily_and_closes_when_unfinished() {
              var [head, ...tail] = iterable;
              steps.join(',') + '|' + head + '|' + tail.join('+');"
         ),
-        Ok(Value::String("next1,next2,next3|1|2".to_owned().into()))
+        Ok(Value::string("next1,next2,next3|1|2".to_owned().into()))
     );
 }
 
@@ -472,7 +472,7 @@ fn array_destructuring_step_errors_skip_iterator_close() {
              try { var [a, b] = iterable; } catch (error) { caught = error.message; }
              caught + ':' + returned;"
         ),
-        Ok(Value::String("boom:false".to_owned().into()))
+        Ok(Value::string("boom:false".to_owned().into()))
     );
 }
 
@@ -492,7 +492,7 @@ fn array_destructuring_closes_iterator_on_abrupt_binding_completion() {
              catch (error) { caught = error.message; }
              caught + ':' + returned;"
         ),
-        Ok(Value::String("dflt:true".to_owned().into()))
+        Ok(Value::string("dflt:true".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -507,7 +507,7 @@ fn array_destructuring_closes_iterator_on_abrupt_binding_completion() {
              try { var [{nested}] = iterable; } catch (error) { caught = true; }
              caught + ':' + returned;"
         ),
-        Ok(Value::String("true:true".to_owned().into()))
+        Ok(Value::string("true:true".to_owned().into()))
     );
 }
 
@@ -517,13 +517,13 @@ fn destructuring_defaults_do_not_treat_html_dda_as_undefined() {
         crate::eval_test262(
             "let initCount = 0; const counter = function() { initCount += 1; }; const [x = counter()] = [__quickjsRustIsHTMLDDA]; (x === __quickjsRustIsHTMLDDA) + ':' + initCount;"
         ),
-        Ok(Value::String("true:0".to_owned().into()))
+        Ok(Value::string("true:0".to_owned().into()))
     );
     assert_eq!(
         crate::eval_test262(
             "let initCount = 0; const counter = function() { initCount += 1; }; const {x = counter()} = {x: __quickjsRustIsHTMLDDA}; (x === __quickjsRustIsHTMLDDA) + ':' + initCount;"
         ),
-        Ok(Value::String("true:0".to_owned().into()))
+        Ok(Value::string("true:0".to_owned().into()))
     );
 }
 
@@ -531,11 +531,11 @@ fn destructuring_defaults_do_not_treat_html_dda_as_undefined() {
 fn evaluates_if_else_statements() {
     assert_eq!(
         eval("let x = 1; if (x > 0) { x = 7; } else { x = 3; } x;"),
-        Ok(Value::Number(7.0))
+        Ok(Value::number(7.0))
     );
     assert_eq!(
         eval("let x = 1; if (x < 0) x = 7; else x = 3; x;"),
-        Ok(Value::Number(3.0))
+        Ok(Value::number(3.0))
     );
 }
 
@@ -543,27 +543,27 @@ fn evaluates_if_else_statements() {
 fn if_empty_abrupt_completion_updates_to_undefined() {
     assert_eq!(
         eval("eval('1; do { if (false) { } else { break; } } while (false)')"),
-        Ok(Value::Undefined)
+        Ok(Value::undefined())
     );
     assert_eq!(
         eval("eval('2; do { if (false) { } else { continue; } } while (false)')"),
-        Ok(Value::Undefined)
+        Ok(Value::undefined())
     );
     assert_eq!(
         eval("eval('3; do { if (true) { break; } else { } } while (false)')"),
-        Ok(Value::Undefined)
+        Ok(Value::undefined())
     );
     assert_eq!(
         eval("eval('4; do { if (true) { continue; } else { } } while (false)')"),
-        Ok(Value::Undefined)
+        Ok(Value::undefined())
     );
     assert_eq!(
         eval("eval('5; do { 6; if (true) { 7; break; } 8; } while (false)')"),
-        Ok(Value::Number(7.0))
+        Ok(Value::number(7.0))
     );
     assert_eq!(
         eval("eval('9; do { 10; if (true) { break; } 11; } while (false)')"),
-        Ok(Value::Undefined)
+        Ok(Value::undefined())
     );
 }
 
@@ -571,7 +571,7 @@ fn if_empty_abrupt_completion_updates_to_undefined() {
 fn evaluates_while_statements() {
     assert_eq!(
         eval("let x = 0; while (x < 3) { x = x + 1; } x;"),
-        Ok(Value::Number(3.0))
+        Ok(Value::number(3.0))
     );
 }
 
@@ -579,15 +579,15 @@ fn evaluates_while_statements() {
 fn evaluates_do_while_statements() {
     assert_eq!(
         eval("let x = 0; do { x = x + 1; } while (false); x;"),
-        Ok(Value::Number(1.0))
+        Ok(Value::number(1.0))
     );
     assert_eq!(
         eval("let x = 0; do { x++; } while (x < 3); x;"),
-        Ok(Value::Number(3.0))
+        Ok(Value::number(3.0))
     );
     assert_eq!(
         eval("let x = 0; do { x++; if (x === 2) continue; } while (x < 3); x;"),
-        Ok(Value::Number(3.0))
+        Ok(Value::number(3.0))
     );
 }
 
@@ -595,11 +595,11 @@ fn evaluates_do_while_statements() {
 fn evaluates_for_statements() {
     assert_eq!(
         eval("let sum = 0; for (var i = 0; i < 4; i = i + 1) { sum = sum + i; } sum;"),
-        Ok(Value::Number(6.0))
+        Ok(Value::number(6.0))
     );
     assert_eq!(
         eval("let i = 0; for (; i < 3; ) i = i + 1; i;"),
-        Ok(Value::Number(3.0))
+        Ok(Value::number(3.0))
     );
 }
 
@@ -607,23 +607,23 @@ fn evaluates_for_statements() {
 fn evaluates_for_in_statements() {
     assert_eq!(
         eval("let count = 0; for (var key in { a: 1, b: 2 }) { count++; } count;"),
-        Ok(Value::Number(2.0))
+        Ok(Value::number(2.0))
     );
     assert_eq!(
         eval(
             "let total = 0; let item; let values = [1, 2, 3]; for (item in values) { total += values[item]; } total;"
         ),
-        Ok(Value::Number(6.0))
+        Ok(Value::number(6.0))
     );
     assert_eq!(
         eval("let count = 0; for (var key in null) { count++; } count;"),
-        Ok(Value::Number(0.0))
+        Ok(Value::number(0.0))
     );
     assert_eq!(
         eval(
             "let proto = {}; Object.defineProperty(proto, 'inherited', { value: 1, enumerable: true }); let object = Object.create(proto); object.own = 2; let seen = ''; for (var key in object) { seen = seen + key + ':'; } seen;"
         ),
-        Ok(Value::String("own:inherited:".to_owned().into()))
+        Ok(Value::string("own:inherited:".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -632,13 +632,13 @@ fn evaluates_for_in_statements() {
              for (var key in object) { delete object.ba; seen = seen + key + object[key]; } \
              seen;"
         ),
-        Ok(Value::String("aa1ca3".to_owned().into()))
+        Ok(Value::string("aa1ca3".to_owned().into()))
     );
     assert_eq!(
         eval(
             "Object.defineProperty(Boolean.prototype, 'visible', { value: 1, enumerable: true, configurable: true }); let seen = false; for (var key in new Boolean()) { if (key === 'visible') seen = true; } delete Boolean.prototype.visible; seen;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
@@ -647,11 +647,11 @@ fn evaluates_for_in_statements() {
              for (var key in bound) { if (key === 'visible') seen = true; } \
              delete Function.prototype.visible; seen;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval("var stored; for (var key = 0 in stored = key, { a: 1 }) {} stored + ':' + key;"),
-        Ok(Value::String("0:a".to_owned().into()))
+        Ok(Value::string("0:a".to_owned().into()))
     );
     // for-in over a Proxy enumerates through its ownKeys /
     // getOwnPropertyDescriptor traps and filters non-enumerable keys.
@@ -660,7 +660,7 @@ fn evaluates_for_in_statements() {
             "let o = { vis: 1 }; Object.defineProperty(o, 'hid', { value: 2, enumerable: false }); \
              let seen = ''; for (var k in new Proxy(o, {})) { seen += k + ':'; } seen;"
         ),
-        Ok(Value::String("vis:".to_owned().into()))
+        Ok(Value::string("vis:".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -670,7 +670,7 @@ fn evaluates_for_in_statements() {
              }); \
              let seen = ''; for (var k in p) { seen += k; } seen;"
         ),
-        Ok(Value::String("xy".to_owned().into()))
+        Ok(Value::string("xy".to_owned().into()))
     );
     // A Proxy whose target is itself a Proxy forwards enumeration when traps
     // are absent, and walks the prototype chain via getPrototypeOf.
@@ -680,7 +680,7 @@ fn evaluates_for_in_statements() {
              let seen = []; for (var k in new Proxy(new Proxy(o, {}), {})) { seen.push(k); } \
              seen.sort().join(',');"
         ),
-        Ok(Value::String("inh,own".to_owned().into()))
+        Ok(Value::string("inh,own".to_owned().into()))
     );
 }
 
@@ -696,7 +696,7 @@ fn for_in_ordinary_site_revalidates_cached_layouts_and_prototypes() {
              var afterPrototype = keys(object); var stable = keys(object); \
              [first, afterAdd, afterDescriptor, afterPrototype, stable].join('|');"
         ),
-        Ok(Value::String("ba|bca|bc|bcz|bcz".to_owned().into()))
+        Ok(Value::string("ba|bca|bc|bcz|bcz".to_owned().into()))
     );
 }
 
@@ -716,7 +716,7 @@ fn for_in_cached_keys_keep_the_existing_live_per_key_check() {
              var warm = scan(object, false); var during = scan(object, true); \
              var after = scan(object, false); [warm, during, after].join(':');"
         ),
-        Ok(Value::String("ab:a:a".to_owned().into()))
+        Ok(Value::string("ab:a:a".to_owned().into()))
     );
 }
 
@@ -745,7 +745,7 @@ fn for_in_rechecks_proxy_descriptor_beneath_live_array_prototype() {
              for (let key in functionValue) { functionSeen += key; } \
              ordinarySeen + ':' + functionSeen;"
         ),
-        Ok(Value::String("x:x".to_owned().into()))
+        Ok(Value::string("x:x".to_owned().into()))
     );
 }
 
@@ -753,51 +753,51 @@ fn for_in_rechecks_proxy_descriptor_beneath_live_array_prototype() {
 fn evaluates_for_of_statements() {
     assert_eq!(
         eval("let total = 0; for (var value of [1, 2, 3]) { total += value; } total;"),
-        Ok(Value::Number(6.0))
+        Ok(Value::number(6.0))
     );
     assert_eq!(
         eval(
             "let seen = ''; for (const value of new Set(['a', 'b'])) { seen = seen + value; } seen;"
         ),
-        Ok(Value::String("ab".to_owned().into()))
+        Ok(Value::string("ab".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let seen = ''; for (let entry of new Map([['a', 1], ['b', 2]])) { seen = seen + entry[0] + entry[1]; } seen;"
         ),
-        Ok(Value::String("a1b2".to_owned().into()))
+        Ok(Value::string("a1b2".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let total = 0; for (var value of [1, 2, 3, 4]) { if (value === 2) continue; if (value === 4) break; total += value; } total;"
         ),
-        Ok(Value::Number(4.0))
+        Ok(Value::number(4.0))
     );
     assert_eq!(
         eval("let target = {}; for (target.value of [5, 6]) {} target.value;"),
-        Ok(Value::Number(6.0))
+        Ok(Value::number(6.0))
     );
     assert_eq!(
         eval("let total = 0; for (var let of [1, 2]) { total = total + let; } total;"),
-        Ok(Value::Number(3.0))
+        Ok(Value::number(3.0))
     );
     assert_eq!(
         eval(
             "let closed = 0; let iter = { next: function() { return { done: false, value: 1 }; }, return: function() { closed += 1; return {}; } }; let source = {}; source[Symbol.iterator] = function() { return iter; }; for (var value of source) { break; } closed;"
         ),
-        Ok(Value::Number(1.0))
+        Ok(Value::number(1.0))
     );
     assert_eq!(
         eval(
             "let iter = { next: function() { return { done: false, value: 1 }; }, return: function() { return null; } }; let source = {}; source[Symbol.iterator] = function() { return iter; }; let caught = false; try { for (var value of source) { break; } } catch (error) { caught = error instanceof TypeError; } caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         crate::eval_test262(
             "let iter = { next: function() { return { done: false, value: 1 }; }, return: __quickjsRustIsHTMLDDA }; iter[Symbol.iterator] = function() { return iter; }; let caught = false; try { for (var value of iter) { break; } } catch (error) { caught = error instanceof TypeError; } caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     // An iterator `next()` result that is not an Object throws a TypeError. A
     // Symbol primitive is not an Object even though symbols are modeled as
@@ -810,7 +810,7 @@ fn evaluates_for_of_statements() {
              }; \
              let caught = false; try { for (var value of source) {} } catch (error) { caught = error instanceof TypeError; } caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -818,43 +818,43 @@ fn evaluates_for_of_statements() {
 fn evaluates_break_and_continue() {
     assert_eq!(
         eval("let i = 0; while (true) { i = i + 1; if (i === 3) break; } i;"),
-        Ok(Value::Number(3.0))
+        Ok(Value::number(3.0))
     );
     assert_eq!(
         eval(
             "let sum = 0; for (var i = 0; i < 5; i = i + 1) { if (i === 2) continue; sum = sum + i; } sum;"
         ),
-        Ok(Value::Number(8.0))
+        Ok(Value::number(8.0))
     );
     assert_eq!(
         eval("eval('2; while (true) { 3; break; }');"),
-        Ok(Value::Number(3.0))
+        Ok(Value::number(3.0))
     );
     assert_eq!(
         eval("eval('2; for (var value of [0]) { 3; break; }');"),
-        Ok(Value::Number(3.0))
+        Ok(Value::number(3.0))
     );
     assert_eq!(
         eval("eval('2; for (var value of [0, 1]) { 3; continue; }');"),
-        Ok(Value::Number(3.0))
+        Ok(Value::number(3.0))
     );
     assert_eq!(
         eval("eval('4; outer: do { while (true) { continue outer; } } while (false)');"),
-        Ok(Value::Undefined)
+        Ok(Value::undefined())
     );
     assert_eq!(
         eval("eval('5; outer: do { while (true) { 6; continue outer; } } while (false)');"),
-        Ok(Value::Number(6.0))
+        Ok(Value::number(6.0))
     );
     assert_eq!(
         eval(
             "eval('7; outer: do { for (var value of [0]) { 8; continue outer; } } while (false)');"
         ),
-        Ok(Value::Number(8.0))
+        Ok(Value::number(8.0))
     );
     assert_eq!(
         eval("eval('done: { 9; break done; 10; }');"),
-        Ok(Value::Number(9.0))
+        Ok(Value::number(9.0))
     );
 }
 
@@ -864,25 +864,25 @@ fn evaluates_switch_statements() {
         eval(
             "let x = 2; let out = 0; switch (x) { case 1: out = 1; break; case 2: out = 2; break; default: out = 3; } out;"
         ),
-        Ok(Value::Number(2.0))
+        Ok(Value::number(2.0))
     );
     assert_eq!(
         eval(
             "let x = 4; let out = 0; switch (x) { case 1: out = 1; break; default: out = 3; } out;"
         ),
-        Ok(Value::Number(3.0))
+        Ok(Value::number(3.0))
     );
     assert_eq!(
         eval(
             "let x = 1; let out = 0; switch (x) { case 1: out += 1; case 2: out += 2; default: out += 4; } out;"
         ),
-        Ok(Value::Number(7.0))
+        Ok(Value::number(7.0))
     );
     assert_eq!(
         eval(
             "let x = '1'; let out = 0; switch (x) { case 1: out = 1; break; default: out = 2; } out;"
         ),
-        Ok(Value::Number(2.0))
+        Ok(Value::number(2.0))
     );
     assert_eq!(
         eval(
@@ -894,7 +894,7 @@ fn evaluates_switch_statements() {
              } \
              probeExpr() + ':' + probeSelector() + ':' + probeStmt();"
         ),
-        Ok(Value::String("outside:inside:inside".to_owned().into()))
+        Ok(Value::string("outside:inside:inside".to_owned().into()))
     );
     assert!(eval("switch (0) { default: function* x() {} } x;").is_err());
     assert!(eval("switch (0) { default: async function x() {} } x;").is_err());
@@ -903,10 +903,10 @@ fn evaluates_switch_statements() {
 
 #[test]
 fn evaluates_throw_statement_only_when_reached() {
-    assert_eq!(eval("if (false) { throw; } 1;"), Ok(Value::Number(1.0)));
+    assert_eq!(eval("if (false) { throw; } 1;"), Ok(Value::number(1.0)));
     assert_eq!(
         eval("if (false) { throw 'no'; } 1;"),
-        Ok(Value::Number(1.0))
+        Ok(Value::number(1.0))
     );
     let error = eval("throw;").expect_err("throw should fail evaluation");
     assert_eq!(error.message, "throw statement executed: undefined");
@@ -920,26 +920,26 @@ fn evaluates_throw_statement_only_when_reached() {
 fn evaluates_try_catch_finally_statements() {
     assert_eq!(
         eval("try { throw 'caught'; } catch (error) { error; }"),
-        Ok(Value::String("caught".to_owned().into()))
+        Ok(Value::string("caught".to_owned().into()))
     );
     assert_eq!(
         eval("let x = 1; try { throw 2; } catch (error) { x = error; } x;"),
-        Ok(Value::Number(2.0))
+        Ok(Value::number(2.0))
     );
     assert_eq!(
         eval("let x = 1; try { x += 1; } finally { x += 2; } x;"),
-        Ok(Value::Number(4.0))
+        Ok(Value::number(4.0))
     );
     assert_eq!(
         eval("let x = 1; try { throw 1; } catch (error) { x += error; } finally { x += 2; } x;"),
-        Ok(Value::Number(4.0))
+        Ok(Value::number(4.0))
     );
     let error =
         eval("try { throw 'try'; } finally { throw 'finally'; }").expect_err("throw should fail");
     assert_eq!(error.message, "throw statement executed: finally");
     assert_eq!(
         eval("let error = 'outer'; try { throw 'inner'; } catch (error) { error; } error;"),
-        Ok(Value::String("outer".to_owned().into()))
+        Ok(Value::string("outer".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -949,7 +949,7 @@ fn evaluates_try_catch_finally_statements() {
              let yHidden = false; try { y; } catch (error) { yHidden = error instanceof ReferenceError; } \
              ranCatch + ':' + x + ':' + yHidden;"
         ),
-        Ok(Value::String("true:2:true".to_owned().into()))
+        Ok(Value::string("true:2:true".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -964,7 +964,7 @@ fn evaluates_try_catch_finally_statements() {
              } \
              seen;"
         ),
-        Ok(Value::Number(25.0))
+        Ok(Value::number(25.0))
     );
     assert_eq!(
         eval(
@@ -975,7 +975,7 @@ fn evaluates_try_catch_finally_statements() {
              } \
              probeParam() + ':' + probeBlock();"
         ),
-        Ok(Value::String("outside:inside".to_owned().into()))
+        Ok(Value::string("outside:inside".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -987,33 +987,33 @@ fn evaluates_try_catch_finally_statements() {
              } \
              probeBefore() + ':' + probeTry() + ':' + probeParam() + ':' + probeBlock() + ':' + x;"
         ),
-        Ok(Value::String("4:4:4:4:4".to_owned().into()))
+        Ok(Value::string("4:4:4:4:4".to_owned().into()))
     );
     assert_eq!(
         eval("try { throw { marker: 7 }; } catch ({ marker }) { marker; }"),
-        Ok(Value::Number(7.0))
+        Ok(Value::number(7.0))
     );
     assert_eq!(
         eval(
             "let marker = 'outer'; try { throw { marker: 'inner' }; } catch ({ marker }) { marker; } marker;"
         ),
-        Ok(Value::String("outer".to_owned().into()))
+        Ok(Value::string("outer".to_owned().into()))
     );
     assert_eq!(
         eval("try { throw 'thrown'; } catch (foo) { var foo = 'initializer in catch'; foo; }"),
-        Ok(Value::String("initializer in catch".to_owned().into()))
+        Ok(Value::string("initializer in catch".to_owned().into()))
     );
     assert_eq!(
         eval(
             "function capturedFoo() { return foo; } foo = 'prior to throw'; try { throw new Error(); } catch (foo) { var foo = 'initializer in catch'; } capturedFoo();"
         ),
-        Ok(Value::String("prior to throw".to_owned().into()))
+        Ok(Value::string("prior to throw".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let before, during, after; try { throw 'exception'; } catch (err) { before = err; for (var err = 'loop initializer'; err !== 'increment'; err = 'increment') { during = err; } after = err; } before + ',' + during + ',' + after;"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "exception,loop initializer,increment".to_owned().into()
         ))
     );
@@ -1021,7 +1021,7 @@ fn evaluates_try_catch_finally_statements() {
         eval(
             "let before, during, after; try { throw 'exception'; } catch (err) { before = err; for (var err in { propertyName: null }) { during = err; } after = err; } before + ',' + during + ',' + after;"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "exception,propertyName,propertyName".to_owned().into()
         ))
     );
@@ -1029,16 +1029,16 @@ fn evaluates_try_catch_finally_statements() {
         eval(
             "let before, during, after; try { throw 'exception'; } catch (err) { before = err; for (var err of [2]) { during = err; } after = err; } before + ',' + during + ',' + after;"
         ),
-        Ok(Value::String("exception,2,2".to_owned().into()))
+        Ok(Value::string("exception,2,2".to_owned().into()))
     );
 }
 
 #[test]
 fn evaluates_debugger_statement_as_noop() {
-    assert_eq!(eval("debugger; 1;"), Ok(Value::Number(1.0)));
+    assert_eq!(eval("debugger; 1;"), Ok(Value::number(1.0)));
     assert_eq!(
         eval("let x = 0; if (true) debugger; x = 2; x;"),
-        Ok(Value::Number(2.0))
+        Ok(Value::number(2.0))
     );
 }
 
@@ -1049,32 +1049,32 @@ fn evaluates_destructuring_loop_heads() {
             "var out = []; for (const [a, b = 10] of [[1, 2], [3]]) { out.push(a + ':' + b); }
              out.join(',');"
         ),
-        Ok(Value::String("1:2,3:10".to_owned().into()))
+        Ok(Value::string("1:2,3:10".to_owned().into()))
     );
     assert_eq!(
         eval(
             "var out = []; for (var {x, y = 9} of [{x: 1}, {x: 2, y: 3}]) { out.push(x + ':' + y); }
              out.join(',');"
         ),
-        Ok(Value::String("1:9,2:3".to_owned().into()))
+        Ok(Value::string("1:9,2:3".to_owned().into()))
     );
     assert_eq!(
         eval(
             "var a, b, out = []; for ([a, b] of [[1, 2], [3, 4]]) { out.push(a + b); } out.join(',');"
         ),
-        Ok(Value::String("3,7".to_owned().into()))
+        Ok(Value::string("3,7".to_owned().into()))
     );
     assert_eq!(
         eval(
             "var out = []; for (const [first, second] in {ab: 1}) { out.push(first + second); } out.join(',');"
         ),
-        Ok(Value::String("ab".to_owned().into()))
+        Ok(Value::string("ab".to_owned().into()))
     );
     assert_eq!(
         eval(
             "var o = {}, out = []; for ({length: o.len} of ['x', 'xy']) { out.push(o.len); } out.join(',');"
         ),
-        Ok(Value::String("1,2".to_owned().into()))
+        Ok(Value::string("1,2".to_owned().into()))
     );
 }
 
@@ -1086,7 +1086,7 @@ fn for_of_lexical_heads_capture_fresh_binding_per_iteration() {
              for (let x of [1, 2, 3]) { f[x - 1] = function() { return x; }; }
              f[0]() + ':' + f[1]() + ':' + f[2]();"
         ),
-        Ok(Value::String("1:2:3".to_owned().into()))
+        Ok(Value::string("1:2:3".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -1094,7 +1094,7 @@ fn for_of_lexical_heads_capture_fresh_binding_per_iteration() {
              for (const x of [1, 2, 3]) { f[x - 1] = function() { return x; }; }
              f[0]() + ':' + f[1]() + ':' + f[2]();"
         ),
-        Ok(Value::String("1:2:3".to_owned().into()))
+        Ok(Value::string("1:2:3".to_owned().into()))
     );
 }
 
@@ -1112,7 +1112,7 @@ fn for_of_lexical_head_capture_scope_does_not_leak_after_loop() {
                  out.push(typeof f); out.join(\":\");');
              }());"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "ReferenceError:ReferenceError:undefined".to_owned().into()
         ))
     );
@@ -1128,7 +1128,7 @@ fn nested_for_of_destructuring_assignments_capture_later_script_lexicals_tdz() {
              let x;
              result;"
         ),
-        Ok(Value::String("reference".to_owned().into()))
+        Ok(Value::string("reference".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -1139,7 +1139,7 @@ fn nested_for_of_destructuring_assignments_capture_later_script_lexicals_tdz() {
              let y;
              result;"
         ),
-        Ok(Value::String("reference".to_owned().into()))
+        Ok(Value::string("reference".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -1149,7 +1149,7 @@ fn nested_for_of_destructuring_assignments_capture_later_script_lexicals_tdz() {
              let x;
              result;"
         ),
-        Ok(Value::String("reference".to_owned().into()))
+        Ok(Value::string("reference".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -1159,7 +1159,7 @@ fn nested_for_of_destructuring_assignments_capture_later_script_lexicals_tdz() {
              let x;
              result;"
         ),
-        Ok(Value::String("reference".to_owned().into()))
+        Ok(Value::string("reference".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -1170,7 +1170,7 @@ fn nested_for_of_destructuring_assignments_capture_later_script_lexicals_tdz() {
              let y;
              result;"
         ),
-        Ok(Value::String("reference".to_owned().into()))
+        Ok(Value::string("reference".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -1180,7 +1180,7 @@ fn nested_for_of_destructuring_assignments_capture_later_script_lexicals_tdz() {
              let x;
              result;"
         ),
-        Ok(Value::String("reference".to_owned().into()))
+        Ok(Value::string("reference".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -1191,7 +1191,7 @@ fn nested_for_of_destructuring_assignments_capture_later_script_lexicals_tdz() {
              let y;
              result;"
         ),
-        Ok(Value::String("reference".to_owned().into()))
+        Ok(Value::string("reference".to_owned().into()))
     );
 }
 
@@ -1214,7 +1214,7 @@ fn for_of_closes_iterator_on_abrupt_exits() {
             "{source_prefix}
              var log = []; for (var v of makeIterable(log)) {{ if (v === 2) break; }} log.join(',');"
         )),
-        Ok(Value::String("next1,next2,return".to_owned().into()))
+        Ok(Value::string("next1,next2,return".to_owned().into()))
     );
     assert_eq!(
         eval(&format!(
@@ -1224,7 +1224,7 @@ fn for_of_closes_iterator_on_abrupt_exits() {
              catch (error) {{}}
              log.join(',');"
         )),
-        Ok(Value::String("next1,next2,return".to_owned().into()))
+        Ok(Value::string("next1,next2,return".to_owned().into()))
     );
     assert_eq!(
         eval(&format!(
@@ -1233,7 +1233,7 @@ fn for_of_closes_iterator_on_abrupt_exits() {
              (function() {{ for (var v of makeIterable(log)) {{ if (v === 2) return; }} }})();
              log.join(',');"
         )),
-        Ok(Value::String("next1,next2,return".to_owned().into()))
+        Ok(Value::string("next1,next2,return".to_owned().into()))
     );
     assert_eq!(
         eval(&format!(
@@ -1244,7 +1244,7 @@ fn for_of_closes_iterator_on_abrupt_exits() {
              }}
              log.join(',');"
         )),
-        Ok(Value::String("next1,next1,return,return".to_owned().into()))
+        Ok(Value::string("next1,next1,return,return".to_owned().into()))
     );
     assert_eq!(
         eval(&format!(
@@ -1253,7 +1253,7 @@ fn for_of_closes_iterator_on_abrupt_exits() {
              for (var v of makeIterable(log)) {{ if (v === 2) continue; sum += v; }}
              sum + '|' + log.join(',');"
         )),
-        Ok(Value::String(
+        Ok(Value::string(
             "13|next1,next2,next3,next4,next5,next6".to_owned().into()
         ))
     );
@@ -1270,7 +1270,7 @@ fn evaluates_catch_parameter_patterns() {
              }
              out;"
         ),
-        Ok(Value::String("7:none:extra".to_owned().into()))
+        Ok(Value::string("7:none:extra".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -1279,7 +1279,7 @@ fn evaluates_catch_parameter_patterns() {
              catch ([a, [b, c = 9]]) { out = a + b + c; }
              out;"
         ),
-        Ok(Value::Number(6.0))
+        Ok(Value::number(6.0))
     );
     assert_eq!(
         eval(
@@ -1288,7 +1288,7 @@ fn evaluates_catch_parameter_patterns() {
              catch (error) { caught = 'rethrown'; }
              caught;"
         ),
-        Ok(Value::String("rethrown".to_owned().into()))
+        Ok(Value::string("rethrown".to_owned().into()))
     );
 }
 
@@ -1305,7 +1305,7 @@ fn finally_override_supersedes_pending_completion() {
              finally { log.push('finally'); }
              log.push('after'); log.join(',');"
         ),
-        Ok(Value::String("caught:ex3,finally,after".to_owned().into()))
+        Ok(Value::string("caught:ex3,finally,after".to_owned().into()))
     );
     // A finally-throw overriding a `break` does not corrupt the value stack.
     assert_eq!(
@@ -1317,7 +1317,7 @@ fn finally_override_supersedes_pending_completion() {
              }
              r.join(',');"
         ),
-        Ok(Value::String("t,cf,t,cf".to_owned().into()))
+        Ok(Value::string("t,cf,t,cf".to_owned().into()))
     );
 }
 
@@ -1328,61 +1328,61 @@ fn completion_values_stay_observable_only_where_the_spec_requires_them() {
     // including from inside a function body via a direct or indirect `eval`.
     assert_eq!(
         eval("var total = 0; for (var i = 0; i < 3; i++) { total += i; }"),
-        Ok(Value::Number(3.0))
+        Ok(Value::number(3.0))
     );
-    assert_eq!(eval("{ 1; 2; }"), Ok(Value::Number(2.0)));
+    assert_eq!(eval("{ 1; 2; }"), Ok(Value::number(2.0)));
     assert_eq!(
         eval("if (true) { 'yes'; } else { 'no'; }"),
-        Ok(Value::String("yes".to_owned().into()))
+        Ok(Value::string("yes".to_owned().into()))
     );
     assert_eq!(
         eval("var i = 0; while (i < 2) { i++; 'body'; }"),
-        Ok(Value::String("body".to_owned().into()))
+        Ok(Value::string("body".to_owned().into()))
     );
     assert_eq!(
         eval("switch (1) { case 1: 'one'; break; default: 'other'; }"),
-        Ok(Value::String("one".to_owned().into()))
+        Ok(Value::string("one".to_owned().into()))
     );
     assert_eq!(
         eval("try { 'body'; } finally { 'cleanup'; }"),
-        Ok(Value::String("body".to_owned().into()))
+        Ok(Value::string("body".to_owned().into()))
     );
     assert_eq!(
         eval("for (var i = 0; i < 3; i++) { if (i === 1) { continue; } i; }"),
-        Ok(Value::Number(2.0))
+        Ok(Value::number(2.0))
     );
     assert_eq!(
         eval(
             "function f() { return eval('var s = 0; for (var i = 0; i < 3; i++) { s += i; }'); } f();"
         ),
-        Ok(Value::Number(3.0))
+        Ok(Value::number(3.0))
     );
     assert_eq!(
         eval("function f() { var g = eval; return g('{ 7; }'); } f();"),
-        Ok(Value::Number(7.0))
+        Ok(Value::number(7.0))
     );
     // A function body's own completion value is never observable: only an
     // explicit `return` (or `undefined`) escapes.
-    assert_eq!(eval("function f() { 1; 2; } f();"), Ok(Value::Undefined));
+    assert_eq!(eval("function f() { 1; 2; } f();"), Ok(Value::undefined()));
     assert_eq!(
         eval("function f() { for (var i = 0; i < 3; i++) { i; } } f();"),
-        Ok(Value::Undefined)
+        Ok(Value::undefined())
     );
     assert_eq!(
         eval("function f() { var s = 0; for (var i = 0; i < 4; i++) { s += i; } return s; } f();"),
-        Ok(Value::Number(6.0))
+        Ok(Value::number(6.0))
     );
     assert_eq!(
         eval(
             "function f(n) { outer: for (var i = 0; i < n; i++) { for (var j = 0; j < n; j++) { if (j === 1) { continue outer; } if (i === 2) { break outer; } } } return i; } f(5);"
         ),
-        Ok(Value::Number(2.0))
+        Ok(Value::number(2.0))
     );
     assert_eq!(
         eval(
             "function* g() { for (var i = 0; i < 3; i++) { yield i; } } Array.from(g()).join(',');"
         ),
-        Ok(Value::String("0,1,2".to_owned().into()))
+        Ok(Value::string("0,1,2".to_owned().into()))
     );
 }
 
@@ -1395,50 +1395,50 @@ fn discarded_assignment_statements_keep_assignment_semantics() {
     // completion value *is* observable -- must be unchanged.
     assert_eq!(
         eval("function f() { var a = 0; a = 5; return a; } f();"),
-        Ok(Value::Number(5.0))
+        Ok(Value::number(5.0))
     );
     assert_eq!(
         eval("function f() { var a = 0, b = 0; a = b = 7; return a + ':' + b; } f();"),
-        Ok(Value::String("7:7".to_owned().into()))
+        Ok(Value::string("7:7".to_owned().into()))
     );
     assert_eq!(
         eval("function f() { var a = 0; var t = (a = 3); return t + ':' + a; } f();"),
-        Ok(Value::String("3:3".to_owned().into()))
+        Ok(Value::string("3:3".to_owned().into()))
     );
     assert_eq!(
         eval(
             "function f() { var a = 0; function g(x) { return x * 2; } return g(a = 4) + ':' + a; } f();"
         ),
-        Ok(Value::String("8:4".to_owned().into()))
+        Ok(Value::string("8:4".to_owned().into()))
     );
     assert_eq!(
         eval("function f() { var a = 1; { a = 2; } return a; } f();"),
-        Ok(Value::Number(2.0))
+        Ok(Value::number(2.0))
     );
     assert_eq!(
         eval(
             "function f(n) { var s = 0; for (var i = 0; i < n; i++) { s = s + i; } return s; } f(5);"
         ),
-        Ok(Value::Number(10.0))
+        Ok(Value::number(10.0))
     );
     assert_eq!(
         eval(
             "function f() { var a = 0; try { a = 1; throw 'x'; } catch (e) { a = 2; } finally { a = a + 10; } return a; } f();"
         ),
-        Ok(Value::Number(12.0))
+        Ok(Value::number(12.0))
     );
     // Script completion values still observe the assignment's value.
-    assert_eq!(eval("var a = 0; a = 9;"), Ok(Value::Number(9.0)));
+    assert_eq!(eval("var a = 0; a = 9;"), Ok(Value::number(9.0)));
     assert_eq!(
         eval("function f() { return eval('var b = 0; b = 6;'); } f();"),
-        Ok(Value::Number(6.0))
+        Ok(Value::number(6.0))
     );
     // Assignment to a const binding must still throw from the discarded form.
     assert_eq!(
         eval(
             "function f() { const c = 1; var caught = ''; try { c = 2; } catch (e) { caught = e.constructor.name; } return caught; } f();"
         ),
-        Ok(Value::String("TypeError".to_owned().into()))
+        Ok(Value::string("TypeError".to_owned().into()))
     );
 }
 
@@ -1452,14 +1452,14 @@ fn if_clauses_keep_their_semantics_where_their_value_is_unobservable() {
             "function f(n) { var s = ''; for (var i = 0; i < n; i++) { if (i) s += ','; s += i; \
                if (i == 1) var seen = s; else seen = seen; } return s + '|' + seen; } f(3);"
         ),
-        Ok(Value::String("0,1,2|0,1".to_owned().into()))
+        Ok(Value::string("0,1,2|0,1".to_owned().into()))
     );
-    assert_eq!(eval("var x; if (true) x = 3;"), Ok(Value::Number(3.0)));
+    assert_eq!(eval("var x; if (true) x = 3;"), Ok(Value::number(3.0)));
     assert_eq!(
         eval("function f() { return eval('var y = 1; if (y) y += 4;'); } f();"),
-        Ok(Value::Number(5.0))
+        Ok(Value::number(5.0))
     );
-    assert_eq!(eval("if (false) 1; else 2;"), Ok(Value::Number(2.0)));
+    assert_eq!(eval("if (false) 1; else 2;"), Ok(Value::number(2.0)));
 }
 
 #[test]
@@ -1476,7 +1476,7 @@ fn for_in_shadowing_survives_the_hashed_seen_set() {
              var out = []; for (var key in derived) out.push(key + '=' + derived[key]);\
              out.join(',');"
         ),
-        Ok(Value::String("b=20,d=4,a=1".to_owned().into()))
+        Ok(Value::string("b=20,d=4,a=1".to_owned().into()))
     );
     // Many properties keep insertion order, and deleting during enumeration
     // still visits only names that remain reachable.
@@ -1487,14 +1487,14 @@ fn for_in_shadowing_survives_the_hashed_seen_set() {
              for (var key in o) { if (!first) first = key; last = key; seen++; }\
              [seen, first, last].join(':');"
         ),
-        Ok(Value::String("40:k0:k39".to_owned().into()))
+        Ok(Value::string("40:k0:k39".to_owned().into()))
     );
     // Index keys still come before string keys, and array holes are skipped.
     assert_eq!(
         eval(
             "var a = [1, , 3]; a.x = 4; var out = []; for (var k in a) out.push(k); out.join(',');"
         ),
-        Ok(Value::String("0,2,x".to_owned().into()))
+        Ok(Value::string("0,2,x".to_owned().into()))
     );
 }
 
@@ -1511,7 +1511,7 @@ fn for_in_re_checks_each_key_through_ordinary_storage_and_exotic_holders() {
             "var o = { a: 1, b: 2, c: 3 }; var seen = '';\
              for (var k in o) { seen += k; if (k === 'a') delete o.b; } seen;"
         ),
-        Ok(Value::String("ac".to_owned().into()))
+        Ok(Value::string("ac".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -1519,14 +1519,14 @@ fn for_in_re_checks_each_key_through_ordinary_storage_and_exotic_holders() {
              Object.defineProperty(o, 'x', { value: 0, enumerable: false });\
              var seen = ''; for (var k in o) { seen += k; } seen;"
         ),
-        Ok(Value::String("y".to_owned().into()))
+        Ok(Value::string("y".to_owned().into()))
     );
     assert_eq!(
         eval(
             "var proto = { x: 1 }; var o = Object.create(proto); o.own = 1;\
              var seen = ''; for (var k in o) { seen += k; proto.late = 2; } seen;"
         ),
-        Ok(Value::String("ownx".to_owned().into()))
+        Ok(Value::string("ownx".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -1536,7 +1536,7 @@ fn for_in_re_checks_each_key_through_ordinary_storage_and_exotic_holders() {
         ),
         // Once while collecting keys and once for the per-key re-check, as
         // QuickJS-NG does.
-        Ok(Value::String("ap:p,p".to_owned().into()))
+        Ok(Value::string("ap:p,p".to_owned().into()))
     );
 }
 
@@ -1566,7 +1566,7 @@ fn for_in_enumerates_each_prototype_layer_in_key_order_with_shadowing() {
              delete Object.prototype.lib; \
              out.join(\"|\");"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "0,2,b,a,7,inherited|x,z|0,1|3,k19,k18,k17,k16,k15,k14,k13,k12,k11,k10,k9,k8,k7,k6,k4,k3,k2,k1,k0|own,pa|q,lib"
                 .to_owned()
                 .into()
@@ -1584,7 +1584,7 @@ fn for_in_over_a_primitive_enumerates_its_wrapper() {
              delete String.prototype.extra; delete Number.prototype.n; \
              var t = []; for (var k in 'xy') t.push(k); s + '|' + t.join(',');"
         ),
-        Ok(Value::String("0,1,extra||n|||0,1".to_owned().into()))
+        Ok(Value::string("0,1,extra||n|||0,1".to_owned().into()))
     );
 }
 
@@ -1606,7 +1606,7 @@ fn for_initializers_allow_in_inside_brackets() {
              for (var x = 0 in o) r.push(x);
              r.join();"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "true,true,true,true,true,true,k".to_owned().into()
         ))
     );

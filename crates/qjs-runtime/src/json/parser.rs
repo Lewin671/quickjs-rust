@@ -13,19 +13,25 @@ pub(crate) fn native_json_parse(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let source = to_js_string_with_env(
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
-    let reviver = argument_values.get(1).cloned().unwrap_or(Value::Undefined);
+    let reviver = argument_values
+        .get(1)
+        .cloned()
+        .unwrap_or(Value::undefined());
     if is_callable(&reviver) {
         let node = parse_json_node(&source, env)?;
         let value = node.value.clone();
-        let root = Value::Object(crate::ObjectRef::with_prototype(
+        let root = Value::object(crate::ObjectRef::with_prototype(
             std::collections::HashMap::new(),
             object_prototype(env),
             env.realm().atoms(),
         ));
-        if let Value::Object(ref obj) = root {
+        if let crate::ValueView::Object(obj) = root.view() {
             obj.define_property(String::new(), crate::Property::enumerable(value));
         }
         internalize_json_property(&root, &JsString::default(), &node, &reviver, env)
@@ -116,7 +122,7 @@ fn internalize_json_property_with_value(
                     env,
                     depth + 1,
                 )?;
-                if matches!(new_element, Value::Undefined) {
+                if matches!(new_element.view(), crate::ValueView::Undefined) {
                     delete_property(value.clone(), prop_key, env)?;
                 } else {
                     create_data_property(value.clone(), prop_key, new_element, env)?;
@@ -137,7 +143,7 @@ fn internalize_json_property_with_value(
                     env,
                     depth + 1,
                 )?;
-                if matches!(new_element, Value::Undefined) {
+                if matches!(new_element.view(), crate::ValueView::Undefined) {
                     delete_property(value.clone(), prop_key, env)?;
                 } else {
                     create_data_property(value.clone(), prop_key, new_element, env)?;
@@ -149,7 +155,7 @@ fn internalize_json_property_with_value(
         reviver.clone(),
         holder.clone(),
         vec![
-            Value::String(name.clone()),
+            Value::string(name.clone()),
             value,
             reviver_context(node, env),
         ],
@@ -159,29 +165,29 @@ fn internalize_json_property_with_value(
 }
 
 fn is_callable(value: &Value) -> bool {
-    match value {
-        Value::Function(_) => true,
-        Value::Proxy(proxy) => crate::proxy::proxy_is_callable(proxy),
+    match value.view() {
+        crate::ValueView::Function(_) => true,
+        crate::ValueView::Proxy(proxy) => crate::proxy::proxy_is_callable(proxy),
         _ => false,
     }
 }
 
 fn is_object_like(value: &Value) -> bool {
     matches!(
-        value,
-        Value::Array(_)
-            | Value::Object(_)
-            | Value::Function(_)
-            | Value::Map(_)
-            | Value::Set(_)
-            | Value::Proxy(_)
+        value.view(),
+        crate::ValueView::Array(_)
+            | crate::ValueView::Object(_)
+            | crate::ValueView::Function(_)
+            | crate::ValueView::Map(_)
+            | crate::ValueView::Set(_)
+            | crate::ValueView::Proxy(_)
     )
 }
 
 fn is_array_object(value: &Value) -> Result<bool, RuntimeError> {
-    match value {
-        Value::Array(_) => Ok(true),
-        Value::Proxy(proxy) => crate::proxy::proxy_target_is_array_result(proxy),
+    match value.view() {
+        crate::ValueView::Array(_) => Ok(true),
+        crate::ValueView::Proxy(proxy) => crate::proxy::proxy_target_is_array_result(proxy),
         _ => Ok(false),
     }
 }
@@ -230,18 +236,18 @@ fn reviver_context(node: &JsonNode, env: &crate::context::Context<'_>) -> Value 
     if let Some(source) = &node.source {
         context.define_property(
             "source".to_owned(),
-            Property::enumerable(Value::String(source.clone())),
+            Property::enumerable(Value::string(source.clone())),
         );
     }
-    Value::Object(context)
+    Value::object(context)
 }
 
 fn enumerable_own_string_keys(
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Vec<JsString>, RuntimeError> {
-    let keys = match value.clone() {
-        Value::Proxy(proxy) => crate::proxy::proxy_own_keys(proxy, env)?,
+    let keys = match value.clone().into_owned() {
+        crate::ValueOwned::Proxy(proxy) => crate::proxy::proxy_own_keys(proxy, env)?,
         _ => crate::object::own_property_names(value.clone())
             .into_iter()
             .map(PropertyKey::String)
@@ -266,14 +272,17 @@ fn own_property_descriptor(
     key: &PropertyKey,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Option<Property>, RuntimeError> {
-    match value {
-        Value::Proxy(proxy) => {
+    match value.into_owned() {
+        crate::ValueOwned::Proxy(proxy) => {
             let forward_key = key.clone();
             crate::proxy::proxy_get_own_property_descriptor(proxy, key, env, move |target, env| {
                 crate::object::own_property_descriptor_key(target, &forward_key, env)
             })
         }
-        value => crate::object::own_property_descriptor_key(value, key, env),
+        value => {
+            let value = value.into_value();
+            crate::object::own_property_descriptor_key(value, key, env)
+        }
     }
 }
 
@@ -292,12 +301,12 @@ fn delete_property(
     key: PropertyKey,
     env: &mut crate::context::Context<'_>,
 ) -> Result<(), RuntimeError> {
-    match target {
-        Value::Object(object) => match key {
+    match target.into_owned() {
+        crate::ValueOwned::Object(object) => match key {
             PropertyKey::String(key) => object.delete_own_property_js(&key),
             PropertyKey::Symbol(symbol) => object.delete_own_symbol_property(&symbol),
         },
-        Value::Array(elements) => match key {
+        crate::ValueOwned::Array(elements) => match key {
             PropertyKey::String(key) => {
                 if let Some(index) = key.as_ascii().and_then(crate::array_index_property_key) {
                     elements.delete_index(index)
@@ -307,27 +316,27 @@ fn delete_property(
             }
             PropertyKey::Symbol(symbol) => elements.delete_own_symbol_property(&symbol),
         },
-        Value::Function(function) => match key {
+        crate::ValueOwned::Function(function) => match key {
             PropertyKey::String(key) => crate::function_delete_own_js_property(&function, &key),
             PropertyKey::Symbol(symbol) => {
                 crate::function_delete_own_symbol_property(&function, &symbol)
             }
         },
-        Value::Map(map) => {
-            delete_property(Value::Object(map.object()), key, env)?;
+        crate::ValueOwned::Map(map) => {
+            delete_property(Value::object(map.object()), key, env)?;
             true
         }
-        Value::Set(set) => {
-            delete_property(Value::Object(set.object()), key, env)?;
+        crate::ValueOwned::Set(set) => {
+            delete_property(Value::object(set.object()), key, env)?;
             true
         }
-        Value::Proxy(proxy) => crate::proxy::proxy_delete_property(proxy, &key, env)?,
-        Value::String(_)
-        | Value::Number(_)
-        | Value::BigInt(_)
-        | Value::Boolean(_)
-        | Value::Null
-        | Value::Undefined => true,
+        crate::ValueOwned::Proxy(proxy) => crate::proxy::proxy_delete_property(proxy, &key, env)?,
+        crate::ValueOwned::String(_)
+        | crate::ValueOwned::Number(_)
+        | crate::ValueOwned::BigInt(_)
+        | crate::ValueOwned::Boolean(_)
+        | crate::ValueOwned::Null
+        | crate::ValueOwned::Undefined => true,
     };
     Ok(())
 }
@@ -444,9 +453,9 @@ impl<'a> JsonParser<'a> {
             Some(b'"') => self.string_node::<PRESERVE_METADATA>(),
             Some(b'[') => self.with_container_depth(|parser| parser.array::<PRESERVE_METADATA>()),
             Some(b'{') => self.with_container_depth(|parser| parser.object::<PRESERVE_METADATA>()),
-            Some(b't') => self.literal::<PRESERVE_METADATA>(b"true", Value::Boolean(true)),
-            Some(b'f') => self.literal::<PRESERVE_METADATA>(b"false", Value::Boolean(false)),
-            Some(b'n') => self.literal::<PRESERVE_METADATA>(b"null", Value::Null),
+            Some(b't') => self.literal::<PRESERVE_METADATA>(b"true", Value::boolean(true)),
+            Some(b'f') => self.literal::<PRESERVE_METADATA>(b"false", Value::boolean(false)),
+            Some(b'n') => self.literal::<PRESERVE_METADATA>(b"null", Value::null()),
             Some(b'-' | b'0'..=b'9') => self.number::<PRESERVE_METADATA>(),
             _ => Err(self.syntax_error()),
         }
@@ -459,7 +468,7 @@ impl<'a> JsonParser<'a> {
         self.skip_whitespace();
         if self.consume_byte(b']') {
             return Ok(JsonNode {
-                value: Value::Array(ArrayRef::new(self.realm, Vec::new())),
+                value: Value::array(ArrayRef::new(self.realm, Vec::new())),
                 source: None,
                 children: children
                     .map(JsonNodeChildren::Array)
@@ -482,7 +491,7 @@ impl<'a> JsonParser<'a> {
             self.expect_byte(b',')?;
         }
         Ok(JsonNode {
-            value: Value::Array(ArrayRef::new(self.realm, values)),
+            value: Value::array(ArrayRef::new(self.realm, values)),
             source: None,
             children: children
                 .map(JsonNodeChildren::Array)
@@ -504,7 +513,7 @@ impl<'a> JsonParser<'a> {
         self.skip_whitespace();
         if self.consume_byte(b'}') {
             return Ok(JsonNode {
-                value: Value::Object(properties.finish(self.prototype.clone())),
+                value: Value::object(properties.finish(self.prototype.clone())),
                 source: None,
                 children: children
                     .map(JsonNodeChildren::Object)
@@ -534,7 +543,7 @@ impl<'a> JsonParser<'a> {
             self.expect_byte(b',')?;
         }
         Ok(JsonNode {
-            value: Value::Object(properties.finish(self.prototype.clone())),
+            value: Value::object(properties.finish(self.prototype.clone())),
             source: None,
             children: children
                 .map(JsonNodeChildren::Object)
@@ -546,7 +555,7 @@ impl<'a> JsonParser<'a> {
         let start = self.cursor;
         let value = self.string_value_rc()?;
         Ok(JsonNode {
-            value: Value::String(value),
+            value: Value::string(value),
             source: PRESERVE_METADATA.then(|| self.source.slice_to_js_string(start, self.cursor)),
             children: JsonNodeChildren::None,
         })
@@ -768,7 +777,7 @@ impl<'a> JsonParser<'a> {
             .expect("JSON number grammar consists strictly of ASCII characters");
         let value = ascii_span.parse::<f64>().map_err(|_| self.syntax_error())?;
         Ok(JsonNode {
-            value: Value::Number(value),
+            value: Value::number(value),
             source: PRESERVE_METADATA.then(|| self.source.slice_to_js_string(start, end)),
             children: JsonNodeChildren::None,
         })
@@ -958,12 +967,12 @@ mod tests {
         let env = root.context();
         let source = JsString::from(r#"{"文😀":"plain value"}"#);
         let value = parse_json_text(&source, &env).expect("unescaped object parses");
-        let Value::Object(value) = value else {
+        let crate::ValueView::Object(value) = value.view() else {
             panic!("object expected");
         };
         assert_eq!(
             value.get("文😀"),
-            Some(Value::String(JsString::from("plain value")))
+            Some(Value::string(JsString::from("plain value")))
         );
     }
 
@@ -1020,14 +1029,14 @@ mod tests {
         let mut root = test_root();
         let env = root.context();
         let host = parse_host_json_text("\"\u{F0000}\"", &env).expect("host JSON parses");
-        let Value::String(host) = host else {
+        let crate::ValueView::String(host) = host.view() else {
             panic!("host JSON string expected");
         };
         assert_eq!(host.to_code_units(), vec![0xDB80, 0xDC00]);
 
         let source = JsString::from_units(&[0x0022, 0xDB80, 0xDC00, 0xD800, 0x0022]);
         let runtime = parse_json_text(&source, &env).expect("runtime JSON parses");
-        let Value::String(runtime) = runtime else {
+        let crate::ValueView::String(runtime) = runtime.view() else {
             panic!("runtime JSON string expected");
         };
         assert_eq!(runtime.to_code_units(), vec![0xDB80, 0xDC00, 0xD800]);

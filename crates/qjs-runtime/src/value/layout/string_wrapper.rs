@@ -18,7 +18,7 @@ impl StringWrapperLayout {
         let store = NamedStore {
             layout: self.layout.clone(),
             prototype: self.prototype.as_deref().cloned(),
-            values: ValueSlots::One(Value::Number(length)),
+            values: ValueSlots::One(Value::number(length)),
             cold: ColdStorage::default(),
         };
         store.verify();
@@ -41,7 +41,7 @@ impl NamedStore {
             Self::empty_with_prototype(domain, prototype.map(crate::Prototype::Object), 3);
         store.insert_text(
             "length",
-            Property::data(Value::Number(length), false, false, false),
+            Property::data(Value::number(length), false, false, false),
         );
         store
     }

@@ -4,46 +4,46 @@ use crate::{Value, eval, eval_test262};
 fn evaluates_boolean_builtins() {
     assert_eq!(
         eval("typeof Boolean;"),
-        Ok(Value::String("function".to_owned().into()))
+        Ok(Value::string("function".to_owned().into()))
     );
-    assert_eq!(eval("Boolean.length;"), Ok(Value::Number(1.0)));
-    assert_eq!(eval("Boolean();"), Ok(Value::Boolean(false)));
-    assert_eq!(eval("Boolean(0);"), Ok(Value::Boolean(false)));
-    assert_eq!(eval("Boolean(1);"), Ok(Value::Boolean(true)));
-    assert_eq!(eval("Boolean('');"), Ok(Value::Boolean(false)));
-    assert_eq!(eval("Boolean('x');"), Ok(Value::Boolean(true)));
+    assert_eq!(eval("Boolean.length;"), Ok(Value::number(1.0)));
+    assert_eq!(eval("Boolean();"), Ok(Value::boolean(false)));
+    assert_eq!(eval("Boolean(0);"), Ok(Value::boolean(false)));
+    assert_eq!(eval("Boolean(1);"), Ok(Value::boolean(true)));
+    assert_eq!(eval("Boolean('');"), Ok(Value::boolean(false)));
+    assert_eq!(eval("Boolean('x');"), Ok(Value::boolean(true)));
     assert_eq!(
         eval("Boolean.prototype.constructor === Boolean;"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval("Boolean.prototype.toString.length;"),
-        Ok(Value::Number(0.0))
+        Ok(Value::number(0.0))
     );
     assert_eq!(
         eval("Boolean.prototype.valueOf.length;"),
-        Ok(Value::Number(0.0))
+        Ok(Value::number(0.0))
     );
     assert_eq!(
         eval("Boolean.prototype.toString();"),
-        Ok(Value::String("false".to_owned().into()))
+        Ok(Value::string("false".to_owned().into()))
     );
     assert_eq!(
         eval("Boolean.prototype.valueOf();"),
-        Ok(Value::Boolean(false))
+        Ok(Value::boolean(false))
     );
     assert_eq!(
         eval("true.toString();"),
-        Ok(Value::String("true".to_owned().into()))
+        Ok(Value::string("true".to_owned().into()))
     );
-    assert_eq!(eval("false.valueOf();"), Ok(Value::Boolean(false)));
+    assert_eq!(eval("false.valueOf();"), Ok(Value::boolean(false)));
     assert_eq!(
         eval("(new Boolean(true)).toString();"),
-        Ok(Value::String("true".to_owned().into()))
+        Ok(Value::string("true".to_owned().into()))
     );
     assert_eq!(
         eval("(new Boolean(0)).valueOf();"),
-        Ok(Value::Boolean(false))
+        Ok(Value::boolean(false))
     );
     assert!(eval("let o = Object.create(Boolean.prototype); o.valueOf();").is_err());
 }
@@ -60,7 +60,7 @@ fn primitive_wrapper_constructors_use_new_target_realm_default_prototype() {
                  delete other.{name}; \
                  Object.getPrototypeOf(Reflect.construct({name}, [], C)) === realmPrototype;"
             )),
-            Ok(Value::Boolean(true)),
+            Ok(Value::boolean(true)),
             "{name} should use newTarget's realm prototype"
         );
     }
@@ -68,22 +68,22 @@ fn primitive_wrapper_constructors_use_new_target_realm_default_prototype() {
 
 #[test]
 fn evaluates_global_undefined_binding() {
-    assert_eq!(eval("undefined;"), Ok(Value::Undefined));
-    assert_eq!(eval("undefined === undefined;"), Ok(Value::Boolean(true)));
+    assert_eq!(eval("undefined;"), Ok(Value::undefined()));
+    assert_eq!(eval("undefined === undefined;"), Ok(Value::boolean(true)));
     assert_eq!(
         eval(
             "let d = Object.getOwnPropertyDescriptor(this, 'undefined'); d.writable + ':' + d.enumerable + ':' + d.configurable;"
         ),
-        Ok(Value::String("false:false:false".to_owned().into()))
+        Ok(Value::string("false:false:false".to_owned().into()))
     );
 }
 
 #[test]
 fn eval_comment_only_sources_return_undefined() {
-    assert_eq!(eval("eval('// comment only');"), Ok(Value::Undefined));
+    assert_eq!(eval("eval('// comment only');"), Ok(Value::undefined()));
     assert_eq!(
         eval("eval('/* comment\\nonly */ /* second */');"),
-        Ok(Value::Undefined)
+        Ok(Value::undefined())
     );
 }
 
@@ -91,11 +91,11 @@ fn eval_comment_only_sources_return_undefined() {
 fn eval_line_comment_with_line_terminator_still_evaluates_tail() {
     assert_eq!(
         eval("var yy = 0; eval('// ignored\\nyy = -1'); yy;"),
-        Ok(Value::Number(-1.0))
+        Ok(Value::number(-1.0))
     );
     assert_eq!(
         eval("var yy = 0; eval('// ignored\\u2028yy = -1'); yy;"),
-        Ok(Value::Number(-1.0))
+        Ok(Value::number(-1.0))
     );
 }
 
@@ -111,7 +111,7 @@ fn native_calls_use_callback_cells_without_losing_direct_eval_scope() {
              } \
              updateThroughNative();"
         ),
-        Ok(Value::Number(5.0))
+        Ok(Value::number(5.0))
     );
     assert_eq!(
         eval(
@@ -122,7 +122,7 @@ fn native_calls_use_callback_cells_without_losing_direct_eval_scope() {
              } \
              updateThroughDirectEval();"
         ),
-        Ok(Value::Number(7.0))
+        Ok(Value::number(7.0))
     );
 }
 
@@ -131,19 +131,19 @@ fn global_nan_is_non_writable() {
     // Sloppy mode: assignment silently fails, NaN remains a number.
     assert_eq!(
         eval("NaN = true; typeof NaN;"),
-        Ok(Value::String("number".to_owned().into()))
+        Ok(Value::string("number".to_owned().into()))
     );
-    assert_eq!(eval("NaN = true; NaN !== NaN;"), Ok(Value::Boolean(true)));
+    assert_eq!(eval("NaN = true; NaN !== NaN;"), Ok(Value::boolean(true)));
     assert_eq!(
         eval("var NaN = 1.0; NaN = 'asdf'; NaN = true; NaN !== NaN;"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     // Descriptor check.
     assert_eq!(
         eval(
             "let d = Object.getOwnPropertyDescriptor(this, 'NaN'); d.writable + ':' + d.enumerable + ':' + d.configurable;"
         ),
-        Ok(Value::String("false:false:false".to_owned().into()))
+        Ok(Value::string("false:false:false".to_owned().into()))
     );
     // Strict mode: TypeError on assignment to non-writable NaN.
     assert!(eval("'use strict'; NaN = 1;").is_err());
@@ -151,7 +151,7 @@ fn global_nan_is_non_writable() {
         eval(
             "let caught = false; try { (function() { 'use strict'; NaN = 1; })(); } catch (error) { caught = error instanceof TypeError; } caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -160,22 +160,22 @@ fn global_infinity_is_non_writable() {
     // Sloppy mode: assignment silently fails, Infinity remains a number.
     assert_eq!(
         eval("Infinity = true; typeof Infinity;"),
-        Ok(Value::String("number".to_owned().into()))
+        Ok(Value::string("number".to_owned().into()))
     );
     assert_eq!(
         eval("Infinity = true; Infinity === 1/0;"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval("var Infinity = 1.0; Infinity = 'asdf'; Infinity = true; Infinity === 1/0;"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     // Descriptor check.
     assert_eq!(
         eval(
             "let d = Object.getOwnPropertyDescriptor(this, 'Infinity'); d.writable + ':' + d.enumerable + ':' + d.configurable;"
         ),
-        Ok(Value::String("false:false:false".to_owned().into()))
+        Ok(Value::string("false:false:false".to_owned().into()))
     );
     // Strict mode: TypeError on assignment to non-writable Infinity.
     assert!(eval("'use strict'; Infinity = 1;").is_err());
@@ -183,11 +183,11 @@ fn global_infinity_is_non_writable() {
         eval(
             "let caught = false; try { (function() { 'use strict'; Infinity = 1; })(); } catch (error) { caught = error instanceof TypeError; } caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval("function harness() {} Infinity = true; typeof Infinity + ':' + Infinity;"),
-        Ok(Value::String("number:Infinity".to_owned().into()))
+        Ok(Value::string("number:Infinity".to_owned().into()))
     );
 }
 
@@ -196,7 +196,7 @@ fn global_undefined_is_non_writable() {
     // Sloppy mode: assignment silently fails, undefined stays undefined.
     assert_eq!(
         eval("undefined = true; typeof undefined;"),
-        Ok(Value::String("undefined".to_owned().into()))
+        Ok(Value::string("undefined".to_owned().into()))
     );
     // Strict mode: TypeError on assignment to non-writable undefined.
     assert!(eval("'use strict'; undefined = 1;").is_err());
@@ -204,42 +204,42 @@ fn global_undefined_is_non_writable() {
         eval(
             "let caught = false; try { (function() { 'use strict'; undefined = 1; })(); } catch (error) { caught = error instanceof TypeError; } caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval("function harness() {} undefined = 5; typeof undefined + ':' + undefined;"),
-        Ok(Value::String("undefined:undefined".to_owned().into()))
+        Ok(Value::string("undefined:undefined".to_owned().into()))
     );
     assert_eq!(
         eval(
             "function harness() {} let caught = false; try { (function() { 'use strict'; undefined = 1; })(); } catch (error) { caught = error instanceof TypeError; } caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
 #[test]
 fn evaluates_global_this_binding() {
-    assert_eq!(eval("globalThis === this;"), Ok(Value::Boolean(true)));
+    assert_eq!(eval("globalThis === this;"), Ok(Value::boolean(true)));
     assert_eq!(
         eval("globalThis.Object === Object;"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval("this.globalThis === globalThis;"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval("Object.getOwnPropertyDescriptor(this, 'globalThis').writable;"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval("Object.getOwnPropertyDescriptor(this, 'globalThis').enumerable;"),
-        Ok(Value::Boolean(false))
+        Ok(Value::boolean(false))
     );
     assert_eq!(
         eval("Object.getOwnPropertyDescriptor(this, 'globalThis').configurable;"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -254,7 +254,7 @@ fn indirect_eval_uses_callee_creation_realm_global() {
              otherEval('var x = 23;'); \
              [read, typeof x, other.x].join(':');"
         ),
-        Ok(Value::String("7:undefined:23".to_owned().into()))
+        Ok(Value::string("7:undefined:23".to_owned().into()))
     );
 }
 
@@ -272,7 +272,7 @@ fn cross_realm_eval_binding_is_not_direct_eval() {
              }()); \
              [result, typeof x, other.x].join(':');"
         ),
-        Ok(Value::String("outside:string:inside".to_owned().into()))
+        Ok(Value::string("outside:string:inside".to_owned().into()))
     );
 }
 
@@ -295,7 +295,7 @@ fn indirect_eval_uses_callee_realm_for_primitive_prototypes() {
              other.eval('0..assigned = null;'); \
              read + ':' + stringRead + ':' + writes;"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "number prototype:string prototype:1".to_owned().into()
         ))
     );
@@ -312,7 +312,7 @@ fn indirect_eval_uses_callee_realm_for_symbol_primitive_set() {
              other.eval('Symbol().test262 = null;'); \
              count;"
         ),
-        Ok(Value::Number(1.0))
+        Ok(Value::number(1.0))
     );
 }
 
@@ -320,20 +320,20 @@ fn indirect_eval_uses_callee_realm_for_symbol_primitive_set() {
 fn exposes_print_host_global() {
     assert_eq!(
         eval("typeof print;"),
-        Ok(Value::String("function".to_owned().into()))
+        Ok(Value::string("function".to_owned().into()))
     );
-    assert_eq!(eval("print.length;"), Ok(Value::Number(1.0)));
-    assert_eq!(eval("this.print === print;"), Ok(Value::Boolean(true)));
+    assert_eq!(eval("print.length;"), Ok(Value::number(1.0)));
+    assert_eq!(eval("this.print === print;"), Ok(Value::boolean(true)));
     assert_eq!(
         eval("Object.getOwnPropertyDescriptor(this, 'print').enumerable;"),
-        Ok(Value::Boolean(false))
+        Ok(Value::boolean(false))
     );
     // Returns undefined regardless of argument count, and is reachable from a
     // nested call frame (the $DONE async channel prints from a reaction).
-    assert_eq!(eval("print('quiet', 1, 2);"), Ok(Value::Undefined));
+    assert_eq!(eval("print('quiet', 1, 2);"), Ok(Value::undefined()));
     assert_eq!(
         eval("(function () { return print('nested'); })();"),
-        Ok(Value::Undefined)
+        Ok(Value::undefined())
     );
 }
 
@@ -341,7 +341,7 @@ fn exposes_print_host_global() {
 fn evaluates_test262_same_value_host_helper() {
     assert_eq!(
         eval_test262("__quickjsRustAssertSameValue(NaN, NaN);"),
-        Ok(Value::Undefined)
+        Ok(Value::undefined())
     );
     assert!(eval_test262("__quickjsRustAssertSameValue(+0, -0, 'zero');").is_err());
 }
@@ -350,35 +350,35 @@ fn evaluates_test262_same_value_host_helper() {
 fn evaluates_global_eval_builtin() {
     assert_eq!(
         eval("typeof eval;"),
-        Ok(Value::String("function".to_owned().into()))
+        Ok(Value::string("function".to_owned().into()))
     );
-    assert_eq!(eval("eval.length;"), Ok(Value::Number(1.0)));
-    assert_eq!(eval("this.eval === eval;"), Ok(Value::Boolean(true)));
+    assert_eq!(eval("eval.length;"), Ok(Value::number(1.0)));
+    assert_eq!(eval("this.eval === eval;"), Ok(Value::boolean(true)));
     assert_eq!(
         eval(
             "let d = Object.getOwnPropertyDescriptor(this, 'eval'); (d.value === eval) + ':' + d.writable + ':' + d.enumerable + ':' + d.configurable;"
         ),
-        Ok(Value::String("true:true:false:true".to_owned().into()))
+        Ok(Value::string("true:true:false:true".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let d = Object.getOwnPropertyDescriptor(this, 'Object'); (d.value === Object) + ':' + d.writable + ':' + d.enumerable + ':' + d.configurable;"
         ),
-        Ok(Value::String("true:true:false:true".to_owned().into()))
+        Ok(Value::string("true:true:false:true".to_owned().into()))
     );
-    assert_eq!(eval("eval(7);"), Ok(Value::Number(7.0)));
-    assert_eq!(eval("eval('1 + 2;');"), Ok(Value::Number(3.0)));
+    assert_eq!(eval("eval(7);"), Ok(Value::number(7.0)));
+    assert_eq!(eval("eval('1 + 2;');"), Ok(Value::number(3.0)));
     assert_eq!(
         eval("let value = 1; eval('value = value + 2;'); value;"),
-        Ok(Value::Number(3.0))
+        Ok(Value::number(3.0))
     );
     assert_eq!(
         eval("eval('var leaked = 1;'); leaked;"),
-        Ok(Value::Number(1.0))
+        Ok(Value::number(1.0))
     );
     assert_eq!(
         eval("eval('{ let lexical = 1; }'); typeof lexical;"),
-        Ok(Value::String("undefined".to_owned().into()))
+        Ok(Value::string("undefined".to_owned().into()))
     );
     assert!(eval("eval('{ let lexical = 1; } lexical;')").is_err());
     assert!(eval("eval('{ let f = 123; { function f() {} } } f;')").is_err());
@@ -395,7 +395,7 @@ fn evaluates_global_eval_builtin() {
         eval(
             "eval('var before = f; { function f() { return 7; } } before === undefined && f() === 7;');"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
@@ -404,31 +404,31 @@ fn evaluates_global_eval_builtin() {
              try { eval('var evalLexCollisionVar; let evalLexCollisionFn;'); } catch (error) { caught = error instanceof SyntaxError; } \
              caught + ':' + (typeof evalLexCollisionVar);"
         ),
-        Ok(Value::String("false:undefined".to_owned().into()))
+        Ok(Value::string("false:undefined".to_owned().into()))
     );
     // A direct eval gets its own lexical environment, so a `let` whose name
     // matches an outer *lexical* binding is distinct, not a conflict, and never
     // leaks out of the eval.
     assert_eq!(
         eval("let distinctOuter = 23; eval('let distinctOuter = 1;'); distinctOuter;"),
-        Ok(Value::Number(23.0))
+        Ok(Value::number(23.0))
     );
     assert_eq!(
         eval("eval('let evalLocalLexical = 3;'); typeof evalLocalLexical;"),
-        Ok(Value::String("undefined".to_owned().into()))
+        Ok(Value::string("undefined".to_owned().into()))
     );
     // A direct eval resolves a name to the innermost active block lexical, even
     // when that binding shadows a same-named outer/function binding (the block
     // binding is stored under a mangled name; eval must still find it).
     assert_eq!(
         eval("function f() { let w = 'outer'; { let w = 'inner'; return eval('w'); } } f();"),
-        Ok(Value::String("inner".to_owned().into()))
+        Ok(Value::string("inner".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let lexHeritage = 'outside'; let r; { let lexHeritage = 'inside'; r = eval('lexHeritage'); } r;"
         ),
-        Ok(Value::String("inside".to_owned().into()))
+        Ok(Value::string("inside".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -440,7 +440,7 @@ fn evaluates_global_eval_builtin() {
              } \
              testcase();"
         ),
-        Ok(Value::String("with".to_owned().into()))
+        Ok(Value::string("with".to_owned().into()))
     );
 }
 
@@ -456,7 +456,7 @@ fn strict_direct_eval_declarations_stay_eval_local() {
              } \
              testcase();"
         ),
-        Ok(Value::Number(0.0))
+        Ok(Value::number(0.0))
     );
     assert_eq!(
         eval(
@@ -467,7 +467,7 @@ fn strict_direct_eval_declarations_stay_eval_local() {
              } \
              testcase();"
         ),
-        Ok(Value::String("undefined".to_owned().into()))
+        Ok(Value::string("undefined".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -477,7 +477,7 @@ fn strict_direct_eval_declarations_stay_eval_local() {
              } \
              testcase();"
         ),
-        Ok(Value::String("undefined".to_owned().into()))
+        Ok(Value::string("undefined".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -487,7 +487,7 @@ fn strict_direct_eval_declarations_stay_eval_local() {
              } \
              testcase();"
         ),
-        Ok(Value::String("undefined".to_owned().into()))
+        Ok(Value::string("undefined".to_owned().into()))
     );
 }
 
@@ -503,7 +503,7 @@ fn strict_direct_eval_assignments_write_back_to_caller() {
              } \
              testcase();"
         ),
-        Ok(Value::Number(2.0))
+        Ok(Value::number(2.0))
     );
     assert_eq!(
         eval(
@@ -514,7 +514,7 @@ fn strict_direct_eval_assignments_write_back_to_caller() {
              } \
              testcase();"
         ),
-        Ok(Value::Number(3.0))
+        Ok(Value::number(3.0))
     );
 }
 
@@ -526,14 +526,14 @@ fn sloppy_global_eval_validates_global_declarations_before_instantiation() {
              try { eval('function NaN() {}'); } catch (caught) { error = caught; } \
              error instanceof TypeError;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
             "try { eval('var shouldNotBeDefined; function NaN() {}'); } catch (caught) {} \
              Object.getOwnPropertyDescriptor(this, 'shouldNotBeDefined') === undefined;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert!(
         eval(
@@ -556,7 +556,7 @@ fn sloppy_global_eval_function_binding_updates_configurable_property_descriptor(
              let descriptor = Object.getOwnPropertyDescriptor(this, 'evalConfigurableFunction'); \
              (typeof initial) + ':' + initial() + ':' + descriptor.writable + ':' + descriptor.enumerable + ':' + descriptor.configurable;"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "function:345:true:true:true".to_owned().into()
         ))
     );
@@ -568,15 +568,15 @@ fn evaluates_global_eval_pure_regexp_literals() {
         eval(
             "let RegExp = function() { throw new Error('shadowed'); }; eval('/\\\\u0041/i').source + ':' + eval('/a/i').ignoreCase;"
         ),
-        Ok(Value::String("\\u0041:true".to_owned().into()))
+        Ok(Value::string("\\u0041:true".to_owned().into()))
     );
     assert_eq!(
         eval("eval('/[\\\\/]/').test('/');"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
-    assert_eq!(eval("eval('  /a/g;  ').global;"), Ok(Value::Boolean(true)));
-    assert_eq!(eval("eval('/a/; 1');"), Ok(Value::Number(1.0)));
-    assert_eq!(eval("eval('// comment');"), Ok(Value::Undefined));
+    assert_eq!(eval("eval('  /a/g;  ').global;"), Ok(Value::boolean(true)));
+    assert_eq!(eval("eval('/a/; 1');"), Ok(Value::number(1.0)));
+    assert_eq!(eval("eval('// comment');"), Ok(Value::undefined()));
 }
 
 #[test]
@@ -587,7 +587,7 @@ fn evaluates_direct_eval_annex_b_function_bindings_in_function_frames() {
              (function() { eval('init = f; f = 123; changed = f; { function f() {} }'); }()); \
              String(init) + ':' + changed + ':' + typeof f;"
         ),
-        Ok(Value::String("undefined:123:undefined".to_owned().into()))
+        Ok(Value::string("undefined:123:undefined".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -595,7 +595,7 @@ fn evaluates_direct_eval_annex_b_function_bindings_in_function_frames() {
              (function(f) { eval('init = f; { function f() {} } after = typeof f;'); }(123)); \
              init + ':' + after + ':' + typeof f;"
         ),
-        Ok(Value::String("123:function:undefined".to_owned().into()))
+        Ok(Value::string("123:function:undefined".to_owned().into()))
     );
 }
 
@@ -608,7 +608,7 @@ fn eval_annex_b_function_declarations_capture_block_scoped_binding() {
              eval('{ function existingAnnexB() { return \\\"second\\\"; } }'); \
              before + ':' + existingAnnexB();"
         ),
-        Ok(Value::String("first:second".to_owned().into()))
+        Ok(Value::string("first:second".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -617,7 +617,7 @@ fn eval_annex_b_function_declarations_capture_block_scoped_binding() {
              f(); \
              initialBV() + ':' + currentBV + ':' + f();"
         ),
-        Ok(Value::String("decl:123:decl".to_owned().into()))
+        Ok(Value::string("decl:123:decl".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -626,7 +626,7 @@ fn eval_annex_b_function_declarations_capture_block_scoped_binding() {
              f(); \
              initialBV() + ':' + currentBV + ':' + f();"
         ),
-        Ok(Value::String("decl:123:decl".to_owned().into()))
+        Ok(Value::string("decl:123:decl".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -635,7 +635,7 @@ fn eval_annex_b_function_declarations_capture_block_scoped_binding() {
              f(); \
              initialBV() + ':' + currentBV + ':' + f();"
         ),
-        Ok(Value::String("decl:123:decl".to_owned().into()))
+        Ok(Value::string("decl:123:decl".to_owned().into()))
     );
 }
 
@@ -647,7 +647,7 @@ fn evaluates_global_eval_annex_b_bindings_as_configurable() {
              let d = Object.getOwnPropertyDescriptor(this, 'test262Fn'); \
              typeof test262Fn + ':' + d.configurable;"
         ),
-        Ok(Value::String("function:true".to_owned().into()))
+        Ok(Value::string("function:true".to_owned().into()))
     );
 }
 
@@ -667,7 +667,7 @@ fn sloppy_direct_eval_allows_annex_b_catch_parameter_redeclarations() {
              } \
              'done';"
         ),
-        Ok(Value::String("done".to_owned().into()))
+        Ok(Value::string("done".to_owned().into()))
     );
     assert!(
         eval(
@@ -690,14 +690,14 @@ fn evaluates_indirect_eval_against_global_scope() {
                strict = (0, eval)('\\\"use strict\\\"; inherited'); } \
              nonStrict + ':' + strict;"
         ),
-        Ok(Value::String("global:global".to_owned().into()))
+        Ok(Value::string("global:global".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let local = 1; \
              (function() { let local = 2; return (0, eval)('typeof local'); }());"
         ),
-        Ok(Value::String("number".to_owned().into()))
+        Ok(Value::string("number".to_owned().into()))
     );
     // Indirect eval evaluates lexical declarations in a fresh declarative
     // environment that is discarded afterwards: the binding neither persists as
@@ -707,7 +707,7 @@ fn evaluates_indirect_eval_against_global_scope() {
             "(function(source) { return (0, eval)(source); }('let indirectLexical = 1;')); \
              Object.prototype.hasOwnProperty.call(this, 'indirectLexical');"
         ),
-        Ok(Value::Boolean(false))
+        Ok(Value::boolean(false))
     );
     assert!(
         eval(
@@ -724,28 +724,28 @@ fn evaluates_indirect_eval_against_global_scope() {
              (0, eval)('\"use strict\"; let outside;'); \
              outside;"
         ),
-        Ok(Value::Number(23.0))
+        Ok(Value::number(23.0))
     );
     assert_eq!(
         eval(
             "(0, eval)('let xNonStrict = 3;'); \
              typeof xNonStrict + ':' + Object.prototype.hasOwnProperty.call(this, 'xNonStrict');"
         ),
-        Ok(Value::String("undefined:false".to_owned().into()))
+        Ok(Value::string("undefined:false".to_owned().into()))
     );
     assert_eq!(
         eval(
             "(0, eval)('\"use strict\"; var strictIndirectVar = 88;'); \
              typeof strictIndirectVar + ':' + Object.prototype.hasOwnProperty.call(this, 'strictIndirectVar');"
         ),
-        Ok(Value::String("undefined:false".to_owned().into()))
+        Ok(Value::string("undefined:false".to_owned().into()))
     );
     assert_eq!(
         eval(
             "(0, eval)('\"use strict\"; function strictIndirectFn(){}'); \
              typeof strictIndirectFn + ':' + Object.prototype.hasOwnProperty.call(this, 'strictIndirectFn');"
         ),
-        Ok(Value::String("undefined:false".to_owned().into()))
+        Ok(Value::string("undefined:false".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -756,7 +756,7 @@ fn evaluates_indirect_eval_against_global_scope() {
              } \
              fn();"
         ),
-        Ok(Value::String("global".to_owned().into()))
+        Ok(Value::string("global".to_owned().into()))
     );
 }
 
@@ -768,11 +768,11 @@ fn optional_eval_call_is_indirect_eval_against_global_scope() {
              function fn() { const a = 'local'; return eval?.('a'); } \
              fn() + ':' + Object.prototype.hasOwnProperty.call(this, 'a');"
         ),
-        Ok(Value::String("global:false".to_owned().into()))
+        Ok(Value::string("global:false".to_owned().into()))
     );
     assert_eq!(
         eval("const b = 'global'; ((b) => eval?.('b'))('local');"),
-        Ok(Value::String("global".to_owned().into()))
+        Ok(Value::string("global".to_owned().into()))
     );
 }
 
@@ -786,7 +786,7 @@ fn eval_script_host_evaluates_global_script() {
             "__quickjsRustEvalScript('let scriptLexical = 5;'); \
              scriptLexical + ':' + Object.prototype.hasOwnProperty.call(this, 'scriptLexical');"
         ),
-        Ok(Value::String("5:false".to_owned().into()))
+        Ok(Value::string("5:false".to_owned().into()))
     );
     // var/function declarations reach the global var environment (own property).
     assert_eq!(
@@ -794,7 +794,7 @@ fn eval_script_host_evaluates_global_script() {
             "__quickjsRustEvalScript('var scriptVar = 9;'); \
              scriptVar + ':' + Object.prototype.hasOwnProperty.call(this, 'scriptVar');"
         ),
-        Ok(Value::String("9:true".to_owned().into()))
+        Ok(Value::string("9:true".to_owned().into()))
     );
     // A sloppy Annex B block-function hoisted by eval is configurable, so a
     // later global lexical declaration of the same name does not collide.
@@ -803,7 +803,7 @@ fn eval_script_host_evaluates_global_script() {
             "eval('if (true) { function collide() {} }'); \
              __quickjsRustEvalScript('let collide = 1;'); collide;"
         ),
-        Ok(Value::Number(1.0))
+        Ok(Value::number(1.0))
     );
 }
 
@@ -822,7 +822,7 @@ fn eval_script_lexicals_assign_through_cells_on_a_nonextensible_global() {
              [hostedLet, hostedConst, HostedClass, immutable, \
               Object.hasOwn(this, 'hostedLet'), Object.hasOwn(this, 'HostedClass')].join(':');"
         ),
-        Ok(Value::String("2:3:5:true:false:false".into()))
+        Ok(Value::string("2:3:5:true:false:false".into()))
     );
 }
 
@@ -830,13 +830,13 @@ fn eval_script_lexicals_assign_through_cells_on_a_nonextensible_global() {
 fn initializes_global_hoisted_bindings_before_script_execution() {
     assert_eq!(
         eval("var before = f; { function f() { return 9; } } before === undefined && f() === 9;"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
             "{ function f() {} } var d = Object.getOwnPropertyDescriptor(this, 'f'); d.enumerable + ':' + d.writable + ':' + d.configurable;"
         ),
-        Ok(Value::String("true:true:false".to_owned().into()))
+        Ok(Value::string("true:true:false".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -845,7 +845,7 @@ fn initializes_global_hoisted_bindings_before_script_execution() {
              let d = Object.getOwnPropertyDescriptor(this, 'annexGlobalFn'); \
              annexGlobalFn() + ':' + d.enumerable + ':' + d.writable + ':' + d.configurable;"
         ),
-        Ok(Value::String("9:false:true:true".to_owned().into()))
+        Ok(Value::string("9:false:true:true".to_owned().into()))
     );
 }
 
@@ -855,31 +855,31 @@ fn skips_annex_b_function_binding_for_parameter_collisions() {
         eval(
             "var init, after; (function(f) { init = f; if (false) function _f() {} else function f() {} after = f; }(123)); init + ':' + after;"
         ),
-        Ok(Value::String("123:123".to_owned().into()))
+        Ok(Value::string("123:123".to_owned().into()))
     );
     assert_eq!(
         eval(
             "var init, after; (function(f = 123) { init = f; if (false) function _f() {} else function f() {} after = f; }()); init + ':' + after;"
         ),
-        Ok(Value::String("123:123".to_owned().into()))
+        Ok(Value::string("123:123".to_owned().into()))
     );
 }
 
 #[test]
 fn evaluates_uri_coding_builtins() {
-    assert_eq!(eval("encodeURI.length;"), Ok(Value::Number(1.0)));
-    assert_eq!(eval("decodeURI.length;"), Ok(Value::Number(1.0)));
-    assert_eq!(eval("encodeURIComponent.length;"), Ok(Value::Number(1.0)));
-    assert_eq!(eval("decodeURIComponent.length;"), Ok(Value::Number(1.0)));
+    assert_eq!(eval("encodeURI.length;"), Ok(Value::number(1.0)));
+    assert_eq!(eval("decodeURI.length;"), Ok(Value::number(1.0)));
+    assert_eq!(eval("encodeURIComponent.length;"), Ok(Value::number(1.0)));
+    assert_eq!(eval("decodeURIComponent.length;"), Ok(Value::number(1.0)));
     assert_eq!(
         eval(
             "let d = Object.getOwnPropertyDescriptor(this, 'decodeURIComponent'); (d.value === decodeURIComponent) + ':' + d.writable + ':' + d.enumerable + ':' + d.configurable;"
         ),
-        Ok(Value::String("true:true:false:true".to_owned().into()))
+        Ok(Value::string("true:true:false:true".to_owned().into()))
     );
     assert_eq!(
         eval("encodeURI('https://example.test/a b?x=1&y=\\u00E9#frag');"),
-        Ok(Value::String(
+        Ok(Value::string(
             "https://example.test/a%20b?x=1&y=%C3%A9#frag"
                 .to_owned()
                 .into()
@@ -887,13 +887,13 @@ fn evaluates_uri_coding_builtins() {
     );
     assert_eq!(
         eval("encodeURIComponent('a b?x=1&y=\\u00E9');"),
-        Ok(Value::String(
+        Ok(Value::string(
             "a%20b%3Fx%3D1%26y%3D%C3%A9".to_owned().into()
         ))
     );
     assert_eq!(
         eval("decodeURI('https://example.test/a%20b?x=1&y=%C3%A9%23frag');"),
-        Ok(Value::String(
+        Ok(Value::string(
             "https://example.test/a b?x=1&y=\u{00E9}%23frag"
                 .to_owned()
                 .into()
@@ -901,61 +901,61 @@ fn evaluates_uri_coding_builtins() {
     );
     assert_eq!(
         eval("decodeURIComponent('a%20b%3Fx%3D1%26y%3D%C3%A9');"),
-        Ok(Value::String("a b?x=1&y=\u{00E9}".to_owned().into()))
+        Ok(Value::string("a b?x=1&y=\u{00E9}".to_owned().into()))
     );
     assert_eq!(
         eval("encodeURIComponent(String.fromCodePoint(0x1D306));"),
-        Ok(Value::String("%F0%9D%8C%86".to_owned().into()))
+        Ok(Value::string("%F0%9D%8C%86".to_owned().into()))
     );
     assert_eq!(
         eval("encodeURIComponent(String.fromCharCode(0xD834, 0xDF06));"),
-        Ok(Value::String("%F0%9D%8C%86".to_owned().into()))
+        Ok(Value::string("%F0%9D%8C%86".to_owned().into()))
     );
     assert_eq!(
         eval("encodeURIComponent(decodeURIComponent('%F0%9D%8C%86'));"),
-        Ok(Value::String("%F0%9D%8C%86".to_owned().into()))
+        Ok(Value::string("%F0%9D%8C%86".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let caught = false; try { decodeURIComponent('%E0%A4%A'); } catch (error) { caught = error instanceof URIError; } caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
 #[test]
 fn evaluates_annex_b_escape_builtins() {
-    assert_eq!(eval("escape.length;"), Ok(Value::Number(1.0)));
-    assert_eq!(eval("unescape.length;"), Ok(Value::Number(1.0)));
+    assert_eq!(eval("escape.length;"), Ok(Value::number(1.0)));
+    assert_eq!(eval("unescape.length;"), Ok(Value::number(1.0)));
     assert_eq!(
         eval("escape('');"),
-        Ok(Value::String(crate::JsString::default()))
+        Ok(Value::string(crate::JsString::default()))
     );
     assert_eq!(
         eval("escape('AZaz09@*_+-./');"),
-        Ok(Value::String("AZaz09@*_+-./".to_owned().into()))
+        Ok(Value::string("AZaz09@*_+-./".to_owned().into()))
     );
     assert_eq!(
         eval("escape(' #éĀ');"),
-        Ok(Value::String("%20%23%E9%u0100".to_owned().into()))
+        Ok(Value::string("%20%23%E9%u0100".to_owned().into()))
     );
     assert_eq!(
         eval("escape(String.fromCodePoint(0x1D306));"),
-        Ok(Value::String("%uD834%uDF06".to_owned().into()))
+        Ok(Value::string("%uD834%uDF06".to_owned().into()))
     );
     assert_eq!(
         eval("unescape('%20%23%E9%u0100');"),
-        Ok(Value::String(" #éĀ".to_owned().into()))
+        Ok(Value::string(" #éĀ".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let value = unescape('%uD834%uDF06'); value.length === 2 && value.charCodeAt(0) === 0xD834 && value.charCodeAt(1) === 0xDF06;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval("unescape('%zz%u12xz');"),
-        Ok(Value::String("%zz%u12xz".to_owned().into()))
+        Ok(Value::string("%zz%u12xz".to_owned().into()))
     );
 }
 
@@ -963,23 +963,23 @@ fn evaluates_annex_b_escape_builtins() {
 fn keeps_global_object_properties_and_bindings_in_sync() {
     assert_eq!(
         eval("let global = Function('return this;')(); global === this;"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval("let global = Function('return this;')(); global.customGlobal = 7; customGlobal;"),
-        Ok(Value::Number(7.0))
+        Ok(Value::number(7.0))
     );
     assert_eq!(
         eval(
             "let global = Function('return this;')(); global.Object = function FakeObject() {}; Object === global.Object;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
             "toString = Object.prototype.toString; typeof toString + ':' + typeof this.toString + ':' + this.toString();"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "function:function:[object Object]".to_owned().into()
         ))
     );
@@ -987,11 +987,11 @@ fn keeps_global_object_properties_and_bindings_in_sync() {
         eval(
             "Object.defineProperty(Object.prototype, 'prop', { value: 1001, writable: false, configurable: false }); var prop = 1002; this.hasOwnProperty('prop') + ':' + prop + ':' + this.prop;"
         ),
-        Ok(Value::String("true:1002:1002".to_owned().into()))
+        Ok(Value::string("true:1002:1002".to_owned().into()))
     );
     assert_eq!(
         eval("function f() { var localOnly = 1; return this.hasOwnProperty('localOnly'); } f();"),
-        Ok(Value::Boolean(false))
+        Ok(Value::boolean(false))
     );
 }
 
@@ -1019,17 +1019,17 @@ fn direct_function_eval_rejects_var_arguments_only_in_parameter_scope() {
     // Reading `arguments` through eval is fine.
     assert_eq!(
         eval("function f() { return eval('arguments.length'); } f(1, 2, 3);"),
-        Ok(Value::Number(3.0))
+        Ok(Value::number(3.0))
     );
     // Declaring a non-`arguments` var in a function eval is fine.
     assert_eq!(
         eval("function f() { return eval('var nonArg = 5; nonArg'); } f();"),
-        Ok(Value::Number(5.0))
+        Ok(Value::number(5.0))
     );
     // Global eval may declare `var arguments` freely.
     assert_eq!(
         eval("eval('var arguments = 7'); arguments;"),
-        Ok(Value::Number(7.0))
+        Ok(Value::number(7.0))
     );
 }
 
@@ -1043,13 +1043,13 @@ fn direct_eval_allows_arrow_body_arguments_binding() {
              }; \
              f();"
         ),
-        Ok(Value::String("local".to_owned().into()))
+        Ok(Value::string("local".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let f = (p = eval(\"var arguments = 'param'\"), arguments) => {}; try { f(); } catch (error) { error instanceof SyntaxError; }"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
@@ -1058,14 +1058,14 @@ fn direct_eval_allows_arrow_body_arguments_binding() {
              try { f(); } catch (error) { var caught = error instanceof SyntaxError; } \
              caught + ':' + callCount;"
         ),
-        Ok(Value::String("true:0".to_owned().into()))
+        Ok(Value::string("true:0".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let f = () => { let local; eval('var local;'); }; \
              try { f(); } catch (error) { error instanceof SyntaxError; }"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -1084,7 +1084,7 @@ fn sloppy_parameter_eval_var_updates_parameter_closures() {
              }()); \
              x + ':' + probe1() + ':' + probe2() + ':' + probeBody();"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "outside:inside:inside:inside".to_owned().into()
         ))
     );
@@ -1098,7 +1098,7 @@ fn sloppy_parameter_eval_var_updates_parameter_closures() {
              ) => {})(); \
              x + ':' + probe1() + ':' + probe2();"
         ),
-        Ok(Value::String("outside:inside:inside".to_owned().into()))
+        Ok(Value::string("outside:inside:inside".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -1111,7 +1111,7 @@ fn sloppy_parameter_eval_var_updates_parameter_closures() {
              g().next(); \
              x + ':' + probe1() + ':' + probe2();"
         ),
-        Ok(Value::String("outside:inside:inside".to_owned().into()))
+        Ok(Value::string("outside:inside:inside".to_owned().into()))
     );
 }
 
@@ -1119,7 +1119,7 @@ fn sloppy_parameter_eval_var_updates_parameter_closures() {
 fn direct_eval_rejects_return_even_inside_function() {
     assert_eq!(
         eval("try { eval('return;'); false; } catch (error) { error instanceof SyntaxError; }"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
@@ -1129,7 +1129,7 @@ fn direct_eval_rejects_return_even_inside_function() {
              } \
              f();"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -1137,14 +1137,14 @@ fn direct_eval_rejects_return_even_inside_function() {
 fn direct_eval_new_target_context_excludes_arrow_functions() {
     assert_eq!(
         eval("function f() { return eval('new.target === undefined'); } f();"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
             "let f = () => eval('new.target;'); \
              try { f(); false; } catch (error) { error instanceof SyntaxError; }"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -1159,7 +1159,7 @@ fn sloppy_function_direct_eval_new_bindings_are_deletable() {
              (initial === undefined) + ':' + \
              (function() { try { postDeletion(); return false; } catch (error) { return error instanceof ReferenceError; } }());"
         ),
-        Ok(Value::String("true:true".to_owned().into()))
+        Ok(Value::string("true:true".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -1170,7 +1170,7 @@ fn sloppy_function_direct_eval_new_bindings_are_deletable() {
              (typeof initial) + ':' + initial() + ':' + \
              (function() { try { postDeletion(); return false; } catch (error) { return error instanceof ReferenceError; } }());"
         ),
-        Ok(Value::String("function:33:true".to_owned().into()))
+        Ok(Value::string("function:33:true".to_owned().into()))
     );
 }
 
@@ -1192,7 +1192,7 @@ fn eval_script_runs_global_declaration_instantiation_checks() {
     // A declarable var still works on an extensible global.
     assert_eq!(
         eval_test262("__quickjsRustEvalScript('var okGlobalVar = 7;'); okGlobalVar;"),
-        Ok(Value::Number(7.0))
+        Ok(Value::number(7.0))
     );
     assert_eq!(
         eval_test262(
@@ -1200,7 +1200,7 @@ fn eval_script_runs_global_declaration_instantiation_checks() {
              let d = Object.getOwnPropertyDescriptor(this, 'evalScriptVar'); \
              d.writable + ':' + d.enumerable + ':' + d.configurable;"
         ),
-        Ok(Value::String("true:true:false".to_owned().into()))
+        Ok(Value::string("true:true:false".to_owned().into()))
     );
     assert_eq!(
         eval_test262(
@@ -1208,7 +1208,7 @@ fn eval_script_runs_global_declaration_instantiation_checks() {
              let d = Object.getOwnPropertyDescriptor(this, 'evalScriptFunction'); \
              (typeof evalScriptFunction) + ':' + d.writable + ':' + d.enumerable + ':' + d.configurable;"
         ),
-        Ok(Value::String("function:true:true:false".to_owned().into()))
+        Ok(Value::string("function:true:true:false".to_owned().into()))
     );
     assert_eq!(
         eval_test262(
@@ -1217,7 +1217,7 @@ fn eval_script_runs_global_declaration_instantiation_checks() {
              let d = Object.getOwnPropertyDescriptor(this, 'evalScriptConfigurableFunction'); \
              evalScriptConfigurableFunction() + ':' + d.writable + ':' + d.enumerable + ':' + d.configurable;"
         ),
-        Ok(Value::String("2:true:true:false".to_owned().into()))
+        Ok(Value::string("2:true:true:false".to_owned().into()))
     );
     assert_eq!(
         eval_test262(
@@ -1226,7 +1226,7 @@ fn eval_script_runs_global_declaration_instantiation_checks() {
              let d = Object.getOwnPropertyDescriptor(this, 'evalScriptNonConfigurableFunction'); \
              evalScriptNonConfigurableFunction() + ':' + d.writable + ':' + d.enumerable + ':' + d.configurable;"
         ),
-        Ok(Value::String("3:true:true:false".to_owned().into()))
+        Ok(Value::string("3:true:true:false".to_owned().into()))
     );
     assert_eq!(
         eval_test262(
@@ -1234,7 +1234,7 @@ fn eval_script_runs_global_declaration_instantiation_checks() {
              try { __quickjsRustEvalScript('var createdBeforeLexicalRedecl; let evalScriptLexical;'); 'no throw'; } \
              catch (error) { error.name + ':' + this.hasOwnProperty('createdBeforeLexicalRedecl'); }"
         ),
-        Ok(Value::String("SyntaxError:false".to_owned().into()))
+        Ok(Value::string("SyntaxError:false".to_owned().into()))
     );
     assert_eq!(
         eval_test262(
@@ -1242,7 +1242,7 @@ fn eval_script_runs_global_declaration_instantiation_checks() {
              try { __quickjsRustEvalScript('var createdBeforeConstCollision; function evalScriptConst() {}'); 'no throw'; } \
              catch (error) { error.name + ':' + this.hasOwnProperty('createdBeforeConstCollision'); }"
         ),
-        Ok(Value::String("SyntaxError:false".to_owned().into()))
+        Ok(Value::string("SyntaxError:false".to_owned().into()))
     );
     assert_eq!(
         eval_test262(
@@ -1251,7 +1251,7 @@ fn eval_script_runs_global_declaration_instantiation_checks() {
              try { test262Shim.evalScript('var createdBeforeShimCollision; var shimLexical;'); 'no throw'; } \
              catch (error) { error.name + ':' + this.hasOwnProperty('createdBeforeShimCollision'); }"
         ),
-        Ok(Value::String("SyntaxError:false".to_owned().into()))
+        Ok(Value::string("SyntaxError:false".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -1259,7 +1259,7 @@ fn eval_script_runs_global_declaration_instantiation_checks() {
              { function strictBlockFunction() {} } \
              (typeof strictBlockFunction) + ':' + this.hasOwnProperty('strictBlockFunction');"
         ),
-        Ok(Value::String("undefined:false".to_owned().into()))
+        Ok(Value::string("undefined:false".to_owned().into()))
     );
 }
 
@@ -1291,7 +1291,7 @@ fn runtime_wtf16_eval_entry_points_preserve_identity_escapes() {
               taggedLone === lone + ':' + slash + lone, \
               evalScriptScalar === scalar, evalScriptLone === lone].join(':');"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "true:true:true:true:true:true:true:true".to_owned().into()
         ))
     );
@@ -1301,7 +1301,7 @@ fn runtime_wtf16_eval_entry_points_preserve_identity_escapes() {
 fn top_level_global_var_slot_tracks_realm_mutations() {
     assert_eq!(
         eval("var slotBackedGlobal = 1; eval('slotBackedGlobal = 3'); slotBackedGlobal;"),
-        Ok(Value::Number(3.0))
+        Ok(Value::number(3.0))
     );
     assert_eq!(
         eval(
@@ -1309,7 +1309,7 @@ fn top_level_global_var_slot_tracks_realm_mutations() {
              globalThis.slotBackedGlobal = 4; \
              slotBackedGlobal;"
         ),
-        Ok(Value::Number(4.0))
+        Ok(Value::number(4.0))
     );
     assert_eq!(
         eval(
@@ -1317,7 +1317,7 @@ fn top_level_global_var_slot_tracks_realm_mutations() {
              Object.defineProperty(globalThis, 'slotBackedGlobal', { value: 5 }); \
              slotBackedGlobal;"
         ),
-        Ok(Value::Number(5.0))
+        Ok(Value::number(5.0))
     );
     assert_eq!(
         eval(
@@ -1326,7 +1326,7 @@ fn top_level_global_var_slot_tracks_realm_mutations() {
              appendToGlobal(); \
              slotBackedGlobal;"
         ),
-        Ok(Value::String("x".to_owned().into()))
+        Ok(Value::string("x".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -1335,7 +1335,7 @@ fn top_level_global_var_slot_tracks_realm_mutations() {
              for (var i = 0; i < 10; i++) slotBackedGlobal += i; \
              slotBackedGlobal + ':' + readGlobal() + ':' + globalThis.slotBackedGlobal;"
         ),
-        Ok(Value::String("46:46:46".to_owned().into()))
+        Ok(Value::string("46:46:46".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -1344,7 +1344,7 @@ fn top_level_global_var_slot_tracks_realm_mutations() {
              slotBackedGlobal = 2; \
              slotBackedGlobal;"
         ),
-        Ok(Value::Number(1.0))
+        Ok(Value::number(1.0))
     );
     assert_eq!(
         eval(
@@ -1355,7 +1355,7 @@ fn top_level_global_var_slot_tracks_realm_mutations() {
              try { slotBackedGlobal = 2; } catch (error) { caught = error instanceof TypeError; } \
              caught + ':' + slotBackedGlobal;"
         ),
-        Ok(Value::String("true:1".to_owned().into()))
+        Ok(Value::string("true:1".to_owned().into()))
     );
 }
 
@@ -1371,7 +1371,7 @@ fn direct_eval_keeps_shadowing_function_var_distinct_from_global_cell() {
              })(); \
              shadowedEvalGlobal;"
         ),
-        Ok(Value::String("global".to_owned().into()))
+        Ok(Value::string("global".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -1383,7 +1383,7 @@ fn direct_eval_keeps_shadowing_function_var_distinct_from_global_cell() {
              })(); \
              shadowedEvalGlobal;"
         ),
-        Ok(Value::String("global".to_owned().into()))
+        Ok(Value::string("global".to_owned().into()))
     );
 }
 
@@ -1394,7 +1394,7 @@ fn test262_build_string_host_helper_matches_regexp_utils_shape() {
             "let value = __quickjsRustBuildString({ loneCodePoints: [65, 0x1F600], ranges: [[0x61, 0x63], [0xD800, 0xD800]] }); \
              value.length + ':' + value.charCodeAt(0) + ':' + value.codePointAt(1) + ':' + value.charCodeAt(3) + ':' + value.charCodeAt(5) + ':' + value.charCodeAt(6);"
         ),
-        Ok(Value::String("7:65:128512:97:99:55296".to_owned().into()))
+        Ok(Value::string("7:65:128512:97:99:55296".to_owned().into()))
     );
     assert_eq!(
         eval_test262(
@@ -1404,14 +1404,14 @@ fn test262_build_string_host_helper_matches_regexp_utils_shape() {
              Object.defineProperty(args, 'ranges', { get: function() { calls.push('ranges'); return [[67, 68]]; } }); \
              __quickjsRustBuildString(args) + ':' + calls.join(',');"
         ),
-        Ok(Value::String("BCD:lone,ranges".to_owned().into()))
+        Ok(Value::string("BCD:lone,ranges".to_owned().into()))
     );
     assert_eq!(
         eval_test262(
             "let value = __quickjsRustBuildString({ loneCodePoints: [], ranges: [[0xF0000, 0xF0000]] }); \
              value.length + ':' + value.codePointAt(0) + ':' + /^\\p{Private_Use}$/u.test(value) + ':' + /^\\p{Surrogate}$/u.test(value);"
         ),
-        Ok(Value::String("2:983040:true:false".to_owned().into()))
+        Ok(Value::string("2:983040:true:false".to_owned().into()))
     );
 }
 
@@ -1425,7 +1425,7 @@ fn test262_to_numbers_host_helper_matches_resizable_array_buffer_utils_shape() {
              + __quickjsRustCompareArray([1, NaN], [1, NaN]) + ':' \
              + __quickjsRustCompareArray([1], [2]);"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "1,2,255:3,-4:true:true:false".to_owned().into()
         ))
     );
@@ -1447,7 +1447,7 @@ fn test262_iterator_zip_host_helpers_match_harness_shapes() {
                __quickjsRustAssertNullProtoMutableObject({ a: 1 }) \
              ].join(',');"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "true,true,true,false,false".to_owned().into()
         ))
     );
@@ -1464,7 +1464,7 @@ fn test262_native_function_host_helper_matches_native_function_matcher_shape() {
                __quickjsRustAssertNativeFunction(1)
              ].join(',');"
         ),
-        Ok(Value::String("true,true,false,false".to_owned().into()))
+        Ok(Value::string("true,true,false,false".to_owned().into()))
     );
 }
 
@@ -1493,7 +1493,7 @@ fn array_buffer_slice_to_immutable_argument_coercion_order() {
               calls.join(",") === "start.valueOf,start.toString,end.valueOf,end.toString";
             "#,
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -1505,7 +1505,7 @@ fn test262_verify_property_host_helper_checks_data_descriptors() {
              Object.defineProperty(o, 'x', { value: 7, writable: true, enumerable: true, configurable: true }); \
              __quickjsRustVerifyProperty(o, 'x', { value: 7, writable: true, enumerable: true, configurable: true });"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert!(
         eval_test262(
@@ -1521,13 +1521,13 @@ fn test262_verify_property_host_helper_checks_data_descriptors() {
              Object.defineProperty(o, 'x', { get: function() { return 1; }, configurable: true }); \
              __quickjsRustVerifyProperty(o, 'x', { get: o.__lookupGetter__('x'), configurable: true });"
         ),
-        Ok(Value::Boolean(false))
+        Ok(Value::boolean(false))
     );
     assert_eq!(
         eval_test262(
             "__quickjsRustVerifyProperty([1, 2], 'length', { value: 2, writable: true, enumerable: false, configurable: false });"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval_test262(
@@ -1536,14 +1536,14 @@ fn test262_verify_property_host_helper_checks_data_descriptors() {
              Object.defineProperty(desc, 'value', { get: function() { return 1; } }); \
              __quickjsRustVerifyProperty(o, 'x', desc);"
         ),
-        Ok(Value::Boolean(false))
+        Ok(Value::boolean(false))
     );
     assert_eq!(
         eval_test262(
             "let p = new Proxy({ x: 1 }, {}); \
              __quickjsRustVerifyProperty(p, 'x', { value: 1, writable: true, enumerable: true, configurable: true });"
         ),
-        Ok(Value::Boolean(false))
+        Ok(Value::boolean(false))
     );
 }
 
@@ -1557,57 +1557,57 @@ fn native_callees_see_the_realm_not_the_caller_frame() {
         eval(
             "function f() { var local = 5; return [1, 2].map(function (x) { return x + local; }).join(','); } f();"
         ),
-        Ok(Value::String("6,7".to_owned().into()))
+        Ok(Value::string("6,7".to_owned().into()))
     );
     assert_eq!(
         eval("function f() { var local = 3; return eval('local + 1'); } f();"),
-        Ok(Value::Number(4.0))
+        Ok(Value::number(4.0))
     );
     assert_eq!(
         eval("function f() { var local = 3; var g = eval; return typeof g('typeof local'); } f();"),
-        Ok(Value::String("string".to_owned().into()))
+        Ok(Value::string("string".to_owned().into()))
     );
     assert_eq!(
         eval(
             "function f() { var scope = { a: 7 }; with (scope) { return [0].map(function () { return a; })[0]; } } f();"
         ),
-        Ok(Value::Number(7.0))
+        Ok(Value::number(7.0))
     );
     // The callback retains its lexical declarations through its scope lease.
     assert_eq!(
         eval(
             "function f() { var local = 2; return [3].map(function (x) { return eval('x * local'); })[0]; } f();"
         ),
-        Ok(Value::Number(6.0))
+        Ok(Value::number(6.0))
     );
     // A native that calls back into a class method and a getter.
     assert_eq!(
         eval(
             "class C { constructor(v) { this.v = v; } double() { return this.v * 2; } } var c = new C(4); [0].map(function () { return c.double(); })[0];"
         ),
-        Ok(Value::Number(8.0))
+        Ok(Value::number(8.0))
     );
     assert_eq!(
         eval("var o = { get v() { return 11; } }; Object.keys(o).length + ':' + o.v;"),
-        Ok(Value::String("1:11".to_owned().into()))
+        Ok(Value::string("1:11".to_owned().into()))
     );
     // A native that throws, and a native reached from a direct-eval frame.
     assert_eq!(
         eval("function f() { try { null.x; } catch (e) { return e.constructor.name; } } f();"),
-        Ok(Value::String("TypeError".to_owned().into()))
+        Ok(Value::string("TypeError".to_owned().into()))
     );
     assert_eq!(
         eval(
             "function f() { var n = 4; return eval('[1].map(function (x) { return x + n; })[0]'); } f();"
         ),
-        Ok(Value::Number(5.0))
+        Ok(Value::number(5.0))
     );
     // Sorting with a comparator closing over a caller local.
     assert_eq!(
         eval(
             "function f() { var k = 1; return [3, 1, 2].sort(function (a, b) { return (a - b) * k; }).join(','); } f();"
         ),
-        Ok(Value::String("1,2,3".to_owned().into()))
+        Ok(Value::string("1,2,3".to_owned().into()))
     );
 }
 
@@ -1621,7 +1621,7 @@ fn native_constructors_see_the_realm_and_callbacks_keep_captured_cells() {
              }
              f();"
         ),
-        Ok(Value::String("7:7".to_owned().into()))
+        Ok(Value::string("7:7".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -1631,7 +1631,7 @@ fn native_constructors_see_the_realm_and_callbacks_keep_captured_cells() {
              }
              f();"
         ),
-        Ok(Value::Number(2006.0))
+        Ok(Value::number(2006.0))
     );
     assert_eq!(
         eval(
@@ -1644,7 +1644,7 @@ fn native_constructors_see_the_realm_and_callbacks_keep_captured_cells() {
              }
              caught === sentinel;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
@@ -1655,7 +1655,7 @@ fn native_constructors_see_the_realm_and_callbacks_keep_captured_cells() {
              }
              f();"
         ),
-        Ok(Value::Number(9.0))
+        Ok(Value::number(9.0))
     );
 }
 
@@ -1684,7 +1684,7 @@ fn assigning_an_accessor_global_calls_its_setter() {
         let source = format!("{prelude}{body} log.join(',') + '|' + g;");
         assert_eq!(
             eval(&source),
-            Ok(Value::String(expected.to_owned().into())),
+            Ok(Value::string(expected.to_owned().into())),
             "{body}"
         );
     }
@@ -1699,7 +1699,7 @@ fn assigning_an_accessor_global_calls_its_setter() {
              try { strictStore(); } catch (error) { caught = error instanceof TypeError; } \
              caught + ':' + readOnly;"
         ),
-        Ok(Value::String("true:1".to_owned().into()))
+        Ok(Value::string("true:1".to_owned().into()))
     );
 }
 
@@ -1717,7 +1717,7 @@ fn deleting_a_global_object_property_unbinds_the_global() {
              f(); r.push(x); \
              r.join(',');"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "true,undefined,false,undefined,true,undefined,true,1"
                 .to_owned()
                 .into()
@@ -1739,7 +1739,7 @@ fn native_sets_on_the_global_object_update_the_global_binding() {
              } \
              f() + '|' + w;"
         ),
-        Ok(Value::String("X,Y,Z|Z".to_owned().into()))
+        Ok(Value::string("X,Y,Z|Z".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -1751,7 +1751,7 @@ fn native_sets_on_the_global_object_update_the_global_binding() {
              } \
              f() + '|' + w2;"
         ),
-        Ok(Value::String("X,Y|Y".to_owned().into()))
+        Ok(Value::string("X,Y|Y".to_owned().into()))
     );
 }
 
@@ -1762,7 +1762,7 @@ fn a_function_eval_var_shadows_the_global_for_later_assignments() {
             "function fresh() { eval('var q = 1'); q = 2; return q; } \
              fresh() + ':' + typeof q;"
         ),
-        Ok(Value::String("2:undefined".to_owned().into()))
+        Ok(Value::string("2:undefined".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -1776,14 +1776,14 @@ fn a_function_eval_var_shadows_the_global_for_later_assignments() {
              } \
              s() + ':' + shadowedGlobal;"
         ),
-        Ok(Value::String("1,3:0".to_owned().into()))
+        Ok(Value::string("1,3:0".to_owned().into()))
     );
     assert_eq!(
         eval(
             "function t() { eval('var z = 1'); eval('z = 3'); var a = z; z = 4; eval('z++'); return a + ',' + z; } \
              t() + ':' + typeof z;"
         ),
-        Ok(Value::String("3,5:undefined".to_owned().into()))
+        Ok(Value::string("3,5:undefined".to_owned().into()))
     );
 }
 
@@ -1793,6 +1793,6 @@ fn global_accessor_writes_preserve_getter_authority() {
         eval(include_str!(
             "../../../../tests/fixtures/compare-qjs/s3b-scope-global-accessor-writes.js"
         )),
-        Ok(Value::String("2:3:4:3:4".into())),
+        Ok(Value::string("2:3:4:3:4".into())),
     );
 }

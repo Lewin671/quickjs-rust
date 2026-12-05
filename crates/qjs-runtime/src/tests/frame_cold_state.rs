@@ -29,7 +29,7 @@ fn a_pooled_cold_frame_is_clean_after_a_throwing_activation() {
              var r = [f(0), f(1), f(2)];
              r[0] === -1 && r[1] === 1 && r[2] === 2 && finals === 3;"
         ),
-        Value::Boolean(true)
+        Value::boolean(true)
     );
 }
 
@@ -37,7 +37,7 @@ fn a_pooled_cold_frame_is_clean_after_a_throwing_activation() {
 fn finally_overrides_and_deferred_jumps_survive_repeated_activations() {
     assert_eq!(
         value_of("function f() { try { return 1; } finally { return 2; } } f() + f();"),
-        Value::Number(4.0)
+        Value::number(4.0)
     );
     assert_eq!(
         value_of(
@@ -50,7 +50,7 @@ fn finally_overrides_and_deferred_jumps_survive_repeated_activations() {
              }
              f() + f();"
         ),
-        Value::Number(42.0)
+        Value::number(42.0)
     );
 }
 
@@ -68,7 +68,7 @@ fn recursion_holds_one_cold_frame_per_live_activation() {
              }
              f(5);"
         ),
-        Value::Number(105.0)
+        Value::number(105.0)
     );
 }
 
@@ -76,7 +76,7 @@ fn recursion_holds_one_cold_frame_per_live_activation() {
 fn with_scopes_are_private_to_each_activation() {
     assert_eq!(
         value_of("function f(o) { with (o) { return v; } } f({ v: 1 }) + f({ v: 2 });"),
-        Value::Number(3.0)
+        Value::number(3.0)
     );
 }
 
@@ -95,7 +95,7 @@ fn a_generator_carries_its_try_state_across_suspension() {
              it2.next(); it2.next(); it2.next();
              log.join(',') === 'f,f';"
         ),
-        Value::Boolean(true)
+        Value::boolean(true)
     );
 }
 
@@ -107,6 +107,6 @@ fn sloppy_global_names_are_recorded_per_activation() {
              f(); f();
              typeof undeclaredSloppy === 'number';"
         ),
-        Value::Boolean(true)
+        Value::boolean(true)
     );
 }

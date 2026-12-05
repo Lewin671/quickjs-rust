@@ -32,8 +32,11 @@ fn prepare_array_iteration(
     env: &mut crate::context::Context<'_>,
 ) -> Result<ArrayIteration, RuntimeError> {
     let source = array_like_length(this_value, &format!("Array.prototype.{method}"), env)?;
-    let callback = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    if !matches!(callback, Value::Function(_)) {
+    let callback = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    if !matches!(callback.view(), crate::ValueView::Function(_)) {
         return Err(RuntimeError {
             thrown: None,
             message: format!("Array.prototype.{method} callback is not callable"),
@@ -52,7 +55,10 @@ fn prepare_array_iteration(
         receiver: source.receiver,
         source_len: source.length,
         callback,
-        callback_this: argument_values.get(1).cloned().unwrap_or(Value::Undefined),
+        callback_this: argument_values
+            .get(1)
+            .cloned()
+            .unwrap_or(Value::undefined()),
     })
 }
 
@@ -63,8 +69,11 @@ fn prepare_array_reduction(
     env: &mut crate::context::Context<'_>,
 ) -> Result<ArrayReduction, RuntimeError> {
     let source = array_like_length(this_value, &format!("Array.prototype.{method}"), env)?;
-    let callback = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    if !matches!(callback, Value::Function(_)) {
+    let callback = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    if !matches!(callback.view(), crate::ValueView::Function(_)) {
         return Err(RuntimeError {
             thrown: None,
             message: format!("Array.prototype.{method} callback is not callable"),
@@ -88,7 +97,7 @@ fn call_iteration_callback(
         iteration.callback_this.clone(),
         &[
             value,
-            Value::Number(index as f64),
+            Value::number(index as f64),
             iteration.receiver.clone(),
         ],
         env,
@@ -104,11 +113,11 @@ fn call_reduction_callback(
 ) -> Result<Value, RuntimeError> {
     call_function_slice(
         &reduction.callback,
-        Value::Undefined,
+        Value::undefined(),
         &[
             accumulator,
             value,
-            Value::Number(index as f64),
+            Value::number(index as f64),
             reduction.receiver.clone(),
         ],
         env,
@@ -127,7 +136,7 @@ fn iteration_element(
     index: usize,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Option<Value>, RuntimeError> {
-    if let Value::Array(array) = receiver
+    if let crate::ValueView::Array(array) = receiver.view()
         && let Some(value) = array.plain_dense_index_value(index)
     {
         return Ok(Some(value));
@@ -165,8 +174,8 @@ fn dynamic_iteration_indices(
         return (0..iteration.source_len).collect();
     }
 
-    match &iteration.receiver {
-        Value::Array(array) => {
+    match (iteration.receiver).view() {
+        crate::ValueView::Array(array) => {
             let mut indices = array.present_indices();
             if let Some(prototype) = array_prototype(env) {
                 indices.extend(
@@ -181,10 +190,10 @@ fn dynamic_iteration_indices(
             indices.dedup();
             indices
         }
-        Value::Object(object) => {
+        crate::ValueView::Object(object) => {
             numeric_indices_from_names(object.own_property_names(), iteration.source_len)
         }
-        Value::Function(function) => {
+        crate::ValueView::Function(function) => {
             numeric_indices_from_names(function.own_property_names(), iteration.source_len)
         }
         _ => (0..iteration.source_len).collect(),
@@ -242,7 +251,7 @@ pub(crate) fn native_array_prototype_find(
         }
     }
 
-    Ok(Value::Undefined)
+    Ok(Value::undefined())
 }
 
 pub(crate) fn native_array_prototype_find_last(
@@ -259,7 +268,7 @@ pub(crate) fn native_array_prototype_find_last(
         }
     }
 
-    Ok(Value::Undefined)
+    Ok(Value::undefined())
 }
 
 pub(crate) fn native_array_prototype_find_last_index(
@@ -272,11 +281,11 @@ pub(crate) fn native_array_prototype_find_last_index(
         let value = property_value(iteration.receiver.clone(), &index.to_string(), env)?;
         let selected = call_iteration_callback(&iteration, value, index, env)?;
         if is_truthy(&selected) {
-            return Ok(Value::Number(index as f64));
+            return Ok(Value::number(index as f64));
         }
     }
 
-    Ok(Value::Number(-1.0))
+    Ok(Value::number(-1.0))
 }
 
 pub(crate) fn native_array_prototype_find_index(
@@ -289,11 +298,11 @@ pub(crate) fn native_array_prototype_find_index(
         let value = property_value(iteration.receiver.clone(), &index.to_string(), env)?;
         let selected = call_iteration_callback(&iteration, value, index, env)?;
         if is_truthy(&selected) {
-            return Ok(Value::Number(index as f64));
+            return Ok(Value::number(index as f64));
         }
     }
 
-    Ok(Value::Number(-1.0))
+    Ok(Value::number(-1.0))
 }
 
 pub(crate) fn native_array_prototype_for_each(
@@ -308,7 +317,7 @@ pub(crate) fn native_array_prototype_for_each(
         }
     }
 
-    Ok(Value::Undefined)
+    Ok(Value::undefined())
 }
 
 pub(crate) fn native_array_prototype_some(
@@ -321,12 +330,12 @@ pub(crate) fn native_array_prototype_some(
         if let Some(value) = iteration_element(&iteration.receiver, index, env)? {
             let selected = call_iteration_callback(&iteration, value, index, env)?;
             if is_truthy(&selected) {
-                return Ok(Value::Boolean(true));
+                return Ok(Value::boolean(true));
             }
         }
     }
 
-    Ok(Value::Boolean(false))
+    Ok(Value::boolean(false))
 }
 
 pub(crate) fn native_array_prototype_every(
@@ -339,12 +348,12 @@ pub(crate) fn native_array_prototype_every(
         if let Some(value) = iteration_element(&iteration.receiver, index, env)? {
             let selected = call_iteration_callback(&iteration, value, index, env)?;
             if !is_truthy(&selected) {
-                return Ok(Value::Boolean(false));
+                return Ok(Value::boolean(false));
             }
         }
     }
 
-    Ok(Value::Boolean(true))
+    Ok(Value::boolean(true))
 }
 
 pub(crate) fn native_array_prototype_reduce(

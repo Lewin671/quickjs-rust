@@ -49,7 +49,18 @@ mod sharing_tests;
 #[cfg(test)]
 mod tests;
 
-#[cfg(target_pointer_width = "64")]
+#[cfg(all(target_pointer_width = "64", not(feature = "portable-value")))]
+const _: () = {
+    assert!(std::mem::size_of::<Layout>() == 80);
+    assert!(std::mem::size_of::<KeyId>() == 4);
+    assert!(std::mem::size_of::<KeyLease>() == 8);
+    assert!(std::mem::size_of::<ShapeEntry>() == 16);
+    assert!(std::mem::size_of::<NamedStore>() == 56);
+    assert!(std::mem::size_of::<RefCell<NamedStore>>() == 64);
+    assert!(std::mem::size_of::<Value>() == 8);
+};
+
+#[cfg(all(target_pointer_width = "64", feature = "portable-value"))]
 const _: () = {
     assert!(std::mem::size_of::<Layout>() == 80);
     assert!(std::mem::size_of::<KeyId>() == 4);
@@ -297,7 +308,7 @@ impl NamedStore {
                 entry.attrs.has(Attributes::ACCESSOR)
             );
             if entry.attrs.has(Attributes::ACCESSOR) {
-                assert_eq!(self.values[position], Value::Undefined);
+                assert_eq!(self.values[position], Value::undefined());
             }
         }
         #[cfg(not(debug_assertions))]
@@ -415,7 +426,7 @@ impl NamedStore {
                 );
                 if accessor {
                     accessor_count += 1;
-                    assert_eq!(self.values[position], Value::Undefined);
+                    assert_eq!(self.values[position], Value::undefined());
                 }
                 assert_eq!(Attributes::of(&self.descriptor(position)), entry.attrs);
             }

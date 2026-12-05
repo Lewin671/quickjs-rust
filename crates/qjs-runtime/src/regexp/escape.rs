@@ -4,13 +4,14 @@ use crate::value::JsStringBuilder;
 use crate::{JsString, RuntimeError, Value};
 
 pub(crate) fn native_regexp_escape(argument_values: &[Value]) -> Result<Value, RuntimeError> {
-    let Some(Value::String(source)) = argument_values.first() else {
+    let Some(crate::ValueView::String(source)) = argument_values.first().as_ref().map(|v| v.view())
+    else {
         return Err(RuntimeError {
             thrown: None,
             message: "TypeError: RegExp.escape argument must be a string".to_owned(),
         });
     };
-    Ok(Value::String(regexp_escape(source)))
+    Ok(Value::string(regexp_escape(source)))
 }
 
 fn regexp_escape(source: &JsString) -> JsString {

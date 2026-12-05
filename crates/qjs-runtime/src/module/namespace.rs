@@ -38,7 +38,7 @@ pub(super) fn populate_namespace(
         namespace.define_symbol_property(
             symbol,
             Property::data(
-                Value::String("Module".to_owned().into()),
+                Value::string("Module".to_owned().into()),
                 false,
                 false,
                 false,

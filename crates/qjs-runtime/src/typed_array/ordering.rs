@@ -32,24 +32,27 @@ pub(crate) fn native_typed_array_prototype_set(
 ) -> Result<Value, RuntimeError> {
     let (object, _) = validate_typed_array_write(&this_value)?;
     let native = typed_array_kind(&object);
-    let source = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let source = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     let offset = set_offset(argument_values.get(1).cloned(), env)?;
     let (object, length) = validate_typed_array(&this_value)?;
 
-    match source {
-        Value::Object(ref source_object) if is_typed_array_object(source_object) => {
+    match source.view() {
+        crate::ValueView::Object(source_object) if is_typed_array_object(source_object) => {
             set_from_typed_array(&object, native, length, source_object, offset, env)
         }
-        other => set_from_array_like(&object, native, length, other, offset, env),
+        _ => set_from_array_like(&object, native, length, source, offset, env),
     }?;
-    Ok(Value::Undefined)
+    Ok(Value::undefined())
 }
 
 fn set_offset(
     value: Option<Value>,
     env: &mut crate::context::Context<'_>,
 ) -> Result<usize, RuntimeError> {
-    let number = to_number_with_env(value.unwrap_or(Value::Undefined), env)?;
+    let number = to_number_with_env(value.unwrap_or(Value::undefined()), env)?;
     let integer = if number.is_nan() { 0.0 } else { number.trunc() };
     if integer < 0.0 {
         return Err(range_error("offset is out of bounds"));
@@ -141,7 +144,7 @@ fn dense_primitive_array_values(
     native: NativeFunction,
     env: &crate::context::Context<'_>,
 ) -> Option<Vec<Value>> {
-    let Value::Array(array) = source else {
+    let crate::ValueView::Array(array) = source.view() else {
         return None;
     };
     let values = array.dense_argument_values(env)?;
@@ -149,9 +152,13 @@ fn dense_primitive_array_values(
         return Some(values);
     }
     let compatible = if is_big_int_kind(native) {
-        values.iter().all(|value| matches!(value, Value::BigInt(_)))
+        values
+            .iter()
+            .all(|value| matches!(value.view(), crate::ValueView::BigInt(_)))
     } else {
-        values.iter().all(|value| matches!(value, Value::Number(_)))
+        values
+            .iter()
+            .all(|value| matches!(value.view(), crate::ValueView::Number(_)))
     };
     compatible.then_some(values)
 }
@@ -167,17 +174,26 @@ pub(crate) fn native_typed_array_prototype_fill(
     let native = typed_array_kind(&object);
     let value = coerce_element(
         native,
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
     let start = relative_index(
-        argument_values.get(1).cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .get(1)
+            .cloned()
+            .unwrap_or(Value::undefined()),
         length,
         0,
         env,
     )?;
     let end = relative_index(
-        argument_values.get(2).cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .get(2)
+            .cloned()
+            .unwrap_or(Value::undefined()),
         length,
         length as i64,
         env,
@@ -198,18 +214,32 @@ pub(crate) fn native_typed_array_prototype_copy_within(
 ) -> Result<Value, RuntimeError> {
     let (object, initial_length) = validate_typed_array_write(&this_value)?;
     let target = relative_integer(
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         0.0,
         env,
     )?;
     let start = relative_integer(
-        argument_values.get(1).cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .get(1)
+            .cloned()
+            .unwrap_or(Value::undefined()),
         0.0,
         env,
     )?;
-    let end = match argument_values.get(2).cloned().unwrap_or(Value::Undefined) {
-        Value::Undefined => None,
-        value => Some(relative_integer(value, initial_length as f64, env)?),
+    let end = match argument_values
+        .get(2)
+        .cloned()
+        .unwrap_or(Value::undefined())
+        .into_owned()
+    {
+        crate::ValueOwned::Undefined => None,
+        value => {
+            let value = value.into_value();
+            Some(relative_integer(value, initial_length as f64, env)?)
+        }
     };
     let target = relative_index_from_integer(target, initial_length);
     let start = relative_index_from_integer(start, initial_length);
@@ -248,7 +278,7 @@ pub(crate) fn native_typed_array_prototype_to_reversed(
     let native = typed_array_kind(&object);
     let mut values: Vec<Value> = read_view_elements(&object, 0, length);
     values.reverse();
-    Ok(Value::Object(super::create_typed_array_of_kind(
+    Ok(Value::object(super::create_typed_array_of_kind(
         native, values, env,
     )))
 }
@@ -278,7 +308,7 @@ pub(crate) fn native_typed_array_prototype_to_sorted(
     let comparator = sort_comparator(argument_values, "toSorted")?;
     let mut values: Vec<Value> = read_view_elements(&object, 0, length);
     sort_values(&mut values, comparator.as_ref(), env)?;
-    Ok(Value::Object(super::create_typed_array_of_kind(
+    Ok(Value::object(super::create_typed_array_of_kind(
         native, values, env,
     )))
 }
@@ -287,9 +317,14 @@ fn sort_comparator(
     argument_values: &[Value],
     context: &str,
 ) -> Result<Option<Function>, RuntimeError> {
-    match argument_values.first().cloned().unwrap_or(Value::Undefined) {
-        Value::Undefined => Ok(None),
-        Value::Function(function) => Ok(Some(function)),
+    match argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined())
+        .into_owned()
+    {
+        crate::ValueOwned::Undefined => Ok(None),
+        crate::ValueOwned::Function(function) => Ok(Some(function)),
         _ => Err(RuntimeError {
             thrown: None,
             message: format!(
@@ -394,8 +429,8 @@ fn compare(
 ) -> Result<Ordering, RuntimeError> {
     if let Some(function) = comparator {
         let result = call_function(
-            Value::Function(function.clone()),
-            Value::Undefined,
+            Value::function(function.clone()),
+            Value::undefined(),
             vec![left.clone(), right.clone()],
             env,
             false,
@@ -415,9 +450,9 @@ fn compare(
 /// Default TypedArray numeric ordering: ascending, NaN sorts to the end, and
 /// `-0` precedes `+0`. BigInt elements compare numerically.
 fn default_numeric_order(left: &Value, right: &Value) -> Ordering {
-    match (left, right) {
-        (Value::Number(a), Value::Number(b)) => number_order(*a, *b),
-        (Value::BigInt(a), Value::BigInt(b)) => a.cmp(b),
+    match (left.view(), right.view()) {
+        (crate::ValueView::Number(a), crate::ValueView::Number(b)) => number_order(a, b),
+        (crate::ValueView::BigInt(a), crate::ValueView::BigInt(b)) => a.cmp(b),
         _ => Ordering::Equal,
     }
 }
@@ -456,7 +491,10 @@ pub(crate) fn native_typed_array_prototype_with(
     let native = typed_array_kind(&object);
     let relative = {
         let number = to_number_with_env(
-            argument_values.first().cloned().unwrap_or(Value::Undefined),
+            argument_values
+                .first()
+                .cloned()
+                .unwrap_or(Value::undefined()),
             env,
         )?;
         if number.is_nan() { 0.0 } else { number.trunc() }
@@ -471,7 +509,10 @@ pub(crate) fn native_typed_array_prototype_with(
     // versa).
     let replacement = coerce_element(
         native,
-        argument_values.get(1).cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .get(1)
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
     if actual < 0.0 {
@@ -490,7 +531,7 @@ pub(crate) fn native_typed_array_prototype_with(
         };
         values.push(value);
     }
-    Ok(Value::Object(super::create_typed_array_of_kind(
+    Ok(Value::object(super::create_typed_array_of_kind(
         native, values, env,
     )))
 }
@@ -504,7 +545,7 @@ pub(crate) fn native_uint8_array_from_hex(
     let source = hex_source(argument_values.first(), "Uint8Array.fromHex")?;
     let bytes = decode_hex_string(&source, MAX_TYPED_ARRAY_LENGTH)?;
     let values = bytes.into_iter().map(number_byte).collect();
-    Ok(Value::Object(construct::create_with_values(
+    Ok(Value::object(construct::create_with_values(
         NativeFunction::Uint8Array,
         values,
         env,
@@ -524,12 +565,12 @@ pub(crate) fn native_uint8_array_prototype_to_hex(
     }
     let bytes: Vec<u8> = read_view_elements(&object, 0, length)
         .into_iter()
-        .map(|value| match value {
-            Value::Number(number) => number as u8,
+        .map(|value| match value.into_owned() {
+            crate::ValueOwned::Number(number) => number as u8,
             _ => 0,
         })
         .collect();
-    Ok(Value::String(encode_hex_string(&bytes).into()))
+    Ok(Value::string(encode_hex_string(&bytes).into()))
 }
 
 pub(crate) fn native_uint8_array_prototype_set_from_hex(
@@ -581,8 +622,8 @@ pub(crate) fn native_uint8_array_prototype_set_from_hex(
 }
 
 fn hex_source(value: Option<&Value>, method: &str) -> Result<String, RuntimeError> {
-    match value {
-        Some(Value::String(source)) => Ok(source.clone().to_string()),
+    match value.as_ref().map(|v| v.view()) {
+        Some(crate::ValueView::String(source)) => Ok(source.clone().to_string()),
         _ => Err(RuntimeError {
             thrown: None,
             message: format!("TypeError: {method} requires a string"),
@@ -635,7 +676,7 @@ fn hex_value(ch: char) -> Option<u8> {
 }
 
 fn number_byte(value: u8) -> Value {
-    Value::Number(value as f64)
+    Value::number(value as f64)
 }
 
 fn set_from_hex_result(read: usize, written: usize, env: &crate::context::Context<'_>) -> Value {
@@ -643,13 +684,13 @@ fn set_from_hex_result(read: usize, written: usize, env: &crate::context::Contex
         ObjectRef::with_prototype(HashMap::new(), object_prototype(env), env.realm().atoms());
     result.define_property(
         "read".to_owned(),
-        Property::enumerable(Value::Number(read as f64)),
+        Property::enumerable(Value::number(read as f64)),
     );
     result.define_property(
         "written".to_owned(),
-        Property::enumerable(Value::Number(written as f64)),
+        Property::enumerable(Value::number(written as f64)),
     );
-    Value::Object(result)
+    Value::object(result)
 }
 
 fn syntax_error(message: &str) -> RuntimeError {
@@ -676,9 +717,10 @@ fn relative_integer(
     default: f64,
     env: &mut crate::context::Context<'_>,
 ) -> Result<f64, RuntimeError> {
-    Ok(match value {
-        Value::Undefined => default,
+    Ok(match value.into_owned() {
+        crate::ValueOwned::Undefined => default,
         other => {
+            let other = other.into_value();
             let number = to_number_with_env(other, env)?;
             if number.is_nan() { 0.0 } else { number.trunc() }
         }

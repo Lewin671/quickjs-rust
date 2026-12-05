@@ -15,8 +15,8 @@ pub(super) fn substitution_length(
     let suffix_len = input_len.saturating_sub(position + matched_len);
     let capture_lengths: Vec<_> = captures
         .iter()
-        .map(|capture| match capture {
-            Value::String(capture) => capture.len_units(),
+        .map(|capture| match capture.view() {
+            crate::ValueView::String(capture) => capture.len_units(),
             _ => 0,
         })
         .collect();
@@ -160,7 +160,9 @@ fn substitute_capture(
 }
 
 fn push_capture(builder: &mut JsStringBuilder, captures: &[Value], index: usize) {
-    if let Some(Value::String(capture)) = captures.get(index - 1) {
+    if let Some(crate::ValueView::String(capture)) =
+        captures.get(index - 1).as_ref().map(|v| v.view())
+    {
         builder.push_js_string(capture);
     }
 }
@@ -173,7 +175,7 @@ mod tests {
     fn substitution_length_handles_large_capture_references_without_expansion() {
         let matched = JsString::from("1".repeat(1 << 15));
         let replacement = JsString::from("$1".repeat(1 << 16));
-        let captures = [Value::String(matched.clone())];
+        let captures = [Value::string(matched.clone())];
 
         assert_eq!(
             substitution_length(&replacement, &matched, 0, matched.len_units(), &captures),

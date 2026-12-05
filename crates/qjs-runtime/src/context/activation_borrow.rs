@@ -33,7 +33,7 @@ pub(crate) type ContextOwner = OnceCell<Box<ActivationContext>>;
 fn frame_prefix(storage: &FrameStorage, idx: usize) -> (&Function, &[Value]) {
     let base = storage.frames[idx].service.base as usize;
     let prefix = &storage.registers[base - PREFIX..base];
-    let Value::Function(function) = &prefix[0] else {
+    let crate::ValueView::Function(function) = (prefix[0]).view() else {
         unreachable!("indexed frame must carry callee function");
     };
     (function, prefix)
@@ -52,7 +52,7 @@ fn materialize_frame_activation(storage: &FrameStorage, idx: usize) -> Box<Activ
         function,
         &mut context,
         prefix[1].clone(),
-        (!matches!(prefix[2], Value::Undefined)).then(|| prefix[2].clone()),
+        (!matches!(prefix[2].view(), crate::ValueView::Undefined)).then(|| prefix[2].clone()),
     );
     let state = &storage.frames[idx].service;
     state.routes.receiver.set(CallSlotRef::CONTEXT);

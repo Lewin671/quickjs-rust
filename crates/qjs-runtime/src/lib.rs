@@ -1,4 +1,15 @@
 //! Runtime for the Rust QuickJS rewrite.
+//!
+//! Public values use the opaque [`Value`] handle (8-byte JSC-style NaN-boxed
+//! word on 64-bit targets, or a safe 16-byte enum under `--features
+//! portable-value`), constructed and inspected through [`Value::undefined`],
+//! [`Value::null`], [`Value::boolean`], [`Value::number`], [`Value::string`],
+//! [`Value::string_from_utf8`], [`Value::kind`], [`Value::is_undefined`],
+//! [`Value::is_null`], [`Value::is_nullish`], [`Value::is_boolean`],
+//! [`Value::is_number`], [`Value::is_string`], [`Value::is_bigint`],
+//! [`Value::is_symbol`], [`Value::is_object`], [`Value::as_number`],
+//! [`Value::as_boolean`], [`Value::as_js_string`], [`Value::into_js_string`],
+//! and [`Value::string_to_utf8_lossy`].
 
 use qjs_parser::parse_script;
 
@@ -92,6 +103,7 @@ use value::{
     array_index_property_key,
 };
 pub use value::{JsString, StringUnits, Value, ValueKind};
+pub(crate) use value::{ValueOwned, ValueView};
 
 #[cfg(feature = "perf-counters")]
 pub use diagnostics::reset_counters;
@@ -233,10 +245,11 @@ impl EvalError {
 }
 
 fn extract_runtime_error_name(error: &RuntimeError) -> Option<String> {
-    if let Some(Value::Object(object)) = error.thrown.as_deref()
+    if let Some(crate::ValueView::Object(object)) =
+        error.thrown.as_deref().as_ref().map(|v| v.view())
         && let Some(prop) = object.property("name")
         && !prop.is_accessor()
-        && let Value::String(name) = prop.value
+        && let crate::ValueOwned::String(name) = prop.value.into_owned()
         && !name.is_empty()
     {
         return Some(name.to_utf8_lossy());

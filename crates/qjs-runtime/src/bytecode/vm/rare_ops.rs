@@ -65,13 +65,14 @@ impl Vm<'_, '_> {
                 let name = &reg_code.strings[inst.imm as usize];
                 let result: Result<Value, RuntimeError> = (|| {
                     if let Some(reference) = self.resolve_scope_binding(name, false)? {
-                        return Ok(Value::String(typeof_value(
+                        return Ok(Value::string(typeof_value(
                             self.read_scope_binding(&reference)?,
                         )));
                     }
                     if self.has_global_binding_root() {
-                        return Ok(Value::String(typeof_value(
-                            self.read_global_binding(name)?.unwrap_or(Value::Undefined),
+                        return Ok(Value::string(typeof_value(
+                            self.read_global_binding(name)?
+                                .unwrap_or(Value::undefined()),
                         )));
                     }
                     if self.direct_eval_with_stack() {
@@ -87,9 +88,9 @@ impl Vm<'_, '_> {
                         value
                     } else {
                         self.global_this_property_value(name)?
-                            .unwrap_or(Value::Undefined)
+                            .unwrap_or(Value::undefined())
                     };
-                    Ok(Value::String(typeof_value(value)))
+                    Ok(Value::string(typeof_value(value)))
                 })();
                 if let Some(value) = self.handle_runtime_result(result)? {
                     self.write_reg(inst.a, value);
@@ -181,7 +182,7 @@ impl Vm<'_, '_> {
                 let name = &reg_code.strings[inst.imm as usize];
                 let result = self.delete_ident(name);
                 if let Some(deleted) = self.handle_runtime_result(result)? {
-                    self.write_reg(inst.a, Value::Boolean(deleted));
+                    self.write_reg(inst.a, Value::boolean(deleted));
                 }
             }
             RegOp::RequireCallable => {
@@ -243,7 +244,7 @@ impl Vm<'_, '_> {
                 } else if tpl.is_async {
                     self.wire_async_function_intrinsics(&function);
                 }
-                self.write_reg(inst.a, Value::Function(function));
+                self.write_reg(inst.a, Value::function(function));
             }
             RegOp::NewClass => {
                 let definition = reg_code.classes[inst.imm as usize].clone();
@@ -350,7 +351,7 @@ impl Vm<'_, '_> {
                     self.with_context(|env| to_js_string_with_env(value, env))
                 };
                 if let Some(string) = self.handle_runtime_result(result)? {
-                    self.write_reg(inst.a, Value::String(string));
+                    self.write_reg(inst.a, Value::string(string));
                 }
             }
             RegOp::ToPropertyKey => {
@@ -417,7 +418,7 @@ impl Vm<'_, '_> {
                     });
                 };
                 let import_meta = host.borrow_mut().import_meta(self.realm().atoms());
-                self.write_reg(inst.a, Value::Object(import_meta));
+                self.write_reg(inst.a, Value::object(import_meta));
             }
             other => {
                 return Err(RuntimeError {
