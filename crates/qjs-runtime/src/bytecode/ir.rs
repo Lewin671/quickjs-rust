@@ -583,7 +583,7 @@ pub(super) struct DirectLeafTemplate {
     pub(super) reads_new_target: bool,
     pub(super) creates_closures: bool,
     pub(super) has_sloppy_global_fallback: bool,
-    pub(super) param_slots_are_identity: bool,
+    pub(super) contiguous_param_base: Option<u16>,
     pub(super) has_dynamic_high_locals: bool,
     pub(super) param_slots: Box<[u16]>,
     pub(super) received_upvalues: Box<[(u16, u16)]>,
@@ -990,10 +990,14 @@ impl Bytecode {
             fast_read_locals,
             fast_assign_locals,
         );
-        let param_slots_are_identity = param_slots
-            .iter()
-            .enumerate()
-            .all(|(idx, &slot)| usize::from(slot) == idx);
+        let contiguous_param_base = match param_slots.first().copied() {
+            None => Some(0),
+            Some(base) => param_slots
+                .iter()
+                .enumerate()
+                .all(|(idx, &slot)| usize::from(slot) == usize::from(base) + idx)
+                .then_some(base),
+        };
         let has_dynamic_high_locals = (32..self.locals.len()).any(|slot| {
             (base_authoritative_slots & (1_u128 << slot)) != 0
                 && (local_init_mask & (1_u128 << slot)) == 0
@@ -1004,7 +1008,7 @@ impl Bytecode {
             reads_new_target,
             creates_closures,
             has_sloppy_global_fallback,
-            param_slots_are_identity,
+            contiguous_param_base,
             has_dynamic_high_locals,
             param_slots: param_slots.into_boxed_slice(),
             received_upvalues: received_upvalues.into_boxed_slice(),

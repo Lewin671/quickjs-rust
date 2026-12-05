@@ -136,16 +136,30 @@ Formal comparison `20261205T122843Z-t077-s9-formal-b30` (`6274aec5` vs `a7678211
 role per engine, 2001 s): `state: success`, `decision_readiness: ready_for_unit_gates`,
 **0 imprecise cases, 0 measurement issues**. Aggregates are in the decision table above.
 
-Regressions, reported in full. Development: `kraken/imaging-desaturate` `1.090`,
-`sunspider/bitops-bitwise-and` `1.023`. Broad micros above 1.02: `local_read` **`1.126`**,
-`empty_loop` `1.111`, `property_read` `1.099`, `branch_arithmetic` `1.067`, `global_read`
-`1.063`, `many_locals_call` `1.053`, `property_write` `1.047`. These are not noise and they share
-one cause: every number read or written now pays a `wrapping_add`/`wrapping_sub` of
-`DOUBLE_OFFSET`, and in a tight pure-numeric loop there are no heap-value clones for that cost to
-amortise against. `imaging-desaturate` is a pixel loop and fails for the same reason. Under the
-contract these are reports, not vetoes, because all four aggregates improve — but they are also
-the clearest signal yet about what to do next: **this is the case for `Int32`**, which priced at
-only `0.79%` on library-shaped development code and would pay here instead.
+Regressions, reported in full (classified by Stage 10 paired attribution job
+`20261205T151214Z-t077-s10-main-profile`, 5 alternating pairs `6c3af86e` vs `a7678211`).
+External/dev: `kraken/imaging-desaturate` `1.090` (`1.0354×` insns, real boxing cost; 61% of its
+arithmetic is `f64`, so `Int32` is mixed), `kraken/imaging-darkroom` `1.016` (`1.0076×` insns, mild
+boxing cost; 79% non-`i32`, so `Int32` with outlined `f64` would regress it), and
+`sunspider/bitops-bitwise-and` `1.023` (`1.0058×` insns, `1.0236×` wall — mostly placement on top
+of a tiny boxing delta). Broad micros above 1.02 split into **two** causes rather than one:
+
+- **Real `DOUBLE_OFFSET` boxing instruction cost (6 of 7):** `local_read` **`1.126`** (`1.1439×`
+  insns, `+38.02 insns/it`), `empty_loop` `1.111` (`1.1500×` insns, `+18.01 insns/it`, `120.07 →
+  138.07` from five 10-byte `movabsq` constants plus `ucomisd`/`jp` in `UpdateLocal`),
+  `property_read` `1.099` (`1.1014×` insns, `+69.03 insns/it`), `branch_arithmetic` `1.067`
+  (`1.0683×` insns, `+25.04 insns/it`), `global_read` `1.063` (`1.1091×` insns, `+36.01 insns/it`,
+  compounded by pre-existing `try_binary_miss -> try_binary_slow` on `received_upvalue`), and
+  `property_write` `1.047` (`1.0318×` insns, `+44.06 insns/it`). Of these, `empty_loop`,
+  `local_read`, `property_read` and `branch_arithmetic` would yield to `Int32`; `global_read` and
+  `property_write` (checksum overflows `i32` at `i = 65,536`) would yield only partially.
+- **Pure code-placement / IPC regression (1 of 7):** `many_locals_call` `1.053` retired **fewer**
+  instructions than Stage 8 (`0.9790×`, `−59.17 insns/it`, 5-pair wall `1.0302×`) and would not be
+  helped by `Int32`.
+
+Under the contract these are reports, not vetoes, because all four aggregates improve. They show
+where an `Int32` immediate would pay once `dispatch::<false>` has headroom to keep the `f64` path
+inline.
 
 Held-out acceptance `20261205T122849Z-t077-s9-heldout` (6 layouts × 30 pairs, 3506 s collection,
 **1,620 attempts / 1,620 valid / 0 invalid / 0 heavy samples**): geomean **`0.8824`** wall and

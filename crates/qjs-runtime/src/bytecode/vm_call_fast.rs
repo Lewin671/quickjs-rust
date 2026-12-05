@@ -13,7 +13,7 @@ use super::{
     },
     frame_stack::FrameExit,
     reg_code::NO_REG,
-    vm::Vm,
+    vm::{ActiveFrameCache, Vm, frame_access::ALL_LOCALS_FAST_READ},
     vm_bindings::clone_local_value,
 };
 
@@ -76,9 +76,8 @@ fn classify_direct_leaf_kind(
     Some(raw)
 }
 
-#[cold]
 #[inline(never)]
-fn non_identity_two_param_slots(param_slots: &[u16], copy_count: usize) -> (usize, usize) {
+fn non_contiguous_two_param_slots(param_slots: &[u16], copy_count: usize) -> (usize, usize) {
     (
         if copy_count >= 1 {
             param_slots[0] as usize
@@ -93,9 +92,8 @@ fn non_identity_two_param_slots(param_slots: &[u16], copy_count: usize) -> (usiz
     )
 }
 
-#[cold]
 #[inline(never)]
-pub(super) fn stage_non_identity_direct_leaf_args(
+pub(super) fn stage_non_contiguous_direct_leaf_args(
     registers: &mut [Value],
     caller_arg_start: usize,
     callee_base: usize,
@@ -118,6 +116,15 @@ pub(super) fn stage_non_identity_direct_leaf_args(
         // Fresh callee window is guaranteed `Value::Undefined` by `push_clean_direct_leaf`,
         // and `compute_direct_leaf_template` rejects duplicate parameter slots.
         store_into_undefined_slot(&mut callee_tail[slot as usize], val);
+    }
+}
+
+#[inline(always)]
+fn fast_read_slot_any(active: &ActiveFrameCache, slot: u16) -> bool {
+    if slot < 64 {
+        ((active.fast_read_locals as u64) & (1_u64 << slot)) != 0
+    } else {
+        slot < 128 && (((active.fast_read_locals >> 64) as u64) & (1_u64 << (slot - 64))) != 0
     }
 }
 
@@ -204,7 +211,8 @@ enum BorrowedCalleeAction {
     JsLeaf { func: Function, kind: u8 },
 }
 
-#[inline(always)]
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn classify_borrowed_callee(callee: &Value) -> BorrowedCalleeAction {
     let Some(func) = callee.as_function() else {
         return BorrowedCalleeAction::NotFast;
@@ -233,8 +241,11 @@ impl Vm<'_, '_> {
             && let Some(owner) = self.direct_readonly_upvalue_owner()
             && let Some(cell) = owner.upvalues.get(idx as usize)
         {
+            // Closure keeps `classify_borrowed_callee` inline instead of calling
+            // `<fn_item as FnOnce>::call_once` out of line.
+            #[allow(clippy::redundant_closure)]
             return cell
-                .with_value(classify_borrowed_callee)
+                .with_value(|value| classify_borrowed_callee(value))
                 .unwrap_or(BorrowedCalleeAction::NotFast);
         }
         BorrowedCalleeAction::NotFast
@@ -274,28 +285,19 @@ impl Vm<'_, '_> {
         argc: usize,
         discard: bool,
     ) -> Result<Option<Option<FrameExit>>, RuntimeError> {
-        let mut arg_mask = 0_u128;
-        if argc >= 1 {
-            if arg0_slot >= 128 {
+        let all_fast_read = (self.active.fast_local_flags & ALL_LOCALS_FAST_READ) != 0;
+        if !all_fast_read {
+            if argc >= 1 && !fast_read_slot_any(&self.active, arg0_slot) {
                 return Ok(None);
             }
-            arg_mask |= 1_u128 << arg0_slot;
-        }
-        if argc >= 2 {
-            if arg1_slot >= 128 {
+            if argc >= 2 && !fast_read_slot_any(&self.active, arg1_slot) {
                 return Ok(None);
             }
-            arg_mask |= 1_u128 << arg1_slot;
-        }
-        if (self.active.fast_read_locals & arg_mask) != arg_mask {
-            return Ok(None);
         }
 
         let effective_dst = if discard { NO_REG } else { dst };
 
-        let (func, kind) = if callee_slot < 128
-            && (self.active.fast_read_locals & (1_u128 << callee_slot)) != 0
-        {
+        let (func, kind) = if all_fast_read || fast_read_slot_any(&self.active, callee_slot) {
             let reg_idx = self.top_base() + callee_slot as usize;
             let Some(func) = (self.runtime.active_storage.registers[reg_idx]).as_function() else {
                 return Ok(None);
@@ -347,33 +349,18 @@ impl Vm<'_, '_> {
         argc: usize,
         discard: bool,
     ) -> Result<Option<FrameExit>, RuntimeError> {
-        let mut arg_mask = 0_u128;
-        let args_fast = if argc >= 1 {
-            if arg0_slot >= 128 {
-                false
-            } else {
-                arg_mask |= 1_u128 << arg0_slot;
-                if argc >= 2 {
-                    if arg1_slot >= 128 {
-                        false
-                    } else {
-                        arg_mask |= 1_u128 << arg1_slot;
-                        (self.active.fast_read_locals & arg_mask) == arg_mask
-                    }
-                } else {
-                    (self.active.fast_read_locals & arg_mask) == arg_mask
-                }
-            }
-        } else {
-            true
-        };
+        let args_fast = (self.active.fast_local_flags & ALL_LOCALS_FAST_READ) != 0
+            || ((argc < 1 || fast_read_slot_any(&self.active, arg0_slot))
+                && (argc < 2 || fast_read_slot_any(&self.active, arg1_slot)));
 
         if args_fast {
             let action = {
                 let bc = self.current_bytecode();
                 let cache = &bc.reg_code.global_caches[str_idx];
                 if self.can_fast_read_global(cache) {
-                    cache.with_loaded_value(self.realm(), classify_borrowed_callee)
+                    // Closure avoids an OOL `<fn_item as FnOnce>::call_once` shim.
+                    #[allow(clippy::redundant_closure)]
+                    cache.with_loaded_value(self.realm(), |value| classify_borrowed_callee(value))
                 } else {
                     None
                 }
@@ -502,10 +489,11 @@ impl Vm<'_, '_> {
                 .direct_leaf_template()
                 .expect("checked direct leaf template");
             let copy_count = argc.min(tpl.param_slots.len());
-            let (d0, d1) = if tpl.param_slots_are_identity {
-                (0_usize, 1_usize)
+            let (d0, d1) = if let Some(base) = tpl.contiguous_param_base {
+                let base = usize::from(base);
+                (base, base + 1)
             } else {
-                non_identity_two_param_slots(&tpl.param_slots, copy_count)
+                non_contiguous_two_param_slots(&tpl.param_slots, copy_count)
             };
             let clean_meta = self.install_clean_direct_leaf_active(&func, tpl, kind, forcing);
             (
@@ -669,7 +657,7 @@ impl Vm<'_, '_> {
         let effective_dst = if discard { NO_REG } else { dst };
         self.flush_active_to_top();
         let forcing = self.runtime.binding_debug.forcing();
-        let (width, lexical_this, param_count, identity_params, clean_meta) = {
+        let (width, lexical_this, param_count, contiguous_param_base, clean_meta) = {
             let bc = func.bytecode.as_deref().expect("checked bytecode");
             let tpl = bc
                 .direct_leaf_template()
@@ -679,7 +667,7 @@ impl Vm<'_, '_> {
                 usize::from(tpl.num_registers),
                 func.lexical_this,
                 tpl.param_slots.len(),
-                tpl.param_slots_are_identity,
+                tpl.contiguous_param_base,
                 clean_meta,
             )
         };
@@ -718,20 +706,24 @@ impl Vm<'_, '_> {
         let copy_count = argc.min(param_count);
         let arg_start = caller_base + (base + 1) as usize;
         if copy_count > 0 {
-            if identity_params {
+            if let Some(param_base) = contiguous_param_base {
+                let param_base = usize::from(param_base);
                 let (callers, callee_tail) = self
                     .runtime
                     .active_storage
                     .registers
                     .split_at_mut(callee_base);
-                for (i, dst_slot) in callee_tail.iter_mut().take(copy_count).enumerate() {
+                for (i, dst_slot) in callee_tail[param_base..param_base + copy_count]
+                    .iter_mut()
+                    .enumerate()
+                {
                     let val = std::mem::replace(&mut callers[arg_start + i], Value::undefined());
                     // Fresh callee window is guaranteed `Value::Undefined` by `push_clean_direct_leaf`,
-                    // and identity parameter slots `0..copy_count` are pairwise distinct.
+                    // and contiguous parameter slots `param_base..param_base + copy_count` are pairwise distinct.
                     store_into_undefined_slot(dst_slot, val);
                 }
             } else {
-                stage_non_identity_direct_leaf_args(
+                stage_non_contiguous_direct_leaf_args(
                     &mut self.runtime.active_storage.registers,
                     arg_start,
                     callee_base,
@@ -750,5 +742,86 @@ impl Vm<'_, '_> {
         self.finish_direct_leaf_push(is_clean, kind);
         crate::diagnostics::count!(same_vm_frame_entries);
         Ok(Some(Some(FrameExit::PushedFrame)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Value, eval};
+
+    #[test]
+    fn direct_leaf_contiguous_param_base_and_non_contiguous_fallback_preserve_call_semantics() {
+        // Capturing closure has captured slots at 0..K and positional params at K..K+P
+        // (contiguous_param_base == Some(K)), plus direct-leaf construct, CallLocal,
+        // excess arguments, shadowed/duplicate sloppy parameters (non-contiguous fallback),
+        // rest/default parameters, arguments, this coercion, eval exposure, and with blocks.
+        assert_eq!(
+            eval(
+                r#"
+                function makeAdder(a, b) {
+                    return function(x, y, z) {
+                        return a + b * 10 + x * 100 + y * 1000 + (z === undefined ? 0 : z * 10000);
+                    };
+                }
+                const f = makeAdder(1, 2);
+                let out = [];
+                out.push(f(3, 4));
+                out.push(f(3, 4, 5, 6, 7));
+
+                // CallLocal with 0, 1, 2 args + ALL_LOCALS_FAST_READ and with >64 locals.
+                function callLocalTwo(fn, p, q) {
+                    return fn(p, q) + fn(q, p);
+                }
+                out.push(callLocalTwo(f, 2, 3));
+
+                function manyLocalsCaller(fn) {
+                    let v0=0,v1=1,v2=2,v3=3,v4=4,v5=5,v6=6,v7=7,v8=8,v9=9,
+                        v10=10,v11=11,v12=12,v13=13,v14=14,v15=15,v16=16,v17=17,v18=18,v19=19,
+                        v20=20,v21=21,v22=22,v23=23,v24=24,v25=25,v26=26,v27=27,v28=28,v29=29,
+                        v30=30,v31=31,v32=32,v33=33,v34=34,v35=35,v36=36,v37=37,v38=38,v39=39,
+                        v40=40,v41=41,v42=42,v43=43,v44=44,v45=45,v46=46,v47=47,v48=48,v49=49,
+                        v50=50,v51=51,v52=52,v53=53,v54=54,v55=55,v56=56,v57=57,v58=58,v59=59,
+                        v60=60,v61=61,v62=62,v63=63,v64=64,v65=65,v66=66,v67=67,v68=68,v69=69;
+                    let captured = 1;
+                    let inner = () => captured;
+                    return fn(v65, v68) + v0 + v64 + v69 + inner();
+                }
+                out.push(manyLocalsCaller((a, b) => a * 100 + b));
+
+                // Duplicate/shadowed sloppy params exercise non-contiguous param_slots fallback.
+                function dupParams(a, b, a) {
+                    return a * 10 + b;
+                }
+                out.push(dupParams(1, 2, 3));
+                out.push(dupParams(1, 2));
+
+                // Capturing constructor with contiguous_param_base > 0.
+                function makeCtor(tag) {
+                    return function Box(x, y) {
+                        this.v = tag + x * 10 + y * 100;
+                    };
+                }
+                const Box = makeCtor(7);
+                out.push(new Box(2, 3).v);
+
+                // Rest, default, arguments, this coercion, eval, with.
+                function restDef(a, b = 5, ...rest) { return a + b + rest.length; }
+                out.push(restDef(1, undefined, 9, 8));
+                function usesArgs(x) { return x + arguments.length; }
+                out.push(usesArgs(10, 20, 30));
+                function sloppyThis(x) { return (this === globalThis ? 1 : 0) + x; }
+                out.push(sloppyThis(4));
+                function withEval(x, y) { eval("x = x + 10"); return x + y; }
+                out.push(withEval(2, 3));
+                function withBlock(x, y) { with ({ x: 100 }) { return x + y; } }
+                out.push(withBlock(2, 3));
+
+                out.join(",");
+                "#
+            ),
+            Ok(Value::string(
+                "4321,54321,5542,6702,32,NaN,327,8,13,5,15,103".into()
+            ))
+        );
     }
 }
