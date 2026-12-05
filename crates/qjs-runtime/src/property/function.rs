@@ -23,9 +23,9 @@ pub(crate) fn function_own_js_property_descriptor(
         && (key.eq_str("caller") || key.eq_str("arguments"))
     {
         let value = if key.eq_str("caller") {
-            Value::Undefined
+            Value::undefined()
         } else {
-            Value::Null
+            Value::null()
         };
         return Some(Property::data(value, false, false, true));
     }

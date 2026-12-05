@@ -14,7 +14,7 @@ pub(crate) fn install_regexp_prototype_split(
     if let Some(symbol) = symbol::split_symbol(env) {
         prototype.define_symbol_property(
             symbol,
-            Property::non_enumerable(Value::Function(Function::new_native(
+            Property::non_enumerable(Value::function(Function::new_native(
                 Some("[Symbol.split]"),
                 2,
                 NativeFunction::RegExpPrototypeSplit,
@@ -38,37 +38,43 @@ pub(crate) fn native_regexp_prototype_split(
     }
 
     let input = crate::to_js_string_value_with_env(
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
     let (splitter, unicode_matching) = split_regexp_clone(this_value, env)?;
     let limit = split_limit(
-        argument_values.get(1).cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .get(1)
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
     let mut parts = Vec::new();
     if limit == 0 {
-        return Ok(Value::Array(ArrayRef::new(env.realm(), parts)));
+        return Ok(Value::array(ArrayRef::new(env.realm(), parts)));
     }
 
     let input_len = input.len_units();
     if input_len == 0 {
-        set_last_index(splitter.clone(), Value::Number(0.0), env)?;
+        set_last_index(splitter.clone(), Value::number(0.0), env)?;
         let result = regexp_exec(splitter, &input, env)?;
-        if matches!(result, Value::Null) {
-            parts.push(Value::String(JsString::default()));
+        if matches!(result.view(), crate::ValueView::Null) {
+            parts.push(Value::string(JsString::default()));
         } else {
             ensure_exec_result_object(result)?;
         }
-        return Ok(Value::Array(ArrayRef::new(env.realm(), parts)));
+        return Ok(Value::array(ArrayRef::new(env.realm(), parts)));
     }
 
     let mut segment_start = 0usize;
     let mut search_index = 0usize;
     while search_index < input_len {
-        set_last_index(splitter.clone(), Value::Number(search_index as f64), env)?;
+        set_last_index(splitter.clone(), Value::number(search_index as f64), env)?;
         let result = regexp_exec(splitter.clone(), &input, env)?;
-        if matches!(result, Value::Null) {
+        if matches!(result.view(), crate::ValueView::Null) {
             search_index = advance_js_string_index(&input, search_index, unicode_matching);
             continue;
         }
@@ -80,24 +86,24 @@ pub(crate) fn native_regexp_prototype_split(
             continue;
         }
 
-        parts.push(Value::String(
+        parts.push(Value::string(
             input.slice_units(segment_start, search_index),
         ));
         if parts.len() == limit {
-            return Ok(Value::Array(ArrayRef::new(env.realm(), parts)));
+            return Ok(Value::array(ArrayRef::new(env.realm(), parts)));
         }
 
         append_captures(match_result, &mut parts, limit, env)?;
         if parts.len() == limit {
-            return Ok(Value::Array(ArrayRef::new(env.realm(), parts)));
+            return Ok(Value::array(ArrayRef::new(env.realm(), parts)));
         }
 
         segment_start = match_end;
         search_index = match_end;
     }
 
-    parts.push(Value::String(input.slice_units(segment_start, input_len)));
-    Ok(Value::Array(ArrayRef::new(env.realm(), parts)))
+    parts.push(Value::string(input.slice_units(segment_start, input_len)));
+    Ok(Value::array(ArrayRef::new(env.realm(), parts)))
 }
 
 fn split_regexp_clone(
@@ -119,7 +125,7 @@ fn split_regexp_clone(
     let splitter = construct_function(
         constructor.clone(),
         constructor,
-        vec![value, Value::String(split_flags)],
+        vec![value, Value::string(split_flags)],
         env,
     )?;
     Ok((splitter, unicode_matching))
@@ -134,7 +140,7 @@ fn regexp_exec(
     call_function(
         exec,
         splitter,
-        vec![Value::String(input.clone())],
+        vec![Value::string(input.clone())],
         env,
         false,
     )
@@ -175,14 +181,19 @@ fn regexp_last_index(
 }
 
 fn split_limit(value: Value, env: &mut crate::context::Context<'_>) -> Result<usize, RuntimeError> {
-    if matches!(value, Value::Undefined) {
+    if matches!(value.view(), crate::ValueView::Undefined) {
         return Ok(u32::MAX as usize);
     }
-    match value {
-        Value::Object(_) | Value::Function(_) | Value::Array(_) => {
-            Ok(to_uint32_number(to_number_with_env(value, env)?) as usize)
+    match value.into_owned() {
+        value @ (crate::ValueOwned::Object(_)
+        | crate::ValueOwned::Function(_)
+        | crate::ValueOwned::Array(_)) => {
+            Ok(to_uint32_number(to_number_with_env(value.into_value(), env)?) as usize)
         }
-        value => Ok(to_uint32_with_env(value, env)? as usize),
+        value => {
+            let value = value.into_value();
+            Ok(to_uint32_with_env(value, env)? as usize)
+        }
     }
 }
 
@@ -209,10 +220,13 @@ fn set_last_index(
 
 fn is_object_value(value: &Value) -> bool {
     matches!(
-        value,
-        Value::Object(object) if !symbol::is_symbol_primitive(object)
+        value.view(),
+        crate::ValueView::Object(object) if !symbol::is_symbol_primitive(object)
     ) || matches!(
-        value,
-        Value::Array(_) | Value::Function(_) | Value::Map(_) | Value::Set(_)
+        value.view(),
+        crate::ValueView::Array(_)
+            | crate::ValueView::Function(_)
+            | crate::ValueView::Map(_)
+            | crate::ValueView::Set(_)
     )
 }

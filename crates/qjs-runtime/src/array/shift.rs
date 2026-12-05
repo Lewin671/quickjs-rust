@@ -9,14 +9,14 @@ pub(crate) fn native_array_prototype_shift(
     this_value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    if matches!(this_value, Value::String(_)) {
+    if matches!(this_value.view(), crate::ValueView::String(_)) {
         return Err(shift_length_error());
     }
 
-    if let Value::Array(array) = &this_value
+    if let crate::ValueView::Array(array) = (this_value).view()
         && let Some(first) = array.with_plain_dense_mutation(env, 0, |elements| {
             if elements.is_empty() {
-                Value::Undefined
+                Value::undefined()
             } else {
                 elements.remove(0)
             }
@@ -30,7 +30,7 @@ pub(crate) fn native_array_prototype_shift(
     let length = source.length;
     if length == 0 {
         shift_set_length(receiver, 0, env)?;
-        return Ok(Value::Undefined);
+        return Ok(Value::undefined());
     }
 
     let first = property_value(receiver.clone(), "0", env)?;
@@ -74,7 +74,7 @@ fn shift_set_length(
     set_array_like_property_with_error(
         receiver,
         "length".to_owned(),
-        Value::Number(length as f64),
+        Value::number(length as f64),
         env,
         shift_length_error,
     )

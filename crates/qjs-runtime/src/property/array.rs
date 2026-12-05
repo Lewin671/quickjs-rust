@@ -10,7 +10,7 @@ pub(crate) fn array_has_own_js_property(elements: &ArrayRef, key: &JsString) -> 
 pub(crate) fn array_own_property_descriptor(elements: &ArrayRef, key: &str) -> Option<Property> {
     if key == "length" {
         return Some(Property::data(
-            Value::Number(elements.len() as f64),
+            Value::number(elements.len() as f64),
             false,
             elements.is_length_writable(),
             false,
@@ -35,7 +35,7 @@ pub(crate) fn array_own_js_property_descriptor(
 ) -> Option<Property> {
     if key.eq_str("length") {
         return Some(Property::data(
-            Value::Number(elements.len() as f64),
+            Value::number(elements.len() as f64),
             false,
             elements.is_length_writable(),
             false,

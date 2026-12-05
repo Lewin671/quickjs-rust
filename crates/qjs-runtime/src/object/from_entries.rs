@@ -20,7 +20,10 @@ pub(crate) fn native_object_from_entries(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let iterable = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let iterable = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
 
     // GetIterator(iterable, sync)
     let Some(iterator_symbol) = symbol::iterator_symbol(env) else {
@@ -31,7 +34,7 @@ pub(crate) fn native_object_from_entries(
     };
     let iterator_method =
         property_value_key(iterable.clone(), &PropertyKey::Symbol(iterator_symbol), env)?;
-    if !matches!(iterator_method, Value::Function(_)) {
+    if !matches!(iterator_method.view(), crate::ValueView::Function(_)) {
         return Err(RuntimeError {
             thrown: None,
             message: "TypeError: Object.fromEntries requires an iterable argument".to_owned(),
@@ -39,7 +42,7 @@ pub(crate) fn native_object_from_entries(
     }
     let iterator = call_function(iterator_method, iterable, Vec::new(), env, false)?;
     let next = property_value(iterator.clone(), "next", env)?;
-    if !matches!(next, Value::Function(_)) {
+    if !matches!(next.view(), crate::ValueView::Function(_)) {
         return Err(RuntimeError {
             thrown: None,
             message: "TypeError: Object.fromEntries iterator next method is not callable"
@@ -103,7 +106,7 @@ pub(crate) fn native_object_from_entries(
         }
     }
 
-    Ok(Value::Object(result))
+    Ok(Value::object(result))
 }
 
 /// Returns `true` when the value is an ECMAScript Object type (Object, Array,
@@ -111,13 +114,13 @@ pub(crate) fn native_object_from_entries(
 /// bigints, and symbols are *not* objects.
 fn is_object_like(value: &Value) -> bool {
     matches!(
-        value,
-        Value::Object(_)
-            | Value::Array(_)
-            | Value::Function(_)
-            | Value::Map(_)
-            | Value::Set(_)
-            | Value::Proxy(_)
+        value.view(),
+        crate::ValueView::Object(_)
+            | crate::ValueView::Array(_)
+            | crate::ValueView::Function(_)
+            | crate::ValueView::Map(_)
+            | crate::ValueView::Set(_)
+            | crate::ValueView::Proxy(_)
     )
 }
 
@@ -131,7 +134,10 @@ fn iterator_close_on_throw(
     env: &mut crate::context::Context<'_>,
 ) -> RuntimeError {
     if let Ok(return_method) = property_value(iterator.clone(), "return", env)
-        && !matches!(return_method, Value::Null | Value::Undefined)
+        && !matches!(
+            return_method.view(),
+            crate::ValueView::Null | crate::ValueView::Undefined
+        )
     {
         let _ = call_function(return_method, iterator.clone(), Vec::new(), env, false);
     }

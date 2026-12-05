@@ -25,11 +25,14 @@ pub(crate) fn native_string_prototype_html(
     kind: StringHtmlKind,
 ) -> Result<Value, RuntimeError> {
     let value = this_js_string_value(this_value, env)?;
-    Ok(Value::String(match kind {
+    Ok(Value::string(match kind {
         StringHtmlKind::Anchor => html_with_attribute(
             "a",
             "name",
-            argument_values.first().cloned().unwrap_or(Value::Undefined),
+            argument_values
+                .first()
+                .cloned()
+                .unwrap_or(Value::undefined()),
             &value,
             env,
         )?,
@@ -40,14 +43,20 @@ pub(crate) fn native_string_prototype_html(
         StringHtmlKind::Fontcolor => html_with_attribute(
             "font",
             "color",
-            argument_values.first().cloned().unwrap_or(Value::Undefined),
+            argument_values
+                .first()
+                .cloned()
+                .unwrap_or(Value::undefined()),
             &value,
             env,
         )?,
         StringHtmlKind::Fontsize => html_with_attribute(
             "font",
             "size",
-            argument_values.first().cloned().unwrap_or(Value::Undefined),
+            argument_values
+                .first()
+                .cloned()
+                .unwrap_or(Value::undefined()),
             &value,
             env,
         )?,
@@ -55,7 +64,10 @@ pub(crate) fn native_string_prototype_html(
         StringHtmlKind::Link => html_with_attribute(
             "a",
             "href",
-            argument_values.first().cloned().unwrap_or(Value::Undefined),
+            argument_values
+                .first()
+                .cloned()
+                .unwrap_or(Value::undefined()),
             &value,
             env,
         )?,

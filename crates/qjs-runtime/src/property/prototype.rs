@@ -6,8 +6,8 @@ pub(crate) fn get_function_realm(
     value: &Value,
     env: &crate::context::Context<'_>,
 ) -> Result<crate::context::Realm, RuntimeError> {
-    match value {
-        Value::Function(function) => {
+    match value.view() {
+        crate::ValueView::Function(function) => {
             if let Some(bound) = &function.bound {
                 return get_function_realm(&bound.target, env);
             }
@@ -17,7 +17,7 @@ pub(crate) fn get_function_realm(
                 .map(|creation| creation.realm.clone())
                 .unwrap_or_else(|| env.realm().clone()))
         }
-        Value::Proxy(proxy) => {
+        crate::ValueView::Proxy(proxy) => {
             let target = proxy.target_result()?;
             get_function_realm(&target, env)
         }
@@ -38,8 +38,8 @@ pub(crate) fn get_prototype_from_constructor(
     fallback_function: Option<&Function>,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Option<crate::Prototype>, RuntimeError> {
-    let cached = match new_target {
-        Value::Function(function) => function.constructor_prototype_data(),
+    let cached = match new_target.view() {
+        crate::ValueView::Function(function) => function.constructor_prototype_data(),
         _ => None,
     };
     let proto = match cached {
@@ -69,11 +69,11 @@ pub(crate) fn native_construct_prototype_slot(
 }
 
 fn function_own_prototype_slot(function: &Function) -> Option<crate::Prototype> {
-    match function.own_property("prototype")?.value {
-        Value::Object(prototype) if !symbol::is_symbol_primitive(&prototype) => {
+    match (function.own_property("prototype")?.value).into_owned() {
+        crate::ValueOwned::Object(prototype) if !symbol::is_symbol_primitive(&prototype) => {
             Some(crate::Prototype::Object(prototype))
         }
-        Value::Function(prototype) => Some(crate::Prototype::Function(prototype)),
+        crate::ValueOwned::Function(prototype) => Some(crate::Prototype::Function(prototype)),
         _ => None,
     }
 }
@@ -82,15 +82,15 @@ pub(crate) fn prototype_value_to_slot(
     value: Value,
     env: &crate::context::Context<'_>,
 ) -> Option<crate::Prototype> {
-    match value {
-        Value::Object(prototype) if !symbol::is_symbol_primitive(&prototype) => {
+    match value.into_owned() {
+        crate::ValueOwned::Object(prototype) if !symbol::is_symbol_primitive(&prototype) => {
             Some(crate::Prototype::Object(prototype))
         }
-        Value::Function(prototype) => Some(crate::Prototype::Function(prototype)),
-        Value::Array(array) => Some(array_as_prototype_slot(&array, env)),
-        Value::Proxy(prototype) => Some(crate::Prototype::Proxy(prototype)),
-        Value::Map(map) => Some(crate::Prototype::Map(map)),
-        Value::Set(set) => Some(crate::Prototype::Set(set)),
+        crate::ValueOwned::Function(prototype) => Some(crate::Prototype::Function(prototype)),
+        crate::ValueOwned::Array(array) => Some(array_as_prototype_slot(&array, env)),
+        crate::ValueOwned::Proxy(prototype) => Some(crate::Prototype::Proxy(prototype)),
+        crate::ValueOwned::Map(map) => Some(crate::Prototype::Map(map)),
+        crate::ValueOwned::Set(set) => Some(crate::Prototype::Set(set)),
         _ => None,
     }
 }
@@ -125,13 +125,9 @@ pub(crate) fn function_intrinsic_prototype_slot(
 }
 
 pub(crate) fn function_prototype(function: &Function) -> Option<ObjectRef> {
-    match function.own_property("prototype") {
-        Some(Property {
-            value: Value::Object(prototype),
-            ..
-        }) => Some(prototype),
-        _ => None,
-    }
+    function
+        .own_property("prototype")
+        .and_then(|property| property.value.into_object())
 }
 
 /// Preserve an array's live identity when it is installed in a [[Prototype]]
@@ -151,18 +147,21 @@ pub(crate) fn value_prototype_slot(
     value: Value,
     env: &crate::context::Context<'_>,
 ) -> Option<crate::Prototype> {
-    match value {
-        Value::Object(object) => object.prototype_slot(),
-        Value::Map(map) => map.object().prototype_slot(),
-        Value::Set(set) => set.object().prototype_slot(),
-        Value::Array(elements) => elements.effective_prototype_slot(env),
-        Value::Function(function) => match function.internal_prototype_slot() {
+    match value.into_owned() {
+        crate::ValueOwned::Object(object) => object.prototype_slot(),
+        crate::ValueOwned::Map(map) => map.object().prototype_slot(),
+        crate::ValueOwned::Set(set) => set.object().prototype_slot(),
+        crate::ValueOwned::Array(elements) => elements.effective_prototype_slot(env),
+        crate::ValueOwned::Function(function) => match function.internal_prototype_slot() {
             Some(slot) => slot,
             None => function_intrinsic_prototype_slot(env),
         },
-        Value::Proxy(proxy) => value_prototype_slot(proxy.target(), env),
-        Value::String(_) | Value::Number(_) | Value::BigInt(_) | Value::Boolean(_) => None,
-        Value::Null | Value::Undefined => None,
+        crate::ValueOwned::Proxy(proxy) => value_prototype_slot(proxy.target(), env),
+        crate::ValueOwned::String(_)
+        | crate::ValueOwned::Number(_)
+        | crate::ValueOwned::BigInt(_)
+        | crate::ValueOwned::Boolean(_) => None,
+        crate::ValueOwned::Null | crate::ValueOwned::Undefined => None,
     }
 }
 

@@ -21,7 +21,7 @@ pub(crate) fn native_string_prototype_concat(
         let suffix = to_js_string_with_env(value, env)?;
         result.append_in_place(&suffix);
     }
-    Ok(Value::String(result))
+    Ok(Value::string(result))
 }
 
 pub(crate) fn native_string_prototype_repeat(
@@ -31,7 +31,10 @@ pub(crate) fn native_string_prototype_repeat(
 ) -> Result<Value, RuntimeError> {
     let value = this_js_string_value(this_value, env)?;
     let count = to_number_with_env(
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
     if count.is_infinite() || count < 0.0 {
@@ -41,7 +44,7 @@ pub(crate) fn native_string_prototype_repeat(
         });
     }
     if count.is_nan() || count == 0.0 {
-        return Ok(Value::String(JsString::default()));
+        return Ok(Value::string(JsString::default()));
     }
 
     let count = count.trunc() as usize;
@@ -55,7 +58,7 @@ pub(crate) fn native_string_prototype_repeat(
             message: "RangeError: invalid string length".to_owned(),
         });
     }
-    Ok(Value::String(value.repeat_units(count)))
+    Ok(Value::string(value.repeat_units(count)))
 }
 
 pub(crate) fn native_string_prototype_slice(
@@ -67,20 +70,26 @@ pub(crate) fn native_string_prototype_slice(
     let length = value.len_units();
     let start = string_slice_index(
         length,
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         0,
         env,
     )?;
     let end = string_slice_index(
         length,
-        argument_values.get(1).cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .get(1)
+            .cloned()
+            .unwrap_or(Value::undefined()),
         length,
         env,
     )?;
     if end <= start {
-        return Ok(Value::String(JsString::default()));
+        return Ok(Value::string(JsString::default()));
     }
-    Ok(Value::String(value.slice_units(start, end)))
+    Ok(Value::string(value.slice_units(start, end)))
 }
 
 pub(crate) fn native_string_prototype_split(
@@ -88,16 +97,28 @@ pub(crate) fn native_string_prototype_split(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let separator_value = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    let limit_value = argument_values.get(1).cloned().unwrap_or(Value::Undefined);
+    let separator_value = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    let limit_value = argument_values
+        .get(1)
+        .cloned()
+        .unwrap_or(Value::undefined());
 
-    if matches!(this_value, Value::Null | Value::Undefined) {
+    if matches!(
+        this_value.view(),
+        crate::ValueView::Null | crate::ValueView::Undefined
+    ) {
         return Err(RuntimeError {
             thrown: None,
             message: "String.prototype method called on null or undefined".to_owned(),
         });
     }
-    if !matches!(separator_value, Value::Null | Value::Undefined) {
+    if !matches!(
+        separator_value.view(),
+        crate::ValueView::Null | crate::ValueView::Undefined
+    ) {
         if let Some(splitter) = symbol_split_method(separator_value.clone(), env)? {
             return call_function(
                 splitter,
@@ -112,28 +133,28 @@ pub(crate) fn native_string_prototype_split(
     let value = this_js_string_value(this_value, env)?;
     let limit = string_split_limit(limit_value, env)?;
 
-    if matches!(separator_value, Value::Undefined) {
+    if matches!(separator_value.view(), crate::ValueView::Undefined) {
         if limit == 0 {
-            return Ok(Value::Array(ArrayRef::new(env.realm(), Vec::new())));
+            return Ok(Value::array(ArrayRef::new(env.realm(), Vec::new())));
         }
-        return Ok(Value::Array(ArrayRef::new(
+        return Ok(Value::array(ArrayRef::new(
             env.realm(),
-            vec![Value::String(value)],
+            vec![Value::string(value)],
         )));
     }
 
     if regexp::regexp_is_regexp(&separator_value) {
         if limit == 0 {
-            return Ok(Value::Array(ArrayRef::new(env.realm(), Vec::new())));
+            return Ok(Value::array(ArrayRef::new(env.realm(), Vec::new())));
         }
         return string_split_regexp(value, separator_value, limit, env);
     }
 
     let separator = to_js_string_with_env(separator_value, env)?;
     if limit == 0 {
-        return Ok(Value::Array(ArrayRef::new(env.realm(), Vec::new())));
+        return Ok(Value::array(ArrayRef::new(env.realm(), Vec::new())));
     }
-    Ok(Value::Array(ArrayRef::new(
+    Ok(Value::array(ArrayRef::new(
         env.realm(),
         super::search::split_code_units(&value, &separator, limit),
     )))
@@ -154,10 +175,13 @@ fn symbol_split_method(
         return Ok(None);
     }
     let method = property_value_key(value, &key, env)?;
-    if matches!(method, Value::Null | Value::Undefined) {
+    if matches!(
+        method.view(),
+        crate::ValueView::Null | crate::ValueView::Undefined
+    ) {
         return Ok(None);
     }
-    if !matches!(method, Value::Function(_)) {
+    if !matches!(method.view(), crate::ValueView::Function(_)) {
         return Err(RuntimeError {
             thrown: None,
             message: "TypeError: Symbol.split method is not callable".to_owned(),
@@ -168,8 +192,12 @@ fn symbol_split_method(
 
 fn is_object_value(value: &Value) -> bool {
     matches!(
-        value,
-        Value::Object(_) | Value::Array(_) | Value::Function(_) | Value::Map(_) | Value::Set(_)
+        value.view(),
+        crate::ValueView::Object(_)
+            | crate::ValueView::Array(_)
+            | crate::ValueView::Function(_)
+            | crate::ValueView::Map(_)
+            | crate::ValueView::Set(_)
     )
 }
 
@@ -192,17 +220,19 @@ fn string_split_regexp(
         let result = call_function(
             exec,
             regexp.clone(),
-            vec![Value::String(input.clone())],
+            vec![Value::string(input.clone())],
             env,
             false,
         )?;
-        let Value::Array(match_array) = result else {
+        let crate::ValueOwned::Array(match_array) = result.into_owned() else {
             break;
         };
-        let Some(Value::String(matched)) = match_array.get(0) else {
+        let Some(crate::ValueOwned::String(matched)) =
+            match_array.get(0).map(crate::Value::into_owned)
+        else {
             break;
         };
-        let match_start = regexp_match_index(&Value::Array(match_array.clone()), env)?;
+        let match_start = regexp_match_index(&Value::array(match_array.clone()), env)?;
         let match_len = matched.len_units();
         let match_end = match_start + match_len;
         if match_start < next_search {
@@ -216,11 +246,11 @@ fn string_split_regexp(
             continue;
         }
 
-        parts.push(Value::String(
+        parts.push(Value::string(
             input.slice_units(segment_start, match_start.min(input_len)),
         ));
         if parts.len() == limit {
-            return Ok(Value::Array(ArrayRef::new(env.realm(), parts)));
+            return Ok(Value::array(ArrayRef::new(env.realm(), parts)));
         }
 
         segment_start = match_end;
@@ -233,11 +263,11 @@ fn string_split_regexp(
     }
 
     if segment_start < input_len || !trailing_empty {
-        parts.push(Value::String(
+        parts.push(Value::string(
             input.slice_units(segment_start.min(input_len), input_len),
         ));
     }
-    Ok(Value::Array(ArrayRef::new(
+    Ok(Value::array(ArrayRef::new(
         env.realm(),
         parts.into_iter().take(limit).collect(),
     )))
@@ -250,15 +280,15 @@ fn string_split_regexp_clone(
     let constructor = env
         .realm()
         .intrinsic_constructor(crate::context::IntrinsicConstructor::RegExp)
-        .map(Value::Function)
+        .map(Value::function)
         .ok_or_else(|| RuntimeError {
             thrown: None,
             message: "RegExp constructor is not available".to_owned(),
         })?;
     call_function(
         constructor,
-        Value::Undefined,
-        vec![separator, Value::String(JsString::from("g"))],
+        Value::undefined(),
+        vec![separator, Value::string(JsString::from("g"))],
         env,
         false,
     )
@@ -281,14 +311,19 @@ fn string_split_limit(
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<usize, RuntimeError> {
-    if matches!(value, Value::Undefined) {
+    if matches!(value.view(), crate::ValueView::Undefined) {
         return Ok(u32::MAX as usize);
     }
-    match value {
-        Value::Object(_) | Value::Function(_) | Value::Array(_) => {
-            Ok(to_uint32_number(to_number_with_env(value, env)?) as usize)
+    match value.into_owned() {
+        value @ (crate::ValueOwned::Object(_)
+        | crate::ValueOwned::Function(_)
+        | crate::ValueOwned::Array(_)) => {
+            Ok(to_uint32_number(to_number_with_env(value.into_value(), env)?) as usize)
         }
-        value => Ok(to_uint32_with_env(value, env)? as usize),
+        value => {
+            let value = value.into_value();
+            Ok(to_uint32_with_env(value, env)? as usize)
+        }
     }
 }
 
@@ -301,16 +336,22 @@ pub(crate) fn native_string_prototype_substr(
     let length = value.len_units();
     let start = string_substr_start(
         length,
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
     let count = string_substr_count(
         length,
         start,
-        argument_values.get(1).cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .get(1)
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
-    Ok(Value::String(value.slice_units(start, start + count)))
+    Ok(Value::string(value.slice_units(start, start + count)))
 }
 
 pub(crate) fn native_string_prototype_substring(
@@ -322,13 +363,19 @@ pub(crate) fn native_string_prototype_substring(
     let length = value.len_units();
     let start = string_substring_index(
         length,
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         0,
         env,
     )?;
     let end = string_substring_index(
         length,
-        argument_values.get(1).cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .get(1)
+            .cloned()
+            .unwrap_or(Value::undefined()),
         length,
         env,
     )?;
@@ -337,7 +384,7 @@ pub(crate) fn native_string_prototype_substring(
     } else {
         (end, start)
     };
-    Ok(Value::String(value.slice_units(from, to)))
+    Ok(Value::string(value.slice_units(from, to)))
 }
 
 fn string_substr_start(
@@ -364,7 +411,7 @@ fn string_substr_count(
     env: &mut crate::context::Context<'_>,
 ) -> Result<usize, RuntimeError> {
     let remaining = length - start;
-    if matches!(value, Value::Undefined) {
+    if matches!(value.view(), crate::ValueView::Undefined) {
         return Ok(remaining);
     }
 

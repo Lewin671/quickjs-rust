@@ -16,7 +16,10 @@ pub(crate) fn native_array_prototype_flat(
 ) -> Result<Value, RuntimeError> {
     let source = array_like_length(this_value, "Array.prototype.flat", env)?;
     let depth = flat_depth(
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
     let result = array_species_create(source.receiver.clone(), 0, "flat", env)?;
@@ -37,8 +40,11 @@ pub(crate) fn native_array_prototype_flat_map(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let source = array_like_length(this_value, "Array.prototype.flatMap", env)?;
-    let callback = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    if !matches!(callback, Value::Function(_)) {
+    let callback = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    if !matches!(callback.view(), crate::ValueView::Function(_)) {
         return Err(RuntimeError {
             thrown: None,
             message: "Array.prototype.flatMap callback is not callable".to_owned(),
@@ -46,7 +52,10 @@ pub(crate) fn native_array_prototype_flat_map(
     }
     let result = array_species_create(source.receiver.clone(), 0, "flatMap", env)?;
 
-    let callback_this = argument_values.get(1).cloned().unwrap_or(Value::Undefined);
+    let callback_this = argument_values
+        .get(1)
+        .cloned()
+        .unwrap_or(Value::undefined());
     let mut target_index = 0;
     for index in 0..source.length {
         let key = index.to_string();
@@ -57,7 +66,7 @@ pub(crate) fn native_array_prototype_flat_map(
         let mapped = crate::function::call_function_slice(
             &callback,
             callback_this.clone(),
-            &[value, Value::Number(index as f64), source.receiver.clone()],
+            &[value, Value::number(index as f64), source.receiver.clone()],
             env,
         )?;
         target_index = flatten_value_into_result(result.clone(), target_index, mapped, 1, env)?;
@@ -67,9 +76,12 @@ pub(crate) fn native_array_prototype_flat_map(
 }
 
 fn flat_depth(value: Value, env: &mut crate::context::Context<'_>) -> Result<usize, RuntimeError> {
-    let number = match value {
-        Value::Undefined => return Ok(1),
-        value => to_number_with_env(value, env)?,
+    let number = match value.into_owned() {
+        crate::ValueOwned::Undefined => return Ok(1),
+        value => {
+            let value = value.into_value();
+            to_number_with_env(value, env)?
+        }
     };
 
     if number.is_nan() || number <= 0.0 {
@@ -152,9 +164,9 @@ fn should_flatten(value: Value, depth: usize) -> Result<bool, RuntimeError> {
     if depth == 0 {
         return Ok(false);
     }
-    match value {
-        Value::Array(_) => Ok(true),
-        Value::Proxy(proxy) => crate::proxy::proxy_target_is_array_result(&proxy),
+    match value.into_owned() {
+        crate::ValueOwned::Array(_) => Ok(true),
+        crate::ValueOwned::Proxy(proxy) => crate::proxy::proxy_target_is_array_result(&proxy),
         _ => Ok(false),
     }
 }
@@ -163,8 +175,11 @@ fn flattenable_length(
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<usize, RuntimeError> {
-    match value {
-        Value::Array(array) => Ok(array.len()),
-        value => to_length_with_env(property_value(value, "length", env)?, env),
+    match value.into_owned() {
+        crate::ValueOwned::Array(array) => Ok(array.len()),
+        value => {
+            let value = value.into_value();
+            to_length_with_env(property_value(value, "length", env)?, env)
+        }
     }
 }

@@ -14,24 +14,27 @@ pub(crate) fn to_js_string_with_env(
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<crate::JsString, RuntimeError> {
-    match value {
-        Value::Number(number) => Ok(crate::JsString::from(number::number_to_js_string(number))),
-        Value::BigInt(value) => Ok(crate::JsString::from(value.to_string())),
-        Value::String(value) => Ok(value),
-        Value::Boolean(true) => Ok(crate::JsString::from("true")),
-        Value::Boolean(false) => Ok(crate::JsString::from("false")),
-        Value::Null => Ok(crate::JsString::from("null")),
-        Value::Undefined => Ok(crate::JsString::from("undefined")),
-        Value::Object(object) if symbol::is_symbol_primitive(&object) => {
+    match value.into_owned() {
+        crate::ValueOwned::Number(number) => {
+            Ok(crate::JsString::from(number::number_to_js_string(number)))
+        }
+        crate::ValueOwned::BigInt(value) => Ok(crate::JsString::from(value.to_string())),
+        crate::ValueOwned::String(value) => Ok(value),
+        crate::ValueOwned::Boolean(true) => Ok(crate::JsString::from("true")),
+        crate::ValueOwned::Boolean(false) => Ok(crate::JsString::from("false")),
+        crate::ValueOwned::Null => Ok(crate::JsString::from("null")),
+        crate::ValueOwned::Undefined => Ok(crate::JsString::from("undefined")),
+        crate::ValueOwned::Object(object) if symbol::is_symbol_primitive(&object) => {
             Err(symbol_to_string_error())
         }
-        Value::Object(object) => object_to_string(Value::Object(object), env),
+        crate::ValueOwned::Object(object) => object_to_string(Value::object(object), env),
         // Route arrays through ToPrimitive so an overridden `toString` (or
         // `Array.prototype.toString`) is honored; the default still joins.
-        Value::Array(_) => object_to_string(value, env),
-        Value::Function(_) | Value::Map(_) | Value::Set(_) | Value::Proxy(_) => {
-            object_to_string(value, env)
-        }
+        crate::ValueOwned::Array(a) => object_to_string(Value::array(a), env),
+        value @ (crate::ValueOwned::Function(_)
+        | crate::ValueOwned::Map(_)
+        | crate::ValueOwned::Set(_)
+        | crate::ValueOwned::Proxy(_)) => object_to_string(value.into_value(), env),
     }
 }
 
@@ -59,25 +62,29 @@ fn symbol_to_number_error() -> RuntimeError {
 }
 
 pub(crate) fn error_value(value: Value) -> String {
-    match value {
-        Value::Number(number) => number::number_to_js_string(number),
-        Value::BigInt(value) => value.to_string(),
-        Value::String(value) => value.to_string(),
-        Value::Boolean(true) => "true".to_owned(),
-        Value::Boolean(false) => "false".to_owned(),
-        Value::Null => "null".to_owned(),
-        Value::Undefined => "undefined".to_owned(),
-        Value::Function(_) => "function".to_owned(),
-        Value::Array(_) => "array".to_owned(),
-        Value::Map(_) | Value::Set(_) | Value::Proxy(_) => "object".to_owned(),
-        Value::Object(object) => crate::error::error_object_to_string(&object)
+    match value.into_owned() {
+        crate::ValueOwned::Number(number) => number::number_to_js_string(number),
+        crate::ValueOwned::BigInt(value) => value.to_string(),
+        crate::ValueOwned::String(value) => value.to_string(),
+        crate::ValueOwned::Boolean(true) => "true".to_owned(),
+        crate::ValueOwned::Boolean(false) => "false".to_owned(),
+        crate::ValueOwned::Null => "null".to_owned(),
+        crate::ValueOwned::Undefined => "undefined".to_owned(),
+        crate::ValueOwned::Function(_) => "function".to_owned(),
+        crate::ValueOwned::Array(_) => "array".to_owned(),
+        crate::ValueOwned::Map(_) | crate::ValueOwned::Set(_) | crate::ValueOwned::Proxy(_) => {
+            "object".to_owned()
+        }
+        crate::ValueOwned::Object(object) => crate::error::error_object_to_string(&object)
             .or_else(|| object_constructor_name(&object))
             .unwrap_or_else(|| "object".to_owned()),
     }
 }
 
 fn object_constructor_name(object: &crate::ObjectRef) -> Option<String> {
-    let Some(Value::Function(function)) = object.get("constructor") else {
+    let Some(crate::ValueOwned::Function(function)) =
+        object.get("constructor").map(crate::Value::into_owned)
+    else {
         return None;
     };
     function
@@ -91,25 +98,25 @@ pub(crate) fn to_number_with_env(
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<f64, RuntimeError> {
-    match value {
-        Value::Number(number) => Ok(number),
-        Value::BigInt(_) => Err(RuntimeError {
+    match value.into_owned() {
+        crate::ValueOwned::Number(number) => Ok(number),
+        crate::ValueOwned::BigInt(_) => Err(RuntimeError {
             thrown: None,
             message: "TypeError: cannot convert BigInt to number".to_owned(),
         }),
-        Value::Boolean(true) => Ok(1.0),
-        Value::Boolean(false) | Value::Null => Ok(0.0),
-        Value::String(value) => js_string_to_number(&value),
-        Value::Undefined => Ok(f64::NAN),
-        Value::Object(object) if symbol::is_symbol_primitive(&object) => {
+        crate::ValueOwned::Boolean(true) => Ok(1.0),
+        crate::ValueOwned::Boolean(false) | crate::ValueOwned::Null => Ok(0.0),
+        crate::ValueOwned::String(value) => js_string_to_number(&value),
+        crate::ValueOwned::Undefined => Ok(f64::NAN),
+        crate::ValueOwned::Object(object) if symbol::is_symbol_primitive(&object) => {
             Err(symbol_to_number_error())
         }
-        Value::Object(_)
-        | Value::Function(_)
-        | Value::Map(_)
-        | Value::Set(_)
-        | Value::Array(_)
-        | Value::Proxy(_) => object_to_number(value, env),
+        value @ (crate::ValueOwned::Object(_)
+        | crate::ValueOwned::Function(_)
+        | crate::ValueOwned::Map(_)
+        | crate::ValueOwned::Set(_)
+        | crate::ValueOwned::Array(_)
+        | crate::ValueOwned::Proxy(_)) => object_to_number(value.into_value(), env),
     }
 }
 
@@ -117,15 +124,22 @@ pub(crate) fn to_primitive_with_env(
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    match value {
-        Value::Object(object) if symbol::is_symbol_primitive(&object) => Ok(Value::Object(object)),
-        Value::Object(_)
-        | Value::Function(_)
-        | Value::Array(_)
-        | Value::Map(_)
-        | Value::Set(_)
-        | Value::Proxy(_) => to_primitive_with_hint(value, PreferredType::Default, env),
-        value => Ok(value),
+    match value.into_owned() {
+        crate::ValueOwned::Object(object) if symbol::is_symbol_primitive(&object) => {
+            Ok(Value::object(object))
+        }
+        value @ (crate::ValueOwned::Object(_)
+        | crate::ValueOwned::Function(_)
+        | crate::ValueOwned::Array(_)
+        | crate::ValueOwned::Map(_)
+        | crate::ValueOwned::Set(_)
+        | crate::ValueOwned::Proxy(_)) => {
+            to_primitive_with_hint(value.into_value(), PreferredType::Default, env)
+        }
+        value => {
+            let value = value.into_value();
+            Ok(value)
+        }
     }
 }
 
@@ -234,7 +248,10 @@ pub(crate) fn to_primitive_with_hint(
         && !ordinary_chain_lacks_symbol(&value, &symbol)
     {
         let method = property_value_key(value.clone(), &PropertyKey::Symbol(symbol), env)?;
-        if !matches!(method, Value::Undefined | Value::Null) {
+        if !matches!(
+            method.view(),
+            crate::ValueView::Undefined | crate::ValueView::Null
+        ) {
             if !is_callable(&method) {
                 return Err(RuntimeError {
                     thrown: None,
@@ -244,7 +261,7 @@ pub(crate) fn to_primitive_with_hint(
             let primitive = call_function(
                 method,
                 value.clone(),
-                vec![Value::String(hint.name().to_owned().into())],
+                vec![Value::string(hint.name().to_owned().into())],
                 env,
                 false,
             )?;
@@ -264,7 +281,7 @@ pub(crate) fn to_primitive_with_hint(
 /// an own `symbol` property, so reading it is `undefined` without running
 /// code. `false` as soon as the chain leaves ordinary objects.
 fn ordinary_chain_lacks_symbol(value: &Value, symbol: &crate::ObjectRef) -> bool {
-    let Value::Object(object) = value else {
+    let crate::ValueView::Object(object) = value.view() else {
         return false;
     };
     let mut current = object.clone();
@@ -286,13 +303,15 @@ pub(crate) fn ordinary_to_primitive(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     if let Some(text) = intrinsic_string_wrapper_primitive(&value, hint) {
-        return Ok(Value::String(text));
+        return Ok(Value::string(text));
     }
     let methods = match hint {
         PreferredType::String => ["toString", "valueOf"],
         PreferredType::Number => ["valueOf", "toString"],
-        PreferredType::Default => match &value {
-            Value::Object(object) if date::is_date_object(object) => ["toString", "valueOf"],
+        PreferredType::Default => match (value).view() {
+            crate::ValueView::Object(object) if date::is_date_object(object) => {
+                ["toString", "valueOf"]
+            }
             _ => ["valueOf", "toString"],
         },
     };
@@ -320,7 +339,7 @@ fn intrinsic_string_wrapper_primitive(
     value: &Value,
     hint: PreferredType,
 ) -> Option<crate::JsString> {
-    let Value::Object(object) = value else {
+    let crate::ValueView::Object(object) = value.view() else {
         return None;
     };
     let text = object.string_data()?;
@@ -332,7 +351,7 @@ fn intrinsic_string_wrapper_primitive(
         return None;
     }
     let method = object.ordinary_prototype()?.own_property(first)?;
-    let Value::Function(function) = &method.value else {
+    let crate::ValueView::Function(function) = (method.value).view() else {
         return None;
     };
     (!method.is_accessor()
@@ -363,19 +382,21 @@ fn object_to_string(
 }
 
 fn is_object_like(value: &Value) -> bool {
-    match value {
-        Value::Object(object) => !symbol::is_symbol_primitive(object),
-        Value::Function(_) | Value::Array(_) | Value::Map(_) | Value::Set(_) | Value::Proxy(_) => {
-            true
-        }
+    match value.view() {
+        crate::ValueView::Object(object) => !symbol::is_symbol_primitive(object),
+        crate::ValueView::Function(_)
+        | crate::ValueView::Array(_)
+        | crate::ValueView::Map(_)
+        | crate::ValueView::Set(_)
+        | crate::ValueView::Proxy(_) => true,
         _ => false,
     }
 }
 
 fn is_callable(value: &Value) -> bool {
-    match value {
-        Value::Function(_) => true,
-        Value::Proxy(proxy) => crate::proxy::proxy_is_callable(proxy),
+    match value.view() {
+        crate::ValueView::Function(_) => true,
+        crate::ValueView::Proxy(proxy) => crate::proxy::proxy_is_callable(proxy),
         _ => false,
     }
 }
@@ -475,19 +496,21 @@ fn is_truthy_bigint_cold(value: &num_bigint::BigInt) -> bool {
 }
 
 pub(crate) fn is_truthy(value: &Value) -> bool {
-    match value {
-        Value::Boolean(value) => *value,
-        Value::Null | Value::Undefined => false,
-        Value::Number(number) => *number != 0.0 && !number.is_nan(),
-        Value::String(value) => !value.is_empty(),
-        Value::Function(function) => !matches!(
+    match value.view() {
+        crate::ValueView::Boolean(value) => value,
+        crate::ValueView::Null | crate::ValueView::Undefined => false,
+        crate::ValueView::Number(number) => number != 0.0 && !number.is_nan(),
+        crate::ValueView::String(value) => !value.is_empty(),
+        crate::ValueView::Function(function) => !matches!(
             function.native_kind(),
             Some(crate::NativeFunction::IsHtmlDda)
         ),
-        Value::BigInt(value) => is_truthy_bigint_cold(value),
-        Value::Array(_) | Value::Map(_) | Value::Set(_) | Value::Object(_) | Value::Proxy(_) => {
-            true
-        }
+        crate::ValueView::BigInt(value) => is_truthy_bigint_cold(value),
+        crate::ValueView::Array(_)
+        | crate::ValueView::Map(_)
+        | crate::ValueView::Set(_)
+        | crate::ValueView::Object(_)
+        | crate::ValueView::Proxy(_) => true,
     }
 }
 

@@ -13,21 +13,30 @@ pub(crate) fn native_string(
     is_construct: bool,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let value = match argument_values.first().cloned() {
+    let value = match argument_values
+        .first()
+        .cloned()
+        .map(crate::Value::into_owned)
+    {
         // `String(symbol)` (non-construct) returns the descriptive string;
         // `new String(symbol)` falls through to ToString, which throws.
-        Some(Value::Object(object)) if !is_construct && symbol::is_symbol_primitive(&object) => {
+        Some(crate::ValueOwned::Object(object))
+            if !is_construct && symbol::is_symbol_primitive(&object) =>
+        {
             symbol::symbol_descriptive_string(&object)
         }
-        Some(value) => to_js_string_with_env(value, env)?,
+        Some(value) => {
+            let value = value.into_value();
+            to_js_string_with_env(value, env)?
+        }
         None => JsString::default(),
     };
     if !is_construct {
-        return Ok(Value::String(value));
+        return Ok(Value::string(value));
     }
 
-    let object = match this_value {
-        Value::Object(object) => object,
+    let object = match this_value.into_owned() {
+        crate::ValueOwned::Object(object) => object,
         _ => ObjectRef::with_prototype_slot(
             HashMap::new(),
             crate::native_construct_prototype_slot(function, env)?,
@@ -35,7 +44,7 @@ pub(crate) fn native_string(
         ),
     };
     define_string_data(&object, &value, env);
-    Ok(Value::Object(object))
+    Ok(Value::object(object))
 }
 
 /// `new String(value)` for a string or number `value`, whose conversion
@@ -46,9 +55,11 @@ pub(crate) fn construct_string_wrapper(
     argument_values: &[Value],
     _env: &crate::context::Context<'_>,
 ) -> Option<Value> {
-    let text = match argument_values.first()? {
-        Value::String(text) => text.clone(),
-        Value::Number(number) => JsString::from(crate::number::number_to_js_string(*number)),
+    let text = match (argument_values.first()?).view() {
+        crate::ValueView::String(text) => text.clone(),
+        crate::ValueView::Number(number) => {
+            JsString::from(crate::number::number_to_js_string(number))
+        }
         _ => return None,
     };
     let length = text.len_units() as f64;
@@ -60,7 +71,7 @@ pub(crate) fn construct_string_wrapper(
         length,
     );
     let object = ObjectRef::from_string_named(properties, text);
-    Some(Value::Object(object))
+    Some(Value::object(object))
 }
 
 pub(crate) fn native_string_from_char_code(
@@ -69,14 +80,14 @@ pub(crate) fn native_string_from_char_code(
 ) -> Result<Value, RuntimeError> {
     if argument_values.len() == 1 {
         let code_unit = to_uint16_with_env(argument_values[0].clone(), env)?;
-        return Ok(Value::String(JsString::from_code_unit(code_unit)));
+        return Ok(Value::string(JsString::from_code_unit(code_unit)));
     }
     let mut builder = JsStringBuilder::with_capacity(argument_values.len());
     for value in argument_values.iter().cloned() {
         let code_unit = to_uint16_with_env(value, env)?;
         builder.push_unit(code_unit);
     }
-    Ok(Value::String(builder.finish()))
+    Ok(Value::string(builder.finish()))
 }
 
 pub(crate) fn native_string_from_code_point(
@@ -84,7 +95,7 @@ pub(crate) fn native_string_from_code_point(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     if let Some(result) = string_from_code_point_numbers(argument_values) {
-        return result.map(Value::String);
+        return result.map(Value::string);
     }
 
     let mut builder = JsStringBuilder::with_capacity(argument_values.len());
@@ -92,7 +103,7 @@ pub(crate) fn native_string_from_code_point(
         let code_point = to_code_point(value, env)?;
         builder.push_code_point(code_point);
     }
-    Ok(Value::String(builder.finish()))
+    Ok(Value::string(builder.finish()))
 }
 
 pub(crate) fn string_from_code_point_numbers(
@@ -100,22 +111,22 @@ pub(crate) fn string_from_code_point_numbers(
 ) -> Option<Result<JsString, RuntimeError>> {
     if !argument_values
         .iter()
-        .all(|value| matches!(value, Value::Number(_)))
+        .all(|value| matches!(value.view(), crate::ValueView::Number(_)))
     {
         return None;
     }
     if argument_values.len() == 1 {
-        let Value::Number(number) = argument_values[0] else {
+        let crate::ValueView::Number(number) = argument_values[0].view() else {
             unreachable!();
         };
         return Some(code_point_from_number(number).map(JsString::from_code_point));
     }
     let mut builder = JsStringBuilder::with_capacity(argument_values.len());
     for value in argument_values {
-        let Value::Number(number) = value else {
+        let crate::ValueView::Number(number) = value.view() else {
             unreachable!("all values were checked as numbers");
         };
-        match code_point_from_number(*number) {
+        match code_point_from_number(number) {
             Ok(code_point) => builder.push_code_point(code_point),
             Err(error) => return Some(Err(error)),
         }
@@ -128,13 +139,16 @@ pub(crate) fn native_string_raw(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let template = require_object_coercible(
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         "String.raw template",
     )?;
     let raw = require_object_coercible(property_value(template, "raw", env)?, "String.raw raw")?;
     let raw_length = to_length_with_env(property_value(raw.clone(), "length", env)?, env)?;
     if raw_length == 0 {
-        return Ok(Value::String(JsString::default()));
+        return Ok(Value::string(JsString::default()));
     }
 
     let mut builder = JsStringBuilder::with_capacity(raw_length * 4);
@@ -147,7 +161,7 @@ pub(crate) fn native_string_raw(
             builder.push_js_string(&to_js_string_with_env(substitution, env)?);
         }
     }
-    Ok(Value::String(builder.finish()))
+    Ok(Value::string(builder.finish()))
 }
 
 fn to_code_point(value: Value, env: &mut crate::context::Context<'_>) -> Result<u32, RuntimeError> {
@@ -171,12 +185,15 @@ fn from_code_point_range_error() -> RuntimeError {
 }
 
 fn require_object_coercible(value: Value, context: &str) -> Result<Value, RuntimeError> {
-    match value {
-        Value::Null | Value::Undefined => Err(RuntimeError {
+    match value.into_owned() {
+        crate::ValueOwned::Null | crate::ValueOwned::Undefined => Err(RuntimeError {
             thrown: None,
             message: format!("TypeError: {context} must be object coercible"),
         }),
-        value => Ok(value),
+        value => {
+            let value = value.into_value();
+            Ok(value)
+        }
     }
 }
 
@@ -192,7 +209,7 @@ pub(crate) fn define_string_data(
     object.defer_string_indices();
     object.define_shared_property(
         keys.length(),
-        Property::data(Value::Number(value.len_units() as f64), false, false, false),
+        Property::data(Value::number(value.len_units() as f64), false, false, false),
     );
 }
 

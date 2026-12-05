@@ -10,8 +10,14 @@ pub(crate) fn native_object_keys(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let target = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    if matches!(target, Value::Null | Value::Undefined) {
+    let target = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    if matches!(
+        target.view(),
+        crate::ValueView::Null | crate::ValueView::Undefined
+    ) {
         return Err(RuntimeError {
             thrown: None,
             message: "Object.keys target must not be null or undefined".to_owned(),
@@ -19,9 +25,9 @@ pub(crate) fn native_object_keys(
     }
 
     let keys = enumerable_property_keys(target, env)?;
-    Ok(Value::Array(ArrayRef::new(
+    Ok(Value::array(ArrayRef::new(
         env.realm(),
-        keys.into_iter().map(Value::String).collect(),
+        keys.into_iter().map(Value::string).collect(),
     )))
 }
 
@@ -29,8 +35,14 @@ pub(crate) fn native_object_values(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let target = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    if matches!(target, Value::Null | Value::Undefined) {
+    let target = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    if matches!(
+        target.view(),
+        crate::ValueView::Null | crate::ValueView::Undefined
+    ) {
         return Err(RuntimeError {
             thrown: None,
             message: "Object.values target must not be null or undefined".to_owned(),
@@ -38,7 +50,7 @@ pub(crate) fn native_object_values(
     }
 
     let entries = enumerable_property_entries(target, env)?;
-    Ok(Value::Array(ArrayRef::new(
+    Ok(Value::array(ArrayRef::new(
         env.realm(),
         entries.into_iter().map(|(_, value)| value).collect(),
     )))
@@ -48,8 +60,14 @@ pub(crate) fn native_object_entries(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let target = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    if matches!(target, Value::Null | Value::Undefined) {
+    let target = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    if matches!(
+        target.view(),
+        crate::ValueView::Null | crate::ValueView::Undefined
+    ) {
         return Err(RuntimeError {
             thrown: None,
             message: "Object.entries target must not be null or undefined".to_owned(),
@@ -57,12 +75,12 @@ pub(crate) fn native_object_entries(
     }
 
     let entries = enumerable_property_entries(target, env)?;
-    Ok(Value::Array(ArrayRef::new(
+    Ok(Value::array(ArrayRef::new(
         env.realm(),
         entries
             .into_iter()
             .map(|(key, value)| {
-                Value::Array(ArrayRef::new(env.realm(), vec![Value::String(key), value]))
+                Value::array(ArrayRef::new(env.realm(), vec![Value::string(key), value]))
             })
             .collect(),
     )))
@@ -72,8 +90,14 @@ pub(crate) fn native_object_get_own_property_names(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let target = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    if matches!(target, Value::Null | Value::Undefined) {
+    let target = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    if matches!(
+        target.view(),
+        crate::ValueView::Null | crate::ValueView::Undefined
+    ) {
         return Err(RuntimeError {
             thrown: None,
             message: "Object.getOwnPropertyNames target must not be null or undefined".to_owned(),
@@ -81,57 +105,69 @@ pub(crate) fn native_object_get_own_property_names(
     }
     // GetOwnPropertyKeys runs O.[[OwnPropertyKeys]] (with the Proxy ownKeys
     // invariants over both string and symbol keys) and then filters to strings.
-    let names = if let Value::Proxy(proxy) = &target {
+    let names = if let crate::ValueView::Proxy(proxy) = (target).view() {
         crate::proxy::proxy_own_keys(proxy.clone(), env)?
             .into_iter()
             .filter_map(|key| match key {
-                PropertyKey::String(name) => Some(Value::String(name)),
+                PropertyKey::String(name) => Some(Value::string(name)),
                 PropertyKey::Symbol(_) => None,
             })
             .collect()
     } else {
         own_property_names(target)
             .into_iter()
-            .map(Value::String)
+            .map(Value::string)
             .collect()
     };
-    Ok(Value::Array(ArrayRef::new(env.realm(), names)))
+    Ok(Value::array(ArrayRef::new(env.realm(), names)))
 }
 
 pub(crate) fn native_object_get_own_property_symbols(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let target = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    if matches!(target, Value::Null | Value::Undefined) {
+    let target = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    if matches!(
+        target.view(),
+        crate::ValueView::Null | crate::ValueView::Undefined
+    ) {
         return Err(RuntimeError {
             thrown: None,
             message: "Object.getOwnPropertySymbols target must not be null or undefined".to_owned(),
         });
     }
-    let symbols = if let Value::Proxy(proxy) = &target {
+    let symbols = if let crate::ValueView::Proxy(proxy) = (target).view() {
         crate::proxy::proxy_own_keys(proxy.clone(), env)?
             .into_iter()
             .filter_map(|key| match key {
-                PropertyKey::Symbol(symbol) => Some(Value::Object(symbol)),
+                PropertyKey::Symbol(symbol) => Some(Value::object(symbol)),
                 PropertyKey::String(_) => None,
             })
             .collect()
     } else {
         own_property_symbols(target)
             .into_iter()
-            .map(Value::Object)
+            .map(Value::object)
             .collect()
     };
-    Ok(Value::Array(ArrayRef::new(env.realm(), symbols)))
+    Ok(Value::array(ArrayRef::new(env.realm(), symbols)))
 }
 
 pub(crate) fn native_object_has_own(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let target = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    if matches!(target, Value::Null | Value::Undefined) {
+    let target = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    if matches!(
+        target.view(),
+        crate::ValueView::Null | crate::ValueView::Undefined
+    ) {
         return Err(RuntimeError {
             thrown: None,
             message: "Object.hasOwn target must not be null or undefined".to_owned(),
@@ -139,10 +175,13 @@ pub(crate) fn native_object_has_own(
     }
 
     let key = to_property_key_value(
-        argument_values.get(1).cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .get(1)
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
-    Ok(Value::Boolean(
+    Ok(Value::boolean(
         own_property_descriptor_key(target, &key, env)?.is_some(),
     ))
 }
@@ -254,8 +293,8 @@ pub(crate) fn own_property_keys_for_enumeration(
     include_symbols: bool,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Vec<PropertyKey>, RuntimeError> {
-    if let Value::Proxy(proxy) = value {
-        return Ok(crate::proxy::proxy_own_keys(proxy, env)?
+    if let crate::ValueView::Proxy(proxy) = value.view() {
+        return Ok(crate::proxy::proxy_own_keys(proxy.clone(), env)?
             .into_iter()
             .filter(|key| include_symbols || matches!(key, PropertyKey::String(_)))
             .collect());
@@ -282,7 +321,7 @@ pub(crate) fn observable_own_property_descriptor(
     key: &PropertyKey,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Option<Property>, RuntimeError> {
-    if let Value::Proxy(proxy) = &value {
+    if let crate::ValueView::Proxy(proxy) = (value).view() {
         return crate::proxy::proxy_get_own_property_descriptor(
             proxy.clone(),
             key,
@@ -295,58 +334,58 @@ pub(crate) fn observable_own_property_descriptor(
 }
 
 pub(crate) fn own_property_keys(value: Value) -> Vec<JsString> {
-    match value {
-        Value::Object(object) if crate::typed_array::is_typed_array_object(&object) => {
+    match value.into_owned() {
+        crate::ValueOwned::Object(object) if crate::typed_array::is_typed_array_object(&object) => {
             crate::typed_array::typed_array_own_property_keys(&object)
         }
-        Value::Object(object) => object.own_property_keys(),
-        Value::Map(map) => map.object().own_property_keys(),
-        Value::Set(set) => set.object().own_property_keys(),
-        Value::Proxy(proxy) => own_property_keys(proxy.target()),
-        Value::Array(elements) => array_own_property_keys(&elements),
-        Value::Function(function) => function_own_property_keys(&function),
-        Value::String(value) => crate::string::string_own_property_keys(&value),
-        Value::Number(_)
-        | Value::BigInt(_)
-        | Value::Boolean(_)
-        | Value::Null
-        | Value::Undefined => Vec::new(),
+        crate::ValueOwned::Object(object) => object.own_property_keys(),
+        crate::ValueOwned::Map(map) => map.object().own_property_keys(),
+        crate::ValueOwned::Set(set) => set.object().own_property_keys(),
+        crate::ValueOwned::Proxy(proxy) => own_property_keys(proxy.target()),
+        crate::ValueOwned::Array(elements) => array_own_property_keys(&elements),
+        crate::ValueOwned::Function(function) => function_own_property_keys(&function),
+        crate::ValueOwned::String(value) => crate::string::string_own_property_keys(&value),
+        crate::ValueOwned::Number(_)
+        | crate::ValueOwned::BigInt(_)
+        | crate::ValueOwned::Boolean(_)
+        | crate::ValueOwned::Null
+        | crate::ValueOwned::Undefined => Vec::new(),
     }
 }
 
 pub(crate) fn own_property_names(value: Value) -> Vec<JsString> {
-    match value {
-        Value::Object(object) if crate::typed_array::is_typed_array_object(&object) => {
+    match value.into_owned() {
+        crate::ValueOwned::Object(object) if crate::typed_array::is_typed_array_object(&object) => {
             crate::typed_array::typed_array_own_property_names(&object)
         }
-        Value::Object(object) => object.own_property_names(),
-        Value::Map(map) => map.object().own_property_names(),
-        Value::Set(set) => set.object().own_property_names(),
-        Value::Proxy(proxy) => own_property_names(proxy.target()),
-        Value::Array(elements) => array_own_property_names(&elements),
-        Value::Function(function) => function_own_property_names(&function),
-        Value::String(value) => crate::string::string_own_property_names(&value),
-        Value::Number(_)
-        | Value::BigInt(_)
-        | Value::Boolean(_)
-        | Value::Null
-        | Value::Undefined => Vec::new(),
+        crate::ValueOwned::Object(object) => object.own_property_names(),
+        crate::ValueOwned::Map(map) => map.object().own_property_names(),
+        crate::ValueOwned::Set(set) => set.object().own_property_names(),
+        crate::ValueOwned::Proxy(proxy) => own_property_names(proxy.target()),
+        crate::ValueOwned::Array(elements) => array_own_property_names(&elements),
+        crate::ValueOwned::Function(function) => function_own_property_names(&function),
+        crate::ValueOwned::String(value) => crate::string::string_own_property_names(&value),
+        crate::ValueOwned::Number(_)
+        | crate::ValueOwned::BigInt(_)
+        | crate::ValueOwned::Boolean(_)
+        | crate::ValueOwned::Null
+        | crate::ValueOwned::Undefined => Vec::new(),
     }
 }
 
 pub(crate) fn own_property_symbols(value: Value) -> Vec<crate::ObjectRef> {
-    match value {
-        Value::Object(object) => object.own_property_symbols(),
-        Value::Map(map) => map.object().own_property_symbols(),
-        Value::Set(set) => set.object().own_property_symbols(),
-        Value::Proxy(proxy) => own_property_symbols(proxy.target()),
-        Value::Function(function) => function_own_property_symbols(&function),
-        Value::Array(elements) => elements.own_property_symbols(),
-        Value::String(_)
-        | Value::Number(_)
-        | Value::BigInt(_)
-        | Value::Boolean(_)
-        | Value::Null
-        | Value::Undefined => Vec::new(),
+    match value.into_owned() {
+        crate::ValueOwned::Object(object) => object.own_property_symbols(),
+        crate::ValueOwned::Map(map) => map.object().own_property_symbols(),
+        crate::ValueOwned::Set(set) => set.object().own_property_symbols(),
+        crate::ValueOwned::Proxy(proxy) => own_property_symbols(proxy.target()),
+        crate::ValueOwned::Function(function) => function_own_property_symbols(&function),
+        crate::ValueOwned::Array(elements) => elements.own_property_symbols(),
+        crate::ValueOwned::String(_)
+        | crate::ValueOwned::Number(_)
+        | crate::ValueOwned::BigInt(_)
+        | crate::ValueOwned::Boolean(_)
+        | crate::ValueOwned::Null
+        | crate::ValueOwned::Undefined => Vec::new(),
     }
 }

@@ -9,22 +9,25 @@ pub(super) fn this_js_string_value(
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<JsString, RuntimeError> {
-    match value {
-        Value::String(value) => Ok(value),
-        Value::Object(object) => {
+    match value.into_owned() {
+        crate::ValueOwned::String(value) => Ok(value),
+        crate::ValueOwned::Object(object) => {
             if let Some(value) = object.string_data() {
                 Ok(value)
             } else if string_prototype(env).is_some_and(|prototype| object.ptr_eq(&prototype)) {
                 Ok(JsString::default())
             } else {
-                to_js_string_with_env(Value::Object(object), env)
+                to_js_string_with_env(Value::object(object), env)
             }
         }
-        Value::Null | Value::Undefined => Err(RuntimeError {
+        crate::ValueOwned::Null | crate::ValueOwned::Undefined => Err(RuntimeError {
             thrown: None,
             message: "String.prototype method called on null or undefined".to_owned(),
         }),
-        value => to_js_string_with_env(value, env),
+        value => {
+            let value = value.into_value();
+            to_js_string_with_env(value, env)
+        }
     }
 }
 
@@ -59,9 +62,12 @@ pub(super) fn relative_string_code_unit_index(
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Option<usize>, RuntimeError> {
-    let number = match value {
-        Value::Undefined => 0.0,
-        value => to_number_with_env(value, env)?,
+    let number = match value.into_owned() {
+        crate::ValueOwned::Undefined => 0.0,
+        value => {
+            let value = value.into_value();
+            to_number_with_env(value, env)?
+        }
     };
     let integer = if number.is_nan() { 0.0 } else { number.trunc() };
     let index = if integer < 0.0 {
@@ -89,7 +95,7 @@ pub(super) fn string_last_search_position(
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<usize, RuntimeError> {
-    if matches!(value, Value::Undefined) {
+    if matches!(value.view(), crate::ValueView::Undefined) {
         return Ok(length);
     }
     let number = to_number_with_env(value, env)?;
@@ -109,7 +115,7 @@ pub(super) fn string_end_position(
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<usize, RuntimeError> {
-    if matches!(value, Value::Undefined) {
+    if matches!(value.view(), crate::ValueView::Undefined) {
         return Ok(length);
     }
     Ok(to_string_position(value, env)?.min(length))
@@ -121,7 +127,7 @@ pub(super) fn string_slice_index(
     default: usize,
     env: &mut crate::context::Context<'_>,
 ) -> Result<usize, RuntimeError> {
-    if matches!(value, Value::Undefined) {
+    if matches!(value.view(), crate::ValueView::Undefined) {
         return Ok(default);
     }
     let number = to_number_with_env(value, env)?;
@@ -142,7 +148,7 @@ pub(super) fn string_substring_index(
     default: usize,
     env: &mut crate::context::Context<'_>,
 ) -> Result<usize, RuntimeError> {
-    if matches!(value, Value::Undefined) {
+    if matches!(value.view(), crate::ValueView::Undefined) {
         return Ok(default);
     }
     let number = to_number_with_env(value, env)?;

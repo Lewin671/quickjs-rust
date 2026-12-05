@@ -23,8 +23,8 @@ pub(crate) fn array_iterator_next_is_native(env: &crate::context::Context<'_>) -
         return false;
     }
     matches!(
-        property.value,
-        Value::Function(ref function)
+        property.value.view(),
+        crate::ValueView::Function(function)
             if function.native_kind() == Some(NativeFunction::ArrayIteratorPrototypeNext)
     )
 }
@@ -89,14 +89,17 @@ fn array_iterator(
     context: &str,
     kind: ArrayIteratorKind,
 ) -> Result<Value, RuntimeError> {
-    let receiver = match this_value {
-        Value::Null | Value::Undefined => {
+    let receiver = match this_value.into_owned() {
+        crate::ValueOwned::Null | crate::ValueOwned::Undefined => {
             return Err(RuntimeError {
                 thrown: None,
                 message: format!("{context} called on null or undefined"),
             });
         }
-        value => array_like_receiver(value, env),
+        value => {
+            let value = value.into_value();
+            array_like_receiver(value, env)
+        }
     };
     Ok(array_iterator_from_receiver(receiver, env, kind))
 }
@@ -120,14 +123,14 @@ fn array_iterator_from_receiver(
         done: false,
         kind,
     });
-    Value::Object(iterator)
+    Value::object(iterator)
 }
 
 pub(crate) fn native_array_iterator_next(
     this_value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let Value::Object(iterator) = this_value else {
+    let crate::ValueOwned::Object(iterator) = this_value.into_owned() else {
         return Err(RuntimeError {
             thrown: None,
             message: "Array iterator next called on non-object".to_owned(),
@@ -140,10 +143,14 @@ pub(crate) fn native_array_iterator_next(
         });
     };
     if slots.done {
-        return Ok(iterator_result(Value::Undefined, true, env.realm().atoms()));
+        return Ok(iterator_result(
+            Value::undefined(),
+            true,
+            env.realm().atoms(),
+        ));
     }
 
-    if let Value::Object(object) = &slots.target
+    if let crate::ValueView::Object(object) = (slots.target).view()
         && crate::typed_array::is_typed_array_object(object)
     {
         if crate::typed_array::typed_array_buffer_detached(object) {
@@ -159,18 +166,22 @@ pub(crate) fn native_array_iterator_next(
     let length = to_length_with_env(property_value(slots.target.clone(), "length", env)?, env)?;
     if slots.next_index >= length {
         iterator.update_array_iterator_slots(|state| state.done = true);
-        return Ok(iterator_result(Value::Undefined, true, env.realm().atoms()));
+        return Ok(iterator_result(
+            Value::undefined(),
+            true,
+            env.realm().atoms(),
+        ));
     }
 
     let index = slots.next_index;
     iterator.update_array_iterator_slots(|state| state.next_index = index + 1);
-    let key = Value::Number(index as f64);
+    let key = Value::number(index as f64);
     let value = match slots.kind {
         ArrayIteratorKind::Key => key,
         ArrayIteratorKind::Value => property_value(slots.target, &index.to_string(), env)?,
         ArrayIteratorKind::KeyValue => {
             let value = property_value(slots.target, &index.to_string(), env)?;
-            Value::Array(ArrayRef::new(env.realm(), vec![key, value]))
+            Value::array(ArrayRef::new(env.realm(), vec![key, value]))
         }
     };
     Ok(iterator_result(value, false, env.realm().atoms()))
@@ -179,7 +190,7 @@ pub(crate) fn native_array_iterator_next(
 fn iterator_result(value: Value, done: bool, domain: &crate::property::atom::AtomDomain) -> Value {
     let properties = vec![
         ("value".to_owned(), value),
-        ("done".to_owned(), Value::Boolean(done)),
+        ("done".to_owned(), Value::boolean(done)),
     ];
-    Value::Object(ObjectRef::new_ordered(properties, domain))
+    Value::object(ObjectRef::new_ordered(properties, domain))
 }

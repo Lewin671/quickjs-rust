@@ -8,69 +8,69 @@ pub(crate) fn value_is_extensible(
     value: &Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<bool, RuntimeError> {
-    Ok(match value {
-        Value::Object(object) => object.is_extensible(),
-        Value::Map(map) => map.object().is_extensible(),
-        Value::Set(set) => set.object().is_extensible(),
-        Value::Array(elements) => elements.is_extensible(),
-        Value::Function(function) => function.is_extensible(),
-        Value::Proxy(proxy) => crate::proxy::proxy_is_extensible(proxy.clone(), env)?,
-        Value::String(_)
-        | Value::Number(_)
-        | Value::BigInt(_)
-        | Value::Boolean(_)
-        | Value::Null
-        | Value::Undefined => false,
+    Ok(match value.view() {
+        crate::ValueView::Object(object) => object.is_extensible(),
+        crate::ValueView::Map(map) => map.object().is_extensible(),
+        crate::ValueView::Set(set) => set.object().is_extensible(),
+        crate::ValueView::Array(elements) => elements.is_extensible(),
+        crate::ValueView::Function(function) => function.is_extensible(),
+        crate::ValueView::Proxy(proxy) => crate::proxy::proxy_is_extensible(proxy.clone(), env)?,
+        crate::ValueView::String(_)
+        | crate::ValueView::Number(_)
+        | crate::ValueView::BigInt(_)
+        | crate::ValueView::Boolean(_)
+        | crate::ValueView::Null
+        | crate::ValueView::Undefined => false,
     })
 }
 
 /// Ordinary `[[IsExtensible]]` that never invokes traps; used as the Proxy
 /// `isExtensible` trap forward and for invariant checks against the target.
 pub(crate) fn ordinary_value_is_extensible(value: &Value) -> bool {
-    match value {
-        Value::Object(object) => object.is_extensible(),
-        Value::Map(map) => map.object().is_extensible(),
-        Value::Set(set) => set.object().is_extensible(),
-        Value::Array(elements) => elements.is_extensible(),
-        Value::Function(function) => function.is_extensible(),
-        Value::Proxy(proxy) => ordinary_value_is_extensible(&proxy.target()),
-        Value::String(_)
-        | Value::Number(_)
-        | Value::BigInt(_)
-        | Value::Boolean(_)
-        | Value::Null
-        | Value::Undefined => false,
+    match value.view() {
+        crate::ValueView::Object(object) => object.is_extensible(),
+        crate::ValueView::Map(map) => map.object().is_extensible(),
+        crate::ValueView::Set(set) => set.object().is_extensible(),
+        crate::ValueView::Array(elements) => elements.is_extensible(),
+        crate::ValueView::Function(function) => function.is_extensible(),
+        crate::ValueView::Proxy(proxy) => ordinary_value_is_extensible(&proxy.target()),
+        crate::ValueView::String(_)
+        | crate::ValueView::Number(_)
+        | crate::ValueView::BigInt(_)
+        | crate::ValueView::Boolean(_)
+        | crate::ValueView::Null
+        | crate::ValueView::Undefined => false,
     }
 }
 
 /// `[[PreventExtensions]]` over a non-Proxy value. Integer-indexed exotics can
 /// reject the operation when their indexed property set can still change.
 pub(crate) fn ordinary_prevent_extensions(value: &Value) -> bool {
-    match value {
-        Value::Object(object) if crate::typed_array::is_typed_array_object(object) => {
+    match value.view() {
+        crate::ValueView::Object(object) if crate::typed_array::is_typed_array_object(object) => {
             prevent_extensions_typed_array_object(object)
         }
-        Value::Object(object) => {
+        crate::ValueView::Object(object) => {
             object.prevent_extensions();
             true
         }
-        Value::Map(map) => {
+        crate::ValueView::Map(map) => {
             map.object().prevent_extensions();
             true
         }
-        Value::Set(set) => {
+        crate::ValueView::Set(set) => {
             set.object().prevent_extensions();
             true
         }
-        Value::Array(elements) => {
+        crate::ValueView::Array(elements) => {
             elements.prevent_extensions();
             true
         }
-        Value::Function(function) => {
+        crate::ValueView::Function(function) => {
             function.prevent_extensions();
             true
         }
-        Value::Proxy(proxy) => ordinary_prevent_extensions(&proxy.target()),
+        crate::ValueView::Proxy(proxy) => ordinary_prevent_extensions(&proxy.target()),
         _ => true,
     }
 }
@@ -79,7 +79,7 @@ pub(crate) fn native_object_is_extensible(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    Ok(Value::Boolean(match argument_values.first() {
+    Ok(Value::boolean(match argument_values.first() {
         Some(value) => value_is_extensible(value, env)?,
         None => false,
     }))
@@ -89,8 +89,11 @@ pub(crate) fn native_object_prevent_extensions(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let target = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    if let Value::Proxy(proxy) = &target {
+    let target = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    if let crate::ValueView::Proxy(proxy) = (target).view() {
         if !crate::proxy::proxy_prevent_extensions(proxy.clone(), env)? {
             return Err(RuntimeError {
                 thrown: None,
@@ -112,61 +115,70 @@ pub(crate) fn native_object_is_sealed(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    Ok(Value::Boolean(match argument_values.first() {
-        Some(Value::Object(object)) if crate::typed_array::is_typed_array_object(object) => {
-            typed_array_is_sealed(object)
-        }
-        Some(Value::Object(object)) => object.is_sealed(),
-        Some(Value::Map(map)) => map.object().is_sealed(),
-        Some(Value::Set(set)) => set.object().is_sealed(),
-        Some(Value::Proxy(proxy)) => {
-            test_integrity_level_on_proxy(proxy.clone(), IntegrityLevel::Sealed, env)?
-        }
-        Some(Value::Array(elements)) => elements.is_sealed(),
-        Some(Value::Function(function)) => function.is_sealed(),
-        Some(
-            Value::String(_)
-            | Value::Number(_)
-            | Value::BigInt(_)
-            | Value::Boolean(_)
-            | Value::Null,
-        )
-        | Some(Value::Undefined)
-        | None => true,
-    }))
+    Ok(Value::boolean(
+        match argument_values.first().as_ref().map(|v| v.view()) {
+            Some(crate::ValueView::Object(object))
+                if crate::typed_array::is_typed_array_object(object) =>
+            {
+                typed_array_is_sealed(object)
+            }
+            Some(crate::ValueView::Object(object)) => object.is_sealed(),
+            Some(crate::ValueView::Map(map)) => map.object().is_sealed(),
+            Some(crate::ValueView::Set(set)) => set.object().is_sealed(),
+            Some(crate::ValueView::Proxy(proxy)) => {
+                test_integrity_level_on_proxy(proxy.clone(), IntegrityLevel::Sealed, env)?
+            }
+            Some(crate::ValueView::Array(elements)) => elements.is_sealed(),
+            Some(crate::ValueView::Function(function)) => function.is_sealed(),
+            Some(
+                crate::ValueView::String(_)
+                | crate::ValueView::Number(_)
+                | crate::ValueView::BigInt(_)
+                | crate::ValueView::Boolean(_)
+                | crate::ValueView::Null,
+            )
+            | Some(crate::ValueView::Undefined)
+            | None => true,
+        },
+    ))
 }
 
 pub(crate) fn native_object_is_frozen(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    Ok(Value::Boolean(match argument_values.first() {
-        Some(Value::Object(object))
-            if object.is_module_namespace_exotic() && !object.own_property_names().is_empty() =>
-        {
-            false
-        }
-        Some(Value::Object(object)) if crate::typed_array::is_typed_array_object(object) => {
-            typed_array_is_frozen(object)
-        }
-        Some(Value::Object(object)) => object.is_frozen(),
-        Some(Value::Map(map)) => map.object().is_frozen(),
-        Some(Value::Set(set)) => set.object().is_frozen(),
-        Some(Value::Proxy(proxy)) => {
-            test_integrity_level_on_proxy(proxy.clone(), IntegrityLevel::Frozen, env)?
-        }
-        Some(Value::Array(elements)) => elements.is_frozen(),
-        Some(Value::Function(function)) => function.is_frozen(),
-        Some(
-            Value::String(_)
-            | Value::Number(_)
-            | Value::BigInt(_)
-            | Value::Boolean(_)
-            | Value::Null,
-        )
-        | Some(Value::Undefined)
-        | None => true,
-    }))
+    Ok(Value::boolean(
+        match argument_values.first().as_ref().map(|v| v.view()) {
+            Some(crate::ValueView::Object(object))
+                if object.is_module_namespace_exotic()
+                    && !object.own_property_names().is_empty() =>
+            {
+                false
+            }
+            Some(crate::ValueView::Object(object))
+                if crate::typed_array::is_typed_array_object(object) =>
+            {
+                typed_array_is_frozen(object)
+            }
+            Some(crate::ValueView::Object(object)) => object.is_frozen(),
+            Some(crate::ValueView::Map(map)) => map.object().is_frozen(),
+            Some(crate::ValueView::Set(set)) => set.object().is_frozen(),
+            Some(crate::ValueView::Proxy(proxy)) => {
+                test_integrity_level_on_proxy(proxy.clone(), IntegrityLevel::Frozen, env)?
+            }
+            Some(crate::ValueView::Array(elements)) => elements.is_frozen(),
+            Some(crate::ValueView::Function(function)) => function.is_frozen(),
+            Some(
+                crate::ValueView::String(_)
+                | crate::ValueView::Number(_)
+                | crate::ValueView::BigInt(_)
+                | crate::ValueView::Boolean(_)
+                | crate::ValueView::Null,
+            )
+            | Some(crate::ValueView::Undefined)
+            | None => true,
+        },
+    ))
 }
 
 #[derive(Clone, Copy)]
@@ -179,22 +191,25 @@ pub(crate) fn native_object_seal(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let target = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    if let Value::Proxy(proxy) = &target {
+    let target = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    if let crate::ValueView::Proxy(proxy) = (target).view() {
         if !set_integrity_level_on_proxy(proxy.clone(), &target, IntegrityLevel::Sealed, env)? {
             return Err(integrity_failed_error("Object.seal"));
         }
         return Ok(target);
     }
-    match &target {
-        Value::Object(object) if crate::typed_array::is_typed_array_object(object) => {
+    match (target).view() {
+        crate::ValueView::Object(object) if crate::typed_array::is_typed_array_object(object) => {
             seal_typed_array_object(object)?;
         }
-        Value::Object(object) => object.seal(),
-        Value::Map(map) => map.object().seal(),
-        Value::Set(set) => set.object().seal(),
-        Value::Array(elements) => elements.seal(),
-        Value::Function(function) => function.seal(),
+        crate::ValueView::Object(object) => object.seal(),
+        crate::ValueView::Map(map) => map.object().seal(),
+        crate::ValueView::Set(set) => set.object().seal(),
+        crate::ValueView::Array(elements) => elements.seal(),
+        crate::ValueView::Function(function) => function.seal(),
         _ => {}
     }
     Ok(target)
@@ -204,33 +219,36 @@ pub(crate) fn native_object_freeze(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let target = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    if let Value::Proxy(proxy) = &target {
+    let target = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    if let crate::ValueView::Proxy(proxy) = (target).view() {
         if !set_integrity_level_on_proxy(proxy.clone(), &target, IntegrityLevel::Frozen, env)? {
             return Err(integrity_failed_error("Object.freeze"));
         }
         return Ok(target);
     }
-    match &target {
-        Value::Object(object)
+    match (target).view() {
+        crate::ValueView::Object(object)
             if object.is_module_namespace_exotic() && !object.own_property_names().is_empty() =>
         {
             return Err(integrity_failed_error("Object.freeze"));
         }
-        Value::Object(object) if crate::typed_array::is_typed_array_object(object) => {
+        crate::ValueView::Object(object) if crate::typed_array::is_typed_array_object(object) => {
             freeze_typed_array_object(object.clone(), &target, env)?;
         }
-        Value::Object(object) => {
+        crate::ValueView::Object(object) => {
             if object.to_string_tag().as_deref() == Some("Arguments") {
                 object.prevent_extensions();
                 super::descriptor::freeze_mapped_argument_properties(object, env)?;
             }
             object.freeze();
         }
-        Value::Map(map) => map.object().freeze(),
-        Value::Set(set) => set.object().freeze(),
-        Value::Array(elements) => elements.freeze(),
-        Value::Function(function) => function.freeze(),
+        crate::ValueView::Map(map) => map.object().freeze(),
+        crate::ValueView::Set(set) => set.object().freeze(),
+        crate::ValueView::Array(elements) => elements.freeze(),
+        crate::ValueView::Function(function) => function.freeze(),
         _ => {}
     }
     Ok(target)

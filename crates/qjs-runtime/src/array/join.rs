@@ -11,11 +11,19 @@ pub(crate) fn native_array_prototype_join(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let array_like = array_like_length(this_value, "Array.prototype.join", env)?;
-    let separator = match argument_values.first().cloned().unwrap_or(Value::Undefined) {
-        Value::Undefined => JsString::from(","),
-        value => to_js_string_with_env(value, env)?,
+    let separator = match argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined())
+        .into_owned()
+    {
+        crate::ValueOwned::Undefined => JsString::from(","),
+        value => {
+            let value = value.into_value();
+            to_js_string_with_env(value, env)?
+        }
     };
-    Ok(Value::String(array_join_array_like(
+    Ok(Value::string(array_join_array_like(
         array_like, &separator, env,
     )?))
 }
@@ -24,17 +32,20 @@ pub(crate) fn native_array_prototype_to_string(
     this_value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let receiver = match this_value {
-        Value::Null | Value::Undefined => {
+    let receiver = match this_value.into_owned() {
+        crate::ValueOwned::Null | crate::ValueOwned::Undefined => {
             return Err(RuntimeError {
                 thrown: None,
                 message: "Array.prototype.toString called on null or undefined".to_owned(),
             });
         }
-        value => array_like_receiver(value, env),
+        value => {
+            let value = value.into_value();
+            array_like_receiver(value, env)
+        }
     };
     let join = property_value(receiver.clone(), "join", env)?;
-    if matches!(join, Value::Function(_)) {
+    if matches!(join.view(), crate::ValueView::Function(_)) {
         return call_function(join, receiver, Vec::new(), env, false);
     }
     object::native_object_prototype_to_string(receiver, env)
@@ -48,9 +59,10 @@ pub(crate) fn native_array_prototype_to_locale_string(
     let mut parts = Vec::with_capacity(array_like.length);
     for index in 0..array_like.length {
         let element = property_value(array_like.receiver.clone(), &index.to_string(), env)?;
-        let part = match element {
-            Value::Null | Value::Undefined => JsString::default(),
+        let part = match element.into_owned() {
+            crate::ValueOwned::Null | crate::ValueOwned::Undefined => JsString::default(),
             value => {
+                let value = value.into_value();
                 let method = property_value(value.clone(), "toLocaleString", env)?;
                 let localized = call_function(method, value, Vec::new(), env, false)?;
                 to_js_string_with_env(localized, env)?
@@ -58,7 +70,7 @@ pub(crate) fn native_array_prototype_to_locale_string(
         };
         parts.push(part);
     }
-    Ok(Value::String(join_js_strings(&parts, &JsString::from(","))))
+    Ok(Value::string(join_js_strings(&parts, &JsString::from(","))))
 }
 
 pub(crate) fn array_join(
@@ -79,10 +91,13 @@ fn array_join_array_like(
     let mut parts = Vec::with_capacity(array_like.length);
     for index in 0..array_like.length {
         let element = property_value(array_like.receiver.clone(), &index.to_string(), env)?;
-        let part = match element {
-            Value::Null | Value::Undefined => JsString::default(),
-            Value::Array(_) => array_join(element, &comma, env)?,
-            value => to_js_string_with_env(value, env)?,
+        let part = match element.into_owned() {
+            crate::ValueOwned::Null | crate::ValueOwned::Undefined => JsString::default(),
+            crate::ValueOwned::Array(a) => array_join(Value::array(a), &comma, env)?,
+            value => {
+                let value = value.into_value();
+                to_js_string_with_env(value, env)?
+            }
         };
         parts.push(part);
     }

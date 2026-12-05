@@ -122,7 +122,7 @@ impl MegaHit {
                 true
             }
             Self::Null => {
-                crate::bytecode::frame_bank::store_slot(dst, Value::Null);
+                crate::bytecode::frame_bank::store_slot(dst, Value::null());
                 true
             }
             Self::Undefined => {
@@ -219,13 +219,13 @@ impl MegaTable {
                         crate::diagnostics::count!(ic_mega_misses_invalid);
                         return MegaHit::Miss;
                     };
-                    match value {
-                        Value::Number(n) => MegaHit::Number(*n),
-                        Value::Boolean(b) => MegaHit::Boolean(*b),
-                        Value::Null => MegaHit::Null,
-                        Value::Undefined => MegaHit::Undefined,
-                        heap => {
-                            MegaHit::Heap(crate::bytecode::frame_bank::clone_heap_value_cold(heap))
+                    match value.view() {
+                        crate::ValueView::Number(n) => MegaHit::Number(n),
+                        crate::ValueView::Boolean(b) => MegaHit::Boolean(b),
+                        crate::ValueView::Null => MegaHit::Null,
+                        crate::ValueView::Undefined => MegaHit::Undefined,
+                        _ => {
+                            MegaHit::Heap(crate::bytecode::frame_bank::clone_heap_value_cold(value))
                         }
                     }
                 }
@@ -251,12 +251,20 @@ impl MegaTable {
                         crate::diagnostics::count!(ic_mega_misses_invalid);
                         return MegaHit::Miss;
                     }
-                    match entry.constant.as_ref().and_then(Constant::data) {
-                        Some(Value::Number(n)) => MegaHit::Number(n),
-                        Some(Value::Boolean(b)) => MegaHit::Boolean(b),
-                        Some(Value::Null) => MegaHit::Null,
-                        Some(Value::Undefined) => MegaHit::Undefined,
-                        Some(v) => MegaHit::Heap(v),
+                    match entry
+                        .constant
+                        .as_ref()
+                        .and_then(Constant::data)
+                        .map(crate::Value::into_owned)
+                    {
+                        Some(crate::ValueOwned::Number(n)) => MegaHit::Number(n),
+                        Some(crate::ValueOwned::Boolean(b)) => MegaHit::Boolean(b),
+                        Some(crate::ValueOwned::Null) => MegaHit::Null,
+                        Some(crate::ValueOwned::Undefined) => MegaHit::Undefined,
+                        Some(v) => {
+                            let v = v.into_value();
+                            MegaHit::Heap(v)
+                        }
                         None => {
                             crate::diagnostics::count!(ic_mega_misses_invalid);
                             return MegaHit::Miss;

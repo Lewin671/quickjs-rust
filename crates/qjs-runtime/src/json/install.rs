@@ -40,9 +40,9 @@ pub(crate) fn install_json(
         NativeFunction::JsonStringify,
     );
 
-    let json_value = Value::Object(json_object);
+    let json_value = Value::object(json_object);
     env.insert_realm("JSON".to_owned(), json_value.clone());
-    if let Value::Object(global_object) = global_this {
+    if let crate::ValueView::Object(global_object) = global_this.view() {
         global_object.define_non_enumerable("JSON".to_owned(), json_value);
     }
 }
@@ -56,7 +56,7 @@ fn define_json_function(
 ) {
     object.define_non_enumerable(
         key.to_owned(),
-        Value::Function(Function::new_native(
+        Value::function(Function::new_native(
             Some(key),
             length,
             native,

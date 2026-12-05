@@ -5,9 +5,12 @@ pub(super) fn array_at_index(
     index: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Option<usize>, RuntimeError> {
-    let number = match index {
-        Value::Undefined => 0.0,
-        value => to_number_with_env(value, env)?,
+    let number = match index.into_owned() {
+        crate::ValueOwned::Undefined => 0.0,
+        value => {
+            let value = value.into_value();
+            to_number_with_env(value, env)?
+        }
     };
     if number.is_nan() {
         return Ok(Some(0));
@@ -31,9 +34,12 @@ pub(super) fn array_search_start_index(
     from_index: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<usize, RuntimeError> {
-    let number = match from_index {
-        Value::Undefined => 0.0,
-        value => to_number_with_env(value, env)?,
+    let number = match from_index.into_owned() {
+        crate::ValueOwned::Undefined => 0.0,
+        value => {
+            let value = value.into_value();
+            to_number_with_env(value, env)?
+        }
     };
     if number.is_nan() {
         return Ok(0);
@@ -82,9 +88,12 @@ pub(super) fn array_slice_start(
     start: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<usize, RuntimeError> {
-    let number = match start {
-        Value::Undefined => 0.0,
-        value => to_number_with_env(value, env)?,
+    let number = match start.into_owned() {
+        crate::ValueOwned::Undefined => 0.0,
+        value => {
+            let value = value.into_value();
+            to_number_with_env(value, env)?
+        }
     };
     Ok(relative_array_index(length, number))
 }
@@ -94,9 +103,12 @@ pub(super) fn array_slice_end(
     end: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<usize, RuntimeError> {
-    let number = match end {
-        Value::Undefined => return Ok(length),
-        value => to_number_with_env(value, env)?,
+    let number = match end.into_owned() {
+        crate::ValueOwned::Undefined => return Ok(length),
+        value => {
+            let value = value.into_value();
+            to_number_with_env(value, env)?
+        }
     };
     Ok(relative_array_index(length, number))
 }

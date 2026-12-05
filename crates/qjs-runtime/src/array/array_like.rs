@@ -14,14 +14,16 @@ pub(crate) fn array_like_length(
     env: &mut crate::context::Context<'_>,
 ) -> Result<ArrayLikeLength, RuntimeError> {
     let receiver = array_like_receiver(value, env);
-    let length = match receiver.clone() {
-        Value::Array(array) => array.len(),
-        Value::String(value) => value.len_units(),
-        Value::BigInt(_) | Value::Object(_) | Value::Proxy(_) => {
+    let length = match receiver.clone().into_owned() {
+        crate::ValueOwned::Array(array) => array.len(),
+        crate::ValueOwned::String(value) => value.len_units(),
+        crate::ValueOwned::BigInt(_)
+        | crate::ValueOwned::Object(_)
+        | crate::ValueOwned::Proxy(_) => {
             to_length_with_env(property_value(receiver.clone(), "length", env)?, env)?
         }
-        Value::Function(function) => function.params.length(),
-        Value::Null | Value::Undefined => {
+        crate::ValueOwned::Function(function) => function.params.length(),
+        crate::ValueOwned::Null | crate::ValueOwned::Undefined => {
             return Err(RuntimeError {
                 thrown: None,
                 message: format!("{context} called on null or undefined"),
@@ -37,33 +39,33 @@ pub(crate) fn array_like_values_with_env(
     context: &str,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Vec<Value>, RuntimeError> {
-    match value {
-        Value::Array(array) => Ok(array.to_vec()),
-        Value::String(value) => Ok(value
+    match value.into_owned() {
+        crate::ValueOwned::Array(array) => Ok(array.to_vec()),
+        crate::ValueOwned::String(value) => Ok(value
             .code_units_iter()
-            .map(|unit| Value::String(crate::JsString::from_code_unit(unit)))
+            .map(|unit| Value::string(crate::JsString::from_code_unit(unit)))
             .collect()),
-        Value::Boolean(_)
-        | Value::BigInt(_)
-        | Value::Number(_)
-        | Value::Object(_)
-        | Value::Proxy(_) => {
-            let receiver = array_like_receiver(value, env);
+        value @ (crate::ValueOwned::Boolean(_)
+        | crate::ValueOwned::BigInt(_)
+        | crate::ValueOwned::Number(_)
+        | crate::ValueOwned::Object(_)
+        | crate::ValueOwned::Proxy(_)) => {
+            let receiver = array_like_receiver(value.into_value(), env);
             let length = to_length_with_env(property_value(receiver.clone(), "length", env)?, env)?;
             array_like_values_from_receiver(receiver, length, env)
         }
-        Value::Function(function) => {
+        crate::ValueOwned::Function(function) => {
             let length = function.params.length();
             Ok((0..length)
                 .map(|index| {
                     function
                         .own_property(&index.to_string())
                         .map(|property| property.value.clone())
-                        .unwrap_or(Value::Undefined)
+                        .unwrap_or(Value::undefined())
                 })
                 .collect())
         }
-        Value::Null | Value::Undefined => Err(RuntimeError {
+        crate::ValueOwned::Null | crate::ValueOwned::Undefined => Err(RuntimeError {
             thrown: None,
             message: format!("{context} called on null or undefined"),
         }),
@@ -134,7 +136,7 @@ fn for_each_iterable_value_from_method_with_env<F>(
 where
     F: FnMut(Value, &mut crate::context::Context<'_>) -> Result<(), RuntimeError>,
 {
-    if !matches!(iterator_method, Value::Function(_)) {
+    if !matches!(iterator_method.view(), crate::ValueView::Function(_)) {
         return Err(RuntimeError {
             thrown: None,
             message: format!("{context} argument is not iterable"),
@@ -148,7 +150,7 @@ where
         });
     }
     let next = property_value(iterator.clone(), "next", env)?;
-    if !matches!(next, Value::Function(_)) {
+    if !matches!(next.view(), crate::ValueView::Function(_)) {
         return Err(RuntimeError {
             thrown: None,
             message: format!("{context} iterator next method is not callable"),
@@ -182,22 +184,25 @@ pub(crate) fn array_like_values_from_receiver(
     length: usize,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Vec<Value>, RuntimeError> {
-    match receiver {
-        Value::Object(object) => object_array_like_values(object, length, env),
-        Value::Proxy(_) => (0..length)
-            .map(|index| property_value(receiver.clone(), &index.to_string(), env))
-            .collect(),
-        Value::Array(array) => Ok(array.to_vec()),
-        Value::String(value) => Ok(value
+    match receiver.into_owned() {
+        crate::ValueOwned::Object(object) => object_array_like_values(object, length, env),
+        crate::ValueOwned::Proxy(proxy) => {
+            let receiver = Value::proxy(proxy);
+            (0..length)
+                .map(|index| property_value(receiver.clone(), &index.to_string(), env))
+                .collect()
+        }
+        crate::ValueOwned::Array(array) => Ok(array.to_vec()),
+        crate::ValueOwned::String(value) => Ok(value
             .code_units_iter()
-            .map(|unit| Value::String(crate::JsString::from_code_unit(unit)))
+            .map(|unit| Value::string(crate::JsString::from_code_unit(unit)))
             .collect()),
-        Value::Function(function) => Ok((0..length)
+        crate::ValueOwned::Function(function) => Ok((0..length)
             .map(|index| {
                 function
                     .own_property(&index.to_string())
                     .map(|property| property.value.clone())
-                    .unwrap_or(Value::Undefined)
+                    .unwrap_or(Value::undefined())
             })
             .collect()),
         _ => Ok(Vec::new()),
@@ -209,7 +214,7 @@ fn object_array_like_values(
     length: usize,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Vec<Value>, RuntimeError> {
-    let receiver = Value::Object(object.clone());
+    let receiver = Value::object(object.clone());
     let mut values = Vec::with_capacity(length);
     for index in 0..length {
         let key = index.to_string();
@@ -225,11 +230,14 @@ fn object_array_like_values(
 }
 
 pub(super) fn array_like_receiver(value: Value, env: &crate::context::Context<'_>) -> Value {
-    match value {
-        Value::Boolean(_) | Value::BigInt(_) | Value::Number(_) | Value::String(_) => {
+    match value.view() {
+        crate::ValueView::Boolean(_)
+        | crate::ValueView::BigInt(_)
+        | crate::ValueView::Number(_)
+        | crate::ValueView::String(_) => {
             object::boxed_primitive(value.clone(), env).unwrap_or(value)
         }
-        Value::Object(ref object) if symbol::is_symbol_primitive(object) => {
+        crate::ValueView::Object(object) if symbol::is_symbol_primitive(object) => {
             // A Symbol primitive (represented as `Value::Object`) is boxed to a
             // Symbol wrapper object by ToObject, like the other primitives.
             object::boxed_primitive(value.clone(), env).unwrap_or(value)
@@ -240,13 +248,13 @@ pub(super) fn array_like_receiver(value: Value, env: &crate::context::Context<'_
 
 fn is_object_like(value: &Value) -> bool {
     matches!(
-        value,
-        Value::Object(_)
-            | Value::Array(_)
-            | Value::Function(_)
-            | Value::Map(_)
-            | Value::Set(_)
-            | Value::Proxy(_)
+        value.view(),
+        crate::ValueView::Object(_)
+            | crate::ValueView::Array(_)
+            | crate::ValueView::Function(_)
+            | crate::ValueView::Map(_)
+            | crate::ValueView::Set(_)
+            | crate::ValueView::Proxy(_)
     )
 }
 
@@ -256,7 +264,10 @@ fn iterator_close_on_throw(
     env: &mut crate::context::Context<'_>,
 ) -> RuntimeError {
     if let Ok(return_method) = property_value(iterator.clone(), "return", env)
-        && !matches!(return_method, Value::Null | Value::Undefined)
+        && !matches!(
+            return_method.view(),
+            crate::ValueView::Null | crate::ValueView::Undefined
+        )
     {
         let _ = call_function(return_method, iterator.clone(), Vec::new(), env, false);
     }

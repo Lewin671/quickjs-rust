@@ -287,5 +287,5 @@ fn wide_property_keys_remain_visible_across_reintern_and_typeof_atom_equality() 
         "#,
     )
     .expect("evaluates");
-    assert_eq!(value, crate::Value::String("0|true|7|true".into()));
+    assert_eq!(value, crate::Value::string("0|true|7|true".into()));
 }

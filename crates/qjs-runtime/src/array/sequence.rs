@@ -42,12 +42,18 @@ pub(crate) fn native_array_prototype_slice(
     let length = array_like.length;
     let start = array_slice_start(
         length,
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
     let end = array_slice_end(
         length,
-        argument_values.get(1).cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .get(1)
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
     let count = end.saturating_sub(start);
@@ -62,7 +68,8 @@ pub(crate) fn native_array_prototype_slice(
     let result = array_species_create(array_like.receiver.clone(), count, "slice", env)?;
     // A dense source reads each element as a plain own value, and a plain
     // target takes each definition as is: copy the range in one step.
-    if let (Value::Array(source), Value::Array(target)) = (&array_like.receiver, &result)
+    if let (crate::ValueView::Array(source), crate::ValueView::Array(target)) =
+        ((array_like.receiver).view(), (result).view())
         && let Some(true) = source.with_dense_readable_elements(|elements| {
             elements
                 .get(start..end)
@@ -101,7 +108,7 @@ pub(crate) fn native_array_prototype_to_reversed(
             env,
         )?);
     }
-    Ok(Value::Array(ArrayRef::new(env.realm(), values)))
+    Ok(Value::array(ArrayRef::new(env.realm(), values)))
 }
 
 pub(crate) fn native_array_prototype_to_spliced(
@@ -113,7 +120,10 @@ pub(crate) fn native_array_prototype_to_spliced(
     let length = source.length;
     let start = splice_start_with_env(
         length,
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
     let delete_count = to_spliced_delete_count(length, start, argument_values, env)?;
@@ -159,7 +169,7 @@ pub(crate) fn native_array_prototype_to_spliced(
             env,
         )?);
     }
-    Ok(Value::Array(ArrayRef::new(env.realm(), result)))
+    Ok(Value::array(ArrayRef::new(env.realm(), result)))
 }
 
 pub(crate) fn native_array_prototype_with(
@@ -176,14 +186,20 @@ pub(crate) fn native_array_prototype_with(
     }
     let index = array_at_index(
         source.length,
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?
     .ok_or_else(|| RuntimeError {
         thrown: None,
         message: "RangeError: Array.prototype.with index out of range".to_owned(),
     })?;
-    let replacement = argument_values.get(1).cloned().unwrap_or(Value::Undefined);
+    let replacement = argument_values
+        .get(1)
+        .cloned()
+        .unwrap_or(Value::undefined());
     let mut values = Vec::with_capacity(source.length);
     for offset in 0..source.length {
         if offset == index {
@@ -196,7 +212,7 @@ pub(crate) fn native_array_prototype_with(
             )?);
         }
     }
-    Ok(Value::Array(ArrayRef::new(env.realm(), values)))
+    Ok(Value::array(ArrayRef::new(env.realm(), values)))
 }
 
 fn concat_array_item(
@@ -221,28 +237,28 @@ fn is_concat_spreadable(
     }
     if let Some(symbol) = symbol::is_concat_spreadable_symbol(env) {
         let spreadable = property_value_key(value.clone(), &PropertyKey::Symbol(symbol), env)?;
-        if !matches!(spreadable, Value::Undefined) {
+        if !matches!(spreadable.view(), crate::ValueView::Undefined) {
             return Ok(is_truthy(&spreadable));
         }
     }
-    if matches!(value, Value::Array(_)) {
+    if matches!(value.view(), crate::ValueView::Array(_)) {
         return Ok(true);
     }
-    match value {
-        Value::Proxy(proxy) => crate::proxy::proxy_target_is_array_result(&proxy),
+    match value.into_owned() {
+        crate::ValueOwned::Proxy(proxy) => crate::proxy::proxy_target_is_array_result(&proxy),
         _ => Ok(false),
     }
 }
 
 fn is_object_like(value: &Value) -> bool {
     matches!(
-        value,
-        Value::Object(_)
-            | Value::Function(_)
-            | Value::Array(_)
-            | Value::Map(_)
-            | Value::Set(_)
-            | Value::Proxy(_)
+        value.view(),
+        crate::ValueView::Object(_)
+            | crate::ValueView::Function(_)
+            | crate::ValueView::Array(_)
+            | crate::ValueView::Map(_)
+            | crate::ValueView::Set(_)
+            | crate::ValueView::Proxy(_)
     )
 }
 
@@ -265,7 +281,8 @@ fn concat_spread_array(
         return Ok(next_index);
     }
     // A dense source array appended to a plain dense result.
-    if let (Value::Array(source), Value::Array(target)) = (&value, &result)
+    if let (crate::ValueView::Array(source), crate::ValueView::Array(target)) =
+        ((value).view(), (result).view())
         && !source.ptr_eq(target)
         && let Some(true) = source.with_dense_readable_elements(|elements| {
             elements.len() == length && target.define_plain_elements(next_index, elements)
@@ -293,10 +310,10 @@ fn concat_spread_typed_array_fast_path(
     value: &Value,
     length: usize,
 ) -> Result<Option<usize>, RuntimeError> {
-    let Value::Array(array) = &result else {
+    let crate::ValueView::Array(array) = (result).view() else {
         return Ok(None);
     };
-    let Value::Object(object) = value else {
+    let crate::ValueView::Object(object) = value.view() else {
         return Ok(None);
     };
     if !typed_array::is_typed_array_object(object) {

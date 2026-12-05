@@ -17,11 +17,11 @@ pub(crate) fn native_string_prototype_iterator(
         next_index: 0,
         done: false,
     });
-    Ok(Value::Object(iterator))
+    Ok(Value::object(iterator))
 }
 
 pub(crate) fn native_string_iterator_next(this_value: Value) -> Result<Value, RuntimeError> {
-    let Value::Object(iterator) = this_value else {
+    let crate::ValueOwned::Object(iterator) = this_value.into_owned() else {
         return Err(RuntimeError {
             thrown: None,
             message: "String iterator next called on non-object".to_owned(),
@@ -34,19 +34,27 @@ pub(crate) fn native_string_iterator_next(this_value: Value) -> Result<Value, Ru
         });
     };
     if slots.done {
-        return Ok(iterator_result(Value::Undefined, true, &iterator.domain()));
+        return Ok(iterator_result(
+            Value::undefined(),
+            true,
+            &iterator.domain(),
+        ));
     }
 
     let index = slots.next_index;
     let Some((code_point, next_index)) = slots.string.units().code_point_step_at(index) else {
         iterator.update_string_iterator_slots(|state| state.done = true);
-        return Ok(iterator_result(Value::Undefined, true, &iterator.domain()));
+        return Ok(iterator_result(
+            Value::undefined(),
+            true,
+            &iterator.domain(),
+        ));
     };
 
     iterator.update_string_iterator_slots(|state| state.next_index = next_index);
     let value = JsString::from_code_point(code_point);
     Ok(iterator_result(
-        Value::String(value),
+        Value::string(value),
         false,
         &iterator.domain(),
     ))
@@ -55,7 +63,7 @@ pub(crate) fn native_string_iterator_next(this_value: Value) -> Result<Value, Ru
 fn iterator_result(value: Value, done: bool, domain: &crate::property::atom::AtomDomain) -> Value {
     let properties = vec![
         ("value".to_owned(), value),
-        ("done".to_owned(), Value::Boolean(done)),
+        ("done".to_owned(), Value::boolean(done)),
     ];
-    Value::Object(ObjectRef::new_ordered(properties, domain))
+    Value::object(ObjectRef::new_ordered(properties, domain))
 }
