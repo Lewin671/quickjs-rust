@@ -929,7 +929,7 @@ impl Bytecode {
     fn compute_direct_leaf_template(&self) -> Option<Box<DirectLeafTemplate>> {
         if self.global_scope
             || self.locals.len() > u128::BITS as usize
-            || usize::from(self.reg_code.num_locals()) != self.locals.len()
+            || usize::from(self.reg_code.num_locals) != self.locals.len()
             || self.binding_plan.has_realm_lexicals
             || self
                 .locals
@@ -999,7 +999,7 @@ impl Bytecode {
                 && (local_init_mask & (1_u128 << slot)) == 0
         });
         Some(Box::new(DirectLeafTemplate {
-            num_registers: self.reg_code.num_registers(),
+            num_registers: self.reg_code.num_registers,
             uses_this: self.cached_uses_lexical_this,
             reads_new_target,
             creates_closures,

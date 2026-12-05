@@ -91,7 +91,7 @@ fn closure_exposure_keeps_future_tdz_and_excludes_inactive_sibling_blocks() {
         .sites
         .iter()
         .find(|site| {
-            body.reg_code.insts()[site.pc].op == crate::bytecode::reg_code::RegOp::NewFunction
+            body.reg_code.insts[site.pc].op == crate::bytecode::reg_code::RegOp::NewFunction
         })
         .unwrap();
     let names: Vec<_> = site
@@ -177,7 +177,7 @@ fn with_scope_keeps_its_variable_target_and_ordered_parent() {
         .sites
         .iter()
         .find(|site| {
-            body.reg_code.insts()[site.pc].op == crate::bytecode::reg_code::RegOp::CallDirectEval
+            body.reg_code.insts[site.pc].op == crate::bytecode::reg_code::RegOp::CallDirectEval
         })
         .unwrap();
     let scopes: Vec<_> = site

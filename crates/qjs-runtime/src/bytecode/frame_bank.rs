@@ -620,7 +620,7 @@ pub(crate) fn copy_value_into_slot(dst: &mut Value, src: &Value) {
 }
 
 #[inline(never)]
-pub(super) fn copy_non_number_reg_slot(regs: &mut [Value], dst: usize, src: usize) {
+fn copy_non_number_reg_slot(regs: &mut [Value], dst: usize, src: usize) {
     match &regs[src] {
         Value::Boolean(value) => {
             let value = *value;

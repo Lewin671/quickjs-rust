@@ -1646,32 +1646,32 @@ fn bitwise_not_number_cold(number: f64) -> f64 {
 
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn eval_number_unary_into<'brand>(
-    regs: &mut super::verified_code::VerifiedRegs<'brand, '_>,
-    dst: super::verified_code::RegIdx<'brand>,
-    src: super::verified_code::RegIdx<'brand>,
+pub(super) fn eval_number_unary_into(
+    regs: &mut [Value],
+    dst: u16,
+    src: u16,
     op: UnaryOp,
     src_is_local: bool,
 ) -> bool {
     match op {
         UnaryOp::Not => {
-            let result = !crate::is_truthy(regs.get(src));
+            let result = !crate::is_truthy(&regs[src as usize]);
             if !src_is_local && dst != src {
-                super::frame_bank::clear_slot(regs.get_mut(src));
+                super::frame_bank::clear_slot(&mut regs[src as usize]);
             }
-            super::frame_bank::store_bool_slot(regs.get_mut(dst), result);
+            super::frame_bank::store_bool_slot(&mut regs[dst as usize], result);
             return true;
         }
         UnaryOp::Void => {
             if !src_is_local && dst != src {
-                super::frame_bank::clear_slot(regs.get_mut(src));
+                super::frame_bank::clear_slot(&mut regs[src as usize]);
             }
-            super::frame_bank::clear_slot(regs.get_mut(dst));
+            super::frame_bank::clear_slot(&mut regs[dst as usize]);
             return true;
         }
         _ => {}
     }
-    let Value::Number(number) = *regs.get(src) else {
+    let Value::Number(number) = regs[src as usize] else {
         return false;
     };
     let result = match op {
@@ -1680,7 +1680,7 @@ pub(super) fn eval_number_unary_into<'brand>(
         UnaryOp::BitwiseNot => bitwise_not_number_cold(number),
         _ => return false,
     };
-    super::frame_bank::store_number_slot(regs.get_mut(dst), result);
+    super::frame_bank::store_number_slot(&mut regs[dst as usize], result);
     true
 }
 

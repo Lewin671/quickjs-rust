@@ -86,7 +86,7 @@ impl<'a> FrameProgramView<'a> {
         Self {
             bytecode,
             reg_code: &bytecode.reg_code,
-            insts: bytecode.reg_code.insts(),
+            insts: &bytecode.reg_code.insts,
         }
     }
 }
@@ -113,7 +113,7 @@ mod tests {
             observer.upgrade().is_some(),
             "the frame handle must be the surviving owner"
         );
-        assert_eq!(frame_handle.reg_code.insts().len(), 0);
+        assert_eq!(frame_handle.reg_code.insts.len(), 0);
         drop(frame_handle);
         assert!(
             observer.upgrade().is_none(),

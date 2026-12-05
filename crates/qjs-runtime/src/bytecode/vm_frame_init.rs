@@ -65,10 +65,10 @@ fn prepare_full_frame_into_storage(
         eprintln!(
             "CFVM params=({}) len={}",
             bytecode.parameter_names().join(","),
-            bytecode.reg_code.insts().len()
+            bytecode.reg_code.insts.len()
         );
         if std::env::var_os("QJS_CF_TRACE").is_some_and(|v| v == "3") {
-            eprintln!("CFVMCODE {:?}", bytecode.reg_code.insts());
+            eprintln!("CFVMCODE {:?}", bytecode.reg_code.insts);
         }
     }
     if bytecode.binding_plan.has_realm_lexicals {
@@ -80,8 +80,8 @@ fn prepare_full_frame_into_storage(
     }
 
     let is_direct_call = direct_call_slots.is_some();
-    let num_locals = usize::from(bytecode.reg_code.num_locals());
-    let num_registers = usize::from(bytecode.reg_code.num_registers());
+    let num_locals = usize::from(bytecode.reg_code.num_locals);
+    let num_registers = usize::from(bytecode.reg_code.num_registers);
     let argc = call_inputs.as_ref().map_or_else(
         || direct_call_slots.as_ref().map_or(0, |d| d.arguments.len()),
         |i| i.arguments.len(),
