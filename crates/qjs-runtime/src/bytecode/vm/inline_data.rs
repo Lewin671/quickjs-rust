@@ -1103,10 +1103,11 @@ pub(super) fn try_binary_const_non_number(
 
 #[inline(always)]
 pub(super) fn try_strict_eq_fast(left: &Value, right: &Value) -> Option<bool> {
-    if std::mem::discriminant(left) != std::mem::discriminant(right) {
+    let (lv, rv) = (left.view(), right.view());
+    if std::mem::discriminant(&lv) != std::mem::discriminant(&rv) {
         return Some(false);
     }
-    match (left.view(), right.view()) {
+    match (lv, rv) {
         (crate::ValueView::Number(l), crate::ValueView::Number(r)) => Some(l == r),
         (crate::ValueView::Boolean(l), crate::ValueView::Boolean(r)) => Some(l == r),
         (crate::ValueView::Null, crate::ValueView::Null)

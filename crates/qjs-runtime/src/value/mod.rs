@@ -1,9 +1,19 @@
 //! The JavaScript value representation.
 //!
-//! `Value` is one enum. Numbers, booleans, `null` and `undefined` are
-//! inline; strings, BigInts and every object kind are `Rc` handles, so a
-//! clone is at most a reference-count bump and object identity is handle
-//! identity (`ptr_eq`).
+//! [`Value`] is an opaque handle backed by [`repr::RawValue`]:
+//! - On 64-bit targets (default), `Value` is an 8-byte JSC-style pure-IEEE-754
+//!   NaN-boxed word (`size_of::<Value>() == 8`, `size_of::<Option<Value>>() == 8`)
+//!   storing untagged `NonNull<HeapHeader>` pointers for the 8 heap payload
+//!   types (`JsString`, `ObjectRef`, `ArrayRef`, `Function`, `MapRef`, `SetRef`,
+//!   `ProxyRef`, `BigIntRef`), immediate tags for `Boolean`/`Null`/`Undefined`,
+//!   and canonicalized `f64` numbers offset by `0x0002_0000_0000_0000`.
+//! - With `--features portable-value` (or on non-64-bit targets), `Value` falls
+//!   back to a safe 16-byte enum with identical JS semantics.
+//!
+//! Callers construct and inspect values exclusively through the typed facade in
+//! `value/access.rs` (`Value::undefined`, `Value::null`, `Value::boolean`,
+//! `Value::number`, `Value::string`, `Value::string_from_utf8`, `Value::kind`,
+//! `Value::is_*`, `Value::as_*`, `Value::string_to_utf8_lossy`).
 //!
 //! Strings are immutable to JavaScript and stored in canonical `Latin1 | Wide`
 //! UTF-16 code units; host UTF-8 enters through `Value::string_from_utf8` or
@@ -24,6 +34,7 @@ mod map;
 pub(crate) mod name_hash;
 mod object;
 mod property;
+mod repr;
 mod set;
 pub(crate) mod teardown;
 mod weak_target;
@@ -60,183 +71,173 @@ pub use set::SetRef;
 pub(crate) use set::SetWeakRef;
 pub(crate) use weak_target::WeakTarget;
 
-use crate::{Function, proxy::ProxyRef};
+use repr::RawValue;
 
-pub(crate) const VALUE_TAG_NUMBER: u8 = 0;
-pub(crate) const VALUE_TAG_BOOLEAN: u8 = 1;
-pub(crate) const VALUE_TAG_NULL: u8 = 2;
-pub(crate) const VALUE_TAG_UNDEFINED: u8 = 3;
-
-/// A JavaScript value supported by the current runtime.
+/// An opaque JavaScript value supported by the current runtime.
 ///
-/// The four non-owning inline primitive variants (`Number`, `Boolean`, `Null`,
-/// `Undefined`) occupy contiguous discriminants `0..=3` so
-/// [`Value::is_primitive`] lowers to a single unsigned tag compare (`tag < 4`).
-#[repr(u8)]
+/// Construct values with [`Value::undefined`], [`Value::null`],
+/// [`Value::boolean`], [`Value::number`], [`Value::string`], or
+/// [`Value::string_from_utf8`], and inspect them via [`Value::kind`],
+/// [`Value::is_undefined`], [`Value::is_null`], [`Value::is_nullish`],
+/// [`Value::is_boolean`], [`Value::is_number`], [`Value::is_string`],
+/// [`Value::is_bigint`], [`Value::is_symbol`], [`Value::is_object`],
+/// [`Value::as_number`], [`Value::as_boolean`], [`Value::as_js_string`],
+/// [`Value::into_js_string`], and [`Value::string_to_utf8_lossy`].
+#[repr(transparent)]
 #[derive(Clone)]
-#[allow(clippy::large_enum_variant)]
-pub enum Value {
-    /// Number value.
-    Number(f64) = VALUE_TAG_NUMBER,
-    /// Boolean value.
-    Boolean(bool) = VALUE_TAG_BOOLEAN,
-    /// Null value.
-    Null = VALUE_TAG_NULL,
-    /// Undefined value.
-    Undefined = VALUE_TAG_UNDEFINED,
-    /// String value backed by canonical Latin-1 / UTF-16 code units.
-    String(JsString) = 4,
-    /// Object value.
-    Object(ObjectRef) = 5,
-    /// Array object value.
-    Array(ArrayRef) = 6,
-    /// User-defined or native function.
-    Function(Function) = 7,
-    /// Map object value.
-    Map(MapRef) = 8,
-    /// Set object value.
-    Set(SetRef) = 9,
-    /// Proxy exotic object value.
-    Proxy(ProxyRef) = 10,
-    /// BigInt value.
-    BigInt(BigIntRef) = 11,
-}
+pub struct Value(RawValue);
 
+#[cfg(all(target_pointer_width = "64", not(feature = "portable-value")))]
 const _: () = {
-    assert!(VALUE_TAG_NUMBER == 0);
-    assert!(VALUE_TAG_BOOLEAN == 1);
-    assert!(VALUE_TAG_NULL == 2);
-    assert!(VALUE_TAG_UNDEFINED == 3);
+    assert!(std::mem::size_of::<Value>() == 8);
+    assert!(std::mem::size_of::<Option<Value>>() == 8);
+};
+
+#[cfg(any(not(target_pointer_width = "64"), feature = "portable-value"))]
+const _: () = {
     assert!(std::mem::size_of::<Value>() == 16);
     assert!(std::mem::size_of::<Option<Value>>() == 16);
 };
 
 impl fmt::Debug for Value {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Number(value) => formatter.debug_tuple("Number").field(value).finish(),
-            Self::BigInt(value) => formatter.debug_tuple("BigInt").field(value).finish(),
-            Self::String(value) => formatter
+        if self.0.is_debug_poison() {
+            return formatter.write_str("DebugPoison");
+        }
+        match self.view() {
+            ValueView::Number(value) => formatter.debug_tuple("Number").field(&value).finish(),
+            ValueView::BigInt(value) => formatter.debug_tuple("BigInt").field(value).finish(),
+            ValueView::String(value) => formatter
                 .debug_tuple("String")
                 .field(&value.to_utf8_lossy())
                 .finish(),
-            Self::Boolean(value) => formatter.debug_tuple("Boolean").field(value).finish(),
-            Self::Null => formatter.write_str("Null"),
-            Self::Undefined => formatter.write_str("Undefined"),
-            Self::Function(function) => formatter.debug_tuple("Function").field(function).finish(),
-            Self::Array(elements) => formatter.debug_tuple("Array").field(elements).finish(),
-            Self::Object(object) => formatter.debug_tuple("Object").field(object).finish(),
-            Self::Proxy(proxy) => formatter.debug_tuple("Proxy").field(proxy).finish(),
-            Self::Map(map) => formatter.debug_tuple("Map").field(map).finish(),
-            Self::Set(set) => formatter.debug_tuple("Set").field(set).finish(),
+            ValueView::Boolean(value) => formatter.debug_tuple("Boolean").field(&value).finish(),
+            ValueView::Null => formatter.write_str("Null"),
+            ValueView::Undefined => formatter.write_str("Undefined"),
+            ValueView::Function(function) => {
+                formatter.debug_tuple("Function").field(function).finish()
+            }
+            ValueView::Array(elements) => formatter.debug_tuple("Array").field(elements).finish(),
+            ValueView::Object(object) => formatter.debug_tuple("Object").field(object).finish(),
+            ValueView::Proxy(proxy) => formatter.debug_tuple("Proxy").field(proxy).finish(),
+            ValueView::Map(map) => formatter.debug_tuple("Map").field(map).finish(),
+            ValueView::Set(set) => formatter.debug_tuple("Set").field(set).finish(),
         }
     }
 }
 
 impl PartialEq for Value {
     fn eq(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Number(left), Self::Number(right)) => left == right,
-            (Self::BigInt(left), Self::BigInt(right)) => left == right,
-            (Self::String(left), Self::String(right)) => left == right,
-            (Self::Boolean(left), Self::Boolean(right)) => left == right,
-            (Self::Null, Self::Null) | (Self::Undefined, Self::Undefined) => true,
-            (Self::Function(left), Self::Function(right)) => left == right,
-            (Self::Array(left), Self::Array(right)) => left.ptr_eq(right),
-            (Self::Object(left), Self::Object(right)) => left.ptr_eq(right),
-            (Self::Proxy(left), Self::Proxy(right)) => left.ptr_eq(right),
-            (Self::Map(left), Self::Map(right)) => left.ptr_eq(right),
-            (Self::Set(left), Self::Set(right)) => left.ptr_eq(right),
+        if self.0.is_debug_poison() || other.0.is_debug_poison() {
+            return self.0.is_debug_poison() && other.0.is_debug_poison();
+        }
+        match (self.view(), other.view()) {
+            (ValueView::Number(left), ValueView::Number(right)) => left == right,
+            (ValueView::BigInt(left), ValueView::BigInt(right)) => left == right,
+            (ValueView::String(left), ValueView::String(right)) => left == right,
+            (ValueView::Boolean(left), ValueView::Boolean(right)) => left == right,
+            (ValueView::Null, ValueView::Null) | (ValueView::Undefined, ValueView::Undefined) => {
+                true
+            }
+            (ValueView::Function(left), ValueView::Function(right)) => left == right,
+            (ValueView::Array(left), ValueView::Array(right)) => left.ptr_eq(right),
+            (ValueView::Object(left), ValueView::Object(right)) => left.ptr_eq(right),
+            (ValueView::Proxy(left), ValueView::Proxy(right)) => left.ptr_eq(right),
+            (ValueView::Map(left), ValueView::Map(right)) => left.ptr_eq(right),
+            (ValueView::Set(left), ValueView::Set(right)) => left.ptr_eq(right),
             _ => false,
         }
     }
 }
 
 impl Value {
-    /// Returns `true` for the four non-owning inline primitive variants
-    /// (`Number`, `Boolean`, `Null`, `Undefined`) that occupy contiguous
-    /// discriminants `0..=3` and have trivial no-op drop semantics.
+    /// Returns `true` for non-owning inline primitives (`Number`, `Boolean`,
+    /// `Null`, `Undefined`, and internal debug poison) that have no-op drop
+    /// semantics.
     #[inline(always)]
     #[must_use]
-    pub(crate) const fn is_primitive(&self) -> bool {
-        matches!(
-            self,
-            Self::Number(_) | Self::Boolean(_) | Self::Null | Self::Undefined
-        )
+    pub(crate) fn is_primitive(&self) -> bool {
+        self.0.is_primitive()
     }
 
     /// Constructs a JavaScript String from host UTF-8 scalar text.
     pub fn string_from_utf8(value: &str) -> Self {
-        Self::String(JsString::from_utf8_str(value))
+        Self::string(JsString::from_utf8_str(value))
     }
 
     /// Returns a host UTF-8 view of a JavaScript String. Valid surrogate pairs
     /// are recombined and isolated surrogates are replaced with U+FFFD.
     #[must_use]
     pub fn string_to_utf8_lossy(&self) -> Option<String> {
-        match self {
-            Self::String(value) => Some(value.to_utf8_lossy()),
-            _ => None,
-        }
+        self.as_js_string().map(JsString::to_utf8_lossy)
     }
 
     pub(crate) fn bigint(value: BigInt) -> Self {
-        Self::BigInt(BigIntRef::new(value))
+        Self::bigint_ref(BigIntRef::new(value))
     }
 
     pub(crate) fn is_uninitialized_lexical_marker(&self) -> bool {
-        matches!(self, Self::Function(function) if function.is_uninitialized_lexical_marker())
+        self.as_function()
+            .is_some_and(crate::Function::is_uninitialized_lexical_marker)
     }
 
     pub(crate) fn same_value(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Number(left), Self::Number(right)) => {
+        match (self.view(), other.view()) {
+            (ValueView::Number(left), ValueView::Number(right)) => {
                 (left.is_nan() && right.is_nan()) || left.to_bits() == right.to_bits()
             }
-            (Self::BigInt(left), Self::BigInt(right)) => left == right,
-            (Self::String(left), Self::String(right)) => left == right,
-            (Self::Boolean(left), Self::Boolean(right)) => left == right,
-            (Self::Null, Self::Null) | (Self::Undefined, Self::Undefined) => true,
-            (Self::Function(left), Self::Function(right)) => left == right,
-            (Self::Array(left), Self::Array(right)) => left.ptr_eq(right),
-            (Self::Object(left), Self::Object(right)) => left.ptr_eq(right),
-            (Self::Proxy(left), Self::Proxy(right)) => left.ptr_eq(right),
-            (Self::Map(left), Self::Map(right)) => left.ptr_eq(right),
-            (Self::Set(left), Self::Set(right)) => left.ptr_eq(right),
+            (ValueView::BigInt(left), ValueView::BigInt(right)) => left == right,
+            (ValueView::String(left), ValueView::String(right)) => left == right,
+            (ValueView::Boolean(left), ValueView::Boolean(right)) => left == right,
+            (ValueView::Null, ValueView::Null) | (ValueView::Undefined, ValueView::Undefined) => {
+                true
+            }
+            (ValueView::Function(left), ValueView::Function(right)) => left == right,
+            (ValueView::Array(left), ValueView::Array(right)) => left.ptr_eq(right),
+            (ValueView::Object(left), ValueView::Object(right)) => left.ptr_eq(right),
+            (ValueView::Proxy(left), ValueView::Proxy(right)) => left.ptr_eq(right),
+            (ValueView::Map(left), ValueView::Map(right)) => left.ptr_eq(right),
+            (ValueView::Set(left), ValueView::Set(right)) => left.ptr_eq(right),
             _ => false,
         }
     }
 
     pub(crate) fn same_value_zero(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Number(left), Self::Number(right)) => {
-                (left.is_nan() && right.is_nan()) || left == right
-            }
-            _ => self.same_value(other),
+        if let (Some(left), Some(right)) = (self.as_number(), other.as_number()) {
+            return (left.is_nan() && right.is_nan()) || left == right;
         }
+        self.same_value(other)
     }
 }
 
 #[cfg(test)]
 mod layout_tests {
-    use super::Value;
+    use super::{Value, ValueView};
 
     #[test]
-    fn value_stays_two_machine_words() {
-        assert_eq!(std::mem::size_of::<Value>(), 16);
-        assert_eq!(std::mem::size_of::<Option<Value>>(), 16);
+    fn value_matches_target_representation_size() {
+        #[cfg(all(target_pointer_width = "64", not(feature = "portable-value")))]
+        {
+            assert_eq!(std::mem::size_of::<Value>(), 8);
+            assert_eq!(std::mem::size_of::<Option<Value>>(), 8);
+        }
+        #[cfg(any(not(target_pointer_width = "64"), feature = "portable-value"))]
+        {
+            assert_eq!(std::mem::size_of::<Value>(), 16);
+            assert_eq!(std::mem::size_of::<Option<Value>>(), 16);
+        }
     }
 
     #[test]
     fn is_primitive_covers_every_value_variant() {
         let samples = [
-            (Value::Number(1.5), true),
-            (Value::Number(f64::NAN), true),
-            (Value::Number(-0.0), true),
-            (Value::Boolean(true), true),
-            (Value::Boolean(false), true),
-            (Value::Null, true),
-            (Value::Undefined, true),
+            (Value::number(1.5), true),
+            (Value::number(f64::NAN), true),
+            (Value::number(-0.0), true),
+            (Value::boolean(true), true),
+            (Value::boolean(false), true),
+            (Value::null(), true),
+            (Value::undefined(), true),
             (Value::string_from_utf8("hello"), false),
             (crate::eval("({})").unwrap(), false),
             (crate::eval("([1, 2])").unwrap(), false),
@@ -254,19 +255,19 @@ mod layout_tests {
                 *expected,
                 "unexpected is_primitive() for {value:?}"
             );
-            let idx = match value {
-                Value::Number(_) => 0,
-                Value::Boolean(_) => 1,
-                Value::Null => 2,
-                Value::Undefined => 3,
-                Value::String(_) => 4,
-                Value::Object(_) => 5,
-                Value::Array(_) => 6,
-                Value::Function(_) => 7,
-                Value::Map(_) => 8,
-                Value::Set(_) => 9,
-                Value::Proxy(_) => 10,
-                Value::BigInt(_) => 11,
+            let idx = match value.view() {
+                ValueView::Number(_) => 0,
+                ValueView::Boolean(_) => 1,
+                ValueView::Null => 2,
+                ValueView::Undefined => 3,
+                ValueView::String(_) => 4,
+                ValueView::Object(_) => 5,
+                ValueView::Array(_) => 6,
+                ValueView::Function(_) => 7,
+                ValueView::Map(_) => 8,
+                ValueView::Set(_) => 9,
+                ValueView::Proxy(_) => 10,
+                ValueView::BigInt(_) => 11,
             };
             seen[idx] = true;
         }
@@ -278,9 +279,9 @@ mod layout_tests {
 
     #[test]
     fn host_utf8_string_constructor_preserves_sentinel_range_scalars() {
-        let Value::String(value) = Value::string_from_utf8("\u{F0000}") else {
-            unreachable!("constructor must return a string");
-        };
+        let value = Value::string_from_utf8("\u{F0000}")
+            .into_js_string()
+            .expect("constructor must return a string");
         assert_eq!(value.to_code_units(), vec![0xDB80, 0xDC00]);
     }
 

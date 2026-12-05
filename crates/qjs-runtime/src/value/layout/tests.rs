@@ -12,8 +12,16 @@ fn physical_budgets() {
     assert_eq!(std::mem::size_of::<KeyId>(), 4);
     assert_eq!(std::mem::size_of::<KeyLease>(), 8);
     assert_eq!(std::mem::size_of::<ShapeEntry>(), 16);
-    assert_eq!(std::mem::size_of::<NamedStore>(), 64);
-    assert_eq!(std::mem::size_of::<RefCell<NamedStore>>(), 72);
+    #[cfg(all(target_pointer_width = "64", not(feature = "portable-value")))]
+    {
+        assert_eq!(std::mem::size_of::<NamedStore>(), 56);
+        assert_eq!(std::mem::size_of::<RefCell<NamedStore>>(), 64);
+    }
+    #[cfg(any(not(target_pointer_width = "64"), feature = "portable-value"))]
+    {
+        assert_eq!(std::mem::size_of::<NamedStore>(), 64);
+        assert_eq!(std::mem::size_of::<RefCell<NamedStore>>(), 72);
+    }
 }
 
 #[test]

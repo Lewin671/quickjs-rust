@@ -215,6 +215,9 @@ mod tests {
     #[test]
     #[cfg(target_pointer_width = "64")]
     fn property_stays_within_four_machine_words() {
+        #[cfg(not(feature = "portable-value"))]
+        assert_eq!(std::mem::size_of::<Property>(), 24);
+        #[cfg(feature = "portable-value")]
         assert_eq!(std::mem::size_of::<Property>(), 32);
     }
 

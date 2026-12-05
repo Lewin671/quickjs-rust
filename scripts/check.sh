@@ -86,6 +86,13 @@ qjs_check_stage "clippy (perf-counters)" \
   "$CARGO_BIN" clippy -p qjs-runtime -p qjs-cli --features perf-counters --all-targets -- -D warnings
 qjs_check_stage "perf-counters feature tests" \
   "$CARGO_BIN" test -p qjs-runtime --features perf-counters tests::diagnostics
+# The opt-in `portable-value` feature selects the safe 16-byte enum fallback
+# for `Value` (for non-64-bit or >48-bit-VA hosts). Lint and test it explicitly
+# so the fallback path never bitrots.
+qjs_check_stage "clippy (portable-value)" \
+  "$CARGO_BIN" clippy -p qjs-runtime --features portable-value --all-targets -- -D warnings
+qjs_check_stage "portable-value feature tests" \
+  "$CARGO_BIN" test -p qjs-runtime --features portable-value value::
 if [ "${QJS_CHECK_SPLIT_RUNTIME_TESTS:-0}" = "1" ]; then
   qjs_check_stage "non-runtime crate tests" \
     "$CARGO_BIN" test -p qjs-ast -p qjs-lexer -p qjs-parser -p qjs-cli

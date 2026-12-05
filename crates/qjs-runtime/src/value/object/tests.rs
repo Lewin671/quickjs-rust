@@ -62,6 +62,9 @@ fn ordinary_object_keeps_cold_state_unallocated() {
     assert!(object.own_property_symbols().is_empty());
     assert!(object.to_string_tag().is_none());
     assert!(object.0.cold.get().is_none());
+    #[cfg(all(target_pointer_width = "64", not(feature = "portable-value")))]
+    assert_eq!(mem::size_of::<ObjectData>(), 88);
+    #[cfg(any(not(target_pointer_width = "64"), feature = "portable-value"))]
     assert_eq!(mem::size_of::<ObjectData>(), 96);
 }
 

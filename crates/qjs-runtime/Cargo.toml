@@ -27,6 +27,11 @@ agents = ["dep:parking_lot"]
 # build with it on is a diagnostic build and must not be used for timing.
 perf-counters = []
 
+# Opt-in safe 16-byte enum `Value` representation fallback for non-64-bit,
+# >48-bit-VA, or pointer-tagging hosts (e.g. CHERI / 57-bit VA / MTE). Default
+# on 64-bit targets uses the 8-byte JSC-style NaN-boxed representation.
+portable-value = []
+
 [dependencies]
 num-bigint = "0.4"
 num-traits = "0.2"

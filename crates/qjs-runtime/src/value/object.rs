@@ -407,7 +407,9 @@ pub(crate) struct ObjectData {
     cold: OnceCell<ColdPayload>,
 }
 
-#[cfg(target_pointer_width = "64")]
+#[cfg(all(target_pointer_width = "64", not(feature = "portable-value")))]
+const _: () = assert!(std::mem::size_of::<ObjectData>() <= 88);
+#[cfg(all(target_pointer_width = "64", feature = "portable-value"))]
 const _: () = assert!(std::mem::size_of::<ObjectData>() == 96);
 
 #[derive(Default)]

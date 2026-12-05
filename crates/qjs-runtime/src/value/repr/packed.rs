@@ -1,0 +1,621 @@
+//! 8-byte JSC-style pure-IEEE-754 NaN-boxed [`RawValue`] representation.
+//!
+//! # Bit Layout (64-bit, 48-bit canonical user VA, 8-byte-aligned `HeapBox`)
+//! - `0x0000_0000_0000_0000`: reserved niche for `Option<Value>::None` (never
+//!   a valid `RawValue`, enforced by `NonNull<HeapHeader>`).
+//! - `0x0000_0000_0000_0008 ..= 0x0000_ffff_ffff_fff8`: untagged
+//!   `NonNull<HeapHeader>` pointer (`(addr >> 48) == 0 && (addr & 7) == 0`),
+//!   preserving full `HeapBox<T>` allocation provenance under Strict Provenance
+//!   and Tree Borrows.
+//! - `0x0001_0000_0000_0000`: `Boolean(false)`
+//! - `0x0001_0000_0000_0001`: `Boolean(true)`
+//! - `0x0001_0000_0000_0002`: `Null`
+//! - `0x0001_0000_0000_0003`: `Undefined`
+//! - `0x0001_0000_0000_0004`: internal debug poison sentinel (used only by
+//!   `frame_bank.rs` released-slot poisoning; never exposed to JS)
+//! - `>= 0x0002_0000_0000_0000`: pure IEEE-754 `f64` encoded via
+//!   `canonical_bits.wrapping_add(DOUBLE_OFFSET)`, where every NaN is
+//!   canonicalized to `CANON_NAN_BITS = 0x7ff8_0000_0000_0000` (encoded
+//!   `0x7ffa_0000_0000_0000`). Valid encoded number ranges are strictly:
+//!   `(0x0002_0000_0000_0000..=0x7ff2_0000_0000_0000) | {0x7ffa_0000_0000_0000} |
+//!   (0x8002_0000_0000_0000..=0xfff2_0000_0000_0000)`.
+//!
+//! # Safety Invariant for Guarded View Punning
+//! Borrowing `&ObjectRef` / `&JsString` / `&ArrayRef` / `&Function` / `&MapRef`
+//! / `&SetRef` / `&ProxyRef` / `&BigIntRef` from `&RawValue` is performed
+//! exclusively through [`RawValue::as_heap_rc`], which verifies `self.is_heap()`
+//! and `header.kind == Payload::KIND` (with a `debug_assert!` inside the
+//! `unsafe` block) before casting `&HeapRc<Payload>` to the `#[repr(transparent)]`
+//! handle wrapper.
+
+#![allow(unsafe_code)]
+
+use std::ptr::{self, NonNull};
+
+use num_bigint::BigInt;
+
+use crate::{
+    Function,
+    function::FunctionData,
+    proxy::{ProxyData, ProxyRef},
+    value::{
+        ArrayRef, BigIntRef, JsString, MapRef, ObjectRef, SetRef, ValueOwned, ValueView,
+        array::ArrayData,
+        heap_rc::{HeapHeader, HeapKind, HeapPayload, HeapRc, clone_header, drop_header},
+        js_string::StringData,
+        map::MapData,
+        object::ObjectData,
+        set::SetData,
+    },
+};
+
+pub(crate) const DOUBLE_OFFSET: u64 = 0x0002_0000_0000_0000;
+pub(crate) const CANON_NAN_BITS: u64 = 0x7ff8_0000_0000_0000;
+pub(crate) const ENCODED_CANON_NAN: u64 = CANON_NAN_BITS + DOUBLE_OFFSET; // 0x7ffa_0000_0000_0000
+const TAG_IMM_BASE: u64 = 0x0001_0000_0000_0000;
+const RAW_FALSE: u64 = TAG_IMM_BASE;
+const RAW_TRUE: u64 = TAG_IMM_BASE + 1;
+const RAW_NULL: u64 = TAG_IMM_BASE + 2;
+const RAW_UNDEFINED: u64 = TAG_IMM_BASE + 3;
+const RAW_DEBUG_POISON: u64 = TAG_IMM_BASE + 4;
+
+/// Tight validity predicate for canonicalized `f64` encodings:
+/// - `[+0.0 ..= +Infinity]`: `0x0002_0000_0000_0000..=0x7ff2_0000_0000_0000`
+/// - canonical quiet NaN: `0x7ffa_0000_0000_0000`
+/// - `[-0.0 ..= -Infinity]`: `0x8002_0000_0000_0000..=0xfff2_0000_0000_0000`
+///
+/// Rejects every non-canonical positive NaN, every negative NaN (starting at
+/// `0xfff2_0000_0000_0001`, including x86_64 `-QNaN` `0xfffa_0000_0000_0000`),
+/// and all immediate/heap/niche bit patterns.
+#[inline(always)]
+pub(crate) const fn is_valid_encoded_number(bits: u64) -> bool {
+    (bits >= DOUBLE_OFFSET && bits <= 0x7ff2_0000_0000_0000)
+        || bits == ENCODED_CANON_NAN
+        || (bits >= 0x8002_0000_0000_0000 && bits <= 0xfff2_0000_0000_0000)
+}
+
+/// Packed 8-byte NaN-boxed value word. Storing `NonNull<HeapHeader>` preserves
+/// full `HeapBox<T>` pointer provenance for heap values while encoding
+/// immediates and `f64`s as provenance-free non-null addresses (`>= TAG_IMM_BASE`).
+#[repr(transparent)]
+pub(crate) struct RawValue(NonNull<HeapHeader>);
+
+const _: () = {
+    assert!(std::mem::size_of::<RawValue>() == 8);
+    assert!(std::mem::align_of::<RawValue>() == 8);
+    assert!(std::mem::size_of::<Option<RawValue>>() == 8);
+    assert!(std::mem::size_of::<JsString>() == std::mem::size_of::<NonNull<HeapHeader>>());
+    assert!(std::mem::size_of::<ObjectRef>() == std::mem::size_of::<NonNull<HeapHeader>>());
+    assert!(std::mem::size_of::<ArrayRef>() == std::mem::size_of::<NonNull<HeapHeader>>());
+    assert!(std::mem::size_of::<Function>() == std::mem::size_of::<NonNull<HeapHeader>>());
+    assert!(std::mem::size_of::<MapRef>() == std::mem::size_of::<NonNull<HeapHeader>>());
+    assert!(std::mem::size_of::<SetRef>() == std::mem::size_of::<NonNull<HeapHeader>>());
+    assert!(std::mem::size_of::<ProxyRef>() == std::mem::size_of::<NonNull<HeapHeader>>());
+    assert!(std::mem::size_of::<BigIntRef>() == std::mem::size_of::<NonNull<HeapHeader>>());
+};
+
+#[inline(always)]
+const fn non_heap_from_bits(bits: u64) -> RawValue {
+    debug_assert!(bits >= TAG_IMM_BASE);
+    // SAFETY: `bits >= TAG_IMM_BASE > 0`, so `without_provenance_mut(bits as usize)`
+    // is guaranteed non-null. Immediate and number encodings are never
+    // dereferenced as pointers.
+    RawValue(unsafe { NonNull::new_unchecked(ptr::without_provenance_mut(bits as usize)) })
+}
+
+#[inline(always)]
+fn encode_f64_bits(value: f64) -> u64 {
+    let bits = if value.is_nan() {
+        CANON_NAN_BITS
+    } else {
+        value.to_bits()
+    };
+    let encoded = bits.wrapping_add(DOUBLE_OFFSET);
+    debug_assert!(
+        is_valid_encoded_number(encoded),
+        "encoded f64 {encoded:#018x} outside canonical range"
+    );
+    encoded
+}
+
+impl RawValue {
+    #[inline(always)]
+    fn raw_bits(&self) -> u64 {
+        self.0.addr().get() as u64
+    }
+
+    #[inline(always)]
+    pub(crate) const fn undefined() -> Self {
+        non_heap_from_bits(RAW_UNDEFINED)
+    }
+
+    #[inline(always)]
+    pub(crate) const fn null() -> Self {
+        non_heap_from_bits(RAW_NULL)
+    }
+
+    #[inline(always)]
+    pub(crate) const fn boolean(value: bool) -> Self {
+        non_heap_from_bits(if value { RAW_TRUE } else { RAW_FALSE })
+    }
+
+    #[inline(always)]
+    pub(crate) const fn debug_poison() -> Self {
+        non_heap_from_bits(RAW_DEBUG_POISON)
+    }
+
+    #[inline(always)]
+    pub(crate) fn number(value: f64) -> Self {
+        non_heap_from_bits(encode_f64_bits(value))
+    }
+
+    #[inline(always)]
+    fn from_heap_rc<T: HeapPayload>(rc: HeapRc<T>) -> Self {
+        let ptr = HeapRc::into_raw_header(rc);
+        debug_assert!((ptr.addr().get() as u64) < TAG_IMM_BASE);
+        debug_assert!((ptr.addr().get() & 7) == 0);
+        Self(ptr)
+    }
+
+    #[inline(always)]
+    pub(crate) fn string(value: JsString) -> Self {
+        Self::from_heap_rc(value.into_heap_rc())
+    }
+
+    #[inline(always)]
+    pub(crate) fn object(value: ObjectRef) -> Self {
+        Self::from_heap_rc(value.into_heap_rc())
+    }
+
+    #[inline(always)]
+    pub(crate) fn array(value: ArrayRef) -> Self {
+        Self::from_heap_rc(value.into_heap_rc())
+    }
+
+    #[inline(always)]
+    pub(crate) fn function(value: Function) -> Self {
+        Self::from_heap_rc(value.into_heap_rc())
+    }
+
+    #[inline(always)]
+    pub(crate) fn map(value: MapRef) -> Self {
+        Self::from_heap_rc(value.into_heap_rc())
+    }
+
+    #[inline(always)]
+    pub(crate) fn set(value: SetRef) -> Self {
+        Self::from_heap_rc(value.into_heap_rc())
+    }
+
+    #[inline(always)]
+    pub(crate) fn proxy(value: ProxyRef) -> Self {
+        Self::from_heap_rc(value.into_heap_rc())
+    }
+
+    #[inline(always)]
+    pub(crate) fn bigint(value: BigIntRef) -> Self {
+        Self::from_heap_rc(value.into_heap_rc())
+    }
+
+    #[inline(always)]
+    pub(crate) fn is_heap(&self) -> bool {
+        self.raw_bits() < TAG_IMM_BASE
+    }
+
+    #[inline(always)]
+    pub(crate) fn is_primitive(&self) -> bool {
+        self.raw_bits() >= TAG_IMM_BASE
+    }
+
+    #[inline(always)]
+    pub(crate) fn is_undefined(&self) -> bool {
+        self.raw_bits() == RAW_UNDEFINED
+    }
+
+    #[inline(always)]
+    pub(crate) fn is_null(&self) -> bool {
+        self.raw_bits() == RAW_NULL
+    }
+
+    #[inline(always)]
+    pub(crate) fn is_nullish(&self) -> bool {
+        (self.raw_bits() & !1) == RAW_NULL
+    }
+
+    #[inline(always)]
+    pub(crate) fn is_debug_poison(&self) -> bool {
+        self.raw_bits() == RAW_DEBUG_POISON
+    }
+
+    #[inline(always)]
+    pub(crate) fn is_number(&self) -> bool {
+        self.raw_bits() >= DOUBLE_OFFSET
+    }
+
+    #[inline(always)]
+    pub(crate) fn is_boolean(&self) -> bool {
+        (self.raw_bits() & !1) == RAW_FALSE
+    }
+
+    #[inline(always)]
+    pub(crate) fn heap_kind(&self) -> Option<HeapKind> {
+        if !self.is_heap() {
+            return None;
+        }
+        // SAFETY: `self.is_heap()` guarantees `self.0` is an untagged live
+        // `NonNull<HeapHeader>` with `strong >= 1`.
+        Some(unsafe {
+            debug_assert!((self.0.addr().get() & 7) == 0);
+            self.0.as_ref().kind()
+        })
+    }
+
+    #[inline(always)]
+    pub(crate) fn as_number(&self) -> Option<f64> {
+        let bits = self.raw_bits();
+        if bits >= DOUBLE_OFFSET {
+            debug_assert!(
+                is_valid_encoded_number(bits),
+                "corrupted encoded number {bits:#018x}"
+            );
+            Some(f64::from_bits(bits.wrapping_sub(DOUBLE_OFFSET)))
+        } else {
+            None
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn as_boolean(&self) -> Option<bool> {
+        let bits = self.raw_bits();
+        if (bits & !1) == RAW_FALSE {
+            Some((bits & 1) != 0)
+        } else {
+            None
+        }
+    }
+
+    /// Sole guarded entry point for borrowing a typed `&HeapRc<T>` view from a
+    /// `RawValue` slot: requires `self.is_heap()` and `header.kind == T::KIND`.
+    #[inline(always)]
+    fn as_heap_rc<T: HeapPayload>(&self) -> Option<&HeapRc<T>> {
+        if !self.is_heap() {
+            return None;
+        }
+        // SAFETY: `self.is_heap()` guarantees `self.0` is a live
+        // `NonNull<HeapHeader>` with `strong >= 1` for the lifetime of `&self`,
+        // and `HeapRc::borrow_from_header` verifies `header.kind == T::KIND`
+        // before punning `&NonNull<HeapHeader>` to `&HeapRc<T>`.
+        unsafe { HeapRc::<T>::borrow_from_header(&self.0) }
+    }
+
+    #[inline(always)]
+    pub(crate) fn as_js_string(&self) -> Option<&JsString> {
+        let rc = self.as_heap_rc::<StringData>()?;
+        // SAFETY: `as_heap_rc::<StringData>` verified `self.is_heap()` and
+        // `header.kind == HeapKind::String`, and `JsString` is
+        // `#[repr(transparent)]` over `HeapRc<StringData>`.
+        unsafe {
+            debug_assert_eq!(self.0.as_ref().kind(), HeapKind::String);
+            Some(&*ptr::from_ref(rc).cast::<JsString>())
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn as_js_string_mut(&mut self) -> Option<&mut JsString> {
+        if !self.is_heap() {
+            return None;
+        }
+        // SAFETY: `self.is_heap()` guarantees `self.0` points to a live
+        // `HeapHeader`. Checking `kind == HeapKind::String` proves the slot
+        // owns a `HeapRc<StringData>`; `JsString` is `#[repr(transparent)]`
+        // over `HeapRc<StringData>` over `NonNull<HeapHeader>`, so mutating
+        // the `NonNull<HeapHeader>` word through `&mut JsString` (e.g. via COW
+        // `HeapRc::make_mut`) keeps the `RawValue` valid and properly owned.
+        unsafe {
+            if self.0.as_ref().kind() != HeapKind::String {
+                return None;
+            }
+            debug_assert_eq!(self.0.as_ref().kind(), HeapKind::String);
+            Some(&mut *ptr::from_mut(&mut self.0).cast::<JsString>())
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn as_object(&self) -> Option<&ObjectRef> {
+        let rc = self.as_heap_rc::<ObjectData>()?;
+        // SAFETY: `as_heap_rc::<ObjectData>` verified `self.is_heap()` and
+        // `header.kind == HeapKind::Object`, and `ObjectRef` is
+        // `#[repr(transparent)]` over `HeapRc<ObjectData>`.
+        unsafe {
+            debug_assert_eq!(self.0.as_ref().kind(), HeapKind::Object);
+            Some(&*ptr::from_ref(rc).cast::<ObjectRef>())
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn as_array(&self) -> Option<&ArrayRef> {
+        let rc = self.as_heap_rc::<ArrayData>()?;
+        // SAFETY: `as_heap_rc::<ArrayData>` verified `self.is_heap()` and
+        // `header.kind == HeapKind::Array`, and `ArrayRef` is
+        // `#[repr(transparent)]` over `HeapRc<ArrayData>`.
+        unsafe {
+            debug_assert_eq!(self.0.as_ref().kind(), HeapKind::Array);
+            Some(&*ptr::from_ref(rc).cast::<ArrayRef>())
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn as_function(&self) -> Option<&Function> {
+        let rc = self.as_heap_rc::<FunctionData>()?;
+        // SAFETY: `as_heap_rc::<FunctionData>` verified `self.is_heap()` and
+        // `header.kind == HeapKind::Function`, and `Function` is
+        // `#[repr(transparent)]` over `HeapRc<FunctionData>`.
+        unsafe {
+            debug_assert_eq!(self.0.as_ref().kind(), HeapKind::Function);
+            Some(&*ptr::from_ref(rc).cast::<Function>())
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn as_map(&self) -> Option<&MapRef> {
+        let rc = self.as_heap_rc::<MapData>()?;
+        // SAFETY: `as_heap_rc::<MapData>` verified `self.is_heap()` and
+        // `header.kind == HeapKind::Map`, and `MapRef` is
+        // `#[repr(transparent)]` over `HeapRc<MapData>`.
+        unsafe {
+            debug_assert_eq!(self.0.as_ref().kind(), HeapKind::Map);
+            Some(&*ptr::from_ref(rc).cast::<MapRef>())
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn as_set(&self) -> Option<&SetRef> {
+        let rc = self.as_heap_rc::<SetData>()?;
+        // SAFETY: `as_heap_rc::<SetData>` verified `self.is_heap()` and
+        // `header.kind == HeapKind::Set`, and `SetRef` is
+        // `#[repr(transparent)]` over `HeapRc<SetData>`.
+        unsafe {
+            debug_assert_eq!(self.0.as_ref().kind(), HeapKind::Set);
+            Some(&*ptr::from_ref(rc).cast::<SetRef>())
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn as_proxy(&self) -> Option<&ProxyRef> {
+        let rc = self.as_heap_rc::<ProxyData>()?;
+        // SAFETY: `as_heap_rc::<ProxyData>` verified `self.is_heap()` and
+        // `header.kind == HeapKind::Proxy`, and `ProxyRef` is
+        // `#[repr(transparent)]` over `HeapRc<ProxyData>`.
+        unsafe {
+            debug_assert_eq!(self.0.as_ref().kind(), HeapKind::Proxy);
+            Some(&*ptr::from_ref(rc).cast::<ProxyRef>())
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn as_bigint(&self) -> Option<&BigIntRef> {
+        let rc = self.as_heap_rc::<BigInt>()?;
+        // SAFETY: `as_heap_rc::<BigInt>` verified `self.is_heap()` and
+        // `header.kind == HeapKind::BigInt`, and `BigIntRef` is
+        // `#[repr(transparent)]` over `HeapRc<BigInt>`.
+        unsafe {
+            debug_assert_eq!(self.0.as_ref().kind(), HeapKind::BigInt);
+            Some(&*ptr::from_ref(rc).cast::<BigIntRef>())
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn overwrite_if_number(&mut self, value: f64) -> bool {
+        if self.is_number() {
+            // Current slot holds a non-owning number word, so overwriting `self.0`
+            // directly leaks nothing and skips `Drop`.
+            self.0 = Self::number(value).0;
+            true
+        } else {
+            false
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn add_if_number(&mut self, delta: f64) -> bool {
+        if let Some(current) = self.as_number() {
+            self.0 = Self::number(current + delta).0;
+            true
+        } else {
+            false
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn overwrite_if_boolean(&mut self, value: bool) -> bool {
+        if self.is_boolean() {
+            self.0 = Self::boolean(value).0;
+            true
+        } else {
+            false
+        }
+    }
+
+    #[inline(always)]
+    fn into_heap_rc<T: HeapPayload>(self) -> Option<HeapRc<T>> {
+        if !self.is_heap() {
+            return None;
+        }
+        // SAFETY: `self.is_heap()` guarantees `self.0` points to a live
+        // `HeapHeader` owned by `self`.
+        let matches = unsafe { self.0.as_ref().kind() == T::KIND };
+        if !matches {
+            return None;
+        }
+        let ptr = self.0;
+        std::mem::forget(self);
+        // SAFETY: `self` owned one strong reference to `ptr`, we verified
+        // `header.kind == T::KIND`, and `mem::forget(self)` transfers that
+        // strong reference to `HeapRc<T>`.
+        Some(unsafe { HeapRc::<T>::from_raw_header(ptr) })
+    }
+
+    #[inline(always)]
+    pub(crate) fn into_string(self) -> Option<JsString> {
+        self.into_heap_rc::<StringData>()
+            .map(JsString::from_heap_rc)
+    }
+
+    #[inline(always)]
+    pub(crate) fn into_object(self) -> Option<ObjectRef> {
+        self.into_heap_rc::<ObjectData>()
+            .map(ObjectRef::from_heap_rc)
+    }
+
+    #[inline(always)]
+    pub(crate) fn into_array(self) -> Option<ArrayRef> {
+        self.into_heap_rc::<ArrayData>().map(ArrayRef::from_heap_rc)
+    }
+
+    #[inline(always)]
+    pub(crate) fn into_function(self) -> Option<Function> {
+        self.into_heap_rc::<FunctionData>()
+            .map(Function::from_heap_rc)
+    }
+
+    #[inline(always)]
+    pub(crate) fn into_map(self) -> Option<MapRef> {
+        self.into_heap_rc::<MapData>().map(MapRef::from_heap_rc)
+    }
+
+    #[inline(always)]
+    pub(crate) fn into_set(self) -> Option<SetRef> {
+        self.into_heap_rc::<SetData>().map(SetRef::from_heap_rc)
+    }
+
+    #[inline(always)]
+    pub(crate) fn into_proxy(self) -> Option<ProxyRef> {
+        self.into_heap_rc::<ProxyData>().map(ProxyRef::from_heap_rc)
+    }
+
+    #[inline(always)]
+    pub(crate) fn into_bigint(self) -> Option<BigIntRef> {
+        self.into_heap_rc::<BigInt>().map(BigIntRef::from_heap_rc)
+    }
+
+    #[inline(always)]
+    pub(crate) fn view(&self) -> ValueView<'_> {
+        let bits = self.raw_bits();
+        if bits >= DOUBLE_OFFSET {
+            debug_assert!(is_valid_encoded_number(bits));
+            return ValueView::Number(f64::from_bits(bits.wrapping_sub(DOUBLE_OFFSET)));
+        }
+        if bits >= TAG_IMM_BASE {
+            return match bits {
+                RAW_FALSE => ValueView::Boolean(false),
+                RAW_TRUE => ValueView::Boolean(true),
+                RAW_NULL => ValueView::Null,
+                RAW_UNDEFINED => ValueView::Undefined,
+                RAW_DEBUG_POISON => {
+                    unreachable!("debug poison sentinel must never be observed as a JS value")
+                }
+                _ => unreachable!("invalid immediate RawValue bits: {bits:#018x}"),
+            };
+        }
+        // SAFETY: `bits < TAG_IMM_BASE` guarantees `self.0` points to a live
+        // `HeapHeader` owned by `self`. Each arm delegates to the guarded
+        // `as_*` accessor that re-verifies `header.kind`.
+        let kind = unsafe { self.0.as_ref().kind() };
+        match kind {
+            HeapKind::String => ValueView::String(self.as_js_string().expect("HeapKind::String")),
+            HeapKind::Object => ValueView::Object(self.as_object().expect("HeapKind::Object")),
+            HeapKind::Array => ValueView::Array(self.as_array().expect("HeapKind::Array")),
+            HeapKind::Function => {
+                ValueView::Function(self.as_function().expect("HeapKind::Function"))
+            }
+            HeapKind::Map => ValueView::Map(self.as_map().expect("HeapKind::Map")),
+            HeapKind::Set => ValueView::Set(self.as_set().expect("HeapKind::Set")),
+            HeapKind::Proxy => ValueView::Proxy(self.as_proxy().expect("HeapKind::Proxy")),
+            HeapKind::BigInt => ValueView::BigInt(self.as_bigint().expect("HeapKind::BigInt")),
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn into_owned(self) -> ValueOwned {
+        let bits = self.raw_bits();
+        if bits >= DOUBLE_OFFSET {
+            debug_assert!(is_valid_encoded_number(bits));
+            std::mem::forget(self);
+            return ValueOwned::Number(f64::from_bits(bits.wrapping_sub(DOUBLE_OFFSET)));
+        }
+        if bits >= TAG_IMM_BASE {
+            std::mem::forget(self);
+            return match bits {
+                RAW_FALSE => ValueOwned::Boolean(false),
+                RAW_TRUE => ValueOwned::Boolean(true),
+                RAW_NULL => ValueOwned::Null,
+                RAW_UNDEFINED => ValueOwned::Undefined,
+                RAW_DEBUG_POISON => {
+                    unreachable!("debug poison sentinel must never be observed as a JS value")
+                }
+                _ => unreachable!("invalid immediate RawValue bits: {bits:#018x}"),
+            };
+        }
+        let ptr = self.0;
+        std::mem::forget(self);
+        // SAFETY: `self` owned one strong reference to `ptr` (`bits < TAG_IMM_BASE`)
+        // and `mem::forget(self)` transfers that ownership into the matching
+        // `HeapRc<T>` variant below.
+        unsafe {
+            match ptr.as_ref().kind() {
+                HeapKind::String => {
+                    ValueOwned::String(JsString::from_heap_rc(HeapRc::from_raw_header(ptr)))
+                }
+                HeapKind::Object => {
+                    ValueOwned::Object(ObjectRef::from_heap_rc(HeapRc::from_raw_header(ptr)))
+                }
+                HeapKind::Array => {
+                    ValueOwned::Array(ArrayRef::from_heap_rc(HeapRc::from_raw_header(ptr)))
+                }
+                HeapKind::Function => {
+                    ValueOwned::Function(Function::from_heap_rc(HeapRc::from_raw_header(ptr)))
+                }
+                HeapKind::Map => {
+                    ValueOwned::Map(MapRef::from_heap_rc(HeapRc::from_raw_header(ptr)))
+                }
+                HeapKind::Set => {
+                    ValueOwned::Set(SetRef::from_heap_rc(HeapRc::from_raw_header(ptr)))
+                }
+                HeapKind::Proxy => {
+                    ValueOwned::Proxy(ProxyRef::from_heap_rc(HeapRc::from_raw_header(ptr)))
+                }
+                HeapKind::BigInt => {
+                    ValueOwned::BigInt(BigIntRef::from_heap_rc(HeapRc::from_raw_header(ptr)))
+                }
+            }
+        }
+    }
+}
+
+impl Clone for RawValue {
+    // S9.3a: intentionally kept out-of-line (`#[inline(never)]`) to isolate the
+    // 8-byte layout / memory-traffic / `shl $4` / `Option<Value>` `sret` half
+    // before S9.3b inlines `Clone`/`Drop` and deletes OOL VM slot switches.
+    #[inline(never)]
+    fn clone(&self) -> Self {
+        if self.is_heap() {
+            // SAFETY: `self.is_heap()` guarantees `self.0` points to a live
+            // `HeapHeader` with `strong >= 1`.
+            unsafe { clone_header(self.0) };
+        }
+        Self(self.0)
+    }
+}
+
+impl Drop for RawValue {
+    // S9.3a: intentionally kept out-of-line (`#[inline(never)]`) per Lead
+    // Amendment 2 before S9.3b inlines `Drop` on the 8-byte word.
+    #[inline(never)]
+    fn drop(&mut self) {
+        if self.is_heap() {
+            // SAFETY: `self.is_heap()` guarantees `self.0` points to a live
+            // `HeapHeader` for which this `RawValue` owns one strong reference.
+            unsafe { drop_header(self.0) };
+        }
+    }
+}

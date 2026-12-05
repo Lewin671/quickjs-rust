@@ -12,7 +12,10 @@
 
 use crate::{Function, proxy::ProxyRef};
 
-use super::{ArrayRef, BigIntRef, JsString, MapRef, ObjectRef, SetRef, Value};
+use super::{
+    ArrayRef, BigIntRef, JsString, MapRef, ObjectRef, SetRef, Value, heap_rc::HeapKind,
+    repr::RawValue,
+};
 
 /// The ECMAScript language type of a value (ECMA-262 §6.1).
 ///
@@ -133,104 +136,119 @@ impl Value {
     #[inline(always)]
     #[must_use]
     pub const fn undefined() -> Self {
-        Self::Undefined
+        Self(RawValue::undefined())
     }
 
     /// `null`.
     #[inline(always)]
     #[must_use]
     pub const fn null() -> Self {
-        Self::Null
+        Self(RawValue::null())
     }
 
     /// A Boolean.
     #[inline(always)]
     #[must_use]
     pub const fn boolean(value: bool) -> Self {
-        Self::Boolean(value)
+        Self(RawValue::boolean(value))
     }
 
     /// A Number.
     #[inline(always)]
     #[must_use]
-    pub const fn number(value: f64) -> Self {
-        Self::Number(value)
+    pub fn number(value: f64) -> Self {
+        Self(RawValue::number(value))
+    }
+
+    /// Internal debug poison sentinel used by `frame_bank.rs` released-slot
+    /// poisoning. Never exposed to JavaScript.
+    #[inline(always)]
+    #[must_use]
+    pub(crate) const fn debug_poison() -> Self {
+        Self(RawValue::debug_poison())
+    }
+
+    /// Returns `true` iff this slot holds [`Value::debug_poison`].
+    #[inline(always)]
+    #[must_use]
+    pub(crate) fn is_debug_poison(&self) -> bool {
+        self.0.is_debug_poison()
     }
 
     /// A String from an already canonical runtime string.
     #[inline(always)]
     #[must_use]
     pub fn string(value: JsString) -> Self {
-        Self::String(value)
+        Self(RawValue::string(value))
     }
 
     /// An ordinary or branded object handle.
     #[inline(always)]
     #[must_use]
     pub(crate) fn object(value: ObjectRef) -> Self {
-        Self::Object(value)
+        Self(RawValue::object(value))
     }
 
     /// An Array object handle.
     #[inline(always)]
     #[must_use]
     pub(crate) fn array(value: ArrayRef) -> Self {
-        Self::Array(value)
+        Self(RawValue::array(value))
     }
 
     /// A Function object handle.
     #[inline(always)]
     #[must_use]
     pub(crate) fn function(value: Function) -> Self {
-        Self::Function(value)
+        Self(RawValue::function(value))
     }
 
     /// A Map object handle.
     #[inline(always)]
     #[must_use]
     pub(crate) fn map(value: MapRef) -> Self {
-        Self::Map(value)
+        Self(RawValue::map(value))
     }
 
     /// A Set object handle.
     #[inline(always)]
     #[must_use]
     pub(crate) fn set(value: SetRef) -> Self {
-        Self::Set(value)
+        Self(RawValue::set(value))
     }
 
     /// A Proxy exotic object handle.
     #[inline(always)]
     #[must_use]
     pub(crate) fn proxy(value: ProxyRef) -> Self {
-        Self::Proxy(value)
+        Self(RawValue::proxy(value))
     }
 
     /// A BigInt from an existing shared handle.
     #[inline(always)]
     #[must_use]
     pub(crate) fn bigint_ref(value: BigIntRef) -> Self {
-        Self::BigInt(value)
+        Self(RawValue::bigint(value))
     }
 
     /// The value's language type.
     #[inline(always)]
     #[must_use]
     pub fn kind(&self) -> ValueKind {
-        match self {
-            Self::Undefined => ValueKind::Undefined,
-            Self::Null => ValueKind::Null,
-            Self::Boolean(_) => ValueKind::Boolean,
-            Self::String(_) => ValueKind::String,
-            Self::Number(_) => ValueKind::Number,
-            Self::BigInt(_) => ValueKind::BigInt,
-            Self::Object(object) if object.is_symbol_primitive() => ValueKind::Symbol,
-            Self::Function(_)
-            | Self::Array(_)
-            | Self::Object(_)
-            | Self::Proxy(_)
-            | Self::Map(_)
-            | Self::Set(_) => ValueKind::Object,
+        match self.view() {
+            ValueView::Undefined => ValueKind::Undefined,
+            ValueView::Null => ValueKind::Null,
+            ValueView::Boolean(_) => ValueKind::Boolean,
+            ValueView::String(_) => ValueKind::String,
+            ValueView::Number(_) => ValueKind::Number,
+            ValueView::BigInt(_) => ValueKind::BigInt,
+            ValueView::Object(object) if object.is_symbol_primitive() => ValueKind::Symbol,
+            ValueView::Function(_)
+            | ValueView::Array(_)
+            | ValueView::Object(_)
+            | ValueView::Proxy(_)
+            | ValueView::Map(_)
+            | ValueView::Set(_) => ValueKind::Object,
         }
     }
 
@@ -238,20 +256,7 @@ impl Value {
     #[inline(always)]
     #[must_use]
     pub(crate) fn view(&self) -> ValueView<'_> {
-        match self {
-            Self::Number(value) => ValueView::Number(*value),
-            Self::Boolean(value) => ValueView::Boolean(*value),
-            Self::Null => ValueView::Null,
-            Self::Undefined => ValueView::Undefined,
-            Self::String(value) => ValueView::String(value),
-            Self::Object(value) => ValueView::Object(value),
-            Self::Array(value) => ValueView::Array(value),
-            Self::Function(value) => ValueView::Function(value),
-            Self::Map(value) => ValueView::Map(value),
-            Self::Set(value) => ValueView::Set(value),
-            Self::Proxy(value) => ValueView::Proxy(value),
-            Self::BigInt(value) => ValueView::BigInt(value),
-        }
+        self.0.view()
     }
 
     /// Consumes this value and returns its owned runtime payload without
@@ -259,76 +264,63 @@ impl Value {
     #[inline(always)]
     #[must_use]
     pub(crate) fn into_owned(self) -> ValueOwned {
-        match self {
-            Self::Number(value) => ValueOwned::Number(value),
-            Self::Boolean(value) => ValueOwned::Boolean(value),
-            Self::Null => ValueOwned::Null,
-            Self::Undefined => ValueOwned::Undefined,
-            Self::String(value) => ValueOwned::String(value),
-            Self::Object(value) => ValueOwned::Object(value),
-            Self::Array(value) => ValueOwned::Array(value),
-            Self::Function(value) => ValueOwned::Function(value),
-            Self::Map(value) => ValueOwned::Map(value),
-            Self::Set(value) => ValueOwned::Set(value),
-            Self::Proxy(value) => ValueOwned::Proxy(value),
-            Self::BigInt(value) => ValueOwned::BigInt(value),
-        }
+        self.0.into_owned()
     }
 
     /// Whether this is `undefined`.
     #[inline(always)]
     #[must_use]
     pub fn is_undefined(&self) -> bool {
-        matches!(self, Self::Undefined)
+        self.0.is_undefined()
     }
 
     /// Whether this is `null`.
     #[inline(always)]
     #[must_use]
     pub fn is_null(&self) -> bool {
-        matches!(self, Self::Null)
+        self.0.is_null()
     }
 
     /// Whether this is `undefined` or `null`.
     #[inline(always)]
     #[must_use]
     pub fn is_nullish(&self) -> bool {
-        matches!(self, Self::Undefined | Self::Null)
+        self.0.is_nullish()
     }
 
     /// Whether this is a Boolean.
     #[inline(always)]
     #[must_use]
     pub fn is_boolean(&self) -> bool {
-        matches!(self, Self::Boolean(_))
+        self.0.is_boolean()
     }
 
     /// Whether this is a Number.
     #[inline(always)]
     #[must_use]
     pub fn is_number(&self) -> bool {
-        matches!(self, Self::Number(_))
+        self.0.is_number()
     }
 
     /// Whether this is a String.
     #[inline(always)]
     #[must_use]
     pub fn is_string(&self) -> bool {
-        matches!(self, Self::String(_))
+        self.0.heap_kind() == Some(HeapKind::String)
     }
 
     /// Whether this is a BigInt.
     #[inline(always)]
     #[must_use]
     pub fn is_bigint(&self) -> bool {
-        matches!(self, Self::BigInt(_))
+        self.0.heap_kind() == Some(HeapKind::BigInt)
     }
 
     /// Whether this is a Symbol.
     #[inline(always)]
     #[must_use]
     pub fn is_symbol(&self) -> bool {
-        matches!(self, Self::Object(object) if object.is_symbol_primitive())
+        self.as_object().is_some_and(ObjectRef::is_symbol_primitive)
     }
 
     /// Whether this is an object of any kind (not a Symbol).
@@ -342,243 +334,169 @@ impl Value {
     #[inline(always)]
     #[must_use]
     pub fn as_number(&self) -> Option<f64> {
-        match self {
-            Self::Number(value) => Some(*value),
-            _ => None,
-        }
+        self.0.as_number()
     }
 
     /// The Boolean, if this is one.
     #[inline(always)]
     #[must_use]
     pub fn as_boolean(&self) -> Option<bool> {
-        match self {
-            Self::Boolean(value) => Some(*value),
-            _ => None,
-        }
+        self.0.as_boolean()
     }
 
     /// A borrowed view of the String, if this is one.
     #[inline(always)]
     #[must_use]
     pub fn as_js_string(&self) -> Option<&JsString> {
-        match self {
-            Self::String(value) => Some(value),
-            _ => None,
-        }
+        self.0.as_js_string()
     }
 
     /// A mutable view of the String handle for in-place append, if this is one.
     #[inline(always)]
     #[must_use]
     pub(crate) fn as_js_string_mut(&mut self) -> Option<&mut JsString> {
-        match self {
-            Self::String(value) => Some(value),
-            _ => None,
-        }
+        self.0.as_js_string_mut()
     }
 
     /// Overwrites this slot in place if it currently holds a Number, returning
     /// `true` on hit and leaving the slot untouched on miss.
     #[inline(always)]
     pub(crate) fn overwrite_if_number(&mut self, value: f64) -> bool {
-        if let Self::Number(dst) = self {
-            *dst = value;
-            true
-        } else {
-            false
-        }
+        self.0.overwrite_if_number(value)
     }
 
     /// Adds `delta` in place if this slot currently holds a Number, returning
     /// `true` on hit and leaving the slot untouched on miss.
     #[inline(always)]
     pub(crate) fn add_if_number(&mut self, delta: f64) -> bool {
-        if let Self::Number(dst) = self {
-            *dst += delta;
-            true
-        } else {
-            false
-        }
+        self.0.add_if_number(delta)
     }
 
     /// Overwrites this slot in place if it currently holds a Boolean, returning
     /// `true` on hit and leaving the slot untouched on miss.
     #[inline(always)]
     pub(crate) fn overwrite_if_boolean(&mut self, value: bool) -> bool {
-        if let Self::Boolean(dst) = self {
-            *dst = value;
-            true
-        } else {
-            false
-        }
+        self.0.overwrite_if_boolean(value)
     }
 
     /// Consumes this value and returns its [`JsString`] if it is a String.
     #[inline(always)]
     #[must_use]
     pub fn into_js_string(self) -> Option<JsString> {
-        match self {
-            Self::String(value) => Some(value),
-            _ => None,
-        }
+        self.0.into_string()
     }
 
     /// A borrowed view of the underlying `ObjectRef`, including Symbol handles.
     #[inline(always)]
     #[must_use]
     pub(crate) fn as_object(&self) -> Option<&ObjectRef> {
-        match self {
-            Self::Object(object) => Some(object),
-            _ => None,
-        }
+        self.0.as_object()
     }
 
     /// A borrowed view of the ordinary-object handle, if this is one.
     /// Symbols are excluded: they are not objects to the language.
     #[inline(always)]
     pub(crate) fn as_ordinary_object(&self) -> Option<&ObjectRef> {
-        match self {
-            Self::Object(object) if !object.is_symbol_primitive() => Some(object),
-            _ => None,
-        }
+        self.as_object()
+            .filter(|object| !object.is_symbol_primitive())
     }
 
     /// A borrowed view of the Array handle, if this is one.
     #[inline(always)]
     #[must_use]
     pub(crate) fn as_array(&self) -> Option<&ArrayRef> {
-        match self {
-            Self::Array(array) => Some(array),
-            _ => None,
-        }
+        self.0.as_array()
     }
 
     /// A borrowed view of the Function handle, if this is one.
     #[inline(always)]
     #[must_use]
     pub(crate) fn as_function(&self) -> Option<&Function> {
-        match self {
-            Self::Function(function) => Some(function),
-            _ => None,
-        }
+        self.0.as_function()
     }
 
     /// A borrowed view of the Map handle, if this is one.
     #[inline(always)]
     #[must_use]
     pub(crate) fn as_map(&self) -> Option<&MapRef> {
-        match self {
-            Self::Map(map) => Some(map),
-            _ => None,
-        }
+        self.0.as_map()
     }
 
     /// A borrowed view of the Set handle, if this is one.
     #[inline(always)]
     #[must_use]
     pub(crate) fn as_set(&self) -> Option<&SetRef> {
-        match self {
-            Self::Set(set) => Some(set),
-            _ => None,
-        }
+        self.0.as_set()
     }
 
     /// A borrowed view of the Proxy handle, if this is one.
     #[inline(always)]
     #[must_use]
     pub(crate) fn as_proxy(&self) -> Option<&ProxyRef> {
-        match self {
-            Self::Proxy(proxy) => Some(proxy),
-            _ => None,
-        }
+        self.0.as_proxy()
     }
 
     /// A borrowed view of the BigInt handle, if this is one.
     #[inline(always)]
     #[must_use]
     pub(crate) fn as_bigint(&self) -> Option<&BigIntRef> {
-        match self {
-            Self::BigInt(bigint) => Some(bigint),
-            _ => None,
-        }
+        self.0.as_bigint()
     }
 
     /// Consumes this value and returns its `JsString`, if it is a String.
     #[inline(always)]
     #[must_use]
     pub(crate) fn into_string(self) -> Option<JsString> {
-        self.into_js_string()
+        self.0.into_string()
     }
 
     /// Consumes this value and returns its `ObjectRef`, if it is an Object/Symbol.
     #[inline(always)]
     #[must_use]
     pub(crate) fn into_object(self) -> Option<ObjectRef> {
-        match self {
-            Self::Object(object) => Some(object),
-            _ => None,
-        }
+        self.0.into_object()
     }
 
     /// Consumes this value and returns its `ArrayRef`, if it is an Array.
     #[inline(always)]
     #[must_use]
     pub(crate) fn into_array(self) -> Option<ArrayRef> {
-        match self {
-            Self::Array(array) => Some(array),
-            _ => None,
-        }
+        self.0.into_array()
     }
 
     /// Consumes this value and returns its `Function`, if it is a Function.
     #[inline(always)]
     #[must_use]
     pub(crate) fn into_function(self) -> Option<Function> {
-        match self {
-            Self::Function(function) => Some(function),
-            _ => None,
-        }
+        self.0.into_function()
     }
 
     /// Consumes this value and returns its `MapRef`, if it is a Map.
     #[inline(always)]
     #[must_use]
     pub(crate) fn into_map(self) -> Option<MapRef> {
-        match self {
-            Self::Map(map) => Some(map),
-            _ => None,
-        }
+        self.0.into_map()
     }
 
     /// Consumes this value and returns its `SetRef`, if it is a Set.
     #[inline(always)]
     #[must_use]
     pub(crate) fn into_set(self) -> Option<SetRef> {
-        match self {
-            Self::Set(set) => Some(set),
-            _ => None,
-        }
+        self.0.into_set()
     }
 
     /// Consumes this value and returns its `ProxyRef`, if it is a Proxy.
     #[inline(always)]
     #[must_use]
     pub(crate) fn into_proxy(self) -> Option<ProxyRef> {
-        match self {
-            Self::Proxy(proxy) => Some(proxy),
-            _ => None,
-        }
+        self.0.into_proxy()
     }
 
     /// Consumes this value and returns its BigInt handle, if it is a BigInt.
     #[inline(always)]
     #[must_use]
     pub(crate) fn into_bigint(self) -> Option<BigIntRef> {
-        match self {
-            Self::BigInt(bigint) => Some(bigint),
-            _ => None,
-        }
+        self.0.into_bigint()
     }
 }
 
@@ -592,6 +510,9 @@ mod tests {
     #[test]
     fn views_add_no_size_or_owner() {
         let domain = crate::property::atom::AtomDomain::new();
+        #[cfg(all(target_pointer_width = "64", not(feature = "portable-value")))]
+        assert_eq!(std::mem::size_of::<Value>(), 8);
+        #[cfg(any(not(target_pointer_width = "64"), feature = "portable-value"))]
         assert_eq!(std::mem::size_of::<Value>(), 16);
         assert_eq!(std::mem::size_of::<ValueKind>(), 1);
         assert_eq!(std::mem::size_of::<Option<&JsString>>(), 8);
@@ -603,14 +524,9 @@ mod tests {
         let object = ObjectRef::new(HashMap::new(), &domain);
         let value = Value::object(object.clone());
         let view = value.as_ordinary_object().expect("an object");
-        // The view is the value's own handle, not a clone of it.
-        assert!(std::ptr::eq(
-            view,
-            match &value {
-                Value::Object(handle) => handle,
-                _ => unreachable!(),
-            }
-        ));
+        // Borrowing the payload took no extra strong count (still 2: `object` + `value`).
+        assert_eq!(view.strong_count(), 2);
+        assert!(view.ptr_eq(&object));
         assert_eq!(value.kind(), ValueKind::Object);
     }
 

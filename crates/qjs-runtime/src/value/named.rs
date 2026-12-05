@@ -67,21 +67,22 @@ impl Value {
         if !name.eq_str("length") {
             return None;
         }
-        match self {
-            Self::Array(array) => Some(Self::Number(array.len() as f64)),
-            Self::String(text) => Some(Self::Number(text.len_units() as f64)),
-            _ => None,
+        if let Some(array) = self.as_array() {
+            Some(Self::number(array.len() as f64))
+        } else {
+            self.as_js_string()
+                .map(|text| Self::number(text.len_units() as f64))
         }
     }
 
     #[inline(always)]
     pub(crate) fn with_named_target<R>(&self, f: impl FnOnce(NamedTarget<'_>) -> R) -> Option<R> {
-        Some(match self {
-            Self::Object(o) => f(NamedTarget::Object(o)),
-            Self::Array(a) => f(NamedTarget::Array(a)),
-            Self::Function(fun) => f(NamedTarget::Function(fun)),
-            Self::Map(m) => f(NamedTarget::Map(m)),
-            Self::Set(s) => f(NamedTarget::Set(s)),
+        Some(match self.view() {
+            crate::ValueView::Object(o) => f(NamedTarget::Object(o)),
+            crate::ValueView::Array(a) => f(NamedTarget::Array(a)),
+            crate::ValueView::Function(fun) => f(NamedTarget::Function(fun)),
+            crate::ValueView::Map(m) => f(NamedTarget::Map(m)),
+            crate::ValueView::Set(s) => f(NamedTarget::Set(s)),
             _ => return None,
         })
     }

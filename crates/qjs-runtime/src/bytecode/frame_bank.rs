@@ -357,12 +357,10 @@ fn stack_limit() -> RuntimeError {
     }
 }
 fn poison_value() -> Value {
-    Value::number(f64::from_bits(0x7ff8_0000_cafe_f00d))
+    Value::debug_poison()
 }
 fn poisoned(value: &Value) -> bool {
-    value
-        .as_number()
-        .is_some_and(|n| n.to_bits() == 0x7ff8_0000_cafe_f00d)
+    value.is_debug_poison()
 }
 pub(crate) struct StackPool {
     stacks: Vec<FrameStorage>,

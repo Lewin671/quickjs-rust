@@ -1,4 +1,15 @@
 //! Runtime for the Rust QuickJS rewrite.
+//!
+//! Public values use the opaque [`Value`] handle (8-byte JSC-style NaN-boxed
+//! word on 64-bit targets, or a safe 16-byte enum under `--features
+//! portable-value`), constructed and inspected through [`Value::undefined`],
+//! [`Value::null`], [`Value::boolean`], [`Value::number`], [`Value::string`],
+//! [`Value::string_from_utf8`], [`Value::kind`], [`Value::is_undefined`],
+//! [`Value::is_null`], [`Value::is_nullish`], [`Value::is_boolean`],
+//! [`Value::is_number`], [`Value::is_string`], [`Value::is_bigint`],
+//! [`Value::is_symbol`], [`Value::is_object`], [`Value::as_number`],
+//! [`Value::as_boolean`], [`Value::as_js_string`], [`Value::into_js_string`],
+//! and [`Value::string_to_utf8_lossy`].
 
 use qjs_parser::parse_script;
 
