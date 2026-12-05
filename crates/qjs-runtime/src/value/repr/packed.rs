@@ -103,14 +103,19 @@ const fn non_heap_from_bits(bits: u64) -> RawValue {
     RawValue(unsafe { NonNull::new_unchecked(ptr::without_provenance_mut(bits as usize)) })
 }
 
+#[cold]
+#[inline(never)]
+fn encoded_canon_nan_cold() -> u64 {
+    ENCODED_CANON_NAN
+}
+
 #[inline(always)]
 fn encode_f64_bits(value: f64) -> u64 {
-    let bits = if value.is_nan() {
-        CANON_NAN_BITS
+    let encoded = if value.is_nan() {
+        encoded_canon_nan_cold()
     } else {
-        value.to_bits()
+        value.to_bits().wrapping_add(DOUBLE_OFFSET)
     };
-    let encoded = bits.wrapping_add(DOUBLE_OFFSET);
     debug_assert!(
         is_valid_encoded_number(encoded),
         "encoded f64 {encoded:#018x} outside canonical range"
@@ -199,12 +204,12 @@ impl RawValue {
 
     #[inline(always)]
     pub(crate) fn is_heap(&self) -> bool {
-        self.raw_bits() < TAG_IMM_BASE
+        (self.raw_bits() >> 48) == 0
     }
 
     #[inline(always)]
     pub(crate) fn is_primitive(&self) -> bool {
-        self.raw_bits() >= TAG_IMM_BASE
+        (self.raw_bits() >> 48) != 0
     }
 
     #[inline(always)]
@@ -229,7 +234,7 @@ impl RawValue {
 
     #[inline(always)]
     pub(crate) fn is_number(&self) -> bool {
-        self.raw_bits() >= DOUBLE_OFFSET
+        (self.raw_bits() >> 49) != 0
     }
 
     #[inline(always)]
@@ -253,7 +258,7 @@ impl RawValue {
     #[inline(always)]
     pub(crate) fn as_number(&self) -> Option<f64> {
         let bits = self.raw_bits();
-        if bits >= DOUBLE_OFFSET {
+        if (bits >> 49) != 0 {
             debug_assert!(
                 is_valid_encoded_number(bits),
                 "corrupted encoded number {bits:#018x}"
@@ -498,14 +503,40 @@ impl RawValue {
         self.into_heap_rc::<BigInt>().map(BigIntRef::from_heap_rc)
     }
 
+    /// Guarded `#[repr(transparent)]` borrow used strictly inside the
+    /// exhaustive `match self.0.as_ref().kind()` arm of [`RawValue::view`].
+    ///
+    /// # Safety
+    /// - `self.is_heap()` must be `true` (`self.0` points to a live `HeapBox<T>`
+    ///   with `strong >= 1`).
+    /// - Caller must have just matched `self.0.as_ref().kind() == T::KIND`.
+    /// - `W` must be `#[repr(transparent)]` over `HeapRc<T>` (hence over
+    ///   `NonNull<HeapHeader>`).
     #[inline(always)]
+    unsafe fn borrow_matched_heap_wrapper<T: HeapPayload, W>(&self) -> &W {
+        // SAFETY: Caller just verified `self.is_heap()` and matched
+        // `header.kind == T::KIND`, `strong >= 1` keeps the allocation alive
+        // for `&self`, and `W` is `#[repr(transparent)]` over `HeapRc<T>` over
+        // `NonNull<HeapHeader>`.
+        unsafe {
+            debug_assert!(self.is_heap());
+            debug_assert_eq!(self.0.as_ref().kind(), T::KIND);
+            debug_assert_eq!(
+                std::mem::size_of::<W>(),
+                std::mem::size_of::<NonNull<HeapHeader>>()
+            );
+            &*ptr::from_ref(&self.0).cast::<W>()
+        }
+    }
+
+    #[inline]
     pub(crate) fn view(&self) -> ValueView<'_> {
         let bits = self.raw_bits();
-        if bits >= DOUBLE_OFFSET {
+        if (bits >> 49) != 0 {
             debug_assert!(is_valid_encoded_number(bits));
             return ValueView::Number(f64::from_bits(bits.wrapping_sub(DOUBLE_OFFSET)));
         }
-        if bits >= TAG_IMM_BASE {
+        if (bits >> 48) != 0 {
             return match bits {
                 RAW_FALSE => ValueView::Boolean(false),
                 RAW_TRUE => ValueView::Boolean(true),
@@ -517,21 +548,124 @@ impl RawValue {
                 _ => unreachable!("invalid immediate RawValue bits: {bits:#018x}"),
             };
         }
-        // SAFETY: `bits < TAG_IMM_BASE` guarantees `self.0` points to a live
-        // `HeapHeader` owned by `self`. Each arm delegates to the guarded
-        // `as_*` accessor that re-verifies `header.kind`.
-        let kind = unsafe { self.0.as_ref().kind() };
-        match kind {
-            HeapKind::String => ValueView::String(self.as_js_string().expect("HeapKind::String")),
-            HeapKind::Object => ValueView::Object(self.as_object().expect("HeapKind::Object")),
-            HeapKind::Array => ValueView::Array(self.as_array().expect("HeapKind::Array")),
-            HeapKind::Function => {
-                ValueView::Function(self.as_function().expect("HeapKind::Function"))
+        // SAFETY: `(bits >> 48) == 0` guarantees `self.0` points to a live
+        // `HeapHeader` owned by `self`. Matching `header.kind` selects the
+        // unique `#[repr(transparent)]` wrapper type `W` for `borrow_matched_heap_wrapper`.
+        unsafe {
+            match self.0.as_ref().kind() {
+                HeapKind::String => {
+                    ValueView::String(self.borrow_matched_heap_wrapper::<StringData, JsString>())
+                }
+                HeapKind::Object => {
+                    ValueView::Object(self.borrow_matched_heap_wrapper::<ObjectData, ObjectRef>())
+                }
+                HeapKind::Array => {
+                    ValueView::Array(self.borrow_matched_heap_wrapper::<ArrayData, ArrayRef>())
+                }
+                HeapKind::Function => ValueView::Function(
+                    self.borrow_matched_heap_wrapper::<FunctionData, Function>(),
+                ),
+                HeapKind::Map => {
+                    ValueView::Map(self.borrow_matched_heap_wrapper::<MapData, MapRef>())
+                }
+                HeapKind::Set => {
+                    ValueView::Set(self.borrow_matched_heap_wrapper::<SetData, SetRef>())
+                }
+                HeapKind::Proxy => {
+                    ValueView::Proxy(self.borrow_matched_heap_wrapper::<ProxyData, ProxyRef>())
+                }
+                HeapKind::BigInt => {
+                    ValueView::BigInt(self.borrow_matched_heap_wrapper::<BigInt, BigIntRef>())
+                }
             }
-            HeapKind::Map => ValueView::Map(self.as_map().expect("HeapKind::Map")),
-            HeapKind::Set => ValueView::Set(self.as_set().expect("HeapKind::Set")),
-            HeapKind::Proxy => ValueView::Proxy(self.as_proxy().expect("HeapKind::Proxy")),
-            HeapKind::BigInt => ValueView::BigInt(self.as_bigint().expect("HeapKind::BigInt")),
+        }
+    }
+
+    /// Cold value-equality check for two distinct heap pointers (only
+    /// `JsString` and `BigInt` can be equal across distinct allocations).
+    #[cold]
+    #[inline(never)]
+    fn strict_eq_distinct_heap_cold(&self, other: &Self) -> bool {
+        debug_assert!(self.is_heap() && other.is_heap());
+        debug_assert!(self.0 != other.0);
+        // SAFETY: Both `self` and `other` are live heap pointers (`is_heap()`).
+        let left_kind = unsafe { self.0.as_ref().kind() };
+        // SAFETY: `other.is_heap()` guarantees `other.0` points to a live header.
+        let right_kind = unsafe { other.0.as_ref().kind() };
+        if left_kind != right_kind {
+            return false;
+        }
+        match left_kind {
+            HeapKind::String => {
+                // SAFETY: Both headers have `kind == HeapKind::String`.
+                let l: &JsString = unsafe { self.borrow_matched_heap_wrapper::<StringData, _>() };
+                // SAFETY: Both headers have `kind == HeapKind::String`.
+                let r: &JsString = unsafe { other.borrow_matched_heap_wrapper::<StringData, _>() };
+                l == r
+            }
+            HeapKind::BigInt => {
+                // SAFETY: Both headers have `kind == HeapKind::BigInt`.
+                let l: &BigIntRef = unsafe { self.borrow_matched_heap_wrapper::<BigInt, _>() };
+                // SAFETY: Both headers have `kind == HeapKind::BigInt`.
+                let r: &BigIntRef = unsafe { other.borrow_matched_heap_wrapper::<BigInt, _>() };
+                l == r
+            }
+            _ => false,
+        }
+    }
+
+    /// ECMAScript `IsStrictlyEqual` (`===`) directly on the 8-byte word.
+    #[inline]
+    pub(crate) fn strict_eq(&self, other: &Self) -> bool {
+        let lb = self.raw_bits();
+        let rb = other.raw_bits();
+        if (lb >> 49) != 0 && (rb >> 49) != 0 {
+            return f64::from_bits(lb.wrapping_sub(DOUBLE_OFFSET))
+                == f64::from_bits(rb.wrapping_sub(DOUBLE_OFFSET));
+        }
+        if lb == rb {
+            return true;
+        }
+        if ((lb | rb) >> 48) == 0 {
+            self.strict_eq_distinct_heap_cold(other)
+        } else {
+            false
+        }
+    }
+
+    /// ECMAScript `SameValue` (`Object.is`) directly on the 8-byte word.
+    /// Because all NaNs canonicalize to `ENCODED_CANON_NAN` and `-0.0` != `+0.0`,
+    /// bit equality is exact `SameValue` for every non-String/non-BigInt value.
+    #[inline]
+    pub(crate) fn same_value(&self, other: &Self) -> bool {
+        let lb = self.raw_bits();
+        let rb = other.raw_bits();
+        if lb == rb {
+            return true;
+        }
+        if ((lb | rb) >> 48) == 0 {
+            self.strict_eq_distinct_heap_cold(other)
+        } else {
+            false
+        }
+    }
+
+    /// ECMAScript `SameValueZero` directly on the 8-byte word.
+    #[inline]
+    pub(crate) fn same_value_zero(&self, other: &Self) -> bool {
+        let lb = self.raw_bits();
+        let rb = other.raw_bits();
+        if lb == rb {
+            return true;
+        }
+        if (lb >> 49) != 0 && (rb >> 49) != 0 {
+            return f64::from_bits(lb.wrapping_sub(DOUBLE_OFFSET))
+                == f64::from_bits(rb.wrapping_sub(DOUBLE_OFFSET));
+        }
+        if ((lb | rb) >> 48) == 0 {
+            self.strict_eq_distinct_heap_cold(other)
+        } else {
+            false
         }
     }
 

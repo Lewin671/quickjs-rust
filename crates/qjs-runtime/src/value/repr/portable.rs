@@ -393,4 +393,44 @@ impl RawValue {
             Self::BigInt(b) => ValueOwned::BigInt(b),
         }
     }
+
+    #[inline]
+    pub(crate) fn strict_eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Number(left), Self::Number(right)) => left == right,
+            (Self::BigInt(left), Self::BigInt(right)) => left == right,
+            (Self::String(left), Self::String(right)) => left == right,
+            (Self::Boolean(left), Self::Boolean(right)) => left == right,
+            (Self::Null, Self::Null)
+            | (Self::Undefined, Self::Undefined)
+            | (Self::DebugPoison, Self::DebugPoison) => true,
+            (Self::Function(left), Self::Function(right)) => left == right,
+            (Self::Array(left), Self::Array(right)) => left.ptr_eq(right),
+            (Self::Object(left), Self::Object(right)) => left.ptr_eq(right),
+            (Self::Proxy(left), Self::Proxy(right)) => left.ptr_eq(right),
+            (Self::Map(left), Self::Map(right)) => left.ptr_eq(right),
+            (Self::Set(left), Self::Set(right)) => left.ptr_eq(right),
+            _ => false,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn same_value(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Number(left), Self::Number(right)) => {
+                (left.is_nan() && right.is_nan()) || left.to_bits() == right.to_bits()
+            }
+            _ => self.strict_eq(other),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn same_value_zero(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Number(left), Self::Number(right)) => {
+                (left.is_nan() && right.is_nan()) || left == right
+            }
+            _ => self.strict_eq(other),
+        }
+    }
 }

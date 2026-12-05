@@ -1103,25 +1103,7 @@ pub(super) fn try_binary_const_non_number(
 
 #[inline(always)]
 pub(super) fn try_strict_eq_fast(left: &Value, right: &Value) -> Option<bool> {
-    let (lv, rv) = (left.view(), right.view());
-    if std::mem::discriminant(&lv) != std::mem::discriminant(&rv) {
-        return Some(false);
-    }
-    match (lv, rv) {
-        (crate::ValueView::Number(l), crate::ValueView::Number(r)) => Some(l == r),
-        (crate::ValueView::Boolean(l), crate::ValueView::Boolean(r)) => Some(l == r),
-        (crate::ValueView::Null, crate::ValueView::Null)
-        | (crate::ValueView::Undefined, crate::ValueView::Undefined) => Some(true),
-        (crate::ValueView::String(l), crate::ValueView::String(r))
-            if crate::JsString::ptr_eq(l, r) =>
-        {
-            Some(true)
-        }
-        (crate::ValueView::Object(l), crate::ValueView::Object(r)) => Some(l.ptr_eq(r)),
-        (crate::ValueView::Array(l), crate::ValueView::Array(r)) => Some(l.ptr_eq(r)),
-        (crate::ValueView::Function(l), crate::ValueView::Function(r)) => Some(l.ptr_eq(r)),
-        _ => None,
-    }
+    Some(left.strict_eq(right))
 }
 
 /// Shared out-of-line miss handler for specialized `Add`/`Sub`/`Mul` ops:
@@ -1227,17 +1209,7 @@ fn eval_non_number_compare_inline(left: &Value, right: &Value, op_code: u8) -> O
     match op_code {
         // StrictEq (10) / StrictNe (12)
         10 | 12 => {
-            let eq = match (left.view(), right.view()) {
-                (crate::ValueView::Object(l), crate::ValueView::Object(r)) => l.ptr_eq(r),
-                (crate::ValueView::Array(l), crate::ValueView::Array(r)) => l.ptr_eq(r),
-                (crate::ValueView::Function(l), crate::ValueView::Function(r)) => l.ptr_eq(r),
-                (crate::ValueView::String(l), crate::ValueView::String(r)) => l == r,
-                (crate::ValueView::Undefined, crate::ValueView::Undefined)
-                | (crate::ValueView::Null, crate::ValueView::Null) => true,
-                (crate::ValueView::Boolean(l), crate::ValueView::Boolean(r)) => l == r,
-                (a, b) if std::mem::discriminant(&a) != std::mem::discriminant(&b) => false,
-                _ => return eval_non_number_compare_values(left, right, decode_binary_op(op_code)),
-            };
+            let eq = left.strict_eq(right);
             Some(if op_code == 10 { eq } else { !eq })
         }
         // Eq (9) / Ne (11)
@@ -1886,13 +1858,7 @@ pub(super) fn eval_primitive_compare_fast(
 ) -> Option<bool> {
     match op {
         qjs_ast::BinaryOp::StrictEq | qjs_ast::BinaryOp::StrictNe => {
-            let eq = match (left.view(), right.view()) {
-                (crate::ValueView::Undefined, crate::ValueView::Undefined)
-                | (crate::ValueView::Null, crate::ValueView::Null) => true,
-                (crate::ValueView::Boolean(l), crate::ValueView::Boolean(r)) => l == r,
-                (a, b) if std::mem::discriminant(&a) != std::mem::discriminant(&b) => false,
-                _ => return None,
-            };
+            let eq = left.strict_eq(right);
             Some(if op == qjs_ast::BinaryOp::StrictEq {
                 eq
             } else {

@@ -118,14 +118,12 @@ pub(crate) fn fast_dense_array_index_of(
     argument_values: &[Value],
     env: &crate::context::Context<'_>,
 ) -> Option<Value> {
-    let crate::ValueView::Array(array) = this_value.view() else {
-        return None;
-    };
+    let array = this_value.as_array()?;
     let length = array.len();
-    let from_index = match argument_values.get(1).as_ref().map(|v| v.view()) {
-        None | Some(crate::ValueView::Undefined) => 0.0,
-        Some(crate::ValueView::Number(number)) => number,
-        _ => return None,
+    let from_index = match argument_values.get(1) {
+        None => 0.0,
+        Some(v) if v.is_undefined() => 0.0,
+        Some(v) => v.as_number()?,
     };
     let start = if from_index.is_nan() {
         0

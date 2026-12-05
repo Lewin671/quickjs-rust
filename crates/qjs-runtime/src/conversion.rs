@@ -495,23 +495,30 @@ fn is_truthy_bigint_cold(value: &num_bigint::BigInt) -> bool {
     *value != num_bigint::BigInt::from(0)
 }
 
+#[inline]
 pub(crate) fn is_truthy(value: &Value) -> bool {
-    match value.view() {
-        crate::ValueView::Boolean(value) => value,
-        crate::ValueView::Null | crate::ValueView::Undefined => false,
-        crate::ValueView::Number(number) => number != 0.0 && !number.is_nan(),
-        crate::ValueView::String(value) => !value.is_empty(),
-        crate::ValueView::Function(function) => !matches!(
+    if let Some(boolean) = value.as_boolean() {
+        return boolean;
+    }
+    if value.is_nullish() {
+        return false;
+    }
+    if let Some(number) = value.as_number() {
+        return number != 0.0 && !number.is_nan();
+    }
+    if let Some(text) = value.as_js_string() {
+        return !text.is_empty();
+    }
+    if let Some(function) = value.as_function() {
+        return !matches!(
             function.native_kind(),
             Some(crate::NativeFunction::IsHtmlDda)
-        ),
-        crate::ValueView::BigInt(value) => is_truthy_bigint_cold(value),
-        crate::ValueView::Array(_)
-        | crate::ValueView::Map(_)
-        | crate::ValueView::Set(_)
-        | crate::ValueView::Object(_)
-        | crate::ValueView::Proxy(_) => true,
+        );
     }
+    if let Some(bigint) = value.as_bigint() {
+        return is_truthy_bigint_cold(bigint);
+    }
+    true
 }
 
 #[cfg(test)]

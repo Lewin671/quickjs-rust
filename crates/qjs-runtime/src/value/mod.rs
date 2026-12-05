@@ -127,26 +127,9 @@ impl fmt::Debug for Value {
 }
 
 impl PartialEq for Value {
+    #[inline]
     fn eq(&self, other: &Self) -> bool {
-        if self.0.is_debug_poison() || other.0.is_debug_poison() {
-            return self.0.is_debug_poison() && other.0.is_debug_poison();
-        }
-        match (self.view(), other.view()) {
-            (ValueView::Number(left), ValueView::Number(right)) => left == right,
-            (ValueView::BigInt(left), ValueView::BigInt(right)) => left == right,
-            (ValueView::String(left), ValueView::String(right)) => left == right,
-            (ValueView::Boolean(left), ValueView::Boolean(right)) => left == right,
-            (ValueView::Null, ValueView::Null) | (ValueView::Undefined, ValueView::Undefined) => {
-                true
-            }
-            (ValueView::Function(left), ValueView::Function(right)) => left == right,
-            (ValueView::Array(left), ValueView::Array(right)) => left.ptr_eq(right),
-            (ValueView::Object(left), ValueView::Object(right)) => left.ptr_eq(right),
-            (ValueView::Proxy(left), ValueView::Proxy(right)) => left.ptr_eq(right),
-            (ValueView::Map(left), ValueView::Map(right)) => left.ptr_eq(right),
-            (ValueView::Set(left), ValueView::Set(right)) => left.ptr_eq(right),
-            _ => false,
-        }
+        self.0.strict_eq(&other.0)
     }
 }
 
@@ -181,32 +164,19 @@ impl Value {
             .is_some_and(crate::Function::is_uninitialized_lexical_marker)
     }
 
-    pub(crate) fn same_value(&self, other: &Self) -> bool {
-        match (self.view(), other.view()) {
-            (ValueView::Number(left), ValueView::Number(right)) => {
-                (left.is_nan() && right.is_nan()) || left.to_bits() == right.to_bits()
-            }
-            (ValueView::BigInt(left), ValueView::BigInt(right)) => left == right,
-            (ValueView::String(left), ValueView::String(right)) => left == right,
-            (ValueView::Boolean(left), ValueView::Boolean(right)) => left == right,
-            (ValueView::Null, ValueView::Null) | (ValueView::Undefined, ValueView::Undefined) => {
-                true
-            }
-            (ValueView::Function(left), ValueView::Function(right)) => left == right,
-            (ValueView::Array(left), ValueView::Array(right)) => left.ptr_eq(right),
-            (ValueView::Object(left), ValueView::Object(right)) => left.ptr_eq(right),
-            (ValueView::Proxy(left), ValueView::Proxy(right)) => left.ptr_eq(right),
-            (ValueView::Map(left), ValueView::Map(right)) => left.ptr_eq(right),
-            (ValueView::Set(left), ValueView::Set(right)) => left.ptr_eq(right),
-            _ => false,
-        }
+    #[inline]
+    pub(crate) fn strict_eq(&self, other: &Self) -> bool {
+        self.0.strict_eq(&other.0)
     }
 
+    #[inline]
+    pub(crate) fn same_value(&self, other: &Self) -> bool {
+        self.0.same_value(&other.0)
+    }
+
+    #[inline]
     pub(crate) fn same_value_zero(&self, other: &Self) -> bool {
-        if let (Some(left), Some(right)) = (self.as_number(), other.as_number()) {
-            return (left.is_nan() && right.is_nan()) || left == right;
-        }
-        self.same_value(other)
+        self.0.same_value_zero(&other.0)
     }
 }
 
