@@ -27,8 +27,8 @@ use super::frame_bank::{CONSTRUCT, drop_value_fast, store_slot};
 use super::frame_stack::FrameExit;
 use super::vm::Vm;
 
-pub(super) const CALL_FALLBACK_PLAIN: u8 = 0;
-pub(super) const CALL_FALLBACK_RESOLVED: u8 = 1;
+const CALL_FALLBACK_PLAIN: u8 = 0;
+const CALL_FALLBACK_RESOLVED: u8 = 1;
 const CALL_FALLBACK_FN_CALL: u8 = 2;
 
 #[cfg(test)]
@@ -270,7 +270,7 @@ impl Vm<'_, '_> {
         self.invoke_direct_native_slice(entry, &callee_val, &this_val, &vec_args)
     }
 
-    #[inline(always)]
+    #[inline(never)]
     pub(super) fn call_with_discard(
         &mut self,
         dst: u16,
@@ -325,7 +325,7 @@ impl Vm<'_, '_> {
         self.call_resolved_with_discard(dst, base, argc, false)
     }
 
-    #[inline(always)]
+    #[inline(never)]
     pub(super) fn call_resolved_with_discard(
         &mut self,
         dst: u16,

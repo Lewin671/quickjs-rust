@@ -1183,35 +1183,18 @@ impl Vm<'_, '_> {
                 | RegOp::CallGlobal
                 | RegOp::New => {
                     let res = match slow_inst.op {
-                        RegOp::Call | RegOp::CallResolved => {
-                            let resolved = slow_inst.op == RegOp::CallResolved;
-                            let base = slow_inst.b;
-                            let effective_dst = if (slow_inst.flags & 0x40) != 0 {
-                                NO_REG
-                            } else {
-                                slow_inst.a
-                            };
-                            let (this_reg, callee_and_args, mode) = if resolved {
-                                (
-                                    base,
-                                    u32::from(base + 1) | (u32::from(base + 2) << 16),
-                                    super::vm_call::CALL_FALLBACK_RESOLVED,
-                                )
-                            } else {
-                                (
-                                    NO_REG,
-                                    u32::from(base) | (u32::from(base + 1) << 16),
-                                    super::vm_call::CALL_FALLBACK_PLAIN,
-                                )
-                            };
-                            self.call_direct_leaf_core(
-                                effective_dst,
-                                this_reg,
-                                callee_and_args,
-                                slow_inst.imm as usize,
-                                mode,
-                            )
-                        }
+                        RegOp::Call => self.call_with_discard(
+                            slow_inst.a,
+                            slow_inst.b,
+                            slow_inst.imm as usize,
+                            (slow_inst.flags & 0x40) != 0,
+                        ),
+                        RegOp::CallResolved => self.call_resolved_with_discard(
+                            slow_inst.a,
+                            slow_inst.b,
+                            slow_inst.imm as usize,
+                            (slow_inst.flags & 0x40) != 0,
+                        ),
                         _ => self.handle_call_or_return_miss(slow_inst),
                     };
                     if let Some(exit) = res? {
