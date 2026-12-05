@@ -35,6 +35,7 @@ pub(super) mod frame_access;
 mod general_ops;
 mod inline_data;
 mod inline_props;
+mod inline_specialized;
 mod prop_ops;
 mod rare_ops;
 
@@ -397,6 +398,7 @@ impl Vm<'_, '_> {
                     prefix,
                     header,
                 );
+                let domain = realm.atoms();
                 let interrupt_state = self.runtime.stack_policy.interrupt_state_cell();
                 let active = &mut self.active;
                 let reg_code = &bytecode.reg_code;
@@ -408,6 +410,7 @@ impl Vm<'_, '_> {
                     header,
                     bytecode,
                     realm,
+                    domain,
                     root_env,
                     is_root,
                 };
@@ -434,15 +437,13 @@ impl Vm<'_, '_> {
                     crate::diagnostics::update(|c| c.executed_ops += 1);
 
                     let target: usize = 'branch: {
-                        let (
-                            num_left,
-                            num_right,
-                            num_op,
-                            num_dst,
-                            clear_a,
-                            clear_b,
-                            num_assign_dst,
-                        ): (f64, f64, u8, u16, u16, u16, bool) = 'num_bin: {
+                        let (num_left, num_right, num_op, num_dst, num_assign_dst): (
+                            f64,
+                            f64,
+                            u8,
+                            u16,
+                            bool,
+                        ) = 'num_bin: {
                             match inst.op {
                                 RegOp::BindingBoundary => {
                                     crate::diagnostics::count!(binding_boundary_events);
@@ -590,7 +591,7 @@ impl Vm<'_, '_> {
                                         }
                                     }
                                     if inline_data::try_fast_global_op(
-                                        regs, active, &meta, *inst, reg_code, constants,
+                                        regs, active, &meta, inst, reg_code, constants,
                                     ) {
                                         continue 'dispatch;
                                     }
@@ -639,7 +640,7 @@ impl Vm<'_, '_> {
                                     crate::diagnostics::count!(named_property_writes);
                                     let site = &reg_code.named_set_sites[inst.imm as usize];
                                     if inline_props::try_fast_set_named(
-                                        regs, active, &meta, *inst, site,
+                                        regs, active, &meta, inst, site,
                                     ) {
                                         continue 'dispatch;
                                     }
@@ -772,15 +773,11 @@ impl Vm<'_, '_> {
                                 }
                                 RegOp::ToNumeric => {
                                     crate::diagnostics::count!(dispatched_numeric_ops);
-                                    if matches!(&regs[inst.b as usize], Value::Number(_)) {
+                                    if let Value::Number(number) = regs[inst.b as usize] {
                                         if inst.a != inst.b {
-                                            let v = std::mem::replace(
-                                                &mut regs[inst.b as usize],
-                                                Value::Undefined,
-                                            );
-                                            super::frame_bank::store_slot(
+                                            super::frame_bank::store_number_slot(
                                                 &mut regs[inst.a as usize],
-                                                v,
+                                                number,
                                             );
                                         }
                                         continue 'dispatch;
@@ -795,11 +792,6 @@ impl Vm<'_, '_> {
                                             qjs_ast::UpdateOp::Increment => *number + 1.0,
                                             qjs_ast::UpdateOp::Decrement => *number - 1.0,
                                         };
-                                        if inst.a != inst.b {
-                                            super::frame_bank::clear_primitive_slot(
-                                                &mut regs[inst.b as usize],
-                                            );
-                                        }
                                         super::frame_bank::store_number_slot(
                                             &mut regs[inst.a as usize],
                                             next,
@@ -816,6 +808,45 @@ impl Vm<'_, '_> {
                                             regs, active, slot, inst.b, inst.flags,
                                         )
                                     {
+                                        continue 'dispatch;
+                                    }
+                                    break 'dispatch false;
+                                }
+                                RegOp::Add => {
+                                    crate::diagnostics::count!(dispatched_numeric_ops);
+                                    if inline_specialized::try_add(regs, active, &meta, inst) {
+                                        continue 'dispatch;
+                                    }
+                                    break 'dispatch false;
+                                }
+                                RegOp::Sub => {
+                                    crate::diagnostics::count!(dispatched_numeric_ops);
+                                    if inline_specialized::try_sub(regs, active, &meta, inst) {
+                                        continue 'dispatch;
+                                    }
+                                    break 'dispatch false;
+                                }
+                                RegOp::Mul => {
+                                    crate::diagnostics::count!(dispatched_numeric_ops);
+                                    if inline_specialized::try_mul(regs, active, &meta, inst) {
+                                        continue 'dispatch;
+                                    }
+                                    break 'dispatch false;
+                                }
+                                RegOp::AddConst => {
+                                    crate::diagnostics::count!(dispatched_numeric_ops);
+                                    if inline_specialized::try_add_const(
+                                        regs, active, &meta, constants, inst,
+                                    ) {
+                                        continue 'dispatch;
+                                    }
+                                    break 'dispatch false;
+                                }
+                                RegOp::StrictEqConst => {
+                                    crate::diagnostics::count!(dispatched_numeric_ops);
+                                    if inline_specialized::try_strict_eq_const(
+                                        regs, active, &meta, constants, inst,
+                                    ) {
                                         continue 'dispatch;
                                     }
                                     break 'dispatch false;
@@ -852,27 +883,8 @@ impl Vm<'_, '_> {
                                         if let (Value::Number(left), Value::Number(right)) =
                                             (&regs[lhs], &regs[rhs])
                                         {
-                                            let (cr, cl) = if both_local {
-                                                (NO_REG, NO_REG)
-                                            } else {
-                                                let cr = if (flags & FLAG_BIN_RHS_LOCAL) == 0
-                                                    && inst.a != inst.c
-                                                {
-                                                    inst.c
-                                                } else {
-                                                    NO_REG
-                                                };
-                                                let cl = if (flags & FLAG_BIN_LHS_LOCAL) == 0
-                                                    && inst.a != inst.b
-                                                {
-                                                    inst.b
-                                                } else {
-                                                    NO_REG
-                                                };
-                                                (cr, cl)
-                                            };
                                             break 'num_bin (
-                                                *left, *right, op_code, inst.a, cr, cl, assign_dst,
+                                                *left, *right, op_code, inst.a, assign_dst,
                                             );
                                         }
                                         if inline_data::try_non_number_binary_fast(
@@ -912,14 +924,8 @@ impl Vm<'_, '_> {
                                         if let (Value::Number(left), Some(Value::Number(right))) =
                                             (&regs[inst.b as usize], constants.get(const_idx))
                                         {
-                                            let clear_l = if !lhs_local && inst.a != inst.b {
-                                                inst.b
-                                            } else {
-                                                NO_REG
-                                            };
                                             break 'num_bin (
-                                                *left, *right, op_code, inst.a, NO_REG, clear_l,
-                                                assign_dst,
+                                                *left, *right, op_code, inst.a, assign_dst,
                                             );
                                         }
                                         if inline_data::try_binary_const_non_number(
@@ -933,6 +939,32 @@ impl Vm<'_, '_> {
                                         regs, active, &meta, constants, inst.a, inst.b, const_idx,
                                         flags,
                                     ) {
+                                        continue 'dispatch;
+                                    }
+                                    break 'dispatch false;
+                                }
+                                RegOp::CmpLtJumpFalse => {
+                                    crate::diagnostics::count!(dispatched_branch_return_ops);
+                                    if let Some(cond) = inline_specialized::try_cmp_lt_jump_false(
+                                        regs, active, &meta, inst,
+                                    ) {
+                                        if !cond {
+                                            break 'branch inst.imm as usize;
+                                        }
+                                        continue 'dispatch;
+                                    }
+                                    break 'dispatch false;
+                                }
+                                RegOp::CmpConstStrictEqJumpFalse => {
+                                    crate::diagnostics::count!(dispatched_branch_return_ops);
+                                    if let Some(cond) =
+                                        inline_specialized::try_cmp_const_strict_eq_jump_false(
+                                            regs, active, &meta, constants, inst,
+                                        )
+                                    {
+                                        if !cond {
+                                            break 'branch inst.imm as usize;
+                                        }
                                         continue 'dispatch;
                                     }
                                     break 'dispatch false;
@@ -1066,7 +1098,7 @@ impl Vm<'_, '_> {
                                 | RegOp::ForInKeyIsEnumerable => {
                                     crate::diagnostics::count!(dispatched_general_ops);
                                     if inline_data::try_inline_general_op(
-                                        regs, realm, *inst, reg_code,
+                                        regs, realm, inst, reg_code,
                                     ) {
                                         continue 'dispatch;
                                     }
@@ -1088,8 +1120,6 @@ impl Vm<'_, '_> {
                             num_op,
                             num_right,
                             num_dst,
-                            clear_a,
-                            clear_b,
                             num_assign_dst,
                         ) {
                             break 'dispatch false;
@@ -1299,12 +1329,12 @@ impl Vm<'_, '_> {
                 self.op_update_local(inst.a as usize, inst.b, inst.flags)?;
                 return Ok(None);
             }
-            RegOp::Binary => {
+            RegOp::Binary | RegOp::Add | RegOp::Sub | RegOp::Mul => {
                 let op = decode_binary_op(inst.flags & FLAG_BIN_OP_MASK);
                 self.op_binary(inst.a, inst.b, inst.c, op, inst.flags)?;
                 return Ok(None);
             }
-            RegOp::CompareJumpFalse => {
+            RegOp::CompareJumpFalse | RegOp::CmpLtJumpFalse => {
                 self.op_compare_jump_false(inst.a, inst.b, inst.c, inst.flags, inst.imm as usize)?;
                 return Ok(None);
             }
@@ -1441,7 +1471,7 @@ impl Vm<'_, '_> {
                 )?;
                 return Ok(None);
             }
-            RegOp::BinaryConst => {
+            RegOp::BinaryConst | RegOp::AddConst | RegOp::StrictEqConst => {
                 let op = decode_binary_op(inst.flags & FLAG_BIN_OP_MASK);
                 self.op_binary_const(constants, inst.a, inst.b, inst.c as usize, op, inst.flags)?;
                 return Ok(None);
@@ -1461,7 +1491,7 @@ impl Vm<'_, '_> {
                 )?;
                 return Ok(None);
             }
-            RegOp::CompareConstJumpFalse => {
+            RegOp::CompareConstJumpFalse | RegOp::CmpConstStrictEqJumpFalse => {
                 self.op_compare_const_jump_false(
                     constants,
                     inst.a,

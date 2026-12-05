@@ -10,9 +10,8 @@
 use super::*;
 use crate::bytecode::frame_bank::{
     CLEAN_SIMPLE, CLEAN_SIMPLE_INIT_MASK_BITS, DIRECT_EVAL_WITH_STACK, DIRECT_MUTABLE_UPVALUES,
-    FrameHeader, HAS_GLOBAL_ROOT, HAS_MODULE_IMPORTS, READONLY_UPVALUES, clear_primitive_slot,
-    clear_slot, copy_reg_slot_fast, copy_value_into_slot, store_bool_slot, store_number_slot,
-    store_slot,
+    FrameHeader, HAS_GLOBAL_ROOT, HAS_MODULE_IMPORTS, READONLY_UPVALUES, clear_slot,
+    copy_reg_slot_fast, copy_value_into_slot, store_bool_slot, store_number_slot, store_slot,
 };
 use crate::bytecode::global_binding_cache::GlobalBindingCache;
 use crate::bytecode::reg_code::{
@@ -35,6 +34,7 @@ pub(super) struct FrameMeta<'r> {
     pub(super) header: &'r FrameHeader,
     pub(super) bytecode: &'r Bytecode,
     pub(super) realm: &'r Realm,
+    pub(super) domain: &'r crate::property::atom::AtomDomain,
     pub(super) root_env: Option<&'r crate::context::ActivationContext>,
     pub(super) is_root: bool,
 }
@@ -161,7 +161,7 @@ pub(super) fn try_fast_global_op(
     regs: &mut [Value],
     active: &mut ActiveFrameCache,
     meta: &FrameMeta<'_>,
-    inst: RegInst,
+    inst: &RegInst,
     reg_code: &RegCode,
     constants: &[Value],
 ) -> bool {
@@ -936,12 +936,6 @@ pub(super) fn try_binary_slow(
         ) {
             return false;
         }
-        if !rhs_local && dst != right_reg {
-            clear_primitive_slot(&mut regs[right_reg as usize]);
-        }
-        if !lhs_local && dst != left_reg {
-            clear_primitive_slot(&mut regs[left_reg as usize]);
-        }
         if assign_dst {
             crate::diagnostics::count!(authoritative_assign_local_hits);
         }
@@ -951,16 +945,7 @@ pub(super) fn try_binary_slow(
     let Some(value) = crate::bytecode::vm_props::fast_number_binary_numbers(left, op, right) else {
         return false;
     };
-    if !try_assign_captured_value(active, meta, dst as usize, value) {
-        return false;
-    }
-    if !rhs_local {
-        clear_primitive_slot(&mut regs[right_reg as usize]);
-    }
-    if !lhs_local {
-        clear_primitive_slot(&mut regs[left_reg as usize]);
-    }
-    true
+    try_assign_captured_value(active, meta, dst as usize, value)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1003,23 +988,11 @@ pub(super) fn try_binary_const_slow(
     };
     if assign_dst {
         if dst < 128 && (active.fast_assign_locals & (1_u128 << dst)) != 0 {
-            if !lhs_local && dst != left_reg {
-                clear_primitive_slot(&mut regs[left_reg as usize]);
-            }
             store_slot(&mut regs[dst as usize], value);
             crate::diagnostics::count!(authoritative_assign_local_hits);
             return true;
         }
-        if !try_assign_captured_value(active, meta, dst as usize, value) {
-            return false;
-        }
-        if !lhs_local {
-            clear_primitive_slot(&mut regs[left_reg as usize]);
-        }
-        return true;
-    }
-    if !lhs_local && dst != left_reg {
-        clear_primitive_slot(&mut regs[left_reg as usize]);
+        return try_assign_captured_value(active, meta, dst as usize, value);
     }
     store_slot(&mut regs[dst as usize], value);
     true
@@ -1089,6 +1062,80 @@ pub(super) fn try_binary_const_non_number(
     true
 }
 
+#[inline(always)]
+pub(super) fn try_strict_eq_fast(left: &Value, right: &Value) -> Option<bool> {
+    if std::mem::discriminant(left) != std::mem::discriminant(right) {
+        return Some(false);
+    }
+    match (left, right) {
+        (Value::Number(l), Value::Number(r)) => Some(*l == *r),
+        (Value::Boolean(l), Value::Boolean(r)) => Some(*l == *r),
+        (Value::Null, Value::Null) | (Value::Undefined, Value::Undefined) => Some(true),
+        (Value::String(l), Value::String(r)) if crate::JsString::ptr_eq(l, r) => Some(true),
+        (Value::Object(l), Value::Object(r)) => Some(l.ptr_eq(r)),
+        (Value::Array(l), Value::Array(r)) => Some(l.ptr_eq(r)),
+        (Value::Function(l), Value::Function(r)) => Some(l.ptr_eq(r)),
+        _ => None,
+    }
+}
+
+/// Shared out-of-line miss handler for specialized `Add`/`Sub`/`Mul` ops:
+/// delegates directly to the existing generic `try_non_number_binary_fast` /
+/// `try_binary_slow` helpers (and returns `false` to fall back to `op_binary`).
+#[inline(never)]
+pub(super) fn try_binary_miss(
+    regs: &mut [Value],
+    active: &ActiveFrameCache,
+    meta: &FrameMeta<'_>,
+    inst: &RegInst,
+) -> bool {
+    let flags = inst.flags;
+    let lhs_local = (flags & FLAG_BIN_LHS_LOCAL) != 0;
+    let rhs_local = (flags & FLAG_BIN_RHS_LOCAL) != 0;
+    let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
+    let fast_ok =
+        active.fast_read_opt_two_hot(inst.b as usize, lhs_local, inst.c as usize, rhs_local)
+            && (!assign_dst || active.fast_assign_slot_hot(inst.a as usize));
+    if fast_ok {
+        try_non_number_binary_fast(regs, inst.a, inst.b, inst.c, flags)
+    } else {
+        try_binary_slow(regs, active, meta, inst.a, inst.b, inst.c, flags)
+    }
+}
+
+/// Shared out-of-line miss handler for specialized `AddConst`/`StrictEqConst`
+/// ops: delegates directly to `try_binary_const_non_number` /
+/// `try_binary_const_slow` (and returns `false` to fall back to
+/// `op_binary_const`).
+#[inline(never)]
+pub(super) fn try_binary_const_miss(
+    regs: &mut [Value],
+    active: &ActiveFrameCache,
+    meta: &FrameMeta<'_>,
+    constants: &[Value],
+    inst: &RegInst,
+) -> bool {
+    let flags = inst.flags;
+    let lhs_local = (flags & FLAG_BIN_LHS_LOCAL) != 0;
+    let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
+    let fast_ok = (!lhs_local || active.fast_read_slot_hot(inst.b as usize))
+        && (!assign_dst || active.fast_assign_slot_hot(inst.a as usize));
+    if fast_ok {
+        try_binary_const_non_number(regs, constants, inst.a, inst.b, inst.c as usize, flags)
+    } else {
+        try_binary_const_slow(
+            regs,
+            active,
+            meta,
+            constants,
+            inst.a,
+            inst.b,
+            inst.c as usize,
+            flags,
+        )
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
@@ -1135,6 +1182,7 @@ fn eval_non_number_compare_inline(left: &Value, right: &Value, op_code: u8) -> O
                 (Value::Object(l), Value::Object(r)) => l.ptr_eq(r),
                 (Value::Array(l), Value::Array(r)) => l.ptr_eq(r),
                 (Value::Function(l), Value::Function(r)) => l.ptr_eq(r),
+                (Value::String(l), Value::String(r)) => l == r,
                 (Value::Undefined, Value::Undefined) | (Value::Null, Value::Null) => true,
                 (Value::Boolean(l), Value::Boolean(r)) => *l == *r,
                 (a, b) if std::mem::discriminant(a) != std::mem::discriminant(b) => false,
@@ -1190,7 +1238,7 @@ fn eval_non_number_compare_inline(left: &Value, right: &Value, op_code: u8) -> O
 
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
-fn try_compare_jump_false_general(
+pub(super) fn try_compare_jump_false_general(
     regs: &mut [Value],
     active: &ActiveFrameCache,
     meta: &FrameMeta<'_>,
@@ -1225,14 +1273,7 @@ fn try_compare_jump_false_general(
         )
     };
     let write_dst = !cond || !pop_fallthrough;
-    if prim {
-        if !rhs_local && (!write_dst || dst != right_reg) {
-            clear_primitive_slot(&mut regs[right_reg as usize]);
-        }
-        if !lhs_local && (!write_dst || dst != left_reg) {
-            clear_primitive_slot(&mut regs[left_reg as usize]);
-        }
-    } else {
+    if !prim {
         if !rhs_local && (!write_dst || dst != right_reg) {
             clear_slot(&mut regs[right_reg as usize]);
         }
@@ -1272,9 +1313,6 @@ pub(super) fn try_compare_const_jump_false(
             let op_code = flags & FLAG_CMP_OP_MASK;
             if let (Value::Number(l), Value::Number(r)) = (left, right) {
                 let cond = eval_number_compare_code(*l, *r, op_code)?;
-                if !lhs_local && (cond || dst != left_reg) {
-                    clear_primitive_slot(&mut regs[left_reg as usize]);
-                }
                 if !cond {
                     store_bool_slot(&mut regs[dst as usize], false);
                 }
@@ -1298,7 +1336,7 @@ pub(super) fn try_compare_const_jump_false(
 
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
-fn try_compare_const_jump_false_general(
+pub(super) fn try_compare_const_jump_false_general(
     regs: &mut [Value],
     active: &ActiveFrameCache,
     meta: &FrameMeta<'_>,
@@ -1334,12 +1372,8 @@ fn try_compare_const_jump_false_general(
         )
     };
     let write_dst = !cond || !pop_fallthrough;
-    if !lhs_local && (!write_dst || dst != left_reg) {
-        if prim {
-            clear_primitive_slot(&mut regs[left_reg as usize]);
-        } else {
-            clear_slot(&mut regs[left_reg as usize]);
-        }
+    if !prim && !lhs_local && (!write_dst || dst != left_reg) {
+        clear_slot(&mut regs[left_reg as usize]);
     }
     if write_dst {
         store_bool_slot(&mut regs[dst as usize], cond);
@@ -1356,8 +1390,6 @@ pub(super) fn finish_num_bin_hot(
     num_op_code: u8,
     num_right: f64,
     num_dst: u16,
-    clear_a: u16,
-    clear_b: u16,
     num_assign_dst: bool,
 ) -> bool {
     if !crate::bytecode::vm_props::eval_number_binary_code_into(
@@ -1367,14 +1399,6 @@ pub(super) fn finish_num_bin_hot(
         num_right,
     ) {
         return false;
-    }
-    if (clear_a & clear_b) != NO_REG {
-        if clear_a != NO_REG {
-            clear_primitive_slot(&mut regs[clear_a as usize]);
-        }
-        if clear_b != NO_REG {
-            clear_primitive_slot(&mut regs[clear_b as usize]);
-        }
     }
     if num_assign_dst {
         crate::diagnostics::count!(authoritative_assign_local_hits);
@@ -1611,7 +1635,7 @@ pub(super) fn try_fast_to_property_key_for_access(
 pub(super) fn try_inline_general_op(
     regs: &mut [Value],
     realm: &Realm,
-    inst: RegInst,
+    inst: &RegInst,
     reg_code: &RegCode,
 ) -> bool {
     match inst.op {

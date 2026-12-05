@@ -1406,7 +1406,7 @@ impl JsString {
     /// Memoized non-owning lease for a computed string property key. Reads never
     /// intern or pin dead atoms; COW mutation clears this metadata and foreign
     /// domains cannot hit.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn property_key_lease(
         &self,
         domain: &crate::property::atom::AtomDomain,
@@ -1417,6 +1417,15 @@ impl JsString {
         {
             return Some(key);
         }
+        self.property_key_lease_miss(domain)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn property_key_lease_miss(
+        &self,
+        domain: &crate::property::atom::AtomDomain,
+    ) -> Option<crate::property::atom::KeyLease> {
         let key = domain.find_js_string(self)?;
         *self.0.key.borrow_mut() = Some(key.downgrade());
         Some(key)
@@ -1425,7 +1434,7 @@ impl JsString {
     /// Memoized interning lease for write/define paths. Reuses an already-live
     /// lease in `domain` without probing the hash table, and stores a non-owning
     /// weak lease on miss.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn intern_property_key_lease(
         &self,
         domain: &crate::property::atom::AtomDomain,
@@ -1436,6 +1445,15 @@ impl JsString {
         {
             return key;
         }
+        self.intern_property_key_lease_miss(domain)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn intern_property_key_lease_miss(
+        &self,
+        domain: &crate::property::atom::AtomDomain,
+    ) -> crate::property::atom::KeyLease {
         let key = domain.intern_js_string(self);
         *self.0.key.borrow_mut() = Some(key.downgrade());
         key

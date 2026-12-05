@@ -60,7 +60,7 @@ fn verifier_maps_locals_and_temporaries_and_fuses_compare_jump() {
     assert_eq!(usize::from(sum_bc.reg_code.num_locals), sum_bc.locals.len());
     assert!(sum_bc.reg_code.num_registers >= sum_bc.reg_code.num_locals + 2);
     assert!(sum_bc.reg_code.insts.iter().any(|inst| {
-        inst.op == RegOp::CompareJumpFalse
+        inst.op == RegOp::CmpLtJumpFalse
             && (inst.flags & crate::bytecode::reg_code::FLAG_CMP_LHS_LOCAL) != 0
             && (inst.flags & crate::bytecode::reg_code::FLAG_CMP_RHS_LOCAL) != 0
     }));
@@ -77,7 +77,7 @@ fn verifier_maps_locals_and_temporaries_and_fuses_compare_jump() {
             .reg_code
             .insts
             .iter()
-            .any(|inst| inst.op == RegOp::CompareJumpFalse)
+            .any(|inst| inst.op == RegOp::CmpLtJumpFalse)
     );
 }
 
@@ -132,13 +132,13 @@ fn fuses_three_address_local_ops_and_this_named_reads() {
             .any(|i| i.op == RegOp::StoreConstLocal && i.flags == 0)
     );
     assert!(insts.iter().any(|i| {
-        i.op == RegOp::Binary
+        i.op == RegOp::Add
             && (i.flags & crate::bytecode::reg_code::FLAG_BIN_LHS_LOCAL) != 0
             && (i.flags & crate::bytecode::reg_code::FLAG_BIN_RHS_LOCAL) != 0
             && (i.flags & crate::bytecode::reg_code::FLAG_BIN_ASSIGN_DST) != 0
     }));
     assert!(insts.iter().any(|i| {
-        i.op == RegOp::Binary
+        i.op == RegOp::Sub
             && (i.flags & crate::bytecode::reg_code::FLAG_BIN_LHS_LOCAL) != 0
             && (i.flags & crate::bytecode::reg_code::FLAG_BIN_RHS_LOCAL) != 0
             && (i.flags & crate::bytecode::reg_code::FLAG_BIN_ASSIGN_DST) == 0
@@ -910,5 +910,131 @@ fn verify_reg_code_rejects_missing_written_range_coverage() {
         &[0, 1],
         &tables,
         std::slice::from_ref(&(0..1)), // missing reg 1
+    );
+}
+
+#[test]
+fn late_op_selection_emits_all_seven_specialized_ops_and_preserves_semantics() {
+    let script = qjs_parser::parse_script(
+        "function ops(a, b, s) {\
+            let sum = a + b;\
+            let diff = a - b;\
+            let prod = a * b;\
+            let plus1 = a + 1;\
+            let isZero = (a === 0);\
+            let isStr = (s === 'hello');\
+            let out = 0;\
+            if (a < b) { out = sum + diff + prod + plus1; }\
+            if (s === 'hello') { out += 100; }\
+            return [out, isZero, isStr].join(':');\
+        }",
+    )
+    .unwrap();
+    let compiled = crate::bytecode::compile_script(&script).unwrap();
+    let insts = &compiled.reg_code.functions[0].bytecode.reg_code.insts;
+    for expected in [
+        RegOp::Add,
+        RegOp::Sub,
+        RegOp::Mul,
+        RegOp::AddConst,
+        RegOp::StrictEqConst,
+        RegOp::CmpLtJumpFalse,
+        RegOp::CmpConstStrictEqJumpFalse,
+    ] {
+        assert!(
+            insts.iter().any(|i| i.op == expected),
+            "expected specialized op {expected:?} in lowered instructions: {insts:#?}"
+        );
+    }
+
+    let result = crate::eval(
+        "function check(a, b, s) {\
+            let r1 = (a === 0);\
+            let r2 = (s === 'ab');\
+            let branch = (s === 'ab') ? 'hit' : 'miss';\
+            let lt = (a < b) ? 'lt' : 'ge';\
+            return [a + b, a - b, a * b, a + 1, r1, r2, branch, lt].join('|');\
+        }\
+        let dynStr = 'a' + 'b';\
+        let symErr = false;\
+        try { Symbol('x') + 1; } catch (e) { symErr = e instanceof TypeError; }\
+        let biEq = (1n === 1);\
+        let nanEq = (NaN === NaN);\
+        let zeroEq = (-0 === 0);\
+        let assignThrow = (() => {\
+            let x = 7;\
+            let bad = { valueOf() { throw new Error('boom'); } };\
+            try { x = bad + 1; } catch (e) { return x; }\
+            return -1;\
+        })();\
+        [check(2, 5, dynStr), check(-0, 0, 'xy'), check(NaN, 1, 'ab'), symErr, biEq, nanEq, zeroEq, assignThrow].join(' ; ');",
+    )
+    .expect("specialized ops semantics script evaluates");
+    assert_eq!(
+        result,
+        Value::string_from_utf8(
+            "7|-3|10|3|false|true|hit|lt ; 0|0|0|1|true|false|miss|ge ; NaN|NaN|NaN|NaN|false|true|hit|ge ; true ; false ; false ; true ; 7"
+        )
+    );
+}
+
+#[test]
+#[should_panic(expected = "mismatched op_code")]
+fn verify_reg_code_rejects_mismatched_specialized_op_code() {
+    use crate::bytecode::reg_code::encode_binary_op;
+    let locals = vec![test_local("x")];
+    let tables = single_op::SideTables::default();
+    let insts = vec![RegInst::full(
+        RegOp::Add,
+        encode_binary_op(BinaryOp::Sub), // wrong op_code for RegOp::Add
+        1,
+        1,
+        1,
+        0,
+    )];
+    verify_reg_code(
+        &insts,
+        &locals,
+        1,
+        2,
+        0,
+        &[Some(0)],
+        &[0, 1],
+        &tables,
+        std::slice::from_ref(&(0..2)),
+    );
+}
+
+#[test]
+#[should_panic(expected = "sloppy-global-fallback")]
+fn verify_reg_code_rejects_assign_dst_on_specialized_add_sloppy_local() {
+    use crate::bytecode::reg_code::{
+        FLAG_BIN_ASSIGN_DST, FLAG_BIN_LHS_LOCAL, FLAG_BIN_RHS_LOCAL, encode_binary_op,
+    };
+    let mut sloppy = test_local("x");
+    sloppy.sloppy_global_fallback = true;
+    let locals = vec![sloppy, test_local("y")];
+    let tables = single_op::SideTables::default();
+    let insts = vec![RegInst::full(
+        RegOp::Add,
+        encode_binary_op(BinaryOp::Add)
+            | FLAG_BIN_LHS_LOCAL
+            | FLAG_BIN_RHS_LOCAL
+            | FLAG_BIN_ASSIGN_DST,
+        0,
+        0,
+        1,
+        0,
+    )];
+    verify_reg_code(
+        &insts,
+        &locals,
+        2,
+        3,
+        0,
+        &[Some(0)],
+        &[0, 1],
+        &tables,
+        std::slice::from_ref(&(0..3)),
     );
 }

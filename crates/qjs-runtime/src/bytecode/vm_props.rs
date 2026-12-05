@@ -1564,9 +1564,28 @@ pub(super) fn eval_number_binary_code_into(
         3 => left / right,
         4 => fast_number_binary_rem_pow_f64(left, BinaryOp::Rem, right),
         5 => fast_number_binary_rem_pow_f64(left, BinaryOp::Pow, right),
-        6 => f64::from(to_int32_number(left) << ((to_int32_number(right) as u32) & 0x1f)),
-        7 => f64::from(to_int32_number(left) >> ((to_int32_number(right) as u32) & 0x1f)),
-        8 => f64::from((to_int32_number(left) as u32) >> ((to_int32_number(right) as u32) & 0x1f)),
+        6 | 7 | 8 | 13 | 14 | 15 => {
+            let l = to_int32_number(left);
+            let r = to_int32_number(right);
+            if op_code >= 13 {
+                if op_code == 13 {
+                    f64::from(l & r)
+                } else if op_code == 14 {
+                    f64::from(l ^ r)
+                } else {
+                    f64::from(l | r)
+                }
+            } else {
+                let shift = (r as u32) & 0x1f;
+                if op_code == 6 {
+                    f64::from(l << shift)
+                } else if op_code == 7 {
+                    f64::from(l >> shift)
+                } else {
+                    f64::from((l as u32) >> shift)
+                }
+            }
+        }
         9 | 10 => {
             super::frame_bank::store_bool_slot(dst, left == right);
             return true;
@@ -1575,9 +1594,6 @@ pub(super) fn eval_number_binary_code_into(
             super::frame_bank::store_bool_slot(dst, left != right);
             return true;
         }
-        13 => f64::from(to_int32_number(left) & to_int32_number(right)),
-        14 => f64::from(to_int32_number(left) ^ to_int32_number(right)),
-        15 => f64::from(to_int32_number(left) | to_int32_number(right)),
         16 => {
             super::frame_bank::store_bool_slot(dst, left < right);
             return true;
@@ -1622,6 +1638,12 @@ pub(super) fn fast_number_binary_numbers(left: f64, op: BinaryOp, right: f64) ->
     }
 }
 
+#[cold]
+#[inline(never)]
+fn bitwise_not_number_cold(number: f64) -> f64 {
+    f64::from(!to_int32_number(number))
+}
+
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn eval_number_unary_into(
@@ -1655,12 +1677,9 @@ pub(super) fn eval_number_unary_into(
     let result = match op {
         UnaryOp::Plus => number,
         UnaryOp::Minus => -number,
-        UnaryOp::BitwiseNot => f64::from(!to_int32_number(number)),
+        UnaryOp::BitwiseNot => bitwise_not_number_cold(number),
         _ => return false,
     };
-    if !src_is_local && dst != src {
-        super::frame_bank::clear_primitive_slot(&mut regs[src as usize]);
-    }
     super::frame_bank::store_number_slot(&mut regs[dst as usize], result);
     true
 }

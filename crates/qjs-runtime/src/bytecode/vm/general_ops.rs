@@ -131,10 +131,17 @@ impl Vm<'_, '_> {
             | RegOp::Update
             | RegOp::UpdateLocal
             | RegOp::Binary
+            | RegOp::Add
+            | RegOp::Sub
+            | RegOp::Mul
             | RegOp::BinaryConst
+            | RegOp::AddConst
+            | RegOp::StrictEqConst
             | RegOp::BinaryGlobal
             | RegOp::CompareJumpFalse
+            | RegOp::CmpLtJumpFalse
             | RegOp::CompareConstJumpFalse
+            | RegOp::CmpConstStrictEqJumpFalse
             | RegOp::CompareGlobalConstJumpFalse
             | RegOp::Jump
             | RegOp::JumpIfFalse

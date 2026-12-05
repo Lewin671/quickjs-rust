@@ -7,7 +7,7 @@
 use super::inline_data::{FrameMeta, with_captured_local_ref};
 use super::*;
 use crate::bytecode::frame_bank::{
-    clear_primitive_slot, clear_slot, copy_value_into_slot, store_number_slot, store_slot,
+    clear_slot, copy_value_into_slot, store_number_slot, store_slot,
 };
 use crate::bytecode::reg_code::{
     FLAG_DST_ASSIGN_LOCAL, FLAG_SET_DISCARD, FLAG_SET_KEY_LOCAL, FLAG_SET_NAMED_OBJ_LOCAL,
@@ -50,7 +50,14 @@ fn try_fast_get_named_same_reg(
         }
     }
     let mut out = Value::Undefined;
-    if fast_get_named_hot_into(meta.realm, meta.bytecode, &regs[reg], site, &mut out) {
+    if fast_get_named_hot_into(
+        meta.realm,
+        meta.domain,
+        meta.bytecode,
+        &regs[reg],
+        site,
+        &mut out,
+    ) {
         store_slot(&mut regs[reg], out);
         return true;
     }
@@ -77,7 +84,15 @@ fn try_fast_get_named_captured_local(
             }
         }
         let mut out = Value::Undefined;
-        fast_get_named_hot_into(meta.realm, meta.bytecode, obj_ref, site, &mut out).then_some(out)
+        fast_get_named_hot_into(
+            meta.realm,
+            meta.domain,
+            meta.bytecode,
+            obj_ref,
+            site,
+            &mut out,
+        )
+        .then_some(out)
     }) else {
         return false;
     };
@@ -163,7 +178,14 @@ pub(super) fn try_fast_get_named_op(
             return true;
         }
     }
-    if !fast_get_named_hot_into(meta.realm, meta.bytecode, obj_ref, site, dst_slot) {
+    if !fast_get_named_hot_into(
+        meta.realm,
+        meta.domain,
+        meta.bytecode,
+        obj_ref,
+        site,
+        dst_slot,
+    ) {
         return false;
     }
     if clear_reg != NO_REG {
@@ -193,9 +215,6 @@ pub(super) fn try_fast_get_prop_dense_hot(
         && let Some(index) = array_index_from_number(*number)
         && let Some(read) = elements.direct_dense_index_fast(index)
     {
-        if !key_is_local && inst.a != inst.c {
-            clear_primitive_slot(&mut regs[inst.c as usize]);
-        }
         if !obj_is_local && inst.a != inst.b {
             clear_slot(&mut regs[inst.b as usize]);
         }
@@ -254,9 +273,6 @@ pub(super) fn try_fast_set_prop_dense_hot(
             if !val_is_local {
                 clear_slot(&mut regs[inst.c as usize]);
             }
-            if !key_is_local {
-                clear_primitive_slot(&mut regs[key_reg as usize]);
-            }
             if !obj_is_local {
                 clear_slot(&mut regs[obj_reg as usize]);
             }
@@ -270,6 +286,7 @@ pub(super) fn try_fast_set_prop_dense_hot(
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn fast_get_named_hot_into(
     realm: &Realm,
+    domain: &crate::property::atom::AtomDomain,
     bytecode: &Bytecode,
     object: &Value,
     site: &NamedGetSite,
@@ -281,7 +298,7 @@ pub(super) fn fast_get_named_hot_into(
                 && !crate::symbol::is_symbol_primitive(receiver) =>
         {
             site.cache.get_hot_own_shared_into(
-                realm.atoms(),
+                domain,
                 Some(bytecode),
                 Some(site.name),
                 receiver,
@@ -289,7 +306,7 @@ pub(super) fn fast_get_named_hot_into(
             )
         }
         Value::Array(_) | Value::Function(_) | Value::Map(_) | Value::Set(_) | Value::String(_) => {
-            fast_get_named_non_object_into(realm, bytecode, object, site, dst)
+            fast_get_named_non_object_into(realm, domain, bytecode, object, site, dst)
         }
         _ => false,
     }
@@ -313,6 +330,7 @@ pub(super) fn try_fast_get_this_method_named(
     };
     if fast_get_named_method_into(
         meta.realm,
+        meta.domain,
         meta.bytecode,
         receiver,
         site,
@@ -329,12 +347,13 @@ pub(super) fn try_fast_get_this_method_named(
 fn try_fast_get_method_named_same_reg(
     regs: &mut [Value],
     realm: &Realm,
+    domain: &crate::property::atom::AtomDomain,
     bytecode: &Bytecode,
     reg: usize,
     site: &NamedGetSite,
 ) -> bool {
     let mut out = Value::Undefined;
-    if fast_get_named_method_into(realm, bytecode, &regs[reg], site, &mut out) {
+    if fast_get_named_method_into(realm, domain, bytecode, &regs[reg], site, &mut out) {
         store_slot(&mut regs[reg], out);
         return true;
     }
@@ -352,7 +371,14 @@ fn try_fast_get_method_named_captured(
 ) -> bool {
     let Some((recv, callee)) = with_captured_local_ref(active, meta, slot, |recv_ref| {
         let mut callee = Value::Undefined;
-        if fast_get_named_method_into(meta.realm, meta.bytecode, recv_ref, site, &mut callee) {
+        if fast_get_named_method_into(
+            meta.realm,
+            meta.domain,
+            meta.bytecode,
+            recv_ref,
+            site,
+            &mut callee,
+        ) {
             Some((
                 crate::bytecode::frame_bank::clone_value_fast(recv_ref),
                 callee,
@@ -395,10 +421,24 @@ pub(super) fn try_fast_get_method_named(
         (recv_reg as usize, dst_idx, false)
     };
     if recv_idx == out_idx {
-        return try_fast_get_method_named_same_reg(regs, meta.realm, meta.bytecode, recv_idx, site);
+        return try_fast_get_method_named_same_reg(
+            regs,
+            meta.realm,
+            meta.domain,
+            meta.bytecode,
+            recv_idx,
+            site,
+        );
     }
     let (recv_ref, callee_slot) = regs_src_dst_mut(regs, recv_idx, out_idx);
-    if fast_get_named_method_into(meta.realm, meta.bytecode, recv_ref, site, callee_slot) {
+    if fast_get_named_method_into(
+        meta.realm,
+        meta.domain,
+        meta.bytecode,
+        recv_ref,
+        site,
+        callee_slot,
+    ) {
         if copy_recv_to_dst {
             crate::bytecode::frame_bank::copy_reg_slot_fast(regs, dst_idx, recv_idx);
         }
@@ -410,6 +450,7 @@ pub(super) fn try_fast_get_method_named(
 #[inline(always)]
 fn fast_get_named_method_into(
     realm: &Realm,
+    domain: &crate::property::atom::AtomDomain,
     bytecode: &Bytecode,
     object: &Value,
     site: &NamedGetSite,
@@ -433,13 +474,8 @@ fn fast_get_named_method_into(
         }
         _ => return false,
     };
-    site.cache.get_hot_method_into(
-        realm.atoms(),
-        Some(bytecode),
-        Some(site.name),
-        receiver,
-        dst,
-    )
+    site.cache
+        .get_hot_method_into(domain, Some(bytecode), Some(site.name), receiver, dst)
 }
 
 #[inline(always)]
@@ -467,7 +503,7 @@ pub(super) fn try_fast_set_named(
     regs: &mut [Value],
     active: &ActiveFrameCache,
     meta: &FrameMeta<'_>,
-    inst: RegInst,
+    inst: &RegInst,
     site: &NamedSetSite,
 ) -> bool {
     let Some(cache) = site.cache.as_ref() else {
@@ -499,7 +535,7 @@ pub(super) fn try_fast_set_named(
         }
         if discard_res && !val_is_local {
             let value = std::mem::replace(&mut regs[val_reg as usize], Value::Undefined);
-            match cache.write_owned_in_domain(meta.realm.atoms(), receiver, value) {
+            match cache.write_owned_in_domain(meta.domain, receiver, value) {
                 Ok(OwnDataPropertyWrite::Written) => return true,
                 Ok(_) => unreachable!("write_owned only returns Written"),
                 Err(restored) => {
@@ -509,7 +545,7 @@ pub(super) fn try_fast_set_named(
             }
         }
         if let Some(OwnDataPropertyWrite::Written) =
-            cache.write_in_domain(meta.realm.atoms(), receiver, &regs[val_reg as usize])
+            cache.write_in_domain(meta.domain, receiver, &regs[val_reg as usize])
         {
             if !discard_res {
                 let out = if val_is_local {
@@ -539,7 +575,7 @@ pub(super) fn try_fast_set_named(
             return false;
         };
         let value = std::mem::replace(&mut tail[0], Value::Undefined);
-        match cache.write_owned_in_domain(meta.realm.atoms(), receiver, value) {
+        match cache.write_owned_in_domain(meta.domain, receiver, value) {
             Ok(OwnDataPropertyWrite::Written) => {
                 if !obj_is_local {
                     clear_slot(&mut head[obj_reg as usize]);
@@ -555,7 +591,7 @@ pub(super) fn try_fast_set_named(
     }
     if let Some(receiver) = regs[obj_reg as usize].as_ordinary_object()
         && let Some(OwnDataPropertyWrite::Written) =
-            cache.write_in_domain(meta.realm.atoms(), receiver, &regs[val_reg as usize])
+            cache.write_in_domain(meta.domain, receiver, &regs[val_reg as usize])
     {
         if discard_res {
             if !val_is_local {
@@ -785,7 +821,7 @@ fn try_fast_set_named_captured(
             return None;
         }
         matches!(
-            cache.write_in_domain(meta.realm.atoms(), receiver, &regs[val_reg as usize]),
+            cache.write_in_domain(meta.domain, receiver, &regs[val_reg as usize]),
             Some(OwnDataPropertyWrite::Written)
         )
         .then_some(())
@@ -886,18 +922,12 @@ fn try_fast_set_prop_captured(
         if !val_is_local {
             clear_slot(&mut regs[val_reg as usize]);
         }
-        if !key_is_local {
-            clear_primitive_slot(&mut regs[key_reg as usize]);
-        }
     } else {
         let out = if val_is_local {
             crate::bytecode::vm_bindings::clone_local_value(&regs[val_reg as usize])
         } else {
             std::mem::replace(&mut regs[val_reg as usize], Value::Undefined)
         };
-        if !key_is_local {
-            clear_primitive_slot(&mut regs[key_reg as usize]);
-        }
         store_slot(&mut regs[dst as usize], out);
     }
     true
@@ -968,9 +998,6 @@ pub(super) fn try_fast_set_prop(
                     if !obj_is_local {
                         clear_slot(&mut head[obj_reg as usize]);
                     }
-                    if !key_is_local {
-                        clear_primitive_slot(&mut regs[key_reg as usize]);
-                    }
                     return true;
                 }
                 Err(restored) => {
@@ -986,9 +1013,6 @@ pub(super) fn try_fast_set_prop(
                     if !val_is_local {
                         clear_slot(&mut regs[val_reg as usize]);
                     }
-                    if !key_is_local {
-                        clear_primitive_slot(&mut regs[key_reg as usize]);
-                    }
                     if !obj_is_local {
                         clear_slot(&mut regs[obj_reg as usize]);
                     }
@@ -998,9 +1022,6 @@ pub(super) fn try_fast_set_prop(
                     } else {
                         std::mem::replace(&mut regs[val_reg as usize], Value::Undefined)
                     };
-                    if !key_is_local {
-                        clear_primitive_slot(&mut regs[key_reg as usize]);
-                    }
                     if !obj_is_local && dst != obj_reg {
                         clear_slot(&mut regs[obj_reg as usize]);
                     }
@@ -1023,9 +1044,6 @@ pub(super) fn try_fast_set_prop(
                         stored,
                         "dense_index_store_eligible admitted a rejected index write"
                     );
-                    if !key_is_local {
-                        clear_primitive_slot(&mut regs[key_reg as usize]);
-                    }
                     if !obj_is_local {
                         clear_slot(&mut regs[obj_reg as usize]);
                     }
@@ -1041,9 +1059,6 @@ pub(super) fn try_fast_set_prop(
                         stored,
                         "dense_index_store_eligible admitted a rejected index write"
                     );
-                    if !key_is_local {
-                        clear_primitive_slot(&mut regs[key_reg as usize]);
-                    }
                     if !obj_is_local && dst != obj_reg {
                         clear_slot(&mut regs[obj_reg as usize]);
                     }
@@ -1054,7 +1069,7 @@ pub(super) fn try_fast_set_prop(
             false
         }
         Value::Object(object) if object.is_typed_array_exotic() => {
-            try_fast_set_typed_array_prop(regs, dst, obj_reg, key_reg, val_reg, index, flags)
+            try_fast_set_typed_array_prop(regs, dst, obj_reg, val_reg, index, flags)
         }
         _ => false,
     }
@@ -1066,7 +1081,6 @@ fn try_fast_set_typed_array_prop(
     regs: &mut [Value],
     dst: u16,
     obj_reg: u16,
-    key_reg: u16,
     val_reg: u16,
     index: usize,
     flags: u8,
@@ -1081,15 +1095,11 @@ fn try_fast_set_typed_array_prop(
     ) == Some(true)
     {
         let obj_is_local = (flags & FLAG_SET_OBJ_LOCAL) != 0;
-        let key_is_local = (flags & FLAG_SET_KEY_LOCAL) != 0;
         let val_is_local = (flags & FLAG_SET_VAL_LOCAL) != 0;
         let discard_res = (flags & FLAG_SET_DISCARD) != 0;
         if discard_res {
             if !val_is_local {
                 clear_slot(&mut regs[val_reg as usize]);
-            }
-            if !key_is_local {
-                clear_primitive_slot(&mut regs[key_reg as usize]);
             }
             if !obj_is_local {
                 clear_slot(&mut regs[obj_reg as usize]);
@@ -1100,9 +1110,6 @@ fn try_fast_set_typed_array_prop(
             } else {
                 std::mem::replace(&mut regs[val_reg as usize], Value::Undefined)
             };
-            if !key_is_local {
-                clear_primitive_slot(&mut regs[key_reg as usize]);
-            }
             if !obj_is_local && dst != obj_reg {
                 clear_slot(&mut regs[obj_reg as usize]);
             }
@@ -1304,6 +1311,7 @@ pub(super) fn try_fast_get_prop(
 #[inline(never)]
 fn fast_get_named_non_object_into(
     realm: &Realm,
+    domain: &crate::property::atom::AtomDomain,
     bytecode: &Bytecode,
     object: &Value,
     site: &NamedGetSite,
@@ -1317,13 +1325,8 @@ fn fast_get_named_non_object_into(
             let Some(proto) = realm.string_prototype_ref() else {
                 return false;
             };
-            site.cache.get_hot_own_shared_into(
-                realm.atoms(),
-                Some(bytecode),
-                Some(site.name),
-                proto,
-                dst,
-            )
+            site.cache
+                .get_hot_own_shared_into(domain, Some(bytecode), Some(site.name), proto, dst)
         }
         _ => false,
     }

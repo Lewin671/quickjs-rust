@@ -468,22 +468,26 @@ pub(crate) fn to_length_with_env(
     Ok(number.trunc().min(MAX_SAFE_INTEGER_LENGTH as f64) as usize)
 }
 
+#[cold]
+#[inline(never)]
+fn is_truthy_bigint_cold(value: &num_bigint::BigInt) -> bool {
+    *value != num_bigint::BigInt::from(0)
+}
+
 pub(crate) fn is_truthy(value: &Value) -> bool {
-    if crate::html_dda::is_html_dda(value) {
-        return false;
-    }
     match value {
-        Value::Number(number) => *number != 0.0 && !number.is_nan(),
-        Value::BigInt(value) => **value != num_bigint::BigInt::from(0),
-        Value::String(value) => !value.is_empty(),
         Value::Boolean(value) => *value,
         Value::Null | Value::Undefined => false,
-        Value::Function(_)
-        | Value::Array(_)
-        | Value::Map(_)
-        | Value::Set(_)
-        | Value::Object(_)
-        | Value::Proxy(_) => true,
+        Value::Number(number) => *number != 0.0 && !number.is_nan(),
+        Value::String(value) => !value.is_empty(),
+        Value::Function(function) => !matches!(
+            function.native_kind(),
+            Some(crate::NativeFunction::IsHtmlDda)
+        ),
+        Value::BigInt(value) => is_truthy_bigint_cold(value),
+        Value::Array(_) | Value::Map(_) | Value::Set(_) | Value::Object(_) | Value::Proxy(_) => {
+            true
+        }
     }
 }
 
