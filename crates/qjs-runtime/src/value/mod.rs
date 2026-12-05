@@ -43,7 +43,7 @@ pub use access::ValueKind;
 pub(crate) use access::{ValueOwned, ValueView};
 pub use array::ArrayRef;
 pub(crate) use array::{
-    ArrayWeakRef, DenseIndexRead, MAX_DENSE_STORAGE_LENGTH, array_index_from_latin1_bytes,
+    ArrayWeakRef, MAX_DENSE_STORAGE_LENGTH, array_index_from_latin1_bytes,
     array_index_property_key, array_index_property_key_js,
 };
 pub(crate) use bigint_ref::{BigIntRef, BigIntWeakRef};

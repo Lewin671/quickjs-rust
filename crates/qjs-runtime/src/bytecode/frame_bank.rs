@@ -303,19 +303,7 @@ impl FrameStorage {
     pub(in crate::bytecode) fn pop_header(&mut self) -> FrameHeader {
         let frame = self.frames.pop().expect("current frame");
         let base = frame.service.base as usize;
-        // `prefix[0]` holds the callee `Value::Function` on popped JS frames
-        // (and `Value::Undefined` only on script/root frames); drop the
-        // `Function` `Rc` directly inline to skip the 8-way `drop_value_cold`
-        // variant dispatch on every JS return.
-        let old_callee = std::mem::replace(&mut self.registers[base - PREFIX], Value::undefined());
-        match old_callee.into_owned() {
-            crate::ValueOwned::Function(func) => drop(func),
-            crate::ValueOwned::Undefined => {}
-            other => {
-                let other = other.into_value();
-                drop_value_cold(other)
-            }
-        }
+        clear_slot(&mut self.registers[base - PREFIX]);
         if frame.flags & RECEIVER != 0 {
             clear_slot(&mut self.registers[base - PREFIX + 1]);
         }
@@ -465,208 +453,60 @@ impl FrameStorage {
     }
 }
 
-#[cold]
-#[inline(never)]
-pub(crate) fn clone_heap_value_cold(value: &Value) -> Value {
+/// Clones a [`Value`] inline on the 8-byte word (no-op for primitives;
+/// single `strong += 1` bump for heap pointers).
+#[inline(always)]
+pub(crate) fn clone_value_fast(value: &Value) -> Value {
     value.clone()
 }
 
-/// Copies immediate primitive [`Value`] variants inline and routes heap
-/// refcount clones out-of-line so hot VM/array paths stay compact.
-#[cfg_attr(debug_assertions, inline(never))]
-#[cfg_attr(not(debug_assertions), inline(always))]
-pub(crate) fn clone_value_fast(value: &Value) -> Value {
-    if let Some(value) = value.as_number() {
-        Value::number(value)
-    } else if let Some(value) = value.as_boolean() {
-        Value::boolean(value)
-    } else if value.is_null() {
-        Value::null()
-    } else if value.is_undefined() {
-        Value::undefined()
-    } else {
-        clone_heap_value_cold(value)
-    }
-}
-
-/// Out-of-line drop for non-primitive [`Value`] variants so hot VM arms keep
-/// zero inline `Rc::drop_slow` ladders.
-#[cold]
-#[inline(never)]
-pub(crate) fn drop_value_cold(value: Value) {
+/// Drops a [`Value`] inline on the 8-byte word (no-op for primitives;
+/// `strong -= 1` + cold `drop_erased_header` for heap pointers).
+#[inline(always)]
+pub(crate) fn drop_value_fast(value: Value) {
     drop(value);
 }
 
-/// Drops a [`Value`] with an inline primitive tag check so `Number`, `Boolean`,
-/// `Null`, and `Undefined` values never emit an out-of-line `drop_in_place` call.
-#[cfg_attr(debug_assertions, inline(never))]
-#[cfg_attr(not(debug_assertions), inline(always))]
-pub(crate) fn drop_value_fast(value: Value) {
-    if value.is_primitive() {
-        std::mem::forget(value);
-    } else {
-        drop_value_cold(value);
-    }
-}
-
-#[cold]
-#[inline(never)]
-pub(crate) fn store_slot_drop_cold(dst: &mut Value, value: Value) {
-    let old = std::mem::replace(dst, value);
-    drop(old);
-}
-
-#[cold]
-#[inline(never)]
-fn store_number_slot_drop_cold(dst: &mut Value, number: f64) {
-    let old = std::mem::replace(dst, Value::number(number));
-    drop(old);
-}
-
-#[cold]
-#[inline(never)]
-fn store_bool_slot_drop_cold(dst: &mut Value, value: bool) {
-    let old = std::mem::replace(dst, Value::boolean(value));
-    drop(old);
-}
-
-#[cold]
-#[inline(never)]
-fn clear_slot_drop_cold(dst: &mut Value) {
-    let old = std::mem::replace(dst, Value::undefined());
-    drop(old);
-}
-
-/// Out-of-line clone for any non-`Number` [`Value`], allowing hot `Number`-first
-/// property/register loads to avoid emitting a 4-way jump table per call site.
-#[inline(never)]
-pub(crate) fn clone_non_number_value_cold(value: &Value) -> Value {
-    if let Some(boolean) = value.as_boolean() {
-        Value::boolean(boolean)
-    } else if value.is_null() {
-        Value::null()
-    } else if value.is_undefined() {
-        Value::undefined()
-    } else {
-        value.clone()
-    }
-}
-
-/// Overwrites `dst` with `value`. Checking `dst.is_primitive()` (`tag < 4`)
-/// before replacing avoids reading and spilling the prior 16-byte `Value` on
-/// all primitive/temp overwrites.
-#[cfg_attr(debug_assertions, inline(never))]
-#[cfg_attr(not(debug_assertions), inline(always))]
+/// Overwrites `dst` with `value`, dropping any replaced heap value inline.
+#[inline(always)]
 pub(crate) fn store_slot(dst: &mut Value, value: Value) {
-    if dst.is_primitive() {
-        std::mem::forget(std::mem::replace(dst, value));
-    } else {
-        store_slot_drop_cold(dst, value);
-    }
+    *dst = value;
 }
 
-/// Writes an `f64` directly into a register slot without reading/spilling a
-/// prior primitive `Value`, preserving aligned 8-byte `movsd` stores and
-/// x86-64 store-to-load forwarding.
-#[cfg_attr(debug_assertions, inline(never))]
-#[cfg_attr(not(debug_assertions), inline(always))]
+/// Writes an `f64` into `dst`, dropping any replaced heap value inline.
+#[inline(always)]
 pub(crate) fn store_number_slot(dst: &mut Value, number: f64) {
-    if dst.is_primitive() {
-        std::mem::forget(std::mem::replace(dst, Value::number(number)));
-    } else {
-        store_number_slot_drop_cold(dst, number);
-    }
+    *dst = Value::number(number);
 }
 
-/// Writes a `bool` directly into a register slot without reading/spilling a
-/// prior primitive `Value`.
-#[cfg_attr(debug_assertions, inline(never))]
-#[cfg_attr(not(debug_assertions), inline(always))]
+/// Writes a `bool` into `dst`, dropping any replaced heap value inline.
+#[inline(always)]
 pub(crate) fn store_bool_slot(dst: &mut Value, value: bool) {
-    if dst.is_primitive() {
-        std::mem::forget(std::mem::replace(dst, Value::boolean(value)));
-    } else {
-        store_bool_slot_drop_cold(dst, value);
-    }
+    *dst = Value::boolean(value);
 }
 
-#[inline(never)]
-fn copy_non_number_into_slot(dst: &mut Value, src: &Value) {
-    let value = if let Some(value) = src.as_boolean() {
-        Value::boolean(value)
-    } else if src.is_null() {
-        Value::null()
-    } else if src.is_undefined() {
-        Value::undefined()
-    } else {
-        src.clone()
-    };
-    let old = std::mem::replace(dst, value);
-    if old.is_primitive() {
-        std::mem::forget(old);
-    } else {
-        drop(old);
-    }
-}
-
-/// Copies a source value into `dst`, keeping the common `Number` copy inline
-/// without emitting a 4-way tag jump table at every VM call site.
-#[cfg_attr(debug_assertions, inline(never))]
-#[cfg_attr(not(debug_assertions), inline(always))]
+/// Copies a source value into `dst` directly on the 8-byte word without
+/// unboxing/reboxing numbers or calling out-of-line tag switches.
+#[inline(always)]
 pub(crate) fn copy_value_into_slot(dst: &mut Value, src: &Value) {
-    if let Some(number) = src.as_number() {
-        store_number_slot(dst, number);
-    } else {
-        copy_non_number_into_slot(dst, src);
-    }
+    *dst = src.clone();
 }
 
-#[inline(never)]
-fn copy_non_number_reg_slot(regs: &mut [Value], dst: usize, src: usize) {
-    let src_val = &regs[src];
-    let value = if let Some(value) = src_val.as_boolean() {
-        Value::boolean(value)
-    } else if src_val.is_null() {
-        Value::null()
-    } else if src_val.is_undefined() {
-        Value::undefined()
-    } else {
-        src_val.clone()
-    };
-    let old = std::mem::replace(&mut regs[dst], value);
-    if old.is_primitive() {
-        std::mem::forget(old);
-    } else {
-        drop(old);
-    }
-}
-
-/// Copies `regs[src]` into `regs[dst]`, keeping the common `Number` copy inline
-/// without emitting a 4-way tag jump table at every VM call site.
-#[cfg_attr(debug_assertions, inline(never))]
-#[cfg_attr(not(debug_assertions), inline(always))]
+/// Copies `regs[src]` into `regs[dst]` directly on the 8-byte word.
+#[inline(always)]
 pub(crate) fn copy_reg_slot_fast(regs: &mut [Value], dst: usize, src: usize) {
-    if let Some(number) = regs[src].as_number() {
-        store_number_slot(&mut regs[dst], number);
-    } else {
-        copy_non_number_reg_slot(regs, dst, src);
-    }
+    regs[dst] = regs[src].clone();
 }
 
-#[cfg_attr(debug_assertions, inline(never))]
-#[cfg_attr(not(debug_assertions), inline(always))]
+/// Resets `dst` to `undefined`, dropping any replaced heap value inline.
+#[inline(always)]
 pub(crate) fn clear_slot(dst: &mut Value) {
-    if dst.is_primitive() {
-        std::mem::forget(std::mem::replace(dst, Value::undefined()));
-    } else {
-        clear_slot_drop_cold(dst);
-    }
+    *dst = Value::undefined();
 }
 
 /// Stores `value` into a register slot guaranteed to hold `Value::Undefined`,
-/// avoiding an unnecessary `drop_value_cold` check.
-#[cfg_attr(debug_assertions, inline(never))]
-#[cfg_attr(not(debug_assertions), inline(always))]
+/// skipping the replaced slot's heap check.
+#[inline(always)]
 pub(in crate::bytecode) fn store_into_undefined_slot(dst: &mut Value, value: Value) {
     let old = std::mem::replace(dst, value);
     debug_assert!(
@@ -676,10 +516,9 @@ pub(in crate::bytecode) fn store_into_undefined_slot(dst: &mut Value, value: Val
     std::mem::forget(old);
 }
 
-#[cfg_attr(debug_assertions, inline(never))]
-#[cfg_attr(not(debug_assertions), inline(always))]
+#[inline(always)]
 pub(crate) fn discard(value: Value) {
-    drop_value_fast(value);
+    drop(value);
 }
 
 /// Receiver coercion when the caller already proved `uses_this && !function.lexical_this`.
@@ -980,18 +819,15 @@ mod owner_tests {
         assert!(weak.upgrade().is_none());
         assert_eq!(slot, Value::null());
 
-        // clone_non_number_value_cold preserves Boolean, Null, Undefined, and heap Rc
+        // clone_value_fast preserves Boolean, Null, Undefined, and heap Rc
         let (heap, weak) = make_tracked();
         assert_eq!(
-            clone_non_number_value_cold(&Value::boolean(true)),
+            clone_value_fast(&Value::boolean(true)),
             Value::boolean(true)
         );
-        assert_eq!(clone_non_number_value_cold(&Value::null()), Value::null());
-        assert_eq!(
-            clone_non_number_value_cold(&Value::undefined()),
-            Value::undefined()
-        );
-        let cloned = clone_non_number_value_cold(&heap);
+        assert_eq!(clone_value_fast(&Value::null()), Value::null());
+        assert_eq!(clone_value_fast(&Value::undefined()), Value::undefined());
+        let cloned = clone_value_fast(&heap);
         assert_eq!(weak.strong_count(), 2);
         drop(cloned);
         drop(heap);

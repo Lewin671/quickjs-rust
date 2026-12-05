@@ -141,14 +141,9 @@ impl ObjectRef {
         let Some(value) = store.slot_value(slot) else {
             return false;
         };
-        if let Some(number) = value.as_number() {
-            drop(store);
-            crate::bytecode::frame_bank::store_number_slot(dst, number);
-        } else {
-            let cloned = crate::bytecode::frame_bank::clone_non_number_value_cold(value);
-            drop(store);
-            crate::bytecode::frame_bank::store_slot(dst, cloned);
-        }
+        let cloned = value.clone();
+        drop(store);
+        *dst = cloned;
         true
     }
 
@@ -203,14 +198,9 @@ impl ObjectRef {
             let Some(value) = store.slot_value((raw & POLY_SLOT_MASK) as usize) else {
                 return PolySharedMatch::Miss;
             };
-            if let Some(number) = value.as_number() {
-                drop(store);
-                crate::bytecode::frame_bank::store_number_slot(dst, number);
-            } else {
-                let cloned = crate::bytecode::frame_bank::clone_non_number_value_cold(value);
-                drop(store);
-                crate::bytecode::frame_bank::store_slot(dst, cloned);
-            }
+            let cloned = value.clone();
+            drop(store);
+            *dst = cloned;
             return PolySharedMatch::Loaded(way);
         }
         drop(store);
@@ -351,28 +341,10 @@ impl ObjectRef {
         let Some(target) = store.slot_value_mut(slot) else {
             return false;
         };
-        let old = match value.view() {
-            crate::ValueView::Number(n) => {
-                if target.overwrite_if_number(n) {
-                    return true;
-                }
-                std::mem::replace(target, Value::number(n))
-            }
-            crate::ValueView::Boolean(b) => {
-                if target.overwrite_if_boolean(b) {
-                    return true;
-                }
-                std::mem::replace(target, Value::boolean(b))
-            }
-            crate::ValueView::Null => std::mem::replace(target, Value::null()),
-            crate::ValueView::Undefined => std::mem::replace(target, Value::undefined()),
-            _ => {
-                let cloned = crate::bytecode::frame_bank::clone_heap_value_cold(value);
-                std::mem::replace(target, cloned)
-            }
-        };
+        let cloned = value.clone();
+        let old = std::mem::replace(target, cloned);
         drop(store);
-        crate::bytecode::frame_bank::discard(old);
+        drop(old);
         true
     }
 }

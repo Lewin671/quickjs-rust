@@ -308,29 +308,9 @@ impl BindingCell {
         let state = self.0.state.borrow();
         match &*state {
             BindingState::Initialized(value) => {
-                match value.view() {
-                    crate::ValueView::Number(number) => {
-                        drop(state);
-                        crate::bytecode::frame_bank::store_number_slot(dst, number);
-                    }
-                    crate::ValueView::Boolean(boolean) => {
-                        drop(state);
-                        crate::bytecode::frame_bank::store_bool_slot(dst, boolean);
-                    }
-                    crate::ValueView::Null => {
-                        drop(state);
-                        crate::bytecode::frame_bank::store_slot(dst, Value::null());
-                    }
-                    crate::ValueView::Undefined => {
-                        drop(state);
-                        crate::bytecode::frame_bank::clear_slot(dst);
-                    }
-                    _ => {
-                        let cloned = crate::bytecode::frame_bank::clone_heap_value_cold(value);
-                        drop(state);
-                        crate::bytecode::frame_bank::store_slot(dst, cloned);
-                    }
-                }
+                let cloned = value.clone();
+                drop(state);
+                *dst = cloned;
                 true
             }
             BindingState::Uninitialized | BindingState::InvalidatedObjectRoute => false,

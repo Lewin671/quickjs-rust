@@ -24,8 +24,8 @@ use crate::{
 };
 
 use super::frame_bank::{
-    CONSTRUCT, clear_slot, drop_value_cold, drop_value_fast, receiver_for_used_this,
-    store_into_undefined_slot, store_slot,
+    CONSTRUCT, clear_slot, drop_value_fast, receiver_for_used_this, store_into_undefined_slot,
+    store_slot,
 };
 use super::frame_stack::FrameExit;
 use super::vm::Vm;
@@ -162,7 +162,7 @@ impl Vm<'_, '_> {
             } else {
                 std::mem::forget(this_val);
             }
-            drop_value_cold(callee_val);
+            drop(callee_val);
             res
         } else if argc <= 8 {
             self.invoke_direct_native_medium(entry, abs_this, abs_callee, abs_arg_start, argc)
@@ -242,7 +242,7 @@ impl Vm<'_, '_> {
         } else {
             std::mem::forget(this_val);
         }
-        drop_value_cold(callee_val);
+        drop(callee_val);
         res
     }
 

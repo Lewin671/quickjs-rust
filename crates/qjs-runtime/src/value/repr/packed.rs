@@ -258,15 +258,12 @@ impl RawValue {
     #[inline(always)]
     pub(crate) fn as_number(&self) -> Option<f64> {
         let bits = self.raw_bits();
-        if (bits >> 49) != 0 {
-            debug_assert!(
-                is_valid_encoded_number(bits),
-                "corrupted encoded number {bits:#018x}"
-            );
-            Some(f64::from_bits(bits.wrapping_sub(DOUBLE_OFFSET)))
-        } else {
-            None
-        }
+        let decoded = bits.checked_sub(DOUBLE_OFFSET)?;
+        debug_assert!(
+            is_valid_encoded_number(bits),
+            "corrupted encoded number {bits:#018x}"
+        );
+        Some(f64::from_bits(decoded))
     }
 
     #[inline(always)]
@@ -727,10 +724,7 @@ impl RawValue {
 }
 
 impl Clone for RawValue {
-    // S9.3a: intentionally kept out-of-line (`#[inline(never)]`) to isolate the
-    // 8-byte layout / memory-traffic / `shl $4` / `Option<Value>` `sret` half
-    // before S9.3b inlines `Clone`/`Drop` and deletes OOL VM slot switches.
-    #[inline(never)]
+    #[inline]
     fn clone(&self) -> Self {
         if self.is_heap() {
             // SAFETY: `self.is_heap()` guarantees `self.0` points to a live
@@ -742,9 +736,7 @@ impl Clone for RawValue {
 }
 
 impl Drop for RawValue {
-    // S9.3a: intentionally kept out-of-line (`#[inline(never)]`) per Lead
-    // Amendment 2 before S9.3b inlines `Drop` on the 8-byte word.
-    #[inline(never)]
+    #[inline]
     fn drop(&mut self) {
         if self.is_heap() {
             // SAFETY: `self.is_heap()` guarantees `self.0` points to a live

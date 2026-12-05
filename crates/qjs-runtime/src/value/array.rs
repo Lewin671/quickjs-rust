@@ -26,13 +26,6 @@ use super::{
 pub(crate) const MAX_DENSE_STORAGE_LENGTH: usize = 1_000_000;
 const MAX_ARRAY_INDEX: usize = u32::MAX as usize - 1;
 
-/// Result of [`ArrayRef::direct_dense_index_fast`], kept split between `f64`
-/// and generic `Value` so numeric array reads avoid 15-byte overlapping stores.
-pub(crate) enum DenseIndexRead {
-    Number(f64),
-    Other(Value),
-}
-
 /// Array storage reference.
 #[repr(transparent)]
 #[derive(Clone)]
@@ -788,21 +781,16 @@ impl ArrayRef {
     /// Thin inline fast path for dense arrays with no cold metadata (no holes
     /// and no materialized own named properties). Returns `None` for sparse,
     /// holey, out-of-bounds, or named-property arrays so the caller falls back
-    /// to the full lookup path. Splits `Number` from other `Value`s so numeric
-    /// array reads store via aligned `movsd` without 15-byte enum copies.
+    /// to the full lookup path.
     #[cfg_attr(debug_assertions, inline(never))]
     #[cfg_attr(not(debug_assertions), inline(always))]
-    pub(crate) fn direct_dense_index_fast(&self, index: usize) -> Option<DenseIndexRead> {
+    pub(crate) fn direct_dense_index_fast(&self, index: usize) -> Option<Value> {
         if self.0.cold.get().is_none()
             && index < self.0.state.length()
             && let Ok(elements) = self.0.elements.try_borrow()
             && let Some(value) = elements.get(index)
         {
-            return Some(if let Some(number) = value.as_number() {
-                DenseIndexRead::Number(number)
-            } else {
-                DenseIndexRead::Other(crate::bytecode::frame_bank::clone_value_fast(value))
-            });
+            return Some(value.clone());
         }
         None
     }

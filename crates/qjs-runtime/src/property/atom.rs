@@ -295,7 +295,12 @@ impl AtomDomain {
             };
             table.probe(self, object, key)
         };
-        hit.write_into(dst)
+        if let Some(value) = hit {
+            *dst = value;
+            true
+        } else {
+            false
+        }
     }
 
     /// Inserts a verified pure megamorphic resolution into this domain's

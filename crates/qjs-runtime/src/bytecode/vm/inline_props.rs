@@ -224,14 +224,7 @@ pub(super) fn try_fast_get_prop_dense_hot(
         if assign_dst {
             crate::diagnostics::count!(authoritative_assign_local_hits);
         }
-        match read {
-            crate::value::DenseIndexRead::Number(number) => {
-                store_number_slot(&mut regs[inst.a as usize], number);
-            }
-            crate::value::DenseIndexRead::Other(value) => {
-                store_slot(&mut regs[inst.a as usize], value);
-            }
-        }
+        store_slot(&mut regs[inst.a as usize], read);
         return true;
     }
     false
