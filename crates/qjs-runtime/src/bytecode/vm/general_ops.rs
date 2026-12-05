@@ -33,7 +33,7 @@ impl Vm<'_, '_> {
                     program,
                     event,
                     cleanup,
-                    self.active.authoritative_slots,
+                    self.active.authoritative_slots(),
                 );
             }
             RegOp::LoadConst => {
@@ -628,7 +628,7 @@ impl Vm<'_, '_> {
         assign_dst: bool,
     ) -> Result<(), RuntimeError> {
         if assign_dst {
-            if dst < 128 && (self.active.fast_assign_locals & (1_u128 << dst)) != 0 {
+            if self.active.fast_assign_bit(dst as usize) {
                 self.write_reg(dst, value);
                 crate::diagnostics::count!(authoritative_assign_local_hits);
             } else {
@@ -826,12 +826,10 @@ impl Vm<'_, '_> {
         let obj_is_local = (flags & 0x01) != 0;
         let key_is_local = (flags & 0x02) != 0;
         let assign_dst = (flags & 0x80) != 0;
-        let obj_fast_local = obj_is_local
-            && obj_reg < 128
-            && (self.active.fast_read_locals & (1_u128 << obj_reg)) != 0;
-        let key_fast_local = key_is_local
-            && key_reg < 128
-            && (self.active.fast_read_locals & (1_u128 << key_reg)) != 0;
+        let obj_fast_local =
+            obj_is_local && obj_reg < 128 && self.active.fast_read_bit(obj_reg as usize);
+        let key_fast_local =
+            key_is_local && key_reg < 128 && self.active.fast_read_bit(key_reg as usize);
         let temp_key = (!key_is_local).then(|| self.take_reg(key_reg));
         let temp_obj = (!obj_is_local).then(|| self.take_reg(obj_reg));
         if (!obj_is_local || obj_fast_local) && (!key_is_local || key_fast_local) {
@@ -861,7 +859,7 @@ impl Vm<'_, '_> {
             };
             if let Some(value) = direct {
                 if assign_dst {
-                    if dst < 128 && (self.active.fast_assign_locals & (1_u128 << dst)) != 0 {
+                    if self.active.fast_assign_bit(dst as usize) {
                         self.write_reg(dst, value);
                         crate::diagnostics::count!(authoritative_assign_local_hits);
                     } else {
@@ -901,7 +899,7 @@ impl Vm<'_, '_> {
             };
             let value = self.get_prop_values(object, key_value)?;
             if assign_dst {
-                if dst < 128 && (self.active.fast_assign_locals & (1_u128 << dst)) != 0 {
+                if self.active.fast_assign_bit(dst as usize) {
                     self.write_reg(dst, value);
                     crate::diagnostics::count!(authoritative_assign_local_hits);
                 } else {

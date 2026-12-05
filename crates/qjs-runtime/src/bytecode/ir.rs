@@ -585,6 +585,8 @@ pub(super) struct DirectLeafTemplate {
     pub(super) has_sloppy_global_fallback: bool,
     pub(super) contiguous_param_base: u16,
     pub(super) has_dynamic_high_locals: bool,
+    pub(super) has_high_locals: bool,
+    pub(super) low_masks: super::vm::frame_access::LowLocalMasks,
     pub(super) param_slots: Box<[u16]>,
     pub(super) received_upvalues: Box<[(u16, u16)]>,
     pub(super) received_upvalue_mask: u128,
@@ -1006,6 +1008,14 @@ impl Bytecode {
             (base_authoritative_slots & (1_u128 << slot)) != 0
                 && (local_init_mask & (1_u128 << slot)) == 0
         });
+        let has_high_locals = self.locals.len() > 64;
+        let low_masks = super::vm::frame_access::LowLocalMasks {
+            local_init: local_init_mask as u64,
+            fast_read: fast_read_locals as u64,
+            fast_store: fast_store_locals as u64,
+            fast_assign: fast_assign_locals as u64,
+            authoritative: base_authoritative_slots as u64,
+        };
         Some(Box::new(DirectLeafTemplate {
             num_registers: self.reg_code.num_registers,
             uses_this: self.cached_uses_lexical_this,
@@ -1014,6 +1024,8 @@ impl Bytecode {
             has_sloppy_global_fallback,
             contiguous_param_base,
             has_dynamic_high_locals,
+            has_high_locals,
+            low_masks,
             param_slots: param_slots.into_boxed_slice(),
             received_upvalues: received_upvalues.into_boxed_slice(),
             received_upvalue_mask,

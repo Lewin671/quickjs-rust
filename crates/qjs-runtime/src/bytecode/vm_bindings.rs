@@ -95,6 +95,9 @@ impl Vm<'_, '_> {
                     u64::from((linked & !self.active.initialized_mutable_slots).count_ones())
             });
             self.active.initialized_mutable_slots |= linked;
+            if linked != 0 {
+                self.active.extra_dirty = self.active.extra_dirty.max(1);
+            }
         }
         if let Some((source, target)) = self.current_bytecode().binding_plan.arguments_body_copy {
             self.local_upvalue_cell(target)
@@ -239,9 +242,12 @@ impl Vm<'_, '_> {
         let realm_gen = env.realm().binding_cells().generation();
         let realm_slots = Self::initial_realm_binding_slots(bytecode, local_upvalues, env)
             | direct_realm_binding_slots;
-        self.active.authoritative_slots = auth;
+        self.active.set_authoritative_slots(auth);
         self.active.realm_binding_generation = realm_gen;
         self.active.realm_binding_slots = realm_slots;
+        if realm_slots != 0 {
+            self.active.extra_dirty = self.active.extra_dirty.max(1);
+        }
         self.recompute_fast_local_masks();
     }
 
@@ -599,7 +605,7 @@ impl Vm<'_, '_> {
 
     #[inline(always)]
     pub(super) fn store_local(&mut self, slot: usize, value: Value) -> Result<(), RuntimeError> {
-        if slot < 128 && (self.active.fast_store_locals & (1_u128 << slot)) != 0 {
+        if self.active.fast_store_bit(slot) {
             self.set_local(slot, value);
             return Ok(());
         }
@@ -772,7 +778,7 @@ impl Vm<'_, '_> {
                 return self.assign_scope_binding(&reference, value, self.execution_is_strict());
             }
         }
-        if slot < 128 && (self.active.fast_assign_locals & (1_u128 << slot)) != 0 {
+        if self.active.fast_assign_bit(slot) {
             self.set_local(slot, value);
             return Ok(());
         }

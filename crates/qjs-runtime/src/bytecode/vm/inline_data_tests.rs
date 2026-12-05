@@ -151,7 +151,7 @@ fn dispatch_verifier_rejects_a_scope_transfer_without_a_checkpoint() {
         .expect("nested binding scope");
     vm.set_binding_scope(Some(crate::binding::ScopeId(0)));
     vm.verify_dispatch_interval::<true>(
-        vm.active.authoritative_slots,
+        vm.active.authoritative_slots(),
         pc,
         &bytecode.reg_code.insts,
     );

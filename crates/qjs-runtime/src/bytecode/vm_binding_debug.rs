@@ -38,24 +38,36 @@ impl Vm<'_, '_> {
     pub(super) fn verify_binding_authority(&self) {
         #[cfg(debug_assertions)]
         {
+            if self.active.extra_dirty == 0 {
+                debug_assert!(
+                    self.active.high.is_zero()
+                        && self.active.initialized_mutable_slots == 0
+                        && self.active.realm_binding_slots == 0,
+                    "ActiveFrameCache extra_dirty == 0 violated"
+                );
+            } else if self.active.extra_dirty == 1 {
+                debug_assert!(
+                    self.active.high.is_zero(),
+                    "ActiveFrameCache extra_dirty == 1 violated"
+                );
+            }
             let bc = self.current_bytecode();
-            let expected_store = self.active.authoritative_slots & bc.mutable_mask();
+            let auth = self.active.authoritative_slots();
+            let init = self.active.local_init_mask();
+            let expected_store = auth & bc.mutable_mask();
             let (expected_read, expected_assign) = if self.direct_eval_with_stack() {
                 (0, 0)
             } else {
-                (
-                    self.active.authoritative_slots & self.active.local_init_mask,
-                    expected_store & self.active.local_init_mask,
-                )
+                (auth & init, expected_store & init)
             };
             let expected_flags = super::vm::frame_access::compute_fast_local_flags(
                 super::vm::frame_access::all_locals_mask(bc.locals.len()),
                 expected_read,
                 expected_assign,
             );
-            debug_assert_eq!(self.active.fast_store_locals, expected_store);
-            debug_assert_eq!(self.active.fast_read_locals, expected_read);
-            debug_assert_eq!(self.active.fast_assign_locals, expected_assign);
+            debug_assert_eq!(self.active.fast_store_locals(), expected_store);
+            debug_assert_eq!(self.active.fast_read_locals(), expected_read);
+            debug_assert_eq!(self.active.fast_assign_locals(), expected_assign);
             debug_assert_eq!(self.active.fast_local_flags, expected_flags);
             debug_assert_eq!(
                 (self.top_header().flags & super::frame_bank::CLEAN_SIMPLE) != 0,
@@ -66,7 +78,7 @@ impl Vm<'_, '_> {
                 && let Some(tpl) = bc.direct_leaf_template()
             {
                 debug_assert_eq!(
-                    self.active.local_init_mask >> 32,
+                    init >> 32,
                     tpl.local_init_mask >> 32,
                     "CLEAN_SIMPLE high local_init_mask bits must match template"
                 );

@@ -42,10 +42,11 @@ impl Vm<'_, '_> {
             && upvalue.validates_initialized_mutable(&self.current_bytecode().locals[slot].name)
         {
             self.active.initialized_mutable_slots |= 1_u128 << slot;
+            self.active.extra_dirty = self.active.extra_dirty.max(1);
             crate::diagnostics::count!(initialized_mutable_frame_routes);
         }
         if slot < u128::BITS as usize {
-            self.active.authoritative_slots &= !(1_u128 << slot);
+            self.active.clear_authoritative_bit(slot);
         }
         self.recompute_fast_local_masks();
         if !self.has_binding_scope() {
