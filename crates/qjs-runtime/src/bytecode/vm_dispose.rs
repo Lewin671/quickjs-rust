@@ -114,10 +114,7 @@ impl Vm<'_, '_> {
 
     fn register_disposable(&mut self, reg: u16, hint: DisposeHint) -> Result<(), RuntimeError> {
         let value = self.peek_reg(reg).clone();
-        if matches!(
-            value.view(),
-            crate::ValueView::Null | crate::ValueView::Undefined
-        ) {
+        if value.is_nullish() {
             if hint == DisposeHint::Async {
                 self.cold_mut()
                     .disposable_scopes
@@ -141,10 +138,7 @@ impl Vm<'_, '_> {
         }
         let (method, sync_fallback) =
             self.with_context(|env| resolve_dispose_method(value.clone(), hint, env))?;
-        if matches!(
-            method.view(),
-            crate::ValueView::Null | crate::ValueView::Undefined
-        ) {
+        if method.is_nullish() {
             return Err(RuntimeError {
                 thrown: None,
                 message: missing_dispose_message(hint).to_owned(),
@@ -232,7 +226,7 @@ impl Vm<'_, '_> {
                 return Ok(Some(Value::undefined()));
             }
             let resource = scope.resources.pop().expect("checked above");
-            if matches!(resource.method.view(), crate::ValueView::Undefined) {
+            if resource.method.is_undefined() {
                 scope.needs_await = true;
                 continue;
             }
@@ -331,10 +325,7 @@ fn resolve_dispose_method(
             &PropertyKey::Symbol(async_dispose_symbol),
             env,
         )?;
-        if !matches!(
-            method.view(),
-            crate::ValueView::Null | crate::ValueView::Undefined
-        ) {
+        if !method.is_nullish() {
             return Ok((method, false));
         }
     }

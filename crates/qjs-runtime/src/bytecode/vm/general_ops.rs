@@ -679,7 +679,7 @@ impl Vm<'_, '_> {
         let Some(object) = self.handle_runtime_result(this_res)? else {
             return Ok(());
         };
-        if matches!((object).view(), crate::ValueView::String(_))
+        if (object).is_string()
             && site.is_non_index
             && let Some(proto) = self.realm().string_prototype_ref()
             && let Some(value) = site.cache.get(proto)
@@ -712,7 +712,7 @@ impl Vm<'_, '_> {
         };
         let recv_copy = crate::bytecode::vm_bindings::clone_local_value(&object);
         self.write_reg(dst, recv_copy);
-        if matches!((object).view(), crate::ValueView::String(_))
+        if (object).is_string()
             && site.is_non_index
             && let Some(proto) = self.realm().string_prototype_ref()
             && let Some(value) = site.cache.get(proto)
@@ -758,7 +758,7 @@ impl Vm<'_, '_> {
                 dst,
             )
         };
-        if matches!((object).view(), crate::ValueView::String(_))
+        if (object).is_string()
             && site.is_non_index
             && let Some(proto) = self.realm().string_prototype_ref()
             && let Some(value) = site.cache.get(proto)
@@ -1059,13 +1059,13 @@ impl Vm<'_, '_> {
             (value).view(),
             crate::ValueView::String(_) | crate::ValueView::Number(_)
         ) {
-            if let crate::ValueView::Number(number) = (value).view()
+            if let Some(number) = (value).as_number()
                 && crate::bytecode::vm_props::array_index_from_number(number).is_some()
             {
                 self.write_dst_or_assign(dst, value, assign_dst)?;
                 return Ok(());
             }
-            if matches!((value).view(), crate::ValueView::String(_)) {
+            if (value).is_string() {
                 self.write_dst_or_assign(dst, value, assign_dst)?;
                 return Ok(());
             }
@@ -1375,10 +1375,7 @@ impl Vm<'_, '_> {
         let take = match op {
             RegOp::JumpIfFalse => !is_truthy(&value),
             RegOp::JumpIfTrue => is_truthy(&value),
-            RegOp::JumpIfNotNullish => !matches!(
-                value.view(),
-                crate::ValueView::Null | crate::ValueView::Undefined
-            ),
+            RegOp::JumpIfNotNullish => !value.is_nullish(),
             _ => unreachable!("non-branch passed to op_jump_if_local"),
         };
         if take {
@@ -1402,10 +1399,7 @@ impl Vm<'_, '_> {
             let Some(value) = self.handle_runtime_result(load)? else {
                 return Ok(());
             };
-            if matches!(
-                value.view(),
-                crate::ValueView::Undefined | crate::ValueView::Null
-            ) {
+            if value.is_nullish() {
                 let result: Result<(), RuntimeError> = Err(RuntimeError {
                     thrown: None,
                     message: "TypeError: cannot destructure undefined or null".to_owned(),

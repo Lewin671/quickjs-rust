@@ -520,7 +520,7 @@ impl GlobalBindingCache {
                 if !wrote {
                     return false;
                 }
-                let published = if let crate::ValueView::Number(n) = regs[src_reg as usize].view() {
+                let published = if let Some(n) = regs[src_reg as usize].as_number() {
                     cell.publish_object_number(n)
                 } else {
                     let cell_value =
@@ -626,7 +626,7 @@ impl GlobalBindingCache {
                 if !wrote {
                     return Err(value);
                 }
-                let published = if let crate::ValueView::Number(n) = value.view() {
+                let published = if let Some(n) = value.as_number() {
                     cell.publish_object_number(n)
                 } else {
                     cell.publish_object_value(value)

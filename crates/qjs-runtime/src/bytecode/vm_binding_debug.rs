@@ -215,7 +215,7 @@ mod tests {
             let body_scope = vm.current_bytecode().binding_plan.pc_scopes[vm.ip()];
             vm.force_binding_exposure(body_scope);
             assert_eq!(vm.local_upvalue_cell(slot).is_some(), force);
-            let crate::ValueOwned::Function(read) = vm.run().unwrap().into_owned() else {
+            let Some(read) = vm.run().unwrap().into_function() else {
                 panic!("reader");
             };
             let cell = vm.local_upvalue_cell(slot).unwrap().clone();

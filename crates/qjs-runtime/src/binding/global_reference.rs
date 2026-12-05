@@ -38,7 +38,7 @@ pub(crate) fn set_bound_global(
         env.insert_realm(name.to_owned(), value);
         return Ok(());
     };
-    if let crate::ValueView::Object(global) = (base).view() {
+    if let Some(global) = (base).as_object() {
         match global.write_existing_own_data_property(name, &value) {
             OwnDataPropertyWrite::Written => {
                 if env.can_cache_realm_globals() {
@@ -61,7 +61,7 @@ pub(crate) fn set_bound_global(
     // A setter may itself have declared a global lexical of this name.
     if env.can_cache_realm_globals()
         && !env.is_global_lexical_binding(name)
-        && let crate::ValueOwned::Object(global) = base.into_owned()
+        && let Some(global) = base.into_object()
     {
         match global.own_property(name) {
             Some(property) if !property.is_accessor() => {
@@ -195,7 +195,7 @@ impl GlobalReference {
             crate::bytecode::set_object_property(object.clone(), self.name.clone(), value, env)?;
         if self.declarative
             && Rc::ptr_eq(env.realm(), &self.realm)
-            && let crate::ValueView::Object(object) = object.view()
+            && let Some(object) = object.as_object()
         {
             // Accessors stay semantic Get paths; an independent lexical of the
             // same name must never receive an unresolvable property write.

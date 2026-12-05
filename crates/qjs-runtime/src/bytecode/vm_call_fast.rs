@@ -103,7 +103,7 @@ pub(super) fn stage_non_identity_direct_leaf_args(
 ) {
     let (callers, callee_region) = registers.split_at_mut(callee_base - PREFIX);
     let (prefix, callee_tail) = callee_region.split_at_mut(PREFIX);
-    let crate::ValueView::Function(callee_fn) = (prefix[0]).view() else {
+    let Some(callee_fn) = (prefix[0]).as_function() else {
         unreachable!("pushed direct leaf callee");
     };
     let param_slots = &callee_fn
@@ -206,7 +206,7 @@ enum BorrowedCalleeAction {
 
 #[inline(always)]
 fn classify_borrowed_callee(callee: &Value) -> BorrowedCalleeAction {
-    let crate::ValueView::Function(func) = callee.view() else {
+    let Some(func) = callee.as_function() else {
         return BorrowedCalleeAction::NotFast;
     };
     if func.native_entry.is_some() {
@@ -250,9 +250,7 @@ impl Vm<'_, '_> {
         arg1_slot: u16,
         argc: usize,
     ) -> Result<Option<Option<FrameExit>>, RuntimeError> {
-        let crate::ValueView::Function(func) =
-            (self.runtime.active_storage.registers[callee_reg]).view()
-        else {
+        let Some(func) = (self.runtime.active_storage.registers[callee_reg]).as_function() else {
             return Ok(None);
         };
         if func.bound.is_some() || func.is_class_constructor || func.native.is_none() {
@@ -295,47 +293,46 @@ impl Vm<'_, '_> {
 
         let effective_dst = if discard { NO_REG } else { dst };
 
-        let (func, kind) =
-            if callee_slot < 128 && (self.active.fast_read_locals & (1_u128 << callee_slot)) != 0 {
-                let reg_idx = self.top_base() + callee_slot as usize;
-                let crate::ValueView::Function(func) =
-                    (self.runtime.active_storage.registers[reg_idx]).view()
-                else {
-                    return Ok(None);
-                };
-                if func.native_entry.is_some() {
-                    return self.try_fast_native_local_slot_cold(
+        let (func, kind) = if callee_slot < 128
+            && (self.active.fast_read_locals & (1_u128 << callee_slot)) != 0
+        {
+            let reg_idx = self.top_base() + callee_slot as usize;
+            let Some(func) = (self.runtime.active_storage.registers[reg_idx]).as_function() else {
+                return Ok(None);
+            };
+            if func.native_entry.is_some() {
+                return self.try_fast_native_local_slot_cold(
+                    effective_dst,
+                    reg_idx,
+                    arg0_slot,
+                    arg1_slot,
+                    argc,
+                );
+            }
+            let Some(kind) = fast_call_kind_if_admitted(func) else {
+                return Ok(None);
+            };
+            (func.clone(), kind)
+        } else if !self.direct_eval_with_stack()
+            && (callee_slot as usize) < crate::bytecode::frame_bank::CLEAN_SIMPLE_INIT_MASK_BITS
+            && (self.top_header().flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0
+        {
+            match self.classify_borrowed_received_upvalue(callee_slot) {
+                BorrowedCalleeAction::JsLeaf { func, kind } => (func, kind),
+                BorrowedCalleeAction::Native(func) => {
+                    return self.try_fast_native_borrowed_action_cold(
                         effective_dst,
-                        reg_idx,
+                        func,
                         arg0_slot,
                         arg1_slot,
                         argc,
                     );
                 }
-                let Some(kind) = fast_call_kind_if_admitted(func) else {
-                    return Ok(None);
-                };
-                (func.clone(), kind)
-            } else if !self.direct_eval_with_stack()
-                && (callee_slot as usize) < crate::bytecode::frame_bank::CLEAN_SIMPLE_INIT_MASK_BITS
-                && (self.top_header().flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0
-            {
-                match self.classify_borrowed_received_upvalue(callee_slot) {
-                    BorrowedCalleeAction::JsLeaf { func, kind } => (func, kind),
-                    BorrowedCalleeAction::Native(func) => {
-                        return self.try_fast_native_borrowed_action_cold(
-                            effective_dst,
-                            func,
-                            arg0_slot,
-                            arg1_slot,
-                            argc,
-                        );
-                    }
-                    BorrowedCalleeAction::NotFast => return Ok(None),
-                }
-            } else {
-                return Ok(None);
-            };
+                BorrowedCalleeAction::NotFast => return Ok(None),
+            }
+        } else {
+            return Ok(None);
+        };
 
         self.push_borrowed_leaf_frame(effective_dst, func, kind, arg0_slot, arg1_slot, argc)
     }
@@ -576,7 +573,7 @@ impl Vm<'_, '_> {
         discard: bool,
     ) -> Result<Option<Option<FrameExit>>, RuntimeError> {
         let (has_fields, kind) = {
-            let crate::ValueView::Function(func) = self.peek_reg(base).view() else {
+            let Some(func) = self.peek_reg(base).as_function() else {
                 return Ok(None);
             };
             if func.bound.is_some()
@@ -619,7 +616,7 @@ impl Vm<'_, '_> {
 
         let Some(instance) = ({
             let atoms = self.realm().atoms();
-            let crate::ValueView::Function(func) = self.peek_reg(base).view() else {
+            let Some(func) = self.peek_reg(base).as_function() else {
                 unreachable!()
             };
             func.direct_instance_receiver(atoms)
@@ -627,7 +624,7 @@ impl Vm<'_, '_> {
             return Ok(None);
         };
 
-        let crate::ValueOwned::Function(func) = self.take_reg(base).into_owned() else {
+        let Some(func) = self.take_reg(base).into_function() else {
             unreachable!("verified direct construct function");
         };
 

@@ -303,10 +303,7 @@ impl Vm<'_, '_> {
         let Some(method) = self.handle_runtime_result(method)? else {
             return Ok(DelegateStep::Continue);
         };
-        if matches!(
-            method.view(),
-            crate::ValueView::Undefined | crate::ValueView::Null
-        ) {
+        if method.is_nullish() {
             let close_result = self.with_context(|env| close_iterator(iterator, env));
             if self.handle_runtime_result(close_result)?.is_none() {
                 return Ok(DelegateStep::Continue);
@@ -344,10 +341,7 @@ impl Vm<'_, '_> {
         let Some(method) = self.handle_runtime_result(method)? else {
             return Ok(DelegateStep::Continue);
         };
-        if matches!(
-            method.view(),
-            crate::ValueView::Undefined | crate::ValueView::Null
-        ) {
+        if method.is_nullish() {
             if async_delegate {
                 self.set_ip(self.ip() - 1);
                 return Ok(DelegateStep::AwaitReturnValue(value));
@@ -479,10 +473,7 @@ impl Vm<'_, '_> {
     }
 
     pub(super) fn require_object_coercible(&mut self, reg: u16) -> Result<(), RuntimeError> {
-        if matches!(
-            self.peek_reg(reg).view(),
-            crate::ValueView::Undefined | crate::ValueView::Null
-        ) {
+        if self.peek_reg(reg).is_nullish() {
             let result: Result<(), RuntimeError> = Err(RuntimeError {
                 thrown: None,
                 message: "TypeError: cannot destructure undefined or null".to_owned(),
@@ -533,10 +524,7 @@ fn get_iterator_method(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let method = property_value(iterator.clone(), name, env)?;
-    if matches!(
-        method.view(),
-        crate::ValueView::Undefined | crate::ValueView::Null
-    ) {
+    if method.is_nullish() {
         return Ok(Value::undefined());
     }
     if !matches!(method.view(), crate::ValueView::Function(_)) {
@@ -559,10 +547,7 @@ fn iterator_for_value(
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    if matches!(
-        value.view(),
-        crate::ValueView::Undefined | crate::ValueView::Null
-    ) {
+    if value.is_nullish() {
         return Err(RuntimeError {
             thrown: None,
             message: "TypeError: value is not iterable".to_owned(),
@@ -631,10 +616,7 @@ fn close_iterator(
     env: &mut crate::context::Context<'_>,
 ) -> Result<(), RuntimeError> {
     let return_method = property_value(iterator.clone(), "return", env)?;
-    if matches!(
-        return_method.view(),
-        crate::ValueView::Null | crate::ValueView::Undefined
-    ) {
+    if return_method.is_nullish() {
         return Ok(());
     }
     let result = call_function(return_method, iterator.clone(), Vec::new(), env, false)?;

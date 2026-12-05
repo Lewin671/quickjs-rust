@@ -234,10 +234,7 @@ impl Vm<'_, '_> {
         // GetSuperBase yields the home object's [[Prototype]]; reading a property
         // off it requires RequireObjectCoercible, so a `null` super base (e.g.
         // `extends null` or a null-proto home object) throws a TypeError.
-        if matches!(
-            lookup_base.view(),
-            crate::ValueView::Null | crate::ValueView::Undefined
-        ) {
+        if lookup_base.is_nullish() {
             return Err(RuntimeError {
                 thrown: None,
                 message: "TypeError: cannot read property of null or undefined super base"
@@ -281,10 +278,7 @@ impl Vm<'_, '_> {
         value: Value,
         is_strict: bool,
     ) -> Result<Value, RuntimeError> {
-        if matches!(
-            lookup_base.view(),
-            crate::ValueView::Null | crate::ValueView::Undefined
-        ) {
+        if lookup_base.is_nullish() {
             return Err(RuntimeError {
                 thrown: None,
                 message: "TypeError: cannot set property on null or undefined super base"

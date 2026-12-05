@@ -541,7 +541,7 @@ impl ResolvedReference {
                 }
                 let written =
                     crate::bytecode::set_object_property(base.clone(), name.clone(), value, env)?;
-                if let crate::ValueView::Object(object) = base.view() {
+                if let Some(object) = base.as_object() {
                     env.sync_realm_global_object_property(object, name);
                 }
                 if !written && *strict {

@@ -276,7 +276,7 @@ impl Vm<'_, '_> {
             && !self.has_module_import(&local_meta.name)
             && let Some(result) = cell.try_assign_in_place(
                 self.execution_is_strict(),
-                |value| matches!(value.view(), crate::ValueView::String(_)),
+                |value| value.is_string(),
                 |value| {
                     let Some(string) = value.as_js_string_mut() else {
                         unreachable!("admitted string")
@@ -333,7 +333,7 @@ impl Vm<'_, '_> {
             let appended = if let Some(cell) = cell {
                 cell.try_assign_in_place(
                     is_strict,
-                    |value| matches!(value.view(), crate::ValueView::String(_)),
+                    |value| value.is_string(),
                     |value| {
                         let Some(string) = value.as_js_string_mut() else {
                             unreachable!("admitted string")
@@ -432,8 +432,7 @@ fn append_primitive_in_place(left: &mut JsString, right: &Value) {
 }
 
 pub(crate) fn concat_primitives(left: Value, right: Value) -> Result<Value, (Value, Value)> {
-    if !(matches!(left.view(), crate::ValueView::String(_))
-        || matches!(right.view(), crate::ValueView::String(_)))
+    if !(left.is_string() || right.is_string())
         || !is_plain_primitive(&left)
         || !is_plain_primitive(&right)
     {
@@ -482,7 +481,7 @@ mod tests {
         let shared = concat_primitives(Value::string(left), Value::number(1.5)).unwrap();
         assert_eq!(text(&shared), "ab1.5");
         assert!(before.eq_str("ab"));
-        let crate::ValueOwned::String(unique) = shared.into_owned() else {
+        let Some(unique) = shared.into_string() else {
             unreachable!()
         };
         let grown = concat_primitives(Value::string(unique), Value::boolean(true)).unwrap();

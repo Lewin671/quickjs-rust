@@ -605,7 +605,7 @@ impl<'a, 's> Vm<'a, 's> {
         } else {
             Some(Rc::clone(&bytecode))
         };
-        if !matches!(receiver_prefix.view(), crate::ValueView::Undefined) {
+        if !receiver_prefix.is_undefined() {
             extra_flags |= RECEIVER;
         }
         let active = prepare_full_frame_into_storage(
@@ -752,8 +752,7 @@ impl<'a, 's> Vm<'a, 's> {
         let base = self.runtime.active_storage.frames[top].service.base as usize;
         let forcing = self.runtime.binding_debug.forcing();
         let clean_meta = {
-            let crate::ValueView::Function(func) =
-                (self.runtime.active_storage.registers[base - PREFIX]).view()
+            let Some(func) = (self.runtime.active_storage.registers[base - PREFIX]).as_function()
             else {
                 unreachable!("direct-leaf frame carries callee function in prefix[0]");
             };
@@ -807,8 +806,8 @@ impl<'a, 's> Vm<'a, 's> {
                 realm_gen,
                 first_scope,
             ) = {
-                let crate::ValueView::Function(func) =
-                    (self.runtime.active_storage.registers[base - PREFIX]).view()
+                let Some(func) =
+                    (self.runtime.active_storage.registers[base - PREFIX]).as_function()
                 else {
                     unreachable!("direct-leaf frame carries callee function in prefix[0]");
                 };
@@ -922,8 +921,7 @@ impl<'a, 's> Vm<'a, 's> {
             realm_gen,
             first_scope,
         ) = {
-            let crate::ValueView::Function(func) =
-                (self.runtime.active_storage.registers[base - PREFIX]).view()
+            let Some(func) = (self.runtime.active_storage.registers[base - PREFIX]).as_function()
             else {
                 unreachable!("direct-leaf frame carries callee function in prefix[0]");
             };

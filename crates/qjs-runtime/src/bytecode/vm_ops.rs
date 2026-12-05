@@ -227,7 +227,7 @@ impl Vm<'_, '_> {
     ) -> Result<(), RuntimeError> {
         let key = self.take_reg(key_reg);
         let target = self.take_reg(target_reg);
-        let crate::ValueView::String(key) = key.view() else {
+        let Some(key) = key.as_js_string() else {
             return Err(RuntimeError {
                 thrown: None,
                 message: "for-in key must be a string".to_owned(),
@@ -289,9 +289,7 @@ pub(in crate::bytecode) fn for_in_ordinary_property_is_enumerable(
     target: &Value,
     key: &JsString,
 ) -> Option<bool> {
-    let crate::ValueView::Object(object) = target.view() else {
-        return None;
-    };
+    let object = target.as_object()?;
     let mut current = object.clone();
     loop {
         if current.is_module_namespace_exotic() || current.is_typed_array_exotic() {
@@ -367,10 +365,7 @@ pub(in crate::bytecode) fn for_in_property_is_enumerable(
     }
     let property_key = crate::PropertyKey::String(key.clone());
     loop {
-        if matches!(
-            current.view(),
-            crate::ValueView::Null | crate::ValueView::Undefined
-        ) {
+        if current.is_nullish() {
             return Ok(false);
         }
         if let Some(property) =
@@ -419,10 +414,7 @@ fn fast_primitive_string_binary(left: &Value, op: BinaryOp, right: &Value) -> Op
         };
         return Some(value);
     }
-    if op != BinaryOp::Add
-        || (!matches!(left.view(), crate::ValueView::String(_))
-            && !matches!(right.view(), crate::ValueView::String(_)))
-    {
+    if op != BinaryOp::Add || (!left.is_string() && !right.is_string()) {
         return None;
     }
     // Both operands are written straight into the result, rather than each

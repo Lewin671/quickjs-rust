@@ -333,13 +333,13 @@ fn abandoning_suspended_generator_releases_storage_without_running_finally() {
          })();",
     )
     .unwrap();
-    let crate::ValueOwned::Array(arr) = result.into_owned() else {
+    let Some(arr) = result.into_array() else {
         panic!("array");
     };
     let gen_val = arr.direct_dense_index_value(0).unwrap();
     let yielded_val = arr.direct_dense_index_value(1).unwrap();
     let check_fn = arr.direct_dense_index_value(2).unwrap();
-    let crate::ValueOwned::Object(held_obj) = yielded_val.into_owned() else {
+    let Some(held_obj) = yielded_val.into_object() else {
         panic!("held object");
     };
     let weak = held_obj.downgrade();

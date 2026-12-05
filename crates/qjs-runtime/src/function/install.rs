@@ -107,7 +107,7 @@ pub(crate) fn install_function(
 
     let function_value = Value::function(function_constructor);
     env.insert_realm("Function".to_owned(), function_value.clone());
-    if let crate::ValueView::Object(global_object) = global_this.view() {
+    if let Some(global_object) = global_this.as_object() {
         global_object.define_non_enumerable("Function".to_owned(), function_value);
     }
 }

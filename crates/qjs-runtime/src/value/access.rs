@@ -47,20 +47,21 @@ pub enum ValueKind {
 ///
 /// Primitives are copied by value (`f64`, `bool`) and heap payloads are
 /// borrowed directly without touching reference counts.
+#[repr(u8)]
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum ValueView<'a> {
-    Number(f64),
-    Boolean(bool),
-    Null,
-    Undefined,
-    String(&'a JsString),
-    Object(&'a ObjectRef),
-    Array(&'a ArrayRef),
-    Function(&'a Function),
-    Map(&'a MapRef),
-    Set(&'a SetRef),
-    Proxy(&'a ProxyRef),
-    BigInt(&'a Rc<BigInt>),
+    Number(f64) = 0,
+    Boolean(bool) = 1,
+    Null = 2,
+    Undefined = 3,
+    String(&'a JsString) = 4,
+    Object(&'a ObjectRef) = 5,
+    Array(&'a ArrayRef) = 6,
+    Function(&'a Function) = 7,
+    Map(&'a MapRef) = 8,
+    Set(&'a SetRef) = 9,
+    Proxy(&'a ProxyRef) = 10,
+    BigInt(&'a Rc<BigInt>) = 11,
 }
 
 impl ValueView<'_> {
@@ -90,20 +91,21 @@ impl ValueView<'_> {
 /// Consumes a [`Value`] and moves out its payload with zero reference-count
 /// traffic.
 #[allow(dead_code)]
+#[repr(u8)]
 #[derive(Clone, Debug)]
 pub(crate) enum ValueOwned {
-    Number(f64),
-    Boolean(bool),
-    Null,
-    Undefined,
-    String(JsString),
-    Object(ObjectRef),
-    Array(ArrayRef),
-    Function(Function),
-    Map(MapRef),
-    Set(SetRef),
-    Proxy(ProxyRef),
-    BigInt(Rc<BigInt>),
+    Number(f64) = 0,
+    Boolean(bool) = 1,
+    Null = 2,
+    Undefined = 3,
+    String(JsString) = 4,
+    Object(ObjectRef) = 5,
+    Array(ArrayRef) = 6,
+    Function(Function) = 7,
+    Map(MapRef) = 8,
+    Set(SetRef) = 9,
+    Proxy(ProxyRef) = 10,
+    BigInt(Rc<BigInt>) = 11,
 }
 
 #[allow(dead_code)]

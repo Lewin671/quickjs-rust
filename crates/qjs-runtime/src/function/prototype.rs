@@ -307,16 +307,11 @@ pub(crate) fn apply_dense_native_fast_path(
     argument_values: &[Value],
     env: &crate::context::Context<'_>,
 ) -> Option<Result<Value, RuntimeError>> {
-    let crate::ValueView::Function(function) = target.view() else {
-        return None;
-    };
+    let function = target.as_function()?;
     if function.native_kind() != Some(NativeFunction::StringFromCodePoint) {
         return None;
     }
-    let Some(crate::ValueView::Array(array)) = argument_values.get(1).as_ref().map(|v| v.view())
-    else {
-        return None;
-    };
+    let array = argument_values.get(1).and_then(crate::Value::as_array)?;
     array.with_dense_argument_elements(env, |elements| {
         crate::string::string_from_code_point_numbers(elements)
             .map(|result| result.map(Value::string))

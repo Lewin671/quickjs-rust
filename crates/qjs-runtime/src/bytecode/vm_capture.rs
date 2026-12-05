@@ -155,8 +155,7 @@ mod tests {
             "function f() { let value = 4; return () => value; } f;",
             "function f() { return () => value; let value = 4; } f;",
         ] {
-            let crate::ValueOwned::Function(function) = (crate::eval(source).unwrap()).into_owned()
-            else {
+            let Some(function) = (crate::eval(source).unwrap()).into_function() else {
                 panic!("function");
             };
             let bytecode = function.bytecode.as_ref().unwrap();
@@ -166,7 +165,7 @@ mod tests {
             runtime.binding_debug.force = false;
             let mut vm = Vm::new_with_globals(bytecode, &mut runtime, activation);
             assert!(vm.local_upvalue_cell(slot).is_none());
-            let crate::ValueOwned::Function(closure) = vm.run().unwrap().into_owned() else {
+            let Some(closure) = vm.run().unwrap().into_function() else {
                 panic!("closure");
             };
             let cell = vm.local_upvalue_cell(slot).unwrap();

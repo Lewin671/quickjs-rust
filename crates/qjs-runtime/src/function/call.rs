@@ -47,7 +47,7 @@ pub(crate) fn call_with_arguments(
     is_construct: bool,
     new_target: Option<&Value>,
 ) -> Result<Value, RuntimeError> {
-    if let crate::ValueView::Proxy(proxy) = callee.view() {
+    if let Some(proxy) = callee.as_proxy() {
         if is_construct {
             return crate::proxy::proxy_construct(
                 proxy.clone(),
@@ -58,7 +58,7 @@ pub(crate) fn call_with_arguments(
         }
         return crate::proxy::proxy_apply(proxy.clone(), this_value, argument_values.to_vec(), env);
     }
-    let crate::ValueView::Function(function) = callee.view() else {
+    let Some(function) = callee.as_function() else {
         return Err(RuntimeError {
             thrown: None,
             message: "value is not callable".to_owned(),
@@ -343,7 +343,7 @@ pub(crate) fn call_direct_leaf_function(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     crate::diagnostics::count!(ordinary_call_attempts);
-    let crate::ValueView::Function(function) = (callee).view() else {
+    let Some(function) = (callee).as_function() else {
         unreachable!("direct leaf predicate only accepts functions");
     };
     crate::diagnostics::count!(direct_leaf_frames);
@@ -401,9 +401,7 @@ pub(crate) fn try_construct_direct_leaf_function(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Option<Result<Value, RuntimeError>> {
-    let crate::ValueView::Function(function) = callee.view() else {
-        return None;
-    };
+    let function = callee.as_function()?;
     if function.native.is_some() || function.bound.is_some() || !function.constructable {
         return None;
     }
@@ -682,7 +680,7 @@ pub(crate) fn initialize_instance_fields(
     let mut next = 0;
     let mut segments = ConstantFieldSegments::default();
     while next < elements.len() {
-        if let crate::ValueView::Object(object) = this_value.view() {
+        if let Some(object) = this_value.as_object() {
             let installed = segments.install(&elements, next, object);
             if installed != 0 {
                 for element in &elements[next..next + installed] {
@@ -703,7 +701,7 @@ pub(crate) fn initialize_instance_fields(
                     None => Value::undefined(),
                 };
                 if let Some(key) = field.shared_string_key()
-                    && let crate::ValueView::Object(object) = this_value.view()
+                    && let Some(object) = this_value.as_object()
                     && is_ordinary_public_field_receiver(object)
                     && object.install_shared_class_field(key, &value, &field.definition_plan)
                 {
@@ -896,7 +894,7 @@ pub(crate) fn construct_function_slice(
     // A constructor Proxy dispatches through its `construct` trap. The trap (or
     // a forwarded target construction) produces the instance directly, so the
     // ordinary receiver-allocation path below is skipped.
-    if let crate::ValueView::Proxy(proxy) = (target).view() {
+    if let Some(proxy) = (target).as_proxy() {
         ensure_constructor(&new_target)?;
         return crate::proxy::proxy_construct(
             proxy.clone(),
@@ -912,7 +910,7 @@ pub(crate) fn construct_function_slice(
     // not the bound wrapper. Reflect.construct with an explicit new.target keeps
     // it. Unwrapping here (before the receiver is allocated from
     // `new.target.prototype`) also handles chained binds.
-    if let crate::ValueView::Function(function) = (target).view()
+    if let Some(function) = (target).as_function()
         && let Some(bound) = &function.bound
     {
         let real_target = bound.target.clone();
@@ -930,7 +928,7 @@ pub(crate) fn construct_function_slice(
             env,
         );
     }
-    if let crate::ValueView::Function(function) = (target).view()
+    if let Some(function) = (target).as_function()
         && function.native.is_some()
         && target.same_value(&new_target)
         && let Some(result) = super::construct_intrinsic_directly(function, argument_values, env)

@@ -26,7 +26,7 @@ pub(super) fn try_fast_native_slice_call_in_regs(
         let Some(args) = tail.get_mut(..argc) else {
             return false;
         };
-        let crate::ValueView::Function(func) = (head[callee_reg as usize]).view() else {
+        let Some(func) = (head[callee_reg as usize]).as_function() else {
             return false;
         };
         if func.bound.is_some() || func.is_class_constructor || func.native_entry.is_none() {
@@ -205,15 +205,12 @@ fn eval_fast_native_in_place(
             )))
         }
         NativeFunction::MathMin => {
-            if !args
-                .iter()
-                .all(|v| matches!(v.view(), crate::ValueView::Number(_)))
-            {
+            if !args.iter().all(|v| v.is_number()) {
                 return None;
             }
             let mut minimum = f64::INFINITY;
             for arg in args.iter() {
-                let crate::ValueView::Number(number) = arg.view() else {
+                let Some(number) = arg.as_number() else {
                     unreachable!("verified Number slice");
                 };
 
@@ -229,15 +226,12 @@ fn eval_fast_native_in_place(
             Some(Value::number(minimum))
         }
         NativeFunction::MathMax => {
-            if !args
-                .iter()
-                .all(|v| matches!(v.view(), crate::ValueView::Number(_)))
-            {
+            if !args.iter().all(|v| v.is_number()) {
                 return None;
             }
             let mut maximum = f64::NEG_INFINITY;
             for arg in args.iter() {
-                let crate::ValueView::Number(number) = arg.view() else {
+                let Some(number) = arg.as_number() else {
                     unreachable!("verified Number slice");
                 };
 
@@ -320,9 +314,7 @@ fn eval_fast_native_in_place(
             res.ok().map(Value::string)
         }
         NativeFunction::StringPrototypeCharAt => {
-            let crate::ValueView::String(text) = this_val.view() else {
-                return None;
-            };
+            let text = this_val.as_js_string()?;
             let position = match args.first().as_ref().map(|v| v.view()) {
                 None | Some(crate::ValueView::Undefined) => 0.0,
                 Some(crate::ValueView::Number(number)) if number.is_nan() => 0.0,
@@ -340,9 +332,7 @@ fn eval_fast_native_in_place(
             }))
         }
         NativeFunction::StringPrototypeCharCodeAt => {
-            let crate::ValueView::String(text) = this_val.view() else {
-                return None;
-            };
+            let text = this_val.as_js_string()?;
             let number = match args.first().as_ref().map(|v| v.view()) {
                 Some(crate::ValueView::Number(number)) => number,
                 None | Some(crate::ValueView::Undefined) => 0.0,
@@ -357,9 +347,7 @@ fn eval_fast_native_in_place(
             Some(Value::number(code_unit.map_or(f64::NAN, f64::from)))
         }
         NativeFunction::StringPrototypeSlice => {
-            let crate::ValueView::String(text) = this_val.view() else {
-                return None;
-            };
+            let text = this_val.as_js_string()?;
             let length = text.len_units();
             let start = fast_slice_index(length, args.first(), 0)?;
             let end = fast_slice_index(length, args.get(1), length)?;
@@ -370,9 +358,7 @@ fn eval_fast_native_in_place(
             }))
         }
         NativeFunction::StringPrototypeSubstring => {
-            let crate::ValueView::String(text) = this_val.view() else {
-                return None;
-            };
+            let text = this_val.as_js_string()?;
             let length = text.len_units();
             let start = fast_substring_index(length, args.first(), 0)?;
             let end = fast_substring_index(length, args.get(1), length)?;
@@ -384,9 +370,7 @@ fn eval_fast_native_in_place(
             Some(Value::string(text.slice_units(from, to)))
         }
         NativeFunction::StringPrototypeSubstr => {
-            let crate::ValueView::String(text) = this_val.view() else {
-                return None;
-            };
+            let text = this_val.as_js_string()?;
             let length = text.len_units();
             let start = fast_slice_index(length, args.first(), 0)?;
             let remaining = length - start;
@@ -400,13 +384,8 @@ fn eval_fast_native_in_place(
             Some(Value::string(text.slice_units(start, start + count)))
         }
         NativeFunction::StringPrototypeIndexOf => {
-            let crate::ValueView::String(haystack) = this_val.view() else {
-                return None;
-            };
-            let Some(crate::ValueView::String(needle)) = args.first().as_ref().map(|v| v.view())
-            else {
-                return None;
-            };
+            let haystack = this_val.as_js_string()?;
+            let needle = args.first().and_then(crate::Value::as_js_string)?;
             let length = haystack.len_units();
             let start = fast_substring_index(length, args.get(1), 0)?;
             Some(Value::number(
@@ -415,13 +394,8 @@ fn eval_fast_native_in_place(
             ))
         }
         NativeFunction::StringPrototypeIncludes => {
-            let crate::ValueView::String(haystack) = this_val.view() else {
-                return None;
-            };
-            let Some(crate::ValueView::String(needle)) = args.first().as_ref().map(|v| v.view())
-            else {
-                return None;
-            };
+            let haystack = this_val.as_js_string()?;
+            let needle = args.first().and_then(crate::Value::as_js_string)?;
             let length = haystack.len_units();
             let start = fast_substring_index(length, args.get(1), 0)?;
             Some(Value::boolean(
@@ -429,13 +403,8 @@ fn eval_fast_native_in_place(
             ))
         }
         NativeFunction::StringPrototypeStartsWith => {
-            let crate::ValueView::String(haystack) = this_val.view() else {
-                return None;
-            };
-            let Some(crate::ValueView::String(needle)) = args.first().as_ref().map(|v| v.view())
-            else {
-                return None;
-            };
+            let haystack = this_val.as_js_string()?;
+            let needle = args.first().and_then(crate::Value::as_js_string)?;
             let length = haystack.len_units();
             let start = fast_substring_index(length, args.get(1), 0)?;
             Some(Value::boolean(crate::string::starts_with_code_units(
@@ -443,13 +412,8 @@ fn eval_fast_native_in_place(
             )))
         }
         NativeFunction::StringPrototypeEndsWith => {
-            let crate::ValueView::String(haystack) = this_val.view() else {
-                return None;
-            };
-            let Some(crate::ValueView::String(needle)) = args.first().as_ref().map(|v| v.view())
-            else {
-                return None;
-            };
+            let haystack = this_val.as_js_string()?;
+            let needle = args.first().and_then(crate::Value::as_js_string)?;
             let length = haystack.len_units();
             let end = fast_substring_index(length, args.get(1), length)?;
             Some(Value::boolean(crate::string::ends_with_code_units(
@@ -457,9 +421,7 @@ fn eval_fast_native_in_place(
             )))
         }
         NativeFunction::StringPrototypeCodePointAt => {
-            let crate::ValueView::String(text) = this_val.view() else {
-                return None;
-            };
+            let text = this_val.as_js_string()?;
             let number = match args.first().as_ref().map(|v| v.view()) {
                 Some(crate::ValueView::Number(number)) => number,
                 None | Some(crate::ValueView::Undefined) => 0.0,
@@ -475,9 +437,7 @@ fn eval_fast_native_in_place(
             )
         }
         NativeFunction::StringPrototypeAt => {
-            let crate::ValueView::String(text) = this_val.view() else {
-                return None;
-            };
+            let text = this_val.as_js_string()?;
             let rel = match args.first().as_ref().map(|v| v.view()) {
                 None | Some(crate::ValueView::Undefined) => 0.0,
                 Some(crate::ValueView::Number(n)) if n.is_nan() => 0.0,
@@ -523,29 +483,19 @@ fn eval_fast_native_in_place(
             Some(Value::boolean(a.same_value(b)))
         }
         NativeFunction::ObjectPrototypeHasOwnProperty => {
-            let crate::ValueView::Object(obj) = this_val.view() else {
-                return None;
-            };
+            let obj = this_val.as_object()?;
             if obj.is_module_namespace_exotic() || obj.is_typed_array_exotic() {
                 return None;
             }
-            let Some(crate::ValueView::String(key)) = args.first().as_ref().map(|v| v.view())
-            else {
-                return None;
-            };
+            let key = args.first().and_then(crate::Value::as_js_string)?;
             Some(Value::boolean(obj.has_own_property_js(key)))
         }
         NativeFunction::ObjectHasOwn => {
-            let Some(crate::ValueView::Object(obj)) = args.first().as_ref().map(|v| v.view())
-            else {
-                return None;
-            };
+            let obj = args.first().and_then(crate::Value::as_object)?;
             if obj.is_module_namespace_exotic() || obj.is_typed_array_exotic() {
                 return None;
             }
-            let Some(crate::ValueView::String(key)) = args.get(1).as_ref().map(|v| v.view()) else {
-                return None;
-            };
+            let key = args.get(1).and_then(crate::Value::as_js_string)?;
             Some(Value::boolean(obj.has_own_property_js(key)))
         }
         NativeFunction::ArrayIsArray => match args.first().as_ref().map(|v| v.view()) {
@@ -557,9 +507,7 @@ fn eval_fast_native_in_place(
             _ => Some(Value::boolean(false)),
         },
         NativeFunction::ArrayPrototypeAt => {
-            let crate::ValueView::Array(arr) = this_val.view() else {
-                return None;
-            };
+            let arr = this_val.as_array()?;
             let rel = match args.first().as_ref().map(|v| v.view()) {
                 None | Some(crate::ValueView::Undefined) => 0.0,
                 Some(crate::ValueView::Number(n)) if n.is_nan() => 0.0,
@@ -577,9 +525,7 @@ fn eval_fast_native_in_place(
             })
         }
         NativeFunction::ArrayPrototypeIndexOf => {
-            let crate::ValueView::Array(arr) = this_val.view() else {
-                return None;
-            };
+            let arr = this_val.as_array()?;
             let from_num = match args.get(1).as_ref().map(|v| v.view()) {
                 None | Some(crate::ValueView::Undefined) => 0.0,
                 Some(crate::ValueView::Number(n)) if n.is_nan() => 0.0,
@@ -606,9 +552,7 @@ fn eval_fast_native_in_place(
             })
         }
         NativeFunction::ArrayPrototypeIncludes => {
-            let crate::ValueView::Array(arr) = this_val.view() else {
-                return None;
-            };
+            let arr = this_val.as_array()?;
             let from_num = match args.get(1).as_ref().map(|v| v.view()) {
                 None | Some(crate::ValueView::Undefined) => 0.0,
                 Some(crate::ValueView::Number(n)) if n.is_nan() => 0.0,
@@ -634,9 +578,7 @@ fn eval_fast_native_in_place(
             })
         }
         NativeFunction::ArrayPrototypeLastIndexOf => {
-            let crate::ValueView::Array(arr) = this_val.view() else {
-                return None;
-            };
+            let arr = this_val.as_array()?;
             let explicit_from = if args.len() >= 2 {
                 match (args[1]).view() {
                     crate::ValueView::Undefined | crate::ValueView::Number(_) => Some(&args[1]),
@@ -676,9 +618,7 @@ fn eval_fast_native_in_place(
             })
         }
         NativeFunction::ArrayPrototypeSlice => {
-            let crate::ValueView::Array(arr) = this_val.view() else {
-                return None;
-            };
+            let arr = this_val.as_array()?;
             if !crate::array::species_is_intrinsic_array_in_realm(arr, realm) {
                 return None;
             }
@@ -698,9 +638,7 @@ fn eval_fast_native_in_place(
             Some(Value::array(crate::ArrayRef::new(realm, sliced)))
         }
         NativeFunction::NumberPrototypeToString => {
-            let crate::ValueView::Number(number) = this_val.view() else {
-                return None;
-            };
+            let number = this_val.as_number()?;
             let radix = match args.first().as_ref().map(|v| v.view()) {
                 None | Some(crate::ValueView::Undefined) => 10,
                 Some(crate::ValueView::Number(radix))
@@ -768,30 +706,22 @@ fn eval_fast_native_in_place(
                 .then(|| crate::date::native_date_prototype_value_of(this_val.clone()).ok())?
         }
         NativeFunction::MapPrototypeGet => {
-            let crate::ValueView::Map(map) = this_val.view() else {
-                return None;
-            };
+            let map = this_val.as_map()?;
             let key = args.first().unwrap_or(const { &Value::undefined() });
             Some(map.get(key).unwrap_or(Value::undefined()))
         }
         NativeFunction::MapPrototypeHas => {
-            let crate::ValueView::Map(map) = this_val.view() else {
-                return None;
-            };
+            let map = this_val.as_map()?;
             let key = args.first().unwrap_or(const { &Value::undefined() });
             Some(Value::boolean(map.has(key)))
         }
         NativeFunction::MapPrototypeDelete => {
-            let crate::ValueView::Map(map) = this_val.view() else {
-                return None;
-            };
+            let map = this_val.as_map()?;
             let key = args.first().unwrap_or(const { &Value::undefined() });
             Some(Value::boolean(map.delete(key)))
         }
         NativeFunction::MapPrototypeSet => {
-            let crate::ValueView::Map(map) = this_val.view() else {
-                return None;
-            };
+            let map = this_val.as_map()?;
             let key = args.get_mut(0).map_or(Value::undefined(), |s| {
                 std::mem::replace(s, Value::undefined())
             });
@@ -802,23 +732,17 @@ fn eval_fast_native_in_place(
             Some(Value::map(map.clone()))
         }
         NativeFunction::SetPrototypeHas => {
-            let crate::ValueView::Set(set) = this_val.view() else {
-                return None;
-            };
+            let set = this_val.as_set()?;
             let val = args.first().unwrap_or(const { &Value::undefined() });
             Some(Value::boolean(set.has(val)))
         }
         NativeFunction::SetPrototypeDelete => {
-            let crate::ValueView::Set(set) = this_val.view() else {
-                return None;
-            };
+            let set = this_val.as_set()?;
             let val = args.first().unwrap_or(const { &Value::undefined() });
             Some(Value::boolean(set.delete(val)))
         }
         NativeFunction::SetPrototypeAdd => {
-            let crate::ValueView::Set(set) = this_val.view() else {
-                return None;
-            };
+            let set = this_val.as_set()?;
             let val = args.get_mut(0).map_or(Value::undefined(), |s| {
                 std::mem::replace(s, Value::undefined())
             });
@@ -826,9 +750,7 @@ fn eval_fast_native_in_place(
             Some(Value::set(set.clone()))
         }
         NativeFunction::ArrayPrototypePush => {
-            let crate::ValueView::Array(arr) = this_val.view() else {
-                return None;
-            };
+            let arr = this_val.as_array()?;
             let new_len =
                 arr.with_plain_dense_mutation_in_realm(realm, args.len(), |elements| {
                     elements.extend(
@@ -840,9 +762,7 @@ fn eval_fast_native_in_place(
             Some(Value::number(new_len as f64))
         }
         NativeFunction::ArrayPrototypePop => {
-            let crate::ValueView::Array(arr) = this_val.view() else {
-                return None;
-            };
+            let arr = this_val.as_array()?;
             let popped =
                 arr.with_plain_dense_mutation_in_realm(realm, 0, |elements| elements.pop())?;
             Some(popped.unwrap_or(Value::undefined()))

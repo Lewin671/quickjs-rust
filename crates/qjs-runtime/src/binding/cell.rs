@@ -536,10 +536,7 @@ mod tests {
 
     #[test]
     fn undefined_starts_undefined() {
-        assert!(matches!(
-            (BindingCell::undefined().read().unwrap()).view(),
-            crate::ValueView::Undefined
-        ));
+        assert!((BindingCell::undefined().read().unwrap()).is_undefined());
     }
 
     #[test]
@@ -688,7 +685,7 @@ mod arguments_tests {
             "function* g(value) { yield () => arguments; value = 9; } const it = g(2); [it.next().value, it];"
         ).unwrap()).into_owned() else { panic!("generator and reader"); };
         let values = values.to_vec();
-        let crate::ValueView::Function(read) = (values[0]).view() else {
+        let Some(read) = (values[0]).as_function() else {
             panic!("reader");
         };
         let cell = arguments_cell(read);

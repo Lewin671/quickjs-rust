@@ -759,10 +759,13 @@ impl ArrayRef {
             return self.direct_dense_index_value(index);
         }
         let elements = self.0.elements.borrow();
-        Some(match (elements.get(index)?).view() {
-            crate::ValueView::Number(number) => Value::number(number),
-            crate::ValueView::Boolean(boolean) => Value::boolean(boolean),
-            value => value.to_value(),
+        let value = elements.get(index)?;
+        Some(if let Some(number) = value.as_number() {
+            Value::number(number)
+        } else if let Some(boolean) = value.as_boolean() {
+            Value::boolean(boolean)
+        } else {
+            value.clone()
         })
     }
 
@@ -779,9 +782,10 @@ impl ArrayRef {
             && let Ok(elements) = self.0.elements.try_borrow()
             && let Some(value) = elements.get(index)
         {
-            return Some(match value.view() {
-                crate::ValueView::Number(number) => DenseIndexRead::Number(number),
-                _ => DenseIndexRead::Other(crate::bytecode::frame_bank::clone_value_fast(value)),
+            return Some(if let Some(number) = value.as_number() {
+                DenseIndexRead::Number(number)
+            } else {
+                DenseIndexRead::Other(crate::bytecode::frame_bank::clone_value_fast(value))
             });
         }
         None

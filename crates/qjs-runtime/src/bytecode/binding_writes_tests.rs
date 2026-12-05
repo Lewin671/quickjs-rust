@@ -3,8 +3,7 @@ use super::compiler;
 use crate::{Value, eval};
 
 fn closure(source: &str) -> crate::Function {
-    let crate::ValueOwned::Function(function) = eval(source).expect("valid program").into_owned()
-    else {
+    let Some(function) = eval(source).expect("valid program").into_function() else {
         panic!("program must return a closure");
     };
     function

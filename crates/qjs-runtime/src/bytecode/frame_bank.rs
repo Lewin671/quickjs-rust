@@ -131,14 +131,14 @@ impl FrameStorage {
         if cfg!(debug_assertions) && self.poison {
             for value in &mut self.registers[start..base + width] {
                 assert!(
-                    matches!(value.view(), crate::ValueView::Undefined) || poisoned(value),
+                    value.is_undefined() || poisoned(value),
                     "released register poison changed"
                 );
                 *value = Value::undefined();
             }
         }
         store_slot(&mut self.registers[start], callee);
-        if matches!(receiver.view(), crate::ValueView::Undefined) {
+        if receiver.is_undefined() {
             std::mem::forget(receiver);
         } else {
             flags |= RECEIVER;
@@ -152,7 +152,9 @@ impl FrameStorage {
         };
         self.frames
             .push(FrameHeader::new(base, width, dst, argc, flags));
-        let lexical = matches!((self.registers[start]).view(), crate::ValueView::Function(f) if f.lexical_this);
+        let lexical = self.registers[start]
+            .as_function()
+            .is_some_and(|f| f.lexical_this);
         let routes = &self.frames.last().expect("pushed frame").service.routes;
         if lexical {
             routes.receiver.set(CallSlotRef::LEXICAL);
@@ -193,7 +195,7 @@ impl FrameStorage {
         if cfg!(debug_assertions) && self.poison {
             for value in &mut self.registers[start..base + width] {
                 assert!(
-                    matches!(value.view(), crate::ValueView::Undefined) || poisoned(value),
+                    value.is_undefined() || poisoned(value),
                     "released register poison changed"
                 );
                 *value = Value::undefined();
@@ -204,7 +206,7 @@ impl FrameStorage {
         // clears its window + prefix (`clear_written`/`pop_header`/`unwind_to`),
         // and the debug poison pass above resets poisoned slots to `Undefined`.
         store_into_undefined_slot(&mut self.registers[start], callee);
-        if matches!(receiver.view(), crate::ValueView::Undefined) {
+        if receiver.is_undefined() {
             std::mem::forget(receiver);
         } else {
             flags |= RECEIVER;
@@ -322,10 +324,7 @@ impl FrameStorage {
         }
         if cfg!(debug_assertions) && self.poison {
             for slot in &mut self.registers[base - PREFIX..base] {
-                assert!(
-                    matches!(slot.view(), crate::ValueView::Undefined),
-                    "unrecorded prefix write"
-                );
+                assert!(slot.is_undefined(), "unrecorded prefix write");
                 *slot = poison_value();
             }
         }
@@ -361,7 +360,9 @@ fn poison_value() -> Value {
     Value::number(f64::from_bits(0x7ff8_0000_cafe_f00d))
 }
 fn poisoned(value: &Value) -> bool {
-    matches!(value.view(), crate::ValueView::Number(n) if n.to_bits() == 0x7ff8_0000_cafe_f00d)
+    value
+        .as_number()
+        .is_some_and(|n| n.to_bits() == 0x7ff8_0000_cafe_f00d)
 }
 pub(crate) struct StackPool {
     stacks: Vec<FrameStorage>,
@@ -454,10 +455,7 @@ pub(in crate::bytecode) fn clear_written(
     }
     if cfg!(debug_assertions) && poison {
         for slot in window {
-            assert!(
-                matches!(slot.view(), crate::ValueView::Undefined),
-                "unrecorded register write"
-            );
+            assert!(slot.is_undefined(), "unrecorded register write");
             *slot = poison_value();
         }
     }
@@ -480,12 +478,16 @@ pub(crate) fn clone_heap_value_cold(value: &Value) -> Value {
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn clone_value_fast(value: &Value) -> Value {
-    match value.view() {
-        crate::ValueView::Number(value) => Value::number(value),
-        crate::ValueView::Boolean(value) => Value::boolean(value),
-        crate::ValueView::Null => Value::null(),
-        crate::ValueView::Undefined => Value::undefined(),
-        _ => clone_heap_value_cold(value),
+    if let Some(value) = value.as_number() {
+        Value::number(value)
+    } else if let Some(value) = value.as_boolean() {
+        Value::boolean(value)
+    } else if value.is_null() {
+        Value::null()
+    } else if value.is_undefined() {
+        Value::undefined()
+    } else {
+        clone_heap_value_cold(value)
     }
 }
 
@@ -541,11 +543,14 @@ fn clear_slot_drop_cold(dst: &mut Value) {
 /// property/register loads to avoid emitting a 4-way jump table per call site.
 #[inline(never)]
 pub(crate) fn clone_non_number_value_cold(value: &Value) -> Value {
-    match value.view() {
-        crate::ValueView::Boolean(boolean) => Value::boolean(boolean),
-        crate::ValueView::Null => Value::null(),
-        crate::ValueView::Undefined => Value::undefined(),
-        other => other.to_value(),
+    if let Some(boolean) = value.as_boolean() {
+        Value::boolean(boolean)
+    } else if value.is_null() {
+        Value::null()
+    } else if value.is_undefined() {
+        Value::undefined()
+    } else {
+        value.clone()
     }
 }
 
@@ -589,11 +594,14 @@ pub(crate) fn store_bool_slot(dst: &mut Value, value: bool) {
 
 #[inline(never)]
 fn copy_non_number_into_slot(dst: &mut Value, src: &Value) {
-    let value = match src.view() {
-        crate::ValueView::Boolean(value) => Value::boolean(value),
-        crate::ValueView::Null => Value::null(),
-        crate::ValueView::Undefined => Value::undefined(),
-        other => other.to_value(),
+    let value = if let Some(value) = src.as_boolean() {
+        Value::boolean(value)
+    } else if src.is_null() {
+        Value::null()
+    } else if src.is_undefined() {
+        Value::undefined()
+    } else {
+        src.clone()
     };
     let old = std::mem::replace(dst, value);
     if old.is_primitive() {
@@ -608,7 +616,7 @@ fn copy_non_number_into_slot(dst: &mut Value, src: &Value) {
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn copy_value_into_slot(dst: &mut Value, src: &Value) {
-    if let crate::ValueView::Number(number) = src.view() {
+    if let Some(number) = src.as_number() {
         store_number_slot(dst, number);
     } else {
         copy_non_number_into_slot(dst, src);
@@ -617,11 +625,15 @@ pub(crate) fn copy_value_into_slot(dst: &mut Value, src: &Value) {
 
 #[inline(never)]
 fn copy_non_number_reg_slot(regs: &mut [Value], dst: usize, src: usize) {
-    let value = match (regs[src]).view() {
-        crate::ValueView::Boolean(value) => Value::boolean(value),
-        crate::ValueView::Null => Value::null(),
-        crate::ValueView::Undefined => Value::undefined(),
-        other => other.to_value(),
+    let src_val = &regs[src];
+    let value = if let Some(value) = src_val.as_boolean() {
+        Value::boolean(value)
+    } else if src_val.is_null() {
+        Value::null()
+    } else if src_val.is_undefined() {
+        Value::undefined()
+    } else {
+        src_val.clone()
     };
     let old = std::mem::replace(&mut regs[dst], value);
     if old.is_primitive() {
@@ -636,7 +648,7 @@ fn copy_non_number_reg_slot(regs: &mut [Value], dst: usize, src: usize) {
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn copy_reg_slot_fast(regs: &mut [Value], dst: usize, src: usize) {
-    if let crate::ValueView::Number(number) = regs[src].view() {
+    if let Some(number) = regs[src].as_number() {
         store_number_slot(&mut regs[dst], number);
     } else {
         copy_non_number_reg_slot(regs, dst, src);
@@ -660,7 +672,7 @@ pub(crate) fn clear_slot(dst: &mut Value) {
 pub(in crate::bytecode) fn store_into_undefined_slot(dst: &mut Value, value: Value) {
     let old = std::mem::replace(dst, value);
     debug_assert!(
-        matches!(old.view(), crate::ValueView::Undefined),
+        old.is_undefined(),
         "store_into_undefined_slot requires an Undefined slot"
     );
     std::mem::forget(old);
@@ -864,12 +876,7 @@ mod owner_tests {
         let mut pool = poisoned_pool();
         let storage = pool.take(true);
         assert!(storage.frames.is_empty());
-        assert!(
-            storage
-                .registers
-                .iter()
-                .all(|v| matches!(v.view(), crate::ValueView::Undefined))
-        );
+        assert!(storage.registers.iter().all(|v| v.is_undefined()));
     }
     #[test]
     #[should_panic(expected = "released stack poison changed")]

@@ -778,7 +778,7 @@ impl CacheData {
         value: &Value,
         _env: Option<&crate::context::Context<'_>>,
     ) -> Option<Value> {
-        if let crate::ValueView::Object(object) = value.view() {
+        if let Some(object) = value.as_object() {
             return self.data_value(NamedTarget::Object(object));
         }
         self.get_non_object(value)

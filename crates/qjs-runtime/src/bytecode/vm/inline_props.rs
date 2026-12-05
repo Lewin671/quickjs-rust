@@ -39,10 +39,10 @@ fn try_fast_get_named_same_reg(
     site: &NamedGetSite,
 ) -> bool {
     if site.is_length {
-        let len = match (regs[reg]).view() {
-            crate::ValueView::Array(array) => Some(array.len() as f64),
-            crate::ValueView::String(text) => Some(text.len_units() as f64),
-            _ => None,
+        let len = if let Some(array) = regs[reg].as_array() {
+            Some(array.len() as f64)
+        } else {
+            regs[reg].as_js_string().map(|text| text.len_units() as f64)
         };
         if let Some(len) = len {
             store_number_slot(&mut regs[reg], len);
@@ -77,12 +77,11 @@ fn try_fast_get_named_captured_local(
 ) -> bool {
     let Some(out) = with_captured_local_ref(active, meta, slot, |obj_ref| {
         if site.is_length {
-            match obj_ref.view() {
-                crate::ValueView::Array(array) => return Some(Value::number(array.len() as f64)),
-                crate::ValueView::String(text) => {
-                    return Some(Value::number(text.len_units() as f64));
-                }
-                _ => {}
+            if let Some(array) = obj_ref.as_array() {
+                return Some(Value::number(array.len() as f64));
+            }
+            if let Some(text) = obj_ref.as_js_string() {
+                return Some(Value::number(text.len_units() as f64));
             }
         }
         let mut out = Value::undefined();
@@ -164,10 +163,10 @@ pub(super) fn try_fast_get_named_op(
             (receiver, &mut regs[dst], NO_REG)
         };
     if site.is_length {
-        let len = match obj_ref.view() {
-            crate::ValueView::Array(array) => Some(array.len() as f64),
-            crate::ValueView::String(text) => Some(text.len_units() as f64),
-            _ => None,
+        let len = if let Some(array) = obj_ref.as_array() {
+            Some(array.len() as f64)
+        } else {
+            obj_ref.as_js_string().map(|text| text.len_units() as f64)
         };
         if let Some(len) = len {
             store_number_slot(dst_slot, len);
@@ -212,9 +211,9 @@ pub(super) fn try_fast_get_prop_dense_hot(
     let assign_dst = (flags & 0x80) != 0;
     if active.fast_read_opt_two_hot(inst.b as usize, obj_is_local, inst.c as usize, key_is_local)
         && (!assign_dst || active.fast_assign_slot_hot(inst.a as usize))
-        && let (crate::ValueView::Array(elements), crate::ValueView::Number(number)) = (
-            (regs[inst.b as usize]).view(),
-            (regs[inst.c as usize]).view(),
+        && let (Some(elements), Some(number)) = (
+            regs[inst.b as usize].as_array(),
+            regs[inst.c as usize].as_number(),
         )
         && let Some(index) = array_index_from_number(number)
         && let Some(read) = elements.direct_dense_index_fast(index)
@@ -269,9 +268,9 @@ pub(super) fn try_fast_set_prop_dense_hot(
             val_is_local,
         );
         if locals_ok
-            && let (crate::ValueView::Array(elements), crate::ValueView::Number(number)) = (
-                (regs[obj_reg as usize]).view(),
-                (regs[key_reg as usize]).view(),
+            && let (Some(elements), Some(number)) = (
+                regs[obj_reg as usize].as_array(),
+                regs[key_reg as usize].as_number(),
             )
             && let Some(index) = array_index_from_number(number)
             && elements.try_overwrite_dense_index_fast(index, &regs[inst.c as usize])
@@ -685,7 +684,7 @@ pub(super) fn try_fast_set_index(
     let realm = meta.realm;
     if discard_res && !val_is_local && obj_reg < val_reg {
         let (head, tail) = regs.split_at_mut(val_reg as usize);
-        if let crate::ValueView::Array(elements) = (head[obj_reg as usize]).view() {
+        if let Some(elements) = (head[obj_reg as usize]).as_array() {
             let value = std::mem::replace(&mut tail[0], Value::undefined());
             match elements.try_overwrite_dense_index_owned(index, value) {
                 Ok(()) => {
@@ -778,7 +777,7 @@ fn try_fast_set_typed_array_index(
     index: usize,
     flags: u8,
 ) -> bool {
-    let crate::ValueView::Object(object) = (regs[obj_reg as usize]).view() else {
+    let Some(object) = (regs[obj_reg as usize]).as_object() else {
         return false;
     };
     if crate::typed_array::try_set_integer_indexed_primitive_element(
@@ -888,7 +887,7 @@ fn try_fast_set_prop_captured(
     if val_is_local && (val_reg >= 128 || (active.fast_read_locals & (1_u128 << val_reg)) == 0) {
         return false;
     }
-    let crate::ValueView::Number(number) = (regs[key_reg as usize]).view() else {
+    let Some(number) = (regs[key_reg as usize]).as_number() else {
         return false;
     };
     let Some(index) = array_index_from_number(number) else {
@@ -995,7 +994,7 @@ pub(super) fn try_fast_set_prop(
     if val_is_local && (val_reg >= 128 || (active.fast_read_locals & (1_u128 << val_reg)) == 0) {
         return false;
     }
-    let crate::ValueView::Number(number) = (regs[key_reg as usize]).view() else {
+    let Some(number) = (regs[key_reg as usize]).as_number() else {
         return false;
     };
     let Some(index) = array_index_from_number(number) else {
@@ -1006,7 +1005,7 @@ pub(super) fn try_fast_set_prop(
     }
     if discard_res && !val_is_local && obj_reg < val_reg {
         let (head, tail) = regs.split_at_mut(val_reg as usize);
-        if let crate::ValueView::Array(elements) = (head[obj_reg as usize]).view() {
+        if let Some(elements) = (head[obj_reg as usize]).as_array() {
             let value = std::mem::replace(&mut tail[0], Value::undefined());
             match elements.try_overwrite_dense_index_owned(index, value) {
                 Ok(()) => {
@@ -1100,7 +1099,7 @@ fn try_fast_set_typed_array_prop(
     index: usize,
     flags: u8,
 ) -> bool {
-    let crate::ValueView::Object(object) = (regs[obj_reg as usize]).view() else {
+    let Some(object) = (regs[obj_reg as usize]).as_object() else {
         return false;
     };
     if crate::typed_array::try_set_integer_indexed_primitive_element(

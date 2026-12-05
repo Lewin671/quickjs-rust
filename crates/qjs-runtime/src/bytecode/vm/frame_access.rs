@@ -407,7 +407,7 @@ pub(in crate::bytecode) fn resolve_frame_bytecode_and_realm<'a>(
     if !is_root
         && header.program.is_none()
         && header.service.owner.get().is_none()
-        && let crate::ValueView::Function(f) = (prefix[0]).view()
+        && let Some(f) = (prefix[0]).as_function()
     {
         return (
             f.bytecode.as_deref().expect("active callee bytecode"),
@@ -457,10 +457,12 @@ pub(in crate::bytecode) fn resolve_frame_bytecode<'a>(
     if let Some(bc) = program {
         return bc;
     }
-    match (prefix[0]).view() {
-        crate::ValueView::Function(f) => f.bytecode.as_deref().expect("active callee bytecode"),
-        _ => unreachable!("active frame must carry bytecode"),
-    }
+    prefix[0]
+        .as_function()
+        .expect("active frame must carry bytecode")
+        .bytecode
+        .as_deref()
+        .expect("active callee bytecode")
 }
 
 #[inline(always)]
@@ -477,10 +479,10 @@ pub(in crate::bytecode) fn resolve_frame_realm<'a>(
     if let Some(env) = owner {
         return env.realm();
     }
-    match (prefix[0]).view() {
-        crate::ValueView::Function(f) => f.creation_realm(),
-        _ => unreachable!("indexed frame must carry callee function"),
-    }
+    prefix[0]
+        .as_function()
+        .expect("indexed frame must carry callee function")
+        .creation_realm()
 }
 
 #[inline(always)]
@@ -497,10 +499,10 @@ pub(in crate::bytecode) fn resolve_frame_creation<'a>(
     if let Some(env) = owner {
         return env.creation_context_ref();
     }
-    match (prefix[0]).view() {
-        crate::ValueView::Function(f) => f.creation_context(),
-        _ => unreachable!("indexed frame must carry callee function"),
-    }
+    prefix[0]
+        .as_function()
+        .expect("indexed frame must carry callee function")
+        .creation_context()
 }
 
 #[inline(always)]
@@ -549,7 +551,7 @@ pub(in crate::bytecode) fn resolve_local_upvalue_cell<'a>(
     slot: usize,
 ) -> Option<&'a BindingCell> {
     if (header.flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0
-        && let crate::ValueView::Function(owner) = (prefix[0]).view()
+        && let Some(owner) = (prefix[0]).as_function()
     {
         if slot < CLEAN_SIMPLE_INIT_MASK_BITS {
             let idx = bytecode.fast_received_index[slot];
@@ -672,12 +674,12 @@ impl<'a> Vm<'a, '_> {
             return FrameBytecode::Shared(Rc::clone(bc));
         }
         let base = header.service.base as usize;
-        match (self.runtime.active_storage.registers[base - PREFIX]).view() {
-            crate::ValueView::Function(f) => FrameBytecode::Shared(Rc::clone(
-                f.bytecode.as_ref().expect("active callee bytecode"),
-            )),
-            _ => unreachable!("active frame must carry bytecode"),
-        }
+        let f = self.runtime.active_storage.registers[base - PREFIX]
+            .as_function()
+            .expect("active frame must carry bytecode");
+        FrameBytecode::Shared(Rc::clone(
+            f.bytecode.as_ref().expect("active callee bytecode"),
+        ))
     }
 
     #[inline(always)]
@@ -815,10 +817,9 @@ impl<'a> Vm<'a, '_> {
         if let Some(env) = self.owner_env_ref() {
             return env.private_environment();
         }
-        match (self.top_prefix()[0]).view() {
-            crate::ValueView::Function(f) => f.private_environment(),
-            _ => None,
-        }
+        self.top_prefix()[0]
+            .as_function()
+            .and_then(|f| f.private_environment())
     }
 
     #[inline(always)]
@@ -826,10 +827,9 @@ impl<'a> Vm<'a, '_> {
         if let Some(env) = self.owner_env_ref() {
             return env.home_object();
         }
-        match (self.top_prefix()[0]).view() {
-            crate::ValueView::Function(f) => f.home_object(),
-            _ => None,
-        }
+        self.top_prefix()[0]
+            .as_function()
+            .and_then(|f| f.home_object())
     }
 
     #[inline(always)]
@@ -860,13 +860,12 @@ impl<'a> Vm<'a, '_> {
             return env.this_value();
         }
         let prefix = self.top_prefix();
-        match (prefix[0]).view() {
-            crate::ValueView::Function(f) => match f.lexical_call() {
-                Some(owner) => owner.this.read(),
-                None => Ok(prefix[1].clone()),
-            },
-            _ => Ok(prefix[1].clone()),
+        if let Some(f) = prefix[0].as_function()
+            && let Some(owner) = f.lexical_call()
+        {
+            return owner.this.read();
         }
+        Ok(prefix[1].clone())
     }
 
     #[inline]
@@ -879,7 +878,7 @@ impl<'a> Vm<'a, '_> {
         if header.service.owner.get().is_none() {
             let base = header.service.base as usize;
             let prefix = &self.runtime.active_storage.registers[base - PREFIX..base];
-            let crate::ValueView::Function(function) = (prefix[0]).view() else {
+            let Some(function) = (prefix[0]).as_function() else {
                 unreachable!("indexed frame must carry callee function");
             };
             let _ = header.service.owner.get_or_init(|| {
@@ -892,8 +891,7 @@ impl<'a> Vm<'a, '_> {
                     function,
                     &mut context,
                     prefix[1].clone(),
-                    (!matches!(prefix[2].view(), crate::ValueView::Undefined))
-                        .then(|| prefix[2].clone()),
+                    (!prefix[2].is_undefined()).then(|| prefix[2].clone()),
                 );
                 header.service.routes.receiver.set(CallSlotRef::CONTEXT);
                 header.service.routes.target.set(CallSlotRef::CONTEXT);
@@ -932,7 +930,7 @@ impl<'a> Vm<'a, '_> {
     #[inline(always)]
     pub(in crate::bytecode) fn direct_readonly_upvalue_owner(&self) -> Option<&Function> {
         if (self.top_header().flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0
-            && let crate::ValueView::Function(f) = (self.top_prefix()[0]).view()
+            && let Some(f) = (self.top_prefix()[0]).as_function()
         {
             Some(f)
         } else {
@@ -1049,8 +1047,7 @@ impl<'a> Vm<'a, '_> {
         if (header.flags & CLEAN_SIMPLE) != 0 {
             debug_assert!(header.cold.is_none());
             let base = header.service.base as usize;
-            let crate::ValueView::Function(func) =
-                (self.runtime.active_storage.registers[base - PREFIX]).view()
+            let Some(func) = (self.runtime.active_storage.registers[base - PREFIX]).as_function()
             else {
                 unreachable!("CLEAN_SIMPLE frame carries callee function in prefix[0]");
             };
@@ -1100,8 +1097,7 @@ impl<'a> Vm<'a, '_> {
         let top = self.runtime.active_storage.frames.len() - 1;
         let header = &self.runtime.active_storage.frames[top];
         let base = header.service.base as usize;
-        let crate::ValueView::Function(func) =
-            (self.runtime.active_storage.registers[base - PREFIX]).view()
+        let Some(func) = (self.runtime.active_storage.registers[base - PREFIX]).as_function()
         else {
             unreachable!("CLEAN_SIMPLE frame carries callee function in prefix[0]");
         };

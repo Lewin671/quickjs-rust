@@ -92,7 +92,7 @@ impl Vm<'_, '_> {
         };
         {
             let (before_frame, frame_tail) = storage.registers.split_at_mut(base);
-            let crate::ValueView::Function(func) = (before_frame[base - PREFIX]).view() else {
+            let Some(func) = (before_frame[base - PREFIX]).as_function() else {
                 unreachable!("CLEAN_SIMPLE frame carries callee function in prefix[0]");
             };
             let bc = func
@@ -288,7 +288,7 @@ impl Vm<'_, '_> {
                 if dst != NO_REG {
                     self.write_reg(dst, value);
                 }
-            } else if matches!(value.view(), crate::ValueView::Undefined) {
+            } else if value.is_undefined() {
                 match derived_this_cell.and_then(|cell| cell.read().ok()) {
                     Some(this_value) => {
                         if dst != NO_REG {

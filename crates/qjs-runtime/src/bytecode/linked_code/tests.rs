@@ -255,7 +255,7 @@ fn a_dynamic_function_reuses_its_creators_realm_and_domain() {
     let bytecode = compile("new Function('o', 'return o.shared;');");
     let (mut vm_services, vm_activation) = crate::context::HostRoot::script().into_parts();
     let mut vm = Vm::new(&bytecode, &mut vm_services, vm_activation).expect("root frame");
-    let crate::ValueOwned::Function(created) = vm.run().expect("runs").into_owned() else {
+    let Some(created) = vm.run().expect("runs").into_function() else {
         panic!("expected a function");
     };
     let creation_realm = created.realm().expect("a user function has a realm");
@@ -652,15 +652,13 @@ fn two_live_domains_each_share_warm_ics_across_closures_of_one_literal() {
             Rc::clone(cr),
             crate::context::ExecutionMode::Script,
         );
-        let crate::ValueOwned::Array(arr) =
-            (Vm::new(&make_pair, svc, act).unwrap().run().unwrap()).into_owned()
-        else {
+        let Some(arr) = (Vm::new(&make_pair, svc, act).unwrap().run().unwrap()).into_array() else {
             panic!("expected array");
         };
-        let crate::ValueOwned::Function(f1) = arr.get(0).unwrap().into_owned() else {
+        let Some(f1) = arr.get(0).unwrap().into_function() else {
             panic!("f1");
         };
-        let crate::ValueOwned::Function(f2) = arr.get(1).unwrap().into_owned() else {
+        let Some(f2) = arr.get(1).unwrap().into_function() else {
             panic!("f2");
         };
         (f1, f2)

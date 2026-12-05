@@ -4,7 +4,7 @@ use crate::{Bytecode, Value, eval};
 
 fn inspect(source: &str, check: impl FnOnce(&PreparedFunctionActivation<'_>, &Bytecode)) {
     let callee = eval(source).expect("function source evaluates");
-    let crate::ValueView::Function(function) = (callee).view() else {
+    let Some(function) = (callee).as_function() else {
         panic!("expected function");
     };
     let code = function.bytecode.as_ref().unwrap();
@@ -350,7 +350,7 @@ fn class_key_arrows_retain_one_lexical_owner_across_resume() {
         const it = g.call(receiver); it.next(); it.next(); [first, second, receiver];"#,
     )
     .unwrap();
-    let crate::ValueOwned::Array(values) = value.into_owned() else {
+    let Some(values) = value.into_array() else {
         panic!("array result");
     };
     let values = values.to_vec();
@@ -369,7 +369,7 @@ fn class_key_arrows_retain_one_lexical_owner_across_resume() {
 #[test]
 fn parameter_only_arrow_does_not_retain_a_lexical_owner() {
     let value = eval("(value => value + 1);").unwrap();
-    let crate::ValueOwned::Function(function) = value.into_owned() else {
+    let Some(function) = value.into_function() else {
         panic!("arrow");
     };
     assert!(function.lexical_call().is_none());
@@ -379,7 +379,7 @@ fn parameter_only_arrow_does_not_retain_a_lexical_owner() {
 #[test]
 fn nested_arrow_new_target_demand_retains_the_original_owner() {
     let value = eval("function F() { return () => () => new.target; } new F();").unwrap();
-    let crate::ValueOwned::Function(function) = value.into_owned() else {
+    let Some(function) = value.into_function() else {
         panic!("outer arrow");
     };
     let owner = function.lexical_call().expect("nested new.target owner");

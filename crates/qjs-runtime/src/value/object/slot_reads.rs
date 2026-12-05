@@ -141,7 +141,7 @@ impl ObjectRef {
         let Some(value) = store.slot_value(slot) else {
             return false;
         };
-        if let crate::ValueView::Number(number) = value.view() {
+        if let Some(number) = value.as_number() {
             drop(store);
             crate::bytecode::frame_bank::store_number_slot(dst, number);
         } else {
@@ -165,10 +165,7 @@ impl ObjectRef {
         if store.layout_id().get() != expected_id || !store.domain().ptr_eq(domain) {
             return None;
         }
-        match store.slot_value(slot).as_ref().map(|v| v.view()) {
-            Some(crate::ValueView::Number(number)) => Some(number),
-            _ => None,
-        }
+        store.slot_value(slot).and_then(Value::as_number)
     }
 
     /// Direct 4-way polymorphic shared lookup matching never-reused `LayoutId`s
@@ -206,7 +203,7 @@ impl ObjectRef {
             let Some(value) = store.slot_value((raw & POLY_SLOT_MASK) as usize) else {
                 return PolySharedMatch::Miss;
             };
-            if let crate::ValueView::Number(number) = value.view() {
+            if let Some(number) = value.as_number() {
                 drop(store);
                 crate::bytecode::frame_bank::store_number_slot(dst, number);
             } else {

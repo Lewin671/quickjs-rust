@@ -205,7 +205,7 @@ impl Vm<'_, '_> {
         for index in 0..count {
             element_values.push(self.take_reg((base + index) as u16));
         }
-        let crate::ValueOwned::Array(array) = self.peek_reg(array_reg).clone().into_owned() else {
+        let Some(array) = self.peek_reg(array_reg).clone().into_array() else {
             return Err(stack_underflow());
         };
         let mut next_value = element_values.into_iter();
@@ -312,7 +312,7 @@ impl Vm<'_, '_> {
         let value = self.take_reg(fn_reg);
         let key_value = self.take_reg(key_reg);
         let key = self.with_context(|key_env| to_property_key_value(key_value, key_env))?;
-        if let crate::ValueView::Function(function) = value.view() {
+        if let Some(function) = value.as_function() {
             let base = function_name_from_property_key(&key).unwrap_or_default();
             let name = match kind {
                 ComputedNameKind::Plain => base,
@@ -353,7 +353,7 @@ impl Vm<'_, '_> {
             apply_object_literal_proto(&object, value, &self.context())?;
             return Ok(());
         }
-        if let crate::ValueView::Function(function) = value.view() {
+        if let Some(function) = value.as_function() {
             if !function.constructable {
                 function.set_home_object(Value::object(object.clone()));
             }
@@ -369,10 +369,7 @@ impl Vm<'_, '_> {
         src_reg: u16,
     ) -> Result<(), RuntimeError> {
         let source = self.take_reg(src_reg);
-        if matches!(
-            source.view(),
-            crate::ValueView::Null | crate::ValueView::Undefined
-        ) {
+        if source.is_nullish() {
             self.object_literal_target(obj_reg)?;
             return Ok(());
         }

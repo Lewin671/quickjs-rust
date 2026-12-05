@@ -80,7 +80,7 @@ fn user_functions_and_plain_natives_keep_capture_payloads_unallocated() {
     let domain = crate::property::atom::AtomDomain::new();
     let value = eval("function make() { return function value() {}; } make();")
         .expect("function expression should evaluate");
-    let crate::ValueView::Function(function) = value.view() else {
+    let Some(function) = value.as_function() else {
         panic!("expected function value");
     };
     assert!(function.native_captures.is_none());
@@ -243,7 +243,7 @@ fn compiled_function_materializes_default_prototype_on_observation() {
 fn compiled_function_keeps_default_prototype_order_implicit_until_observation() {
     let function = eval("function make() { return function value() {}; } make();")
         .expect("function expression should evaluate");
-    let crate::ValueView::Function(function) = function.view() else {
+    let Some(function) = function.as_function() else {
         panic!("expected function value");
     };
 

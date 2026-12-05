@@ -219,7 +219,7 @@ impl Vm<'_, '_> {
         object: &Value,
         key: &crate::PropertyKey,
     ) -> bool {
-        let crate::ValueView::Object(symbol_object) = object.view() else {
+        let Some(symbol_object) = object.as_object() else {
             return false;
         };
         if !symbol::is_symbol_primitive(symbol_object) {
@@ -243,7 +243,7 @@ impl Vm<'_, '_> {
 
     #[inline(always)]
     pub(super) fn is_global_object(&self, value: &Value) -> bool {
-        let crate::ValueView::Object(object) = value.view() else {
+        let Some(object) = value.as_object() else {
             return false;
         };
         self.realm().is_global_object(object)
@@ -491,7 +491,7 @@ impl Vm<'_, '_> {
         if let Some(value) = object.unconditional_named_js_hook(name.js_string()) {
             return Some(value);
         }
-        if let crate::ValueView::Object(receiver) = object.view()
+        if let Some(receiver) = object.as_object()
             && receiver.is_typed_array_exotic()
             && name.js_string().eq_str("length")
         {
@@ -528,7 +528,7 @@ impl Vm<'_, '_> {
         name: &crate::property::atom::Atom,
         cache: &NamedPropertyCache,
     ) -> Option<Value> {
-        if let crate::ValueView::String(_) = object.view() {
+        if object.as_js_string().is_some() {
             let key = name.js_string();
             if !key.eq_str("length")
                 && key
@@ -837,9 +837,7 @@ pub(super) fn direct_leaf_getter(
     key: &JsString,
     env: &mut crate::context::Context<'_>,
 ) -> Option<Result<Value, RuntimeError>> {
-    let crate::ValueView::Object(object) = receiver.view() else {
-        return None;
-    };
+    let object = receiver.as_object()?;
     if symbol::is_symbol_primitive(object)
         || crate::typed_array::is_typed_array_object(object)
         || object.is_module_namespace_exotic()
@@ -1553,9 +1551,7 @@ fn proxy_enumerable_layer(
 }
 
 pub(super) fn fast_number_binary(left: &Value, op: BinaryOp, right: &Value) -> Option<Value> {
-    let (crate::ValueView::Number(left), crate::ValueView::Number(right)) =
-        (left.view(), right.view())
-    else {
+    let (Some(left), Some(right)) = (left.as_number(), right.as_number()) else {
         return None;
     };
     fast_number_binary_numbers(left, op, right)
@@ -1701,7 +1697,7 @@ pub(super) fn eval_number_unary_into(
         }
         _ => {}
     }
-    let crate::ValueView::Number(number) = regs[src as usize].view() else {
+    let Some(number) = regs[src as usize].as_number() else {
         return false;
     };
     let result = match op {
@@ -1722,9 +1718,7 @@ pub(super) fn fast_number_unary(op: UnaryOp, argument: &Value) -> Option<Value> 
         UnaryOp::Void => return Some(Value::undefined()),
         _ => {}
     }
-    let crate::ValueView::Number(number) = argument.view() else {
-        return None;
-    };
+    let number = argument.as_number()?;
     let value = match op {
         UnaryOp::Plus => Value::number(number),
         UnaryOp::Minus => Value::number(-number),

@@ -141,7 +141,7 @@ fn receiver_requirements_stop_at_receiver_owning_children() {
             class D { [this.#k]() {} } return D;
         } }; })"#,
     ] {
-        let crate::ValueOwned::Function(function) = eval(source).unwrap().into_owned() else {
+        let Some(function) = eval(source).unwrap().into_function() else {
             panic!("function")
         };
         assert!(
@@ -175,7 +175,7 @@ fn deferred_keys_keep_receiver_in_modules_with_imports() {
         Box::new(MapResolver::new().with("dep", "export const value = 11;")),
     )
     .expect("module evaluates");
-    let crate::ValueView::Object(namespace) = namespace.view() else {
+    let Some(namespace) = namespace.as_object() else {
         panic!("module namespace")
     };
     assert_eq!(
@@ -194,7 +194,7 @@ fn deferred_keys_keep_positional_receiver_in_modules() {
         Box::new(MapResolver::new()),
     )
     .expect("module evaluates");
-    let crate::ValueView::Object(namespace) = namespace.view() else {
+    let Some(namespace) = namespace.as_object() else {
         panic!("module namespace")
     };
     assert_eq!(

@@ -365,7 +365,7 @@ fn construction_routes_share_a_layout_only_after_prototypes_match() {
     let crate::ValueOwned::Array(values) = (crate::eval("function C() { this.a = 1; this.b = 2; } class K { a = 3; b = 4; } const n = Object.create(null); n.a = 5; n.b = 6; [new C(), new K(), JSON.parse('{\"a\":7,\"b\":8}'), {a:9,b:10}, n];").unwrap()).into_owned() else { panic!("expected objects"); };
     let mut layouts = Vec::new();
     for index in 0..values.len() {
-        let crate::ValueOwned::Object(object) = values.get(index).unwrap().into_owned() else {
+        let Some(object) = values.get(index).unwrap().into_object() else {
             panic!("expected ordinary object");
         };
         assert_eq!(object.own_property_names(), ["a", "b"]);
@@ -375,11 +375,11 @@ fn construction_routes_share_a_layout_only_after_prototypes_match() {
     assert!(!Rc::ptr_eq(&layouts[0], &layouts[2]));
     assert!(!Rc::ptr_eq(&layouts[1], &layouts[2]));
     assert!(!Rc::ptr_eq(&layouts[4], &layouts[2]));
-    let crate::ValueOwned::Object(reference) = values.get(2).unwrap().into_owned() else {
+    let Some(reference) = values.get(2).unwrap().into_object() else {
         unreachable!()
     };
     for index in 0..values.len() {
-        let crate::ValueOwned::Object(object) = values.get(index).unwrap().into_owned() else {
+        let Some(object) = values.get(index).unwrap().into_object() else {
             unreachable!()
         };
         object

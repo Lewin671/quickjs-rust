@@ -82,7 +82,9 @@ impl<'r> FrameMeta<'r> {
 
     #[inline(always)]
     pub(super) fn is_global_object(&self, object: &Value) -> bool {
-        matches!(object.view(), crate::ValueView::Object(obj) if self.realm.is_global_object(obj))
+        object
+            .as_object()
+            .is_some_and(|obj| self.realm.is_global_object(obj))
     }
 
     #[inline(always)]
@@ -286,7 +288,7 @@ pub(super) fn try_fast_global_op(
                 }
                 1 => {
                     if (active.fast_read_locals & (1_u128 << rhs_idx)) != 0 {
-                        let crate::ValueView::Number(n) = regs[rhs_idx].view() else {
+                        let Some(n) = regs[rhs_idx].as_number() else {
                             return false;
                         };
                         n
@@ -298,9 +300,7 @@ pub(super) fn try_fast_global_op(
                     }
                 }
                 _ => {
-                    let Some(crate::ValueView::Number(n)) =
-                        constants.get(rhs_idx).as_ref().map(|v| v.view())
-                    else {
+                    let Some(n) = constants.get(rhs_idx).and_then(crate::Value::as_number) else {
                         return false;
                     };
                     n
@@ -408,7 +408,7 @@ fn try_captured_cell_load(
         );
         let idx = meta.bytecode.fast_received_index[slot];
         if idx != u8::MAX
-            && let crate::ValueView::Function(owner) = (meta.prefix[0]).view()
+            && let Some(owner) = (meta.prefix[0]).as_function()
             && let Some(cell) = owner.upvalues.get(idx as usize)
         {
             if cell.copy_value_into(&mut regs[dst as usize]) {
@@ -935,7 +935,7 @@ pub(super) fn try_binary_slow(
         || active.fast_read_slot_hot(left_reg as usize)
         || ((64..128).contains(&left_reg) && (active.fast_read_locals & (1_u128 << left_reg)) != 0)
     {
-        let crate::ValueView::Number(n) = regs[left_reg as usize].view() else {
+        let Some(n) = regs[left_reg as usize].as_number() else {
             return false;
         };
         n
@@ -952,7 +952,7 @@ pub(super) fn try_binary_slow(
         || ((64..128).contains(&right_reg)
             && (active.fast_read_locals & (1_u128 << right_reg)) != 0)
     {
-        let crate::ValueView::Number(n) = regs[right_reg as usize].view() else {
+        let Some(n) = regs[right_reg as usize].as_number() else {
             return false;
         };
         n
@@ -1003,14 +1003,13 @@ pub(super) fn try_binary_const_slow(
     let op_code = flags & FLAG_BIN_OP_MASK;
     let lhs_local = (flags & FLAG_BIN_LHS_LOCAL) != 0;
     let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
-    let Some(crate::ValueView::Number(right)) = constants.get(const_idx).as_ref().map(|v| v.view())
-    else {
+    let Some(right) = constants.get(const_idx).and_then(crate::Value::as_number) else {
         return false;
     };
     let left = if !lhs_local
         || (left_reg < 128 && (active.fast_read_locals & (1_u128 << left_reg)) != 0)
     {
-        let crate::ValueView::Number(l) = regs[left_reg as usize].view() else {
+        let Some(l) = regs[left_reg as usize].as_number() else {
             return false;
         };
         l
@@ -1197,9 +1196,9 @@ pub(super) fn try_compare_jump_false(
     const BOTH_LOCAL_CMP: u8 = FLAG_CMP_LHS_LOCAL | FLAG_CMP_RHS_LOCAL;
     if flags >= HOT_LOCAL_CMP {
         if active.fast_read_two_hot(left_reg as usize, right_reg as usize)
-            && let (crate::ValueView::Number(l), crate::ValueView::Number(r)) = (
-                (regs[left_reg as usize]).view(),
-                (regs[right_reg as usize]).view(),
+            && let (Some(l), Some(r)) = (
+                (regs[left_reg as usize]).as_number(),
+                (regs[right_reg as usize]).as_number(),
             )
         {
             let cond = eval_number_compare_code(l, r, flags & FLAG_CMP_OP_MASK)?;
@@ -1210,9 +1209,9 @@ pub(super) fn try_compare_jump_false(
         }
     } else if (flags & BOTH_LOCAL_CMP) == BOTH_LOCAL_CMP
         && active.fast_read_two_hot(left_reg as usize, right_reg as usize)
-        && let (crate::ValueView::Number(l), crate::ValueView::Number(r)) = (
-            (regs[left_reg as usize]).view(),
-            (regs[right_reg as usize]).view(),
+        && let (Some(l), Some(r)) = (
+            (regs[left_reg as usize]).as_number(),
+            (regs[right_reg as usize]).as_number(),
         )
     {
         let cond = eval_number_compare_code(l, r, flags & FLAG_CMP_OP_MASK)?;
@@ -1312,9 +1311,7 @@ pub(super) fn try_compare_jump_false_general(
     ) {
         let left = &regs[left_reg as usize];
         let right = &regs[right_reg as usize];
-        if let (crate::ValueView::Number(l), crate::ValueView::Number(r)) =
-            (left.view(), right.view())
-        {
+        if let (Some(l), Some(r)) = (left.as_number(), right.as_number()) {
             (eval_number_compare_code(l, r, op_code)?, true)
         } else {
             (eval_non_number_compare_inline(left, right, op_code)?, false)
@@ -1366,9 +1363,7 @@ pub(super) fn try_compare_const_jump_false(
         if lhs_ok && let Some(right) = constants.get(const_idx) {
             let left = &regs[left_reg as usize];
             let op_code = flags & FLAG_CMP_OP_MASK;
-            if let (crate::ValueView::Number(l), crate::ValueView::Number(r)) =
-                (left.view(), right.view())
-            {
+            if let (Some(l), Some(r)) = (left.as_number(), right.as_number()) {
                 let cond = eval_number_compare_code(l, r, op_code)?;
                 if !cond {
                     store_bool_slot(&mut regs[dst as usize], false);
@@ -1409,9 +1404,7 @@ pub(super) fn try_compare_const_jump_false_general(
     let (cond, prim) = if !lhs_local || active.fast_read_slot_hot(left_reg as usize) {
         let right = constants.get(const_idx)?;
         let left = &regs[left_reg as usize];
-        if let (crate::ValueView::Number(l), crate::ValueView::Number(r)) =
-            (left.view(), right.view())
-        {
+        if let (Some(l), Some(r)) = (left.as_number(), right.as_number()) {
             (eval_number_compare_code(l, r, op_code)?, true)
         } else {
             (eval_non_number_compare_inline(left, right, op_code)?, false)
@@ -1513,10 +1506,7 @@ fn try_compare_numbers_slow(
         || active.fast_read_slot_hot(left_reg as usize)
         || ((64..128).contains(&left_reg) && (active.fast_read_locals & (1_u128 << left_reg)) != 0)
     {
-        let crate::ValueView::Number(n) = regs[left_reg as usize].view() else {
-            return None;
-        };
-        n
+        regs[left_reg as usize].as_number()?
     } else {
         read_captured_number_inline(active, meta, left_reg as usize)?
     };
@@ -1525,10 +1515,7 @@ fn try_compare_numbers_slow(
         || ((64..128).contains(&right_reg)
             && (active.fast_read_locals & (1_u128 << right_reg)) != 0)
     {
-        let crate::ValueView::Number(n) = regs[right_reg as usize].view() else {
-            return None;
-        };
-        n
+        regs[right_reg as usize].as_number()?
     } else {
         read_captured_number_inline(active, meta, right_reg as usize)?
     };
@@ -1545,17 +1532,11 @@ fn try_compare_const_numbers_slow(
     const_idx: usize,
     op_code: u8,
 ) -> Option<bool> {
-    let Some(crate::ValueView::Number(right)) = constants.get(const_idx).as_ref().map(|v| v.view())
-    else {
-        return None;
-    };
+    let right = constants.get(const_idx).and_then(crate::Value::as_number)?;
     let left = if active.fast_read_slot_hot(lhs_slot)
         || (lhs_slot >= 64 && (active.fast_read_locals & (1_u128 << lhs_slot)) != 0)
     {
-        let crate::ValueView::Number(n) = regs[lhs_slot].view() else {
-            return None;
-        };
-        n
+        regs[lhs_slot].as_number()?
     } else {
         read_captured_number_inline(active, meta, lhs_slot)?
     };
@@ -1574,10 +1555,7 @@ pub(super) fn try_compare_global_const_numbers(
     if !meta.can_fast_read_global(active, cache) {
         return None;
     }
-    let Some(crate::ValueView::Number(right)) = constants.get(const_idx).as_ref().map(|v| v.view())
-    else {
-        return None;
-    };
+    let right = constants.get(const_idx).and_then(crate::Value::as_number)?;
     let left = cache.try_load_number(meta.realm)?;
     eval_number_compare(left, right, op)
 }
@@ -1736,7 +1714,7 @@ pub(super) fn try_inline_general_op(
             )
         }
         RegOp::ForInKeyIsEnumerable => {
-            let crate::ValueView::String(key) = (regs[inst.c as usize]).view() else {
+            let Some(key) = (regs[inst.c as usize]).as_js_string() else {
                 return false;
             };
             let Some(enumerable) = crate::bytecode::vm_ops::for_in_ordinary_property_is_enumerable(
