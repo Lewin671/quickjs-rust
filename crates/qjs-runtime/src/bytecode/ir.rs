@@ -633,6 +633,11 @@ pub struct Bytecode {
     /// allocation belongs to the body, not to any of its activations.
     pub(super) binding_plan: Box<super::binding_plan::BindingPlan>,
     pub(super) fast_received_index: [u8; super::frame_bank::FAST_RECEIVED_INDEX_BITS],
+    /// Bit `slot` (`slot < 64`) is set iff `!locals[slot].sloppy_global_fallback`
+    /// and `locals[slot].name != "this"`, allowing `FAST_COLD_CAPTURED_CELLS`
+    /// frames to read `cold.local_upvalues[slot]` directly without inspecting
+    /// `Local` metadata per load.
+    pub(super) safe_cell_read_slots: u64,
     received_upvalue_slots: Vec<usize>,
     /// Whether direct-call frame setup may need per-local upvalue storage for
     /// an outer capture or sloppy global fallback. Module imports are tracked
@@ -743,6 +748,12 @@ impl Bytecode {
                 fast_received_index[slot] = idx as u8;
             }
         }
+        let mut safe_cell_read_slots = 0_u64;
+        for (slot, local) in locals.iter().enumerate().take(64) {
+            if !local.sloppy_global_fallback && local.name != "this" {
+                safe_cell_read_slots |= 1_u64 << slot;
+            }
+        }
         let mut bytecode = Self {
             constants,
             local_slots,
@@ -750,6 +761,7 @@ impl Bytecode {
             parameter_slots,
             binding_plan: Box::default(),
             fast_received_index,
+            safe_cell_read_slots,
             received_upvalue_slots,
             has_direct_local_upvalue_routes,
             direct_readonly_received_upvalue_slots: 0,

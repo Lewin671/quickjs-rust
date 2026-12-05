@@ -10,9 +10,9 @@
 use super::*;
 use crate::bytecode::frame_bank::{
     CLEAN_SIMPLE, CLEAN_SIMPLE_INIT_MASK_BITS, DIRECT_EVAL_WITH_STACK, DIRECT_MUTABLE_UPVALUES,
-    FAST_CAPTURED_CELLS, FAST_RECEIVED_INDEX_BITS, FrameHeader, HAS_GLOBAL_ROOT,
-    HAS_MODULE_IMPORTS, READONLY_UPVALUES, clear_slot, copy_reg_slot_fast, copy_value_into_slot,
-    store_bool_slot, store_number_slot, store_slot,
+    FAST_CAPTURED_CELLS, FAST_COLD_CAPTURED_CELLS, FAST_RECEIVED_INDEX_BITS, FrameHeader,
+    HAS_GLOBAL_ROOT, HAS_MODULE_IMPORTS, READONLY_UPVALUES, clear_slot, copy_reg_slot_fast,
+    copy_value_into_slot, store_bool_slot, store_number_slot, store_slot,
 };
 use crate::bytecode::global_binding_cache::GlobalBindingCache;
 use crate::bytecode::reg_code::{
@@ -348,10 +348,26 @@ fn warm_captured_cell<'r>(
     meta: &FrameMeta<'r>,
     slot: usize,
 ) -> Option<&'r BindingCell> {
+    let flags = meta.header.flags;
+    if (flags & FAST_CAPTURED_CELLS) != 0 && slot < FAST_RECEIVED_INDEX_BITS {
+        let idx = meta.bytecode.fast_received_index[slot];
+        if idx != u8::MAX
+            && let Some(owner) = (meta.prefix[0]).as_function()
+        {
+            return owner.upvalues.get(idx as usize);
+        }
+    }
+    if (flags & FAST_COLD_CAPTURED_CELLS) != 0
+        && slot < 64
+        && (meta.bytecode.safe_cell_read_slots & (1_u64 << slot)) != 0
+        && let Some(cold) = meta.header.cold.as_deref()
+        && let Some(Some(cell)) = cold.local_upvalues.get(slot)
+    {
+        return Some(cell);
+    }
     if slot >= 128 {
         return None;
     }
-    let flags = meta.header.flags;
     if (flags & DIRECT_EVAL_WITH_STACK) != 0
         || active.has_binding_scope()
         || meta.bytecode.contains_direct_eval()
@@ -420,6 +436,30 @@ fn try_captured_cell_load(
             }
             return false;
         }
+    }
+    if (flags & FAST_COLD_CAPTURED_CELLS) != 0
+        && slot < 64
+        && (meta.bytecode.safe_cell_read_slots & (1_u64 << slot)) != 0
+        && let Some(cold) = meta.header.cold.as_deref()
+        && let Some(Some(cell)) = cold.local_upvalues.get(slot)
+        && let Some(dst_slot) = regs.get_mut(dst as usize)
+    {
+        debug_assert!(
+            !active.has_binding_scope()
+                && !meta.bytecode.contains_direct_eval()
+                && !meta.bytecode.is_direct_eval_code()
+                && meta.scope_cursor_is_none()
+                && (flags & (HAS_GLOBAL_ROOT | HAS_MODULE_IMPORTS | DIRECT_EVAL_WITH_STACK)) == 0,
+            "FAST_COLD_CAPTURED_CELLS captured-cell load invariant violated"
+        );
+        if cell.copy_value_into(dst_slot) {
+            #[cfg(feature = "perf-counters")]
+            if (meta.indexed_cell_slots() & (1_u128 << slot)) != 0 {
+                crate::diagnostics::count!(indexed_cell_reads);
+            }
+            return true;
+        }
+        return false;
     }
     try_captured_cell_load_slow(regs, active, meta, dst, slot, flags)
 }
@@ -1104,30 +1144,6 @@ pub(super) fn try_binary_const_non_number(
 #[inline(always)]
 pub(super) fn try_strict_eq_fast(left: &Value, right: &Value) -> Option<bool> {
     Some(left.strict_eq(right))
-}
-
-/// Shared out-of-line miss handler for specialized `Add`/`Sub`/`Mul` ops:
-/// delegates directly to the existing generic `try_non_number_binary_fast` /
-/// `try_binary_slow` helpers (and returns `false` to fall back to `op_binary`).
-#[inline(never)]
-pub(super) fn try_binary_miss(
-    regs: &mut [Value],
-    active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
-    inst: &RegInst,
-) -> bool {
-    let flags = inst.flags;
-    let lhs_local = (flags & FLAG_BIN_LHS_LOCAL) != 0;
-    let rhs_local = (flags & FLAG_BIN_RHS_LOCAL) != 0;
-    let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
-    let fast_ok =
-        active.fast_read_opt_two_hot(inst.b as usize, lhs_local, inst.c as usize, rhs_local)
-            && (!assign_dst || active.fast_assign_slot_hot(inst.a as usize));
-    if fast_ok {
-        try_non_number_binary_fast(regs, inst.a, inst.b, inst.c, flags)
-    } else {
-        try_binary_slow(regs, active, meta, inst.a, inst.b, inst.c, flags)
-    }
 }
 
 /// Shared out-of-line miss handler for specialized `AddConst`/`StrictEqConst`

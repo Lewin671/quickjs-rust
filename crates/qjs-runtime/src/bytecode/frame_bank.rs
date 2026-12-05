@@ -31,6 +31,13 @@ pub(in crate::bytecode) const STRICT: u32 = 1 << 13;
 /// on `demote_clean_simple_to_cold()` and on activating a binding scope or
 /// direct-eval `with` stack.
 pub(in crate::bytecode) const FAST_CAPTURED_CELLS: u32 = 1 << 14;
+/// Structural capability for non-`CLEAN_SIMPLE` frames whose captured cells
+/// live in `ColdFrame::local_upvalues`: set only when the frame has no
+/// `binding_scope`, no `scope_cursor`, no `HAS_GLOBAL_ROOT`, no
+/// `HAS_MODULE_IMPORTS`, no `DIRECT_EVAL_WITH_STACK`, no `contains_direct_eval`,
+/// no `is_direct_eval_code`, and no `with_stack`. Cleared atomically whenever a
+/// binding scope, direct-eval `with` stack, or `with` object is pushed.
+pub(in crate::bytecode) const FAST_COLD_CAPTURED_CELLS: u32 = 1 << 15;
 /// Bit-width of [`FrameHeader::written`], which carries the low bits of a
 /// `CLEAN_SIMPLE` frame's live `local_init_mask` across nested calls without
 /// allocating a `ColdFrame`.

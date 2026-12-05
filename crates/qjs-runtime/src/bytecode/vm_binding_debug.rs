@@ -77,6 +77,7 @@ impl Vm<'_, '_> {
                     !self.active.has_binding_scope()
                         && !bc.contains_direct_eval()
                         && self.scope_cursor().is_none()
+                        && self.with_stack().is_empty()
                         && (flags
                             & (super::frame_bank::HAS_GLOBAL_ROOT
                                 | super::frame_bank::DIRECT_EVAL_WITH_STACK))
@@ -86,6 +87,24 @@ impl Vm<'_, '_> {
                                 | super::frame_bank::DIRECT_MUTABLE_UPVALUES))
                             != 0,
                     "FAST_CAPTURED_CELLS invariant violated"
+                );
+            }
+            if (self.top_header().flags & super::frame_bank::FAST_COLD_CAPTURED_CELLS) != 0 {
+                let flags = self.top_header().flags;
+                debug_assert!(
+                    !self.active.has_binding_scope()
+                        && !bc.contains_direct_eval()
+                        && !bc.is_direct_eval_code()
+                        && !bc.contains_with()
+                        && self.scope_cursor().is_none()
+                        && self.with_stack().is_empty()
+                        && self.top_header().cold.is_some()
+                        && (flags
+                            & (super::frame_bank::HAS_GLOBAL_ROOT
+                                | super::frame_bank::HAS_MODULE_IMPORTS
+                                | super::frame_bank::DIRECT_EVAL_WITH_STACK))
+                            == 0,
+                    "FAST_COLD_CAPTURED_CELLS invariant violated"
                 );
             }
         }

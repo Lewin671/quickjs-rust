@@ -37,6 +37,8 @@ impl Vm<'_, '_> {
                 };
                 if let Some(object) = self.handle_runtime_result(result)? {
                     self.cold_mut().with_stack.push(object);
+                    self.top_header_mut().flags &= !(super::frame_bank::FAST_CAPTURED_CELLS
+                        | super::frame_bank::FAST_COLD_CAPTURED_CELLS);
                 }
             }
             RegOp::ExitWith => {

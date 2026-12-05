@@ -20,8 +20,9 @@ use crate::{
 
 use super::super::frame_bank::{
     CLEAN_SIMPLE, DIRECT_EVAL_WITH_STACK, DIRECT_MUTABLE_UPVALUES, FAST_CAPTURED_CELLS,
-    FAST_RECEIVED_INDEX_BITS, FrameHeader, HAS_GLOBAL_ROOT, HAS_MODULE_IMPORTS, PREFIX,
-    READONLY_UPVALUES, REFERENCE_HOOKS, ROOT_FULL_ENV, STOP_AT_PROLOGUE, STRICT, store_slot,
+    FAST_COLD_CAPTURED_CELLS, FAST_RECEIVED_INDEX_BITS, FrameHeader, HAS_GLOBAL_ROOT,
+    HAS_MODULE_IMPORTS, PREFIX, READONLY_UPVALUES, REFERENCE_HOOKS, ROOT_FULL_ENV,
+    STOP_AT_PROLOGUE, STRICT, store_slot,
 };
 use super::super::frame_program::FrameBytecode;
 use super::super::reference_admission::AdmissionContext;
@@ -771,7 +772,8 @@ impl<'a> Vm<'a, '_> {
         }
         let flags = &mut self.top_header_mut().flags;
         if value {
-            *flags = (*flags | DIRECT_EVAL_WITH_STACK) & !FAST_CAPTURED_CELLS;
+            *flags = (*flags | DIRECT_EVAL_WITH_STACK)
+                & !(FAST_CAPTURED_CELLS | FAST_COLD_CAPTURED_CELLS);
         } else {
             *flags &= !DIRECT_EVAL_WITH_STACK;
         }
@@ -925,7 +927,7 @@ impl<'a> Vm<'a, '_> {
             if (self.top_header().flags & CLEAN_SIMPLE) != 0 {
                 self.demote_clean_simple_to_cold();
             } else {
-                self.top_header_mut().flags &= !FAST_CAPTURED_CELLS;
+                self.top_header_mut().flags &= !(FAST_CAPTURED_CELLS | FAST_COLD_CAPTURED_CELLS);
             }
         }
         self.active.set_binding_scope(scope);
