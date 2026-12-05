@@ -320,9 +320,19 @@ impl FrameStorage {
     }
 
     pub(in crate::bytecode) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
-        for value in &self.registers {
+        let active_end = self
+            .frames
+            .last()
+            .map_or(0, |f| f.service.base as usize + f.width as usize);
+        for value in &self.registers[..active_end] {
             visitor.visit_value(value);
         }
+        debug_assert!(
+            self.registers[active_end..]
+                .iter()
+                .all(|v| v.is_undefined() || poisoned(v)),
+            "released register slot held a live value during GC visit"
+        );
         for frame in &self.frames {
             if let Some(program) = &frame.program {
                 visitor.visit_bytecode(program);
@@ -867,5 +877,45 @@ mod owner_tests {
                 "-2,-1,2147483647,1,-2,-1,0,-2,false,true,false|10,2,2,1,36,37,-6,-34,false,true,false|0,0,0,0,0,0,-1,-1,false,true,false|1:lo:false::|41:hi:true::"
             )
         );
+    }
+
+    #[test]
+    fn visit_gc_edges_skips_released_poisoned_register_slots() {
+        let mut root = crate::context::HostRoot::script();
+        root.runtime.binding_debug.poison = true;
+        // Nested helper call inside the generator pops and poisons slots above
+        // the suspended generator frame; GC cycle sweep must walk only active
+        // slots and still collect the suspended generator's object cycle.
+        let program = qjs_parser::parse_script(
+            "function helper(x) { let a = x + 1; return a; }\n\
+             function* g() {\n\
+                 let held = { selfRef: null };\n\
+                 held.selfRef = held;\n\
+                 let n = helper(41);\n\
+                 yield n;\n\
+                 return held;\n\
+             }\n\
+             let it = g();\n\
+             it.next().value;",
+        )
+        .expect("script parses");
+        let code = crate::compile_script(&program).expect("script compiles");
+        let value = crate::bytecode::eval_bytecode_in_realm(
+            &code,
+            root.activation.realm(),
+            &mut root.runtime,
+            None,
+        )
+        .expect("generator evaluates");
+        assert_eq!(value, Value::number(42.0));
+        let group = root
+            .activation
+            .realm()
+            .atoms()
+            .runtime_group_if_live()
+            .unwrap();
+        let _ = crate::gc::collect_cycles_and_sweep(&group);
+        drop(group);
+        drop(root);
     }
 }
