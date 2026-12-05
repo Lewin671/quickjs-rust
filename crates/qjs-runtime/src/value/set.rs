@@ -124,7 +124,7 @@ impl SetRef {
             }
             data.index.get_mut().clear();
             if !data.orphan_sweep.get() && data.object.is_last_reference() {
-                pending.push(Value::Object(data.object.clone()));
+                pending.push(Value::object(data.object.clone()));
             }
         }
     }
@@ -264,8 +264,8 @@ impl fmt::Debug for SetRef {
 }
 
 fn canonical_set_value(value: Value) -> Value {
-    if matches!(value, Value::Number(number) if number == 0.0) {
-        Value::Number(0.0)
+    if matches!(value.view(), crate::ValueView::Number(number) if number == 0.0) {
+        Value::number(0.0)
     } else {
         value
     }

@@ -24,11 +24,11 @@ pub(crate) enum WeakTarget {
 impl WeakTarget {
     pub(crate) fn upgrade(&self) -> Option<Value> {
         match self {
-            Self::Object(w) => w.upgrade().map(Value::Object),
-            Self::Array(w) => w.upgrade().map(Value::Array),
-            Self::Function(w) => w.upgrade().map(Value::Function),
-            Self::Map(w) => w.upgrade().map(Value::Map),
-            Self::Set(w) => w.upgrade().map(Value::Set),
+            Self::Object(w) => w.upgrade().map(Value::object),
+            Self::Array(w) => w.upgrade().map(Value::array),
+            Self::Function(w) => w.upgrade().map(Value::function),
+            Self::Map(w) => w.upgrade().map(Value::map),
+            Self::Set(w) => w.upgrade().map(Value::set),
         }
     }
     #[cfg(any(test, debug_assertions))]
@@ -309,7 +309,7 @@ impl<'a> NamedTarget<'a> {
     }
     pub(crate) fn virtual_value(self, hook: Virtual) -> Option<Value> {
         match (self, hook) {
-            (Self::Array(a), Virtual::ArrayLength) => Some(Value::Number(a.len() as f64)),
+            (Self::Array(a), Virtual::ArrayLength) => Some(Value::number(a.len() as f64)),
             (Self::Function(f), _) => f.virtual_named_value(hook),
             _ => None,
         }

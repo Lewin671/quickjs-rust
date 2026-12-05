@@ -92,6 +92,7 @@ use value::{
     array_index_property_key,
 };
 pub use value::{JsString, StringUnits, Value, ValueKind};
+pub(crate) use value::{ValueOwned, ValueView};
 
 #[cfg(feature = "perf-counters")]
 pub use diagnostics::reset_counters;

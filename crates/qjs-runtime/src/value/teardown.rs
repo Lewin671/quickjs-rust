@@ -14,17 +14,17 @@ use super::Value;
 /// inside this drop. Anything else stays for the ordinary drop.
 #[inline]
 pub(crate) fn defer_if_last(value: &mut Value, pending: &mut Vec<Value>) {
-    let last = match value {
-        Value::Object(object) => object.is_last_reference(),
-        Value::Array(array) => array.is_last_reference(),
-        Value::Function(function) => function.is_last_reference(),
-        Value::Proxy(proxy) => proxy.is_last_reference(),
-        Value::Map(map) => map.is_last_reference(),
-        Value::Set(set) => set.is_last_reference(),
+    let last = match value.view() {
+        crate::ValueView::Object(object) => object.is_last_reference(),
+        crate::ValueView::Array(array) => array.is_last_reference(),
+        crate::ValueView::Function(function) => function.is_last_reference(),
+        crate::ValueView::Proxy(proxy) => proxy.is_last_reference(),
+        crate::ValueView::Map(map) => map.is_last_reference(),
+        crate::ValueView::Set(set) => set.is_last_reference(),
         _ => false,
     };
     if last {
-        pending.push(std::mem::replace(value, Value::Undefined));
+        pending.push(std::mem::replace(value, Value::undefined()));
     }
 }
 
@@ -34,13 +34,13 @@ pub(crate) fn defer_if_last(value: &mut Value, pending: &mut Vec<Value>) {
 #[inline(never)]
 pub(crate) fn release(mut pending: Vec<Value>) {
     while let Some(value) = pending.pop() {
-        match value {
-            Value::Object(object) => object.release_into(&mut pending),
-            Value::Array(array) => array.release_into(&mut pending),
-            Value::Function(function) => function.release_into(&mut pending),
-            Value::Proxy(proxy) => proxy.release_into(&mut pending),
-            Value::Map(map) => map.release_into(&mut pending),
-            Value::Set(set) => set.release_into(&mut pending),
+        match value.into_owned() {
+            crate::ValueOwned::Object(object) => object.release_into(&mut pending),
+            crate::ValueOwned::Array(array) => array.release_into(&mut pending),
+            crate::ValueOwned::Function(function) => function.release_into(&mut pending),
+            crate::ValueOwned::Proxy(proxy) => proxy.release_into(&mut pending),
+            crate::ValueOwned::Map(map) => map.release_into(&mut pending),
+            crate::ValueOwned::Set(set) => set.release_into(&mut pending),
             _ => {}
         }
     }
@@ -51,7 +51,7 @@ pub(crate) fn release(mut pending: Vec<Value>) {
 #[inline(always)]
 pub(crate) fn clear_value(value: &mut Value) {
     if value.is_primitive() {
-        std::mem::forget(std::mem::replace(value, Value::Undefined));
+        std::mem::forget(std::mem::replace(value, Value::undefined()));
     } else {
         clear_value_cold(value);
     }
@@ -60,6 +60,6 @@ pub(crate) fn clear_value(value: &mut Value) {
 #[cold]
 #[inline(never)]
 fn clear_value_cold(value: &mut Value) {
-    let previous = std::mem::replace(value, Value::Undefined);
+    let previous = std::mem::replace(value, Value::undefined());
     drop(previous);
 }

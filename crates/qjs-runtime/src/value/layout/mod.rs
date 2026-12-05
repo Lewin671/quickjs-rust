@@ -297,7 +297,7 @@ impl NamedStore {
                 entry.attrs.has(Attributes::ACCESSOR)
             );
             if entry.attrs.has(Attributes::ACCESSOR) {
-                assert_eq!(self.values[position], Value::Undefined);
+                assert_eq!(self.values[position], Value::undefined());
             }
         }
         #[cfg(not(debug_assertions))]
@@ -415,7 +415,7 @@ impl NamedStore {
                 );
                 if accessor {
                     accessor_count += 1;
-                    assert_eq!(self.values[position], Value::Undefined);
+                    assert_eq!(self.values[position], Value::undefined());
                 }
                 assert_eq!(Attributes::of(&self.descriptor(position)), entry.attrs);
             }

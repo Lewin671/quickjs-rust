@@ -24,11 +24,11 @@ fn cloned_array_is_a_pointer_sized_shared_handle() {
 fn distinct_dense_write_leases_fail_closed_for_aliases_and_borrow_conflicts() {
     let first = ArrayRef::new_in_domain(
         &crate::property::atom::AtomDomain::new(),
-        vec![Value::Number(1.0)],
+        vec![Value::number(1.0)],
     );
     let second = ArrayRef::new_in_domain(
         &crate::property::atom::AtomDomain::new(),
-        vec![Value::Number(2.0)],
+        vec![Value::number(2.0)],
     );
 
     let mut invoked = false;
@@ -55,25 +55,25 @@ fn distinct_dense_write_leases_fail_closed_for_aliases_and_borrow_conflicts() {
         ArrayRef::with_distinct_dense_writable_elements(
             &[first.clone(), second.clone()],
             |elements| {
-                elements[0][0] = Value::Number(3.0);
-                elements[1][0] = Value::Number(5.0);
+                elements[0][0] = Value::number(3.0);
+                elements[1][0] = Value::number(5.0);
             },
         )
         .is_some()
     );
-    assert_eq!(first.get(0), Some(Value::Number(3.0)));
-    assert_eq!(second.get(0), Some(Value::Number(5.0)));
+    assert_eq!(first.get(0), Some(Value::number(3.0)));
+    assert_eq!(second.get(0), Some(Value::number(5.0)));
 }
 
 #[test]
 fn dense_read_leases_allow_aliases_and_fail_closed_on_mutable_borrows() {
     let first = ArrayRef::new_in_domain(
         &crate::property::atom::AtomDomain::new(),
-        vec![Value::Number(1.0)],
+        vec![Value::number(1.0)],
     );
     let second = ArrayRef::new_in_domain(
         &crate::property::atom::AtomDomain::new(),
-        vec![Value::Number(2.0)],
+        vec![Value::number(2.0)],
     );
 
     assert_eq!(
@@ -98,8 +98,10 @@ fn dense_read_leases_allow_aliases_and_fail_closed_on_mutable_borrows() {
 
 #[test]
 fn named_probes_leave_packed_arrays_without_cold_or_value_storage() {
-    let array =
-        ArrayRef::new_in_domain(&crate::property::atom::AtomDomain::new(), vec![Value::Null]);
+    let array = ArrayRef::new_in_domain(
+        &crate::property::atom::AtomDomain::new(),
+        vec![Value::null()],
+    );
     for _ in 0..1000 {
         assert!(array.with_named(|s| s.is_none()));
         let target = crate::value::named::NamedTarget::Array(&array);
@@ -122,10 +124,10 @@ fn dense_array_keeps_cold_state_out_of_line() {
 
     let array = ArrayRef::new_in_domain(
         &crate::property::atom::AtomDomain::new(),
-        vec![Value::Number(1.0), Value::Number(2.0), Value::Number(3.0)],
+        vec![Value::number(1.0), Value::number(2.0), Value::number(3.0)],
     );
     assert!(array.0.cold.get().is_none());
-    assert_eq!(array.get(2), Some(Value::Number(3.0)));
+    assert_eq!(array.get(2), Some(Value::number(3.0)));
     assert!(
         array.0.cold.get().is_none(),
         "dense reads must not allocate cold array state"
@@ -133,10 +135,10 @@ fn dense_array_keeps_cold_state_out_of_line() {
 
     let no_hole_literal = ArrayRef::new_sparse_in_domain(
         &crate::property::atom::AtomDomain::new(),
-        vec![Value::Number(4.0)],
+        vec![Value::number(4.0)],
         Vec::new(),
     );
-    assert_eq!(no_hole_literal.get(0), Some(Value::Number(4.0)));
+    assert_eq!(no_hole_literal.get(0), Some(Value::number(4.0)));
     assert!(
         no_hole_literal.0.cold.get().is_none(),
         "an array literal with no holes stays on the dense constructor path"
@@ -152,23 +154,23 @@ fn direct_dense_index_read_only_checks_the_target_element() {
     let array = ArrayRef::new_in_domain(
         &crate::property::atom::AtomDomain::new(),
         vec![
-            Value::Number(11.0),
-            Value::Number(13.0),
-            Value::Number(17.0),
+            Value::number(11.0),
+            Value::number(13.0),
+            Value::number(17.0),
         ],
     );
 
     assert!(array.delete_index(1));
     array.define_property(
         "2".to_owned(),
-        Property::data(Value::Number(19.0), false, false, false),
+        Property::data(Value::number(19.0), false, false, false),
     );
-    assert!(!array.set(2, Value::Number(23.0)));
+    assert!(!array.set(2, Value::number(23.0)));
     // Even if a dense slot were present alongside a cold descriptor, the
     // target-key guard must still reject the direct dense read.
     array.0.cold().holes.borrow_mut().remove(&2);
 
-    assert_eq!(array.direct_dense_index_value(0), Some(Value::Number(11.0)));
+    assert_eq!(array.direct_dense_index_value(0), Some(Value::number(11.0)));
     assert_eq!(array.direct_dense_index_value(1), None);
     assert_eq!(array.direct_dense_index_value(2), None);
     assert_eq!(array.direct_dense_index_value(3), None);
@@ -178,44 +180,44 @@ fn direct_dense_index_read_only_checks_the_target_element() {
 fn dense_writable_lease_allows_existing_elements_on_sealed_arrays() {
     let array = ArrayRef::new_in_domain(
         &crate::property::atom::AtomDomain::new(),
-        vec![Value::Number(1.0), Value::Number(2.0)],
+        vec![Value::number(1.0), Value::number(2.0)],
     );
     array.seal();
     array.set_length_writable(false);
 
     assert_eq!(
         array.with_dense_writable_elements(|elements| {
-            elements[1] = Value::Number(3.0);
+            elements[1] = Value::number(3.0);
             elements.len()
         }),
         Some(2)
     );
-    assert_eq!(array.get(1), Some(Value::Number(3.0)));
+    assert_eq!(array.get(1), Some(Value::number(3.0)));
 }
 
 #[test]
 fn dense_writable_lease_rejects_frozen_sparse_and_special_elements() {
     let frozen = ArrayRef::new_in_domain(
         &crate::property::atom::AtomDomain::new(),
-        vec![Value::Number(1.0)],
+        vec![Value::number(1.0)],
     );
     frozen.freeze();
     assert!(frozen.with_dense_writable_elements(|_| ()).is_none());
 
     let sparse = ArrayRef::new_in_domain(
         &crate::property::atom::AtomDomain::new(),
-        vec![Value::Number(1.0), Value::Number(2.0)],
+        vec![Value::number(1.0), Value::number(2.0)],
     );
     assert!(sparse.delete_index(1));
     assert!(sparse.with_dense_writable_elements(|_| ()).is_none());
 
     let described = ArrayRef::new_in_domain(
         &crate::property::atom::AtomDomain::new(),
-        vec![Value::Number(1.0)],
+        vec![Value::number(1.0)],
     );
     described.define_property(
         "0".to_owned(),
-        Property::data(Value::Number(1.0), false, true, false),
+        Property::data(Value::number(1.0), false, true, false),
     );
     assert!(described.with_dense_writable_elements(|_| ()).is_none());
 }
@@ -224,7 +226,7 @@ fn dense_writable_lease_rejects_frozen_sparse_and_special_elements() {
 fn dense_writable_lease_fails_closed_on_borrow_conflict() {
     let array = ArrayRef::new_in_domain(
         &crate::property::atom::AtomDomain::new(),
-        vec![Value::Number(1.0)],
+        vec![Value::number(1.0)],
     );
     let outstanding_read = array.0.elements.borrow();
     assert!(array.with_dense_writable_elements(|_| ()).is_none());
@@ -246,10 +248,10 @@ fn dense_index_store_allows_holes_below_a_non_writable_length_only() {
     assert!(array.dense_index_store_eligible(1));
     assert!(!array.dense_index_store_eligible(2));
 
-    assert!(array.set(0, Value::Number(7.0)));
-    assert!(!array.set(2, Value::Number(11.0)));
+    assert!(array.set(0, Value::number(7.0)));
+    assert!(!array.set(2, Value::number(11.0)));
     assert_eq!(array.len(), 2);
-    assert_eq!(array.get(0), Some(Value::Number(7.0)));
+    assert_eq!(array.get(0), Some(Value::number(7.0)));
     assert_eq!(array.get(2), None);
 }
 
@@ -259,7 +261,7 @@ fn hole_tail_append_lease_materializes_only_below_the_existing_length() {
     writer.set_length_writable(false);
     let source = ArrayRef::new_in_domain(
         &crate::property::atom::AtomDomain::new(),
-        vec![Value::Number(2.0), Value::Number(3.0), Value::Number(5.0)],
+        vec![Value::number(2.0), Value::number(3.0), Value::number(5.0)],
     );
 
     assert_eq!(
@@ -294,7 +296,7 @@ fn hole_tail_append_lease_materializes_only_below_the_existing_length() {
 fn hole_tail_append_lease_rejects_integrity_shape_and_descriptor_hazards() {
     let readable = ArrayRef::new_in_domain(
         &crate::property::atom::AtomDomain::new(),
-        vec![Value::Number(1.0)],
+        vec![Value::number(1.0)],
     );
     let invoke = |writer: ArrayRef, start_index| {
         let mut invoked = false;
@@ -322,7 +324,7 @@ fn hole_tail_append_lease_rejects_integrity_shape_and_descriptor_hazards() {
 
     let sparse_prefix = ArrayRef::new_sparse_in_domain(
         &crate::property::atom::AtomDomain::new(),
-        vec![Value::Number(1.0), Value::Undefined],
+        vec![Value::number(1.0), Value::undefined()],
         vec![1],
     );
     sparse_prefix.set_len(3);
@@ -332,13 +334,13 @@ fn hole_tail_append_lease_rejects_integrity_shape_and_descriptor_hazards() {
         ArrayRef::new_with_length_in_domain(&crate::property::atom::AtomDomain::new(), 1);
     described.define_property(
         "0".to_owned(),
-        Property::data(Value::Number(7.0), true, true, true),
+        Property::data(Value::number(7.0), true, true, true),
     );
     assert_eq!(invoke(described, 1), (None, false));
 
     let wrong_start =
         ArrayRef::new_with_length_in_domain(&crate::property::atom::AtomDomain::new(), 2);
-    assert!(wrong_start.set(0, Value::Number(1.0)));
+    assert!(wrong_start.set(0, Value::number(1.0)));
     assert_eq!(invoke(wrong_start, 0), (None, false));
 
     let oversized = ArrayRef::new_with_length_in_domain(
@@ -363,7 +365,7 @@ fn hole_tail_append_lease_rejects_aliases_and_borrow_conflicts() {
 
     let readable = ArrayRef::new_in_domain(
         &crate::property::atom::AtomDomain::new(),
-        vec![Value::Number(1.0)],
+        vec![Value::number(1.0)],
     );
     let held_writer_read = writer.0.elements.borrow();
     assert!(

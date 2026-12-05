@@ -116,17 +116,17 @@ mod tests {
         let domain = crate::property::atom::AtomDomain::new();
         let a = JsString::from("a");
         let b = JsString::from("b");
-        let value = Value::Number(2.0);
+        let value = Value::number(2.0);
         let plan_a = RefCell::default();
         let plan_b = RefCell::default();
         let fields = [(&a, &value, &plan_a), (&b, &value, &plan_b)];
         let object = ObjectRef::new(HashMap::new(), &domain);
-        let mut fixed = Property::enumerable(Value::Number(1.0));
+        let mut fixed = Property::enumerable(Value::number(1.0));
         fixed.configurable = false;
         object.define_property("b".into(), fixed);
         assert!(!object.install_constant_class_fields(fields.into_iter()));
         assert!(!object.has_own_property("a"));
-        assert_eq!(object.get("b"), Some(Value::Number(1.0)));
+        assert_eq!(object.get("b"), Some(Value::number(1.0)));
     }
 
     #[test]
@@ -134,8 +134,8 @@ mod tests {
         let domain = crate::property::atom::AtomDomain::new();
         let object = ObjectRef::new(HashMap::new(), &domain);
         let key = JsString::from("0");
-        let first = Value::Number(1.0);
-        let last = Value::Number(2.0);
+        let first = Value::number(1.0);
+        let last = Value::number(2.0);
         let layout = object.layout_revision();
         let plan_a = RefCell::default();
         let plan_b = RefCell::default();
@@ -158,7 +158,7 @@ mod segment_tests {
         let _owner = crate::value::layout::PropertyOwner::new(domain.clone());
         let keys: [JsString; 3] = ["a".into(), "b".into(), "0".into()];
         let plans: [Plan; 3] = std::array::from_fn(|_| RefCell::default());
-        let values = [Value::Number(1.0), Value::Number(2.0), Value::Number(3.0)];
+        let values = [Value::number(1.0), Value::number(2.0), Value::number(3.0)];
         let first = ObjectRef::new(HashMap::new(), &domain);
         let fields = || {
             keys.iter()
@@ -173,10 +173,10 @@ mod segment_tests {
         assert_eq!(second.layout_revision(), first.layout_revision());
         assert_eq!(second.own_property_names(), vec!["0", "a", "b"]);
         assert_eq!(second.0.index_property_count.get(), 1);
-        assert_eq!(second.get("a"), Some(Value::Number(1.0)));
-        assert_eq!(second.get("0"), Some(Value::Number(3.0)));
+        assert_eq!(second.get("a"), Some(Value::number(1.0)));
+        assert_eq!(second.get("0"), Some(Value::number(3.0)));
         second.freeze();
         assert!(!second.install_constant_class_fields(fields()));
-        assert_eq!(second.get("0"), Some(Value::Number(3.0)));
+        assert_eq!(second.get("0"), Some(Value::number(3.0)));
     }
 }

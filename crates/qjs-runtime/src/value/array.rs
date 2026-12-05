@@ -292,7 +292,7 @@ impl ArrayRef {
         let idx = self.0.state.length();
         let mut elements = self.0.elements.borrow_mut();
         if idx == elements.len() && idx < MAX_DENSE_STORAGE_LENGTH {
-            elements.push(Value::Undefined);
+            elements.push(Value::undefined());
             self.0.cold().holes.borrow_mut().insert(idx);
             self.0.state.set_length(idx + 1);
             return;
@@ -759,10 +759,10 @@ impl ArrayRef {
             return self.direct_dense_index_value(index);
         }
         let elements = self.0.elements.borrow();
-        Some(match elements.get(index)? {
-            Value::Number(number) => Value::Number(*number),
-            Value::Boolean(boolean) => Value::Boolean(*boolean),
-            value => value.clone(),
+        Some(match (elements.get(index)?).view() {
+            crate::ValueView::Number(number) => Value::number(number),
+            crate::ValueView::Boolean(boolean) => Value::boolean(boolean),
+            value => value.to_value(),
         })
     }
 
@@ -779,11 +779,9 @@ impl ArrayRef {
             && let Ok(elements) = self.0.elements.try_borrow()
             && let Some(value) = elements.get(index)
         {
-            return Some(match value {
-                Value::Number(number) => DenseIndexRead::Number(*number),
-                other => {
-                    DenseIndexRead::Other(crate::bytecode::frame_bank::clone_value_fast(other))
-                }
+            return Some(match value.view() {
+                crate::ValueView::Number(number) => DenseIndexRead::Number(number),
+                _ => DenseIndexRead::Other(crate::bytecode::frame_bank::clone_value_fast(value)),
             });
         }
         None
@@ -1142,7 +1140,7 @@ impl ArrayRef {
         }
         if index >= elements.len() {
             let old_len = elements.len();
-            elements.resize(index + 1, Value::Undefined);
+            elements.resize(index + 1, Value::undefined());
             if old_len < index {
                 self.0.cold().holes.borrow_mut().extend(old_len..index);
             }
@@ -1250,7 +1248,7 @@ impl ArrayRef {
                 let mut elements = self.0.elements.borrow_mut();
                 if index >= elements.len() {
                     let old_len = elements.len();
-                    elements.resize(index + 1, Value::Undefined);
+                    elements.resize(index + 1, Value::undefined());
                     self.0.cold().holes.borrow_mut().extend(old_len..=index);
                 } else {
                     self.0.cold().holes.borrow_mut().insert(index);
@@ -1335,7 +1333,7 @@ impl ArrayRef {
         if length < elements.len() {
             elements.truncate(length);
         } else if length <= MAX_DENSE_STORAGE_LENGTH {
-            elements.resize(length, Value::Undefined);
+            elements.resize(length, Value::undefined());
         }
         let mut holes = self.0.cold().holes.borrow_mut();
         holes.retain(|index| *index < length);
@@ -1575,7 +1573,7 @@ mod packed_length_tests {
             crate::eval(
                 "let a=new Array(4294967295);Object.defineProperty(a,'length',{writable:false});a[4294967294]=7;Object.freeze(a);a[4294967294]=8;a.length=1;a.length===4294967295 && a[4294967294]===7 && Object.isFrozen(a);"
             ),
-            Ok(crate::Value::Boolean(true))
+            Ok(crate::Value::boolean(true))
         );
     }
 }
@@ -1588,7 +1586,7 @@ mod lazy_named_tests {
         let domain = crate::property::atom::AtomDomain::new();
         let array = ArrayRef::new_in_domain(&domain, Vec::new());
         array.set_len(5);
-        assert!(array.set(2, Value::Number(2.0)));
+        assert!(array.set(2, Value::number(2.0)));
         let cold = array.0.cold.get().unwrap();
         assert!(cold.named.get().is_none());
         assert!(
@@ -1606,31 +1604,31 @@ mod lazy_named_tests {
         assert!(array.own_property_symbols().is_empty());
         array.delete_property("absent");
         assert!(cold.named.get().is_none());
-        assert!(array.try_overwrite_dense_index(2, &Value::Number(3.0)));
-        assert!(!array.try_overwrite_dense_index(1, &Value::Number(4.0)));
-        array.define_property("named".into(), Property::enumerable(Value::Boolean(true)));
+        assert!(array.try_overwrite_dense_index(2, &Value::number(3.0)));
+        assert!(!array.try_overwrite_dense_index(1, &Value::number(4.0)));
+        array.define_property("named".into(), Property::enumerable(Value::boolean(true)));
         assert!(cold.named.get().is_some());
         assert!(array.0.seed.take().is_none());
-        assert_eq!(array.get(2), Some(Value::Number(3.0)));
-        assert_eq!(array.property("named").unwrap().value, Value::Boolean(true));
+        assert_eq!(array.get(2), Some(Value::number(3.0)));
+        assert_eq!(array.property("named").unwrap().value, Value::boolean(true));
     }
     #[test]
     fn owned_dense_overwrites_ignore_other_holes_and_respect_live_descriptors() {
         let domain = crate::property::atom::AtomDomain::new();
-        let array = ArrayRef::new_in_domain(&domain, vec![Value::Number(1.0), Value::Number(2.0)]);
+        let array = ArrayRef::new_in_domain(&domain, vec![Value::number(1.0), Value::number(2.0)]);
         array.delete_index(0);
         array.prevent_extensions();
-        assert!(array.try_overwrite_dense_index(1, &Value::Number(-0.0)));
-        assert!(array.get(1).unwrap().same_value(&Value::Number(-0.0)));
-        assert!(!array.try_overwrite_dense_index(0, &Value::Number(3.0)));
+        assert!(array.try_overwrite_dense_index(1, &Value::number(-0.0)));
+        assert!(array.get(1).unwrap().same_value(&Value::number(-0.0)));
+        assert!(!array.try_overwrite_dense_index(0, &Value::number(3.0)));
         array.freeze();
-        assert!(!array.try_overwrite_dense_index(1, &Value::Number(4.0)));
-        let other = ArrayRef::new_in_domain(&domain, vec![Value::Number(1.0)]);
+        assert!(!array.try_overwrite_dense_index(1, &Value::number(4.0)));
+        let other = ArrayRef::new_in_domain(&domain, vec![Value::number(1.0)]);
         other.define_property(
             "0".into(),
-            Property::data(Value::Number(5.0), true, false, true),
+            Property::data(Value::number(5.0), true, false, true),
         );
-        assert!(!other.try_overwrite_dense_index(0, &Value::Number(6.0)));
+        assert!(!other.try_overwrite_dense_index(0, &Value::number(6.0)));
     }
 
     #[test]
@@ -1638,58 +1636,58 @@ mod lazy_named_tests {
         let domain = crate::property::atom::AtomDomain::new();
         let array = ArrayRef::new_in_domain(
             &domain,
-            vec![Value::Number(1.0), Value::Number(2.0), Value::Number(3.0)],
+            vec![Value::number(1.0), Value::number(2.0), Value::number(3.0)],
         );
         array.define_property(
             "1".into(),
-            Property::data(Value::Number(20.0), false, true, false),
+            Property::data(Value::number(20.0), false, true, false),
         );
-        assert!(array.set(1, Value::Number(21.0)));
+        assert!(array.set(1, Value::number(21.0)));
         assert_eq!(array.get(1), None);
         let desc = array
             .property("1")
             .expect("described index stays in named store");
-        assert_eq!(desc.value, Value::Number(21.0));
+        assert_eq!(desc.value, Value::number(21.0));
         assert!(!desc.enumerable);
         assert!(desc.writable);
         assert!(!desc.configurable);
 
         array.define_property(
             "2".into(),
-            Property::data(Value::Number(30.0), true, false, true),
+            Property::data(Value::number(30.0), true, false, true),
         );
-        assert!(!array.set(2, Value::Number(31.0)));
-        assert_eq!(array.property("2").unwrap().value, Value::Number(30.0));
+        assert!(!array.set(2, Value::number(31.0)));
+        assert_eq!(array.property("2").unwrap().value, Value::number(30.0));
 
         array.set_length_writable(false);
-        assert!(!array.set(3, Value::Number(4.0)));
-        assert!(!array.set(MAX_DENSE_STORAGE_LENGTH + 5, Value::Number(5.0)));
+        assert!(!array.set(3, Value::number(4.0)));
+        assert!(!array.set(MAX_DENSE_STORAGE_LENGTH + 5, Value::number(5.0)));
         assert_eq!(array.len(), 3);
 
         let sparse = ArrayRef::new_in_domain(&domain, Vec::new());
         let sparse_idx = MAX_DENSE_STORAGE_LENGTH + 7;
         sparse.define_property(
             sparse_idx.to_string(),
-            Property::data(Value::Number(1.0), false, true, false),
+            Property::data(Value::number(1.0), false, true, false),
         );
-        assert!(sparse.set(sparse_idx, Value::Number(2.0)));
+        assert!(sparse.set(sparse_idx, Value::number(2.0)));
         let sparse_desc = sparse.property(&sparse_idx.to_string()).unwrap();
-        assert_eq!(sparse_desc.value, Value::Number(2.0));
+        assert_eq!(sparse_desc.value, Value::number(2.0));
         assert!(!sparse_desc.enumerable);
         assert!(!sparse_desc.configurable);
 
         sparse.prevent_extensions();
-        assert!(sparse.set(sparse_idx, Value::Number(3.0)));
+        assert!(sparse.set(sparse_idx, Value::number(3.0)));
         sparse.define_property(
             sparse_idx.to_string(),
-            Property::data(Value::Number(4.0), false, true, false),
+            Property::data(Value::number(4.0), false, true, false),
         );
         assert_eq!(
             sparse.property(&sparse_idx.to_string()).unwrap().value,
-            Value::Number(4.0)
+            Value::number(4.0)
         );
-        assert!(!sparse.set(0, Value::Number(9.0)));
-        assert!(!sparse.set(sparse_idx + 1, Value::Number(9.0)));
+        assert!(!sparse.set(0, Value::number(9.0)));
+        assert!(!sparse.set(sparse_idx + 1, Value::number(9.0)));
         assert_eq!(sparse.len(), sparse_idx + 1);
     }
 }

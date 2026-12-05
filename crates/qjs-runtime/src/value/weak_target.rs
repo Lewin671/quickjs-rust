@@ -25,30 +25,30 @@ pub(crate) enum WeakTarget {
 
 impl WeakTarget {
     pub(crate) fn from_value(value: &Value) -> Option<Self> {
-        match value {
-            Value::Object(v) => Some(Self::Object(v.downgrade())),
-            Value::Array(v) => Some(Self::Array(v.downgrade())),
-            Value::Function(v) => Some(Self::Function(v.downgrade())),
-            Value::Proxy(v) => Some(Self::Proxy(v.downgrade())),
-            Value::Map(v) => Some(Self::Map(v.downgrade())),
-            Value::Set(v) => Some(Self::Set(v.downgrade())),
-            Value::Number(_)
-            | Value::BigInt(_)
-            | Value::String(_)
-            | Value::Boolean(_)
-            | Value::Null
-            | Value::Undefined => None,
+        match value.view() {
+            crate::ValueView::Object(v) => Some(Self::Object(v.downgrade())),
+            crate::ValueView::Array(v) => Some(Self::Array(v.downgrade())),
+            crate::ValueView::Function(v) => Some(Self::Function(v.downgrade())),
+            crate::ValueView::Proxy(v) => Some(Self::Proxy(v.downgrade())),
+            crate::ValueView::Map(v) => Some(Self::Map(v.downgrade())),
+            crate::ValueView::Set(v) => Some(Self::Set(v.downgrade())),
+            crate::ValueView::Number(_)
+            | crate::ValueView::BigInt(_)
+            | crate::ValueView::String(_)
+            | crate::ValueView::Boolean(_)
+            | crate::ValueView::Null
+            | crate::ValueView::Undefined => None,
         }
     }
 
     pub(crate) fn upgrade(&self) -> Option<Value> {
         match self {
-            Self::Object(v) => v.upgrade().map(Value::Object),
-            Self::Array(v) => v.upgrade().map(Value::Array),
-            Self::Function(v) => v.upgrade().map(Value::Function),
-            Self::Proxy(v) => v.upgrade().map(Value::Proxy),
-            Self::Map(v) => v.upgrade().map(Value::Map),
-            Self::Set(v) => v.upgrade().map(Value::Set),
+            Self::Object(v) => v.upgrade().map(Value::object),
+            Self::Array(v) => v.upgrade().map(Value::array),
+            Self::Function(v) => v.upgrade().map(Value::function),
+            Self::Proxy(v) => v.upgrade().map(Value::proxy),
+            Self::Map(v) => v.upgrade().map(Value::map),
+            Self::Set(v) => v.upgrade().map(Value::set),
         }
     }
 
@@ -83,19 +83,19 @@ impl WeakTarget {
 
     #[inline]
     pub(crate) fn value_identity(value: &Value) -> Option<(u8, usize)> {
-        match value {
-            Value::Object(v) => Some((1, v.address())),
-            Value::Array(v) => Some((2, v.address())),
-            Value::Function(v) => Some((3, Function::address(v))),
-            Value::Proxy(v) => Some((4, v.address())),
-            Value::Map(v) => Some((5, v.address())),
-            Value::Set(v) => Some((6, v.address())),
-            Value::Number(_)
-            | Value::BigInt(_)
-            | Value::String(_)
-            | Value::Boolean(_)
-            | Value::Null
-            | Value::Undefined => None,
+        match value.view() {
+            crate::ValueView::Object(v) => Some((1, v.address())),
+            crate::ValueView::Array(v) => Some((2, v.address())),
+            crate::ValueView::Function(v) => Some((3, Function::address(v))),
+            crate::ValueView::Proxy(v) => Some((4, v.address())),
+            crate::ValueView::Map(v) => Some((5, v.address())),
+            crate::ValueView::Set(v) => Some((6, v.address())),
+            crate::ValueView::Number(_)
+            | crate::ValueView::BigInt(_)
+            | crate::ValueView::String(_)
+            | crate::ValueView::Boolean(_)
+            | crate::ValueView::Null
+            | crate::ValueView::Undefined => None,
         }
     }
 
@@ -117,13 +117,13 @@ impl WeakTarget {
         if !self.is_alive() {
             return false;
         }
-        match (self, value) {
-            (Self::Object(w), Value::Object(v)) => w.address() == v.address(),
-            (Self::Array(w), Value::Array(v)) => w.address() == v.address(),
-            (Self::Function(w), Value::Function(v)) => w.address() == v.address(),
-            (Self::Proxy(w), Value::Proxy(v)) => w.address() == v.address(),
-            (Self::Map(w), Value::Map(v)) => w.address() == v.address(),
-            (Self::Set(w), Value::Set(v)) => w.address() == v.address(),
+        match (self, value.view()) {
+            (Self::Object(w), crate::ValueView::Object(v)) => w.address() == v.address(),
+            (Self::Array(w), crate::ValueView::Array(v)) => w.address() == v.address(),
+            (Self::Function(w), crate::ValueView::Function(v)) => w.address() == v.address(),
+            (Self::Proxy(w), crate::ValueView::Proxy(v)) => w.address() == v.address(),
+            (Self::Map(w), crate::ValueView::Map(v)) => w.address() == v.address(),
+            (Self::Set(w), crate::ValueView::Set(v)) => w.address() == v.address(),
             _ => false,
         }
     }

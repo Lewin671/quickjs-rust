@@ -4,7 +4,7 @@ fn owner() -> PropertyOwner {
     PropertyOwner::new(AtomDomain::new())
 }
 fn data(n: f64) -> Property {
-    Property::enumerable(Value::Number(n))
+    Property::enumerable(Value::number(n))
 }
 
 #[test]
@@ -31,7 +31,7 @@ fn repeated_creation_reuses_layout_after_objects_die() {
     again.define(&a, data(3.0)).unwrap();
     again.define(&b, data(4.0)).unwrap();
     assert!(Rc::ptr_eq(&weak.upgrade().unwrap(), again.layout()));
-    assert_eq!(again.get(&a).unwrap().unwrap().value, Value::Number(3.0));
+    assert_eq!(again.get(&a).unwrap().unwrap().value, Value::number(3.0));
 }
 
 #[test]
@@ -43,11 +43,11 @@ fn data_overwrite_preserves_validity_and_reads_live_values() {
     let layout = store.layout().clone();
     let epoch = store.epoch();
     let slot = store.data_slot(&key).unwrap().unwrap();
-    assert_eq!(store.replace_data(slot, Value::Number(9.0)), Some(true));
+    assert_eq!(store.replace_data(slot, Value::number(9.0)), Some(true));
     store.define(&key, data(11.0)).unwrap();
     assert!(Rc::ptr_eq(&layout, store.layout()));
     assert_eq!(epoch, store.epoch());
-    assert_eq!(store.load_data(slot), Some(Value::Number(11.0)));
+    assert_eq!(store.load_data(slot), Some(Value::number(11.0)));
 }
 
 #[test]
@@ -60,20 +60,20 @@ fn reconfiguration_moves_accessor_payload_out_of_data_slots() {
     store
         .define(
             &key,
-            Property::accessor(Some(Value::Number(2.0)), None, false, true),
+            Property::accessor(Some(Value::number(2.0)), None, false, true),
         )
         .unwrap();
     assert!(!Rc::ptr_eq(&original, store.layout()));
     assert_eq!(store.load_data(0), None);
     let p = store.get(&key).unwrap().unwrap();
     assert!(p.is_accessor());
-    assert_eq!(p.getter(), Some(&Value::Number(2.0)));
+    assert_eq!(p.getter(), Some(&Value::number(2.0)));
     store
-        .define(&key, Property::data(Value::Number(3.0), true, false, false))
+        .define(&key, Property::data(Value::number(3.0), true, false, false))
         .unwrap();
     assert!(store.cold.is_none());
-    assert_eq!(store.replace_data(0, Value::Number(4.0)), Some(false));
-    assert_eq!(store.load_data(0), Some(Value::Number(3.0)));
+    assert_eq!(store.replace_data(0, Value::number(4.0)), Some(false));
+    assert_eq!(store.load_data(0), Some(Value::number(3.0)));
 }
 
 #[test]
@@ -143,9 +143,9 @@ fn wide_dictionary_is_private_and_data_writes_preserve_version() {
     let epoch = store.epoch();
     let key = owner.domain().intern("key1999");
     let slot = store.data_slot(&key).unwrap().unwrap();
-    assert_eq!(store.replace_data(slot, Value::Number(7.0)), Some(true));
+    assert_eq!(store.replace_data(slot, Value::number(7.0)), Some(true));
     assert_eq!(store.epoch(), epoch);
-    assert_eq!(store.get(&key).unwrap().unwrap().value, Value::Number(7.0));
+    assert_eq!(store.get(&key).unwrap().unwrap().value, Value::number(7.0));
 }
 
 #[test]
@@ -187,7 +187,7 @@ fn live_shapes_exceed_cache_bound_and_keep_all_edges() {
     for (n, (store, key)) in live.iter().enumerate() {
         assert_eq!(
             store.get(key).unwrap().unwrap().value,
-            Value::Number(n as f64)
+            Value::number(n as f64)
         );
     }
 }
@@ -205,7 +205,7 @@ fn escaping_store_retains_domain_but_does_not_pin_owner_cache() {
     assert!(weak_domain.is_live());
     let another = store.domain().intern("after owner");
     store.define(&another, data(2.0)).unwrap();
-    assert_eq!(store.get(&key).unwrap().unwrap().value, Value::Number(1.0));
+    assert_eq!(store.get(&key).unwrap().unwrap().value, Value::number(1.0));
     drop(store);
     assert!(!weak_domain.is_live());
 }
@@ -321,8 +321,8 @@ fn dictionary_swap_removal_moves_accessor_slots_but_preserves_key_order() {
         .define(
             &keys[128],
             Property::accessor(
-                Some(Value::Number(7.0)),
-                Some(Value::Number(8.0)),
+                Some(Value::number(7.0)),
+                Some(Value::number(8.0)),
                 true,
                 true,
             ),
@@ -331,8 +331,8 @@ fn dictionary_swap_removal_moves_accessor_slots_but_preserves_key_order() {
     store.remove(&keys[10]).unwrap().unwrap();
     assert!(store.slot_matches(10, &keys[128]));
     let accessor = store.get(&keys[128]).unwrap().unwrap();
-    assert_eq!(accessor.getter(), Some(&Value::Number(7.0)));
-    assert_eq!(accessor.setter(), Some(&Value::Number(8.0)));
+    assert_eq!(accessor.getter(), Some(&Value::number(7.0)));
+    assert_eq!(accessor.setter(), Some(&Value::number(8.0)));
     assert_eq!(
         store.keys(),
         keys.iter()
@@ -375,7 +375,7 @@ fn dictionary_order_exhaustion_compacts_live_order_without_changing_slots() {
     for (n, key) in keys.iter().enumerate().filter(|(n, _)| *n != 60) {
         assert_eq!(
             store.get(key).unwrap().unwrap().value,
-            Value::Number(n as f64)
+            Value::number(n as f64)
         );
     }
 }
@@ -432,7 +432,7 @@ fn retention_gauge_releases_cache_ownership_while_escaping_layout_stays_live() {
             .property_cached_shape_nodes,
         before
     );
-    assert_eq!(store.get(&key).unwrap().unwrap().value, Value::Number(1.0));
+    assert_eq!(store.get(&key).unwrap().unwrap().value, Value::number(1.0));
 }
 
 #[test]
@@ -449,7 +449,7 @@ fn shapes_and_dictionaries_pin_ids_until_every_layout_owner_is_gone() {
                 store
                     .define(
                         &key,
-                        Property::data(Value::Number(1.0), n % 2 == 0, true, true),
+                        Property::data(Value::number(1.0), n % 2 == 0, true, true),
                     )
                     .unwrap();
             }
@@ -477,7 +477,7 @@ fn shapes_and_dictionaries_pin_ids_until_every_layout_owner_is_gone() {
         let mut fresh = new_owner.empty_store();
         fresh.define(&new, data(2.0)).unwrap();
         assert!(!guard.ptr_eq(&Rc::downgrade(fresh.layout())));
-        assert_eq!(fresh.get(&new).unwrap().unwrap().value, Value::Number(2.0));
+        assert_eq!(fresh.get(&new).unwrap().unwrap().value, Value::number(2.0));
     }
 }
 
@@ -494,7 +494,7 @@ fn reconfiguration_at_width_limit_uses_the_edit_budget_not_append_threshold() {
     store
         .define(
             &keys[0],
-            Property::data(Value::Number(1.0), false, true, true),
+            Property::data(Value::number(1.0), false, true, true),
         )
         .unwrap();
     assert!(!store.is_dictionary());
@@ -502,7 +502,7 @@ fn reconfiguration_at_width_limit_uses_the_edit_budget_not_append_threshold() {
         store
             .define(
                 &keys[0],
-                Property::data(Value::Number(1.0), n % 2 == 0, true, true),
+                Property::data(Value::number(1.0), n % 2 == 0, true, true),
             )
             .unwrap();
     }
@@ -517,14 +517,14 @@ fn small_slot_growth_deletion_and_descriptors_preserve_values_and_order() {
     let c = owner.domain().intern("c");
     let mut store = owner.empty_store();
     store
-        .define(&a, Property::enumerable(Value::Number(1.0)))
+        .define(&a, Property::enumerable(Value::number(1.0)))
         .unwrap();
     store
         .define(&b, Property::accessor(None, None, true, true))
         .unwrap();
     assert!(store.get(&b).unwrap().unwrap().is_accessor());
     store
-        .define(&c, Property::enumerable(Value::Number(3.0)))
+        .define(&c, Property::enumerable(Value::number(3.0)))
         .unwrap();
     store.remove(&b).unwrap();
     let remaining: Vec<_> = store
@@ -533,15 +533,15 @@ fn small_slot_growth_deletion_and_descriptors_preserve_values_and_order() {
         .filter_map(|k| k.string().cloned())
         .collect();
     assert_eq!(remaining, ["a", "c"]);
-    assert_eq!(store.get(&a).unwrap().unwrap().value, Value::Number(1.0));
-    assert_eq!(store.get(&c).unwrap().unwrap().value, Value::Number(3.0));
+    assert_eq!(store.get(&a).unwrap().unwrap().value, Value::number(1.0));
+    assert_eq!(store.get(&c).unwrap().unwrap().value, Value::number(3.0));
     store.remove(&c).unwrap();
     store.remove(&a).unwrap();
     assert!(store.is_empty());
     store
-        .define(&b, Property::enumerable(Value::Number(7.0)))
+        .define(&b, Property::enumerable(Value::number(7.0)))
         .unwrap();
-    assert_eq!(store.get(&b).unwrap().unwrap().value, Value::Number(7.0));
+    assert_eq!(store.get(&b).unwrap().unwrap().value, Value::number(7.0));
 }
 
 #[test]
@@ -558,7 +558,7 @@ fn layout_ids_advance_across_transitions_and_reconfigurations() {
     let after_b = store.layout_id();
     assert!(after_b.get() > after_a.get());
     store
-        .define(&a, Property::data(Value::Number(3.0), true, false, true))
+        .define(&a, Property::data(Value::number(3.0), true, false, true))
         .unwrap();
     let after_reconfig = store.layout_id();
     assert!(after_reconfig.get() > after_b.get());

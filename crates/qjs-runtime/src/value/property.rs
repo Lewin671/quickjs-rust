@@ -67,7 +67,7 @@ impl Property {
         configurable: bool,
     ) -> Self {
         Self {
-            value: Value::Undefined,
+            value: Value::undefined(),
             accessors: Some(accessors),
             enumerable,
             writable: false,
@@ -92,7 +92,7 @@ impl Property {
         configurable: bool,
     ) -> Self {
         Self {
-            value: Value::Undefined,
+            value: Value::undefined(),
             accessors: Some(Rc::new(AccessorState { get, set })),
             enumerable,
             writable: false,
@@ -200,7 +200,7 @@ mod tests {
 
     #[test]
     fn weak_accessor_upgrade_reuses_the_pair_without_pinning_it() {
-        let property = Property::accessor(Some(Value::Undefined), None, true, true);
+        let property = Property::accessor(Some(Value::undefined()), None, true, true);
         let weak = property.weak_accessors().unwrap();
         let hit = weak.upgrade(true, true).unwrap();
         assert!(Rc::ptr_eq(
@@ -220,22 +220,22 @@ mod tests {
 
     #[test]
     fn data_property_keeps_accessor_storage_cold() {
-        let property = Property::data(Value::Number(3.0), true, true, false);
+        let property = Property::data(Value::number(3.0), true, true, false);
 
         assert!(!property.is_accessor());
         assert!(property.accessors.is_none());
-        assert_eq!(property.value, Value::Number(3.0));
+        assert_eq!(property.value, Value::number(3.0));
         assert_eq!(property.accessor_parts(), None);
     }
 
     #[test]
     fn accessor_property_preserves_both_halves_and_data_invariants() {
-        let getter = Value::Number(1.0);
-        let setter = Value::Number(2.0);
+        let getter = Value::number(1.0);
+        let setter = Value::number(2.0);
         let mut property = Property::accessor(Some(getter.clone()), None, true, true);
 
         assert!(property.is_accessor());
-        assert_eq!(property.value, Value::Undefined);
+        assert_eq!(property.value, Value::undefined());
         assert!(!property.writable);
         assert_eq!(property.getter(), Some(&getter));
         assert_eq!(property.setter(), None);
@@ -253,15 +253,15 @@ mod tests {
 
         assert!(property.is_accessor());
         assert_eq!(property.accessor_parts(), Some((None, None)));
-        assert_eq!(property.value, Value::Undefined);
+        assert_eq!(property.value, Value::undefined());
         assert!(!property.writable);
     }
 
     #[test]
     fn accessor_merge_only_fills_missing_halves() {
-        let kept_getter = Value::Number(1.0);
-        let inherited_getter = Value::Number(2.0);
-        let inherited_setter = Value::Number(3.0);
+        let kept_getter = Value::number(1.0);
+        let inherited_getter = Value::number(2.0);
+        let inherited_setter = Value::number(3.0);
         let mut property = Property::accessor(Some(kept_getter.clone()), None, true, true);
 
         property.merge_missing_accessor_halves(Property::accessor(
@@ -279,8 +279,8 @@ mod tests {
 
     #[test]
     fn accessor_clone_shares_cold_state_until_mutation() {
-        let getter = Value::Number(1.0);
-        let setter = Value::Number(2.0);
+        let getter = Value::number(1.0);
+        let setter = Value::number(2.0);
         let mut property = Property::accessor(Some(getter.clone()), None, true, true);
         let cloned = property.clone();
 

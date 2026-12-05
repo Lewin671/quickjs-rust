@@ -2,7 +2,7 @@
 use super::*;
 use crate::value::OwnDataPropertyRead;
 fn data() -> Property {
-    Property::enumerable(Value::Number(1.0))
+    Property::enumerable(Value::number(1.0))
 }
 fn owner() -> PropertyOwner {
     PropertyOwner::new(AtomDomain::new())
@@ -48,21 +48,21 @@ fn prefix_forks_preserve_keys_and_descriptors_across_index_promotion() {
     ));
     for key in &keys[..4] {
         assert!(
-            matches!(prefix.read_data_slot(key).0, OwnDataPropertyRead::Data(v) if v == Value::Number(1.0))
+            matches!(prefix.read_data_slot(key).0, OwnDataPropertyRead::Data(v) if v == Value::number(1.0))
         );
     }
     assert!(
-        matches!(longer.read_data_slot(&keys[4]).0, OwnDataPropertyRead::Data(v) if v == Value::Number(1.0))
+        matches!(longer.read_data_slot(&keys[4]).0, OwnDataPropertyRead::Data(v) if v == Value::number(1.0))
     );
     prefix
-        .define(&keys[4], Property::non_enumerable(Value::Number(9.0)))
+        .define(&keys[4], Property::non_enumerable(Value::number(9.0)))
         .unwrap();
     assert_eq!(prefix.keys(), keys);
     assert!(!prefix.get(&keys[4]).unwrap().unwrap().enumerable);
     assert!(longer.get(&keys[4]).unwrap().unwrap().enumerable);
     assert_eq!(
         prefix.get(&keys[4]).unwrap().unwrap().value,
-        Value::Number(9.0)
+        Value::number(9.0)
     );
 }
 
@@ -79,7 +79,7 @@ fn bulk_integrity_preserves_accessors_and_shares_shapes() {
             store
                 .define(
                     &b,
-                    Property::accessor(Some(Value::Number(n as f64)), None, true, true),
+                    Property::accessor(Some(Value::number(n as f64)), None, true, true),
                 )
                 .unwrap();
             store.transform_descriptors(frozen);
@@ -88,7 +88,7 @@ fn bulk_integrity_preserves_accessors_and_shares_shapes() {
             assert_eq!(p.writable, !frozen);
             let p = store.get(&b).unwrap().unwrap();
             assert!(!p.configurable);
-            assert_eq!(p.getter(), Some(&Value::Number(n as f64)));
+            assert_eq!(p.getter(), Some(&Value::number(n as f64)));
             stores.push(store);
         }
         assert!(Rc::ptr_eq(stores[0].layout(), stores[2].layout()));

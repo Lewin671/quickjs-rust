@@ -28,6 +28,7 @@ pub(crate) mod teardown;
 mod weak_target;
 
 pub use access::ValueKind;
+pub(crate) use access::{ValueOwned, ValueView};
 pub use array::ArrayRef;
 pub(crate) use array::{
     ArrayWeakRef, DenseIndexRead, MAX_DENSE_STORAGE_LENGTH, array_index_from_latin1_bytes,
@@ -279,6 +280,122 @@ mod layout_tests {
             unreachable!("constructor must return a string");
         };
         assert_eq!(value.to_code_units(), vec![0xDB80, 0xDC00]);
+    }
+
+    /// Confirms that user-space heap allocations on 64-bit x86_64/aarch64
+    /// targets fit strictly within 48 bits and preserve 8-byte alignment for
+    /// `>= 8`-aligned layouts — the foundational invariant for packed 8-byte
+    /// `Value` encoding.
+    #[test]
+    #[cfg(all(
+        target_pointer_width = "64",
+        target_endian = "little",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    fn host_allocations_fit_48_bits() {
+        use std::rc::Rc;
+
+        #[allow(dead_code)]
+        #[repr(align(65536))]
+        struct Page64K([u8; 65536]);
+
+        #[allow(dead_code)]
+        #[repr(align(16))]
+        struct Block16([u8; 16]);
+
+        #[allow(dead_code)]
+        #[repr(align(64))]
+        struct Block64([u8; 64]);
+
+        #[allow(dead_code)]
+        #[repr(align(512))]
+        struct Block512([u8; 512]);
+
+        #[allow(dead_code)]
+        #[repr(align(8192))]
+        struct Block8K([u8; 8192]);
+
+        fn check_addr(addr: usize, label: &str) {
+            assert_eq!(
+                addr >> 48,
+                0,
+                "{label} allocation address {addr:#x} exceeds 48 bits"
+            );
+            assert_eq!(
+                addr & 7,
+                0,
+                "{label} allocation address {addr:#x} is not 8-byte aligned"
+            );
+        }
+
+        fn check_batch(label: &str) {
+            let mut rcs = Vec::with_capacity(1024);
+            for _ in 0..1024 {
+                let item = Rc::new([0u64; 12]);
+                check_addr(Rc::as_ptr(&item) as usize, label);
+                rcs.push(item);
+            }
+
+            let mut b16 = Vec::with_capacity(512);
+            let mut b64 = Vec::with_capacity(512);
+            let mut b512 = Vec::with_capacity(256);
+            let mut b8k = Vec::with_capacity(64);
+            for _ in 0..512 {
+                let x = Box::new(Block16([0; 16]));
+                check_addr(std::ptr::from_ref(x.as_ref()) as usize, label);
+                b16.push(x);
+                let y = Box::new(Block64([0; 64]));
+                check_addr(std::ptr::from_ref(y.as_ref()) as usize, label);
+                b64.push(y);
+            }
+            for _ in 0..256 {
+                let z = Box::new(Block512([0; 512]));
+                check_addr(std::ptr::from_ref(z.as_ref()) as usize, label);
+                b512.push(z);
+            }
+            for _ in 0..64 {
+                let w = Box::new(Block8K([0; 8192]));
+                check_addr(std::ptr::from_ref(w.as_ref()) as usize, label);
+                b8k.push(w);
+            }
+
+            let mut pages = Vec::with_capacity(16);
+            for _ in 0..16 {
+                let page = Box::new(Page64K([0; 65536]));
+                check_addr(std::ptr::from_ref(page.as_ref()) as usize, label);
+                pages.push(page);
+            }
+
+            let mut large_vecs = Vec::new();
+            for mb in [1usize, 4, 16, 32] {
+                let v: Vec<u64> = vec![0; (mb * 1024 * 1024) / 8];
+                check_addr(v.as_ptr() as usize, label);
+                large_vecs.push(v);
+            }
+
+            // Keep all allocations live simultaneously before dropping.
+            std::hint::black_box((&rcs, &b16, &b64, &b512, &b8k, &pages, &large_vecs));
+        }
+
+        check_batch("main-thread");
+
+        // Mirror `qjs-cli`'s 16 MiB engine thread.
+        std::thread::Builder::new()
+            .name("qjs-addr-check".into())
+            .stack_size(16 * 1024 * 1024)
+            .spawn(move || {
+                let stack_local = 0u64;
+                let stack_addr = std::ptr::from_ref(&stack_local) as usize;
+                assert_eq!(
+                    stack_addr >> 48,
+                    0,
+                    "16 MiB thread stack address {stack_addr:#x} exceeds 48 bits"
+                );
+                check_batch("engine-thread");
+            })
+            .expect("spawn 16 MiB address-check thread")
+            .join()
+            .expect("address-check thread should succeed");
     }
 }
 

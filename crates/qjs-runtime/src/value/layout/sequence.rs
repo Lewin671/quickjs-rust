@@ -109,7 +109,7 @@ impl DataSequence {
                     accessors
                         .get_or_insert_with(|| Box::new(HashMap::new()))
                         .insert(values.len() as u32, pair);
-                    values.push(Value::Undefined);
+                    values.push(Value::undefined());
                 } else {
                     values.push(property.value);
                 }

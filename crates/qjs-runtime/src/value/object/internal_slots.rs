@@ -387,28 +387,28 @@ impl BuiltinSlot {
             }
             Self::MapIterator(slots) => {
                 if slots.map.is_last_reference() {
-                    pending.push(Value::Map(slots.map.clone()));
+                    pending.push(Value::map(slots.map.clone()));
                 }
             }
             Self::SetIterator(slots) => {
                 if slots.set.is_last_reference() {
-                    pending.push(Value::Set(slots.set.clone()));
+                    pending.push(Value::set(slots.set.clone()));
                 }
             }
             Self::Symbol(slots) => {
                 if let Some(wrapped) = slots.wrapped.take() {
-                    let mut value = Value::Object(wrapped);
+                    let mut value = Value::object(wrapped);
                     teardown::defer_if_last(&mut value, pending);
                 }
             }
             Self::DataView(slots) => {
                 if slots.buffer.is_last_reference() {
-                    pending.push(Value::Object(slots.buffer.clone()));
+                    pending.push(Value::object(slots.buffer.clone()));
                 }
             }
             Self::FinalizationRegistry(slots) => {
                 if slots.cleanup_callback.is_last_reference() {
-                    pending.push(Value::Function(slots.cleanup_callback.clone()));
+                    pending.push(Value::function(slots.cleanup_callback.clone()));
                 }
                 for cell in &mut slots.cells {
                     teardown::defer_if_last(&mut cell.holdings, pending);
@@ -427,7 +427,7 @@ impl BuiltinSlot {
                     match &mut reaction.target {
                         PromiseReactionTarget::NativePromise(promise) => {
                             if promise.is_last_reference() {
-                                pending.push(Value::Object(promise.clone()));
+                                pending.push(Value::object(promise.clone()));
                             }
                         }
                         PromiseReactionTarget::Functions { resolve, reject } => {
@@ -781,7 +781,7 @@ impl ObjectRef {
         if !self.is_promise_object() {
             self.set_builtin_slot(BuiltinSlot::Promise(PromiseSlots {
                 state: PromiseState::Pending,
-                result: Value::Undefined,
+                result: Value::undefined(),
                 reactions: Vec::new(),
             }));
         }

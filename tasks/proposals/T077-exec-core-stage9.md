@@ -384,3 +384,22 @@ Stop immediately, report exact measured evidence to the lead, and revert cleanly
 
 - **Payoff stage rule**: Under the formal 30-block iMac comparison + held-out acceptance run by the lead, **all four formal aggregates** — **development geomean**, **external aggregate**, **86-case equal-case selection portfolio**, and **held-out geomean** — must be **`< 1.000`** vs `main` (`a7678211`), with cumulative Rust/NG ratios and RSS also reported.
 - **Attempt budget**: **One implementation pass (S9.1 → S9.2 → S9.3) plus at most one repair round** if a screen, 3-block preview, disassembly check, or lead review identifies a localized regression or defect. If Stage 9 fails to beat `a7678211` on all four formal aggregates (or triggers any §8.3 abort criterion), stop and source-revert cleanly to `a7678211`.
+
+---
+
+## Lead Amendments
+
+Accepted by lead review (scope (a) only: opaque 8-byte `Value` + `HeapHeader`/`HeapRc`/`HeapWeak`, `Int32` excluded, landing order S9.1 → S9.2 → S9.3 → S9.4) with the following amendments:
+
+1. **Delete `drop_fn` from `HeapHeader`; dispatch on `kind`.** Drop the 8-byte `drop_fn` function pointer from `HeapHeader` so `HeapHeader` is `12 B` (`strong: Cell<u32>`, `weak: Cell<u32>`, `kind: HeapKind`, `flags: Cell<u8>`, `_pad: u16`), padded to `16 B` only where the payload requires 8-byte alignment (matching `std::rc::Rc`'s `16 B` header with zero per-object memory penalty). Cold untyped drop dispatches exhaustively on `header.kind` inside `value/heap_rc.rs`. Measure RSS at S9.2 and at the final head.
+2. **Split S9.3 into S9.3a and S9.3b.**
+   - **S9.3a**: flip `Value` to the 8-byte representation and delete `enum Value`, keeping `Clone`/`Drop` and VM slot helpers out of line (`#[inline(never)]`) calling the new seam, isolating the memory-traffic / `shl $4` / `Option<Value>` half.
+   - **S9.3b**: inline `Clone`/`Drop`/`copy_slot`/`store_slot`/`clear_slot` on the 8-byte word and delete the out-of-line switches, isolating the `value_clone_drop` self-time half.
+3. **Report instructions, wall, and their quotient at every screen.** State measured instructions ratio, wall ratio, and their quotient vs the assumed `2.5×` multiplier at S9.3a and S9.3b; stop and report if instructions improve while wall does not.
+4. **Tighten the `f64` encode tripwire.** Assert the exact valid ranges for canonicalized `f64` (note: `-f64::MAX` encodes to `0xfff1_ffff_ffff_ffff`, while `-Infinity` — which is non-NaN — encodes to `0xfff2_0000_0000_0000`; every negative NaN starts at `0xfff2_0000_0000_0001`, including `-QNaN` at `0xfffa_0000_0000_0000`, and every non-canonical positive NaN sits outside `CANON_NAN + DOUBLE_OFFSET = 0x7ffa_0000_0000_0000`). The tripwire asserts `(DOUBLE_OFFSET..=0x7ff2_0000_0000_0000) | {0x7ffa_0000_0000_0000} | (0x8002_0000_0000_0000..=0xfff2_0000_0000_0000)`.
+5. **Land `host_allocations_fit_48_bits` in S9.1a.** Verify 48-bit address fit using safe allocations with the same layouts in S9.1a before any `unsafe` exists, and run it locally + on the iMac (Linux CI executes when pushed by the lead, since this branch does not push to `origin`).
+6. **Document the public API break.** Explicitly list changed public items and replacement `pub` accessors on opaque `Value`, and update `docs/architecture.md` and crate-level docs in S9.3a alongside the flip, checking `qjs-cli` and every workspace consumer.
+7. **Guard `repr(transparent)` view punning.** Make the `kind` check the sole path to obtain `&ObjectRef` / `&JsString` / `&ArrayRef` / `&Function` / `&MapRef` / `&SetRef` / `&ProxyRef` / `&BigIntRef` views from `&RawValue`, put a `debug_assert!` on `header.kind` inside the `unsafe` block, and write the `// SAFETY:` proof in terms of that `kind` check plus layout equality.
+8. **Auditable machine rewrite + per-pattern mutation proof.** Generate S9.1's rewrite via a committed script (`scripts/rewrite_value_facade.py`) with an explicit transformation pattern inventory, and cover every pattern at least twice in the mutation-testing proof (reported per pattern).
+9. **Audit observable NaN canonicalization.** Check `compare-qjs` fixtures and the complete Test262 scan for any NaN byte-pattern dependence and report any difference against QuickJS-NG explicitly.
+10. **Per-sub-step attempt budget.** One implementation pass plus at most one repair round per sub-step; §8.3 abort criteria apply to S9.3a and S9.3b separately.

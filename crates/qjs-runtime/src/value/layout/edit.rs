@@ -218,7 +218,7 @@ impl Lookup<'_> {
                     self.store.bump_epoch();
                 }
                 let position = self.store.values.len();
-                self.store.values.push(Value::Undefined);
+                self.store.values.push(Value::undefined());
                 self.store.install(position, property, false);
             }
         }

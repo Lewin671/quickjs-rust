@@ -141,8 +141,7 @@ impl ObjectRef {
         let Some(value) = store.slot_value(slot) else {
             return false;
         };
-        if let Value::Number(number) = value {
-            let number = *number;
+        if let crate::ValueView::Number(number) = value.view() {
             drop(store);
             crate::bytecode::frame_bank::store_number_slot(dst, number);
         } else {
@@ -166,8 +165,8 @@ impl ObjectRef {
         if store.layout_id().get() != expected_id || !store.domain().ptr_eq(domain) {
             return None;
         }
-        match store.slot_value(slot) {
-            Some(Value::Number(number)) => Some(*number),
+        match store.slot_value(slot).as_ref().map(|v| v.view()) {
+            Some(crate::ValueView::Number(number)) => Some(number),
             _ => None,
         }
     }
@@ -207,8 +206,7 @@ impl ObjectRef {
             let Some(value) = store.slot_value((raw & POLY_SLOT_MASK) as usize) else {
                 return PolySharedMatch::Miss;
             };
-            if let Value::Number(number) = value {
-                let number = *number;
+            if let crate::ValueView::Number(number) = value.view() {
                 drop(store);
                 crate::bytecode::frame_bank::store_number_slot(dst, number);
             } else {
@@ -251,8 +249,9 @@ impl ObjectRef {
         if (raw & POLY_WRITABLE_BIT) != 0 {
             store.prepare_guarded_write();
             let target = store.slot_value_mut((raw & POLY_SLOT_MASK) as usize)?;
-            if let (Value::Number(dst_n), Value::Number(src_n)) = (&mut *target, value) {
-                *dst_n = *src_n;
+            if let Some(src_n) = value.as_number()
+                && target.overwrite_if_number(src_n)
+            {
                 return Some(crate::value::OwnDataPropertyWrite::Written);
             }
             let cloned = crate::bytecode::frame_bank::clone_value_fast(value);
@@ -297,8 +296,9 @@ impl ObjectRef {
         let Some(target) = store.slot_value_mut((raw & POLY_SLOT_MASK) as usize) else {
             return Err(value);
         };
-        if let (Value::Number(dst_n), Value::Number(src_n)) = (&mut *target, &value) {
-            *dst_n = *src_n;
+        if let Some(src_n) = value.as_number()
+            && target.overwrite_if_number(src_n)
+        {
             return Ok(());
         }
         let old = std::mem::replace(target, value);
@@ -325,8 +325,9 @@ impl ObjectRef {
         let Some(target) = store.slot_value_mut(slot) else {
             return Err(value);
         };
-        if let (Value::Number(dst_n), Value::Number(src_n)) = (&mut *target, &value) {
-            *dst_n = *src_n;
+        if let Some(src_n) = value.as_number()
+            && target.overwrite_if_number(src_n)
+        {
             return Ok(());
         }
         let old = std::mem::replace(target, value);
@@ -353,25 +354,23 @@ impl ObjectRef {
         let Some(target) = store.slot_value_mut(slot) else {
             return false;
         };
-        let old = match value {
-            Value::Number(n) => {
-                if let Value::Number(dst_n) = target {
-                    *dst_n = *n;
+        let old = match value.view() {
+            crate::ValueView::Number(n) => {
+                if target.overwrite_if_number(n) {
                     return true;
                 }
-                std::mem::replace(target, Value::Number(*n))
+                std::mem::replace(target, Value::number(n))
             }
-            Value::Boolean(b) => {
-                if let Value::Boolean(dst_b) = target {
-                    *dst_b = *b;
+            crate::ValueView::Boolean(b) => {
+                if target.overwrite_if_boolean(b) {
                     return true;
                 }
-                std::mem::replace(target, Value::Boolean(*b))
+                std::mem::replace(target, Value::boolean(b))
             }
-            Value::Null => std::mem::replace(target, Value::Null),
-            Value::Undefined => std::mem::replace(target, Value::Undefined),
-            heap => {
-                let cloned = crate::bytecode::frame_bank::clone_heap_value_cold(heap);
+            crate::ValueView::Null => std::mem::replace(target, Value::null()),
+            crate::ValueView::Undefined => std::mem::replace(target, Value::undefined()),
+            _ => {
+                let cloned = crate::bytecode::frame_bank::clone_heap_value_cold(value);
                 std::mem::replace(target, cloned)
             }
         };

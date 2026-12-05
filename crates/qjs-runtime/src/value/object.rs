@@ -193,12 +193,12 @@ impl Prototype {
     }
     pub(crate) fn into_value(self) -> Value {
         match self {
-            Self::Object(v) => Value::Object(v),
-            Self::Array(v) => Value::Array(v.0),
-            Self::Function(v) => Value::Function(v),
-            Self::Proxy(v) => Value::Proxy(v),
-            Self::Map(v) => Value::Map(v),
-            Self::Set(v) => Value::Set(v),
+            Self::Object(v) => Value::object(v),
+            Self::Array(v) => Value::array(v.0),
+            Self::Function(v) => Value::function(v),
+            Self::Proxy(v) => Value::proxy(v),
+            Self::Map(v) => Value::map(v),
+            Self::Set(v) => Value::set(v),
         }
     }
 
@@ -351,12 +351,12 @@ impl Prototype {
     /// The prototype as a JavaScript value, for `getPrototypeOf` and friends.
     pub(crate) fn to_value(&self) -> Value {
         match self {
-            Self::Object(object) => Value::Object(object.clone()),
-            Self::Array(array) => Value::Array(array.array()),
-            Self::Function(function) => Value::Function(function.clone()),
-            Self::Proxy(proxy) => Value::Proxy(proxy.clone()),
-            Self::Map(map) => Value::Map(map.clone()),
-            Self::Set(set) => Value::Set(set.clone()),
+            Self::Object(object) => Value::object(object.clone()),
+            Self::Array(array) => Value::array(array.array()),
+            Self::Function(function) => Value::function(function.clone()),
+            Self::Proxy(proxy) => Value::proxy(proxy.clone()),
+            Self::Map(map) => Value::map(map.clone()),
+            Self::Set(set) => Value::set(set.clone()),
         }
     }
 }
@@ -681,7 +681,7 @@ impl ObjectRef {
         if shape.input_len() != shape.unique_len() {
             for (input, slot) in shape.input_slots.iter().copied().enumerate() {
                 if input != slot {
-                    let value = std::mem::replace(&mut values[input], Value::Undefined);
+                    let value = std::mem::replace(&mut values[input], Value::undefined());
                     values[slot] = value;
                 }
             }

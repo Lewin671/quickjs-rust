@@ -35,38 +35,38 @@ impl Eq for CollectionKey {}
 
 impl Hash for CollectionKey {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        match &self.0 {
-            Value::Number(number) => {
+        match (self.0).view() {
+            crate::ValueView::Number(number) => {
                 0_u8.hash(state);
                 let bits = if number.is_nan() {
                     f64::NAN.to_bits()
-                } else if *number == 0.0 {
+                } else if number == 0.0 {
                     0_f64.to_bits()
                 } else {
                     number.to_bits()
                 };
                 bits.hash(state);
             }
-            Value::String(value) => {
+            crate::ValueView::String(value) => {
                 1_u8.hash(state);
                 value.hash(state);
             }
-            Value::Boolean(value) => {
+            crate::ValueView::Boolean(value) => {
                 2_u8.hash(state);
                 value.hash(state);
             }
-            Value::Null => 3_u8.hash(state),
-            Value::Undefined => 4_u8.hash(state),
-            Value::BigInt(value) => {
+            crate::ValueView::Null => 3_u8.hash(state),
+            crate::ValueView::Undefined => 4_u8.hash(state),
+            crate::ValueView::BigInt(value) => {
                 5_u8.hash(state);
                 value.hash(state);
             }
-            Value::Object(value) => reference_hash(6, value.address(), state),
-            Value::Array(value) => reference_hash(7, value.address(), state),
-            Value::Function(value) => reference_hash(8, value.address(), state),
-            Value::Map(value) => reference_hash(9, value.address(), state),
-            Value::Set(value) => reference_hash(10, value.address(), state),
-            Value::Proxy(value) => reference_hash(11, value.address(), state),
+            crate::ValueView::Object(value) => reference_hash(6, value.address(), state),
+            crate::ValueView::Array(value) => reference_hash(7, value.address(), state),
+            crate::ValueView::Function(value) => reference_hash(8, value.address(), state),
+            crate::ValueView::Map(value) => reference_hash(9, value.address(), state),
+            crate::ValueView::Set(value) => reference_hash(10, value.address(), state),
+            crate::ValueView::Proxy(value) => reference_hash(11, value.address(), state),
         }
     }
 }
@@ -91,30 +91,30 @@ mod tests {
 
     #[test]
     fn same_value_zero_keys_hash_alike() {
-        assert_eq!(hash(&Value::Number(0.0)), hash(&Value::Number(-0.0)));
+        assert_eq!(hash(&Value::number(0.0)), hash(&Value::number(-0.0)));
         assert_eq!(
-            hash(&Value::Number(f64::NAN)),
-            hash(&Value::Number(-f64::NAN))
+            hash(&Value::number(f64::NAN)),
+            hash(&Value::number(-f64::NAN))
         );
         assert_eq!(
-            CollectionKey::new(&Value::Number(f64::NAN)),
-            CollectionKey::new(&Value::Number(-f64::NAN))
+            CollectionKey::new(&Value::number(f64::NAN)),
+            CollectionKey::new(&Value::number(-f64::NAN))
         );
         assert_eq!(
-            CollectionKey::new(&Value::Number(0.0)),
-            CollectionKey::new(&Value::Number(-0.0))
+            CollectionKey::new(&Value::number(0.0)),
+            CollectionKey::new(&Value::number(-0.0))
         );
     }
 
     #[test]
     fn strings_that_share_code_units_share_a_key() {
-        let pair = Value::String(JsString::from("\u{1F600}"));
-        let halves = Value::String(JsString::from_units(&[0xD83D, 0xDE00]));
+        let pair = Value::string(JsString::from("\u{1F600}"));
+        let halves = Value::string(JsString::from_units(&[0xD83D, 0xDE00]));
         assert_eq!(CollectionKey::new(&pair), CollectionKey::new(&halves));
         assert_eq!(hash(&pair), hash(&halves));
 
-        let pua_scalar = Value::String(JsString::from("\u{F0000}"));
-        let lone_surrogate = Value::String(JsString::from_code_unit(0xD800));
+        let pua_scalar = Value::string(JsString::from("\u{F0000}"));
+        let lone_surrogate = Value::string(JsString::from_code_unit(0xD800));
         assert_ne!(
             CollectionKey::new(&pua_scalar),
             CollectionKey::new(&lone_surrogate)
@@ -124,16 +124,16 @@ mod tests {
     #[test]
     fn distinct_primitives_stay_distinct() {
         assert_ne!(
-            CollectionKey::new(&Value::Number(1.0)),
-            CollectionKey::new(&Value::Boolean(true))
+            CollectionKey::new(&Value::number(1.0)),
+            CollectionKey::new(&Value::boolean(true))
         );
         assert_ne!(
-            CollectionKey::new(&Value::Null),
-            CollectionKey::new(&Value::Undefined)
+            CollectionKey::new(&Value::null()),
+            CollectionKey::new(&Value::undefined())
         );
         assert_ne!(
-            CollectionKey::new(&Value::String(JsString::from("a"))),
-            CollectionKey::new(&Value::String(JsString::from("b")))
+            CollectionKey::new(&Value::string(JsString::from("a"))),
+            CollectionKey::new(&Value::string(JsString::from("b")))
         );
     }
 }

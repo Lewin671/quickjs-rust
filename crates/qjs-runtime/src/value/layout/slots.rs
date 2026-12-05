@@ -24,7 +24,7 @@ impl NamedStore {
     pub(super) fn install(&mut self, position: usize, property: Property, existing: bool) {
         self.before_value_write(existing);
         if let Some(pair) = property.shared_accessors() {
-            self.values[position] = Value::Undefined;
+            self.values[position] = Value::undefined();
             self.cold
                 .get_or_insert_with(|| Box::new(HashMap::new()))
                 .insert(position as u32, pair);
@@ -87,12 +87,12 @@ impl NamedStore {
     #[inline(always)]
     pub(crate) fn load_guarded_data(&self, slot: usize) -> Option<Value> {
         let value = self.values.get_slot(slot)?;
-        Some(match value {
-            Value::Number(number) => Value::Number(*number),
-            Value::Boolean(b) => Value::Boolean(*b),
-            Value::Null => Value::Null,
-            Value::Undefined => Value::Undefined,
-            other => other.clone(),
+        Some(match value.view() {
+            crate::ValueView::Number(number) => Value::number(number),
+            crate::ValueView::Boolean(b) => Value::boolean(b),
+            crate::ValueView::Null => Value::null(),
+            crate::ValueView::Undefined => Value::undefined(),
+            other => other.to_value(),
         })
     }
     #[inline(always)]
@@ -104,18 +104,17 @@ impl NamedStore {
         let Some(target) = self.values.get_mut(slot) else {
             return false;
         };
-        if let Value::Number(previous) = target {
-            *previous = number;
+        if target.overwrite_if_number(number) {
         } else {
-            *target = Value::Number(number);
+            *target = Value::number(number);
         }
         self.verify_slot(slot);
         true
     }
     #[inline(always)]
     pub(crate) fn load_guarded_number(&self, slot: usize) -> Option<f64> {
-        match self.values.get(slot)? {
-            Value::Number(n) => Some(*n),
+        match (self.values.get(slot)?).view() {
+            crate::ValueView::Number(n) => Some(n),
             _ => None,
         }
     }

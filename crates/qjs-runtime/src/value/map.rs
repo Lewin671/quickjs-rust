@@ -127,7 +127,7 @@ impl MapRef {
             }
             data.index.get_mut().clear();
             if !data.orphan_sweep.get() && data.object.is_last_reference() {
-                pending.push(Value::Object(data.object.clone()));
+                pending.push(Value::object(data.object.clone()));
             }
         }
     }
@@ -279,8 +279,8 @@ impl fmt::Debug for MapRef {
 }
 
 fn canonical_map_key(key: Value) -> Value {
-    if matches!(key, Value::Number(value) if value == 0.0) {
-        Value::Number(0.0)
+    if matches!(key.view(), crate::ValueView::Number(value) if value == 0.0) {
+        Value::number(0.0)
     } else {
         key
     }
