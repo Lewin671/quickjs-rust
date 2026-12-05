@@ -8,15 +8,15 @@ fn try_and_finally_instantiate_function_declarations_before_statements() {
             "{strict}var seen=[];function t(){{try{{return f();function f(){{return 7;}}}} \
             finally{{seen.push(g());function g(){{return 8;}}}}}}t()+':'+seen.join();"
         );
-        assert_eq!(eval(&source), Ok(Value::String("7:8".into())), "{source}");
+        assert_eq!(eval(&source), Ok(Value::string("7:8".into())), "{source}");
     }
     assert_eq!(
         eval("var f;try{function f(){return 1;}}finally{}f();"),
-        Ok(Value::Number(1.0))
+        Ok(Value::number(1.0))
     );
     assert_eq!(
         eval("'use strict';try{function f(){return 1;}}finally{}typeof f;"),
-        Ok(Value::String("undefined".into()))
+        Ok(Value::string("undefined".into()))
     );
 }
 
@@ -36,7 +36,7 @@ fn inner_block_shadows_do_not_hide_captures_outside_the_block() {
             let expected = if write { "1:1" } else { "outer:outer" };
             assert_eq!(
                 eval(&source),
-                Ok(Value::String(expected.into())),
+                Ok(Value::string(expected.into())),
                 "{source}"
             );
         }
@@ -47,7 +47,7 @@ fn inner_block_shadows_do_not_hide_captures_outside_the_block() {
 fn named_expression_self_scope_precedes_an_outer_homonym_despite_inner_shadow() {
     assert_eq!(
         eval("var nf='outer';(function nf(){{let nf='block';}return typeof nf;})()"),
-        Ok(Value::String("function".into()))
+        Ok(Value::string("function".into()))
     );
 }
 
@@ -55,7 +55,7 @@ fn named_expression_self_scope_precedes_an_outer_homonym_despite_inner_shadow() 
 fn global_identifier_lookup_reaches_inherited_data_and_getters() {
     assert_eq!(
         eval("Object.prototype.protoG='fromProto';protoG+':'+typeof protoG;"),
-        Ok(Value::String("fromProto:string".into()))
+        Ok(Value::string("fromProto:string".into()))
     );
     for read in [
         "protoG",
@@ -66,7 +66,7 @@ fn global_identifier_lookup_reaches_inherited_data_and_getters() {
         let source = format!(
             "var reads=0;Object.defineProperty(Object.prototype,'protoG',{{configurable:true,get(){{reads++;return this===globalThis?42:-1;}}}});var r={read};r+':'+reads;"
         );
-        assert_eq!(eval(&source), Ok(Value::String("42:1".into())), "{source}");
+        assert_eq!(eval(&source), Ok(Value::string("42:1".into())), "{source}");
     }
 }
 
@@ -78,7 +78,7 @@ fn inherited_global_getters_are_not_probed_or_folded_by_loop_plans() {
         function run(){function h(x){return protoG+x;}var s=0;for(var i=0;i<100;i++)s+=h(i);return s;} \
         run()+':'+reads;"
         ),
-        Ok(Value::String("5050:100".into()))
+        Ok(Value::string("5050:100".into()))
     );
 }
 
@@ -88,19 +88,19 @@ fn with_tagged_and_optional_calls_preserve_the_selected_receiver() {
         let source = format!(
             "var o={{v:7,f:function(){{return this===o?this.v:-1;}}}},r;with(o){{r={call};}}r;"
         );
-        assert_eq!(eval(&source), Ok(Value::Number(7.0)), "{source}");
+        assert_eq!(eval(&source), Ok(Value::number(7.0)), "{source}");
         let source = format!(
             "var o={{v:7,f:function(){{return this.v;}}}},g;with(o){{g=function(){{return {call};}};}}g();"
         );
-        assert_eq!(eval(&source), Ok(Value::Number(7.0)), "{source}");
+        assert_eq!(eval(&source), Ok(Value::number(7.0)), "{source}");
     }
     assert_eq!(
         eval("var n=0,r;with({f:null}){r=f?.(n++);}typeof r+':'+n;"),
-        Ok(Value::String("undefined:0".into()))
+        Ok(Value::string("undefined:0".into()))
     );
     assert_eq!(
         eval("var o={f(){return this===o;}};with(o){f?.(delete o.f);}"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -112,7 +112,7 @@ fn labeled_continue_reenters_nested_lexicals_in_tdz() {
         );
         assert_eq!(
             eval(&source),
-            Ok(Value::String("ReferenceError:ReferenceError".into())),
+            Ok(Value::string("ReferenceError:ReferenceError".into())),
             "{source}"
         );
     }
@@ -120,7 +120,7 @@ fn labeled_continue_reenters_nested_lexicals_in_tdz() {
         eval(
             "var f=[];outer:for(var i=0;i<3;i++){{let x=i;f.push(()=>x);continue outer;}}f.map(g=>g()).join();"
         ),
-        Ok(Value::String("0,1,2".into()))
+        Ok(Value::string("0,1,2".into()))
     );
 }
 
@@ -130,13 +130,13 @@ fn abrupt_reentry_preserves_finally_reads_and_escaped_tdz_instances() {
         eval(
             "var out=[];outer:for(var i=0;i<2;i++){let x=i;try{continue outer;}finally{out.push(x);}}out.join();"
         ),
-        Ok(Value::String("0,1".into()))
+        Ok(Value::string("0,1".into()))
     );
     assert_eq!(
         eval(
             "var fs=[];outer:for(var i=0;i<2;i++){{fs.push(()=>x);if(i===0)continue outer;let x=i;}}var r;try{fs[0]();}catch(e){r=e.name;}r+':'+fs[1]();"
         ),
-        Ok(Value::String("ReferenceError:1".into()))
+        Ok(Value::string("ReferenceError:1".into()))
     );
 }
 
@@ -150,7 +150,7 @@ fn separate_scripts_reject_lexical_redeclaration_over_an_independent_property() 
         );
         assert_eq!(
             crate::eval_test262(&source),
-            Ok(Value::String("SyntaxError:10:1:false".into())),
+            Ok(Value::string("SyntaxError:10:1:false".into())),
             "{source}"
         );
     }
@@ -166,7 +166,7 @@ fn annex_b_outer_var_copy_waits_for_the_declaration_statement() {
         let source = format!("var f;try{{{block}}}catch(e){{}}typeof f;");
         assert_eq!(
             eval(&source),
-            Ok(Value::String("undefined".into())),
+            Ok(Value::string("undefined".into())),
             "{source}"
         );
     }
@@ -174,15 +174,15 @@ fn annex_b_outer_var_copy_waits_for_the_declaration_statement() {
         eval(
             "var before,after;{before=typeof f;function f(){}after=typeof f;}before+':'+after+':'+typeof f;"
         ),
-        Ok(Value::String("function:function:function".into()))
+        Ok(Value::string("function:function:function".into()))
     );
     assert_eq!(
         eval("var f='outer',before;{before=f();function f(){return 'inner';}}before+':'+typeof f;"),
-        Ok(Value::String("inner:function".into()))
+        Ok(Value::string("inner:function".into()))
     );
     assert_eq!(
         eval("var f='outer';try{throw 0;}catch(e){}finally{if(false){function f(){}}}f;"),
-        Ok(Value::String("outer".into()))
+        Ok(Value::string("outer".into()))
     );
 }
 
@@ -192,6 +192,6 @@ fn block_instantiation_does_not_publish_annex_b_vars_before_their_statement() {
         eval(
             "var f,before;function read(){return typeof f;} {before=read();function f(){}}before+':'+read();"
         ),
-        Ok(Value::String("undefined:function".into()))
+        Ok(Value::string("undefined:function".into()))
     );
 }

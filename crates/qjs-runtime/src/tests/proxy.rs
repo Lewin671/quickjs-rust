@@ -4,25 +4,25 @@ use crate::{Value, eval};
 fn evaluates_proxy_constructor_and_basic_traps() {
     assert_eq!(
         eval("typeof Proxy + ':' + Proxy.length;"),
-        Ok(Value::String("function:2".to_owned().into()))
+        Ok(Value::string("function:2".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let p = new Proxy({ value: 1 }, { get: function(target, key) { return key === 'value' ? 7 : target[key]; } }); p.value;"
         ),
-        Ok(Value::Number(7.0))
+        Ok(Value::number(7.0))
     );
     assert_eq!(
         eval(
             "let p = new Proxy({}, { has: function(target, key) { return key === 'present'; } }); ('present' in p) + ':' + ('missing' in p);"
         ),
-        Ok(Value::String("true:false".to_owned().into()))
+        Ok(Value::string("true:false".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let deleted = ''; let p = new Proxy({ value: 1 }, { deleteProperty: function(target, key) { deleted = key; return true; } }); Reflect.deleteProperty(p, 'value'); deleted;"
         ),
-        Ok(Value::String("value".to_owned().into()))
+        Ok(Value::string("value".to_owned().into()))
     );
 }
 
@@ -32,19 +32,19 @@ fn evaluates_proxy_revocable_and_revoked_operations() {
         eval(
             "let r = Proxy.revocable({ value: 1 }, {}); r.proxy.value + ':' + typeof r.revoke + ':' + Proxy.revocable.length;"
         ),
-        Ok(Value::String("1:function:2".to_owned().into()))
+        Ok(Value::string("1:function:2".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let r = Proxy.revocable({ value: 1 }, {}); r.revoke(); r.revoke(); let caught = false; try { r.proxy.value; } catch (error) { caught = error instanceof TypeError; } caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
             "let r = Proxy.revocable([], {}); r.revoke(); let caught = false; try { [].concat(r.proxy); } catch (error) { caught = error instanceof TypeError; } caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -54,28 +54,28 @@ fn evaluates_proxy_apply_trap() {
         eval(
             "let p = new Proxy(function () {}, { apply: function(target, thisArg, args) { return args[0] + args[1]; } }); p(3, 4);"
         ),
-        Ok(Value::Number(7.0))
+        Ok(Value::number(7.0))
     );
     // Absent apply trap forwards to the callable target.
     assert_eq!(
         eval("let p = new Proxy(function (a, b) { return a * b; }, {}); p(3, 4);"),
-        Ok(Value::Number(12.0))
+        Ok(Value::number(12.0))
     );
     // A callable proxy reports `typeof` as function.
     assert_eq!(
         eval("typeof new Proxy(function () {}, {});"),
-        Ok(Value::String("function".to_owned().into()))
+        Ok(Value::string("function".to_owned().into()))
     );
     assert_eq!(
         eval("typeof new Proxy({}, {});"),
-        Ok(Value::String("object".to_owned().into()))
+        Ok(Value::string("object".to_owned().into()))
     );
     // Reflect.apply routes through the apply trap.
     assert_eq!(
         eval(
             "let p = new Proxy(function () {}, { apply: function(t, thisArg, args) { return args.length; } }); Reflect.apply(p, null, [1, 2, 3]);"
         ),
-        Ok(Value::Number(3.0))
+        Ok(Value::number(3.0))
     );
 }
 
@@ -85,33 +85,33 @@ fn evaluates_proxy_construct_trap() {
         eval(
             "let p = new Proxy(function () {}, { construct: function(target, args) { return { sum: args[0] + args[1] }; } }); (new p(3, 4)).sum;"
         ),
-        Ok(Value::Number(7.0))
+        Ok(Value::number(7.0))
     );
     // Absent construct trap forwards to the target constructor.
     assert_eq!(
         eval("function Point(x) { this.x = x; } let p = new Proxy(Point, {}); (new p(9)).x;"),
-        Ok(Value::Number(9.0))
+        Ok(Value::number(9.0))
     );
     // A construct trap returning a non-object is a TypeError.
     assert_eq!(
         eval(
             "let p = new Proxy(function () {}, { construct: function() { return 5; } }); let caught = false; try { new p(); } catch (error) { caught = error instanceof TypeError; } caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     // Constructing a non-constructor proxy target is a TypeError.
     assert_eq!(
         eval(
             "let p = new Proxy({}, {}); let caught = false; try { new p(); } catch (error) { caught = error instanceof TypeError; } caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     // Reflect.construct routes through the construct trap with newTarget.
     assert_eq!(
         eval(
             "let nt; let p = new Proxy(function () {}, { construct: function(t, args, newTarget) { nt = newTarget; return {}; } }); Reflect.construct(p, [], Array); nt === Array;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -121,19 +121,19 @@ fn evaluates_proxy_traps_used_by_array_operations() {
         eval(
             "let caught = false; let p = new Proxy({ length: 1 }, { has: function() { throw new TypeError('has'); } }); try { Array.prototype.copyWithin.call(p, 0, 0); } catch (error) { caught = error instanceof TypeError; } caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
             "let caught = false; let p = new Proxy({ 42: true, length: 43 }, { deleteProperty: function(target, key) { if (key === '42') { throw new TypeError('delete'); } return true; } }); try { Array.prototype.copyWithin.call(p, 42, 0); } catch (error) { caught = error instanceof TypeError; } caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
             "let p = new Proxy([], { get: function(target, key) { if (key === 'length') { return Number.MAX_SAFE_INTEGER; } return target[key]; } }); let caught = false; try { [].concat(1, p); } catch (error) { caught = error instanceof TypeError; } caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -145,7 +145,7 @@ fn evaluates_proxy_define_property_trap() {
         eval(
             "let t = {}; Object.defineProperty(t, 'a', { value: 0, writable: true, configurable: false }); let seen; let p = new Proxy(t, { defineProperty: function(target, key, desc) { seen = key + ':' + desc.value + ':' + desc.configurable; return true; } }); Object.defineProperty(p, 'a', { value: 1, configurable: false }); seen;"
         ),
-        Ok(Value::String("a:1:false".to_owned().into()))
+        Ok(Value::string("a:1:false".to_owned().into()))
     );
     // Defining a property on a non-extensible target through a trap that does
     // not actually add it violates the invariant.
@@ -153,7 +153,7 @@ fn evaluates_proxy_define_property_trap() {
         eval(
             "let t = Object.preventExtensions({}); let p = new Proxy(t, { defineProperty: function() { return true; } }); let caught = false; try { Object.defineProperty(p, 'a', { value: 1 }); } catch (error) { caught = error instanceof TypeError; } caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     // Reporting a non-configurable definition absent on the target is a
     // TypeError.
@@ -161,21 +161,21 @@ fn evaluates_proxy_define_property_trap() {
         eval(
             "let p = new Proxy({}, { defineProperty: function() { return true; } }); let caught = false; try { Object.defineProperty(p, 'a', { value: 1, configurable: false }); } catch (error) { caught = error instanceof TypeError; } caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     // A falsy trap result fails the Object.defineProperty.
     assert_eq!(
         eval(
             "let p = new Proxy({}, { defineProperty: function() { return false; } }); let caught = false; try { Object.defineProperty(p, 'a', { value: 1 }); } catch (error) { caught = error instanceof TypeError; } caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     // FromPropertyDescriptor creates the trap argument in the current realm.
     assert_eq!(
         eval(
             "let desc; let p = new Proxy({}, { defineProperty: function(target, key, descriptor) { desc = descriptor; return true; } }); p.a = 0; Object.getPrototypeOf(desc) === Object.prototype;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -186,28 +186,28 @@ fn evaluates_proxy_get_own_property_descriptor_trap() {
         eval(
             "let p = new Proxy({}, { getOwnPropertyDescriptor: function() { return { value: 9, configurable: true, enumerable: true, writable: true }; } }); Object.getOwnPropertyDescriptor(p, 'a').value;"
         ),
-        Ok(Value::Number(9.0))
+        Ok(Value::number(9.0))
     );
     // Returning undefined for a non-configurable target property is rejected.
     assert_eq!(
         eval(
             "let t = {}; Object.defineProperty(t, 'a', { value: 1, configurable: false }); let p = new Proxy(t, { getOwnPropertyDescriptor: function() { return undefined; } }); let caught = false; try { Object.getOwnPropertyDescriptor(p, 'a'); } catch (error) { caught = error instanceof TypeError; } caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     // A non-object, non-undefined trap result is a TypeError.
     assert_eq!(
         eval(
             "let p = new Proxy({}, { getOwnPropertyDescriptor: function() { return 5; } }); let caught = false; try { Object.getOwnPropertyDescriptor(p, 'a'); } catch (error) { caught = error instanceof TypeError; } caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     // Reporting a property as non-configurable while the target lacks it fails.
     assert_eq!(
         eval(
             "let p = new Proxy({}, { getOwnPropertyDescriptor: function() { return { value: 1, configurable: false }; } }); let caught = false; try { Object.getOwnPropertyDescriptor(p, 'a'); } catch (error) { caught = error instanceof TypeError; } caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -218,26 +218,26 @@ fn evaluates_proxy_extensibility_traps() {
         eval(
             "let p = new Proxy({}, { isExtensible: function(target) { return Reflect.isExtensible(target); } }); Object.isExtensible(p);"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
             "let p = new Proxy({}, { isExtensible: function() { return false; } }); let caught = false; try { Object.isExtensible(p); } catch (error) { caught = error instanceof TypeError; } caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     // preventExtensions trap must actually leave the target non-extensible.
     assert_eq!(
         eval(
             "let count = 0; let p = new Proxy({}, { preventExtensions: function(target) { count++; Object.preventExtensions(target); return true; } }); Object.preventExtensions(p); count + ':' + Object.isExtensible(p);"
         ),
-        Ok(Value::String("1:false".to_owned().into()))
+        Ok(Value::string("1:false".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let p = new Proxy({}, { preventExtensions: function() { return true; } }); let caught = false; try { Object.preventExtensions(p); } catch (error) { caught = error instanceof TypeError; } caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     // Absent traps forward to a Proxy target's own internal methods.
     assert_eq!(
@@ -248,7 +248,7 @@ fn evaluates_proxy_extensibility_traps() {
              let p = new Proxy(target, {}); \
              Object.isExtensible(p) + ':' + (calls > 0);"
         ),
-        Ok(Value::String("false:true".to_owned().into()))
+        Ok(Value::string("false:true".to_owned().into()))
     );
     // deleteProperty forwards through a Proxy target: a configurable property is
     // dropped, a non-configurable one reports false.
@@ -257,14 +257,14 @@ fn evaluates_proxy_extensibility_traps() {
             "let t = {}; Object.defineProperty(t, 'a', { value: 1, configurable: true }); \
              let p = new Proxy(new Proxy(t, {}), {}); (delete p.a) + ':' + ('a' in t);"
         ),
-        Ok(Value::String("true:false".to_owned().into()))
+        Ok(Value::string("true:false".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let t = {}; Object.defineProperty(t, 'b', { value: 1, configurable: false }); \
              let p = new Proxy(new Proxy(t, {}), {}); Reflect.deleteProperty(p, 'b') + ':' + ('b' in t);"
         ),
-        Ok(Value::String("false:true".to_owned().into()))
+        Ok(Value::string("false:true".to_owned().into()))
     );
 }
 
@@ -275,35 +275,35 @@ fn evaluates_proxy_prototype_traps() {
         eval(
             "let proto = { tag: 1 }; let p = new Proxy({}, { getPrototypeOf: function() { return proto; } }); Object.getPrototypeOf(p) === proto;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     // A non-object, non-null trap result is a TypeError.
     assert_eq!(
         eval(
             "let p = new Proxy({}, { getPrototypeOf: function() { return 5; } }); let caught = false; try { Object.getPrototypeOf(p); } catch (error) { caught = error instanceof TypeError; } caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     // getPrototypeOf on a non-extensible target must report the real prototype.
     assert_eq!(
         eval(
             "let t = Object.preventExtensions({}); let p = new Proxy(t, { getPrototypeOf: function() { return { x: 1 }; } }); let caught = false; try { Object.getPrototypeOf(p); } catch (error) { caught = error instanceof TypeError; } caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     // setPrototypeOf trap success is reflected through Reflect.setPrototypeOf.
     assert_eq!(
         eval(
             "let seen; let p = new Proxy({}, { setPrototypeOf: function(target, proto) { seen = proto; return true; } }); let r = Reflect.setPrototypeOf(p, null); r + ':' + (seen === null);"
         ),
-        Ok(Value::String("true:true".to_owned().into()))
+        Ok(Value::string("true:true".to_owned().into()))
     );
     // Changing the prototype of a non-extensible target is a TypeError.
     assert_eq!(
         eval(
             "let t = Object.preventExtensions({}); let p = new Proxy(t, { setPrototypeOf: function() { return true; } }); let caught = false; try { Object.setPrototypeOf(p, {}); } catch (error) { caught = error instanceof TypeError; } caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     // An absent setPrototypeOf trap forwards to the target; a Proxy target runs
     // its own trap.
@@ -312,7 +312,7 @@ fn evaluates_proxy_prototype_traps() {
             "let seen; let target = new Proxy({}, { setPrototypeOf(t, v) { seen = v; return true; } }); \
              let proto = {}; Object.setPrototypeOf(new Proxy(target, {}), proto); seen === proto;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     // The non-extensible invariant runs the target's own [[IsExtensible]]: a
     // proxy target whose isExtensible trap throws propagates that completion.
@@ -329,7 +329,7 @@ fn evaluates_proxy_prototype_traps() {
             "let proto = { tag: 7 }; let target = new Proxy({}, { getPrototypeOf() { return proto; } }); \
              Object.getPrototypeOf(new Proxy(target, {})) === proto;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -340,35 +340,35 @@ fn evaluates_proxy_own_keys_trap() {
         eval(
             "let p = new Proxy({}, { ownKeys: function() { return ['b', 'a']; } }); Reflect.ownKeys(p).join(',');"
         ),
-        Ok(Value::String("b,a".to_owned().into()))
+        Ok(Value::string("b,a".to_owned().into()))
     );
     // Duplicate keys in the trap result are a TypeError.
     assert_eq!(
         eval(
             "let p = new Proxy({}, { ownKeys: function() { return ['a', 'a']; } }); let caught = false; try { Reflect.ownKeys(p); } catch (error) { caught = error instanceof TypeError; } caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     // Non-string/symbol elements are a TypeError.
     assert_eq!(
         eval(
             "let p = new Proxy({}, { ownKeys: function() { return [1]; } }); let caught = false; try { Reflect.ownKeys(p); } catch (error) { caught = error instanceof TypeError; } caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     // Omitting a non-configurable target key is a TypeError.
     assert_eq!(
         eval(
             "let t = {}; Object.defineProperty(t, 'a', { value: 1, configurable: false }); let p = new Proxy(t, { ownKeys: function() { return []; } }); let caught = false; try { Reflect.ownKeys(p); } catch (error) { caught = error instanceof TypeError; } caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     // A non-extensible target requires its keys exactly.
     assert_eq!(
         eval(
             "let t = { a: 1 }; Object.preventExtensions(t); let p = new Proxy(t, { ownKeys: function() { return ['a', 'b']; } }); let caught = false; try { Reflect.ownKeys(p); } catch (error) { caught = error instanceof TypeError; } caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -420,7 +420,7 @@ fn proxy_traps_enforce_target_consistency_invariants() {
             "let t = { a: 1 }; let p = new Proxy(t, { get() { return 9; }, has() { return false; }, set() { return true; }, deleteProperty() { return true; } }); \
              p.a + ':' + ('a' in p) + ':' + ((p.a = 5), true) + ':' + (delete p.a);"
         ),
-        Ok(Value::String("9:false:true:true".to_owned().into()))
+        Ok(Value::string("9:false:true:true".to_owned().into()))
     );
 }
 
@@ -433,7 +433,7 @@ fn dispatches_proxy_traps_through_the_prototype_chain() {
             "let p = new Proxy({}, { get(target, key, receiver) { return key === 'foo' ? 3 : undefined; } }); \
              let o = Object.create(p); o.foo;"
         ),
-        Ok(Value::Number(3.0))
+        Ok(Value::number(3.0))
     );
     // A `set` walking the prototype chain reaches the proxy `set` trap, which
     // receives the target, key, value, and the original receiver.
@@ -443,7 +443,7 @@ fn dispatches_proxy_traps_through_the_prototype_chain() {
              let handler = { set(t, prop, value, receiver) { log = (t === target) + ':' + prop + ':' + value + ':' + (receiver === o); return true; } }; \
              let p = new Proxy(target, handler); var o = Object.create(p); o.prop = 'v'; log;"
         ),
-        Ok(Value::String("true:prop:v:true".to_owned().into()))
+        Ok(Value::string("true:prop:v:true".to_owned().into()))
     );
     // An absent trap forwards through a proxy target that is itself a proxy.
     assert_eq!(
@@ -451,7 +451,7 @@ fn dispatches_proxy_traps_through_the_prototype_chain() {
             "let inner = new Proxy({}, { get(t, k) { return k === 'x' ? 42 : undefined; } }); \
              let outer = new Proxy(inner, { get: null }); Object.create(outer).x;"
         ),
-        Ok(Value::Number(42.0))
+        Ok(Value::number(42.0))
     );
 }
 
@@ -459,17 +459,17 @@ fn dispatches_proxy_traps_through_the_prototype_chain() {
 fn compares_proxy_values_by_identity() {
     assert_eq!(
         eval("let p = new Proxy({}, {}); p === p;"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
             "let p = new Proxy({}, {}); let o = Object.create(p); Object.getPrototypeOf(o) === p;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval("new Proxy({}, {}) === new Proxy({}, {});"),
-        Ok(Value::Boolean(false))
+        Ok(Value::boolean(false))
     );
 }
 
@@ -480,7 +480,7 @@ fn in_operator_propagates_proxy_has_trap_throw() {
             "let thrown = false; let p = new Proxy({}, { has() { throw new TypeError('boom'); } }); \
              try { 'attr' in p; } catch (e) { thrown = e instanceof TypeError; } thrown;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -494,7 +494,7 @@ fn has_own_property_and_property_is_enumerable_dispatch_proxy_trap() {
              let p = new Proxy(inner, { getOwnPropertyDescriptor: null }); \
              p.hasOwnProperty('foo') + ':' + p.hasOwnProperty('bar');"
         ),
-        Ok(Value::String("true:false".to_owned().into()))
+        Ok(Value::string("true:false".to_owned().into()))
     );
     // propertyIsEnumerable reads the trap-reported enumerable flag.
     assert_eq!(
@@ -502,7 +502,7 @@ fn has_own_property_and_property_is_enumerable_dispatch_proxy_trap() {
             "let p = new Proxy({}, { getOwnPropertyDescriptor(t, k) { return { value: 1, enumerable: true, configurable: true }; } }); \
              p.propertyIsEnumerable('x');"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -516,7 +516,7 @@ fn instanceof_dispatches_proxy_get_prototype_of_trap() {
              let p = new Proxy({}, { getPrototypeOf() { return Custom.prototype; } }); \
              p instanceof Custom;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     // A getPrototypeOf trap that contradicts a non-extensible target's prototype
     // violates the invariant, and `instanceof` propagates that TypeError.
@@ -529,12 +529,12 @@ fn instanceof_dispatches_proxy_get_prototype_of_trap() {
              let threw = false; \
              try { p instanceof Custom; } catch (e) { threw = e instanceof TypeError; } threw;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     // Ordinary instanceof is unaffected.
     assert_eq!(
         eval("([] instanceof Array) + ':' + ({} instanceof Object) + ':' + (1 instanceof Object);"),
-        Ok(Value::String("true:true:false".to_owned().into()))
+        Ok(Value::string("true:true:false".to_owned().into()))
     );
 }
 
@@ -550,7 +550,7 @@ fn define_property_rejects_non_writable_redefinition_of_non_configurable_writabl
              try { Reflect.defineProperty(p, 'prop', { writable: false }); } catch (e) { threw = e instanceof TypeError; } \
              threw + ':' + calls;"
         ),
-        Ok(Value::String("true:1".to_owned().into()))
+        Ok(Value::string("true:1".to_owned().into()))
     );
 }
 
@@ -563,7 +563,7 @@ fn revoked_function_proxy_stays_callable_for_typeof() {
             "let r = Proxy.revocable(function() {}, {}); r.revoke(); \
              typeof new Proxy(r.proxy, {});"
         ),
-        Ok(Value::String("function".to_owned().into()))
+        Ok(Value::string("function".to_owned().into()))
     );
     // A revoked non-callable proxy stays an object.
     assert_eq!(
@@ -571,7 +571,7 @@ fn revoked_function_proxy_stays_callable_for_typeof() {
             "let r = Proxy.revocable({}, {}); r.revoke(); \
              typeof new Proxy(r.proxy, {});"
         ),
-        Ok(Value::String("object".to_owned().into()))
+        Ok(Value::string("object".to_owned().into()))
     );
 }
 
@@ -579,14 +579,14 @@ fn revoked_function_proxy_stays_callable_for_typeof() {
 fn revocation_function_is_anonymous() {
     assert_eq!(
         eval("Proxy.revocable({}, {}).revoke.name;"),
-        Ok(Value::String(crate::JsString::default()))
+        Ok(Value::string(crate::JsString::default()))
     );
     assert_eq!(
         eval(
             "let d = Object.getOwnPropertyDescriptor(Proxy.revocable({}, {}).revoke, 'name'); \
              d.writable + ':' + d.enumerable + ':' + d.configurable;"
         ),
-        Ok(Value::String("false:false:true".to_owned().into()))
+        Ok(Value::string("false:false:true".to_owned().into()))
     );
 }
 
@@ -594,7 +594,7 @@ fn revocation_function_is_anonymous() {
 fn object_create_accepts_an_array_prototype() {
     assert_eq!(
         eval("let o = Object.create([7, 8, 9]); o.length + ':' + o[1];"),
-        Ok(Value::String("3:8".to_owned().into()))
+        Ok(Value::string("3:8".to_owned().into()))
     );
 }
 
@@ -632,7 +632,7 @@ fn nested_proxy_targets_participate_in_outer_invariants() {
              } \
              [invariant('get'), invariant('has'), invariant('set'), invariant('deleteProperty'), ownKeysOrder()].join('|');"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "true:1|true:1|true:1|true:1|e,k,d".to_owned().into()
         ))
     );
@@ -653,7 +653,7 @@ fn proxy_own_keys_keeps_a_snapshot_key_deleted_during_descriptor_lookup() {
              let outer = new Proxy(inner, { ownKeys() { return ['x']; } }); \
              Reflect.ownKeys(outer).join(',');"
         ),
-        Ok(Value::String("x".to_owned().into()))
+        Ok(Value::string("x".to_owned().into()))
     );
 }
 
@@ -680,7 +680,7 @@ fn proxy_own_keys_classifies_missing_symbol_with_all_snapshot_keys_in_order() {
              }).join(','); \
              keys + '|' + log.join(',') + '|' + (symbol in target);"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "s,y,x|o,e,k,g:x,g:y,g:s|false".to_owned().into()
         ))
     );

@@ -9,20 +9,29 @@ use crate::{Value, eval, promise};
 /// Evaluates `source` and joins the (string/number) elements of the array it
 /// produced after the job queue drained.
 fn eval_log(source: &str) -> String {
-    match eval(source).expect("async generator evaluation should succeed") {
-        Value::Array(array) => array
+    match eval(source)
+        .expect("async generator evaluation should succeed")
+        .into_owned()
+    {
+        crate::ValueOwned::Array(array) => array
             .to_vec()
             .into_iter()
-            .map(|value| match value {
-                Value::String(text) => text.to_string(),
-                Value::Number(number) => number.to_string(),
-                Value::Boolean(flag) => flag.to_string(),
-                Value::Undefined => "undefined".to_owned(),
-                other => format!("{other:?}"),
+            .map(|value| match value.into_owned() {
+                crate::ValueOwned::String(text) => text.to_string(),
+                crate::ValueOwned::Number(number) => number.to_string(),
+                crate::ValueOwned::Boolean(flag) => flag.to_string(),
+                crate::ValueOwned::Undefined => "undefined".to_owned(),
+                other => {
+                    let other = other.into_value();
+                    format!("{other:?}")
+                }
             })
             .collect::<Vec<_>>()
             .join(","),
-        other => panic!("expected an array log, got {other:?}"),
+        other => {
+            let other = other.into_value();
+            panic!("expected an array log, got {other:?}")
+        }
     }
 }
 
@@ -51,7 +60,7 @@ fn calling_async_generator_returns_an_async_generator() {
          var it = g(); typeof it.next();",
     )
     .expect("eval");
-    assert_eq!(value, Value::String("object".to_owned().into()));
+    assert_eq!(value, Value::string("object".to_owned().into()));
     let promise = eval(
         "async function* g() { yield 1; } \
          g().next();",
@@ -413,7 +422,7 @@ fn symbol_async_iterator_returns_self() {
              var it = g(); it[Symbol.asyncIterator]() === it;"
         )
         .expect("eval"),
-        Value::Boolean(true)
+        Value::boolean(true)
     );
 }
 
@@ -441,7 +450,7 @@ fn prototype_chain_tags() {
              Object.prototype.toString.call(Object.getPrototypeOf(g));"
         )
         .expect("eval"),
-        Value::String("[object AsyncGeneratorFunction]".to_owned().into())
+        Value::string("[object AsyncGeneratorFunction]".to_owned().into())
     );
     assert_eq!(
         eval(
@@ -450,7 +459,7 @@ fn prototype_chain_tags() {
              Object.prototype.toString.call(proto);"
         )
         .expect("eval"),
-        Value::String("[object AsyncGenerator]".to_owned().into())
+        Value::string("[object AsyncGenerator]".to_owned().into())
     );
     assert_eq!(
         eval(
@@ -458,7 +467,7 @@ fn prototype_chain_tags() {
              Object.getPrototypeOf(Object.getPrototypeOf(g.prototype)) !== Object.prototype;"
         )
         .expect("eval"),
-        Value::Boolean(true)
+        Value::boolean(true)
     );
     assert_eq!(
         eval(
@@ -466,7 +475,7 @@ fn prototype_chain_tags() {
              Object.getPrototypeOf(g()) === g.prototype;"
         )
         .expect("eval"),
-        Value::Boolean(true)
+        Value::boolean(true)
     );
     assert_eq!(
         eval(
@@ -479,7 +488,7 @@ fn prototype_chain_tags() {
              });"
         )
         .expect("eval"),
-        Value::Boolean(true)
+        Value::boolean(true)
     );
     assert_eq!(
         eval(
@@ -487,7 +496,7 @@ fn prototype_chain_tags() {
              g.constructor.prototype.prototype === Object.getPrototypeOf(g.prototype);"
         )
         .expect("eval"),
-        Value::Boolean(true)
+        Value::boolean(true)
     );
     assert_eq!(
         eval(
@@ -496,11 +505,11 @@ fn prototype_chain_tags() {
              AsyncGenerator.prototype.constructor === AsyncGenerator;"
         )
         .expect("eval"),
-        Value::Boolean(true)
+        Value::boolean(true)
     );
     assert_eq!(
         eval("typeof AsyncGeneratorFunction;").expect("eval"),
-        Value::String("undefined".to_owned().into())
+        Value::string("undefined".to_owned().into())
     );
 }
 
@@ -514,7 +523,7 @@ fn async_generator_function_constructor_creates_async_generators() {
              Object.prototype.toString.call(Object.getPrototypeOf(fn.prototype));"
         )
         .expect("eval"),
-        Value::String(
+        Value::string(
             "[object AsyncGeneratorFunction]:[object AsyncGenerator]"
                 .to_owned()
                 .into()
@@ -534,7 +543,7 @@ fn async_generator_function_constructor_uses_new_target_realm_prototype() {
              Object.getPrototypeOf(Reflect.construct(AsyncGeneratorFunction, [], C)) === realmPrototype;"
         )
         .expect("eval"),
-        Value::Boolean(true)
+        Value::boolean(true)
     );
 }
 
@@ -549,7 +558,7 @@ fn async_generator_call_uses_function_realm_default_prototype() {
              Object.getPrototypeOf(g()) === realmPrototype;"
         )
         .expect("eval"),
-        Value::Boolean(true)
+        Value::boolean(true)
     );
 }
 

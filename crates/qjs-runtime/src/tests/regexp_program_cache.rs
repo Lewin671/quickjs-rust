@@ -4,7 +4,7 @@
 use crate::{Value, eval};
 
 fn string(source: &str) -> Value {
-    Value::String(source.into())
+    Value::string(source.into())
 }
 
 #[test]
@@ -50,7 +50,7 @@ fn an_invalid_pattern_fails_on_every_construction() {
              }
              failures;"
         ),
-        Ok(Value::Number(6.0))
+        Ok(Value::number(6.0))
     );
 }
 
@@ -67,7 +67,7 @@ fn many_distinct_patterns_still_match_after_the_cache_is_cleared() {
              }
              ok;"
         ),
-        Ok(Value::Number(300.0))
+        Ok(Value::number(300.0))
     );
 }
 

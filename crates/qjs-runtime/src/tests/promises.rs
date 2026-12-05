@@ -12,7 +12,7 @@ fn assert_job_order(source: &str, expected: &str) {
         promise::promise_debug_state_result(&promise),
         Some((
             "fulfilled".to_owned(),
-            Value::String(expected.to_owned().into())
+            Value::string(expected.to_owned().into())
         ))
     );
 }
@@ -21,20 +21,20 @@ fn assert_job_order(source: &str, expected: &str) {
 fn evaluates_promise_constructor_shell() {
     assert_eval(
         "typeof Promise;",
-        Value::String("function".to_owned().into()),
+        Value::string("function".to_owned().into()),
     );
-    assert_eval("Promise.length;", Value::Number(1.0));
+    assert_eval("Promise.length;", Value::number(1.0));
     assert_eval(
         "new Promise(function(resolve) { resolve(1); }) instanceof Promise;",
-        Value::Boolean(true),
+        Value::boolean(true),
     );
     assert_eval(
         "Object.prototype.toString.call(new Promise(function(resolve) { resolve(1); }));",
-        Value::String("[object Promise]".to_owned().into()),
+        Value::string("[object Promise]".to_owned().into()),
     );
     assert_eval(
         "var called = false; new Promise(function(resolve, reject) { called = typeof resolve + ':' + typeof reject; resolve(1); }); called;",
-        Value::String("function:function".to_owned().into()),
+        Value::string("function:function".to_owned().into()),
     );
     assert!(eval("Promise(function() {});").is_err());
     assert!(eval("new Promise(1);").is_err());
@@ -47,36 +47,36 @@ fn promise_constructor_propagates_new_target_prototype_getter_error() {
          var seen = false;\
          Object.defineProperty(bound, 'prototype', { get: function() { seen = true; throw new Error('prototype'); } });\
          try { Reflect.construct(Promise, [function() {}], bound); 'no throw'; } catch (error) { seen + ':' + error.message; }",
-        Value::String("true:prototype".to_owned().into()),
+        Value::string("true:prototype".to_owned().into()),
     );
     assert_eval(
         "var bound = (function() {}).bind();\
          var seen = false;\
          Object.defineProperty(bound, 'prototype', { get: function() { seen = true; throw new Error('prototype'); } });\
          try { Reflect.construct(Promise, [], bound); 'no throw'; } catch (error) { seen + ':' + (error instanceof TypeError); }",
-        Value::String("false:true".to_owned().into()),
+        Value::string("false:true".to_owned().into()),
     );
 }
 
 #[test]
 fn evaluates_promise_resolve_reject_shell() {
-    assert_eval("Promise.resolve.length;", Value::Number(1.0));
-    assert_eval("Promise.reject.length;", Value::Number(1.0));
+    assert_eval("Promise.resolve.length;", Value::number(1.0));
+    assert_eval("Promise.reject.length;", Value::number(1.0));
     assert_eval(
         "Promise.resolve(1) instanceof Promise;",
-        Value::Boolean(true),
+        Value::boolean(true),
     );
     assert_eval(
         "Promise.reject('x') instanceof Promise;",
-        Value::Boolean(true),
+        Value::boolean(true),
     );
     assert_eval(
         "Object.prototype.toString.call(Promise.resolve(1));",
-        Value::String("[object Promise]".to_owned().into()),
+        Value::string("[object Promise]".to_owned().into()),
     );
     assert_eval(
         "var p = Promise.resolve(1); Promise.resolve(p) === p;",
-        Value::Boolean(true),
+        Value::boolean(true),
     );
 }
 
@@ -91,11 +91,11 @@ fn promise_resolve_reject_require_object_receiver() {
 fn promise_resolve_returns_same_promise_only_for_matching_constructor() {
     assert_eval(
         "var p = Promise.resolve(1); Promise.resolve(p) === p;",
-        Value::Boolean(true),
+        Value::boolean(true),
     );
     assert_eval(
         "var p = new Promise(function(){}); p.constructor = null; Promise.resolve(p) === p;",
-        Value::Boolean(false),
+        Value::boolean(false),
     );
 }
 
@@ -106,7 +106,7 @@ fn promise_static_methods_use_this_constructor() {
         "var calls = 0; function C(exec){ calls++; exec(function(){}, function(){}); }\
          C.prototype = Promise.prototype;\
          Promise.resolve.call(C, 1); calls;",
-        Value::Number(1.0),
+        Value::number(1.0),
     );
     // A capabilities executor that supplies a non-callable resolve/reject throws.
     assert!(
@@ -116,14 +116,14 @@ fn promise_static_methods_use_this_constructor() {
 
 #[test]
 fn promise_has_symbol_species_accessor() {
-    assert_eval("Promise[Symbol.species] === Promise;", Value::Boolean(true));
+    assert_eval("Promise[Symbol.species] === Promise;", Value::boolean(true));
     assert_eval(
         "Object.getOwnPropertyDescriptor(Promise, Symbol.species).set;",
-        Value::Undefined,
+        Value::undefined(),
     );
     assert_eval(
         "Object.getOwnPropertyDescriptor(Promise, Symbol.species).get.name;",
-        Value::String("get [Symbol.species]".to_owned().into()),
+        Value::string("get [Symbol.species]".to_owned().into()),
     );
 }
 
@@ -134,7 +134,7 @@ fn promise_then_uses_species_constructor() {
         "var observed; class P extends Promise {}\
          Object.defineProperty(P, Symbol.species, { value: function(exec){ observed = true; exec(function(){}, function(){}); } });\
          var p = P.resolve(1); p.then(); observed === true;",
-        Value::Boolean(true),
+        Value::boolean(true),
     );
 }
 
@@ -142,17 +142,17 @@ fn promise_then_uses_species_constructor() {
 fn evaluates_promise_all_shell() {
     assert_eval(
         "typeof Promise.all;",
-        Value::String("function".to_owned().into()),
+        Value::string("function".to_owned().into()),
     );
-    assert_eval("Promise.all.length;", Value::Number(1.0));
+    assert_eval("Promise.all.length;", Value::number(1.0));
     assert_eval(
         "Promise.propertyIsEnumerable('all');",
-        Value::Boolean(false),
+        Value::boolean(false),
     );
-    assert_eval("Promise.all([]) instanceof Promise;", Value::Boolean(true));
+    assert_eval("Promise.all([]) instanceof Promise;", Value::boolean(true));
     assert_eval(
         "Object.prototype.toString.call(Promise.all([]));",
-        Value::String("[object Promise]".to_owned().into()),
+        Value::string("[object Promise]".to_owned().into()),
     );
 }
 
@@ -179,7 +179,7 @@ fn promise_all_reads_constructor_resolve_once_per_element() {
         "var getCount = 0, callCount = 0; var real = Promise.resolve;\
          Object.defineProperty(Promise, 'resolve', { configurable: true, get: function(){ getCount++; return function(){ callCount++; return real.apply(Promise, arguments); }; } });\
          Promise.all([1, 2, 3]); getCount + ':' + callCount;",
-        Value::String("1:3".to_owned().into()),
+        Value::string("1:3".to_owned().into()),
     );
 }
 
@@ -240,7 +240,7 @@ fn promise_combinators_use_this_constructor() {
         "var built = false; function C(exec){ built = true; exec(function(){}, function(){}); }\
          C.resolve = function(v){ return Promise.resolve(v); };\
          Promise.all.call(C, []); built;",
-        Value::Boolean(true),
+        Value::boolean(true),
     );
 }
 
@@ -257,7 +257,7 @@ fn promise_self_resolution_rejects_with_type_error() {
 fn promise_constructor_resolving_functions_are_anonymous() {
     assert_eval(
         "var r; new Promise(function(resolve){ r = resolve; }); r.name + ':' + r.length;",
-        Value::String(":1".to_owned().into()),
+        Value::string(":1".to_owned().into()),
     );
 }
 
@@ -295,7 +295,7 @@ fn promise_finally_invokes_then_on_proxy_receiver() {
         "var called = false; var p = new Proxy(Promise.resolve(), {});\
          Promise.prototype.then = function(){ called = true; };\
          Promise.prototype.finally.call(p, function(){}); called;",
-        Value::Boolean(true),
+        Value::boolean(true),
     );
 }
 
@@ -303,7 +303,7 @@ fn promise_finally_invokes_then_on_proxy_receiver() {
 fn promise_with_resolvers_uses_this_constructor() {
     assert_eval(
         "class P extends Promise {} var r = Promise.withResolvers.call(P); r.promise instanceof P;",
-        Value::Boolean(true),
+        Value::boolean(true),
     );
 }
 
@@ -315,7 +315,7 @@ fn promise_try_resolves_and_uses_this_constructor() {
     );
     assert_eval(
         "class P extends Promise {} Promise.try.call(P, function(){}) instanceof P;",
-        Value::Boolean(true),
+        Value::boolean(true),
     );
 }
 
@@ -323,17 +323,17 @@ fn promise_try_resolves_and_uses_this_constructor() {
 fn evaluates_promise_any_shell() {
     assert_eval(
         "typeof Promise.any;",
-        Value::String("function".to_owned().into()),
+        Value::string("function".to_owned().into()),
     );
-    assert_eval("Promise.any.length;", Value::Number(1.0));
+    assert_eval("Promise.any.length;", Value::number(1.0));
     assert_eval(
         "Promise.propertyIsEnumerable('any');",
-        Value::Boolean(false),
+        Value::boolean(false),
     );
-    assert_eval("Promise.any([]) instanceof Promise;", Value::Boolean(true));
+    assert_eval("Promise.any([]) instanceof Promise;", Value::boolean(true));
     assert_eval(
         "Object.prototype.toString.call(Promise.any([]));",
-        Value::String("[object Promise]".to_owned().into()),
+        Value::string("[object Promise]".to_owned().into()),
     );
 }
 
@@ -341,16 +341,16 @@ fn evaluates_promise_any_shell() {
 fn evaluates_promise_try_shell() {
     assert_eval(
         "typeof Promise.try;",
-        Value::String("function".to_owned().into()),
+        Value::string("function".to_owned().into()),
     );
-    assert_eval("Promise.try.length;", Value::Number(1.0));
+    assert_eval("Promise.try.length;", Value::number(1.0));
     assert_eval(
         "Promise.propertyIsEnumerable('try');",
-        Value::Boolean(false),
+        Value::boolean(false),
     );
     assert_eval(
         "Promise.try(function() {}) instanceof Promise;",
-        Value::Boolean(true),
+        Value::boolean(true),
     );
 }
 
@@ -358,20 +358,20 @@ fn evaluates_promise_try_shell() {
 fn evaluates_promise_with_resolvers_shell() {
     assert_eval(
         "typeof Promise.withResolvers;",
-        Value::String("function".to_owned().into()),
+        Value::string("function".to_owned().into()),
     );
-    assert_eval("Promise.withResolvers.length;", Value::Number(0.0));
+    assert_eval("Promise.withResolvers.length;", Value::number(0.0));
     assert_eval(
         "Promise.propertyIsEnumerable('withResolvers');",
-        Value::Boolean(false),
+        Value::boolean(false),
     );
     assert_eval(
         "var c = Promise.withResolvers(); c.promise instanceof Promise;",
-        Value::Boolean(true),
+        Value::boolean(true),
     );
     assert_eval(
         "var c = Promise.withResolvers(); typeof c.resolve + ':' + c.resolve.length + ':' + c.resolve.name + ':' + typeof c.reject + ':' + c.reject.length + ':' + c.reject.name;",
-        Value::String("function:1::function:1:".to_owned().into()),
+        Value::string("function:1::function:1:".to_owned().into()),
     );
 }
 
@@ -379,20 +379,20 @@ fn evaluates_promise_with_resolvers_shell() {
 fn evaluates_promise_all_settled_shell() {
     assert_eval(
         "typeof Promise.allSettled;",
-        Value::String("function".to_owned().into()),
+        Value::string("function".to_owned().into()),
     );
-    assert_eval("Promise.allSettled.length;", Value::Number(1.0));
+    assert_eval("Promise.allSettled.length;", Value::number(1.0));
     assert_eval(
         "Promise.propertyIsEnumerable('allSettled');",
-        Value::Boolean(false),
+        Value::boolean(false),
     );
     assert_eval(
         "Promise.allSettled([]) instanceof Promise;",
-        Value::Boolean(true),
+        Value::boolean(true),
     );
     assert_eval(
         "Object.prototype.toString.call(Promise.allSettled([]));",
-        Value::String("[object Promise]".to_owned().into()),
+        Value::string("[object Promise]".to_owned().into()),
     );
 }
 
@@ -400,17 +400,17 @@ fn evaluates_promise_all_settled_shell() {
 fn evaluates_promise_race_shell() {
     assert_eval(
         "typeof Promise.race;",
-        Value::String("function".to_owned().into()),
+        Value::string("function".to_owned().into()),
     );
-    assert_eval("Promise.race.length;", Value::Number(1.0));
+    assert_eval("Promise.race.length;", Value::number(1.0));
     assert_eval(
         "Promise.propertyIsEnumerable('race');",
-        Value::Boolean(false),
+        Value::boolean(false),
     );
-    assert_eval("Promise.race([]) instanceof Promise;", Value::Boolean(true));
+    assert_eval("Promise.race([]) instanceof Promise;", Value::boolean(true));
     assert_eval(
         "Object.prototype.toString.call(Promise.race([]));",
-        Value::String("[object Promise]".to_owned().into()),
+        Value::string("[object Promise]".to_owned().into()),
     );
 }
 
@@ -418,24 +418,24 @@ fn evaluates_promise_race_shell() {
 fn evaluates_promise_then_shell() {
     assert_eval(
         "typeof Promise.prototype.then;",
-        Value::String("function".to_owned().into()),
+        Value::string("function".to_owned().into()),
     );
-    assert_eval("Promise.prototype.then.length;", Value::Number(2.0));
+    assert_eval("Promise.prototype.then.length;", Value::number(2.0));
     assert_eval(
         "Promise.prototype.propertyIsEnumerable('then');",
-        Value::Boolean(false),
+        Value::boolean(false),
     );
     assert_eval(
         "var p = Promise.resolve(1); var q = p.then(); q instanceof Promise && q !== p;",
-        Value::Boolean(true),
+        Value::boolean(true),
     );
     assert_eval(
         "Object.prototype.toString.call(Promise.resolve(1).then());",
-        Value::String("[object Promise]".to_owned().into()),
+        Value::string("[object Promise]".to_owned().into()),
     );
     assert_eval(
         "var called = false; Promise.resolve(1).then(function() { called = true; }); called;",
-        Value::Boolean(false),
+        Value::boolean(false),
     );
     assert!(eval("Promise.prototype.then.call({});").is_err());
     assert!(eval("Promise.prototype.then.call(3);").is_err());
@@ -445,24 +445,24 @@ fn evaluates_promise_then_shell() {
 fn evaluates_promise_catch_shell() {
     assert_eval(
         "typeof Promise.prototype.catch;",
-        Value::String("function".to_owned().into()),
+        Value::string("function".to_owned().into()),
     );
-    assert_eval("Promise.prototype.catch.length;", Value::Number(1.0));
+    assert_eval("Promise.prototype.catch.length;", Value::number(1.0));
     assert_eval(
         "Promise.prototype.propertyIsEnumerable('catch');",
-        Value::Boolean(false),
+        Value::boolean(false),
     );
     assert_eval(
         "var p = Promise.resolve(1); var q = p.catch(function() {}); q instanceof Promise && q !== p;",
-        Value::Boolean(true),
+        Value::boolean(true),
     );
     assert_eval(
         "Object.prototype.toString.call(Promise.reject(1).catch(function() {}));",
-        Value::String("[object Promise]".to_owned().into()),
+        Value::string("[object Promise]".to_owned().into()),
     );
     assert_eval(
         "var receiver = { then: function(onFulfilled, onRejected) { return typeof onFulfilled + ':' + typeof onRejected + ':' + (this === receiver); } }; Promise.prototype.catch.call(receiver, function() {});",
-        Value::String("undefined:function:true".to_owned().into()),
+        Value::string("undefined:function:true".to_owned().into()),
     );
     assert!(eval("Promise.prototype.catch.call({});").is_err());
     assert!(eval("Promise.prototype.catch.call(3);").is_err());
@@ -472,28 +472,28 @@ fn evaluates_promise_catch_shell() {
 fn evaluates_promise_finally_shell() {
     assert_eval(
         "typeof Promise.prototype.finally;",
-        Value::String("function".to_owned().into()),
+        Value::string("function".to_owned().into()),
     );
-    assert_eval("Promise.prototype.finally.length;", Value::Number(1.0));
+    assert_eval("Promise.prototype.finally.length;", Value::number(1.0));
     assert_eval(
         "Promise.prototype.propertyIsEnumerable('finally');",
-        Value::Boolean(false),
+        Value::boolean(false),
     );
     assert_eval(
         "var p = Promise.resolve(1); var q = p.finally(function() {}); q instanceof Promise && q !== p;",
-        Value::Boolean(true),
+        Value::boolean(true),
     );
     assert_eval(
         "Object.prototype.toString.call(Promise.resolve(1).finally(function() {}));",
-        Value::String("[object Promise]".to_owned().into()),
+        Value::string("[object Promise]".to_owned().into()),
     );
     assert_eval(
         "var receiver = { then: function(onFulfilled, onRejected) { return typeof onFulfilled + ':' + typeof onRejected + ':' + (this === receiver); } }; Promise.prototype.finally.call(receiver, function() {});",
-        Value::String("function:function:true".to_owned().into()),
+        Value::string("function:function:true".to_owned().into()),
     );
     assert_eval(
         "var receiver = { then: function(onFulfilled, onRejected) { return (onFulfilled === 1) + ':' + (onRejected === 1); } }; Promise.prototype.finally.call(receiver, 1);",
-        Value::String("true:true".to_owned().into()),
+        Value::string("true:true".to_owned().into()),
     );
     assert!(eval("Promise.prototype.finally.call({});").is_err());
     assert!(eval("Promise.prototype.finally.call(3);").is_err());
@@ -552,7 +552,7 @@ fn jobs_are_drained_between_evaluations() {
         promise::promise_debug_state_result(&first),
         Some((
             "fulfilled".to_owned(),
-            Value::String("first".to_owned().into())
+            Value::string("first".to_owned().into())
         ))
     );
     let second = eval(
@@ -563,7 +563,7 @@ fn jobs_are_drained_between_evaluations() {
         promise::promise_debug_state_result(&second),
         Some((
             "fulfilled".to_owned(),
-            Value::String("second".to_owned().into())
+            Value::string("second".to_owned().into())
         ))
     );
 }
@@ -576,7 +576,7 @@ fn keep_jobs_defers_reactions_until_run_jobs() {
         "var order = []; globalThis.order = order; Promise.resolve().then(function() { order.push('deferred'); }); order.join(',');",
     )
     .unwrap();
-    assert_eq!(outcome.value, Value::String(crate::JsString::default()));
+    assert_eq!(outcome.value, Value::string(crate::JsString::default()));
     outcome.run_jobs().unwrap();
 }
 
@@ -585,7 +585,7 @@ fn drains_promise_then_jobs_after_script() {
     let promise = eval("Promise.resolve(1).then(function(value) { return value + 1; });").unwrap();
     assert_eq!(
         promise::promise_debug_state_result(&promise),
-        Some(("fulfilled".to_owned(), Value::Number(2.0)))
+        Some(("fulfilled".to_owned(), Value::number(2.0)))
     );
 
     let pending_then = eval(
@@ -594,7 +594,7 @@ fn drains_promise_then_jobs_after_script() {
     .unwrap();
     assert_eq!(
         promise::promise_debug_state_result(&pending_then),
-        Some(("fulfilled".to_owned(), Value::Number(4.0)))
+        Some(("fulfilled".to_owned(), Value::number(4.0)))
     );
 }
 
@@ -604,7 +604,7 @@ fn drains_promise_catch_jobs_after_script() {
         eval("Promise.reject(2).catch(function(reason) { return reason + 1; });").unwrap();
     assert_eq!(
         promise::promise_debug_state_result(&promise),
-        Some(("fulfilled".to_owned(), Value::Number(3.0)))
+        Some(("fulfilled".to_owned(), Value::number(3.0)))
     );
 }
 
@@ -615,7 +615,7 @@ fn drains_promise_finally_jobs_after_script() {
             .unwrap();
     assert_eq!(
         promise::promise_debug_state_result(&fulfilled),
-        Some(("fulfilled".to_owned(), Value::Number(5.0)))
+        Some(("fulfilled".to_owned(), Value::number(5.0)))
     );
 
     let recovered = eval(
@@ -624,7 +624,7 @@ fn drains_promise_finally_jobs_after_script() {
     .unwrap();
     assert_eq!(
         promise::promise_debug_state_result(&recovered),
-        Some(("fulfilled".to_owned(), Value::Number(8.0)))
+        Some(("fulfilled".to_owned(), Value::number(8.0)))
     );
 
     let thrown = eval(
@@ -633,7 +633,7 @@ fn drains_promise_finally_jobs_after_script() {
     .unwrap();
     assert_eq!(
         promise::promise_debug_state_result(&thrown),
-        Some(("fulfilled".to_owned(), Value::Number(9.0)))
+        Some(("fulfilled".to_owned(), Value::number(9.0)))
     );
 }
 
@@ -645,7 +645,7 @@ fn assimilates_promise_thenables_after_script() {
     .unwrap();
     assert_eq!(
         promise::promise_debug_state_result(&resolved),
-        Some(("fulfilled".to_owned(), Value::Number(12.0)))
+        Some(("fulfilled".to_owned(), Value::number(12.0)))
     );
 
     let constructed = eval(
@@ -654,7 +654,7 @@ fn assimilates_promise_thenables_after_script() {
     .unwrap();
     assert_eq!(
         promise::promise_debug_state_result(&constructed),
-        Some(("fulfilled".to_owned(), Value::Number(14.0)))
+        Some(("fulfilled".to_owned(), Value::number(14.0)))
     );
 
     let returned = eval(
@@ -663,7 +663,7 @@ fn assimilates_promise_thenables_after_script() {
     .unwrap();
     assert_eq!(
         promise::promise_debug_state_result(&returned),
-        Some(("fulfilled".to_owned(), Value::Number(16.0)))
+        Some(("fulfilled".to_owned(), Value::number(16.0)))
     );
 
     let proxied = eval(
@@ -678,7 +678,7 @@ fn assimilates_promise_thenables_after_script() {
         promise::promise_debug_state_result(&proxied),
         Some((
             "fulfilled".to_owned(),
-            Value::String("then,call:17".to_owned().into())
+            Value::string("then,call:17".to_owned().into())
         ))
     );
 }
@@ -691,7 +691,7 @@ fn assimilates_promise_thenable_rejections_after_script() {
     .unwrap();
     assert_eq!(
         promise::promise_debug_state_result(&rejected),
-        Some(("fulfilled".to_owned(), Value::Number(22.0)))
+        Some(("fulfilled".to_owned(), Value::number(22.0)))
     );
 
     let first_settlement = eval(
@@ -700,7 +700,7 @@ fn assimilates_promise_thenable_rejections_after_script() {
     .unwrap();
     assert_eq!(
         promise::promise_debug_state_result(&first_settlement),
-        Some(("fulfilled".to_owned(), Value::Number(31.0)))
+        Some(("fulfilled".to_owned(), Value::number(31.0)))
     );
 
     let poisoned = eval(
@@ -709,7 +709,7 @@ fn assimilates_promise_thenable_rejections_after_script() {
     .unwrap();
     assert_eq!(
         promise::promise_debug_state_result(&poisoned),
-        Some(("fulfilled".to_owned(), Value::Number(42.0)))
+        Some(("fulfilled".to_owned(), Value::number(42.0)))
     );
 }
 
@@ -721,14 +721,17 @@ fn fulfills_non_callable_then_values_after_script() {
     .unwrap();
     assert_eq!(
         promise::promise_debug_state_result(&fulfilled),
-        Some(("fulfilled".to_owned(), Value::Number(52.0)))
+        Some(("fulfilled".to_owned(), Value::number(52.0)))
     );
 }
 
 #[test]
 fn drains_promise_all_jobs_after_script() {
     let empty = eval("Promise.all([]);").unwrap();
-    let Some((state, Value::Array(values))) = promise::promise_debug_state_result(&empty) else {
+    let Some((state, values)) = promise::promise_debug_state_result(&empty) else {
+        panic!("Promise.all([]) should fulfill with an array");
+    };
+    let Some(values) = values.into_array() else {
         panic!("Promise.all([]) should fulfill with an array");
     };
     assert_eq!(state, "fulfilled");
@@ -742,7 +745,7 @@ fn drains_promise_all_jobs_after_script() {
         promise::promise_debug_state_result(&mixed),
         Some((
             "fulfilled".to_owned(),
-            Value::String("1:2:3".to_owned().into())
+            Value::string("1:2:3".to_owned().into())
         ))
     );
 
@@ -752,7 +755,7 @@ fn drains_promise_all_jobs_after_script() {
     .unwrap();
     assert_eq!(
         promise::promise_debug_state_result(&first_settlement),
-        Some(("fulfilled".to_owned(), Value::Number(4.0)))
+        Some(("fulfilled".to_owned(), Value::number(4.0)))
     );
 }
 
@@ -764,7 +767,7 @@ fn drains_promise_all_rejections_after_script() {
     .unwrap();
     assert_eq!(
         promise::promise_debug_state_result(&rejected),
-        Some(("fulfilled".to_owned(), Value::Number(3.0)))
+        Some(("fulfilled".to_owned(), Value::number(3.0)))
     );
 }
 
@@ -776,7 +779,7 @@ fn drains_promise_any_jobs_after_script() {
     .unwrap();
     assert_eq!(
         promise::promise_debug_state_result(&resolved),
-        Some(("fulfilled".to_owned(), Value::Number(3.0)))
+        Some(("fulfilled".to_owned(), Value::number(3.0)))
     );
 
     let non_promise =
@@ -784,7 +787,7 @@ fn drains_promise_any_jobs_after_script() {
             .unwrap();
     assert_eq!(
         promise::promise_debug_state_result(&non_promise),
-        Some(("fulfilled".to_owned(), Value::Number(1.0)))
+        Some(("fulfilled".to_owned(), Value::number(1.0)))
     );
 
     let thenable = eval(
@@ -793,7 +796,7 @@ fn drains_promise_any_jobs_after_script() {
     .unwrap();
     assert_eq!(
         promise::promise_debug_state_result(&thenable),
-        Some(("fulfilled".to_owned(), Value::Number(4.0)))
+        Some(("fulfilled".to_owned(), Value::number(4.0)))
     );
 }
 
@@ -807,7 +810,7 @@ fn drains_promise_any_rejections_after_script() {
         promise::promise_debug_state_result(&empty),
         Some((
             "fulfilled".to_owned(),
-            Value::String("true:0".to_owned().into())
+            Value::string("true:0".to_owned().into())
         ))
     );
 
@@ -819,7 +822,7 @@ fn drains_promise_any_rejections_after_script() {
         promise::promise_debug_state_result(&rejected),
         Some((
             "fulfilled".to_owned(),
-            Value::String("true:ab".to_owned().into())
+            Value::string("true:ab".to_owned().into())
         ))
     );
 
@@ -831,7 +834,7 @@ fn drains_promise_any_rejections_after_script() {
         promise::promise_debug_state_result(&poisoned),
         Some((
             "fulfilled".to_owned(),
-            Value::String("true:8".to_owned().into())
+            Value::string("true:8".to_owned().into())
         ))
     );
 }
@@ -841,7 +844,7 @@ fn drains_promise_try_after_script() {
     let fulfilled = eval("Promise.try(function(a, b) { return a + b; }, 2, 3);").unwrap();
     assert_eq!(
         promise::promise_debug_state_result(&fulfilled),
-        Some(("fulfilled".to_owned(), Value::Number(5.0)))
+        Some(("fulfilled".to_owned(), Value::number(5.0)))
     );
 
     let args = eval(
@@ -852,14 +855,14 @@ fn drains_promise_try_after_script() {
         promise::promise_debug_state_result(&args),
         Some((
             "fulfilled".to_owned(),
-            Value::String("1:2:true".to_owned().into())
+            Value::string("1:2:true".to_owned().into())
         ))
     );
 
     let rejected = eval("Promise.try(function() { throw 7; });").unwrap();
     assert_eq!(
         promise::promise_debug_state_result(&rejected),
-        Some(("rejected".to_owned(), Value::Number(7.0)))
+        Some(("rejected".to_owned(), Value::number(7.0)))
     );
 
     let thenable =
@@ -867,7 +870,7 @@ fn drains_promise_try_after_script() {
             .unwrap();
     assert_eq!(
         promise::promise_debug_state_result(&thenable),
-        Some(("fulfilled".to_owned(), Value::Number(11.0)))
+        Some(("fulfilled".to_owned(), Value::number(11.0)))
     );
 }
 
@@ -879,7 +882,7 @@ fn drains_promise_with_resolvers_after_script() {
     .unwrap();
     assert_eq!(
         promise::promise_debug_state_result(&resolved),
-        Some(("fulfilled".to_owned(), Value::Number(5.0)))
+        Some(("fulfilled".to_owned(), Value::number(5.0)))
     );
 
     let rejected = eval(
@@ -888,7 +891,7 @@ fn drains_promise_with_resolvers_after_script() {
     .unwrap();
     assert_eq!(
         promise::promise_debug_state_result(&rejected),
-        Some(("fulfilled".to_owned(), Value::Number(7.0)))
+        Some(("fulfilled".to_owned(), Value::number(7.0)))
     );
 
     let first_settlement = eval(
@@ -897,14 +900,17 @@ fn drains_promise_with_resolvers_after_script() {
     .unwrap();
     assert_eq!(
         promise::promise_debug_state_result(&first_settlement),
-        Some(("fulfilled".to_owned(), Value::Number(8.0)))
+        Some(("fulfilled".to_owned(), Value::number(8.0)))
     );
 }
 
 #[test]
 fn drains_promise_all_settled_jobs_after_script() {
     let empty = eval("Promise.allSettled([]);").unwrap();
-    let Some((state, Value::Array(values))) = promise::promise_debug_state_result(&empty) else {
+    let Some((state, values)) = promise::promise_debug_state_result(&empty) else {
+        panic!("Promise.allSettled([]) should fulfill with an array");
+    };
+    let Some(values) = values.into_array() else {
         panic!("Promise.allSettled([]) should fulfill with an array");
     };
     assert_eq!(state, "fulfilled");
@@ -918,7 +924,7 @@ fn drains_promise_all_settled_jobs_after_script() {
         promise::promise_debug_state_result(&fulfilled),
         Some((
             "fulfilled".to_owned(),
-            Value::String("fulfilled:1:fulfilled:2".to_owned().into())
+            Value::string("fulfilled:1:fulfilled:2".to_owned().into())
         ))
     );
 
@@ -930,7 +936,7 @@ fn drains_promise_all_settled_jobs_after_script() {
         promise::promise_debug_state_result(&mixed),
         Some((
             "fulfilled".to_owned(),
-            Value::String("rejected:3:fulfilled:4".to_owned().into())
+            Value::string("rejected:3:fulfilled:4".to_owned().into())
         ))
     );
 
@@ -942,7 +948,7 @@ fn drains_promise_all_settled_jobs_after_script() {
         promise::promise_debug_state_result(&first_settlement),
         Some((
             "fulfilled".to_owned(),
-            Value::String("fulfilled:5".to_owned().into())
+            Value::string("fulfilled:5".to_owned().into())
         ))
     );
 }
@@ -957,7 +963,7 @@ fn drains_promise_all_settled_thenable_rejections_after_script() {
         promise::promise_debug_state_result(&rejected),
         Some((
             "fulfilled".to_owned(),
-            Value::String("rejected:7".to_owned().into())
+            Value::string("rejected:7".to_owned().into())
         ))
     );
 
@@ -969,7 +975,7 @@ fn drains_promise_all_settled_thenable_rejections_after_script() {
         promise::promise_debug_state_result(&poisoned),
         Some((
             "fulfilled".to_owned(),
-            Value::String("rejected:8".to_owned().into())
+            Value::string("rejected:8".to_owned().into())
         ))
     );
 }
@@ -988,8 +994,8 @@ fn then_handler_native_throw_rejects_with_a_real_error_object() {
            .then(() => log.push('fulfilled'), (e) => log.push(e instanceof TypeError)); \
          log;",
     );
-    let Ok(Value::Array(log)) = outcome else {
+    let Ok(crate::ValueView::Array(log)) = outcome.as_ref().map(|v| v.view()) else {
         panic!("expected an array log, got {outcome:?}");
     };
-    assert_eq!(log.to_vec(), vec![Value::Boolean(true)]);
+    assert_eq!(log.to_vec(), vec![Value::boolean(true)]);
 }

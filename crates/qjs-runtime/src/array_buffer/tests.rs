@@ -4,11 +4,11 @@ use crate::{Value, eval, eval_test262};
 fn array_buffer_constructor_and_byte_length() {
     assert_eq!(
         eval("let buffer = new ArrayBuffer(8); buffer.byteLength;"),
-        Ok(Value::Number(8.0))
+        Ok(Value::number(8.0))
     );
     assert_eq!(
         eval("Object.prototype.toString.call(new ArrayBuffer(0));"),
-        Ok(Value::String("[object ArrayBuffer]".to_owned().into()))
+        Ok(Value::string("[object ArrayBuffer]".to_owned().into()))
     );
 }
 
@@ -30,7 +30,7 @@ fn buffer_brands_cannot_be_forged_with_legacy_nul_properties() {
              let view = new Uint8Array(fake); \
              [arrayRejected, sharedRejected, resizeCalls, view.length, view.buffer === fake].join(':');"
         ),
-        Ok(Value::String("true:true:0:0:false".to_owned().into()))
+        Ok(Value::string("true:true:0:0:false".to_owned().into()))
     );
 }
 
@@ -49,7 +49,7 @@ fn detached_array_buffer_state_cannot_be_revived_with_legacy_nul_properties() {
              try { source.resize(1); } catch (_) { resizeRejected = true; } \
              [source.detached, source.byteLength, constructRejected, resizeRejected, moved.byteLength, new Uint8Array(moved)[0]].join(':');"
         ),
-        Ok(Value::String("true:0:true:true:4:7".to_owned().into()))
+        Ok(Value::string("true:0:true:true:4:7".to_owned().into()))
     );
 }
 
@@ -73,7 +73,7 @@ fn resizable_and_shared_buffer_state_survives_legacy_marker_mutation() {
              try { ArrayBuffer.prototype.byteLength.call(sab); } catch (_) { ordinaryRejected = true; } \
              [rab.resizable, rab.maxByteLength, tracked.length, sab.growable, sab.maxByteLength, sab.byteLength, sharedTracked.length, sharedFixed.length, ordinaryRejected].join(':');"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "true:6:4:true:6:4:4:2:true".to_owned().into()
         ))
     );
@@ -89,7 +89,7 @@ fn buffer_internal_state_is_not_exposed_as_nul_properties() {
                           '\\0SharedArrayBufferData', '\\0SharedArrayBufferMaxByteLength']; \
              stale.every(key => abNames.indexOf(key) < 0 && sabNames.indexOf(key) < 0);"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -97,15 +97,15 @@ fn buffer_internal_state_is_not_exposed_as_nul_properties() {
 fn array_buffer_slice_resolves_bounds() {
     assert_eq!(
         eval("new ArrayBuffer(8).slice(2, 6).byteLength;"),
-        Ok(Value::Number(4.0))
+        Ok(Value::number(4.0))
     );
     assert_eq!(
         eval("new ArrayBuffer(8).slice(-5, -1).byteLength;"),
-        Ok(Value::Number(4.0))
+        Ok(Value::number(4.0))
     );
     assert_eq!(
         eval("new ArrayBuffer(8).slice(9, 1).byteLength;"),
-        Ok(Value::Number(0.0))
+        Ok(Value::number(0.0))
     );
 }
 
@@ -127,7 +127,7 @@ fn array_buffer_slice_validates_species_result_size() {
              buffer.constructor = species; \
              buffer.slice().byteLength;"
         ),
-        Ok(Value::Number(10.0))
+        Ok(Value::number(10.0))
     );
     assert!(
         eval(
@@ -163,7 +163,7 @@ fn array_buffer_slice_rejects_immutable_species_result() {
              try { buffer.slice(); } catch (_) {} \
              calls.join('|');"
         ),
-        Ok(Value::String("species:8".to_owned().into()))
+        Ok(Value::string("species:8".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -177,7 +177,7 @@ fn array_buffer_slice_rejects_immutable_species_result() {
              try { buffer.slice(start, end); } catch (_) {} \
              calls.join('|');"
         ),
-        Ok(Value::String("start|end|species:1".to_owned().into()))
+        Ok(Value::string("start|end|species:1".to_owned().into()))
     );
 }
 
@@ -191,7 +191,7 @@ fn array_buffer_slice_to_immutable_copies_and_marks_result() {
              let c = b.sliceToImmutable(1, 4); \
              [c.byteLength, c.immutable, c.resizable, new Uint8Array(c)[0], new Uint8Array(c)[1], new Uint8Array(c)[2]].join(':');"
         ),
-        Ok(Value::String("3:true:false:2:3:4".to_owned().into()))
+        Ok(Value::string("3:true:false:2:3:4".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -199,7 +199,7 @@ fn array_buffer_slice_to_immutable_copies_and_marks_result() {
              b.constructor = { [Symbol.species]: function() { return new ArrayBuffer(32); } }; \
              b.sliceToImmutable().byteLength;"
         ),
-        Ok(Value::Number(8.0))
+        Ok(Value::number(8.0))
     );
 }
 
@@ -212,7 +212,7 @@ fn array_buffer_slice_to_immutable_validates_receivers_before_arguments() {
              try { ArrayBuffer.prototype.sliceToImmutable.call({}, start); } catch (_) {} \
              calls;"
         ),
-        Ok(Value::Number(0.0))
+        Ok(Value::number(0.0))
     );
     assert_eq!(
         eval_test262(
@@ -223,7 +223,7 @@ fn array_buffer_slice_to_immutable_validates_receivers_before_arguments() {
              try { b.sliceToImmutable(start); } catch (_) {} \
              calls;"
         ),
-        Ok(Value::Number(0.0))
+        Ok(Value::number(0.0))
     );
 }
 
@@ -239,7 +239,7 @@ fn array_buffer_slice_to_immutable_rechecks_after_bounds_side_effects() {
              let c = b.sliceToImmutable(start, end); \
              [b.byteLength, c.byteLength, new Uint8Array(c)[0], new Uint8Array(c)[1], new Uint8Array(c)[2]].join(':');"
         ),
-        Ok(Value::String("12:3:4:5:6".to_owned().into()))
+        Ok(Value::string("12:3:4:5:6".to_owned().into()))
     );
     assert!(
         eval(
@@ -264,18 +264,18 @@ fn array_buffer_slice_to_immutable_rechecks_after_bounds_side_effects() {
 fn array_buffer_is_view_reports_typed_arrays() {
     assert_eq!(
         eval("ArrayBuffer.isView(new Uint8Array(4));"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval("ArrayBuffer.isView(new DataView(new ArrayBuffer(4)));"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval("ArrayBuffer.isView(new ArrayBuffer(4));"),
-        Ok(Value::Boolean(false))
+        Ok(Value::boolean(false))
     );
-    assert_eq!(eval("ArrayBuffer.isView({});"), Ok(Value::Boolean(false)));
-    assert_eq!(eval("ArrayBuffer.isView();"), Ok(Value::Boolean(false)));
+    assert_eq!(eval("ArrayBuffer.isView({});"), Ok(Value::boolean(false)));
+    assert_eq!(eval("ArrayBuffer.isView();"), Ok(Value::boolean(false)));
 }
 
 #[test]
@@ -286,15 +286,15 @@ fn shared_array_buffer_slice_copies_bounds() {
              let c = b.slice(2, 6); \
              [c instanceof SharedArrayBuffer, c.byteLength].join(':');"
         ),
-        Ok(Value::String("true:4".to_owned().into()))
+        Ok(Value::string("true:4".to_owned().into()))
     );
     assert_eq!(
         eval("new SharedArrayBuffer(8).slice(-5, -1).byteLength;"),
-        Ok(Value::Number(4.0))
+        Ok(Value::number(4.0))
     );
     assert_eq!(
         eval("new SharedArrayBuffer(8).slice(9, 1).byteLength;"),
-        Ok(Value::Number(0.0))
+        Ok(Value::number(0.0))
     );
 }
 
@@ -302,7 +302,7 @@ fn shared_array_buffer_slice_copies_bounds() {
 fn shared_array_buffer_slice_uses_species_constructor() {
     assert_eq!(
         eval("SharedArrayBuffer[Symbol.species] === SharedArrayBuffer;"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
@@ -313,7 +313,7 @@ fn shared_array_buffer_slice_uses_species_constructor() {
              b.constructor = species; \
              b.slice(1, 5) === result && result.byteLength === 6;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -359,22 +359,22 @@ fn shared_array_buffer_growable_constructor_and_accessors() {
             "let b = new SharedArrayBuffer(4, { maxByteLength: 8 }); \
              [b.byteLength, b.maxByteLength, b.growable].join(':');"
         ),
-        Ok(Value::String("4:8:true".to_owned().into()))
+        Ok(Value::string("4:8:true".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let b = new SharedArrayBuffer(4); \
              [b.byteLength, b.maxByteLength, b.growable].join(':');"
         ),
-        Ok(Value::String("4:4:false".to_owned().into()))
+        Ok(Value::string("4:4:false".to_owned().into()))
     );
     assert_eq!(
         eval("new SharedArrayBuffer(0, null).growable;"),
-        Ok(Value::Boolean(false))
+        Ok(Value::boolean(false))
     );
     assert_eq!(
         eval("new SharedArrayBuffer(0, { maxByteLength: undefined }).growable;"),
-        Ok(Value::Boolean(false))
+        Ok(Value::boolean(false))
     );
     assert!(eval("new SharedArrayBuffer(4, { maxByteLength: 3 });").is_err());
     assert!(eval("new SharedArrayBuffer(0, { maxByteLength: 1000001 });").is_err());
@@ -395,7 +395,7 @@ fn shared_array_buffer_allocation_checks_after_object_creation() {
                error instanceof DummyError; \
              }"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -407,14 +407,14 @@ fn shared_array_buffer_grow_resizes_within_max_length() {
              let result = b.grow(6); \
              [result, b.byteLength, b.maxByteLength, b.growable].join(':');"
         ),
-        Ok(Value::String(":6:6:true".to_owned().into()))
+        Ok(Value::string(":6:6:true".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let b = new SharedArrayBuffer(4, { maxByteLength: 6 }); \
              b.grow(4); b.byteLength;"
         ),
-        Ok(Value::Number(4.0))
+        Ok(Value::number(4.0))
     );
     assert!(eval("let b = new SharedArrayBuffer(4); b.grow(4);").is_err());
     assert!(eval("let b = new SharedArrayBuffer(4, { maxByteLength: 6 }); b.grow(3);").is_err());
@@ -426,7 +426,7 @@ fn shared_array_buffer_grow_resizes_within_max_length() {
 fn array_buffer_species_is_self() {
     assert_eq!(
         eval("ArrayBuffer[Symbol.species] === ArrayBuffer;"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -437,32 +437,32 @@ fn array_buffer_resize_and_resizable_accessors() {
             "let b = new ArrayBuffer(8, { maxByteLength: 16 }); \
              b.resizable + ':' + b.byteLength + ':' + b.maxByteLength;"
         ),
-        Ok(Value::String("true:8:16".to_owned().into()))
+        Ok(Value::string("true:8:16".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let b = new ArrayBuffer(8, { maxByteLength: 16 }); \
              b.resize(12); b.byteLength + ':' + new Uint8Array(b)[10];"
         ),
-        Ok(Value::String("12:0".to_owned().into()))
+        Ok(Value::string("12:0".to_owned().into()))
     );
     assert!(eval("new ArrayBuffer(8, { maxByteLength: 4 });").is_err());
     assert!(eval("let b = new ArrayBuffer(8); b.resize(4);").is_err());
     // A plain or undefined options argument must still succeed.
     assert_eq!(
         eval("let b = new ArrayBuffer(8, {}); b.resizable + ':' + b.maxByteLength;"),
-        Ok(Value::String("false:8".to_owned().into()))
+        Ok(Value::string("false:8".to_owned().into()))
     );
     assert_eq!(
         eval("new ArrayBuffer(8, undefined).byteLength;"),
-        Ok(Value::Number(8.0))
+        Ok(Value::number(8.0))
     );
     assert_eq!(
         eval_test262(
             "let b = new ArrayBuffer(8, { maxByteLength: 16 }); \
              __quickjsRustDetachArrayBuffer(b); b.resizable;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -475,7 +475,7 @@ fn array_buffer_resize_coerces_length_before_detached_check() {
              try { b.resize({ valueOf() { called = true; __quickjsRustDetachArrayBuffer(b); return 4; } }); } catch (_) {} \
              called;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval_test262(
@@ -485,7 +485,7 @@ fn array_buffer_resize_coerces_length_before_detached_check() {
              try { b.resize({ valueOf() { called = true; return 4; } }); } catch (_) {} \
              called;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -498,21 +498,21 @@ fn array_buffer_immutable_accessor_and_transfer() {
              let c = b.transferToImmutable(6); \
              [b.byteLength, b.detached, c.byteLength, c.immutable, new Uint8Array(c)[0], new Uint8Array(c)[1], new Uint8Array(c)[5]].join(':');"
         ),
-        Ok(Value::String("0:true:6:true:7:8:0".to_owned().into()))
+        Ok(Value::string("0:true:6:true:7:8:0".to_owned().into()))
     );
     assert_eq!(
         eval("let b = new ArrayBuffer(4); b.immutable;"),
-        Ok(Value::Boolean(false))
+        Ok(Value::boolean(false))
     );
     assert_eq!(
         eval("let b = new ArrayBuffer(4); b.transferToImmutable(2).byteLength;"),
-        Ok(Value::Number(2.0))
+        Ok(Value::number(2.0))
     );
     assert_eq!(
         eval(
             "new ArrayBuffer(4).transferToImmutable('\\t\\u000b\\u000c\\uFEFF\\u3000\\n\\r\\u2028\\u20291\\t\\u000b\\u000c\\uFEFF\\u3000\\n\\r\\u2028\\u2029').byteLength;"
         ),
-        Ok(Value::Number(1.0))
+        Ok(Value::number(1.0))
     );
 }
 
@@ -525,7 +525,7 @@ fn array_buffer_transfer_copies_detaches_and_preserves_resizability() {
              let c = b.transfer(6); \
              [b.byteLength, b.detached, c.byteLength, c.resizable, c.maxByteLength, new Uint8Array(c)[0], new Uint8Array(c)[1], new Uint8Array(c)[5]].join(':');"
         ),
-        Ok(Value::String("0:true:6:true:8:7:8:0".to_owned().into()))
+        Ok(Value::string("0:true:6:true:8:7:8:0".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -534,7 +534,7 @@ fn array_buffer_transfer_copies_detaches_and_preserves_resizability() {
              let c = b.transfer(2); \
              [b.byteLength, c.byteLength, c.resizable, c.maxByteLength, new Uint8Array(c)[0], new Uint8Array(c)[1]].join(':');"
         ),
-        Ok(Value::String("0:2:false:2:3:4".to_owned().into()))
+        Ok(Value::string("0:2:false:2:3:4".to_owned().into()))
     );
 }
 
@@ -547,7 +547,7 @@ fn array_buffer_transfer_to_fixed_length_drops_resizability() {
              let c = b.transferToFixedLength(5); \
              [b.byteLength, b.detached, c.byteLength, c.resizable, c.maxByteLength, new Uint8Array(c)[0], new Uint8Array(c)[1], new Uint8Array(c)[4]].join(':');"
         ),
-        Ok(Value::String("0:true:5:false:5:1:2:0".to_owned().into()))
+        Ok(Value::string("0:true:5:false:5:1:2:0".to_owned().into()))
     );
 }
 
@@ -561,7 +561,7 @@ fn array_buffer_transfer_coerces_length_before_detached_and_immutable_checks() {
              try { b.transfer({ valueOf() { calls++; return 1; } }); } catch (_) {} \
              calls;"
         ),
-        Ok(Value::Number(1.0))
+        Ok(Value::number(1.0))
     );
     assert_eq!(
         eval(
@@ -570,7 +570,7 @@ fn array_buffer_transfer_coerces_length_before_detached_and_immutable_checks() {
              try { b.transferToFixedLength({ valueOf() { calls++; return 1; } }); } catch (_) {} \
              calls;"
         ),
-        Ok(Value::Number(1.0))
+        Ok(Value::number(1.0))
     );
 }
 
@@ -602,7 +602,7 @@ fn detach_array_buffer_host_hook_marks_detached() {
         eval_test262(
             "let b = new ArrayBuffer(8); __quickjsRustDetachArrayBuffer(b); b.byteLength;"
         ),
-        Ok(Value::Number(0.0))
+        Ok(Value::number(0.0))
     );
     assert!(
         eval_test262(
@@ -614,7 +614,7 @@ fn detach_array_buffer_host_hook_marks_detached() {
     // A non-ArrayBuffer argument is ignored and the hook returns null.
     assert_eq!(
         eval_test262("__quickjsRustDetachArrayBuffer({});"),
-        Ok(Value::Null)
+        Ok(Value::null())
     );
 }
 
@@ -627,7 +627,7 @@ fn detach_array_buffer_host_hook_rejects_immutable_without_clearing_bytes() {
              try { __quickjsRustDetachArrayBuffer(b); } catch (_) { threw = true; } \
              [threw, b.immutable, b.detached, b.byteLength, new Uint8Array(b)[0]].join(':');"
         ),
-        Ok(Value::String("true:true:false:1:7".to_owned().into()))
+        Ok(Value::string("true:true:false:1:7".to_owned().into()))
     );
 }
 

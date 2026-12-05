@@ -9,7 +9,7 @@ fn default_parameter_initializers_use_parameter_tdz() {
     );
     assert_eq!(
         self_ref,
-        Ok(Value::String("ReferenceError:0".to_owned().into()))
+        Ok(Value::string("ReferenceError:0".to_owned().into()))
     );
 
     let later_ref = eval(
@@ -19,16 +19,16 @@ fn default_parameter_initializers_use_parameter_tdz() {
     );
     assert_eq!(
         later_ref,
-        Ok(Value::String("ReferenceError:0".to_owned().into()))
+        Ok(Value::string("ReferenceError:0".to_owned().into()))
     );
 
     assert_eq!(
         eval("function f(x = 1, y = x + 1) { return x + y; } f();"),
-        Ok(Value::Number(3.0))
+        Ok(Value::number(3.0))
     );
     assert_eq!(
         eval("function f(x = y, y) { return x + y; } f(1, 2);"),
-        Ok(Value::Number(3.0))
+        Ok(Value::number(3.0))
     );
 }
 
@@ -44,7 +44,7 @@ fn default_parameter_closures_do_not_capture_body_var_environment() {
              f(); \
              probeParams() + ':' + probeBody();"
         ),
-        Ok(Value::String("outside:inside".to_owned().into()))
+        Ok(Value::string("outside:inside".to_owned().into()))
     );
 
     assert_eq!(
@@ -57,12 +57,12 @@ fn default_parameter_closures_do_not_capture_body_var_environment() {
              f(); \
              name;"
         ),
-        Ok(Value::String("ReferenceError".to_owned().into()))
+        Ok(Value::string("ReferenceError".to_owned().into()))
     );
 
     assert_eq!(
         eval("function f(read = () => typeof x) { var x = 'inside'; return read(); } f();"),
-        Ok(Value::String("undefined".to_owned().into()))
+        Ok(Value::string("undefined".to_owned().into()))
     );
 }
 
@@ -76,7 +76,7 @@ fn default_parameter_eval_closures_capture_parameter_eval_bindings() {
              }; \
              f();"
         ),
-        Ok(Value::String("local:param".to_owned().into()))
+        Ok(Value::string("local:param".to_owned().into()))
     );
 
     assert_eq!(
@@ -87,7 +87,7 @@ fn default_parameter_eval_closures_capture_parameter_eval_bindings() {
              }; \
              f();"
         ),
-        Ok(Value::String("local:param".to_owned().into()))
+        Ok(Value::string("local:param".to_owned().into()))
     );
 
     assert_eq!(
@@ -98,7 +98,7 @@ fn default_parameter_eval_closures_capture_parameter_eval_bindings() {
              }; \
              f();"
         ),
-        Ok(Value::String("function:param".to_owned().into()))
+        Ok(Value::string("function:param".to_owned().into()))
     );
 
     assert_eq!(
@@ -109,7 +109,7 @@ fn default_parameter_eval_closures_capture_parameter_eval_bindings() {
              } \
              f()();"
         ),
-        Ok(Value::String("eval".to_owned().into()))
+        Ok(Value::string("eval".to_owned().into()))
     );
 }
 
@@ -122,7 +122,7 @@ fn default_parameter_eval_updates_prior_parameter_closures() {
                __ = (eval(\"var x = 'inside';\"), after = function() { return x; })) => {})(); \
              before() + ':' + after();"
         ),
-        Ok(Value::String("inside:inside".to_owned().into()))
+        Ok(Value::string("inside:inside".to_owned().into()))
     );
 }
 
@@ -135,7 +135,7 @@ fn rest_parameter_eval_updates_prior_parameter_closures() {
                ...[__ = (eval(\"var x = 'inside';\"), after = function() { return x; })]) => {})(); \
              before() + ':' + after();"
         ),
-        Ok(Value::String("inside:inside".to_owned().into()))
+        Ok(Value::string("inside:inside".to_owned().into()))
     );
 
     assert_eq!(
@@ -145,7 +145,7 @@ fn rest_parameter_eval_updates_prior_parameter_closures() {
                   __ = (eval(\"var x = 'inside';\"), after = function() { return x; })]) => {})(); \
              before() + ':' + after();"
         ),
-        Ok(Value::String("inside:inside".to_owned().into()))
+        Ok(Value::string("inside:inside".to_owned().into()))
     );
 }
 
@@ -158,7 +158,7 @@ fn unmapped_arguments_callee_is_restricted() {
              function sloppySimple() { return arguments.callee === sloppySimple; } \
              [strictArgs(), nonSimple(), sloppySimple()].join(':');"
         ),
-        Ok(Value::String("true:true:true".to_owned().into()))
+        Ok(Value::string("true:true:true".to_owned().into()))
     );
 }
 
@@ -173,7 +173,7 @@ fn sloppy_simple_arguments_callee_is_a_data_property() {
                  return [d.value === f, d.writable, d.enumerable, d.configurable].join(':'); \
              } f(1);"
         ),
-        Ok(Value::String("true:true:false:true".to_owned().into()))
+        Ok(Value::string("true:true:false:true".to_owned().into()))
     );
 }
 
@@ -198,7 +198,7 @@ fn sloppy_arguments_callee_caller_is_undefined() {
              test3(); \
              direct + ':' + called;"
         ),
-        Ok(Value::String("true:true".to_owned().into()))
+        Ok(Value::string("true:true".to_owned().into()))
     );
 }
 
@@ -221,7 +221,7 @@ fn mapped_arguments_nonconfigurable_descriptor_stays_mapped() {
                 ].join(':'); \
              })(1);"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "1:true:true:false:2:2:3:3:true:false".to_owned().into()
         ))
     );
@@ -241,7 +241,7 @@ fn mapped_arguments_keeps_parameter_cell_across_nested_descriptor_helper() {
              } \
              test(1);"
         ),
-        Ok(Value::String("2:2".to_owned().into()))
+        Ok(Value::string("2:2".to_owned().into()))
     );
 }
 
@@ -262,7 +262,7 @@ fn mapped_arguments_nonwritable_descriptor_removes_mapping() {
                 ].join(':'); \
              })(1);"
         ),
-        Ok(Value::String("2:false:true:false:3:2:2".to_owned().into()))
+        Ok(Value::string("2:false:true:false:3:2:2".to_owned().into()))
     );
 
     assert_eq!(
@@ -276,7 +276,7 @@ fn mapped_arguments_nonwritable_descriptor_removes_mapping() {
                 return [a, arguments[0], frozen.value, frozen.writable, frozen.enumerable, frozen.configurable].join(':'); \
              })(1);"
         ),
-        Ok(Value::String("3:2:2:false:false:false".to_owned().into()))
+        Ok(Value::string("3:2:2:false:false:false".to_owned().into()))
     );
 }
 
@@ -291,7 +291,7 @@ fn arguments_symbol_iterator_is_array_prototype_values() {
                      && arguments[Symbol.iterator] === Array.prototype.values; \
              })();"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -321,7 +321,7 @@ fn cross_realm_arguments_use_creation_realm_array_values() {
              var later = realmFunction('return arguments[Symbol.iterator];'); \
              initial && later(2) === realmValues;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -337,7 +337,7 @@ fn throw_type_error_poison_is_a_single_shared_intrinsic() {
              var caller = Object.getOwnPropertyDescriptor(Function.prototype, 'caller').get; \
              [callee === args, args === caller].join(':');"
         ),
-        Ok(Value::String("true:true".to_owned().into()))
+        Ok(Value::string("true:true".to_owned().into()))
     );
 }
 
@@ -357,7 +357,7 @@ fn cross_realm_strict_arguments_use_realm_throw_type_error() {
              try { first(); } catch (error) { thrownPrototype = Object.getPrototypeOf(error); } \
              [first !== localThrow, first === second, thrownPrototype === prototype].join(':');"
         ),
-        Ok(Value::String("true:true:true".to_owned().into()))
+        Ok(Value::string("true:true:true".to_owned().into()))
     );
 }
 
@@ -399,7 +399,7 @@ fn cross_realm_restricted_arguments_thrower_uses_realm_function_prototype() {
                mappedDescriptor.value === mapped \
              ].join(':');"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "true:true:true:true:true:true:true:true".to_owned().into()
         ))
     );
@@ -411,15 +411,15 @@ fn evaluates_destructured_parameters() {
         eval(
             "function pick({x, y: {z} = {z: 9}}, [p = 5]) { return x + z + p; } pick({x: 1}, []);"
         ),
-        Ok(Value::Number(15.0))
+        Ok(Value::number(15.0))
     );
     assert_eq!(
         eval("let sum = ([a, b], {c}) => a + b + c; sum([1, 2], {c: 3});"),
-        Ok(Value::Number(6.0))
+        Ok(Value::number(6.0))
     );
     assert_eq!(
         eval("let method = { add([a, b]) { return a + b; } }; method.add([4, 5]);"),
-        Ok(Value::Number(9.0))
+        Ok(Value::number(9.0))
     );
 }
 
@@ -427,11 +427,11 @@ fn evaluates_destructured_parameters() {
 fn evaluates_rest_parameter_patterns() {
     assert_eq!(
         eval("function tail(a, ...[b, c]) { return a + b + c; } tail(1, 2, 3, 4);"),
-        Ok(Value::Number(6.0))
+        Ok(Value::number(6.0))
     );
     assert_eq!(
         eval("function size(...{length}) { return length; } size(1, 2, 3);"),
-        Ok(Value::Number(3.0))
+        Ok(Value::number(3.0))
     );
 }
 
@@ -441,13 +441,13 @@ fn evaluates_binding_pattern_rest_elements() {
         eval(
             "function f([first, ...others]) { return first + ':' + others.join('|'); } f([1, 2, 3]);"
         ),
-        Ok(Value::String("1:2|3".to_owned().into()))
+        Ok(Value::string("1:2|3".to_owned().into()))
     );
     assert_eq!(
         eval(
             "function f({a, ...rest}) { return a + ':' + Object.keys(rest).join('|') + ':' + rest.b; } f({a: 1, b: 2, c: 3});"
         ),
-        Ok(Value::String("1:b|c:2".to_owned().into()))
+        Ok(Value::string("1:b|c:2".to_owned().into()))
     );
 }
 
@@ -455,17 +455,17 @@ fn evaluates_binding_pattern_rest_elements() {
 fn parameter_defaults_apply_only_to_undefined() {
     assert_eq!(
         eval("function f(x = 5) { return x; } f(null) === null;"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval("function f(x = 5, y = x + 1) { return x + y; } f();"),
-        Ok(Value::Number(11.0))
+        Ok(Value::number(11.0))
     );
     assert_eq!(
         eval(
             "var log = []; function t(v) { log.push(v); return v; } function f(a = t(1), {b} = {b: t(2)}, c = t(3)) {} f(); log.join(',');"
         ),
-        Ok(Value::String("1,2,3".to_owned().into()))
+        Ok(Value::string("1,2,3".to_owned().into()))
     );
 }
 
@@ -473,11 +473,11 @@ fn parameter_defaults_apply_only_to_undefined() {
 fn destructured_parameters_iterate_iterables() {
     assert_eq!(
         eval("function f([a, b]) { return a + b; } f('xy');"),
-        Ok(Value::String("xy".to_owned().into()))
+        Ok(Value::string("xy".to_owned().into()))
     );
     assert_eq!(
         eval("function f([[k, v]]) { return k + '=' + v; } f(new Map([['a', 1]]));"),
-        Ok(Value::String("a=1".to_owned().into()))
+        Ok(Value::string("a=1".to_owned().into()))
     );
     // A hand-rolled iterable exercises the iterator protocol without a
     // generator.
@@ -490,7 +490,7 @@ fn destructured_parameters_iterate_iterables() {
              }
              function f([head, ...tail]) { return head + ':' + tail.join('|'); } f(range());"
         ),
-        Ok(Value::String("1:2|3".to_owned().into()))
+        Ok(Value::string("1:2|3".to_owned().into()))
     );
 }
 
@@ -498,15 +498,15 @@ fn destructured_parameters_iterate_iterables() {
 fn destructured_parameter_coercion_errors_are_type_errors() {
     assert_eq!(
         eval("try { (function({x}) {})(undefined); } catch (e) { e instanceof TypeError; }"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval("try { (function({}) {})(null); } catch (e) { e instanceof TypeError; }"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval("try { (function([a]) {})(5); } catch (e) { e instanceof TypeError; }"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -514,17 +514,17 @@ fn destructured_parameter_coercion_errors_are_type_errors() {
 fn non_simple_parameter_lists_unmap_arguments() {
     assert_eq!(
         eval("function f(a) { a = 99; return arguments[0]; } f(1);"),
-        Ok(Value::Number(99.0))
+        Ok(Value::number(99.0))
     );
     assert_eq!(
         eval("function f(a, b = 2) { a = 99; return arguments[0]; } f(1);"),
-        Ok(Value::Number(1.0))
+        Ok(Value::number(1.0))
     );
     assert_eq!(
         eval(
             "function f([a], {b}) { return arguments.length + ':' + arguments[0][0] + ':' + arguments[1].b; } f([7], {b: 8});"
         ),
-        Ok(Value::String("2:7:8".to_owned().into()))
+        Ok(Value::string("2:7:8".to_owned().into()))
     );
 }
 
@@ -534,13 +534,13 @@ fn destructuring_temporaries_stay_frame_local() {
         eval(
             "function g({p} = {p: 0}, {q} = {q: 0}) { return p + q; } function f([a] = [g({p: 1}, {q: 2})], [b]) { return a + ':' + b; } f(undefined, [33]);"
         ),
-        Ok(Value::String("3:33".to_owned().into()))
+        Ok(Value::string("3:33".to_owned().into()))
     );
     assert_eq!(
         eval(
             "function g([p, q]) { return p + q; } function f([a = g([1, 2]), b]) { return a + ':' + b; } f([undefined, 7]);"
         ),
-        Ok(Value::String("3:7".to_owned().into()))
+        Ok(Value::string("3:7".to_owned().into()))
     );
 }
 
@@ -548,11 +548,11 @@ fn destructuring_temporaries_stay_frame_local() {
 fn destructured_parameter_function_length_skips_defaults() {
     assert_eq!(
         eval("(function({a}, [b], c = 1) {}).length;"),
-        Ok(Value::Number(2.0))
+        Ok(Value::number(2.0))
     );
     assert_eq!(
         eval("(function(...rest) {}).length;"),
-        Ok(Value::Number(0.0))
+        Ok(Value::number(0.0))
     );
 }
 
@@ -563,93 +563,93 @@ fn default_initializers_run_on_the_direct_call_path() {
     // defaults. Every observable behavior of such a list must be unchanged.
     assert_eq!(
         eval("function f(a, b) { if (b === undefined) { b = 1; } return a + b; } f(2);"),
-        Ok(Value::Number(3.0))
+        Ok(Value::number(3.0))
     );
     assert_eq!(
         eval("function f(a, b = 1) { return a + b; } f(2);"),
-        Ok(Value::Number(3.0))
+        Ok(Value::number(3.0))
     );
     assert_eq!(
         eval("function f(a, b = 1) { return a + b; } f(2, 10);"),
-        Ok(Value::Number(12.0))
+        Ok(Value::number(12.0))
     );
     // An explicit `undefined` still triggers the default; `null` does not.
     assert_eq!(
         eval("function f(a = 1) { return a; } f(undefined);"),
-        Ok(Value::Number(1.0))
+        Ok(Value::number(1.0))
     );
     assert_eq!(
         eval("function f(a = 1) { return a; } f(null);"),
-        Ok(Value::Null)
+        Ok(Value::null())
     );
     // A later default sees an earlier parameter.
     assert_eq!(
         eval("function f(a, b = a + 1) { return b; } f(4);"),
-        Ok(Value::Number(5.0))
+        Ok(Value::number(5.0))
     );
     // Defaults are evaluated per call, left to right, only when needed.
     assert_eq!(
         eval(
             "var n = 0; function d() { n = n + 1; return n; } function f(a = d(), b = d()) { return a + ':' + b; } f() + '|' + f(9) + '|' + n;"
         ),
-        Ok(Value::String("1:2|9:3|3".to_owned().into()))
+        Ok(Value::string("1:2|9:3|3".to_owned().into()))
     );
     // `arguments` reflects only the passed arguments, and is unmapped.
     assert_eq!(
         eval("function f(a = 1) { return arguments.length; } f();"),
-        Ok(Value::Number(0.0))
+        Ok(Value::number(0.0))
     );
     assert_eq!(
         eval(
             "function f(a = 1) { a = 5; return arguments.length + ':' + typeof arguments[0]; } f(2);"
         ),
-        Ok(Value::String("1:number".to_owned().into()))
+        Ok(Value::string("1:number".to_owned().into()))
     );
     assert_eq!(
         eval("function f(a, b = 1) { return f.length; } f(1);"),
-        Ok(Value::Number(1.0))
+        Ok(Value::number(1.0))
     );
     // A body `var` of the same name starts from the parameter's value.
     assert_eq!(
         eval("function f(a = 1) { var a; return a; } f();"),
-        Ok(Value::Number(1.0))
+        Ok(Value::number(1.0))
     );
     assert_eq!(
         eval("function f(a = 1) { var a = 2; return a; } f();"),
-        Ok(Value::Number(2.0))
+        Ok(Value::number(2.0))
     );
     // A default that throws propagates, and a default may reference the callee.
     assert_eq!(
         eval(
             "function f(a = (function () { throw new RangeError('d'); })()) { return a; } var caught = ''; try { f(); } catch (e) { caught = e.constructor.name; } caught;"
         ),
-        Ok(Value::String("RangeError".to_owned().into()))
+        Ok(Value::string("RangeError".to_owned().into()))
     );
     assert_eq!(
         eval("function f(a = f.name) { return a; } f();"),
-        Ok(Value::String("f".to_owned().into()))
+        Ok(Value::string("f".to_owned().into()))
     );
     // A rest parameter and a destructuring parameter keep the general path.
     assert_eq!(
         eval("function f(a, ...rest) { return a + ':' + rest.join(','); } f(1, 2, 3);"),
-        Ok(Value::String("1:2,3".to_owned().into()))
+        Ok(Value::string("1:2,3".to_owned().into()))
     );
     assert_eq!(
         eval("function f({ x, y = 2 }) { return x + y; } f({ x: 1 });"),
-        Ok(Value::Number(3.0))
+        Ok(Value::number(3.0))
     );
     // Methods and arrows with defaults.
     assert_eq!(
         eval("var o = { v: 3, m(a = 1) { return this.v + a; } }; o.m();"),
-        Ok(Value::Number(4.0))
+        Ok(Value::number(4.0))
     );
     assert_eq!(
         eval("class C { m(a = 1) { return a * 2; } } (new C()).m();"),
-        Ok(Value::Number(2.0))
+        Ok(Value::number(2.0))
     );
     assert_eq!(
         eval("var g = (a = 1) => a + 1; g();"),
-        Ok(Value::Number(2.0))
+        Ok(Value::number(2.0))
     );
 }
 
@@ -659,7 +659,7 @@ fn retained_arguments_preserve_aliases_identity_and_parameter_body_boundaries() 
         eval(include_str!(
             "../../../../tests/fixtures/compare-qjs/s3b-scope-lazy-arguments.js"
         )),
-        Ok(Value::String("true|2|9|3|true:2:body|11|false|8".into()))
+        Ok(Value::string("true|2|9|3|true:2:body|11|false|8".into()))
     );
 }
 
@@ -672,11 +672,11 @@ fn expression_free_patterns_share_parameters_with_body_vars_and_eval() {
         ("...c", "'kept'"),
     ] {
         let source = format!("function f({params}){{eval('var c;');return c;}}String(f({args}));");
-        assert_eq!(eval(&source), Ok(Value::String("kept".into())), "{source}");
+        assert_eq!(eval(&source), Ok(Value::string("kept".into())), "{source}");
     }
     assert_eq!(
         eval("function f(c,...rest){eval('var c=8;');return c;}f('kept');"),
-        Ok(Value::Number(8.0))
+        Ok(Value::number(8.0))
     );
 }
 
@@ -692,7 +692,7 @@ fn computed_keys_and_nested_defaults_keep_a_separate_body_var_environment() {
         let source = format!("function f({params}){{eval('var c;');return typeof c;}}f({args});");
         assert_eq!(
             eval(&source),
-            Ok(Value::String("undefined".into())),
+            Ok(Value::string("undefined".into())),
             "{source}"
         );
     }
@@ -711,7 +711,7 @@ fn default_parameter_closures_keep_enclosing_cells_outside_body_declarations() {
         );
         assert_eq!(
             eval(&source),
-            Ok(Value::String("outer:outer".into())),
+            Ok(Value::string("outer:outer".into())),
             "{source}"
         );
     }
@@ -719,7 +719,7 @@ fn default_parameter_closures_keep_enclosing_cells_outside_body_declarations() {
         eval(
             "function t(){var x='outer';function f(a=()=>x='changed'){var x='inner';return a()+':'+x;}return f()+':'+x;}t();"
         ),
-        Ok(Value::String("changed:inner:changed".into()))
+        Ok(Value::string("changed:inner:changed".into()))
     );
 }
 
@@ -731,18 +731,18 @@ fn freezing_arguments_snapshots_and_severs_only_its_mapped_parameters() {
         );
         assert_eq!(
             eval(&source),
-            Ok(Value::String("5,6,3,2,true".into())),
+            Ok(Value::string("5,6,3,2,true".into())),
             "{source}"
         );
     }
     assert_eq!(
         eval("function f(a){Object.seal(arguments);a=5;return arguments[0];}f(1);"),
-        Ok(Value::Number(5.0))
+        Ok(Value::number(5.0))
     );
     assert_eq!(
         eval(
             "function f(a,a){Object.freeze(arguments);a=5;return [arguments[0],arguments[1],a].join();}f(1,2);"
         ),
-        Ok(Value::String("1,2,5".into()))
+        Ok(Value::string("1,2,5".into()))
     );
 }

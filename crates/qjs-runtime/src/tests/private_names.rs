@@ -9,7 +9,7 @@ fn private_async_generator_method_is_an_async_generator() {
             "class C { async *#m() { yield 1; } get m() { return this.#m; } } \
              Object.prototype.toString.call(new C().m());"
         ),
-        Ok(Value::String("[object AsyncGenerator]".to_owned().into()))
+        Ok(Value::string("[object AsyncGenerator]".to_owned().into()))
     );
     // A private sync `*#m` stays a sync generator.
     assert_eq!(
@@ -17,7 +17,7 @@ fn private_async_generator_method_is_an_async_generator() {
             "class C { *#m() { yield 1; } get m() { return this.#m; } } \
              Object.prototype.toString.call(new C().m());"
         ),
-        Ok(Value::String("[object Generator]".to_owned().into()))
+        Ok(Value::string("[object Generator]".to_owned().into()))
     );
 }
 
@@ -25,7 +25,7 @@ fn private_async_generator_method_is_an_async_generator() {
 fn reads_private_instance_field() {
     assert_eq!(
         eval("class C { #x = 5; getX() { return this.#x; } } new C().getX();"),
-        Ok(Value::Number(5.0))
+        Ok(Value::number(5.0))
     );
 }
 
@@ -40,7 +40,7 @@ fn optional_private_member_access_short_circuits_nullish_base() {
              let c = new C();
              C.access(c) + ':' + C.access(null) + ':' + C.access(undefined);"
         ),
-        Ok(Value::String("ok:undefined:undefined".to_owned().into()))
+        Ok(Value::string("ok:undefined:undefined".to_owned().into()))
     );
 }
 
@@ -55,7 +55,7 @@ fn optional_chain_can_feed_private_member_access() {
              let c = new C();
              c.access({holder: c}) + ':' + c.access(null) + ':' + c.access(undefined);"
         ),
-        Ok(Value::String("ok:undefined:undefined".to_owned().into()))
+        Ok(Value::string("ok:undefined:undefined".to_owned().into()))
     );
 }
 
@@ -71,7 +71,7 @@ fn optional_private_member_access_checks_non_nullish_brand() {
              try { C.access({}); } catch (error) { caught = error instanceof TypeError; }
              caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -79,7 +79,7 @@ fn optional_private_member_access_checks_non_nullish_brand() {
 fn private_field_without_initializer_is_undefined() {
     assert_eq!(
         eval("class C { #x; getX() { return this.#x; } } new C().getX();"),
-        Ok(Value::Undefined)
+        Ok(Value::undefined())
     );
 }
 
@@ -89,7 +89,7 @@ fn writes_private_instance_field() {
         eval(
             "class C { #x = 1; set(v) { this.#x = v; } get() { return this.#x; } } let c = new C(); c.set(9); c.get();"
         ),
-        Ok(Value::Number(9.0))
+        Ok(Value::number(9.0))
     );
 }
 
@@ -105,7 +105,7 @@ fn destructuring_assignment_writes_private_field_targets() {
              let c = new C();
              c.objectSet({a: 4}) + c.arraySet([5]);"
         ),
-        Ok(Value::Number(9.0))
+        Ok(Value::number(9.0))
     );
 }
 
@@ -121,7 +121,7 @@ fn for_in_and_for_of_write_private_field_targets() {
              let c = new C();
              c.forOf() + ':' + c.forIn();"
         ),
-        Ok(Value::String("2:a".to_owned().into()))
+        Ok(Value::string("2:a".to_owned().into()))
     );
 }
 
@@ -174,7 +174,7 @@ fn private_getter_setter_pair_brands_once_per_instance() {
             "class C { get #p() { return 1; } set #p(v) {} read() { return this.#p; } } \
              new C().read();"
         ),
-        Ok(Value::Number(1.0))
+        Ok(Value::number(1.0))
     );
 }
 
@@ -182,13 +182,13 @@ fn private_getter_setter_pair_brands_once_per_instance() {
 fn instance_public_and_private_fields_initialize_in_source_order() {
     assert_eq!(
         eval("class C { #x; y = this.#x; } new C().y;"),
-        Ok(Value::Undefined)
+        Ok(Value::undefined())
     );
     assert_eq!(
         eval(
             "class C { #x; y = (this.#x = 1); getX() { return this.#x; } } let c = new C(); c.y + c.getX();"
         ),
-        Ok(Value::Number(2.0))
+        Ok(Value::number(2.0))
     );
 
     let read_before_declaration = eval("class C { y = this.#x; #x; } new C();");
@@ -215,7 +215,7 @@ fn computed_public_field_does_not_clobber_private_field() {
              }
              new C().check();"
         ),
-        Ok(Value::Number(48.0))
+        Ok(Value::number(48.0))
     );
 }
 
@@ -223,11 +223,11 @@ fn computed_public_field_does_not_clobber_private_field() {
 fn instance_private_methods_brand_in_source_order() {
     assert_eq!(
         eval("class C { #m() { return 2; } y = this.#m(); } new C().y;"),
-        Ok(Value::Number(2.0))
+        Ok(Value::number(2.0))
     );
     assert_eq!(
         eval("class C { y = this.#m(); #m() { return 2; } } new C().y;"),
-        Ok(Value::Number(2.0))
+        Ok(Value::number(2.0))
     );
 }
 
@@ -245,7 +245,7 @@ fn escaped_private_names_resolve_to_decoded_identity() {
               c.set(7);
               c.get();"
         ),
-        Ok(Value::Number(7.0))
+        Ok(Value::number(7.0))
     );
 }
 
@@ -253,7 +253,7 @@ fn escaped_private_names_resolve_to_decoded_identity() {
 fn reads_static_private_field() {
     assert_eq!(
         eval("class C { static #s = 42; static getS() { return C.#s; } } C.getS();"),
-        Ok(Value::Number(42.0))
+        Ok(Value::number(42.0))
     );
 }
 
@@ -270,7 +270,7 @@ fn static_private_field_is_not_visible_through_default_proxy() {
              try { P.x(); } catch (error) { caught = error instanceof TypeError; }
              C.x() + ':' + caught;"
         ),
-        Ok(Value::String("1:true".to_owned().into()))
+        Ok(Value::string("1:true".to_owned().into()))
     );
 }
 
@@ -280,7 +280,7 @@ fn calls_private_method() {
         eval(
             "class C { #v = 3; #double() { return this.#v * 2; } run() { return this.#double(); } } new C().run();"
         ),
-        Ok(Value::Number(6.0))
+        Ok(Value::number(6.0))
     );
 }
 
@@ -290,7 +290,7 @@ fn calls_static_private_method() {
         eval(
             "class C { static #helper() { return 99; } static call() { return C.#helper(); } } C.call();"
         ),
-        Ok(Value::Number(99.0))
+        Ok(Value::number(99.0))
     );
 }
 
@@ -303,7 +303,7 @@ fn private_getter_and_setter() {
              let c = new C(); let before = c.read(); c.write(7); before + c.read();"
         ),
         // before = 40, after write(7) read() = 70 → 110
-        Ok(Value::Number(110.0))
+        Ok(Value::number(110.0))
     );
 }
 
@@ -316,7 +316,7 @@ fn private_elements_on_proxy_receiver_bypass_get_trap() {
              class C extends Base { #f = 3; method() { return this.#f; } } \
              let c = new C(); c.method() + ':' + hits.join('|');"
         ),
-        Ok(Value::String("3:method".to_owned().into()))
+        Ok(Value::string("3:method".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -325,7 +325,7 @@ fn private_elements_on_proxy_receiver_bypass_get_trap() {
              class C extends Base { get #f() { return 3; } method() { return this.#f; } } \
              let c = new C(); c.method() + ':' + hits.join('|');"
         ),
-        Ok(Value::String("3:method".to_owned().into()))
+        Ok(Value::string("3:method".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -334,7 +334,7 @@ fn private_elements_on_proxy_receiver_bypass_get_trap() {
              class C extends Base { #m() { return 3; } method() { return this.#m(); } } \
              let c = new C(); c.method() + ':' + hits.join('|');"
         ),
-        Ok(Value::String("3:method".to_owned().into()))
+        Ok(Value::string("3:method".to_owned().into()))
     );
 }
 
@@ -352,11 +352,11 @@ fn foreign_object_access_throws_type_error() {
 fn brand_check_true_and_false() {
     assert_eq!(
         eval("class C { #x = 1; has(o) { return #x in o; } } let c = new C(); c.has(c);"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval("class C { #x = 1; has(o) { return #x in o; } } new C().has({});"),
-        Ok(Value::Boolean(false))
+        Ok(Value::boolean(false))
     );
 }
 
@@ -370,7 +370,7 @@ fn brand_check_on_non_object_throws_type_error() {
                run() { try { return #x in {} << 0; } catch (e) { return e.name; } } } \
              new C().run();"
         ),
-        Ok(Value::String("TypeError".to_owned().into()))
+        Ok(Value::string("TypeError".to_owned().into()))
     );
 }
 
@@ -378,7 +378,7 @@ fn brand_check_on_non_object_throws_type_error() {
 fn method_brand_check() {
     assert_eq!(
         eval("class C { #m() {} has(o) { return #m in o; } } let c = new C(); c.has(c);"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -386,7 +386,7 @@ fn method_brand_check() {
 fn private_compound_assignment() {
     assert_eq!(
         eval("class C { #x = 10; bump() { this.#x += 5; return this.#x; } } new C().bump();"),
-        Ok(Value::Number(15.0))
+        Ok(Value::number(15.0))
     );
 }
 
@@ -398,11 +398,11 @@ fn private_increment_postfix_and_prefix() {
               let c = new C(); let p = c.post(); p * 100 + c.get();"
         ),
         // postfix returns 1, then #x becomes 2 → 1*100 + 2 = 102
-        Ok(Value::Number(102.0))
+        Ok(Value::number(102.0))
     );
     assert_eq!(
         eval("class C { #x = 1; pre() { return ++this.#x; } } new C().pre();"),
-        Ok(Value::Number(2.0))
+        Ok(Value::number(2.0))
     );
 }
 
@@ -413,7 +413,7 @@ fn sibling_instances_have_independent_fields() {
             "class C { #x = 0; set(v) { this.#x = v; } get() { return this.#x; } } \
              let a = new C(); let b = new C(); a.set(5); b.set(9); a.get() * 100 + b.get();"
         ),
-        Ok(Value::Number(509.0))
+        Ok(Value::number(509.0))
     );
 }
 
@@ -426,7 +426,7 @@ fn fresh_identity_per_class_evaluation() {
             "function mk() { return class { #x = 1; has(o) { return #x in o; } }; } \
              let A = mk(); let B = mk(); let a = new A(); new B().has(a);"
         ),
-        Ok(Value::Boolean(false))
+        Ok(Value::boolean(false))
     );
     // ...and reading across evaluations throws.
     let result = eval(
@@ -465,7 +465,7 @@ fn private_brand_error_uses_class_method_creation_realm_type_error() {
              catch (error) { cross2 = Object.getPrototypeOf(error) === realm2TypeErrorPrototype; }
              C1.value === 'ok' && C2.value === 'ok' && cross1 && cross2;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -477,7 +477,7 @@ fn nested_class_resolves_outer_private_name() {
              return class Inner { read() { return self.#o; } }; } } \
              let o = new Outer(); let I = o.make(); new I().read();"
         ),
-        Ok(Value::Number(7.0))
+        Ok(Value::number(7.0))
     );
 }
 
@@ -498,7 +498,7 @@ fn private_name_is_visible_to_computed_class_key() {
 fn direct_eval_in_field_initializer_resolves_private_field() {
     assert_eq!(
         eval("class C { #m = 44; v = eval('this.#m'); } new C().v;"),
-        Ok(Value::Number(44.0))
+        Ok(Value::number(44.0))
     );
 }
 
@@ -509,7 +509,7 @@ fn nested_function_resolves_enclosing_private_field() {
             "class C { #f = 'ok'; read() { let self = this; \
              function inner() { return self.#f; } return inner(); } } new C().read();"
         ),
-        Ok(Value::String("ok".to_owned().into()))
+        Ok(Value::string("ok".to_owned().into()))
     );
 }
 
@@ -520,7 +520,7 @@ fn nested_arrow_resolves_enclosing_private_method() {
             "class C { #m() { return 11; } read() { const inner = () => this.#m(); \
              return inner(); } } new C().read();"
         ),
-        Ok(Value::Number(11.0))
+        Ok(Value::number(11.0))
     );
 }
 
@@ -531,7 +531,7 @@ fn nested_function_resolves_static_private_method() {
             "class C { static #m() { return 23; } static read() { \
              function inner() { return C.#m(); } return inner(); } } C.read();"
         ),
-        Ok(Value::Number(23.0))
+        Ok(Value::number(23.0))
     );
 }
 
@@ -539,7 +539,7 @@ fn nested_function_resolves_static_private_method() {
 fn derived_class_instance_private_field() {
     assert_eq!(
         eval("class A {} class B extends A { #x = 3; getX() { return this.#x; } } new B().getX();"),
-        Ok(Value::Number(3.0))
+        Ok(Value::number(3.0))
     );
 }
 

@@ -1,7 +1,7 @@
 //! Abrupt completion routing at the shared bytecode execution boundary.
 use crate::{Value, eval};
 fn text(value: &str) -> Value {
-    Value::String(value.to_owned().into())
+    Value::string(value.to_owned().into())
 }
 
 #[test]
@@ -49,7 +49,7 @@ fn generator_finalizers_retain_nested_completions_across_yield() {
 #[test]
 fn async_finalizers_retain_completions_across_await() {
     let value = eval(r#"var log=[]; async function f(){for(var i=0;i<2;i++){try{try{continue;}finally{log.push('a'+i);await 0;try{await 1;}finally{await 2;}}}finally{await 3;log.push('b'+i);}}return 7;} f().then(v=>log.push(v)); log;"#).unwrap();
-    let Value::Array(log) = value else {
+    let crate::ValueOwned::Array(log) = value.into_owned() else {
         panic!("expected log")
     };
     assert_eq!(
@@ -59,7 +59,7 @@ fn async_finalizers_retain_completions_across_await() {
             text("b0"),
             text("a1"),
             text("b1"),
-            Value::Number(7.0)
+            Value::number(7.0)
         ]
     );
 }

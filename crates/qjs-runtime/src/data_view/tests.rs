@@ -6,19 +6,19 @@ use crate::{Value, eval};
 fn data_view_constructor_defaults_to_buffer_remainder() {
     assert_eq!(
         eval("new DataView(new ArrayBuffer(8)).byteLength;"),
-        Ok(Value::Number(8.0))
+        Ok(Value::number(8.0))
     );
     assert_eq!(
         eval("new DataView(new ArrayBuffer(8), 2).byteLength;"),
-        Ok(Value::Number(6.0))
+        Ok(Value::number(6.0))
     );
     assert_eq!(
         eval("new DataView(new ArrayBuffer(8), 2, 3).byteLength;"),
-        Ok(Value::Number(3.0))
+        Ok(Value::number(3.0))
     );
     assert_eq!(
         eval("new DataView(new ArrayBuffer(8), 2).byteOffset;"),
-        Ok(Value::Number(2.0))
+        Ok(Value::number(2.0))
     );
 }
 
@@ -26,11 +26,11 @@ fn data_view_constructor_defaults_to_buffer_remainder() {
 fn data_view_buffer_accessor_returns_backing_buffer() {
     assert_eq!(
         eval("let b = new ArrayBuffer(8); new DataView(b).buffer === b;"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval("let b = new SharedArrayBuffer(8); new DataView(b).buffer === b;"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -42,7 +42,7 @@ fn data_view_accepts_shared_array_buffer() {
              let v = new DataView(b, 2, 4); \
              [v.byteLength, v.byteOffset, v.buffer === b].join(':');"
         ),
-        Ok(Value::String("4:2:true".to_owned().into()))
+        Ok(Value::string("4:2:true".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -51,7 +51,7 @@ fn data_view_accepts_shared_array_buffer() {
              v.setUint16(0, 0x1234); \
              v.getUint8(0) * 256 + v.getUint8(1);"
         ),
-        Ok(Value::Number(4660.0))
+        Ok(Value::number(4660.0))
     );
 }
 
@@ -65,7 +65,7 @@ fn data_view_tracks_growable_shared_buffer_only_without_explicit_length() {
              buffer.grow(6); \
              [tracking.byteLength, fixed.byteLength].join(':');"
         ),
-        Ok(Value::String("6:2".to_owned().into()))
+        Ok(Value::string("6:2".to_owned().into()))
     );
 }
 
@@ -102,7 +102,7 @@ fn data_view_constructor_reads_custom_new_target_prototype_after_offset() {
              Reflect.construct(DataView, [buffer, offset], newTarget); \
              calls.join(':');"
         ),
-        Ok(Value::String("offset:prototype".to_owned().into()))
+        Ok(Value::string("offset:prototype".to_owned().into()))
     );
 }
 
@@ -118,7 +118,7 @@ fn data_view_constructor_propagates_custom_new_target_prototype_throw() {
              try { Reflect.construct(DataView, [buffer, 0], newTarget); } catch (e) { caught = e === marker; } \
              caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -135,7 +135,7 @@ fn data_view_constructor_rechecks_detached_buffer_after_custom_prototype_access(
              try { Reflect.construct(DataView, [buffer, 0], newTarget); } catch (e) { threw = e instanceof TypeError; } \
              threw;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -159,16 +159,16 @@ fn data_view_constructor_rechecks_resized_buffer_after_custom_prototype_access()
              catch (e) { invalidThrows = e instanceof RangeError; } \
              [valid.byteLength, invalidThrows].join(':');"
         ),
-        Ok(Value::String("0:true".to_owned().into()))
+        Ok(Value::string("0:true".to_owned().into()))
     );
 }
 
 #[test]
 fn data_view_constructor_length_and_name() {
-    assert_eq!(eval("DataView.length;"), Ok(Value::Number(1.0)));
+    assert_eq!(eval("DataView.length;"), Ok(Value::number(1.0)));
     assert_eq!(
         eval("DataView.name;"),
-        Ok(Value::String("DataView".to_owned().into()))
+        Ok(Value::string("DataView".to_owned().into()))
     );
 }
 
@@ -176,14 +176,14 @@ fn data_view_constructor_length_and_name() {
 fn data_view_to_string_tag_is_data_property() {
     assert_eq!(
         eval("Object.prototype.toString.call(new DataView(new ArrayBuffer(4)));"),
-        Ok(Value::String("[object DataView]".to_owned().into()))
+        Ok(Value::string("[object DataView]".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let d = Object.getOwnPropertyDescriptor(DataView.prototype, Symbol.toStringTag); \
              [d.value, d.writable, d.enumerable, d.configurable].join(',');"
         ),
-        Ok(Value::String("DataView,false,false,true".to_owned().into()))
+        Ok(Value::string("DataView,false,false,true".to_owned().into()))
     );
 }
 
@@ -193,7 +193,7 @@ fn data_view_to_string_tag_is_data_property() {
 fn data_view_uint16_big_and_little_endian() {
     assert_eq!(
         eval("let v = new DataView(new ArrayBuffer(8)); v.setUint16(0, 0x1234); v.getUint16(0);"),
-        Ok(Value::Number(4660.0))
+        Ok(Value::number(4660.0))
     );
     // Big-endian stores the high byte first.
     assert_eq!(
@@ -201,7 +201,7 @@ fn data_view_uint16_big_and_little_endian() {
             "let v = new DataView(new ArrayBuffer(8)); v.setUint16(0, 0x1234); \
              v.getUint8(0) * 256 + v.getUint8(1);"
         ),
-        Ok(Value::Number(4660.0))
+        Ok(Value::number(4660.0))
     );
     // Little-endian byte order is reversed.
     assert_eq!(
@@ -209,14 +209,14 @@ fn data_view_uint16_big_and_little_endian() {
             "let v = new DataView(new ArrayBuffer(8)); v.setUint16(0, 0x1234, true); \
              v.getUint8(0);"
         ),
-        Ok(Value::Number(0x34 as f64))
+        Ok(Value::number(0x34 as f64))
     );
     assert_eq!(
         eval(
             "let v = new DataView(new ArrayBuffer(8)); v.setUint16(0, 0x1234, true); \
              v.getUint16(0, true);"
         ),
-        Ok(Value::Number(4660.0))
+        Ok(Value::number(4660.0))
     );
 }
 
@@ -224,11 +224,11 @@ fn data_view_uint16_big_and_little_endian() {
 fn data_view_int8_sign_extension() {
     assert_eq!(
         eval("let v = new DataView(new ArrayBuffer(4)); v.setInt8(0, -1); v.getInt8(0);"),
-        Ok(Value::Number(-1.0))
+        Ok(Value::number(-1.0))
     );
     assert_eq!(
         eval("let v = new DataView(new ArrayBuffer(4)); v.setInt8(0, -1); v.getUint8(0);"),
-        Ok(Value::Number(255.0))
+        Ok(Value::number(255.0))
     );
 }
 
@@ -239,14 +239,14 @@ fn data_view_int32_round_trip_both_endians() {
             "let v = new DataView(new ArrayBuffer(8)); v.setInt32(0, -123456789); \
              v.getInt32(0);"
         ),
-        Ok(Value::Number(-123456789.0))
+        Ok(Value::number(-123456789.0))
     );
     assert_eq!(
         eval(
             "let v = new DataView(new ArrayBuffer(8)); v.setUint32(0, 0xDEADBEEF, true); \
              v.getUint32(0, true);"
         ),
-        Ok(Value::Number(0xDEADBEEF_u32 as f64))
+        Ok(Value::number(0xDEADBEEF_u32 as f64))
     );
     // Cross-endian read sees the byte-swapped value.
     assert_eq!(
@@ -254,7 +254,7 @@ fn data_view_int32_round_trip_both_endians() {
             "let v = new DataView(new ArrayBuffer(8)); v.setUint32(0, 0x01020304); \
              v.getUint32(0, true);"
         ),
-        Ok(Value::Number(0x04030201_u32 as f64))
+        Ok(Value::number(0x04030201_u32 as f64))
     );
 }
 
@@ -265,14 +265,14 @@ fn data_view_float_round_trips() {
             "let v = new DataView(new ArrayBuffer(8)); v.setFloat64(0, 123.456); \
              v.getFloat64(0);"
         ),
-        Ok(Value::Number(123.456))
+        Ok(Value::number(123.456))
     );
     assert_eq!(
         eval(
             "let v = new DataView(new ArrayBuffer(8)); v.setFloat32(0, 1.5, true); \
              v.getFloat32(0, true);"
         ),
-        Ok(Value::Number(1.5))
+        Ok(Value::number(1.5))
     );
     // Float32 stored value loses precision relative to the f64 input.
     assert_eq!(
@@ -280,7 +280,7 @@ fn data_view_float_round_trips() {
             "let v = new DataView(new ArrayBuffer(8)); v.setFloat32(0, 0.1); \
              Math.abs(v.getFloat32(0) - 0.1) < 1e-7;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -294,7 +294,7 @@ fn data_view_float16_round_trips_and_uses_expected_bytes() {
              [v.getFloat16(0), v.getUint8(0), v.getUint8(1), \
               v.getFloat16(2, true), v.getUint8(2), v.getUint8(3)].join(':');"
         ),
-        Ok(Value::String("1.5:62:0:42:64:81".to_owned().into()))
+        Ok(Value::string("1.5:62:0:42:64:81".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -302,7 +302,7 @@ fn data_view_float16_round_trips_and_uses_expected_bytes() {
              v.setFloat16(0, 0.333251953125); \
              v.getFloat16(0);"
         ),
-        Ok(Value::Number(0.333251953125))
+        Ok(Value::number(0.333251953125))
     );
 }
 
@@ -319,7 +319,7 @@ fn data_view_float16_handles_special_values() {
              [v.getFloat16(0), v.getFloat16(2), Object.is(v.getFloat16(4), -0), \
               v.getFloat16(6), Number.isNaN(v.getFloat16(8))].join(':');"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "Infinity:-Infinity:true:5.960464477539063e-8:true"
                 .to_owned()
                 .into()
@@ -342,7 +342,7 @@ fn data_view_float16_accessors_follow_resizable_buffer() {
              values.push(getThrows, setThrows); \
              values.join(':');"
         ),
-        Ok(Value::String(":10:true:true".to_owned().into()))
+        Ok(Value::string(":10:true:true".to_owned().into()))
     );
 }
 
@@ -357,14 +357,14 @@ fn data_view_bigint_round_trips() {
             "let v = new DataView(new ArrayBuffer(8)); v.setBigUint64(0, -1n); \
              v.getBigUint64(0) === 18446744073709551615n;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
             "let v = new DataView(new ArrayBuffer(8)); v.setBigInt64(0, 0x0102030405060708n, true); \
              v.getBigUint64(0) === 0x0807060504030201n;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -399,7 +399,7 @@ fn data_view_set_rejects_immutable_buffer_before_argument_coercion() {
              try { view.setUint8(offset, value); } catch (e) { calls.push(e instanceof TypeError); } \
              calls.join(':');"
         ),
-        Ok(Value::String("true".to_owned().into()))
+        Ok(Value::string("true".to_owned().into()))
     );
 }
 
@@ -416,7 +416,7 @@ fn data_view_methods_reject_resized_out_of_bounds_view() {
              try { view.getUint8(0); } catch (e) { getThrows = e instanceof TypeError; } \
              setThrows + ':' + getThrows;"
         ),
-        Ok(Value::String("true:true".to_owned().into()))
+        Ok(Value::string("true:true".to_owned().into()))
     );
 }
 
@@ -433,7 +433,7 @@ fn data_view_length_tracking_accessors_follow_resizable_buffer() {
              values.push(view.byteLength, view.byteOffset); \
              values.join(':');"
         ),
-        Ok(Value::String("3:1:5:1:0:1".to_owned().into()))
+        Ok(Value::string("3:1:5:1:0:1".to_owned().into()))
     );
 }
 
@@ -457,7 +457,7 @@ fn data_view_accessors_reject_resized_out_of_bounds_view() {
              try { tracking.byteOffset; } catch (e) { trackingOffsetThrows = e instanceof TypeError; } \
              [fixedLengthThrows, fixedOffsetThrows, trackingLengthThrows, trackingOffsetThrows].join(':');"
         ),
-        Ok(Value::String("true:true:true:true".to_owned().into()))
+        Ok(Value::string("true:true:true:true".to_owned().into()))
     );
 }
 
@@ -487,11 +487,11 @@ fn data_view_zero_length_view() {
     // here. A zero-length view still resolves cleanly.
     assert_eq!(
         eval("new DataView(new ArrayBuffer(0)).byteLength;"),
-        Ok(Value::Number(0.0))
+        Ok(Value::number(0.0))
     );
     assert_eq!(
         eval("new DataView(new ArrayBuffer(0)).byteOffset;"),
-        Ok(Value::Number(0.0))
+        Ok(Value::number(0.0))
     );
 }
 
@@ -509,7 +509,7 @@ fn data_view_set_coerces_value_before_bounds_check() {
              try { v.setInt32(8, value); } catch (e) {} \
              log.join(',');"
         ),
-        Ok(Value::String("value".to_owned().into()))
+        Ok(Value::string("value".to_owned().into()))
     );
 }
 
@@ -525,7 +525,7 @@ fn data_view_set_coerces_index_before_value() {
              v.setInt32(offset, value); \
              log.join(',');"
         ),
-        Ok(Value::String("offset,value".to_owned().into()))
+        Ok(Value::string("offset,value".to_owned().into()))
     );
 }
 
@@ -536,7 +536,7 @@ fn data_view_get_coerces_index() {
             "let v = new DataView(new ArrayBuffer(8)); v.setUint8(2, 42); \
              v.getUint8({ valueOf() { return 2; } });"
         ),
-        Ok(Value::Number(42.0))
+        Ok(Value::number(42.0))
     );
 }
 
@@ -548,6 +548,6 @@ fn data_view_subclassing_uses_new_target_prototype() {
              let v = new MyView(new ArrayBuffer(8)); \
              v instanceof MyView && v instanceof DataView && v.byteLength === 8;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }

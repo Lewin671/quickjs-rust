@@ -25,7 +25,7 @@ fn block_scoped_lexicals_are_captured_independently() {
              { let x = 'inside'; inside = function() { return x; }; } \
              before() + ':' + inside() + ':' + x;"
         ),
-        Ok(Value::String("outside:inside:outside".to_owned().into()))
+        Ok(Value::string("outside:inside:outside".to_owned().into()))
     );
 }
 
@@ -33,51 +33,51 @@ fn block_scoped_lexicals_are_captured_independently() {
 fn evaluates_number_binary_fast_paths_with_bytecode() {
     assert_eq!(
         eval_bytecode_source("(8 << 2) + (32 >> 1) + (-1 >>> 31);"),
-        Ok(Value::Number(49.0))
+        Ok(Value::number(49.0))
     );
     assert_eq!(
         eval_bytecode_source("(7 & 3) + (4 | 1) + (6 ^ 3);"),
-        Ok(Value::Number(13.0))
+        Ok(Value::number(13.0))
     );
     assert_eq!(
         eval_bytecode_source("(1 == 1) && (1 != 2) && !(NaN == NaN);"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval_bytecode_source("new Boolean(true) == true;"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval_bytecode_source("({ valueOf: function() { return 1; } }) == true;"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval_bytecode_source("'2' < '10';"),
-        Ok(Value::Boolean(false))
+        Ok(Value::boolean(false))
     );
     assert_eq!(
         eval_bytecode_source("'\\u{10000}' <= '\\uFFFF';"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval_bytecode_source(
             "let object = { valueOf: function() { return -2; }, toString: function() { return '-2'; } }; '-1' < object;"
         ),
-        Ok(Value::Boolean(false))
+        Ok(Value::boolean(false))
     );
     assert_eq!(
         eval_bytecode_source(
             "let accessed = false; let left = { valueOf: function() { accessed = true; return 4; } }; let right = { valueOf: function() { return 2; } }; (left <= right) + ':' + accessed;"
         ),
-        Ok(Value::String("false:true".to_owned().into()))
+        Ok(Value::string("false:true".to_owned().into()))
     );
     assert!(matches!(
-        eval_bytecode_source("(function() { return 1; }) * {};"),
-        Ok(Value::Number(value)) if value.is_nan()
+        (eval_bytecode_source("(function() { return 1; }) * {};")).as_ref().map(|v| v.view()),
+        Ok(crate::ValueView::Number(value)) if value.is_nan()
     ));
     assert!(matches!(
-        eval_bytecode_source("({}) * (function() { return 1; });"),
-        Ok(Value::Number(value)) if value.is_nan()
+        (eval_bytecode_source("({}) * (function() { return 1; });")).as_ref().map(|v| v.view()),
+        Ok(crate::ValueView::Number(value)) if value.is_nan()
     ));
 }
 
@@ -85,55 +85,55 @@ fn evaluates_number_binary_fast_paths_with_bytecode() {
 fn evaluates_number_unary_fast_paths_with_bytecode() {
     assert_eq!(
         eval_bytecode_source("(+3) + (-4) + (~1);"),
-        Ok(Value::Number(-3.0))
+        Ok(Value::number(-3.0))
     );
     assert_eq!(
         eval_bytecode_source("let x = 2; ~x;"),
-        Ok(Value::Number(-3.0))
+        Ok(Value::number(-3.0))
     );
     assert_eq!(
         eval_bytecode_source(
             "let accessed = false; let object = { valueOf: function() { accessed = true; return 1; } }; (+object) + ':' + accessed;"
         ),
-        Ok(Value::String("1:true".to_owned().into()))
+        Ok(Value::string("1:true".to_owned().into()))
     );
     assert_eq!(
         eval_bytecode_source("Object.is(-(0), -0);"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert!(matches!(
-        eval_bytecode_source("+function() { return 1; };"),
-        Ok(Value::Number(value)) if value.is_nan()
+        (eval_bytecode_source("+function() { return 1; };")).as_ref().map(|v| v.view()),
+        Ok(crate::ValueView::Number(value)) if value.is_nan()
     ));
     assert!(matches!(
-        eval_bytecode_source("-function() { return 1; };"),
-        Ok(Value::Number(value)) if value.is_nan()
+        (eval_bytecode_source("-function() { return 1; };")).as_ref().map(|v| v.view()),
+        Ok(crate::ValueView::Number(value)) if value.is_nan()
     ));
     assert_eq!(
         eval_bytecode_source("~function() { return 1; };"),
-        Ok(Value::Number(-1.0))
+        Ok(Value::number(-1.0))
     );
     assert_eq!(
         eval_bytecode_source("+'Infinity';"),
-        Ok(Value::Number(f64::INFINITY))
+        Ok(Value::number(f64::INFINITY))
     );
     assert!(matches!(
-        eval_bytecode_source("+'INFINITY';"),
-        Ok(Value::Number(value)) if value.is_nan()
+        eval_bytecode_source("+'INFINITY';").as_ref().map(|v| v.view()),
+        Ok(crate::ValueView::Number(value)) if value.is_nan()
     ));
     assert!(matches!(
-        eval_bytecode_source("+'infinity';"),
-        Ok(Value::Number(value)) if value.is_nan()
+        eval_bytecode_source("+'infinity';").as_ref().map(|v| v.view()),
+        Ok(crate::ValueView::Number(value)) if value.is_nan()
     ));
     assert_eq!(
         eval_bytecode_source(
             "let object = { hits: 0, valueOf: function() { this.hits = 1; return 4; } }; (+object) + object.hits;"
         ),
-        Ok(Value::Number(5.0))
+        Ok(Value::number(5.0))
     );
     assert_eq!(
         eval_bytecode_source("let date = new Date(0); date + 0 === date.toString() + '0';"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -143,13 +143,13 @@ fn evaluates_non_coercing_unary_fast_paths_with_bytecode() {
         eval_bytecode_source(
             "let calls = 0; let object = { valueOf() { calls++; return 0; }, toString() { calls++; return ''; } }; (!object) + ':' + (void object) + ':' + calls;"
         ),
-        Ok(Value::String("false:undefined:0".to_owned().into()))
+        Ok(Value::string("false:undefined:0".to_owned().into()))
     );
     assert_eq!(
         eval_bytecode_source(
             "[!false, !0, !-0, !NaN, !0n, !'', !null, !undefined, !1, !1n, !'x', !{}, !Symbol()].join(',');"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "true,true,true,true,true,true,true,true,false,false,false,false,false"
                 .to_owned()
                 .into()
@@ -169,31 +169,31 @@ fn evaluates_slot_locals_with_bytecode() {
         eval_bytecode_source(
             "const x = 1; let ok = false; try { x = 2; } catch (error) { ok = error instanceof TypeError; } ok;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval_bytecode_source("function f(x) { { let x = 'inner'; } return x; } f('outer');"),
-        Ok(Value::String("outer".to_owned().into()))
+        Ok(Value::string("outer".to_owned().into()))
     );
     assert_eq!(
         eval_bytecode_source("function f(x) { { const x = 'inner'; } return x; } f('outer');"),
-        Ok(Value::String("outer".to_owned().into()))
+        Ok(Value::string("outer".to_owned().into()))
     );
     assert_eq!(
         eval_bytecode_source("let x = 'outer'; { let x = 'inner'; } x;"),
-        Ok(Value::String("outer".to_owned().into()))
+        Ok(Value::string("outer".to_owned().into()))
     );
     assert_eq!(
         eval_bytecode_source("let x = 'outer'; try { let x = 'inner'; } catch (e) {} x;"),
-        Ok(Value::String("outer".to_owned().into()))
+        Ok(Value::string("outer".to_owned().into()))
     );
     assert_eq!(
         eval_bytecode_source("let x = 'outer'; try { 1; } finally { let x = 'inner'; } x;"),
-        Ok(Value::String("outer".to_owned().into()))
+        Ok(Value::string("outer".to_owned().into()))
     );
     assert_eq!(
         eval_bytecode_source("let x = 'outer'; switch (1) { case 1: let x = 'inner'; } x;"),
-        Ok(Value::String("outer".to_owned().into()))
+        Ok(Value::string("outer".to_owned().into()))
     );
 }
 
@@ -203,25 +203,25 @@ fn evaluates_strict_identifier_assignment_with_bytecode() {
         eval_bytecode_source(
             "\"use strict\"; let hit = 0; try { missing = (hit = 1); } catch (error) { hit = hit + (error instanceof ReferenceError); } hit;"
         ),
-        Ok(Value::Number(2.0))
+        Ok(Value::number(2.0))
     );
     assert_eq!(
         eval_bytecode_source(
             "let value = 1; function set() { \"use strict\"; value = 3; } set(); value;"
         ),
-        Ok(Value::Number(3.0))
+        Ok(Value::number(3.0))
     );
     assert_eq!(
         eval_bytecode_source(
             "function set() { \"use strict\"; missing = 1; } let caught = false; try { set(); } catch (error) { caught = error instanceof ReferenceError; } caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval_bytecode_source(
             "this.strictGlobal = 1; function set() { \"use strict\"; strictGlobal = 4; } set(); this.strictGlobal + strictGlobal;"
         ),
-        Ok(Value::Number(8.0))
+        Ok(Value::number(8.0))
     );
 }
 
@@ -231,19 +231,19 @@ fn reinitializes_lexical_declarations_in_loop_blocks_with_bytecode() {
         eval_bytecode_source(
             "let i = 0; let total = 0; while (i < 3) { const value = i; total = total + value; i = i + 1; } total;"
         ),
-        Ok(Value::Number(3.0))
+        Ok(Value::number(3.0))
     );
     assert_eq!(
         eval_bytecode_source(
             "let i = 0; for (; i < 3; i = i + 1) { let value = i; value = value + 1; } i;"
         ),
-        Ok(Value::Number(3.0))
+        Ok(Value::number(3.0))
     );
     assert_eq!(
         eval_bytecode_source(
             "let caught = false; try { const value = 1; value = 2; } catch (error) { caught = error instanceof TypeError; } caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -253,23 +253,23 @@ fn rejects_unresolved_identifier_compound_assignment_with_bytecode() {
         eval_bytecode_source(
             "let hit = 0; try { missing += (hit = 1); } catch (error) { hit = hit + (error instanceof ReferenceError); } hit;"
         ),
-        Ok(Value::Number(1.0))
+        Ok(Value::number(1.0))
     );
     assert_eq!(
         eval_bytecode_source(
             "let hit = 0; try { missing++; } catch (error) { hit = error instanceof ReferenceError; } hit;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval_bytecode_source("this.count = 1; count += 2; count++; ++count; this.count + count;"),
-        Ok(Value::Number(10.0))
+        Ok(Value::number(10.0))
     );
     assert_eq!(
         eval_bytecode_source(
             "this.flag = false; flag ||= 7; let first = flag; flag &&= 3; let second = flag; flag ??= 9; first + second + flag;"
         ),
-        Ok(Value::Number(13.0))
+        Ok(Value::number(13.0))
     );
 }
 
@@ -325,7 +325,7 @@ fn evaluates_branch_and_loop_bytecode_subset() {
     );
     assert_eq!(
         eval_bytecode_source("let object = {}; object.Infinity = 1; Infinity in object;"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_bytecode_evaluates(
         "let out = ''; let key; for (key in ['x', 'y']) { out = out + key; } out;",
@@ -342,17 +342,17 @@ fn evaluates_branch_and_loop_bytecode_subset() {
     assert_bytecode_evaluates("try { throw 'hit'; } catch (error) { error; }");
     assert_eq!(
         eval_bytecode_source("try { throw 'x'; } catch (e) {} typeof e;"),
-        Ok(Value::String("undefined".to_owned().into()))
+        Ok(Value::string("undefined".to_owned().into()))
     );
     assert_eq!(
         eval_bytecode_source("let e = 'outer'; try { throw 'x'; } catch (e) {} e;"),
-        Ok(Value::String("outer".to_owned().into()))
+        Ok(Value::string("outer".to_owned().into()))
     );
     assert_eq!(
         eval_bytecode_source(
             "function f() { try { throw 'x'; } catch (e) { return 'catch'; } finally { return typeof e; } } f();"
         ),
-        Ok(Value::String("undefined".to_owned().into()))
+        Ok(Value::string("undefined".to_owned().into()))
     );
     assert_bytecode_evaluates("let x = 1; try { x = 2; } finally { x = x + 3; } x;");
     assert_bytecode_evaluates(
@@ -377,13 +377,13 @@ fn evaluates_branch_and_loop_bytecode_subset() {
         eval_bytecode_source(
             "let caught = false; try { Array.prototype.map.call(undefined, function() {}); } catch (error) { caught = error.constructor === TypeError && error.message === 'Array.prototype.map called on null or undefined'; } caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval_bytecode_source(
             "function f() { throw 'native bridge must not rewrite JS throws'; } let caught; try { f(); } catch (error) { caught = error; } caught;"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "native bridge must not rewrite JS throws".to_owned().into()
         ))
     );
@@ -391,37 +391,37 @@ fn evaluates_branch_and_loop_bytecode_subset() {
         eval_bytecode_source(
             "function f() { throw { name: 'kept' }; } let caught; try { f(); } catch (error) { caught = error.name; } caught;"
         ),
-        Ok(Value::String("kept".to_owned().into()))
+        Ok(Value::string("kept".to_owned().into()))
     );
     assert_eq!(
         eval_bytecode_source(
             "let caught = false; try { new String.prototype.charAt(); } catch (error) { caught = error instanceof TypeError; } caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval_bytecode_source(
             "let object = { valueOf: function() { throw 'error'; }, toString: function() { return 1; } }; let caught; try { object >>> 0; } catch (error) { caught = error; } caught;"
         ),
-        Ok(Value::String("error".to_owned().into()))
+        Ok(Value::string("error".to_owned().into()))
     );
     assert_eq!(
         eval_bytecode_source(
             "let object = { valueOf: function() { throw 'unary'; }, toString: function() { return 1; } }; let caught; try { +object; } catch (error) { caught = error; } caught;"
         ),
-        Ok(Value::String("unary".to_owned().into()))
+        Ok(Value::string("unary".to_owned().into()))
     );
     assert_eq!(
         eval_bytecode_source(
             "let object = { valueOf: function() { return {}; }, toString: function() { return {}; } }; let caught = false; try { object >>> 0; } catch (error) { caught = error instanceof TypeError; } caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval_bytecode_source(
             "let object = { valueOf: function() { return {}; }, toString: function() { return {}; } }; let caught = false; try { -object; } catch (error) { caught = error instanceof TypeError; } caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -432,35 +432,35 @@ fn try_catch_finally_completion_value_update_empty() {
         eval_bytecode_source(
             "eval(\"for (var i = 0; i < 2; ++i) { if (i) { try { throw null; } catch (e) { break; } } 'bad completion'; }\")"
         ),
-        Ok(Value::Undefined)
+        Ok(Value::undefined())
     );
     // Break from finally with preceding value 42: completion is 42
     assert_eq!(
         eval_bytecode_source(
             "eval('99; do { -99; try { 39 } catch (e) { -1 } finally { 42; break; -2 }; } while (false);')"
         ),
-        Ok(Value::Number(42.0))
+        Ok(Value::number(42.0))
     );
     // Break from finally with no preceding value: completion is undefined
     assert_eq!(
         eval_bytecode_source(
             "eval('99; do { -99; try { 39 } catch (e) { -1 } finally { break; -2 }; } while (false);')"
         ),
-        Ok(Value::Undefined)
+        Ok(Value::undefined())
     );
     // Break from finally discards pending throw (throw inside try, break inside finally)
     assert_eq!(
         eval_bytecode_source(
             "eval('do { try { throw 1; } finally { break; } } while (false); try { 42; } finally { 99; }')"
         ),
-        Ok(Value::Number(42.0))
+        Ok(Value::number(42.0))
     );
     // Catch body resets completion: try body value does not leak through catch break
     assert_eq!(
         eval_bytecode_source(
             "eval(\"for (var i = 0; i < 2; ++i) { if (i) { try { 'try_val'; throw null; } catch (e) { break; } } 'iter_val'; }\")"
         ),
-        Ok(Value::Undefined)
+        Ok(Value::undefined())
     );
 }
 
@@ -486,13 +486,13 @@ fn evaluates_objects_arrays_members_and_calls_with_bytecode() {
         eval_bytecode_source(
             "delete String.prototype.charAt.length; String.prototype.charAt.hasOwnProperty('length');"
         ),
-        Ok(Value::Boolean(false))
+        Ok(Value::boolean(false))
     );
     assert_eq!(
         eval_bytecode_source(
             "let out = ''; String.prototype.charAt.extra = true; for (var key in String.prototype.charAt) { out = out + key; } out;"
         ),
-        Ok(Value::String("extra".to_owned().into()))
+        Ok(Value::string("extra".to_owned().into()))
     );
 }
 
@@ -502,19 +502,19 @@ fn named_get_fast_path_preserves_observable_prototype_fallbacks() {
         eval_bytecode_source(
             "let proto = { inherited: 3 }; let object = Object.create(proto); object.own = 2; object.own + object.inherited;"
         ),
-        Ok(Value::Number(5.0))
+        Ok(Value::number(5.0))
     );
     assert_eq!(
         eval_bytecode_source(
             "let hits = 0; let proto = { get value() { hits++; return this.marker; } }; let object = Object.create(proto); object.marker = 7; object.value + ':' + hits;"
         ),
-        Ok(Value::String("7:1".to_owned().into()))
+        Ok(Value::string("7:1".to_owned().into()))
     );
     assert_eq!(
         eval_bytecode_source(
             "let proto = new Proxy({}, { get(target, key, receiver) { return key === 'value' && receiver.marker; } }); let object = Object.create(proto); object.marker = 9; object.value;"
         ),
-        Ok(Value::Number(9.0))
+        Ok(Value::number(9.0))
     );
 }
 
@@ -529,7 +529,7 @@ fn primitive_named_get_uses_realm_prototypes_without_frame_shadowing() {
              } \
              read(null, null, null, null, null);"
         ),
-        Ok(Value::String("b:12:true:3:marker".to_owned().into()))
+        Ok(Value::string("b:12:true:3:marker".to_owned().into()))
     );
     assert_eq!(
         eval_bytecode_source(
@@ -543,7 +543,7 @@ fn primitive_named_get_uses_realm_prototypes_without_frame_shadowing() {
              }); \
              result + ':' + hits;"
         ),
-        Ok(Value::String("y:1".to_owned().into()))
+        Ok(Value::string("y:1".to_owned().into()))
     );
 }
 
@@ -561,7 +561,7 @@ fn primitive_string_direct_read_uses_live_realm_intrinsic_and_falls_back() {
              intrinsic.charAt = original; \
              first + ':' + second;"
         ),
-        Ok(Value::String("y:live".to_owned().into()))
+        Ok(Value::string("y:live".to_owned().into()))
     );
     assert_eq!(
         eval_bytecode_source(
@@ -571,7 +571,7 @@ fn primitive_string_direct_read_uses_live_realm_intrinsic_and_falls_back() {
              }); \
              'xy'.marker + ':' + hits;"
         ),
-        Ok(Value::String("ok:1".to_owned().into()))
+        Ok(Value::string("ok:1".to_owned().into()))
     );
 }
 
@@ -588,7 +588,7 @@ fn named_get_cache_tracks_receiver_identity_and_property_mutations() {
              second.value = null; out += ':' + read(second); \
              delete second.value; out += ':' + read(second); out;"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "1:2:3:3:2:4:null:undefined".to_owned().into()
         ))
     );
@@ -602,7 +602,7 @@ fn fused_local_gets_observe_dynamic_binding_updates() {
              function readIndex() { let values = [3]; eval('values = [4]'); return values[0]; } \
              readNamed() + ':' + readIndex();"
         ),
-        Ok(Value::String("2:4".to_owned().into()))
+        Ok(Value::string("2:4".to_owned().into()))
     );
     assert_eq!(
         eval_bytecode_source(
@@ -612,7 +612,7 @@ fn fused_local_gets_observe_dynamic_binding_updates() {
                  replace(); return object.value + ':' + values[0]; \
              } outer();"
         ),
-        Ok(Value::String("6:8".to_owned().into()))
+        Ok(Value::string("6:8".to_owned().into()))
     );
 }
 
@@ -620,37 +620,37 @@ fn fused_local_gets_observe_dynamic_binding_updates() {
 fn seeds_bytecode_function_env_from_referenced_caller_bindings() {
     assert_eq!(
         eval_bytecode_source("let value = 1; function read() { return value; } value = 2; read();"),
-        Ok(Value::Number(2.0))
+        Ok(Value::number(2.0))
     );
     assert_eq!(
         eval_bytecode_source(
             "let seen = ''; [1, 2].forEach(function(value) { seen = seen + value; }); seen;",
         ),
-        Ok(Value::String("12".to_owned().into()))
+        Ok(Value::string("12".to_owned().into()))
     );
     assert_eq!(
         eval_bytecode_source(
             "(function() { function a() { return 1; } function b() { return 2; } function c() { return a() + b(); } return [a(), b(), c()].join('|'); })();",
         ),
-        Ok(Value::String("1|2|3".to_owned().into()))
+        Ok(Value::string("1|2|3".to_owned().into()))
     );
     assert_eq!(
         eval_bytecode_source(
             "(function() { function a() { return 1; } function b() { return 2; } function make() { return function() { return a() + b(); }; } return make()(); })();",
         ),
-        Ok(Value::Number(3.0))
+        Ok(Value::number(3.0))
     );
     assert_eq!(
         eval_bytecode_source(
             "function makeCounter() { let index = 0; return function() { index = index + 1; return index; }; } let next = makeCounter(); next() + ':' + next();",
         ),
-        Ok(Value::String("1:2".to_owned().into()))
+        Ok(Value::string("1:2".to_owned().into()))
     );
     assert_eq!(
         eval_bytecode_source(
             "function makePair() { let index = 0; return [function() { index = index + 1; return index; }, function() { index = index + 1; return index; }]; } let pair = makePair(); pair[0]() + ':' + pair[1]() + ':' + pair[0]();",
         ),
-        Ok(Value::String("1:2:3".to_owned().into()))
+        Ok(Value::string("1:2:3".to_owned().into()))
     );
     assert_eq!(
         eval_bytecode_source(
@@ -658,7 +658,7 @@ fn seeds_bytecode_function_env_from_referenced_caller_bindings() {
              function wrap(callback) { return combo(function(input) { callback(input); }); } \
              var seen = 0; wrap(function(value) { seen = value; }); seen;",
         ),
-        Ok(Value::Number(1.0))
+        Ok(Value::number(1.0))
     );
     assert_eq!(
         crate::eval_test262(
@@ -666,7 +666,7 @@ fn seeds_bytecode_function_env_from_referenced_caller_bindings() {
              { const rab = new ArrayBuffer(64, { maxByteLength: 1024 }); let called = false; throws(TypeError, () => rab.resize({ valueOf() { __quickjsRustDetachArrayBuffer(rab); called = true; } })); if (!called) { throw new Error('first'); } } \
              { const rab = new ArrayBuffer(64, { maxByteLength: 1024 }); __quickjsRustDetachArrayBuffer(rab); let called = false; throws(TypeError, () => rab.resize({ valueOf() { called = true; } })); called; }",
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -676,19 +676,19 @@ fn cached_authoritative_slots_preserve_dynamic_and_captured_bindings() {
         eval_bytecode_source(
             "function updateWithEval() { let value = 1; eval('value = 2'); return value; } updateWithEval();"
         ),
-        Ok(Value::Number(2.0))
+        Ok(Value::number(2.0))
     );
     assert_eq!(
         eval_bytecode_source(
             "function make() { let value = 1; let read = function() { return value; }; value = 3; return read; } make()();"
         ),
-        Ok(Value::Number(3.0))
+        Ok(Value::number(3.0))
     );
     assert_eq!(
         eval_bytecode_source(
             "let generator = (function* named() { let value = 1; yield value; value = 2; return value; })(); generator.next().value + ':' + generator.next().value;"
         ),
-        Ok(Value::String("1:2".to_owned().into()))
+        Ok(Value::string("1:2".to_owned().into()))
     );
 }
 
@@ -705,7 +705,7 @@ fn reports_unsupported_bytecode_surface() {
 fn propagates_bytecode_throw_errors() {
     assert_eq!(
         eval_bytecode_source("if (false) { throw; } 1;"),
-        Ok(Value::Number(1.0))
+        Ok(Value::number(1.0))
     );
     let error = eval_bytecode_source("throw 'expected';").expect_err("throw should fail");
     assert_eq!(error.message, "throw statement executed: expected");
@@ -726,19 +726,19 @@ fn inline_number_binary_preserves_non_number_and_edge_semantics() {
     // in-place numeric arm.
     assert_eq!(
         eval_bytecode_source("1 + '2';"),
-        Ok(Value::String("12".to_owned().into()))
+        Ok(Value::string("12".to_owned().into()))
     );
     assert_eq!(
         eval_bytecode_source("Object.is(-1 * 0, -0);"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval_bytecode_source("(0 / 0) === (0 / 0);"),
-        Ok(Value::Boolean(false))
+        Ok(Value::boolean(false))
     );
     assert_eq!(
         eval_bytecode_source("var a = { valueOf: function () { return 3; } }; a * 2;"),
-        Ok(Value::Number(6.0))
+        Ok(Value::number(6.0))
     );
 }
 
@@ -748,16 +748,16 @@ fn inline_update_and_to_numeric_decline_for_non_numbers() {
     // the coerced old value, and stores the incremented one.
     assert_eq!(
         eval_bytecode_source("var x = '5'; var y = x++; y + ':' + x;"),
-        Ok(Value::String("5:6".to_owned().into()))
+        Ok(Value::string("5:6".to_owned().into()))
     );
     // A BigInt must not reach the f64 increment.
     assert_eq!(
         eval_bytecode_source("var b = 5n; b++; b === 6n;"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     // `valueOf` coercion still runs before the increment.
     assert_eq!(
         eval_bytecode_source("var o = { valueOf: function () { return 7; } }; var n = o; n++; n;"),
-        Ok(Value::Number(8.0))
+        Ok(Value::number(8.0))
     );
 }

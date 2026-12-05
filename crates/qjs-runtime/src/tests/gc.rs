@@ -35,9 +35,9 @@ fn collects_self_and_mutual_object_array_cycles() {
         reclaimed >= 3,
         "expected >= 3 cyclic nodes reclaimed, got {reclaimed}"
     );
-    assert_eq!(realm.eval("wrSelf.deref()"), Ok(Value::Undefined));
-    assert_eq!(realm.eval("wrObj.deref()"), Ok(Value::Undefined));
-    assert_eq!(realm.eval("wrArr.deref()"), Ok(Value::Undefined));
+    assert_eq!(realm.eval("wrSelf.deref()"), Ok(Value::undefined()));
+    assert_eq!(realm.eval("wrObj.deref()"), Ok(Value::undefined()));
+    assert_eq!(realm.eval("wrArr.deref()"), Ok(Value::undefined()));
 }
 
 #[test]
@@ -86,10 +86,10 @@ fn collects_closure_binding_cell_named_fn_arrow_this_and_private_class_cycles() 
         reclaimed >= 6,
         "expected >= 6 cyclic nodes reclaimed, got {reclaimed}"
     );
-    assert_eq!(realm.eval("wrClosure.deref()"), Ok(Value::Undefined));
-    assert_eq!(realm.eval("wrNamed.deref()"), Ok(Value::Undefined));
-    assert_eq!(realm.eval("wrArrowOwner.deref()"), Ok(Value::Undefined));
-    assert_eq!(realm.eval("wrClass.deref()"), Ok(Value::Undefined));
+    assert_eq!(realm.eval("wrClosure.deref()"), Ok(Value::undefined()));
+    assert_eq!(realm.eval("wrNamed.deref()"), Ok(Value::undefined()));
+    assert_eq!(realm.eval("wrArrowOwner.deref()"), Ok(Value::undefined()));
+    assert_eq!(realm.eval("wrClass.deref()"), Ok(Value::undefined()));
 }
 
 #[test]
@@ -131,10 +131,10 @@ fn collects_proxy_map_and_set_cycles() {
         reclaimed >= 6,
         "expected >= 6 cyclic nodes reclaimed, got {reclaimed}"
     );
-    assert_eq!(realm.eval("wrProxy.deref()"), Ok(Value::Undefined));
-    assert_eq!(realm.eval("wrRevocable.deref()"), Ok(Value::Undefined));
-    assert_eq!(realm.eval("wrMap.deref()"), Ok(Value::Undefined));
-    assert_eq!(realm.eval("wrSet.deref()"), Ok(Value::Undefined));
+    assert_eq!(realm.eval("wrProxy.deref()"), Ok(Value::undefined()));
+    assert_eq!(realm.eval("wrRevocable.deref()"), Ok(Value::undefined()));
+    assert_eq!(realm.eval("wrMap.deref()"), Ok(Value::undefined()));
+    assert_eq!(realm.eval("wrSet.deref()"), Ok(Value::undefined()));
 }
 
 #[test]
@@ -166,7 +166,7 @@ fn ephemeron_chains_stay_alive_while_root_key_lives_and_collect_dead_key_cycles(
     rt.collect_garbage();
     assert_eq!(
         realm.eval("wm.get(wm.get(k1)).back === k1"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 
     // Clear `k1` (and avoid deref keeping them alive across turns); now the entire
@@ -177,9 +177,9 @@ fn ephemeron_chains_stay_alive_while_root_key_lives_and_collect_dead_key_cycles(
         reclaimed >= 1,
         "expected ephemeron cycle reclaimed, got {reclaimed}"
     );
-    assert_eq!(realm.eval("wrK1.deref()"), Ok(Value::Undefined));
-    assert_eq!(realm.eval("wrK2.deref()"), Ok(Value::Undefined));
-    assert_eq!(realm.eval("wrBack.deref()"), Ok(Value::Undefined));
+    assert_eq!(realm.eval("wrK1.deref()"), Ok(Value::undefined()));
+    assert_eq!(realm.eval("wrK2.deref()"), Ok(Value::undefined()));
+    assert_eq!(realm.eval("wrBack.deref()"), Ok(Value::undefined()));
 }
 
 #[test]
@@ -210,7 +210,7 @@ fn deep_ephemeron_chain_marks_and_reclaims_linearly_without_stack_overflow() {
     rt.collect_garbage();
     assert_eq!(
         realm.eval("wrTail.deref().depth"),
-        Ok(Value::Number(5000.0))
+        Ok(Value::number(5000.0))
     );
 
     realm.eval("head = null;").unwrap();
@@ -219,7 +219,7 @@ fn deep_ephemeron_chain_marks_and_reclaims_linearly_without_stack_overflow() {
         reclaimed >= 5000,
         "expected >= 5000 ephemeron nodes reclaimed, got {reclaimed}"
     );
-    assert_eq!(realm.eval("wrTail.deref()"), Ok(Value::Undefined));
+    assert_eq!(realm.eval("wrTail.deref()"), Ok(Value::undefined()));
 }
 
 #[test]
@@ -262,10 +262,10 @@ fn weak_ref_kept_alive_persists_within_turn_and_clears_across_microtasks() {
             "#,
         )
         .unwrap();
-    assert_eq!(result, Value::Boolean(true));
+    assert_eq!(result, Value::boolean(true));
     assert_eq!(
         realm.eval("sameTurnAlive && microtask1KeptByDeref && microtask2Collected"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -320,7 +320,7 @@ fn finalization_registry_runs_cleanup_in_microtask_and_honors_unregister() {
 
     assert_eq!(
         realm.eval("globalThis.checkFlags"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         realm.eval("log.slice().sort().join(',')"),
@@ -357,9 +357,9 @@ fn unregistered_symbols_work_as_weak_targets_and_reclaim_after_dead_symbol_key_c
         .unwrap();
 
     rt.collect_garbage();
-    assert_eq!(realm.eval("wrSym.deref()"), Ok(Value::Undefined));
+    assert_eq!(realm.eval("wrSym.deref()"), Ok(Value::undefined()));
     // Trigger a microtask turn so the queued FinalizationCleanup job runs.
-    assert_eq!(realm.eval("cleanedSym"), Ok(Value::Boolean(true)));
+    assert_eq!(realm.eval("cleanedSym"), Ok(Value::boolean(true)));
 }
 
 #[test]
@@ -385,19 +385,19 @@ fn host_escaped_values_survive_collection_until_host_drops_them() {
     rt.collect_garbage();
     assert_eq!(
         realm.eval("wrEscaped.deref() !== undefined && wrEscaped.deref().answer === 42"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 
     realm.define_global("reattached", escaped);
     assert_eq!(
         realm.eval("reattached.items[2] === 30 && reattached.self === reattached"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 
     // Once detached from both globalThis and Rust host handles, GC reclaims it!
     realm.eval("delete globalThis.reattached;").unwrap();
     rt.collect_garbage();
-    assert_eq!(realm.eval("wrEscaped.deref()"), Ok(Value::Undefined));
+    assert_eq!(realm.eval("wrEscaped.deref()"), Ok(Value::undefined()));
 }
 
 #[test]
@@ -434,7 +434,7 @@ fn weak_map_and_weak_set_have_zero_aba_false_positives_across_address_reuse() {
             hitsBeforeGc;
             "#,
         ),
-        Ok(Value::Number(0.0))
+        Ok(Value::number(0.0))
     );
 
     rt.collect_garbage();
@@ -452,7 +452,7 @@ fn weak_map_and_weak_set_have_zero_aba_false_positives_across_address_reuse() {
             hitsAfterGc;
             "#,
         ),
-        Ok(Value::Number(0.0))
+        Ok(Value::number(0.0))
     );
 }
 
@@ -488,7 +488,7 @@ fn quiescent_allocation_debt_triggers_automatic_cycle_collection() {
         )
         .unwrap();
 
-    assert_eq!(realm.eval("wrAuto.deref()"), Ok(Value::Undefined));
+    assert_eq!(realm.eval("wrAuto.deref()"), Ok(Value::undefined()));
 }
 
 #[test]
@@ -539,12 +539,12 @@ fn collects_accessor_bound_promise_iterator_helper_generator_and_eval_cycles() {
         reclaimed >= 8,
         "expected >= 8 cyclic nodes reclaimed, got {reclaimed}"
     );
-    assert_eq!(realm.eval("wrAcc.deref()"), Ok(Value::Undefined));
-    assert_eq!(realm.eval("wrBound.deref()"), Ok(Value::Undefined));
-    assert_eq!(realm.eval("wrPromise.deref()"), Ok(Value::Undefined));
-    assert_eq!(realm.eval("wrHelper.deref()"), Ok(Value::Undefined));
-    assert_eq!(realm.eval("wrGen.deref()"), Ok(Value::Undefined));
-    assert_eq!(realm.eval("wrEval.deref()"), Ok(Value::Undefined));
+    assert_eq!(realm.eval("wrAcc.deref()"), Ok(Value::undefined()));
+    assert_eq!(realm.eval("wrBound.deref()"), Ok(Value::undefined()));
+    assert_eq!(realm.eval("wrPromise.deref()"), Ok(Value::undefined()));
+    assert_eq!(realm.eval("wrHelper.deref()"), Ok(Value::undefined()));
+    assert_eq!(realm.eval("wrGen.deref()"), Ok(Value::undefined()));
+    assert_eq!(realm.eval("wrEval.deref()"), Ok(Value::undefined()));
 }
 
 #[test]
@@ -580,11 +580,11 @@ fn finalization_holdings_keep_target_alive_and_dead_registry_does_not_fire() {
     rt.collect_garbage();
     assert_eq!(
         realm.eval("wrHeldTarget.deref() !== undefined && wrHeldTarget.deref().aliveViaHoldings"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         realm.eval("!liveHoldingsFired && !deadRegistryFired"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -617,5 +617,5 @@ fn deep_cyclic_ring_tears_down_iteratively_without_stack_overflow() {
         reclaimed >= 25000,
         "expected >= 25000 ring nodes reclaimed, got {reclaimed}"
     );
-    assert_eq!(realm.eval("wrRingHead.deref()"), Ok(Value::Undefined));
+    assert_eq!(realm.eval("wrRingHead.deref()"), Ok(Value::undefined()));
 }

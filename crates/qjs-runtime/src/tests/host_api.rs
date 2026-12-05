@@ -6,20 +6,20 @@ fn default_runtime_and_eval_expose_zero_test262_globals() {
         eval(
             "Object.getOwnPropertyNames(globalThis).filter(k => k.startsWith('__quickjsRust')).length"
         ),
-        Ok(Value::Number(0.0))
+        Ok(Value::number(0.0))
     );
 
     let runtime = Runtime::new();
     let realm = runtime.main_realm();
     assert_eq!(
         realm.eval("Object.getOwnPropertyNames(globalThis).filter(k => k.startsWith('__quickjsRust')).length"),
-        Ok(Value::Number(0.0))
+        Ok(Value::number(0.0))
     );
 
     realm.install_test262_host();
     assert_eq!(
         realm.eval("typeof __quickjsRustEvalScript === 'function' && typeof __quickjsRustDetachArrayBuffer === 'function'"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -30,11 +30,11 @@ fn realm_persists_lexical_and_var_declarations_and_enforces_redeclaration_rules(
 
     assert_eq!(
         realm.eval("let count = 40; var base = 2;"),
-        Ok(Value::Undefined)
+        Ok(Value::undefined())
     );
-    assert_eq!(realm.eval("count += base; count"), Ok(Value::Number(42.0)));
-    assert_eq!(realm.get_global("count"), Some(Value::Number(42.0)));
-    assert_eq!(realm.get_global("base"), Some(Value::Number(2.0)));
+    assert_eq!(realm.eval("count += base; count"), Ok(Value::number(42.0)));
+    assert_eq!(realm.get_global("count"), Some(Value::number(42.0)));
+    assert_eq!(realm.get_global("base"), Some(Value::number(2.0)));
 
     let redecl_let = realm.eval_classified("let count = 0;").unwrap_err();
     assert_eq!(redecl_let.kind, EvalErrorKind::Runtime);
@@ -61,7 +61,7 @@ fn create_realm_produces_isolated_intrinsics_with_shared_object_exchange() {
     main.define_global("foreignArray", foreign_array);
     assert_eq!(
         main.eval("Array.isArray(foreignArray) && !(foreignArray instanceof Array) && foreignArray[1] === 20"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -69,7 +69,7 @@ fn create_realm_produces_isolated_intrinsics_with_shared_object_exchange() {
 fn realm_evaluates_modules_against_host_defined_globals() {
     let runtime = Runtime::new();
     let realm = runtime.main_realm();
-    realm.define_global("HOST_SEED", Value::Number(7.0));
+    realm.define_global("HOST_SEED", Value::number(7.0));
 
     let resolver = MapResolver::new().with("./dep.mjs", "export const scale = 6;");
     let ns = realm
@@ -80,6 +80,6 @@ fn realm_evaluates_modules_against_host_defined_globals() {
             Box::new(resolver),
         )
         .expect("module should evaluate in realm");
-    assert!(matches!(ns, Value::Object(_)));
-    assert_eq!(realm.get_global("result"), Some(Value::Number(42.0)));
+    assert!(matches!(ns.view(), crate::ValueView::Object(_)));
+    assert_eq!(realm.get_global("result"), Some(Value::number(42.0)));
 }

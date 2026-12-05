@@ -35,7 +35,7 @@ fn nul_prefixed_ordinary_keys_are_visible_everywhere() {
             });
             "#
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -127,7 +127,7 @@ fn builtin_brands_and_internal_slots_cannot_be_forged_or_mutated() {
             ].every(Boolean);
             "#
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -151,7 +151,7 @@ fn promise_and_async_jobs_isolate_internal_slots_and_keep_global_clean() {
     .unwrap();
     assert_eq!(
         crate::promise::promise_debug_state_result(&promise),
-        Some(("fulfilled".to_owned(), Value::String("1|2,3|false".into())))
+        Some(("fulfilled".to_owned(), Value::string("1|2,3|false".into())))
     );
 }
 
@@ -185,6 +185,6 @@ fn weak_map_and_weak_set_accept_proxy_and_revoked_proxy_keys() {
                 && !ws.has(revoked);
             "#
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }

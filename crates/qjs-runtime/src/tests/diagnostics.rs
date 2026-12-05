@@ -58,7 +58,7 @@ fn recursion_reports_one_call_attempt_and_runs_on_single_vm_frame_stack() {
          }
          tree(4, 10);",
     );
-    assert_eq!(value, Value::Number(11.0));
+    assert_eq!(value, Value::number(11.0));
     assert_eq!(counters.ordinary_call_attempts, 31);
     assert_eq!(counters.same_vm_frame_entries, 31);
     assert_eq!(counters.nested_vm_constructions, 1);
@@ -92,7 +92,7 @@ fn counted_loop_and_prototype_methods_execute_on_single_vm_without_nested_vms() 
          for (var i = 0; i < 5000; i++) { checksum += addOne(i); }
          checksum;",
     );
-    assert_eq!(value, Value::Number(12_502_500.0));
+    assert_eq!(value, Value::number(12_502_500.0));
     assert_eq!(loop_counts.ordinary_call_attempts, 5000);
     assert_eq!(loop_counts.same_vm_frame_entries, 5000);
     assert_eq!(loop_counts.nested_vm_constructions, 1);
@@ -107,7 +107,7 @@ fn counted_loop_and_prototype_methods_execute_on_single_vm_without_nested_vms() 
          for (var j = 0; j < 40; j++) { checksum += pool[j & 3].advance(j); }
          checksum;",
     );
-    assert_eq!(value, Value::Number(820.0));
+    assert_eq!(value, Value::number(820.0));
     assert_eq!(methods.ordinary_call_attempts, 44);
     assert_eq!(methods.direct_leaf_frames, 44);
     assert_eq!(methods.generic_call_frames, 0);
@@ -123,7 +123,7 @@ fn base_and_derived_class_constructions_push_onto_same_vm_frame_stack() {
          for (var i = 0; i < 10; i++) { s += new C(i).a; }
          s;",
     );
-    assert_eq!(base_val, Value::Number(45.0));
+    assert_eq!(base_val, Value::number(45.0));
     assert_eq!(base_counts.direct_leaf_frames, 10);
     assert_eq!(base_counts.same_vm_frame_entries, 10);
     assert_eq!(base_counts.nested_vm_constructions, 1);
@@ -137,7 +137,7 @@ fn base_and_derived_class_constructions_push_onto_same_vm_frame_stack() {
          for (var i = 0; i < 20; i++) { acc += V.sub(new V(i), new V(1)).x; }
          acc;",
     );
-    assert_eq!(static_val, Value::Number(170.0));
+    assert_eq!(static_val, Value::number(170.0));
     assert_eq!(static_counts.generic_call_frames, 0);
     assert_eq!(static_counts.direct_leaf_frames, 80);
     assert_eq!(static_counts.same_vm_frame_entries, 80);
@@ -156,7 +156,7 @@ fn forwarding_builtins_call_apply_and_reflect_route_onto_same_vm_frame_stack() {
          var d = bound(8);
          a + b + c + d;",
     );
-    assert_eq!(value, Value::Number(76.0));
+    assert_eq!(value, Value::number(76.0));
     assert_eq!(counters.ordinary_call_attempts, 4);
     assert_eq!(counters.same_vm_frame_entries, 4);
     assert_eq!(counters.nested_vm_constructions, 1);
@@ -185,7 +185,7 @@ fn ordinary_calls_and_proxy_callbacks_run_without_eval_marker_scrubs() {
          for (var i = 0; i < 5; i++) { total += caller(i); }
          total;",
     );
-    assert_eq!(value, Value::Number(20.0));
+    assert_eq!(value, Value::number(20.0));
     assert_eq!(counters.call_env_marker_scrubs, 0);
 }
 
@@ -199,7 +199,7 @@ fn direct_eval_reaches_its_typed_caller_scope_and_nested_calls_stay_isolated() {
          }
          run(1);",
     );
-    assert_eq!(value, Value::Number(42.0));
+    assert_eq!(value, Value::number(42.0));
 
     let (value, _) = counted(
         "var probe = 1;
@@ -211,7 +211,7 @@ fn direct_eval_reaches_its_typed_caller_scope_and_nested_calls_stay_isolated() {
          }
          withEval();",
     );
-    assert_eq!(value, Value::Number(1101.0));
+    assert_eq!(value, Value::number(1101.0));
 }
 
 #[test]
@@ -223,7 +223,7 @@ fn polymorphic_array_and_prototype_hazard_loops_preserve_exact_semantics() {
          for (var k = 0; k < 100; k++) total += sum(numbers);
          total + ':' + sum([1, 2, 'x', 4]);",
     );
-    assert_eq!(value, Value::String("1000:3x4".into()));
+    assert_eq!(value, Value::string("1000:3x4".into()));
 
     let (value, counters) = counted(
         "function f(a, os, k, n) {
@@ -237,7 +237,7 @@ fn polymorphic_array_and_prototype_hazard_loops_preserve_exact_semantics() {
          delete Object.prototype[3];
          sum + ':' + r;",
     );
-    assert_eq!(value, Value::String("0:36".into()));
+    assert_eq!(value, Value::string("0:36".into()));
     assert_eq!(counters.nested_vm_constructions, 1);
 }
 
@@ -252,9 +252,9 @@ fn named_operands_link_once_per_body_and_domain() {
         )
     };
     let (value, few) = counted(&source(3));
-    assert_eq!(value, Value::Number(3.0));
+    assert_eq!(value, Value::number(3.0));
     let (value, many) = counted(&source(3000));
-    assert_eq!(value, Value::Number(3000.0));
+    assert_eq!(value, Value::number(3000.0));
     assert!(few.named_operand_links > 0);
     assert_eq!(many.named_operand_links, few.named_operand_links);
     assert_eq!(many.property_atoms_created, few.property_atoms_created);
@@ -270,7 +270,7 @@ fn fresh_class_chain_links_are_linear_and_existing_cycles_still_checked() {
              for (var i = 0; i < {count}; i++) Top = class extends Top {{}}; \
              Object.getPrototypeOf(Top) !== Base;"
         ));
-        assert_eq!(value, Value::Boolean(true));
+        assert_eq!(value, Value::boolean(true));
         assert_eq!(counts.class_constructor_links, count);
         assert_eq!(
             counts.prototype_cycle_visits,
@@ -282,7 +282,7 @@ fn fresh_class_chain_links_are_linear_and_existing_cycles_still_checked() {
          var caught = false; try { Object.setPrototypeOf(Base, Top); } \
          catch (e) { caught = e instanceof TypeError; } caught;",
     );
-    assert_eq!(value, Value::Boolean(true));
+    assert_eq!(value, Value::boolean(true));
     assert!(counts.prototype_cycle_visits >= baseline.prototype_cycle_visits + 3);
 }
 

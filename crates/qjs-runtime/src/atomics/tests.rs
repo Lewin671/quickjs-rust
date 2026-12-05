@@ -24,7 +24,7 @@ fn atomics_wait_throws_when_agent_cannot_block() {
              catch (e) { e instanceof TypeError ? 'TypeError' : 'other'; }",
             false,
         ),
-        Ok(Value::String("TypeError".to_owned().into()))
+        Ok(Value::string("TypeError".to_owned().into()))
     );
 }
 
@@ -44,7 +44,7 @@ fn atomics_wait_throws_from_a_nested_user_frame_when_agent_cannot_block() {
              });",
             false,
         ),
-        Ok(Value::String("TypeError".to_owned().into()))
+        Ok(Value::string("TypeError".to_owned().into()))
     );
 }
 
@@ -89,7 +89,7 @@ fn worker_agent_shares_memory_and_reports_back() {
              while (report === null) { $262.agent.sleep(1); report = $262.agent.getReport(); } \
              report + ':' + Atomics.load(i32a, 0);"
         ),
-        Ok(Value::String("done:42".to_owned().into()))
+        Ok(Value::string("done:42".to_owned().into()))
     );
 }
 
@@ -116,7 +116,7 @@ fn worker_agent_parses_canonical_wtf16_source_without_reencoding() {
              while (report === null) { $262.agent.sleep(1); report = $262.agent.getReport(); } \
              report;"
         ),
-        Ok(Value::String("3:f0000:d800".to_owned().into()))
+        Ok(Value::string("3:f0000:d800".to_owned().into()))
     );
 }
 
@@ -143,7 +143,7 @@ fn worker_agents_report_in_fifo_order() {
              while (first === null) { $262.agent.sleep(1); first = $262.agent.getReport(); } \
              first + ':' + Atomics.load(i32a, 0);"
         ),
-        Ok(Value::String("1:1".to_owned().into()))
+        Ok(Value::string("1:1".to_owned().into()))
     );
 }
 
@@ -174,7 +174,7 @@ fn atomics_add_is_atomic_across_agents() {
              } \
              Atomics.load(i32a, 0);"
         ),
-        Ok(Value::Number(3.0))
+        Ok(Value::number(3.0))
     );
 }
 
@@ -187,7 +187,7 @@ fn atomics_wait_returns_not_equal_when_value_mismatches() {
         eval_in_main_agent(
             "var i32a = new Int32Array(new SharedArrayBuffer(8)); Atomics.wait(i32a, 0, 999);"
         ),
-        Ok(Value::String("not-equal".to_owned().into()))
+        Ok(Value::string("not-equal".to_owned().into()))
     );
 }
 
@@ -211,7 +211,7 @@ fn atomics_wait_times_out_in_a_worker_without_notify() {
              while (report === null) { $262.agent.sleep(1); report = $262.agent.getReport(); } \
              report;"
         ),
-        Ok(Value::String("timed-out".to_owned().into()))
+        Ok(Value::string("timed-out".to_owned().into()))
     );
 }
 
@@ -238,7 +238,7 @@ fn atomics_notify_wakes_a_waiting_worker() {
              while (report === null) { $262.agent.sleep(1); report = $262.agent.getReport(); } \
              woken + ':' + report;"
         ),
-        Ok(Value::String("1:ok".to_owned().into()))
+        Ok(Value::string("1:ok".to_owned().into()))
     );
 }
 
@@ -257,7 +257,7 @@ fn shared_array_buffer_round_trips_through_the_cross_thread_backing() {
              let b = new Int32Array(sab); \
              [b.length, b[0], b[1], sab.byteLength, sab.growable].join(',');"
         ),
-        Ok(Value::String("4,42,-7,16,true".to_owned().into()))
+        Ok(Value::string("4,42,-7,16,true".to_owned().into()))
     );
 }
 
@@ -272,7 +272,7 @@ fn atomics_wait_returns_status_when_agent_can_block() {
              Atomics.wait(a, 0, 0, 0);",
             true,
         ),
-        Ok(Value::String("timed-out".to_owned().into()))
+        Ok(Value::string("timed-out".to_owned().into()))
     );
 }
 
@@ -284,7 +284,7 @@ fn atomics_object_surface_and_lock_free() {
              Atomics.add.length + ':' + Atomics.compareExchange.length + ':' + \
              Atomics.isLockFree(1) + ':' + Atomics.isLockFree(3);"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "[object Atomics]:3:4:true:false".to_owned().into()
         ))
     );
@@ -293,7 +293,7 @@ fn atomics_object_surface_and_lock_free() {
             "try { new Atomics.add(new Int32Array(1), 0, 1); false; } \
              catch (e) { e instanceof TypeError; }"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -307,7 +307,7 @@ fn atomics_read_modify_write_numeric_views() {
               Atomics.and(a, 2, 6), Atomics.or(a, 2, 8), Atomics.xor(a, 2, 3), \
               Atomics.exchange(a, 2, -1), Atomics.store(a, 2, Math.PI), a[2]].join(',');"
         ),
-        Ok(Value::String("6,10,10,7,6,14,13,3,3".to_owned().into()))
+        Ok(Value::string("6,10,10,7,6,14,13,3,3".to_owned().into()))
     );
 }
 
@@ -319,7 +319,7 @@ fn atomics_store_normalizes_negative_zero_return_value() {
              let stored = Atomics.store(a, 0, -0); \
              Object.is(stored, 0) + ':' + Object.is(stored, -0) + ':' + Object.is(a[0], 0);"
         ),
-        Ok(Value::String("true:false:true".to_owned().into()))
+        Ok(Value::string("true:false:true".to_owned().into()))
     );
 }
 
@@ -327,9 +327,9 @@ fn atomics_store_normalizes_negative_zero_return_value() {
 fn atomics_pause_surface() {
     assert_eq!(
         eval("Atomics.pause() === undefined && Atomics.pause(42) === undefined;"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
-    assert_eq!(eval("Atomics.pause.length;"), Ok(Value::Number(0.0)));
+    assert_eq!(eval("Atomics.pause.length;"), Ok(Value::number(0.0)));
     assert!(eval("new Atomics.pause();").is_err());
     assert!(eval("Atomics.pause(42.5);").is_err());
     assert!(eval("Atomics.pause('42');").is_err());
@@ -343,11 +343,11 @@ fn atomics_notify_validates_and_returns_zero_without_waiters() {
              let i64 = new BigInt64Array(new SharedArrayBuffer(16)); \
              [Atomics.notify.length, Atomics.notify(i32, 0), Atomics.notify(i64, 0, 1)].join(':');"
         ),
-        Ok(Value::String("3:0:0".to_owned().into()))
+        Ok(Value::string("3:0:0".to_owned().into()))
     );
     assert_eq!(
         eval("let i32 = new Int32Array(new ArrayBuffer(8)); Atomics.notify(i32, 0, '33');"),
-        Ok(Value::Number(0.0))
+        Ok(Value::number(0.0))
     );
     assert_eq!(
         eval(
@@ -355,7 +355,7 @@ fn atomics_notify_validates_and_returns_zero_without_waiters() {
              try { Atomics.notify(new Uint8Array(new SharedArrayBuffer(8)), index, 0); false; } \
              catch (e) { e instanceof TypeError; }"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
@@ -363,7 +363,7 @@ fn atomics_notify_validates_and_returns_zero_without_waiters() {
              try { Atomics.notify(new Int32Array(new SharedArrayBuffer(8)), 9, count); false; } \
              catch (e) { e instanceof RangeError; }"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -382,7 +382,7 @@ fn atomics_wait_returns_timed_out_in_single_agent() {
              let r64 = Atomics.wait(i64, 0, 0n, timeout); \
              [Atomics.wait.length, r32, r64, calls].join(':');"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "4:timed-out:timed-out:timeouttimeout".to_owned().into()
         ))
     );
@@ -392,14 +392,14 @@ fn atomics_wait_returns_timed_out_in_single_agent() {
             "let i32 = new Int32Array(new SharedArrayBuffer(4)); i32[0] = 7; \
              Atomics.wait(i32, 0, 0, 0);"
         ),
-        Ok(Value::String("not-equal".to_owned().into()))
+        Ok(Value::string("not-equal".to_owned().into()))
     );
     assert_eq!(
         eval(
             "try { Atomics.wait(new Int32Array(new ArrayBuffer(4)), 0, 0, 0); false; } \
              catch (e) { e instanceof TypeError; }"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -416,7 +416,7 @@ fn atomics_wait_rejects_bad_indices_before_value_coercion() {
              }); \
              checks.join(',');"
         ),
-        Ok(Value::String("true,true,true,true,true".to_owned().into()))
+        Ok(Value::string("true,true,true,true,true".to_owned().into()))
     );
 }
 
@@ -431,7 +431,7 @@ fn atomics_read_modify_write_bigint_views() {
              let stored = Atomics.store(a, 3, -5n); \
              [old, after, stored, a[3]].join(',');"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "858993459,1717986918,-5,-5".to_owned().into()
         ))
     );
@@ -446,7 +446,7 @@ fn atomics_compare_exchange_updates_only_on_match() {
              [Atomics.compareExchange(a, 0, 1, 9), a[0], \
               Atomics.compareExchange(a, 0, 7, 9), a[0]].join(',');"
         ),
-        Ok(Value::String("7,7,7,9".to_owned().into()))
+        Ok(Value::string("7,7,7,9".to_owned().into()))
     );
 }
 
@@ -458,7 +458,7 @@ fn atomics_validation_order_and_receivers() {
              try { Atomics.add(new Float32Array(new SharedArrayBuffer(8)), index, 0); false; } \
              catch (e) { e instanceof TypeError; }"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
@@ -466,7 +466,7 @@ fn atomics_validation_order_and_receivers() {
              try { Atomics.xor(new BigInt64Array(new SharedArrayBuffer(16)), 99, value); false; } \
              catch (e) { e instanceof RangeError; }"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
@@ -477,6 +477,6 @@ fn atomics_validation_order_and_receivers() {
              try { Atomics.store(a, index, value); false; } \
              catch (e) { calls + ':' + (e instanceof TypeError); }"
         ),
-        Ok(Value::String(":true".to_owned().into()))
+        Ok(Value::string(":true".to_owned().into()))
     );
 }

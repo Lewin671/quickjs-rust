@@ -4,85 +4,85 @@ use crate::{Value, eval};
 fn evaluates_json_builtins() {
     assert_eq!(
         eval("typeof JSON;"),
-        Ok(Value::String("object".to_owned().into()))
+        Ok(Value::string("object".to_owned().into()))
     );
     assert_eq!(
         eval("Object.prototype.toString.call(JSON);"),
-        Ok(Value::String("[object JSON]".to_owned().into()))
+        Ok(Value::string("[object JSON]".to_owned().into()))
     );
-    assert_eq!(eval("JSON.parse.length;"), Ok(Value::Number(2.0)));
-    assert_eq!(eval("JSON.rawJSON.length;"), Ok(Value::Number(1.0)));
-    assert_eq!(eval("JSON.isRawJSON.length;"), Ok(Value::Number(1.0)));
-    assert_eq!(eval("JSON.stringify.length;"), Ok(Value::Number(3.0)));
-    assert_eq!(eval("JSON.parse('null');"), Ok(Value::Null));
-    assert_eq!(eval("JSON.parse('true');"), Ok(Value::Boolean(true)));
-    assert_eq!(eval("JSON.parse('-12.5e2');"), Ok(Value::Number(-1250.0)));
+    assert_eq!(eval("JSON.parse.length;"), Ok(Value::number(2.0)));
+    assert_eq!(eval("JSON.rawJSON.length;"), Ok(Value::number(1.0)));
+    assert_eq!(eval("JSON.isRawJSON.length;"), Ok(Value::number(1.0)));
+    assert_eq!(eval("JSON.stringify.length;"), Ok(Value::number(3.0)));
+    assert_eq!(eval("JSON.parse('null');"), Ok(Value::null()));
+    assert_eq!(eval("JSON.parse('true');"), Ok(Value::boolean(true)));
+    assert_eq!(eval("JSON.parse('-12.5e2');"), Ok(Value::number(-1250.0)));
     assert_eq!(
         eval("JSON.parse('\"text\"');"),
-        Ok(Value::String("text".to_owned().into()))
+        Ok(Value::string("text".to_owned().into()))
     );
     assert_eq!(
         eval("JSON.parse('\"line\\\\nfeed\"');"),
-        Ok(Value::String("line\nfeed".to_owned().into()))
+        Ok(Value::string("line\nfeed".to_owned().into()))
     );
     assert_eq!(
         eval("JSON.parse('[1, true, null]')[1];"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval("let value = JSON.parse('{\"a\":1,\"b\":[2]}'); value.b[0];"),
-        Ok(Value::Number(2.0))
+        Ok(Value::number(2.0))
     );
     assert_eq!(
         eval("JSON.stringify({a: 1, b: [true, null], c: undefined});"),
-        Ok(Value::String(
+        Ok(Value::string(
             "{\"a\":1,\"b\":[true,null]}".to_owned().into()
         ))
     );
     assert_eq!(
         eval("JSON.stringify(['x', undefined, NaN, Infinity]);"),
-        Ok(Value::String("[\"x\",null,null,null]".to_owned().into()))
+        Ok(Value::string("[\"x\",null,null,null]".to_owned().into()))
     );
-    assert_eq!(eval("JSON.stringify(undefined);"), Ok(Value::Undefined));
+    assert_eq!(eval("JSON.stringify(undefined);"), Ok(Value::undefined()));
     assert_eq!(
         eval("JSON.stringify(JSON.rawJSON(1.1));"),
-        Ok(Value::String("1.1".to_owned().into()))
+        Ok(Value::string("1.1".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let parsed = JSON.parse(JSON.stringify({x: JSON.rawJSON('true'), y: JSON.rawJSON('\"text\"')})); parsed.x + ':' + parsed.y;"
         ),
-        Ok(Value::String("true:text".to_owned().into()))
+        Ok(Value::string("true:text".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let raw = JSON.rawJSON(null); Object.getPrototypeOf(raw) === null && Object.hasOwn(raw, 'rawJSON') && Object.getOwnPropertyNames(raw).join() === 'rawJSON' && Object.isFrozen(raw) && JSON.isRawJSON(raw) && !JSON.isRawJSON({ rawJSON: 'null' });"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
             "let caught = false; try { JSON.parse('{bad'); } catch (error) { caught = error instanceof SyntaxError; } caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
             "let caught = false; try { JSON.rawJSON([]); } catch (error) { caught = error instanceof SyntaxError; } caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
             "let caught = false; try { JSON.rawJSON('{\"x\":1}'); } catch (error) { caught = error instanceof SyntaxError; } caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
             "let rejected = 0; for (let text of ['', ' 1', '1 ', '\\t1', '1\\n', '\\r1', '1\\r']) { try { JSON.rawJSON(text); } catch (error) { if (error instanceof SyntaxError) rejected++; } } rejected;"
         ),
-        Ok(Value::Number(7.0))
+        Ok(Value::number(7.0))
     );
 }
 
@@ -111,7 +111,7 @@ fn json_parse_preserves_ordered_data_property_semantics() {
             result;
             "#,
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "1,2,b,a,__proto__,inherited,01,4294967295|5|true:true:true|true|0|6|7"
                 .to_owned()
                 .into(),
@@ -137,7 +137,7 @@ fn json_parse_preserves_small_and_dynamic_storage_order_after_mutation() {
                 Object.keys(collapsed).join(',') + ':' + collapsed.a;
             "#,
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "1,2,c,d,e,f,g,b|b,c,d,e,f,g,h,i,a|a,c,d,e,f,g,h,b:9"
                 .to_owned()
                 .into(),
@@ -154,7 +154,7 @@ fn json_parse_duplicate_heavy_object_keeps_first_order_and_last_values() {
             Object.keys(value).join(',') + '|' + [value.a, value.b, value.c, value.d].join(',');
             "#,
         ),
-        Ok(Value::String("a,b,c,d|28,29,30,31".to_owned().into()))
+        Ok(Value::string("a,b,c,d|28,29,30,31".to_owned().into()))
     );
 }
 
@@ -164,19 +164,19 @@ fn json_stringify_observes_replacer_and_wrapper_semantics() {
         eval(
             "let n = new Number(10); n.toString = function() { return 'toString'; }; n.valueOf = function() { throw new Error('bad'); }; JSON.stringify({10: 1, toString: 2}, [n]);"
         ),
-        Ok(Value::String("{\"toString\":2}".to_owned().into()))
+        Ok(Value::string("{\"toString\":2}".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let s = new String('str'); s.toString = function() { return 'toString'; }; s.valueOf = function() { throw new Error('bad'); }; JSON.stringify({str: 1, toString: 2}, [s]);"
         ),
-        Ok(Value::String("{\"toString\":2}".to_owned().into()))
+        Ok(Value::string("{\"toString\":2}".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let value = {}; let wrapper; JSON.stringify(value, function() { wrapper = this; }); Object.getPrototypeOf(wrapper) === Object.prototype && Object.getOwnPropertyNames(wrapper).join() === '' && Object.getOwnPropertyDescriptor(wrapper, '').value === value;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -184,11 +184,11 @@ fn json_stringify_observes_replacer_and_wrapper_semantics() {
 fn json_stringify_space_and_primitive_wrappers_use_conversion() {
     assert_eq!(
         eval("JSON.stringify({first: undefined, keep: 1, last: function() {}}, null, 2);"),
-        Ok(Value::String("{\n  \"keep\": 1\n}".to_owned().into()))
+        Ok(Value::string("{\n  \"keep\": 1\n}".to_owned().into()))
     );
     assert_eq!(
         eval("JSON.stringify({a:{b:1}}, null, new Number(2));"),
-        Ok(Value::String(
+        Ok(Value::string(
             "{\n  \"a\": {\n    \"b\": 1\n  }\n}".to_owned().into()
         ))
     );
@@ -196,23 +196,23 @@ fn json_stringify_space_and_primitive_wrappers_use_conversion() {
         eval(
             "let n = new Number(1); n.valueOf = function() { return 3; }; JSON.stringify({a:1}, null, n);"
         ),
-        Ok(Value::String("{\n   \"a\": 1\n}".to_owned().into()))
+        Ok(Value::string("{\n   \"a\": 1\n}".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let s = new String('x'); s.toString = function() { return '--'; }; JSON.stringify({a:1}, null, s);"
         ),
-        Ok(Value::String("{\n--\"a\": 1\n}".to_owned().into()))
+        Ok(Value::string("{\n--\"a\": 1\n}".to_owned().into()))
     );
     assert_eq!(
         eval("let n = new Number(1); n.valueOf = function() { return 2; }; JSON.stringify([n]);"),
-        Ok(Value::String("[2]".to_owned().into()))
+        Ok(Value::string("[2]".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let s = new String('x'); s.toString = function() { return 'ok'; }; JSON.stringify([s]);"
         ),
-        Ok(Value::String("[\"ok\"]".to_owned().into()))
+        Ok(Value::string("[\"ok\"]".to_owned().into()))
     );
 }
 
@@ -220,23 +220,23 @@ fn json_stringify_space_and_primitive_wrappers_use_conversion() {
 fn json_stringify_to_json_proxy_and_cycle_semantics() {
     assert_eq!(
         eval("let a = [true]; a.toJSON = function() {}; JSON.stringify(a);"),
-        Ok(Value::Undefined)
+        Ok(Value::undefined())
     );
     assert_eq!(
         eval("JSON.stringify({ toJSON: function() { return [false]; } });"),
-        Ok(Value::String("[false]".to_owned().into()))
+        Ok(Value::string("[false]".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let objectProxy = new Proxy({}, { getOwnPropertyDescriptor() { return { value: 1, writable: true, enumerable: true, configurable: true }; }, get() { return 1; }, ownKeys() { return ['a', 'b']; } }); JSON.stringify(new Proxy(objectProxy, {}));"
         ),
-        Ok(Value::String("{\"a\":1,\"b\":1}".to_owned().into()))
+        Ok(Value::string("{\"a\":1,\"b\":1}".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let arr = []; let circular = [arr]; arr.toJSON = function() { return circular; }; let caught = false; try { JSON.stringify(circular); } catch (error) { caught = error instanceof TypeError; } caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -244,17 +244,17 @@ fn json_stringify_to_json_proxy_and_cycle_semantics() {
 fn json_stringify_escapes_strings_and_unpaired_surrogates() {
     assert_eq!(
         eval(r#"JSON.stringify("😀\"\\\\\b\f\n\r\t\u0001");"#),
-        Ok(Value::String(
+        Ok(Value::string(
             r#""😀\"\\\\\b\f\n\r\t\u0001""#.to_owned().into()
         ))
     );
     assert_eq!(
         eval("JSON.stringify(String.fromCharCode(0xD83D, 0xDE00));"),
-        Ok(Value::String("\"😀\"".to_owned().into()))
+        Ok(Value::string("\"😀\"".to_owned().into()))
     );
     assert_eq!(
         eval("JSON.stringify(String.fromCharCode(0xD834));"),
-        Ok(Value::String("\"\\ud834\"".to_owned().into()))
+        Ok(Value::string("\"\\ud834\"".to_owned().into()))
     );
 }
 
@@ -266,7 +266,7 @@ fn json_preserves_wtf16_at_the_surrogate_sentinel_boundary() {
     );
     assert_eq!(
         eval(&direct_source),
-        Ok(Value::String(
+        Ok(Value::string(
             "true:2:true:2:1:55296:true".to_owned().into()
         ))
     );
@@ -285,13 +285,13 @@ fn json_parse_reviver_observes_context_and_forward_modifications() {
             value.a + '|' + log.join(',');
             "#,
         ),
-        Ok(Value::String("3|a:3:3,b:2:2".to_owned().into()))
+        Ok(Value::string("3|a:3:3,b:2:2".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let log = []; JSON.parse('{\"a\":1,\"b\":[2]}', function(k, v, c) { log.push(k + ':' + String(c.source)); return v; }); log.join('|');"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "a:1|0:2|b:undefined|:undefined".to_owned().into()
         ))
     );
@@ -299,7 +299,7 @@ fn json_parse_reviver_observes_context_and_forward_modifications() {
         eval(
             "let log = []; let out = JSON.parse('[1,2]', function(k, v, c) { log.push(k + ':' + String(v) + ':' + String(c.source)); if (k === '0') this[1] = 3; return this[k]; }); out.join(',') + '|' + log.join('|');"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "1,3|0:1:1|1:3:undefined|:1,3:undefined".to_owned().into()
         ))
     );
@@ -307,7 +307,7 @@ fn json_parse_reviver_observes_context_and_forward_modifications() {
         eval(
             "let wrapper; JSON.parse('2', function() { wrapper = this; }); Object.getPrototypeOf(wrapper) === Object.prototype && Object.getOwnPropertyNames(wrapper).join() === '' && Object.getOwnPropertyDescriptor(wrapper, '').value === 2;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -331,37 +331,37 @@ fn json_parse_reviver_uses_property_internal_methods() {
             observed + '|' + gets;
             "#,
         ),
-        Ok(Value::String("1:1:1|1".to_owned().into()))
+        Ok(Value::string("1:1:1|1".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let object = JSON.parse('{\"a\":1,\"b\":2}', function(k, v) { if (k === 'a') Object.defineProperty(this, 'b', { configurable: false }); if (k === 'b') return 22; return v; }); object.a + ':' + object.b;"
         ),
-        Ok(Value::String("1:2".to_owned().into()))
+        Ok(Value::string("1:2".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let array = JSON.parse('[1,2]', function(k, v) { if (k === '0') Object.defineProperty(this, '1', { configurable: false }); if (k === '1') return; return v; }); array[0] + ':' + array.hasOwnProperty('1') + ':' + array[1];"
         ),
-        Ok(Value::String("1:true:2".to_owned().into()))
+        Ok(Value::string("1:true:2".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let marker = {}; let bad = new Proxy([0], { deleteProperty() { throw marker; } }); let caught = false; try { JSON.parse('[0,0]', function(k, v) { if (k === '0') this[1] = bad; }); } catch (error) { caught = error === marker; } caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
             "let marker = {}; let bad = new Proxy({}, { ownKeys() { throw marker; } }); let caught = false; try { JSON.parse('[0,0]', function(k, v) { if (k === '0') this[1] = bad; return v; }); } catch (error) { caught = error === marker; } caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
             "let target = { a: 1 }; let proxy = new Proxy(target, { ownKeys() { return ['a']; }, getOwnPropertyDescriptor() { return { value: 1, enumerable: true, configurable: true }; }, get(t, k) { return t[k]; } }); let log = []; JSON.parse('[0,0]', function(k, v) { if (k === '0') this[1] = proxy; log.push(k); return v; }); log.join(',');"
         ),
-        Ok(Value::String("0,a,1,".to_owned().into()))
+        Ok(Value::string("0,a,1,".to_owned().into()))
     );
 }
 
@@ -375,7 +375,7 @@ fn stringify_escapes_only_what_needs_escaping_between_plain_runs() {
                 JSON.stringify("a😀b"), JSON.stringify("\udc00\ud800"),
                 JSON.stringify({ "k\"ey": "v " })].join("|");"#
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "\"plain\"|\"q\\\"b\\\\s/\"|\"\\b\\f\\n\\r\\t\\u0001\\u001f\u{7f}\"|\"héllo 世界 😀\"|\"\\ud800x\\udfff\"|\"a😀b\"|\"\\udc00\\ud800\"|{\"k\\\"ey\":\"v \"}"
                 .to_owned()
                 .into()
@@ -398,7 +398,7 @@ fn stringify_reads_array_elements_by_index_and_writes_numbers_in_place() {
              out.push(\"a\" + 1.5, 1e21 + \"\", -0 + \"\", \"x\" + null + undefined + true, 0.000001 + \"s\", 1e-7 + \"s\", 123 + \"px\"); \
              out.join(\"|\");"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "[1,null,3]|[0,\"proto\",2]|[\"k0\",5]|[\"0:7\",\"1:8\"]|[0,1e+21,1e-7,0.000001,1.5,null,null,123456789012345680000,9007199254740992]|[[1,[2,[3]]],{\"a\":[4]}]|a1.5|1e+21|0|xnullundefinedtrue|0.000001s|1e-7s|123px"
                 .to_owned()
                 .into()
@@ -419,7 +419,7 @@ fn parse_shares_repeated_keys_without_sharing_objects() {
              var rs = JSON.parse('[{\"x\":1},{\"x\":2}]'); rs[0].x = 9; rs[0].y = 1; out.push(rs[1].x, Object.keys(rs[1]).join()); \
              out.join(\"|\");"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "a+b=1+2;a+b=5+4;__proto__+bA=7+8|true|7|300|299|0|2|x"
                 .to_owned()
                 .into()

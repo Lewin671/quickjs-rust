@@ -8,7 +8,7 @@ fn dynamic_assignments_preserve_const_and_mapped_parameter_authority() {
         eval(include_str!(
             "../../../../../tests/fixtures/compare-qjs/s3b-scope-binding-policies.js"
         )),
-        Ok(Value::String("TypeError:3|2:4|9:8:9".into())),
+        Ok(Value::string("TypeError:3|2:4|9:8:9".into())),
     );
 }
 
@@ -21,7 +21,7 @@ fn global_lexical_cells_are_independent_of_same_named_properties() {
          var first = s3bLexical; s3bLexical = 2; delete globalThis.s3bLexical; \
          first + ':' + s3bLexical + ':' + (0, eval)('s3bLexical');"
         ),
-        Ok(Value::String("1:2:2".into()))
+        Ok(Value::string("1:2:2".into()))
     );
 }
 
@@ -29,7 +29,7 @@ fn global_lexical_cells_are_independent_of_same_named_properties() {
 fn leases_preserve_live_declarations_tdz_arguments_and_parameter_boundaries() {
     assert_eq!(
         eval(include_str!("../../../../../tests/fixtures/compare-qjs/s3b-scope-live-leases.js")),
-        Ok(Value::String("8|5|TypeError:3|ReferenceError:3|2:1|2:1|true:undefined|false:2|2:4|1:2|ReferenceError:3|undefined|object|2:1|2:1".into())),
+        Ok(Value::string("8|5|TypeError:3|ReferenceError:3|2:1|2:1|true:undefined|false:2|2:4|1:2|ReferenceError:3|undefined|object|2:1|2:1".into())),
     );
 }
 
@@ -42,7 +42,7 @@ fn missing_with_property_does_not_repeat_has_binding_on_fallback() {
         get() { throw new Error('unexpected Get'); }
     }); with (p) { Object; } log.join(':');"#
         ),
-        Ok(Value::String("Object".into()))
+        Ok(Value::string("Object".into()))
     );
 }
 
@@ -52,7 +52,7 @@ fn global_eval_declarations_use_object_records_and_fresh_lexicals() {
         eval(include_str!(
             "../../../../../tests/fixtures/compare-qjs/s3b-scope-global-eval-authority.js"
         )),
-        Ok(Value::String(
+        Ok(Value::string(
             "s3bEvalFunction,s3bEvalVar:11:3:6:3:5:7".into()
         ))
     );
@@ -62,6 +62,6 @@ fn global_eval_declarations_use_object_records_and_fresh_lexicals() {
 fn eval_lexicals_can_shadow_a_restricted_global_property() {
     assert_eq!(
         eval("(0, eval)('let undefined = 11; undefined');"),
-        Ok(Value::Number(11.0))
+        Ok(Value::number(11.0))
     );
 }

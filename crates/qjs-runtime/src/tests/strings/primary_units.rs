@@ -6,13 +6,15 @@ use crate::{JsString, StringUnits, Value, eval, eval_test262};
 
 #[test]
 fn latin1_and_wide_js_values_preserve_canonical_encoding_equality_order_and_collections() {
-    let Ok(Value::String(latin1)) = eval("('café😀').slice(0, 4)") else {
+    let Ok(crate::ValueOwned::String(latin1)) =
+        (eval("('café😀').slice(0, 4)")).map(crate::Value::into_owned)
+    else {
         panic!("expected sliced string");
     };
     assert!(matches!(latin1.units(), StringUnits::Latin1(_)));
     assert_eq!(latin1, JsString::from("café"));
 
-    let Ok(Value::String(upgraded)) = eval(
+    let Ok(crate::ValueOwned::String(upgraded)) = (eval(
         "let base = 'abc';
          const alias = base;
          base += '\\u00FF';
@@ -22,7 +24,8 @@ fn latin1_and_wide_js_values_preserve_canonical_encoding_equality_order_and_coll
            throw new Error('COW alias mutated');
          }
          base;",
-    ) else {
+    ))
+    .map(crate::Value::into_owned) else {
         panic!("expected upgraded string");
     };
     assert!(matches!(upgraded.units(), StringUnits::Wide(_)));
@@ -71,7 +74,7 @@ fn latin1_and_wide_js_values_preserve_canonical_encoding_equality_order_and_coll
                pua.length + ':' + loneHigh.length + ':' + puaHigh.length
              ].join('|');"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "2|4|lone-high|lone-low|pua|pua-high|fffd|7|2|true|true|2:1:1".into()
         ))
     );
@@ -119,7 +122,7 @@ fn property_keys_json_uri_and_eval_preserve_lone_surrogates_and_pua_scalars() {
                tagged
              ].join('|');"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "high|low|pua|puaHigh|fffd|5|true|true|true|true|true|true|2:2".into()
         ))
     );
@@ -183,7 +186,7 @@ fn regexp_operates_on_latin1_wide_surrogates_interior_last_index_and_lookbehind(
                splitUnits
              ].join('|');"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "0,5|true,true,true|true|true|true|true|2|1|true|a[pair]b[lone]c|a:b|55357,56832"
                 .into()
         ))
@@ -209,5 +212,5 @@ fn wide_string_char_code_at_loop_is_o1_per_unit() {
          sum;",
     );
 
-    assert_eq!(result, Ok(Value::Number(expected_sum)));
+    assert_eq!(result, Ok(Value::number(expected_sum)));
 }

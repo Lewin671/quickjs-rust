@@ -7,7 +7,7 @@
 use crate::{Value, eval_test262 as eval};
 
 fn result(source: &str, expected: &str) {
-    assert_eq!(eval(source), Ok(Value::String(expected.into())), "{source}");
+    assert_eq!(eval(source), Ok(Value::string(expected.into())), "{source}");
 }
 
 const HELPERS: &str = "var ES = __quickjsRustEvalScript; \

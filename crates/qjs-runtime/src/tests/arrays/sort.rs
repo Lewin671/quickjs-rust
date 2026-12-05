@@ -6,19 +6,19 @@ fn evaluates_array_sort_default_order() {
         eval(
             "let xs = [3, 20, 100, 1]; let result = xs.sort(); (result === xs) + ':' + xs.join();"
         ),
-        Ok(Value::String("true:1,100,20,3".to_owned().into()))
+        Ok(Value::string("true:1,100,20,3".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let xs = ['b', undefined, 'a']; xs.sort(); xs.length + ':' + xs.join('|') + ':' + (xs[2] === undefined);"
         ),
-        Ok(Value::String("3:a|b|:true".to_owned().into()))
+        Ok(Value::string("3:a|b|:true".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let xs = ['a', , undefined]; xs.sort(); xs.length + ':' + xs.hasOwnProperty('0') + ':' + xs.hasOwnProperty('1') + ':' + xs.hasOwnProperty('2') + ':' + xs[0] + ':' + (xs[1] === undefined) + ':' + (xs[2] === undefined);"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "3:true:true:false:a:true:true".to_owned().into()
         ))
     );
@@ -28,11 +28,11 @@ fn evaluates_array_sort_default_order() {
 fn evaluates_array_sort_with_compare_function() {
     assert_eq!(
         eval("[3, 1, 2].sort(function(left, right) { return left - right; }).join();"),
-        Ok(Value::String("1,2,3".to_owned().into()))
+        Ok(Value::string("1,2,3".to_owned().into()))
     );
     assert_eq!(
         eval("[3, 1, 2].sort(function(left, right) { return right - left; }).join();"),
-        Ok(Value::String("3,2,1".to_owned().into()))
+        Ok(Value::string("3,2,1".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -42,7 +42,7 @@ fn evaluates_array_sort_with_compare_function() {
         // run element, so the adjacent pair [2, 1] is passed as (2, 1). The
         // comparator argument order is implementation-defined; only the sorted
         // result and stability are observable per spec.
-        Ok(Value::String("2:1".to_owned().into()))
+        Ok(Value::string("2:1".to_owned().into()))
     );
 }
 
@@ -52,13 +52,13 @@ fn evaluates_array_sort_generic_receivers() {
         eval(
             "let object = { 0: undefined, 1: 2, 2: 1, 3: 'X', 4: -1, 5: 'a', 6: true, 7: { toString: function() { return -2; } }, 8: NaN, 9: Infinity, length: 10 }; let result = Array.prototype.sort.call(object); result === object && object[0] === -1 && object[2] === 1 && object[9] === undefined;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
             "let result = Array.prototype.sort.call(false); result instanceof Boolean && result.length === undefined;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -68,7 +68,7 @@ fn array_sort_preserves_receiver_when_compare_throws() {
         eval(
             "let logs = []; Object.defineProperty(Object.prototype, '2', { get: function() { logs.push('get'); return 4; }, set: function(v) { logs.push('set ' + v); }, configurable: true }); let array = [undefined, 3, , 2, undefined, , 1]; let count = 0; try { array.sort(function(a, b) { if (++count === 3) { throw new Error('stop'); } return b - a; }); } catch (error) { logs.push(error.message); } let result = logs.join('|') + ':' + (array[0] === undefined) + ':' + array[1] + ':' + ('2' in array) + ':' + array.hasOwnProperty('2') + ':' + array[3] + ':' + (array[4] === undefined) + ':' + ('5' in array) + ':' + array[6]; delete Object.prototype[2]; result;"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "get|stop:true:3:true:false:2:true:false:1"
                 .to_owned()
                 .into()
@@ -87,7 +87,7 @@ fn evaluates_array_to_sorted_default_order() {
         eval(
             "let xs = [3, 20, 100, 1]; let result = xs.toSorted(); result.join() + ':' + xs.join() + ':' + (result === xs);"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "1,100,20,3:3,20,100,1:false".to_owned().into()
         ))
     );
@@ -95,7 +95,7 @@ fn evaluates_array_to_sorted_default_order() {
         eval(
             "['b', undefined, 'a'].toSorted().join('|') + ':' + ([undefined].toSorted()[0] === undefined);"
         ),
-        Ok(Value::String("a|b|:true".to_owned().into()))
+        Ok(Value::string("a|b|:true".to_owned().into()))
     );
 }
 
@@ -103,21 +103,21 @@ fn evaluates_array_to_sorted_default_order() {
 fn evaluates_array_to_sorted_with_compare_function() {
     assert_eq!(
         eval("[3, 1, 2].toSorted(function(left, right) { return left - right; }).join();"),
-        Ok(Value::String("1,2,3".to_owned().into()))
+        Ok(Value::string("1,2,3".to_owned().into()))
     );
     assert_eq!(
         eval("[3, 1, 2].toSorted(function(left, right) { return right - left; }).join();"),
-        Ok(Value::String("3,2,1".to_owned().into()))
+        Ok(Value::string("3,2,1".to_owned().into()))
     );
     assert_eq!(
         eval(
             "Array.prototype.toSorted.call({ length: 3, 0: 4, 1: 0, 2: 1 }, function(left, right) { return left - right; }).join();"
         ),
-        Ok(Value::String("0,1,4".to_owned().into()))
+        Ok(Value::string("0,1,4".to_owned().into()))
     );
     assert_eq!(
         eval("Array.prototype.toSorted.length;"),
-        Ok(Value::Number(1.0))
+        Ok(Value::number(1.0))
     );
 }
 
@@ -134,7 +134,7 @@ fn freeze_seal_cover_named_and_dense_array_properties() {
         eval(
             "var a = []; a.foo = 10; Object.freeze(a); var d = Object.getOwnPropertyDescriptor(a, 'foo'); d.writable + ',' + d.configurable;"
         ),
-        Ok(Value::String("false,false".to_owned().into()))
+        Ok(Value::string("false,false".to_owned().into()))
     );
     // Deleting a dense element of a frozen array fails (throws in strict mode).
     assert!(eval("'use strict'; var a = [1, 2, 3]; Object.freeze(a); delete a[0];").is_err());
@@ -149,11 +149,11 @@ fn strict_writes_to_frozen_or_nonextensible_array_reject() {
     // Ordinary writes are unaffected.
     assert_eq!(
         eval("var a = [1, 2, 3]; a[0] = 9; a[0];"),
-        Ok(Value::Number(9.0))
+        Ok(Value::number(9.0))
     );
     assert_eq!(
         eval("var a = [1]; a[5] = 9; a.length + ':' + a[5];"),
-        Ok(Value::String("6:9".to_owned().into()))
+        Ok(Value::string("6:9".to_owned().into()))
     );
 }
 
@@ -165,7 +165,7 @@ fn default_sort_orders_by_utf16_code_units() {
         eval(
             "['\\uFFFF', 'b', '\\uD83D\\uDE00', 'a'].sort().join() === ['a', 'b', '\\uD83D\\uDE00', '\\uFFFF'].join();"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -192,7 +192,7 @@ fn dense_sort_matches_the_element_wise_reads_and_writes() {
              withSetter.sort(); out.push(withSetter[1]);
              out.join('|');"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "true|1,2,3,5,8,9|a,aa,b,c|1,10,100,9|bdac|1,2,3,0,0|1,2,3,,|true|set 1|2".into()
         ))
     );

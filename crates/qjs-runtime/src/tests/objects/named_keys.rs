@@ -50,7 +50,7 @@ fn surrogate_keys_match_by_code_units() {
     // An astral identifier name is a named operand.
     assert_eq!(
         eval("var o = {}; o.\u{102A7} = 3; o['\\u{102A7}'] + o.\u{102A7};"),
-        Ok(Value::Number(6.0))
+        Ok(Value::number(6.0))
     );
 }
 

@@ -78,7 +78,7 @@ fn accepts_well_formed_named_group_specifiers() {
     // The group is usable: backreference and `.groups` access still work.
     assert_eq!(
         eval("let m = 'ab'.match(/(?<g>a)(?<h>b)/); m.groups.g + m.groups.h"),
-        Ok(Value::String("ab".to_owned().into()))
+        Ok(Value::string("ab".to_owned().into()))
     );
 }
 
@@ -86,7 +86,7 @@ fn accepts_well_formed_named_group_specifiers() {
 fn accepts_valid_regexp_literal_during_compilation() {
     assert_eq!(
         eval("/[0-9]+/g.source;"),
-        Ok(Value::String("[0-9]+".to_owned().into()))
+        Ok(Value::string("[0-9]+".to_owned().into()))
     );
     // A genuine `new RegExp(...)` with a runtime-built invalid pattern still
     // fails at runtime, not at the parse/early stage.
@@ -98,32 +98,32 @@ fn accepts_valid_regexp_literal_during_compilation() {
 fn evaluates_regexp_constructor_identity() {
     assert_eq!(
         eval("typeof RegExp;"),
-        Ok(Value::String("function".to_owned().into()))
+        Ok(Value::string("function".to_owned().into()))
     );
-    assert_eq!(eval("RegExp.length;"), Ok(Value::Number(2.0)));
+    assert_eq!(eval("RegExp.length;"), Ok(Value::number(2.0)));
     assert_eq!(
         eval("new RegExp() instanceof RegExp;"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
-    assert_eq!(eval("/./ instanceof RegExp;"), Ok(Value::Boolean(true)));
+    assert_eq!(eval("/./ instanceof RegExp;"), Ok(Value::boolean(true)));
     assert!(eval("[].find(/./);").is_err());
     assert_eq!(
         eval("Object.prototype.toString.call(new RegExp());"),
-        Ok(Value::String("[object RegExp]".to_owned().into()))
+        Ok(Value::string("[object RegExp]".to_owned().into()))
     );
     assert_eq!(
         eval("new RegExp('test').toString();"),
-        Ok(Value::String("/test/".to_owned().into()))
+        Ok(Value::string("/test/".to_owned().into()))
     );
     assert_eq!(
         eval("let obj = { constructor: RegExp }; obj[Symbol.match] = true; RegExp(obj) === obj;"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
             "let obj = { source: 'source text', flags: 'i' }; obj[Symbol.match] = []; let result = new RegExp(obj); Object.getPrototypeOf(result) === RegExp.prototype && result.source + ':' + result.flags;"
         ),
-        Ok(Value::String("source text:i".to_owned().into()))
+        Ok(Value::string("source text:i".to_owned().into()))
     );
     assert_eq!(
         crate::eval_test262(
@@ -134,47 +134,47 @@ fn evaluates_regexp_constructor_identity() {
              delete other.RegExp; \
              Object.getPrototypeOf(Reflect.construct(RegExp, [], C)) === realmPrototype;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
             "let obj = { source: 'source text' }; Object.defineProperty(obj, 'flags', { get: function() { throw 'flags'; } }); obj[Symbol.match] = true; let result = new RegExp(obj, 'g'); result.source + ':' + result.flags;"
         ),
-        Ok(Value::String("source text:g".to_owned().into()))
+        Ok(Value::string("source text:g".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let thrown = {}; let obj = {}; Object.defineProperty(obj, 'source', { get: function() { throw thrown; } }); obj[Symbol.match] = true; let caught = false; try { new RegExp(obj); } catch (error) { caught = error === thrown; } caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval("/test/.toString();"),
-        Ok(Value::String("/test/".to_owned().into()))
+        Ok(Value::string("/test/".to_owned().into()))
     );
     assert_eq!(
         eval("/\\n/iyg.toString();"),
-        Ok(Value::String("/\\n/giy".to_owned().into()))
+        Ok(Value::string("/\\n/giy".to_owned().into()))
     );
     assert_eq!(
         eval("/test/.test('a test value');"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval("/missing/.test('a test value');"),
-        Ok(Value::Boolean(false))
+        Ok(Value::boolean(false))
     );
     assert_eq!(
         eval(
             "let re = new RegExp(''); let d = Object.getOwnPropertyDescriptor(re, 'lastIndex'); re.lastIndex + ':' + d.writable + ':' + d.enumerable + ':' + d.configurable;"
         ),
-        Ok(Value::String("0:true:false:false".to_owned().into()))
+        Ok(Value::string("0:true:false:false".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let re = /./; let d = Object.getOwnPropertyDescriptor(re, 'lastIndex'); d.writable + ':' + d.enumerable + ':' + d.configurable;"
         ),
-        Ok(Value::String("true:false:false".to_owned().into()))
+        Ok(Value::string("true:false:false".to_owned().into()))
     );
 }
 
@@ -182,13 +182,13 @@ fn evaluates_regexp_constructor_identity() {
 fn exposes_regexp_species_accessor() {
     assert_eq!(
         eval("RegExp[Symbol.species] === RegExp;"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
             "let desc = Object.getOwnPropertyDescriptor(RegExp, Symbol.species); let receiver = {}; [desc.get.call(receiver) === receiver, desc.set === undefined, desc.enumerable, desc.configurable, desc.get.name, desc.get.length].join(':');"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "true:true:false:true:get [Symbol.species]:0"
                 .to_owned()
                 .into()
@@ -200,16 +200,16 @@ fn exposes_regexp_species_accessor() {
 fn evaluates_regexp_escape() {
     assert_eq!(
         eval("typeof RegExp.escape;"),
-        Ok(Value::String("function".to_owned().into()))
+        Ok(Value::string("function".to_owned().into()))
     );
-    assert_eq!(eval("RegExp.escape.length;"), Ok(Value::Number(1.0)));
+    assert_eq!(eval("RegExp.escape.length;"), Ok(Value::number(1.0)));
     assert_eq!(
         eval("RegExp.escape('abc123');"),
-        Ok(Value::String("\\x61bc123".to_owned().into()))
+        Ok(Value::string("\\x61bc123".to_owned().into()))
     );
     assert_eq!(
         eval(r#"RegExp.escape('^$\\.*+?()[]{}|/');"#),
-        Ok(Value::String(
+        Ok(Value::string(
             "\\^\\$\\\\\\.\\*\\+\\?\\(\\)\\[\\]\\{\\}\\|\\/"
                 .to_owned()
                 .into()
@@ -217,7 +217,7 @@ fn evaluates_regexp_escape() {
     );
     assert_eq!(
         eval(r#"RegExp.escape(",-=<>#&!%:;@~'`\"");"#),
-        Ok(Value::String(
+        Ok(Value::string(
             "\\x2c\\x2d\\x3d\\x3c\\x3e\\x23\\x26\\x21\\x25\\x3a\\x3b\\x40\\x7e\\x27\\x60\\x22"
                 .to_owned()
                 .into()
@@ -225,19 +225,19 @@ fn evaluates_regexp_escape() {
     );
     assert_eq!(
         eval("RegExp.escape('\\t\\n\\v\\f\\r ');"),
-        Ok(Value::String("\\t\\n\\v\\f\\r\\x20".to_owned().into()))
+        Ok(Value::string("\\t\\n\\v\\f\\r\\x20".to_owned().into()))
     );
     assert_eq!(
         eval("RegExp.escape(String.fromCharCode(0x00a0, 0x2028, 0xfeff));"),
-        Ok(Value::String("\\xa0\\u2028\\ufeff".to_owned().into()))
+        Ok(Value::string("\\xa0\\u2028\\ufeff".to_owned().into()))
     );
     assert_eq!(
         eval(r#"RegExp.escape("\ud800\udc00");"#),
-        Ok(Value::String("\\ud800\\udc00".to_owned().into()))
+        Ok(Value::string("\\ud800\\udc00".to_owned().into()))
     );
     assert_eq!(
         eval("RegExp.escape(String.fromCharCode(0x100));"),
-        Ok(Value::String(String::from_utf16(&[0x100]).unwrap().into()))
+        Ok(Value::string(String::from_utf16(&[0x100]).unwrap().into()))
     );
     assert!(eval("RegExp.escape(123);").is_err());
     assert!(eval("RegExp.escape(null);").is_err());
@@ -247,27 +247,27 @@ fn evaluates_regexp_escape() {
 fn evaluates_regexp_prototype_compile() {
     assert_eq!(
         eval("typeof RegExp.prototype.compile;"),
-        Ok(Value::String("function".to_owned().into()))
+        Ok(Value::string("function".to_owned().into()))
     );
     assert_eq!(
         eval("RegExp.prototype.compile.length;"),
-        Ok(Value::Number(2.0))
+        Ok(Value::number(2.0))
     );
     assert_eq!(
         eval(
             "let re = /abc/gi; let same = re.compile('def'); (same === re) + ':' + re.source + ':' + re.flags + ':' + re.test('def') + ':' + re.test('DEF') + ':' + re.lastIndex;"
         ),
-        Ok(Value::String("true:def::true:false:0".to_owned().into()))
+        Ok(Value::string("true:def::true:false:0".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let re = /abc/g; let source = /def/i; source.lastIndex = 4; re.lastIndex = 9; let same = re.compile(source); (same === re) + ':' + (source.lastIndex === 4) + ':' + re.source + ':' + re.flags + ':' + re.test('DEF') + ':' + re.lastIndex;"
         ),
-        Ok(Value::String("true:true:def:i:true:0".to_owned().into()))
+        Ok(Value::string("true:true:def:i:true:0".to_owned().into()))
     );
     assert_eq!(
         eval("let re = /abc/; re.compile(); re.source + ':' + re.test('');"),
-        Ok(Value::String("(?:):true".to_owned().into()))
+        Ok(Value::string("(?:):true".to_owned().into()))
     );
     assert!(eval("RegExp.prototype.compile.call({}, 'abc');").is_err());
     assert!(eval("RegExp.prototype.compile.call(null, 'abc');").is_err());
@@ -276,31 +276,31 @@ fn evaluates_regexp_prototype_compile() {
         eval(
             "let re = /abc/; Object.defineProperty(re, 'lastIndex', { value: 45, writable: false }); let caught = false; try { re.compile(/def/g); } catch (error) { caught = error instanceof TypeError; } caught + ':' + re.toString() + ':' + re.lastIndex;"
         ),
-        Ok(Value::String("true:/def/g:45".to_owned().into()))
+        Ok(Value::string("true:/def/g:45".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let re = /test262/gi; let caught = false; try { re.compile('', 'igi'); } catch (error) { caught = error instanceof SyntaxError; } caught + ':' + re.toString() + ':' + re.test('TEsT262');"
         ),
-        Ok(Value::String("true:/test262/gi:true".to_owned().into()))
+        Ok(Value::string("true:/test262/gi:true".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let re = /test262/gi; let caught = false; try { re.compile('.{2,1}'); } catch (error) { caught = error instanceof SyntaxError; } caught + ':' + re.toString() + ':' + re.test('TEsT262');"
         ),
-        Ok(Value::String("true:/test262/gi:true".to_owned().into()))
+        Ok(Value::string("true:/test262/gi:true".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let caught = false; try { new RegExp('^[z-a]$'); } catch (error) { caught = error instanceof SyntaxError; } caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
             "let re = /test262/gi; let caught = false; try { re.compile('\\\\2', 'u'); } catch (error) { caught = error instanceof SyntaxError; } caught + ':' + re.toString() + ':' + re.test('TEsT262');"
         ),
-        Ok(Value::String("true:/test262/gi:true".to_owned().into()))
+        Ok(Value::string("true:/test262/gi:true".to_owned().into()))
     );
 }
 
@@ -308,141 +308,144 @@ fn evaluates_regexp_prototype_compile() {
 fn evaluates_regexp_prototype_accessors() {
     assert_eq!(
         eval("/test/g.source;"),
-        Ok(Value::String("test".to_owned().into()))
+        Ok(Value::string("test".to_owned().into()))
     );
-    assert_eq!(eval("/test/g.global;"), Ok(Value::Boolean(true)));
-    assert_eq!(eval("/test/s.dotAll;"), Ok(Value::Boolean(true)));
-    assert_eq!(eval("/test/.dotAll;"), Ok(Value::Boolean(false)));
-    assert_eq!(eval("/./s.test('\\n');"), Ok(Value::Boolean(true)));
-    assert_eq!(eval("/./.test('\\n');"), Ok(Value::Boolean(false)));
-    assert_eq!(eval("/^.$/.test('\\u{10300}');"), Ok(Value::Boolean(false)));
-    assert_eq!(eval("/^.$/u.test('\\u{10300}');"), Ok(Value::Boolean(true)));
-    assert_eq!(eval("/test/i.ignoreCase;"), Ok(Value::Boolean(true)));
-    assert_eq!(eval("/test/m.multiline;"), Ok(Value::Boolean(true)));
-    assert_eq!(eval("/test/.unicodeSets;"), Ok(Value::Boolean(false)));
-    assert_eq!(eval("/test/v.unicodeSets;"), Ok(Value::Boolean(true)));
-    assert_eq!(eval("RegExp.prototype.unicodeSets;"), Ok(Value::Undefined));
+    assert_eq!(eval("/test/g.global;"), Ok(Value::boolean(true)));
+    assert_eq!(eval("/test/s.dotAll;"), Ok(Value::boolean(true)));
+    assert_eq!(eval("/test/.dotAll;"), Ok(Value::boolean(false)));
+    assert_eq!(eval("/./s.test('\\n');"), Ok(Value::boolean(true)));
+    assert_eq!(eval("/./.test('\\n');"), Ok(Value::boolean(false)));
+    assert_eq!(eval("/^.$/.test('\\u{10300}');"), Ok(Value::boolean(false)));
+    assert_eq!(eval("/^.$/u.test('\\u{10300}');"), Ok(Value::boolean(true)));
+    assert_eq!(eval("/test/i.ignoreCase;"), Ok(Value::boolean(true)));
+    assert_eq!(eval("/test/m.multiline;"), Ok(Value::boolean(true)));
+    assert_eq!(eval("/test/.unicodeSets;"), Ok(Value::boolean(false)));
+    assert_eq!(eval("/test/v.unicodeSets;"), Ok(Value::boolean(true)));
+    assert_eq!(
+        eval("RegExp.prototype.unicodeSets;"),
+        Ok(Value::undefined())
+    );
     assert_eq!(
         eval("Object.getOwnPropertyDescriptor(RegExp.prototype, 'unicodeSets').get.name;"),
-        Ok(Value::String("get unicodeSets".to_owned().into()))
+        Ok(Value::string("get unicodeSets".to_owned().into()))
     );
     assert!(eval("Object.create(RegExp.prototype).unicodeSets;").is_err());
     assert_eq!(
         eval("new RegExp('.', 'v').unicodeSets;"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval("/test/v.flags;"),
-        Ok(Value::String("v".to_owned().into()))
+        Ok(Value::string("v".to_owned().into()))
     );
     assert_eq!(
         eval("/test/vdgy.flags;"),
-        Ok(Value::String("dgvy".to_owned().into()))
+        Ok(Value::string("dgvy".to_owned().into()))
     );
     assert!(eval("new RegExp('.', 'uv');").is_err());
     assert!(eval("new RegExp('.', 'vu');").is_err());
     assert!(eval("new RegExp('[(]', 'v');").is_err());
-    assert_eq!(eval("/test/.global;"), Ok(Value::Boolean(false)));
+    assert_eq!(eval("/test/.global;"), Ok(Value::boolean(false)));
     assert_eq!(
         eval("/test/iyg.flags;"),
-        Ok(Value::String("giy".to_owned().into()))
+        Ok(Value::string("giy".to_owned().into()))
     );
     assert_eq!(
         eval("new RegExp('').source;"),
-        Ok(Value::String("(?:)".to_owned().into()))
+        Ok(Value::string("(?:)".to_owned().into()))
     );
     assert_eq!(
         eval("new RegExp('/').source;"),
-        Ok(Value::String("\\/".to_owned().into()))
+        Ok(Value::string("\\/".to_owned().into()))
     );
     assert_eq!(
         eval("eval('/' + new RegExp('/').source + '/').test('/');"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(r#"/\u{1d306}/u.source;"#),
-        Ok(Value::String("\\u{1d306}".to_owned().into()))
+        Ok(Value::string("\\u{1d306}".to_owned().into()))
     );
     assert_eq!(
         eval(r#"/\ud834\udf06/u.test("𝌆");"#),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(r#"/\ud834\udf06/u.test("\ud834\udf06");"#),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
-    assert_eq!(eval(r#"/\u{1d306}/u.test("𝌆");"#), Ok(Value::Boolean(true)));
+    assert_eq!(eval(r#"/\u{1d306}/u.test("𝌆");"#), Ok(Value::boolean(true)));
     assert_eq!(
         eval(r#"/\u{1d306}/u.test("\ud834\udf06");"#),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(r#"/\u{1d306}/u.test("x𝌆y");"#),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(r#"/\u{1d306}/u.exec("x𝌆y").index;"#),
-        Ok(Value::Number(1.0))
+        Ok(Value::number(1.0))
     );
     assert_eq!(
         eval(r#"/[\u{1d306}]/u.test("𝌆");"#),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
             "let re = eval('/' + new RegExp('\\n').source + '/'); re.test('\\n') && re.test('_\\n_') && !re.test('n');"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
             "let re = eval('/' + new RegExp('\\r').source + '/'); re.test('\\r') && !re.test('r');"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval("new RegExp(String.fromCharCode(0x2028)).source;"),
-        Ok(Value::String("\\u2028".to_owned().into()))
+        Ok(Value::string("\\u2028".to_owned().into()))
     );
     assert_eq!(
         eval("Object.getOwnPropertyDescriptor(RegExp.prototype, 'global').set;"),
-        Ok(Value::Undefined)
+        Ok(Value::undefined())
     );
     assert_eq!(
         eval("Object.getOwnPropertyDescriptor(RegExp.prototype, 'global').enumerable;"),
-        Ok(Value::Boolean(false))
+        Ok(Value::boolean(false))
     );
     assert_eq!(
         eval("Object.getOwnPropertyDescriptor(RegExp.prototype, 'global').configurable;"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval("RegExp.prototype.source;"),
-        Ok(Value::String("(?:)".to_owned().into()))
+        Ok(Value::string("(?:)".to_owned().into()))
     );
     assert_eq!(
         eval("RegExp.prototype.flags;"),
-        Ok(Value::String(String::new().into()))
+        Ok(Value::string(String::new().into()))
     );
-    assert_eq!(eval("RegExp.prototype.global;"), Ok(Value::Undefined));
-    assert_eq!(eval("RegExp.prototype.dotAll;"), Ok(Value::Undefined));
+    assert_eq!(eval("RegExp.prototype.global;"), Ok(Value::undefined()));
+    assert_eq!(eval("RegExp.prototype.dotAll;"), Ok(Value::undefined()));
     assert_eq!(
         eval(
             "let get = Object.getOwnPropertyDescriptor(RegExp.prototype, 'source').get; let caught = false; try { get.call({}); } catch (error) { caught = error instanceof TypeError; } caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
             "let get = Object.getOwnPropertyDescriptor(RegExp.prototype, 'source').get; let caught = false; try { get.call(Symbol()); } catch (error) { caught = error instanceof TypeError; } caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
             "let get = Object.getOwnPropertyDescriptor(RegExp.prototype, 'flags').get; function throwsTypeError(value) { try { get.call(value); return false; } catch (error) { return error instanceof TypeError; } } throwsTypeError(undefined) + ':' + throwsTypeError(null) + ':' + throwsTypeError(4) + ':' + throwsTypeError('string') + ':' + throwsTypeError(false) + ':' + throwsTypeError(Symbol()) + ':' + throwsTypeError(4n);"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "true:true:true:true:true:true:true".to_owned().into()
         ))
     );
@@ -453,7 +456,7 @@ fn evaluates_regexp_prototype_accessors() {
              try { get.call({ global: true }); } catch (error) { caught = error instanceof TypeError; } \
              caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
@@ -461,7 +464,7 @@ fn evaluates_regexp_prototype_accessors() {
              Test262Error.prototype.toString = function() { return 'Test262Error'; }; \
              /a\\n/.source;"
         ),
-        Ok(Value::String("a\\n".to_owned().into()))
+        Ok(Value::string("a\\n".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -469,7 +472,7 @@ fn evaluates_regexp_prototype_accessors() {
              Object.defineProperty(re, 'source', { get: function() { return 'own'; } }); \
              re.source;"
         ),
-        Ok(Value::String("own".to_owned().into()))
+        Ok(Value::string("own".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -479,7 +482,7 @@ fn evaluates_regexp_prototype_accessors() {
              Object.defineProperty(RegExp.prototype, 'source', original); \
              result;"
         ),
-        Ok(Value::String("prototype".to_owned().into()))
+        Ok(Value::string("prototype".to_owned().into()))
     );
 }
 
@@ -533,7 +536,7 @@ fn regexp_prototype_accessors_throw_getter_realm_type_error_cross_realm() {
                  error instanceof realmGlobal.TypeError && !(error instanceof TypeError);
              }"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -541,74 +544,74 @@ fn regexp_prototype_accessors_throw_getter_realm_type_error_cross_realm() {
 fn evaluates_regexp_exec_literal_match() {
     assert_eq!(
         eval("/test/.exec('a test value')[0];"),
-        Ok(Value::String("test".to_owned().into()))
+        Ok(Value::string("test".to_owned().into()))
     );
-    assert_eq!(eval("/missing/.exec('a test value');"), Ok(Value::Null));
+    assert_eq!(eval("/missing/.exec('a test value');"), Ok(Value::null()));
     assert_eq!(
         eval("/test/.exec('a test value').index;"),
-        Ok(Value::Number(2.0))
+        Ok(Value::number(2.0))
     );
     assert_eq!(
         eval("/test/.exec('a test value').input;"),
-        Ok(Value::String("a test value".to_owned().into()))
+        Ok(Value::string("a test value".to_owned().into()))
     );
     assert_eq!(
         eval("RegExp('\\\\u0037+').exec('a777b')[0];"),
-        Ok(Value::String("777".to_owned().into()))
+        Ok(Value::string("777".to_owned().into()))
     );
     assert_eq!(
         eval("RegExp('\\\\s+').exec('a \\t b')[0].length;"),
-        Ok(Value::Number(3.0))
+        Ok(Value::number(3.0))
     );
     assert_eq!(
         eval("new RegExp('\\\\cA').test('\\x01');"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
             "let re = new RegExp('\\\\c' + String.fromCharCode(0x0410)); re.test('\\\\c' + String.fromCharCode(0x0410)) + ':' + re.test('c' + String.fromCharCode(0x0410));"
         ),
-        Ok(Value::String("true:false".to_owned().into()))
+        Ok(Value::string("true:false".to_owned().into()))
     );
     assert_eq!(
         eval(
             "new RegExp('[\\\\c!]').test('\\\\') + ':' + new RegExp('[\\\\c!]').test('c') + ':' + new RegExp('[\\\\c!]').test('!') + ':' + new RegExp('[\\\\c!]').test('\\x01');"
         ),
-        Ok(Value::String("true:true:true:false".to_owned().into()))
+        Ok(Value::string("true:true:true:false".to_owned().into()))
     );
     assert_eq!(
         eval(
             r#"/\k<a>/.test("k<a>") + ":" + /\k<a>\1/.test("k<a>\x01") + ":" + /\1(b)\k<a>/.test("bk<a>");"#
         ),
-        Ok(Value::String("true:true:true".to_owned().into()))
+        Ok(Value::string("true:true:true".to_owned().into()))
     );
     assert_eq!(
         eval(
             "/\\s/.test('\\u0085') + ':' + /\\S/.test('\\u0085') + ':' + /[\\s]/.test('\\u202f') + ':' + /[\\S]/.test('\\u180e');"
         ),
-        Ok(Value::String("false:true:true:true".to_owned().into()))
+        Ok(Value::string("false:true:true:true".to_owned().into()))
     );
     assert_eq!(
         eval("/String/i.exec('test string')[0];"),
-        Ok(Value::String("string".to_owned().into()))
+        Ok(Value::string("string".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let r = /[\\d][\\12-\\14]{1,}[^\\d]/.exec('line1\\n\\n\\n\\n\\nline2'); r.length + ':' + r.index + ':' + r[0];"
         ),
-        Ok(Value::String("1:4:1\n\n\n\n\nl".to_owned().into()))
+        Ok(Value::string("1:4:1\n\n\n\n\nl".to_owned().into()))
     );
     assert_eq!(
         eval(
             "/]/.test(']') + ':' + /{/.test('{') + ':' + /}/.test('}') + ':' + /x{o}x/.test('x{o}x');"
         ),
-        Ok(Value::String("true:true:true:true".to_owned().into()))
+        Ok(Value::string("true:true:true:true".to_owned().into()))
     );
     assert_eq!(
         eval(
             "/\\00/.exec('\\x00')[0].charCodeAt(0) + ':' + /\\07/.exec('\\x07')[0].charCodeAt(0) + ':' + /\\0111/.exec('\\x091')[0].length + ':' + /\\0003/.exec('\\x003')[0].length;"
         ),
-        Ok(Value::String("0:7:2:2".to_owned().into()))
+        Ok(Value::string("0:7:2:2".to_owned().into()))
     );
 }
 
@@ -618,53 +621,53 @@ fn evaluates_regexp_exec_global_last_index() {
         eval(
             "let re = /34/g; let first = re.exec('343443444'); first[0] + ':' + first.index + ':' + re.lastIndex;"
         ),
-        Ok(Value::String("34:0:2".to_owned().into()))
+        Ok(Value::string("34:0:2".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let re = /34/g; re.exec('343443444'); let second = re.exec('343443444'); second[0] + ':' + second.index + ':' + re.lastIndex;"
         ),
-        Ok(Value::String("34:2:4".to_owned().into()))
+        Ok(Value::string("34:2:4".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let re = /34/g; re.lastIndex = 8; re.exec('343443444') === null && re.lastIndex === 0;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
             "let re = /./ug; let match = re.exec('\\uD834\\uDF06'); match.index + ':' + match[0].length + ':' + re.lastIndex;"
         ),
-        Ok(Value::String("0:2:2".to_owned().into()))
+        Ok(Value::string("0:2:2".to_owned().into()))
     );
     assert_eq!(
         eval("/a/u.exec('\\uD834\\uDF06a').index;"),
-        Ok(Value::Number(2.0))
+        Ok(Value::number(2.0))
     );
     assert_eq!(
         eval(
             "let re = /(?:)/ug; re.lastIndex = 3; re.exec('\\uD834\\uDF06') === null && re.lastIndex === 0;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
             "let gets = 0; let counter = { valueOf: function() { gets = gets + 1; return 0; } }; let re = /a/; re.lastIndex = counter; let result = re.exec('nbc'); (result === null) + ':' + (re.lastIndex === counter) + ':' + gets;"
         ),
-        Ok(Value::String("true:true:1".to_owned().into()))
+        Ok(Value::string("true:true:1".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let gets = 0; let counter = { valueOf: function() { gets = gets + 1; return 0; } }; let re = /./; re.lastIndex = counter; let result = re.exec('abc'); result[0] + ':' + (re.lastIndex === counter) + ':' + gets;"
         ),
-        Ok(Value::String("a:true:1".to_owned().into()))
+        Ok(Value::string("a:true:1".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let re = /./g; Object.defineProperty(re, 'lastIndex', { writable: false }); let caught = false; try { re.exec('abc'); } catch (error) { caught = error instanceof TypeError; } caught + ':' + re.lastIndex;"
         ),
-        Ok(Value::String("true:0".to_owned().into()))
+        Ok(Value::string("true:0".to_owned().into()))
     );
 }
 
@@ -672,25 +675,25 @@ fn evaluates_regexp_exec_global_last_index() {
 fn evaluates_regexp_symbol_search() {
     assert_eq!(
         eval("RegExp.prototype[Symbol.search].name;"),
-        Ok(Value::String("[Symbol.search]".to_owned().into()))
+        Ok(Value::string("[Symbol.search]".to_owned().into()))
     );
-    assert_eq!(eval("/b/[Symbol.search]('abc');"), Ok(Value::Number(1.0)));
-    assert_eq!(eval("/z/[Symbol.search]('abc');"), Ok(Value::Number(-1.0)));
+    assert_eq!(eval("/b/[Symbol.search]('abc');"), Ok(Value::number(1.0)));
+    assert_eq!(eval("/z/[Symbol.search]('abc');"), Ok(Value::number(-1.0)));
     assert_eq!(
         eval(
             "let value = 86; let re = { get lastIndex() { return value; }, set lastIndex(next) { value = next; }, exec() { value = null; return null; } }; RegExp.prototype[Symbol.search].call(re); value;"
         ),
-        Ok(Value::Number(86.0))
+        Ok(Value::number(86.0))
     );
     assert_eq!(
         eval(
             "let re = { exec() { return Symbol(); } }; let caught = false; try { RegExp.prototype[Symbol.search].call(re, 'a'); } catch (error) { caught = error instanceof TypeError; } caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval("/\\udf06/u[Symbol.search]('\\ud834\\udf06');"),
-        Ok(Value::Number(-1.0))
+        Ok(Value::number(-1.0))
     );
 }
 
@@ -698,39 +701,39 @@ fn evaluates_regexp_symbol_search() {
 fn evaluates_regexp_symbol_match_all() {
     assert_eq!(
         eval("typeof RegExp.prototype[Symbol.matchAll];"),
-        Ok(Value::String("function".to_owned().into()))
+        Ok(Value::string("function".to_owned().into()))
     );
     assert_eq!(
         eval("RegExp.prototype[Symbol.matchAll].length;"),
-        Ok(Value::Number(1.0))
+        Ok(Value::number(1.0))
     );
     assert_eq!(
         eval("RegExp.prototype[Symbol.matchAll].name;"),
-        Ok(Value::String("[Symbol.matchAll]".to_owned().into()))
+        Ok(Value::string("[Symbol.matchAll]".to_owned().into()))
     );
     assert_eq!(
         eval(
             "Array.from(/a./g[Symbol.matchAll]('a1 a2')).map(function(match) { return match[0] + ':' + match.index + ':' + match.input; }).join('|');"
         ),
-        Ok(Value::String("a1:0:a1 a2|a2:3:a1 a2".to_owned().into()))
+        Ok(Value::string("a1:0:a1 a2|a2:3:a1 a2".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let re = /a/g; re.lastIndex = 1; let result = Array.from(re[Symbol.matchAll]('aba')).map(function(match) { return match.index; }).join(','); re.lastIndex + ':' + result;"
         ),
-        Ok(Value::String("1:2".to_owned().into()))
+        Ok(Value::string("1:2".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let it = RegExp.prototype[Symbol.matchAll].call(/a/, 'aba'); let first = it.next(); let second = it.next(); first.value.index + ':' + first.value[0] + ':' + second.done;"
         ),
-        Ok(Value::String("0:a:true".to_owned().into()))
+        Ok(Value::string("0:a:true".to_owned().into()))
     );
     assert_eq!(
         eval(
             "Array.from(/(?:)/g[Symbol.matchAll]('a')).map(function(match) { return match.index; }).join(',');"
         ),
-        Ok(Value::String("0,1".to_owned().into()))
+        Ok(Value::string("0,1".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -738,7 +741,7 @@ fn evaluates_regexp_symbol_match_all() {
              let d = Object.getOwnPropertyDescriptor(proto, 'next'); \
              typeof d.value + ':' + d.value.length + ':' + d.value.name + ':' + d.writable + ':' + d.enumerable + ':' + d.configurable;"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "function:0:next:true:false:true".to_owned().into()
         ))
     );
@@ -750,7 +753,7 @@ fn evaluates_regexp_symbol_match_all() {
              RegExp.prototype.exec = saved; \
              result;"
         ),
-        Ok(Value::String("a:0|b:2".to_owned().into()))
+        Ok(Value::string("a:0|b:2".to_owned().into()))
     );
 }
 
@@ -765,7 +768,7 @@ fn regexp_match_all_uses_species_constructor() {
              let iter = re[Symbol.matchAll]('a*b'); \
              args.length + ':' + (args[0] === re) + ':' + args[1] + ':' + Array.from(iter).map(m => m[0]).join(',');"
         ),
-        Ok(Value::String("2:true:u:a".to_owned().into()))
+        Ok(Value::string("2:true:u:a".to_owned().into()))
     );
     // A non-object, non-undefined constructor (including a Symbol) is a TypeError.
     assert!(eval("let re = /./; re.constructor = null; re[Symbol.matchAll]('');").is_err());
@@ -783,41 +786,41 @@ fn evaluates_regexp_symbol_match() {
         eval(
             "typeof RegExp.prototype[Symbol.match] + ':' + RegExp.prototype[Symbol.match].length + ':' + RegExp.prototype[Symbol.match].name;"
         ),
-        Ok(Value::String("function:1:[Symbol.match]".to_owned().into()))
+        Ok(Value::string("function:1:[Symbol.match]".to_owned().into()))
     );
     assert_eq!(
         eval("RegExp.prototype[Symbol.match].call(/a./, 'a1 a2')[0];"),
-        Ok(Value::String("a1".to_owned().into()))
+        Ok(Value::string("a1".to_owned().into()))
     );
     assert_eq!(
         eval("RegExp.prototype[Symbol.match].call(/a./g, 'a1 a2').join('|');"),
-        Ok(Value::String("a1|a2".to_owned().into()))
+        Ok(Value::string("a1|a2".to_owned().into()))
     );
     assert_eq!(
         eval("RegExp.prototype[Symbol.match].call(/z/g, 'a1 a2');"),
-        Ok(Value::Null)
+        Ok(Value::null())
     );
     assert_eq!(
         eval("let re = /(?:)/g; re[Symbol.match]('a').join('|') + ':' + re.lastIndex;"),
-        Ok(Value::String("|:0".to_owned().into()))
+        Ok(Value::string("|:0".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let calls = 0; let re = { global: false, exec(input) { calls = calls + 1; return { 0: input + ':' + calls, index: 0, length: 1 }; } }; RegExp.prototype[Symbol.match].call(re, 123)[0];"
         ),
-        Ok(Value::String("123:1".to_owned().into()))
+        Ok(Value::string("123:1".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let re = { flags: 'g', lastIndex: 0, exec() { if (this.lastIndex === 0) { this.lastIndex = 1; return { 0: 'a', index: 0, length: 1 }; } return null; } }; RegExp.prototype[Symbol.match].call(re, 'abc').join('|') + ':' + re.lastIndex;"
         ),
-        Ok(Value::String("a:1".to_owned().into()))
+        Ok(Value::string("a:1".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let re = { get flags() { throw 'flags'; }, get global() { throw 'global'; }, exec() { return null; } }; let caught = false; try { RegExp.prototype[Symbol.match].call(re, 'abc'); } catch (error) { caught = error === 'flags'; } caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -827,20 +830,20 @@ fn evaluates_regexp_symbol_replace() {
         eval(
             "typeof RegExp.prototype[Symbol.replace] + ':' + RegExp.prototype[Symbol.replace].length + ':' + RegExp.prototype[Symbol.replace].name;"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "function:2:[Symbol.replace]".to_owned().into()
         ))
     );
     assert_eq!(
         eval("RegExp.prototype[Symbol.replace].call(/a./, 'a1 a2', 'x');"),
-        Ok(Value::String("x a2".to_owned().into()))
+        Ok(Value::string("x a2".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let obj = { get flags() { throw new Error('flags'); }, get global() { throw new Error('global'); } }; \
              try { RegExp.prototype[Symbol.replace].call(obj, '', ''); 'none'; } catch (error) { error.message; }"
         ),
-        Ok(Value::String("flags".to_owned().into()))
+        Ok(Value::string("flags".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -849,7 +852,7 @@ fn evaluates_regexp_symbol_replace() {
              Object.defineProperty(re, 'global', { get: function() { throw new Error('global'); } }); \
              try { re[Symbol.replace]('', ''); 'none'; } catch (error) { error.message; }"
         ),
-        Ok(Value::String("coerce".to_owned().into()))
+        Ok(Value::string("coerce".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -857,17 +860,17 @@ fn evaluates_regexp_symbol_replace() {
              Object.defineProperty(re, 'unicode', { get: function() { throw new Error('unicode'); } }); \
              try { re[Symbol.replace]('', ''); 'none'; } catch (error) { error.message; }"
         ),
-        Ok(Value::String("unicode".to_owned().into()))
+        Ok(Value::string("unicode".to_owned().into()))
     );
     assert_eq!(
         eval("RegExp.prototype[Symbol.replace].call(/a(.)/g, 'a1 a2', '[$1:$&]');"),
-        Ok(Value::String("[1:a1] [2:a2]".to_owned().into()))
+        Ok(Value::string("[1:a1] [2:a2]".to_owned().into()))
     );
     assert_eq!(
         eval(
             "RegExp.prototype[Symbol.replace].call(/(\\d)/g, 'a1b2', function(match, digit, position, input) { return digit + ':' + position + ':' + input.length; });"
         ),
-        Ok(Value::String("a1:1:4b2:3:4".to_owned().into()))
+        Ok(Value::string("a1:1:4b2:3:4".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -877,11 +880,11 @@ fn evaluates_regexp_symbol_replace() {
                  return input.charAt(position + 1); \
              }); result + ':' + seen.join(',');"
         ),
-        Ok(Value::String("1122:true,4,1,true,4,2".to_owned().into()))
+        Ok(Value::string("1122:true,4,1,true,4,2".to_owned().into()))
     );
     assert_eq!(
         eval("let re = /(?:)/g; 'a'.replace(re, '-');"),
-        Ok(Value::String("-a-".to_owned().into()))
+        Ok(Value::string("-a-".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -893,13 +896,13 @@ fn evaluates_regexp_symbol_replace() {
              let truthy = re[Symbol.replace]('\\ud834\\udf06', 'XXX'); \
              [falsy.length, falsy.charCodeAt(3), falsy.slice(4), truthy.length, truthy.charCodeAt(3), truthy.charCodeAt(4)].join(':');"
         ),
-        Ok(Value::String("7:55348:XXX:5:55348:57094".to_owned().into()))
+        Ok(Value::string("7:55348:XXX:5:55348:57094".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let re = /a/g; re.lastIndex = 1; let result = re[Symbol.replace]('aba', 'x'); result + ':' + re.lastIndex;"
         ),
-        Ok(Value::String("xbx:0".to_owned().into()))
+        Ok(Value::string("xbx:0".to_owned().into()))
     );
     // A non-functional replace performs ToObject(namedCaptures) eagerly when
     // `exec` reports groups, so `groups: null` throws a TypeError even when the
@@ -909,7 +912,7 @@ fn evaluates_regexp_symbol_replace() {
             "var re = /./; re.exec = function () { return { length: 1, 0: '', index: 0, groups: null }; }; \
              try { re[Symbol.replace]('bar', ''); 'no throw'; } catch (error) { error instanceof TypeError ? 'TypeError' : 'other'; }"
         ),
-        Ok(Value::String("TypeError".to_owned().into()))
+        Ok(Value::string("TypeError".to_owned().into()))
     );
     // `undefined` groups (the common case) are left untouched.
     assert_eq!(
@@ -917,7 +920,7 @@ fn evaluates_regexp_symbol_replace() {
             "var re = /./; re.exec = function () { return { length: 1, 0: 'b', index: 0, groups: undefined }; }; \
              re[Symbol.replace]('bar', 'X');"
         ),
-        Ok(Value::String("Xar".to_owned().into()))
+        Ok(Value::string("Xar".to_owned().into()))
     );
     // The prepared native loop must remain disabled when `exec` is observable,
     // both for an own override and for a mutated intrinsic prototype.
@@ -927,7 +930,7 @@ fn evaluates_regexp_symbol_replace() {
              re.exec = function(input) { calls += 1; return calls === 1 ? { length: 1, 0: 'a', index: 0, groups: undefined } : null; }; \
              re[Symbol.replace]('a', 'x') + ':' + calls;"
         ),
-        Ok(Value::String("x:2".to_owned().into()))
+        Ok(Value::string("x:2".to_owned().into()))
     );
     assert_eq!(
         eval(
@@ -936,18 +939,18 @@ fn evaluates_regexp_symbol_replace() {
              let result = (/a/g)[Symbol.replace]('aba', 'x'); \
              RegExp.prototype.exec = saved; result + ':' + calls;"
         ),
-        Ok(Value::String("xbx:3".to_owned().into()))
+        Ok(Value::string("xbx:3".to_owned().into()))
     );
     assert_eq!(
         eval("'a1b2'.replace(/(?<digit>\\d)/g, '<$<digit>>');"),
-        Ok(Value::String("a<1>b<2>".to_owned().into()))
+        Ok(Value::string("a<1>b<2>".to_owned().into()))
     );
     assert_eq!(
         eval(
             "'A\\u{1F600}B\\u{1F600}C'.replace(/\\u{1F600}/gu, 'x') + ':' + \
              'A\\u{1F600}B'.replace(/\\u{1F600}/u, \"[$`][$&][$']\");"
         ),
-        Ok(Value::String("AxBxC:A[A][\u{1F600}][B]B".to_owned().into()))
+        Ok(Value::string("AxBxC:A[A][\u{1F600}][B]B".to_owned().into()))
     );
 }
 
@@ -955,31 +958,31 @@ fn evaluates_regexp_symbol_replace() {
 fn evaluates_regexp_exec_and_test_sticky_last_index() {
     assert_eq!(
         eval("let re = /abc/y; re.test('abc') + ':' + re.lastIndex;"),
-        Ok(Value::String("true:3".to_owned().into()))
+        Ok(Value::string("true:3".to_owned().into()))
     );
     assert_eq!(
         eval("let re = /b/y; re.test('ab') + ':' + re.lastIndex;"),
-        Ok(Value::String("false:0".to_owned().into()))
+        Ok(Value::string("false:0".to_owned().into()))
     );
     assert_eq!(
         eval("let re = /./y; re.lastIndex = 1; re.test('a') + ':' + re.lastIndex;"),
-        Ok(Value::String("false:0".to_owned().into()))
+        Ok(Value::string("false:0".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let re = /b/y; re.lastIndex = 1; let result = re.exec('abc'); result[0] + ':' + result.index + ':' + re.lastIndex;"
         ),
-        Ok(Value::String("b:1:2".to_owned().into()))
+        Ok(Value::string("b:1:2".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let re = /c/y; Object.defineProperty(re, 'lastIndex', { writable: false }); let caught = false; try { re.test('abc'); } catch (error) { caught = error instanceof TypeError; } caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(r#"let re = /^\p{Surrogate}+$/u; re.test('\uD800') + ':' + re.test('A');"#),
-        Ok(Value::String("true:false".to_owned().into()))
+        Ok(Value::string("true:false".to_owned().into()))
     );
 }
 
@@ -987,32 +990,32 @@ fn evaluates_regexp_exec_and_test_sticky_last_index() {
 fn evaluates_regexp_exec_captures() {
     assert_eq!(
         eval(r#"'Boston, MA 02134'.match(/([\d]{5})([-\ ]?[\d]{4})?$/).length;"#),
-        Ok(Value::Number(3.0))
+        Ok(Value::number(3.0))
     );
     assert_eq!(
         eval(r#"'Boston, MA 02134'.match(/([\d]{5})([-\ ]?[\d]{4})?$/)[1];"#),
-        Ok(Value::String("02134".to_owned().into()))
+        Ok(Value::string("02134".to_owned().into()))
     );
     assert_eq!(
         eval(r#"'Boston, MA 02134'.match(/([\d]{5})([-\ ]?[\d]{4})?$/)[2];"#),
-        Ok(Value::Undefined)
+        Ok(Value::undefined())
     );
     assert_eq!(
         eval(r#"/(uid=)(\d+)/.exec('uid=31')[1] + '|' + /(uid=)(\d+)/.exec('uid=31')[2];"#),
-        Ok(Value::String("uid=|31".to_owned().into()))
+        Ok(Value::string("uid=|31".to_owned().into()))
     );
     assert_eq!(
         eval(r#"/((x))/.exec('foo-x-bar')[1] + '|' + /((x))/.exec('foo-x-bar')[2];"#),
-        Ok(Value::String("x|x".to_owned().into()))
+        Ok(Value::string("x|x".to_owned().into()))
     );
 }
 
 #[test]
 fn evaluates_regexp_exec_empty_non_capturing_group() {
-    assert_eq!(eval("RegExp().exec('').length;"), Ok(Value::Number(1.0)));
+    assert_eq!(eval("RegExp().exec('').length;"), Ok(Value::number(1.0)));
     assert_eq!(
         eval("RegExp().exec('undefined').index;"),
-        Ok(Value::Number(0.0))
+        Ok(Value::number(0.0))
     );
 }
 
@@ -1020,71 +1023,71 @@ fn evaluates_regexp_exec_empty_non_capturing_group() {
 fn evaluates_regexp_symbol_split() {
     assert_eq!(
         eval("RegExp.prototype[Symbol.split].name;"),
-        Ok(Value::String("[Symbol.split]".to_owned().into()))
+        Ok(Value::string("[Symbol.split]".to_owned().into()))
     );
     assert_eq!(
         eval("RegExp.prototype[Symbol.split].length;"),
-        Ok(Value::Number(2.0))
+        Ok(Value::number(2.0))
     );
     assert_eq!(
         eval("/d/[Symbol.split]('abcdefg').join('|');"),
-        Ok(Value::String("abc|efg".to_owned().into()))
+        Ok(Value::string("abc|efg".to_owned().into()))
     );
     assert_eq!(
         eval("/x/[Symbol.split]('axbxcxdxe', 3).join('|');"),
-        Ok(Value::String("a|b|c".to_owned().into()))
+        Ok(Value::string("a|b|c".to_owned().into()))
     );
     assert_eq!(
         eval("/c(d)(e)/[Symbol.split]('abcdefg', 2).join('|');"),
-        Ok(Value::String("ab|d".to_owned().into()))
+        Ok(Value::string("ab|d".to_owned().into()))
     );
     assert_eq!(
         eval("/(?:)/[Symbol.split]('').length;"),
-        Ok(Value::Number(0.0))
+        Ok(Value::number(0.0))
     );
     assert_eq!(
         eval("/./[Symbol.split]('').join('|');"),
-        Ok(Value::String(crate::JsString::default()))
+        Ok(Value::string(crate::JsString::default()))
     );
     assert_eq!(
         eval("let result = /\\uDF06/u[Symbol.split]('\\uD834\\uDF06'); result.length;"),
-        Ok(Value::Number(1.0))
+        Ok(Value::number(1.0))
     );
     assert_eq!(
         eval(
             "let result = /./u[Symbol.split]('\\uD834\\uDF06'); result.length + ':' + result.join('|');"
         ),
-        Ok(Value::String("2:|".to_owned().into()))
+        Ok(Value::string("2:|".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let thrown = {}; let obj = { flags: '', get constructor() { throw thrown; } }; let caught = false; try { RegExp.prototype[Symbol.split].call(obj, 'abc'); } catch (error) { caught = error === thrown; } caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
             "let obj = { flags: '', constructor: false }; let caught = false; try { RegExp.prototype[Symbol.split].call(obj, 'abc'); } catch (error) { caught = error instanceof TypeError; } caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
             "let flagsArg; let re = {}; re.flags = 'i'; re.constructor = function() {}; re.constructor[Symbol.species] = function(_, flags) { flagsArg = flags; return /b/y; }; RegExp.prototype[Symbol.split].call(re, 'abc').join('|') + ':' + flagsArg;"
         ),
-        Ok(Value::String("a|c:iy".to_owned().into()))
+        Ok(Value::string("a|c:iy".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let re = /x/; re.constructor = function() {}; re.constructor[Symbol.species] = 1; let caught = false; try { re[Symbol.split]('abc'); } catch (error) { caught = error instanceof TypeError; } caught;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
             "let re = /a/; Object.defineProperty(re, Symbol.match, { get: function() { re.compile('b'); } }); let result = re[Symbol.split]('abba'); result.length + ':' + result.join('|');"
         ),
-        Ok(Value::String("3:a||a".to_owned().into()))
+        Ok(Value::string("3:a||a".to_owned().into()))
     );
 }
 
@@ -1094,7 +1097,7 @@ fn evaluates_regexp_exec_date_format_shape() {
         eval(
             r#"/^(Sun|Mon|Tue|Wed|Thu|Fri|Sat) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [0-9]{2} [0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2} GMT[+-][0-9]{4}( \(.+\))?$/.exec(new Date(0).toString()) !== null;"#
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -1105,83 +1108,86 @@ fn evaluates_regexp_named_capture_groups() {
         eval(
             r#"let m = /(?<year>\d{4})-(?<month>\d{2})/.exec("2024-06"); m.groups.year + "/" + m.groups.month;"#
         ),
-        Ok(Value::String("2024/06".to_owned().into()))
+        Ok(Value::string("2024/06".to_owned().into()))
     );
     assert_eq!(
         eval(r#"Object.getPrototypeOf(/(?<a>.)/.exec("x").groups);"#),
-        Ok(Value::Null)
+        Ok(Value::null())
     );
     // `groups` is undefined when there are no named groups.
-    assert_eq!(eval(r#"/(\d+)/.exec("42").groups;"#), Ok(Value::Undefined));
+    assert_eq!(
+        eval(r#"/(\d+)/.exec("42").groups;"#),
+        Ok(Value::undefined())
+    );
     // Unmatched named groups are present with value undefined.
     assert_eq!(
         eval(
             r#"let m = /(?<a>x)|(?<b>y)/.exec("y"); m.groups.a === undefined && m.groups.b === "y";"#
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     // `\k<name>` backreferences.
     assert_eq!(
         eval(r#"/(?<c>.)\k<c>/.test("aa");"#),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(r#"/^(?<c>.)\k<c>$/.test("ab");"#),
-        Ok(Value::Boolean(false))
+        Ok(Value::boolean(false))
     );
     // `$<name>` substitution in String.prototype.replace.
     assert_eq!(
         eval(r#""2024-06".replace(/(?<y>\d{4})-(?<m>\d{2})/, "$<m>/$<y>");"#),
-        Ok(Value::String("06/2024".to_owned().into()))
+        Ok(Value::string("06/2024".to_owned().into()))
     );
     // Lookahead and lookbehind assertions.
     assert_eq!(
         eval(r#"/(?<=\$)\d+/.exec("$100")[0];"#),
-        Ok(Value::String("100".to_owned().into()))
+        Ok(Value::string("100".to_owned().into()))
     );
-    assert_eq!(eval(r#"/q(?=u)/.test("queue");"#), Ok(Value::Boolean(true)));
+    assert_eq!(eval(r#"/q(?=u)/.test("queue");"#), Ok(Value::boolean(true)));
     assert_eq!(
         eval(r#"/q(?!u)/.test("queue");"#),
-        Ok(Value::Boolean(false))
+        Ok(Value::boolean(false))
     );
 }
 
 #[test]
 fn evaluates_regexp_match_indices_d_flag() {
     // No `indices` property without the `d` flag.
-    assert_eq!(eval(r#"/a/.exec("a").indices;"#), Ok(Value::Undefined));
+    assert_eq!(eval(r#"/a/.exec("a").indices;"#), Ok(Value::undefined()));
     // Whole-match and capture index pairs are code-unit positions.
     assert_eq!(
         eval(
             r#"let m = /(a)(b)/d.exec("xab"); m.indices[0].join(",") + ":" + m.indices[1].join(",") + ":" + m.indices[2].join(",");"#
         ),
-        Ok(Value::String("1,3:1,2:2,3".to_owned().into()))
+        Ok(Value::string("1,3:1,2:2,3".to_owned().into()))
     );
     // Unmatched optional groups produce undefined entries.
     assert_eq!(
         eval(r#"let m = /(a)(b)?/d.exec("a"); m.indices[2];"#),
-        Ok(Value::Undefined)
+        Ok(Value::undefined())
     );
     // The indices array carries a `groups` object for named captures, or
     // undefined when there are none.
     assert_eq!(
         eval(r#"/a/d.exec("a").indices.groups;"#),
-        Ok(Value::Undefined)
+        Ok(Value::undefined())
     );
     assert_eq!(
         eval(r#"let m = /(?<g>b)/d.exec("ab"); m.indices.groups.g.join(",");"#),
-        Ok(Value::String("1,2".to_owned().into()))
+        Ok(Value::string("1,2".to_owned().into()))
     );
     assert_eq!(
         eval(r#"Object.getPrototypeOf(/(?<g>b)/d.exec("ab").indices.groups);"#),
-        Ok(Value::Null)
+        Ok(Value::null())
     );
     // Astral matches report code-unit (UTF-16) positions under the `u` flag.
     assert_eq!(
         eval(
             r#"let m = /(?<emoji>\u{1F600})/du.exec("x\u{1F600}y"); m.indices.groups.emoji.join(",");"#
         ),
-        Ok(Value::String("1,3".to_owned().into()))
+        Ok(Value::string("1,3".to_owned().into()))
     );
 }
 
@@ -1190,23 +1196,23 @@ fn word_boundary_assertions_match_zero_width() {
     // `\b` / `\B` are zero-width word-boundary assertions, not the literal `b`.
     assert_eq!(
         eval(r#"/\bp/.exec("pilot soviet")[0];"#),
-        Ok(Value::String("p".to_owned().into()))
+        Ok(Value::string("p".to_owned().into()))
     );
     assert_eq!(
         eval(r#"/\bword\b/.test("a word here");"#),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(r#"/\Bevil\B/.test("devils");"#),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(r#""the cat sat".match(/\bcat\b/)[0];"#),
-        Ok(Value::String("cat".to_owned().into()))
+        Ok(Value::string("cat".to_owned().into()))
     );
     assert_eq!(
         eval(r#"/\bcat\b/.test("category");"#),
-        Ok(Value::Boolean(false))
+        Ok(Value::boolean(false))
     );
 }
 
@@ -1216,15 +1222,15 @@ fn null_character_escape_in_unicode_mode_matches_nul() {
     // character escape, not the literal `0`.
     assert_eq!(
         eval(r#"/\0/u.test(String.fromCharCode(0));"#),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
-    assert_eq!(eval(r#"/\0/u.test("0");"#), Ok(Value::Boolean(false)));
+    assert_eq!(eval(r#"/\0/u.test("0");"#), Ok(Value::boolean(false)));
     // Non-unicode `\0` is the legacy octal NUL escape and is unchanged.
     assert_eq!(
         eval(r#"/\0/.test(String.fromCharCode(0));"#),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
-    assert_eq!(eval(r#"/\0/.test("0");"#), Ok(Value::Boolean(false)));
+    assert_eq!(eval(r#"/\0/.test("0");"#), Ok(Value::boolean(false)));
 }
 
 #[test]
@@ -1232,18 +1238,18 @@ fn null_character_escape_in_unicode_character_class_matches_nul() {
     // Character classes use the same `\0` CharacterEscape semantics under `u`.
     assert_eq!(
         eval(r#"/[\0]/u.test(String.fromCharCode(0));"#),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
-    assert_eq!(eval(r#"/[\0]/u.test("0");"#), Ok(Value::Boolean(false)));
+    assert_eq!(eval(r#"/[\0]/u.test("0");"#), Ok(Value::boolean(false)));
     assert_eq!(
         eval(r#"/[\0-\u0001]/u.test(String.fromCharCode(1));"#),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
 #[test]
 fn unicode_mode_rejects_legacy_octal_and_invalid_decimal_escapes() {
-    assert_eq!(eval(r#"/(a)\1/u.test("aa");"#), Ok(Value::Boolean(true)));
+    assert_eq!(eval(r#"/(a)\1/u.test("aa");"#), Ok(Value::boolean(true)));
     assert!(eval(r#"new RegExp("\\00", "u");"#).is_err());
     assert!(eval(r#"new RegExp("\\01", "u");"#).is_err());
     assert!(eval(r#"new RegExp("\\1", "u");"#).is_err());
@@ -1272,11 +1278,11 @@ fn unicode_mode_rejects_invalid_identity_escapes() {
     }
     assert_eq!(
         eval(r#"new RegExp("\\x41", "u").test("A");"#),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(r#"new RegExp("[\\-\\]\\b\\x41\\u0042\\u{43}]", "u").test("-");"#),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -1286,16 +1292,16 @@ fn named_group_unicode_escapes_decode_to_property_key() {
     // object and `\k<...>` backreference use the decoded key.
     assert_eq!(
         eval(r#"new RegExp("(?<\\u0041>x)").exec("x").groups.A;"#),
-        Ok(Value::String("x".to_owned().into()))
+        Ok(Value::string("x".to_owned().into()))
     );
     assert_eq!(
         eval(r#"/(?<\u{03C0}>a)/u.exec("bab").groups.\u{03C0};"#),
-        Ok(Value::String("a".to_owned().into()))
+        Ok(Value::string("a".to_owned().into()))
     );
     // A `\k<\u...>` backreference resolves against the decoded name.
     assert_eq!(
         eval(r#"/(?<A>.)\k<A>/.test("aa");"#),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -1303,15 +1309,15 @@ fn named_group_unicode_escapes_decode_to_property_key() {
 fn unicode_sets_flag_uses_unicode_matching_mode() {
     assert_eq!(
         eval(r#"/\p{Script=Han}/v.exec("𠮷a")[0];"#),
-        Ok(Value::String("𠮷".to_owned().into()))
+        Ok(Value::string("𠮷".to_owned().into()))
     );
     assert_eq!(
         eval(r#"/./v.exec("𠮷")[0];"#),
-        Ok(Value::String("𠮷".to_owned().into()))
+        Ok(Value::string("𠮷".to_owned().into()))
     );
     assert_eq!(
         eval(r#""𠮷a𠮷".replace(/𠮷/gv, "x");"#),
-        Ok(Value::String("xax".to_owned().into()))
+        Ok(Value::string("xax".to_owned().into()))
     );
 }
 
@@ -1321,36 +1327,36 @@ fn escaped_character_class_range_endpoints_match() {
     // left its hex digits to be misread as the range.
     assert_eq!(
         eval(r#"/[\x3a-\x40]/.test(":");"#),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(r#"/[\x2a-\x2f]/.test("*");"#),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(r#"/[\x3A-\x40]/.test(":");"#),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(r#"/[\u003a-\u0040]/.test(":");"#),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(r#"/[\x3a-\x40]/u.test(":");"#),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(r#"/[\x3a-\x40]/v.test(":");"#),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
-    assert_eq!(eval(r#"/[a-\x62]/.test("b");"#), Ok(Value::Boolean(true)));
-    assert_eq!(eval(r#"/[\x61-b]/.test("a");"#), Ok(Value::Boolean(true)));
+    assert_eq!(eval(r#"/[a-\x62]/.test("b");"#), Ok(Value::boolean(true)));
+    assert_eq!(eval(r#"/[\x61-b]/.test("a");"#), Ok(Value::boolean(true)));
     // A descending escaped range remains a SyntaxError.
     assert_eq!(
         eval(
             r#"var ok = false; try { new RegExp("[\\x40-\\x30]"); } catch (error) { ok = error instanceof SyntaxError; } ok;"#
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -1371,7 +1377,7 @@ fn unicode_bare_sentinel_scalar_quantifiers_bind_the_whole_code_point() {
              /\u{F0000}{2}/v.exec(x)[0].length + ':' + \
              /[\u{F0000}]+/v.exec(x)[0].length;"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "4:true:4:4:4:4:4:true:4:4:4".to_owned().into()
         ))
     );
@@ -1391,7 +1397,7 @@ fn unicode_matching_keeps_rust_astral_scalars_separate_from_lone_surrogates() {
                /^😀\\uDC00$/u.test(value)
              ].join(':');"
         ),
-        Ok(Value::String("true:2:true:2:true".to_owned().into()))
+        Ok(Value::string("true:2:true:2:true".to_owned().into()))
     );
 }
 
@@ -1408,7 +1414,7 @@ fn unicode_lookbehind_never_starts_inside_a_canonical_surrogate_pair() {
                /(?<=\\1(.))$/u.exec(doubled)[1].length
              ].join(':');"
         ),
-        Ok(Value::String("2:2:2:2".to_owned().into()))
+        Ok(Value::string("2:2:2:2".to_owned().into()))
     );
 }
 
@@ -1426,7 +1432,7 @@ fn unicode_flags_do_not_match_fixed_high_surrogate_inside_scalar() {
                /\\u{F0000}/v.test(scalar)
              ].join(':');"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "false:false:false:false:true:true".to_owned().into()
         ))
     );
@@ -1434,19 +1440,19 @@ fn unicode_flags_do_not_match_fixed_high_surrogate_inside_scalar() {
 
 #[test]
 fn non_unicode_astral_literal_matches_code_units() {
-    assert_eq!(eval(r#"/𠮷/.test("𠮷");"#), Ok(Value::Boolean(true)));
-    assert_eq!(eval(r#""𠮷".search(/𠮷/);"#), Ok(Value::Number(0.0)));
+    assert_eq!(eval(r#"/𠮷/.test("𠮷");"#), Ok(Value::boolean(true)));
+    assert_eq!(eval(r#""𠮷".search(/𠮷/);"#), Ok(Value::number(0.0)));
 }
 
 #[test]
 fn unicode_sets_rgi_emoji_repetition_fast_path() {
     assert_eq!(
         eval(r#"/^\p{RGI_Emoji}+$/v.test("🪉🪏🪽");"#),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(r#"/^\p{RGI_Emoji}+$/v.test("👨🏻‍🐰‍👨🏼");"#),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -1464,7 +1470,7 @@ fn memoized_matcher_view_keeps_mode_specific_indices() {
              var idx = text.search(/b/);\
              [wide, units, first === '\\u{1F600}', idx].join(':');"
         ),
-        Ok(Value::String("5:7:true:3".to_owned().into()))
+        Ok(Value::string("5:7:true:3".to_owned().into()))
     );
     // Repeated `/g` scans over one subject return the same matches each time.
     assert_eq!(
@@ -1473,20 +1479,20 @@ fn memoized_matcher_view_keeps_mode_specific_indices() {
              for (var round = 0; round < 3; round++) { re.lastIndex = 0; var n = 0, m; while ((m = re.exec(text))) n++; counts.push(n); }\
              counts.join(',');"
         ),
-        Ok(Value::String("50,50,50".to_owned().into()))
+        Ok(Value::string("50,50,50".to_owned().into()))
     );
     // An appended string is a different value, so the new subject matches its
     // own contents.
     assert_eq!(
         eval("var s = 'aa'; s.match(/a/g).length; s += 'aaa'; s.match(/a/g).length;"),
-        Ok(Value::Number(5.0))
+        Ok(Value::number(5.0))
     );
     // Captures and named groups slice the same view.
     assert_eq!(
         eval(
             "var m = /(?<first>\\w)(\\w)/.exec('xy'); [m[0], m[1], m[2], m.groups.first, m.index].join(':');"
         ),
-        Ok(Value::String("xy:x:y:x:0".to_owned().into()))
+        Ok(Value::string("xy:x:y:x:0".to_owned().into()))
     );
 }
 
@@ -1507,7 +1513,7 @@ fn regexp_split_counts_code_units_and_recombines_pairs() {
               'abc'.split(/x/).join('|'),\
               'a,b,c'.split(/,/, 2).join('|')].join(';')"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "\u{1F600}|\u{1F600}b;\u{1F600}|\u{1F600}b;a|b;\u{1F600};a|1|b|2|c;a|b||c;abc;a|b"
                 .to_owned()
                 .into()
@@ -1520,7 +1526,7 @@ fn regexp_split_counts_code_units_and_recombines_pairs() {
             "var parts = '\\u{1F600}'.split(/(?:)/);\
              [parts.length, parts[0].charCodeAt(0).toString(16), parts[1].charCodeAt(0).toString(16)].join(':');"
         ),
-        Ok(Value::String("2:d83d:de00".to_owned().into()))
+        Ok(Value::string("2:d83d:de00".to_owned().into()))
     );
 }
 
@@ -1539,7 +1545,7 @@ fn exec_and_test_read_each_flag_and_group_name() {
              out.push(/(a)|(b)/.exec('b').length, /(?:x)/.exec('x').groups);
              out.join('|');"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "ab@0:b:2|a@3:undefined:4|ab@5:b:7|hello/world||true|2|true|true|true|true|1,2|3|"
                 .into()
         ))
@@ -1555,6 +1561,6 @@ fn last_index_writes_in_place_and_a_read_only_one_still_throws() {
              var q = /a/g; q.exec('xa'); var s = /o/g; var n = 0; while (s.exec('foo boo')) n++; \
              t + ':' + q.lastIndex + ':' + n + ':' + s.lastIndex;"
         ),
-        Ok(Value::String("true:2:4:0".to_owned().into()))
+        Ok(Value::string("true:2:4:0".to_owned().into()))
     );
 }

@@ -17,17 +17,17 @@ fn run(main: &str, deps: &[(&str, &str)]) -> Result<Value, crate::EvalError> {
 
 /// Reads a named export off a namespace object value.
 fn export(namespace: &Value, name: &str) -> Value {
-    match namespace {
-        Value::Object(object) => object
+    match namespace.view() {
+        crate::ValueView::Object(object) => object
             .own_property(name)
             .map(|property| property.value)
-            .unwrap_or(Value::Undefined),
+            .unwrap_or(Value::undefined()),
         _ => panic!("expected a namespace object"),
     }
 }
 
 fn settled_fulfillment(value: &Value) -> Option<Value> {
-    if let Value::Object(object) = value {
+    if let crate::ValueView::Object(object) = value.view() {
         match crate::promise::settled_outcome(object) {
             Some(Ok(value)) => Some(value),
             _ => None,
@@ -46,8 +46,8 @@ fn default_and_named_roundtrip() {
         &[("dep", "export default 7;\nexport const named = 9;")],
     )
     .expect("graph evaluates");
-    assert_eq!(export(&namespace, "fromDefault"), Value::Number(7.0));
-    assert_eq!(export(&namespace, "fromNamed"), Value::Number(9.0));
+    assert_eq!(export(&namespace, "fromDefault"), Value::number(7.0));
+    assert_eq!(export(&namespace, "fromNamed"), Value::number(9.0));
 }
 
 #[test]
@@ -66,14 +66,14 @@ fn import_bytes_module_exports_immutable_uint8_array() {
         Box::new(resolver),
     )
     .expect("graph evaluates");
-    assert_eq!(export(&namespace, "isUint8"), Value::Boolean(true));
-    assert_eq!(export(&namespace, "length"), Value::Number(3.0));
+    assert_eq!(export(&namespace, "isUint8"), Value::boolean(true));
+    assert_eq!(export(&namespace, "length"), Value::number(3.0));
     assert_eq!(
         export(&namespace, "bytes"),
-        Value::String("0:255:65".to_owned().into())
+        Value::string("0:255:65".to_owned().into())
     );
-    assert_eq!(export(&namespace, "immutable"), Value::Boolean(true));
-    assert_eq!(export(&namespace, "cannotResize"), Value::Boolean(true));
+    assert_eq!(export(&namespace, "immutable"), Value::boolean(true));
+    assert_eq!(export(&namespace, "cannotResize"), Value::boolean(true));
 }
 
 #[test]
@@ -94,11 +94,11 @@ fn import_json_module_exports_parsed_default_value() {
         Box::new(resolver),
     )
     .expect("graph evaluates");
-    assert_eq!(export(&namespace, "number"), Value::Number(-1.25));
-    assert_eq!(export(&namespace, "boolean"), Value::Boolean(true));
-    assert_eq!(export(&namespace, "array"), Value::Boolean(true));
-    assert_eq!(export(&namespace, "objectProto"), Value::Boolean(true));
-    assert_eq!(export(&namespace, "extensible"), Value::Number(23.0));
+    assert_eq!(export(&namespace, "number"), Value::number(-1.25));
+    assert_eq!(export(&namespace, "boolean"), Value::boolean(true));
+    assert_eq!(export(&namespace, "array"), Value::boolean(true));
+    assert_eq!(export(&namespace, "objectProto"), Value::boolean(true));
+    assert_eq!(export(&namespace, "extensible"), Value::number(23.0));
 }
 
 #[test]
@@ -114,11 +114,11 @@ fn import_text_module_exports_source_without_parsing() {
     .expect("graph evaluates");
     assert_eq!(
         export(&namespace, "text"),
-        Value::String("invalid { javascript".to_owned().into())
+        Value::string("invalid { javascript".to_owned().into())
     );
     assert_eq!(
         export(&namespace, "kind"),
-        Value::String("string".to_owned().into())
+        Value::string("string".to_owned().into())
     );
 }
 
@@ -140,7 +140,7 @@ fn host_utf8_module_boundaries_preserve_sentinel_range_scalars() {
          export const values = staticValue + jsonValue.value + textValue + dynamicValue.default;"
     );
     let namespace = eval_module(&source, "main", Box::new(resolver)).expect("graph evaluates");
-    let Value::String(values) = export(&namespace, "values") else {
+    let crate::ValueOwned::String(values) = export(&namespace, "values").into_owned() else {
         panic!("expected concatenated string export");
     };
     assert_eq!(
@@ -171,7 +171,7 @@ fn module_resolver_keeps_lone_surrogate_and_replacement_keys_distinct() {
     .expect("distinct WTF-16 specifier keys should resolve independently");
     assert_eq!(
         export(&namespace, "values"),
-        Value::String("replacement:lone:replacement:lone".to_owned().into())
+        Value::string("replacement:lone:replacement:lone".to_owned().into())
     );
 }
 
@@ -195,14 +195,14 @@ fn import_attribute_synthetic_modules_support_namespace_and_dynamic_idempotency(
     .expect("graph evaluates");
     assert_eq!(
         export(&namespace, "jsonKeys"),
-        Value::String("default".to_owned().into())
+        Value::string("default".to_owned().into())
     );
     assert_eq!(
         export(&namespace, "textDefault"),
-        Value::String("hello".to_owned().into())
+        Value::string("hello".to_owned().into())
     );
-    assert_eq!(export(&namespace, "sameStatic"), Value::Boolean(true));
-    assert_eq!(export(&namespace, "sameDynamic"), Value::Boolean(true));
+    assert_eq!(export(&namespace, "sameStatic"), Value::boolean(true));
+    assert_eq!(export(&namespace, "sameDynamic"), Value::boolean(true));
 }
 
 #[test]
@@ -214,10 +214,10 @@ fn anonymous_default_function_import_is_callable() {
         &[("dep", "export default function() { return 23; }")],
     )
     .expect("graph evaluates");
-    assert_eq!(export(&namespace, "result"), Value::Number(23.0));
+    assert_eq!(export(&namespace, "result"), Value::number(23.0));
     assert_eq!(
         export(&namespace, "name"),
-        Value::String("default".to_owned().into())
+        Value::string("default".to_owned().into())
     );
 }
 
@@ -233,10 +233,10 @@ fn anonymous_default_function_self_import_is_hoisted() {
         Box::new(MapResolver::new().with("main", source)),
     )
     .expect("module evaluates");
-    assert_eq!(export(&namespace, "before"), Value::Number(23.0));
+    assert_eq!(export(&namespace, "before"), Value::number(23.0));
     assert_eq!(
         export(&namespace, "name"),
-        Value::String("default".to_owned().into())
+        Value::string("default".to_owned().into())
     );
 }
 
@@ -252,10 +252,10 @@ fn anonymous_default_generator_self_import_is_hoisted() {
         Box::new(MapResolver::new().with("main", source)),
     )
     .expect("module evaluates");
-    assert_eq!(export(&namespace, "before"), Value::Number(23.0));
+    assert_eq!(export(&namespace, "before"), Value::number(23.0));
     assert_eq!(
         export(&namespace, "name"),
-        Value::String("default".to_owned().into())
+        Value::string("default".to_owned().into())
     );
 }
 
@@ -269,13 +269,16 @@ fn named_default_function_binds_local_name() {
         &[],
     )
     .expect("module evaluates");
-    assert_eq!(export(&namespace, "local"), Value::Number(31.0));
-    assert_eq!(export(&namespace, "prop"), Value::Number(11.0));
-    match export(&namespace, "default") {
-        Value::Function(function) => {
+    assert_eq!(export(&namespace, "local"), Value::number(31.0));
+    assert_eq!(export(&namespace, "prop"), Value::number(11.0));
+    match export(&namespace, "default").into_owned() {
+        crate::ValueOwned::Function(function) => {
             assert_eq!(function.name.as_ref().and_then(|n| n.as_ascii()), Some("F"));
         }
-        other => panic!("expected default function, got {other:?}"),
+        other => {
+            let other = other.into_value();
+            panic!("expected default function, got {other:?}")
+        }
     }
 }
 
@@ -294,8 +297,8 @@ fn default_import_tracks_named_default_function_binding_updates() {
         )],
     )
     .expect("graph evaluates");
-    assert_eq!(export(&namespace, "before"), Value::Number(1.0));
-    assert_eq!(export(&namespace, "after"), Value::Number(2.0));
+    assert_eq!(export(&namespace, "before"), Value::number(1.0));
+    assert_eq!(export(&namespace, "after"), Value::number(2.0));
 }
 
 #[test]
@@ -330,7 +333,7 @@ fn namespace_exports_stay_observable_through_live_array_prototypes() {
     .expect("module graph evaluates");
     assert_eq!(
         export(&namespace, "result"),
-        Value::String("1:1:2:2:true:1:false".to_owned().into())
+        Value::string("1:1:2:2:true:1:false".to_owned().into())
     );
 }
 
@@ -356,7 +359,7 @@ fn namespace_without_numeric_exports_blocks_dense_array_store() {
     .expect("module graph evaluates");
     assert_eq!(
         export(&namespace, "result"),
-        Value::String("false:false:true:false:undefined".to_owned().into())
+        Value::string("false:false:true:false:undefined".to_owned().into())
     );
 }
 
@@ -381,7 +384,7 @@ fn namespace_prototype_rejects_absent_symbol_set() {
     .expect("module graph evaluates");
     assert_eq!(
         export(&namespace, "result"),
-        Value::String("false:false:true:false:undefined".to_owned().into())
+        Value::string("false:false:true:false:undefined".to_owned().into())
     );
 }
 
@@ -398,7 +401,7 @@ fn typeof_imported_const_observes_live_tdz() {
         Box::new(MapResolver::new().with("main", source)),
     )
     .expect("module evaluates");
-    assert_eq!(export(&namespace, "done"), Value::Boolean(true));
+    assert_eq!(export(&namespace, "done"), Value::boolean(true));
 }
 
 #[test]
@@ -415,7 +418,7 @@ fn callback_typeof_imported_const_observes_live_tdz() {
         Box::new(MapResolver::new().with("main", source)),
     )
     .expect("module evaluates");
-    assert_eq!(export(&namespace, "done"), Value::Boolean(true));
+    assert_eq!(export(&namespace, "done"), Value::boolean(true));
 }
 
 #[test]
@@ -432,7 +435,7 @@ fn callback_assignment_to_import_binding_is_rejected() {
         Box::new(MapResolver::new().with("main", source)),
     )
     .expect("module evaluates");
-    assert_eq!(export(&namespace, "done"), Value::Boolean(true));
+    assert_eq!(export(&namespace, "done"), Value::boolean(true));
 }
 
 #[test]
@@ -446,7 +449,7 @@ fn anonymous_default_class_gets_default_name_in_static_initializer() {
     .expect("module evaluates");
     assert_eq!(
         export(&namespace, "observed"),
-        Value::String("default".to_owned().into())
+        Value::string("default".to_owned().into())
     );
 }
 
@@ -459,7 +462,7 @@ fn default_function_declaration_does_not_need_statement_terminator() {
         &[],
     )
     .expect("module evaluates");
-    assert_eq!(export(&namespace, "observed"), Value::Number(1.0));
+    assert_eq!(export(&namespace, "observed"), Value::number(1.0));
 }
 
 #[test]
@@ -471,7 +474,7 @@ fn default_class_declaration_does_not_need_statement_terminator() {
         &[],
     )
     .expect("module evaluates");
-    assert_eq!(export(&namespace, "observed"), Value::Number(1.0));
+    assert_eq!(export(&namespace, "observed"), Value::number(1.0));
 }
 
 #[test]
@@ -488,10 +491,10 @@ fn self_default_import_reads_live_default_export() {
         )],
     )
     .expect("module evaluates");
-    assert_eq!(export(&namespace, "value"), Value::Number(45.0));
+    assert_eq!(export(&namespace, "value"), Value::number(45.0));
     assert_eq!(
         export(&namespace, "className"),
-        Value::String("default".to_owned().into())
+        Value::string("default".to_owned().into())
     );
 }
 
@@ -509,7 +512,7 @@ fn self_default_import_reads_live_default_expression() {
         )],
     )
     .expect("module evaluates");
-    assert_eq!(export(&namespace, "observed"), Value::Boolean(true));
+    assert_eq!(export(&namespace, "observed"), Value::boolean(true));
 }
 
 #[test]
@@ -529,7 +532,7 @@ fn live_binding_through_exported_function() {
         )],
     )
     .expect("graph evaluates");
-    assert_eq!(export(&namespace, "value"), Value::Number(2.0));
+    assert_eq!(export(&namespace, "value"), Value::number(2.0));
 }
 
 #[test]
@@ -553,7 +556,7 @@ fn mutual_cycle_with_hoisted_functions() {
         ],
     )
     .expect("cyclic graph evaluates");
-    assert_eq!(export(&namespace, "result"), Value::Number(3.0));
+    assert_eq!(export(&namespace, "result"), Value::number(3.0));
 }
 
 #[test]
@@ -573,7 +576,7 @@ fn dependency_can_call_root_hoisted_function_before_root_body() {
         ],
     )
     .expect("cyclic graph evaluates");
-    assert_eq!(export(&namespace, "observed"), Value::Number(3.0));
+    assert_eq!(export(&namespace, "observed"), Value::number(3.0));
 }
 
 #[test]
@@ -589,8 +592,8 @@ fn star_export_aggregation() {
         ],
     )
     .expect("star aggregation evaluates");
-    assert_eq!(export(&namespace, "a"), Value::Number(1.0));
-    assert_eq!(export(&namespace, "b"), Value::Number(2.0));
+    assert_eq!(export(&namespace, "a"), Value::number(1.0));
+    assert_eq!(export(&namespace, "b"), Value::number(2.0));
 }
 
 #[test]
@@ -614,7 +617,7 @@ fn indirect_export_const_import_stays_in_tdz_until_initialized() {
     .expect("module evaluates");
     assert_eq!(
         export(&namespace, "observed"),
-        Value::String(
+        Value::string(
             "ReferenceError:ReferenceError,undefined,ReferenceError,undefined"
                 .to_owned()
                 .into()
@@ -638,7 +641,7 @@ fn namespace_self_import_binding_is_initialized_before_body() {
     .expect("module evaluates");
     assert_eq!(
         export(&namespace, "observed"),
-        Value::String("object:TypeError:true".to_owned().into())
+        Value::string("object:TypeError:true".to_owned().into())
     );
 }
 
@@ -658,7 +661,7 @@ fn namespace_star_cycle_reads_target_live_binding() {
         )),
     )
     .expect("module evaluates");
-    assert_eq!(export(&namespace, "observed"), Value::Number(23.0));
+    assert_eq!(export(&namespace, "observed"), Value::number(23.0));
 }
 
 #[test]
@@ -673,10 +676,10 @@ fn namespace_reexport_exposes_target_namespace() {
         ],
     )
     .expect("namespace re-export evaluates");
-    assert_eq!(export(&namespace, "value"), Value::Number(3.0));
+    assert_eq!(export(&namespace, "value"), Value::number(3.0));
     assert_eq!(
         export(&namespace, "keys"),
-        Value::String("default,value".to_owned().into())
+        Value::string("default,value".to_owned().into())
     );
 }
 
@@ -734,7 +737,7 @@ fn circular_indirect_reexport_is_syntax_error() {
         ],
     )
     .expect("valid re-export evaluates");
-    assert_eq!(export(&namespace, "v"), Value::Number(5.0));
+    assert_eq!(export(&namespace, "v"), Value::number(5.0));
 }
 
 #[test]
@@ -768,9 +771,9 @@ fn namespace_has_own_to_string_tag_property() {
     .expect("module evaluates");
     assert_eq!(
         export(&namespace, "tag"),
-        Value::String("Module".to_owned().into())
+        Value::string("Module".to_owned().into())
     );
-    assert_eq!(export(&namespace, "ok"), Value::Boolean(true));
+    assert_eq!(export(&namespace, "ok"), Value::boolean(true));
 }
 
 #[test]
@@ -780,8 +783,8 @@ fn namespace_object_shape() {
         &[],
     )
     .expect("module evaluates");
-    let object = match &namespace {
-        Value::Object(object) => object.clone(),
+    let object = match (namespace).view() {
+        crate::ValueView::Object(object) => object.clone(),
         _ => panic!("expected namespace"),
     };
     // Own names are sorted; default is included.
@@ -804,11 +807,11 @@ fn namespace_export_descriptors_are_writable_but_not_settable() {
     .expect("module evaluates");
     assert_eq!(
         export(&namespace, "attrs"),
-        Value::String("5:true:true:false".to_owned().into())
+        Value::string("5:true:true:false".to_owned().into())
     );
-    assert_eq!(export(&namespace, "setResult"), Value::Boolean(false));
-    assert_eq!(export(&namespace, "sameDefine"), Value::Boolean(true));
-    assert_eq!(export(&namespace, "changedDefine"), Value::Boolean(false));
+    assert_eq!(export(&namespace, "setResult"), Value::boolean(false));
+    assert_eq!(export(&namespace, "sameDefine"), Value::boolean(true));
+    assert_eq!(export(&namespace, "changedDefine"), Value::boolean(false));
 }
 
 #[test]
@@ -828,7 +831,7 @@ fn namespace_self_import_observes_initialized_exports() {
     .expect("module evaluates");
     assert_eq!(
         export(&namespace, "result"),
-        Value::String("31:31:true".to_owned().into())
+        Value::string("31:31:true".to_owned().into())
     );
 }
 
@@ -848,7 +851,7 @@ fn namespace_self_imported_var_export_is_initialized_undefined() {
     .expect("module evaluates");
     assert_eq!(
         export(&namespace, "result"),
-        Value::String("true:true:result,value".to_owned().into())
+        Value::string("true:true:result,value".to_owned().into())
     );
 }
 
@@ -871,7 +874,7 @@ fn namespace_self_import_observes_var_default_and_indirect_exports() {
     .expect("module evaluates");
     assert_eq!(
         export(&namespace, "result"),
-        Value::String("201:207:201:302".to_owned().into())
+        Value::string("201:207:201:302".to_owned().into())
     );
 }
 
@@ -944,7 +947,7 @@ fn namespace_self_imported_tdz_is_observed_by_super_receiver_set() {
         )],
     )
     .expect("module evaluates");
-    assert_eq!(export(&namespace, "result"), Value::Boolean(true));
+    assert_eq!(export(&namespace, "result"), Value::boolean(true));
 }
 
 #[test]
@@ -971,7 +974,7 @@ fn module_vars_do_not_leak_to_global_this() {
     // and a subsequent script must not see it.
     run("var leaked = 123;\nexport const v = leaked;", &[]).expect("module evaluates");
     let result = crate::eval("typeof leaked;").expect("script evaluates");
-    assert_eq!(result, Value::String("undefined".to_owned().into()));
+    assert_eq!(result, Value::string("undefined".to_owned().into()));
 }
 
 #[test]
@@ -985,16 +988,16 @@ fn module_var_and_function_bindings_do_not_pollute_module_global_this() {
         &[],
     )
     .expect("module evaluates");
-    assert_eq!(export(&namespace, "value"), Value::Number(23.0));
-    assert_eq!(export(&namespace, "hasVar"), Value::Boolean(false));
-    assert_eq!(export(&namespace, "hasFn"), Value::Boolean(false));
+    assert_eq!(export(&namespace, "value"), Value::number(23.0));
+    assert_eq!(export(&namespace, "hasVar"), Value::boolean(false));
+    assert_eq!(export(&namespace, "hasFn"), Value::boolean(false));
 }
 
 #[test]
 fn module_top_level_this_is_undefined() {
     let namespace =
         run("export const isUndefined = this === undefined;", &[]).expect("module evaluates");
-    assert_eq!(export(&namespace, "isUndefined"), Value::Boolean(true));
+    assert_eq!(export(&namespace, "isUndefined"), Value::boolean(true));
 }
 
 #[test]
@@ -1009,7 +1012,7 @@ fn prelude_script_bindings_are_visible_to_module() {
         Box::new(resolver),
     )
     .expect("module with prelude evaluates");
-    assert_eq!(export(&namespace, "v"), Value::Number(11.0));
+    assert_eq!(export(&namespace, "v"), Value::number(11.0));
 }
 
 #[test]
@@ -1059,19 +1062,25 @@ fn dependencies_evaluate_in_requested_module_order() {
 /// exported binding holds the array by reference, so a `.then` callback that
 /// pushes to it during the post-evaluation job drain is observable here.
 fn export_log(namespace: &Value, name: &str) -> String {
-    match export(namespace, name) {
-        Value::Array(array) => array
+    match export(namespace, name).into_owned() {
+        crate::ValueOwned::Array(array) => array
             .to_vec()
             .into_iter()
-            .map(|value| match value {
-                Value::String(text) => text.to_string(),
-                Value::Number(number) => number.to_string(),
-                Value::Boolean(flag) => flag.to_string(),
-                other => format!("{other:?}"),
+            .map(|value| match value.into_owned() {
+                crate::ValueOwned::String(text) => text.to_string(),
+                crate::ValueOwned::Number(number) => number.to_string(),
+                crate::ValueOwned::Boolean(flag) => flag.to_string(),
+                other => {
+                    let other = other.into_value();
+                    format!("{other:?}")
+                }
             })
             .collect::<Vec<_>>()
             .join(","),
-        other => panic!("expected an array export, got {other:?}"),
+        other => {
+            let other = other.into_value();
+            panic!("expected an array export, got {other:?}")
+        }
     }
 }
 
@@ -1308,7 +1317,7 @@ fn module_body_reuses_the_instantiated_hoisted_function_object() {
         ],
     )
     .expect("graph evaluates");
-    assert_eq!(export(&namespace, "value"), Value::Number(42.0));
+    assert_eq!(export(&namespace, "value"), Value::number(42.0));
 }
 
 #[test]
@@ -1344,7 +1353,7 @@ fn dynamic_import_from_script_shares_script_realm() {
         Box::new(resolver.clone()),
     )
     .expect("script evaluates");
-    assert_eq!(settled_fulfillment(&value), Some(Value::Number(7.0)));
+    assert_eq!(settled_fulfillment(&value), Some(Value::number(7.0)));
 
     resolver = resolver.with(
         "once",
@@ -1368,7 +1377,7 @@ fn dynamic_import_from_script_shares_script_realm() {
         Box::new(resolver),
     )
     .expect("script evaluates");
-    assert_eq!(settled_fulfillment(&value), Some(Value::Number(1.0)));
+    assert_eq!(settled_fulfillment(&value), Some(Value::number(1.0)));
 }
 
 #[test]
@@ -1395,7 +1404,7 @@ fn static_self_imports_evaluate_module_once() {
         Box::new(MapResolver::new().with("main", source)),
     )
     .expect("self-import graph evaluates");
-    assert_eq!(export(&namespace, "count"), Value::Number(1.0));
+    assert_eq!(export(&namespace, "count"), Value::number(1.0));
 }
 
 #[test]
@@ -1411,8 +1420,8 @@ fn import_meta_is_null_prototype_object_in_modules() {
         &[],
     )
     .expect("graph evaluates");
-    assert_eq!(export(&namespace, "proto"), Value::Null);
-    assert_eq!(export(&namespace, "keys"), Value::Number(0.0));
+    assert_eq!(export(&namespace, "proto"), Value::null());
+    assert_eq!(export(&namespace, "keys"), Value::number(0.0));
     assert_eq!(export_log(&namespace, "log"), "true");
 }
 
@@ -1431,9 +1440,9 @@ fn import_meta_is_cached_per_module() {
         )],
     )
     .expect("graph evaluates");
-    assert_eq!(export(&namespace, "sameInMain"), Value::Boolean(true));
-    assert_eq!(export(&namespace, "sameInDep"), Value::Boolean(true));
-    assert_eq!(export(&namespace, "distinct"), Value::Boolean(true));
+    assert_eq!(export(&namespace, "sameInMain"), Value::boolean(true));
+    assert_eq!(export(&namespace, "sameInDep"), Value::boolean(true));
+    assert_eq!(export(&namespace, "distinct"), Value::boolean(true));
 }
 
 #[test]
@@ -1454,7 +1463,7 @@ fn top_level_await_exports_awaited_value() {
         &[],
     )
     .expect("graph evaluates");
-    assert_eq!(export(&namespace, "value"), Value::Number(42.0));
+    assert_eq!(export(&namespace, "value"), Value::number(42.0));
 }
 
 #[test]
@@ -1466,14 +1475,14 @@ fn top_level_await_body_reuses_instantiated_function_binding() {
         &[],
     )
     .expect("module evaluates");
-    assert_eq!(export(&namespace, "value"), Value::Number(42.0));
+    assert_eq!(export(&namespace, "value"), Value::number(42.0));
 }
 
 #[test]
 fn top_level_await_of_plain_value() {
     // `await <non-promise>` resolves to the value itself.
     let namespace = run("export var x = await 7;", &[]).expect("graph evaluates");
-    assert_eq!(export(&namespace, "x"), Value::Number(7.0));
+    assert_eq!(export(&namespace, "x"), Value::number(7.0));
 }
 
 #[test]
@@ -1489,7 +1498,7 @@ fn top_level_await_catches_dynamic_import_rejection() {
         &[],
     )
     .expect("graph evaluates");
-    assert_eq!(export(&namespace, "caught"), Value::Boolean(true));
+    assert_eq!(export(&namespace, "caught"), Value::boolean(true));
 }
 
 #[test]
@@ -1517,7 +1526,7 @@ fn dynamic_import_rejects_when_imported_tla_rejects() {
     .expect("dynamic import rejection is catchable");
     assert_eq!(
         export(&namespace, "caught"),
-        Value::String("import failed".to_owned().into())
+        Value::string("import failed".to_owned().into())
     );
 }
 
@@ -1534,7 +1543,7 @@ fn dependent_sees_settled_tla_binding() {
     .expect("graph evaluates");
     assert_eq!(
         export(&namespace, "seen"),
-        Value::String("done".to_owned().into())
+        Value::string("done".to_owned().into())
     );
 }
 
@@ -1563,10 +1572,10 @@ fn top_level_await_does_not_block_sibling_module() {
         ],
     )
     .expect("graph evaluates");
-    assert_eq!(export(&namespace, "seen"), Value::Boolean(false));
+    assert_eq!(export(&namespace, "seen"), Value::boolean(false));
     assert_eq!(
         export(&namespace, "order"),
-        Value::String("tla-start,sync,tla-done".to_owned().into())
+        Value::string("tla-start,sync,tla-done".to_owned().into())
     );
 }
 
@@ -1583,7 +1592,7 @@ fn module_destructuring_export_snapshots_local_binding() {
         )],
     )
     .expect("graph evaluates");
-    assert_eq!(export(&namespace, "seen"), Value::Boolean(false));
+    assert_eq!(export(&namespace, "seen"), Value::boolean(false));
 }
 
 #[test]
@@ -1621,7 +1630,7 @@ fn top_level_await_in_script_is_parse_error() {
     // does not parse as an AwaitExpression. Used as a binding it is fine in
     // sloppy script code, so `var await = 1` evaluates without error.
     let value = crate::eval("var await = 1; await;").expect("await is an identifier in a script");
-    assert_eq!(value, Value::Number(1.0));
+    assert_eq!(value, Value::number(1.0));
 }
 
 #[test]
@@ -1656,14 +1665,14 @@ fn private_class_keys_preserve_module_receiver_and_absent_arguments() {
     .expect("module class keys complete");
     assert_eq!(
         export(&namespace, "result"),
-        Value::String("undefined:undefined:undefined:undefined:function:function".into())
+        Value::string("undefined:undefined:undefined:undefined:function:function".into())
     );
 }
 
 #[test]
 fn mutable_parameter_capture_shadows_an_import_with_the_same_name() {
     let namespace = run("import { x } from 'dep'; function outer(x) { return () => ++x; } const write = outer(8); export const result = write() + ':' + write() + ':' + x;", &[("dep", "export let x = 1;")]).unwrap();
-    assert_eq!(export(&namespace, "result"), Value::String("9:10:1".into()));
+    assert_eq!(export(&namespace, "result"), Value::string("9:10:1".into()));
 }
 
 #[test]
@@ -1675,9 +1684,9 @@ fn imports_do_not_publish_into_function_or_indirect_eval_globals() {
     ).unwrap();
     assert_eq!(
         export(&namespace, "result"),
-        Value::String("7:undefined:undefined".into())
+        Value::string("7:undefined:undefined".into())
     );
-    assert_eq!(export(&namespace, "Object"), Value::Undefined);
+    assert_eq!(export(&namespace, "Object"), Value::undefined());
 }
 
 #[test]
@@ -1691,7 +1700,7 @@ fn namespace_reexports_are_imported_as_canonical_namespace_bindings() {
         ],
     )
     .unwrap();
-    assert_eq!(export(&namespace, "result"), Value::String("true:8".into()));
+    assert_eq!(export(&namespace, "result"), Value::string("true:8".into()));
 }
 
 mod binding_scopes;

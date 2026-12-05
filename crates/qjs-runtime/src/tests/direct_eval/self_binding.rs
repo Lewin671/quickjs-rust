@@ -9,7 +9,7 @@ fn named_call_does_not_restore_a_caller_homonym_after_callback_writes() {
         callback(); return typeof f;
     }; run(() => f = 'after') + ':' + f;"#
         ),
-        Ok(Value::String("function:after".into()))
+        Ok(Value::string("function:after".into()))
     );
 }
 
@@ -23,7 +23,7 @@ fn self_assignment_ignores_sloppy_writes_and_rejects_strict_writes() {
         return typeof self + ':' + threw;
     }; f();"#
         ),
-        Ok(Value::String("function:true".into()))
+        Ok(Value::string("function:true".into()))
     );
 }
 
@@ -35,7 +35,7 @@ fn class_key_assignment_uses_strict_policy_of_its_enclosing_region() {
         try { class C { [(self = 8)]() {} } } catch(e) { return e instanceof TypeError; }
     })();"#
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -47,7 +47,7 @@ fn self_cell_survives_a_shadowing_body_eval_declaration() {
         const read = () => self; eval('var self = 8'); return read() + ':' + self;
     }; f();"#
         ),
-        Ok(Value::String("8:8".into()))
+        Ok(Value::string("8:8".into()))
     );
 }
 
@@ -55,7 +55,7 @@ fn self_cell_survives_a_shadowing_body_eval_declaration() {
 fn dynamic_function_display_name_does_not_bind_anonymous() {
     assert_eq!(
         eval("Function('return typeof anonymous')();"),
-        Ok(Value::String("undefined".into()))
+        Ok(Value::string("undefined".into()))
     );
 }
 
@@ -73,7 +73,7 @@ fn self_scope_keeps_positional_free_bindings_ahead_of_global_homonyms() {
             );
             assert_eq!(
                 eval(&source),
-                Ok(Value::String("param:param:param:3:3:global:0".into())),
+                Ok(Value::string("param:param:param:3:3:global:0".into())),
                 "{source}"
             );
         }
@@ -84,13 +84,13 @@ fn self_scope_keeps_positional_free_bindings_ahead_of_global_homonyms() {
 fn invalidated_global_capture_resolves_the_current_object_record() {
     assert_eq!(
         eval("y=1;var f=function nf(){nf;return y;};delete y;var r;try{f();}catch(e){r=e.name;}r;"),
-        Ok(Value::String("ReferenceError".into()))
+        Ok(Value::string("ReferenceError".into()))
     );
     assert_eq!(
         eval(
             "y=1;var f=function nf(){nf;return y;};delete y;y=3;var a=f();delete y;Object.defineProperty(globalThis,'y',{configurable:true,get(){return 7;}});a+':'+f();"
         ),
-        Ok(Value::String("3:7".into()))
+        Ok(Value::string("3:7".into()))
     );
     for (mutation, expected) in [
         ("clean();", "ReferenceError"),
@@ -106,7 +106,7 @@ fn invalidated_global_capture_resolves_the_current_object_record() {
         let value = eval(&source).unwrap();
         assert_eq!(
             crate::promise::promise_debug_state_result(&value),
-            Some(("fulfilled".into(), Value::String(expected.into()))),
+            Some(("fulfilled".into(), Value::string(expected.into()))),
             "{source}"
         );
     }

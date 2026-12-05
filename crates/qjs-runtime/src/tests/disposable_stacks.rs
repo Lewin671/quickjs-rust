@@ -2,20 +2,29 @@ use crate::{Value, bytecode, eval};
 use qjs_parser::parse_module;
 
 fn eval_log(source: &str) -> String {
-    match eval(source).expect("disposable stack evaluation should succeed") {
-        Value::Array(array) => array
+    match eval(source)
+        .expect("disposable stack evaluation should succeed")
+        .into_owned()
+    {
+        crate::ValueOwned::Array(array) => array
             .to_vec()
             .into_iter()
-            .map(|value| match value {
-                Value::String(text) => text.to_string(),
-                Value::Number(number) => number.to_string(),
-                Value::Boolean(flag) => flag.to_string(),
-                Value::Undefined => "undefined".to_owned(),
-                other => format!("{other:?}"),
+            .map(|value| match value.into_owned() {
+                crate::ValueOwned::String(text) => text.to_string(),
+                crate::ValueOwned::Number(number) => number.to_string(),
+                crate::ValueOwned::Boolean(flag) => flag.to_string(),
+                crate::ValueOwned::Undefined => "undefined".to_owned(),
+                other => {
+                    let other = other.into_value();
+                    format!("{other:?}")
+                }
             })
             .collect::<Vec<_>>()
             .join(","),
-        other => panic!("expected an array log, got {other:?}"),
+        other => {
+            let other = other.into_value();
+            panic!("expected an array log, got {other:?}")
+        }
     }
 }
 
@@ -23,20 +32,20 @@ fn eval_log(source: &str) -> String {
 fn disposable_stack_constructor_and_prototype_surface() {
     assert_eq!(
         eval("typeof DisposableStack;"),
-        Ok(Value::String("function".to_owned().into()))
+        Ok(Value::string("function".to_owned().into()))
     );
-    assert_eq!(eval("DisposableStack.length;"), Ok(Value::Number(0.0)));
+    assert_eq!(eval("DisposableStack.length;"), Ok(Value::number(0.0)));
     assert_eq!(
         eval("DisposableStack.prototype.constructor === DisposableStack;"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval("Object.getPrototypeOf(DisposableStack.prototype) === Object.prototype;"),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval("Object.prototype.toString.call(new DisposableStack());"),
-        Ok(Value::String("[object DisposableStack]".to_owned().into()))
+        Ok(Value::string("[object DisposableStack]".to_owned().into()))
     );
     assert!(eval("DisposableStack();").is_err());
 }
@@ -48,21 +57,21 @@ fn disposable_stack_surface_descriptors_match_spec() {
             "let d = Object.getOwnPropertyDescriptor(DisposableStack, 'prototype'); \
              d.writable + ':' + d.enumerable + ':' + d.configurable;"
         ),
-        Ok(Value::String("false:false:false".to_owned().into()))
+        Ok(Value::string("false:false:false".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let d = Object.getOwnPropertyDescriptor(DisposableStack.prototype, 'constructor'); \
              (d.value === DisposableStack) + ':' + d.writable + ':' + d.enumerable + ':' + d.configurable;"
         ),
-        Ok(Value::String("true:true:false:true".to_owned().into()))
+        Ok(Value::string("true:true:false:true".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let d = Object.getOwnPropertyDescriptor(DisposableStack.prototype, Symbol.toStringTag); \
              d.value + ':' + d.writable + ':' + d.enumerable + ':' + d.configurable;"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "DisposableStack:false:false:true".to_owned().into()
         ))
     );
@@ -71,7 +80,7 @@ fn disposable_stack_surface_descriptors_match_spec() {
             "let d = Object.getOwnPropertyDescriptor(DisposableStack.prototype, Symbol.dispose); \
              (d.value === DisposableStack.prototype.dispose) + ':' + d.writable + ':' + d.enumerable + ':' + d.configurable;"
         ),
-        Ok(Value::String("true:true:false:true".to_owned().into()))
+        Ok(Value::string("true:true:false:true".to_owned().into()))
     );
 }
 
@@ -84,13 +93,13 @@ fn disposable_stack_empty_dispose_marks_receiver() {
              stack.dispose(); \
              before + ':' + stack.disposed;"
         ),
-        Ok(Value::String("false:true".to_owned().into()))
+        Ok(Value::string("false:true".to_owned().into()))
     );
     assert_eq!(
         eval(
             "let d = Object.getOwnPropertyDescriptor(DisposableStack.prototype, 'disposed'); typeof d.get + ':' + d.get.name + ':' + d.get.length + ':' + d.enumerable + ':' + d.configurable;"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "function:get disposed:0:false:true".to_owned().into()
         ))
     );
@@ -112,7 +121,7 @@ fn disposable_stack_disposes_resources_in_reverse_order() {
              stack.dispose(); \
              order.join(',') + ':' + stack.disposed;"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "defer,adopt:value,use:true".to_owned().into()
         ))
     );
@@ -129,7 +138,7 @@ fn disposable_stack_dispose_is_not_reentrant_after_disposed() {
              stack.dispose(); \
              count;"
         ),
-        Ok(Value::Number(1.0))
+        Ok(Value::number(1.0))
     );
     assert!(
         eval("let stack = new DisposableStack(); stack.dispose(); stack.defer(() => {});").is_err()
@@ -146,7 +155,7 @@ fn disposable_stack_dispose_error_completion_matches_sync_disposal() {
              stack.defer(() => { throw err; }); \
              try { stack.dispose(); 'no throw'; } catch (e) { e === err; }"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
     assert_eq!(
         eval(
@@ -167,7 +176,7 @@ fn disposable_stack_dispose_error_completion_matches_sync_disposal() {
                (e.suppressed.suppressed === error3); \
              }"
         ),
-        Ok(Value::String("true:true:true:true:true".to_owned().into()))
+        Ok(Value::string("true:true:true:true:true".to_owned().into()))
     );
 }
 
@@ -184,7 +193,7 @@ fn disposable_stack_move_transfers_resources_and_disposes_source() {
              moved.dispose(); \
              before + ':' + order.join(',');"
         ),
-        Ok(Value::String(":true:false:second,first".to_owned().into()))
+        Ok(Value::string(":true:false:second,first".to_owned().into()))
     );
     assert!(eval("let stack = new DisposableStack(); stack.dispose(); stack.move();").is_err());
     assert!(eval("DisposableStack.prototype.move.call({});").is_err());
@@ -197,7 +206,7 @@ fn disposable_stack_move_surface_and_subclassing() {
             "let d = Object.getOwnPropertyDescriptor(DisposableStack.prototype, 'move'); \
              typeof d.value + ':' + d.value.name + ':' + d.value.length + ':' + d.writable + ':' + d.enumerable + ':' + d.configurable;"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "function:move:0:true:false:true".to_owned().into()
         ))
     );
@@ -210,7 +219,7 @@ fn disposable_stack_move_surface_and_subclassing() {
              (moved instanceof DisposableStack) + ':' + \
              (moved instanceof MyDisposableStack);"
         ),
-        Ok(Value::String("true:true:false".to_owned().into()))
+        Ok(Value::string("true:true:false".to_owned().into()))
     );
 }
 
@@ -244,7 +253,7 @@ fn async_disposable_stack_move_surface_and_subclassing() {
             "let d = Object.getOwnPropertyDescriptor(AsyncDisposableStack.prototype, 'move'); \
              typeof d.value + ':' + d.value.name + ':' + d.value.length + ':' + d.writable + ':' + d.enumerable + ':' + d.configurable;"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "function:move:0:true:false:true".to_owned().into()
         ))
     );
@@ -257,7 +266,7 @@ fn async_disposable_stack_move_surface_and_subclassing() {
              (moved instanceof AsyncDisposableStack) + ':' + \
              (moved instanceof MyAsyncDisposableStack);"
         ),
-        Ok(Value::String("true:true:false".to_owned().into()))
+        Ok(Value::string("true:true:false".to_owned().into()))
     );
 }
 
@@ -280,7 +289,7 @@ fn async_disposable_stack_adopt_and_use_register_resources() {
                (syncResult === syncResource) + ':' + \
                (nullResult === null);"
         ),
-        Ok(Value::String("true:true:true:true".to_owned().into()))
+        Ok(Value::string("true:true:true:true".to_owned().into()))
     );
 }
 
@@ -293,7 +302,7 @@ fn async_disposable_stack_adopt_and_use_surface_and_errors() {
              adopt.value.name + ':' + adopt.value.length + ':' + adopt.writable + ':' + adopt.enumerable + ':' + adopt.configurable + ';' + \
              use.value.name + ':' + use.value.length + ':' + use.writable + ':' + use.enumerable + ':' + use.configurable;"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "adopt:2:true:false:true;use:1:true:false:true"
                 .to_owned()
                 .into()
@@ -352,7 +361,7 @@ fn using_declaration_disposes_at_block_exit() {
                log.push('body'); } \
              log.join(',');"
         ),
-        Ok(Value::String("body,b,a".to_owned().into()))
+        Ok(Value::string("body,b,a".to_owned().into()))
     );
 }
 
@@ -367,7 +376,7 @@ fn using_declaration_disposes_on_abrupt_completion() {
              catch (e) { log.push('caught'); } \
              log.join(',');"
         ),
-        Ok(Value::String("d,caught".to_owned().into()))
+        Ok(Value::string("d,caught".to_owned().into()))
     );
     // And on return from a function.
     assert_eq!(
@@ -377,7 +386,7 @@ fn using_declaration_disposes_on_abrupt_completion() {
                              return 7; } } \
              f() + ':' + log.join(',');"
         ),
-        Ok(Value::String("7:d".to_owned().into()))
+        Ok(Value::string("7:d".to_owned().into()))
     );
 }
 
@@ -387,7 +396,7 @@ fn using_declaration_rejects_non_disposable_initializers() {
     // TypeError when the declaration is evaluated.
     assert_eq!(
         eval("{ using x = null; using y = undefined; } 'ok';"),
-        Ok(Value::String("ok".to_owned().into()))
+        Ok(Value::string("ok".to_owned().into()))
     );
     assert!(eval("{ using x = {}; }").is_err());
     assert!(eval("{ using x = 5; }").is_err());
@@ -395,9 +404,9 @@ fn using_declaration_rejects_non_disposable_initializers() {
 
 #[test]
 fn using_declaration_has_empty_block_completion() {
-    assert_eq!(eval("{ using x = null; }"), Ok(Value::Undefined));
-    assert_eq!(eval("4; { using x = null; }"), Ok(Value::Number(4.0)));
-    assert_eq!(eval("5; { 6; using x = null; }"), Ok(Value::Number(6.0)));
+    assert_eq!(eval("{ using x = null; }"), Ok(Value::undefined()));
+    assert_eq!(eval("4; { using x = null; }"), Ok(Value::number(4.0)));
+    assert_eq!(eval("5; { 6; using x = null; }"), Ok(Value::number(6.0)));
 }
 
 #[test]
@@ -742,7 +751,7 @@ fn using_disposal_errors_chain_with_suppressed_error() {
                      throw new Error('body'); } } \
              catch (e) { e.constructor.name + ':' + e.error.message + ':' + e.suppressed.message; }"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "SuppressedError:dispose:body".to_owned().into()
         ))
     );
@@ -760,7 +769,7 @@ fn using_in_function_body_disposes_at_return() {
                             log.push('body'); return 9; } \
              f() + ':' + log.join(',');"
         ),
-        Ok(Value::String("9:b,body,a".to_owned().into()))
+        Ok(Value::string("9:b,body,a".to_owned().into()))
     );
     // And when the body throws.
     assert_eq!(
@@ -770,7 +779,7 @@ fn using_in_function_body_disposes_at_return() {
                             throw new Error('boom'); } \
              try { f(); } catch (e) { log.push('caught'); } log.join(',');"
         ),
-        Ok(Value::String("d,caught".to_owned().into()))
+        Ok(Value::string("d,caught".to_owned().into()))
     );
 }
 
@@ -785,7 +794,7 @@ fn using_for_initializer_disposes_when_loop_exits() {
              } \
              log.join(',');"
         ),
-        Ok(Value::String("body:0,body:1,dispose".to_owned().into()))
+        Ok(Value::string("body:0,body:1,dispose".to_owned().into()))
     );
 }
 
@@ -800,7 +809,7 @@ fn using_for_initializer_disposes_if_later_initializer_throws() {
              } catch (e) { log.push('caught'); } \
              log.join(',');"
         ),
-        Ok(Value::String("dispose,caught".to_owned().into()))
+        Ok(Value::string("dispose,caught".to_owned().into()))
     );
 }
 
@@ -819,7 +828,7 @@ fn using_generator_body_preserves_disposal_scope_across_yield() {
              let second = g.next(); \
              first.value + ':' + first.done + ':' + before + ':' + second.done + ':' + log.join(',');"
         ),
-        Ok(Value::String("pause:false::true:dispose".to_owned().into()))
+        Ok(Value::string("pause:false::true:dispose".to_owned().into()))
     );
 }
 
@@ -849,6 +858,6 @@ fn using_module_statement_list_disposes_top_level_resources() {
 
     assert_eq!(
         bytecode::eval_bytecode(&bytecode),
-        Ok(Value::String("true:true:true:true:true".to_owned().into()))
+        Ok(Value::string("true:true:true:true:true".to_owned().into()))
     );
 }

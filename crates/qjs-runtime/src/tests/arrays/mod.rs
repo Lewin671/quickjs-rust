@@ -18,67 +18,67 @@ fn array_index_keys_accept_only_canonical_decimal_forms() {
     // participate in indexed storage or in `length`.
     assert_eq!(
         eval("var a = []; a['0'] = 1; a.length;"),
-        Ok(Value::Number(1.0))
+        Ok(Value::number(1.0))
     );
     assert_eq!(
         eval("var a = []; a['00'] = 1; a.length;"),
-        Ok(Value::Number(0.0))
+        Ok(Value::number(0.0))
     );
     assert_eq!(
         eval("var a = []; a['01'] = 1; a.length;"),
-        Ok(Value::Number(0.0))
+        Ok(Value::number(0.0))
     );
     assert_eq!(
         eval("var a = []; a[' 1'] = 1; a.length;"),
-        Ok(Value::Number(0.0))
+        Ok(Value::number(0.0))
     );
     assert_eq!(
         eval("var a = []; a['1 '] = 1; a.length;"),
-        Ok(Value::Number(0.0))
+        Ok(Value::number(0.0))
     );
     assert_eq!(
         eval("var a = []; a['+1'] = 1; a.length;"),
-        Ok(Value::Number(0.0))
+        Ok(Value::number(0.0))
     );
     assert_eq!(
         eval("var a = []; a['-1'] = 1; a.length;"),
-        Ok(Value::Number(0.0))
+        Ok(Value::number(0.0))
     );
     assert_eq!(
         eval("var a = []; a['1.0'] = 1; a.length;"),
-        Ok(Value::Number(0.0))
+        Ok(Value::number(0.0))
     );
     assert_eq!(
         eval("var a = []; a['1e1'] = 1; a.length;"),
-        Ok(Value::Number(0.0))
+        Ok(Value::number(0.0))
     );
     assert_eq!(
         eval("var a = []; a[''] = 1; a.length;"),
-        Ok(Value::Number(0.0))
+        Ok(Value::number(0.0))
     );
     assert_eq!(
         eval("var a = []; a['4294967294'] = 1; a.length;"),
-        Ok(Value::Number(4294967295.0))
+        Ok(Value::number(4294967295.0))
     );
     assert_eq!(
         eval("var a = []; a['4294967295'] = 1; a.length;"),
-        Ok(Value::Number(0.0))
+        Ok(Value::number(0.0))
     );
     assert_eq!(
         eval("var a = []; a['9999999999999'] = 1; a.length;"),
-        Ok(Value::Number(0.0))
+        Ok(Value::number(0.0))
     );
     // The non-canonical spellings are still readable as ordinary properties.
     assert_eq!(
         eval("var a = []; a['01'] = 7; a['01'] + ':' + Object.keys(a).join(',');"),
-        Ok(Value::String("7:01".to_owned().into()))
+        Ok(Value::string("7:01".to_owned().into()))
     );
     // Typed arrays use the same canonical-form rule for integer indices.
     // `'00'` is not a canonical numeric index string, so on a typed array it
     // is an ordinary property rather than an integer-indexed element.
     assert_eq!(
         eval("var t = new Int32Array(2); t['0'] = 5; t['00'] = 9; t[0] + ':' + t['00'];"),
-        Ok(Value::String("5:9".to_owned().into()))
+        Ok(Value::string("5:9".to_owned().into()))
     );
 }
 
@@ -97,7 +97,7 @@ fn large_array_and_object_literals_do_not_overflow_u16_registers() {
     );
     assert_eq!(
         eval(&script),
-        Ok(Value::String(
+        Ok(Value::string(
             format!("70000:999:0:{}", 69_999 % 256).into()
         ))
     );
@@ -116,7 +116,7 @@ fn large_array_and_object_literals_do_not_overflow_u16_registers() {
     );
     assert_eq!(
         eval(&dyn_script),
-        Ok(Value::String(
+        Ok(Value::string(
             format!("70000:7:false:10:20:{}", 69_995 % 97).into()
         ))
     );
@@ -128,7 +128,7 @@ fn large_array_and_object_literals_do_not_overflow_u16_registers() {
     let obj_script = format!("var o = {{{obj_props}}}; o.k0 + ':' + o.k1499;");
     assert_eq!(
         eval(&obj_script),
-        Ok(Value::String("0:1499".to_owned().into()))
+        Ok(Value::string("0:1499".to_owned().into()))
     );
 
     let args = vec!["1"; 33_000].join(",");
