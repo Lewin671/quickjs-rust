@@ -1,7 +1,6 @@
 use std::{
     cell::{Cell, RefCell},
     fmt,
-    rc::Rc,
 };
 
 use crate::{
@@ -9,15 +8,17 @@ use crate::{
     has_property_key, is_truthy,
     private::{PrivateState, PrivateStorage},
     property_value, property_value_key_with_receiver, to_length_with_env,
+    value::heap_rc::{HeapRc, HeapWeak},
 };
 
+#[repr(transparent)]
 #[derive(Clone)]
 pub struct ProxyRef {
-    inner: Rc<ProxyData>,
+    inner: HeapRc<ProxyData>,
 }
 
 #[derive(Clone)]
-pub(crate) struct ProxyWeakRef(std::rc::Weak<ProxyData>);
+pub(crate) struct ProxyWeakRef(HeapWeak<ProxyData>);
 impl ProxyWeakRef {
     pub(crate) fn upgrade(&self) -> Option<ProxyRef> {
         self.0.upgrade().map(|inner| ProxyRef { inner })
@@ -35,7 +36,7 @@ impl ProxyWeakRef {
     }
     #[inline]
     pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        std::rc::Weak::ptr_eq(&self.0, &other.0)
+        HeapWeak::ptr_eq(&self.0, &other.0)
     }
 }
 impl std::fmt::Debug for ProxyWeakRef {
@@ -44,7 +45,7 @@ impl std::fmt::Debug for ProxyWeakRef {
     }
 }
 
-struct ProxyData {
+pub(crate) struct ProxyData {
     state: RefCell<Option<ProxyState>>,
     private_state: RefCell<PrivateState>,
     domain: Option<crate::property::atom::AtomDomain>,
@@ -120,7 +121,7 @@ impl ProxyRef {
         let constructor = target_is_constructor(&target);
         let domain = value_atom_domain(&target).or_else(|| value_atom_domain(&handler));
         let proxy = Self {
-            inner: Rc::new(ProxyData {
+            inner: HeapRc::new(ProxyData {
                 state: RefCell::new(Some(ProxyState { target, handler })),
                 private_state: RefCell::new(PrivateState::default()),
                 domain: domain.clone(),
@@ -135,19 +136,31 @@ impl ProxyRef {
         proxy
     }
 
+    #[inline(always)]
+    #[allow(dead_code)]
+    pub(crate) fn into_heap_rc(self) -> HeapRc<ProxyData> {
+        self.inner
+    }
+
+    #[inline(always)]
+    #[allow(dead_code)]
+    pub(crate) fn from_heap_rc(inner: HeapRc<ProxyData>) -> Self {
+        Self { inner }
+    }
+
     pub(crate) fn downgrade(&self) -> ProxyWeakRef {
-        ProxyWeakRef(Rc::downgrade(&self.inner))
+        ProxyWeakRef(HeapRc::downgrade(&self.inner))
     }
     pub(crate) fn strong_count(&self) -> usize {
-        Rc::strong_count(&self.inner)
+        HeapRc::strong_count(&self.inner)
     }
     pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.inner, &other.inner)
+        HeapRc::ptr_eq(&self.inner, &other.inner)
     }
 
     /// Identity of the shared storage, for hashing this reference as a key.
     pub(crate) fn address(&self) -> usize {
-        Rc::as_ptr(&self.inner) as usize
+        HeapRc::as_ptr(&self.inner) as usize
     }
 
     pub(crate) fn target(&self) -> Value {
@@ -177,11 +190,11 @@ impl ProxyRef {
     }
 
     pub(crate) fn is_last_reference(&self) -> bool {
-        Rc::strong_count(&self.inner) == 1
+        HeapRc::strong_count(&self.inner) == 1
     }
 
     pub(crate) fn release_into(self, pending: &mut Vec<Value>) {
-        if let Some(mut data) = Rc::into_inner(self.inner) {
+        if let Some(mut data) = HeapRc::into_inner(self.inner) {
             if let Some(mut state) = data.state.get_mut().take() {
                 crate::value::teardown::defer_if_last(&mut state.target, pending);
                 crate::value::teardown::defer_if_last(&mut state.handler, pending);

@@ -1,4 +1,4 @@
-use std::{cmp::Ordering, rc::Rc};
+use std::cmp::Ordering;
 
 use num_bigint::{BigInt, Sign};
 use num_traits::{ToPrimitive, Zero};
@@ -24,16 +24,12 @@ pub(crate) fn eval_unary(
         // returns a BigInt) uses the BigInt operation rather than ToNumber,
         // which would throw.
         UnaryOp::Minus => match (to_numeric_with_env(argument, env)?).into_owned() {
-            crate::ValueOwned::BigInt(value) => {
-                Ok(Value::bigint(-std::rc::Rc::unwrap_or_clone(value)))
-            }
+            crate::ValueOwned::BigInt(value) => Ok(Value::bigint(-value.unwrap_or_clone())),
             crate::ValueOwned::Number(value) => Ok(Value::number(-value)),
             _ => unreachable!("ToNumeric yields a Number or BigInt"),
         },
         UnaryOp::BitwiseNot => match (to_numeric_with_env(argument, env)?).into_owned() {
-            crate::ValueOwned::BigInt(value) => {
-                Ok(Value::bigint(!std::rc::Rc::unwrap_or_clone(value)))
-            }
+            crate::ValueOwned::BigInt(value) => Ok(Value::bigint(!value.unwrap_or_clone())),
             crate::ValueOwned::Number(value) => {
                 Ok(Value::number(f64::from(!to_int32_number(value))))
             }
@@ -234,8 +230,8 @@ fn eval_bigint_binary(left: Value, op: BinaryOp, right: Value) -> Result<Value, 
     else {
         return Err(bigint_mix_error());
     };
-    let left = Rc::unwrap_or_clone(left);
-    let right = Rc::unwrap_or_clone(right);
+    let left = left.unwrap_or_clone();
+    let right = right.unwrap_or_clone();
     let value = match op {
         BinaryOp::Add => left + right,
         BinaryOp::Sub => left - right,
@@ -554,7 +550,7 @@ fn bigint_relational_operand(
         // exactly as a BigInt (no f64 precision loss); any other string is
         // undefined, modelled here by NaN so every comparison yields false.
         crate::ValueOwned::String(value) => match crate::bigint::parse_bigint_js_string(&value) {
-            Some(parsed) => BigIntComparable::BigInt(Rc::new(parsed)),
+            Some(parsed) => BigIntComparable::BigInt(crate::value::BigIntRef::new(parsed)),
             None => BigIntComparable::Number(f64::NAN),
         },
         value => {
@@ -565,7 +561,7 @@ fn bigint_relational_operand(
 }
 
 enum BigIntComparable {
-    BigInt(Rc<BigInt>),
+    BigInt(crate::value::BigIntRef),
     Number(f64),
 }
 

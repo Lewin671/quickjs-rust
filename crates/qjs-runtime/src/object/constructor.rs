@@ -107,9 +107,7 @@ pub(crate) fn native_object(
 pub(crate) fn boxed_primitive(value: Value, env: &crate::context::Context<'_>) -> Option<Value> {
     match value.into_owned() {
         crate::ValueOwned::Boolean(value) => Some(boxed_boolean(value, env)),
-        crate::ValueOwned::BigInt(value) => {
-            Some(boxed_bigint(std::rc::Rc::unwrap_or_clone(value), env))
-        }
+        crate::ValueOwned::BigInt(value) => Some(boxed_bigint(value.unwrap_or_clone(), env)),
         crate::ValueOwned::Number(value) => Some(boxed_number(value, env)),
         crate::ValueOwned::String(value) => Some(boxed_string(&value, env)),
         crate::ValueOwned::Object(object) if symbol::is_symbol_primitive(&object) => {
@@ -125,7 +123,7 @@ fn boxed_bigint(value: num_bigint::BigInt, env: &crate::context::Context<'_>) ->
         constructor_prototype("BigInt", env),
         env.realm().atoms(),
     );
-    object.set_bigint_data(std::rc::Rc::new(value));
+    object.set_bigint_data(crate::value::BigIntRef::new(value));
     Value::object(object)
 }
 

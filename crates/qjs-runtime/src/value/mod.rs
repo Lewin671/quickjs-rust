@@ -10,13 +10,14 @@
 //! `JsString::from`.
 
 use std::fmt;
-use std::rc::Rc;
 
 use num_bigint::BigInt;
 
 mod access;
 mod array;
+mod bigint_ref;
 mod collection_key;
+pub(crate) mod heap_rc;
 mod js_string;
 pub(crate) mod layout;
 mod map;
@@ -34,6 +35,7 @@ pub(crate) use array::{
     ArrayWeakRef, DenseIndexRead, MAX_DENSE_STORAGE_LENGTH, array_index_from_latin1_bytes,
     array_index_property_key, array_index_property_key_js,
 };
+pub(crate) use bigint_ref::{BigIntRef, BigIntWeakRef};
 pub(crate) use collection_key::CollectionKey;
 pub use js_string::{JsString, StringUnits};
 pub(crate) use js_string::{JsStringBuilder, WeakJsString};
@@ -97,7 +99,7 @@ pub enum Value {
     /// Proxy exotic object value.
     Proxy(ProxyRef) = 10,
     /// BigInt value.
-    BigInt(Rc<BigInt>) = 11,
+    BigInt(BigIntRef) = 11,
 }
 
 const _: () = {
@@ -179,7 +181,7 @@ impl Value {
     }
 
     pub(crate) fn bigint(value: BigInt) -> Self {
-        Self::BigInt(Rc::new(value))
+        Self::BigInt(BigIntRef::new(value))
     }
 
     pub(crate) fn is_uninitialized_lexical_marker(&self) -> bool {

@@ -241,7 +241,7 @@ pub(crate) fn to_bigint(
 ) -> Result<BigInt, RuntimeError> {
     let primitive = to_primitive_with_hint(value, PreferredType::Number, env)?;
     match primitive.into_owned() {
-        crate::ValueOwned::BigInt(value) => Ok(std::rc::Rc::unwrap_or_clone(value)),
+        crate::ValueOwned::BigInt(value) => Ok(value.unwrap_or_clone()),
         crate::ValueOwned::Boolean(value) => Ok(BigInt::from(if value { 1 } else { 0 })),
         crate::ValueOwned::Number(_) => Err(invalid_bigint_conversion()),
         crate::ValueOwned::String(value) => {
@@ -333,10 +333,10 @@ fn parse_bigint_text(raw: &str, allow_separators: bool) -> Option<BigInt> {
 
 fn this_bigint_value(value: Value) -> Result<BigInt, RuntimeError> {
     match value.into_owned() {
-        crate::ValueOwned::BigInt(value) => Ok(std::rc::Rc::unwrap_or_clone(value)),
+        crate::ValueOwned::BigInt(value) => Ok(value.unwrap_or_clone()),
         crate::ValueOwned::Object(object) => object
             .bigint_data()
-            .map(std::rc::Rc::unwrap_or_clone)
+            .map(crate::value::BigIntRef::unwrap_or_clone)
             .ok_or_else(|| bigint_method_error("object")),
         _ => Err(bigint_method_error("value")),
     }

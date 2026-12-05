@@ -166,7 +166,7 @@ impl Vm<'_, '_> {
                 });
             }
             crate::ValueOwned::BigInt(value) => {
-                let value = std::rc::Rc::unwrap_or_clone(value);
+                let value = value.unwrap_or_clone();
                 let one = BigInt::from(1);
                 return Ok(match op {
                     UpdateOp::Increment => Value::bigint(value + one),
@@ -187,7 +187,7 @@ impl Vm<'_, '_> {
             let primitive = to_primitive_with_hint(value, PreferredType::Number, env)?;
             let result = match primitive.into_owned() {
                 crate::ValueOwned::BigInt(value) => {
-                    let value = std::rc::Rc::unwrap_or_clone(value);
+                    let value = value.unwrap_or_clone();
                     let one = BigInt::from(1);
                     match op {
                         UpdateOp::Increment => Value::bigint(value + one),

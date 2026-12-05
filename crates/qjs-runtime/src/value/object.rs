@@ -9,7 +9,7 @@ use std::{
     cell::{Cell, OnceCell, RefCell},
     collections::HashMap,
     fmt,
-    rc::{Rc, Weak},
+    rc::Rc,
 };
 
 use crate::private::{PrivateEnvironment, PrivateStorage};
@@ -32,6 +32,7 @@ mod slot_reads;
 mod teardown;
 mod typed_array_methods;
 
+use super::heap_rc::{HeapRc, HeapWeak};
 use super::layout::NamedStore;
 pub(crate) use internal_slots::{
     ArrayIteratorKind, ArrayIteratorSlots, DataViewSlots, DisposableResource,
@@ -362,11 +363,12 @@ impl Prototype {
 }
 
 /// Object storage reference.
+#[repr(transparent)]
 #[derive(Clone)]
-pub struct ObjectRef(Rc<ObjectData>);
+pub struct ObjectRef(HeapRc<ObjectData>);
 
 #[derive(Clone)]
-pub(crate) struct ObjectWeakRef(Weak<ObjectData>);
+pub(crate) struct ObjectWeakRef(HeapWeak<ObjectData>);
 
 impl fmt::Debug for ObjectWeakRef {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -394,7 +396,7 @@ mod flags {
     pub(super) const ORPHAN_SWEEP: u16 = 1 << 15;
 }
 
-struct ObjectData {
+pub(crate) struct ObjectData {
     properties: RefCell<NamedStore>,
     /// Count of own string keys that parse as array indices. Maintained as keys
     /// are added and removed so `has_own_index_property` is an O(1) check; this
@@ -524,7 +526,7 @@ impl ObjectRef {
     }
     /// The store already owns its final explicit prototype.
     fn from_ready_named(properties: NamedStore, index_property_count: usize) -> Self {
-        let object = Self(Rc::new(ObjectData {
+        let object = Self(HeapRc::new(ObjectData {
             properties: RefCell::new(properties),
             index_property_count: Cell::new(
                 u32::try_from(index_property_count).expect("index count bounded by key namespace"),
@@ -760,17 +762,29 @@ impl ObjectRef {
         self.0.properties.borrow().domain().clone()
     }
 
+    #[inline(always)]
+    #[allow(dead_code)]
+    pub(crate) fn into_heap_rc(self) -> HeapRc<ObjectData> {
+        self.0
+    }
+
+    #[inline(always)]
+    #[allow(dead_code)]
+    pub(crate) fn from_heap_rc(inner: HeapRc<ObjectData>) -> Self {
+        Self(inner)
+    }
+
     pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.0, &other.0)
+        HeapRc::ptr_eq(&self.0, &other.0)
     }
 
     /// Identity of the shared storage, for hashing this reference as a key.
     pub(crate) fn address(&self) -> usize {
-        Rc::as_ptr(&self.0) as usize
+        HeapRc::as_ptr(&self.0) as usize
     }
 
     pub(crate) fn downgrade(&self) -> ObjectWeakRef {
-        ObjectWeakRef(Rc::downgrade(&self.0))
+        ObjectWeakRef(HeapRc::downgrade(&self.0))
     }
 
     pub(crate) fn layout_revision(&self) -> super::layout::LayoutVersion {
@@ -1053,7 +1067,7 @@ impl ObjectColdData {
 
 impl ObjectRef {
     pub(crate) fn strong_count(&self) -> usize {
-        Rc::strong_count(&self.0)
+        HeapRc::strong_count(&self.0)
     }
 
     pub(crate) fn arm_orphan_sweep(&self) {
@@ -1126,7 +1140,7 @@ impl ObjectWeakRef {
 
     #[inline]
     pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        Weak::ptr_eq(&self.0, &other.0)
+        HeapWeak::ptr_eq(&self.0, &other.0)
     }
 }
 

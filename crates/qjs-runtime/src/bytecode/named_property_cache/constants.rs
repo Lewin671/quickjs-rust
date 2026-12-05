@@ -1,8 +1,7 @@
 //! Prototype-only constants. Chain cells protect values; RC payloads are weak
 //! so a cache cannot keep its holder, method, accessor closure or realm alive.
 use super::*;
-use crate::value::{WeakAccessorState, WeakJsString, layout::NamedStore};
-use std::rc::Weak;
+use crate::value::{BigIntWeakRef, WeakAccessorState, WeakJsString, layout::NamedStore};
 
 #[derive(Clone, Debug)]
 pub(crate) enum ConstantValue {
@@ -11,7 +10,7 @@ pub(crate) enum ConstantValue {
     Null,
     Undefined,
     String(WeakJsString),
-    BigInt(Weak<num_bigint::BigInt>),
+    BigInt(BigIntWeakRef),
     Target(WeakTarget),
     Proxy(crate::proxy::ProxyWeakRef),
 }
@@ -23,7 +22,7 @@ impl ConstantValue {
             crate::ValueView::Null => Self::Null,
             crate::ValueView::Undefined => Self::Undefined,
             crate::ValueView::String(s) => Self::String(s.downgrade()),
-            crate::ValueView::BigInt(n) => Self::BigInt(Rc::downgrade(n)),
+            crate::ValueView::BigInt(n) => Self::BigInt(n.downgrade()),
             crate::ValueView::Proxy(p) => Self::Proxy(p.downgrade()),
             _ => Self::Target(
                 value

@@ -17,6 +17,8 @@ use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
+use super::heap_rc::{HeapRc, HeapWeak};
+
 const ASCII_UNKNOWN: u8 = 0;
 const ASCII_YES: u8 = 1;
 const ASCII_NO: u8 = 2;
@@ -396,7 +398,7 @@ impl UnitStorage {
 }
 
 #[derive(Debug)]
-struct StringData {
+pub(crate) struct StringData {
     units: UnitStorage,
     key: RefCell<Option<crate::property::atom::WeakKeyLease>>,
     ascii: Cell<u8>,
@@ -450,12 +452,13 @@ impl Clone for StringData {
 }
 
 /// An immutable JavaScript string value backed by canonical `Latin1 | Wide` code units.
+#[repr(transparent)]
 #[derive(Clone, Debug)]
-pub struct JsString(Rc<StringData>);
+pub struct JsString(HeapRc<StringData>);
 
 /// Non-owning IC constant; upgrading never reconstructs a dead string.
 #[derive(Clone, Debug)]
-pub(crate) struct WeakJsString(std::rc::Weak<StringData>);
+pub(crate) struct WeakJsString(HeapWeak<StringData>);
 
 impl WeakJsString {
     pub(crate) fn upgrade(&self) -> Option<JsString> {
@@ -693,7 +696,7 @@ impl JsStringBuilder {
     #[inline]
     pub(crate) fn finish(self) -> JsString {
         match self.units {
-            UnitStorage::Latin1(bytes) => JsString(Rc::new(StringData::from_storage(
+            UnitStorage::Latin1(bytes) => JsString(HeapRc::new(StringData::from_storage(
                 UnitStorage::Latin1(bytes),
                 self.ascii,
             ))),
@@ -719,7 +722,7 @@ impl fmt::Write for JsStringBuilder {
 thread_local! {
     static ASCII_CODE_UNIT_STRINGS: Vec<JsString> = (0..128_u8)
         .map(|byte| {
-            JsString(Rc::new(StringData::from_storage(
+            JsString(HeapRc::new(StringData::from_storage(
                 UnitStorage::Latin1(vec![byte]),
                 ASCII_YES,
             )))
@@ -728,8 +731,20 @@ thread_local! {
 }
 
 impl JsString {
+    #[inline(always)]
+    #[allow(dead_code)]
+    pub(crate) fn into_heap_rc(self) -> HeapRc<StringData> {
+        self.0
+    }
+
+    #[inline(always)]
+    #[allow(dead_code)]
+    pub(crate) fn from_heap_rc(inner: HeapRc<StringData>) -> Self {
+        Self(inner)
+    }
+
     pub(crate) fn downgrade(&self) -> WeakJsString {
-        WeakJsString(Rc::downgrade(&self.0))
+        WeakJsString(HeapRc::downgrade(&self.0))
     }
 
     /// Constructs a [`JsString`] from Latin-1 bytes (`0x00..=0xFF`).
@@ -740,7 +755,7 @@ impl JsString {
         } else {
             ASCII_UNKNOWN
         };
-        Self(Rc::new(StringData::from_storage(
+        Self(HeapRc::new(StringData::from_storage(
             UnitStorage::Latin1(bytes),
             ascii,
         )))
@@ -770,12 +785,12 @@ impl JsString {
         if all_latin1 {
             let bytes = units.iter().map(|&unit| unit as u8).collect();
             let ascii = if all_ascii { ASCII_YES } else { ASCII_NO };
-            Self(Rc::new(StringData::from_storage(
+            Self(HeapRc::new(StringData::from_storage(
                 UnitStorage::Latin1(bytes),
                 ascii,
             )))
         } else {
-            Self(Rc::new(StringData::from_storage(
+            Self(HeapRc::new(StringData::from_storage(
                 UnitStorage::Wide(units.to_vec()),
                 ASCII_NO,
             )))
@@ -806,12 +821,12 @@ impl JsString {
         if all_latin1 {
             let bytes = units.into_iter().map(|unit| unit as u8).collect();
             let ascii = if all_ascii { ASCII_YES } else { ASCII_NO };
-            Self(Rc::new(StringData::from_storage(
+            Self(HeapRc::new(StringData::from_storage(
                 UnitStorage::Latin1(bytes),
                 ascii,
             )))
         } else {
-            Self(Rc::new(StringData::from_storage(
+            Self(HeapRc::new(StringData::from_storage(
                 UnitStorage::Wide(units),
                 ASCII_NO,
             )))
@@ -826,12 +841,12 @@ impl JsString {
             return ASCII_CODE_UNIT_STRINGS.with(|table| table[usize::from(code_unit)].clone());
         }
         if code_unit <= 0xFF {
-            return Self(Rc::new(StringData::from_storage(
+            return Self(HeapRc::new(StringData::from_storage(
                 UnitStorage::Latin1(vec![code_unit as u8]),
                 ASCII_NO,
             )));
         }
-        Self(Rc::new(StringData::from_storage(
+        Self(HeapRc::new(StringData::from_storage(
             UnitStorage::Wide(vec![code_unit]),
             ASCII_NO,
         )))
@@ -848,7 +863,7 @@ impl JsString {
             let offset = code_point - 0x10000;
             let high = 0xD800 + ((offset >> 10) as u16);
             let low = 0xDC00 + ((offset & 0x3FF) as u16);
-            Self(Rc::new(StringData::from_storage(
+            Self(HeapRc::new(StringData::from_storage(
                 UnitStorage::Wide(vec![high, low]),
                 ASCII_NO,
             )))
@@ -868,19 +883,19 @@ impl JsString {
             return Self::from_code_unit(u16::from(text.as_bytes()[0]));
         }
         if text.is_ascii() {
-            return Self(Rc::new(StringData::from_storage(
+            return Self(HeapRc::new(StringData::from_storage(
                 UnitStorage::Latin1(text.as_bytes().to_vec()),
                 ASCII_YES,
             )));
         }
         if text.chars().all(|ch| (ch as u32) <= 0xFF) {
             let bytes = text.chars().map(|ch| ch as u8).collect();
-            return Self(Rc::new(StringData::from_storage(
+            return Self(HeapRc::new(StringData::from_storage(
                 UnitStorage::Latin1(bytes),
                 ASCII_NO,
             )));
         }
-        Self(Rc::new(StringData::from_storage(
+        Self(HeapRc::new(StringData::from_storage(
             UnitStorage::Wide(text.encode_utf16().collect()),
             ASCII_NO,
         )))
@@ -897,7 +912,7 @@ impl JsString {
             return Self::from_code_unit(u16::from(text.as_bytes()[0]));
         }
         if text.is_ascii() {
-            return Self(Rc::new(StringData::from_storage(
+            return Self(HeapRc::new(StringData::from_storage(
                 UnitStorage::Latin1(text.into_bytes()),
                 ASCII_YES,
             )));
@@ -917,7 +932,7 @@ impl JsString {
             return Self::from_code_unit(u16::from(text.as_bytes()[0]));
         }
         if text.is_ascii() {
-            return Self(Rc::new(StringData::from_storage(
+            return Self(HeapRc::new(StringData::from_storage(
                 UnitStorage::Latin1(text.as_bytes().to_vec()),
                 ASCII_YES,
             )));
@@ -995,7 +1010,7 @@ impl JsString {
     /// Constructs a canonical Wide [`JsString`] directly from UTF-16 code units
     /// known to contain at least one unit `> 0x00FF`.
     pub(crate) fn from_wide_canonical(units: &[u16]) -> Self {
-        Self(Rc::new(StringData::from_storage(
+        Self(HeapRc::new(StringData::from_storage(
             UnitStorage::Wide(units.to_vec()),
             ASCII_NO,
         )))
@@ -1066,7 +1081,7 @@ impl JsString {
                 } else {
                     ASCII_UNKNOWN
                 };
-                Self(Rc::new(StringData::from_storage(
+                Self(HeapRc::new(StringData::from_storage(
                     UnitStorage::Latin1(bytes[start..end].to_vec()),
                     ascii,
                 )))
@@ -1085,11 +1100,11 @@ impl JsString {
             return self.clone();
         }
         match &self.0.units {
-            UnitStorage::Latin1(bytes) => Self(Rc::new(StringData::from_storage(
+            UnitStorage::Latin1(bytes) => Self(HeapRc::new(StringData::from_storage(
                 UnitStorage::Latin1(bytes.repeat(count)),
                 self.0.ascii.get(),
             ))),
-            UnitStorage::Wide(units) => Self(Rc::new(StringData::from_storage(
+            UnitStorage::Wide(units) => Self(HeapRc::new(StringData::from_storage(
                 UnitStorage::Wide(units.repeat(count)),
                 ASCII_NO,
             ))),
@@ -1313,7 +1328,7 @@ impl JsString {
         let suffix = suffix.clone();
         let prev_ascii = self.0.ascii.get();
         let suffix_ascii = suffix.0.ascii.get();
-        let data = Rc::make_mut(&mut self.0);
+        let data = HeapRc::make_mut(&mut self.0);
         let next_ascii = match (&data.units, &suffix.0.units) {
             (UnitStorage::Latin1(_), UnitStorage::Latin1(_)) => match (prev_ascii, suffix_ascii) {
                 (ASCII_YES, ASCII_YES) => ASCII_YES,
@@ -1345,7 +1360,7 @@ impl JsString {
             return;
         }
         let prev_ascii = self.0.ascii.get();
-        let data = Rc::make_mut(&mut self.0);
+        let data = HeapRc::make_mut(&mut self.0);
         if suffix.is_ascii() {
             let next_ascii = match (&data.units, prev_ascii) {
                 (UnitStorage::Latin1(_), ASCII_YES) => ASCII_YES,
@@ -1384,7 +1399,7 @@ impl JsString {
             return;
         }
         let prev_ascii = self.0.ascii.get();
-        let data = Rc::make_mut(&mut self.0);
+        let data = HeapRc::make_mut(&mut self.0);
         let next_ascii = match (&data.units, prev_ascii) {
             (UnitStorage::Latin1(_), ASCII_YES) => ASCII_YES,
             (UnitStorage::Latin1(_), ASCII_NO) => ASCII_NO,
@@ -1400,7 +1415,7 @@ impl JsString {
 
     #[cfg(test)]
     pub(crate) fn allocation_addr(&self) -> usize {
-        Rc::as_ptr(&self.0) as usize
+        HeapRc::as_ptr(&self.0) as usize
     }
 
     /// Memoized non-owning lease for a computed string property key. Reads never
@@ -1463,21 +1478,21 @@ impl JsString {
     #[inline]
     #[must_use]
     pub fn ptr_eq(left: &Self, right: &Self) -> bool {
-        Rc::ptr_eq(&left.0, &right.0)
+        HeapRc::ptr_eq(&left.0, &right.0)
     }
 
     /// Reports whether this handle is the sole owner of its buffer.
     #[inline]
     #[must_use]
     pub fn is_unique(&self) -> bool {
-        Rc::strong_count(&self.0) == 1 && Rc::weak_count(&self.0) == 0
+        HeapRc::strong_count(&self.0) == 1 && HeapRc::weak_count(&self.0) == 0
     }
 }
 
 impl Default for JsString {
     #[inline]
     fn default() -> Self {
-        Self(Rc::new(StringData::from_storage(
+        Self(HeapRc::new(StringData::from_storage(
             UnitStorage::Latin1(Vec::new()),
             ASCII_YES,
         )))
@@ -1539,7 +1554,7 @@ impl From<char> for JsString {
 impl PartialEq for JsString {
     #[inline]
     fn eq(&self, other: &Self) -> bool {
-        if Rc::ptr_eq(&self.0, &other.0) {
+        if HeapRc::ptr_eq(&self.0, &other.0) {
             return true;
         }
         match (&self.0.units, &other.0.units) {
@@ -1583,7 +1598,7 @@ impl PartialOrd for JsString {
 impl Ord for JsString {
     #[inline]
     fn cmp(&self, other: &Self) -> Ordering {
-        if Rc::ptr_eq(&self.0, &other.0) {
+        if HeapRc::ptr_eq(&self.0, &other.0) {
             return Ordering::Equal;
         }
         match (&self.0.units, &other.0.units) {

@@ -10,8 +10,6 @@ use std::{
     rc::Rc,
 };
 
-use num_bigint::BigInt;
-
 use crate::{
     Function, JsString, MapRef, SetRef,
     value::{WeakTarget, teardown},
@@ -351,7 +349,7 @@ impl IteratorHelperSlots {
 pub(super) enum BuiltinSlot {
     Boolean(bool),
     Number(f64),
-    BigInt(Rc<BigInt>),
+    BigInt(crate::value::BigIntRef),
     Symbol(SymbolSlots),
     RegExp(RegExpSlots),
     DataView(DataViewSlots),
@@ -589,11 +587,11 @@ impl ObjectRef {
         })
     }
 
-    pub(crate) fn set_bigint_data(&self, value: Rc<BigInt>) {
+    pub(crate) fn set_bigint_data(&self, value: crate::value::BigIntRef) {
         self.set_builtin_slot(BuiltinSlot::BigInt(value));
     }
 
-    pub(crate) fn bigint_data(&self) -> Option<Rc<BigInt>> {
+    pub(crate) fn bigint_data(&self) -> Option<crate::value::BigIntRef> {
         self.with_builtin_slot(|slot| match slot {
             BuiltinSlot::BigInt(value) => Some(value.clone()),
             _ => None,

@@ -37,7 +37,7 @@ fn cloning_function_reuses_the_backing_allocation() {
     );
     let cloned = function.clone();
 
-    assert!(Rc::ptr_eq(&function.0, &cloned.0));
+    assert!(function.ptr_eq(&cloned));
     assert!(function.ptr_eq(&cloned));
     assert_eq!(
         mem::size_of::<Function>(),
@@ -124,7 +124,7 @@ fn cloned_function_handles_keep_identity_state_and_source_shared() {
         "shared".to_owned(),
         crate::Property::enumerable(Value::number(1.0)),
     );
-    assert!(Rc::ptr_eq(&function.0, &cloned.0));
+    assert!(function.ptr_eq(&cloned));
     assert!(function.ptr_eq(&cloned));
     assert_eq!(
         function
@@ -139,7 +139,7 @@ fn cloned_function_handles_keep_identity_state_and_source_shared() {
         panic!("expected function value");
     };
     let cloned = function.clone();
-    assert!(Rc::ptr_eq(&function.0, &cloned.0));
+    assert!(function.ptr_eq(&cloned));
     assert_eq!(
         cloned.source_text().as_ref().and_then(|s| s.as_ascii()),
         Some("function shared() {}")

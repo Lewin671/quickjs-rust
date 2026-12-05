@@ -901,11 +901,9 @@ mod owner_tests {
 
     #[test]
     fn store_and_clear_slot_drop_heap_values_and_overwrite_primitives() {
-        use std::rc::Rc;
-
         let make_tracked = || {
-            let rc = Rc::new(num_bigint::BigInt::from(123456));
-            let weak = Rc::downgrade(&rc);
+            let rc = crate::value::BigIntRef::new(num_bigint::BigInt::from(123456));
+            let weak = rc.downgrade();
             (Value::bigint_ref(rc), weak)
         };
 

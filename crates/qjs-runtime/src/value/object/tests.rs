@@ -39,7 +39,7 @@ fn cloned_object_is_a_pointer_sized_shared_handle() {
     let object = ObjectRef::new(HashMap::new(), &domain);
     let cloned = object.clone();
 
-    assert!(Rc::ptr_eq(&object.0, &cloned.0));
+    assert!(object.ptr_eq(&cloned));
     assert!(object.ptr_eq(&cloned));
     assert_eq!(
         mem::size_of::<ObjectRef>(),

@@ -184,10 +184,10 @@ impl Function {
         self.auxiliary.extensible.get()
     }
     pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.0, &other.0)
+        crate::value::heap_rc::HeapRc::ptr_eq(&self.0, &other.0)
     }
     pub(crate) fn address(&self) -> usize {
-        Rc::as_ptr(&self.0) as usize
+        crate::value::heap_rc::HeapRc::as_ptr(&self.0) as usize
     }
 
     pub(crate) fn prevent_extensions(&self) {

@@ -13,6 +13,7 @@ use std::{
 use qjs_ast::FunctionParams;
 
 use crate::function::{BindingCell, Realm};
+use crate::value::heap_rc::{HeapRc, HeapWeak};
 use crate::{Bytecode, NativeFunction, ObjectRef, Property, PropertyKey, Prototype, Value};
 
 /// A compiled instance-field initializer attached to a class constructor. It
@@ -109,8 +110,9 @@ pub(crate) struct PrivateFieldInit {
 /// cloning the function's vectors and maps. Post-construction identity state is
 /// interior-mutable inside that same allocation, so handles can never detach
 /// into distinct objects through copy-on-write metadata mutation.
+#[repr(transparent)]
 #[derive(Clone)]
-pub struct Function(Rc<FunctionData>);
+pub struct Function(HeapRc<FunctionData>);
 
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<FunctionData>() <= 240);
@@ -118,7 +120,7 @@ const _: () = assert!(std::mem::size_of::<FunctionData>() <= 240);
 /// A non-owning handle to a [`Function`], for caches that must not keep
 /// the function, or a cycle through its own code, alive.
 #[derive(Clone)]
-pub(crate) struct FunctionWeakRef(std::rc::Weak<FunctionData>);
+pub(crate) struct FunctionWeakRef(HeapWeak<FunctionData>);
 
 impl FunctionWeakRef {
     pub(crate) fn address(&self) -> usize {
@@ -137,11 +139,23 @@ impl fmt::Debug for FunctionWeakRef {
 }
 
 impl Function {
+    #[inline(always)]
+    #[allow(dead_code)]
+    pub(crate) fn into_heap_rc(self) -> HeapRc<FunctionData> {
+        self.0
+    }
+
+    #[inline(always)]
+    #[allow(dead_code)]
+    pub(crate) fn from_heap_rc(inner: HeapRc<FunctionData>) -> Self {
+        Self(inner)
+    }
+
     pub(crate) fn is_last_reference(&self) -> bool {
-        Rc::strong_count(&self.0) == 1
+        HeapRc::strong_count(&self.0) == 1
     }
     pub(crate) fn release_into(self, pending: &mut Vec<Value>) {
-        if let Some(mut data) = Rc::into_inner(self.0) {
+        if let Some(mut data) = HeapRc::into_inner(self.0) {
             data.named.get_mut().defer_children(pending);
         }
     }
@@ -459,8 +473,8 @@ impl Function {
             .unwrap_or(&crate::function::NativeCaptures::None)
     }
     pub(crate) fn set_native_captures(&mut self, captures: crate::function::NativeCaptures) {
-        let data =
-            Rc::get_mut(&mut self.0).expect("capture payload is installed before function sharing");
+        let data = HeapRc::get_mut(&mut self.0)
+            .expect("capture payload is installed before function sharing");
         crate::diagnostics::count!(native_capture_payload_allocations);
         data.native_captures = Some(Rc::new(captures));
     }
@@ -469,7 +483,7 @@ impl Function {
     /// function. Keeping this mutation behind the handle prevents general
     /// copy-on-write detachment of JavaScript function identity.
     pub(crate) fn push_upvalue(&mut self, upvalue: BindingCell) {
-        Rc::get_mut(&mut self.0)
+        HeapRc::get_mut(&mut self.0)
             .expect("upvalues must be populated before sharing the function")
             .upvalues
             .push(upvalue);
@@ -572,7 +586,7 @@ impl Function {
         let lazy_default_prototype = constructable && !is_class_constructor;
         let auxiliary =
             FunctionAuxiliaryState::new(home_object, super_constructor, lazy_default_prototype);
-        let function = Self(Rc::new(FunctionData {
+        let function = Self(HeapRc::new(FunctionData {
             has_name_binding,
             name,
             params,
@@ -708,7 +722,7 @@ impl Function {
     }
 
     pub(crate) fn downgrade(&self) -> FunctionWeakRef {
-        FunctionWeakRef(Rc::downgrade(&self.0))
+        FunctionWeakRef(HeapRc::downgrade(&self.0))
     }
 
     pub(crate) fn is_uninitialized_lexical_marker(&self) -> bool {
@@ -734,7 +748,7 @@ impl Function {
                 fallback_realm.clone(),
             ))
         });
-        let function = Self(Rc::new(FunctionData {
+        let function = Self(HeapRc::new(FunctionData {
             name: Some(name),
             has_name_binding: false,
             params: Rc::new(FunctionParams::positional(vec![String::new(); length])),
@@ -790,7 +804,7 @@ impl Function {
             )
         });
         let auxiliary = FunctionAuxiliaryState::new(None, None, false);
-        let function = Self(Rc::new(FunctionData {
+        let function = Self(HeapRc::new(FunctionData {
             has_name_binding: false,
             name,
             params: Rc::new(FunctionParams::positional(params)),
@@ -1181,14 +1195,14 @@ impl FunctionWeakRef {
 
     #[inline]
     pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        std::rc::Weak::ptr_eq(&self.0, &other.0)
+        HeapWeak::ptr_eq(&self.0, &other.0)
     }
 }
 
 impl Function {
     #[inline]
     pub(crate) fn strong_count(&self) -> usize {
-        Rc::strong_count(&self.0)
+        HeapRc::strong_count(&self.0)
     }
 
     pub(crate) fn arm_orphan_sweep(&self) {

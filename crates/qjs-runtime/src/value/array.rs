@@ -18,7 +18,10 @@ use std::{
     rc::Rc,
 };
 
-use super::{ObjectRef, Property, Prototype, Value};
+use super::{
+    ObjectRef, Property, Prototype, Value,
+    heap_rc::{HeapRc, HeapWeak},
+};
 
 pub(crate) const MAX_DENSE_STORAGE_LENGTH: usize = 1_000_000;
 const MAX_ARRAY_INDEX: usize = u32::MAX as usize - 1;
@@ -31,12 +34,13 @@ pub(crate) enum DenseIndexRead {
 }
 
 /// Array storage reference.
+#[repr(transparent)]
 #[derive(Clone)]
-pub struct ArrayRef(Rc<ArrayData>);
+pub struct ArrayRef(HeapRc<ArrayData>);
 
 /// A non-owning handle to an [`ArrayRef`], for caches.
 #[derive(Clone)]
-pub(crate) struct ArrayWeakRef(std::rc::Weak<ArrayData>);
+pub(crate) struct ArrayWeakRef(HeapWeak<ArrayData>);
 
 impl ArrayWeakRef {
     pub(crate) fn address(&self) -> usize {
@@ -59,7 +63,7 @@ impl ArrayWeakRef {
 
     #[inline]
     pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        std::rc::Weak::ptr_eq(&self.0, &other.0)
+        HeapWeak::ptr_eq(&self.0, &other.0)
     }
 }
 
@@ -70,12 +74,24 @@ impl std::fmt::Debug for ArrayWeakRef {
 }
 
 impl ArrayRef {
+    #[inline(always)]
+    #[allow(dead_code)]
+    pub(crate) fn into_heap_rc(self) -> HeapRc<ArrayData> {
+        self.0
+    }
+
+    #[inline(always)]
+    #[allow(dead_code)]
+    pub(crate) fn from_heap_rc(inner: HeapRc<ArrayData>) -> Self {
+        Self(inner)
+    }
+
     pub(crate) fn downgrade(&self) -> ArrayWeakRef {
-        ArrayWeakRef(Rc::downgrade(&self.0))
+        ArrayWeakRef(HeapRc::downgrade(&self.0))
     }
 }
 
-struct ArrayData {
+pub(crate) struct ArrayData {
     seed: Cell<Option<Rc<super::layout::NamedStorage>>>,
     elements: RefCell<Vec<Value>>,
     state: PackedState,
@@ -86,13 +102,13 @@ struct ArrayData {
 // nested chain runs through.
 impl ArrayRef {
     pub(crate) fn is_last_reference(&self) -> bool {
-        Rc::strong_count(&self.0) == 1
+        HeapRc::strong_count(&self.0) == 1
     }
 
     /// Drops this reference; when it was the last, the array's own
     /// children go onto `pending` first.
     pub(super) fn release_into(self, pending: &mut Vec<Value>) {
-        if let Some(mut data) = Rc::into_inner(self.0) {
+        if let Some(mut data) = HeapRc::into_inner(self.0) {
             defer_children(data.elements.get_mut(), pending);
             data.defer_named_children(pending);
         }
@@ -371,13 +387,13 @@ impl ArrayRef {
             *data.cold().holes.borrow_mut() = holes;
         }
         crate::diagnostics::count!(property_array_seed_headers);
-        let array = Self(Rc::new(data));
+        let array = Self(HeapRc::new(data));
         domain.gc().register_array(&array);
         array
     }
 
     pub(crate) fn strong_count(&self) -> usize {
-        Rc::strong_count(&self.0)
+        HeapRc::strong_count(&self.0)
     }
 
     pub(crate) fn domain(&self) -> Option<crate::property::atom::AtomDomain> {
@@ -473,12 +489,12 @@ impl ArrayRef {
     }
 
     pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.0, &other.0)
+        HeapRc::ptr_eq(&self.0, &other.0)
     }
 
     /// Identity of the shared storage, for hashing this reference as a key.
     pub(crate) fn address(&self) -> usize {
-        Rc::as_ptr(&self.0) as usize
+        HeapRc::as_ptr(&self.0) as usize
     }
 
     pub(crate) fn len(&self) -> usize {

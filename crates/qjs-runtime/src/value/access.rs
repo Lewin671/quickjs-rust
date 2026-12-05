@@ -10,13 +10,9 @@
 //! temporary owner. The constructors and consuming accessors (`into_*`,
 //! `into_owned`) transfer ownership without changing reference counts.
 
-use std::rc::Rc;
-
-use num_bigint::BigInt;
-
 use crate::{Function, proxy::ProxyRef};
 
-use super::{ArrayRef, JsString, MapRef, ObjectRef, SetRef, Value};
+use super::{ArrayRef, BigIntRef, JsString, MapRef, ObjectRef, SetRef, Value};
 
 /// The ECMAScript language type of a value (ECMA-262 §6.1).
 ///
@@ -61,7 +57,7 @@ pub(crate) enum ValueView<'a> {
     Map(&'a MapRef) = 8,
     Set(&'a SetRef) = 9,
     Proxy(&'a ProxyRef) = 10,
-    BigInt(&'a Rc<BigInt>) = 11,
+    BigInt(&'a BigIntRef) = 11,
 }
 
 impl ValueView<'_> {
@@ -105,7 +101,7 @@ pub(crate) enum ValueOwned {
     Map(MapRef) = 8,
     Set(SetRef) = 9,
     Proxy(ProxyRef) = 10,
-    BigInt(Rc<BigInt>) = 11,
+    BigInt(BigIntRef) = 11,
 }
 
 #[allow(dead_code)]
@@ -213,7 +209,7 @@ impl Value {
     /// A BigInt from an existing shared handle.
     #[inline(always)]
     #[must_use]
-    pub(crate) fn bigint_ref(value: Rc<BigInt>) -> Self {
+    pub(crate) fn bigint_ref(value: BigIntRef) -> Self {
         Self::BigInt(value)
     }
 
@@ -501,7 +497,7 @@ impl Value {
     /// A borrowed view of the BigInt handle, if this is one.
     #[inline(always)]
     #[must_use]
-    pub(crate) fn as_bigint(&self) -> Option<&Rc<BigInt>> {
+    pub(crate) fn as_bigint(&self) -> Option<&BigIntRef> {
         match self {
             Self::BigInt(bigint) => Some(bigint),
             _ => None,
@@ -578,7 +574,7 @@ impl Value {
     /// Consumes this value and returns its BigInt handle, if it is a BigInt.
     #[inline(always)]
     #[must_use]
-    pub(crate) fn into_bigint(self) -> Option<Rc<BigInt>> {
+    pub(crate) fn into_bigint(self) -> Option<BigIntRef> {
         match self {
             Self::BigInt(bigint) => Some(bigint),
             _ => None,

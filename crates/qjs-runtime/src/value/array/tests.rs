@@ -15,7 +15,7 @@ fn cloned_array_is_a_pointer_sized_shared_handle() {
     let array = ArrayRef::new_in_domain(&crate::property::atom::AtomDomain::new(), Vec::new());
     let cloned = array.clone();
 
-    assert!(Rc::ptr_eq(&array.0, &cloned.0));
+    assert!(array.ptr_eq(&cloned));
     assert!(array.ptr_eq(&cloned));
     assert_eq!(mem::size_of::<ArrayRef>(), mem::size_of::<Rc<ArrayData>>());
 }
