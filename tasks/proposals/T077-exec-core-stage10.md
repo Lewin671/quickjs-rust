@@ -1,6 +1,6 @@
 # T077 Execution-Core Stage 10 Proposal: Direct-Leaf Call / Return / Frame-Setup & Captured-Cell Streamlining
 
-Frozen proposal per [T077 "Stage acceptance"](../T077-core-rebuild.md#stage-acceptance-overrides-ordinary-unit-gates-for-t077-only), grounded in the fresh quiet iMac attribution at `main` `6c3af86e` ([Stage 10 attribution](../diagnostics/T077-stage10-attribution/README.md), [summary.json](../diagnostics/T077-stage10-attribution/summary.json)). **No runtime code exists yet; this proposal is frozen for lead review and amendment before any implementation begins.**
+Implemented on `agent/t077-exec-core-s10/agy` atop `main` `6c3af86e` with all six lead amendments ([Stage 10 attribution](../diagnostics/T077-stage10-attribution/README.md), [summary.json](../diagnostics/T077-stage10-attribution/summary.json)). **S10.1, S10.3a, and S10.3b are kept (`a5f5d0af`); S10.2a (`260b759e`) and S10.2b (`0b3ce25`) were cleanly source-reverted after 1 pass + 1 repair round each. Stopped at the 3-block preview (`20261205T191149Z-t077-s10-preview`), which missed the §4 lane gates without S10.2a/S10.2b; awaiting lead direction.**
 
 > **Measurement-metric note**: The iMac hardware cycle counter has been unreliable since `20261205T032714Z`. Every screen, gate, and projection in this proposal uses **retired instructions and wall time only**. **Held-out was never read, listed, run, profiled, or used for scope selection.**
 
@@ -172,3 +172,56 @@ Implementation **aborts and reverts cleanly to `6c3af86e`** if ANY of the follow
 ## 7. Public API Impact
 
 **None.** Every modified type (`DirectLeafTemplate`, `ActiveFrameCache`, `FrameHeader`, `Vm`, `inline_data`, `inline_specialized`) is `pub(super)` or `pub(in crate::bytecode)` internal to `crates/qjs-runtime`. Zero public types, methods, traits, or `qjs-cli` interfaces change.
+
+---
+
+## 8. Execution Receipts (`agent/t077-exec-core-s10/agy`, Runtime Head `a5f5d0af`)
+
+### 8.1 Sub-Step Screens (Quiet iMac, 7 Pairs, Retired Instructions + Wall, Quotient vs `1.15×`)
+
+| Sub-step | Commit(s) | iMac Screen Job (vs Base) | Dev (10) Insns / Wall (Q) | Ext (12) Insns / Wall (Q) | Broad+Sent (12) Insns / Wall (Q) | Verdict |
+|---|---|---|---|---|---|---|
+| **S10.1** (initial) | `4ac0d2ef` | `20261205T165311Z-t077-s101-screen` (vs `6c3af86e`) | `0.9955` / `1.0070` (neg; `big.js` `1.0586` layout) | `0.9949` / `0.9983` (`0.33×`; `gaussian-blur` `1.0137`) | `0.9904` / `0.9972` (`0.29×`) | Repair 1 |
+| **S10.1** (repair 1) | `1436889c` | `20261205T170835Z-t077-s101-r1-screen` (vs `6c3af86e`, 0 intr) | **`0.9944` / `0.9965`** (`0.63×`; excl. `big.js` `0.9943`, `1.01×`) | **`0.9920` / `0.9919`** (`1.01×`) | **`0.9905` / `0.9897`** (`1.08×`; `captured_read` `0.9588/0.9441`, `many_locals_call` `0.9898/0.9414`) | **KEPT** |
+| **S10.2a** (initial) | `68744ea6` | `20261205T172520Z-t077-s102a-screen` (vs `1436889c`) | `1.0042` / `1.0048` | `1.0050` / `1.0076` | `1.0055` / `1.0058` (`dispatch` 9→14 ijmp) | Repair 1 |
+| **S10.2a** (repair 1) | `486f24ba` | `20261205T173730Z-t077-s102a-r1-screen` (vs `1436889c`) | `1.0028` / `1.0095` | `1.0042` / `1.0130` | `1.0025` / `1.0070` (`sret` prevented sibling tail calls) | **REVERTED (`260b759e`)** |
+| **S10.2b** (initial) | `cb5948dd` | `20261205T180537Z-t077-s102b-screen` (vs `260b759e`) | `0.9859` / `0.9950` (`0.35×`; `dispatch` `22,096 B` > budget, 9→15 ijmp) | `0.9803` / `0.9905` (`0.48×`; `controlflow-rec` `0.9200/0.9263`) | `0.9768` / `0.9748` (`1.09×`) | Repair 1 |
+| **S10.2b** (repair 1) | `455f96f9` | `20261205T182127Z-t077-s102b-r1-screen` (vs `260b759e`, 0 intr) | `0.9969` / `1.0093` (neg; `dispatch` `21,808 B` > budget) | `0.9977` / `1.0007` | `0.9955` / `1.0156` (`plain_function_call` `1.0201` insns) | **REVERTED (`0b3ce25`)** |
+| **S10.3a** | `0ded8f10` | `20261205T183659Z-t077-s103a-screen` (vs `0b3ce25`, 0 intr) | **`0.9999`** / `1.0024` (excl. `big.js` `0.9991`; structural hardening) | `0.9999` / `1.0054` | `1.0000` / `1.0044` | **KEPT** |
+| **S10.3b** | `a5f5d0af` | `20261205T190110Z-t077-s103b-screen` (vs `0ded8f10`) | **`0.9945` / `0.9867`** (`2.42×`; `diff` `0.9582/0.9480`, `big.js` `0.9905/0.9756`) | **`0.9971` / `0.9974`** (`0.90×`) | **`0.9780` / `0.9665`** (`1.52×`; `global_read` **`0.8633/0.8465`**) | **KEPT** |
+
+### 8.2 Release x86_64 Disassembly Table
+
+| Revision | `dispatch::<false>` | `subq` | Insns | `ijmp` | `panic_bounds` | `try_binary_miss` calls | 4 Call Helpers Total | `try_captured_cell_load` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Base `6c3af86e` | `21,120 B` | `376` | `4,832` | `9` | `97` | `1` (`192 B`) | `14,832 B` | `480 B` |
+| S10.1 `1436889c` | `21,120 B` | `376` | `4,832` | `9` | `97` | `1` (`192 B`) | `14,288 B` | `480 B` |
+| S10.2a R1 `486f24ba` *(rev)* | `21,120 B` | `376` | `4,832` | `9` | `97` | `1` (`192 B`) | `7,968 B` | `480 B` |
+| S10.2b `cb5948dd` / R1 `455f96f9` *(rev)* | `22,096 B` / `21,808 B` | `376` / `360` | `5,057` / `4,848` | `15` / `10` | `99` / `100` | `1` / `1` | `16,224 B` / `14,560 B` | `480 B` |
+| S10.3a `0ded8f10` | `21,120 B` | `376` | `4,832` | `9` | `97` | `1` (`192 B`) | `14,288 B` | `464 B` |
+| **S10.3b `a5f5d0af` (HEAD)** | **`21,072 B`** (`−48 B`) | **`376`** | **`4,766`** (`−66`) | `11` | `97` | **`0` (deleted)** | **`14,288 B`** | `864 B` (fast+cold) |
+
+### 8.3 Amendment 4 Resolution & Record Corrections
+- **Amendment 4 (`GlobalBindingCache::fast_layout_id` & `load_prop_cache_cold`)**: **BOTH ARE LIVE CODE (neither dead code nor broken counters).** A fresh `Runtime::new()` starts `globalThis` with **65** own properties in shared ordinary layout mode (`!is_dictionary()`). Ordinary `globalThis.x = v` assignments sync into `realm.bindings` (`prop_ops.rs:487`, hitting `RealmCell`), whereas `Object.defineProperty(globalThis, 'defProp', { value: 42, ... })` leaves `realm.cell("defProp") == None`, arming `fast_layout_id != 0` in shared mode and falling back to `GlobalObjectProp` / `load_prop_cache_cold` once `globalThis` exceeds `DICTIONARY_WIDTH = 128` (and for inherited prototype properties). Proven by new unit test `global_binding_cache_fast_layout_and_dictionary_cold_paths_are_both_live` in `global_binding_cache.rs`.
+- **Stage 8 & Stage 9 acceptance record corrections landed**: [T077-exec-core-stage9-acceptance.md](../diagnostics/T077-exec-core-stage9-acceptance.md) corrected in S10.1 (`4ac0d2ef`, separating 6 `DOUBLE_OFFSET` boxing regressions incl. `empty_loop` `1.1500×` from `many_locals_call` `0.9790×` placement regression); [T077-exec-core-stage8-acceptance.md](../diagnostics/T077-exec-core-stage8-acceptance.md) corrected in S10.3b (`a5f5d0af`, replacing the stale `>128`-builtin dictionary `globalThis` / `global_read` S8.2 diagnosis).
+
+### 8.4 3-Block Quiet iMac Preview (`20261205T191149Z-t077-s10-preview`, `a5f5d0af` vs `6c3af86e`) — **FAILED GATE**
+- **Host cleanliness**: 8 light background samples (below disturbance threshold), 0 heavy intruders.
+- **Lane geomeans (candidate / base, plus candidate / QuickJS-NG)**:
+  - **Development (10)**: **`0.9914`** (`1.5476× NG`, **0 cases `> 1.020`**, max `big.js/arith 1.0183`; wins: `diff/compare 0.9451`, `papaparse 0.9630`, `lodash 0.9823`, `js-yaml 0.9847`) — **missed `<= 0.985` gate**.
+  - **External (45)**: **`0.9951`** (`1.0334× NG`; `imaging-desaturate 0.9080`, `controlflow-recursive 0.9560`; regressions `gaussian-blur 1.0539`, `math-partial-sums 1.0531`) — **missed `<= 0.990` gate**.
+  - **Broad (25)**: **`0.9865`** from `raw.jsonl` medians (`1.1022× NG`; `global_read 0.8470`, `many_locals_call 0.9156`, `captured_read 0.9315`, `local_read 0.9398`, `empty_loop 0.9415`, `property_write 0.9423`; note `dynamic_method_call` hit `timer_limited` on candidate in all 3 blocks, invalidating formal `report.json` comparison).
+  - **Sentinel (6)**: **`1.0173`** (`1.6503× NG`; `capturing_closure_call 0.9437`, `string_key_map_churn 0.9677`, `recursive_call_tree 0.9681`, offset by `heterogeneous_property_read 1.1935`).
+  - **Broad+Sentinel (31)**: **`0.9924`** (`1.1918× NG`) — **missed `<= 0.980` gate**.
+  - **86-case portfolio**: **`0.9937`** (`1.1402× NG`) — **missed `<= 0.985` gate**.
+- **Why**: S10.1 + S10.3a + S10.3b delivered their full budgeted share, but reverting S10.2a and S10.2b left the surviving stack short of the four-sub-step `<= 0.985` / `<= 0.980` threshold. Stopped here per brief without touching runtime code.
+
+### 8.5 Correctness Gates on Runtime Head `a5f5d0af`
+- **Zero new `unsafe`**: verified (`git diff 6c3af86e a5f5d0af -- crates/ | grep '^\+.*unsafe'` empty).
+- **`./scripts/check.sh`** + `RUSTFLAGS="-D warnings" cargo build --release -p qjs-cli`: **PASS** (incl. `agents` 21/21, `perf-counters` 12/12, `portable-value`, clippy, 5,176 Test262 subset cases, 0 warnings).
+- **4-way `./scripts/compare-qjs.sh`**: **349/349 × 4 PASS** (debug/release × default/`QJS_DISABLE_IC=1`).
+- **Dual debug binding & poisoning stress**: **`2,425/2,425 × 2` PASS** (`QJS_VERIFY_BINDINGS=1 QJS_POISON_RELEASED_SCOPES=1 QJS_VERIFY_IC=1` ± `QJS_FORCE_EVAL_EXPOSURE=1`).
+- **Depth probes vs `6c3af86e`**: `T077-s3a-depth-probe.py` **`28/28` exact match** (`0` lost depth in debug & release); `depthmine.py` `50/52` exact (`foreach release` `5278 -> 5243`, `-35` frames at `>5,200` nested host-callback frames; debug `1082`/`1045` exact).
+- **Fuzzers vs `6c3af86e`**: `tools.binding_fuzz.run` **`1,200/1,200` PASS** (`no_new_regressions_or_mode_failures: true`); Stage 7–8 differential fuzzers **`1,500` seeds, `0` `H != B` diffs** (`fuzzcall` 400, `fuzzic` 400, `fuzzs8` 300 rel + 100 dbg verify/poison/ic, `fuzz_arith_cmp` 300).
+- **ASan release sanity**: **0 ASan reports** (`compare-qjs.sh` 349/349, `fuzzcall` 100/100 0 diffs, `fuzzs8` 100/100 0 `H != B` diffs).
+- **Targeted exact Test262 (`--all --exact`, 12 affected families)**: **2,230/2,230 cases, 0 actionable gaps** (`block-scope`, `eval-code`, `addition`, `subtraction`, `multiplication`, `call`, `function` expr/stmt, `arrow-function`, `let`, `const`, `with`). *(Complete 42,672-case `--all --exact` scan deferred while stopped on preview-gate failure; run before any formal merge.)*
