@@ -503,24 +503,28 @@ pub(crate) fn drop_value_fast(value: Value) {
     }
 }
 
+#[cold]
 #[inline(never)]
 pub(crate) fn store_slot_drop_cold(dst: &mut Value, value: Value) {
     let old = std::mem::replace(dst, value);
     drop(old);
 }
 
+#[cold]
 #[inline(never)]
 fn store_number_slot_drop_cold(dst: &mut Value, number: f64) {
     let old = std::mem::replace(dst, Value::Number(number));
     drop(old);
 }
 
+#[cold]
 #[inline(never)]
 fn store_bool_slot_drop_cold(dst: &mut Value, value: bool) {
     let old = std::mem::replace(dst, Value::Boolean(value));
     drop(old);
 }
 
+#[cold]
 #[inline(never)]
 fn clear_slot_drop_cold(dst: &mut Value) {
     let old = std::mem::replace(dst, Value::Undefined);
