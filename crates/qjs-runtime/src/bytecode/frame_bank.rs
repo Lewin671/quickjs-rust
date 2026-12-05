@@ -302,11 +302,14 @@ impl FrameStorage {
         let frame = self.frames.pop().expect("current frame");
         let base = frame.service.base as usize;
         // `prefix[0]` holds the callee `Value::Function` on popped JS frames
-        // (and `Value::Undefined` only on script/root frames); skip the 4-tag
-        // primitive check in `clear_slot` on the hot JS return path.
+        // (and `Value::Undefined` only on script/root frames); drop the
+        // `Function` `Rc` directly inline to skip the 8-way `drop_value_cold`
+        // variant dispatch on every JS return.
         let old_callee = std::mem::replace(&mut self.registers[base - PREFIX], Value::Undefined);
-        if !matches!(old_callee, Value::Undefined) {
-            drop_value_cold(old_callee);
+        match old_callee {
+            Value::Function(func) => drop(func),
+            Value::Undefined => {}
+            other => drop_value_cold(other),
         }
         if frame.flags & RECEIVER != 0 {
             clear_slot(&mut self.registers[base - PREFIX + 1]);
@@ -523,13 +526,6 @@ fn store_bool_slot_drop_cold(dst: &mut Value, value: bool) {
 
 #[cold]
 #[inline(never)]
-fn store_null_slot_drop_cold(dst: &mut Value) {
-    let old = std::mem::replace(dst, Value::Null);
-    drop(old);
-}
-
-#[cold]
-#[inline(never)]
 fn clear_slot_drop_cold(dst: &mut Value) {
     let old = std::mem::replace(dst, Value::Undefined);
     drop(old);
@@ -585,25 +581,19 @@ pub(crate) fn store_bool_slot(dst: &mut Value, value: bool) {
     }
 }
 
-/// Writes `Value::Null` directly into a register slot without materializing a
-/// 16-byte temporary on the stack.
-#[cfg_attr(debug_assertions, inline(never))]
-#[cfg_attr(not(debug_assertions), inline(always))]
-pub(crate) fn store_null_slot(dst: &mut Value) {
-    if dst.is_primitive() {
-        std::mem::forget(std::mem::replace(dst, Value::Null));
-    } else {
-        store_null_slot_drop_cold(dst);
-    }
-}
-
 #[inline(never)]
 fn copy_non_number_into_slot(dst: &mut Value, src: &Value) {
-    match src {
-        Value::Boolean(value) => store_bool_slot(dst, *value),
-        Value::Null => store_null_slot(dst),
-        Value::Undefined => clear_slot(dst),
-        other => store_slot(dst, other.clone()),
+    let value = match src {
+        Value::Boolean(value) => Value::Boolean(*value),
+        Value::Null => Value::Null,
+        Value::Undefined => Value::Undefined,
+        other => other.clone(),
+    };
+    let old = std::mem::replace(dst, value);
+    if old.is_primitive() {
+        std::mem::forget(old);
+    } else {
+        drop(old);
     }
 }
 
@@ -621,17 +611,17 @@ pub(crate) fn copy_value_into_slot(dst: &mut Value, src: &Value) {
 
 #[inline(never)]
 fn copy_non_number_reg_slot(regs: &mut [Value], dst: usize, src: usize) {
-    match &regs[src] {
-        Value::Boolean(value) => {
-            let value = *value;
-            store_bool_slot(&mut regs[dst], value);
-        }
-        Value::Null => store_null_slot(&mut regs[dst]),
-        Value::Undefined => clear_slot(&mut regs[dst]),
-        _ => {
-            let cloned = regs[src].clone();
-            store_slot(&mut regs[dst], cloned);
-        }
+    let value = match &regs[src] {
+        Value::Boolean(value) => Value::Boolean(*value),
+        Value::Null => Value::Null,
+        Value::Undefined => Value::Undefined,
+        other => other.clone(),
+    };
+    let old = std::mem::replace(&mut regs[dst], value);
+    if old.is_primitive() {
+        std::mem::forget(old);
+    } else {
+        drop(old);
     }
 }
 
@@ -965,11 +955,11 @@ mod owner_tests {
         clear_slot(&mut regs[3]);
         assert!(weak.upgrade().is_none());
 
-        // store_null_slot drops heap immediately and overwrites primitives
+        // copy_value_into_slot with Null drops heap immediately and overwrites primitives
         let (heap, weak) = make_tracked();
         store_slot(&mut slot, heap);
         assert!(weak.upgrade().is_some());
-        store_null_slot(&mut slot);
+        copy_value_into_slot(&mut slot, &Value::Null);
         assert!(weak.upgrade().is_none());
         assert_eq!(slot, Value::Null);
 

@@ -1,0 +1,1695 @@
+{
+  "main_profile_job_id": "20261205T023654Z-t077-s8-main-profile",
+  "intruders_lines": 0,
+  "meta": {
+    "sha": "c4a043178cca938c6fec8aee9bfad8b9eed58f3d",
+    "base_sha": "cfd230f92f1c50e8d19afccf97b7866a38baebe5",
+    "binary_sha256": "683a2ca10cdee0f442be06a458409311c886fabb2db300e49911734689e63b06",
+    "binary_bytes": 6168220,
+    "base_binary_sha256": "69dc5ea42b5823bca842b6f72aff725fd38b69883a39242328c3f56636feb8f9",
+    "base_binary_bytes": 6182644,
+    "ng_binary_sha256": "919f7235f61412ba69faf6aa05b534869aa7d69d1583b3d7aab3cd5b67cd6f40",
+    "ng_binary_bytes": 1447872,
+    "cpu_brand": "Intel(R) Core(TM) i7-10700 CPU @ 2.90GHz",
+    "arch": "x86_64",
+    "rustc": "rustc 1.95.0 (59807616e 2026-04-14)"
+  },
+  "dev_total_samples": 19580,
+  "cfd230f9_dev_total_samples": 20684,
+  "ng_dev_total_samples": 10312,
+  "dev_equal_weight_mean_pct": {
+    "dispatch_loop_body": 38.41,
+    "call_return_frame_setup": 9.7,
+    "named_property_ic": 12.52,
+    "keyed_array_access": 2.27,
+    "value_clone_drop": 6.77,
+    "string_ops": 1.02,
+    "builtins_natives": 7.08,
+    "allocation": 4.75,
+    "gc_weak": 1.53,
+    "parser_compile": 0.61,
+    "other": 15.35
+  },
+  "dev_pooled_pct": {
+    "dispatch_loop_body": 33.62,
+    "call_return_frame_setup": 10.79,
+    "named_property_ic": 14.5,
+    "keyed_array_access": 1.95,
+    "value_clone_drop": 6.88,
+    "string_ops": 1.23,
+    "builtins_natives": 8.29,
+    "allocation": 5.12,
+    "gc_weak": 1.16,
+    "parser_compile": 0.47,
+    "other": 15.98
+  },
+  "dev_other_sub_mean_pct": {
+    "bindings_cells_globals": 5.48,
+    "vm_ool_arith_cmp_unary": 2.51,
+    "run_general_rare_dispatch": 0.58,
+    "true_misc": 6.78
+  },
+  "dev_other_sub_pooled_pct": {
+    "bindings_cells_globals": 5.4,
+    "vm_ool_arith_cmp_unary": 2.61,
+    "run_general_rare_dispatch": 0.67,
+    "true_misc": 7.29
+  },
+  "stage7_cfd230f9_same_cls_mean_pct": {
+    "dispatch_loop_body": 40.45,
+    "call_return_frame_setup": 9.08,
+    "named_property_ic": 12.3,
+    "keyed_array_access": 2.39,
+    "value_clone_drop": 5.36,
+    "string_ops": 1.07,
+    "builtins_natives": 6.58,
+    "allocation": 4.64,
+    "gc_weak": 1.51,
+    "parser_compile": 0.52,
+    "other": 16.09
+  },
+  "stage7_cfd230f9_committed_mean_pct": {
+    "dispatch_loop_body": 40.45,
+    "call_return_frame_setup": 9.12,
+    "named_property_ic": 12.4,
+    "keyed_array_access": 2.36,
+    "value_clone_drop": 5.21,
+    "string_ops": 1.08,
+    "builtins_natives": 7.22,
+    "allocation": 4.87,
+    "gc_weak": 1.71,
+    "parser_compile": 0.48,
+    "other": 15.09
+  },
+  "delta_vs_cfd230f9_same_cls_pp": {
+    "dispatch_loop_body": -2.05,
+    "call_return_frame_setup": 0.62,
+    "named_property_ic": 0.22,
+    "keyed_array_access": -0.12,
+    "value_clone_drop": 1.41,
+    "string_ops": -0.05,
+    "builtins_natives": 0.51,
+    "allocation": 0.11,
+    "gc_weak": 0.02,
+    "parser_compile": 0.08,
+    "other": -0.74
+  },
+  "rust_vs_ng_dev": {
+    "geomean_insns_ratio": 1.5835,
+    "geomean_wall_ratio_single_run": 1.7836,
+    "formal_30block_wall_ratio": 1.8008,
+    "pooled_rust_insns": 202158512435,
+    "pooled_cfd230f9_insns": 213710851151,
+    "pooled_insns_delta_vs_cfd230f9_pct": -5.41,
+    "pooled_ng_insns": 128463500566,
+    "pooled_insns_ratio": 1.5737,
+    "pooled_excess_insns": 73695011869,
+    "pooled_rust_ms": 20838.1,
+    "pooled_ng_ms": 11265.8,
+    "pooled_wall_ratio": 1.8497,
+    "equal_weight_mean_wall_ratio": 1.821,
+    "rust_pooled_insns_per_op": 184.7,
+    "cfd230f9_pooled_insns_per_op": 195.2,
+    "gap_by_bucket": {
+      "dispatch_loop_body": {
+        "rust_mean_pct": 38.41,
+        "ng_mean_pct": 47.07,
+        "rust_pooled_ms": 7041.7,
+        "ng_pooled_ms": 5071.9,
+        "excess_ms": 1969.8,
+        "share_of_net_gap_pct": 20.6,
+        "equal_wt_delta_x_ng": 0.184
+      },
+      "call_return_frame_setup": {
+        "rust_mean_pct": 9.7,
+        "ng_mean_pct": 0.86,
+        "rust_pooled_ms": 2233.9,
+        "ng_pooled_ms": 130.4,
+        "excess_ms": 2103.4,
+        "share_of_net_gap_pct": 22.0,
+        "equal_wt_delta_x_ng": 0.184
+      },
+      "named_property_ic": {
+        "rust_mean_pct": 12.52,
+        "ng_mean_pct": 8.51,
+        "rust_pooled_ms": 3005.5,
+        "ng_pooled_ms": 959.0,
+        "excess_ms": 2046.5,
+        "share_of_net_gap_pct": 21.4,
+        "equal_wt_delta_x_ng": 0.146
+      },
+      "keyed_array_access": {
+        "rust_mean_pct": 2.27,
+        "ng_mean_pct": 3.57,
+        "rust_pooled_ms": 408.7,
+        "ng_pooled_ms": 323.7,
+        "excess_ms": 85.0,
+        "share_of_net_gap_pct": 0.9,
+        "equal_wt_delta_x_ng": 0.002
+      },
+      "value_clone_drop": {
+        "rust_mean_pct": 6.77,
+        "ng_mean_pct": 0.0,
+        "rust_pooled_ms": 1435.8,
+        "ng_pooled_ms": 0.0,
+        "excess_ms": 1435.8,
+        "share_of_net_gap_pct": 15.0,
+        "equal_wt_delta_x_ng": 0.123
+      },
+      "string_ops": {
+        "rust_mean_pct": 1.02,
+        "ng_mean_pct": 1.39,
+        "rust_pooled_ms": 255.0,
+        "ng_pooled_ms": 143.8,
+        "excess_ms": 111.1,
+        "share_of_net_gap_pct": 1.2,
+        "equal_wt_delta_x_ng": 0.006
+      },
+      "builtins_natives": {
+        "rust_mean_pct": 7.08,
+        "ng_mean_pct": 2.94,
+        "rust_pooled_ms": 1723.8,
+        "ng_pooled_ms": 370.6,
+        "excess_ms": 1353.2,
+        "share_of_net_gap_pct": 14.1,
+        "equal_wt_delta_x_ng": 0.109
+      },
+      "allocation": {
+        "rust_mean_pct": 4.75,
+        "ng_mean_pct": 27.84,
+        "rust_pooled_ms": 1065.3,
+        "ng_pooled_ms": 3411.5,
+        "excess_ms": -2346.2,
+        "share_of_net_gap_pct": -24.5,
+        "equal_wt_delta_x_ng": -0.189
+      },
+      "gc_weak": {
+        "rust_mean_pct": 1.53,
+        "ng_mean_pct": 0.72,
+        "rust_pooled_ms": 244.7,
+        "ng_pooled_ms": 54.4,
+        "excess_ms": 190.3,
+        "share_of_net_gap_pct": 2.0,
+        "equal_wt_delta_x_ng": 0.023
+      },
+      "parser_compile": {
+        "rust_mean_pct": 0.61,
+        "ng_mean_pct": 0.0,
+        "rust_pooled_ms": 99.3,
+        "ng_pooled_ms": 0.0,
+        "excess_ms": 99.3,
+        "share_of_net_gap_pct": 1.0,
+        "equal_wt_delta_x_ng": 0.012
+      },
+      "other": {
+        "rust_mean_pct": 15.35,
+        "ng_mean_pct": 7.08,
+        "rust_pooled_ms": 3324.5,
+        "ng_pooled_ms": 800.5,
+        "excess_ms": 2524.0,
+        "share_of_net_gap_pct": 26.4,
+        "equal_wt_delta_x_ng": 0.22
+      }
+    }
+  },
+  "top_external_vs_ng": [
+    {
+      "case_id": "external/sunspider-1.0/bitops-bitwise-and",
+      "formal_cand_over_ng": 2.9131,
+      "formal_cand_over_base": 0.9381,
+      "vs_cfd230f9_insns": 0.942,
+      "rust_over_ng_insns": 2.93,
+      "rust_over_ng_wall_single": 2.96,
+      "rust_samples": 982,
+      "rust_top5": [
+        [
+          "qjs_runtime::bytecode::vm::inline_data::try_fast_global_op",
+          38.0
+        ],
+        [
+          "<qjs_runtime::bytecode::vm::Vm>::dispatch::<b1_>",
+          34.5
+        ],
+        [
+          "qjs_runtime::bytecode::vm::inline_data::try_compare_numbers_slow",
+          10.1
+        ],
+        [
+          "qjs_runtime::bytecode::vm_props::fast_number_binary_numbers",
+          6.8
+        ],
+        [
+          "qjs_runtime::bytecode::vm::inline_data::try_captured_cell_load",
+          6.2
+        ]
+      ],
+      "ng_top3": [
+        [
+          "JS_CallInternal",
+          99.7
+        ],
+        [
+          "__write_nocancel",
+          0.3
+        ]
+      ]
+    },
+    {
+      "case_id": "external/sunspider-1.0/controlflow-recursive",
+      "formal_cand_over_ng": 2.5841,
+      "formal_cand_over_base": 0.9615,
+      "vs_cfd230f9_insns": 0.9448,
+      "rust_over_ng_insns": 2.6,
+      "rust_over_ng_wall_single": 2.38,
+      "rust_samples": 901,
+      "rust_top5": [
+        [
+          "<qjs_runtime::bytecode::vm::Vm>::dispatch::<b0_>",
+          62.2
+        ],
+        [
+          "<qjs_runtime::bytecode::vm::Vm>::try_fast_direct_leaf_call",
+          17.9
+        ],
+        [
+          "qjs_runtime::bytecode::vm::inline_data::try_captured_cell_load",
+          8.5
+        ],
+        [
+          "qjs_runtime::bytecode::vm_call_fast::stage_non_identity_direct_leaf_args",
+          4.1
+        ],
+        [
+          "<qjs_runtime::bytecode::vm::Vm>::call_with_discard",
+          3.3
+        ]
+      ],
+      "ng_top3": [
+        [
+          "JS_CallInternal",
+          98.4
+        ],
+        [
+          "___chkstk_darwin",
+          1.2
+        ],
+        [
+          "_platform_memmove$VARIANT$Haswell",
+          0.2
+        ]
+      ]
+    },
+    {
+      "case_id": "external/sunspider-1.0/crypto-md5",
+      "formal_cand_over_ng": 2.2736,
+      "formal_cand_over_base": 0.9219,
+      "vs_cfd230f9_insns": 0.9036,
+      "rust_over_ng_insns": 2.21,
+      "rust_over_ng_wall_single": 2.22,
+      "rust_samples": 781,
+      "rust_top5": [
+        [
+          "<qjs_runtime::bytecode::vm::Vm>::dispatch::<b0_>",
+          65.6
+        ],
+        [
+          "<qjs_runtime::bytecode::vm::Vm>::try_fast_direct_leaf_call",
+          8.7
+        ],
+        [
+          "qjs_runtime::bytecode::vm::inline_data::try_captured_cell_load",
+          5.5
+        ],
+        [
+          "<qjs_runtime::bytecode::vm::Vm>::push_borrowed_leaf_frame",
+          2.3
+        ],
+        [
+          "qjs_runtime::bytecode::vm::inline_data::try_binary_slow",
+          1.8
+        ]
+      ],
+      "ng_top3": [
+        [
+          "JS_CallInternal",
+          87.4
+        ],
+        [
+          "JS_GetPropertyInternal",
+          4.5
+        ],
+        [
+          "js_get_fast_array_element",
+          1.7
+        ]
+      ]
+    },
+    {
+      "case_id": "external/sunspider-1.0/crypto-sha1",
+      "formal_cand_over_ng": 2.0488,
+      "formal_cand_over_base": 0.9279,
+      "vs_cfd230f9_insns": 0.9052,
+      "rust_over_ng_insns": 2.01,
+      "rust_over_ng_wall_single": 1.98,
+      "rust_samples": 755,
+      "rust_top5": [
+        [
+          "<qjs_runtime::bytecode::vm::Vm>::dispatch::<b0_>",
+          69.8
+        ],
+        [
+          "<qjs_runtime::bytecode::vm::Vm>::try_fast_direct_leaf_call",
+          9.5
+        ],
+        [
+          "qjs_runtime::bytecode::vm::inline_data::try_captured_cell_load",
+          5.8
+        ],
+        [
+          "<qjs_runtime::bytecode::vm::Vm>::call_with_discard",
+          1.9
+        ],
+        [
+          "qjs_runtime::bytecode::vm::inline_data::try_binary_slow",
+          1.6
+        ]
+      ],
+      "ng_top3": [
+        [
+          "JS_CallInternal",
+          87.5
+        ],
+        [
+          "JS_GetPropertyValue",
+          3.9
+        ],
+        [
+          "JS_GetPropertyInternal",
+          2.5
+        ]
+      ]
+    },
+    {
+      "case_id": "external/jetstream3-js-subset/hash-map",
+      "formal_cand_over_ng": 2.022,
+      "formal_cand_over_base": 0.9331,
+      "vs_cfd230f9_insns": 0.9228,
+      "rust_over_ng_insns": 1.97,
+      "rust_over_ng_wall_single": 2.03,
+      "rust_samples": 669,
+      "rust_top5": [
+        [
+          "<qjs_runtime::bytecode::vm::Vm>::dispatch::<b0_>",
+          50.1
+        ],
+        [
+          "<qjs_runtime::bytecode::vm::Vm>::try_fast_direct_leaf_call",
+          7.8
+        ],
+        [
+          "core::ptr::drop_in_place::<qjs_runtime::value::Value>",
+          2.7
+        ],
+        [
+          "qjs_runtime::bytecode::vm::inline_props::try_fast_get_this_method_named",
+          2.7
+        ],
+        [
+          "<qjs_runtime::value::Value as core::clone::Clone>::clone",
+          1.8
+        ]
+      ],
+      "ng_top3": [
+        [
+          "JS_CallInternal",
+          69.8
+        ],
+        [
+          "nanov2_pointer_size",
+          4.1
+        ],
+        [
+          "js_strict_eq_slow",
+          2.8
+        ]
+      ]
+    },
+    {
+      "case_id": "external/sunspider-1.0/math-partial-sums",
+      "formal_cand_over_ng": 2.0217,
+      "formal_cand_over_base": 0.881,
+      "vs_cfd230f9_insns": 0.8875,
+      "rust_over_ng_insns": 1.99,
+      "rust_over_ng_wall_single": 1.96,
+      "rust_samples": 856,
+      "rust_top5": [
+        [
+          "<qjs_runtime::bytecode::vm::Vm>::dispatch::<b1_>",
+          42.2
+        ],
+        [
+          "qjs_runtime::bytecode::vm::inline_data::try_fast_global_op",
+          30.0
+        ],
+        [
+          "???",
+          5.6
+        ],
+        [
+          "qjs_runtime::bytecode::vm_fast_native::try_fast_native_slice_call_in_regs",
+          5.1
+        ],
+        [
+          "qjs_runtime::bytecode::vm::inline_props::try_fast_get_method_named",
+          4.8
+        ]
+      ],
+      "ng_top3": [
+        [
+          "JS_CallInternal",
+          68.1
+        ],
+        [
+          "???",
+          9.1
+        ],
+        [
+          "js_call_c_function",
+          5.1
+        ]
+      ]
+    }
+  ],
+  "stage7_regressions_vs_cfd230f9": [
+    {
+      "case_id": "broad/array_index_of",
+      "formal_cand_over_base": 1.0419,
+      "formal_cand_over_ng": 1.1337,
+      "pair_iterations": 6000000,
+      "pair_median_insns_ratio": 0.9338,
+      "pair_median_cycles_ratio": 0.9273,
+      "pair_median_wall_ratio": 1.047,
+      "pair_wall_range": [
+        1.041,
+        1.0525
+      ],
+      "delta_insns_per_iter": -68.92,
+      "top_profile_deltas": [
+        {
+          "symbol": "qjs_runtime::bytecode::frame_bank::store_slot_drop_cold",
+          "base_samples": 0,
+          "cand_samples": 65,
+          "delta": 65
+        },
+        {
+          "symbol": "qjs_runtime::bytecode::frame_bank::copy_non_number_reg_slot",
+          "base_samples": 0,
+          "cand_samples": 46,
+          "delta": 46
+        },
+        {
+          "symbol": "qjs_runtime::bytecode::vm::inline_props::try_fast_get_method_named",
+          "base_samples": 55,
+          "cand_samples": 27,
+          "delta": -28
+        },
+        {
+          "symbol": "<qjs_runtime::value::array::ArrayRef>::with_dense_readable_elements::<qjs_runtime::value::Value, qjs_runtime::bytecode::vm_fast_native::eval_fast_native_in_place::{closure}>",
+          "base_samples": 69,
+          "cand_samples": 43,
+          "delta": -26
+        },
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::dispatch::<b0_>",
+          "base_samples": 166,
+          "cand_samples": 142,
+          "delta": -24
+        },
+        {
+          "symbol": "<qjs_runtime::bytecode::named_property_cache::CacheData>::get_value_into",
+          "base_samples": 75,
+          "cand_samples": 59,
+          "delta": -16
+        }
+      ]
+    },
+    {
+      "case_id": "broad/global_read",
+      "formal_cand_over_base": 1.0356,
+      "formal_cand_over_ng": 1.6333,
+      "pair_iterations": 30000000,
+      "pair_median_insns_ratio": 0.994,
+      "pair_median_cycles_ratio": 0.9643,
+      "pair_median_wall_ratio": 1.0072,
+      "pair_wall_range": [
+        0.9751,
+        1.0155
+      ],
+      "delta_insns_per_iter": -1.99,
+      "top_profile_deltas": [
+        {
+          "symbol": "qjs_runtime::bytecode::vm::inline_data::try_binary_miss",
+          "base_samples": 0,
+          "cand_samples": 119,
+          "delta": 119
+        },
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::dispatch::<b0_>",
+          "base_samples": 547,
+          "cand_samples": 478,
+          "delta": -69
+        },
+        {
+          "symbol": "qjs_runtime::bytecode::vm::inline_data::try_binary_slow",
+          "base_samples": 347,
+          "cand_samples": 315,
+          "delta": -32
+        }
+      ]
+    },
+    {
+      "case_id": "held-out/d3-array",
+      "formal_cand_over_base": 1.036,
+      "instructions_ratio_from_acceptance": 0.9999,
+      "class": "code_placement_ipc",
+      "note": "Reported in Stage 7 acceptance receipt (20261204T132554Z-t077-s7-heldout); held-out never read, listed, run, or profiled."
+    }
+  ],
+  "op_micro_rust_vs_ng": [
+    {
+      "case_id": "broad/empty_loop",
+      "rust_ops_per_iter": 3.0,
+      "ng_ops_per_iter_est": 6.0,
+      "cfd230f9_insns_per_iter": 133.1,
+      "c4a04317_insns_per_iter": 120.1,
+      "delta_vs_cfd230f9_pct": -9.8,
+      "rust_insns_per_op": 40.0,
+      "ng_insns_per_iter": 138.1,
+      "ng_insns_per_op_est": 23.0,
+      "rust_over_ng_insns": 0.87,
+      "rust_wall_ns_per_iter": 5.75,
+      "ng_wall_ns_per_iter": 7.33
+    },
+    {
+      "case_id": "broad/local_read",
+      "rust_ops_per_iter": 5.0,
+      "ng_ops_per_iter_est": 14.0,
+      "cfd230f9_insns_per_iter": 321.2,
+      "c4a04317_insns_per_iter": 264.2,
+      "delta_vs_cfd230f9_pct": -17.8,
+      "rust_insns_per_op": 52.8,
+      "ng_insns_per_iter": 246.1,
+      "ng_insns_per_op_est": 17.6,
+      "rust_over_ng_insns": 1.07,
+      "rust_wall_ns_per_iter": 13.22,
+      "ng_wall_ns_per_iter": 13.42
+    },
+    {
+      "case_id": "broad/branch_arithmetic",
+      "rust_ops_per_iter": 7.0,
+      "ng_ops_per_iter_est": 16.5,
+      "cfd230f9_insns_per_iter": 425.3,
+      "c4a04317_insns_per_iter": 366.7,
+      "delta_vs_cfd230f9_pct": -13.8,
+      "rust_insns_per_op": 52.4,
+      "ng_insns_per_iter": 312.7,
+      "ng_insns_per_op_est": 19.0,
+      "rust_over_ng_insns": 1.17,
+      "rust_wall_ns_per_iter": 18.48,
+      "ng_wall_ns_per_iter": 17.2
+    },
+    {
+      "case_id": "broad/property_read",
+      "rust_ops_per_iter": 9.0,
+      "ng_ops_per_iter_est": 21.0,
+      "cfd230f9_insns_per_iter": 886.6,
+      "c4a04317_insns_per_iter": 681.4,
+      "delta_vs_cfd230f9_pct": -23.1,
+      "rust_insns_per_op": 75.7,
+      "ng_insns_per_iter": 546.4,
+      "ng_insns_per_op_est": 26.0,
+      "rust_over_ng_insns": 1.25,
+      "rust_wall_ns_per_iter": 46.72,
+      "ng_wall_ns_per_iter": 31.05
+    },
+    {
+      "case_id": "broad/property_write",
+      "rust_ops_per_iter": 14.0,
+      "ng_ops_per_iter_est": 29.0,
+      "cfd230f9_insns_per_iter": 1608.2,
+      "c4a04317_insns_per_iter": 1383.8,
+      "delta_vs_cfd230f9_pct": -14.0,
+      "rust_insns_per_op": 98.8,
+      "ng_insns_per_iter": 1033.7,
+      "ng_insns_per_op_est": 35.6,
+      "rust_over_ng_insns": 1.34,
+      "rust_wall_ns_per_iter": 86.13,
+      "ng_wall_ns_per_iter": 62.76
+    },
+    {
+      "case_id": "broad/array_read",
+      "rust_ops_per_iter": 11.0,
+      "ng_ops_per_iter_est": 30.0,
+      "cfd230f9_insns_per_iter": 1237.8,
+      "c4a04317_insns_per_iter": 1028.8,
+      "delta_vs_cfd230f9_pct": -16.9,
+      "rust_insns_per_op": 93.5,
+      "ng_insns_per_iter": 981.6,
+      "ng_insns_per_op_est": 32.7,
+      "rust_over_ng_insns": 1.05,
+      "rust_wall_ns_per_iter": 67.1,
+      "ng_wall_ns_per_iter": 60.54
+    },
+    {
+      "case_id": "broad/array_write",
+      "rust_ops_per_iter": 16.0,
+      "ng_ops_per_iter_est": 42.0,
+      "cfd230f9_insns_per_iter": 1970.8,
+      "c4a04317_insns_per_iter": 1771.5,
+      "delta_vs_cfd230f9_pct": -10.1,
+      "rust_insns_per_op": 110.7,
+      "ng_insns_per_iter": 2386.8,
+      "ng_insns_per_op_est": 56.8,
+      "rust_over_ng_insns": 0.74,
+      "rust_wall_ns_per_iter": 130.49,
+      "ng_wall_ns_per_iter": 172.8
+    },
+    {
+      "case_id": "broad/plain_function_call",
+      "rust_ops_per_iter": 7.0,
+      "ng_ops_per_iter_est": 16.0,
+      "cfd230f9_insns_per_iter": 1339.9,
+      "c4a04317_insns_per_iter": 1253.9,
+      "delta_vs_cfd230f9_pct": -6.4,
+      "rust_insns_per_op": 179.1,
+      "ng_insns_per_iter": 734.5,
+      "ng_insns_per_op_est": 45.9,
+      "rust_over_ng_insns": 1.71,
+      "rust_wall_ns_per_iter": 83.43,
+      "ng_wall_ns_per_iter": 43.86
+    },
+    {
+      "case_id": "broad/method_call",
+      "rust_ops_per_iter": 9.0,
+      "ng_ops_per_iter_est": 17.0,
+      "cfd230f9_insns_per_iter": 1610.2,
+      "c4a04317_insns_per_iter": 1521.2,
+      "delta_vs_cfd230f9_pct": -5.5,
+      "rust_insns_per_op": 169.0,
+      "ng_insns_per_iter": 789.6,
+      "ng_insns_per_op_est": 46.4,
+      "rust_over_ng_insns": 1.93,
+      "rust_wall_ns_per_iter": 108.11,
+      "ng_wall_ns_per_iter": 46.68
+    },
+    {
+      "case_id": "broad/captured_read",
+      "rust_ops_per_iter": 7.0,
+      "ng_ops_per_iter_est": 16.0,
+      "cfd230f9_insns_per_iter": 1429.1,
+      "c4a04317_insns_per_iter": 1380.2,
+      "delta_vs_cfd230f9_pct": -3.4,
+      "rust_insns_per_op": 197.2,
+      "ng_insns_per_iter": 739.5,
+      "ng_insns_per_op_est": 46.2,
+      "rust_over_ng_insns": 1.87,
+      "rust_wall_ns_per_iter": 106.77,
+      "ng_wall_ns_per_iter": 45.13
+    },
+    {
+      "case_id": "broad/global_read",
+      "rust_ops_per_iter": 4.0,
+      "ng_ops_per_iter_est": 10.0,
+      "cfd230f9_insns_per_iter": 332.2,
+      "c4a04317_insns_per_iter": 330.2,
+      "delta_vs_cfd230f9_pct": -0.6,
+      "rust_insns_per_op": 82.6,
+      "ng_insns_per_iter": 194.1,
+      "ng_insns_per_op_est": 19.4,
+      "rust_over_ng_insns": 1.7,
+      "rust_wall_ns_per_iter": 16.63,
+      "ng_wall_ns_per_iter": 10.44
+    },
+    {
+      "case_id": "broad/array_index_of",
+      "rust_ops_per_iter": 7.0,
+      "ng_ops_per_iter_est": 14.0,
+      "cfd230f9_insns_per_iter": null,
+      "c4a04317_insns_per_iter": 967.8,
+      "delta_vs_cfd230f9_pct": null,
+      "rust_insns_per_op": 138.3,
+      "ng_insns_per_iter": 965.8,
+      "ng_insns_per_op_est": 69.0,
+      "rust_over_ng_insns": 1.0,
+      "rust_wall_ns_per_iter": 68.49,
+      "ng_wall_ns_per_iter": 65.8
+    }
+  ],
+  "top_25_symbols_dev": [
+    {
+      "symbol": "<qjs_runtime::bytecode::vm::Vm>::dispatch::<b0_>",
+      "bytes": 20048,
+      "sub_rsp": 440,
+      "self_mean_pct": 37.74,
+      "self_pooled_pct": 33.06,
+      "samples": 6474,
+      "incl_mean_pct": 92.0,
+      "bucket": "dispatch_loop_body",
+      "other_sub": null
+    },
+    {
+      "symbol": "<qjs_runtime::value::Value as core::clone::Clone>::clone",
+      "bytes": 0,
+      "sub_rsp": null,
+      "self_mean_pct": 2.68,
+      "self_pooled_pct": 2.77,
+      "samples": 543,
+      "incl_mean_pct": 2.68,
+      "bucket": "value_clone_drop",
+      "other_sub": null
+    },
+    {
+      "symbol": "core::ptr::drop_in_place::<qjs_runtime::value::Value>",
+      "bytes": 0,
+      "sub_rsp": null,
+      "self_mean_pct": 2.12,
+      "self_pooled_pct": 2.16,
+      "samples": 423,
+      "incl_mean_pct": 2.12,
+      "bucket": "value_clone_drop",
+      "other_sub": null
+    },
+    {
+      "symbol": "<std::thread::local::LocalKey::<qjs::allocator::Pool>>::with::<qjs::allocator::allocate::{closure}, O<u8>>",
+      "bytes": 0,
+      "sub_rsp": null,
+      "self_mean_pct": 2.0,
+      "self_pooled_pct": 2.2,
+      "samples": 431,
+      "incl_mean_pct": 2.33,
+      "bucket": "allocation",
+      "other_sub": null
+    },
+    {
+      "symbol": "<qjs_runtime::bytecode::vm::Vm>::try_fast_direct_leaf_call",
+      "bytes": 3104,
+      "sub_rsp": 264,
+      "self_mean_pct": 1.7,
+      "self_pooled_pct": 2.02,
+      "samples": 396,
+      "incl_mean_pct": 2.27,
+      "bucket": "call_return_frame_setup",
+      "other_sub": null
+    },
+    {
+      "symbol": "<qjs_runtime::regexp::matcher::first::FirstMatcher>::match_pattern",
+      "bytes": 6192,
+      "sub_rsp": null,
+      "self_mean_pct": 1.63,
+      "self_pooled_pct": 1.92,
+      "samples": 375,
+      "incl_mean_pct": 5.48,
+      "bucket": "builtins_natives",
+      "other_sub": null
+    },
+    {
+      "symbol": "qjs_runtime::bytecode::vm::inline_data::try_captured_cell_load",
+      "bytes": 2848,
+      "sub_rsp": 120,
+      "self_mean_pct": 1.44,
+      "self_pooled_pct": 1.69,
+      "samples": 331,
+      "incl_mean_pct": 2.26,
+      "bucket": "other",
+      "other_sub": "bindings_cells_globals"
+    },
+    {
+      "symbol": "qjs_runtime::regexp::matcher::atom_end",
+      "bytes": 0,
+      "sub_rsp": null,
+      "self_mean_pct": 1.32,
+      "self_pooled_pct": 1.48,
+      "samples": 289,
+      "incl_mean_pct": 1.4,
+      "bucket": "builtins_natives",
+      "other_sub": null
+    },
+    {
+      "symbol": "<qjs_runtime::regexp::matcher::first::FirstMatcher>::match_group_once_to",
+      "bytes": 0,
+      "sub_rsp": null,
+      "self_mean_pct": 1.15,
+      "self_pooled_pct": 1.33,
+      "samples": 261,
+      "incl_mean_pct": 2.95,
+      "bucket": "builtins_natives",
+      "other_sub": null
+    },
+    {
+      "symbol": "<qjs_runtime::bytecode::vm::Vm>::push_borrowed_leaf_frame",
+      "bytes": 2512,
+      "sub_rsp": 280,
+      "self_mean_pct": 1.04,
+      "self_pooled_pct": 1.04,
+      "samples": 203,
+      "incl_mean_pct": 1.13,
+      "bucket": "call_return_frame_setup",
+      "other_sub": null
+    },
+    {
+      "symbol": "qjs_runtime::bytecode::frame_bank::store_slot_drop_cold",
+      "bytes": 64,
+      "sub_rsp": null,
+      "self_mean_pct": 0.97,
+      "self_pooled_pct": 0.93,
+      "samples": 182,
+      "incl_mean_pct": 1.52,
+      "bucket": "value_clone_drop",
+      "other_sub": null
+    },
+    {
+      "symbol": "qjs_runtime::bytecode::vm::inline_props::try_fast_set_named",
+      "bytes": 4464,
+      "sub_rsp": 184,
+      "self_mean_pct": 0.9,
+      "self_pooled_pct": 0.93,
+      "samples": 182,
+      "incl_mean_pct": 1.38,
+      "bucket": "named_property_ic",
+      "other_sub": null
+    },
+    {
+      "symbol": "qjs_runtime::bytecode::vm::inline_props::try_fast_get_method_named",
+      "bytes": 1760,
+      "sub_rsp": 72,
+      "self_mean_pct": 0.87,
+      "self_pooled_pct": 1.1,
+      "samples": 216,
+      "incl_mean_pct": 1.54,
+      "bucket": "named_property_ic",
+      "other_sub": null
+    },
+    {
+      "symbol": "qjs_runtime::bytecode::frame_bank::copy_non_number_reg_slot",
+      "bytes": 384,
+      "sub_rsp": null,
+      "self_mean_pct": 0.83,
+      "self_pooled_pct": 0.84,
+      "samples": 164,
+      "incl_mean_pct": 1.05,
+      "bucket": "call_return_frame_setup",
+      "other_sub": null
+    },
+    {
+      "symbol": "<qjs_runtime::bytecode::vm::Vm>::classify_borrowed_received_upvalue",
+      "bytes": 784,
+      "sub_rsp": null,
+      "self_mean_pct": 0.75,
+      "self_pooled_pct": 0.82,
+      "samples": 160,
+      "incl_mean_pct": 0.75,
+      "bucket": "call_return_frame_setup",
+      "other_sub": null
+    },
+    {
+      "symbol": "<qjs_runtime::bytecode::vm::Vm>::dispatch::<b1_>",
+      "bytes": 20992,
+      "sub_rsp": 472,
+      "self_mean_pct": 0.67,
+      "self_pooled_pct": 0.56,
+      "samples": 109,
+      "incl_mean_pct": 12.58,
+      "bucket": "dispatch_loop_body",
+      "other_sub": null
+    },
+    {
+      "symbol": "<std::thread::local::LocalKey::<qjs::allocator::Pool>>::with::<qjs::allocator::release::{closure}, ()>",
+      "bytes": 0,
+      "sub_rsp": null,
+      "self_mean_pct": 0.66,
+      "self_pooled_pct": 0.72,
+      "samples": 141,
+      "incl_mean_pct": 0.86,
+      "bucket": "allocation",
+      "other_sub": null
+    },
+    {
+      "symbol": "<qjs_runtime::bytecode::vm::Vm>::eval_load_local_op",
+      "bytes": 1584,
+      "sub_rsp": null,
+      "self_mean_pct": 0.64,
+      "self_pooled_pct": 0.41,
+      "samples": 81,
+      "incl_mean_pct": 0.71,
+      "bucket": "other",
+      "other_sub": "bindings_cells_globals"
+    },
+    {
+      "symbol": "qjs_runtime::bytecode::vm_fast_native::try_fast_native_slice_call_in_regs",
+      "bytes": 624,
+      "sub_rsp": null,
+      "self_mean_pct": 0.63,
+      "self_pooled_pct": 0.76,
+      "samples": 149,
+      "incl_mean_pct": 2.14,
+      "bucket": "call_return_frame_setup",
+      "other_sub": null
+    },
+    {
+      "symbol": "qjs_runtime::bytecode::vm::inline_props::try_fast_get_named_same_reg",
+      "bytes": 608,
+      "sub_rsp": 16,
+      "self_mean_pct": 0.61,
+      "self_pooled_pct": 0.5,
+      "samples": 97,
+      "incl_mean_pct": 1.32,
+      "bucket": "named_property_ic",
+      "other_sub": null
+    },
+    {
+      "symbol": "qjs_runtime::bytecode::vm::inline_data::try_store_local_slow",
+      "bytes": 592,
+      "sub_rsp": null,
+      "self_mean_pct": 0.59,
+      "self_pooled_pct": 0.35,
+      "samples": 69,
+      "incl_mean_pct": 0.59,
+      "bucket": "other",
+      "other_sub": "bindings_cells_globals"
+    },
+    {
+      "symbol": "_platform_memmove$VARIANT$Haswell",
+      "bytes": 0,
+      "sub_rsp": null,
+      "self_mean_pct": 0.56,
+      "self_pooled_pct": 0.53,
+      "samples": 103,
+      "incl_mean_pct": 0.56,
+      "bucket": "allocation",
+      "other_sub": null
+    },
+    {
+      "symbol": "<qjs_runtime::bytecode::vm::Vm>::load_local_slow",
+      "bytes": 4800,
+      "sub_rsp": null,
+      "self_mean_pct": 0.56,
+      "self_pooled_pct": 0.53,
+      "samples": 103,
+      "incl_mean_pct": 0.56,
+      "bucket": "other",
+      "other_sub": "bindings_cells_globals"
+    },
+    {
+      "symbol": "qjs_runtime::bytecode::vm::inline_data::try_fast_global_op",
+      "bytes": 12752,
+      "sub_rsp": 200,
+      "self_mean_pct": 0.55,
+      "self_pooled_pct": 0.8,
+      "samples": 157,
+      "incl_mean_pct": 0.63,
+      "bucket": "other",
+      "other_sub": "bindings_cells_globals"
+    },
+    {
+      "symbol": "tlv_get_addr",
+      "bytes": 0,
+      "sub_rsp": null,
+      "self_mean_pct": 0.55,
+      "self_pooled_pct": 0.66,
+      "samples": 129,
+      "incl_mean_pct": 0.55,
+      "bucket": "other",
+      "other_sub": "true_misc"
+    }
+  ],
+  "key_disasm_symbols": [
+    {
+      "canonical": "<qjs_runtime::bytecode::vm::Vm>::dispatch::<b1_>",
+      "bytes": 20992,
+      "sub_rsp": 472,
+      "asm_lines": 4994
+    },
+    {
+      "canonical": "<qjs_runtime::bytecode::vm::Vm>::dispatch::<b0_>",
+      "bytes": 20048,
+      "sub_rsp": 440,
+      "asm_lines": 4752
+    },
+    {
+      "canonical": "qjs_runtime::bytecode::vm_frame_init::prepare_full_frame_into_storage",
+      "bytes": 16512,
+      "sub_rsp": 680,
+      "asm_lines": 3684
+    },
+    {
+      "canonical": "qjs_runtime::bytecode::vm::inline_data::try_fast_global_op",
+      "bytes": 12752,
+      "sub_rsp": 200,
+      "asm_lines": 2914
+    },
+    {
+      "canonical": "<qjs_runtime::bytecode::vm::Vm>::handle_call_or_return_miss",
+      "bytes": 11232,
+      "sub_rsp": 680,
+      "asm_lines": 2433
+    },
+    {
+      "canonical": "qjs_runtime::bytecode::vm_set::set_js_property",
+      "bytes": 6896,
+      "sub_rsp": 328,
+      "asm_lines": 1561
+    },
+    {
+      "canonical": "<qjs_runtime::bytecode::vm::Vm>::op_get_prop",
+      "bytes": 5120,
+      "sub_rsp": 520,
+      "asm_lines": 1099
+    },
+    {
+      "canonical": "<qjs_runtime::bytecode::vm::Vm>::handle_segment_miss::<b1_>",
+      "bytes": 4800,
+      "sub_rsp": 168,
+      "asm_lines": 1274
+    },
+    {
+      "canonical": "<qjs_runtime::bytecode::vm::Vm>::handle_segment_miss::<b0_>",
+      "bytes": 4752,
+      "sub_rsp": 168,
+      "asm_lines": 1372
+    },
+    {
+      "canonical": "qjs_runtime::bytecode::vm::inline_props::try_fast_set_named",
+      "bytes": 4464,
+      "sub_rsp": 184,
+      "asm_lines": 1089
+    },
+    {
+      "canonical": "<qjs_runtime::bytecode::vm::Vm>::op_get_prop_named",
+      "bytes": 4336,
+      "sub_rsp": 344,
+      "asm_lines": 973
+    },
+    {
+      "canonical": "<qjs_runtime::bytecode::vm::Vm>::op_get_prop_index",
+      "bytes": 3584,
+      "sub_rsp": 248,
+      "asm_lines": 804
+    },
+    {
+      "canonical": "<qjs_runtime::bytecode::named_property_cache::CacheData>::get_slow_into",
+      "bytes": 3552,
+      "sub_rsp": 168,
+      "asm_lines": 868
+    },
+    {
+      "canonical": "qjs_runtime::native::arrays::array_prototype_index_of",
+      "bytes": 3280,
+      "sub_rsp": 200,
+      "asm_lines": 784
+    },
+    {
+      "canonical": "<qjs_runtime::bytecode::vm::Vm>::call_resolved_with_discard",
+      "bytes": 3184,
+      "sub_rsp": 264,
+      "asm_lines": 709
+    },
+    {
+      "canonical": "<qjs_runtime::bytecode::vm::Vm>::try_fast_direct_leaf_call",
+      "bytes": 3104,
+      "sub_rsp": 264,
+      "asm_lines": 722
+    },
+    {
+      "canonical": "qjs_runtime::native::arrays::array_prototype_last_index_of",
+      "bytes": 2848,
+      "sub_rsp": 200,
+      "asm_lines": 694
+    },
+    {
+      "canonical": "qjs_runtime::bytecode::vm::inline_data::try_captured_cell_load",
+      "bytes": 2848,
+      "sub_rsp": 120,
+      "asm_lines": 692
+    },
+    {
+      "canonical": "<qjs_runtime::bytecode::vm::Vm>::push_borrowed_leaf_frame",
+      "bytes": 2512,
+      "sub_rsp": 280,
+      "asm_lines": 589
+    },
+    {
+      "canonical": "qjs_runtime::bytecode::vm::inline_data::try_captured_cell_load_cold",
+      "bytes": 2480,
+      "sub_rsp": 56,
+      "asm_lines": 625
+    },
+    {
+      "canonical": "qjs_runtime::bytecode::vm::inline_props::try_fast_set_prop",
+      "bytes": 2464,
+      "sub_rsp": 168,
+      "asm_lines": 617
+    },
+    {
+      "canonical": "qjs_runtime::bytecode::vm::inline_props::try_fast_get_prop_captured",
+      "bytes": 2112,
+      "sub_rsp": 120,
+      "asm_lines": 511
+    },
+    {
+      "canonical": "<qjs_runtime::bytecode::vm::Vm>::try_zero_copy_general_native_call",
+      "bytes": 2096,
+      "sub_rsp": 376,
+      "asm_lines": 440
+    },
+    {
+      "canonical": "<qjs_runtime::bytecode::vm::Vm>::call_with_discard",
+      "bytes": 1792,
+      "sub_rsp": 200,
+      "asm_lines": 431
+    },
+    {
+      "canonical": "qjs_runtime::bytecode::vm::inline_props::try_fast_get_method_named",
+      "bytes": 1760,
+      "sub_rsp": 72,
+      "asm_lines": 439
+    }
+  ],
+  "dispatch_false_audit": {
+    "bytes": 20048,
+    "sub_rsp": 440,
+    "insns": 4744,
+    "panic_bounds_check": 97,
+    "indirect_jmpq": 19,
+    "to_int32_number_slow": 2,
+    "regs_len_spills_rbp_m48": 104,
+    "regs_ptr_spills_rbp_m64": 95,
+    "active_spills_rbp_m56": 84
+  },
+  "dev_perf_counters_pooled": {
+    "executed_ops": 1094673241,
+    "dispatched_branch_return_ops": 251903830,
+    "dispatched_numeric_ops": 192949828,
+    "dispatched_named_property_ops": 163219943,
+    "named_property_reads": 146121425,
+    "dispatched_local_binding_ops": 137979119,
+    "ic_object_hits": 127871628,
+    "dispatched_stack_ops": 109526646,
+    "dispatched_computed_property_ops": 108134730,
+    "authoritative_assign_local_hits": 99994698,
+    "dispatched_load_local_ops": 77842564,
+    "computed_property_reads": 74572513,
+    "dispatched_general_ops": 55066785,
+    "authoritative_load_local_hits": 50750063,
+    "dispatched_call_construct_ops": 41639884,
+    "dispatched_store_local_ops": 38826917,
+    "authoritative_store_local_hits": 38769021,
+    "ordinary_call_attempts": 29298761,
+    "direct_leaf_frames": 28786065,
+    "same_vm_frame_entries": 27795472,
+    "property_id_probes": 25779280,
+    "loop_backedges": 25197286,
+    "dispatched_load_const_ops": 22328062,
+    "dispatched_assign_local_ops": 21309638,
+    "computed_property_writes": 20265911,
+    "named_property_writes": 17098518,
+    "native_calls": 16145682,
+    "dispatched_global_binding_ops": 11924414,
+    "property_text_probes": 9267798,
+    "binding_boundary_events": 6794788,
+    "initialized_mutable_frame_routes": 5444263,
+    "ic_function_hits": 4586843,
+    "ic_mega_lookups": 4421066,
+    "ic_mega_hits": 4381325,
+    "ic_string_wrapper_hits": 3989215
+  },
+  "cases": [
+    {
+      "case_id": "development/lodash/transform",
+      "samples": 1124,
+      "instructions": 14269512524,
+      "cycles": 33421944,
+      "duration_ms": 1249.54,
+      "buckets_pct": {
+        "dispatch_loop_body": 42.4,
+        "call_return_frame_setup": 16.3,
+        "named_property_ic": 2.9,
+        "keyed_array_access": 1.1,
+        "value_clone_drop": 7.7,
+        "string_ops": 0.1,
+        "builtins_natives": 0.5,
+        "allocation": 3.7,
+        "gc_weak": 1.7,
+        "parser_compile": 2.3,
+        "other": 21.3
+      },
+      "executed_ops": 75409447,
+      "ng_instructions": 8121540911,
+      "ng_duration_ms": 632.6
+    },
+    {
+      "case_id": "development/meriyah/parse",
+      "samples": 1492,
+      "instructions": 13544131413,
+      "cycles": 41561644,
+      "duration_ms": 1591.36,
+      "buckets_pct": {
+        "dispatch_loop_body": 30.2,
+        "call_return_frame_setup": 10.4,
+        "named_property_ic": 19.3,
+        "keyed_array_access": 2.0,
+        "value_clone_drop": 4.8,
+        "string_ops": 2.0,
+        "builtins_natives": 0.9,
+        "allocation": 6.2,
+        "gc_weak": 7.8,
+        "parser_compile": 0.8,
+        "other": 15.6
+      },
+      "executed_ops": 63881720,
+      "ng_instructions": 7338130224,
+      "ng_duration_ms": 760.62
+    },
+    {
+      "case_id": "development/immutable/persistent",
+      "samples": 1957,
+      "instructions": 19201219431,
+      "cycles": 57147802,
+      "duration_ms": 2074.92,
+      "buckets_pct": {
+        "dispatch_loop_body": 36.6,
+        "call_return_frame_setup": 16.8,
+        "named_property_ic": 9.2,
+        "keyed_array_access": 2.4,
+        "value_clone_drop": 7.1,
+        "string_ops": 0.4,
+        "builtins_natives": 1.1,
+        "allocation": 4.6,
+        "gc_weak": 1.2,
+        "parser_compile": 1.1,
+        "other": 19.6
+      },
+      "executed_ops": 86297468,
+      "ng_instructions": 10701994484,
+      "ng_duration_ms": 930.91
+    },
+    {
+      "case_id": "development/moment/dates",
+      "samples": 5586,
+      "instructions": 42884600235,
+      "cycles": 151968581,
+      "duration_ms": 5747.18,
+      "buckets_pct": {
+        "dispatch_loop_body": 25.8,
+        "call_return_frame_setup": 13.8,
+        "named_property_ic": 19.1,
+        "keyed_array_access": 1.1,
+        "value_clone_drop": 6.6,
+        "string_ops": 1.7,
+        "builtins_natives": 9.1,
+        "allocation": 5.2,
+        "gc_weak": 0.2,
+        "parser_compile": 0.1,
+        "other": 17.4
+      },
+      "executed_ops": 153089756,
+      "ng_instructions": 25546298109,
+      "ng_duration_ms": 2692.92
+    },
+    {
+      "case_id": "development/diff/compare",
+      "samples": 2522,
+      "instructions": 28281122357,
+      "cycles": 72063049,
+      "duration_ms": 2711.57,
+      "buckets_pct": {
+        "dispatch_loop_body": 25.9,
+        "call_return_frame_setup": 7.3,
+        "named_property_ic": 20.4,
+        "keyed_array_access": 4.2,
+        "value_clone_drop": 6.6,
+        "string_ops": 1.3,
+        "builtins_natives": 4.6,
+        "allocation": 7.9,
+        "gc_weak": 0.2,
+        "parser_compile": 0.2,
+        "other": 21.4
+      },
+      "executed_ops": 140049838,
+      "ng_instructions": 20267639728,
+      "ng_duration_ms": 1744.87
+    },
+    {
+      "case_id": "development/papaparse/csv",
+      "samples": 1753,
+      "instructions": 21396568926,
+      "cycles": 54020649,
+      "duration_ms": 1910.41,
+      "buckets_pct": {
+        "dispatch_loop_body": 13.5,
+        "call_return_frame_setup": 6.4,
+        "named_property_ic": 12.8,
+        "keyed_array_access": 0.7,
+        "value_clone_drop": 5.1,
+        "string_ops": 2.7,
+        "builtins_natives": 34.1,
+        "allocation": 7.0,
+        "gc_weak": 2.0,
+        "parser_compile": 0.1,
+        "other": 15.5
+      },
+      "executed_ops": 39827849,
+      "ng_instructions": 11789599494,
+      "ng_duration_ms": 980.81
+    },
+    {
+      "case_id": "development/js-yaml/document",
+      "samples": 1953,
+      "instructions": 18799571609,
+      "cycles": 57243466,
+      "duration_ms": 2051.58,
+      "buckets_pct": {
+        "dispatch_loop_body": 35.3,
+        "call_return_frame_setup": 14.1,
+        "named_property_ic": 8.7,
+        "keyed_array_access": 0.6,
+        "value_clone_drop": 6.0,
+        "string_ops": 0.9,
+        "builtins_natives": 16.7,
+        "allocation": 4.9,
+        "gc_weak": 0.2,
+        "parser_compile": 0.4,
+        "other": 12.1
+      },
+      "executed_ops": 92111240,
+      "ng_instructions": 9208309800,
+      "ng_duration_ms": 981.37
+    },
+    {
+      "case_id": "development/big.js/arith",
+      "samples": 818,
+      "instructions": 13741609036,
+      "cycles": 25790016,
+      "duration_ms": 903.52,
+      "buckets_pct": {
+        "dispatch_loop_body": 81.4,
+        "call_return_frame_setup": 1.2,
+        "named_property_ic": 3.4,
+        "keyed_array_access": 3.5,
+        "value_clone_drop": 1.6,
+        "string_ops": 0.2,
+        "builtins_natives": 1.7,
+        "allocation": 2.6,
+        "gc_weak": 0.0,
+        "parser_compile": 0.0,
+        "other": 4.3
+      },
+      "executed_ops": 189083667,
+      "ng_instructions": 12921096355,
+      "ng_duration_ms": 818.15
+    },
+    {
+      "case_id": "development/matter-js/simulate",
+      "samples": 1714,
+      "instructions": 23119499122,
+      "cycles": 53715188,
+      "duration_ms": 1868.96,
+      "buckets_pct": {
+        "dispatch_loop_body": 60.6,
+        "call_return_frame_setup": 2.3,
+        "named_property_ic": 13.5,
+        "keyed_array_access": 2.6,
+        "value_clone_drop": 14.4,
+        "string_ops": 0.2,
+        "builtins_natives": 0.5,
+        "allocation": 0.9,
+        "gc_weak": 0.1,
+        "parser_compile": 0.6,
+        "other": 4.3
+      },
+      "executed_ops": 229348352,
+      "ng_instructions": 17659557828,
+      "ng_duration_ms": 1271.6
+    },
+    {
+      "case_id": "development/graphlib/paths",
+      "samples": 661,
+      "instructions": 6920677782,
+      "cycles": 21415589,
+      "duration_ms": 729.12,
+      "buckets_pct": {
+        "dispatch_loop_body": 32.2,
+        "call_return_frame_setup": 8.5,
+        "named_property_ic": 15.9,
+        "keyed_array_access": 4.5,
+        "value_clone_drop": 8.0,
+        "string_ops": 0.6,
+        "builtins_natives": 1.5,
+        "allocation": 4.2,
+        "gc_weak": 2.0,
+        "parser_compile": 0.5,
+        "other": 22.1
+      },
+      "executed_ops": 25573904,
+      "ng_instructions": 4909333633,
+      "ng_duration_ms": 451.95
+    },
+    {
+      "case_id": "external/sunspider-1.0/bitops-bitwise-and",
+      "samples": 982,
+      "instructions": 935804785,
+      "cycles": 1866500,
+      "duration_ms": 60.97,
+      "buckets_pct": {
+        "dispatch_loop_body": 34.5,
+        "call_return_frame_setup": 0.0,
+        "named_property_ic": 6.8,
+        "keyed_array_access": 0.0,
+        "value_clone_drop": 0.0,
+        "string_ops": 0.0,
+        "builtins_natives": 0.0,
+        "allocation": 0.0,
+        "gc_weak": 0.0,
+        "parser_compile": 0.0,
+        "other": 58.7
+      },
+      "executed_ops": 7800043,
+      "ng_instructions": 319170156,
+      "ng_duration_ms": 20.61
+    },
+    {
+      "case_id": "external/sunspider-1.0/controlflow-recursive",
+      "samples": 901,
+      "instructions": 364691018,
+      "cycles": 808088,
+      "duration_ms": 30.61,
+      "buckets_pct": {
+        "dispatch_loop_body": 62.3,
+        "call_return_frame_setup": 26.3,
+        "named_property_ic": 0.1,
+        "keyed_array_access": 0.0,
+        "value_clone_drop": 2.8,
+        "string_ops": 0.0,
+        "builtins_natives": 0.0,
+        "allocation": 0.0,
+        "gc_weak": 0.0,
+        "parser_compile": 0.0,
+        "other": 8.5
+      },
+      "executed_ops": 1651186,
+      "ng_instructions": 140367806,
+      "ng_duration_ms": 12.88
+    },
+    {
+      "case_id": "external/sunspider-1.0/crypto-md5",
+      "samples": 781,
+      "instructions": 294369507,
+      "cycles": 756772,
+      "duration_ms": 26.86,
+      "buckets_pct": {
+        "dispatch_loop_body": 65.6,
+        "call_return_frame_setup": 17.0,
+        "named_property_ic": 1.4,
+        "keyed_array_access": 2.4,
+        "value_clone_drop": 2.7,
+        "string_ops": 0.1,
+        "builtins_natives": 0.1,
+        "allocation": 1.2,
+        "gc_weak": 0.1,
+        "parser_compile": 0.0,
+        "other": 9.3
+      },
+      "executed_ops": 1681202,
+      "ng_instructions": 132918583,
+      "ng_duration_ms": 12.12
+    },
+    {
+      "case_id": "external/sunspider-1.0/crypto-sha1",
+      "samples": 755,
+      "instructions": 277569374,
+      "cycles": 750913,
+      "duration_ms": 25.37,
+      "buckets_pct": {
+        "dispatch_loop_body": 69.9,
+        "call_return_frame_setup": 15.2,
+        "named_property_ic": 1.2,
+        "keyed_array_access": 1.1,
+        "value_clone_drop": 1.6,
+        "string_ops": 0.1,
+        "builtins_natives": 0.4,
+        "allocation": 1.1,
+        "gc_weak": 0.0,
+        "parser_compile": 0.1,
+        "other": 9.3
+      },
+      "executed_ops": 1838127,
+      "ng_instructions": 137982362,
+      "ng_duration_ms": 12.83
+    },
+    {
+      "case_id": "external/jetstream3-js-subset/hash-map",
+      "samples": 669,
+      "instructions": 9554127667,
+      "cycles": 21162357,
+      "duration_ms": 774.37,
+      "buckets_pct": {
+        "dispatch_loop_body": 50.1,
+        "call_return_frame_setup": 16.3,
+        "named_property_ic": 12.0,
+        "keyed_array_access": 2.4,
+        "value_clone_drop": 6.1,
+        "string_ops": 0.3,
+        "builtins_natives": 1.3,
+        "allocation": 3.0,
+        "gc_weak": 0.3,
+        "parser_compile": 0.0,
+        "other": 8.2
+      },
+      "executed_ops": 53459832,
+      "ng_instructions": 4840889435,
+      "ng_duration_ms": 381.63
+    },
+    {
+      "case_id": "external/sunspider-1.0/math-partial-sums",
+      "samples": 856,
+      "instructions": 380658677,
+      "cycles": 945087,
+      "duration_ms": 33.22,
+      "buckets_pct": {
+        "dispatch_loop_body": 42.2,
+        "call_return_frame_setup": 8.5,
+        "named_property_ic": 5.4,
+        "keyed_array_access": 0.0,
+        "value_clone_drop": 3.0,
+        "string_ops": 0.0,
+        "builtins_natives": 0.0,
+        "allocation": 0.0,
+        "gc_weak": 0.0,
+        "parser_compile": 0.0,
+        "other": 40.9
+      },
+      "executed_ops": 3174792,
+      "ng_instructions": 191585851,
+      "ng_duration_ms": 16.93
+    },
+    {
+      "case_id": "broad/array_index_of",
+      "samples": 604,
+      "instructions": 9708597246,
+      "cycles": 17793879,
+      "duration_ms": 690.8,
+      "buckets_pct": {
+        "dispatch_loop_body": 23.5,
+        "call_return_frame_setup": 34.9,
+        "named_property_ic": 16.9,
+        "keyed_array_access": 0.0,
+        "value_clone_drop": 16.7,
+        "string_ops": 0.0,
+        "builtins_natives": 0.0,
+        "allocation": 0.0,
+        "gc_weak": 1.5,
+        "parser_compile": 0.0,
+        "other": 6.5
+      }
+    },
+    {
+      "case_id": "broad/global_read",
+      "samples": 912,
+      "instructions": 19841646558,
+      "cycles": 23760907,
+      "duration_ms": 1000.8,
+      "buckets_pct": {
+        "dispatch_loop_body": 52.4,
+        "call_return_frame_setup": 0.0,
+        "named_property_ic": 0.0,
+        "keyed_array_access": 0.0,
+        "value_clone_drop": 0.0,
+        "string_ops": 0.0,
+        "builtins_natives": 0.0,
+        "allocation": 0.0,
+        "gc_weak": 0.0,
+        "parser_compile": 0.0,
+        "other": 47.6
+      }
+    },
+    {
+      "case_id": "broad/empty_loop",
+      "samples": 1049,
+      "instructions": 24043398240,
+      "cycles": 34159635,
+      "duration_ms": 1166.38,
+      "buckets_pct": {
+        "dispatch_loop_body": 99.9,
+        "call_return_frame_setup": 0.0,
+        "named_property_ic": 0.0,
+        "keyed_array_access": 0.0,
+        "value_clone_drop": 0.0,
+        "string_ops": 0.0,
+        "builtins_natives": 0.0,
+        "allocation": 0.0,
+        "gc_weak": 0.1,
+        "parser_compile": 0.0,
+        "other": 0.0
+      }
+    },
+    {
+      "case_id": "broad/property_read",
+      "samples": 692,
+      "instructions": 10935005437,
+      "cycles": 22465749,
+      "duration_ms": 762.93,
+      "buckets_pct": {
+        "dispatch_loop_body": 99.9,
+        "call_return_frame_setup": 0.0,
+        "named_property_ic": 0.0,
+        "keyed_array_access": 0.0,
+        "value_clone_drop": 0.0,
+        "string_ops": 0.0,
+        "builtins_natives": 0.0,
+        "allocation": 0.0,
+        "gc_weak": 0.1,
+        "parser_compile": 0.0,
+        "other": 0.0
+      }
+    },
+    {
+      "case_id": "broad/plain_function_call",
+      "samples": 1465,
+      "instructions": 22601182472,
+      "cycles": 41517008,
+      "duration_ms": 1520.63,
+      "buckets_pct": {
+        "dispatch_loop_body": 68.5,
+        "call_return_frame_setup": 30.1,
+        "named_property_ic": 0.0,
+        "keyed_array_access": 0.0,
+        "value_clone_drop": 1.4,
+        "string_ops": 0.0,
+        "builtins_natives": 0.0,
+        "allocation": 0.0,
+        "gc_weak": 0.0,
+        "parser_compile": 0.0,
+        "other": 0.0
+      }
+    }
+  ]
+}

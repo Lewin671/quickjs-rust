@@ -635,4 +635,60 @@ mod tests {
         .expect("S6.3 clean-simple matrix should succeed");
         assert_eq!(result, Value::String("ok".into()));
     }
+
+    #[test]
+    fn direct_leaf_call_heap_slot_overwrite_and_captured_cell_load_matrix() {
+        let result = crate::eval(
+            r#"
+            (function () {
+                // 1. Captured-cell reads inside CLEAN_SIMPLE direct-leaf recursion.
+                let base = 3;
+                const factor = 2;
+                function recCap(n, tag) {
+                    let s = tag;
+                    s = { k: n };
+                    s = [n, base];
+                    s = () => n;
+                    s = n;
+                    if (n <= 0) return base;
+                    return recCap(n - 1, "t" + n) + factor + s;
+                }
+                if (recCap(6, "start") !== 3 + 6 * 2 + 21) return "bad-rec-cap";
+
+                // 2. Direct-leaf Call, CallResolved, and CallLocal with heap-slot overwrites.
+                const arr = [1, 2, 3, 4];
+                let idxSum = 0;
+                for (let i = 0; i < 64; i++) {
+                    idxSum += arr.indexOf(3);
+                }
+                if (idxSum !== 128) return "bad-index-of";
+
+                const obj = {
+                    offset: 10,
+                    add(a, b) { return this.offset + a + b + base; }
+                };
+                function applyDirect(fn, a, b) {
+                    return fn(a, b) + obj.add(a, b);
+                }
+                const pair = (x, y) => x * y + factor;
+                if (applyDirect(pair, 4, 5) !== (22 + 22)) return "bad-direct";
+
+                // 3. Interleaved generator + direct-leaf calls + fn.call forwarding.
+                function* gen(limit) {
+                    for (let i = 0; i < limit; i++) {
+                        yield obj.add(i, pair(i, 2));
+                    }
+                }
+                const g = gen(3);
+                const gSum = g.next().value + g.next().value + g.next().value;
+                // i=0: 10+0+2+3=15; i=1: 10+1+4+3=18; i=2: 10+2+6+3=21 => 54
+                if (gSum !== 54) return "bad-gen:" + gSum;
+                if (obj.add.call({ offset: 100 }, 1, 2) !== 106) return "bad-fn-call";
+                return "ok";
+            })();
+            "#,
+        )
+        .expect("S8.3 direct-leaf / heap-slot / captured-cell matrix should succeed");
+        assert_eq!(result, Value::String("ok".into()));
+    }
 }

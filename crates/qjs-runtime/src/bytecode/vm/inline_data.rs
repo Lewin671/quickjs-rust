@@ -392,12 +392,50 @@ fn try_captured_cell_load(
     dst: u16,
     slot: usize,
 ) -> bool {
+    let flags = meta.header.flags;
+    if (flags & CLEAN_SIMPLE) != 0
+        && (flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0
+        && slot < CLEAN_SIMPLE_INIT_MASK_BITS
+    {
+        debug_assert!(
+            !active.has_binding_scope()
+                && !meta.bytecode.contains_direct_eval()
+                && meta.scope_cursor_is_none()
+                && (flags & (HAS_GLOBAL_ROOT | DIRECT_EVAL_WITH_STACK)) == 0,
+            "CLEAN_SIMPLE captured-cell load invariant violated"
+        );
+        let idx = meta.bytecode.fast_received_index[slot];
+        if idx != u8::MAX
+            && let Value::Function(owner) = &meta.prefix[0]
+            && let Some(cell) = owner.upvalues.get(idx as usize)
+        {
+            if cell.copy_value_into(&mut regs[dst as usize]) {
+                #[cfg(feature = "perf-counters")]
+                if (meta.indexed_cell_slots() & (1_u128 << slot)) != 0 {
+                    crate::diagnostics::count!(indexed_cell_reads);
+                }
+                return true;
+            }
+            return false;
+        }
+    }
+    try_captured_cell_load_slow(regs, active, meta, dst, slot, flags)
+}
+
+#[inline(never)]
+fn try_captured_cell_load_slow(
+    regs: &mut [Value],
+    active: &ActiveFrameCache,
+    meta: &FrameMeta<'_>,
+    dst: u16,
+    slot: usize,
+    flags: u32,
+) -> bool {
     if slot >= 64 && (((active.fast_read_locals >> 64) as u64) & (1_u64 << (slot - 64))) != 0 {
         copy_reg_slot_fast(regs, dst as usize, slot);
         crate::diagnostics::count!(authoritative_load_local_hits);
         return true;
     }
-    let flags = meta.header.flags;
     if (flags & HAS_GLOBAL_ROOT) != 0 {
         if meta.fast_global_guards(active)
             && let Some(Some(cache)) = meta.bytecode.reg_code.local_global_caches.get(slot)
