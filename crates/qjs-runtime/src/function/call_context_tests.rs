@@ -3,7 +3,7 @@
 use crate::{MapResolver, Value, eval, eval_module};
 
 fn number(source: &str, expected: f64) {
-    assert_eq!(eval(source), Ok(Value::Number(expected)), "{source}");
+    assert_eq!(eval(source), Ok(Value::number(expected)), "{source}");
 }
 
 #[test]
@@ -141,7 +141,7 @@ fn receiver_requirements_stop_at_receiver_owning_children() {
             class D { [this.#k]() {} } return D;
         } }; })"#,
     ] {
-        let Value::Function(function) = eval(source).unwrap() else {
+        let crate::ValueOwned::Function(function) = eval(source).unwrap().into_owned() else {
             panic!("function")
         };
         assert!(
@@ -175,12 +175,12 @@ fn deferred_keys_keep_receiver_in_modules_with_imports() {
         Box::new(MapResolver::new().with("dep", "export const value = 11;")),
     )
     .expect("module evaluates");
-    let Value::Object(namespace) = namespace else {
+    let crate::ValueView::Object(namespace) = namespace.view() else {
         panic!("module namespace")
     };
     assert_eq!(
         namespace.own_property("result").unwrap().value,
-        Value::Number(11.0)
+        Value::number(11.0)
     );
 }
 
@@ -194,11 +194,11 @@ fn deferred_keys_keep_positional_receiver_in_modules() {
         Box::new(MapResolver::new()),
     )
     .expect("module evaluates");
-    let Value::Object(namespace) = namespace else {
+    let crate::ValueView::Object(namespace) = namespace.view() else {
         panic!("module namespace")
     };
     assert_eq!(
         namespace.own_property("result").unwrap().value,
-        Value::Number(16.0)
+        Value::number(16.0)
     );
 }

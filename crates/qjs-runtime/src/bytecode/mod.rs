@@ -113,8 +113,8 @@ pub(crate) fn delete_object_property(
     key: &crate::PropertyKey,
     env: &mut crate::context::Context<'_>,
 ) -> Result<bool, RuntimeError> {
-    match vm_props::delete_property_key(object, key, env)? {
-        Value::Boolean(deleted) => Ok(deleted),
+    match (vm_props::delete_property_key(object, key, env)?).into_owned() {
+        crate::ValueOwned::Boolean(deleted) => Ok(deleted),
         _ => unreachable!("property deletion must return a Boolean value"),
     }
 }
@@ -498,7 +498,7 @@ pub(crate) fn initialize_module_cells(
             continue;
         }
         let value = (meta.initialization == crate::binding::InitPolicy::Undefined)
-            .then_some(Value::Undefined);
+            .then_some(Value::undefined());
         let name = meta.name.clone();
         bindings.insert_cell(
             name,

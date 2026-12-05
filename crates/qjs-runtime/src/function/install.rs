@@ -20,21 +20,21 @@ pub(crate) fn install_function(
         .initialize_function_constructor(function_constructor.clone());
     function_prototype.define_property(
         "length".to_owned(),
-        Property::data(Value::Number(0.0), false, false, true),
+        Property::data(Value::number(0.0), false, false, true),
     );
     // %Function.prototype% has an empty `name`, defined immediately after
     // `length` so the built-in property order matches the spec.
     function_prototype.define_property(
         "name".to_owned(),
-        Property::data(Value::String(String::new().into()), false, false, true),
+        Property::data(Value::string(String::new().into()), false, false, true),
     );
     function_prototype.define_property(
         "constructor".to_owned(),
-        Property::non_enumerable(Value::Function(function_constructor.clone())),
+        Property::non_enumerable(Value::function(function_constructor.clone())),
     );
     function_prototype.define_property(
         "apply".to_owned(),
-        Property::non_enumerable(Value::Function(Function::new_native(
+        Property::non_enumerable(Value::function(Function::new_native(
             Some("apply"),
             2,
             NativeFunction::FunctionPrototypeApply,
@@ -44,7 +44,7 @@ pub(crate) fn install_function(
     );
     function_prototype.define_property(
         "call".to_owned(),
-        Property::non_enumerable(Value::Function(Function::new_native(
+        Property::non_enumerable(Value::function(Function::new_native(
             Some("call"),
             1,
             NativeFunction::FunctionPrototypeCall,
@@ -54,7 +54,7 @@ pub(crate) fn install_function(
     );
     function_prototype.define_property(
         "bind".to_owned(),
-        Property::non_enumerable(Value::Function(Function::new_native(
+        Property::non_enumerable(Value::function(Function::new_native(
             Some("bind"),
             1,
             NativeFunction::FunctionPrototypeBind,
@@ -64,7 +64,7 @@ pub(crate) fn install_function(
     );
     function_prototype.define_property(
         "toString".to_owned(),
-        Property::non_enumerable(Value::Function(Function::new_native(
+        Property::non_enumerable(Value::function(Function::new_native(
             Some("toString"),
             0,
             NativeFunction::FunctionPrototypeToString,
@@ -91,7 +91,7 @@ pub(crate) fn install_function(
     throw_type_error_function.freeze();
     env.realm()
         .initialize_throw_type_error(throw_type_error_function.clone());
-    let throw_type_error = Value::Function(throw_type_error_function);
+    let throw_type_error = Value::function(throw_type_error_function);
     let restricted_property = Property::accessor(
         Some(throw_type_error.clone()),
         Some(throw_type_error),
@@ -102,12 +102,12 @@ pub(crate) fn install_function(
     function_prototype.define_property("caller".to_owned(), restricted_property);
     function_constructor.define_property(
         "prototype".to_owned(),
-        Property::fixed_non_enumerable(Value::Function(function_prototype)),
+        Property::fixed_non_enumerable(Value::function(function_prototype)),
     );
 
-    let function_value = Value::Function(function_constructor);
+    let function_value = Value::function(function_constructor);
     env.insert_realm("Function".to_owned(), function_value.clone());
-    if let Value::Object(global_object) = global_this {
+    if let crate::ValueView::Object(global_object) = global_this.view() {
         global_object.define_non_enumerable("Function".to_owned(), function_value);
     }
 }

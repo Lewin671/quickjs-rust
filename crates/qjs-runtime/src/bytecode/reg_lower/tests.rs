@@ -94,7 +94,7 @@ fn async_disposal_loop_verifies_uniform_stack_depth() {
             .any(|inst| inst.op == RegOp::DisposeAsyncStep)
     );
     let _ = test_local("unused");
-    let _ = Value::Undefined;
+    let _ = Value::undefined();
 }
 
 #[test]
@@ -114,7 +114,7 @@ fn peephole_update_and_compare_preserve_tdz_bigint_valueof_and_short_circuit() {
             }\
             probe();"
         ),
-        Ok(Value::String("2:10:5:true:true:true:false:false".into()))
+        Ok(Value::string("2:10:5:true:true:true:false:false".into()))
     );
 }
 
@@ -181,7 +181,7 @@ fn three_address_local_ops_preserve_nan_neg_zero_bigint_valueof_tdz_and_const() 
             }\
             run();"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "-Infinity|-Infinity|false,false,false,false,false,true|35|true|99|15|14|true|true|1|true|true".into()
         ))
     );
@@ -233,7 +233,7 @@ fn inline_upvalues_and_this_named_ic_handle_tdz_sloppy_boxing_and_string_proto_m
             const restored = callSlice('abcd');\
             [upvalueSuite(), sloppyThis.call(7), new Sub().ok, before, patched, viaGetter, afterDelete, restored].join('|');"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "1:2:50:12:true:33|object:true:7|true|bc,xy|patched:string:hi|getter:string:yo|undefined|bc".into()
         ))
     );
@@ -281,7 +281,7 @@ fn update_global_discarded_sets_and_binary_assign_local_preserve_all_edge_semant
              }\
              [gCount, gLex, gUndecl, globalThis.delObj, strictDelThrew, propAndArraySuite()].join('|');"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "50|-40|150|8|true|10:20:20:9,8,7:7:7.5:42:true:95".into()
         ))
     );
@@ -358,7 +358,7 @@ fn fused_calls_construct_captured_updates_and_global_ops_preserve_semantics() {
              }\
              outer(100);"
         ),
-        Ok(Value::String("12:26:10:true:true:true".into()))
+        Ok(Value::string("12:26:10:true:true:true".into()))
     );
 }
 
@@ -453,7 +453,7 @@ fn function_prologue_end_elision_matches_body_entry_and_generator_contracts() {
              var cmVal = cm.next().value;\
              [beforeNext, step1, afterNext, syncErr, splitEval(), argCopy(), capParamMut(2), cmBefore, cmVal].join('|');"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "param|11|param,body|RangeError|3:99|14|7|2|7".into()
         ))
     );
@@ -497,7 +497,7 @@ fn to_property_key_for_access_and_clear_local_preserve_semantics() {
                  fns.map(f => f()).join(',')\
              ].join('|');"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "13|101|102|103|104|105|106|107|108|109|110|1|3|0,10,20".into()
         ))
     );
@@ -599,7 +599,7 @@ fn await_resumed_evaluation_order_preserves_pre_suspension_operands() {
         .expect("async eval should succeed");
     assert_eq!(
         realm.eval("results.join('|')"),
-        Ok(Value::String("bin:160|call:4/8/160".into()))
+        Ok(Value::string("bin:160|call:4/8/160".into()))
     );
 }
 
@@ -653,7 +653,7 @@ fn value_producing_update_local_emits_single_op_and_preserves_semantics() {
              }\
              loop([1, 2, 3, 4], 4) === 20 && edges();"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -716,7 +716,7 @@ fn destination_targeting_and_ctmp_forwarding_preserve_aliasing_and_throws() {
              }\
              testAll();"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -739,7 +739,7 @@ fn unstable_lhs_materializes_before_impure_rhs_in_multi_operand_ops() {
              try { f(); } catch (e) {}\
              log.join(' ');"
         ),
-        Ok(Value::String("hf ha hz".into()))
+        Ok(Value::string("hf ha hz".into()))
     );
 }
 
@@ -760,7 +760,7 @@ fn pop_store_dup_flush_unstable_operands_below_left_to_right() {
              try { (function() { return a + (c, 1); let a = 1, c = 2; })(); } catch (e) { m3 = e.name + ':' + e.message; }\
              [r1, s1, s2, m2.includes('c'), m3.includes('a') && !m3.includes('`c`')].join('|');"
         ),
-        Ok(Value::String("3|G2,G1|G1|true|true".into()))
+        Ok(Value::string("3|G2,G1|G1|true|true".into()))
     );
 }
 
@@ -782,7 +782,7 @@ fn caught_tdz_in_call_local_and_call_global_preserves_error_object() {
              }\
              run();"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "object:ReferenceError|object:ReferenceError|object:ReferenceError|object:ReferenceError|object:ReferenceError|object:ReferenceError"
                 .into()
         ))

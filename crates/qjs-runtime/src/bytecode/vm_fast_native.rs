@@ -26,7 +26,7 @@ pub(super) fn try_fast_native_slice_call_in_regs(
         let Some(args) = tail.get_mut(..argc) else {
             return false;
         };
-        let Value::Function(func) = &head[callee_reg as usize] else {
+        let crate::ValueView::Function(func) = (head[callee_reg as usize]).view() else {
             return false;
         };
         if func.bound.is_some() || func.is_class_constructor || func.native_entry.is_none() {
@@ -37,17 +37,17 @@ pub(super) fn try_fast_native_slice_call_in_regs(
         };
         let this_val: &Value = match this_reg {
             Some(r) => &head[r as usize],
-            None => &Value::Undefined,
+            None => const { &Value::undefined() },
         };
         let Some(result) = eval_fast_native_in_place(native, realm, this_val, args) else {
             return false;
         };
         if let Some(r) = this_reg {
-            store_slot(&mut head[r as usize], Value::Undefined);
+            store_slot(&mut head[r as usize], Value::undefined());
         }
-        store_slot(&mut head[callee_reg as usize], Value::Undefined);
+        store_slot(&mut head[callee_reg as usize], Value::undefined());
         for slot in args {
-            store_slot(slot, Value::Undefined);
+            store_slot(slot, Value::undefined());
         }
         result
     };
@@ -107,7 +107,7 @@ impl Vm<'_, '_> {
         let Some(native) = func.native else {
             return false;
         };
-        let mut buf = [Value::Undefined, Value::Undefined];
+        let mut buf = [Value::undefined(), Value::undefined()];
         {
             let regs = self.regs();
             if argc >= 1 {
@@ -117,9 +117,12 @@ impl Vm<'_, '_> {
                 buf[1] = super::vm_bindings::clone_local_value(&regs[arg1_slot as usize]);
             }
         }
-        let Some(result) =
-            eval_fast_native_in_place(native, self.realm(), &Value::Undefined, &mut buf[..argc])
-        else {
+        let Some(result) = eval_fast_native_in_place(
+            native,
+            self.realm(),
+            const { &Value::undefined() },
+            &mut buf[..argc],
+        ) else {
             return false;
         };
         crate::diagnostics::count!(native_calls);
@@ -132,9 +135,9 @@ impl Vm<'_, '_> {
 
 #[inline(always)]
 fn num_or_undef(value: Option<&Value>) -> Option<f64> {
-    match value {
-        Some(Value::Number(number)) => Some(*number),
-        None | Some(Value::Undefined) => Some(f64::NAN),
+    match value.as_ref().map(|v| v.view()) {
+        Some(crate::ValueView::Number(number)) => Some(number),
+        None | Some(crate::ValueView::Undefined) => Some(f64::NAN),
         _ => None,
     }
 }
@@ -174,45 +177,48 @@ fn eval_fast_native_in_place(
         | NativeFunction::MathSign
         | NativeFunction::MathFround => {
             let x = num_or_undef(args.first())?;
-            Some(Value::Number(super::vm_call::math_unary(native, x)?))
+            Some(Value::number(super::vm_call::math_unary(native, x)?))
         }
         NativeFunction::MathPow => {
             let base = num_or_undef(args.first())?;
             let exp = num_or_undef(args.get(1))?;
-            Some(Value::Number(crate::operations::number_exponentiate(
+            Some(Value::number(crate::operations::number_exponentiate(
                 base, exp,
             )))
         }
         NativeFunction::MathAtan2 => {
             let y = num_or_undef(args.first())?;
             let x = num_or_undef(args.get(1))?;
-            Some(Value::Number(y.atan2(x)))
+            Some(Value::number(y.atan2(x)))
         }
         NativeFunction::MathImul => {
             let left = num_or_undef(args.first())?;
             let right = num_or_undef(args.get(1))?;
             let product =
                 crate::to_uint32_number(left).wrapping_mul(crate::to_uint32_number(right));
-            Some(Value::Number(f64::from(product as i32)))
+            Some(Value::number(f64::from(product as i32)))
         }
         NativeFunction::MathClz32 => {
             let x = num_or_undef(args.first())?;
-            Some(Value::Number(f64::from(
+            Some(Value::number(f64::from(
                 crate::to_uint32_number(x).leading_zeros(),
             )))
         }
         NativeFunction::MathMin => {
-            if !args.iter().all(|v| matches!(v, Value::Number(_))) {
+            if !args
+                .iter()
+                .all(|v| matches!(v.view(), crate::ValueView::Number(_)))
+            {
                 return None;
             }
             let mut minimum = f64::INFINITY;
             for arg in args.iter() {
-                let Value::Number(number) = arg else {
+                let crate::ValueView::Number(number) = arg.view() else {
                     unreachable!("verified Number slice");
                 };
-                let number = *number;
+
                 if number.is_nan() {
-                    return Some(Value::Number(f64::NAN));
+                    return Some(Value::number(f64::NAN));
                 }
                 if number < minimum
                     || (number == 0.0 && minimum == 0.0 && number.is_sign_negative())
@@ -220,20 +226,23 @@ fn eval_fast_native_in_place(
                     minimum = number;
                 }
             }
-            Some(Value::Number(minimum))
+            Some(Value::number(minimum))
         }
         NativeFunction::MathMax => {
-            if !args.iter().all(|v| matches!(v, Value::Number(_))) {
+            if !args
+                .iter()
+                .all(|v| matches!(v.view(), crate::ValueView::Number(_)))
+            {
                 return None;
             }
             let mut maximum = f64::NEG_INFINITY;
             for arg in args.iter() {
-                let Value::Number(number) = arg else {
+                let crate::ValueView::Number(number) = arg.view() else {
                     unreachable!("verified Number slice");
                 };
-                let number = *number;
+
                 if number.is_nan() {
-                    return Some(Value::Number(f64::NAN));
+                    return Some(Value::number(f64::NAN));
                 }
                 if number > maximum
                     || (number == 0.0 && maximum == 0.0 && number.is_sign_positive())
@@ -241,43 +250,45 @@ fn eval_fast_native_in_place(
                     maximum = number;
                 }
             }
-            Some(Value::Number(maximum))
+            Some(Value::number(maximum))
         }
         NativeFunction::MathRandom => crate::math::native_math_random().ok(),
         NativeFunction::StringFromCharCode => {
-            if let [Value::Number(number)] = &*args {
-                let code_unit = crate::to_uint32_number(*number) as u16;
-                return Some(Value::String(JsString::from_code_unit(code_unit)));
+            if let [__qjs_v0] = &*args
+                && let Some(number) = __qjs_v0.as_number()
+            {
+                let code_unit = crate::to_uint32_number(number) as u16;
+                return Some(Value::string(JsString::from_code_unit(code_unit)));
             }
             super::vm_call::fast_string_from_char_code_primitives(args)?
                 .ok()
-                .map(Value::String)
+                .map(Value::string)
         }
         NativeFunction::ParseInt => {
-            let radix = match args.get(1) {
-                None | Some(Value::Undefined) => 0,
-                Some(Value::Number(number)) => crate::to_int32_number(*number),
+            let radix = match args.get(1).as_ref().map(|v| v.view()) {
+                None | Some(crate::ValueView::Undefined) => 0,
+                Some(crate::ValueView::Number(number)) => crate::to_int32_number(number),
                 _ => return None,
             };
-            match args.first() {
-                Some(Value::String(source)) => {
+            match args.first().as_ref().map(|v| v.view()) {
+                Some(crate::ValueView::String(source)) => {
                     let prefix = source.units().trim_start_ecmascript().ascii_prefix_cow();
-                    Some(Value::Number(crate::number::parse_int_string(
+                    Some(Value::number(crate::number::parse_int_string(
                         &prefix, radix,
                     )))
                 }
-                None | Some(Value::Undefined) => Some(Value::Number(
+                None | Some(crate::ValueView::Undefined) => Some(Value::number(
                     crate::number::parse_int_string("undefined", radix),
                 )),
                 _ => None,
             }
         }
-        NativeFunction::ParseFloat => match args.first() {
-            Some(Value::String(source)) => {
+        NativeFunction::ParseFloat => match args.first().as_ref().map(|v| v.view()) {
+            Some(crate::ValueView::String(source)) => {
                 let prefix = source.units().trim_start_ecmascript().ascii_prefix_cow();
-                Some(Value::Number(crate::number::parse_float_string(&prefix)))
+                Some(Value::number(crate::number::parse_float_string(&prefix)))
             }
-            None | Some(Value::Undefined) => Some(Value::Number(
+            None | Some(crate::ValueView::Undefined) => Some(Value::number(
                 crate::number::parse_float_string("undefined"),
             )),
             _ => None,
@@ -287,9 +298,9 @@ fn eval_fast_native_in_place(
         | NativeFunction::EncodeUri
         | NativeFunction::EncodeUriComponent => {
             let undef;
-            let source = match args.first() {
-                Some(Value::String(source)) => source,
-                None | Some(Value::Undefined) => {
+            let source = match args.first().as_ref().map(|v| v.view()) {
+                Some(crate::ValueView::String(source)) => source,
+                None | Some(crate::ValueView::Undefined) => {
                     undef = JsString::from("undefined");
                     &undef
                 }
@@ -306,16 +317,16 @@ fn eval_fast_native_in_place(
                 }
                 _ => unreachable!("URI native matched above"),
             };
-            res.ok().map(Value::String)
+            res.ok().map(Value::string)
         }
         NativeFunction::StringPrototypeCharAt => {
-            let Value::String(text) = this_val else {
+            let crate::ValueView::String(text) = this_val.view() else {
                 return None;
             };
-            let position = match args.first() {
-                None | Some(Value::Undefined) => 0.0,
-                Some(Value::Number(number)) if number.is_nan() => 0.0,
-                Some(Value::Number(number)) => number.trunc(),
+            let position = match args.first().as_ref().map(|v| v.view()) {
+                None | Some(crate::ValueView::Undefined) => 0.0,
+                Some(crate::ValueView::Number(number)) if number.is_nan() => 0.0,
+                Some(crate::ValueView::Number(number)) => number.trunc(),
                 _ => return None,
             };
             let code_unit = if position < 0.0 || position >= usize::MAX as f64 {
@@ -323,18 +334,18 @@ fn eval_fast_native_in_place(
             } else {
                 text.unit_at(position as usize)
             };
-            Some(Value::String(match code_unit {
+            Some(Value::string(match code_unit {
                 Some(unit) => JsString::from_code_unit(unit),
                 None => JsString::default(),
             }))
         }
         NativeFunction::StringPrototypeCharCodeAt => {
-            let Value::String(text) = this_val else {
+            let crate::ValueView::String(text) = this_val.view() else {
                 return None;
             };
-            let number = match args.first() {
-                Some(Value::Number(number)) => *number,
-                None | Some(Value::Undefined) => 0.0,
+            let number = match args.first().as_ref().map(|v| v.view()) {
+                Some(crate::ValueView::Number(number)) => number,
+                None | Some(crate::ValueView::Undefined) => 0.0,
                 _ => return None,
             };
             let position = if number.is_nan() { 0.0 } else { number.trunc() };
@@ -343,23 +354,23 @@ fn eval_fast_native_in_place(
             } else {
                 text.unit_at(position as usize)
             };
-            Some(Value::Number(code_unit.map_or(f64::NAN, f64::from)))
+            Some(Value::number(code_unit.map_or(f64::NAN, f64::from)))
         }
         NativeFunction::StringPrototypeSlice => {
-            let Value::String(text) = this_val else {
+            let crate::ValueView::String(text) = this_val.view() else {
                 return None;
             };
             let length = text.len_units();
             let start = fast_slice_index(length, args.first(), 0)?;
             let end = fast_slice_index(length, args.get(1), length)?;
-            Some(Value::String(if end <= start {
+            Some(Value::string(if end <= start {
                 JsString::default()
             } else {
                 text.slice_units(start, end)
             }))
         }
         NativeFunction::StringPrototypeSubstring => {
-            let Value::String(text) = this_val else {
+            let crate::ValueView::String(text) = this_val.view() else {
                 return None;
             };
             let length = text.len_units();
@@ -370,210 +381,216 @@ fn eval_fast_native_in_place(
             } else {
                 (end, start)
             };
-            Some(Value::String(text.slice_units(from, to)))
+            Some(Value::string(text.slice_units(from, to)))
         }
         NativeFunction::StringPrototypeSubstr => {
-            let Value::String(text) = this_val else {
+            let crate::ValueView::String(text) = this_val.view() else {
                 return None;
             };
             let length = text.len_units();
             let start = fast_slice_index(length, args.first(), 0)?;
             let remaining = length - start;
-            let count = match args.get(1) {
-                None | Some(Value::Undefined) => remaining,
-                Some(Value::Number(n)) if n.is_nan() || *n <= 0.0 => 0,
-                Some(Value::Number(n)) if n.is_infinite() => remaining,
-                Some(Value::Number(n)) => (n.trunc() as usize).min(remaining),
+            let count = match args.get(1).as_ref().map(|v| v.view()) {
+                None | Some(crate::ValueView::Undefined) => remaining,
+                Some(crate::ValueView::Number(n)) if n.is_nan() || n <= 0.0 => 0,
+                Some(crate::ValueView::Number(n)) if n.is_infinite() => remaining,
+                Some(crate::ValueView::Number(n)) => (n.trunc() as usize).min(remaining),
                 _ => return None,
             };
-            Some(Value::String(text.slice_units(start, start + count)))
+            Some(Value::string(text.slice_units(start, start + count)))
         }
         NativeFunction::StringPrototypeIndexOf => {
-            let Value::String(haystack) = this_val else {
+            let crate::ValueView::String(haystack) = this_val.view() else {
                 return None;
             };
-            let Some(Value::String(needle)) = args.first() else {
+            let Some(crate::ValueView::String(needle)) = args.first().as_ref().map(|v| v.view())
+            else {
                 return None;
             };
             let length = haystack.len_units();
             let start = fast_substring_index(length, args.get(1), 0)?;
-            Some(Value::Number(
+            Some(Value::number(
                 crate::string::find_code_units(haystack, needle, start)
                     .map_or(-1.0, |idx| idx as f64),
             ))
         }
         NativeFunction::StringPrototypeIncludes => {
-            let Value::String(haystack) = this_val else {
+            let crate::ValueView::String(haystack) = this_val.view() else {
                 return None;
             };
-            let Some(Value::String(needle)) = args.first() else {
+            let Some(crate::ValueView::String(needle)) = args.first().as_ref().map(|v| v.view())
+            else {
                 return None;
             };
             let length = haystack.len_units();
             let start = fast_substring_index(length, args.get(1), 0)?;
-            Some(Value::Boolean(
+            Some(Value::boolean(
                 crate::string::find_code_units(haystack, needle, start).is_some(),
             ))
         }
         NativeFunction::StringPrototypeStartsWith => {
-            let Value::String(haystack) = this_val else {
+            let crate::ValueView::String(haystack) = this_val.view() else {
                 return None;
             };
-            let Some(Value::String(needle)) = args.first() else {
+            let Some(crate::ValueView::String(needle)) = args.first().as_ref().map(|v| v.view())
+            else {
                 return None;
             };
             let length = haystack.len_units();
             let start = fast_substring_index(length, args.get(1), 0)?;
-            Some(Value::Boolean(crate::string::starts_with_code_units(
+            Some(Value::boolean(crate::string::starts_with_code_units(
                 haystack, needle, start,
             )))
         }
         NativeFunction::StringPrototypeEndsWith => {
-            let Value::String(haystack) = this_val else {
+            let crate::ValueView::String(haystack) = this_val.view() else {
                 return None;
             };
-            let Some(Value::String(needle)) = args.first() else {
+            let Some(crate::ValueView::String(needle)) = args.first().as_ref().map(|v| v.view())
+            else {
                 return None;
             };
             let length = haystack.len_units();
             let end = fast_substring_index(length, args.get(1), length)?;
-            Some(Value::Boolean(crate::string::ends_with_code_units(
+            Some(Value::boolean(crate::string::ends_with_code_units(
                 haystack, needle, end,
             )))
         }
         NativeFunction::StringPrototypeCodePointAt => {
-            let Value::String(text) = this_val else {
+            let crate::ValueView::String(text) = this_val.view() else {
                 return None;
             };
-            let number = match args.first() {
-                Some(Value::Number(number)) => *number,
-                None | Some(Value::Undefined) => 0.0,
+            let number = match args.first().as_ref().map(|v| v.view()) {
+                Some(crate::ValueView::Number(number)) => number,
+                None | Some(crate::ValueView::Undefined) => 0.0,
                 _ => return None,
             };
             let position = if number.is_nan() { 0.0 } else { number.trunc() };
             if position < 0.0 || !position.is_finite() {
-                return Some(Value::Undefined);
+                return Some(Value::undefined());
             }
             Some(
                 text.code_point_at(position as usize)
-                    .map_or(Value::Undefined, |cp| Value::Number(f64::from(cp))),
+                    .map_or(Value::undefined(), |cp| Value::number(f64::from(cp))),
             )
         }
         NativeFunction::StringPrototypeAt => {
-            let Value::String(text) = this_val else {
+            let crate::ValueView::String(text) = this_val.view() else {
                 return None;
             };
-            let rel = match args.first() {
-                None | Some(Value::Undefined) => 0.0,
-                Some(Value::Number(n)) if n.is_nan() => 0.0,
-                Some(Value::Number(n)) => n.trunc(),
+            let rel = match args.first().as_ref().map(|v| v.view()) {
+                None | Some(crate::ValueView::Undefined) => 0.0,
+                Some(crate::ValueView::Number(n)) if n.is_nan() => 0.0,
+                Some(crate::ValueView::Number(n)) => n.trunc(),
                 _ => return None,
             };
             let len = text.len_units() as f64;
             let k = if rel < 0.0 { len + rel } else { rel };
             if k < 0.0 || k >= len {
-                return Some(Value::Undefined);
+                return Some(Value::undefined());
             }
-            Some(text.unit_at(k as usize).map_or(Value::Undefined, |u| {
-                Value::String(JsString::from_code_unit(u))
+            Some(text.unit_at(k as usize).map_or(Value::undefined(), |u| {
+                Value::string(JsString::from_code_unit(u))
             }))
         }
-        NativeFunction::NumberIsFinite => Some(Value::Boolean(
-            matches!(args.first(), Some(Value::Number(n)) if n.is_finite()),
+        NativeFunction::NumberIsFinite => Some(Value::boolean(
+            matches!(args.first().as_ref().map(|v| v.view()), Some(crate::ValueView::Number(n)) if n.is_finite()),
         )),
-        NativeFunction::NumberIsNaN => Some(Value::Boolean(
-            matches!(args.first(), Some(Value::Number(n)) if n.is_nan()),
+        NativeFunction::NumberIsNaN => Some(Value::boolean(
+            matches!(args.first().as_ref().map(|v| v.view()), Some(crate::ValueView::Number(n)) if n.is_nan()),
         )),
-        NativeFunction::NumberIsInteger => Some(Value::Boolean(
-            matches!(args.first(), Some(Value::Number(n)) if n.is_finite() && n.trunc() == *n),
+        NativeFunction::NumberIsInteger => Some(Value::boolean(
+            matches!(args.first().as_ref().map(|v| v.view()), Some(crate::ValueView::Number(n)) if n.is_finite() && n.trunc() == n),
         )),
-        NativeFunction::NumberIsSafeInteger => Some(Value::Boolean(matches!(
-            args.first(),
-            Some(Value::Number(n))
-                if n.is_finite() && n.trunc() == *n && n.abs() <= 9_007_199_254_740_991.0
+        NativeFunction::NumberIsSafeInteger => Some(Value::boolean(matches!(
+            args.first().as_ref().map(|v| v.view()),
+            Some(crate::ValueView::Number(n))
+                if n.is_finite() && n.trunc() == n && n.abs() <= 9_007_199_254_740_991.0
         ))),
-        NativeFunction::GlobalIsFinite => match args.first() {
-            Some(Value::Number(n)) => Some(Value::Boolean(n.is_finite())),
-            None | Some(Value::Undefined) => Some(Value::Boolean(false)),
+        NativeFunction::GlobalIsFinite => match args.first().as_ref().map(|v| v.view()) {
+            Some(crate::ValueView::Number(n)) => Some(Value::boolean(n.is_finite())),
+            None | Some(crate::ValueView::Undefined) => Some(Value::boolean(false)),
             _ => None,
         },
-        NativeFunction::GlobalIsNaN => match args.first() {
-            Some(Value::Number(n)) => Some(Value::Boolean(n.is_nan())),
-            None | Some(Value::Undefined) => Some(Value::Boolean(true)),
+        NativeFunction::GlobalIsNaN => match args.first().as_ref().map(|v| v.view()) {
+            Some(crate::ValueView::Number(n)) => Some(Value::boolean(n.is_nan())),
+            None | Some(crate::ValueView::Undefined) => Some(Value::boolean(true)),
             _ => None,
         },
         NativeFunction::ObjectIs => {
-            let a = args.first().unwrap_or(&Value::Undefined);
-            let b = args.get(1).unwrap_or(&Value::Undefined);
-            Some(Value::Boolean(a.same_value(b)))
+            let a = args.first().unwrap_or(const { &Value::undefined() });
+            let b = args.get(1).unwrap_or(const { &Value::undefined() });
+            Some(Value::boolean(a.same_value(b)))
         }
         NativeFunction::ObjectPrototypeHasOwnProperty => {
-            let Value::Object(obj) = this_val else {
+            let crate::ValueView::Object(obj) = this_val.view() else {
                 return None;
             };
             if obj.is_module_namespace_exotic() || obj.is_typed_array_exotic() {
                 return None;
             }
-            let Some(Value::String(key)) = args.first() else {
+            let Some(crate::ValueView::String(key)) = args.first().as_ref().map(|v| v.view())
+            else {
                 return None;
             };
-            Some(Value::Boolean(obj.has_own_property_js(key)))
+            Some(Value::boolean(obj.has_own_property_js(key)))
         }
         NativeFunction::ObjectHasOwn => {
-            let Some(Value::Object(obj)) = args.first() else {
+            let Some(crate::ValueView::Object(obj)) = args.first().as_ref().map(|v| v.view())
+            else {
                 return None;
             };
             if obj.is_module_namespace_exotic() || obj.is_typed_array_exotic() {
                 return None;
             }
-            let Some(Value::String(key)) = args.get(1) else {
+            let Some(crate::ValueView::String(key)) = args.get(1).as_ref().map(|v| v.view()) else {
                 return None;
             };
-            Some(Value::Boolean(obj.has_own_property_js(key)))
+            Some(Value::boolean(obj.has_own_property_js(key)))
         }
-        NativeFunction::ArrayIsArray => match args.first() {
-            Some(Value::Proxy(_)) => None,
-            Some(Value::Array(_)) => Some(Value::Boolean(true)),
-            Some(Value::Object(object)) => realm
+        NativeFunction::ArrayIsArray => match args.first().as_ref().map(|v| v.view()) {
+            Some(crate::ValueView::Proxy(_)) => None,
+            Some(crate::ValueView::Array(_)) => Some(Value::boolean(true)),
+            Some(crate::ValueView::Object(object)) => realm
                 .array_prototype()
-                .map(|proto| Value::Boolean(object.ptr_eq(&proto))),
-            _ => Some(Value::Boolean(false)),
+                .map(|proto| Value::boolean(object.ptr_eq(&proto))),
+            _ => Some(Value::boolean(false)),
         },
         NativeFunction::ArrayPrototypeAt => {
-            let Value::Array(arr) = this_val else {
+            let crate::ValueView::Array(arr) = this_val.view() else {
                 return None;
             };
-            let rel = match args.first() {
-                None | Some(Value::Undefined) => 0.0,
-                Some(Value::Number(n)) if n.is_nan() => 0.0,
-                Some(Value::Number(n)) => n.trunc(),
+            let rel = match args.first().as_ref().map(|v| v.view()) {
+                None | Some(crate::ValueView::Undefined) => 0.0,
+                Some(crate::ValueView::Number(n)) if n.is_nan() => 0.0,
+                Some(crate::ValueView::Number(n)) => n.trunc(),
                 _ => return None,
             };
             arr.with_dense_readable_elements(|elements| {
                 let len = elements.len() as f64;
                 let k = if rel < 0.0 { len + rel } else { rel };
                 if k < 0.0 || k >= len {
-                    Value::Undefined
+                    Value::undefined()
                 } else {
                     super::vm_bindings::clone_local_value(&elements[k as usize])
                 }
             })
         }
         NativeFunction::ArrayPrototypeIndexOf => {
-            let Value::Array(arr) = this_val else {
+            let crate::ValueView::Array(arr) = this_val.view() else {
                 return None;
             };
-            let from_num = match args.get(1) {
-                None | Some(Value::Undefined) => 0.0,
-                Some(Value::Number(n)) if n.is_nan() => 0.0,
-                Some(Value::Number(n)) => n.trunc(),
+            let from_num = match args.get(1).as_ref().map(|v| v.view()) {
+                None | Some(crate::ValueView::Undefined) => 0.0,
+                Some(crate::ValueView::Number(n)) if n.is_nan() => 0.0,
+                Some(crate::ValueView::Number(n)) => n.trunc(),
                 _ => return None,
             };
-            let search = args.first().unwrap_or(&Value::Undefined);
+            let search = args.first().unwrap_or(const { &Value::undefined() });
             arr.with_dense_readable_elements(|elements| {
                 let len = elements.len();
                 if len == 0 || from_num >= len as f64 {
-                    return Value::Number(-1.0);
+                    return Value::number(-1.0);
                 }
                 let start = if from_num >= 0.0 {
                     from_num as usize
@@ -583,33 +600,33 @@ fn eval_fast_native_in_place(
                 elements[start..]
                     .iter()
                     .position(|el| el == search)
-                    .map_or(Value::Number(-1.0), |off| {
-                        Value::Number((start + off) as f64)
+                    .map_or(Value::number(-1.0), |off| {
+                        Value::number((start + off) as f64)
                     })
             })
         }
         NativeFunction::ArrayPrototypeIncludes => {
-            let Value::Array(arr) = this_val else {
+            let crate::ValueView::Array(arr) = this_val.view() else {
                 return None;
             };
-            let from_num = match args.get(1) {
-                None | Some(Value::Undefined) => 0.0,
-                Some(Value::Number(n)) if n.is_nan() => 0.0,
-                Some(Value::Number(n)) => n.trunc(),
+            let from_num = match args.get(1).as_ref().map(|v| v.view()) {
+                None | Some(crate::ValueView::Undefined) => 0.0,
+                Some(crate::ValueView::Number(n)) if n.is_nan() => 0.0,
+                Some(crate::ValueView::Number(n)) => n.trunc(),
                 _ => return None,
             };
-            let search = args.first().unwrap_or(&Value::Undefined);
+            let search = args.first().unwrap_or(const { &Value::undefined() });
             arr.with_dense_readable_elements(|elements| {
                 let len = elements.len();
                 if len == 0 || from_num >= len as f64 {
-                    return Value::Boolean(false);
+                    return Value::boolean(false);
                 }
                 let start = if from_num >= 0.0 {
                     from_num as usize
                 } else {
                     ((len as f64) + from_num).max(0.0) as usize
                 };
-                Value::Boolean(
+                Value::boolean(
                     elements[start..]
                         .iter()
                         .any(|el| el.same_value_zero(search)),
@@ -617,35 +634,35 @@ fn eval_fast_native_in_place(
             })
         }
         NativeFunction::ArrayPrototypeLastIndexOf => {
-            let Value::Array(arr) = this_val else {
+            let crate::ValueView::Array(arr) = this_val.view() else {
                 return None;
             };
             let explicit_from = if args.len() >= 2 {
-                match &args[1] {
-                    Value::Undefined | Value::Number(_) => Some(&args[1]),
+                match (args[1]).view() {
+                    crate::ValueView::Undefined | crate::ValueView::Number(_) => Some(&args[1]),
                     _ => return None,
                 }
             } else {
                 None
             };
-            let search = args.first().unwrap_or(&Value::Undefined);
+            let search = args.first().unwrap_or(const { &Value::undefined() });
             arr.with_dense_readable_elements(|elements| {
                 let len = elements.len();
                 if len == 0 {
-                    return Value::Number(-1.0);
+                    return Value::number(-1.0);
                 }
-                let end_inclusive = match explicit_from {
+                let end_inclusive = match explicit_from.as_ref().map(|v| v.view()) {
                     None => len - 1,
-                    Some(Value::Undefined) => 0,
-                    Some(Value::Number(n)) if n.is_nan() => 0,
-                    Some(Value::Number(n)) => {
+                    Some(crate::ValueView::Undefined) => 0,
+                    Some(crate::ValueView::Number(n)) if n.is_nan() => 0,
+                    Some(crate::ValueView::Number(n)) => {
                         let t = n.trunc();
                         if t >= 0.0 {
                             t.min((len - 1) as f64) as usize
                         } else {
                             let k = (len as f64) + t;
                             if k < 0.0 {
-                                return Value::Number(-1.0);
+                                return Value::number(-1.0);
                             }
                             k as usize
                         }
@@ -655,11 +672,11 @@ fn eval_fast_native_in_place(
                 elements[..=end_inclusive]
                     .iter()
                     .rposition(|el| el == search)
-                    .map_or(Value::Number(-1.0), |idx| Value::Number(idx as f64))
+                    .map_or(Value::number(-1.0), |idx| Value::number(idx as f64))
             })
         }
         NativeFunction::ArrayPrototypeSlice => {
-            let Value::Array(arr) = this_val else {
+            let crate::ValueView::Array(arr) = this_val.view() else {
                 return None;
             };
             if !crate::array::species_is_intrinsic_array_in_realm(arr, realm) {
@@ -678,132 +695,157 @@ fn eval_fast_native_in_place(
                         .collect::<Vec<_>>()
                 })
             })??;
-            Some(Value::Array(crate::ArrayRef::new(realm, sliced)))
+            Some(Value::array(crate::ArrayRef::new(realm, sliced)))
         }
         NativeFunction::NumberPrototypeToString => {
-            let Value::Number(number) = this_val else {
+            let crate::ValueView::Number(number) = this_val.view() else {
                 return None;
             };
-            let radix = match args.first() {
-                None | Some(Value::Undefined) => 10,
-                Some(Value::Number(radix))
-                    if radix.fract() == 0.0 && (2.0..=36.0).contains(radix) =>
+            let radix = match args.first().as_ref().map(|v| v.view()) {
+                None | Some(crate::ValueView::Undefined) => 10,
+                Some(crate::ValueView::Number(radix))
+                    if radix.fract() == 0.0 && (2.0..=36.0).contains(&radix) =>
                 {
-                    *radix as u32
+                    radix as u32
                 }
                 _ => return None,
             };
-            crate::number::number_to_radix_string(*number, radix)
+            crate::number::number_to_radix_string(number, radix)
                 .ok()
-                .map(|s| Value::String(s.into()))
+                .map(|s| Value::string(s.into()))
         }
-        NativeFunction::DatePrototypeGetTime => matches!(this_val, Value::Object(_))
-            .then(|| crate::date::native_date_prototype_get_time(this_val.clone()).ok())?,
-        NativeFunction::DatePrototypeGetTimezoneOffset => matches!(this_val, Value::Object(_))
-            .then(|| {
+        NativeFunction::DatePrototypeGetTime => {
+            matches!(this_val.view(), crate::ValueView::Object(_))
+                .then(|| crate::date::native_date_prototype_get_time(this_val.clone()).ok())?
+        }
+        NativeFunction::DatePrototypeGetTimezoneOffset => {
+            matches!(this_val.view(), crate::ValueView::Object(_)).then(|| {
                 crate::date::native_date_prototype_get_timezone_offset(this_val.clone()).ok()
-            })?,
-        NativeFunction::DatePrototypeGetYear => matches!(this_val, Value::Object(_))
-            .then(|| crate::date::native_date_prototype_get_year(this_val.clone()).ok())?,
-        NativeFunction::DatePrototypeGetUtcDate => matches!(this_val, Value::Object(_))
-            .then(|| crate::date::native_date_prototype_get_utc_date(this_val.clone()).ok())?,
-        NativeFunction::DatePrototypeGetUtcDay => matches!(this_val, Value::Object(_))
-            .then(|| crate::date::native_date_prototype_get_utc_day(this_val.clone()).ok())?,
-        NativeFunction::DatePrototypeGetUtcFullYear => matches!(this_val, Value::Object(_))
-            .then(|| crate::date::native_date_prototype_get_utc_full_year(this_val.clone()).ok())?,
-        NativeFunction::DatePrototypeGetUtcHours => matches!(this_val, Value::Object(_))
-            .then(|| crate::date::native_date_prototype_get_utc_hours(this_val.clone()).ok())?,
-        NativeFunction::DatePrototypeGetUtcMilliseconds => matches!(this_val, Value::Object(_))
-            .then(|| {
+            })?
+        }
+        NativeFunction::DatePrototypeGetYear => {
+            matches!(this_val.view(), crate::ValueView::Object(_))
+                .then(|| crate::date::native_date_prototype_get_year(this_val.clone()).ok())?
+        }
+        NativeFunction::DatePrototypeGetUtcDate => {
+            matches!(this_val.view(), crate::ValueView::Object(_))
+                .then(|| crate::date::native_date_prototype_get_utc_date(this_val.clone()).ok())?
+        }
+        NativeFunction::DatePrototypeGetUtcDay => {
+            matches!(this_val.view(), crate::ValueView::Object(_))
+                .then(|| crate::date::native_date_prototype_get_utc_day(this_val.clone()).ok())?
+        }
+        NativeFunction::DatePrototypeGetUtcFullYear => {
+            matches!(this_val.view(), crate::ValueView::Object(_)).then(|| {
+                crate::date::native_date_prototype_get_utc_full_year(this_val.clone()).ok()
+            })?
+        }
+        NativeFunction::DatePrototypeGetUtcHours => {
+            matches!(this_val.view(), crate::ValueView::Object(_))
+                .then(|| crate::date::native_date_prototype_get_utc_hours(this_val.clone()).ok())?
+        }
+        NativeFunction::DatePrototypeGetUtcMilliseconds => {
+            matches!(this_val.view(), crate::ValueView::Object(_)).then(|| {
                 crate::date::native_date_prototype_get_utc_milliseconds(this_val.clone()).ok()
-            })?,
-        NativeFunction::DatePrototypeGetUtcMinutes => matches!(this_val, Value::Object(_))
-            .then(|| crate::date::native_date_prototype_get_utc_minutes(this_val.clone()).ok())?,
-        NativeFunction::DatePrototypeGetUtcMonth => matches!(this_val, Value::Object(_))
-            .then(|| crate::date::native_date_prototype_get_utc_month(this_val.clone()).ok())?,
-        NativeFunction::DatePrototypeGetUtcSeconds => matches!(this_val, Value::Object(_))
-            .then(|| crate::date::native_date_prototype_get_utc_seconds(this_val.clone()).ok())?,
-        NativeFunction::DatePrototypeValueOf => matches!(this_val, Value::Object(_))
-            .then(|| crate::date::native_date_prototype_value_of(this_val.clone()).ok())?,
+            })?
+        }
+        NativeFunction::DatePrototypeGetUtcMinutes => {
+            matches!(this_val.view(), crate::ValueView::Object(_)).then(|| {
+                crate::date::native_date_prototype_get_utc_minutes(this_val.clone()).ok()
+            })?
+        }
+        NativeFunction::DatePrototypeGetUtcMonth => {
+            matches!(this_val.view(), crate::ValueView::Object(_))
+                .then(|| crate::date::native_date_prototype_get_utc_month(this_val.clone()).ok())?
+        }
+        NativeFunction::DatePrototypeGetUtcSeconds => {
+            matches!(this_val.view(), crate::ValueView::Object(_)).then(|| {
+                crate::date::native_date_prototype_get_utc_seconds(this_val.clone()).ok()
+            })?
+        }
+        NativeFunction::DatePrototypeValueOf => {
+            matches!(this_val.view(), crate::ValueView::Object(_))
+                .then(|| crate::date::native_date_prototype_value_of(this_val.clone()).ok())?
+        }
         NativeFunction::MapPrototypeGet => {
-            let Value::Map(map) = this_val else {
+            let crate::ValueView::Map(map) = this_val.view() else {
                 return None;
             };
-            let key = args.first().unwrap_or(&Value::Undefined);
-            Some(map.get(key).unwrap_or(Value::Undefined))
+            let key = args.first().unwrap_or(const { &Value::undefined() });
+            Some(map.get(key).unwrap_or(Value::undefined()))
         }
         NativeFunction::MapPrototypeHas => {
-            let Value::Map(map) = this_val else {
+            let crate::ValueView::Map(map) = this_val.view() else {
                 return None;
             };
-            let key = args.first().unwrap_or(&Value::Undefined);
-            Some(Value::Boolean(map.has(key)))
+            let key = args.first().unwrap_or(const { &Value::undefined() });
+            Some(Value::boolean(map.has(key)))
         }
         NativeFunction::MapPrototypeDelete => {
-            let Value::Map(map) = this_val else {
+            let crate::ValueView::Map(map) = this_val.view() else {
                 return None;
             };
-            let key = args.first().unwrap_or(&Value::Undefined);
-            Some(Value::Boolean(map.delete(key)))
+            let key = args.first().unwrap_or(const { &Value::undefined() });
+            Some(Value::boolean(map.delete(key)))
         }
         NativeFunction::MapPrototypeSet => {
-            let Value::Map(map) = this_val else {
+            let crate::ValueView::Map(map) = this_val.view() else {
                 return None;
             };
-            let key = args
-                .get_mut(0)
-                .map_or(Value::Undefined, |s| std::mem::replace(s, Value::Undefined));
-            let val = args
-                .get_mut(1)
-                .map_or(Value::Undefined, |s| std::mem::replace(s, Value::Undefined));
+            let key = args.get_mut(0).map_or(Value::undefined(), |s| {
+                std::mem::replace(s, Value::undefined())
+            });
+            let val = args.get_mut(1).map_or(Value::undefined(), |s| {
+                std::mem::replace(s, Value::undefined())
+            });
             map.set(key, val);
-            Some(Value::Map(map.clone()))
+            Some(Value::map(map.clone()))
         }
         NativeFunction::SetPrototypeHas => {
-            let Value::Set(set) = this_val else {
+            let crate::ValueView::Set(set) = this_val.view() else {
                 return None;
             };
-            let val = args.first().unwrap_or(&Value::Undefined);
-            Some(Value::Boolean(set.has(val)))
+            let val = args.first().unwrap_or(const { &Value::undefined() });
+            Some(Value::boolean(set.has(val)))
         }
         NativeFunction::SetPrototypeDelete => {
-            let Value::Set(set) = this_val else {
+            let crate::ValueView::Set(set) = this_val.view() else {
                 return None;
             };
-            let val = args.first().unwrap_or(&Value::Undefined);
-            Some(Value::Boolean(set.delete(val)))
+            let val = args.first().unwrap_or(const { &Value::undefined() });
+            Some(Value::boolean(set.delete(val)))
         }
         NativeFunction::SetPrototypeAdd => {
-            let Value::Set(set) = this_val else {
+            let crate::ValueView::Set(set) = this_val.view() else {
                 return None;
             };
-            let val = args
-                .get_mut(0)
-                .map_or(Value::Undefined, |s| std::mem::replace(s, Value::Undefined));
+            let val = args.get_mut(0).map_or(Value::undefined(), |s| {
+                std::mem::replace(s, Value::undefined())
+            });
             set.add(val);
-            Some(Value::Set(set.clone()))
+            Some(Value::set(set.clone()))
         }
         NativeFunction::ArrayPrototypePush => {
-            let Value::Array(arr) = this_val else {
+            let crate::ValueView::Array(arr) = this_val.view() else {
                 return None;
             };
             let new_len =
                 arr.with_plain_dense_mutation_in_realm(realm, args.len(), |elements| {
                     elements.extend(
                         args.iter_mut()
-                            .map(|slot| std::mem::replace(slot, Value::Undefined)),
+                            .map(|slot| std::mem::replace(slot, Value::undefined())),
                     );
                     elements.len()
                 })?;
-            Some(Value::Number(new_len as f64))
+            Some(Value::number(new_len as f64))
         }
         NativeFunction::ArrayPrototypePop => {
-            let Value::Array(arr) = this_val else {
+            let crate::ValueView::Array(arr) = this_val.view() else {
                 return None;
             };
             let popped =
                 arr.with_plain_dense_mutation_in_realm(realm, 0, |elements| elements.pop())?;
-            Some(popped.unwrap_or(Value::Undefined))
+            Some(popped.unwrap_or(Value::undefined()))
         }
         NativeFunction::Test262AssertSameValue => {
             crate::global::native_test262_assert_same_value(args).ok()
@@ -814,10 +856,10 @@ fn eval_fast_native_in_place(
 
 #[inline(always)]
 fn fast_slice_index(length: usize, value: Option<&Value>, default: usize) -> Option<usize> {
-    match value {
-        None | Some(Value::Undefined) => Some(default),
-        Some(Value::Number(n)) if n.is_nan() => Some(0),
-        Some(Value::Number(n)) => {
+    match value.as_ref().map(|v| v.view()) {
+        None | Some(crate::ValueView::Undefined) => Some(default),
+        Some(crate::ValueView::Number(n)) if n.is_nan() => Some(0),
+        Some(crate::ValueView::Number(n)) => {
             let integer = n.trunc();
             Some(if integer < 0.0 {
                 (length as f64 + integer).max(0.0) as usize
@@ -831,10 +873,10 @@ fn fast_slice_index(length: usize, value: Option<&Value>, default: usize) -> Opt
 
 #[inline(always)]
 fn fast_substring_index(length: usize, value: Option<&Value>, default: usize) -> Option<usize> {
-    match value {
-        None | Some(Value::Undefined) => Some(default),
-        Some(Value::Number(n)) if n.is_nan() || *n <= 0.0 => Some(0),
-        Some(Value::Number(n)) => Some(n.trunc().min(length as f64) as usize),
+    match value.as_ref().map(|v| v.view()) {
+        None | Some(crate::ValueView::Undefined) => Some(default),
+        Some(crate::ValueView::Number(n)) if n.is_nan() || n <= 0.0 => Some(0),
+        Some(crate::ValueView::Number(n)) => Some(n.trunc().min(length as f64) as usize),
         _ => None,
     }
 }
@@ -869,7 +911,7 @@ mod tests {
                      Math.atan2(0, -0) > 3\
                  ].join(':');"
             ),
-            Ok(Value::String(
+            Ok(Value::string(
                 "-Infinity:-Infinity:Infinity:Infinity:Infinity:-Infinity:Infinity:-Infinity:true:true:true:true:11:-5:31:true".into()
             ))
         );
@@ -902,7 +944,7 @@ mod tests {
                      s.has(-0)\
                  ].join(':');"
             ),
-            Ok(Value::String(
+            Ok(Value::string(
                 "true:true:true:zero:true:Infinity:true:false:true:true:true:Infinity:true:false"
                     .into()
             ))
@@ -942,7 +984,7 @@ mod tests {
                      intercepted, sub.length\
                  ].join(':');"
             ),
-            Ok(Value::String(
+            Ok(Value::string(
                 "4:4:1,2,3:true:3:true:1:true:true:true:true:99:2".into()
             ))
         );
@@ -965,7 +1007,7 @@ mod tests {
                      s.substr(-4, 2) === '😀'\
                  ].join(':');"
             ),
-            Ok(Value::String("2:6:2:-1:10:-1:true:true:true".into()))
+            Ok(Value::string("2:6:2:-1:10:-1:true:true:true".into()))
         );
     }
 
@@ -1039,7 +1081,7 @@ mod tests {
                      Object.hasOwn(obj, 'toString')\
                  ].join(':');"
             ),
-            Ok(Value::String(
+            Ok(Value::string(
                 "true:false:true:true:30:true:true:-1:true:2:true:4:0:0:true:1:true:2:2,3:3:true:true:true:128512:c:true:true:false:false:true:false:true:false:true:true:false:true:true:false:true:false"
                     .into()
             ))

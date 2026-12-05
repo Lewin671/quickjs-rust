@@ -392,6 +392,18 @@ impl Value {
         }
     }
 
+    /// Adds `delta` in place if this slot currently holds a Number, returning
+    /// `true` on hit and leaving the slot untouched on miss.
+    #[inline(always)]
+    pub(crate) fn add_if_number(&mut self, delta: f64) -> bool {
+        if let Self::Number(dst) = self {
+            *dst += delta;
+            true
+        } else {
+            false
+        }
+    }
+
     /// Overwrites this slot in place if it currently holds a Boolean, returning
     /// `true` on hit and leaving the slot untouched on miss.
     #[inline(always)]

@@ -110,14 +110,14 @@ mod tests {
             let object = ObjectRef::with_prototype(HashMap::new(), Some(prototype.clone()), domain);
             object.define_property(
                 "length".into(),
-                crate::Property::non_enumerable(Value::Number(count as f64)),
+                crate::Property::non_enumerable(Value::number(count as f64)),
             );
             for i in 0..count {
-                object.define_property(i.to_string(), crate::Property::enumerable(Value::Null));
+                object.define_property(i.to_string(), crate::Property::enumerable(Value::null()));
             }
             object.define_symbol_property(
                 iterator.clone(),
-                crate::Property::non_enumerable(Value::Undefined),
+                crate::Property::non_enumerable(Value::undefined()),
             );
             object
         };
@@ -126,7 +126,7 @@ mod tests {
         }
         assert_eq!(realm.arguments_layouts.borrow().len(), 32);
         let object = make(1);
-        object.define_symbol_property(symbol(domain), crate::Property::enumerable(Value::Null));
+        object.define_symbol_property(symbol(domain), crate::Property::enumerable(Value::null()));
         realm.retain_arguments_layout(&object);
         assert_eq!(realm.arguments_layouts.borrow().len(), 32);
         assert!(
@@ -174,7 +174,7 @@ mod array_seed_tests {
             matches!(a.prototype_slot(), Some(crate::Prototype::Object(p)) if p.ptr_eq(&prototype))
         );
         assert!(early.prototype_slot().is_none());
-        a.define_property("x".into(), crate::Property::enumerable(Value::Number(1.0)));
+        a.define_property("x".into(), crate::Property::enumerable(Value::number(1.0)));
         assert_ne!(a.named_version(), b.named_version());
         assert!(b.property("x").is_none());
         assert!(b.with_named(|store| store.is_none()));
@@ -198,8 +198,8 @@ mod string_layout_tests {
             realm.string_wrapper_store(Some(prototype), 5.0),
             "other".into(),
         );
-        assert_eq!(a.get("length"), Some(Value::Number(3.0)));
-        assert_eq!(b.get("length"), Some(Value::Number(5.0)));
+        assert_eq!(a.get("length"), Some(Value::number(3.0)));
+        assert_eq!(b.get("length"), Some(Value::number(5.0)));
         assert_eq!(a.string_data().unwrap(), "one");
         assert_eq!(b.string_data().unwrap(), "other");
         a.with_named(|s| b.with_named(|t| assert!(Rc::ptr_eq(s.layout(), t.layout()))));

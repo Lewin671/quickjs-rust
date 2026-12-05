@@ -407,7 +407,7 @@ pub(in crate::bytecode) fn resolve_frame_bytecode_and_realm<'a>(
     if !is_root
         && header.program.is_none()
         && header.service.owner.get().is_none()
-        && let Value::Function(f) = &prefix[0]
+        && let crate::ValueView::Function(f) = (prefix[0]).view()
     {
         return (
             f.bytecode.as_deref().expect("active callee bytecode"),
@@ -457,8 +457,8 @@ pub(in crate::bytecode) fn resolve_frame_bytecode<'a>(
     if let Some(bc) = program {
         return bc;
     }
-    match &prefix[0] {
-        Value::Function(f) => f.bytecode.as_deref().expect("active callee bytecode"),
+    match (prefix[0]).view() {
+        crate::ValueView::Function(f) => f.bytecode.as_deref().expect("active callee bytecode"),
         _ => unreachable!("active frame must carry bytecode"),
     }
 }
@@ -477,8 +477,8 @@ pub(in crate::bytecode) fn resolve_frame_realm<'a>(
     if let Some(env) = owner {
         return env.realm();
     }
-    match &prefix[0] {
-        Value::Function(f) => f.creation_realm(),
+    match (prefix[0]).view() {
+        crate::ValueView::Function(f) => f.creation_realm(),
         _ => unreachable!("indexed frame must carry callee function"),
     }
 }
@@ -497,8 +497,8 @@ pub(in crate::bytecode) fn resolve_frame_creation<'a>(
     if let Some(env) = owner {
         return env.creation_context_ref();
     }
-    match &prefix[0] {
-        Value::Function(f) => f.creation_context(),
+    match (prefix[0]).view() {
+        crate::ValueView::Function(f) => f.creation_context(),
         _ => unreachable!("indexed frame must carry callee function"),
     }
 }
@@ -549,7 +549,7 @@ pub(in crate::bytecode) fn resolve_local_upvalue_cell<'a>(
     slot: usize,
 ) -> Option<&'a BindingCell> {
     if (header.flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0
-        && let Value::Function(owner) = &prefix[0]
+        && let crate::ValueView::Function(owner) = (prefix[0]).view()
     {
         if slot < CLEAN_SIMPLE_INIT_MASK_BITS {
             let idx = bytecode.fast_received_index[slot];
@@ -672,8 +672,8 @@ impl<'a> Vm<'a, '_> {
             return FrameBytecode::Shared(Rc::clone(bc));
         }
         let base = header.service.base as usize;
-        match &self.runtime.active_storage.registers[base - PREFIX] {
-            Value::Function(f) => FrameBytecode::Shared(Rc::clone(
+        match (self.runtime.active_storage.registers[base - PREFIX]).view() {
+            crate::ValueView::Function(f) => FrameBytecode::Shared(Rc::clone(
                 f.bytecode.as_ref().expect("active callee bytecode"),
             )),
             _ => unreachable!("active frame must carry bytecode"),
@@ -815,8 +815,8 @@ impl<'a> Vm<'a, '_> {
         if let Some(env) = self.owner_env_ref() {
             return env.private_environment();
         }
-        match &self.top_prefix()[0] {
-            Value::Function(f) => f.private_environment(),
+        match (self.top_prefix()[0]).view() {
+            crate::ValueView::Function(f) => f.private_environment(),
             _ => None,
         }
     }
@@ -826,8 +826,8 @@ impl<'a> Vm<'a, '_> {
         if let Some(env) = self.owner_env_ref() {
             return env.home_object();
         }
-        match &self.top_prefix()[0] {
-            Value::Function(f) => f.home_object(),
+        match (self.top_prefix()[0]).view() {
+            crate::ValueView::Function(f) => f.home_object(),
             _ => None,
         }
     }
@@ -860,8 +860,8 @@ impl<'a> Vm<'a, '_> {
             return env.this_value();
         }
         let prefix = self.top_prefix();
-        match &prefix[0] {
-            Value::Function(f) => match f.lexical_call() {
+        match (prefix[0]).view() {
+            crate::ValueView::Function(f) => match f.lexical_call() {
                 Some(owner) => owner.this.read(),
                 None => Ok(prefix[1].clone()),
             },
@@ -879,7 +879,7 @@ impl<'a> Vm<'a, '_> {
         if header.service.owner.get().is_none() {
             let base = header.service.base as usize;
             let prefix = &self.runtime.active_storage.registers[base - PREFIX..base];
-            let Value::Function(function) = &prefix[0] else {
+            let crate::ValueView::Function(function) = (prefix[0]).view() else {
                 unreachable!("indexed frame must carry callee function");
             };
             let _ = header.service.owner.get_or_init(|| {
@@ -892,7 +892,8 @@ impl<'a> Vm<'a, '_> {
                     function,
                     &mut context,
                     prefix[1].clone(),
-                    (!matches!(prefix[2], Value::Undefined)).then(|| prefix[2].clone()),
+                    (!matches!(prefix[2].view(), crate::ValueView::Undefined))
+                        .then(|| prefix[2].clone()),
                 );
                 header.service.routes.receiver.set(CallSlotRef::CONTEXT);
                 header.service.routes.target.set(CallSlotRef::CONTEXT);
@@ -931,7 +932,7 @@ impl<'a> Vm<'a, '_> {
     #[inline(always)]
     pub(in crate::bytecode) fn direct_readonly_upvalue_owner(&self) -> Option<&Function> {
         if (self.top_header().flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0
-            && let Value::Function(f) = &self.top_prefix()[0]
+            && let crate::ValueView::Function(f) = (self.top_prefix()[0]).view()
         {
             Some(f)
         } else {
@@ -1048,7 +1049,8 @@ impl<'a> Vm<'a, '_> {
         if (header.flags & CLEAN_SIMPLE) != 0 {
             debug_assert!(header.cold.is_none());
             let base = header.service.base as usize;
-            let Value::Function(func) = &self.runtime.active_storage.registers[base - PREFIX]
+            let crate::ValueView::Function(func) =
+                (self.runtime.active_storage.registers[base - PREFIX]).view()
             else {
                 unreachable!("CLEAN_SIMPLE frame carries callee function in prefix[0]");
             };
@@ -1098,7 +1100,9 @@ impl<'a> Vm<'a, '_> {
         let top = self.runtime.active_storage.frames.len() - 1;
         let header = &self.runtime.active_storage.frames[top];
         let base = header.service.base as usize;
-        let Value::Function(func) = &self.runtime.active_storage.registers[base - PREFIX] else {
+        let crate::ValueView::Function(func) =
+            (self.runtime.active_storage.registers[base - PREFIX]).view()
+        else {
             unreachable!("CLEAN_SIMPLE frame carries callee function in prefix[0]");
         };
         let bc = func.bytecode.as_deref().expect("active callee bytecode");
@@ -1261,7 +1265,7 @@ impl<'a> Vm<'a, '_> {
         let base = self.top_base();
         store_slot(
             &mut self.runtime.active_storage.registers[base + slot],
-            Value::Undefined,
+            Value::undefined(),
         );
         if slot < 128 {
             let bit = 1_u128 << slot;
@@ -1285,7 +1289,7 @@ impl<'a> Vm<'a, '_> {
             let base = self.top_base();
             let value = std::mem::replace(
                 &mut self.runtime.active_storage.registers[base + slot],
-                Value::Undefined,
+                Value::undefined(),
             );
             if slot < 128 {
                 if slot >= 32 && (self.top_header().flags & CLEAN_SIMPLE) != 0 {
@@ -1309,7 +1313,7 @@ impl<'a> Vm<'a, '_> {
         let base = self.top_base();
         std::mem::replace(
             &mut self.runtime.active_storage.registers[base + reg as usize],
-            Value::Undefined,
+            Value::undefined(),
         )
     }
 
@@ -1337,7 +1341,7 @@ impl<'a> Vm<'a, '_> {
             self.runtime.active_storage.registers[base..base + width].get_mut(start_reg..)
         {
             for slot in slice {
-                store_slot(slot, Value::Undefined);
+                store_slot(slot, Value::undefined());
             }
         }
     }

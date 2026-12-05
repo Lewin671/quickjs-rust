@@ -42,10 +42,10 @@ fn cold_reuse_releases_values_and_charges_inner_capacity() {
     let object = ObjectRef::new(Default::default(), root.activation.realm().atoms());
     let weak = object.downgrade();
     let mut cold = pool.take_cold();
-    cold.pending_abrupt = Some(super::super::vm_try::PendingAbrupt::Return(Value::Object(
+    cold.pending_abrupt = Some(super::super::vm_try::PendingAbrupt::Return(Value::object(
         object.clone(),
     )));
-    cold.with_stack.push(Value::Object(object));
+    cold.with_stack.push(Value::object(object));
     let address = &*cold as *const _;
     pool.put_cold(cold);
     assert!(weak.upgrade().is_none());
@@ -98,9 +98,9 @@ fn releasing_a_value_can_drop_another_frame_using_the_same_pool() {
         Some(crate::bytecode::GeneratorState::SuspendedStart(record));
     let mut storage = runtime.frame_stacks.take(false);
     storage
-        .push(Value::Undefined, Value::Undefined, None, 1, 0, 0, 0)
+        .push(Value::undefined(), Value::undefined(), None, 1, 0, 0, 0)
         .unwrap();
-    storage.registers[crate::bytecode::frame_bank::PREFIX] = Value::Object(holder);
+    storage.registers[crate::bytecode::frame_bank::PREFIX] = Value::object(holder);
     runtime.frame_stacks.put(storage);
     assert!(
         weak.upgrade().is_none(),

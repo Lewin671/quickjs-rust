@@ -1013,7 +1013,7 @@ impl Compiler {
     }
 
     pub(super) fn emit_load_undefined(&mut self) {
-        let slot = self.const_slot(Value::Undefined);
+        let slot = self.const_slot(Value::undefined());
         self.emit(Op::LoadConst(slot));
     }
 }
@@ -1076,12 +1076,9 @@ mod tests {
                 .iter()
                 .all(|inst| inst.op != RegOp::SetProp)
         );
-        assert!(
-            bytecode
-                .constants
-                .iter()
-                .all(|value| !matches!(value, Value::Number(number) if *number == 0.0))
-        );
+        assert!(bytecode.constants.iter().all(
+            |value| !matches!(value.view(), crate::ValueView::Number(number) if number == 0.0)
+        ));
     }
 
     #[test]
@@ -1173,7 +1170,7 @@ mod tests {
                  order + '|' + assigned + ':' + first.value + ':' + second.value \
                    + ':' + before + ':' + target._value + ':' + lazy.value;"
             ),
-            Ok(Value::String(
+            Ok(Value::string(
                 "get,set:3,base,type,|5:5:10:2:3:0".to_owned().into()
             ))
         );
@@ -1194,7 +1191,7 @@ mod tests {
                  catch (error) { order += error instanceof TypeError ? 'type' : 'other'; } \
                  order + '|' + target[0] + ':' + first[0] + ':' + second[0] + ':' + assigned;"
             ),
-            Ok(Value::String(
+            Ok(Value::string(
                 "getter,rhs,base,rhs2,type|4:7:0:7".to_owned().into()
             ))
         );
@@ -1218,7 +1215,7 @@ mod tests {
                  seen + '|' + proxyResult + ':' + proxy[0] + ':' + typed[0] \
                    + ':' + custom.hasOwnProperty('0');"
             ),
-            Ok(Value::String("0:7|setter:9|7:7:1:false".to_owned().into()))
+            Ok(Value::string("0:7|setter:9|7:7:1:false".to_owned().into()))
         );
     }
 
@@ -1234,7 +1231,7 @@ mod tests {
                  array.length + ':' + array[0] + ':' + array[4294967295] \
                    + ':' + sloppy + ':' + frozen[0] + ':' + strict;"
             ),
-            Ok(Value::String("1:5:7:9:1:true".to_owned().into()))
+            Ok(Value::string("1:5:7:9:1:true".to_owned().into()))
         );
     }
 
@@ -1269,7 +1266,7 @@ mod tests {
                    + ':' + (typed[3] === undefined) \
                    + ':' + typed[0] + ':' + strictOk + ':' + mismatch;"
             ),
-            Ok(Value::String(
+            Ok(Value::string(
                 "doxyns|true:true:true:true:1:true:true".to_owned().into()
             ))
         );

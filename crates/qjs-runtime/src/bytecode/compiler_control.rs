@@ -107,7 +107,7 @@ impl Compiler {
         self.emit_string("next");
         self.emit(Op::GetProp);
         self.emit(Op::StoreLocal(next_slot));
-        let false_slot = self.const_slot(Value::Boolean(false));
+        let false_slot = self.const_slot(Value::boolean(false));
         self.emit(Op::LoadConst(false_slot));
         self.emit(Op::StoreLocal(done_slot));
         let enter = self.emit(Op::EnterTry {
@@ -141,7 +141,7 @@ impl Compiler {
         if !iteration_slots.is_empty() {
             self.emit(Op::FreshIterationScope(iteration_slots.clone()));
         }
-        let true_slot = self.const_slot(Value::Boolean(true));
+        let true_slot = self.const_slot(Value::boolean(true));
         self.emit(Op::LoadConst(true_slot));
         self.emit(Op::StoreLocal(body_active_slot));
         self.compile_for_of_iteration(left, value_slot, body, &blocked)?;
@@ -268,7 +268,7 @@ impl Compiler {
         self.emit_string("next");
         self.emit(Op::GetProp);
         self.emit(Op::StoreLocal(next_slot));
-        let false_slot = self.const_slot(Value::Boolean(false));
+        let false_slot = self.const_slot(Value::boolean(false));
         self.emit(Op::LoadConst(false_slot));
         self.emit(Op::StoreLocal(done_slot));
         let enter = self.emit(Op::EnterTry {
@@ -298,7 +298,7 @@ impl Compiler {
         if !iteration_slots.is_empty() {
             self.emit(Op::FreshIterationScope(iteration_slots.clone()));
         }
-        let true_slot = self.const_slot(Value::Boolean(true));
+        let true_slot = self.const_slot(Value::boolean(true));
         self.emit(Op::LoadConst(true_slot));
         self.emit(Op::StoreLocal(body_active_slot));
         self.compile_for_of_iteration(left, value_slot, body, &blocked)?;
@@ -607,12 +607,12 @@ impl Compiler {
     }
 
     fn emit_number(&mut self, value: f64) {
-        let slot = self.const_slot(Value::Number(value));
+        let slot = self.const_slot(Value::number(value));
         self.emit(Op::LoadConst(slot));
     }
 
     fn emit_string(&mut self, value: &str) {
-        let slot = self.const_slot(Value::String(value.to_owned().into()));
+        let slot = self.const_slot(Value::string(value.to_owned().into()));
         self.emit(Op::LoadConst(slot));
     }
 

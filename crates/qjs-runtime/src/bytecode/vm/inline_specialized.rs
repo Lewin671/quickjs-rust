@@ -34,9 +34,10 @@ pub(super) fn try_add(
         rhs,
         (flags & FLAG_BIN_RHS_LOCAL) != 0,
     ) && (!assign_dst || active.fast_assign_slot_hot(inst.a as usize))
-        && let (Value::Number(left), Value::Number(right)) = (&regs[lhs], &regs[rhs])
+        && let (crate::ValueView::Number(left), crate::ValueView::Number(right)) =
+            ((regs[lhs]).view(), (regs[rhs]).view())
     {
-        let result = *left + *right;
+        let result = left + right;
         store_number_slot(&mut regs[inst.a as usize], result);
         if assign_dst {
             crate::diagnostics::count!(authoritative_assign_local_hits);
@@ -64,9 +65,10 @@ pub(super) fn try_sub(
         rhs,
         (flags & FLAG_BIN_RHS_LOCAL) != 0,
     ) && (!assign_dst || active.fast_assign_slot_hot(inst.a as usize))
-        && let (Value::Number(left), Value::Number(right)) = (&regs[lhs], &regs[rhs])
+        && let (crate::ValueView::Number(left), crate::ValueView::Number(right)) =
+            ((regs[lhs]).view(), (regs[rhs]).view())
     {
-        let result = *left - *right;
+        let result = left - right;
         store_number_slot(&mut regs[inst.a as usize], result);
         if assign_dst {
             crate::diagnostics::count!(authoritative_assign_local_hits);
@@ -94,9 +96,10 @@ pub(super) fn try_mul(
         rhs,
         (flags & FLAG_BIN_RHS_LOCAL) != 0,
     ) && (!assign_dst || active.fast_assign_slot_hot(inst.a as usize))
-        && let (Value::Number(left), Value::Number(right)) = (&regs[lhs], &regs[rhs])
+        && let (crate::ValueView::Number(left), crate::ValueView::Number(right)) =
+            ((regs[lhs]).view(), (regs[rhs]).view())
     {
-        let result = *left * *right;
+        let result = left * right;
         store_number_slot(&mut regs[inst.a as usize], result);
         if assign_dst {
             crate::diagnostics::count!(authoritative_assign_local_hits);
@@ -120,10 +123,12 @@ pub(super) fn try_add_const(
     let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
     if (!lhs_local || active.fast_read_slot_hot(inst.b as usize))
         && (!assign_dst || active.fast_assign_slot_hot(inst.a as usize))
-        && let (Value::Number(left), Some(Value::Number(right))) =
-            (&regs[inst.b as usize], constants.get(inst.c as usize))
+        && let (crate::ValueView::Number(left), Some(crate::ValueView::Number(right))) = (
+            (regs[inst.b as usize]).view(),
+            constants.get(inst.c as usize).as_ref().map(|v| v.view()),
+        )
     {
-        let result = *left + *right;
+        let result = left + right;
         store_number_slot(&mut regs[inst.a as usize], result);
         if assign_dst {
             crate::diagnostics::count!(authoritative_assign_local_hits);
@@ -178,9 +183,10 @@ pub(super) fn try_cmp_lt_jump_false(
         (flags & FLAG_CMP_LHS_LOCAL) != 0,
         rhs,
         (flags & FLAG_CMP_RHS_LOCAL) != 0,
-    ) && let (Value::Number(l), Value::Number(r)) = (&regs[lhs], &regs[rhs])
+    ) && let (crate::ValueView::Number(l), crate::ValueView::Number(r)) =
+        ((regs[lhs]).view(), (regs[rhs]).view())
     {
-        let cond = *l < *r;
+        let cond = l < r;
         if !cond {
             store_bool_slot(&mut regs[inst.a as usize], false);
             return Some(false);

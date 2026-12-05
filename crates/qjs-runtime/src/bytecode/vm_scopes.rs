@@ -79,7 +79,7 @@ impl Vm<'_, '_> {
                         }
                         // A released private slot has no observer. Escaped
                         // cells and leases retain their own storage untouched.
-                        self.set_local(slot, crate::Value::Number(f64::NAN));
+                        self.set_local(slot, crate::Value::number(f64::NAN));
                         self.clear_local_slot(slot);
                         if let Some(cold) = self.top_header_mut().cold.as_deref_mut()
                             && let Some(route) = cold.local_upvalues.get_mut(slot)

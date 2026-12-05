@@ -42,11 +42,11 @@ fn prepare_full_frame_into_storage(
             crate::context::OwnerKind::Script
         };
         let receiver = if kind == crate::context::OwnerKind::Module {
-            Value::Undefined
+            Value::undefined()
         } else {
             env.selected_global_this()
                 .or_else(|| env.get("this"))
-                .unwrap_or(Value::Undefined)
+                .unwrap_or(Value::undefined())
         };
         env.set_call_owner(crate::context::CallOwner::root(receiver, kind));
         if saved.0 == crate::context::ExecutionMode::Eval {
@@ -123,7 +123,7 @@ fn prepare_full_frame_into_storage(
 
     let effective_callee_prefix = if let Some(owner) = direct_readonly_upvalue_owner {
         extra_flags |= READONLY_UPVALUES;
-        Value::Function(owner)
+        Value::function(owner)
     } else {
         callee_prefix
     };
@@ -187,7 +187,7 @@ fn prepare_full_frame_into_storage(
                         .cloned()
                         .collect(),
                 );
-                store_slot(&mut regs[slot], Value::Array(array));
+                store_slot(&mut regs[slot], Value::array(array));
                 mark_local_initialized(slot, &mut local_init_mask, &mut cold.local_init_extra);
             }
         }
@@ -263,7 +263,7 @@ fn prepare_full_frame_into_storage(
         let regs = &mut runtime.active_storage.registers[base..base + num_registers];
         for (slot, cell) in cold.local_upvalues.iter().enumerate() {
             if cell.is_some() {
-                store_slot(&mut regs[slot], Value::Undefined);
+                store_slot(&mut regs[slot], Value::undefined());
                 clear_local_initialized(slot, &mut local_init_mask, &mut cold.local_init_extra);
             }
         }
@@ -325,7 +325,7 @@ fn seed_call_inputs(
         if let Some(value) = arguments.get(index) {
             store_slot(&mut regs[slot], value.clone());
         } else {
-            store_slot(&mut regs[slot], Value::Undefined);
+            store_slot(&mut regs[slot], Value::undefined());
         }
         mark_local_initialized(slot, local_init_mask, local_init_extra);
     }
@@ -508,8 +508,8 @@ impl<'a, 's> Vm<'a, 's> {
             (Some(bc), None) => prepare_full_frame_into_storage(
                 bc,
                 None,
-                Value::Undefined,
-                Value::Undefined,
+                Value::undefined(),
+                Value::undefined(),
                 runtime,
                 &mut env,
                 upvalues,
@@ -525,8 +525,8 @@ impl<'a, 's> Vm<'a, 's> {
                 prepare_full_frame_into_storage(
                     &rc,
                     Some(rc_for_header),
-                    Value::Undefined,
-                    Value::Undefined,
+                    Value::undefined(),
+                    Value::undefined(),
                     runtime,
                     &mut env,
                     upvalues,
@@ -591,20 +591,21 @@ impl<'a, 's> Vm<'a, 's> {
         self.flush_active_to_top();
         let (receiver_prefix, derived_this_cell, mut extra_flags) =
             match construct_instance_or_derived {
-                Some(Ok(instance)) => (Value::Object(instance), None, construct_flags | CONSTRUCT),
+                Some(Ok(instance)) => (Value::object(instance), None, construct_flags | CONSTRUCT),
                 Some(Err(cell)) => (
-                    Value::Undefined,
+                    Value::undefined(),
                     Some(cell),
                     construct_flags | CONSTRUCT_DERIVED,
                 ),
-                None => (Value::Undefined, None, construct_flags),
+                None => (Value::undefined(), None, construct_flags),
             };
-        let program_rc = if matches!(&callee_value, Value::Function(f) if f.bytecode.is_some()) {
+        let program_rc = if matches!((callee_value).view(), crate::ValueView::Function(f) if f.bytecode.is_some())
+        {
             None
         } else {
             Some(Rc::clone(&bytecode))
         };
-        if !matches!(receiver_prefix, Value::Undefined) {
+        if !matches!(receiver_prefix.view(), crate::ValueView::Undefined) {
             extra_flags |= RECEIVER;
         }
         let active = prepare_full_frame_into_storage(
@@ -751,7 +752,8 @@ impl<'a, 's> Vm<'a, 's> {
         let base = self.runtime.active_storage.frames[top].service.base as usize;
         let forcing = self.runtime.binding_debug.forcing();
         let clean_meta = {
-            let Value::Function(func) = &self.runtime.active_storage.registers[base - PREFIX]
+            let crate::ValueView::Function(func) =
+                (self.runtime.active_storage.registers[base - PREFIX]).view()
             else {
                 unreachable!("direct-leaf frame carries callee function in prefix[0]");
             };
@@ -805,7 +807,8 @@ impl<'a, 's> Vm<'a, 's> {
                 realm_gen,
                 first_scope,
             ) = {
-                let Value::Function(func) = &self.runtime.active_storage.registers[base - PREFIX]
+                let crate::ValueView::Function(func) =
+                    (self.runtime.active_storage.registers[base - PREFIX]).view()
                 else {
                     unreachable!("direct-leaf frame carries callee function in prefix[0]");
                 };
@@ -919,7 +922,8 @@ impl<'a, 's> Vm<'a, 's> {
             realm_gen,
             first_scope,
         ) = {
-            let Value::Function(func) = &self.runtime.active_storage.registers[base - PREFIX]
+            let crate::ValueView::Function(func) =
+                (self.runtime.active_storage.registers[base - PREFIX]).view()
             else {
                 unreachable!("direct-leaf frame carries callee function in prefix[0]");
             };
@@ -1089,7 +1093,7 @@ mod tests {
     fn direct_captured_frame_keeps_received_upvalue_storage() {
         let bytecode = Bytecode::new(Vec::new(), vec![local("captured", true)], Vec::new());
         let env = empty_env();
-        let captured = BindingCell::new(Value::Number(42.0));
+        let captured = BindingCell::new(Value::number(42.0));
 
         let (local_upvalues, realm_binding_slots) =
             Vm::initial_direct_local_upvalues(&bytecode, std::slice::from_ref(&captured), 0, &env);
@@ -1108,7 +1112,7 @@ mod tests {
         let bytecode = Bytecode::new(Vec::new(), vec![local("captured", true)], Vec::new());
         let realm = new_realm(HashMap::from([(
             "captured".to_owned(),
-            Value::Number(42.0),
+            Value::number(42.0),
         )]));
         let env = crate::context::ActivationContext::new(
             crate::context::CreationContext::root(realm),
@@ -1129,10 +1133,11 @@ mod tests {
 
     #[test]
     fn direct_readonly_captured_frame_shares_function_upvalues() {
-        let Value::Function(function) =
-            eval("(function () { let captured = 42; return function () { return captured; }; })()")
-                .expect("source should evaluate")
-        else {
+        let crate::ValueOwned::Function(function) = (eval(
+            "(function () { let captured = 42; return function () { return captured; }; })()",
+        )
+        .expect("source should evaluate"))
+        .into_owned() else {
             panic!("expected returned function");
         };
         let bytecode = function
@@ -1168,8 +1173,8 @@ mod tests {
         );
         assert!(!vm.slot_is_authoritative(slot));
         assert!(matches!(
-            vm.load_local(slot),
-            Ok(Value::Number(value)) if value == 42.0
+            vm.load_local(slot).as_ref().map(|v| v.view()),
+            Ok(crate::ValueView::Number(value)) if value == 42.0
         ));
     }
 
@@ -1178,7 +1183,7 @@ mod tests {
         let bytecode = Bytecode::new(Vec::new(), vec![local("imported", true)], Vec::new());
         let mut env = empty_env();
         let exports = DynamicBindings::new();
-        exports.insert("exported".to_owned(), Value::Number(7.0));
+        exports.insert("exported".to_owned(), Value::number(7.0));
         env.set_module_import(
             "imported".to_owned(),
             exports.clone(),
@@ -1202,7 +1207,7 @@ mod tests {
     fn direct_frame_import_homonyms_preserve_own_and_received_routes() {
         let mut env = empty_env();
         let exports = DynamicBindings::new();
-        exports.insert("exported".into(), Value::Number(7.0));
+        exports.insert("exported".into(), Value::number(7.0));
         env.set_module_import("name".into(), exports, "exported".into());
         let mut parameter = local("name", true);
         parameter.parameter = true;
@@ -1212,7 +1217,7 @@ mod tests {
             assert!(cells[0].is_none(), "own binding cannot become an import");
         }
         let bytecode = Bytecode::new(Vec::new(), vec![local("name", true)], Vec::new());
-        let captured = BindingCell::new(Value::Number(42.0));
+        let captured = BindingCell::new(Value::number(42.0));
         let (cells, _) =
             Vm::initial_direct_local_upvalues(&bytecode, std::slice::from_ref(&captured), 0, &env);
         assert!(cells[0].as_ref().unwrap().ptr_eq(&captured));
@@ -1241,7 +1246,7 @@ mod tests {
             }
             assert!(vm.slot_is_authoritative(slot));
             assert!(vm.local_upvalue_cell(slot).is_none());
-            assert_eq!(vm.get_local(slot), Some(&Value::Undefined));
+            assert_eq!(vm.get_local(slot), Some(&Value::undefined()));
         }
     }
 

@@ -141,7 +141,7 @@ impl ArgumentsRecipe {
                 .zip(mapped.iter())
                 .map(|(value, cell)| {
                     if cell.is_some() {
-                        Value::Undefined
+                        Value::undefined()
                     } else {
                         value.clone()
                     }
@@ -154,7 +154,7 @@ impl ArgumentsRecipe {
             callee: if restricted {
                 restricted_callee_value(function, env)
             } else {
-                Value::Function(function.clone())
+                Value::function(function.clone())
             },
             restricted,
         }
@@ -169,7 +169,7 @@ impl ArgumentsRecipe {
             crate::value::layout::DataSequence::new(prediction, realm.atoms(), self.prototype);
         sequence.insert_property(
             "length",
-            Property::data(Value::Number(self.values.len() as f64), false, true, true),
+            Property::data(Value::number(self.values.len() as f64), false, true, true),
         );
         for (index, (value, mapped)) in self
             .values
@@ -199,7 +199,7 @@ impl ArgumentsRecipe {
         let object = crate::value::OrderedDataPropertyBuilder::finish_unobserved(sequence);
         object.set_to_string_tag("Arguments");
         realm.retain_arguments_layout(&object);
-        Value::Object(object)
+        Value::object(object)
     }
 }
 
@@ -236,7 +236,7 @@ fn mapped_argument_getter(
         realm,
     );
     getter.push_upvalue(parameter);
-    Value::Function(getter)
+    Value::function(getter)
 }
 
 fn mapped_argument_setter(
@@ -252,7 +252,7 @@ fn mapped_argument_setter(
         realm,
     );
     setter.push_upvalue(parameter);
-    Value::Function(setter)
+    Value::function(setter)
 }
 
 fn restricted_callee_value(function: &Function, env: &crate::context::Context<'_>) -> Value {
@@ -262,9 +262,9 @@ fn restricted_callee_value(function: &Function, env: &crate::context::Context<'_
         .realm()
         .and_then(|realm| realm.throw_type_error())
         .or_else(|| env.realm().throw_type_error())
-        .map(Value::Function)
+        .map(Value::function)
         .unwrap_or_else(|| {
-            Value::Function(Function::new_native(
+            Value::function(Function::new_native(
                 Some("ThrowTypeError"),
                 0,
                 NativeFunction::ThrowTypeError,
@@ -282,9 +282,9 @@ fn arguments_iterator_property(function: &Function, env: &crate::context::Contex
         .realm()
         .and_then(|realm| realm.array_proto_values())
         .or_else(|| env.realm().array_proto_values())
-        .map(Value::Function)
+        .map(Value::function)
         .unwrap_or_else(|| {
-            Value::Function(Function::new_native(
+            Value::function(Function::new_native(
                 Some("[Symbol.iterator]"),
                 0,
                 NativeFunction::ArrayPrototypeValues,
@@ -299,7 +299,7 @@ pub(crate) fn native_mapped_argument_get(function: &Function) -> Result<Value, R
     function
         .upvalues
         .first()
-        .map_or(Ok(Value::Undefined), BindingCell::read)
+        .map_or(Ok(Value::undefined()), BindingCell::read)
 }
 
 pub(crate) fn native_mapped_argument_set(
@@ -308,11 +308,14 @@ pub(crate) fn native_mapped_argument_set(
 ) -> Result<Value, RuntimeError> {
     if let Some(parameter) = function.upvalues.first() {
         parameter.assign(
-            argument_values.first().cloned().unwrap_or(Value::Undefined),
+            argument_values
+                .first()
+                .cloned()
+                .unwrap_or(Value::undefined()),
             false,
         )?;
     }
-    Ok(Value::Undefined)
+    Ok(Value::undefined())
 }
 
 /// Borrowed raw call inputs. The plan assigns slots; no name/value map exists.

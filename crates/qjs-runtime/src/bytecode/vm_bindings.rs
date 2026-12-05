@@ -23,8 +23,8 @@ impl Vm<'_, '_> {
     /// `self.realm.borrow().get(GLOBAL_THIS_BINDING)`.
     #[inline(always)]
     pub(super) fn cached_global_this(&self) -> Option<crate::ObjectRef> {
-        match self.realm().global_this() {
-            Some(Value::Object(global_this)) => Some(global_this),
+        match self.realm().global_this().map(crate::Value::into_owned) {
+            Some(crate::ValueOwned::Object(global_this)) => Some(global_this),
             _ => None,
         }
     }
@@ -126,12 +126,13 @@ impl Vm<'_, '_> {
             .scopes
             .first()
             .is_some_and(|scope| scope.kind == crate::binding::ScopeKind::Module);
-        let global_this = realm
-            .get_value(GLOBAL_THIS_BINDING)
-            .and_then(|value| match value {
-                Value::Object(object) => Some(object),
-                _ => None,
-            });
+        let global_this =
+            realm
+                .get_value(GLOBAL_THIS_BINDING)
+                .and_then(|value| match value.into_owned() {
+                    crate::ValueOwned::Object(object) => Some(object),
+                    _ => None,
+                });
         if !is_module {
             for name in bytecode.global_lexical_names() {
                 if name.starts_with('\0') {
@@ -192,11 +193,11 @@ impl Vm<'_, '_> {
             {
                 realm.insert_value(name.to_owned(), property.value);
             } else {
-                realm.entry_or_insert_value(name.to_owned(), Value::Undefined);
+                realm.entry_or_insert_value(name.to_owned(), Value::undefined());
                 if let Some(global_this) = &global_this {
                     global_this.define_property(
                         name.to_owned(),
-                        Property::data(Value::Undefined, true, true, false),
+                        Property::data(Value::undefined(), true, true, false),
                     );
                 }
             }
@@ -321,7 +322,7 @@ impl Vm<'_, '_> {
         let Some(global_this) = self.cached_global_this() else {
             return Ok(None);
         };
-        let global = Value::Object(global_this);
+        let global = Value::object(global_this);
         self.with_context(|env| {
             if !crate::property::has_property(global.clone(), env, name)? {
                 return Ok(None);
@@ -332,16 +333,16 @@ impl Vm<'_, '_> {
 
     pub(super) fn load_new_target(&self) -> Value {
         if let Some(env) = self.owner_env_ref() {
-            return env.lexical_new_target().unwrap_or(Value::Undefined);
+            return env.lexical_new_target().unwrap_or(Value::undefined());
         }
         let prefix = self.top_prefix();
-        match &prefix[0] {
-            Value::Function(f) if f.lexical_this => f
+        match (prefix[0]).view() {
+            crate::ValueView::Function(f) if f.lexical_this => f
                 .lexical_call()
                 .and_then(|owner| owner.new_target().cloned())
-                .unwrap_or(Value::Undefined),
-            Value::Function(_) => prefix[2].clone(),
-            _ => Value::Undefined,
+                .unwrap_or(Value::undefined()),
+            crate::ValueView::Function(_) => prefix[2].clone(),
+            _ => Value::undefined(),
         }
     }
 
@@ -593,7 +594,7 @@ impl Vm<'_, '_> {
                 message: "bytecode local index out of bounds".to_owned(),
             });
         }
-        Ok(self.get_local(slot).cloned().unwrap_or(Value::Undefined))
+        Ok(self.get_local(slot).cloned().unwrap_or(Value::undefined()))
     }
 
     #[inline(always)]
@@ -626,7 +627,8 @@ impl Vm<'_, '_> {
             }
             let name = self.current_bytecode().locals[slot].name.clone();
             if self.current_bytecode().locals[slot].hoisted_function
-                && let Some(Value::Object(global)) = self.realm().global_this()
+                && let Some(crate::ValueOwned::Object(global)) =
+                    self.realm().global_this().map(crate::Value::into_owned)
             {
                 let configurable = self
                     .owner_env_ref()
@@ -873,7 +875,8 @@ impl Vm<'_, '_> {
             .is_some_and(|local| local.sloppy_global_fallback);
         if is_sloppy_global_fallback
             && self.is_local_initialized(slot)
-            && let Some(Value::Object(global_this)) = self.realm().global_this()
+            && let Some(crate::ValueOwned::Object(global_this)) =
+                self.realm().global_this().map(crate::Value::into_owned)
         {
             match global_this.write_existing_own_data_property(name, &value) {
                 OwnDataPropertyWrite::Written => {

@@ -103,7 +103,7 @@ pub(super) fn stage_non_identity_direct_leaf_args(
 ) {
     let (callers, callee_region) = registers.split_at_mut(callee_base - PREFIX);
     let (prefix, callee_tail) = callee_region.split_at_mut(PREFIX);
-    let Value::Function(callee_fn) = &prefix[0] else {
+    let crate::ValueView::Function(callee_fn) = (prefix[0]).view() else {
         unreachable!("pushed direct leaf callee");
     };
     let param_slots = &callee_fn
@@ -114,7 +114,7 @@ pub(super) fn stage_non_identity_direct_leaf_args(
         .expect("checked direct leaf template")
         .param_slots;
     for (i, &slot) in param_slots.iter().take(copy_count).enumerate() {
-        let val = std::mem::replace(&mut callers[caller_arg_start + i], Value::Undefined);
+        let val = std::mem::replace(&mut callers[caller_arg_start + i], Value::undefined());
         // Fresh callee window is guaranteed `Value::Undefined` by `push_clean_direct_leaf`,
         // and `compute_direct_leaf_template` rejects duplicate parameter slots.
         store_into_undefined_slot(&mut callee_tail[slot as usize], val);
@@ -206,7 +206,7 @@ enum BorrowedCalleeAction {
 
 #[inline(always)]
 fn classify_borrowed_callee(callee: &Value) -> BorrowedCalleeAction {
-    let Value::Function(func) = callee else {
+    let crate::ValueView::Function(func) = callee.view() else {
         return BorrowedCalleeAction::NotFast;
     };
     if func.native_entry.is_some() {
@@ -250,7 +250,9 @@ impl Vm<'_, '_> {
         arg1_slot: u16,
         argc: usize,
     ) -> Result<Option<Option<FrameExit>>, RuntimeError> {
-        let Value::Function(func) = &self.runtime.active_storage.registers[callee_reg] else {
+        let crate::ValueView::Function(func) =
+            (self.runtime.active_storage.registers[callee_reg]).view()
+        else {
             return Ok(None);
         };
         if func.bound.is_some() || func.is_class_constructor || func.native.is_none() {
@@ -296,7 +298,9 @@ impl Vm<'_, '_> {
         let (func, kind) =
             if callee_slot < 128 && (self.active.fast_read_locals & (1_u128 << callee_slot)) != 0 {
                 let reg_idx = self.top_base() + callee_slot as usize;
-                let Value::Function(func) = &self.runtime.active_storage.registers[reg_idx] else {
+                let crate::ValueView::Function(func) =
+                    (self.runtime.active_storage.registers[reg_idx]).view()
+                else {
                     return Ok(None);
                 };
                 if func.native_entry.is_some() {
@@ -521,7 +525,7 @@ impl Vm<'_, '_> {
         let recv = if need_this {
             receiver_for_used_this(&func, None, self.runtime)
         } else {
-            Value::Undefined
+            Value::undefined()
         };
 
         let (initial_flags, initial_written, is_clean) = match clean_meta {
@@ -529,7 +533,7 @@ impl Vm<'_, '_> {
             None => (0, 0, false),
         };
         let callee_base = match self.runtime.active_storage.push_clean_direct_leaf(
-            Value::Function(func),
+            Value::function(func),
             recv,
             None,
             width,
@@ -572,7 +576,7 @@ impl Vm<'_, '_> {
         discard: bool,
     ) -> Result<Option<Option<FrameExit>>, RuntimeError> {
         let (has_fields, kind) = {
-            let Value::Function(func) = self.peek_reg(base) else {
+            let crate::ValueView::Function(func) = self.peek_reg(base).view() else {
                 return Ok(None);
             };
             if func.bound.is_some()
@@ -615,7 +619,7 @@ impl Vm<'_, '_> {
 
         let Some(instance) = ({
             let atoms = self.realm().atoms();
-            let Value::Function(func) = self.peek_reg(base) else {
+            let crate::ValueView::Function(func) = self.peek_reg(base).view() else {
                 unreachable!()
             };
             func.direct_instance_receiver(atoms)
@@ -623,7 +627,7 @@ impl Vm<'_, '_> {
             return Ok(None);
         };
 
-        let Value::Function(func) = self.take_reg(base) else {
+        let crate::ValueOwned::Function(func) = self.take_reg(base).into_owned() else {
             unreachable!("verified direct construct function");
         };
 
@@ -690,8 +694,8 @@ impl Vm<'_, '_> {
         // Store `Value::Object(instance)` directly in `prefix[1]` with `CONSTRUCT`:
         // it serves as both `this` and the fallback return instance (zero ObjectRef clone).
         let callee_base = match self.runtime.active_storage.push_clean_direct_leaf(
-            Value::Function(func),
-            Value::Object(instance),
+            Value::function(func),
+            Value::object(instance),
             None,
             width,
             argc,
@@ -724,7 +728,7 @@ impl Vm<'_, '_> {
                     .registers
                     .split_at_mut(callee_base);
                 for (i, dst_slot) in callee_tail.iter_mut().take(copy_count).enumerate() {
-                    let val = std::mem::replace(&mut callers[arg_start + i], Value::Undefined);
+                    let val = std::mem::replace(&mut callers[arg_start + i], Value::undefined());
                     // Fresh callee window is guaranteed `Value::Undefined` by `push_clean_direct_leaf`,
                     // and identity parameter slots `0..copy_count` are pairwise distinct.
                     store_into_undefined_slot(dst_slot, val);

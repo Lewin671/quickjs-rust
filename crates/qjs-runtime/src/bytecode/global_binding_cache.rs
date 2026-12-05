@@ -291,8 +291,8 @@ impl GlobalBindingCache {
     #[cold]
     #[inline(never)]
     fn load_prop_cache_number_cold(realm: &Realm, prop_cache: &NamedPropertyCache) -> Option<f64> {
-        match Self::load_prop_cache_cold(realm, prop_cache)? {
-            Value::Number(n) => Some(n),
+        match (Self::load_prop_cache_cold(realm, prop_cache)?).into_owned() {
+            crate::ValueOwned::Number(n) => Some(n),
             _ => None,
         }
     }
@@ -454,7 +454,7 @@ impl GlobalBindingCache {
                         || bytecode.global_scope && bytecode.local_is_body_hoist_only(slot_idx))
             })
         {
-            store_slot(&mut regs[slot_idx], Value::Undefined);
+            store_slot(&mut regs[slot_idx], Value::undefined());
             let bit = 1_u128 << slot_idx;
             if (active.local_init_mask & bit) != 0 {
                 active.local_init_mask &= !bit;
@@ -520,11 +520,11 @@ impl GlobalBindingCache {
                 if !wrote {
                     return false;
                 }
-                let published = if let Value::Number(n) = regs[src_reg as usize] {
+                let published = if let crate::ValueView::Number(n) = regs[src_reg as usize].view() {
                     cell.publish_object_number(n)
                 } else {
                     let cell_value =
-                        std::mem::replace(&mut regs[src_reg as usize], Value::Undefined);
+                        std::mem::replace(&mut regs[src_reg as usize], Value::undefined());
                     cell.publish_object_value(cell_value)
                 };
                 debug_assert!(published, "guarded ObjectStorage cell must accept write");
@@ -542,7 +542,7 @@ impl GlobalBindingCache {
                 {
                     return false;
                 }
-                let value = std::mem::replace(&mut regs[src_reg as usize], Value::Undefined);
+                let value = std::mem::replace(&mut regs[src_reg as usize], Value::undefined());
                 let ok = cell.assign(value, false).is_ok();
                 debug_assert!(ok, "cached mutable initialized lexical cell must assign");
                 ok
@@ -626,7 +626,7 @@ impl GlobalBindingCache {
                 if !wrote {
                     return Err(value);
                 }
-                let published = if let Value::Number(n) = value {
+                let published = if let crate::ValueView::Number(n) = value.view() {
                     cell.publish_object_number(n)
                 } else {
                     cell.publish_object_value(value)
@@ -693,12 +693,12 @@ impl GlobalBindingCache {
                         realm.atoms(),
                         *layout_id,
                         *slot as usize,
-                        &Value::Number(next),
+                        &Value::number(next),
                     )
                 } else {
                     global_this.with_named_mut(|store| {
                         store.matches_own_version(version)
-                            && store.overwrite_guarded_data(*slot as usize, Value::Number(next))
+                            && store.overwrite_guarded_data(*slot as usize, Value::number(next))
                     })
                 };
                 if !wrote {
@@ -868,7 +868,7 @@ mod tests {
                  for (var i = 0; i < 200; i++) step(1);\
                  counter;"
             ),
-            Ok(Value::Number(200.0))
+            Ok(Value::number(200.0))
         );
 
         // Making `globalThis.counter` non-writable must invalidate the store IC:
@@ -881,7 +881,7 @@ mod tests {
                  try { (function() { 'use strict'; counter = 999; })(); } catch (e) { strictThrew = e instanceof TypeError; }\
                  counter + ':' + strictThrew;"
             ),
-            Ok(Value::String("200:true".into()))
+            Ok(Value::string("200:true".into()))
         );
 
         // Accessor replacement and deletion on configurable global property must invalidate both load and store ICs.
@@ -903,7 +903,7 @@ mod tests {
                  try { readDyn(); } catch (e) { missingThrew = e instanceof ReferenceError; }\
                  a + '|' + b + '|' + missingThrew;"
             ),
-            Ok(Value::String("1:5|42:g,s7|true".into()))
+            Ok(Value::string("1:5|42:g,s7|true".into()))
         );
 
         // Global `let` declaration in a subsequent script bumps `realm_generation` and shadows `globalThis` property.
@@ -916,11 +916,11 @@ mod tests {
                  function setS(v) { shadowed = v; }\
                  setS(20); getS();"
             ),
-            Ok(Value::Number(20.0))
+            Ok(Value::number(20.0))
         );
         assert_eq!(
             realm2.eval("let shadowed = 300; setS(400); shadowed + ':' + globalThis.shadowed;"),
-            Ok(Value::String("400:20".into()))
+            Ok(Value::string("400:20".into()))
         );
 
         // `LoadThis` preserves normal receiver, sloppy boxing, `with` non-capture, and derived constructor TDZ.
@@ -939,7 +939,7 @@ mod tests {
                  }\
                  new Box(10).add(5) + ':' + new Derived().tdz;"
             ),
-            Ok(Value::String("15:true".into()))
+            Ok(Value::string("15:true".into()))
         );
 
         // Configurable undeclared sloppy globals stay in `SLOW == true` (`reference_hooks`),
@@ -961,7 +961,7 @@ mod tests {
                  } catch (e) { strictDeletedThrew = e instanceof ReferenceError; }\
                  strictDeletedThrew + ':' + ('undeclared' in globalThis);"
             ),
-            Ok(Value::String("true:false".into()))
+            Ok(Value::string("true:false".into()))
         );
         assert_eq!(
             realm3.eval(
@@ -971,7 +971,7 @@ mod tests {
                  } catch (e) { threw = e instanceof ReferenceError; }\
                  threw + ':' + globalThis.undeclared;"
             ),
-            Ok(Value::String("true:1".into()))
+            Ok(Value::string("true:1".into()))
         );
     }
 
@@ -985,10 +985,10 @@ mod tests {
             let realm = rt.create_realm();
             assert_eq!(
                 realm.eval(&format!("globalThis.sharedGlobal = {};", 100 + round)),
-                Ok(Value::Number((100 + round) as f64))
+                Ok(Value::number((100 + round) as f64))
             );
             // Must miss before populate on this realm (never return stale value from a dropped realm).
-            let mut dst = Value::Undefined;
+            let mut dst = Value::undefined();
             let inner = realm.inner_realm();
             assert!(
                 !cache.try_load_into(inner, &mut dst),
@@ -997,7 +997,7 @@ mod tests {
             assert!(cache.try_load_number(inner).is_none());
             cache.populate_load(inner, "sharedGlobal");
             assert!(cache.try_load_into(inner, &mut dst));
-            assert_eq!(dst, Value::Number((100 + round) as f64));
+            assert_eq!(dst, Value::number((100 + round) as f64));
             assert_eq!(cache.try_load_number(inner), Some((100 + round) as f64));
             // Drop realm before next round so its heap address may be reused.
             drop(realm);
@@ -1010,9 +1010,9 @@ mod tests {
             let realm = rt.create_realm();
             assert_eq!(
                 realm.eval(&format!("globalThis.seed = {round};")),
-                Ok(Value::Number(round as f64))
+                Ok(Value::number(round as f64))
             );
-            assert_eq!(realm.eval(src), Ok(Value::Number((2 * round + 1) as f64)));
+            assert_eq!(realm.eval(src), Ok(Value::number((2 * round + 1) as f64)));
             drop(realm);
         }
     }
@@ -1098,7 +1098,7 @@ mod tests {
                 true;
                 "#
             ),
-            Ok(Value::Boolean(true))
+            Ok(Value::boolean(true))
         );
     }
 }

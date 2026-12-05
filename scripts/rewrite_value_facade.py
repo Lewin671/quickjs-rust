@@ -26,19 +26,19 @@ from rust_lexer import (
     classify_pattern_shape,
     code_indices,
     collect_copy_prim_bindings,
+    expand_rust_paths,
     find_matching_delim,
+    find_owned_rebind_names,
     has_tok,
     is_value_variant_at,
     params_at,
     parse_fn_scopes,
+    parse_match_arms,
+    pattern_binds_heap_var,
     scrutinee_looks_borrowed,
     span_has_value_variant,
     split_top_level,
     strip_leading_amp,
-    to_owned_expr,
-    to_view_expr,
-    to_wrapper_owned_expr,
-    to_wrapper_view_expr,
     tokenize_rust,
     wrap_expr,
 )
@@ -93,6 +93,37 @@ class Rewriter:
 
     def add_edit(self, start: int, end: int, repl: str) -> None:
         self.edits.append((start, end, repl))
+
+    def wrap_scrutinee(self, expr_start: int, expr_end: int, mode: str) -> None:
+        """Apply `.view()` / `.into_owned()` / wrapper map via boundary edits only
+        so nested `Value::<Variant>` expressions inside the scrutinee still get rewritten."""
+        txt = self.src[expr_start:expr_end]
+        stripped = txt.lstrip()
+        lead_ws = len(txt) - len(stripped)
+        s = expr_start + lead_ws
+        e = expr_end - (len(txt) - len(txt.rstrip()))
+        clean = self.src[s:e]
+        simple = bool(re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_]*(?:(?:\.[a-zA-Z_][a-zA-Z0-9_]*|\([^()]*\)|\[[^\[\]]*\]))*", clean))
+
+        strip_amp = mode in ("view", "wrapper_view")
+        suffix = {
+            "view": ".view()",
+            "owned": ".into_owned()",
+            "wrapper_view": ".as_ref().map(|v| v.view())",
+            "wrapper_owned": ".map(crate::Value::into_owned)",
+        }[mode]
+
+        if strip_amp and clean.startswith("&mut "):
+            self.add_edit(s, s + 5, "(")
+            self.add_edit(e, e, f"){suffix}")
+        elif strip_amp and clean.startswith("&") and not clean.startswith("&&"):
+            self.add_edit(s, s + 1, "(")
+            self.add_edit(e, e, f"){suffix}")
+        elif simple:
+            self.add_edit(e, e, suffix)
+        else:
+            self.add_edit(s, s, "(")
+            self.add_edit(e, e, f"){suffix}")
 
     def mark_strip_derefs(self, ci_a: int, ci_b: int, names: Set[str]) -> None:
         if not names:
@@ -183,7 +214,11 @@ class Rewriter:
             if self.in_skipped(v_tok.start):
                 continue
             if v in UNIT_VARIANTS:
-                self.add_edit(v_tok.start, v_tok.end, f"{UNIT_VARIANTS[v]}()")
+                if ci > 0 and self.toks[self.cidx[ci - 1]].text == "&":
+                    amp_tok = self.toks[self.cidx[ci - 1]]
+                    self.add_edit(amp_tok.start, v_tok.end, f"const {{ &Value::{UNIT_VARIANTS[v]}() }}")
+                else:
+                    self.add_edit(v_tok.start, v_tok.end, f"{UNIT_VARIANTS[v]}()")
                 self.counts["P01_CTOR_UNIT"] += 1
             else:
                 self.add_edit(v_tok.start, v_tok.end, TUPLE_VARIANTS[v])
@@ -220,11 +255,11 @@ class Rewriter:
         expr_text = self.src[expr_start:expr_end]
 
         if shape == "direct":
-            self.add_edit(expr_start, expr_end, to_view_expr(expr_text))
+            self.wrap_scrutinee(expr_start, expr_end, "view")
             self.rewrite_pattern_variants(pat_a, pat_only_b, "crate::ValueView", strip_ref=True)
             self.counts["P03_MATCHES_DIRECT"] += 1
         elif shape == "wrapper" and wrapper is not None:
-            self.add_edit(expr_start, expr_end, to_wrapper_view_expr(expr_text))
+            self.wrap_scrutinee(expr_start, expr_end, "wrapper_view")
             self.rewrite_pattern_variants(pat_a, pat_only_b, "crate::ValueView", strip_ref=True)
             self.counts["P04_MATCHES_WRAPPER"] += 1
         elif shape == "tuple" and tuple_mask is not None:
@@ -251,15 +286,8 @@ class Rewriter:
             if not mask[idx]:
                 continue
             s, e = self.toks[self.cidx[ea]].start, self.toks[self.cidx[eb - 1]].end
-            txt = self.src[s:e]
-            fn = {
-                "view": to_view_expr,
-                "owned": to_owned_expr,
-                "wrapper_view": to_wrapper_view_expr,
-                "wrapper_owned": to_wrapper_owned_expr,
-            }.get(modes[idx])
-            if fn:
-                self.add_edit(s, e, fn(txt))
+            if modes[idx] in ("view", "owned", "wrapper_view", "wrapper_owned"):
+                self.wrap_scrutinee(s, e, modes[idx])
         return True
 
     def try_handle_mut_slot_let(
@@ -304,21 +332,28 @@ class Rewriter:
         m_prim = re.fullmatch(r"Value::(Number|Boolean)\((\w+)\)", pat_txt)
         if m_prim:
             kind, name = m_prim.group(1), m_prim.group(2)
-            assign_m = re.match(rf"\s*\*{re.escape(name)}\s*=\s*([^;]+);(.*)\Z", body_inner, re.DOTALL)
+            assign_m = re.match(rf"\s*\*{re.escape(name)}\s*(=|\+=)\s*([^;]+);(.*)\Z", body_inner, re.DOTALL)
             if assign_m:
                 start_b = self.toks[self.cidx[let_ci]].start
                 end_b = self.toks[self.cidx[body_close_ci]].end
-                rhs_expr = self.strip_active_derefs_in_text(assign_m.group(1).strip(), start_b)
-                rest = self.strip_active_derefs_in_text(assign_m.group(2), start_b)
-                method = "overwrite_if_number" if kind == "Number" else "overwrite_if_boolean"
-                tgt, _ = strip_leading_amp(expr_txt)
-                self.skip_ranges.append((start_b, end_b))
-                for ci in range(pat_a, pat_b):
-                    if is_value_variant_at(self.toks, self.cidx, ci) is not None:
-                        self.handled_value_ci.add(ci)
-                self.add_edit(start_b, end_b, f"{wrap_expr(tgt)}.{method}({rhs_expr}) {{{rest}}}")
-                self.counts["P17_MUT_SLOT_WRITE"] += 1
-                return True
+                op = assign_m.group(1)
+                rhs_expr = self.strip_active_derefs_in_text(assign_m.group(2).strip(), start_b)
+                rest = self.strip_active_derefs_in_text(assign_m.group(3), start_b)
+                if op == "+=" and kind == "Number":
+                    method = "add_if_number"
+                elif op == "=":
+                    method = "overwrite_if_number" if kind == "Number" else "overwrite_if_boolean"
+                else:
+                    method = None
+                if method:
+                    tgt, _ = strip_leading_amp(expr_txt)
+                    self.skip_ranges.append((start_b, end_b))
+                    for ci in range(pat_a, pat_b):
+                        if is_value_variant_at(self.toks, self.cidx, ci) is not None:
+                            self.handled_value_ci.add(ci)
+                    self.add_edit(start_b, end_b, f"{wrap_expr(tgt)}.{method}({rhs_expr}) {{{rest}}}")
+                    self.counts["P17_MUT_SLOT_WRITE"] += 1
+                    return True
 
         m_pair = re.fullmatch(r"\(\s*Value::Number\((\w+)\)\s*,\s*Value::Number\((\w+)\)\s*\)", pat_txt)
         if m_pair:
@@ -445,31 +480,52 @@ class Rewriter:
             return
 
         if shape == "direct":
+            binds_heap = pattern_binds_heap_var(self.toks, self.cidx, pat_a, pat_b)
+            # If `let ... = ident else { ... ident ... }` or `if let ... = ident { ... } ... ident ...`
+            # or no heap variable is bound, `.view()` avoids moving the scrutinee.
+            ident_reused = False
+            s_clean = expr_text.strip()
+            if re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_]*", s_clean):
+                # Check if `s_clean` appears in `else` block or after `if` block
+                after_start = body_close_ci + 1 if (is_cond_let and body_close_ci is not None) else expr_b
+                fn_end_byte = next((e for s, e, _, _ in self.fn_scopes if s <= expr_start <= e), len(self.src))
+                if after_start < len(self.cidx):
+                    tail_txt = self.src[self.toks[self.cidx[after_start]].start : fn_end_byte]
+                    if re.search(rf"\b{re.escape(s_clean)}\b", tail_txt):
+                        ident_reused = True
             use_view = (override == "view") if override else (
-                derefs_prim or scrutinee_looks_borrowed(expr_text, borrowed, owned) or has_tok(self.toks, self.cidx, pat_a, pat_b, "ref")
+                (not binds_heap)
+                or ident_reused
+                or derefs_prim
+                or scrutinee_looks_borrowed(expr_text, borrowed, owned)
+                or has_tok(self.toks, self.cidx, pat_a, pat_b, "ref")
             )
             if use_view:
-                self.add_edit(expr_start, expr_end, to_view_expr(expr_text))
+                self.wrap_scrutinee(expr_start, expr_end, "view")
                 self.rewrite_pattern_variants(pat_a, pat_b, "crate::ValueView", strip_ref=True)
                 self.mark_strip_derefs(body_a, body_b, prim_names)
                 self.counts["P06_LET_DIRECT_VIEW"] += 1
             else:
-                self.add_edit(expr_start, expr_end, to_owned_expr(expr_text))
+                self.wrap_scrutinee(expr_start, expr_end, "owned")
                 self.rewrite_pattern_variants(pat_a, pat_b, "crate::ValueOwned")
                 self.counts["P07_LET_DIRECT_OWNED"] += 1
             return
 
         if shape == "wrapper" and wrapper is not None:
+            binds_heap = pattern_binds_heap_var(self.toks, self.cidx, pat_a, pat_b)
             use_view = (override == "view") if override else (
-                derefs_prim or scrutinee_looks_borrowed(expr_text, borrowed, owned) or has_tok(self.toks, self.cidx, pat_a, pat_b, "ref")
+                (not binds_heap)
+                or derefs_prim
+                or scrutinee_looks_borrowed(expr_text, borrowed, owned)
+                or has_tok(self.toks, self.cidx, pat_a, pat_b, "ref")
             )
             if use_view:
-                self.add_edit(expr_start, expr_end, to_wrapper_view_expr(expr_text))
+                self.wrap_scrutinee(expr_start, expr_end, "wrapper_view")
                 self.rewrite_pattern_variants(pat_a, pat_b, "crate::ValueView", strip_ref=True)
                 self.mark_strip_derefs(body_a, body_b, prim_names)
                 self.counts["P08_LET_WRAPPER_VIEW"] += 1
             else:
-                self.add_edit(expr_start, expr_end, to_wrapper_owned_expr(expr_text))
+                self.wrap_scrutinee(expr_start, expr_end, "wrapper_owned")
                 self.rewrite_pattern_variants(pat_a, pat_b, "crate::ValueOwned")
                 self.counts["P09_LET_WRAPPER_OWNED"] += 1
             return
@@ -488,7 +544,8 @@ class Rewriter:
                 eshape, _, _ = classify_pattern_shape(self.toks, self.cidx, pa, pb)
                 ep = collect_copy_prim_bindings(self.toks, self.cidx, pa, pb)
                 use_v = (override == "view") if override else (
-                    body_derefs_any(self.toks, self.cidx, body_a, body_b, ep)
+                    (not pattern_binds_heap_var(self.toks, self.cidx, pa, pb))
+                    or body_derefs_any(self.toks, self.cidx, body_a, body_b, ep)
                     or scrutinee_looks_borrowed(esub, borrowed, owned)
                     or has_tok(self.toks, self.cidx, pa, pb, "ref")
                 )
@@ -503,49 +560,6 @@ class Rewriter:
                         self.mark_strip_derefs(body_a, body_b, collect_copy_prim_bindings(self.toks, self.cidx, pa, pb))
                 self.counts["P10_LET_TUPLE"] += 1
 
-    def parse_match_arms(self, open_ci: int, close_ci: int) -> List[Tuple[int, int, Optional[int], int, int]]:
-        arms, ci = [], open_ci + 1
-        while ci < close_ci:
-            while ci < close_ci and self.toks[self.cidx[ci]].text == "#" and ci + 1 < close_ci and self.toks[self.cidx[ci + 1]].text == "[":
-                ci = find_matching_delim(self.toks, self.cidx, ci + 1, "[", "]") + 1
-            if ci >= close_ci:
-                break
-            pat_a, depth, guard_ci, arrow_ci = ci, 0, None, None
-            while ci < close_ci:
-                tt = self.toks[self.cidx[ci]].text
-                if tt in ("(", "[", "{"):
-                    depth += 1
-                elif tt in (")", "]", "}"):
-                    depth -= 1
-                elif depth == 0 and tt == "if" and guard_ci is None:
-                    guard_ci = ci
-                elif depth == 0 and tt == "=>":
-                    arrow_ci = ci
-                    break
-                ci += 1
-            if arrow_ci is None:
-                break
-            pat_b, body_a = (guard_ci if guard_ci is not None else arrow_ci), arrow_ci + 1
-            b_ci, depth = body_a, 0
-            if b_ci < close_ci and self.toks[self.cidx[b_ci]].text == "{":
-                b_ci = find_matching_delim(self.toks, self.cidx, b_ci, "{", "}") + 1
-                body_b = b_ci
-                ci = b_ci + 1 if b_ci < close_ci and self.toks[self.cidx[b_ci]].text == "," else b_ci
-            else:
-                while b_ci < close_ci:
-                    tt = self.toks[self.cidx[b_ci]].text
-                    if tt in ("(", "[", "{"):
-                        depth += 1
-                    elif tt in (")", "]", "}"):
-                        depth -= 1
-                    elif depth == 0 and tt == ",":
-                        break
-                    b_ci += 1
-                body_b = b_ci
-                ci = b_ci + 1 if b_ci < close_ci and self.toks[self.cidx[b_ci]].text == "," else b_ci
-            arms.append((pat_a, pat_b, guard_ci, body_a, body_b))
-        return arms
-
     def fix_view_catchall_arm(self, expr_text: str, pa: int, pb: int, ba: int, bb: int) -> None:
         if pb - pa != 1:
             return
@@ -554,28 +568,46 @@ class Rewriter:
             return
         name = tok.text
         simple_scrut, _ = strip_leading_amp(expr_text)
-        is_simple_ident = bool(re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_]*", simple_scrut))
-        replaced_with_scrut = False
-        kept_binding = False
+        is_simple = bool(re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_]*", simple_scrut))
+        replaced, kept = False, False
         for ci in range(ba, bb):
             t = self.toks[self.cidx[ci]]
             if t.kind == "IDENT" and t.text == name:
-                if (
-                    ci + 3 < bb
-                    and self.toks[self.cidx[ci + 1]].text == "."
-                    and self.toks[self.cidx[ci + 2]].text == "clone"
-                    and self.toks[self.cidx[ci + 3]].text == "("
-                ):
+                if ci + 3 < bb and self.toks[self.cidx[ci + 1]].text == "." and self.toks[self.cidx[ci + 2]].text == "clone" and self.toks[self.cidx[ci + 3]].text == "(":
                     c_tok = self.toks[self.cidx[ci + 2]]
                     self.add_edit(c_tok.start, c_tok.end, "to_value")
-                    kept_binding = True
-                elif is_simple_ident and (ci + 1 >= bb or self.toks[self.cidx[ci + 1]].text != "."):
+                    kept = True
+                elif is_simple and (ci + 1 >= bb or self.toks[self.cidx[ci + 1]].text != "."):
                     self.add_edit(t.start, t.end, simple_scrut)
-                    replaced_with_scrut = True
+                    replaced = True
                 else:
-                    kept_binding = True
-        if replaced_with_scrut and not kept_binding:
+                    kept = True
+        if replaced and not kept:
             self.add_edit(tok.start, tok.end, "_")
+
+    def fix_owned_rebind_arm(self, pa: int, pb: int, ba: int, bb: int, wrapper: Optional[str]) -> None:
+        rebinds = find_owned_rebind_names(self.toks, self.cidx, pa, pb, wrapper)
+        if not rebinds:
+            return
+        if len(rebinds) == 1 and bb - ba == 1 and self.toks[self.cidx[ba]].text == rebinds[0][0]:
+            name, is_wrap = rebinds[0]
+            t = self.toks[self.cidx[ba]]
+            repl = f"{name}.map(crate::ValueOwned::into_value)" if is_wrap else f"{name}.into_value()"
+            self.add_edit(t.start, t.end, repl)
+            return
+        stmts = [
+            f"let {n} = {n}.map(crate::ValueOwned::into_value);" if w else f"let {n} = {n}.into_value();"
+            for n, w in rebinds
+        ]
+        prefix = " ".join(stmts)
+        if self.toks[self.cidx[ba]].text == "{":
+            ins = self.toks[self.cidx[ba]].end
+            self.add_edit(ins, ins, f" {prefix}")
+        else:
+            s = self.toks[self.cidx[ba]].start
+            e = self.toks[self.cidx[bb - 1]].end
+            self.add_edit(s, s, f"{{ {prefix} ")
+            self.add_edit(e, e, " }")
 
     def handle_match_expr(self, match_ci: int) -> None:
         n, depth, open_ci = len(self.cidx), 0, None
@@ -595,7 +627,7 @@ class Rewriter:
         if open_ci is None or open_ci == match_ci + 1:
             return
         close_ci = find_matching_delim(self.toks, self.cidx, open_ci, "{", "}")
-        arms = self.parse_match_arms(open_ci, close_ci)
+        arms = parse_match_arms(self.toks, self.cidx, open_ci, close_ci)
         if not arms or not any(span_has_value_variant(self.toks, self.cidx, pa, pb) for pa, pb, _, _, _ in arms):
             return
 
@@ -624,7 +656,7 @@ class Rewriter:
             has_ref = any(has_tok(self.toks, self.cidx, pa, pb, "ref") for pa, pb, _, _, _ in arms)
             use_view = (override == "view") if override else ((any_deref or scrutinee_looks_borrowed(expr_text, borrowed, owned) or has_ref) and not has_at)
             if use_view:
-                self.add_edit(expr_start, expr_end, to_view_expr(expr_text))
+                self.wrap_scrutinee(expr_start, expr_end, "view")
                 for pa, pb, gci, ba, bb in arms:
                     self.rewrite_pattern_variants(pa, pb, "crate::ValueView", strip_ref=True)
                     pnames = collect_copy_prim_bindings(self.toks, self.cidx, pa, pb)
@@ -634,18 +666,20 @@ class Rewriter:
                     self.fix_view_catchall_arm(expr_text, pa, pb, ba, bb)
                 self.counts["P12_MATCH_DIRECT_VIEW"] += 1
             else:
-                self.add_edit(expr_start, expr_end, to_owned_expr(expr_text))
-                for pa, pb, _, _, _ in arms:
+                self.wrap_scrutinee(expr_start, expr_end, "owned")
+                for pa, pb, _, ba, bb in arms:
                     self.rewrite_pattern_variants(pa, pb, "crate::ValueOwned")
+                    self.fix_owned_rebind_arm(pa, pb, ba, bb, None)
                 self.counts["P13_MATCH_DIRECT_OWNED"] += 1
             return
 
         if shapes == {"wrapper"} and len(wrappers) == 1:
+            wrapper = next(iter(wrappers))
             has_at = any(has_tok(self.toks, self.cidx, pa, pb, "@") for pa, pb, _, _, _ in arms)
             has_ref = any(has_tok(self.toks, self.cidx, pa, pb, "ref") for pa, pb, _, _, _ in arms)
             use_view = (override == "view") if override else ((any_deref or scrutinee_looks_borrowed(expr_text, borrowed, owned) or has_ref) and not has_at)
             if use_view:
-                self.add_edit(expr_start, expr_end, to_wrapper_view_expr(expr_text))
+                self.wrap_scrutinee(expr_start, expr_end, "wrapper_view")
                 for pa, pb, gci, ba, bb in arms:
                     self.rewrite_pattern_variants(pa, pb, "crate::ValueView", strip_ref=True)
                     pnames = collect_copy_prim_bindings(self.toks, self.cidx, pa, pb)
@@ -654,9 +688,10 @@ class Rewriter:
                     self.mark_strip_derefs(ba, bb, pnames)
                 self.counts["P14_MATCH_WRAPPER_VIEW"] += 1
             else:
-                self.add_edit(expr_start, expr_end, to_wrapper_owned_expr(expr_text))
-                for pa, pb, _, _, _ in arms:
+                self.wrap_scrutinee(expr_start, expr_end, "wrapper_owned")
+                for pa, pb, _, ba, bb in arms:
                     self.rewrite_pattern_variants(pa, pb, "crate::ValueOwned")
+                    self.fix_owned_rebind_arm(pa, pb, ba, bb, wrapper)
                 self.counts["P15_MATCH_WRAPPER_OWNED"] += 1
             return
 
@@ -719,27 +754,6 @@ class Rewriter:
         return "".join(out)
 
 
-def expand_paths(paths: Sequence[str]) -> List[str]:
-    result: List[str] = []
-    for p in paths:
-        if os.path.isdir(p):
-            for root, _, files in os.walk(p):
-                for fn in sorted(files):
-                    if fn.endswith(".rs"):
-                        result.append(os.path.join(root, fn))
-        elif os.path.isfile(p):
-            result.append(p)
-        else:
-            result.extend(sorted(glob.glob(p, recursive=True)))
-    norm, seen = [], set()
-    for f in result:
-        rel = os.path.relpath(f, ".").replace("\\", "/")
-        if rel not in seen and rel not in SKIP_FILES:
-            seen.add(rel)
-            norm.append(rel)
-    return sorted(norm)
-
-
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("paths", nargs="+", help="Files or directories to rewrite")
@@ -747,7 +761,7 @@ def main() -> int:
     ap.add_argument("--json-report", help="Write per-pattern counts JSON to path")
     args = ap.parse_args()
 
-    files = expand_paths(args.paths)
+    files = expand_rust_paths(args.paths, SKIP_FILES)
     counts: collections.Counter = collections.Counter()
     changed_files = 0
     for rel in files:

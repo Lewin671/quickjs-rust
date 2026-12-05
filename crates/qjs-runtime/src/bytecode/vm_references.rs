@@ -115,7 +115,7 @@ impl Vm<'_, '_> {
             self.active.active_reference_count = count;
         }
         for slot in clear_slots {
-            self.set_local(slot, Value::Undefined);
+            self.set_local(slot, Value::undefined());
         }
     }
 
@@ -168,7 +168,7 @@ impl Vm<'_, '_> {
                         _ => unreachable!("append reference opcode: {:?}", inst.op),
                     };
                     let left = self.read_scope_binding(&reference)?;
-                    let suffix_val = Value::String(suffix.clone());
+                    let suffix_val = Value::string(suffix.clone());
                     let value = self.with_context(|env| {
                         crate::operations::eval_binary(
                             left,

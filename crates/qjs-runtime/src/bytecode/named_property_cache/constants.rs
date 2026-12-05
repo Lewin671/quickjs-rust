@@ -17,14 +17,14 @@ pub(crate) enum ConstantValue {
 }
 impl ConstantValue {
     fn new(value: &Value) -> Self {
-        match value {
-            Value::Number(n) => Self::Number(*n),
-            Value::Boolean(b) => Self::Boolean(*b),
-            Value::Null => Self::Null,
-            Value::Undefined => Self::Undefined,
-            Value::String(s) => Self::String(s.downgrade()),
-            Value::BigInt(n) => Self::BigInt(Rc::downgrade(n)),
-            Value::Proxy(p) => Self::Proxy(p.downgrade()),
+        match value.view() {
+            crate::ValueView::Number(n) => Self::Number(n),
+            crate::ValueView::Boolean(b) => Self::Boolean(b),
+            crate::ValueView::Null => Self::Null,
+            crate::ValueView::Undefined => Self::Undefined,
+            crate::ValueView::String(s) => Self::String(s.downgrade()),
+            crate::ValueView::BigInt(n) => Self::BigInt(Rc::downgrade(n)),
+            crate::ValueView::Proxy(p) => Self::Proxy(p.downgrade()),
             _ => Self::Target(
                 value
                     .with_named_target(|t| t.downgrade())
@@ -35,13 +35,13 @@ impl ConstantValue {
     #[inline(always)]
     fn load(&self) -> Option<Value> {
         Some(match self {
-            Self::Number(n) => Value::Number(*n),
-            Self::Boolean(b) => Value::Boolean(*b),
-            Self::Null => Value::Null,
-            Self::Undefined => Value::Undefined,
-            Self::String(s) => Value::String(s.upgrade()?),
-            Self::BigInt(n) => Value::BigInt(n.upgrade()?),
-            Self::Proxy(p) => Value::Proxy(p.upgrade()?),
+            Self::Number(n) => Value::number(*n),
+            Self::Boolean(b) => Value::boolean(*b),
+            Self::Null => Value::null(),
+            Self::Undefined => Value::undefined(),
+            Self::String(s) => Value::string(s.upgrade()?),
+            Self::BigInt(n) => Value::bigint_ref(n.upgrade()?),
+            Self::Proxy(p) => Value::proxy(p.upgrade()?),
             Self::Target(t) => return t.upgrade(),
         })
     }
@@ -98,7 +98,7 @@ impl Constant {
                 true
             }
             ConstantValue::Null => {
-                crate::bytecode::frame_bank::store_slot(dst, Value::Null);
+                crate::bytecode::frame_bank::store_slot(dst, Value::null());
                 true
             }
             ConstantValue::Undefined => {
@@ -107,17 +107,17 @@ impl Constant {
             }
             ConstantValue::String(s) => {
                 let Some(s) = s.upgrade() else { return false };
-                crate::bytecode::frame_bank::store_slot(dst, Value::String(s));
+                crate::bytecode::frame_bank::store_slot(dst, Value::string(s));
                 true
             }
             ConstantValue::BigInt(n) => {
                 let Some(n) = n.upgrade() else { return false };
-                crate::bytecode::frame_bank::store_slot(dst, Value::BigInt(n));
+                crate::bytecode::frame_bank::store_slot(dst, Value::bigint_ref(n));
                 true
             }
             ConstantValue::Proxy(p) => {
                 let Some(p) = p.upgrade() else { return false };
-                crate::bytecode::frame_bank::store_slot(dst, Value::Proxy(p));
+                crate::bytecode::frame_bank::store_slot(dst, Value::proxy(p));
                 true
             }
             ConstantValue::Target(t) => {

@@ -17,17 +17,23 @@ impl Vm<'_, '_> {
         match inst.op {
             RegOp::EnterWith => {
                 let value = self.take_reg(inst.a);
-                let result: Result<Value, RuntimeError> = match value {
-                    Value::Null | Value::Undefined => Err(RuntimeError {
+                let result: Result<Value, RuntimeError> = match value.into_owned() {
+                    crate::ValueOwned::Null | crate::ValueOwned::Undefined => Err(RuntimeError {
                         thrown: None,
                         message: "TypeError: cannot convert null or undefined to object".to_owned(),
                     }),
-                    Value::String(_) | Value::Number(_) | Value::BigInt(_) | Value::Boolean(_) => {
+                    value @ (crate::ValueOwned::String(_)
+                    | crate::ValueOwned::Number(_)
+                    | crate::ValueOwned::BigInt(_)
+                    | crate::ValueOwned::Boolean(_)) => {
                         let env = self.context();
-                        Ok(boxed_primitive(value, &env)
+                        Ok(boxed_primitive(value.into_value(), &env)
                             .expect("primitive value should box to object"))
                     }
-                    other => Ok(other),
+                    other => {
+                        let other = other.into_value();
+                        Ok(other)
+                    }
                 };
                 if let Some(object) = self.handle_runtime_result(result)? {
                     self.cold_mut().with_stack.push(object);
@@ -91,7 +97,7 @@ impl Vm<'_, '_> {
                 let site = &reg_code.with_sites[inst.imm as usize];
                 let result = self.delete_ident_with_value(&site.name, site.slot);
                 if let Some(deleted) = self.handle_runtime_result(result)? {
-                    self.write_reg(inst.a, Value::Boolean(deleted));
+                    self.write_reg(inst.a, Value::boolean(deleted));
                 }
             }
             _ => unreachable!("run_with_op received a non-with opcode"),
@@ -153,7 +159,7 @@ impl Vm<'_, '_> {
                 with_environment: true,
                 ..
             } => base.clone(),
-            _ => Value::Undefined,
+            _ => Value::undefined(),
         };
         self.store_local(object_slot, object)?;
         let lifetime = self.current_bytecode().binding_plan.references.explicit[object_slot]
@@ -201,16 +207,16 @@ impl Vm<'_, '_> {
         if !self.with_name_needs_live_lookup(slot) {
             return self
                 .load_local(slot.expect("indexed binding"))
-                .map(|value| Value::String(typeof_value(value)));
+                .map(|value| Value::string(typeof_value(value)));
         }
         let reference = self.with_name_reference(name, false)?;
         if matches!(&reference, ResolvedReference::Unresolvable)
             || matches!(&reference, ResolvedReference::Global(global) if !global.is_bound())
         {
-            return Ok(Value::String("undefined".into()));
+            return Ok(Value::string("undefined".into()));
         }
         self.read_scope_binding(&reference)
-            .map(|value| Value::String(typeof_value(value)))
+            .map(|value| Value::string(typeof_value(value)))
     }
     fn delete_ident_with_value(
         &mut self,

@@ -298,7 +298,7 @@ impl Compiler {
             .and_then(|test| self.hoistable_numeric_loop_bound(test))
             .map(|bound| {
                 let slot = self.temp_local("loop_limit");
-                let constant = self.const_slot(Value::Number(bound));
+                let constant = self.const_slot(Value::number(bound));
                 self.emit(Op::LoadConst(constant));
                 self.emit(Op::StoreLocal(slot));
                 slot
@@ -1083,14 +1083,14 @@ impl Compiler {
 
     fn compile_literal(&mut self, literal: &Literal) -> Result<(), RuntimeError> {
         let value = match literal {
-            Literal::Number { raw, .. } => Value::Number(parse_number_literal(raw)?),
+            Literal::Number { raw, .. } => Value::number(parse_number_literal(raw)?),
             Literal::BigInt { raw, .. } => Value::bigint(crate::bigint::parse_bigint_literal(raw)?),
-            Literal::String { value, .. } => Value::String(
+            Literal::String { value, .. } => Value::string(
                 super::util::typeof_name_atom(value)
                     .unwrap_or_else(|| JsString::from_lexer_wtf16(value)),
             ),
-            Literal::Boolean { value, .. } => Value::Boolean(*value),
-            Literal::Null { .. } => Value::Null,
+            Literal::Boolean { value, .. } => Value::boolean(*value),
+            Literal::Null { .. } => Value::null(),
         };
         let slot = self.const_slot(value);
         self.emit(Op::LoadConst(slot));
@@ -1141,7 +1141,7 @@ impl Compiler {
         parts: &[String],
         expressions: &[Expr],
     ) -> Result<(), RuntimeError> {
-        let first = self.const_slot(Value::String(
+        let first = self.const_slot(Value::string(
             parts
                 .first()
                 .map_or_else(JsString::default, |part| JsString::from_lexer_wtf16(part)),
@@ -1151,7 +1151,7 @@ impl Compiler {
             self.compile_expr(expression)?;
             self.emit(Op::ToString);
             self.emit(Op::Binary(BinaryOp::Add));
-            let part = self.const_slot(Value::String(
+            let part = self.const_slot(Value::string(
                 parts
                     .get(index + 1)
                     .map_or_else(JsString::default, |part| JsString::from_lexer_wtf16(part)),

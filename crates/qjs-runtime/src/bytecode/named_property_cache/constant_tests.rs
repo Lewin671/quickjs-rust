@@ -14,18 +14,18 @@ fn prototype_overwrites_transition_once_to_live_slots() {
     for value in 1..=4 {
         assert_eq!(
             site.read_object(&receiver, "x"),
-            Some(Value::Number((value - 1) as f64))
+            Some(Value::number((value - 1) as f64))
         );
-        holder.set("x".into(), Value::Number(value as f64));
+        holder.set("x".into(), Value::number(value as f64));
         assert!(site.get(&receiver).is_none());
     }
     assert!(!holder.with_named(|s| s.prototype_values_stable()));
-    assert_eq!(site.read_object(&receiver, "x"), Some(Value::Number(4.0)));
+    assert_eq!(site.read_object(&receiver, "x"), Some(Value::number(4.0)));
     for value in 5..12 {
-        holder.set("x".into(), Value::Number(value as f64));
-        assert_eq!(site.get(&receiver), Some(Value::Number(value as f64)));
+        holder.set("x".into(), Value::number(value as f64));
+        assert_eq!(site.get(&receiver), Some(Value::number(value as f64)));
     }
-    holder.set("new".into(), Value::Null);
+    holder.set("new".into(), Value::null());
     assert!(
         site.get(&receiver).is_none(),
         "unstable holders still invalidate structural edits"
@@ -43,31 +43,31 @@ fn every_slot_mutator_invalidates_an_inherited_constant() {
         let key = domain.intern("x");
         holder.with_named_mut(|s| match route {
             0 => {
-                s.overwrite_guarded_data(0, Value::Number(2.0));
+                s.overwrite_guarded_data(0, Value::number(2.0));
             }
             1 => {
                 s.overwrite_guarded_number(0, 2.0);
             }
             2 => {
-                *s.data_value_mut(0).unwrap() = Value::Number(2.0);
+                *s.data_value_mut(0).unwrap() = Value::number(2.0);
             }
             3 => {
-                s.write_existing_key(&key, &Value::Number(2.0), |_| true);
+                s.write_existing_key(&key, &Value::number(2.0), |_| true);
             }
             4 => {
                 s.lookup(&key)
                     .unwrap()
-                    .write_existing(&Value::Number(2.0))
+                    .write_existing(&Value::number(2.0))
                     .ok()
                     .unwrap();
             }
             _ => {
-                s.define(&key, Property::data(Value::Number(2.0), true, true, true))
+                s.define(&key, Property::data(Value::number(2.0), true, true, true))
                     .unwrap();
             }
         });
         assert!(site.get(&receiver).is_none(), "route {route}");
-        assert_eq!(site.read_object(&receiver, "x"), Some(Value::Number(2.0)));
+        assert_eq!(site.read_object(&receiver, "x"), Some(Value::number(2.0)));
     }
 }
 
@@ -77,7 +77,7 @@ fn accessor_replacement_invalidates_both_cached_halves() {
     let holder = object(&domain, "x", 1.0);
     holder.define_property("x".into(), Property::accessor(None, None, true, true));
     let receiver = ObjectRef::with_prototype(HashMap::new(), Some(holder.clone()), &domain);
-    let value = Value::Object(receiver);
+    let value = Value::object(receiver);
     let site = NamedPropertyCache::default();
     assert!(matches!(
         site.read_outcome(&value, "x"),
@@ -87,13 +87,13 @@ fn accessor_replacement_invalidates_both_cached_halves() {
         Function::new_native_in_domain(Some("method"), 1, NativeFunction::MathAbs, false, &domain);
     holder.define_property(
         "x".into(),
-        Property::accessor(Some(Value::Function(method.clone())), None, true, true),
+        Property::accessor(Some(Value::function(method.clone())), None, true, true),
     );
     assert!(site.accessor(&value).is_none());
     let Some(ReadOutcome::Accessor(property)) = site.read_outcome(&value, "x") else {
         panic!("accessor")
     };
-    assert_eq!(property.getter(), Some(&Value::Function(method)));
+    assert_eq!(property.getter(), Some(&Value::function(method)));
 }
 
 #[test]
@@ -102,14 +102,14 @@ fn weak_constants_do_not_pin_functions_holders_or_recycled_keys() {
     let holder = object(&domain, "x", 1.0);
     let method = Function::new_native_in_domain(None, 0, NativeFunction::MathAbs, false, &domain);
     let weak_method = method.downgrade();
-    holder.set("x".into(), Value::Function(method.clone()));
+    holder.set("x".into(), Value::function(method.clone()));
     let weak_holder = holder.downgrade();
     let receiver = ObjectRef::with_prototype(HashMap::new(), Some(holder.clone()), &domain);
     let site = NamedPropertyCache::default();
     let id = domain.find("x").unwrap().id();
     assert_eq!(
         site.read_object(&receiver, "x"),
-        Some(Value::Function(method.clone()))
+        Some(Value::function(method.clone()))
     );
     let weak_constant = site
         .first
@@ -143,10 +143,10 @@ fn foreign_domain_prototype_constants_follow_the_holder_cell() {
     let holder = object(&a, "x", 1.0);
     let receiver = ObjectRef::with_prototype(HashMap::new(), Some(holder.clone()), &b);
     let site = NamedPropertyCache::default();
-    assert_eq!(site.read_object(&receiver, "x"), Some(Value::Number(1.0)));
-    holder.set("x".into(), Value::Number(2.0));
+    assert_eq!(site.read_object(&receiver, "x"), Some(Value::number(1.0)));
+    holder.set("x".into(), Value::number(2.0));
     assert!(site.get(&receiver).is_none());
-    assert_eq!(site.read_object(&receiver, "x"), Some(Value::Number(2.0)));
+    assert_eq!(site.read_object(&receiver, "x"), Some(Value::number(2.0)));
 }
 
 #[test]
@@ -165,7 +165,7 @@ fn warmed_prototype_methods_observe_javascript_write_routes_and_string_append() 
       warm(); p.text+='b'; result===20 && text()==='ab';
     "#
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -181,7 +181,7 @@ fn foreign_realm_method_updates_invalidate_warmed_sites() {
       p.m=function(){return 2}; read()===2;
     "#
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -203,7 +203,7 @@ fn typed_array_length_proof_observes_shadowing_and_replaced_getters_once() {
       result && read(a)===7;
     "#
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -215,12 +215,12 @@ fn weak_accessor_constants_release_the_pair_and_its_getter() {
     let weak = getter.downgrade();
     holder.define_property(
         "x".into(),
-        Property::accessor(Some(Value::Function(getter)), None, true, true),
+        Property::accessor(Some(Value::function(getter)), None, true, true),
     );
     let receiver = ObjectRef::with_prototype(HashMap::new(), Some(holder.clone()), &domain);
     let site = NamedPropertyCache::default();
     assert!(matches!(
-        site.read_outcome(&Value::Object(receiver.clone()), "x"),
+        site.read_outcome(&Value::object(receiver.clone()), "x"),
         Some(ReadOutcome::Accessor(_))
     ));
     let constant = site
@@ -241,7 +241,9 @@ fn weak_accessor_constants_release_the_pair_and_its_getter() {
 
 #[test]
 fn virtual_properties_are_rejected_before_constant_fetch() {
-    let Value::Function(function) = crate::eval("(function Constructor() {})").unwrap() else {
+    let crate::ValueOwned::Function(function) =
+        (crate::eval("(function Constructor() {})").unwrap()).into_owned()
+    else {
         panic!("user function");
     };
     crate::Prototype::Function(function.clone())

@@ -41,9 +41,9 @@ pub(super) fn eval_prelude_script(bytecode: &Bytecode, realm: &Realm) -> Result<
 pub(super) fn new_module_host_root() -> crate::context::HostRoot {
     let mut globals = HashMap::new();
     let atoms = crate::property::atom::AtomDomain::new();
-    let global_this = Value::Object(ObjectRef::new(HashMap::new(), &atoms));
+    let global_this = Value::object(ObjectRef::new(HashMap::new(), &atoms));
     globals.insert(GLOBAL_THIS_BINDING.to_owned(), global_this.clone());
-    globals.insert("undefined".to_owned(), Value::Undefined);
+    globals.insert("undefined".to_owned(), Value::undefined());
     let realm: Realm = crate::function::new_realm_sharing_atoms(globals, atoms);
     let mut root = crate::context::HostRoot::new(realm);
     initialize_builtins(&mut root.context(), &global_this);
@@ -72,7 +72,7 @@ pub(super) fn eval_module_body(
     // Module this is initialized undefined, including when an arrow captures
     // it into a positional cell before the first computed key runs.
     env.set_call_owner(crate::context::CallOwner::root(
-        Value::Undefined,
+        Value::undefined(),
         crate::context::OwnerKind::Module,
     ));
     // Wire the realm's dynamic-import host so an `import()` in this module body
@@ -117,7 +117,7 @@ pub(super) fn eval_module_function_hoists(
     // Module this is initialized undefined, including when an arrow captures
     // it into a positional cell before the first computed key runs.
     env.set_call_owner(crate::context::CallOwner::root(
-        Value::Undefined,
+        Value::undefined(),
         crate::context::OwnerKind::Module,
     ));
     if let Some(host) = host {
@@ -170,7 +170,7 @@ fn eval_async_module_body(
     let mut job_activation =
         crate::context::ActivationContext::new(creation, crate::context::ExecutionMode::Module);
     job_activation.set_call_owner(crate::context::CallOwner::root(
-        Value::Undefined,
+        Value::undefined(),
         crate::context::OwnerKind::Module,
     ));
     let mut services = crate::context::Context {

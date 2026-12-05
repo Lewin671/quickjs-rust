@@ -15,7 +15,7 @@ fn symbol_primitive_does_not_hit_null_prototype_missing_property_ic() {
              const h = readThis.call(Symbol('u')) === Symbol.prototype.toString;\
              a && b && c && d && e && h;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -41,7 +41,7 @@ fn all_locals_fast_preserves_const_tdz_capture_and_direct_eval() {
              }\
              mixed(4, 6);"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -92,7 +92,7 @@ fn equality_fast_paths_preserve_nan_signed_zero_bigint_string_and_is_html_dda() 
              ];\
              ok.every(Boolean);"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -127,7 +127,7 @@ fn dense_and_sparse_array_fast_paths_respect_holes_frozen_and_proto_accessors() 
              }\
              work();"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 

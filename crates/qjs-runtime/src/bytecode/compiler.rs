@@ -243,7 +243,7 @@ pub(super) fn compile_module_function_hoists(script: &Script) -> Result<Bytecode
     compiler.with_annex_b_blocked_function_names(&blocked, |compiler| {
         compiler.compile_hoisted_function_decls(&script.body)
     })?;
-    let undef_slot = compiler.const_slot(Value::Undefined);
+    let undef_slot = compiler.const_slot(Value::undefined());
     compiler.code.push(Op::LoadConst(undef_slot));
     compiler.code.push(Op::Return);
     compiler.scope_plan.scopes[0].kind = crate::binding::ScopeKind::Module;

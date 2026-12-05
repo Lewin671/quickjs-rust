@@ -140,8 +140,12 @@ impl RealmState {
     }
 
     fn new(bindings: HashMap<String, Value>, atoms: AtomDomain) -> Self {
-        let global_this = match bindings.get(crate::GLOBAL_THIS_BINDING) {
-            Some(Value::Object(global)) => Some(global.clone()),
+        let global_this = match bindings
+            .get(crate::GLOBAL_THIS_BINDING)
+            .as_ref()
+            .map(|v| v.view())
+        {
+            Some(crate::ValueView::Object(global)) => Some(global.clone()),
             _ => None,
         };
         let global_object_addr = global_this.as_ref().map_or(0, ObjectRef::address);
@@ -471,7 +475,7 @@ impl RealmState {
     pub(crate) fn global_this(&self) -> Option<Value> {
         self.global_this
             .as_ref()
-            .map(|global| Value::Object(global.clone()))
+            .map(|global| Value::object(global.clone()))
     }
 
     /// Borrows the realm's global object directly (zero `RefCell` overhead).

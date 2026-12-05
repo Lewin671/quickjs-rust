@@ -22,10 +22,10 @@ impl HostRoot {
     }
     pub(crate) fn script() -> Self {
         let atoms = crate::property::atom::AtomDomain::new();
-        let global = Value::Object(ObjectRef::new(HashMap::new(), &atoms));
+        let global = Value::object(ObjectRef::new(HashMap::new(), &atoms));
         let mut values = HashMap::new();
         values.insert(GLOBAL_THIS_BINDING.into(), global.clone());
-        values.insert("undefined".into(), Value::Undefined);
+        values.insert("undefined".into(), Value::undefined());
         let mut root = Self::new(super::new_realm_sharing_atoms(values, atoms));
         crate::initialize_builtins(&mut root.context(), &global);
         root

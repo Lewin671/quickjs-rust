@@ -161,7 +161,9 @@ impl RuntimeGroup {
         crate::gc::collect_cycles_and_sweep(self)
     }
     pub(crate) fn register(&self, realm: &Realm) {
-        if let Some(crate::Value::Object(global)) = realm.global_this() {
+        if let Some(crate::ValueOwned::Object(global)) =
+            realm.global_this().map(crate::Value::into_owned)
+        {
             let mut realms = self.0.realms.borrow_mut();
             realms.insert(global.address(), Rc::downgrade(realm));
             if realms.len() >= self.0.cleanup_at.get() {

@@ -111,9 +111,9 @@ impl Vm<'_, '_> {
                     let value = match &thunk {
                         Some(thunk) => self.run_private_field_initializer(
                             thunk,
-                            Value::Function(constructor_function.clone()),
+                            Value::function(constructor_function.clone()),
                         )?,
-                        None => Value::Undefined,
+                        None => Value::undefined(),
                     };
                     constructor_function.private_storage().add_field(id, value);
                 }
@@ -162,9 +162,9 @@ impl Vm<'_, '_> {
         name: Option<&str>,
     ) -> Value {
         let home_object = if is_static {
-            Value::Function(constructor_function.clone())
+            Value::function(constructor_function.clone())
         } else {
-            Value::Object(prototype.clone())
+            Value::object(prototype.clone())
         };
         let class_upvalue = self.class_inner_upvalue(constructor_function, name);
         let function = Function::new_user_compiled(CompiledUserFunction {
@@ -204,7 +204,7 @@ impl Vm<'_, '_> {
         } else if def.is_async {
             self.wire_async_function_intrinsics(&function);
         }
-        Value::Function(function)
+        Value::function(function)
     }
 
     /// Builds the initializer thunk for a private field, mirroring public-field
@@ -218,9 +218,9 @@ impl Vm<'_, '_> {
         name: Option<&str>,
     ) -> Function {
         let home_object = if is_static {
-            Value::Function(constructor_function.clone())
+            Value::function(constructor_function.clone())
         } else {
-            Value::Object(prototype.clone())
+            Value::object(prototype.clone())
         };
         let class_upvalue = self.class_inner_upvalue(constructor_function, name);
         Function::new_user_compiled(CompiledUserFunction {
@@ -345,7 +345,7 @@ impl Vm<'_, '_> {
             ));
         };
         match &binding.kind {
-            PrivateKind::Field => Ok(storage.get_field(&binding.id).unwrap_or(Value::Undefined)),
+            PrivateKind::Field => Ok(storage.get_field(&binding.id).unwrap_or(Value::undefined())),
             PrivateKind::Method(function) => Ok((**function).clone()),
             PrivateKind::Accessor(accessor) => match &accessor.get {
                 Some(getter) => self.call_private_accessor(getter.clone(), object, None),
@@ -405,13 +405,13 @@ impl Vm<'_, '_> {
         // `#x in rval` throws a TypeError when rval is not an Object, before
         // testing for the private brand.
         if !matches!(
-            object,
-            Value::Object(_)
-                | Value::Map(_)
-                | Value::Set(_)
-                | Value::Proxy(_)
-                | Value::Array(_)
-                | Value::Function(_)
+            object.view(),
+            crate::ValueView::Object(_)
+                | crate::ValueView::Map(_)
+                | crate::ValueView::Set(_)
+                | crate::ValueView::Proxy(_)
+                | crate::ValueView::Array(_)
+                | crate::ValueView::Function(_)
         ) {
             return Err(RuntimeError {
                 thrown: None,
@@ -419,7 +419,7 @@ impl Vm<'_, '_> {
             });
         }
         let present = private_storage_of(&object).is_some_and(|storage| storage.has(&binding.id));
-        Ok(Value::Boolean(present))
+        Ok(Value::boolean(present))
     }
 
     fn call_private_accessor(
@@ -456,9 +456,9 @@ impl Vm<'_, '_> {
         if let Some(environment) = self.private_environment() {
             return Some(environment);
         }
-        match self.home_object() {
-            Some(Value::Object(object)) => object.private_environment(),
-            Some(Value::Function(function)) => function.private_environment(),
+        match self.home_object().map(crate::Value::into_owned) {
+            Some(crate::ValueOwned::Object(object)) => object.private_environment(),
+            Some(crate::ValueOwned::Function(function)) => function.private_environment(),
             _ => None,
         }
     }
@@ -481,7 +481,7 @@ pub(crate) fn apply_instance_private_element(
         Some(field) => {
             let value = match &field.initializer {
                 Some(thunk) => call_field_initializer(thunk, this_value.clone(), env)?,
-                None => Value::Undefined,
+                None => Value::undefined(),
             };
             if !storage.add_field(binding.id.clone(), value) {
                 return Err(RuntimeError {
@@ -525,10 +525,10 @@ fn resolve_constructor_private_binding(
 }
 
 fn instance_private_storage(value: &Value) -> Option<PrivateStorage> {
-    match value {
-        Value::Object(object) => Some(object.private_storage()),
-        Value::Function(function) => Some(function.private_storage()),
-        Value::Proxy(proxy) => Some(proxy.private_storage()),
+    match value.view() {
+        crate::ValueView::Object(object) => Some(object.private_storage()),
+        crate::ValueView::Function(function) => Some(function.private_storage()),
+        crate::ValueView::Proxy(proxy) => Some(proxy.private_storage()),
         _ => None,
     }
 }

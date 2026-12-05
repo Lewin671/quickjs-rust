@@ -162,11 +162,11 @@ mod tests {
         for (source, expected) in [
             (
                 "var p=function(){var t=0;for(let j=0;j<2;j++){var n=0;while(n++<2){if(this.q!==0.5)t+=j;}}return t;};p.call({q:1});",
-                Value::Number(2.0),
+                Value::number(2.0),
             ),
             (
                 "function f(c,...a){eval('var b=8;');var a=(b+a);return +a;}f('s');",
-                Value::Number(8.0),
+                Value::number(8.0),
             ),
         ] {
             assert_eq!(eval_with_policy(source, true), Ok(expected), "{source}");
@@ -181,7 +181,7 @@ mod tests {
         ] {
             assert_eq!(
                 eval_with_policy(source, false),
-                Ok(Value::String("TypeError:1".into())),
+                Ok(Value::string("TypeError:1".into())),
                 "{source}"
             );
         }
@@ -189,8 +189,9 @@ mod tests {
 
     #[test]
     fn forced_cells_and_recycled_poison_preserve_escaping_identity() {
-        let Value::Function(function) =
-            crate::eval("function f() { let value = 4; return () => value; } f;").unwrap()
+        let crate::ValueOwned::Function(function) =
+            (crate::eval("function f() { let value = 4; return () => value; } f;").unwrap())
+                .into_owned()
         else {
             panic!("function");
         };
@@ -214,7 +215,7 @@ mod tests {
             let body_scope = vm.current_bytecode().binding_plan.pc_scopes[vm.ip()];
             vm.force_binding_exposure(body_scope);
             assert_eq!(vm.local_upvalue_cell(slot).is_some(), force);
-            let Value::Function(read) = vm.run().unwrap() else {
+            let crate::ValueOwned::Function(read) = vm.run().unwrap().into_owned() else {
                 panic!("reader");
             };
             let cell = vm.local_upvalue_cell(slot).unwrap().clone();
@@ -224,16 +225,16 @@ mod tests {
             retained.push(cell);
         }
         for cell in retained {
-            assert_eq!(cell.read(), Ok(Value::Number(4.0)));
+            assert_eq!(cell.read(), Ok(Value::number(4.0)));
         }
     }
 
     #[test]
     fn direct_leaf_template_tracks_propagated_initialized_mutable_cells() {
-        let Value::Function(inc) = crate::eval(
+        let crate::ValueOwned::Function(inc) = (crate::eval(
             "(function () { var count = 0; return function () { count = count + 1; return count; }; })()",
         )
-        .unwrap() else {
+        .unwrap()).into_owned() else {
             panic!("expected closure");
         };
         let bc = inc.bytecode.as_ref().expect("closure bytecode");
@@ -247,7 +248,7 @@ mod tests {
                 "var inc = (function () { var count = 0; return function () { count = count + 1; return count; }; })(); inc() + inc() + inc();",
                 false,
             ),
-            Ok(Value::Number(6.0))
+            Ok(Value::number(6.0))
         );
     }
 
@@ -260,14 +261,14 @@ mod tests {
                 "function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2); } fib(8);",
                 false,
             ),
-            Ok(Value::Number(21.0))
+            Ok(Value::number(21.0))
         );
         assert_eq!(
             eval_with_policy(
                 "g = 10; function readAndMutate() { let r = g; g = r + 1; return r; } var a = readAndMutate(); delete g; g = 40; var b = readAndMutate(); a + b + g;",
                 false,
             ),
-            Ok(Value::Number(91.0))
+            Ok(Value::number(91.0))
         );
         // Function with >32 hoisted var locals and nested calls preserves high slots.
         let mut vars = String::new();
@@ -280,7 +281,7 @@ mod tests {
             "function leaf(x) {{ return x + 1; }} function wide(n) {{ {vars} var inner = n > 0 ? wide(n - 1) : leaf(0); return inner + ({sum}); }} wide(2);"
         );
         // sum(0..40) = 780; 3 calls * 780 + 1 = 2341
-        assert_eq!(eval_with_policy(&source, false), Ok(Value::Number(2341.0)));
+        assert_eq!(eval_with_policy(&source, false), Ok(Value::number(2341.0)));
         // Function with a lexical let at slot >= 32 enforces TDZ and tracks initialization.
         let mut high_tdz = String::new();
         for i in 0..35 {
@@ -290,7 +291,7 @@ mod tests {
         let tdz_source = format!("function checkHighTdz() {{ {high_tdz} }} checkHighTdz();");
         assert_eq!(
             eval_with_policy(&tdz_source, false),
-            Ok(Value::String("ReferenceError:35".into()))
+            Ok(Value::string("ReferenceError:35".into()))
         );
     }
 }

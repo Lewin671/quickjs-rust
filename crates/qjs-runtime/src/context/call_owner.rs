@@ -181,7 +181,7 @@ mod tests {
     #[test]
     fn promotion_moves_one_owner_and_reuses_its_identity() {
         let mut call =
-            LexicalCallContext::Inline(CallOwner::root(Value::Number(3.0), OwnerKind::Function));
+            LexicalCallContext::Inline(CallOwner::root(Value::number(3.0), OwnerKind::Function));
         let first = call.capture().unwrap();
         let second = call.capture().unwrap();
         assert!(Rc::ptr_eq(&first, &second));
@@ -189,7 +189,7 @@ mod tests {
             panic!("owner not redirected");
         };
         assert!(Rc::ptr_eq(original, &first));
-        assert_eq!(first.this.read(), Ok(Value::Number(3.0)));
+        assert_eq!(first.this.read(), Ok(Value::number(3.0)));
     }
     #[test]
     fn retained_derived_this_can_only_initialize_once() {
@@ -197,13 +197,13 @@ mod tests {
             crate::binding::BindingMetaRef::dynamic("this".into(), true, false),
             None,
         );
-        let mut owner = CallOwner::root(Value::Undefined, OwnerKind::Function);
+        let mut owner = CallOwner::root(Value::undefined(), OwnerKind::Function);
         owner.this = ThisBinding::Derived(cell.clone());
         let mut call = LexicalCallContext::Inline(owner);
         let captured = call.capture().unwrap();
         assert!(captured.this.read().is_err());
-        cell.initialize(Value::Number(8.0)).unwrap();
-        assert_eq!(captured.this.read(), Ok(Value::Number(8.0)));
-        assert!(cell.initialize(Value::Number(9.0)).is_err());
+        cell.initialize(Value::number(8.0)).unwrap();
+        assert_eq!(captured.this.read(), Ok(Value::number(8.0)));
+        assert!(cell.initialize(Value::number(9.0)).is_err());
     }
 }

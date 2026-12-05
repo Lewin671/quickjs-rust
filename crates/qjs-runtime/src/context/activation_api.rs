@@ -50,7 +50,7 @@ impl ActivationContext {
     pub(crate) fn this_value(&self) -> Result<Value, crate::RuntimeError> {
         self.call
             .owner()
-            .map_or(Ok(Value::Undefined), |owner| owner.this.read())
+            .map_or(Ok(Value::undefined()), |owner| owner.this.read())
     }
 
     pub(crate) fn lexical_new_target(&self) -> Option<Value> {

@@ -19,7 +19,7 @@ fn captures_beyond_the_inline_mask_keep_their_cell_routes() {
         );
         assert_eq!(
             eval(&source),
-            Ok(Value::Number(f64::from(count * (count - 1) / 2))),
+            Ok(Value::number(f64::from(count * (count - 1) / 2))),
             "{count} captured cells"
         );
     }
@@ -80,7 +80,7 @@ fn user_functions_and_plain_natives_keep_capture_payloads_unallocated() {
     let domain = crate::property::atom::AtomDomain::new();
     let value = eval("function make() { return function value() {}; } make();")
         .expect("function expression should evaluate");
-    let Value::Function(function) = value else {
+    let crate::ValueView::Function(function) = value.view() else {
         panic!("expected function value");
     };
     assert!(function.native_captures.is_none());
@@ -96,15 +96,15 @@ fn user_functions_and_plain_natives_keep_capture_payloads_unallocated() {
     assert!(native.native_captures.is_none());
     assert!(native.property_domain().ptr_eq(&domain));
     native.set_native_captures(crate::function::NativeCaptures::PromiseFinallyValue(
-        Value::Number(1.0),
+        Value::number(1.0),
     ));
     assert!(matches!(
         native.native_captures(),
-        crate::function::NativeCaptures::PromiseFinallyValue(Value::Number(1.0))
+        crate::function::NativeCaptures::PromiseFinallyValue(v) if *v == Value::number(1.0)
     ));
     native.define_property(
         "explicit".to_owned(),
-        crate::Property::enumerable(Value::Number(2.0)),
+        crate::Property::enumerable(Value::number(2.0)),
     );
     assert!(native.named.borrow().store().is_some());
 }
@@ -122,7 +122,7 @@ fn cloned_function_handles_keep_identity_state_and_source_shared() {
     let cloned = function.clone();
     cloned.define_property(
         "shared".to_owned(),
-        crate::Property::enumerable(Value::Number(1.0)),
+        crate::Property::enumerable(Value::number(1.0)),
     );
     assert!(Rc::ptr_eq(&function.0, &cloned.0));
     assert!(function.ptr_eq(&cloned));
@@ -130,12 +130,12 @@ fn cloned_function_handles_keep_identity_state_and_source_shared() {
         function
             .own_property("shared")
             .map(|property| property.value),
-        Some(Value::Number(1.0))
+        Some(Value::number(1.0))
     );
 
-    let Value::Function(function) = eval("(function shared() {})")
-        .expect("function expression with retained source should evaluate")
-    else {
+    let crate::ValueOwned::Function(function) = (eval("(function shared() {})")
+        .expect("function expression with retained source should evaluate"))
+    .into_owned() else {
         panic!("expected function value");
     };
     let cloned = function.clone();
@@ -162,18 +162,18 @@ fn default_name_and_length_stay_implicit_until_descriptor_mutation() {
         function
             .own_property("length")
             .map(|property| property.value),
-        Some(Value::Number(2.0))
+        Some(Value::number(2.0))
     );
     assert_eq!(
         function.own_property("name").map(|property| property.value),
-        Some(Value::String("shared".to_owned().into()))
+        Some(Value::string("shared".to_owned().into()))
     );
     assert_eq!(function.own_property_names(), ["length", "name"]);
 
     function.define_property(
         "name".to_owned(),
         crate::Property::data(
-            Value::String("renamed".to_owned().into()),
+            Value::string("renamed".to_owned().into()),
             false,
             false,
             true,
@@ -189,7 +189,7 @@ fn deleting_and_redefining_an_implicit_default_moves_it_to_the_end() {
         eval(
             "var f = function value(a) {}; delete f.name; Object.defineProperty(f, 'name', { value: 'again', configurable: true }); Object.getOwnPropertyNames(f).join('|');"
         ),
-        Ok(Value::String("length|prototype|name".to_owned().into()))
+        Ok(Value::string("length|prototype|name".to_owned().into()))
     );
 }
 
@@ -206,7 +206,7 @@ fn install_time_override_and_implicit_default_are_one_property_slot() {
     function.define_property(
         "name".to_owned(),
         crate::Property::data(
-            Value::String("installed".to_owned().into()),
+            Value::string("installed".to_owned().into()),
             false,
             false,
             true,
@@ -215,7 +215,7 @@ fn install_time_override_and_implicit_default_are_one_property_slot() {
 
     assert_eq!(
         function.own_property("name").map(|property| property.value),
-        Some(Value::String("installed".to_owned().into()))
+        Some(Value::string("installed".to_owned().into()))
     );
     assert_eq!(
         function
@@ -235,7 +235,7 @@ fn compiled_function_materializes_default_prototype_on_observation() {
         eval(
             "var f = function (value) { return value; }; f.prototype.constructor === f && Object.getOwnPropertyNames(f).includes('prototype') && !delete f.prototype;"
         ),
-        Ok(Value::Boolean(true))
+        Ok(Value::boolean(true))
     );
 }
 
@@ -243,7 +243,7 @@ fn compiled_function_materializes_default_prototype_on_observation() {
 fn compiled_function_keeps_default_prototype_order_implicit_until_observation() {
     let function = eval("function make() { return function value() {}; } make();")
         .expect("function expression should evaluate");
-    let Value::Function(function) = function else {
+    let crate::ValueView::Function(function) = function.view() else {
         panic!("expected function value");
     };
 
@@ -262,7 +262,7 @@ fn later_properties_follow_an_unobserved_default_prototype_slot() {
         eval(
             "var f = function value() {}; f.assigned = 1; Object.defineProperty(f, 'defined', { value: 2, configurable: true }); Object.getOwnPropertyNames(f).join('|');"
         ),
-        Ok(Value::String(
+        Ok(Value::string(
             "length|name|prototype|assigned|defined".to_owned().into()
         ))
     );
@@ -298,11 +298,11 @@ fn native_captures_allocate_only_for_payload_and_preserve_domain_lifetime() {
     assert!(first.native_captures.is_none());
     assert!(second.native_captures.is_none());
     first.set_native_captures(crate::function::NativeCaptures::PromiseFinallyValue(
-        Value::Number(1.0),
+        Value::number(1.0),
     ));
     assert!(matches!(
         first.native_captures(),
-        crate::function::NativeCaptures::PromiseFinallyValue(Value::Number(1.0))
+        crate::function::NativeCaptures::PromiseFinallyValue(v) if *v == Value::number(1.0)
     ));
     assert!(second.native_captures.is_none());
     let third = Function::new_native_in_domain(None, 0, NativeFunction::MathAbs, false, &domain);
@@ -319,7 +319,9 @@ fn native_captures_allocate_only_for_payload_and_preserve_domain_lifetime() {
 
 #[test]
 fn unrelated_probes_leave_function_defaults_and_lazy_prototype_implicit() {
-    let Value::Function(function) = eval("(function untouched(a) {})").unwrap() else {
+    let crate::ValueOwned::Function(function) =
+        (eval("(function untouched(a) {})").unwrap()).into_owned()
+    else {
         panic!()
     };
     assert!(function.named.borrow().store().is_none());
@@ -344,7 +346,9 @@ fn unrelated_probes_leave_function_defaults_and_lazy_prototype_implicit() {
 #[cfg(feature = "perf-counters")]
 #[test]
 fn pure_function_descriptor_walks_construct_no_execution_context() {
-    let Value::Function(function) = crate::eval("(function retained() {})").unwrap() else {
+    let crate::ValueOwned::Function(function) =
+        (crate::eval("(function retained() {})").unwrap()).into_owned()
+    else {
         panic!("ordinary function");
     };
     crate::reset_counters();
@@ -375,7 +379,7 @@ fn native_payload_counter_counts_allocations_without_empty_capture_state() {
         0
     );
     thunk.set_native_captures(crate::function::NativeCaptures::PromiseFinallyValue(
-        Value::Number(8.0),
+        Value::number(8.0),
     ));
     assert_eq!(
         crate::counters()
@@ -385,7 +389,7 @@ fn native_payload_counter_counts_allocations_without_empty_capture_state() {
     );
     assert_eq!(
         crate::promise::native_promise_finally_value_thunk(&thunk),
-        Ok(Value::Number(8.0))
+        Ok(Value::number(8.0))
     );
 }
 

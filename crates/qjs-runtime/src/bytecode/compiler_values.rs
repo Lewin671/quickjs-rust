@@ -37,17 +37,17 @@ fn try_const_array_element(element: &ArrayElement) -> Result<Option<Value>, Runt
     };
     match expr {
         Expr::Literal(Literal::Number { raw, .. }) => {
-            Ok(Some(Value::Number(parse_number_literal(raw)?)))
+            Ok(Some(Value::number(parse_number_literal(raw)?)))
         }
         Expr::Literal(Literal::BigInt { raw, .. }) => Ok(Some(Value::bigint(
             crate::bigint::parse_bigint_literal(raw)?,
         ))),
-        Expr::Literal(Literal::String { value, .. }) => Ok(Some(Value::String(
+        Expr::Literal(Literal::String { value, .. }) => Ok(Some(Value::string(
             super::util::typeof_name_atom(value)
                 .unwrap_or_else(|| JsString::from_lexer_wtf16(value)),
         ))),
-        Expr::Literal(Literal::Boolean { value, .. }) => Ok(Some(Value::Boolean(*value))),
-        Expr::Literal(Literal::Null { .. }) => Ok(Some(Value::Null)),
+        Expr::Literal(Literal::Boolean { value, .. }) => Ok(Some(Value::boolean(*value))),
+        Expr::Literal(Literal::Null { .. }) => Ok(Some(Value::null())),
         Expr::Unary {
             op: qjs_ast::UnaryOp::Minus,
             argument,
@@ -56,7 +56,7 @@ fn try_const_array_element(element: &ArrayElement) -> Result<Option<Value>, Runt
             let Expr::Literal(Literal::Number { raw, .. }) = argument.as_ref() else {
                 unreachable!("checked literal number");
             };
-            Ok(Some(Value::Number(-parse_number_literal(raw)?)))
+            Ok(Some(Value::number(-parse_number_literal(raw)?)))
         }
         Expr::Unary {
             op: qjs_ast::UnaryOp::Plus,
@@ -66,7 +66,7 @@ fn try_const_array_element(element: &ArrayElement) -> Result<Option<Value>, Runt
             let Expr::Literal(Literal::Number { raw, .. }) = argument.as_ref() else {
                 unreachable!("checked literal number");
             };
-            Ok(Some(Value::Number(parse_number_literal(raw)?)))
+            Ok(Some(Value::number(parse_number_literal(raw)?)))
         }
         _ => Ok(None),
     }
@@ -196,7 +196,7 @@ impl Compiler {
             match &property.key {
                 ObjectPropertyKey::Literal(key) => {
                     let key_js = JsString::from_lexer_wtf16(key);
-                    let slot = self.const_slot(Value::String(key_js.clone()));
+                    let slot = self.const_slot(Value::string(key_js.clone()));
                     self.emit(Op::LoadConst(slot));
                     // `{ f: <anon> }` names a plain property value after the
                     // key via NamedEvaluation. Object method syntax also gets
@@ -295,7 +295,7 @@ impl Compiler {
     ) -> Result<(), RuntimeError> {
         match property {
             MemberProperty::Named(name) => {
-                let slot = self.const_slot(Value::String(name.clone().into()));
+                let slot = self.const_slot(Value::string(name.clone().into()));
                 self.emit(Op::LoadConst(slot));
                 Ok(())
             }
@@ -403,7 +403,7 @@ impl Compiler {
             _ => {
                 self.compile_expr(argument)?;
                 self.emit(Op::Pop);
-                let slot = self.const_slot(Value::Boolean(true));
+                let slot = self.const_slot(Value::boolean(true));
                 self.emit(Op::LoadConst(slot));
             }
         }
@@ -961,7 +961,7 @@ mod tests {
     #[test]
     fn guarded_unary_math_call_preserves_fallback_semantics() {
         reset_guarded_math_unary_hits();
-        assert_eq!(eval("Math.abs(-3);"), Ok(Value::Number(3.0)));
+        assert_eq!(eval("Math.abs(-3);"), Ok(Value::number(3.0)));
         assert_eq!(guarded_math_unary_hits(), 1);
 
         reset_guarded_math_unary_hits();
@@ -969,7 +969,7 @@ mod tests {
             eval(
                 "var order = []; var Math = { get abs() { order.push('get'); return function (value) { order.push('call'); order.push(this === Math ? 'this' : 'bad-this'); return value + 1; }; } }; function argument() { order.push('arg'); return 2; } var result = Math.abs(argument()); order.join(',') + ':' + result;"
             ),
-            Ok(Value::String("get,arg,call,this:3".to_owned().into()))
+            Ok(Value::string("get,arg,call,this:3".to_owned().into()))
         );
         assert_eq!(guarded_math_unary_hits(), 0);
 
@@ -978,7 +978,7 @@ mod tests {
             eval(
                 "var hits = 0; var argument = { valueOf() { hits++; return -4; } }; Math.abs(argument) + ':' + hits;"
             ),
-            Ok(Value::String("4:1".to_owned().into()))
+            Ok(Value::string("4:1".to_owned().into()))
         );
         assert_eq!(guarded_math_unary_hits(), 0);
     }

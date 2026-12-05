@@ -84,9 +84,9 @@ impl Vm<'_, '_> {
         }
         if self.slot_is_authoritative(slot)
             && let Some(local) = self.get_local_mut(slot)
-            && matches!(local, Value::String(current) if crate::JsString::ptr_eq(current, expected))
+            && matches!(local.view(), crate::ValueView::String(current) if crate::JsString::ptr_eq(current, expected))
         {
-            *local = Value::Undefined;
+            *local = Value::undefined();
             return true;
         }
         self.detach_matching_shared_string(slot, expected)
@@ -100,7 +100,7 @@ impl Vm<'_, '_> {
             return false;
         };
         let matches = cell.with_value(|value| {
-            matches!(value, Value::String(current) if crate::JsString::ptr_eq(current, expected))
+            matches!(value.view(), crate::ValueView::String(current) if crate::JsString::ptr_eq(current, expected))
         });
         if matches != Some(true) {
             return false;
@@ -127,30 +127,30 @@ impl Vm<'_, '_> {
             (realm_cell, global_this)
         };
 
-        if cell.assign(Value::Undefined, false).is_err() {
+        if cell.assign(Value::undefined(), false).is_err() {
             return false;
         }
         if let Some(local) = self.get_local_mut(slot)
-            && matches!(local, Value::String(current) if crate::JsString::ptr_eq(current, expected))
+            && matches!(local.view(), crate::ValueView::String(current) if crate::JsString::ptr_eq(current, expected))
         {
-            *local = Value::Undefined;
+            *local = Value::undefined();
         }
         if realm_cell && let Some(global_this) = global_this {
             let name = self.current_bytecode().locals[slot].name.as_str();
             match global_this.write_existing_own_data_property_if(
                 name,
-                &Value::Undefined,
+                &Value::undefined(),
                 |value| {
-                    matches!(value, Value::String(current) if crate::JsString::ptr_eq(current, expected))
+                    matches!(value.view(), crate::ValueView::String(current) if crate::JsString::ptr_eq(current, expected))
                 },
             ) {
                 crate::value::OwnDataPropertyWrite::Written
                 | crate::value::OwnDataPropertyWrite::ReadOnly => {}
                 crate::value::OwnDataPropertyWrite::NeedsSlowPath => {
                     if global_this.own_property(name).is_some_and(|property| {
-                        matches!(property.value, Value::String(current) if crate::JsString::ptr_eq(&current, expected))
+                        matches!(property.value.view(), crate::ValueView::String(current) if crate::JsString::ptr_eq(current, expected))
                     }) {
-                        global_this.set(name.to_owned(), Value::Undefined);
+                        global_this.set(name.to_owned(), Value::undefined());
                     }
                 }
             }
@@ -171,7 +171,7 @@ impl Vm<'_, '_> {
             return false;
         }
         let realm_matches = self.realm().get_value(name).is_some_and(|value| {
-            matches!(value, Value::String(current) if crate::JsString::ptr_eq(&current, expected))
+            matches!(value.view(), crate::ValueView::String(current) if crate::JsString::ptr_eq(current, expected))
         });
         if !realm_matches {
             return false;
@@ -187,7 +187,7 @@ impl Vm<'_, '_> {
         let cell = self.realm_binding_cell(name);
         if let Some(cell) = &cell
             && cell.with_value(|value| {
-                matches!(value, Value::String(current) if crate::JsString::ptr_eq(current, expected))
+                matches!(value.view(), crate::ValueView::String(current) if crate::JsString::ptr_eq(current, expected))
             }) != Some(true)
         {
             return false;
@@ -196,25 +196,25 @@ impl Vm<'_, '_> {
             .as_ref()
             .is_some_and(|cell| cell.metadata().kind == crate::binding::BindingKind::Lexical);
         if let Some(cell) = cell
-            && cell.assign(Value::Undefined, false).is_err()
+            && cell.assign(Value::undefined(), false).is_err()
         {
             return false;
         }
         if !lexical && let Some(global_this) = global_this {
             match global_this.write_existing_own_data_property_if(
                 name,
-                &Value::Undefined,
+                &Value::undefined(),
                 |value| {
-                    matches!(value, Value::String(current) if crate::JsString::ptr_eq(current, expected))
+                    matches!(value.view(), crate::ValueView::String(current) if crate::JsString::ptr_eq(current, expected))
                 },
             ) {
                 crate::value::OwnDataPropertyWrite::Written
                 | crate::value::OwnDataPropertyWrite::ReadOnly => {}
                 crate::value::OwnDataPropertyWrite::NeedsSlowPath => {
                     if global_this.own_property(name).is_some_and(|property| {
-                        matches!(property.value, Value::String(current) if crate::JsString::ptr_eq(&current, expected))
+                        matches!(property.value.view(), crate::ValueView::String(current) if crate::JsString::ptr_eq(current, expected))
                     }) {
-                        global_this.set(name.to_owned(), Value::Undefined);
+                        global_this.set(name.to_owned(), Value::undefined());
                     }
                 }
             }
@@ -276,9 +276,9 @@ impl Vm<'_, '_> {
             && !self.has_module_import(&local_meta.name)
             && let Some(result) = cell.try_assign_in_place(
                 self.execution_is_strict(),
-                |value| matches!(value, Value::String(_)),
+                |value| matches!(value.view(), crate::ValueView::String(_)),
                 |value| {
-                    let Value::String(string) = value else {
+                    let Some(string) = value.as_js_string_mut() else {
                         unreachable!("admitted string")
                     };
                     string.append_in_place(suffix);
@@ -289,13 +289,13 @@ impl Vm<'_, '_> {
             return Ok(result);
         }
         if local_meta.mutable && self.slot_is_authoritative(slot) {
-            if let Some(Value::String(string)) = self.get_local_mut(slot) {
+            if let Some(string) = (self.get_local_mut(slot)).and_then(Value::as_js_string_mut) {
                 string.append_in_place(suffix);
-                return Ok(Value::String(string.clone()));
+                return Ok(Value::string(string.clone()));
             }
         }
         let left = self.load_local(slot)?;
-        let suffix_val = Value::String(suffix.clone());
+        let suffix_val = Value::string(suffix.clone());
         let result = if super::vm_ops::is_non_reentrant_primitive(&left) {
             let mut context = self.context();
             operations::eval_binary(left, BinaryOp::Add, suffix_val, &mut context)?
@@ -333,9 +333,9 @@ impl Vm<'_, '_> {
             let appended = if let Some(cell) = cell {
                 cell.try_assign_in_place(
                     is_strict,
-                    |value| matches!(value, Value::String(_)),
+                    |value| matches!(value.view(), crate::ValueView::String(_)),
                     |value| {
-                        let Value::String(string) = value else {
+                        let Some(string) = value.as_js_string_mut() else {
                             unreachable!("admitted string")
                         };
                         string.append_in_place(suffix);
@@ -372,7 +372,7 @@ impl Vm<'_, '_> {
         is_strict: bool,
     ) -> Result<Value, RuntimeError> {
         let left = self.load_global(name)?;
-        let suffix_val = Value::String(suffix.clone());
+        let suffix_val = Value::string(suffix.clone());
         let result = if super::vm_ops::is_non_reentrant_primitive(&left) {
             let mut env = self.context();
             operations::eval_binary(left, BinaryOp::Add, suffix_val, &mut env)?
@@ -389,14 +389,14 @@ impl Vm<'_, '_> {
 }
 
 pub(super) fn push_primitive(out: &mut JsStringBuilder, value: &Value) -> bool {
-    match value {
-        Value::String(value) => out.push_js_string(value),
-        Value::Number(number) => crate::number::push_number_to_builder(out, *number),
-        Value::BigInt(value) => out.push_str(&value.to_string()),
-        Value::Boolean(true) => out.push_str("true"),
-        Value::Boolean(false) => out.push_str("false"),
-        Value::Null => out.push_str("null"),
-        Value::Undefined => out.push_str("undefined"),
+    match value.view() {
+        crate::ValueView::String(value) => out.push_js_string(value),
+        crate::ValueView::Number(number) => crate::number::push_number_to_builder(out, number),
+        crate::ValueView::BigInt(value) => out.push_str(&value.to_string()),
+        crate::ValueView::Boolean(true) => out.push_str("true"),
+        crate::ValueView::Boolean(false) => out.push_str("false"),
+        crate::ValueView::Null => out.push_str("null"),
+        crate::ValueView::Undefined => out.push_str("undefined"),
         _ => return false,
     }
     true
@@ -408,58 +408,60 @@ pub(super) fn is_appendable(value: &Value) -> bool {
 
 fn is_plain_primitive(value: &Value) -> bool {
     matches!(
-        value,
-        Value::String(_)
-            | Value::Number(_)
-            | Value::BigInt(_)
-            | Value::Boolean(_)
-            | Value::Null
-            | Value::Undefined
+        value.view(),
+        crate::ValueView::String(_)
+            | crate::ValueView::Number(_)
+            | crate::ValueView::BigInt(_)
+            | crate::ValueView::Boolean(_)
+            | crate::ValueView::Null
+            | crate::ValueView::Undefined
     )
 }
 
 fn append_primitive_in_place(left: &mut JsString, right: &Value) {
-    match right {
-        Value::String(right) => left.append_in_place(right),
-        Value::Number(number) => crate::number::append_number_in_place(left, *number),
-        Value::BigInt(value) => left.append_str_in_place(&value.to_string()),
-        Value::Boolean(true) => left.append_str_in_place("true"),
-        Value::Boolean(false) => left.append_str_in_place("false"),
-        Value::Null => left.append_str_in_place("null"),
-        Value::Undefined => left.append_str_in_place("undefined"),
+    match right.view() {
+        crate::ValueView::String(right) => left.append_in_place(right),
+        crate::ValueView::Number(number) => crate::number::append_number_in_place(left, number),
+        crate::ValueView::BigInt(value) => left.append_str_in_place(&value.to_string()),
+        crate::ValueView::Boolean(true) => left.append_str_in_place("true"),
+        crate::ValueView::Boolean(false) => left.append_str_in_place("false"),
+        crate::ValueView::Null => left.append_str_in_place("null"),
+        crate::ValueView::Undefined => left.append_str_in_place("undefined"),
         _ => unreachable!("plain primitive checked"),
     }
 }
 
 pub(crate) fn concat_primitives(left: Value, right: Value) -> Result<Value, (Value, Value)> {
-    if !(matches!(left, Value::String(_)) || matches!(right, Value::String(_)))
+    if !(matches!(left.view(), crate::ValueView::String(_))
+        || matches!(right.view(), crate::ValueView::String(_)))
         || !is_plain_primitive(&left)
         || !is_plain_primitive(&right)
     {
         return Err((left, right));
     }
-    let right_len = match &right {
-        Value::String(right) => right.len_units(),
+    let right_len = match (right).view() {
+        crate::ValueView::String(right) => right.len_units(),
         _ => 16,
     };
-    let mut out = match left {
-        Value::String(mut left) if left.is_unique() => {
+    let mut out = match left.into_owned() {
+        crate::ValueOwned::String(mut left) if left.is_unique() => {
             append_primitive_in_place(&mut left, &right);
-            return Ok(Value::String(left));
+            return Ok(Value::string(left));
         }
-        Value::String(left) => {
+        crate::ValueOwned::String(left) => {
             let mut builder = JsStringBuilder::with_capacity(left.len_units() + right_len);
             builder.push_js_string(&left);
             builder
         }
         left => {
+            let left = left.into_value();
             let mut builder = JsStringBuilder::with_capacity(16 + right_len);
             push_primitive(&mut builder, &left);
             builder
         }
     };
     push_primitive(&mut out, &right);
-    Ok(Value::String(out.finish()))
+    Ok(Value::string(out.finish()))
 }
 
 #[cfg(test)]
@@ -471,47 +473,47 @@ mod tests {
 
     #[test]
     fn primitive_concatenation_extends_an_unshared_left_string() {
-        let text = |value: &Value| match value {
-            Value::String(text) => text.to_utf8_lossy(),
+        let text = |value: &Value| match value.view() {
+            crate::ValueView::String(text) => text.to_utf8_lossy(),
             other => panic!("expected a string, got {other:?}"),
         };
         let left = crate::JsString::from("ab".to_owned());
         let before = left.clone();
-        let shared = concat_primitives(Value::String(left), Value::Number(1.5)).unwrap();
+        let shared = concat_primitives(Value::string(left), Value::number(1.5)).unwrap();
         assert_eq!(text(&shared), "ab1.5");
         assert!(before.eq_str("ab"));
-        let Value::String(unique) = shared else {
+        let crate::ValueOwned::String(unique) = shared.into_owned() else {
             unreachable!()
         };
-        let grown = concat_primitives(Value::String(unique), Value::Boolean(true)).unwrap();
+        let grown = concat_primitives(Value::string(unique), Value::boolean(true)).unwrap();
         assert_eq!(text(&grown), "ab1.5true");
-        let appended = concat_primitives(grown, Value::Null).unwrap();
+        let appended = concat_primitives(grown, Value::null()).unwrap();
         assert_eq!(text(&appended), "ab1.5truenull");
         for (left, right, expected) in [
             (
-                Value::Number(2.0),
-                Value::String("x".to_owned().into()),
+                Value::number(2.0),
+                Value::string("x".to_owned().into()),
                 "2x",
             ),
             (
-                Value::Undefined,
-                Value::String("!".to_owned().into()),
+                Value::undefined(),
+                Value::string("!".to_owned().into()),
                 "undefined!",
             ),
             (
-                Value::String("s".to_owned().into()),
-                Value::Undefined,
+                Value::string("s".to_owned().into()),
+                Value::undefined(),
                 "sundefined",
             ),
         ] {
             assert_eq!(text(&concat_primitives(left, right).unwrap()), expected);
         }
-        assert!(concat_primitives(Value::Number(1.0), Value::Number(2.0)).is_err());
+        assert!(concat_primitives(Value::number(1.0), Value::number(2.0)).is_err());
         let object = eval("({ toString() { return 'o'; } })").unwrap();
-        assert!(concat_primitives(Value::String("a".to_owned().into()), object).is_err());
+        assert!(concat_primitives(Value::string("a".to_owned().into()), object).is_err());
         assert_eq!(
             eval("var o = { toString() { return 'o'; } }; var s = 'a' + 1; s + o + s;"),
-            Ok(Value::String("a1oa1".to_owned().into()))
+            Ok(Value::string("a1oa1".to_owned().into()))
         );
     }
 
@@ -521,7 +523,7 @@ mod tests {
             eval(
                 "var trace = ''; function outer() { return function() { trace += '1'; }; } outer()(); trace;"
             ),
-            Ok(Value::String("1".to_owned().into()))
+            Ok(Value::string("1".to_owned().into()))
         );
     }
 
@@ -582,19 +584,19 @@ mod tests {
             eval(
                 "function build(n) { var text = ''; for (var i = 0; i < n; i++) { if (i % 2) text += 'b'; else text += 'a'; } return text; } build(6);"
             ),
-            Ok(Value::String("ababab".into()))
+            Ok(Value::string("ababab".into()))
         );
         assert_eq!(
             eval(
                 "function build(n) { var text = '', seen; for (var i = 0; i < n; i++) { if (i >= 0) seen = text += 'a'; } return seen + ':' + text; } build(3);"
             ),
-            Ok(Value::String("aaa:aaa".into()))
+            Ok(Value::string("aaa:aaa".into()))
         );
         assert_eq!(
             eval(
                 "function build(n) { var text = '', first; for (var i = 0; i < n; i++) { if (i == 0) first = text; if (i >= 0) text += 'a'; } return first + ':' + text; } build(3);"
             ),
-            Ok(Value::String(":aaa".into()))
+            Ok(Value::string(":aaa".into()))
         );
     }
 
@@ -613,7 +615,7 @@ mod tests {
                 }\
                 collect(['a', 'bc', 'd']);",
             ),
-            Ok(Value::String(":abcd:abcd".into()))
+            Ok(Value::string(":abcd:abcd".into()))
         );
     }
 
@@ -624,16 +626,22 @@ mod tests {
         realm
             .eval("var out = ''; function add(s) { out += '\\n' + s; } add('0');")
             .expect("setup and first append");
-        let addr_after_1 = match realm.eval("out;").expect("read out") {
-            Value::String(s) => s.allocation_addr(),
-            other => panic!("expected string, got {other:?}"),
+        let addr_after_1 = match realm.eval("out;").expect("read out").into_owned() {
+            crate::ValueOwned::String(s) => s.allocation_addr(),
+            other => {
+                let other = other.into_value();
+                panic!("expected string, got {other:?}")
+            }
         };
         realm
             .eval("for (var i = 1; i < 5000; i++) { add('' + i); }")
             .expect("5000 global var appends");
-        let (addr_after_5000, len_5000) = match realm.eval("out;").expect("read out") {
-            Value::String(s) => (s.allocation_addr(), s.len_units()),
-            other => panic!("expected string, got {other:?}"),
+        let (addr_after_5000, len_5000) = match realm.eval("out;").expect("read out").into_owned() {
+            crate::ValueOwned::String(s) => (s.allocation_addr(), s.len_units()),
+            other => {
+                let other = other.into_value();
+                panic!("expected string, got {other:?}")
+            }
         };
         assert_eq!(
             addr_after_1, addr_after_5000,
@@ -646,9 +654,12 @@ mod tests {
         realm
             .eval("var alias = out; add('tail');")
             .expect("append with live alias");
-        let addr_after_alias = match realm.eval("out;").expect("read out") {
-            Value::String(s) => s.allocation_addr(),
-            other => panic!("expected string, got {other:?}"),
+        let addr_after_alias = match realm.eval("out;").expect("read out").into_owned() {
+            crate::ValueOwned::String(s) => s.allocation_addr(),
+            other => {
+                let other = other.into_value();
+                panic!("expected string, got {other:?}")
+            }
         };
         assert_ne!(
             addr_after_alias, addr_after_5000,
@@ -656,7 +667,7 @@ mod tests {
         );
         assert_eq!(
             realm.eval("alias.length + ':' + out.length + ':' + out.slice(-5);"),
-            Ok(Value::String(
+            Ok(Value::string(
                 format!("{expected_len}:{}:\ntail", expected_len + 5).into()
             ))
         );
@@ -677,16 +688,22 @@ mod tests {
                 acc.add(0);",
             )
             .expect("captured setup");
-        let cap_addr_1 = match cap_realm.eval("acc.read();").unwrap() {
-            Value::String(s) => s.allocation_addr(),
-            other => panic!("expected string, got {other:?}"),
+        let cap_addr_1 = match (cap_realm.eval("acc.read();").unwrap()).into_owned() {
+            crate::ValueOwned::String(s) => s.allocation_addr(),
+            other => {
+                let other = other.into_value();
+                panic!("expected string, got {other:?}")
+            }
         };
         cap_realm
             .eval("for (let i = 1; i < 5000; i++) { acc.add(i); }")
             .expect("captured 5000 appends");
-        let (cap_addr_5000, cap_len) = match cap_realm.eval("acc.read();").unwrap() {
-            Value::String(s) => (s.allocation_addr(), s.len_units()),
-            other => panic!("expected string, got {other:?}"),
+        let (cap_addr_5000, cap_len) = match (cap_realm.eval("acc.read();").unwrap()).into_owned() {
+            crate::ValueOwned::String(s) => (s.allocation_addr(), s.len_units()),
+            other => {
+                let other = other.into_value();
+                panic!("expected string, got {other:?}")
+            }
         };
         assert_eq!(
             cap_addr_1, cap_addr_5000,
@@ -707,7 +724,7 @@ mod tests {
                 }\
                 localBuild();",
             ),
-            Ok(Value::String(format!("\n0\n1\n2|{expected_len}").into()))
+            Ok(Value::string(format!("\n0\n1\n2|{expected_len}").into()))
         );
     }
 
@@ -715,7 +732,7 @@ mod tests {
     fn fused_binary_locals_and_local_const_string_append_reuse_unique_buffer_and_protect_aliases() {
         let rt = crate::Runtime::new();
         let realm = rt.main_realm();
-        let Value::Array(addrs) = realm
+        let crate::ValueOwned::Array(addrs) = (realm
             .eval(
                 "function probeFusedLocal() {\
                     let s = 'prefix_' + 0;\
@@ -734,15 +751,15 @@ mod tests {
                 }\
                 probeFusedLocal();",
             )
-            .unwrap()
-        else {
+            .unwrap())
+        .into_owned() else {
             panic!("expected array");
         };
         let items = addrs.to_vec();
-        assert_eq!(items[0], Value::Boolean(true));
-        assert_eq!(items[1], Value::Number((8 + 1000 * 2) as f64));
-        assert_eq!(items[2], Value::Number((8 + 2000 * 2) as f64));
-        assert_eq!(items[3], Value::String("aaaa".into()));
+        assert_eq!(items[0], Value::boolean(true));
+        assert_eq!(items[1], Value::number((8 + 1000 * 2) as f64));
+        assert_eq!(items[2], Value::number((8 + 2000 * 2) as f64));
+        assert_eq!(items[3], Value::string("aaaa".into()));
 
         // Verify allocation_addr stays identical across 2,000 fused `buf += part` upvalue appends
         realm
@@ -758,16 +775,22 @@ mod tests {
                 fusedAcc.appendVar('a');",
             )
             .unwrap();
-        let addr_1 = match realm.eval("fusedAcc.read();").unwrap() {
-            Value::String(s) => s.allocation_addr(),
-            other => panic!("expected string, got {other:?}"),
+        let addr_1 = match (realm.eval("fusedAcc.read();").unwrap()).into_owned() {
+            crate::ValueOwned::String(s) => s.allocation_addr(),
+            other => {
+                let other = other.into_value();
+                panic!("expected string, got {other:?}")
+            }
         };
         realm
             .eval("for (let i = 0; i < 2000; i++) { fusedAcc.appendVar('b'); }")
             .unwrap();
-        let addr_2000 = match realm.eval("fusedAcc.read();").unwrap() {
-            Value::String(s) => s.allocation_addr(),
-            other => panic!("expected string, got {other:?}"),
+        let addr_2000 = match (realm.eval("fusedAcc.read();").unwrap()).into_owned() {
+            crate::ValueOwned::String(s) => s.allocation_addr(),
+            other => {
+                let other = other.into_value();
+                panic!("expected string, got {other:?}")
+            }
         };
         assert_eq!(
             addr_1, addr_2000,

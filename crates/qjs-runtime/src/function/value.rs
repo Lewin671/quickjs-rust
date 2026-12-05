@@ -604,7 +604,7 @@ impl Function {
             named: RefCell::new(crate::value::layout::NamedStorage::Sentinel),
         }));
         if let Some(cell) = self_name {
-            cell.initialize(Value::Function(function.clone()))
+            cell.initialize(Value::function(function.clone()))
                 .expect("fresh self binding");
         }
         if let Some(scope) = lexical_scope {
@@ -633,11 +633,11 @@ impl Function {
     pub(crate) fn install_class_prototype(&self, prototype: ObjectRef) {
         prototype.define_property(
             "constructor".to_owned(),
-            Property::data(Value::Function(self.clone()), false, true, true),
+            Property::data(Value::function(self.clone()), false, true, true),
         );
         self.define_property(
             "prototype".to_owned(),
-            Property::data(Value::Object(prototype), false, false, false),
+            Property::data(Value::object(prototype), false, false, false),
         );
     }
 
@@ -826,13 +826,13 @@ impl Function {
         function.define_name_property();
         if let Some(prototype) = prototype {
             prototype
-                .define_non_enumerable("constructor".to_owned(), Value::Function(function.clone()));
+                .define_non_enumerable("constructor".to_owned(), Value::function(function.clone()));
             function.define_property(
                 "prototype".to_owned(),
                 // A function's `prototype` is writable and non-enumerable but
                 // non-configurable (a class constructor's is also non-writable,
                 // wired separately by the class builder).
-                Property::data(Value::Object(prototype), false, true, false),
+                Property::data(Value::object(prototype), false, true, false),
             );
         }
         function
@@ -848,7 +848,7 @@ impl Function {
 
     fn default_length_property(&self) -> Property {
         Property::data(
-            Value::Number(self.params.length() as f64),
+            Value::number(self.params.length() as f64),
             false,
             false,
             true,
@@ -857,7 +857,7 @@ impl Function {
 
     fn default_name_property(&self) -> Property {
         Property::data(
-            Value::String(self.name.clone().unwrap_or_default()),
+            Value::string(self.name.clone().unwrap_or_default()),
             false,
             false,
             true,
@@ -1104,9 +1104,9 @@ impl Function {
 }
 
 fn callable_creation(value: &Value) -> Option<Rc<crate::context::CreationContext>> {
-    match value {
-        Value::Function(function) => function.creation.clone(),
-        Value::Proxy(proxy) => proxy
+    match value.view() {
+        crate::ValueView::Function(function) => function.creation.clone(),
+        crate::ValueView::Proxy(proxy) => proxy
             .target_result()
             .ok()
             .and_then(|value| callable_creation(&value)),
@@ -1115,11 +1115,11 @@ fn callable_creation(value: &Value) -> Option<Rc<crate::context::CreationContext
 }
 
 fn bound_function_name(target: &Value) -> crate::JsString {
-    let target_name = match target {
-        Value::Function(function) => function
+    let target_name = match target.view() {
+        crate::ValueView::Function(function) => function
             .own_property("name")
-            .and_then(|property| match &property.value {
-                Value::String(name) => Some(name.clone()),
+            .and_then(|property| match (property.value).view() {
+                crate::ValueView::String(name) => Some(name.clone()),
                 _ => None,
             })
             .or_else(|| function.name.clone()),

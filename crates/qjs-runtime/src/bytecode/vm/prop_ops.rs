@@ -17,9 +17,9 @@ impl Vm<'_, '_> {
             } else {
                 "undefined"
             };
-            let key_name = match &key_value {
-                Value::String(key) => Some(key.to_string()),
-                Value::Number(number) => Some(number.to_string()),
+            let key_name = match (key_value).view() {
+                crate::ValueView::String(key) => Some(key.to_string()),
+                crate::ValueView::Number(number) => Some(number.to_string()),
                 _ => None,
             };
             let message = match key_name {
@@ -33,28 +33,28 @@ impl Vm<'_, '_> {
                 message,
             });
         }
-        if let Value::Number(number) = &key_value
-            && let Some(index) = array_index_from_number(*number)
+        if let crate::ValueView::Number(number) = (key_value).view()
+            && let Some(index) = array_index_from_number(number)
             && index < crate::value::MAX_DENSE_STORAGE_LENGTH
         {
-            if let Value::Array(elements) = &object
+            if let crate::ValueView::Array(elements) = (object).view()
                 && let Some(value) = elements.direct_dense_index_value(index)
             {
                 return Ok(value);
             }
-            if let Value::Object(object) = &object
+            if let crate::ValueView::Object(object) = (object).view()
                 && crate::typed_array::is_typed_array_object(object)
             {
                 return Ok(crate::typed_array::integer_indexed_value(object, index));
             }
-            if let Value::String(text) = &object
+            if let crate::ValueView::String(text) = (object).view()
                 && let Some(code_unit) = text.unit_at(index)
             {
-                return Ok(Value::String(crate::JsString::from_code_unit(code_unit)));
+                return Ok(Value::string(crate::JsString::from_code_unit(code_unit)));
             }
         }
-        if let Value::String(name) = &key_value {
-            if let Value::Object(receiver) = &object
+        if let crate::ValueView::String(name) = (key_value).view() {
+            if let crate::ValueView::Object(receiver) = (object).view()
                 && !crate::symbol::is_symbol_primitive(receiver)
                 && let crate::value::OwnDataPropertyRead::Data(value) =
                     receiver.own_data_property_read_string(name)
@@ -95,7 +95,7 @@ impl Vm<'_, '_> {
                     let object = self.regs()[slot].clone();
                     if let Some(value) = object.unconditional_named_js_hook(key) {
                         Some(value)
-                    } else if let Value::Object(receiver) = &object
+                    } else if let crate::ValueView::Object(receiver) = (object).view()
                         && receiver.is_typed_array_exotic()
                         && key.eq_str("length")
                     {
@@ -125,8 +125,11 @@ impl Vm<'_, '_> {
         cache: &NamedPropertyCache,
     ) -> Result<Value, RuntimeError> {
         let key = name.js_string();
-        if matches!(object, Value::Null | Value::Undefined) {
-            let object_name = if matches!(object, Value::Null) {
+        if matches!(
+            object.view(),
+            crate::ValueView::Null | crate::ValueView::Undefined
+        ) {
+            let object_name = if matches!(object.view(), crate::ValueView::Null) {
                 "null"
             } else {
                 "undefined"
@@ -178,14 +181,16 @@ impl Vm<'_, '_> {
                 && !direct_eval_lookup
                 && let Some(object) = self.get_local(slot)
             {
-                let value = match object {
-                    Value::Array(elements) => elements.direct_dense_index_value(index),
-                    Value::Object(object) if crate::typed_array::is_typed_array_object(object) => {
+                let value = match object.view() {
+                    crate::ValueView::Array(elements) => elements.direct_dense_index_value(index),
+                    crate::ValueView::Object(object)
+                        if crate::typed_array::is_typed_array_object(object) =>
+                    {
                         Some(crate::typed_array::integer_indexed_value(object, index))
                     }
-                    Value::String(text) => text
+                    crate::ValueView::String(text) => text
                         .unit_at(index)
-                        .map(|u| Value::String(crate::JsString::from_code_unit(u))),
+                        .map(|u| Value::string(crate::JsString::from_code_unit(u))),
                     _ => None,
                 };
                 if let Some(value) = value {
@@ -196,8 +201,11 @@ impl Vm<'_, '_> {
         } else {
             self.take_reg(obj_reg)
         };
-        if matches!(object, Value::Null | Value::Undefined) {
-            let object_name = if matches!(object, Value::Null) {
+        if matches!(
+            object.view(),
+            crate::ValueView::Null | crate::ValueView::Undefined
+        ) {
+            let object_name = if matches!(object.view(), crate::ValueView::Null) {
                 "null"
             } else {
                 "undefined"
@@ -209,20 +217,20 @@ impl Vm<'_, '_> {
                 ),
             });
         }
-        if let Value::Array(elements) = &object
+        if let crate::ValueView::Array(elements) = (object).view()
             && let Some(value) = elements.direct_dense_index_value(index)
         {
             return Ok(value);
         }
-        if let Value::Object(object) = &object
+        if let crate::ValueView::Object(object) = (object).view()
             && crate::typed_array::is_typed_array_object(object)
         {
             return Ok(crate::typed_array::integer_indexed_value(object, index));
         }
-        if let Value::String(text) = &object
+        if let crate::ValueView::String(text) = (object).view()
             && let Some(code_unit) = text.unit_at(index)
         {
-            return Ok(Value::String(crate::JsString::from_code_unit(code_unit)));
+            return Ok(Value::string(crate::JsString::from_code_unit(code_unit)));
         }
 
         let key = PropertyKey::String(crate::JsString::from(index.to_string()));
@@ -243,13 +251,13 @@ impl Vm<'_, '_> {
         is_strict: bool,
         discard: bool,
     ) -> Result<(), RuntimeError> {
-        let array_index = match &key_value {
-            Value::Number(number) => array_index_from_number(*number),
-            Value::String(key) => crate::value::array_index_property_key_js(key),
+        let array_index = match (key_value).view() {
+            crate::ValueView::Number(number) => array_index_from_number(number),
+            crate::ValueView::String(key) => crate::value::array_index_property_key_js(key),
             _ => None,
         };
         if let Some(index) = array_index
-            && let Value::Array(elements) = &object
+            && let crate::ValueView::Array(elements) = (object).view()
             && elements.try_overwrite_dense_index(index, &value)
         {
             if !discard {
@@ -258,7 +266,7 @@ impl Vm<'_, '_> {
             return Ok(());
         }
         if let Some(index) = array_index
-            && let Value::Array(elements) = &object
+            && let crate::ValueView::Array(elements) = (object).view()
             && elements.dense_index_store_eligible(index)
             && self.array_uses_realm_prototype(elements)
             && !self
@@ -275,9 +283,9 @@ impl Vm<'_, '_> {
             }
             return Ok(());
         }
-        if let Value::Number(number) = &key_value
-            && let Some(index) = array_index_from_number(*number)
-            && let Value::Object(typed_array) = &object
+        if let crate::ValueView::Number(number) = (key_value).view()
+            && let Some(index) = array_index_from_number(number)
+            && let crate::ValueView::Object(typed_array) = (object).view()
             && crate::typed_array::is_typed_array_object(typed_array)
         {
             self.set_typed_array_index(typed_array, index, &value, is_strict)?;
@@ -286,8 +294,8 @@ impl Vm<'_, '_> {
             }
             return Ok(());
         }
-        if let Value::String(name) = &key_value
-            && let Value::Object(target) = &object
+        if let crate::ValueView::String(name) = (key_value).view()
+            && let crate::ValueView::Object(target) = (object).view()
             && !self.is_global_object(&object)
             && let Some(lease) = name.property_key_lease(self.realm().atoms())
         {
@@ -351,7 +359,7 @@ impl Vm<'_, '_> {
             None => self.eval_load_local_op(val_reg as usize)?,
         };
 
-        if let Value::Array(elements) = &object
+        if let crate::ValueView::Array(elements) = (object).view()
             && elements.try_overwrite_dense_index(index, &value)
         {
             if !discard {
@@ -359,7 +367,7 @@ impl Vm<'_, '_> {
             }
             return Ok(());
         }
-        if let Value::Array(elements) = &object
+        if let crate::ValueView::Array(elements) = (object).view()
             && elements.dense_index_store_eligible(index)
             && self.array_uses_realm_prototype(elements)
             && !self
@@ -377,7 +385,7 @@ impl Vm<'_, '_> {
             return Ok(());
         }
 
-        if let Value::Object(typed_array) = &object
+        if let crate::ValueView::Object(typed_array) = (object).view()
             && crate::typed_array::is_typed_array_object(typed_array)
         {
             self.set_typed_array_index(typed_array, index, &value, is_strict)?;
@@ -441,7 +449,8 @@ impl Vm<'_, '_> {
         }
         let updates_global_binding = self.is_global_object(&object);
         if !updates_global_binding
-            && let (Value::Object(object), PropertyKey::String(key)) = (&object, &key)
+            && let (crate::ValueView::Object(object), PropertyKey::String(key)) =
+                ((object).view(), &key)
         {
             let domain = self.realm().atoms();
             let lease = key.intern_property_key_lease(domain);

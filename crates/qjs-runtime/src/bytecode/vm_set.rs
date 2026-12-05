@@ -28,13 +28,13 @@ pub(crate) fn set_js_property(
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<bool, RuntimeError> {
-    match object {
-        Value::Object(object) => {
+    match object.into_owned() {
+        crate::ValueOwned::Object(object) => {
             if object.is_array_prototype_exotic() && key.eq_str("length") {
                 return crate::object::set_array_prototype_length(&object, value, env);
             }
             if crate::symbol::is_symbol_primitive(&object) {
-                return set_primitive_property("Symbol", Value::Object(object), key, value, env);
+                return set_primitive_property("Symbol", Value::object(object), key, value, env);
             }
             // Integer-indexed writes on a typed array route through the
             // per-kind numeric conversion and the backing buffer
@@ -51,11 +51,11 @@ pub(crate) fn set_js_property(
                 OwnDataPropertyWrite::ReadOnly => return Ok(false),
                 OwnDataPropertyWrite::NeedsSlowPath => {}
             }
-            let receiver = Value::Object(object.clone());
+            let receiver = Value::object(object.clone());
             ordinary_set_object(&object, receiver, key, value, env)
         }
-        Value::Function(function) => {
-            let receiver = Value::Function(function.clone());
+        crate::ValueOwned::Function(function) => {
+            let receiver = Value::function(function.clone());
             // A flat descriptor walk cannot preserve the [[Set]] semantics of
             // first-class array prototypes, Proxies, or namespace objects.
             // Keep ordinary function chains on the compact path, but recurse
@@ -103,7 +103,7 @@ pub(crate) fn set_js_property(
                 }
             }
         }
-        Value::Array(elements) => {
+        crate::ValueOwned::Array(elements) => {
             if key.eq_str("length") {
                 // Assignment uses OrdinarySetWithOwnDescriptor semantics: an
                 // own non-writable length rejects before coercing the value,
@@ -113,7 +113,7 @@ pub(crate) fn set_js_property(
                 }
                 define_array_length_value(&elements, value, env)
             } else {
-                let receiver = Value::Array(elements.clone());
+                let receiver = Value::array(elements.clone());
                 let property = match crate::array_own_js_property_descriptor(&elements, &key) {
                     Some(property) => Some(property),
                     None => {
@@ -131,7 +131,7 @@ pub(crate) fn set_js_property(
                             && prototype_chain_has_typed_array(prototype_slot.clone())
                         {
                             return crate::reflect::ordinary_set(
-                                Value::Array(elements.clone()),
+                                Value::array(elements.clone()),
                                 &PropertyKey::String(key),
                                 value,
                                 receiver,
@@ -147,7 +147,7 @@ pub(crate) fn set_js_property(
                             || matches!(&prototype_slot, Some(crate::Prototype::Function(_)))
                         {
                             return crate::reflect::ordinary_set(
-                                Value::Array(elements.clone()),
+                                Value::array(elements.clone()),
                                 &PropertyKey::String(key),
                                 value,
                                 receiver,
@@ -160,7 +160,7 @@ pub(crate) fn set_js_property(
                                     Ok(property) => property,
                                     Err(ProxyInChain) => {
                                         return crate::reflect::ordinary_set(
-                                            Value::Array(elements.clone()),
+                                            Value::array(elements.clone()),
                                             &PropertyKey::String(key),
                                             value,
                                             receiver,
@@ -185,7 +185,7 @@ pub(crate) fn set_js_property(
                                     Ok(property) => property,
                                     Err(ProxyInChain) => {
                                         return crate::reflect::ordinary_set(
-                                            Value::Array(elements.clone()),
+                                            Value::array(elements.clone()),
                                             &PropertyKey::String(key),
                                             value,
                                             receiver,
@@ -202,7 +202,7 @@ pub(crate) fn set_js_property(
                                     Ok(property) => property,
                                     Err(ProxyInChain) => {
                                         return crate::reflect::ordinary_set(
-                                            Value::Array(elements.clone()),
+                                            Value::array(elements.clone()),
                                             &PropertyKey::String(key),
                                             value,
                                             receiver,
@@ -228,30 +228,38 @@ pub(crate) fn set_js_property(
                 }
             }
         }
-        Value::Map(map) => {
-            let receiver = Value::Map(map.clone());
+        crate::ValueOwned::Map(map) => {
+            let receiver = Value::map(map.clone());
             ordinary_set_object(&map.object(), receiver, key, value, env)
         }
-        Value::Set(set) => {
-            let receiver = Value::Set(set.clone());
+        crate::ValueOwned::Set(set) => {
+            let receiver = Value::set(set.clone());
             ordinary_set_object(&set.object(), receiver, key, value, env)
         }
-        Value::Proxy(proxy) => crate::reflect::ordinary_set(
-            Value::Proxy(proxy.clone()),
+        crate::ValueOwned::Proxy(proxy) => crate::reflect::ordinary_set(
+            Value::proxy(proxy.clone()),
             &PropertyKey::String(key),
             value,
-            Value::Proxy(proxy),
+            Value::proxy(proxy),
             env,
         ),
         // PutValue with a primitive base (number/string/boolean/bigint):
         // ToObject coerces the primitive to its wrapper, then `[[Set]]` runs
         // with the original primitive as the receiver. A setter or a Proxy in
         // the wrapper's prototype chain therefore still fires.
-        Value::Number(_) => set_primitive_property("Number", object, key, value, env),
-        Value::Boolean(_) => set_primitive_property("Boolean", object, key, value, env),
-        Value::BigInt(_) => set_primitive_property("BigInt", object, key, value, env),
-        Value::String(_) => set_primitive_property("String", object, key, value, env),
-        Value::Null | Value::Undefined => Err(RuntimeError {
+        object @ crate::ValueOwned::Number(_) => {
+            set_primitive_property("Number", object.into_value(), key, value, env)
+        }
+        object @ crate::ValueOwned::Boolean(_) => {
+            set_primitive_property("Boolean", object.into_value(), key, value, env)
+        }
+        object @ crate::ValueOwned::BigInt(_) => {
+            set_primitive_property("BigInt", object.into_value(), key, value, env)
+        }
+        object @ crate::ValueOwned::String(_) => {
+            set_primitive_property("String", object.into_value(), key, value, env)
+        }
+        crate::ValueOwned::Null | crate::ValueOwned::Undefined => Err(RuntimeError {
             thrown: None,
             message: "member assignment target is not an object".to_owned(),
         }),
@@ -276,7 +284,7 @@ fn set_primitive_property(
     };
     match ordinary_chain_property(&prototype, &key) {
         Err(ProxyInChain) => crate::reflect::ordinary_set(
-            Value::Object(prototype),
+            Value::object(prototype),
             &PropertyKey::String(key),
             value,
             receiver,
@@ -316,41 +324,49 @@ fn set_symbol_property(
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<bool, RuntimeError> {
-    match object {
-        Value::Object(object) if crate::symbol::is_symbol_primitive(&object) => {
-            set_primitive_symbol_property("Symbol", Value::Object(object), symbol, value, env)
+    match object.into_owned() {
+        crate::ValueOwned::Object(object) if crate::symbol::is_symbol_primitive(&object) => {
+            set_primitive_symbol_property("Symbol", Value::object(object), symbol, value, env)
         }
-        Value::Object(object) => {
-            set_object_symbol_property(object.clone(), Value::Object(object), symbol, value, env)
+        crate::ValueOwned::Object(object) => {
+            set_object_symbol_property(object.clone(), Value::object(object), symbol, value, env)
         }
-        Value::Map(map) => {
-            set_object_symbol_property(map.object(), Value::Map(map), symbol, value, env)
+        crate::ValueOwned::Map(map) => {
+            set_object_symbol_property(map.object(), Value::map(map), symbol, value, env)
         }
-        Value::Set(set) => {
-            set_object_symbol_property(set.object(), Value::Set(set), symbol, value, env)
+        crate::ValueOwned::Set(set) => {
+            set_object_symbol_property(set.object(), Value::set(set), symbol, value, env)
         }
-        Value::Proxy(proxy) => crate::reflect::ordinary_set(
-            Value::Proxy(proxy.clone()),
+        crate::ValueOwned::Proxy(proxy) => crate::reflect::ordinary_set(
+            Value::proxy(proxy.clone()),
             &PropertyKey::Symbol(symbol),
             value,
-            Value::Proxy(proxy),
+            Value::proxy(proxy),
             env,
         ),
-        Value::Function(function) => set_function_symbol_property(
+        crate::ValueOwned::Function(function) => set_function_symbol_property(
             function.clone(),
-            Value::Function(function),
+            Value::function(function),
             symbol,
             value,
             env,
         ),
-        Value::Array(elements) => {
-            set_array_symbol_property(elements.clone(), Value::Array(elements), symbol, value, env)
+        crate::ValueOwned::Array(elements) => {
+            set_array_symbol_property(elements.clone(), Value::array(elements), symbol, value, env)
         }
-        Value::Number(_) => set_primitive_symbol_property("Number", object, symbol, value, env),
-        Value::Boolean(_) => set_primitive_symbol_property("Boolean", object, symbol, value, env),
-        Value::BigInt(_) => set_primitive_symbol_property("BigInt", object, symbol, value, env),
-        Value::String(_) => set_primitive_symbol_property("String", object, symbol, value, env),
-        Value::Null | Value::Undefined => Err(RuntimeError {
+        object @ crate::ValueOwned::Number(_) => {
+            set_primitive_symbol_property("Number", object.into_value(), symbol, value, env)
+        }
+        object @ crate::ValueOwned::Boolean(_) => {
+            set_primitive_symbol_property("Boolean", object.into_value(), symbol, value, env)
+        }
+        object @ crate::ValueOwned::BigInt(_) => {
+            set_primitive_symbol_property("BigInt", object.into_value(), symbol, value, env)
+        }
+        object @ crate::ValueOwned::String(_) => {
+            set_primitive_symbol_property("String", object.into_value(), symbol, value, env)
+        }
+        crate::ValueOwned::Null | crate::ValueOwned::Undefined => Err(RuntimeError {
             thrown: None,
             message: "member assignment target is not an object".to_owned(),
         }),
@@ -369,7 +385,7 @@ fn set_primitive_symbol_property(
     };
     match ordinary_chain_symbol_property(&prototype, &symbol) {
         Err(ProxyInChain) => crate::reflect::ordinary_set(
-            Value::Object(prototype),
+            Value::object(prototype),
             &PropertyKey::Symbol(symbol),
             value,
             receiver,
@@ -390,7 +406,7 @@ fn set_function_symbol_property(
     env: &mut crate::context::Context<'_>,
 ) -> Result<bool, RuntimeError> {
     crate::reflect::ordinary_set(
-        Value::Function(function),
+        Value::function(function),
         &PropertyKey::Symbol(symbol),
         value,
         receiver,
@@ -408,7 +424,7 @@ fn set_object_symbol_property(
     let inherited = match ordinary_chain_symbol_property(&object, &symbol) {
         Err(ProxyInChain) => {
             return crate::reflect::ordinary_set(
-                Value::Object(object.clone()),
+                Value::object(object.clone()),
                 &PropertyKey::Symbol(symbol),
                 value,
                 receiver,
@@ -443,7 +459,7 @@ fn set_array_symbol_property(
     env: &mut crate::context::Context<'_>,
 ) -> Result<bool, RuntimeError> {
     crate::reflect::ordinary_set(
-        Value::Array(array),
+        Value::array(array),
         &PropertyKey::Symbol(symbol),
         value,
         receiver,
@@ -517,7 +533,7 @@ fn ordinary_set_object(
         && prototype_chain_has_typed_array(object.prototype_slot())
     {
         return crate::reflect::ordinary_set(
-            Value::Object(object.clone()),
+            Value::object(object.clone()),
             &PropertyKey::String(key),
             value,
             receiver,
@@ -531,7 +547,7 @@ fn ordinary_set_object(
     let descriptor = match ordinary_chain_property(object, &key) {
         Err(ProxyInChain) => {
             return crate::reflect::ordinary_set(
-                Value::Object(object.clone()),
+                Value::object(object.clone()),
                 &PropertyKey::String(key),
                 value,
                 receiver,
@@ -587,19 +603,19 @@ fn property_for_set(
     let PropertyKey::String(key) = key else {
         return symbol_property_for_set(object, key, env);
     };
-    match object {
-        Value::Object(object) if crate::symbol::is_symbol_primitive(object) => {
+    match object.view() {
+        crate::ValueView::Object(object) if crate::symbol::is_symbol_primitive(object) => {
             crate::inherited_primitive_prototype_js_descriptor(env, "Symbol", key)
         }
-        Value::Object(object) => object.property_js(key),
-        Value::Function(function) => function_property_for_set(function, env, key),
-        Value::Array(elements) => elements.property_js(key).or_else(|| {
+        crate::ValueView::Object(object) => object.property_js(key),
+        crate::ValueView::Function(function) => function_property_for_set(function, env, key),
+        crate::ValueView::Array(elements) => elements.property_js(key).or_else(|| {
             elements
                 .effective_prototype_slot(env)
                 .and_then(|prototype| prototype.property_js(key))
         }),
-        Value::Map(map) => map.object().property_js(key),
-        Value::Set(set) => set.object().property_js(key),
+        crate::ValueView::Map(map) => map.object().property_js(key),
+        crate::ValueView::Set(set) => set.object().property_js(key),
         _ => None,
     }
 }
@@ -621,15 +637,15 @@ fn symbol_property_for_set(
     let PropertyKey::Symbol(symbol) = key else {
         unreachable!("symbol property helper should only receive symbol keys");
     };
-    match object {
-        Value::Object(object) if crate::symbol::is_symbol_primitive(object) => env
+    match object.view() {
+        crate::ValueView::Object(object) if crate::symbol::is_symbol_primitive(object) => env
             .primitive_prototype("Symbol")
             .and_then(|prototype| prototype.symbol_property(symbol)),
-        Value::Object(object) => object.symbol_property(symbol),
-        Value::Function(function) => function.symbol_property(symbol, env),
-        Value::Map(map) => map.object().symbol_property(symbol),
-        Value::Set(set) => set.object().symbol_property(symbol),
-        Value::Array(elements) => elements.symbol_property(symbol).or_else(|| {
+        crate::ValueView::Object(object) => object.symbol_property(symbol),
+        crate::ValueView::Function(function) => function.symbol_property(symbol, env),
+        crate::ValueView::Map(map) => map.object().symbol_property(symbol),
+        crate::ValueView::Set(set) => set.object().symbol_property(symbol),
+        crate::ValueView::Array(elements) => elements.symbol_property(symbol).or_else(|| {
             elements
                 .effective_prototype_slot(env)
                 .and_then(|prototype| prototype.symbol_property(symbol))

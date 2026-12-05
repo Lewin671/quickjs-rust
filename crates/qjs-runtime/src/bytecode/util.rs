@@ -92,22 +92,22 @@ pub(super) fn typeof_value(value: Value) -> JsString {
     let index = if crate::html_dda::is_html_dda(&value) {
         0
     } else {
-        match value {
-            Value::Undefined => 0,
-            Value::Boolean(_) => 1,
-            Value::Number(_) => 2,
-            Value::BigInt(_) => 3,
-            Value::String(_) => 4,
-            Value::Function(_) => 5,
+        match value.view() {
+            crate::ValueView::Undefined => 0,
+            crate::ValueView::Boolean(_) => 1,
+            crate::ValueView::Number(_) => 2,
+            crate::ValueView::BigInt(_) => 3,
+            crate::ValueView::String(_) => 4,
+            crate::ValueView::Function(_) => 5,
             // A Proxy reports `function` exactly when its target is callable.
-            Value::Proxy(ref proxy) if crate::proxy::proxy_is_callable(proxy) => 5,
-            Value::Object(object) if symbol::is_symbol_primitive(&object) => 6,
-            Value::Null
-            | Value::Array(_)
-            | Value::Map(_)
-            | Value::Set(_)
-            | Value::Object(_)
-            | Value::Proxy(_) => 7,
+            crate::ValueView::Proxy(proxy) if crate::proxy::proxy_is_callable(proxy) => 5,
+            crate::ValueView::Object(object) if symbol::is_symbol_primitive(object) => 6,
+            crate::ValueView::Null
+            | crate::ValueView::Array(_)
+            | crate::ValueView::Map(_)
+            | crate::ValueView::Set(_)
+            | crate::ValueView::Object(_)
+            | crate::ValueView::Proxy(_) => 7,
         }
     };
     TYPEOF_NAMES.with(|names| names[index].clone())
@@ -115,13 +115,13 @@ pub(super) fn typeof_value(value: Value) -> JsString {
 
 pub(super) fn is_object_value(value: &Value) -> bool {
     matches!(
-        value,
-        Value::Array(_)
-            | Value::Function(_)
-            | Value::Map(_)
-            | Value::Object(_)
-            | Value::Proxy(_)
-            | Value::Set(_)
+        value.view(),
+        crate::ValueView::Array(_)
+            | crate::ValueView::Function(_)
+            | crate::ValueView::Map(_)
+            | crate::ValueView::Object(_)
+            | crate::ValueView::Proxy(_)
+            | crate::ValueView::Set(_)
     )
 }
 

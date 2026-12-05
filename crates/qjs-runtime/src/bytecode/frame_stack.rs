@@ -27,11 +27,15 @@ pub(super) enum FrameExit {
 #[inline]
 pub(super) fn is_constructor_return_object(value: &Value) -> bool {
     matches!(
-        value,
-        Value::Array(_) | Value::Function(_) | Value::Map(_) | Value::Set(_) | Value::Proxy(_)
+        value.view(),
+        crate::ValueView::Array(_)
+            | crate::ValueView::Function(_)
+            | crate::ValueView::Map(_)
+            | crate::ValueView::Set(_)
+            | crate::ValueView::Proxy(_)
     ) || matches!(
-        value,
-        Value::Object(object) if !crate::symbol::is_symbol_primitive(object)
+        value.view(),
+        crate::ValueView::Object(object) if !crate::symbol::is_symbol_primitive(object)
     )
 }
 
@@ -76,16 +80,19 @@ impl Vm<'_, '_> {
         let width = storage.frames[top].width as usize;
         let value = std::mem::replace(
             &mut storage.registers[base + reg as usize],
-            Value::Undefined,
+            Value::undefined(),
         );
         let out = if (flags & CONSTRUCT) != 0 && !is_constructor_return_object(&value) {
-            std::mem::replace(&mut storage.registers[base - PREFIX + 1], Value::Undefined)
+            std::mem::replace(
+                &mut storage.registers[base - PREFIX + 1],
+                Value::undefined(),
+            )
         } else {
             value
         };
         {
             let (before_frame, frame_tail) = storage.registers.split_at_mut(base);
-            let Value::Function(func) = &before_frame[base - PREFIX] else {
+            let crate::ValueView::Function(func) = (before_frame[base - PREFIX]).view() else {
                 unreachable!("CLEAN_SIMPLE frame carries callee function in prefix[0]");
             };
             let bc = func
@@ -254,7 +261,7 @@ impl Vm<'_, '_> {
             if (flags & CONSTRUCT) != 0 && !is_constructor_return_object(&value) {
                 Some(std::mem::replace(
                     &mut self.runtime.active_storage.registers[base - PREFIX + 1],
-                    Value::Undefined,
+                    Value::undefined(),
                 ))
             } else {
                 None
@@ -281,7 +288,7 @@ impl Vm<'_, '_> {
                 if dst != NO_REG {
                     self.write_reg(dst, value);
                 }
-            } else if matches!(value, Value::Undefined) {
+            } else if matches!(value.view(), crate::ValueView::Undefined) {
                 match derived_this_cell.and_then(|cell| cell.read().ok()) {
                     Some(this_value) => {
                         if dst != NO_REG {
@@ -331,10 +338,10 @@ mod tests {
 
     #[test]
     fn a_script_with_no_callers_still_runs_exactly_one_activation() {
-        assert_eq!(undriven("1 + 2;").unwrap(), Value::Number(3.0));
+        assert_eq!(undriven("1 + 2;").unwrap(), Value::number(3.0));
         assert_eq!(
             undriven("var total = 0; for (var i = 0; i < 5; i++) { total += i; } total;").unwrap(),
-            Value::Number(10.0),
+            Value::number(10.0),
         );
     }
 
@@ -356,7 +363,7 @@ mod tests {
         let (_, inner_activation) = crate::context::HostRoot::script().into_parts();
         vm.push_prepared_frame(
             inner,
-            Value::Undefined,
+            Value::undefined(),
             inner_activation,
             Vec::new(),
             None,
@@ -390,7 +397,7 @@ mod tests {
         let (_inner_services, inner_activation) = crate::context::HostRoot::script().into_parts();
         vm.push_prepared_frame(
             inner,
-            Value::Undefined,
+            Value::undefined(),
             inner_activation,
             Vec::new(),
             None,
@@ -438,7 +445,7 @@ mod tests {
         let (_inner_services, inner_activation) = crate::context::HostRoot::script().into_parts();
         vm.push_prepared_frame(
             inner,
-            Value::Undefined,
+            Value::undefined(),
             inner_activation,
             Vec::new(),
             None,
@@ -481,7 +488,7 @@ mod tests {
             "#,
         )
         .expect("outer catch must claim leaf throw across intermediate frame");
-        assert_eq!(result, Value::String("deep-leaf".into()));
+        assert_eq!(result, Value::string("deep-leaf".into()));
     }
 
     #[test]
@@ -497,7 +504,7 @@ mod tests {
         let env = vm.env_mut().retain_continuation();
         vm.push_prepared_frame(
             Rc::clone(&inner),
-            Value::Undefined,
+            Value::undefined(),
             env,
             Vec::new(),
             None,
@@ -530,7 +537,7 @@ mod tests {
         let (_, inner_activation) = crate::context::HostRoot::script().into_parts();
         vm.push_prepared_frame(
             inner,
-            Value::Undefined,
+            Value::undefined(),
             inner_activation,
             Vec::new(),
             None,
@@ -540,7 +547,7 @@ mod tests {
             None,
         )
         .expect("push inner frame");
-        let error = match vm.resume_caller_with_completion(Completion::Yield(Value::Undefined)) {
+        let error = match vm.resume_caller_with_completion(Completion::Yield(Value::undefined())) {
             Err(error) => error,
             Ok(()) => panic!("a suspension must be rejected"),
         };
@@ -633,7 +640,7 @@ mod tests {
             "#,
         )
         .expect("S6.3 clean-simple matrix should succeed");
-        assert_eq!(result, Value::String("ok".into()));
+        assert_eq!(result, Value::string("ok".into()));
     }
 
     #[test]
@@ -689,6 +696,6 @@ mod tests {
             "#,
         )
         .expect("S8.3 direct-leaf / heap-slot / captured-cell matrix should succeed");
-        assert_eq!(result, Value::String("ok".into()));
+        assert_eq!(result, Value::string("ok".into()));
     }
 }

@@ -3,7 +3,8 @@ use super::compiler;
 use crate::{Value, eval};
 
 fn closure(source: &str) -> crate::Function {
-    let Value::Function(function) = eval(source).expect("valid program") else {
+    let crate::ValueOwned::Function(function) = eval(source).expect("valid program").into_owned()
+    else {
         panic!("program must return a closure");
     };
     function
@@ -41,16 +42,16 @@ fn initialized_mutable_requires_static_provenance_at_link() {
     // Same name and initialized value cannot bless a dynamically created cell.
     let cell = crate::binding::BindingCell::with_metadata(
         crate::binding::BindingMetaRef::dynamic("x".into(), true, false),
-        Some(Value::Number(0.0)),
+        Some(Value::number(0.0)),
     );
     assert_eq!(inner.link_write_capabilities(&[cell]), 0);
 }
 
 #[test]
 fn proven_capture_writes_preserve_aliases_resources_and_checked_errors() {
-    assert_eq!(eval("function make(x){var a=arguments;return [function(v){x=v},a]} var p=make(1);p[0]({n:9});p[0](7);p[1][0]").unwrap(), Value::Number(7.0));
-    assert_eq!(eval("function make(){var x={n:1};return [function(v){x=v},function(){return x}]} var p=make();p[0](4);p[0]({n:8});p[1]().n").unwrap(), Value::Number(8.0));
-    assert_eq!(eval("function make(){var x=0;return [function(){x++},function(){return x}]} var p=make();for(var i=0;i<40;i++)p[0]();p[1]()").unwrap(), Value::Number(40.0));
+    assert_eq!(eval("function make(x){var a=arguments;return [function(v){x=v},a]} var p=make(1);p[0]({n:9});p[0](7);p[1][0]").unwrap(), Value::number(7.0));
+    assert_eq!(eval("function make(){var x={n:1};return [function(v){x=v},function(){return x}]} var p=make();p[0](4);p[0]({n:8});p[1]().n").unwrap(), Value::number(8.0));
+    assert_eq!(eval("function make(){var x=0;return [function(){x++},function(){return x}]} var p=make();for(var i=0;i<40;i++)p[0]();p[1]()").unwrap(), Value::number(40.0));
     assert!(
         eval("function f(a=(()=>{b=1})(),b){} f()")
             .unwrap_err()
@@ -68,7 +69,7 @@ fn proven_capture_writes_preserve_aliases_resources_and_checked_errors() {
             "var f;function make(){f=function(){x=2};try{f()}catch(e){return e.name}let x=1}make()"
         )
         .unwrap(),
-        Value::String("ReferenceError".into())
+        Value::string("ReferenceError".into())
     );
 }
 
@@ -78,15 +79,15 @@ fn indexed_own_cells_keep_tdz_and_dynamic_selection_rules() {
         eval(
             "function f(){eval('');var out;try{out=x}catch(e){out=e.name;}let x=3;return out+':'+x;}f()"
         ),
-        Ok(Value::String("ReferenceError:3".into()))
+        Ok(Value::string("ReferenceError:3".into()))
     );
     assert_eq!(
         eval("function f(){var x=1;eval('var y=2;delete x');return x+y;}f()"),
-        Ok(Value::Number(3.0))
+        Ok(Value::number(3.0))
     );
     assert_eq!(
         eval("function f(){var x=1;eval('');var seen;with({x:8}){seen=x;}return seen+':'+x;}f()"),
-        Ok(Value::String("8:1".into()))
+        Ok(Value::string("8:1".into()))
     );
 }
 
@@ -98,7 +99,7 @@ fn general_frames_link_parameter_and_var_writes_once() {
         eval(
             "function f(p){var x=1;var keep=()=>p+x;try{x+=p;p+=1;return x+keep();}finally{}}f(2)"
         ),
-        Ok(Value::Number(9.0))
+        Ok(Value::number(9.0))
     );
     let counters = crate::diagnostics::counters().unwrap();
     assert!(

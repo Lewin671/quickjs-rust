@@ -288,6 +288,19 @@ def parse_fn_scopes(toks: List[Tok], cidx: List[int], src: str) -> List[Tuple[in
                     owned.add(name)
                 elif re.match(r"^(?:Option|Result)<(?:crate::)?Value\b", ty):
                     owned.add(name)
+            body_text = src[toks[cidx[body_open]].start : toks[cidx[body_close]].end]
+            for m in re.finditer(r"\blet\s+(?:mut\s+)?([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*&", body_text):
+                name = m.group(1)
+                if name not in owned:
+                    borrowed.add(name)
+            for m in re.finditer(r"\blet\s+Some\(\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*\)\s*=\s*[^;\n]*\.(?:get|get_mut|first|last|slot_value|slot_value_mut|data_value|data_value_mut|thrown_value|as_deref)\s*\(", body_text):
+                name = m.group(1)
+                if name not in owned:
+                    borrowed.add(name)
+            for m in re.finditer(r"\bfor\s+([a-zA-Z_][a-zA-Z0-9_]*)\s+in\s+(?:&|[a-zA-Z_][a-zA-Z0-9_.]*\.iter\s*\()", body_text):
+                name = m.group(1)
+                if name not in owned:
+                    borrowed.add(name)
             scopes.append((toks[cidx[body_open]].start, toks[cidx[body_close]].end, borrowed, owned))
     return scopes
 
@@ -349,15 +362,38 @@ def classify_pattern_shape(
         if not span_has_value_variant(toks, cidx, a, b):
             continue
         t0 = toks[cidx[a]].text
-        if t0 in ("Some", "Ok") and a + 1 < b and toks[cidx[a + 1]].text == "(":
-            wrappers.add(t0)
-        else:
+        # Skip `ident @` prefix to check the real pattern head.
+        head = a + 2 if (a + 1 < b and toks[cidx[a + 1]].text == "@") else a
+        ht = toks[cidx[head]].text
+        if ht == "(" and head + 1 < b:
+            # Grouped OR pattern like `value @ (Value::Array(_) | ...)`
+            inner_b = find_matching_delim(toks, cidx, head, "(", ")")
+            inner_sh, _, _ = classify_pattern_shape(toks, cidx, head + 1, inner_b)
+            if inner_sh == "direct":
+                wrappers.add("DIRECT")
+            else:
+                return ("none", None, None)
+        elif ht in ("Some", "Ok") and head + 1 < b and toks[cidx[head + 1]].text == "(":
+            inner_b = find_matching_delim(toks, cidx, head + 1, "(", ")")
+            inner_sh, _, _ = classify_pattern_shape(toks, cidx, head + 2, inner_b)
+            if inner_sh == "direct":
+                wrappers.add(ht)
+            else:
+                return ("none", None, None)
+        elif is_value_variant_at(toks, cidx, head) is not None or (
+            head + 2 < b and ht == "crate" and toks[cidx[head + 1]].text == "::" and is_value_variant_at(toks, cidx, head + 2) is not None
+        ):
             wrappers.add("DIRECT")
+        else:
+            # Nested inside some other enum/struct (e.g. `BindingState::Initialized(Value::...)`)
+            return ("none", None, None)
     if wrappers and wrappers <= {"Some"}:
         return ("wrapper", "Some", None)
     if wrappers and wrappers <= {"Ok"}:
         return ("wrapper", "Ok", None)
-    return ("direct", None, None)
+    if wrappers and wrappers <= {"DIRECT"}:
+        return ("direct", None, None)
+    return ("none", None, None)
 
 
 def collect_copy_prim_bindings(toks: List[Tok], cidx: List[int], pat_a: int, pat_b: int) -> Set[str]:
@@ -391,21 +427,34 @@ def body_derefs_any(toks: List[Tok], cidx: List[int], ci_a: int, ci_b: int, name
     return False
 
 
+def pattern_binds_heap_var(toks: List[Tok], cidx: List[int], pat_a: int, pat_b: int) -> bool:
+    """Return True iff the pattern binds a non-wildcard identifier for a heap Value variant."""
+    ci = pat_a
+    while ci < pat_b:
+        v = is_value_variant_at(toks, cidx, ci)
+        if v is not None and v not in COPY_PRIMITIVE_VARIANTS and v not in UNIT_VARIANTS:
+            if ci + 3 < pat_b and toks[cidx[ci + 3]].text == "(":
+                close_ci = find_matching_delim(toks, cidx, ci + 3, "(", ")")
+                inner = [toks[cidx[k]] for k in range(ci + 4, close_ci)]
+                if any(t.kind == "IDENT" and t.text not in ("_", "ref", "mut") for t in inner):
+                    return True
+                ci = close_ci + 1
+                continue
+        ci += 1
+    return False
+
+
 def scrutinee_looks_borrowed(expr_text: str, borrowed: Set[str], owned: Set[str]) -> bool:
     s = expr_text.strip()
-    if s.startswith("&"):
+    if s.startswith("&") or s.endswith("]"):
         return True
-    if re.search(r"\.(first|last|as_deref|as_ref|peek|receiver|callee|thrown_value|slot_value_mut|data_value_mut)\s*\(", s):
-        return True
-    if re.search(r"\.(get|get_mut)\s*\([^()]*\)\??\s*$", s):
+    if re.search(r"\.(first|last|as_deref|as_ref|peek|receiver|callee|thrown_value|slot_value_mut|data_value_mut|get|get_mut)\s*\([^()]*\)\??\s*$", s):
         return True
     if re.match(r"^[a-zA-Z_][a-zA-Z0-9_]*$", s):
         if s in borrowed:
             return True
         if s in owned:
             return False
-    if s.startswith(("self.", "constants[", "registers[", "args[", "argument_values[", "arguments[")) and "[" in s:
-        return True
     return False
 
 
@@ -429,19 +478,95 @@ def strip_leading_amp(expr: str) -> Tuple[str, bool]:
     return s, False
 
 
-def to_view_expr(expr: str) -> str:
-    inner, had_amp = strip_leading_amp(expr)
-    return f"{wrap_expr(inner if had_amp else expr)}.view()"
+def find_owned_rebind_names(toks: List[Tok], cidx: List[int], pa: int, pb: int, wrapper: Optional[str]) -> List[Tuple[str, bool]]:
+    """Return `[(ident_name, is_wrapper_value)]` for catch-all or `@`-bound vars
+    in an owned `ValueOwned` match arm that must be converted back to `Value`."""
+    res: List[Tuple[str, bool]] = []
+    # Top-level catch-all `other` or `mut other`
+    if pb - pa == 1 and toks[cidx[pa]].kind == "IDENT" and toks[cidx[pa]].text not in ("_", "None"):
+        res.append((toks[cidx[pa]].text, wrapper is not None))
+        return res
+    if pb - pa == 2 and toks[cidx[pa]].text == "mut" and toks[cidx[pa + 1]].kind == "IDENT":
+        res.append((toks[cidx[pa + 1]].text, wrapper is not None))
+        return res
+    # `Some(other)` / `Ok(other)` catch-all when wrapper is Some/Ok
+    if wrapper and pb - pa == 4 and toks[cidx[pa]].text == wrapper and toks[cidx[pa + 1]].text == "(" and toks[cidx[pa + 3]].text == ")":
+        t = toks[cidx[pa + 2]]
+        if t.kind == "IDENT" and t.text != "_":
+            res.append((t.text, False))
+            return res
+    # `@`-bindings: `name @ ...`
+    for ci in range(pa + 1, pb):
+        if toks[cidx[ci]].text == "@" and toks[cidx[ci - 1]].kind == "IDENT":
+            res.append((toks[cidx[ci - 1]].text, False))
+    return res
 
 
-def to_owned_expr(expr: str) -> str:
-    return f"{wrap_expr(expr)}.into_owned()"
+def parse_match_arms(
+    toks: List[Tok], cidx: List[int], open_ci: int, close_ci: int
+) -> List[Tuple[int, int, Optional[int], int, int]]:
+    arms, ci = [], open_ci + 1
+    while ci < close_ci:
+        while ci < close_ci and toks[cidx[ci]].text == "#" and ci + 1 < close_ci and toks[cidx[ci + 1]].text == "[":
+            ci = find_matching_delim(toks, cidx, ci + 1, "[", "]") + 1
+        if ci >= close_ci:
+            break
+        pat_a, depth, guard_ci, arrow_ci = ci, 0, None, None
+        while ci < close_ci:
+            tt = toks[cidx[ci]].text
+            if tt in ("(", "[", "{"):
+                depth += 1
+            elif tt in (")", "]", "}"):
+                depth -= 1
+            elif depth == 0 and tt == "if" and guard_ci is None:
+                guard_ci = ci
+            elif depth == 0 and tt == "=>":
+                arrow_ci = ci
+                break
+            ci += 1
+        if arrow_ci is None:
+            break
+        pat_b, body_a = (guard_ci if guard_ci is not None else arrow_ci), arrow_ci + 1
+        b_ci, depth = body_a, 0
+        if b_ci < close_ci and toks[cidx[b_ci]].text == "{":
+            b_ci = find_matching_delim(toks, cidx, b_ci, "{", "}") + 1
+            body_b = b_ci
+            ci = b_ci + 1 if b_ci < close_ci and toks[cidx[b_ci]].text == "," else b_ci
+        else:
+            while b_ci < close_ci:
+                tt = toks[cidx[b_ci]].text
+                if tt in ("(", "[", "{"):
+                    depth += 1
+                elif tt in (")", "]", "}"):
+                    depth -= 1
+                elif depth == 0 and tt == ",":
+                    break
+                b_ci += 1
+            body_b = b_ci
+            ci = b_ci + 1 if b_ci < close_ci and toks[cidx[b_ci]].text == "," else b_ci
+        arms.append((pat_a, pat_b, guard_ci, body_a, body_b))
+    return arms
 
 
-def to_wrapper_view_expr(expr: str) -> str:
-    inner, _ = strip_leading_amp(expr)
-    return f"{wrap_expr(inner)}.as_ref().map(|v| v.view())"
+def expand_rust_paths(paths: List[str], skip_files: Set[str]) -> List[str]:
+    import glob as _glob
+    import os as _os
 
-
-def to_wrapper_owned_expr(expr: str) -> str:
-    return f"{wrap_expr(expr)}.map(Value::into_owned)"
+    result: List[str] = []
+    for p in paths:
+        if _os.path.isdir(p):
+            for root, _, files in _os.walk(p):
+                for fn in sorted(files):
+                    if fn.endswith(".rs"):
+                        result.append(_os.path.join(root, fn))
+        elif _os.path.isfile(p):
+            result.append(p)
+        else:
+            result.extend(sorted(_glob.glob(p, recursive=True)))
+    norm, seen = [], set()
+    for f in result:
+        rel = _os.path.relpath(f, ".").replace("\\", "/")
+        if rel not in seen and rel not in skip_files:
+            seen.add(rel)
+            norm.append(rel)
+    return sorted(norm)
