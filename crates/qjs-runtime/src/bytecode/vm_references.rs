@@ -30,7 +30,7 @@ impl Vm<'_, '_> {
         {
             crate::diagnostics::count!(binding_boundary_scope_changes);
             self.update_binding_scope(boundary_pc);
-            if self.active.authoritative_slots() != authority {
+            if self.active.authoritative_slots != authority {
                 self.set_ip(boundary_pc);
                 return Ok(Some(super::frame_stack::FrameExit::RefreshBindings));
             }
@@ -56,7 +56,7 @@ impl Vm<'_, '_> {
                 if matches!(self.handle_runtime_result(result)?, Some(false)) {
                     self.set_ip(original_pc);
                 }
-                if self.active.authoritative_slots() != authority {
+                if self.active.authoritative_slots != authority {
                     return Ok(Some(super::frame_stack::FrameExit::RefreshBindings));
                 }
             }

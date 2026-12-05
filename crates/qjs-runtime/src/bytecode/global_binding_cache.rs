@@ -429,7 +429,7 @@ impl GlobalBindingCache {
         if mirror_slot != NO_REG {
             let slot_idx = mirror_slot as usize;
             if slot_idx < 128
-                && active.local_init_bit(slot_idx)
+                && (active.local_init_mask & (1_u128 << slot_idx)) != 0
                 && (header.flags & HAS_GLOBAL_ROOT) == 0
             {
                 Self::clear_mirror_slot_cold(regs, active, header, bytecode, slot_idx);
@@ -455,8 +455,9 @@ impl GlobalBindingCache {
             })
         {
             store_slot(&mut regs[slot_idx], Value::undefined());
-            if active.local_init_bit(slot_idx) {
-                active.clear_local_init_bit(slot_idx);
+            let bit = 1_u128 << slot_idx;
+            if (active.local_init_mask & bit) != 0 {
+                active.local_init_mask &= !bit;
                 active.recompute_fast_local_masks(
                     bytecode.mutable_mask(),
                     bytecode.locals.len(),

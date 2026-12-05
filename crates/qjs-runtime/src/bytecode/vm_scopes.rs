@@ -50,7 +50,7 @@ impl Vm<'_, '_> {
         if previous == next {
             return;
         }
-        let authority_before = self.active.authoritative_slots();
+        let authority_before = self.active.authoritative_slots;
         let owner = self.clone_current_bytecode();
         let scopes = &owner.binding_plan.scopes;
         if self.runtime.binding_debug.poisoning() {
@@ -87,7 +87,7 @@ impl Vm<'_, '_> {
                             *route = None;
                         }
                         if slot < u128::BITS as usize {
-                            self.active.set_authoritative_bit(slot);
+                            self.active.authoritative_slots |= 1_u128 << slot;
                         }
                     }
                     if let Some(cold) = self.cold()
@@ -138,14 +138,14 @@ impl Vm<'_, '_> {
                     *route = None;
                 }
                 if slot < u128::BITS as usize {
-                    self.active.set_authoritative_bit(slot);
+                    self.active.authoritative_slots |= 1_u128 << slot;
                 }
             }
         }
         self.recompute_fast_local_masks();
         self.set_binding_scope(Some(next));
         self.active.slow_flags |= super::vm::SLOW_SCOPES;
-        if self.active.authoritative_slots() != authority_before {
+        if self.active.authoritative_slots != authority_before {
             self.active.slow_flags |= super::vm::SLOW_AUTHORITY;
         }
         self.force_binding_exposure(next);

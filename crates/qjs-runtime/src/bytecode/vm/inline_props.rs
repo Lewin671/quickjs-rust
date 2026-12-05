@@ -522,7 +522,7 @@ pub(super) fn try_fast_set_named(
     let obj_is_local = (flags & 0x02) != 0;
     let obj_is_this = (flags & 0x04) != 0;
     let val_is_local = (flags & 0x08) != 0;
-    if val_is_local && !active.fast_read_bit(val_reg as usize) {
+    if val_is_local && (val_reg >= 128 || (active.fast_read_locals & (1_u128 << val_reg)) == 0) {
         return false;
     }
     if obj_is_this {
@@ -566,7 +566,7 @@ pub(super) fn try_fast_set_named(
         }
         return false;
     }
-    if obj_is_local && !active.fast_read_bit(obj_reg as usize) {
+    if obj_is_local && (obj_reg >= 128 || (active.fast_read_locals & (1_u128 << obj_reg)) == 0) {
         return try_fast_set_named_captured(
             regs, active, meta, dst, obj_reg, val_reg, cache, flags,
         );
@@ -640,10 +640,10 @@ pub(super) fn try_fast_set_index(
     let obj_is_this = (flags & FLAG_SET_NAMED_OBJ_THIS) != 0;
     let val_is_local = (flags & FLAG_SET_NAMED_VAL_LOCAL) != 0;
     let discard_res = (flags & FLAG_SET_DISCARD) != 0;
-    if obj_is_local && !active.fast_read_bit(obj_reg as usize) {
+    if obj_is_local && (obj_reg >= 128 || (active.fast_read_locals & (1_u128 << obj_reg)) == 0) {
         return false;
     }
-    if val_is_local && !active.fast_read_bit(val_reg as usize) {
+    if val_is_local && (val_reg >= 128 || (active.fast_read_locals & (1_u128 << val_reg)) == 0) {
         return false;
     }
     if obj_is_this {
@@ -870,14 +870,14 @@ fn try_fast_set_prop_captured(
     let obj_reg = (imm & 0xffff) as u16;
     let key_reg = if key_is_local {
         let k = (imm >> 16) as u16;
-        if !active.fast_read_bit(k as usize) {
+        if k >= 128 || (active.fast_read_locals & (1_u128 << k)) == 0 {
             return false;
         }
         k
     } else {
         key_or_zero
     };
-    if val_is_local && !active.fast_read_bit(val_reg as usize) {
+    if val_is_local && (val_reg >= 128 || (active.fast_read_locals & (1_u128 << val_reg)) == 0) {
         return false;
     }
     let Some(number) = (regs[key_reg as usize]).as_number() else {
@@ -959,7 +959,7 @@ pub(super) fn try_fast_set_prop(
     let discard_res = (flags & FLAG_SET_DISCARD) != 0;
     let obj_reg = if obj_is_local {
         let o = (imm & 0xffff) as u16;
-        if !active.fast_read_bit(o as usize) {
+        if o >= 128 || (active.fast_read_locals & (1_u128 << o)) == 0 {
             return try_fast_set_prop_captured(
                 regs,
                 active,
@@ -977,14 +977,14 @@ pub(super) fn try_fast_set_prop(
     };
     let key_reg = if key_is_local {
         let k = (imm >> 16) as u16;
-        if !active.fast_read_bit(k as usize) {
+        if k >= 128 || (active.fast_read_locals & (1_u128 << k)) == 0 {
             return false;
         }
         k
     } else {
         key_or_zero
     };
-    if val_is_local && !active.fast_read_bit(val_reg as usize) {
+    if val_is_local && (val_reg >= 128 || (active.fast_read_locals & (1_u128 << val_reg)) == 0) {
         return false;
     }
     let Some(number) = (regs[key_reg as usize]).as_number() else {
@@ -1141,12 +1141,12 @@ pub(super) fn try_fast_get_index(
         return false;
     }
     let assign_dst = (flags & FLAG_DST_ASSIGN_LOCAL) != 0;
-    if assign_dst && !active.fast_assign_bit(dst as usize) {
+    if assign_dst && (dst >= 128 || (active.fast_assign_locals & (1_u128 << dst)) == 0) {
         return false;
     }
     if local_slot_reg != NO_REG {
         let slot = local_slot_reg as usize;
-        if !active.fast_read_bit(slot) {
+        if slot >= 128 || (active.fast_read_locals & (1_u128 << slot)) == 0 {
             return false;
         }
         let value = match (regs[slot]).view() {
@@ -1249,8 +1249,10 @@ fn try_fast_get_prop_captured(
     let obj_is_local = (flags & 0x01) != 0;
     let key_is_local = (flags & 0x02) != 0;
     let assign_dst = (flags & 0x80) != 0;
-    let key_captured = key_is_local && !active.fast_read_bit(key_reg as usize);
-    let obj_captured = obj_is_local && !active.fast_read_bit(obj_reg as usize);
+    let key_captured =
+        key_is_local && (key_reg >= 128 || (active.fast_read_locals & (1_u128 << key_reg)) == 0);
+    let obj_captured =
+        obj_is_local && (obj_reg >= 128 || (active.fast_read_locals & (1_u128 << obj_reg)) == 0);
     let value = if obj_captured && !key_captured {
         with_captured_local_ref(active, meta, obj_reg as usize, |obj_ref| {
             read_computed_prop_refs(obj_ref, &regs[key_reg as usize])
@@ -1291,11 +1293,12 @@ pub(super) fn try_fast_get_prop(
     let obj_is_local = (flags & 0x01) != 0;
     let key_is_local = (flags & 0x02) != 0;
     let assign_dst = (flags & 0x80) != 0;
-    if assign_dst && !active.fast_assign_bit(dst as usize) {
+    if assign_dst && (dst >= 128 || (active.fast_assign_locals & (1_u128 << dst)) == 0) {
         return false;
     }
-    if (key_is_local && !active.fast_read_bit(key_reg as usize))
-        || (obj_is_local && !active.fast_read_bit(obj_reg as usize))
+    if (key_is_local && (key_reg >= 128 || (active.fast_read_locals & (1_u128 << key_reg)) == 0))
+        || (obj_is_local
+            && (obj_reg >= 128 || (active.fast_read_locals & (1_u128 << obj_reg)) == 0))
     {
         return try_fast_get_prop_captured(regs, active, meta, dst, obj_reg, key_reg, flags);
     }

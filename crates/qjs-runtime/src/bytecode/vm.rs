@@ -379,8 +379,7 @@ impl Vm<'_, '_> {
                 return Ok(FrameExit::SwitchMode);
             }
             self.verify_binding_authority();
-            #[cfg(debug_assertions)]
-            let authority_at_entry = self.active.authoritative_slots();
+            let authority_at_entry = self.active.authoritative_slots;
             let header = &self.runtime.active_storage.frames[top_idx];
             let base = header.service.base as usize;
             let width = header.width as usize;
@@ -1141,24 +1140,20 @@ impl Vm<'_, '_> {
 
             // Outside `'segment`: `regs` borrow is ended; handle backedge
             // interrupt polls, fast frame transitions, and cold segment misses.
+            self.runtime.active_storage.frames[top_idx].pc = pc as u32;
             let Some(slow_inst) = segment_break else {
-                self.runtime.active_storage.frames[top_idx].pc = pc as u32;
                 self.runtime.stack_policy.poll_interrupt_slow()?;
                 continue 'frame;
             };
-            if slow_inst.op == RegOp::Return
-                && self.try_fast_return_to_caller(
-                    top_idx,
-                    base,
-                    width,
-                    slow_inst.a,
-                    (slow_inst.flags & FLAG_SRC_LOCAL) != 0,
-                )
-            {
-                continue 'frame;
-            }
-            self.runtime.active_storage.frames[top_idx].pc = pc as u32;
             match slow_inst.op {
+                RegOp::Return
+                    if self.try_fast_return_to_caller(
+                        slow_inst.a,
+                        (slow_inst.flags & FLAG_SRC_LOCAL) != 0,
+                    ) =>
+                {
+                    continue 'frame;
+                }
                 RegOp::CallLocal => {
                     let argc = (slow_inst.flags & 0x03) as usize;
                     let discard = (slow_inst.flags & 0x40) != 0;
@@ -1210,7 +1205,9 @@ impl Vm<'_, '_> {
                     }
                 }
                 _ => {
-                    if let Some(exit) = self.handle_segment_miss::<SLOW>(slow_inst)? {
+                    if let Some(exit) =
+                        self.handle_segment_miss::<SLOW>(slow_inst, authority_at_entry)?
+                    {
                         match exit {
                             FrameExit::PushedFrame => continue 'frame,
                             other => return Ok(other),
@@ -1220,7 +1217,8 @@ impl Vm<'_, '_> {
             }
 
             if !SLOW && self.active.slow_flags != 0 {
-                if self.active.has_binding_scope() || (self.active.slow_flags & SLOW_AUTHORITY) != 0
+                if self.active.has_binding_scope()
+                    || self.active.authoritative_slots != authority_at_entry
                 {
                     return Ok(FrameExit::RefreshBindings);
                 }
@@ -1262,12 +1260,8 @@ impl Vm<'_, '_> {
     fn handle_segment_miss<const SLOW: bool>(
         &mut self,
         inst: RegInst,
+        authority_at_entry: u128,
     ) -> Result<Option<FrameExit>, RuntimeError> {
-        let authority_at_entry = if SLOW {
-            self.active.authoritative_slots()
-        } else {
-            0
-        };
         // Dispatch opcodes that do not read `reg_code` or `constants` before
         // borrowing/cloning the frame's `Rc<Bytecode>`, avoiding `Rc` traffic
         // on every miss.
@@ -1524,7 +1518,7 @@ impl Vm<'_, '_> {
             return Ok(exit);
         }
         self.verify_binding_authority();
-        if SLOW && self.active.authoritative_slots() != authority_at_entry {
+        if SLOW && self.active.authoritative_slots != authority_at_entry {
             return Ok(Some(FrameExit::RefreshBindings));
         }
         Ok(None)

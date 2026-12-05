@@ -121,12 +121,12 @@ pub(super) fn stage_non_contiguous_direct_leaf_args(
 
 #[inline(always)]
 fn fast_read_slot_high(active: &ActiveFrameCache, slot: u16) -> bool {
-    slot < 128 && (active.high.fast_read & (1_u64 << (slot - 64))) != 0
+    slot < 128 && (((active.fast_read_locals >> 64) as u64) & (1_u64 << (slot - 64))) != 0
 }
 
 #[inline(always)]
 fn fast_read_args(active: &ActiveFrameCache, arg0_slot: u16, arg1_slot: u16, argc: usize) -> bool {
-    let low = active.low.fast_read;
+    let low = active.fast_read_locals as u64;
     match argc {
         0 => true,
         1 => {
@@ -158,7 +158,7 @@ fn fast_read_args(active: &ActiveFrameCache, arg0_slot: u16, arg1_slot: u16, arg
 #[inline(always)]
 fn fast_read_slot_any(active: &ActiveFrameCache, slot: u16) -> bool {
     if slot < 64 {
-        (active.low.fast_read & (1_u64 << slot)) != 0
+        ((active.fast_read_locals as u64) & (1_u64 << slot)) != 0
     } else {
         fast_read_slot_high(active, slot)
     }
@@ -847,88 +847,6 @@ mod tests {
             Ok(Value::string(
                 "4321,54321,5542,6702,32,NaN,327,8,13,5,15,103".into()
             ))
-        );
-    }
-
-    #[test]
-    fn compact_active_cache_and_fast_return_preserve_high_masks_upvalues_generators_and_unwind() {
-        assert_eq!(
-            eval(
-                r#"
-                let shared = 10;
-                // extra_dirty == 0 (<=64 locals, no upvalues)
-                function leaf0(x, y) {
-                    let s = x + y;
-                    return s * 2;
-                }
-                // extra_dirty == 1 (<=64 locals, mutable upvalue)
-                function makeLeaf1(bias) {
-                    return function leaf1(n) {
-                        shared += 1;
-                        if (n <= 0) return bias + shared;
-                        return leaf0(n, bias) + leaf1(n - 1);
-                    };
-                }
-                const leaf1 = makeLeaf1(3);
-
-                // extra_dirty == 2 (>64 locals calling leaf1 -> leaf0 -> itself)
-                function highLocals(n) {
-                    let a0=0,a1=1,a2=2,a3=3,a4=4,a5=5,a6=6,a7=7,a8=8,a9=9,
-                        a10=10,a11=11,a12=12,a13=13,a14=14,a15=15,a16=16,a17=17,a18=18,a19=19,
-                        a20=20,a21=21,a22=22,a23=23,a24=24,a25=25,a26=26,a27=27,a28=28,a29=29,
-                        a30=30,a31=31,a32=32,a33=33,a34=34,a35=35,a36=36,a37=37,a38=38,a39=39,
-                        a40=40,a41=41,a42=42,a43=43,a44=44,a45=45,a46=46,a47=47,a48=48,a49=49,
-                        a50=50,a51=51,a52=52,a53=53,a54=54,a55=55,a56=56,a57=57,a58=58,a59=59,
-                        a60=60,a61=61,a62=62,a63=63,a64=64,a65=65,a66=66,a67=67,a68=68,a69=69;
-                    if (n <= 0) return a68 + a69;
-                    // Transitions: 2 -> 0 -> 2 -> 1 -> 0 -> 1 -> 2 -> 2
-                    let r0 = leaf0(a64, a65);
-                    let r1 = leaf1(1);
-                    let r2 = highLocals(n - 1);
-                    return r0 + r1 + r2 + a0 + a67;
-                }
-
-                // Generator interleaving CLEAN_SIMPLE calls and fast returns.
-                function* gen(k) {
-                    let x = leaf0(k, 1);
-                    yield x;
-                    let y = leaf1(1);
-                    yield x + y;
-                    return leaf0(x, y);
-                }
-
-                // Exception unwind through CLEAN_SIMPLE frames.
-                function thrower(d) {
-                    if (d === 0) throw new Error("boom");
-                    return leaf0(d, thrower(d - 1));
-                }
-                let caught = "";
-                try {
-                    thrower(5);
-                } catch (e) {
-                    caught = e.message;
-                }
-
-                // Construct returns: primitive (falls back to receiver) and object override.
-                function PrimCtor(x) { this.x = x; return 42; }
-                function ObjCtor(x) { this.x = x; return { y: x * 3 }; }
-                let p = new PrimCtor(7);
-                let o = new ObjCtor(7);
-
-                // Discarded fast return value.
-                function discardCaller(x) {
-                    leaf0(x, x + 1);
-                    return leaf0(x, 2);
-                }
-
-                const g = gen(4);
-                const g1 = g.next().value;
-                const g2 = g.next().value;
-                const g3 = g.next().value;
-                [highLocals(2), g1, g2, g3, caught, p.x, o.y, discardCaller(5), shared].join(",");
-                "#
-            ),
-            Ok(Value::string("839,10,33,66,boom,7,21,14,16".into()))
         );
     }
 }

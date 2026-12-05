@@ -59,51 +59,22 @@ pub(in crate::bytecode) fn compute_fast_local_flags(
     }
 }
 
-/// Compact 40-byte low-64-slot local binding masks shared by `DirectLeafTemplate`
-/// and `ActiveFrameCache` so `<= 64`-local `CLEAN_SIMPLE` transitions copy one
-/// 40-byte block instead of 128 bytes of scalar `u128` fields.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[repr(C)]
-pub(in crate::bytecode) struct LowLocalMasks {
-    pub(in crate::bytecode) local_init: u64,
-    pub(in crate::bytecode) fast_read: u64,
-    pub(in crate::bytecode) fast_store: u64,
-    pub(in crate::bytecode) fast_assign: u64,
-    pub(in crate::bytecode) authoritative: u64,
-}
-
-impl LowLocalMasks {
-    #[inline(always)]
-    pub(in crate::bytecode) fn is_zero(&self) -> bool {
-        (self.local_init | self.fast_read | self.fast_store | self.fast_assign | self.authoritative)
-            == 0
-    }
-}
-
 /// Hot-frame binding masks cached inline on [`Vm`] for the active top frame.
 /// Never copied onto a caller stack for `CLEAN_SIMPLE` calls: only `pc` and
-/// `low.local_init as u32` are flushed to the caller's 64-byte `FrameHeader`.
-///
-/// Layout invariant: the first 48 bytes hold the hot flags plus low-64-slot
-/// masks; `extra_dirty` tracks whether the cold 80-byte tail (`high`,
-/// `initialized_mutable_slots`, `realm_binding_slots`) may contain non-zero
-/// bits:
-/// - `0`: `high`, `initialized_mutable_slots`, and `realm_binding_slots` are all zero.
-/// - `1`: `high` is all zero; upvalue masks may be non-zero.
-/// - `2`: any cold mask may be non-zero.
+/// `local_init_mask as u32` are flushed to the caller's 64-byte `FrameHeader`.
 #[derive(Clone, Copy)]
-#[repr(C)]
 pub(in crate::bytecode) struct ActiveFrameCache {
     pub(in crate::bytecode) slow_flags: u8,
     /// Bit 0 (`ALL_LOCALS_FAST_READ`): every local `0..num_locals` is authoritative and initialized.
     /// Bit 1 (`ALL_LOCALS_FAST_ASSIGN`): every local `0..num_locals` is also mutable.
     pub(in crate::bytecode) fast_local_flags: u8,
-    pub(in crate::bytecode) extra_dirty: u8,
-    pub(in crate::bytecode) _pad: u8,
     pub(in crate::bytecode) active_reference_count: u16,
     pub(in crate::bytecode) binding_scope_raw: u16,
-    pub(in crate::bytecode) low: LowLocalMasks,
-    pub(in crate::bytecode) high: LowLocalMasks,
+    pub(in crate::bytecode) local_init_mask: u128,
+    pub(in crate::bytecode) fast_read_locals: u128,
+    pub(in crate::bytecode) fast_store_locals: u128,
+    pub(in crate::bytecode) fast_assign_locals: u128,
+    pub(in crate::bytecode) authoritative_slots: u128,
     pub(in crate::bytecode) initialized_mutable_slots: u128,
     pub(in crate::bytecode) realm_binding_slots: u128,
     pub(in crate::bytecode) realm_binding_generation: u64,
@@ -114,12 +85,13 @@ impl Default for ActiveFrameCache {
         Self {
             slow_flags: 0,
             fast_local_flags: 0,
-            extra_dirty: 0,
-            _pad: 0,
             active_reference_count: 0,
             binding_scope_raw: NO_BINDING_SCOPE,
-            low: LowLocalMasks::default(),
-            high: LowLocalMasks::default(),
+            local_init_mask: 0,
+            fast_read_locals: 0,
+            fast_store_locals: 0,
+            fast_assign_locals: 0,
+            authoritative_slots: 0,
             initialized_mutable_slots: 0,
             realm_binding_slots: 0,
             realm_binding_generation: 0,
@@ -128,268 +100,11 @@ impl Default for ActiveFrameCache {
 }
 
 impl ActiveFrameCache {
-    #[inline(always)]
-    #[allow(clippy::too_many_arguments)]
-    pub(in crate::bytecode) fn from_full_masks(
-        fast_local_flags: u8,
-        active_reference_count: u16,
-        binding_scope_raw: u16,
-        local_init_mask: u128,
-        fast_read_locals: u128,
-        fast_store_locals: u128,
-        fast_assign_locals: u128,
-        authoritative_slots: u128,
-        initialized_mutable_slots: u128,
-        realm_binding_slots: u128,
-        realm_binding_generation: u64,
-    ) -> Self {
-        let high = LowLocalMasks {
-            local_init: (local_init_mask >> 64) as u64,
-            fast_read: (fast_read_locals >> 64) as u64,
-            fast_store: (fast_store_locals >> 64) as u64,
-            fast_assign: (fast_assign_locals >> 64) as u64,
-            authoritative: (authoritative_slots >> 64) as u64,
-        };
-        let extra_dirty = if !high.is_zero() {
-            2
-        } else if (initialized_mutable_slots | realm_binding_slots) != 0 {
-            1
-        } else {
-            0
-        };
-        Self {
-            slow_flags: 0,
-            fast_local_flags,
-            extra_dirty,
-            _pad: 0,
-            active_reference_count,
-            binding_scope_raw,
-            low: LowLocalMasks {
-                local_init: local_init_mask as u64,
-                fast_read: fast_read_locals as u64,
-                fast_store: fast_store_locals as u64,
-                fast_assign: fast_assign_locals as u64,
-                authoritative: authoritative_slots as u64,
-            },
-            high,
-            initialized_mutable_slots,
-            realm_binding_slots,
-            realm_binding_generation,
-        }
-    }
-
-    #[cold]
-    #[inline(never)]
-    pub(in crate::bytecode) fn clear_extra_cold(&mut self) {
-        self.high = LowLocalMasks::default();
-        self.initialized_mutable_slots = 0;
-        self.realm_binding_slots = 0;
-        self.extra_dirty = 0;
-    }
-
-    #[cold]
-    #[inline(never)]
-    pub(in crate::bytecode) fn clear_high_cold(&mut self) {
-        self.high = LowLocalMasks::default();
-        self.extra_dirty = 1;
-    }
-
-    #[inline(always)]
-    pub(in crate::bytecode) fn install_clean_low(
-        &mut self,
-        low: LowLocalMasks,
-        fast_local_flags: u8,
-    ) {
-        if self.extra_dirty != 0 {
-            self.clear_extra_cold();
-        }
-        self.slow_flags = 0;
-        self.fast_local_flags = fast_local_flags;
-        self.active_reference_count = 0;
-        self.binding_scope_raw = NO_BINDING_SCOPE;
-        self.low = low;
-    }
-
-    #[inline(always)]
-    pub(in crate::bytecode) fn install_clean_low_with_upvalues(
-        &mut self,
-        low: LowLocalMasks,
-        fast_local_flags: u8,
-        initialized_mutable_slots: u128,
-        realm_binding_slots: u128,
-    ) {
-        if self.extra_dirty == 2 {
-            self.clear_high_cold();
-        }
-        self.slow_flags = 0;
-        self.fast_local_flags = fast_local_flags;
-        self.extra_dirty = 1;
-        self.active_reference_count = 0;
-        self.binding_scope_raw = NO_BINDING_SCOPE;
-        self.low = low;
-        self.initialized_mutable_slots = initialized_mutable_slots;
-        self.realm_binding_slots = realm_binding_slots;
-        self.realm_binding_generation = u64::MAX;
-    }
-
-    #[cold]
-    #[inline(never)]
-    pub(in crate::bytecode) fn install_clean_high_cold(
-        &mut self,
-        tpl: &super::super::ir::DirectLeafTemplate,
-        initialized_mutable_slots: u128,
-        realm_binding_slots: u128,
-    ) {
-        *self = Self::from_full_masks(
-            tpl.fast_local_flags,
-            0,
-            NO_BINDING_SCOPE,
-            tpl.local_init_mask,
-            tpl.fast_read_locals,
-            tpl.fast_store_locals,
-            tpl.fast_assign_locals,
-            tpl.base_authoritative_slots,
-            initialized_mutable_slots,
-            realm_binding_slots,
-            u64::MAX,
-        );
-    }
-
-    #[inline(always)]
-    pub(in crate::bytecode) fn local_init_mask(&self) -> u128 {
-        u128::from(self.low.local_init) | (u128::from(self.high.local_init) << 64)
-    }
-
-    #[inline(always)]
-    pub(in crate::bytecode) fn fast_read_locals(&self) -> u128 {
-        u128::from(self.low.fast_read) | (u128::from(self.high.fast_read) << 64)
-    }
-
-    #[cfg(debug_assertions)]
-    #[inline(always)]
-    pub(in crate::bytecode) fn fast_store_locals(&self) -> u128 {
-        u128::from(self.low.fast_store) | (u128::from(self.high.fast_store) << 64)
-    }
-
-    #[inline(always)]
-    pub(in crate::bytecode) fn fast_assign_locals(&self) -> u128 {
-        u128::from(self.low.fast_assign) | (u128::from(self.high.fast_assign) << 64)
-    }
-
-    #[inline(always)]
-    pub(in crate::bytecode) fn authoritative_slots(&self) -> u128 {
-        u128::from(self.low.authoritative) | (u128::from(self.high.authoritative) << 64)
-    }
-
-    #[inline(always)]
-    pub(in crate::bytecode) fn set_authoritative_slots(&mut self, value: u128) {
-        self.low.authoritative = value as u64;
-        let hi = (value >> 64) as u64;
-        self.high.authoritative = hi;
-        if hi != 0 {
-            self.extra_dirty = 2;
-        }
-    }
-
-    #[inline(always)]
-    pub(in crate::bytecode) fn set_authoritative_bit(&mut self, slot: usize) {
-        debug_assert!(slot < 128);
-        if slot < 64 {
-            self.low.authoritative |= 1_u64 << slot;
-        } else {
-            self.high.authoritative |= 1_u64 << (slot - 64);
-            self.extra_dirty = 2;
-        }
-    }
-
-    #[inline(always)]
-    pub(in crate::bytecode) fn clear_authoritative_bit(&mut self, slot: usize) {
-        debug_assert!(slot < 128);
-        if slot < 64 {
-            self.low.authoritative &= !(1_u64 << slot);
-        } else {
-            self.high.authoritative &= !(1_u64 << (slot - 64));
-        }
-    }
-
-    #[inline(always)]
-    pub(in crate::bytecode) fn set_local_init_bit(&mut self, slot: usize) {
-        debug_assert!(slot < 128);
-        if slot < 64 {
-            self.low.local_init |= 1_u64 << slot;
-        } else {
-            self.high.local_init |= 1_u64 << (slot - 64);
-            self.extra_dirty = 2;
-        }
-    }
-
-    #[inline(always)]
-    pub(in crate::bytecode) fn clear_local_init_bit(&mut self, slot: usize) {
-        debug_assert!(slot < 128);
-        if slot < 64 {
-            self.low.local_init &= !(1_u64 << slot);
-        } else {
-            self.high.local_init &= !(1_u64 << (slot - 64));
-        }
-    }
-
-    #[inline(always)]
-    pub(in crate::bytecode) fn clear_local_fast_bit(&mut self, slot: usize) {
-        debug_assert!(slot < 128);
-        if slot < 64 {
-            let clear = !(1_u64 << slot);
-            self.low.local_init &= clear;
-            self.low.fast_read &= clear;
-            self.low.fast_assign &= clear;
-        } else {
-            let clear = !(1_u64 << (slot - 64));
-            self.high.local_init &= clear;
-            self.high.fast_read &= clear;
-            self.high.fast_assign &= clear;
-        }
-    }
-
-    #[inline(always)]
-    pub(in crate::bytecode) fn local_init_bit(&self, slot: usize) -> bool {
-        if slot < 64 {
-            (self.low.local_init & (1_u64 << slot)) != 0
-        } else {
-            slot < 128 && (self.high.local_init & (1_u64 << (slot - 64))) != 0
-        }
-    }
-
-    #[inline(always)]
-    pub(in crate::bytecode) fn fast_read_bit(&self, slot: usize) -> bool {
-        if slot < 64 {
-            (self.low.fast_read & (1_u64 << slot)) != 0
-        } else {
-            slot < 128 && (self.high.fast_read & (1_u64 << (slot - 64))) != 0
-        }
-    }
-
-    #[inline(always)]
-    pub(in crate::bytecode) fn fast_store_bit(&self, slot: usize) -> bool {
-        if slot < 64 {
-            (self.low.fast_store & (1_u64 << slot)) != 0
-        } else {
-            slot < 128 && (self.high.fast_store & (1_u64 << (slot - 64))) != 0
-        }
-    }
-
-    #[inline(always)]
-    pub(in crate::bytecode) fn fast_assign_bit(&self, slot: usize) -> bool {
-        if slot < 64 {
-            (self.low.fast_assign & (1_u64 << slot)) != 0
-        } else {
-            slot < 128 && (self.high.fast_assign & (1_u64 << (slot - 64))) != 0
-        }
-    }
-
     #[cfg_attr(debug_assertions, inline(never))]
     #[cfg_attr(not(debug_assertions), inline(always))]
     pub(in crate::bytecode) fn fast_read_slot_hot(&self, slot: usize) -> bool {
         (self.fast_local_flags & ALL_LOCALS_FAST_READ) != 0
-            || (slot < 64 && (self.low.fast_read & (1_u64 << slot)) != 0)
+            || (slot < 64 && ((self.fast_read_locals as u64) & (1_u64 << slot)) != 0)
     }
 
     #[cfg_attr(debug_assertions, inline(never))]
@@ -400,7 +115,7 @@ impl ActiveFrameCache {
         }
         if (s1 | s2) < 64 {
             let mask = (1_u64 << s1) | (1_u64 << s2);
-            return (self.low.fast_read & mask) == mask;
+            return ((self.fast_read_locals as u64) & mask) == mask;
         }
         false
     }
@@ -418,8 +133,8 @@ impl ActiveFrameCache {
         }
         if (s1 | s2 | dst) < 64 {
             let read_mask = (1_u64 << s1) | (1_u64 << s2);
-            return (self.low.fast_read & read_mask) == read_mask
-                && (self.low.fast_assign & (1_u64 << dst)) != 0;
+            return ((self.fast_read_locals as u64) & read_mask) == read_mask
+                && ((self.fast_assign_locals as u64) & (1_u64 << dst)) != 0;
         }
         false
     }
@@ -431,8 +146,8 @@ impl ActiveFrameCache {
             return true;
         }
         if (src | dst) < 64 {
-            return (self.low.fast_read & (1_u64 << src)) != 0
-                && (self.low.fast_assign & (1_u64 << dst)) != 0;
+            return ((self.fast_read_locals as u64) & (1_u64 << src)) != 0
+                && ((self.fast_assign_locals as u64) & (1_u64 << dst)) != 0;
         }
         false
     }
@@ -449,8 +164,8 @@ impl ActiveFrameCache {
         if (self.fast_local_flags & ALL_LOCALS_FAST_READ) != 0 {
             return true;
         }
-        (!l1 || (s1 < 64 && (self.low.fast_read & (1_u64 << s1)) != 0))
-            && (!l2 || (s2 < 64 && (self.low.fast_read & (1_u64 << s2)) != 0))
+        (!l1 || (s1 < 64 && ((self.fast_read_locals as u64) & (1_u64 << s1)) != 0))
+            && (!l2 || (s2 < 64 && ((self.fast_read_locals as u64) & (1_u64 << s2)) != 0))
     }
 
     #[cfg_attr(debug_assertions, inline(never))]
@@ -467,7 +182,7 @@ impl ActiveFrameCache {
         if (self.fast_local_flags & ALL_LOCALS_FAST_READ) != 0 {
             return true;
         }
-        let low = self.low.fast_read;
+        let low = self.fast_read_locals as u64;
         (!l1 || (s1 < 64 && (low & (1_u64 << s1)) != 0))
             && (!l2 || (s2 < 64 && (low & (1_u64 << s2)) != 0))
             && (!l3 || (s3 < 64 && (low & (1_u64 << s3)) != 0))
@@ -477,7 +192,7 @@ impl ActiveFrameCache {
     #[cfg_attr(not(debug_assertions), inline(always))]
     pub(in crate::bytecode) fn fast_assign_slot_hot(&self, slot: usize) -> bool {
         (self.fast_local_flags & ALL_LOCALS_FAST_ASSIGN) != 0
-            || (slot < 64 && (self.low.fast_assign & (1_u64 << slot)) != 0)
+            || (slot < 64 && ((self.fast_assign_locals as u64) & (1_u64 << slot)) != 0)
     }
 
     #[inline(always)]
@@ -503,11 +218,7 @@ impl ActiveFrameCache {
 
     #[inline(always)]
     pub(in crate::bytecode) fn slot_is_authoritative(&self, slot: usize) -> bool {
-        if slot < 64 {
-            (self.low.authoritative & (1_u64 << slot)) != 0
-        } else {
-            slot < 128 && (self.high.authoritative & (1_u64 << (slot - 64))) != 0
-        }
+        slot < u128::BITS as usize && self.authoritative_slots & (1_u128 << slot) != 0
     }
 
     #[inline(always)]
@@ -517,29 +228,21 @@ impl ActiveFrameCache {
         num_locals: usize,
         direct_eval_with_stack: bool,
     ) {
-        let auth = self.authoritative_slots();
-        let init = self.local_init_mask();
-        let fast_store = auth & mutable_mask;
-        self.low.fast_store = fast_store as u64;
-        self.high.fast_store = (fast_store >> 64) as u64;
+        let auth = self.authoritative_slots;
+        let init = self.local_init_mask;
+        self.fast_store_locals = auth & mutable_mask;
         if direct_eval_with_stack {
-            self.low.fast_read = 0;
-            self.high.fast_read = 0;
-            self.low.fast_assign = 0;
-            self.high.fast_assign = 0;
+            self.fast_read_locals = 0;
+            self.fast_assign_locals = 0;
             self.fast_local_flags = 0;
         } else {
-            let fast_read = auth & init;
-            let fast_assign = fast_store & init;
-            self.low.fast_read = fast_read as u64;
-            self.high.fast_read = (fast_read >> 64) as u64;
-            self.low.fast_assign = fast_assign as u64;
-            self.high.fast_assign = (fast_assign >> 64) as u64;
-            self.fast_local_flags =
-                compute_fast_local_flags(all_locals_mask(num_locals), fast_read, fast_assign);
-        }
-        if !self.high.is_zero() {
-            self.extra_dirty = 2;
+            self.fast_read_locals = auth & init;
+            self.fast_assign_locals = auth & mutable_mask & init;
+            self.fast_local_flags = compute_fast_local_flags(
+                all_locals_mask(num_locals),
+                self.fast_read_locals,
+                self.fast_assign_locals,
+            );
         }
     }
 }
@@ -701,14 +404,6 @@ pub(in crate::bytecode) fn resolve_frame_bytecode_and_realm<'a>(
     prefix: &'a [Value],
     header: &'a FrameHeader,
 ) -> (&'a Bytecode, &'a Realm) {
-    if (header.flags & CLEAN_SIMPLE) != 0
-        && let Some(f) = (prefix[0]).as_function()
-    {
-        return (
-            f.bytecode.as_deref().expect("active callee bytecode"),
-            f.creation_realm(),
-        );
-    }
     if !is_root
         && header.program.is_none()
         && header.service.owner.get().is_none()
@@ -881,7 +576,7 @@ pub(in crate::bytecode) fn resolve_is_local_initialized(
     slot: usize,
 ) -> bool {
     if slot < 128 {
-        active.local_init_bit(slot)
+        (active.local_init_mask & (1_u128 << slot)) != 0
     } else {
         header
             .cold
@@ -1296,8 +991,8 @@ impl<'a> Vm<'a, '_> {
     #[inline(never)]
     pub(in crate::bytecode) fn demote_clean_simple_to_cold(&mut self) {
         let mut cold = self.runtime.frame_stacks.general().take_cold();
-        cold.local_init_mask = self.active.local_init_mask();
-        cold.authoritative_slots = self.active.authoritative_slots();
+        cold.local_init_mask = self.active.local_init_mask;
+        cold.authoritative_slots = self.active.authoritative_slots;
         cold.initialized_mutable_slots = self.active.initialized_mutable_slots;
         cold.realm_binding_slots = self.active.realm_binding_slots;
         cold.realm_binding_generation = self.active.realm_binding_generation;
@@ -1320,7 +1015,7 @@ impl<'a> Vm<'a, '_> {
         let header = &mut self.runtime.active_storage.frames[top];
         if (header.flags & CLEAN_SIMPLE) != 0 {
             debug_assert!(header.cold.is_none());
-            header.written = self.active.low.local_init as u32;
+            header.written = self.active.local_init_mask as u32;
         } else {
             self.flush_active_to_cold();
         }
@@ -1334,8 +1029,8 @@ impl<'a> Vm<'a, '_> {
             .cold
             .as_deref_mut()
             .expect("non-clean frame has ColdFrame");
-        cold.local_init_mask = self.active.local_init_mask();
-        cold.authoritative_slots = self.active.authoritative_slots();
+        cold.local_init_mask = self.active.local_init_mask;
+        cold.authoritative_slots = self.active.authoritative_slots;
         cold.initialized_mutable_slots = self.active.initialized_mutable_slots;
         cold.realm_binding_slots = self.active.realm_binding_slots;
         cold.realm_binding_generation = self.active.realm_binding_generation;
@@ -1343,20 +1038,10 @@ impl<'a> Vm<'a, '_> {
         cold.binding_scope_raw = self.active.binding_scope_raw;
     }
 
-    /// Out-of-line restore of `self.active` from the now-top frame, used by
-    /// non-return paths (error unwind, generator resume, call error recovery)
-    /// so cold call sites never inline `ActiveFrameCache` installation.
-    #[inline(never)]
+    /// Restores `self.active` from the now-top frame after popping a callee or
+    /// attaching a suspended generator.
+    #[inline(always)]
     pub(in crate::bytecode) fn load_active_from_top(&mut self) {
-        self.load_active_from_top_hot();
-    }
-
-    /// Hot inline restore of `self.active` for `try_fast_return_to_caller`:
-    /// only inlines the 48-byte `LowLocalMasks` copy for `CLEAN_SIMPLE`
-    /// no-upvalue frames; upvalue/high/dynamic and cold frames stay out-of-line.
-    #[cfg_attr(debug_assertions, inline(never))]
-    #[cfg_attr(not(debug_assertions), inline(always))]
-    pub(in crate::bytecode) fn load_active_from_top_hot(&mut self) {
         let top = self.runtime.active_storage.frames.len() - 1;
         let header = &self.runtime.active_storage.frames[top];
         if (header.flags & CLEAN_SIMPLE) != 0 {
@@ -1370,22 +1055,45 @@ impl<'a> Vm<'a, '_> {
             let tpl = bc
                 .direct_leaf_template()
                 .expect("CLEAN_SIMPLE frame has DirectLeafTemplate");
-            if (header.flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) == 0
-                && !tpl.has_high_locals
-                && header.written == tpl.low_masks.local_init as u32
-            {
-                self.active
-                    .install_clean_low(tpl.low_masks, tpl.fast_local_flags);
+            if header.written == tpl.local_init_mask as u32 {
+                let upv_flags = header.flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES);
+                let (initialized_mutable_slots, realm_binding_slots) = if upv_flags == 0 {
+                    (0_u128, 0_u128)
+                } else {
+                    let ims = if (upv_flags & DIRECT_MUTABLE_UPVALUES) != 0
+                        && func.has_initialized_mutable_upvalues()
+                    {
+                        tpl.initialized_mutable_cells
+                    } else {
+                        0
+                    };
+                    (ims, func.realm_upvalue_slots & tpl.received_upvalue_mask)
+                };
+                self.active = ActiveFrameCache {
+                    slow_flags: 0,
+                    fast_local_flags: tpl.fast_local_flags,
+                    active_reference_count: 0,
+                    binding_scope_raw: NO_BINDING_SCOPE,
+                    local_init_mask: tpl.local_init_mask,
+                    fast_read_locals: tpl.fast_read_locals,
+                    fast_store_locals: tpl.fast_store_locals,
+                    fast_assign_locals: tpl.fast_assign_locals,
+                    authoritative_slots: tpl.base_authoritative_slots,
+                    initialized_mutable_slots,
+                    realm_binding_slots,
+                    realm_binding_generation: u64::MAX,
+                };
             } else {
-                self.load_active_clean_simple_slow();
+                self.load_active_clean_simple_dynamic();
             }
         } else {
             self.load_active_from_cold();
         }
     }
 
+    #[cold]
     #[inline(never)]
-    fn load_active_clean_simple_slow(&mut self) {
+    fn load_active_clean_simple_dynamic(&mut self) {
         let top = self.runtime.active_storage.frames.len() - 1;
         let header = &self.runtime.active_storage.frames[top];
         let base = header.service.base as usize;
@@ -1410,41 +1118,25 @@ impl<'a> Vm<'a, '_> {
             };
             (ims, func.realm_upvalue_slots & tpl.received_upvalue_mask)
         };
-        if header.written == tpl.low_masks.local_init as u32 {
-            if !tpl.has_high_locals {
-                self.active.install_clean_low_with_upvalues(
-                    tpl.low_masks,
-                    tpl.fast_local_flags,
-                    initialized_mutable_slots,
-                    realm_binding_slots,
-                );
-            } else {
-                self.active.install_clean_high_cold(
-                    tpl,
-                    initialized_mutable_slots,
-                    realm_binding_slots,
-                );
-            }
-            return;
-        }
         let init = (tpl.local_init_mask & !0xffff_ffff_u128) | u128::from(header.written);
         let auth = tpl.base_authoritative_slots;
         let fast_store = tpl.fast_store_locals;
         let fast_read = auth & init;
         let fast_assign = fast_store & init;
-        self.active = ActiveFrameCache::from_full_masks(
-            compute_fast_local_flags(tpl.all_locals_mask, fast_read, fast_assign),
-            0,
-            NO_BINDING_SCOPE,
-            init,
-            fast_read,
-            fast_store,
-            fast_assign,
-            auth,
+        self.active = ActiveFrameCache {
+            slow_flags: 0,
+            fast_local_flags: compute_fast_local_flags(tpl.all_locals_mask, fast_read, fast_assign),
+            active_reference_count: 0,
+            binding_scope_raw: NO_BINDING_SCOPE,
+            local_init_mask: init,
+            fast_read_locals: fast_read,
+            fast_store_locals: fast_store,
+            fast_assign_locals: fast_assign,
+            authoritative_slots: auth,
             initialized_mutable_slots,
             realm_binding_slots,
-            u64::MAX,
-        );
+            realm_binding_generation: u64::MAX,
+        };
     }
 
     #[cold]
@@ -1466,19 +1158,20 @@ impl<'a> Vm<'a, '_> {
             .cold
             .as_deref()
             .expect("non-clean frame has ColdFrame");
-        let mut active = ActiveFrameCache::from_full_masks(
-            0,
-            cold.active_reference_count,
-            cold.binding_scope_raw,
-            cold.local_init_mask,
-            0,
-            0,
-            0,
-            cold.authoritative_slots,
-            cold.initialized_mutable_slots,
-            cold.realm_binding_slots,
-            cold.realm_binding_generation,
-        );
+        let mut active = ActiveFrameCache {
+            slow_flags: 0,
+            fast_local_flags: 0,
+            active_reference_count: cold.active_reference_count,
+            binding_scope_raw: cold.binding_scope_raw,
+            local_init_mask: cold.local_init_mask,
+            fast_read_locals: 0,
+            fast_store_locals: 0,
+            fast_assign_locals: 0,
+            authoritative_slots: cold.authoritative_slots,
+            initialized_mutable_slots: cold.initialized_mutable_slots,
+            realm_binding_slots: cold.realm_binding_slots,
+            realm_binding_generation: cold.realm_binding_generation,
+        };
         active.recompute_fast_local_masks(mutable_mask, num_locals, direct_eval_with);
         self.active = active;
     }
@@ -1530,31 +1223,22 @@ impl<'a> Vm<'a, '_> {
             value,
         );
         if slot < 128 {
-            if !self.active.local_init_bit(slot) {
+            let bit = 1_u128 << slot;
+            if (self.active.local_init_mask & bit) == 0 {
                 if slot >= 32 && (self.top_header().flags & CLEAN_SIMPLE) != 0 {
                     self.demote_clean_simple_to_cold();
                 }
-                self.active.set_local_init_bit(slot);
-                if self.active.slot_is_authoritative(slot) && !self.direct_eval_with_stack() {
-                    if slot < 64 {
-                        let bit = 1_u64 << slot;
-                        self.active.low.fast_read |= bit;
-                        if (self.active.low.fast_store & bit) != 0 {
-                            self.active.low.fast_assign |= bit;
-                        }
-                    } else {
-                        let bit = 1_u64 << (slot - 64);
-                        self.active.high.fast_read |= bit;
-                        if (self.active.high.fast_store & bit) != 0 {
-                            self.active.high.fast_assign |= bit;
-                        }
-                        self.active.extra_dirty = 2;
+                self.active.local_init_mask |= bit;
+                if (self.active.authoritative_slots & bit) != 0 && !self.direct_eval_with_stack() {
+                    self.active.fast_read_locals |= bit;
+                    if (self.active.fast_store_locals & bit) != 0 {
+                        self.active.fast_assign_locals |= bit;
                     }
                     let all_mask = all_locals_mask(self.num_locals());
                     self.active.fast_local_flags = compute_fast_local_flags(
                         all_mask,
-                        self.active.fast_read_locals(),
-                        self.active.fast_assign_locals(),
+                        self.active.fast_read_locals,
+                        self.active.fast_assign_locals,
                     );
                 }
             }
@@ -1580,11 +1264,12 @@ impl<'a> Vm<'a, '_> {
             Value::undefined(),
         );
         if slot < 128 {
-            if self.active.local_init_bit(slot) {
+            let bit = 1_u128 << slot;
+            if (self.active.local_init_mask & bit) != 0 {
                 if slot >= 32 && (self.top_header().flags & CLEAN_SIMPLE) != 0 {
                     self.demote_clean_simple_to_cold();
                 }
-                self.active.clear_local_init_bit(slot);
+                self.active.local_init_mask &= !bit;
                 self.recompute_fast_local_masks();
             }
         } else if let Some(cold) = self.top_header_mut().cold.as_deref_mut()
@@ -1606,7 +1291,7 @@ impl<'a> Vm<'a, '_> {
                 if slot >= 32 && (self.top_header().flags & CLEAN_SIMPLE) != 0 {
                     self.demote_clean_simple_to_cold();
                 }
-                self.active.clear_local_init_bit(slot);
+                self.active.local_init_mask &= !(1_u128 << slot);
                 self.recompute_fast_local_masks();
             } else if let Some(cold) = self.top_header_mut().cold.as_deref_mut()
                 && let Some(flag) = cold.local_init_extra.get_mut(slot - 128)
