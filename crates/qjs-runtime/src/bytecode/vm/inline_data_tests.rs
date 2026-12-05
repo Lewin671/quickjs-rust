@@ -145,7 +145,7 @@ fn dispatch_verifier_rejects_a_scope_transfer_without_a_checkpoint() {
         .iter()
         .enumerate()
         .find(|(pc, scope)| {
-            scope.0 != 0 && bytecode.reg_code.insts[*pc].op != RegOp::BindingBoundary
+            scope.0 != 0 && bytecode.reg_code.insts()[*pc].op != RegOp::BindingBoundary
         })
         .map(|(pc, _)| pc)
         .expect("nested binding scope");
@@ -153,6 +153,6 @@ fn dispatch_verifier_rejects_a_scope_transfer_without_a_checkpoint() {
     vm.verify_dispatch_interval::<true>(
         vm.active.authoritative_slots,
         pc,
-        &bytecode.reg_code.insts,
+        bytecode.reg_code.insts(),
     );
 }

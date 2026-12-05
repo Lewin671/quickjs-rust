@@ -682,7 +682,7 @@ impl<'a> Vm<'a, '_> {
 
     #[inline(always)]
     pub(in crate::bytecode) fn num_locals(&self) -> usize {
-        usize::from(self.current_bytecode().reg_code.num_locals)
+        usize::from(self.current_bytecode().reg_code.num_locals())
     }
 
     #[inline(always)]

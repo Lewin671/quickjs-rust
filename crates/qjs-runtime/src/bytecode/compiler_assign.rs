@@ -1032,7 +1032,7 @@ mod tests {
         assert_eq!(
             bytecode
                 .reg_code
-                .insts
+                .insts()
                 .iter()
                 .filter(|inst| inst.op == RegOp::SetPropIndex)
                 .count(),
@@ -1041,7 +1041,7 @@ mod tests {
         assert!(
             bytecode
                 .reg_code
-                .insts
+                .insts()
                 .iter()
                 .all(|inst| inst.op != RegOp::SetProp)
         );
@@ -1063,7 +1063,7 @@ mod tests {
         assert_eq!(
             bytecode
                 .reg_code
-                .insts
+                .insts()
                 .iter()
                 .filter(|inst| inst.op == RegOp::SetPropIndex && inst.imm == 0)
                 .count(),
@@ -1072,7 +1072,7 @@ mod tests {
         assert!(
             bytecode
                 .reg_code
-                .insts
+                .insts()
                 .iter()
                 .all(|inst| inst.op != RegOp::SetProp)
         );
@@ -1112,7 +1112,7 @@ mod tests {
         assert_eq!(
             bytecode
                 .reg_code
-                .insts
+                .insts()
                 .iter()
                 .filter(|inst| inst.op == RegOp::GetPropNamed)
                 .count(),
@@ -1130,7 +1130,7 @@ mod tests {
         assert_eq!(
             bytecode
                 .reg_code
-                .insts
+                .insts()
                 .iter()
                 .filter(|inst| inst.op == RegOp::SetPropNamed)
                 .count(),
@@ -1139,7 +1139,7 @@ mod tests {
         assert!(
             bytecode
                 .reg_code
-                .insts
+                .insts()
                 .iter()
                 .all(|inst| !matches!(inst.op, RegOp::GetProp | RegOp::SetProp))
         );

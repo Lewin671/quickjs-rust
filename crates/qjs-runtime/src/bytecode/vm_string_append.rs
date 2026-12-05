@@ -28,14 +28,14 @@ impl Vm<'_, '_> {
         let bytecode = self.clone_current_bytecode();
         let reg_code = &bytecode.reg_code;
         let mut store_ip = self.ip();
-        while let Some(inst) = reg_code.insts.get(store_ip) {
+        while let Some(inst) = reg_code.insts().get(store_ip) {
             if matches!(inst.op, RegOp::Dup | RegOp::BindingBoundary) {
                 store_ip += 1;
             } else {
                 break;
             }
         }
-        match reg_code.insts.get(store_ip) {
+        match reg_code.insts().get(store_ip) {
             Some(inst) if inst.op == RegOp::AssignLocal => {
                 self.detach_matching_local_string(inst.a as usize, expected)
             }
@@ -546,17 +546,17 @@ mod tests {
 
         let add_flag = encode_binary_op(BinaryOp::Add);
         assert!(
-            join.reg_code.insts.iter().any(|inst| {
+            join.reg_code.insts().iter().any(|inst| {
                 inst.op == RegOp::Add
                     && (inst.flags & crate::bytecode::reg_code::FLAG_BIN_OP_MASK) == add_flag
                     && (inst.flags & crate::bytecode::reg_code::FLAG_BIN_ASSIGN_DST) != 0
-            }) || join.reg_code.insts.windows(2).any(|insts| {
+            }) || join.reg_code.insts().windows(2).any(|insts| {
                 insts[0].op == RegOp::Add
                     && (insts[0].flags & crate::bytecode::reg_code::FLAG_BIN_OP_MASK) == add_flag
                     && insts[1].op == RegOp::AssignLocal
             }),
             "discarded compound assignment should store directly: {:#?}",
-            join.reg_code.insts
+            join.reg_code.insts()
         );
     }
 

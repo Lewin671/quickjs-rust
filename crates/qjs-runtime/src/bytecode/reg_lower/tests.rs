@@ -57,9 +57,12 @@ fn verifier_maps_locals_and_temporaries_and_fuses_compare_jump() {
     .unwrap();
     let compiled = crate::bytecode::compile_script(&script).unwrap();
     let sum_bc = &compiled.reg_code.functions[0].bytecode;
-    assert_eq!(usize::from(sum_bc.reg_code.num_locals), sum_bc.locals.len());
-    assert!(sum_bc.reg_code.num_registers >= sum_bc.reg_code.num_locals + 2);
-    assert!(sum_bc.reg_code.insts.iter().any(|inst| {
+    assert_eq!(
+        usize::from(sum_bc.reg_code.num_locals()),
+        sum_bc.locals.len()
+    );
+    assert!(sum_bc.reg_code.num_registers() >= sum_bc.reg_code.num_locals() + 2);
+    assert!(sum_bc.reg_code.insts().iter().any(|inst| {
         inst.op == RegOp::CmpLtJumpFalse
             && (inst.flags & crate::bytecode::reg_code::FLAG_CMP_LHS_LOCAL) != 0
             && (inst.flags & crate::bytecode::reg_code::FLAG_CMP_RHS_LOCAL) != 0
@@ -67,7 +70,7 @@ fn verifier_maps_locals_and_temporaries_and_fuses_compare_jump() {
     assert!(
         sum_bc
             .reg_code
-            .insts
+            .insts()
             .iter()
             .any(|inst| inst.op == RegOp::UpdateLocal)
     );
@@ -75,7 +78,7 @@ fn verifier_maps_locals_and_temporaries_and_fuses_compare_jump() {
     assert!(
         cmp_bc
             .reg_code
-            .insts
+            .insts()
             .iter()
             .any(|inst| inst.op == RegOp::CmpLtJumpFalse)
     );
@@ -89,7 +92,7 @@ fn async_disposal_loop_verifies_uniform_stack_depth() {
     let f_bc = &compiled.reg_code.functions[0].bytecode;
     assert!(
         f_bc.reg_code
-            .insts
+            .insts()
             .iter()
             .any(|inst| inst.op == RegOp::DisposeAsyncStep)
     );
@@ -125,7 +128,7 @@ fn fuses_three_address_local_ops_and_this_named_reads() {
     )
     .unwrap();
     let compiled = crate::bytecode::compile_script(&script).unwrap();
-    let insts = &compiled.reg_code.functions[0].bytecode.reg_code.insts;
+    let insts = compiled.reg_code.functions[0].bytecode.reg_code.insts();
     assert!(
         insts
             .iter()
@@ -308,17 +311,17 @@ fn fused_calls_construct_captured_updates_and_global_ops_preserve_semantics() {
     let top = crate::bytecode::compiler::compile_script(&script).expect("script should compile");
     assert!(
         top.reg_code
-            .insts
+            .insts()
             .iter()
             .any(|i| i.op == RegOp::CompareGlobalConstJumpFalse)
     );
     assert!(
         top.reg_code
-            .insts
+            .insts()
             .iter()
             .any(|i| i.op == RegOp::BinaryGlobal)
     );
-    let outer = &top.reg_code.functions[0].bytecode.reg_code.insts;
+    let outer = top.reg_code.functions[0].bytecode.reg_code.insts();
     assert!(outer.iter().any(|i| i.op == RegOp::CallLocal));
 
     let rt = crate::Runtime::new();
@@ -387,7 +390,7 @@ fn function_prologue_end_elision_matches_body_entry_and_generator_contracts() {
             .unwrap_or_else(|| panic!("missing function {name}"));
         tpl.bytecode
             .reg_code
-            .insts
+            .insts()
             .iter()
             .any(|i| i.op == RegOp::FunctionPrologueEnd)
     };
@@ -407,7 +410,7 @@ fn function_prologue_end_elision_matches_body_entry_and_generator_contracts() {
             assert!(
                 m.bytecode
                     .reg_code
-                    .insts
+                    .insts()
                     .iter()
                     .any(|i| i.op == RegOp::FunctionPrologueEnd),
                 "generator class method must retain FunctionPrologueEnd"
@@ -548,7 +551,7 @@ fn written_ranges_cover_locals_multi_reg_temps_and_skip_received_upvalue_holes()
     // `GetMethodNamed` with fused local receiver) must all be covered.
     let calls_bc = &compiled.reg_code.functions[1].bytecode;
     let calls_ranges = &calls_bc.reg_code.written_ranges;
-    for &inst in &calls_bc.reg_code.insts {
+    for &inst in calls_bc.reg_code.insts() {
         match inst.op {
             RegOp::CallLocal | RegOp::CallGlobal => {
                 let argc = u16::from(inst.flags & 0x03);
@@ -622,7 +625,7 @@ fn value_producing_update_local_emits_single_op_and_preserves_semantics() {
     let fn_bc = &compiled.reg_code.functions[0].bytecode;
     let value_updates = fn_bc
         .reg_code
-        .insts
+        .insts()
         .iter()
         .filter(|inst| {
             inst.op == RegOp::UpdateLocal
@@ -676,7 +679,7 @@ fn destination_targeting_and_ctmp_forwarding_preserve_aliasing_and_throws() {
     let fn_bc = &compiled.reg_code.functions[0].bytecode;
     let store_locals = fn_bc
         .reg_code
-        .insts
+        .insts()
         .iter()
         .filter(|inst| inst.op == RegOp::StoreLocal)
         .count();
@@ -931,7 +934,7 @@ fn late_op_selection_emits_all_seven_specialized_ops_and_preserves_semantics() {
     )
     .unwrap();
     let compiled = crate::bytecode::compile_script(&script).unwrap();
-    let insts = &compiled.reg_code.functions[0].bytecode.reg_code.insts;
+    let insts = compiled.reg_code.functions[0].bytecode.reg_code.insts();
     for expected in [
         RegOp::Add,
         RegOp::Sub,

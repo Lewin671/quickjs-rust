@@ -667,15 +667,15 @@ mod tests {
         assert!(
             bytecode
                 .reg_code
-                .insts
+                .insts()
                 .iter()
                 .any(|inst| inst.op == RegOp::LoadLocal && inst.b as usize == value_slot)
         );
-        assert!(bytecode.reg_code.insts.iter().any(|inst| {
+        assert!(bytecode.reg_code.insts().iter().any(|inst| {
             inst.op == RegOp::StoreGlobalSloppy
                 && bytecode.reg_code.strings[inst.imm as usize].as_str() == "value"
         }));
-        assert!(!bytecode.reg_code.insts.iter().any(|inst| {
+        assert!(!bytecode.reg_code.insts().iter().any(|inst| {
             inst.op == RegOp::LoadGlobal
                 && bytecode.reg_code.strings[inst.imm as usize].as_str() == "value"
         }));
@@ -713,18 +713,18 @@ mod tests {
         assert!(
             reader
                 .reg_code
-                .insts
+                .insts()
                 .iter()
                 .any(|inst| inst.op == RegOp::LoadLocal && inst.b as usize == reader_slot)
         );
 
         let (writer, writer_captures) = nested("write");
         assert!(writer_captures.is_empty());
-        assert!(writer.reg_code.insts.iter().any(|inst| {
+        assert!(writer.reg_code.insts().iter().any(|inst| {
             inst.op == RegOp::LoadGlobal
                 && writer.reg_code.strings[inst.imm as usize].as_str() == "value"
         }));
-        assert!(writer.reg_code.insts.iter().any(|inst| {
+        assert!(writer.reg_code.insts().iter().any(|inst| {
             inst.op == RegOp::StoreLocalOrGlobalSloppy
                 && writer.reg_code.strings[inst.imm as usize].as_str() == "value"
         }));
@@ -752,7 +752,7 @@ mod tests {
 
         assert!(captures.is_empty());
         assert!(reader.contains_direct_eval());
-        assert!(reader.reg_code.insts.iter().any(|inst| {
+        assert!(reader.reg_code.insts().iter().any(|inst| {
             inst.op == RegOp::LoadGlobal
                 && reader.reg_code.strings[inst.imm as usize].as_str() == "value"
         }));

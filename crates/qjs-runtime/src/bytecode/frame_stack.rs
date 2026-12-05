@@ -426,9 +426,9 @@ mod tests {
 
         let (mut vm_services, vm_activation) = crate::context::HostRoot::script().into_parts();
         let mut vm = Vm::new(&outer, &mut vm_services, vm_activation).expect("root frame");
-        let catch_target = outer.reg_code.insts.len() - 1;
+        let catch_target = outer.reg_code.insts().len() - 1;
         vm.enter_try(
-            outer.reg_code.num_locals,
+            outer.reg_code.num_locals(),
             Some(catch_target),
             None,
             catch_target + 1,

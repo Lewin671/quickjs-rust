@@ -54,6 +54,9 @@ mod reg_code;
 mod reg_lower;
 mod upvalue_resolver;
 mod util;
+mod verified_code;
+#[cfg(test)]
+mod verified_code_tests;
 mod vm;
 mod vm_binding_debug;
 mod vm_bindings;

@@ -21,7 +21,7 @@ fn empty_joined_scopes_do_not_obstruct_a_private_numeric_region() {
     assert!(
         !code
             .reg_code
-            .insts
+            .insts()
             .iter()
             .any(|inst| inst.op == RegOp::BindingBoundary)
     );
@@ -34,7 +34,7 @@ fn every_pc_owner_is_relocated_before_a_tier_can_build_its_maps() {
         "async function f(a=eval('1')){let n=0;try{for(let i=0;i<2;i++){missing=(await i,n++);}}catch(e){return n;}finally{n=3;}return n;}",
     );
     let plan = &code.binding_plan;
-    let insts = &code.reg_code.insts;
+    let insts = code.reg_code.insts();
     assert_eq!(plan.pc_scopes.len(), insts.len());
     assert_eq!(
         insts[plan.prologue_end.unwrap()].op,
@@ -151,7 +151,7 @@ fn non_captured_non_dynamic_scopes_elide_binding_boundaries_while_keeping_tdz() 
     assert!(
         !code
             .reg_code
-            .insts
+            .insts()
             .iter()
             .any(|inst| inst.op == RegOp::BindingBoundary),
         "non-captured, non-dynamic lexical blocks/loops should emit no BindingBoundary"
@@ -164,7 +164,7 @@ fn non_captured_non_dynamic_scopes_elide_binding_boundaries_while_keeping_tdz() 
     assert!(
         captured
             .reg_code
-            .insts
+            .insts()
             .iter()
             .any(|inst| inst.op == RegOp::BindingBoundary)
     );

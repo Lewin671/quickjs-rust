@@ -365,8 +365,7 @@ pub(super) fn verify_and_lower(
     let num_registers = u16::try_from(num_locals + max_depth).expect("verified register count");
     if len == 0 {
         return RegCode {
-            num_locals: num_locals_u16,
-            num_registers,
+            verified: super::verified_code::VerifiedCode::empty(num_locals_u16, num_registers),
             ..RegCode::default()
         };
     }
@@ -499,10 +498,39 @@ pub(super) fn verify_and_lower(
     let strings = tables.strings.into_boxed_slice();
     debug_assert_eq!(strings.len(), global_caches.len());
 
-    RegCode {
-        insts: insts.into_boxed_slice(),
-        num_locals: num_locals_u16,
+    let table_lengths = super::verified_code::TableLengths {
+        num_constants,
+        num_strings: strings.len(),
+        num_global_caches: global_caches.len(),
+        num_append_strings: tables.append_strings.len(),
+        num_append_globals: tables.append_globals.len(),
+        num_with_sites: tables.with_sites.len(),
+        num_named_get_sites: tables.named_get_sites.len(),
+        num_named_set_sites: tables.named_set_sites.len(),
+        num_arrays: tables.arrays.len(),
+        num_const_arrays: tables.const_arrays.len(),
+        num_templates: tables.templates.len(),
+        num_regexps: tables.regexps.len(),
+        num_object_shapes: tables.object_shapes.len(),
+        num_enum_caches: tables.enum_caches.len(),
+        num_object_rests: tables.object_rests.len(),
+        num_functions: tables.functions.len(),
+        num_classes: tables.classes.len(),
+        num_iter_scopes: tables.iter_scopes.len(),
+        num_try_handlers: tables.try_handlers.len(),
+    };
+    let try_handlers = tables.try_handlers.into_boxed_slice();
+    let verified = super::verified_code::VerifiedCode::verify(
+        insts,
+        num_locals_u16,
         num_registers,
+        table_lengths,
+        &try_handlers,
+    )
+    .expect("verified lowered register bytecode");
+
+    RegCode {
+        verified,
         written_ranges,
         strings,
         global_caches,
@@ -522,7 +550,7 @@ pub(super) fn verify_and_lower(
         functions: tables.functions.into_boxed_slice(),
         classes: tables.classes.into_boxed_slice(),
         iter_scopes: tables.iter_scopes.into_boxed_slice(),
-        try_handlers: tables.try_handlers.into_boxed_slice(),
+        try_handlers,
     }
 }
 

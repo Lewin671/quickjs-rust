@@ -388,9 +388,7 @@ pub(super) struct TryHandlerDef {
 /// Verified register bytecode and immutable side tables for one script or function body.
 #[derive(Clone, Debug, Default)]
 pub(super) struct RegCode {
-    pub(super) insts: Box<[RegInst]>,
-    pub(super) num_locals: u16,
-    pub(super) num_registers: u16,
+    pub(super) verified: super::verified_code::VerifiedCode,
     pub(super) written_ranges: Box<[std::ops::Range<u16>]>,
     pub(super) strings: Box<[String]>,
     pub(super) global_caches: Rc<[GlobalBindingCache]>,
@@ -411,6 +409,23 @@ pub(super) struct RegCode {
     pub(super) classes: Box<[Rc<ClassDefinition>]>,
     pub(super) iter_scopes: Box<[Box<[usize]>]>,
     pub(super) try_handlers: Box<[TryHandlerDef]>,
+}
+
+impl RegCode {
+    #[inline(always)]
+    pub(super) fn insts(&self) -> &[RegInst] {
+        self.verified.code_insts()
+    }
+
+    #[inline(always)]
+    pub(super) fn num_locals(&self) -> u16 {
+        self.verified.num_locals()
+    }
+
+    #[inline(always)]
+    pub(super) fn num_registers(&self) -> u16 {
+        self.verified.num_registers()
+    }
 }
 
 #[inline(always)]

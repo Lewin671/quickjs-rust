@@ -948,13 +948,13 @@ mod tests {
         assert_eq!(
             bytecode
                 .reg_code
-                .insts
+                .insts()
                 .iter()
                 .filter(|inst| inst.op == RegOp::CallResolvedGuardedMathUnary)
                 .count(),
             2,
             "{:?}",
-            bytecode.reg_code.insts
+            bytecode.reg_code.insts()
         );
     }
 
@@ -1017,7 +1017,7 @@ mod tests {
         assert_eq!(
             bytecode
                 .reg_code
-                .insts
+                .insts()
                 .iter()
                 .filter(|inst| inst.op == RegOp::GetProp)
                 .count(),
@@ -1037,7 +1037,7 @@ mod tests {
         assert_eq!(
             bytecode
                 .reg_code
-                .insts
+                .insts()
                 .iter()
                 .filter(|inst| inst.op == RegOp::GetPropIndex && inst.imm <= 1)
                 .count(),
@@ -1047,7 +1047,7 @@ mod tests {
             assert_eq!(
                 bytecode
                     .reg_code
-                    .insts
+                    .insts()
                     .iter()
                     .filter(|inst| inst.op == RegOp::GetPropIndex && inst.c != NO_REG)
                     .count(),
@@ -1057,7 +1057,7 @@ mod tests {
         assert_eq!(
             bytecode
                 .reg_code
-                .insts
+                .insts()
                 .iter()
                 .filter(|inst| inst.op == RegOp::GetProp)
                 .count(),
@@ -1086,7 +1086,7 @@ mod tests {
         assert_eq!(
             bytecode
                 .reg_code
-                .insts
+                .insts()
                 .iter()
                 .filter(|inst| inst.op == RegOp::NewObjectLiteral)
                 .count(),

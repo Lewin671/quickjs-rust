@@ -14,6 +14,7 @@ use crate::bytecode::reg_code::{
     FLAG_SET_NAMED_OBJ_THIS, FLAG_SET_NAMED_VAL_LOCAL, FLAG_SET_OBJ_LOCAL, FLAG_SET_VAL_LOCAL,
     NamedGetSite, NamedSetSite,
 };
+use crate::bytecode::verified_code::{ReceiverOperand, RegIdx, VerifiedRegs};
 
 #[inline(always)]
 fn regs_src_dst_mut(regs: &mut [Value], src: usize, dst: usize) -> (&Value, &mut Value) {
@@ -105,62 +106,71 @@ fn try_fast_get_named_captured_local(
 
 /// Single shared inline named-read fast path used by `GetPropNamed` and
 /// `GetThisPropNamed`. Keeps only `.length` and monomorphic own-shared
-/// `ObjectRef` slot hits inline, writing directly into `&mut regs[dst]`
+/// `ObjectRef` slot hits inline, writing directly into `regs.get_mut(dst)`
 /// without closure calls or `Option<Value>` `sret` copies.
+#[allow(clippy::too_many_arguments)]
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn try_fast_get_named_op(
-    regs: &mut [Value],
+pub(super) fn try_fast_get_named_op<'brand>(
+    regs: &mut VerifiedRegs<'brand, '_>,
     active: &ActiveFrameCache,
     meta: &FrameMeta<'_>,
     header_flags: u32,
-    inst: &RegInst,
+    dst: RegIdx<'brand>,
+    receiver: Option<ReceiverOperand<'brand>>,
+    flags: u8,
     site: &NamedGetSite,
 ) -> bool {
-    let dst = inst.a as usize;
-    let assign_dst = (inst.flags & FLAG_DST_ASSIGN_LOCAL) != 0;
-    if assign_dst && !active.fast_assign_slot_hot(dst) {
+    let assign_dst = (flags & FLAG_DST_ASSIGN_LOCAL) != 0;
+    if assign_dst && !active.fast_assign_slot_hot(dst.index()) {
         return false;
     }
-    let (obj_ref, dst_slot, clear_reg): (&Value, &mut Value, u16) =
-        if inst.op == RegOp::GetPropNamed {
-            if inst.b == NO_REG {
-                let slot = inst.c as usize;
-                if !active.fast_read_slot_hot(slot) {
-                    return try_fast_get_named_captured_local(
-                        regs, active, meta, dst, slot, assign_dst, site,
-                    );
-                }
-                if dst == slot {
-                    let hit = try_fast_get_named_same_reg(regs, meta, dst, site);
-                    if hit && assign_dst {
-                        crate::diagnostics::count!(authoritative_assign_local_hits);
-                    }
-                    return hit;
-                }
-                let (obj_ref, dst_slot) = regs_src_dst_mut(regs, slot, dst);
-                (obj_ref, dst_slot, NO_REG)
-            } else {
-                let obj_reg = inst.b as usize;
-                if dst == obj_reg {
-                    let hit = try_fast_get_named_same_reg(regs, meta, dst, site);
-                    if hit && assign_dst {
-                        crate::diagnostics::count!(authoritative_assign_local_hits);
-                    }
-                    return hit;
-                }
-                let (obj_ref, dst_slot) = regs_src_dst_mut(regs, obj_reg, dst);
-                (obj_ref, dst_slot, inst.b)
+    let clear_reg: Option<RegIdx<'brand>>;
+    let (obj_ref, dst_slot): (&Value, &mut Value) = match receiver {
+        Some(ReceiverOperand::Local(slot)) => {
+            if !active.fast_read_slot_hot(slot.index()) {
+                return try_fast_get_named_captured_local(
+                    regs.as_slice_mut(),
+                    active,
+                    meta,
+                    dst.index(),
+                    slot.index(),
+                    assign_dst,
+                    site,
+                );
             }
-        } else {
+            let Some(pair) = regs.get_src_dst_mut(slot, dst) else {
+                let hit = try_fast_get_named_same_reg(regs.as_slice_mut(), meta, dst.index(), site);
+                if hit && assign_dst {
+                    crate::diagnostics::count!(authoritative_assign_local_hits);
+                }
+                return hit;
+            };
+            clear_reg = None;
+            pair
+        }
+        Some(ReceiverOperand::Temp(obj_reg)) => {
+            let Some(pair) = regs.get_src_dst_mut(obj_reg, dst) else {
+                let hit = try_fast_get_named_same_reg(regs.as_slice_mut(), meta, dst.index(), site);
+                if hit && assign_dst {
+                    crate::diagnostics::count!(authoritative_assign_local_hits);
+                }
+                return hit;
+            };
+            clear_reg = Some(obj_reg);
+            pair
+        }
+        None => {
             if (header_flags & DIRECT_EVAL_WITH_STACK) != 0 {
                 return false;
             }
-            let Some(receiver) = meta.initialized_receiver() else {
+            let Some(this_val) = meta.initialized_receiver() else {
                 return false;
             };
-            (receiver, &mut regs[dst], NO_REG)
-        };
+            clear_reg = None;
+            (this_val, regs.get_mut(dst))
+        }
+    };
     if site.is_length {
         let len = match obj_ref {
             Value::Array(array) => Some(array.len() as f64),
@@ -169,8 +179,8 @@ pub(super) fn try_fast_get_named_op(
         };
         if let Some(len) = len {
             store_number_slot(dst_slot, len);
-            if clear_reg != NO_REG {
-                clear_slot(&mut regs[clear_reg as usize]);
+            if let Some(r) = clear_reg {
+                clear_slot(regs.get_mut(r));
             }
             if assign_dst {
                 crate::diagnostics::count!(authoritative_assign_local_hits);
@@ -188,8 +198,8 @@ pub(super) fn try_fast_get_named_op(
     ) {
         return false;
     }
-    if clear_reg != NO_REG {
-        clear_slot(&mut regs[clear_reg as usize]);
+    if let Some(r) = clear_reg {
+        clear_slot(regs.get_mut(r));
     }
     if assign_dst {
         crate::diagnostics::count!(authoritative_assign_local_hits);
@@ -199,34 +209,35 @@ pub(super) fn try_fast_get_named_op(
 
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn try_fast_get_prop_dense_hot(
-    regs: &mut [Value],
+pub(super) fn try_fast_get_prop_dense_hot<'brand>(
+    regs: &mut VerifiedRegs<'brand, '_>,
     active: &ActiveFrameCache,
-    inst: &RegInst,
+    dst: RegIdx<'brand>,
+    obj: RegIdx<'brand>,
+    key: RegIdx<'brand>,
+    flags: u8,
 ) -> bool {
-    let flags = inst.flags;
     let obj_is_local = (flags & 0x01) != 0;
     let key_is_local = (flags & 0x02) != 0;
     let assign_dst = (flags & 0x80) != 0;
-    if active.fast_read_opt_two_hot(inst.b as usize, obj_is_local, inst.c as usize, key_is_local)
-        && (!assign_dst || active.fast_assign_slot_hot(inst.a as usize))
-        && let (Value::Array(elements), Value::Number(number)) =
-            (&regs[inst.b as usize], &regs[inst.c as usize])
+    if active.fast_read_opt_two_hot(obj.index(), obj_is_local, key.index(), key_is_local)
+        && (!assign_dst || active.fast_assign_slot_hot(dst.index()))
+        && let (Value::Array(elements), Value::Number(number)) = (regs.get(obj), regs.get(key))
         && let Some(index) = array_index_from_number(*number)
         && let Some(read) = elements.direct_dense_index_fast(index)
     {
-        if !obj_is_local && inst.a != inst.b {
-            clear_slot(&mut regs[inst.b as usize]);
+        if !obj_is_local && dst != obj {
+            clear_slot(regs.get_mut(obj));
         }
         if assign_dst {
             crate::diagnostics::count!(authoritative_assign_local_hits);
         }
         match read {
             crate::value::DenseIndexRead::Number(number) => {
-                store_number_slot(&mut regs[inst.a as usize], number);
+                store_number_slot(regs.get_mut(dst), number);
             }
             crate::value::DenseIndexRead::Other(value) => {
-                store_slot(&mut regs[inst.a as usize], value);
+                store_slot(regs.get_mut(dst), value);
             }
         }
         return true;
@@ -236,45 +247,36 @@ pub(super) fn try_fast_get_prop_dense_hot(
 
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn try_fast_set_prop_dense_hot(
-    regs: &mut [Value],
+pub(super) fn try_fast_set_prop_dense_hot<'brand>(
+    regs: &mut VerifiedRegs<'brand, '_>,
     active: &ActiveFrameCache,
-    inst: &RegInst,
+    obj: RegIdx<'brand>,
+    key: RegIdx<'brand>,
+    val: RegIdx<'brand>,
+    flags: u8,
 ) -> bool {
-    let flags = inst.flags;
     if (flags & FLAG_SET_DISCARD) != 0 {
         let obj_is_local = (flags & FLAG_SET_OBJ_LOCAL) != 0;
         let key_is_local = (flags & FLAG_SET_KEY_LOCAL) != 0;
         let val_is_local = (flags & FLAG_SET_VAL_LOCAL) != 0;
-        let obj_reg = if obj_is_local {
-            (inst.imm & 0xffff) as u16
-        } else {
-            inst.a
-        };
-        let key_reg = if key_is_local {
-            (inst.imm >> 16) as u16
-        } else {
-            inst.b
-        };
         let locals_ok = active.fast_read_opt_three_hot(
-            obj_reg as usize,
+            obj.index(),
             obj_is_local,
-            key_reg as usize,
+            key.index(),
             key_is_local,
-            inst.c as usize,
+            val.index(),
             val_is_local,
         );
         if locals_ok
-            && let (Value::Array(elements), Value::Number(number)) =
-                (&regs[obj_reg as usize], &regs[key_reg as usize])
+            && let (Value::Array(elements), Value::Number(number)) = (regs.get(obj), regs.get(key))
             && let Some(index) = array_index_from_number(*number)
-            && elements.try_overwrite_dense_index_fast(index, &regs[inst.c as usize])
+            && elements.try_overwrite_dense_index_fast(index, regs.get(val))
         {
             if !val_is_local {
-                clear_slot(&mut regs[inst.c as usize]);
+                clear_slot(regs.get_mut(val));
             }
             if !obj_is_local {
-                clear_slot(&mut regs[obj_reg as usize]);
+                clear_slot(regs.get_mut(obj));
             }
             return true;
         }
