@@ -6,8 +6,8 @@ use std::rc::Rc;
 use super::DirectCallSlots;
 use super::frame_bank::{
     CLEAN_SIMPLE, CONSTRUCT, CONSTRUCT_DERIVED, DIRECT_MUTABLE_UPVALUES, FAST_CAPTURED_CELLS,
-    FAST_COLD_CAPTURED_CELLS, HAS_GLOBAL_ROOT, HAS_MODULE_IMPORTS, PREFIX, READONLY_UPVALUES,
-    RECEIVER, REFERENCE_HOOKS, ROOT_FULL_ENV, STRICT, store_slot,
+    HAS_GLOBAL_ROOT, HAS_MODULE_IMPORTS, PREFIX, READONLY_UPVALUES, RECEIVER, REFERENCE_HOOKS,
+    ROOT_FULL_ENV, STRICT, store_slot,
 };
 use super::frame_program::FrameBytecode;
 use super::ir::Bytecode;
@@ -123,15 +123,6 @@ fn prepare_full_frame_into_storage(
 
     let effective_callee_prefix = if let Some(owner) = direct_readonly_upvalue_owner {
         extra_flags |= READONLY_UPVALUES;
-        if !runtime.binding_debug.forcing()
-            && !bytecode.contains_direct_eval()
-            && !env.has_global_binding_root()
-            && env.scope_cursor().is_none()
-            && (extra_flags & super::frame_bank::DIRECT_EVAL_WITH_STACK) == 0
-            && with_stack.is_empty()
-        {
-            extra_flags |= FAST_CAPTURED_CELLS;
-        }
         Value::function(owner)
     } else {
         callee_prefix
@@ -303,20 +294,6 @@ fn prepare_full_frame_into_storage(
     cold.upvalues = upvalues;
     cold.derived_this_cell = derived_this_cell;
     cold.with_stack = with_stack;
-    let can_fast_cold_cells = (extra_flags & FAST_CAPTURED_CELLS) == 0
-        && !cold.local_upvalues.is_empty()
-        && !runtime.binding_debug.forcing()
-        && !bytecode.contains_direct_eval()
-        && !bytecode.is_direct_eval_code()
-        && !bytecode.contains_with()
-        && cold.with_stack.is_empty()
-        && !env.has_global_binding_root()
-        && !env.has_module_imports()
-        && env.scope_cursor().is_none()
-        && (extra_flags & super::frame_bank::DIRECT_EVAL_WITH_STACK) == 0;
-    if can_fast_cold_cells {
-        runtime.active_storage.frames[top].flags |= FAST_COLD_CAPTURED_CELLS;
-    }
     runtime.active_storage.frames[top].cold = Some(cold);
 
     let mut active = ActiveFrameCache {
@@ -1021,11 +998,11 @@ impl<'a, 's> Vm<'a, 's> {
             )
         };
 
-        if !forcing && (flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0 {
-            flags |= FAST_CAPTURED_CELLS;
-        }
         if can_be_clean_simple {
             flags |= CLEAN_SIMPLE;
+            if (flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0 {
+                flags |= FAST_CAPTURED_CELLS;
+            }
             let header = &mut self.runtime.active_storage.frames[top];
             header.flags = flags;
             header.written = tpl_init_mask as u32;

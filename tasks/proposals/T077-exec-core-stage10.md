@@ -206,15 +206,13 @@ Implementation **aborts and reverts cleanly to `6c3af86e`** if ANY of the follow
 - **Stage 8 & Stage 9 acceptance record corrections landed**: [T077-exec-core-stage9-acceptance.md](../diagnostics/T077-exec-core-stage9-acceptance.md) corrected in S10.1 (`4ac0d2ef`, separating 6 `DOUBLE_OFFSET` boxing regressions incl. `empty_loop` `1.1500×` from `many_locals_call` `0.9790×` placement regression); [T077-exec-core-stage8-acceptance.md](../diagnostics/T077-exec-core-stage8-acceptance.md) corrected in S10.3b (`a5f5d0af`, replacing the stale `>128`-builtin dictionary `globalThis` / `global_read` S8.2 diagnosis).
 
 ### 8.4 3-Block Quiet iMac Preview (`20261205T191149Z-t077-s10-preview`, `a5f5d0af` vs `6c3af86e`) — **FAILED GATE**
-- **Host cleanliness**: 8 light background samples (below disturbance threshold), 0 heavy intruders.
+- **Host cleanliness**: `intruders.log` recorded 8 light-activity samples including a `19:13:46` macOS daemon burst (`102.4% secd`, `41.2% distnoted`, `37.3% contactsd`, ~181% combined CPU); 0 heavy single-process intruders.
 - **Lane geomeans (candidate / base, plus candidate / QuickJS-NG)**:
   - **Development (10)**: **`0.9914`** (`1.5476× NG`, **0 cases `> 1.020`**, max `big.js/arith 1.0183`; wins: `diff/compare 0.9451`, `papaparse 0.9630`, `lodash 0.9823`, `js-yaml 0.9847`) — **missed `<= 0.985` gate**.
-  - **External (45)**: **`0.9951`** (`1.0334× NG`; `imaging-desaturate 0.9080`, `controlflow-recursive 0.9560`; regressions `gaussian-blur 1.0539`, `math-partial-sums 1.0531`) — **missed `<= 0.990` gate**.
-  - **Broad (25)**: **`0.9865`** from `raw.jsonl` medians (`1.1022× NG`; `global_read 0.8470`, `many_locals_call 0.9156`, `captured_read 0.9315`, `local_read 0.9398`, `empty_loop 0.9415`, `property_write 0.9423`; note `dynamic_method_call` hit `timer_limited` on candidate in all 3 blocks, invalidating formal `report.json` comparison).
-  - **Sentinel (6)**: **`1.0173`** (`1.6503× NG`; `capturing_closure_call 0.9437`, `string_key_map_churn 0.9677`, `recursive_call_tree 0.9681`, offset by `heterogeneous_property_read 1.1935`).
-  - **Broad+Sentinel (31)**: **`0.9924`** (`1.1918× NG`) — **missed `<= 0.980` gate**.
-  - **86-case portfolio**: **`0.9937`** (`1.1402× NG`) — **missed `<= 0.985` gate**.
-- **Why**: S10.1 + S10.3a + S10.3b delivered their full budgeted share, but reverting S10.2a and S10.2b left the surviving stack short of the four-sub-step `<= 0.985` / `<= 0.980` threshold. Stopped here per brief without touching runtime code.
+  - **External (45)**: **`0.9951`** (`1.0334× NG`; `imaging-desaturate 0.9080`, `controlflow-recursive 0.9560`; regressions `gaussian-blur 1.0539`, `math-partial-sums 1.0531`, `date-format-xparb 1.0400`, `ai-astar 1.0315`) — **missed `<= 0.990` gate**.
+  - **Broad (25)**: **INVALIDATED (`comparisons.candidate_vs_base = null`, `health.blocks.valid = 0/3`, `invalid_measurement_records = 225/225`)** — all three blocks invalidated by `dynamic_method_call` / `candidate` / `timer_limited`. (Never substitute hand medians for an invalidated lane.)
+  - **Sentinel (6)**: **`1.0173`** (`1.6503× NG`) — regressed in an exact 3-up / 3-down split (`heterogeneous_property_read 1.1935`, `polymorphic_call_site 1.0251`, `prototype_method_call 1.0245` vs `capturing_closure_call 0.9437`, `string_key_map_churn 0.9677`, `recursive_call_tree 0.9681`).
+  - **Broad+Sentinel (31) / 86-case portfolio**: uncomputable as formal aggregates due to the invalidated `broad` lane.
 
 ### 8.5 Correctness Gates on Runtime Head `a5f5d0af`
 - **Zero new `unsafe`**: verified (`git diff 6c3af86e a5f5d0af -- crates/ | grep '^\+.*unsafe'` empty).
@@ -224,4 +222,67 @@ Implementation **aborts and reverts cleanly to `6c3af86e`** if ANY of the follow
 - **Depth probes vs `6c3af86e`**: `T077-s3a-depth-probe.py` **`28/28` exact match** (`0` lost depth in debug & release); `depthmine.py` `50/52` exact (`foreach release` `5278 -> 5243`, `-35` frames at `>5,200` nested host-callback frames; debug `1082`/`1045` exact).
 - **Fuzzers vs `6c3af86e`**: `tools.binding_fuzz.run` **`1,200/1,200` PASS** (`no_new_regressions_or_mode_failures: true`); Stage 7–8 differential fuzzers **`1,500` seeds, `0` `H != B` diffs** (`fuzzcall` 400, `fuzzic` 400, `fuzzs8` 300 rel + 100 dbg verify/poison/ic, `fuzz_arith_cmp` 300).
 - **ASan release sanity**: **0 ASan reports** (`compare-qjs.sh` 349/349, `fuzzcall` 100/100 0 diffs, `fuzzs8` 100/100 0 `H != B` diffs).
-- **Targeted exact Test262 (`--all --exact`, 12 affected families)**: **2,230/2,230 cases, 0 actionable gaps** (`block-scope`, `eval-code`, `addition`, `subtraction`, `multiplication`, `call`, `function` expr/stmt, `arrow-function`, `let`, `const`, `with`). *(Complete 42,672-case `--all --exact` scan deferred while stopped on preview-gate failure; run before any formal merge.)*
+- **Targeted exact Test262 (`--all --exact`, 12 affected families)**: **2,230/2,230 cases, 0 actionable gaps** (`block-scope`, `eval-code`, `addition`, `subtraction`, `multiplication`, `call`, `function` expr/stmt, `arrow-function`, `let`, `const`, `with`).
+
+---
+
+## 9. Stage-Level Repair Round, Root-Cause Attribution, Repair Preview, and Fallback Exit
+
+### 9.1 Diagnostic Bisection (`20261205T194019Z-t077-s10-repair-diag`, 5 Pairs Quiet iMac vs `6c3af86e`)
+
+Comparing `6c3af86e` against `1436889c` (S10.1), `0ded8f10` (S10.3a), `a5f5d0af` (S10.3b), and the repaired head `8a300d61` (`20261205T195139Z-t077-s10-repair-screen`) isolated all three diagnostic items cleanly:
+
+| Case | S10.1 `1436889c` (insns / wall) | S10.3a `0ded8f10` (insns / wall) | S10.3b `a5f5d0af` (insns / wall) | Repair `8a300d61` (insns / wall) | Mechanism |
+|---|---|---|---|---|---|
+| `broad/dynamic_method_call` | `0.9964` / `0.9742` | `0.9963` / `1.0053` | `0.9977` / `1.0178` | `0.9964` / `1.0355` | §1 burst + §2 `try_binary_miss` spill |
+| `sentinel/heterogeneous_property_read` | `0.9999` / `1.0067` | `1.0000` / `1.0061` | **`0.9856` / `1.1582`** | **`0.9923` / `1.0088`** | **§2 `try_binary_miss` deletion (`regs_ptr` spill)** |
+| `sentinel/polymorphic_call_site` | `0.9960` / `1.0135` | `0.9959` / `0.9718` | `0.9942` / `1.0282` | `0.9960` / `1.0041` | **§2 `try_binary_miss` deletion** |
+| `sentinel/prototype_method_call` | `0.9958` / `1.0026` | `0.9957` / `0.9971` | `0.9894` / `1.0116` | `0.9904` / `1.0098` | **§2 `try_binary_miss` deletion** |
+| `sentinel/capturing_closure_call` | `0.9823` / `0.9896` | `0.9823` / `0.9740` | `0.9548` / `0.9667` | `0.9766` / `0.9634` | Real S10.1 + `warm_captured_cell` win |
+| `sentinel/string_key_map_churn` | `1.0000` / `0.9972` | `1.0000` / `1.0317` | `0.9919` / `0.9517` | `0.9943` / `0.9729` | Neutral / slight win |
+| `sentinel/recursive_call_tree` | `0.9722` / `0.9559` | `0.9708` / `0.9874` | `0.9723` / `0.9639` | `0.9722` / `0.9698` | Real S10.1 win |
+| `external/jetstream3/gaussian-blur` | `0.9995` / `1.0091` | `0.9996` / `1.0164` | **`1.0043` / `1.0335`** | `1.0116` / `1.0184` | **Placement (`wall_band 1.0501`) + §2 spill** |
+| `external/sunspider/math-partial-sums` | `0.9999` / `0.9974` | `1.0000` / `0.9945` | **`0.9918` / `1.0578`** | **`1.0000` / `1.0035`** | **§2 `try_binary_miss` deletion** |
+| `external/sunspider/date-format-xparb` | `0.9987` / `1.0026` | `0.9959` / `0.9962` | `0.9989` / `1.0180` | `0.9992` / `1.0183` | §2 spill + placement |
+| `external/kraken/ai-astar` | `1.0000` / `1.0020` | `1.0000` / `0.9961` | `0.9953` / `1.0095` | `0.9999` / `1.0246` | §2 spill + placement |
+
+- **§1 (`broad/dynamic_method_call` `1.87×` calibration drift)**:
+  - **Zero intrinsic warm-up or cross-process drift in `a5f5d0af`**: 10 consecutive fresh-process standalone invocations on a quiet iMac were completely flat (`base_6c3af86e` at `2,476,747`: `280.63–285.81 ms`, `1.85%` spread; `cand_a5f5d0af` at `1,986,126`: `231.46–238.32 ms`, `2.96%` spread; `cand_a5f5d0af` at `2,476,747`: `286.78–292.04 ms`, `1.83%` spread).
+  - **Exact cause in `20261205T191149Z-t077-s10-preview`**: `intruders.log` recorded a simultaneous ~181% CPU macOS background daemon burst at **`19:13:46`** (`102.4% secd`, `41.2% distnoted`, `37.3% contactsd`) — the exact second `dynamic_method_call` candidate calibration ran its first fixed-iteration samples (`19:13:46.515: 489.14 ms`, `19:13:47.005: 388.53 ms`), while sibling worker `broad/local_read` simultaneously spiked `2.7×` (`1014 -> 2729 -> 1030 ms` during `19:13:45–19:13:49`). That burst locked `1,986,126` iterations; once it cleared, quiet measurement ran `233–236 ms` (`< 250 ms` `timer_limited`), invalidating all 3 blocks.
+  - **Latent infrastructure gap (reported separately; zero harness, threshold, case, or calibration edits made)**: Two shape-neutral behaviors interact identically for base and candidate: (a) `imac-bench.sh` classifies a transient multi-daemon burst (~181% combined CPU across `secd`+`distnoted`+`contactsd`) as light activity when no single daemon persists across consecutive polls; (b) `tools/benchmark` does not re-converge calibration iterations after a transient calibration spike causes under-filled measurement blocks.
+- **§2 (Sentinel `1.0173` regression in exact 3-up / 3-down split)**:
+  - **Attribution refuted the miss-path-guard hypothesis for S10.1 and S10.3a**: at `S10.3a` (`0ded8f10`), `dispatch::<false>` was bit-identical to `6c3af86e` (`21,120 B`, `4,832` insns, `530` stack ops, `%r12 = regs_ptr`, 32-byte-aligned loop top `0x...800`) and every sentinel case was neutral or faster (`0.9907` insns, `0.9945` wall).
+  - **Root cause was deleting `try_binary_miss` in S10.3b (`a5f5d0af`)**: replacing one miss call site per `try_add`/`try_sub`/`try_mul` with two (`try_non_number_binary_fast` + `try_binary_slow`) inside `dispatch::<false>` forced LLVM to evict `regs_ptr` from callee-saved `%r12` to stack slot `-56(%rbp)` (`530 -> 583` stack ops, `+53` spills/reloads across `dispatch::<false>`), shift the dispatch loop header off 32-byte alignment (`0x1000ca800 -> 0x1000caf4f`), and fold `Add`/`Sub`/`Mul` writeback into a cross-opcode backward jump (`jnp 0x1000cd603`). Every OOL-call-heavy polymorphic sentinel (`heterogeneous_property_read`, `polymorphic_call_site`, `prototype_method_call`) paid the `-56(%rbp)` reload on every iteration despite executing fewer instructions (`0.9856–0.9942`).
+  - **Repair (`8a300d61`)**: restored `try_binary_miss`, gated `FAST_CAPTURED_CELLS | FAST_COLD_CAPTURED_CELLS` under one bitmask check with a shared `copy_value_into` tail in `try_captured_cell_load` (`864 -> 576 B`), and moved `Bytecode::safe_cell_read_slots` to the end of `Bytecode`. `dispatch::<false>` returned identically to `21,120 B`, `4,832` insns, `530` stack ops (`%r12 = regs_ptr`).
+- **§3 (Four external cases `> 1.03`)**:
+  - `sunspider/math-partial-sums` (`1.0531 -> 0.9928` preview; `1.0578 -> 1.0035` screen at `1.0000` insns): **§2 `try_binary_miss` spill/alignment mechanism**.
+  - `sunspider/date-format-xparb` (`1.0400 -> 1.0467` preview; `0.9992` insns): **§2 spill + placement** (`wall_band = 1.0501`).
+  - `kraken/ai-astar` (`1.0315 -> 1.0160` preview; `0.9999` insns): **§2 spill + placement** (`wall_band = 1.0630`).
+  - `jetstream3/gaussian-blur` (`1.0539 -> 1.0201` preview; `0.9995/0.9996` insns at S10.1/S10.3a with `+0.91%/+1.64%` wall, rising to `1.0043/1.0335` at S10.3b): **both placement sensitivity and §2 spill**. Notably, `benchmarks/policies/imac-x86_64-rust1.95-fat16-layout-v6.json` already records `wall_band = 1.0501` (`instruction_band = 1.0069`) for `gaussian-blur` under null relinks — confirming that `gaussian-blur` moves `1–5%` on unrelated code shifts and must always be cross-checked against retired instructions and excl-top1 external aggregates.
+
+### 9.2 3-Block Repair Preview (`20261205T195140Z-t077-s10-repair-preview`, `8a300d61` vs `6c3af86e`, 0 Intruders)
+
+- **Gate 1 — Broad lane valid**: **PASS** (`valid_blocks = 3/3`, `invalid_measurement_records = 0/225`, `comparisons.candidate_vs_base != null`). `dynamic_method_call` candidate calibration was completely flat at `2,514,920` iterations (`316.64 / 315.41 / 311.13 / 315.51 / 318.05 / 313.28 / 314.31 ms`, `2.2%` spread; measurement `323.64 / 287.95 / 325.52 ms`).
+- **Gate 2 — Sentinel lane (`<= 1.000`, max `<= 1.05`)**: **PASS** — geomean **`0.9872`** (`1.6089× NG`, down from `1.0173`), max case **`1.0125`**:
+  - `heterogeneous_property_read`: `1.1935 -> 1.0125`; `polymorphic_call_site`: `1.0251 -> 0.9995`; `prototype_method_call`: `1.0245 -> 0.9911`; `string_key_map_churn`: `0.9677 -> 0.9789`; `capturing_closure_call`: `0.9437 -> 0.9739`; `recursive_call_tree`: `0.9681 -> 0.9681`.
+- **Gate 3 — 86-case portfolio (`<= 0.992`)**: **FAIL** — **`1.0018`** (`1.1490× NG`; Broad `1.0047`, Sentinel `0.9872`, Broad+Sentinel `1.0013`, External `1.0048`, Development `0.9895` with 9/10 cases winning and `big.js/arith 1.0568`).
+
+### 9.3 Fallback Exit Decision (Executed)
+
+Because Gate 3 failed (`1.0018 > 0.992`), Stage 10 executed the contracted fallback exit path on `agent/t077-exec-core-s10/agy`, reverting `crates/` to `6c3af86e` and keeping **only** what stands on its own (`10 files, +184/−28`, zero new `unsafe`):
+1. **Kept (Exit Item 1)**: Stage 9 acceptance correction ([T077-exec-core-stage9-acceptance.md](../diagnostics/T077-exec-core-stage9-acceptance.md)), Stage 8 S8.2 acceptance correction ([T077-exec-core-stage8-acceptance.md](../diagnostics/T077-exec-core-stage8-acceptance.md)), and Amendment 4's proof unit test (`global_binding_cache_fast_layout_and_dictionary_cold_paths_are_both_live` in `crates/qjs-runtime/src/bytecode/global_binding_cache.rs`) and finding.
+2. **Kept (Exit Item 2)**: S10.3a's structural `FAST_CAPTURED_CELLS` encoding and 64-slot `fast_received_index` (`0ded8f10`; measured neutral `0.9999` dev insns, closes the Stage 8 reviewer invariant item).
+3. **Rejected (Exit Item 3)**: `try_binary_miss` deletion **did NOT earn its place** — bisection proved it independently harmful (`%r12 = regs_ptr` evicted to `-56(%rbp)`, `+53` stack ops in `dispatch::<false>`, `+15.8%–19.4%` regression on `heterogeneous_property_read`, `+5.3%–5.8%` on `math-partial-sums`, `+3.05%` on sentinel geomean).
+
+---
+
+## 10. Strategic Finding: `dispatch::<false>` Size Headroom Is Now the Binding Constraint
+
+Regardless of Stage 10's fallback exit, the highest-value finding of Stage 10 is structural: **the `dispatch::<false>` size budget (`21,504 B` ceiling vs `21,120 B` at `6c3af86e`, leaving only `384 B` of headroom; `432 B` at `a5f5d0af`) — not any single missing optimization — is now the binding constraint on T077 execution-core progress.**
+
+Three independent wins are already priced or blocked by that exact `384 B` ceiling:
+1. **`Int32` immediate tag (Amendment 2)**: measured `−6.20%` excl-top1 external gain at Stage 9, blocked because adding the `Int32` fast paths overflowed `dispatch::<false>`'s size/register budget.
+2. **S10.2b `FastReturn(Value)` in `'dispatch` (`cb5948dd`, `20261205T180537Z-t077-s102b-screen`)**: measured **`0.9859` Dev, `0.9803` Ext, `0.9768` Broad+Sent retired instructions** (`controlflow-recursive 0.9200` insns / `0.9263` wall) — a larger instruction win than anything else priced at Stage 10 — and failed on exactly one thing: `dispatch::<false>` grew to `22,096 B` (`592 B` over the `21,504 B` ceiling, `9 -> 15` indirect jumps).
+3. **Future S10.3-style fast-path widening**: any additional branch or dual-call miss path inside `dispatch::<false>` either overflows `21,504 B` or trips LLVM register spilling (`%r12 = regs_ptr -> -56(%rbp)`), as `try_binary_miss` deletion proved.
+
+Against those **`384 B`** of remaining headroom sits **`1,340 B`** of 10-byte immediate constant loads measured inside `dispatch::<false>` (`40× movabsq DOUBLE_OFFSET` + `94× movabsq TAG_IMM_BASE`, `134 × 10 B = 1,340 B`) — **3.5× the remaining headroom**. Freeing `dispatch::<false>` size and register headroom (e.g., reclaiming constant-load bloat or restructuring cold dispatch tails) is therefore the highest-leverage next stage, because it simultaneously unblocks at least two already-priced wins (`Int32` and `FastReturn`) rather than paying for one optimization in isolation. *(Not priced in Stage 10; scoped for the lead as the dedicated next stage.)*

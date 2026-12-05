@@ -177,7 +177,7 @@ fn push_shared_stack_direct_leaf<'s>(
     let Some(func) = callee.as_function() else {
         unreachable!("eval_shared_stack_direct_leaf requires a Function callee");
     };
-    let (width, uses_this, lexical_this, copy_count, contiguous_param_base) = {
+    let (width, uses_this, lexical_this, copy_count, identity_params) = {
         let bc = func
             .bytecode
             .as_deref()
@@ -190,7 +190,7 @@ fn push_shared_stack_direct_leaf<'s>(
             tpl.uses_this,
             func.lexical_this,
             arguments.len().min(tpl.param_slots.len()),
-            tpl.contiguous_param_base,
+            tpl.param_slots_are_identity,
         )
     };
     let recv = if is_construct {
@@ -225,13 +225,12 @@ fn push_shared_stack_direct_leaf<'s>(
         }
     };
     if copy_count > 0 {
-        if contiguous_param_base != NO_REG {
-            let param_base = usize::from(contiguous_param_base);
-            let callee_regs = &mut runtime.active_storage.registers
-                [callee_base + param_base..callee_base + param_base + copy_count];
+        if identity_params {
+            let callee_regs =
+                &mut runtime.active_storage.registers[callee_base..callee_base + copy_count];
             for (dst_slot, arg) in callee_regs.iter_mut().zip(arguments.iter()) {
                 // Fresh callee window is guaranteed `Value::Undefined` by `push_clean_direct_leaf`,
-                // and contiguous parameter slots `param_base..param_base + copy_count` are pairwise distinct.
+                // and identity parameter slots `0..copy_count` are pairwise distinct.
                 super::frame_bank::store_into_undefined_slot(
                     dst_slot,
                     super::vm_bindings::clone_local_value(arg),

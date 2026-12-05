@@ -541,7 +541,7 @@ impl Vm<'_, '_> {
         // can populate `self.active` in place with zero 136-byte stack copy.
         self.flush_active_to_top();
         let forcing = self.runtime.binding_debug.forcing();
-        let (width, need_this, lexical_this, param_count, contiguous_param_base, clean_meta) = {
+        let (width, need_this, lexical_this, param_count, identity_params, clean_meta) = {
             let bc = func.bytecode.as_deref().expect("checked bytecode");
             let tpl = bc
                 .direct_leaf_template()
@@ -552,7 +552,7 @@ impl Vm<'_, '_> {
                 tpl.uses_this && !func.lexical_this,
                 func.lexical_this,
                 tpl.param_slots.len(),
-                tpl.contiguous_param_base,
+                tpl.param_slots_are_identity,
                 clean_meta,
             )
         };
@@ -589,24 +589,20 @@ impl Vm<'_, '_> {
         let copy_count = argc.min(param_count);
         let start = caller_base + arg_start as usize;
         if copy_count > 0 {
-            if contiguous_param_base != super::reg_code::NO_REG {
-                let param_base = usize::from(contiguous_param_base);
+            if identity_params {
                 let (callers, callee_tail) = self
                     .runtime
                     .active_storage
                     .registers
                     .split_at_mut(callee_base);
-                for (i, dst_slot) in callee_tail[param_base..param_base + copy_count]
-                    .iter_mut()
-                    .enumerate()
-                {
+                for (i, dst_slot) in callee_tail.iter_mut().take(copy_count).enumerate() {
                     let val = std::mem::replace(&mut callers[start + i], Value::undefined());
                     // Fresh callee window is guaranteed `Value::Undefined` by `push_clean_direct_leaf`,
-                    // and contiguous parameter slots `param_base..param_base + copy_count` are pairwise distinct.
+                    // and identity parameter slots `0..copy_count` are pairwise distinct.
                     store_into_undefined_slot(dst_slot, val);
                 }
             } else {
-                super::vm_call_fast::stage_non_contiguous_direct_leaf_args(
+                super::vm_call_fast::stage_non_identity_direct_leaf_args(
                     &mut self.runtime.active_storage.registers,
                     start,
                     callee_base,

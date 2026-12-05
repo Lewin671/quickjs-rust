@@ -583,7 +583,7 @@ pub(super) struct DirectLeafTemplate {
     pub(super) reads_new_target: bool,
     pub(super) creates_closures: bool,
     pub(super) has_sloppy_global_fallback: bool,
-    pub(super) contiguous_param_base: u16,
+    pub(super) param_slots_are_identity: bool,
     pub(super) has_dynamic_high_locals: bool,
     pub(super) param_slots: Box<[u16]>,
     pub(super) received_upvalues: Box<[(u16, u16)]>,
@@ -698,11 +698,6 @@ pub struct Bytecode {
     /// about every name on every call.
     cached_authoritative_mask_clean: u128,
     direct_leaf_template: Option<Box<DirectLeafTemplate>>,
-    /// Bit `slot` (`slot < 64`) is set iff `!locals[slot].sloppy_global_fallback`
-    /// and `locals[slot].name != "this"`, allowing `FAST_COLD_CAPTURED_CELLS`
-    /// frames to read `cold.local_upvalues[slot]` directly without inspecting
-    /// `Local` metadata per load.
-    pub(super) safe_cell_read_slots: u64,
     /// The top level of a direct eval's code (not a function inside it).
     direct_eval_code: bool,
 }
@@ -748,12 +743,6 @@ impl Bytecode {
                 fast_received_index[slot] = idx as u8;
             }
         }
-        let mut safe_cell_read_slots = 0_u64;
-        for (slot, local) in locals.iter().enumerate().take(64) {
-            if !local.sloppy_global_fallback && local.name != "this" {
-                safe_cell_read_slots |= 1_u64 << slot;
-            }
-        }
         let mut bytecode = Self {
             constants,
             local_slots,
@@ -761,7 +750,6 @@ impl Bytecode {
             parameter_slots,
             binding_plan: Box::default(),
             fast_received_index,
-            safe_cell_read_slots,
             received_upvalue_slots,
             has_direct_local_upvalue_routes,
             direct_readonly_received_upvalue_slots: 0,
@@ -1002,18 +990,10 @@ impl Bytecode {
             fast_read_locals,
             fast_assign_locals,
         );
-        let contiguous_param_base = match param_slots.first().copied() {
-            None => 0,
-            Some(base)
-                if param_slots
-                    .iter()
-                    .enumerate()
-                    .all(|(idx, &slot)| usize::from(slot) == usize::from(base) + idx) =>
-            {
-                base
-            }
-            Some(_) => super::reg_code::NO_REG,
-        };
+        let param_slots_are_identity = param_slots
+            .iter()
+            .enumerate()
+            .all(|(idx, &slot)| usize::from(slot) == idx);
         let has_dynamic_high_locals = (32..self.locals.len()).any(|slot| {
             (base_authoritative_slots & (1_u128 << slot)) != 0
                 && (local_init_mask & (1_u128 << slot)) == 0
@@ -1024,7 +1004,7 @@ impl Bytecode {
             reads_new_target,
             creates_closures,
             has_sloppy_global_fallback,
-            contiguous_param_base,
+            param_slots_are_identity,
             has_dynamic_high_locals,
             param_slots: param_slots.into_boxed_slice(),
             received_upvalues: received_upvalues.into_boxed_slice(),
