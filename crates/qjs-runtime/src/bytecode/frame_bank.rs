@@ -109,6 +109,82 @@ impl FrameStorage {
     fn grow_registers(&mut self, needed: usize) {
         self.registers.resize(needed, Value::undefined());
     }
+    #[cold]
+    #[inline(never)]
+    fn reserve_direct_leaf_cold(
+        &mut self,
+        start: usize,
+        width: usize,
+    ) -> Result<usize, RuntimeError> {
+        let base = start.checked_add(PREFIX).ok_or_else(stack_limit)?;
+        let needed = base.checked_add(width).ok_or_else(stack_limit)?;
+        if needed > u32::MAX as usize {
+            return Err(stack_limit());
+        }
+        if self.registers.len() < needed {
+            self.registers.resize(needed, Value::undefined());
+        }
+        if self.frames.len() == self.frames.capacity() {
+            self.frames.reserve(1);
+        }
+        Ok(base)
+    }
+    /// Compact direct-leaf push when `target` is absent (`Call`, `CallResolved`,
+    /// `CallLocal`, `New`), keeping register/frame growth and `RuntimeError`
+    /// construction in one cold helper.
+    #[cfg_attr(debug_assertions, inline(never))]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::bytecode) fn push_clean_direct_leaf_no_target(
+        &mut self,
+        callee: Value,
+        receiver: Value,
+        width: usize,
+        argc: usize,
+        dst: u16,
+        mut flags: u32,
+        written: u32,
+        lexical_this: bool,
+    ) -> Result<usize, RuntimeError> {
+        let start = self
+            .frames
+            .last()
+            .map_or(0, |f| f.service.base as usize + f.width as usize);
+        let base = start + PREFIX;
+        let needed = base + width;
+        if needed > self.registers.len() || self.frames.len() == self.frames.capacity() {
+            self.reserve_direct_leaf_cold(start, width)?;
+        }
+        if cfg!(debug_assertions) && self.poison {
+            for value in &mut self.registers[start..needed] {
+                assert!(
+                    value.is_undefined() || poisoned(value),
+                    "released register poison changed"
+                );
+                *value = Value::undefined();
+            }
+        }
+        store_into_undefined_slot(&mut self.registers[start], callee);
+        if receiver.is_undefined() {
+            std::mem::forget(receiver);
+        } else {
+            flags |= RECEIVER;
+            store_into_undefined_slot(&mut self.registers[start + 1], receiver);
+        }
+        let mut header = FrameHeader::new(base, width, dst, argc, flags);
+        header.written = written;
+        if lexical_this {
+            header.service.routes.receiver.set(CallSlotRef::LEXICAL);
+            header.service.routes.target.set(CallSlotRef::LEXICAL);
+            header.service.routes.home.set(CallSlotRef::LEXICAL);
+        } else {
+            header.service.routes.receiver.set(CallSlotRef::PREFIX);
+            header.service.routes.target.set(CallSlotRef::ABSENT);
+            header.service.routes.home.set(CallSlotRef::CALLEE);
+        }
+        self.frames.push(header);
+        Ok(base)
+    }
     #[cfg_attr(debug_assertions, inline(never))]
     #[cfg_attr(not(debug_assertions), inline(always))]
     #[allow(clippy::too_many_arguments)]
