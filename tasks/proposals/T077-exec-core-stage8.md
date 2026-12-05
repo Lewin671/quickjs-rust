@@ -324,3 +324,62 @@ Accepted by the lead with the following amendments (applies to implementation wi
 5. **S8.3 `#[cold]` removal controls**: Screen `broad/empty_loop`, `broad/property_read`, and `broad/array_write` on both instructions and cycles; keep zero edits to the `'dispatch` header.
 6. **S8.2 invalidation tests**: Use the exact `RefCell`-state invalidation plus epoch; add tests for builtin deleted from `globalThis`, global redefined as accessor or made non-writable after warmup, `let`/`const` shadowing a cached global, `Object.freeze(globalThis)`, and a dictionary slot recycled after `delete` + re-add.
 7. **Gates & scope**: Miri with `-Zmiri-strict-provenance -Zmiri-tree-borrows`, ASan across `qjs-runtime` tests + release `compare-qjs.sh` + depth probe + representative reviewer fuzzers, full `check.sh` with `unsafe` lints; report what Miri and ASan could not cover. Run one 3-block iMac preview (`t077-s8-preview` vs `c4a04317`) and stop if dev, ext, or broad+sentinel is >= 1.0 (lead runs formal and held-out). Never push to `origin`.
+
+---
+
+## Stage 8 Implementation Receipts
+
+Branch `agent/t077-exec-core-s8/agy` atop `main` `c4a04317` (freeze `e35c1c6c`, amendments `a3774111`). Per Amendments 4 and 8, S8.1 and S8.2 each received 1 implementation + 1 repair round and were cleanly reverted when they failed to beat `1.000` on their screen targets; S8.3 landed after 1 repair round plus a debug-depth fix, leaving **zero `unsafe` code** in `qjs-runtime`.
+
+### 1. Sub-step Commits & iMac Screens (7-pair medians vs `c4a04317`)
+
+Note: on iMac screens after `t077-s81-screen`, `tools.benchmark.cycle_trust` marked the cycle counter as not tracking wall clock (`cycles = n/a`), so instructions and wall time governed decisions.
+
+| Sub-step | Commits | iMac Screen Job | Targets (insns / cycles / wall) | Controls (insns / cycles / wall) | Outcome |
+| --- | --- | --- | --- | --- | --- |
+| **S8.1 initial** | `1f80add6` | `20261205T032714Z-t077-s81-screen` | Dev (10): `1.0931×` / `1.0733×` / `1.0903×`; Extra (9): `1.1132×` / `1.0901×` / `1.1749×` (`empty_loop` `1.2001×` insns) | 3 alloc/string controls: `1.0471×` / `0.9377×` / `1.0366×` | Repaired (`VerifiedOp` double switch + uninlined closure + 24 B cursor) |
+| **S8.1 repair** | `e8f0ba50` | `20261205T035535Z-t077-s81-r1-screen` | Dev (10): `1.0495×` / `n/a` / `1.0312×` (`meriyah/parse` `1.0528×` / `n/a` / `1.0344×`; all 10 cases `+3.27%`..`+7.22%` insns) | — (halted on extra-case typo after dev failed Amendment 4) | **Reverted (`592936a9`)** per Amendments 4 & 8: transparent 12 B `VerifiedInst` + 16 B `VerifiedCursor` + inlined `VerifiedSegmentRunner` still added `FetchStep` sentinel check + `pc * 12` recomputation + segment-entry guards |
+| **S8.2 initial** | `48094ee7` | `20261205T041205Z-t077-s82-screen` | 7 targets: `1.0097×` / `n/a` / `1.0092×` (`global_read` `0.8970×` / `0.8725×`, `captured_read` `0.9790×` / `0.9753×`, `bitops-bitwise-and` `1.1366×`, `math-partial-sums` `1.0754×`) | 4 controls: `1.0075×` / `n/a` / `0.9999×` (`local_read` `1.0303×` insns from `dispatchKb0 +167 B`) | Repaired (stale `fast_layout_epoch` on `RealmCell` globals + `dispatchKb0` growth) |
+| **S8.2 repair** | `349a6bca` | `20261205T042345Z-t077-s82-r1-screen` | 7 targets: `1.0150×` / `n/a` / `1.0138×` (`global_read` `0.9787×` / `0.9439×`, `captured_read` `0.9942×`, `bitops-bitwise-and` `1.1059×` / `1.1116×`, `math-partial-sums` `1.0454×` / `1.0456×`) | 4 controls: `1.0000×` / `n/a` / `0.9935×` (`dispatchKb0` exact `20,040 B`) | **Reverted (`9780b942`)** per Amendments 4 & 8: `fast_layout_epoch` on `BindingKind::ObjectStorage` caused permanent stale-epoch misses whenever later `var` declarations bumped `globalThis`'s dictionary epoch |
+| **S8.3 initial** | `8b711e26` | `20261205T043549Z-t077-s83-screen` | 16 targets: `0.9790×` / `n/a` / `0.9718×` | 5 Amendment 5 controls: `1.0006×` / `n/a` / `1.0228×` (`broad/array_write` **`1.1034×` wall** at `1.0029×` insns) | Repaired (removing `#[cold]` flipped LLVM `is_primitive()` branch probability) |
+| **S8.3 repair + debug-depth fix** | `1fa1056e`, `7613b6b8` | `20261205T044536Z-t077-s83-r1-screen` (on `1fa1056e`) | 16 targets: **`0.9855×`** / `n/a` / **`0.9759×`** (`recursive_call_tree` `0.9602×`/`0.8841×`, `controlflow-recursive` `0.9583×`/`0.9573×`, `method_call` `0.9691×`/`0.9660×`, `crypto-sha1` `0.9736×`/`0.9699×`, `captured_read` `0.9848×`/`0.9777×`, `many_locals_call` `0.9960×`/`0.9400×`, `array_index_of` `1.0072×`/`0.9982×`) | 5 Amendment 5 controls: **`1.0000×`** / `n/a` / **`0.9974×`** (`empty_loop` `1.0000×`/`1.0388×`, `local_read` `1.0000×`/`1.0057×`, `property_read` `1.0000×`/`0.9719×`, **`array_write` `1.0000×`/`0.9716×`**, `big.js/arith` `1.0001×`/`1.0003×`) | **Kept** (zero edits to `vm.rs` / `'dispatch` header; `7613b6b8` restored debug recursion depth on `call_resolved_with_discard_fallback`, turning `-6` into `+55..+60` debug frames) |
+
+### 2. Disassembly Table (`x86_64` release unless noted)
+
+| Revision | `dispatch::<false>` size | `subq` | `panic_bounds_check` | Indirect jumps | Notable helper changes |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Base `c4a04317` | `20,040 B` | `440` | `97` | `19` | `try_fast_global_op` `12,750 B`, `try_binary_miss` `191 B` (`tbm=2` in `dispatchKb0`), `try_captured_cell_load` `2,846 B`, `copy_non_number_reg_slot` `382 B`, `classify_borrowed_received_upvalue` `782 B`, `try_fast_call_local` `815 B`, `call_with_discard` `1,787 B` |
+| S8.1-R1 `e8f0ba50` (ARM64 local, reverted) | `13,632 B` | — | `14` | `2` (`br`) | Single inlined `dispatch::<false>` (`inv=0`); regressed `+4.95%` dev insns on x86_64 iMac and reverted |
+| S8.2 `48094ee7` (reverted) | `20,207 B` | `440` | `97` | `17` | `try_fast_global_op` `4,670 B`, `tbm=0` |
+| S8.2-R1 `349a6bca` (reverted) | `20,040 B` | `440` | `97` | `19` | `try_fast_global_op` `5,807 B`, `try_binary_specialized_miss` `4,430 B`, `tbm=0` |
+| S8.3 `8b711e26` | `19,758 B` | `440` | `97` | `24` | `try_captured_cell_load` `687 B`, `classify_borrowed_received_upvalue` inlined (`0` OOL), `try_fast_call_local` `4,206 B`, `call_with_discard` `2,927 B` |
+| **S8.3-R1 `1fa1056e` (shipped basis)** | **`20,110 B`** | **`440`** | **`97`** | **`15`** | `try_captured_cell_load` `664 B`, `copy_non_number_reg_slot` `231 B`, `classify_borrowed_received_upvalue` inlined (`0`), `try_fast_call_local` `4,206 B`, `call_with_discard` `2,927 B`, `call_resolved_with_discard` `3,294 B` |
+
+### 3. S8.1 Verifier, Fuzzer, Compile-Cost, Miri & ASan Receipts (Before Revert)
+
+- **Checked vs unchecked `RegOp`s in S8.1 (`e8f0ba50`)**: `VerifiedCode::verify` proved bounds for all `RegOp`s exhaustively, while `dispatch` kept the OOL slice helpers (`ClearLocal` slow, `LoadGlobal`/`StoreGlobal*`/`UpdateGlobal`/`BinaryGlobal`, `GetThisMethodNamed`, `GetMethodNamed`, `SetPropNamed`, `GetPropIndex`, `GetProp`, `SetProp`, `SetPropIndex`, `Call`/`CallResolved`/`CallResolvedGuardedMathUnary` native fast paths, `Binary`/`BinaryConst` OOL helpers, and `Typeof`/`NewArray`/`NewConstArray`/`NewObjectLiteral`/`NewObjectDataLiteral`/`ForInKeyIsEnumerable`) passing `&mut [Value]` via `regs.as_slice_mut()` (checked slice indexing inside those helpers). After reverting S8.1 in `592936a9`, **100% of `RegOp`s are on the safe checked path**.
+- **Verifier fuzzer & compile cost**: Randomized mutation fuzzer ran **20,000 seeds** in debug, release (`cargo test --release -p qjs-runtime verified_code`: `7/7` pass), and ASan (`7/7` pass, 0 errors), and **250 seeds** under Miri (`6/6` non-full-realm `verified_code` tests pass in 12.45 s under `MIRIFLAGS="-Zmiri-strict-provenance -Zmiri-tree-borrows -Zmiri-symbolic-alignment-check"`, including storage-reallocation re-entry, disjoint-borrows, and mismatched-extractor `#[should_panic]` tests). On `dev/meriyah/parse` (S8.1-R1 `e8f0ba50`), combined parse+compile+run was `1.0528×` insns / `1.0344×` wall (the separate 1,500-small-functions compile-cost probe did not run to completion on the iMac screen because the script exited early on an extra-target path typo after the dev lane had already failed Amendment 4, and S8.1 was immediately reverted).
+- **ASan on final S8.3 code**:
+  - `1fa1056e`: full `qjs-runtime` test suite (`2,387/2,387` pass, 0 ASan errors).
+  - `7613b6b8` ASan release binary: `compare-qjs.sh` (`349/349` pass), `T077-s3a-depth-probe.py` (`14/14` release cases clean), reviewer fuzzers vs `c4a04317` (`fuzz.py` 50 seeds, `fuzzcall.py` 50 seeds, `fuzzarith.py` 50 seeds, `fuzzic.py` 50 seeds w/ `ASAN_OPTIONS=symbolize=0`, `fuzzcb.py` 40 seeds, `recfuzz.py` 30 seeds — all 0 diffs, 0 ASan errors).
+- **Coverage limits**: Miri could not run full-realm JS evaluation tests (too slow / stack-heavy under Miri's interpreter) and was only exercised on the isolated `verified_code` unit/fuzzer/reallocation tests before S8.1 was reverted (final `qjs-runtime` has zero `unsafe`). ASan could not run the full 42,672-case Test262 suite or 10,000-seed fuzz campaigns due to instrumentation slowdown and was run on the full `qjs-runtime` unit suite, `compare-qjs.sh`, depth probe, and representative fuzzer slices; ASan also does not check Rust aliasing/provenance UB (which is vacuous in final `qjs-runtime` since `unsafe_code = "deny"` applies everywhere).
+
+### 4. 3-Block iMac Preview (`20261205T045406Z-t077-s8-preview`, `1fa1056e` vs `c4a04317`)
+
+- `state: success`, `measurement_issues: []`, `workers-4`, 3 blocks (informational preview; lead runs formal 30-block & held-out).
+- **Development (10)**: **0.9990×** vs `c4a04317` (**1.7870×** vs QuickJS-NG).
+- **External (45)**: **0.9950×** vs `c4a04317` (**1.1178×** vs QuickJS-NG; JetStream3 `0.990×`/`1.309×`, Kraken `0.996×`/`0.866×`, SunSpider `0.995×`/`1.244×`).
+- **Broad+Sentinel (31)**: **0.9840×** vs `c4a04317` (**1.3072×** vs QuickJS-NG; Broad `0.9885×`/`1.1974×`, Sentinel `0.9654×`/`1.8842×`, `recursive_call_tree` `0.9116×`).
+- **Equal-case selection portfolio (86)**: **0.9915×** vs `c4a04317` (**1.2490×** vs QuickJS-NG).
+- **Tracked Stage 7 local regressions**: `broad/array_index_of` **0.9967×** `[0.9938, 0.9985]` (`1.1306×` NG); `broad/global_read` **1.0116×** `[1.0113, 1.0156]` (`1.6491×` NG — S8.2 reverted).
+- Note: `7613b6b8` followed the preview with a 14-line debug-depth fix in `vm_call.rs` (changing debug inlining of `*_fallback` and outlining the cold `[Value; 8]` general tail in `call_resolved_with_discard_fallback`, leaving direct-leaf/native release hot paths and `dispatch::<false>` untouched).
+
+### 5. Final Correctness Gates (Verified on `7613b6b8`, plus full `check.sh` on final head)
+
+- `./scripts/check.sh` (fmt, clippy default/`agents`/`perf-counters` with `unsafe` lints, `agents` 21/21, `perf-counters` 12/12, 2,387 `qjs-runtime` tests, 5,176/5,176 Test262 subset, context & file-size checks): **PASS**.
+- `RUSTFLAGS="-D warnings" cargo build --release --workspace`: **PASS** (0 warnings).
+- `./scripts/compare-qjs.sh`: 4-way (`debug`/`release` × default/`QJS_DISABLE_IC=1`) **349/349** PASS on `1fa1056e`, plus release **349/349** PASS on `7613b6b8` and ASan release **349/349** PASS on `7613b6b8`.
+- Complete configured Test262 `--all --engine both` (8 parallel shards on `7613b6b8` release `--features agents`): **42,672 / 42,672** configured, **0 actionable gaps**, **0 failures** (`42,599` both-pass, `70` rust-pass/NG-fail, `2` both-timeout; 1 load-induced timeout on `ArrayBuffer/prototype/sliceToImmutable/argument-coercion.js` re-run single-threaded and verified PASS; counts unchanged from `main`, so no burndown entry added).
+- Depth probe (`T077-s3a-depth-probe.py`, `7613b6b8` vs `c4a04317`): **28/28 PASS, 0 `stack-abort`, 0 lost depth** (debug `forEach` `900 -> 958`, `map` `875 -> 930`, `reduce` `908 -> 968`).
+- Dual debug stress (`QJS_VERIFY_BINDINGS=1 QJS_POISON_RELEASED_SCOPES=1 QJS_VERIFY_IC=1`, with & without `QJS_FORCE_EVAL_EXPOSURE=1`): **2,387/2,387 PASS** each on `1fa1056e`.
+- Differential fuzzers (`7613b6b8` vs `c4a04317`): `tools.binding_fuzz.run` (4 × 100 seeds × 6 modes: `260 MATCH, 140 PRE, 0 CHANGED, 0 failures`), release `fuzz.py` (100), `fuzzcall.py` (150), `fuzzic.py` (150), `fuzzarith.py` (150), `fuzzcb.py` (100), `recfuzz.py` (60) — all **0 head-vs-base diffs, 0 crashes**.
