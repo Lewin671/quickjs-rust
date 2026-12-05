@@ -331,21 +331,18 @@ impl BindingCell {
         }
     }
 
-    #[inline(always)]
+    #[cfg_attr(debug_assertions, inline(never))]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn with_value<R>(&self, read: impl FnOnce(&Value) -> R) -> Option<R> {
-        let state = self.0.state.borrow();
+        let mut state = self.0.state.borrow();
+        if matches!(&*state, BindingState::LazyArguments(_)) {
+            drop(state);
+            self.materialize_arguments();
+            state = self.0.state.borrow();
+        }
         match &*state {
             BindingState::Initialized(value) => Some(read(value)),
-            BindingState::Uninitialized | BindingState::InvalidatedObjectRoute => None,
-            BindingState::LazyArguments(_) => {
-                drop(state);
-                self.materialize_arguments();
-                let state = self.0.state.borrow();
-                match &*state {
-                    BindingState::Initialized(value) => Some(read(value)),
-                    _ => None,
-                }
-            }
+            _ => None,
         }
     }
 

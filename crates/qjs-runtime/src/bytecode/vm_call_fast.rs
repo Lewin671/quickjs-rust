@@ -120,11 +120,47 @@ pub(super) fn stage_non_contiguous_direct_leaf_args(
 }
 
 #[inline(always)]
+fn fast_read_slot_high(active: &ActiveFrameCache, slot: u16) -> bool {
+    slot < 128 && (((active.fast_read_locals >> 64) as u64) & (1_u64 << (slot - 64))) != 0
+}
+
+#[inline(always)]
+fn fast_read_args(active: &ActiveFrameCache, arg0_slot: u16, arg1_slot: u16, argc: usize) -> bool {
+    let low = active.fast_read_locals as u64;
+    match argc {
+        0 => true,
+        1 => {
+            if arg0_slot < 64 {
+                (low & (1_u64 << arg0_slot)) != 0
+            } else {
+                fast_read_slot_high(active, arg0_slot)
+            }
+        }
+        _ => {
+            if (arg0_slot | arg1_slot) < 64 {
+                let mask = (1_u64 << arg0_slot) | (1_u64 << arg1_slot);
+                (low & mask) == mask
+            } else {
+                (if arg0_slot < 64 {
+                    (low & (1_u64 << arg0_slot)) != 0
+                } else {
+                    fast_read_slot_high(active, arg0_slot)
+                }) && (if arg1_slot < 64 {
+                    (low & (1_u64 << arg1_slot)) != 0
+                } else {
+                    fast_read_slot_high(active, arg1_slot)
+                })
+            }
+        }
+    }
+}
+
+#[inline(always)]
 fn fast_read_slot_any(active: &ActiveFrameCache, slot: u16) -> bool {
     if slot < 64 {
         ((active.fast_read_locals as u64) & (1_u64 << slot)) != 0
     } else {
-        slot < 128 && (((active.fast_read_locals >> 64) as u64) & (1_u64 << (slot - 64))) != 0
+        fast_read_slot_high(active, slot)
     }
 }
 
@@ -241,11 +277,8 @@ impl Vm<'_, '_> {
             && let Some(owner) = self.direct_readonly_upvalue_owner()
             && let Some(cell) = owner.upvalues.get(idx as usize)
         {
-            // Closure keeps `classify_borrowed_callee` inline instead of calling
-            // `<fn_item as FnOnce>::call_once` out of line.
-            #[allow(clippy::redundant_closure)]
             return cell
-                .with_value(|value| classify_borrowed_callee(value))
+                .with_value(classify_borrowed_callee)
                 .unwrap_or(BorrowedCalleeAction::NotFast);
         }
         BorrowedCalleeAction::NotFast
@@ -286,13 +319,8 @@ impl Vm<'_, '_> {
         discard: bool,
     ) -> Result<Option<Option<FrameExit>>, RuntimeError> {
         let all_fast_read = (self.active.fast_local_flags & ALL_LOCALS_FAST_READ) != 0;
-        if !all_fast_read {
-            if argc >= 1 && !fast_read_slot_any(&self.active, arg0_slot) {
-                return Ok(None);
-            }
-            if argc >= 2 && !fast_read_slot_any(&self.active, arg1_slot) {
-                return Ok(None);
-            }
+        if !all_fast_read && !fast_read_args(&self.active, arg0_slot, arg1_slot, argc) {
+            return Ok(None);
         }
 
         let effective_dst = if discard { NO_REG } else { dst };
@@ -350,17 +378,14 @@ impl Vm<'_, '_> {
         discard: bool,
     ) -> Result<Option<FrameExit>, RuntimeError> {
         let args_fast = (self.active.fast_local_flags & ALL_LOCALS_FAST_READ) != 0
-            || ((argc < 1 || fast_read_slot_any(&self.active, arg0_slot))
-                && (argc < 2 || fast_read_slot_any(&self.active, arg1_slot)));
+            || fast_read_args(&self.active, arg0_slot, arg1_slot, argc);
 
         if args_fast {
             let action = {
                 let bc = self.current_bytecode();
                 let cache = &bc.reg_code.global_caches[str_idx];
                 if self.can_fast_read_global(cache) {
-                    // Closure avoids an OOL `<fn_item as FnOnce>::call_once` shim.
-                    #[allow(clippy::redundant_closure)]
-                    cache.with_loaded_value(self.realm(), |value| classify_borrowed_callee(value))
+                    cache.with_loaded_value(self.realm(), classify_borrowed_callee)
                 } else {
                     None
                 }
@@ -489,8 +514,8 @@ impl Vm<'_, '_> {
                 .direct_leaf_template()
                 .expect("checked direct leaf template");
             let copy_count = argc.min(tpl.param_slots.len());
-            let (d0, d1) = if let Some(base) = tpl.contiguous_param_base {
-                let base = usize::from(base);
+            let (d0, d1) = if tpl.contiguous_param_base != NO_REG {
+                let base = usize::from(tpl.contiguous_param_base);
                 (base, base + 1)
             } else {
                 non_contiguous_two_param_slots(&tpl.param_slots, copy_count)
@@ -706,8 +731,8 @@ impl Vm<'_, '_> {
         let copy_count = argc.min(param_count);
         let arg_start = caller_base + (base + 1) as usize;
         if copy_count > 0 {
-            if let Some(param_base) = contiguous_param_base {
-                let param_base = usize::from(param_base);
+            if contiguous_param_base != NO_REG {
+                let param_base = usize::from(contiguous_param_base);
                 let (callers, callee_tail) = self
                     .runtime
                     .active_storage

@@ -589,8 +589,8 @@ impl Vm<'_, '_> {
         let copy_count = argc.min(param_count);
         let start = caller_base + arg_start as usize;
         if copy_count > 0 {
-            if let Some(param_base) = contiguous_param_base {
-                let param_base = usize::from(param_base);
+            if contiguous_param_base != super::reg_code::NO_REG {
+                let param_base = usize::from(contiguous_param_base);
                 let (callers, callee_tail) = self
                     .runtime
                     .active_storage

@@ -225,8 +225,8 @@ fn push_shared_stack_direct_leaf<'s>(
         }
     };
     if copy_count > 0 {
-        if let Some(param_base) = contiguous_param_base {
-            let param_base = usize::from(param_base);
+        if contiguous_param_base != NO_REG {
+            let param_base = usize::from(contiguous_param_base);
             let callee_regs = &mut runtime.active_storage.registers
                 [callee_base + param_base..callee_base + param_base + copy_count];
             for (dst_slot, arg) in callee_regs.iter_mut().zip(arguments.iter()) {
