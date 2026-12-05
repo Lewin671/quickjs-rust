@@ -34,16 +34,18 @@ pub(super) fn try_add(
         rhs,
         (flags & FLAG_BIN_RHS_LOCAL) != 0,
     ) && (!assign_dst || active.fast_assign_slot_hot(inst.a as usize))
-        && let (Value::Number(left), Value::Number(right)) = (&regs[lhs], &regs[rhs])
     {
-        let result = *left + *right;
-        store_number_slot(&mut regs[inst.a as usize], result);
-        if assign_dst {
-            crate::diagnostics::count!(authoritative_assign_local_hits);
+        if let (Value::Number(left), Value::Number(right)) = (&regs[lhs], &regs[rhs]) {
+            let result = *left + *right;
+            store_number_slot(&mut regs[inst.a as usize], result);
+            if assign_dst {
+                crate::diagnostics::count!(authoritative_assign_local_hits);
+            }
+            return true;
         }
-        return true;
+        return inline_data::try_non_number_binary_fast(regs, inst.a, inst.b, inst.c, flags);
     }
-    inline_data::try_binary_miss(regs, active, meta, inst)
+    inline_data::try_binary_slow(regs, active, meta, inst.a, inst.b, inst.c, flags)
 }
 
 #[cfg_attr(debug_assertions, inline(never))]
@@ -64,16 +66,18 @@ pub(super) fn try_sub(
         rhs,
         (flags & FLAG_BIN_RHS_LOCAL) != 0,
     ) && (!assign_dst || active.fast_assign_slot_hot(inst.a as usize))
-        && let (Value::Number(left), Value::Number(right)) = (&regs[lhs], &regs[rhs])
     {
-        let result = *left - *right;
-        store_number_slot(&mut regs[inst.a as usize], result);
-        if assign_dst {
-            crate::diagnostics::count!(authoritative_assign_local_hits);
+        if let (Value::Number(left), Value::Number(right)) = (&regs[lhs], &regs[rhs]) {
+            let result = *left - *right;
+            store_number_slot(&mut regs[inst.a as usize], result);
+            if assign_dst {
+                crate::diagnostics::count!(authoritative_assign_local_hits);
+            }
+            return true;
         }
-        return true;
+        return inline_data::try_non_number_binary_fast(regs, inst.a, inst.b, inst.c, flags);
     }
-    inline_data::try_binary_miss(regs, active, meta, inst)
+    inline_data::try_binary_slow(regs, active, meta, inst.a, inst.b, inst.c, flags)
 }
 
 #[cfg_attr(debug_assertions, inline(never))]
@@ -94,16 +98,18 @@ pub(super) fn try_mul(
         rhs,
         (flags & FLAG_BIN_RHS_LOCAL) != 0,
     ) && (!assign_dst || active.fast_assign_slot_hot(inst.a as usize))
-        && let (Value::Number(left), Value::Number(right)) = (&regs[lhs], &regs[rhs])
     {
-        let result = *left * *right;
-        store_number_slot(&mut regs[inst.a as usize], result);
-        if assign_dst {
-            crate::diagnostics::count!(authoritative_assign_local_hits);
+        if let (Value::Number(left), Value::Number(right)) = (&regs[lhs], &regs[rhs]) {
+            let result = *left * *right;
+            store_number_slot(&mut regs[inst.a as usize], result);
+            if assign_dst {
+                crate::diagnostics::count!(authoritative_assign_local_hits);
+            }
+            return true;
         }
-        return true;
+        return inline_data::try_non_number_binary_fast(regs, inst.a, inst.b, inst.c, flags);
     }
-    inline_data::try_binary_miss(regs, active, meta, inst)
+    inline_data::try_binary_slow(regs, active, meta, inst.a, inst.b, inst.c, flags)
 }
 
 #[cfg_attr(debug_assertions, inline(never))]
@@ -120,17 +126,36 @@ pub(super) fn try_add_const(
     let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
     if (!lhs_local || active.fast_read_slot_hot(inst.b as usize))
         && (!assign_dst || active.fast_assign_slot_hot(inst.a as usize))
-        && let (Value::Number(left), Some(Value::Number(right))) =
-            (&regs[inst.b as usize], constants.get(inst.c as usize))
     {
-        let result = *left + *right;
-        store_number_slot(&mut regs[inst.a as usize], result);
-        if assign_dst {
-            crate::diagnostics::count!(authoritative_assign_local_hits);
+        if let (Value::Number(left), Some(Value::Number(right))) =
+            (&regs[inst.b as usize], constants.get(inst.c as usize))
+        {
+            let result = *left + *right;
+            store_number_slot(&mut regs[inst.a as usize], result);
+            if assign_dst {
+                crate::diagnostics::count!(authoritative_assign_local_hits);
+            }
+            return true;
         }
-        return true;
+        return inline_data::try_binary_const_non_number(
+            regs,
+            constants,
+            inst.a,
+            inst.b,
+            inst.c as usize,
+            flags,
+        );
     }
-    inline_data::try_binary_const_miss(regs, active, meta, constants, inst)
+    inline_data::try_binary_const_slow(
+        regs,
+        active,
+        meta,
+        constants,
+        inst.a,
+        inst.b,
+        inst.c as usize,
+        flags,
+    )
 }
 
 #[cfg_attr(debug_assertions, inline(never))]
@@ -147,19 +172,38 @@ pub(super) fn try_strict_eq_const(
     let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
     if (!lhs_local || active.fast_read_slot_hot(inst.b as usize))
         && (!assign_dst || active.fast_assign_slot_hot(inst.a as usize))
-        && let Some(right) = constants.get(inst.c as usize)
-        && let Some(eq) = inline_data::try_strict_eq_fast(&regs[inst.b as usize], right)
     {
-        if !lhs_local && inst.a != inst.b {
-            clear_slot(&mut regs[inst.b as usize]);
+        if let Some(right) = constants.get(inst.c as usize)
+            && let Some(eq) = inline_data::try_strict_eq_fast(&regs[inst.b as usize], right)
+        {
+            if !lhs_local && inst.a != inst.b {
+                clear_slot(&mut regs[inst.b as usize]);
+            }
+            store_bool_slot(&mut regs[inst.a as usize], eq);
+            if assign_dst {
+                crate::diagnostics::count!(authoritative_assign_local_hits);
+            }
+            return true;
         }
-        store_bool_slot(&mut regs[inst.a as usize], eq);
-        if assign_dst {
-            crate::diagnostics::count!(authoritative_assign_local_hits);
-        }
-        return true;
+        return inline_data::try_binary_const_non_number(
+            regs,
+            constants,
+            inst.a,
+            inst.b,
+            inst.c as usize,
+            flags,
+        );
     }
-    inline_data::try_binary_const_miss(regs, active, meta, constants, inst)
+    inline_data::try_binary_const_slow(
+        regs,
+        active,
+        meta,
+        constants,
+        inst.a,
+        inst.b,
+        inst.c as usize,
+        flags,
+    )
 }
 
 #[cfg_attr(debug_assertions, inline(never))]

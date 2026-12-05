@@ -153,17 +153,56 @@ impl ObjectRef {
         true
     }
 
-    /// Direct monomorphic own-shared numeric slot load keyed by never-reused
-    /// `LayoutId` plus live `AtomDomain` identity.
-    #[inline(always)]
-    pub(crate) fn load_shared_number_by_id(
+    /// Direct monomorphic own slot load keyed by never-reused `(LayoutId, epoch)`
+    /// plus live `AtomDomain` identity. Handles both shared (`epoch == 0`) and
+    /// private dictionary (`epoch >= 1`) ordinary layouts (such as `globalThis`).
+    #[cfg_attr(debug_assertions, inline(never))]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(crate) fn load_slot_by_id_epoch_into(
         &self,
         domain: &AtomDomain,
         expected_id: u64,
+        expected_epoch: u64,
+        slot: usize,
+        dst: &mut Value,
+    ) -> bool {
+        let store = self.0.properties.borrow();
+        if store.layout_id().get() != expected_id
+            || store.epoch() != expected_epoch
+            || !store.domain().ptr_eq(domain)
+        {
+            return false;
+        }
+        let Some(value) = store.slot_value(slot) else {
+            return false;
+        };
+        if let Value::Number(number) = value {
+            let number = *number;
+            drop(store);
+            crate::bytecode::frame_bank::store_number_slot(dst, number);
+        } else {
+            let cloned = crate::bytecode::frame_bank::clone_non_number_value_cold(value);
+            drop(store);
+            crate::bytecode::frame_bank::store_slot(dst, cloned);
+        }
+        true
+    }
+
+    /// Direct monomorphic own numeric slot load keyed by never-reused
+    /// `(LayoutId, epoch)` plus live `AtomDomain` identity (shared or dictionary).
+    #[inline(always)]
+    pub(crate) fn load_number_by_id_epoch(
+        &self,
+        domain: &AtomDomain,
+        expected_id: u64,
+        expected_epoch: u64,
         slot: usize,
     ) -> Option<f64> {
         let store = self.0.properties.borrow();
-        if store.layout_id().get() != expected_id || !store.domain().ptr_eq(domain) {
+        if store.layout_id().get() != expected_id
+            || store.epoch() != expected_epoch
+            || !store.domain().ptr_eq(domain)
+        {
             return None;
         }
         match store.slot_value(slot) {
@@ -333,6 +372,49 @@ impl ObjectRef {
         drop(store);
         crate::bytecode::frame_bank::discard(old);
         Ok(())
+    }
+
+    /// Direct monomorphic own writable slot overwrite from `&Value` keyed by
+    /// `(LayoutId, epoch)` plus live `AtomDomain` identity (shared or dictionary).
+    #[inline(always)]
+    pub(crate) fn write_slot_by_id_epoch_ref(
+        &self,
+        domain: &AtomDomain,
+        expected_id: u64,
+        expected_epoch: u64,
+        slot: usize,
+        value: &Value,
+    ) -> bool {
+        let mut store = self.0.properties.borrow_mut();
+        if store.layout_id().get() != expected_id
+            || store.epoch() != expected_epoch
+            || !store.domain().ptr_eq(domain)
+        {
+            return false;
+        }
+        store.prepare_guarded_write();
+        let Some(target) = store.slot_value_mut(slot) else {
+            return false;
+        };
+        let old = match value {
+            Value::Number(n) => {
+                if let Value::Number(dst_n) = target {
+                    *dst_n = *n;
+                    return true;
+                }
+                std::mem::replace(target, Value::Number(*n))
+            }
+            Value::Boolean(b) => std::mem::replace(target, Value::Boolean(*b)),
+            Value::Null => std::mem::replace(target, Value::Null),
+            Value::Undefined => std::mem::replace(target, Value::Undefined),
+            heap => {
+                let cloned = crate::bytecode::frame_bank::clone_heap_value_cold(heap);
+                std::mem::replace(target, cloned)
+            }
+        };
+        drop(store);
+        crate::bytecode::frame_bank::discard(old);
+        true
     }
 
     /// Direct monomorphic own-shared writable slot overwrite from `&Value`,

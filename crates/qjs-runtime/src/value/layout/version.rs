@@ -50,6 +50,29 @@ impl LayoutVersion {
         self.shared_layout_id_in(domain, false).map(|(id, _)| id)
     }
 
+    /// Returns `(LayoutId, epoch)` iff this version guards a live, published,
+    /// ordinary-object (`flavor == 0`) layout inside `domain` — either a
+    /// shared layout (`epoch == 0`) or a private dictionary layout
+    /// (`epoch >= 1`). Used only on cold IC recording/promotion.
+    pub(crate) fn ordinary_layout_id_and_epoch_in(
+        &self,
+        domain: &AtomDomain,
+    ) -> Option<(crate::property::atom::LayoutId, u64)> {
+        let layout = self.layout.upgrade()?;
+        if layout.flavor != 0
+            || layout.deferred_seed
+            || layout.transient
+            || !layout.domain.ptr_eq(domain)
+        {
+            return None;
+        }
+        if layout.dictionary {
+            (self.epoch != 0).then_some((layout.id, self.epoch))
+        } else {
+            (self.epoch == 0).then_some((layout.id, 0))
+        }
+    }
+
     /// Returns `(LayoutId, is_ordinary)` iff this version guards a live,
     /// published, non-dictionary layout inside `domain` whose flavor is either
     /// ordinary (`0`) or, when `allow_string_wrapper` is true (proven non-index

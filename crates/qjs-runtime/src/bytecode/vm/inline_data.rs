@@ -173,11 +173,24 @@ pub(super) fn try_fast_global_op(
             }
             cache.try_load_into(meta.realm, &mut regs[inst.a as usize])
         }
-        RegOp::StoreGlobalStrict => {
+        RegOp::StoreGlobalStrict | RegOp::StoreGlobalSloppy | RegOp::StoreLocalOrGlobalSloppy => {
             let cache = &reg_code.global_caches[inst.imm as usize];
             if !meta.fast_global_guards(active) {
                 return false;
             }
+            let mirror_slot = match inst.op {
+                RegOp::StoreGlobalStrict => cache.mirror_slot,
+                RegOp::StoreGlobalSloppy => inst.b,
+                _ => {
+                    let slot = inst.b;
+                    if cache.sloppy_fallback_slot != slot
+                        || meta.is_local_initialized(active, slot as usize)
+                    {
+                        return false;
+                    }
+                    NO_REG
+                }
+            };
             cache.try_store(
                 regs,
                 active,
@@ -185,41 +198,7 @@ pub(super) fn try_fast_global_op(
                 meta.bytecode,
                 meta.realm,
                 inst.a,
-                cache.mirror_slot,
-            )
-        }
-        RegOp::StoreGlobalSloppy => {
-            let cache = &reg_code.global_caches[inst.imm as usize];
-            if !meta.fast_global_guards(active) {
-                return false;
-            }
-            cache.try_store(
-                regs,
-                active,
-                meta.header,
-                meta.bytecode,
-                meta.realm,
-                inst.a,
-                inst.b,
-            )
-        }
-        RegOp::StoreLocalOrGlobalSloppy => {
-            let cache = &reg_code.global_caches[inst.imm as usize];
-            let slot = inst.b;
-            if !meta.fast_global_guards(active)
-                || cache.sloppy_fallback_slot != slot
-                || meta.is_local_initialized(active, slot as usize)
-            {
-                return false;
-            }
-            cache.try_store(
-                regs,
-                active,
-                meta.header,
-                meta.bytecode,
-                meta.realm,
-                inst.a,
-                NO_REG,
+                mirror_slot,
             )
         }
         RegOp::UpdateGlobal => {
@@ -1076,63 +1055,6 @@ pub(super) fn try_strict_eq_fast(left: &Value, right: &Value) -> Option<bool> {
         (Value::Array(l), Value::Array(r)) => Some(l.ptr_eq(r)),
         (Value::Function(l), Value::Function(r)) => Some(l.ptr_eq(r)),
         _ => None,
-    }
-}
-
-/// Shared out-of-line miss handler for specialized `Add`/`Sub`/`Mul` ops:
-/// delegates directly to the existing generic `try_non_number_binary_fast` /
-/// `try_binary_slow` helpers (and returns `false` to fall back to `op_binary`).
-#[inline(never)]
-pub(super) fn try_binary_miss(
-    regs: &mut [Value],
-    active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
-    inst: &RegInst,
-) -> bool {
-    let flags = inst.flags;
-    let lhs_local = (flags & FLAG_BIN_LHS_LOCAL) != 0;
-    let rhs_local = (flags & FLAG_BIN_RHS_LOCAL) != 0;
-    let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
-    let fast_ok =
-        active.fast_read_opt_two_hot(inst.b as usize, lhs_local, inst.c as usize, rhs_local)
-            && (!assign_dst || active.fast_assign_slot_hot(inst.a as usize));
-    if fast_ok {
-        try_non_number_binary_fast(regs, inst.a, inst.b, inst.c, flags)
-    } else {
-        try_binary_slow(regs, active, meta, inst.a, inst.b, inst.c, flags)
-    }
-}
-
-/// Shared out-of-line miss handler for specialized `AddConst`/`StrictEqConst`
-/// ops: delegates directly to `try_binary_const_non_number` /
-/// `try_binary_const_slow` (and returns `false` to fall back to
-/// `op_binary_const`).
-#[inline(never)]
-pub(super) fn try_binary_const_miss(
-    regs: &mut [Value],
-    active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
-    constants: &[Value],
-    inst: &RegInst,
-) -> bool {
-    let flags = inst.flags;
-    let lhs_local = (flags & FLAG_BIN_LHS_LOCAL) != 0;
-    let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
-    let fast_ok = (!lhs_local || active.fast_read_slot_hot(inst.b as usize))
-        && (!assign_dst || active.fast_assign_slot_hot(inst.a as usize));
-    if fast_ok {
-        try_binary_const_non_number(regs, constants, inst.a, inst.b, inst.c as usize, flags)
-    } else {
-        try_binary_const_slow(
-            regs,
-            active,
-            meta,
-            constants,
-            inst.a,
-            inst.b,
-            inst.c as usize,
-            flags,
-        )
     }
 }
 
