@@ -19,7 +19,7 @@ pub(crate) fn native_date_prototype_to_iso_string(
             message: "RangeError: Invalid time value".to_owned(),
         });
     }
-    Ok(Value::String(format_iso_string(millis).into()))
+    Ok(Value::string(format_iso_string(millis).into()))
 }
 
 pub(crate) fn native_date_prototype_to_utc_string(
@@ -27,9 +27,9 @@ pub(crate) fn native_date_prototype_to_utc_string(
 ) -> Result<Value, RuntimeError> {
     let millis = date_value(this_value)?;
     if !millis.is_finite() {
-        return Ok(Value::String("Invalid Date".to_owned().into()));
+        return Ok(Value::string("Invalid Date".to_owned().into()));
     }
-    Ok(Value::String(format_utc_string(millis).into()))
+    Ok(Value::string(format_utc_string(millis).into()))
 }
 
 pub(crate) fn native_date_prototype_to_date_string(
@@ -58,15 +58,17 @@ pub(crate) fn native_date_prototype_to_json(
         crate::conversion::PreferredType::Number,
         env,
     )?;
-    if let Value::Number(n) = &tv {
+    if let crate::ValueView::Number(n) = (tv).view() {
         if n.is_nan() || n.is_infinite() {
-            return Ok(Value::Null);
+            return Ok(Value::null());
         }
     }
 
     let to_iso_string = crate::property_value(this_value.clone(), "toISOString", env)?;
-    match to_iso_string {
-        Value::Function(_) => call_function(to_iso_string, this_value, vec![], env, false),
+    match to_iso_string.into_owned() {
+        crate::ValueOwned::Function(f) => {
+            call_function(Value::function(f), this_value, vec![], env, false)
+        }
         _ => Err(RuntimeError {
             thrown: None,
             message: "TypeError: toJSON receiver does not have a toISOString method".to_owned(),
@@ -80,8 +82,12 @@ pub(crate) fn native_date_prototype_to_primitive(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     if !matches!(
-        this_value,
-        Value::Object(_) | Value::Function(_) | Value::Array(_) | Value::Map(_) | Value::Set(_)
+        this_value.view(),
+        crate::ValueView::Object(_)
+            | crate::ValueView::Function(_)
+            | crate::ValueView::Array(_)
+            | crate::ValueView::Map(_)
+            | crate::ValueView::Set(_)
     ) {
         return Err(RuntimeError {
             thrown: None,
@@ -90,11 +96,11 @@ pub(crate) fn native_date_prototype_to_primitive(
         });
     }
 
-    let hint = match hint {
-        Value::String(hint) if hint.eq_str("string") || hint.eq_str("default") => {
+    let hint = match hint.into_owned() {
+        crate::ValueOwned::String(hint) if hint.eq_str("string") || hint.eq_str("default") => {
             PreferredType::String
         }
-        Value::String(hint) if hint.eq_str("number") => PreferredType::Number,
+        crate::ValueOwned::String(hint) if hint.eq_str("number") => PreferredType::Number,
         _ => {
             return Err(RuntimeError {
                 thrown: None,
@@ -111,7 +117,7 @@ fn format_date_value(
 ) -> Result<Value, RuntimeError> {
     let millis = date_value(this_value)?;
     if !millis.is_finite() {
-        return Ok(Value::String("Invalid Date".to_owned().into()));
+        return Ok(Value::string("Invalid Date".to_owned().into()));
     }
-    Ok(Value::String(formatter(millis).into()))
+    Ok(Value::string(formatter(millis).into()))
 }

@@ -14,7 +14,7 @@ pub(crate) fn install_date(
         Function::new_native(Some("Date"), 7, NativeFunction::Date, true, env.realm());
     date_prototype.define_non_enumerable(
         "constructor".to_owned(),
-        Value::Function(date_function.clone()),
+        Value::function(date_function.clone()),
     );
     define_date_prototype_function(
         env.realm(),
@@ -307,7 +307,7 @@ pub(crate) fn install_date(
         date_prototype.define_symbol_property(
             to_primitive,
             Property::data(
-                Value::Function(Function::new_native(
+                Value::function(Function::new_native(
                     Some("[Symbol.toPrimitive]"),
                     1,
                     NativeFunction::DatePrototypeToPrimitive,
@@ -334,7 +334,7 @@ pub(crate) fn install_date(
         0,
         NativeFunction::DatePrototypeToTimeString,
     );
-    let to_utc_string = Value::Function(Function::new_native(
+    let to_utc_string = Value::function(Function::new_native(
         Some("toUTCString"),
         0,
         NativeFunction::DatePrototypeToUtcString,
@@ -357,15 +357,15 @@ pub(crate) fn install_date(
     );
     date_function.define_property(
         "prototype".to_owned(),
-        Property::fixed_non_enumerable(Value::Object(date_prototype)),
+        Property::fixed_non_enumerable(Value::object(date_prototype)),
     );
     define_date_function(&date_function, "now", 0, NativeFunction::DateNow);
     define_date_function(&date_function, "parse", 1, NativeFunction::DateParse);
     define_date_function(&date_function, "UTC", 7, NativeFunction::DateUtc);
 
-    let date_value = Value::Function(date_function);
+    let date_value = Value::function(date_function);
     env.insert_realm("Date".to_owned(), date_value.clone());
-    if let Value::Object(global_object) = global_this {
+    if let crate::ValueView::Object(global_object) = global_this.view() {
         global_object.define_non_enumerable("Date".to_owned(), date_value);
     }
 }
@@ -373,7 +373,7 @@ pub(crate) fn install_date(
 fn define_date_function(function: &Function, key: &str, length: usize, native: NativeFunction) {
     function.define_property(
         key.to_owned(),
-        Property::non_enumerable(Value::Function(Function::new_native(
+        Property::non_enumerable(Value::function(Function::new_native(
             Some(key),
             length,
             native,
@@ -392,7 +392,7 @@ fn define_date_prototype_function(
 ) {
     prototype.define_non_enumerable(
         key.to_owned(),
-        Value::Function(Function::new_native(
+        Value::function(Function::new_native(
             Some(key),
             length,
             native,

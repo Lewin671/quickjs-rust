@@ -3,7 +3,7 @@ use crate::{RuntimeError, Value, date::iso::utc_date_time};
 use super::value::date_value;
 
 pub(crate) fn native_date_prototype_get_time(this_value: Value) -> Result<Value, RuntimeError> {
-    Ok(Value::Number(date_value(this_value)?))
+    Ok(Value::number(date_value(this_value)?))
 }
 
 pub(crate) fn native_date_prototype_get_timezone_offset(
@@ -11,9 +11,9 @@ pub(crate) fn native_date_prototype_get_timezone_offset(
 ) -> Result<Value, RuntimeError> {
     let millis = date_value(this_value)?;
     if !millis.is_finite() {
-        return Ok(Value::Number(f64::NAN));
+        return Ok(Value::number(f64::NAN));
     }
-    Ok(Value::Number(0.0))
+    Ok(Value::number(0.0))
 }
 
 pub(crate) fn native_date_prototype_get_year(this_value: Value) -> Result<Value, RuntimeError> {
@@ -65,7 +65,7 @@ pub(crate) fn native_date_prototype_get_utc_seconds(
 }
 
 pub(crate) fn native_date_prototype_value_of(this_value: Value) -> Result<Value, RuntimeError> {
-    Ok(Value::Number(date_value(this_value)?))
+    Ok(Value::number(date_value(this_value)?))
 }
 
 fn utc_component(
@@ -74,7 +74,7 @@ fn utc_component(
 ) -> Result<Value, RuntimeError> {
     let millis = date_value(this_value)?;
     if !millis.is_finite() {
-        return Ok(Value::Number(f64::NAN));
+        return Ok(Value::number(f64::NAN));
     }
-    Ok(Value::Number(f64::from(component(utc_date_time(millis)))))
+    Ok(Value::number(f64::from(component(utc_date_time(millis)))))
 }

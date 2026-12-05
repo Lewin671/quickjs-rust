@@ -10,19 +10,28 @@ pub(crate) fn native_reflect_set(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let target = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let target = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     ensure_reflect_object_target(&target, "Reflect.set")?;
     let key = crate::to_property_key_value(
-        argument_values.get(1).cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .get(1)
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
-    let value = argument_values.get(2).cloned().unwrap_or(Value::Undefined);
+    let value = argument_values
+        .get(2)
+        .cloned()
+        .unwrap_or(Value::undefined());
     let receiver = argument_values
         .get(3)
         .cloned()
         .unwrap_or_else(|| target.clone());
 
-    Ok(Value::Boolean(ordinary_set(
+    Ok(Value::boolean(ordinary_set(
         target, &key, value, receiver, env,
     )?))
 }
@@ -34,7 +43,7 @@ pub(crate) fn ordinary_set(
     receiver: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<bool, RuntimeError> {
-    if let Value::Proxy(proxy) = &target {
+    if let crate::ValueView::Proxy(proxy) = (target).view() {
         return crate::proxy::proxy_set(proxy.clone(), key, value, receiver, env);
     }
 
@@ -42,11 +51,12 @@ pub(crate) fn ordinary_set(
     // receiver. Do not expose its virtual writable export descriptors to
     // OrdinarySetWithOwnDescriptor: those descriptors exist for reflection,
     // but they never make assignment through the namespace succeed.
-    if matches!(&target, Value::Object(object) if object.is_module_namespace_exotic()) {
+    if matches!((target).view(), crate::ValueView::Object(object) if object.is_module_namespace_exotic())
+    {
         return Ok(false);
     }
 
-    if let (Value::Object(object), PropertyKey::String(key)) = (&target, key) {
+    if let (crate::ValueView::Object(object), PropertyKey::String(key)) = ((target).view(), key) {
         // Typed-array [[Set]] for a CanonicalNumericIndexString: when the
         // receiver is the array itself, run IntegerIndexedElementSet; when the
         // receiver differs (any type, including a primitive), a *valid* index
@@ -63,7 +73,8 @@ pub(crate) fn ordinary_set(
                 return Ok(false);
             }
             if let Some(index_valid) = crate::typed_array::canonical_index_is_valid(object, ascii) {
-                let same_receiver = matches!(&receiver, Value::Object(r) if object.ptr_eq(r));
+                let same_receiver =
+                    matches!((receiver).view(), crate::ValueView::Object(r) if object.ptr_eq(r));
                 if same_receiver {
                     let crate::typed_array::IndexedWrite::Handled(written) =
                         crate::typed_array::set_indexed_element(object, ascii, value.clone(), env)?
@@ -126,10 +137,10 @@ fn set_receiver_data_property(
     let PropertyKey::String(key) = property_key else {
         return set_receiver_symbol_data_property(receiver, property_key, value, env);
     };
-    match receiver {
-        Value::Object(object) => {
+    match receiver.into_owned() {
+        crate::ValueOwned::Object(object) => {
             if object.is_module_namespace_exotic() {
-                let _ = own_property_descriptor_key(Value::Object(object), property_key, env)?;
+                let _ = own_property_descriptor_key(Value::object(object), property_key, env)?;
                 return Ok(false);
             }
             if crate::typed_array::is_typed_array_object(&object)
@@ -173,14 +184,14 @@ fn set_receiver_data_property(
             env.sync_realm_global_object_js_property(&object, key);
             Ok(true)
         }
-        Value::Array(elements) => {
+        crate::ValueOwned::Array(elements) => {
             // OrdinarySetWithOwnDescriptor must inspect the Receiver's own
             // descriptor before defining through it. In particular, a writable
             // data property on the original target may not overwrite an
             // accessor or non-writable property already owned by an Array
             // receiver. Route the accepted write through Array
             // [[DefineOwnProperty]] so index/length invariants remain intact.
-            let receiver = Value::Array(elements);
+            let receiver = Value::array(elements);
             let descriptor = match own_property_descriptor_key(receiver.clone(), property_key, env)?
             {
                 Some(existing) if existing.is_accessor() || !existing.writable => {
@@ -196,7 +207,7 @@ fn set_receiver_data_property(
             };
             define_property_descriptor_on_value_key(receiver, property_key.clone(), descriptor, env)
         }
-        Value::Function(function) => {
+        crate::ValueOwned::Function(function) => {
             let descriptor = match crate::function_own_js_property_descriptor(&function, key) {
                 Some(existing) if !existing.writable => return Ok(false),
                 Some(existing) => Property::data(
@@ -211,7 +222,7 @@ fn set_receiver_data_property(
             function.define_js_property(key, descriptor);
             Ok(true)
         }
-        Value::Map(map) => {
+        crate::ValueOwned::Map(map) => {
             let object = map.object();
             let descriptor = match object.own_property_js(key) {
                 Some(existing) if !existing.writable => return Ok(false),
@@ -227,7 +238,7 @@ fn set_receiver_data_property(
             object.define_js_property(key, descriptor);
             Ok(true)
         }
-        Value::Set(set) => {
+        crate::ValueOwned::Set(set) => {
             let object = set.object();
             let descriptor = match object.own_property_js(key) {
                 Some(existing) if !existing.writable => return Ok(false),
@@ -243,15 +254,15 @@ fn set_receiver_data_property(
             object.define_js_property(key, descriptor);
             Ok(true)
         }
-        Value::Proxy(proxy) => {
+        crate::ValueOwned::Proxy(proxy) => {
             set_proxy_receiver_data_property(proxy, property_key.clone(), value, env)
         }
-        Value::String(_)
-        | Value::Number(_)
-        | Value::BigInt(_)
-        | Value::Boolean(_)
-        | Value::Null
-        | Value::Undefined => Ok(false),
+        crate::ValueOwned::String(_)
+        | crate::ValueOwned::Number(_)
+        | crate::ValueOwned::BigInt(_)
+        | crate::ValueOwned::Boolean(_)
+        | crate::ValueOwned::Null
+        | crate::ValueOwned::Undefined => Ok(false),
     }
 }
 
@@ -264,11 +275,17 @@ fn set_receiver_symbol_data_property(
     let PropertyKey::Symbol(symbol) = key else {
         unreachable!("symbol set helper should only receive symbol keys");
     };
-    match receiver {
-        Value::Object(object) => set_object_symbol_data_property(object, symbol.clone(), value),
-        Value::Map(map) => set_object_symbol_data_property(map.object(), symbol.clone(), value),
-        Value::Set(set) => set_object_symbol_data_property(set.object(), symbol.clone(), value),
-        Value::Function(function) => {
+    match receiver.into_owned() {
+        crate::ValueOwned::Object(object) => {
+            set_object_symbol_data_property(object, symbol.clone(), value)
+        }
+        crate::ValueOwned::Map(map) => {
+            set_object_symbol_data_property(map.object(), symbol.clone(), value)
+        }
+        crate::ValueOwned::Set(set) => {
+            set_object_symbol_data_property(set.object(), symbol.clone(), value)
+        }
+        crate::ValueOwned::Function(function) => {
             let descriptor = match function.own_symbol_property(symbol) {
                 Some(existing) if !existing.writable => return Ok(false),
                 Some(existing) => Property::data(
@@ -283,7 +300,7 @@ fn set_receiver_symbol_data_property(
             function.define_symbol_property(symbol.clone(), descriptor);
             Ok(true)
         }
-        Value::Array(elements) => {
+        crate::ValueOwned::Array(elements) => {
             let descriptor = match elements.own_symbol_property(symbol) {
                 Some(existing) if !existing.writable => return Ok(false),
                 Some(existing) => Property::data(
@@ -298,15 +315,15 @@ fn set_receiver_symbol_data_property(
             elements.define_symbol_property(symbol.clone(), descriptor);
             Ok(true)
         }
-        Value::Proxy(proxy) => {
+        crate::ValueOwned::Proxy(proxy) => {
             set_proxy_receiver_data_property(proxy, PropertyKey::Symbol(symbol.clone()), value, env)
         }
-        Value::String(_)
-        | Value::Number(_)
-        | Value::BigInt(_)
-        | Value::Boolean(_)
-        | Value::Null
-        | Value::Undefined => Ok(false),
+        crate::ValueOwned::String(_)
+        | crate::ValueOwned::Number(_)
+        | crate::ValueOwned::BigInt(_)
+        | crate::ValueOwned::Boolean(_)
+        | crate::ValueOwned::Null
+        | crate::ValueOwned::Undefined => Ok(false),
     }
 }
 
@@ -320,7 +337,7 @@ fn set_proxy_receiver_data_property(
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<bool, RuntimeError> {
-    let receiver = Value::Proxy(proxy.clone());
+    let receiver = Value::proxy(proxy.clone());
     let existing =
         crate::proxy::proxy_get_own_property_descriptor(proxy, &key, env, |target, env| {
             crate::object::own_property_descriptor_key(target, &key, env)

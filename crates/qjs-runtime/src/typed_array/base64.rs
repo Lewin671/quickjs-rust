@@ -27,7 +27,7 @@ pub(crate) fn native_uint8_array_from_base64(
         return Err(error);
     }
     let values = decoded.bytes.into_iter().map(number_byte).collect();
-    Ok(Value::Object(construct::create_with_values(
+    Ok(Value::object(construct::create_with_values(
         NativeFunction::Uint8Array,
         values,
         env,
@@ -53,12 +53,12 @@ pub(crate) fn native_uint8_array_prototype_to_base64(
     let length = typed_array_length(&object);
     let bytes: Vec<u8> = read_view_elements(&object, 0, length)
         .into_iter()
-        .map(|value| match value {
-            Value::Number(number) => number as u8,
+        .map(|value| match value.into_owned() {
+            crate::ValueOwned::Number(number) => number as u8,
             _ => 0,
         })
         .collect();
-    Ok(Value::String(
+    Ok(Value::string(
         encode_base64(&bytes, options.alphabet, options.omit_padding).into(),
     ))
 }
@@ -110,8 +110,8 @@ pub(crate) fn native_uint8_array_prototype_set_from_base64(
 }
 
 fn base64_source(value: Option<&Value>, method: &str) -> Result<String, RuntimeError> {
-    match value {
-        Some(Value::String(source)) => Ok(source.clone().to_string()),
+    match value.as_ref().map(|v| v.view()) {
+        Some(crate::ValueView::String(source)) => Ok(source.clone().to_string()),
         _ => Err(RuntimeError {
             thrown: None,
             message: format!("TypeError: {method} requires a string"),
@@ -154,16 +154,17 @@ fn to_base64_options(
     let Some(value) = value else {
         return Ok(options);
     };
-    if matches!(value, Value::Undefined) {
+    if matches!(value.view(), crate::ValueView::Undefined) {
         return Ok(options);
     }
-    match value {
-        Value::Object(_)
-        | Value::Array(_)
-        | Value::Function(_)
-        | Value::Map(_)
-        | Value::Proxy(_)
-        | Value::Set(_) => {
+    match value.into_owned() {
+        value @ (crate::ValueOwned::Object(_)
+        | crate::ValueOwned::Array(_)
+        | crate::ValueOwned::Function(_)
+        | crate::ValueOwned::Map(_)
+        | crate::ValueOwned::Proxy(_)
+        | crate::ValueOwned::Set(_)) => {
+            let value = value.into_value();
             options.alphabet =
                 base64_alphabet_option(property_value(value.clone(), "alphabet", env)?)?;
             let omit_padding = property_value(value, "omitPadding", env)?;
@@ -216,28 +217,29 @@ fn base64_decode_options(
     let Some(value) = value else {
         return Ok(options);
     };
-    if matches!(value, Value::Undefined) {
+    if matches!(value.view(), crate::ValueView::Undefined) {
         return Ok(options);
     }
-    match value {
-        Value::Object(_)
-        | Value::Array(_)
-        | Value::Function(_)
-        | Value::Map(_)
-        | Value::Proxy(_)
-        | Value::Set(_) => {
+    match value.into_owned() {
+        value @ (crate::ValueOwned::Object(_)
+        | crate::ValueOwned::Array(_)
+        | crate::ValueOwned::Function(_)
+        | crate::ValueOwned::Map(_)
+        | crate::ValueOwned::Proxy(_)
+        | crate::ValueOwned::Set(_)) => {
+            let value = value.into_value();
             options.alphabet =
                 base64_alphabet_option(property_value(value.clone(), "alphabet", env)?)?;
             let last_chunk_handling = property_value(value, "lastChunkHandling", env)?;
-            match last_chunk_handling {
-                Value::Undefined => {}
-                Value::String(name) if name.eq_str("loose") => {
+            match last_chunk_handling.into_owned() {
+                crate::ValueOwned::Undefined => {}
+                crate::ValueOwned::String(name) if name.eq_str("loose") => {
                     options.last_chunk_handling = LastChunkHandling::Loose;
                 }
-                Value::String(name) if name.eq_str("strict") => {
+                crate::ValueOwned::String(name) if name.eq_str("strict") => {
                     options.last_chunk_handling = LastChunkHandling::Strict;
                 }
-                Value::String(name) if name.eq_str("stop-before-partial") => {
+                crate::ValueOwned::String(name) if name.eq_str("stop-before-partial") => {
                     options.last_chunk_handling = LastChunkHandling::StopBeforePartial;
                 }
                 _ => {
@@ -257,10 +259,12 @@ fn base64_decode_options(
 }
 
 fn base64_alphabet_option(value: Value) -> Result<Base64Alphabet, RuntimeError> {
-    match value {
-        Value::Undefined => Ok(Base64Alphabet::Base64),
-        Value::String(name) if name.eq_str("base64") => Ok(Base64Alphabet::Base64),
-        Value::String(name) if name.eq_str("base64url") => Ok(Base64Alphabet::Base64Url),
+    match value.into_owned() {
+        crate::ValueOwned::Undefined => Ok(Base64Alphabet::Base64),
+        crate::ValueOwned::String(name) if name.eq_str("base64") => Ok(Base64Alphabet::Base64),
+        crate::ValueOwned::String(name) if name.eq_str("base64url") => {
+            Ok(Base64Alphabet::Base64Url)
+        }
         _ => Err(RuntimeError {
             thrown: None,
             message: "TypeError: invalid base64 alphabet".to_owned(),
@@ -562,7 +566,7 @@ fn is_base64_ascii_whitespace(ch: char) -> bool {
 }
 
 fn number_byte(value: u8) -> Value {
-    Value::Number(value as f64)
+    Value::number(value as f64)
 }
 
 fn set_from_base64_result(read: usize, written: usize, env: &crate::context::Context<'_>) -> Value {
@@ -570,13 +574,13 @@ fn set_from_base64_result(read: usize, written: usize, env: &crate::context::Con
         ObjectRef::with_prototype(HashMap::new(), object_prototype(env), env.realm().atoms());
     result.define_property(
         "read".to_owned(),
-        Property::enumerable(Value::Number(read as f64)),
+        Property::enumerable(Value::number(read as f64)),
     );
     result.define_property(
         "written".to_owned(),
-        Property::enumerable(Value::Number(written as f64)),
+        Property::enumerable(Value::number(written as f64)),
     );
-    Value::Object(result)
+    Value::object(result)
 }
 
 fn syntax_error(message: &str) -> RuntimeError {

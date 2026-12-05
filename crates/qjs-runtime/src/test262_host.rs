@@ -4,7 +4,7 @@ use crate::{GLOBAL_THIS_BINDING, ObjectRef, Property, RuntimeError, Value};
 
 pub(crate) fn native_gc(env: &mut crate::context::Context<'_>) -> Result<Value, RuntimeError> {
     env.runtime.group.collect_garbage_from_js();
-    Ok(Value::Undefined)
+    Ok(Value::undefined())
 }
 
 pub(crate) fn native_create_realm(
@@ -12,10 +12,10 @@ pub(crate) fn native_create_realm(
 ) -> Result<Value, RuntimeError> {
     let atoms = env.realm().atoms().clone();
     let global_object = ObjectRef::new(HashMap::new(), &atoms);
-    let global = Value::Object(global_object.clone());
+    let global = Value::object(global_object.clone());
     let mut values = HashMap::new();
     values.insert(GLOBAL_THIS_BINDING.to_owned(), global.clone());
-    values.insert("undefined".to_owned(), Value::Undefined);
+    values.insert("undefined".to_owned(), Value::undefined());
     let new_realm = crate::context::new_realm_sharing_atoms(values, atoms);
 
     let mut activation = crate::context::ActivationContext::new(
@@ -72,11 +72,11 @@ pub(crate) fn native_create_realm(
         }
         obj_262.define_property(
             "agent".to_owned(),
-            Property::enumerable(Value::Object(agent)),
+            Property::enumerable(Value::object(agent)),
         );
     }
 
-    let value_262 = Value::Object(obj_262);
+    let value_262 = Value::object(obj_262);
     new_realm.insert_value("$262".to_owned(), value_262.clone());
     global_object.define_non_enumerable("$262".to_owned(), value_262.clone());
     Ok(value_262)
@@ -86,17 +86,18 @@ pub(crate) fn native_assert_native_function(
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
     let Some(value) = argument_values.first() else {
-        return Ok(Value::Boolean(false));
+        return Ok(Value::boolean(false));
     };
-    let Ok(Value::String(source)) =
-        crate::function::native_function_prototype_to_string(value.clone())
+    let Ok(crate::ValueOwned::String(source)) =
+        (crate::function::native_function_prototype_to_string(value.clone()))
+            .map(crate::Value::into_owned)
     else {
-        return Ok(Value::Boolean(false));
+        return Ok(Value::boolean(false));
     };
     let Ok(source) = source.to_utf8_strict() else {
-        return Ok(Value::Boolean(false));
+        return Ok(Value::boolean(false));
     };
-    Ok(Value::Boolean(is_native_function_source(&source)))
+    Ok(Value::boolean(is_native_function_source(&source)))
 }
 
 fn is_native_function_source(source: &str) -> bool {

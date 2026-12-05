@@ -273,7 +273,10 @@ pub(super) fn math_sum_precise(
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
     math_builtins::native_math_sum_precise(
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )
 }

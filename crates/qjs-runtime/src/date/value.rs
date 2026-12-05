@@ -34,7 +34,7 @@ pub(super) fn parse_date_string(source: &crate::JsString) -> f64 {
 
 pub(super) fn date_value(this_value: Value) -> Result<f64, RuntimeError> {
     // One lookup of the time value, which is also the Date check.
-    let Value::Object(object) = &this_value else {
+    let crate::ValueView::Object(object) = (this_value).view() else {
         return Err(RuntimeError {
             thrown: None,
             message: "Date method receiver is not an object".to_owned(),
@@ -54,7 +54,7 @@ pub(super) fn date_value_from_object(object: &ObjectRef) -> Result<f64, RuntimeE
 }
 
 pub(super) fn date_object(this_value: Value) -> Result<ObjectRef, RuntimeError> {
-    let Value::Object(object) = this_value else {
+    let crate::ValueOwned::Object(object) = this_value.into_owned() else {
         return Err(RuntimeError {
             thrown: None,
             message: "Date method receiver is not an object".to_owned(),

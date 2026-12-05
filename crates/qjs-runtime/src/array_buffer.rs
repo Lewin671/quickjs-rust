@@ -48,12 +48,12 @@ pub(crate) fn install_array_buffer(
     );
     array_buffer_prototype.define_non_enumerable(
         "constructor".to_owned(),
-        Value::Function(array_buffer_function.clone()),
+        Value::function(array_buffer_function.clone()),
     );
     array_buffer_prototype.define_property(
         "byteLength".to_owned(),
         Property::accessor(
-            Some(Value::Function(Function::new_native(
+            Some(Value::function(Function::new_native(
                 Some("get byteLength"),
                 0,
                 NativeFunction::ArrayBufferPrototypeByteLength,
@@ -77,7 +77,7 @@ pub(crate) fn install_array_buffer(
         array_buffer_prototype.define_property(
             name.to_owned(),
             Property::accessor(
-                Some(Value::Function(Function::new_native(
+                Some(Value::function(Function::new_native(
                     Some(&format!("get {name}")),
                     0,
                     native,
@@ -92,7 +92,7 @@ pub(crate) fn install_array_buffer(
     }
     array_buffer_prototype.define_non_enumerable(
         "resize".to_owned(),
-        Value::Function(Function::new_native(
+        Value::function(Function::new_native(
             Some("resize"),
             1,
             NativeFunction::ArrayBufferPrototypeResize,
@@ -102,7 +102,7 @@ pub(crate) fn install_array_buffer(
     );
     array_buffer_prototype.define_non_enumerable(
         "slice".to_owned(),
-        Value::Function(Function::new_native(
+        Value::function(Function::new_native(
             Some("slice"),
             2,
             NativeFunction::ArrayBufferPrototypeSlice,
@@ -112,7 +112,7 @@ pub(crate) fn install_array_buffer(
     );
     array_buffer_prototype.define_non_enumerable(
         "sliceToImmutable".to_owned(),
-        Value::Function(Function::new_native(
+        Value::function(Function::new_native(
             Some("sliceToImmutable"),
             2,
             NativeFunction::ArrayBufferPrototypeSliceToImmutable,
@@ -122,7 +122,7 @@ pub(crate) fn install_array_buffer(
     );
     array_buffer_prototype.define_non_enumerable(
         "transfer".to_owned(),
-        Value::Function(Function::new_native(
+        Value::function(Function::new_native(
             Some("transfer"),
             0,
             NativeFunction::ArrayBufferPrototypeTransfer,
@@ -132,7 +132,7 @@ pub(crate) fn install_array_buffer(
     );
     array_buffer_prototype.define_non_enumerable(
         "transferToFixedLength".to_owned(),
-        Value::Function(Function::new_native(
+        Value::function(Function::new_native(
             Some("transferToFixedLength"),
             0,
             NativeFunction::ArrayBufferPrototypeTransferToFixedLength,
@@ -142,7 +142,7 @@ pub(crate) fn install_array_buffer(
     );
     array_buffer_prototype.define_non_enumerable(
         "transferToImmutable".to_owned(),
-        Value::Function(Function::new_native(
+        Value::function(Function::new_native(
             Some("transferToImmutable"),
             0,
             NativeFunction::ArrayBufferPrototypeTransferToImmutable,
@@ -156,11 +156,11 @@ pub(crate) fn install_array_buffer(
     );
     array_buffer_function.define_property(
         "prototype".to_owned(),
-        Property::fixed_non_enumerable(Value::Object(array_buffer_prototype)),
+        Property::fixed_non_enumerable(Value::object(array_buffer_prototype)),
     );
     array_buffer_function.define_property(
         "isView".to_owned(),
-        Property::non_enumerable(Value::Function(Function::new_native(
+        Property::non_enumerable(Value::function(Function::new_native(
             Some("isView"),
             1,
             NativeFunction::ArrayBufferIsView,
@@ -174,9 +174,9 @@ pub(crate) fn install_array_buffer(
         crate::context::IntrinsicConstructor::ArrayBuffer,
         array_buffer_function.clone(),
     );
-    let array_buffer_value = Value::Function(array_buffer_function);
+    let array_buffer_value = Value::function(array_buffer_function);
     env.insert_realm("ArrayBuffer".to_owned(), array_buffer_value.clone());
-    if let Value::Object(global_object) = global_this {
+    if let crate::ValueView::Object(global_object) = global_this.view() {
         global_object.define_non_enumerable("ArrayBuffer".to_owned(), array_buffer_value);
     }
 }
@@ -195,7 +195,10 @@ pub(crate) fn native_array_buffer(
         });
     }
     let length = to_index_unbounded(
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
     let max_byte_length = resizable_max_byte_length(argument_values.get(1).cloned(), env)?;
@@ -205,8 +208,8 @@ pub(crate) fn native_array_buffer(
             message: "RangeError: maxByteLength is smaller than ArrayBuffer length".to_owned(),
         });
     }
-    let object = match this_value {
-        Value::Object(object) => object,
+    let object = match this_value.into_owned() {
+        crate::ValueOwned::Object(object) => object,
         _ => ObjectRef::with_prototype_slot(
             HashMap::new(),
             crate::native_construct_prototype_slot(function, env)?,
@@ -221,19 +224,19 @@ pub(crate) fn native_array_buffer(
     if let Some(max) = max_byte_length {
         define_array_buffer_max_byte_length(&object, max);
     }
-    Ok(Value::Object(object))
+    Ok(Value::object(object))
 }
 
 pub(crate) fn native_array_buffer_is_view(
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
     let is_view = matches!(
-        argument_values.first(),
-        Some(Value::Object(object))
+        argument_values.first().as_ref().map(|v| v.view()),
+        Some(crate::ValueView::Object(object))
             if crate::typed_array::is_typed_array_object(object)
                 || crate::data_view::is_data_view_object(object)
     );
-    Ok(Value::Boolean(is_view))
+    Ok(Value::boolean(is_view))
 }
 
 pub(crate) fn native_array_buffer_prototype_byte_length(
@@ -242,9 +245,9 @@ pub(crate) fn native_array_buffer_prototype_byte_length(
     let object = array_buffer_object(&this_value)?;
     // A detached buffer reports a byte length of 0 rather than throwing.
     if is_detached(&object) {
-        return Ok(Value::Number(0.0));
+        return Ok(Value::number(0.0));
     }
-    Ok(Value::Number(array_buffer_bytes(&object).len() as f64))
+    Ok(Value::number(array_buffer_bytes(&object).len() as f64))
 }
 
 pub(crate) fn native_array_buffer_prototype_max_byte_length(
@@ -252,9 +255,9 @@ pub(crate) fn native_array_buffer_prototype_max_byte_length(
 ) -> Result<Value, RuntimeError> {
     let object = array_buffer_object(&this_value)?;
     if is_detached(&object) {
-        return Ok(Value::Number(0.0));
+        return Ok(Value::number(0.0));
     }
-    Ok(Value::Number(
+    Ok(Value::number(
         array_buffer_max_byte_length(&object).unwrap_or_else(|| array_buffer_bytes(&object).len())
             as f64,
     ))
@@ -264,21 +267,21 @@ pub(crate) fn native_array_buffer_prototype_resizable(
     this_value: Value,
 ) -> Result<Value, RuntimeError> {
     let object = array_buffer_object(&this_value)?;
-    Ok(Value::Boolean(is_resizable(&object)))
+    Ok(Value::boolean(is_resizable(&object)))
 }
 
 pub(crate) fn native_array_buffer_prototype_detached(
     this_value: Value,
 ) -> Result<Value, RuntimeError> {
     let object = array_buffer_object(&this_value)?;
-    Ok(Value::Boolean(is_detached(&object)))
+    Ok(Value::boolean(is_detached(&object)))
 }
 
 pub(crate) fn native_array_buffer_prototype_immutable(
     this_value: Value,
 ) -> Result<Value, RuntimeError> {
     let object = array_buffer_object(&this_value)?;
-    Ok(Value::Boolean(is_immutable(&object)))
+    Ok(Value::boolean(is_immutable(&object)))
 }
 
 pub(crate) fn native_array_buffer_prototype_resize(
@@ -300,7 +303,10 @@ pub(crate) fn native_array_buffer_prototype_resize(
         });
     };
     let new_length = to_index(
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
     if is_detached(&object) {
@@ -315,7 +321,7 @@ pub(crate) fn native_array_buffer_prototype_resize(
     let mut bytes = array_buffer_bytes(&object);
     bytes.resize(new_length, 0);
     set_array_buffer_bytes(&object, bytes);
-    Ok(Value::Undefined)
+    Ok(Value::undefined())
 }
 
 pub(crate) fn native_array_buffer_prototype_slice(
@@ -329,13 +335,19 @@ pub(crate) fn native_array_buffer_prototype_slice(
     }
     let length = array_buffer_bytes(&object).len();
     let start = slice_index(
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         length,
         0,
         env,
     )?;
     let end = slice_index(
-        argument_values.get(1).cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .get(1)
+            .cloned()
+            .unwrap_or(Value::undefined()),
         length,
         length,
         env,
@@ -344,13 +356,13 @@ pub(crate) fn native_array_buffer_prototype_slice(
     let default_constructor = env
         .realm()
         .intrinsic_constructor(crate::context::IntrinsicConstructor::ArrayBuffer)
-        .map(Value::Function)
-        .unwrap_or(Value::Undefined);
+        .map(Value::function)
+        .unwrap_or(Value::undefined());
     let constructor = species_constructor(this_value.clone(), default_constructor, env)?;
     let result_value = construct_function(
         constructor.clone(),
         constructor,
-        vec![Value::Number(new_length as f64)],
+        vec![Value::number(new_length as f64)],
         env,
     )?;
     if result_value.same_value(&this_value) {
@@ -385,7 +397,7 @@ pub(crate) fn native_array_buffer_prototype_slice(
     let mut result_bytes = array_buffer_bytes(&result);
     result_bytes[..new_length].copy_from_slice(&slice);
     set_array_buffer_bytes(&result, result_bytes);
-    Ok(Value::Object(result))
+    Ok(Value::object(result))
 }
 
 pub(crate) fn native_array_buffer_prototype_slice_to_immutable(
@@ -399,13 +411,19 @@ pub(crate) fn native_array_buffer_prototype_slice_to_immutable(
     }
     let length = array_buffer_bytes(&object).len();
     let start = slice_index(
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         length,
         0,
         env,
     )?;
     let end = slice_index(
-        argument_values.get(1).cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .get(1)
+            .cloned()
+            .unwrap_or(Value::undefined()),
         length,
         length,
         env,
@@ -433,7 +451,7 @@ pub(crate) fn native_array_buffer_prototype_slice_to_immutable(
     let result = ObjectRef::with_prototype_slot(HashMap::new(), prototype, env.realm().atoms());
     define_array_buffer_data(&result, slice);
     define_array_buffer_immutable(&result);
-    Ok(Value::Object(result))
+    Ok(Value::object(result))
 }
 
 pub(crate) fn native_array_buffer_prototype_transfer(
@@ -478,9 +496,9 @@ fn array_buffer_copy_and_detach(
     kind: TransferKind,
 ) -> Result<Value, RuntimeError> {
     let object = array_buffer_object(&this_value)?;
-    let new_length = match argument_values.first() {
-        Some(Value::Undefined) | None => array_buffer_bytes(&object).len(),
-        Some(value) => to_index(value.clone(), env)?,
+    let new_length = match argument_values.first().as_ref().map(|v| v.view()) {
+        Some(crate::ValueView::Undefined) | None => array_buffer_bytes(&object).len(),
+        Some(value) => to_index(value.to_value(), env)?,
     };
     if is_detached(&object) {
         return Err(detached_error());
@@ -519,7 +537,7 @@ fn array_buffer_copy_and_detach(
         TransferKind::Immutable => define_array_buffer_immutable(&result),
     }
     detach(&object)?;
-    Ok(Value::Object(result))
+    Ok(Value::object(result))
 }
 
 pub(super) fn resizable_max_byte_length(
@@ -529,14 +547,14 @@ pub(super) fn resizable_max_byte_length(
     let Some(options) = options else {
         return Ok(None);
     };
-    if matches!(options, Value::Undefined) {
+    if matches!(options.view(), crate::ValueView::Undefined) {
         return Ok(None);
     }
     if !is_object_value(&options) {
         return Ok(None);
     }
     let max = property_value(options, "maxByteLength", env)?;
-    if matches!(max, Value::Undefined) {
+    if matches!(max.view(), crate::ValueView::Undefined) {
         return Ok(None);
     }
     Ok(Some(to_index_unbounded(max, env)?))
@@ -548,7 +566,7 @@ pub(super) fn species_constructor(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let constructor = property_value(value, "constructor", env)?;
-    if matches!(constructor, Value::Undefined) {
+    if matches!(constructor.view(), crate::ValueView::Undefined) {
         return Ok(default);
     }
     if !is_object_value(&constructor) {
@@ -558,7 +576,10 @@ pub(super) fn species_constructor(
         Some(symbol) => property_value_key(constructor, &PropertyKey::Symbol(symbol), env)?,
         None => return Ok(default),
     };
-    if matches!(species, Value::Undefined | Value::Null) {
+    if matches!(
+        species.view(),
+        crate::ValueView::Undefined | crate::ValueView::Null
+    ) {
         return Ok(default);
     }
     ensure_constructor(&species).map_err(|_| array_buffer_species_constructor_error())?;
@@ -574,11 +595,15 @@ fn array_buffer_species_constructor_error() -> RuntimeError {
 
 fn is_object_value(value: &Value) -> bool {
     matches!(
-        value,
-        Value::Object(object) if !symbol::is_symbol_primitive(object)
+        value.view(),
+        crate::ValueView::Object(object) if !symbol::is_symbol_primitive(object)
     ) || matches!(
-        value,
-        Value::Array(_) | Value::Function(_) | Value::Map(_) | Value::Set(_) | Value::Proxy(_)
+        value.view(),
+        crate::ValueView::Array(_)
+            | crate::ValueView::Function(_)
+            | crate::ValueView::Map(_)
+            | crate::ValueView::Set(_)
+            | crate::ValueView::Proxy(_)
     )
 }
 
@@ -608,8 +633,8 @@ pub(crate) fn is_array_buffer_object(object: &ObjectRef) -> bool {
 
 /// The `ArrayBuffer` receiver as an object, after a brand check.
 pub(crate) fn array_buffer_object(value: &Value) -> Result<ObjectRef, RuntimeError> {
-    match value {
-        Value::Object(object) if is_array_buffer_object(object) => Ok(object.clone()),
+    match value.view() {
+        crate::ValueView::Object(object) if is_array_buffer_object(object) => Ok(object.clone()),
         _ => Err(array_buffer_receiver_error()),
     }
 }
@@ -765,12 +790,14 @@ pub(crate) fn detach(object: &ObjectRef) -> Result<(), RuntimeError> {
 /// it is an `ArrayBuffer`, returning `null` (the spec's DetachArrayBuffer
 /// result) in all cases.
 pub(crate) fn native_detach_array_buffer(argument_values: &[Value]) -> Result<Value, RuntimeError> {
-    if let Some(Value::Object(object)) = argument_values.first() {
+    if let Some(crate::ValueView::Object(object)) =
+        argument_values.first().as_ref().map(|v| v.view())
+    {
         if is_array_buffer_object(object) {
             detach(object)?;
         }
     }
-    Ok(Value::Null)
+    Ok(Value::null())
 }
 
 pub(crate) fn detached_error() -> RuntimeError {
@@ -827,7 +854,7 @@ pub(super) fn slice_index(
     default: usize,
     env: &mut crate::context::Context<'_>,
 ) -> Result<usize, RuntimeError> {
-    if matches!(value, Value::Undefined) {
+    if matches!(value.view(), crate::ValueView::Undefined) {
         return Ok(default);
     }
     let number = to_number_with_env(value, env)?;

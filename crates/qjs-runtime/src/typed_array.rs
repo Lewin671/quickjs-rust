@@ -107,11 +107,11 @@ pub(crate) fn install_typed_arrays(
     );
     typed_array_intrinsic.define_property(
         "prototype".to_owned(),
-        Property::fixed_non_enumerable(Value::Object(typed_array_prototype.clone())),
+        Property::fixed_non_enumerable(Value::object(typed_array_prototype.clone())),
     );
     typed_array_prototype.define_non_enumerable(
         "constructor".to_owned(),
-        Value::Function(typed_array_intrinsic.clone()),
+        Value::function(typed_array_intrinsic.clone()),
     );
     symbol::define_species_accessor(env, &typed_array_intrinsic);
     install_typed_array_static_methods(&typed_array_intrinsic);
@@ -157,7 +157,7 @@ fn install_typed_array_static_methods(intrinsic: &Function) {
     ] {
         intrinsic.define_property(
             name.to_owned(),
-            Property::non_enumerable(Value::Function(Function::new_native(
+            Property::non_enumerable(Value::function(Function::new_native(
                 Some(name),
                 length,
                 native,
@@ -183,7 +183,7 @@ fn install_typed_array_prototype_accessors(
         prototype.define_property(
             name.to_owned(),
             Property::accessor(
-                Some(Value::Function(Function::new_native(
+                Some(Value::function(Function::new_native(
                     Some(&format!("get {name}")),
                     0,
                     native,
@@ -202,7 +202,7 @@ fn install_typed_array_prototype_accessors(
         prototype.define_symbol_property(
             symbol,
             Property::accessor(
-                Some(Value::Function(Function::new_native(
+                Some(Value::function(Function::new_native(
                     Some("get [Symbol.toStringTag]"),
                     0,
                     NativeFunction::TypedArrayPrototypeToStringTag,
@@ -293,7 +293,7 @@ fn define_prototype_method(
 ) {
     prototype.define_non_enumerable(
         name.to_owned(),
-        Value::Function(Function::new_native(
+        Value::function(Function::new_native(
             Some(name),
             length,
             native,
@@ -331,15 +331,15 @@ fn install_typed_array_constructor(
         .set_internal_prototype_slot(Some(Prototype::Function(typed_array_intrinsic.clone())));
     constructor.define_property(
         "BYTES_PER_ELEMENT".to_owned(),
-        Property::fixed_non_enumerable(Value::Number(bytes)),
+        Property::fixed_non_enumerable(Value::number(bytes)),
     );
     prototype.define_non_enumerable(
         "constructor".to_owned(),
-        Value::Function(constructor.clone()),
+        Value::function(constructor.clone()),
     );
     prototype.define_property(
         "BYTES_PER_ELEMENT".to_owned(),
-        Property::fixed_non_enumerable(Value::Number(bytes)),
+        Property::fixed_non_enumerable(Value::number(bytes)),
     );
     if let Some(kind) = crate::context::ConstructorIntrinsic::from_native(native) {
         env.realm()
@@ -351,12 +351,12 @@ fn install_typed_array_constructor(
     }
     constructor.define_property(
         "prototype".to_owned(),
-        Property::fixed_non_enumerable(Value::Object(prototype)),
+        Property::fixed_non_enumerable(Value::object(prototype)),
     );
 
-    let value = Value::Function(constructor);
+    let value = Value::function(constructor);
     env.insert_realm(name.to_owned(), value.clone());
-    if let Value::Object(global_object) = global_this {
+    if let crate::ValueView::Object(global_object) = global_this.view() {
         global_object.define_non_enumerable(name.to_owned(), value);
     }
 }
@@ -395,7 +395,7 @@ fn install_uint8_array_prototype_methods(realm: &crate::function::Realm, prototy
 fn install_uint8_array_static_methods(constructor: &Function) {
     constructor.define_property(
         "fromBase64".to_owned(),
-        Property::non_enumerable(Value::Function(Function::new_native(
+        Property::non_enumerable(Value::function(Function::new_native(
             Some("fromBase64"),
             1,
             NativeFunction::Uint8ArrayFromBase64,
@@ -405,7 +405,7 @@ fn install_uint8_array_static_methods(constructor: &Function) {
     );
     constructor.define_property(
         "fromHex".to_owned(),
-        Property::non_enumerable(Value::Function(Function::new_native(
+        Property::non_enumerable(Value::function(Function::new_native(
             Some("fromHex"),
             1,
             NativeFunction::Uint8ArrayFromHex,
@@ -422,7 +422,7 @@ pub(crate) fn native_typed_array_prototype_buffer(
     this_value: Value,
 ) -> Result<Value, RuntimeError> {
     let object = typed_array_receiver(&this_value)?;
-    Ok(typed_array_buffer(&object).map_or(Value::Undefined, Value::Object))
+    Ok(typed_array_buffer(&object).map_or(Value::undefined(), Value::object))
 }
 
 /// `get %TypedArray.prototype%[Symbol.toStringTag]`: the kind name, or
@@ -430,13 +430,13 @@ pub(crate) fn native_typed_array_prototype_buffer(
 pub(crate) fn native_typed_array_prototype_to_string_tag(
     this_value: Value,
 ) -> Result<Value, RuntimeError> {
-    match this_value {
-        Value::Object(object) if is_typed_array_object(&object) => Ok(Value::String(
+    match this_value.into_owned() {
+        crate::ValueOwned::Object(object) if is_typed_array_object(&object) => Ok(Value::string(
             typed_array_name(typed_array_kind(&object))
                 .to_owned()
                 .into(),
         )),
-        _ => Ok(Value::Undefined),
+        _ => Ok(Value::undefined()),
     }
 }
 
@@ -446,11 +446,11 @@ pub(crate) fn native_typed_array_prototype_byte_length(
 ) -> Result<Value, RuntimeError> {
     let object = typed_array_receiver(&this_value)?;
     if typed_array_buffer_detached(&object) {
-        return Ok(Value::Number(0.0));
+        return Ok(Value::number(0.0));
     }
     let length = typed_array_length(&object);
     let element = bytes_per_element(typed_array_kind(&object)) as f64;
-    Ok(Value::Number(length as f64 * element))
+    Ok(Value::number(length as f64 * element))
 }
 
 /// `get %TypedArray.prototype%.byteOffset`.
@@ -459,12 +459,12 @@ pub(crate) fn native_typed_array_prototype_byte_offset(
 ) -> Result<Value, RuntimeError> {
     let object = typed_array_receiver(&this_value)?;
     if typed_array_buffer_detached(&object) {
-        return Ok(Value::Number(0.0));
+        return Ok(Value::number(0.0));
     }
     if typed_array_is_out_of_bounds(&object) {
-        return Ok(Value::Number(0.0));
+        return Ok(Value::number(0.0));
     }
-    Ok(Value::Number(typed_array_byte_offset(&object) as f64))
+    Ok(Value::number(typed_array_byte_offset(&object) as f64))
 }
 
 /// `get %TypedArray.prototype%.length`.
@@ -473,14 +473,14 @@ pub(crate) fn native_typed_array_prototype_length(
 ) -> Result<Value, RuntimeError> {
     let object = typed_array_receiver(&this_value)?;
     if typed_array_buffer_detached(&object) {
-        return Ok(Value::Number(0.0));
+        return Ok(Value::number(0.0));
     }
-    Ok(Value::Number(typed_array_length(&object) as f64))
+    Ok(Value::number(typed_array_length(&object) as f64))
 }
 
 pub(crate) fn typed_array_receiver(value: &Value) -> Result<ObjectRef, RuntimeError> {
-    match value {
-        Value::Object(object) if is_typed_array_object(object) => Ok(object.clone()),
+    match value.view() {
+        crate::ValueView::Object(object) if is_typed_array_object(object) => Ok(object.clone()),
         _ => Err(typed_array_receiver_error()),
     }
 }
@@ -542,7 +542,7 @@ pub(crate) fn create_immutable_uint8_array(
 ) -> ObjectRef {
     let values = bytes
         .iter()
-        .map(|byte| Value::Number(f64::from(*byte)))
+        .map(|byte| Value::number(f64::from(*byte)))
         .collect();
     let object = construct::create_with_values(NativeFunction::Uint8Array, values, env);
     if let Some(buffer) = typed_array_buffer(&object) {
@@ -576,7 +576,7 @@ pub(crate) fn typed_array_species_create_read(
     env: &mut crate::context::Context<'_>,
 ) -> Result<(Value, ObjectRef), RuntimeError> {
     let (result, object) =
-        typed_array_species_create_with_args(exemplar, vec![Value::Number(length as f64)], env)?;
+        typed_array_species_create_with_args(exemplar, vec![Value::number(length as f64)], env)?;
     if typed_array_length(&object) < length {
         return Err(RuntimeError {
             thrown: None,
@@ -597,8 +597,8 @@ pub(crate) fn typed_array_species_create_with_args(
     let default_constructor =
         crate::context::IntrinsicConstructor::from_native(typed_array_kind(exemplar))
             .and_then(|kind| env.realm().intrinsic_constructor(kind))
-            .map(Value::Function)
-            .unwrap_or(Value::Undefined);
+            .map(Value::function)
+            .unwrap_or(Value::undefined());
     let constructor = typed_array_species_constructor(exemplar, default_constructor, env)?;
     ensure_constructor(&constructor).map_err(|_| RuntimeError {
         thrown: None,
@@ -614,8 +614,8 @@ fn typed_array_species_constructor(
     default_constructor: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let constructor = property_value(Value::Object(exemplar.clone()), "constructor", env)?;
-    if matches!(constructor, Value::Undefined) {
+    let constructor = property_value(Value::object(exemplar.clone()), "constructor", env)?;
+    if matches!(constructor.view(), crate::ValueView::Undefined) {
         return Ok(default_constructor);
     }
     if !is_object_like(&constructor) {
@@ -626,22 +626,30 @@ fn typed_array_species_constructor(
     }
     let species = match symbol::species_symbol(env) {
         Some(symbol) => property_value_key(constructor, &PropertyKey::Symbol(symbol), env)?,
-        None => Value::Undefined,
+        None => Value::undefined(),
     };
-    if matches!(species, Value::Undefined | Value::Null) {
+    if matches!(
+        species.view(),
+        crate::ValueView::Undefined | crate::ValueView::Null
+    ) {
         return Ok(default_constructor);
     }
     Ok(species)
 }
 
 fn is_object_like(value: &Value) -> bool {
-    if matches!(value, Value::Object(object) if symbol::is_symbol_primitive(object)) {
+    if matches!(value.view(), crate::ValueView::Object(object) if symbol::is_symbol_primitive(object))
+    {
         return false;
     }
     matches!(
-        value,
-        Value::Object(_) | Value::Function(_) | Value::Array(_) | Value::Map(_) | Value::Set(_)
-    ) || matches!(value, Value::Proxy(_))
+        value.view(),
+        crate::ValueView::Object(_)
+            | crate::ValueView::Function(_)
+            | crate::ValueView::Array(_)
+            | crate::ValueView::Map(_)
+            | crate::ValueView::Set(_)
+    ) || matches!(value.view(), crate::ValueView::Proxy(_))
 }
 
 // --- Internal-slot helpers ---------------------------------------------------

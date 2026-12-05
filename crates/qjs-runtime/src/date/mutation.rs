@@ -17,12 +17,15 @@ pub(crate) fn native_date_prototype_set_time(
 ) -> Result<Value, RuntimeError> {
     let object = date_object(this_value)?;
     let time = to_number_with_env(
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
     let clipped = time_clip(time);
     define_date_value(&object, clipped);
-    Ok(Value::Number(clipped))
+    Ok(Value::number(clipped))
 }
 
 pub(crate) fn native_date_prototype_set_year(
@@ -33,12 +36,15 @@ pub(crate) fn native_date_prototype_set_year(
     let object = date_object(this_value)?;
     let millis = date_value_from_object(&object)?;
     let year = to_number_with_env(
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
     if year.is_nan() {
         define_date_value(&object, f64::NAN);
-        return Ok(Value::Number(f64::NAN));
+        return Ok(Value::number(f64::NAN));
     }
 
     let base = if millis.is_nan() { 0.0 } else { millis };
@@ -56,7 +62,7 @@ pub(crate) fn native_date_prototype_set_year(
         time_within_day(base),
     ));
     define_date_value(&object, updated);
-    Ok(Value::Number(updated))
+    Ok(Value::number(updated))
 }
 
 pub(crate) fn native_date_prototype_set_utc_full_year(
@@ -69,7 +75,10 @@ pub(crate) fn native_date_prototype_set_utc_full_year(
     let base = if millis.is_nan() { 0.0 } else { millis };
     let components = utc_date_time(base);
     let year = to_number_with_env(
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
     let month = optional_number(argument_values, 1, f64::from(components.month), env)?;
@@ -81,7 +90,7 @@ pub(crate) fn native_date_prototype_set_utc_full_year(
         time_within_day(base),
     ));
     define_date_value(&object, updated);
-    Ok(Value::Number(updated))
+    Ok(Value::number(updated))
 }
 
 pub(crate) fn native_date_prototype_set_utc_date(
@@ -97,11 +106,14 @@ pub(crate) fn native_date_prototype_set_utc_date(
         utc_date_time(0.0)
     };
     let date = to_number_with_env(
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
     if !millis.is_finite() {
-        return Ok(Value::Number(f64::NAN));
+        return Ok(Value::number(f64::NAN));
     }
     let updated = time_clip(utc_time_from_components(
         f64::from(components.year),
@@ -110,7 +122,7 @@ pub(crate) fn native_date_prototype_set_utc_date(
         time_within_day(millis),
     ));
     define_date_value(&object, updated);
-    Ok(Value::Number(updated))
+    Ok(Value::number(updated))
 }
 
 pub(crate) fn native_date_prototype_set_utc_hours(
@@ -150,12 +162,15 @@ pub(crate) fn native_date_prototype_set_utc_month(
         utc_date_time(0.0)
     };
     let month = to_number_with_env(
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
     let date = optional_number(argument_values, 1, f64::from(components.date), env)?;
     if !millis.is_finite() {
-        return Ok(Value::Number(f64::NAN));
+        return Ok(Value::number(f64::NAN));
     }
     let updated = time_clip(utc_time_from_components(
         f64::from(components.year),
@@ -164,7 +179,7 @@ pub(crate) fn native_date_prototype_set_utc_month(
         time_within_day(millis),
     ));
     define_date_value(&object, updated);
-    Ok(Value::Number(updated))
+    Ok(Value::number(updated))
 }
 
 pub(crate) fn native_date_prototype_set_utc_seconds(
@@ -199,10 +214,10 @@ fn set_utc_time_fields(
     }
     if argument_values.is_empty() {
         define_date_value(&object, f64::NAN);
-        return Ok(Value::Number(f64::NAN));
+        return Ok(Value::number(f64::NAN));
     }
     if !millis.is_finite() {
-        return Ok(Value::Number(f64::NAN));
+        return Ok(Value::number(f64::NAN));
     }
     let updated = time_clip(
         millis - time_within_day(millis)
@@ -214,7 +229,7 @@ fn set_utc_time_fields(
             ),
     );
     define_date_value(&object, updated);
-    Ok(Value::Number(updated))
+    Ok(Value::number(updated))
 }
 
 fn optional_number(

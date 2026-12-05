@@ -14,23 +14,23 @@ pub(crate) fn native_number(
     is_construct: bool,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let number = match argument_values.first() {
-        Some(Value::BigInt(value)) => value.to_f64().unwrap_or_else(|| {
+    let number = match argument_values.first().as_ref().map(|v| v.view()) {
+        Some(crate::ValueView::BigInt(value)) => value.to_f64().unwrap_or_else(|| {
             if value.sign() == num_bigint::Sign::Minus {
                 f64::NEG_INFINITY
             } else {
                 f64::INFINITY
             }
         }),
-        Some(value) => to_number_with_env(value.clone(), env)?,
+        Some(value) => to_number_with_env(value.to_value(), env)?,
         None => 0.0,
     };
     if !is_construct {
-        return Ok(Value::Number(number));
+        return Ok(Value::number(number));
     }
 
-    let object = match this_value {
-        Value::Object(object) => object,
+    let object = match this_value.into_owned() {
+        crate::ValueOwned::Object(object) => object,
         _ => ObjectRef::with_prototype_slot(
             HashMap::new(),
             crate::native_construct_prototype_slot(function, env)?,
@@ -38,7 +38,7 @@ pub(crate) fn native_number(
         ),
     };
     object.set_number_data(number);
-    Ok(Value::Object(object))
+    Ok(Value::object(object))
 }
 
 pub(crate) fn native_number_prototype_to_string(
@@ -48,10 +48,13 @@ pub(crate) fn native_number_prototype_to_string(
 ) -> Result<Value, RuntimeError> {
     let number = this_number_value(this_value)?;
     let radix = number_to_string_radix(
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
-    Ok(Value::String(number_to_radix_string(number, radix)?.into()))
+    Ok(Value::string(number_to_radix_string(number, radix)?.into()))
 }
 
 pub(crate) fn native_number_prototype_to_fixed(
@@ -61,10 +64,13 @@ pub(crate) fn native_number_prototype_to_fixed(
 ) -> Result<Value, RuntimeError> {
     let number = this_number_value(this_value)?;
     let fraction_digits = fraction_digits(
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
-    Ok(Value::String(
+    Ok(Value::string(
         number_to_fixed_string(number, fraction_digits).into(),
     ))
 }
@@ -76,11 +82,14 @@ pub(crate) fn native_number_prototype_to_exponential(
 ) -> Result<Value, RuntimeError> {
     let number = this_number_value(this_value)?;
     let fraction_digits = optional_digit_number(
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
     if !number.is_finite() {
-        return Ok(Value::String(number_to_js_string(number).into()));
+        return Ok(Value::string(number_to_js_string(number).into()));
     }
     let fraction_digits = match fraction_digits {
         Some(digits) => Some(validate_digits(
@@ -91,7 +100,7 @@ pub(crate) fn native_number_prototype_to_exponential(
         )?),
         None => None,
     };
-    Ok(Value::String(
+    Ok(Value::string(
         number_to_exponential_string(number, fraction_digits).into(),
     ))
 }
@@ -102,15 +111,21 @@ pub(crate) fn native_number_prototype_to_precision(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let number = this_number_value(this_value)?;
-    if matches!(argument_values.first(), None | Some(Value::Undefined)) {
-        return Ok(Value::String(number_to_js_string(number).into()));
+    if matches!(
+        argument_values.first().as_ref().map(|v| v.view()),
+        None | Some(crate::ValueView::Undefined)
+    ) {
+        return Ok(Value::string(number_to_js_string(number).into()));
     }
     let precision = optional_digit_number(
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
     if !number.is_finite() {
-        return Ok(Value::String(number_to_js_string(number).into()));
+        return Ok(Value::string(number_to_js_string(number).into()));
     }
     let precision = validate_digits(
         precision.expect("precision undefined handled above"),
@@ -118,19 +133,19 @@ pub(crate) fn native_number_prototype_to_precision(
         100,
         "RangeError: toPrecision precision must be between 1 and 100",
     )?;
-    Ok(Value::String(
+    Ok(Value::string(
         number_to_precision_string(number, Some(precision)).into(),
     ))
 }
 
 pub(crate) fn native_number_prototype_value_of(this_value: Value) -> Result<Value, RuntimeError> {
-    Ok(Value::Number(this_number_value(this_value)?))
+    Ok(Value::number(this_number_value(this_value)?))
 }
 
 fn this_number_value(value: Value) -> Result<f64, RuntimeError> {
-    match value {
-        Value::Number(value) => Ok(value),
-        Value::Object(object) => object.number_data().ok_or_else(|| RuntimeError {
+    match value.into_owned() {
+        crate::ValueOwned::Number(value) => Ok(value),
+        crate::ValueOwned::Object(object) => object.number_data().ok_or_else(|| RuntimeError {
             thrown: None,
             message: "Number.prototype method called on non-number object".to_owned(),
         }),
@@ -145,7 +160,7 @@ fn number_to_string_radix(
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<u32, RuntimeError> {
-    if matches!(value, Value::Undefined) {
+    if matches!(value.view(), crate::ValueView::Undefined) {
         return Ok(10);
     }
     let radix = to_int32_with_env(value, env)?;
@@ -191,7 +206,7 @@ fn optional_digit_number(
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Option<f64>, RuntimeError> {
-    if matches!(value, Value::Undefined) {
+    if matches!(value.view(), crate::ValueView::Undefined) {
         return Ok(None);
     }
     let digits = to_number_with_env(value, env)?;

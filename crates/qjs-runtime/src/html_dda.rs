@@ -18,12 +18,12 @@ pub(crate) fn new_is_html_dda_function(
 }
 
 pub(crate) fn native_is_html_dda() -> Value {
-    Value::Null
+    Value::null()
 }
 
 #[inline]
 pub(crate) fn is_html_dda(value: &Value) -> bool {
-    matches!(value, Value::Function(function)
+    matches!(value.view(), crate::ValueView::Function(function)
         if matches!(function.native_kind(), Some(NativeFunction::IsHtmlDda)))
 }
 
@@ -37,7 +37,7 @@ mod tests {
             eval(
                 "let v = __quickjsRustIsHTMLDDA; typeof v + ':' + !v + ':' + (v == null) + ':' + (v == undefined) + ':' + (v === undefined) + ':' + v();"
             ),
-            Ok(Value::String(
+            Ok(Value::string(
                 "undefined:true:true:true:false:null".to_owned().into()
             ))
         );
@@ -57,7 +57,7 @@ mod tests {
                  }
                  out.join(':');"
             ),
-            Ok(Value::String(
+            Ok(Value::string(
                 "1:1:10:10:10:10:1:1:10:1:".repeat(3).trim_end_matches(':').into()
             ))
         );
@@ -71,7 +71,7 @@ mod tests {
                  [!o, typeof o, o == null, !f, typeof f, f == null, \
                   Object.getOwnPropertyNames(__quickjsRustIsHTMLDDA).length].join(':');"
             ),
-            Ok(Value::String(
+            Ok(Value::string(
                 "false:object:false:false:function:false:2"
                     .to_owned()
                     .into()

@@ -40,7 +40,7 @@ impl PromiseJob {
                 defer_if_last(&mut reaction.handler, pending);
                 match &mut reaction.target {
                     PromiseReactionTarget::NativePromise(promise) => {
-                        let mut v = Value::Object(promise.clone());
+                        let mut v = Value::object(promise.clone());
                         defer_if_last(&mut v, pending);
                     }
                     PromiseReactionTarget::Functions { resolve, reject } => {
@@ -55,7 +55,7 @@ impl PromiseJob {
                 thenable,
                 then,
             } => {
-                let mut v = Value::Object(capability.clone());
+                let mut v = Value::object(capability.clone());
                 defer_if_last(&mut v, pending);
                 defer_if_last(thenable, pending);
                 defer_if_last(then, pending);
@@ -70,7 +70,7 @@ impl PromiseJob {
                 result_promise,
                 rejection,
             } => {
-                let mut v = Value::Object(result_promise.clone());
+                let mut v = Value::object(result_promise.clone());
                 defer_if_last(&mut v, pending);
                 if let Some(rejection) = rejection {
                     defer_if_last(rejection, pending);
@@ -246,13 +246,13 @@ fn run_dynamic_import_job(
                 "TypeError: dynamic import is not supported in this context",
                 env,
             );
-            call_function(reject, Value::Undefined, vec![reason], env, false)?;
+            call_function(reject, Value::undefined(), vec![reason], env, false)?;
             return Ok(());
         }
     };
     match outcome {
         Ok(namespace) => {
-            call_function(resolve, Value::Undefined, vec![namespace], env, false)?;
+            call_function(resolve, Value::undefined(), vec![namespace], env, false)?;
         }
         Err(error) => {
             let reason = match (error.kind, error.thrown) {
@@ -262,7 +262,7 @@ fn run_dynamic_import_job(
                 }
                 (ImportErrorKind::Runtime, None) => error_reason(&error.message, env),
             };
-            call_function(reject, Value::Undefined, vec![reason], env, false)?;
+            call_function(reject, Value::undefined(), vec![reason], env, false)?;
         }
     }
     Ok(())
@@ -279,7 +279,7 @@ fn run_async_dispose_settle_job(
     if let Some(rejection) = rejection {
         settle_promise(&result_promise, PromiseState::Rejected, rejection, env);
     } else {
-        resolve_promise(&result_promise, Value::Undefined, env);
+        resolve_promise(&result_promise, Value::undefined(), env);
     }
     Ok(())
 }
@@ -304,10 +304,10 @@ fn run_promise_reaction_job(
     // The handler completion produces a value or a thrown reason that is fed to
     // the result capability's resolve/reject. Missing handler => identity (for
     // fulfill) or thrower (for reject), per HandleRejection/HandleFulfillment.
-    let completion = match reaction.handler {
-        Value::Function(_) => call_function(
-            reaction.handler,
-            Value::Undefined,
+    let completion = match reaction.handler.into_owned() {
+        crate::ValueOwned::Function(handler) => call_function(
+            Value::function(handler),
+            Value::undefined(),
             vec![argument],
             env,
             false,
@@ -333,11 +333,11 @@ fn settle_reaction_capability(
     match target {
         PromiseReactionTarget::Functions { resolve, reject } => match completion {
             Ok(value) => {
-                call_function(resolve, Value::Undefined, vec![value], env, false)?;
+                call_function(resolve, Value::undefined(), vec![value], env, false)?;
             }
             Err(error) => {
                 let reason = crate::error::runtime_error_to_value(error, env);
-                call_function(reject, Value::Undefined, vec![reason], env, false)?;
+                call_function(reject, Value::undefined(), vec![reason], env, false)?;
             }
         },
         PromiseReactionTarget::NativePromise(capability) => {
@@ -369,13 +369,13 @@ fn run_promise_thenable_job(
     }
     // resolve/reject share one alreadyResolved guard (CreateResolvingFunctions).
     let (resolve, reject) =
-        resolving_function_pair(env.realm(), Value::Object(capability), env.realm().atoms());
+        resolving_function_pair(env.realm(), Value::object(capability), env.realm().atoms());
     if let Err(error) = call_function(then, thenable, vec![resolve, reject.clone()], env, false) {
         // A throw from `then` rejects through the reject function so its
         // alreadyResolved guard suppresses the rejection if the thenable already
         // resolved the promise.
         let reason = crate::error::runtime_error_to_value(error, env);
-        call_function(reject, Value::Undefined, vec![reason], env, false)?;
+        call_function(reject, Value::undefined(), vec![reason], env, false)?;
     }
     Ok(())
 }

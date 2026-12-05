@@ -5,10 +5,16 @@ pub(crate) fn native_reflect_get(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let target = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let target = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     ensure_reflect_object_target(&target, "Reflect.get")?;
     let key = crate::to_property_key_value(
-        argument_values.get(1).cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .get(1)
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
 
@@ -17,19 +23,21 @@ pub(crate) fn native_reflect_get(
         .cloned()
         .unwrap_or_else(|| target.clone());
 
-    Ok(match target {
-        Value::Object(_)
-        | Value::Map(_)
-        | Value::Set(_)
-        | Value::Array(_)
-        | Value::Function(_)
-        | Value::Proxy(_) => property_value_key_with_receiver(target, &key, receiver, env)?,
-        Value::String(_)
-        | Value::Number(_)
-        | Value::BigInt(_)
-        | Value::Boolean(_)
-        | Value::Null
-        | Value::Undefined => unreachable!("target was validated before property get"),
+    Ok(match target.into_owned() {
+        target @ (crate::ValueOwned::Object(_)
+        | crate::ValueOwned::Map(_)
+        | crate::ValueOwned::Set(_)
+        | crate::ValueOwned::Array(_)
+        | crate::ValueOwned::Function(_)
+        | crate::ValueOwned::Proxy(_)) => {
+            property_value_key_with_receiver(target.into_value(), &key, receiver, env)?
+        }
+        crate::ValueOwned::String(_)
+        | crate::ValueOwned::Number(_)
+        | crate::ValueOwned::BigInt(_)
+        | crate::ValueOwned::Boolean(_)
+        | crate::ValueOwned::Null
+        | crate::ValueOwned::Undefined => unreachable!("target was validated before property get"),
     })
 }
 
@@ -37,24 +45,36 @@ pub(crate) fn native_reflect_has(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let target = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let target = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     ensure_reflect_object_target(&target, "Reflect.has")?;
     let key = crate::to_property_key_value(
-        argument_values.get(1).cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .get(1)
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
-    match target {
-        Value::Object(_)
-        | Value::Array(_)
-        | Value::Function(_)
-        | Value::Map(_)
-        | Value::Set(_)
-        | Value::Proxy(_) => Ok(Value::Boolean(has_property_key(target, env, &key)?)),
-        Value::String(_)
-        | Value::Number(_)
-        | Value::BigInt(_)
-        | Value::Boolean(_)
-        | Value::Null
-        | Value::Undefined => unreachable!("target was validated before property lookup"),
+    match target.into_owned() {
+        target @ (crate::ValueOwned::Object(_)
+        | crate::ValueOwned::Array(_)
+        | crate::ValueOwned::Function(_)
+        | crate::ValueOwned::Map(_)
+        | crate::ValueOwned::Set(_)
+        | crate::ValueOwned::Proxy(_)) => Ok(Value::boolean(has_property_key(
+            target.into_value(),
+            env,
+            &key,
+        )?)),
+        crate::ValueOwned::String(_)
+        | crate::ValueOwned::Number(_)
+        | crate::ValueOwned::BigInt(_)
+        | crate::ValueOwned::Boolean(_)
+        | crate::ValueOwned::Null
+        | crate::ValueOwned::Undefined => {
+            unreachable!("target was validated before property lookup")
+        }
     }
 }

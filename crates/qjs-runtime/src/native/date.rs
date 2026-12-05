@@ -224,7 +224,10 @@ pub(super) fn date_prototype_to_json(
 ) -> Result<Value, RuntimeError> {
     date::native_date_prototype_to_json(
         info.this_value.clone(),
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )
 }
@@ -236,7 +239,10 @@ pub(super) fn date_prototype_to_primitive(
 ) -> Result<Value, RuntimeError> {
     date::native_date_prototype_to_primitive(
         info.this_value.clone(),
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )
 }

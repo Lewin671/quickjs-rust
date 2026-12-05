@@ -71,7 +71,7 @@ pub(crate) fn install_weak_set(
     );
     weak_set_prototype.define_non_enumerable(
         "constructor".to_owned(),
-        Value::Function(weak_set_function.clone()),
+        Value::function(weak_set_function.clone()),
     );
     define_weak_set_prototype_function(
         env.realm(),
@@ -100,12 +100,12 @@ pub(crate) fn install_weak_set(
     );
     weak_set_function.define_property(
         "prototype".to_owned(),
-        crate::Property::fixed_non_enumerable(Value::Object(weak_set_prototype)),
+        crate::Property::fixed_non_enumerable(Value::object(weak_set_prototype)),
     );
 
-    let value = Value::Function(weak_set_function);
+    let value = Value::function(weak_set_function);
     env.insert_realm("WeakSet".to_owned(), value.clone());
-    if let Value::Object(global_object) = global_this {
+    if let crate::ValueView::Object(global_object) = global_this.view() {
         global_object.define_non_enumerable("WeakSet".to_owned(), value);
     }
 }
@@ -131,13 +131,16 @@ pub(crate) fn native_weak_set(
     object.set_to_string_tag("WeakSet");
     object.init_weak_set();
     env.realm().atoms().gc().register_weak_set(&object);
-    let weak_set = Value::Object(object);
+    let weak_set = Value::object(object);
 
     if let Some(iterable) = argument_values.first().cloned()
-        && !matches!(iterable, Value::Undefined | Value::Null)
+        && !matches!(
+            iterable.view(),
+            crate::ValueView::Undefined | crate::ValueView::Null
+        )
     {
         let adder = property_value(weak_set.clone(), "add", env)?;
-        if !matches!(adder, Value::Function(_)) {
+        if !matches!(adder.view(), crate::ValueView::Function(_)) {
             return Err(RuntimeError {
                 thrown: None,
                 message: "TypeError: WeakSet constructor add adder must be callable".to_owned(),
@@ -158,7 +161,10 @@ pub(crate) fn native_weak_set_prototype_add(
     env: &crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let object = weak_set_object(&this_value)?;
-    let value = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let value = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     weak_set_add(&object, &value, env)?;
     Ok(this_value)
 }
@@ -168,8 +174,11 @@ pub(crate) fn native_weak_set_prototype_delete(
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
     let object = weak_set_object(&this_value)?;
-    let value = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    Ok(Value::Boolean(
+    let value = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    Ok(Value::boolean(
         object
             .with_weak_set_mut(|slots| slots.delete(&value))
             .unwrap_or(false),
@@ -181,8 +190,11 @@ pub(crate) fn native_weak_set_prototype_has(
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
     let object = weak_set_object(&this_value)?;
-    let value = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    Ok(Value::Boolean(
+    let value = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    Ok(Value::boolean(
         object
             .with_weak_set_mut(|slots| slots.has(&value))
             .unwrap_or(false),
@@ -190,7 +202,7 @@ pub(crate) fn native_weak_set_prototype_has(
 }
 
 fn weak_set_object(value: &Value) -> Result<ObjectRef, RuntimeError> {
-    let Value::Object(object) = value else {
+    let crate::ValueView::Object(object) = value.view() else {
         return Err(incompatible_receiver());
     };
     if object.is_weak_set() {
@@ -233,7 +245,7 @@ fn define_weak_set_prototype_function(
 ) {
     prototype.define_non_enumerable(
         key.to_owned(),
-        Value::Function(Function::new_native(
+        Value::function(Function::new_native(
             Some(key),
             length,
             native,

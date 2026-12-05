@@ -54,7 +54,11 @@ pub(super) fn native_iterator_concat(
             &PropertyKey::Symbol(iterator_symbol.clone()),
             env,
         )?;
-        if matches!(method, Value::Undefined | Value::Null) || !is_callable_value(&method) {
+        if matches!(
+            method.view(),
+            crate::ValueView::Undefined | crate::ValueView::Null
+        ) || !is_callable_value(&method)
+        {
             return Err(RuntimeError {
                 thrown: None,
                 message: "TypeError: Iterator.concat item is not iterable".to_owned(),
@@ -74,13 +78,13 @@ pub(super) fn native_iterator_concat(
         active: None,
     });
 
-    Ok(Value::Object(helper))
+    Ok(Value::object(helper))
 }
 
 pub(super) use super::zip::{native_iterator_zip, native_iterator_zip_keyed};
 
 fn iterator_receiver(this_value: &Value, method: &str) -> Result<Value, RuntimeError> {
-    if !matches!(this_value, Value::Object(_)) {
+    if !matches!(this_value.view(), crate::ValueView::Object(_)) {
         return Err(RuntimeError {
             thrown: None,
             message: format!("TypeError: Iterator.prototype.{method} called on a non-object"),
@@ -108,8 +112,11 @@ pub(super) fn native_lazy_helper(
     let state = match kind {
         HelperKind::Map | HelperKind::Filter | HelperKind::FlatMap => {
             let iterator = iterator_receiver(&this_value, method)?;
-            let callback = argument_values.first().cloned().unwrap_or(Value::Undefined);
-            if !matches!(callback, Value::Function(_)) {
+            let callback = argument_values
+                .first()
+                .cloned()
+                .unwrap_or(Value::undefined());
+            if !matches!(callback.view(), crate::ValueView::Function(_)) {
                 let err = RuntimeError {
                     thrown: None,
                     message: format!(
@@ -144,7 +151,10 @@ pub(super) fn native_lazy_helper(
         }
         HelperKind::Take | HelperKind::Drop => {
             let iterator = iterator_receiver(&this_value, method)?;
-            let raw = argument_values.first().cloned().unwrap_or(Value::Undefined);
+            let raw = argument_values
+                .first()
+                .cloned()
+                .unwrap_or(Value::undefined());
             let limit = match number_to_integer_or_infinity(raw, env) {
                 Ok(value) => value,
                 Err(err) => return Err(iterator_close_on_throw(&iterator, err, env)),
@@ -182,7 +192,7 @@ pub(super) fn native_lazy_helper(
     );
     helper.init_iterator_helper(state);
 
-    Ok(Value::Object(helper))
+    Ok(Value::object(helper))
 }
 
 /// ToIntegerOrInfinity for the take/drop limit, surfacing NaN as a distinct
@@ -211,9 +221,9 @@ fn iterator_result(
     object.define_property("value".to_owned(), Property::enumerable(value));
     object.define_property(
         "done".to_owned(),
-        Property::enumerable(Value::Boolean(done)),
+        Property::enumerable(Value::boolean(done)),
     );
-    Value::Object(object)
+    Value::object(object)
 }
 
 /// `%IteratorHelperPrototype%.next`.
@@ -221,7 +231,7 @@ pub(super) fn native_helper_next(
     this_value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let Value::Object(helper) = this_value else {
+    let crate::ValueOwned::Object(helper) = this_value.into_owned() else {
         return Err(not_a_helper());
     };
     let Some(slots) = helper.iterator_helper_slots() else {
@@ -229,7 +239,7 @@ pub(super) fn native_helper_next(
     };
     if slots.done.get() {
         return Ok(iterator_result(
-            Value::Undefined,
+            Value::undefined(),
             true,
             env,
             env.realm().atoms(),
@@ -251,7 +261,7 @@ pub(super) fn native_helper_next(
         Ok(None) => {
             slots.done.set(true);
             Ok(iterator_result(
-                Value::Undefined,
+                Value::undefined(),
                 true,
                 env,
                 env.realm().atoms(),
@@ -303,19 +313,21 @@ fn advance(
 }
 
 fn is_object_value(value: &Value) -> bool {
-    match value {
-        Value::Object(object) => !symbol::is_symbol_primitive(object),
-        Value::Array(_) | Value::Function(_) | Value::Map(_) | Value::Set(_) | Value::Proxy(_) => {
-            true
-        }
+    match value.view() {
+        crate::ValueView::Object(object) => !symbol::is_symbol_primitive(object),
+        crate::ValueView::Array(_)
+        | crate::ValueView::Function(_)
+        | crate::ValueView::Map(_)
+        | crate::ValueView::Set(_)
+        | crate::ValueView::Proxy(_) => true,
         _ => false,
     }
 }
 
 fn is_callable_value(value: &Value) -> bool {
-    match value {
-        Value::Function(_) => true,
-        Value::Proxy(proxy) => crate::proxy::proxy_is_callable(proxy),
+    match value.view() {
+        crate::ValueView::Function(_) => true,
+        crate::ValueView::Proxy(proxy) => crate::proxy::proxy_is_callable(proxy),
         _ => false,
     }
 }
@@ -391,8 +403,8 @@ fn advance_map(
     };
     let mapped = call_function(
         callback,
-        Value::Undefined,
-        vec![value, Value::Number(index)],
+        Value::undefined(),
+        vec![value, Value::number(index)],
         env,
         false,
     );
@@ -430,8 +442,8 @@ fn advance_filter(
         };
         let selected = call_function(
             callback.clone(),
-            Value::Undefined,
-            vec![value.clone(), Value::Number(index)],
+            Value::undefined(),
+            vec![value.clone(), Value::number(index)],
             env,
             false,
         );
@@ -559,8 +571,8 @@ fn advance_flat_map(
         };
         let mapped = call_function(
             callback,
-            Value::Undefined,
-            vec![value, Value::Number(index)],
+            Value::undefined(),
+            vec![value, Value::number(index)],
             env,
             false,
         );
@@ -588,8 +600,12 @@ fn get_iterator_flattenable(
     env: &mut crate::context::Context<'_>,
 ) -> Result<(Value, Value), RuntimeError> {
     if !matches!(
-        value,
-        Value::Object(_) | Value::Array(_) | Value::Function(_) | Value::Map(_) | Value::Set(_)
+        value.view(),
+        crate::ValueView::Object(_)
+            | crate::ValueView::Array(_)
+            | crate::ValueView::Function(_)
+            | crate::ValueView::Map(_)
+            | crate::ValueView::Set(_)
     ) {
         return Err(RuntimeError {
             thrown: None,
@@ -603,13 +619,20 @@ fn get_iterator_flattenable(
         });
     };
     let method = property_value_key(value.clone(), &PropertyKey::Symbol(iterator_symbol), env)?;
-    let iterator = if matches!(method, Value::Undefined | Value::Null) {
+    let iterator = if matches!(
+        method.view(),
+        crate::ValueView::Undefined | crate::ValueView::Null
+    ) {
         value
-    } else if matches!(method, Value::Function(_)) {
+    } else if matches!(method.view(), crate::ValueView::Function(_)) {
         let iterator = call_function(method, value, Vec::new(), env, false)?;
         if !matches!(
-            iterator,
-            Value::Object(_) | Value::Array(_) | Value::Function(_) | Value::Map(_) | Value::Set(_)
+            iterator.view(),
+            crate::ValueView::Object(_)
+                | crate::ValueView::Array(_)
+                | crate::ValueView::Function(_)
+                | crate::ValueView::Map(_)
+                | crate::ValueView::Set(_)
         ) {
             return Err(RuntimeError {
                 thrown: None,
@@ -633,7 +656,7 @@ pub(super) fn native_helper_return(
     this_value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let Value::Object(helper) = this_value else {
+    let crate::ValueOwned::Object(helper) = this_value.into_owned() else {
         return Err(not_a_helper());
     };
     let Some(slots) = helper.iterator_helper_slots() else {
@@ -660,7 +683,7 @@ pub(super) fn native_helper_return(
         closed?;
     }
     Ok(iterator_result(
-        Value::Undefined,
+        Value::undefined(),
         true,
         env,
         env.realm().atoms(),

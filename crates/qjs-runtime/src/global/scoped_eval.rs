@@ -59,7 +59,7 @@ pub(super) fn evaluate(
         let name = meta.name.clone();
         let cell = match meta.kind {
             BindingKind::Var | BindingKind::Function if strict => {
-                let cell = BindingCell::with_metadata(meta, Some(Value::Undefined));
+                let cell = BindingCell::with_metadata(meta, Some(Value::undefined()));
                 holder
                     .as_ref()
                     .expect("strict eval holder")
@@ -130,12 +130,14 @@ fn prepare_global_declarations(
     bytecode: &Bytecode,
     env: &mut crate::context::Context<'_>,
 ) -> Result<(), RuntimeError> {
-    let Some(Value::Object(object)) = env.selected_global_this() else {
+    let Some(crate::ValueOwned::Object(object)) =
+        env.selected_global_this().map(crate::Value::into_owned)
+    else {
         for meta in bytecode.scope_declarations(ScopeId(0)) {
             if matches!(meta.kind, BindingKind::Var | BindingKind::Function)
                 && !env.realm_contains(&meta.name)
             {
-                env.insert_realm(meta.name.clone(), Value::Undefined);
+                env.insert_realm(meta.name.clone(), Value::undefined());
             }
         }
         return Ok(());
@@ -172,7 +174,7 @@ fn prepare_global_declarations(
             if function || !object.has_own_property(&meta.name) {
                 let property = match object.own_property(&meta.name) {
                     Some(existing) if !existing.configurable => existing,
-                    _ => crate::Property::data(Value::Undefined, true, true, true),
+                    _ => crate::Property::data(Value::undefined(), true, true, true),
                 };
                 object.define_property(meta.name.clone(), property);
             }

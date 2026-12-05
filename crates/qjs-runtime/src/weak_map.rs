@@ -141,7 +141,7 @@ pub(crate) fn install_weak_map(
     );
     weak_map_prototype.define_non_enumerable(
         "constructor".to_owned(),
-        Value::Function(weak_map_function.clone()),
+        Value::function(weak_map_function.clone()),
     );
     define_weak_map_prototype_function(
         env.realm(),
@@ -191,12 +191,12 @@ pub(crate) fn install_weak_map(
     );
     weak_map_function.define_property(
         "prototype".to_owned(),
-        crate::Property::fixed_non_enumerable(Value::Object(weak_map_prototype)),
+        crate::Property::fixed_non_enumerable(Value::object(weak_map_prototype)),
     );
 
-    let value = Value::Function(weak_map_function);
+    let value = Value::function(weak_map_function);
     env.insert_realm("WeakMap".to_owned(), value.clone());
-    if let Value::Object(global_object) = global_this {
+    if let crate::ValueView::Object(global_object) = global_this.view() {
         global_object.define_non_enumerable("WeakMap".to_owned(), value);
     }
 }
@@ -222,13 +222,16 @@ pub(crate) fn native_weak_map(
     object.set_to_string_tag("WeakMap");
     object.init_weak_map();
     env.realm().atoms().gc().register_weak_map(&object);
-    let weak_map = Value::Object(object);
+    let weak_map = Value::object(object);
 
     if let Some(iterable) = argument_values.first().cloned()
-        && !matches!(iterable, Value::Undefined | Value::Null)
+        && !matches!(
+            iterable.view(),
+            crate::ValueView::Undefined | crate::ValueView::Null
+        )
     {
         let adder = property_value(weak_map.clone(), "set", env)?;
-        if !matches!(adder, Value::Function(_)) {
+        if !matches!(adder.view(), crate::ValueView::Function(_)) {
             return Err(RuntimeError {
                 thrown: None,
                 message: "TypeError: WeakMap constructor set adder must be callable".to_owned(),
@@ -254,23 +257,24 @@ fn weak_map_entry(
     entry: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<(Value, Value), RuntimeError> {
-    match entry {
-        Value::Object(_)
-        | Value::Array(_)
-        | Value::Function(_)
-        | Value::Map(_)
-        | Value::Set(_)
-        | Value::Proxy(_) => {
+    match entry.into_owned() {
+        entry @ (crate::ValueOwned::Object(_)
+        | crate::ValueOwned::Array(_)
+        | crate::ValueOwned::Function(_)
+        | crate::ValueOwned::Map(_)
+        | crate::ValueOwned::Set(_)
+        | crate::ValueOwned::Proxy(_)) => {
+            let entry = entry.into_value();
             let key = property_value(entry.clone(), "0", env)?;
             let value = property_value(entry, "1", env)?;
             Ok((key, value))
         }
-        Value::Null
-        | Value::Undefined
-        | Value::String(_)
-        | Value::Number(_)
-        | Value::BigInt(_)
-        | Value::Boolean(_) => Err(RuntimeError {
+        crate::ValueOwned::Null
+        | crate::ValueOwned::Undefined
+        | crate::ValueOwned::String(_)
+        | crate::ValueOwned::Number(_)
+        | crate::ValueOwned::BigInt(_)
+        | crate::ValueOwned::Boolean(_) => Err(RuntimeError {
             thrown: None,
             message: "TypeError: WeakMap constructor entry must be an object".to_owned(),
         }),
@@ -282,8 +286,11 @@ pub(crate) fn native_weak_map_prototype_delete(
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
     let object = weak_map_object(&this_value)?;
-    let key = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    Ok(Value::Boolean(
+    let key = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    Ok(Value::boolean(
         object
             .with_weak_map_mut(|slots| slots.delete(&key))
             .unwrap_or(false),
@@ -295,11 +302,14 @@ pub(crate) fn native_weak_map_prototype_get(
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
     let object = weak_map_object(&this_value)?;
-    let key = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let key = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     Ok(object
         .with_weak_map_mut(|slots| slots.get(&key))
         .flatten()
-        .unwrap_or(Value::Undefined))
+        .unwrap_or(Value::undefined()))
 }
 
 pub(crate) fn native_weak_map_prototype_get_or_insert(
@@ -308,7 +318,10 @@ pub(crate) fn native_weak_map_prototype_get_or_insert(
     env: &crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let object = weak_map_object(&this_value)?;
-    let key = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let key = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     if !crate::finalization_registry::can_be_held_weakly(&key, env) {
         return Err(RuntimeError {
             thrown: None,
@@ -318,7 +331,10 @@ pub(crate) fn native_weak_map_prototype_get_or_insert(
     if let Some(value) = object.with_weak_map_mut(|slots| slots.get(&key)).flatten() {
         return Ok(value);
     }
-    let value = argument_values.get(1).cloned().unwrap_or(Value::Undefined);
+    let value = argument_values
+        .get(1)
+        .cloned()
+        .unwrap_or(Value::undefined());
     weak_map_set(&object, &key, value.clone(), env)?;
     Ok(value)
 }
@@ -329,9 +345,15 @@ pub(crate) fn native_weak_map_prototype_get_or_insert_computed(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let object = weak_map_object(&this_value)?;
-    let key = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    let callback = argument_values.get(1).cloned().unwrap_or(Value::Undefined);
-    if !matches!(callback, Value::Function(_)) {
+    let key = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    let callback = argument_values
+        .get(1)
+        .cloned()
+        .unwrap_or(Value::undefined());
+    if !matches!(callback.view(), crate::ValueView::Function(_)) {
         return Err(RuntimeError {
             thrown: None,
             message: "TypeError: WeakMap.prototype.getOrInsertComputed callback must be callable"
@@ -347,7 +369,7 @@ pub(crate) fn native_weak_map_prototype_get_or_insert_computed(
     if let Some(value) = object.with_weak_map_mut(|slots| slots.get(&key)).flatten() {
         return Ok(value);
     }
-    let value = crate::call_function(callback, Value::Undefined, vec![key.clone()], env, false)?;
+    let value = crate::call_function(callback, Value::undefined(), vec![key.clone()], env, false)?;
     weak_map_set(&object, &key, value.clone(), env)?;
     Ok(value)
 }
@@ -357,8 +379,11 @@ pub(crate) fn native_weak_map_prototype_has(
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
     let object = weak_map_object(&this_value)?;
-    let key = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    Ok(Value::Boolean(
+    let key = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    Ok(Value::boolean(
         object
             .with_weak_map_mut(|slots| slots.has(&key))
             .unwrap_or(false),
@@ -371,14 +396,20 @@ pub(crate) fn native_weak_map_prototype_set(
     env: &crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let object = weak_map_object(&this_value)?;
-    let key = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    let value = argument_values.get(1).cloned().unwrap_or(Value::Undefined);
+    let key = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    let value = argument_values
+        .get(1)
+        .cloned()
+        .unwrap_or(Value::undefined());
     weak_map_set(&object, &key, value, env)?;
     Ok(this_value)
 }
 
 fn weak_map_object(value: &Value) -> Result<ObjectRef, RuntimeError> {
-    let Value::Object(object) = value else {
+    let crate::ValueView::Object(object) = value.view() else {
         return Err(incompatible_receiver());
     };
     if object.is_weak_map() {
@@ -422,7 +453,7 @@ fn define_weak_map_prototype_function(
 ) {
     prototype.define_non_enumerable(
         key.to_owned(),
-        Value::Function(Function::new_native(
+        Value::function(Function::new_native(
             Some(key),
             length,
             native,

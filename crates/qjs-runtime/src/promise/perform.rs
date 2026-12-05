@@ -90,7 +90,7 @@ fn perform<H: ElementHandler>(
 ) -> Result<(), RuntimeError> {
     // promiseResolve = ? Get(C, "resolve"); if not callable, throw TypeError.
     let promise_resolve = property_value(this_value.clone(), "resolve", env)?;
-    if !matches!(promise_resolve, Value::Function(_)) {
+    if !matches!(promise_resolve.view(), crate::ValueView::Function(_)) {
         return Err(RuntimeError {
             thrown: None,
             message: format!("TypeError: {context_label} resolve is not callable"),
@@ -104,7 +104,7 @@ fn perform<H: ElementHandler>(
     // iteratorRecord = ? GetIterator(iterable, sync).
     let iterator = get_iterator(iterable, context_label, env)?;
     let next = property_value(iterator.clone(), "next", env)?;
-    if !matches!(next, Value::Function(_)) {
+    if !matches!(next.view(), crate::ValueView::Function(_)) {
         return Err(RuntimeError {
             thrown: None,
             message: format!("TypeError: {context_label} iterator next is not callable"),
@@ -184,7 +184,7 @@ fn get_iterator(
     };
     let method =
         crate::property_value_key(iterable.clone(), &PropertyKey::Symbol(iterator_symbol), env)?;
-    if !matches!(method, Value::Function(_)) {
+    if !matches!(method.view(), crate::ValueView::Function(_)) {
         return Err(RuntimeError {
             thrown: None,
             message: format!("TypeError: {context_label} argument is not iterable"),
@@ -213,10 +213,13 @@ fn iterator_close_on_error(
         // A getter that throws here is swallowed: the original error wins.
         Err(_) => return error,
     };
-    if matches!(return_method, Value::Undefined | Value::Null) {
+    if matches!(
+        return_method.view(),
+        crate::ValueView::Undefined | crate::ValueView::Null
+    ) {
         return error;
     }
-    if !matches!(return_method, Value::Function(_)) {
+    if !matches!(return_method.view(), crate::ValueView::Function(_)) {
         // Per spec a non-callable, non-undefined return is a TypeError, but the
         // original abrupt completion takes precedence, so it is discarded.
         return error;
@@ -227,13 +230,13 @@ fn iterator_close_on_error(
 
 fn is_object(value: &Value) -> bool {
     matches!(
-        value,
-        Value::Object(_)
-            | Value::Array(_)
-            | Value::Function(_)
-            | Value::Map(_)
-            | Value::Set(_)
-            | Value::Proxy(_)
+        value.view(),
+        crate::ValueView::Object(_)
+            | crate::ValueView::Array(_)
+            | crate::ValueView::Function(_)
+            | crate::ValueView::Map(_)
+            | crate::ValueView::Set(_)
+            | crate::ValueView::Proxy(_)
     )
 }
 
@@ -247,32 +250,34 @@ fn is_truthy(value: &Value) -> bool {
 /// capability is settled only after every element has been queued.
 pub(super) fn new_remaining(count: usize, domain: &crate::property::atom::AtomDomain) -> ObjectRef {
     ObjectRef::new_ordered(
-        vec![("count".to_owned(), Value::Number(count as f64))],
+        vec![("count".to_owned(), Value::number(count as f64))],
         domain,
     )
 }
 
 /// Increments a remaining record's count.
 pub(super) fn increment_remaining(remaining: &ObjectRef) {
-    let current = match remaining
+    let current = match (remaining
         .own_property("count")
-        .map(|property| property.value)
+        .map(|property| property.value))
+    .map(crate::Value::into_owned)
     {
-        Some(Value::Number(count)) => count,
+        Some(crate::ValueOwned::Number(count)) => count,
         _ => 0.0,
     };
-    remaining.set("count".to_owned(), Value::Number(current + 1.0));
+    remaining.set("count".to_owned(), Value::number(current + 1.0));
 }
 
 /// Decrements a remaining record's count and returns the new value.
 pub(super) fn decrement_remaining(remaining: &ObjectRef) -> f64 {
-    let next = match remaining
+    let next = match (remaining
         .own_property("count")
-        .map(|property| property.value)
+        .map(|property| property.value))
+    .map(crate::Value::into_owned)
     {
-        Some(Value::Number(count)) if count > 0.0 => count - 1.0,
+        Some(crate::ValueOwned::Number(count)) if count > 0.0 => count - 1.0,
         _ => 0.0,
     };
-    remaining.set("count".to_owned(), Value::Number(next));
+    remaining.set("count".to_owned(), Value::number(next));
     next
 }

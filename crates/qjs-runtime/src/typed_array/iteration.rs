@@ -33,8 +33,11 @@ fn prepare_iteration(
     argument_values: &[Value],
 ) -> Result<Iteration, RuntimeError> {
     let (object, length) = validate_typed_array(&this_value)?;
-    let callback = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    if !matches!(callback, Value::Function(_)) {
+    let callback = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    if !matches!(callback.view(), crate::ValueView::Function(_)) {
         return Err(RuntimeError {
             thrown: None,
             message: format!("TypeError: %TypedArray%.prototype.{method} callback is not callable"),
@@ -44,7 +47,10 @@ fn prepare_iteration(
         receiver: this_value,
         object,
         callback,
-        callback_this: argument_values.get(1).cloned().unwrap_or(Value::Undefined),
+        callback_this: argument_values
+            .get(1)
+            .cloned()
+            .unwrap_or(Value::undefined()),
         length,
     })
 }
@@ -60,7 +66,7 @@ fn call_callback(
         iteration.callback_this.clone(),
         &[
             value,
-            Value::Number(index as f64),
+            Value::number(index as f64),
             iteration.receiver.clone(),
         ],
         env,
@@ -75,9 +81,10 @@ fn relative_index(
     default: i64,
     env: &mut crate::context::Context<'_>,
 ) -> Result<usize, RuntimeError> {
-    let relative = match value {
-        Value::Undefined => default as f64,
+    let relative = match value.into_owned() {
+        crate::ValueOwned::Undefined => default as f64,
         other => {
+            let other = other.into_value();
             let number = to_number_with_env(other, env)?;
             if number.is_nan() { 0.0 } else { number.trunc() }
         }
@@ -98,7 +105,10 @@ pub(crate) fn native_typed_array_prototype_at(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let (object, length) = validate_typed_array(&this_value)?;
-    let argument = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let argument = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     let number = to_number_with_env(argument, env)?;
     let relative = if number.is_nan() { 0.0 } else { number.trunc() };
     let index = if relative < 0.0 {
@@ -107,7 +117,7 @@ pub(crate) fn native_typed_array_prototype_at(
         relative
     };
     if index < 0.0 || index >= length as f64 {
-        return Ok(Value::Undefined);
+        return Ok(Value::undefined());
     }
     Ok(get_view_element(&object, index as usize))
 }
@@ -119,27 +129,33 @@ pub(crate) fn native_typed_array_prototype_index_of(
 ) -> Result<Value, RuntimeError> {
     let (object, original_length) = validate_typed_array(&this_value)?;
     if original_length == 0 {
-        return Ok(Value::Number(-1.0));
+        return Ok(Value::number(-1.0));
     }
-    let search = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let search = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     let start = search_start_index(
-        argument_values.get(1).cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .get(1)
+            .cloned()
+            .unwrap_or(Value::undefined()),
         original_length,
         env,
     )?;
     if typed_array_buffer_detached(&object) || typed_array_is_out_of_bounds(&object) {
-        return Ok(Value::Number(-1.0));
+        return Ok(Value::number(-1.0));
     }
     let length = typed_array_length(&object).min(original_length);
     if start >= length {
-        return Ok(Value::Number(-1.0));
+        return Ok(Value::number(-1.0));
     }
     for index in start..length {
         if strict_same(&get_view_element(&object, index), &search) {
-            return Ok(Value::Number(index as f64));
+            return Ok(Value::number(index as f64));
         }
     }
-    Ok(Value::Number(-1.0))
+    Ok(Value::number(-1.0))
 }
 
 pub(crate) fn native_typed_array_prototype_last_index_of(
@@ -149,9 +165,12 @@ pub(crate) fn native_typed_array_prototype_last_index_of(
 ) -> Result<Value, RuntimeError> {
     let (object, original_length) = validate_typed_array(&this_value)?;
     if original_length == 0 {
-        return Ok(Value::Number(-1.0));
+        return Ok(Value::number(-1.0));
     }
-    let search = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let search = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     let from_index = argument_values
         .get(1)
         .cloned()
@@ -160,7 +179,7 @@ pub(crate) fn native_typed_array_prototype_last_index_of(
         .map(|number| if number.is_nan() { 0.0 } else { number.trunc() });
     let length = typed_array_length(&object);
     if length == 0 {
-        return Ok(Value::Number(-1.0));
+        return Ok(Value::number(-1.0));
     }
     let start = match from_index {
         None => original_length - 1,
@@ -168,7 +187,7 @@ pub(crate) fn native_typed_array_prototype_last_index_of(
         Some(from) => {
             let candidate = original_length as f64 + from;
             if candidate < 0.0 {
-                return Ok(Value::Number(-1.0));
+                return Ok(Value::number(-1.0));
             }
             candidate as usize
         }
@@ -176,10 +195,10 @@ pub(crate) fn native_typed_array_prototype_last_index_of(
     let start = start.min(length - 1);
     for index in (0..=start).rev() {
         if strict_same(&get_view_element(&object, index), &search) {
-            return Ok(Value::Number(index as f64));
+            return Ok(Value::number(index as f64));
         }
     }
-    Ok(Value::Number(-1.0))
+    Ok(Value::number(-1.0))
 }
 
 pub(crate) fn native_typed_array_prototype_includes(
@@ -189,20 +208,26 @@ pub(crate) fn native_typed_array_prototype_includes(
 ) -> Result<Value, RuntimeError> {
     let (object, original_length) = validate_typed_array(&this_value)?;
     if original_length == 0 {
-        return Ok(Value::Boolean(false));
+        return Ok(Value::boolean(false));
     }
-    let search = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let search = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     let start = search_start_index(
-        argument_values.get(1).cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .get(1)
+            .cloned()
+            .unwrap_or(Value::undefined()),
         original_length,
         env,
     )?;
     for index in start..original_length {
         if same_value_zero(&get_view_element(&object, index), &search) {
-            return Ok(Value::Boolean(true));
+            return Ok(Value::boolean(true));
         }
     }
-    Ok(Value::Boolean(false))
+    Ok(Value::boolean(false))
 }
 
 fn search_start_index(
@@ -224,8 +249,8 @@ fn strict_same(left: &Value, right: &Value) -> bool {
 }
 
 fn same_value_zero(left: &Value, right: &Value) -> bool {
-    match (left, right) {
-        (Value::Number(left), Value::Number(right)) => {
+    match (left.view(), right.view()) {
+        (crate::ValueView::Number(left), crate::ValueView::Number(right)) => {
             left == right || (left.is_nan() && right.is_nan())
         }
         _ => left == right,
@@ -240,9 +265,17 @@ pub(crate) fn native_typed_array_prototype_join(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let (object, length) = validate_typed_array(&this_value)?;
-    let separator = match argument_values.first().cloned().unwrap_or(Value::Undefined) {
-        Value::Undefined => crate::JsString::from(","),
-        value => to_js_string_with_env(value, env)?,
+    let separator = match argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined())
+        .into_owned()
+    {
+        crate::ValueOwned::Undefined => crate::JsString::from(","),
+        value => {
+            let value = value.into_value();
+            to_js_string_with_env(value, env)?
+        }
     };
     let mut builder = crate::value::JsStringBuilder::with_capacity(
         length.saturating_mul(2 + separator.len_units()),
@@ -252,12 +285,15 @@ pub(crate) fn native_typed_array_prototype_join(
             builder.push_js_string(&separator);
         }
         let element = get_view_element(&object, index);
-        if !matches!(element, Value::Undefined | Value::Null) {
+        if !matches!(
+            element.view(),
+            crate::ValueView::Undefined | crate::ValueView::Null
+        ) {
             let part = to_js_string_with_env(element, env)?;
             builder.push_js_string(&part);
         }
     }
-    Ok(Value::String(builder.finish()))
+    Ok(Value::string(builder.finish()))
 }
 
 pub(crate) fn native_typed_array_prototype_to_string(
@@ -285,7 +321,7 @@ pub(crate) fn native_typed_array_prototype_to_locale_string(
         let part = call_to_locale_string(element, env)?;
         builder.push_js_string(&part);
     }
-    Ok(Value::String(builder.finish()))
+    Ok(Value::string(builder.finish()))
 }
 
 fn call_to_locale_string(
@@ -296,7 +332,10 @@ fn call_to_locale_string(
     // prototype, so a user-overridden Number.prototype.toLocaleString is
     // honored) and ToString the result. Elements that became out-of-bounds
     // during iteration read as `undefined` and contribute the empty string.
-    if matches!(value, Value::Undefined | Value::Null) {
+    if matches!(
+        value.view(),
+        crate::ValueView::Undefined | crate::ValueView::Null
+    ) {
         return Ok(crate::JsString::default());
     }
     let method = property_value(value.clone(), "toLocaleString", env)?;
@@ -311,7 +350,7 @@ pub(crate) fn native_typed_array_prototype_keys(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let (object, _) = validate_typed_array(&this_value)?;
-    Ok(crate::array::array_key_iterator(Value::Object(object), env))
+    Ok(crate::array::array_key_iterator(Value::object(object), env))
 }
 
 pub(crate) fn native_typed_array_prototype_values(
@@ -320,7 +359,7 @@ pub(crate) fn native_typed_array_prototype_values(
 ) -> Result<Value, RuntimeError> {
     let (object, _) = validate_typed_array(&this_value)?;
     Ok(crate::array::array_value_iterator(
-        Value::Object(object),
+        Value::object(object),
         env,
     ))
 }
@@ -331,7 +370,7 @@ pub(crate) fn native_typed_array_prototype_entries(
 ) -> Result<Value, RuntimeError> {
     let (object, _) = validate_typed_array(&this_value)?;
     Ok(crate::array::array_key_value_iterator(
-        Value::Object(object),
+        Value::object(object),
         env,
     ))
 }
@@ -348,7 +387,7 @@ pub(crate) fn native_typed_array_prototype_for_each(
         let value = get_view_element(&iteration.object, index);
         call_callback(&iteration, value, index, env)?;
     }
-    Ok(Value::Undefined)
+    Ok(Value::undefined())
 }
 
 pub(crate) fn native_typed_array_prototype_some(
@@ -360,10 +399,10 @@ pub(crate) fn native_typed_array_prototype_some(
     for index in 0..iteration.length {
         let value = get_view_element(&iteration.object, index);
         if is_truthy(&call_callback(&iteration, value, index, env)?) {
-            return Ok(Value::Boolean(true));
+            return Ok(Value::boolean(true));
         }
     }
-    Ok(Value::Boolean(false))
+    Ok(Value::boolean(false))
 }
 
 pub(crate) fn native_typed_array_prototype_every(
@@ -375,10 +414,10 @@ pub(crate) fn native_typed_array_prototype_every(
     for index in 0..iteration.length {
         let value = get_view_element(&iteration.object, index);
         if !is_truthy(&call_callback(&iteration, value, index, env)?) {
-            return Ok(Value::Boolean(false));
+            return Ok(Value::boolean(false));
         }
     }
-    Ok(Value::Boolean(true))
+    Ok(Value::boolean(true))
 }
 
 pub(crate) fn native_typed_array_prototype_find(
@@ -393,7 +432,7 @@ pub(crate) fn native_typed_array_prototype_find(
             return Ok(value);
         }
     }
-    Ok(Value::Undefined)
+    Ok(Value::undefined())
 }
 
 pub(crate) fn native_typed_array_prototype_find_index(
@@ -405,10 +444,10 @@ pub(crate) fn native_typed_array_prototype_find_index(
     for index in 0..iteration.length {
         let value = get_view_element(&iteration.object, index);
         if is_truthy(&call_callback(&iteration, value, index, env)?) {
-            return Ok(Value::Number(index as f64));
+            return Ok(Value::number(index as f64));
         }
     }
-    Ok(Value::Number(-1.0))
+    Ok(Value::number(-1.0))
 }
 
 pub(crate) fn native_typed_array_prototype_find_last(
@@ -423,7 +462,7 @@ pub(crate) fn native_typed_array_prototype_find_last(
             return Ok(value);
         }
     }
-    Ok(Value::Undefined)
+    Ok(Value::undefined())
 }
 
 pub(crate) fn native_typed_array_prototype_find_last_index(
@@ -435,10 +474,10 @@ pub(crate) fn native_typed_array_prototype_find_last_index(
     for index in (0..iteration.length).rev() {
         let value = get_view_element(&iteration.object, index);
         if is_truthy(&call_callback(&iteration, value, index, env)?) {
-            return Ok(Value::Number(index as f64));
+            return Ok(Value::number(index as f64));
         }
     }
-    Ok(Value::Number(-1.0))
+    Ok(Value::number(-1.0))
 }
 
 // --- map / filter / reduce / reduceRight ------------------------------------
@@ -507,11 +546,11 @@ pub(crate) fn native_typed_array_prototype_reduce(
         let value = get_view_element(&object, index);
         accumulator = crate::function::call_function_slice(
             &callback,
-            Value::Undefined,
+            Value::undefined(),
             &[
                 accumulator,
                 value,
-                Value::Number(index as f64),
+                Value::number(index as f64),
                 this_value.clone(),
             ],
             env,
@@ -541,11 +580,11 @@ pub(crate) fn native_typed_array_prototype_reduce_right(
         let value = get_view_element(&object, next);
         accumulator = crate::function::call_function_slice(
             &callback,
-            Value::Undefined,
+            Value::undefined(),
             &[
                 accumulator,
                 value,
-                Value::Number(next as f64),
+                Value::number(next as f64),
                 this_value.clone(),
             ],
             env,
@@ -555,8 +594,11 @@ pub(crate) fn native_typed_array_prototype_reduce_right(
 }
 
 fn require_callback(method: &str, argument_values: &[Value]) -> Result<Value, RuntimeError> {
-    let callback = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    if matches!(callback, Value::Function(_)) {
+    let callback = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    if matches!(callback.view(), crate::ValueView::Function(_)) {
         Ok(callback)
     } else {
         Err(RuntimeError {
@@ -582,13 +624,19 @@ pub(crate) fn native_typed_array_prototype_slice(
 ) -> Result<Value, RuntimeError> {
     let (object, length) = validate_typed_array(&this_value)?;
     let start = relative_index(
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         length,
         0,
         env,
     )?;
     let end = relative_index(
-        argument_values.get(1).cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .get(1)
+            .cloned()
+            .unwrap_or(Value::undefined()),
         length,
         length as i64,
         env,
@@ -659,13 +707,19 @@ pub(crate) fn native_typed_array_prototype_subarray(
     };
     let native = typed_array_kind(&object);
     let start = relative_index(
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         length,
         0,
         env,
     )?;
-    let end_argument = argument_values.get(1).cloned().unwrap_or(Value::Undefined);
-    let end_is_undefined = matches!(end_argument, Value::Undefined);
+    let end_argument = argument_values
+        .get(1)
+        .cloned()
+        .unwrap_or(Value::undefined());
+    let end_is_undefined = matches!(end_argument.view(), crate::ValueView::Undefined);
     let end = relative_index(end_argument, length, length as i64, env)?;
     // newLength = max(end - start, 0). subarray itself never range-checks the
     // result against the buffer (start/end are already clamped to the source
@@ -680,9 +734,9 @@ pub(crate) fn native_typed_array_prototype_subarray(
     // TypedArraySpeciesCreate allocates through @@species over O's buffer.
     // Auto-length receivers with an undefined end omit the length argument so
     // the result also tracks the resizable backing buffer.
-    let mut args = vec![Value::Object(buffer), Value::Number(byte_offset as f64)];
+    let mut args = vec![Value::object(buffer), Value::number(byte_offset as f64)];
     if !(typed_array_is_length_tracking(&object) && end_is_undefined) {
-        args.push(Value::Number(count as f64));
+        args.push(Value::number(count as f64));
     }
     let (result, _result_object) = typed_array_species_create_with_args(&object, args, env)?;
     Ok(result)

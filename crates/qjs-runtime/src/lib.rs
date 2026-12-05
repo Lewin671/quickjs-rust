@@ -234,10 +234,11 @@ impl EvalError {
 }
 
 fn extract_runtime_error_name(error: &RuntimeError) -> Option<String> {
-    if let Some(Value::Object(object)) = error.thrown.as_deref()
+    if let Some(crate::ValueView::Object(object)) =
+        error.thrown.as_deref().as_ref().map(|v| v.view())
         && let Some(prop) = object.property("name")
         && !prop.is_accessor()
-        && let Value::String(name) = prop.value
+        && let crate::ValueOwned::String(name) = prop.value.into_owned()
         && !name.is_empty()
     {
         return Some(name.to_utf8_lossy());

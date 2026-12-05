@@ -120,7 +120,7 @@ pub(crate) fn install_iterator(
     ] {
         iterator_prototype.define_non_enumerable(
             name.to_owned(),
-            Value::Function(Function::new_native(
+            Value::function(Function::new_native(
                 Some(name),
                 length,
                 native,
@@ -134,7 +134,7 @@ pub(crate) fn install_iterator(
     if let Some(iterator_symbol) = symbol::iterator_symbol(env) {
         iterator_prototype.define_symbol_property(
             iterator_symbol,
-            Property::non_enumerable(Value::Function(Function::new_native(
+            Property::non_enumerable(Value::function(Function::new_native(
                 Some("[Symbol.iterator]"),
                 0,
                 NativeFunction::IteratorPrototypeIterator,
@@ -146,7 +146,7 @@ pub(crate) fn install_iterator(
     if let Some(dispose_symbol) = symbol::dispose_symbol(env) {
         iterator_prototype.define_symbol_property(
             dispose_symbol,
-            Property::non_enumerable(Value::Function(Function::new_native(
+            Property::non_enumerable(Value::function(Function::new_native(
                 Some("[Symbol.dispose]"),
                 0,
                 NativeFunction::IteratorPrototypeDispose,
@@ -164,14 +164,14 @@ pub(crate) fn install_iterator(
         iterator_prototype.define_symbol_property(
             tag_symbol,
             Property::accessor(
-                Some(Value::Function(Function::new_native(
+                Some(Value::function(Function::new_native(
                     Some("get [Symbol.toStringTag]"),
                     0,
                     NativeFunction::IteratorPrototypeToStringTagGet,
                     false,
                     env.realm(),
                 ))),
-                Some(Value::Function(Function::new_native(
+                Some(Value::function(Function::new_native(
                     Some("set [Symbol.toStringTag]"),
                     1,
                     NativeFunction::IteratorPrototypeToStringTagSet,
@@ -186,14 +186,14 @@ pub(crate) fn install_iterator(
     iterator_prototype.define_property(
         "constructor".to_owned(),
         Property::accessor(
-            Some(Value::Function(Function::new_native(
+            Some(Value::function(Function::new_native(
                 Some("get constructor"),
                 0,
                 NativeFunction::IteratorPrototypeConstructorGet,
                 false,
                 env.realm(),
             ))),
-            Some(Value::Function(Function::new_native(
+            Some(Value::function(Function::new_native(
                 Some("set constructor"),
                 1,
                 NativeFunction::IteratorPrototypeConstructorSet,
@@ -214,7 +214,7 @@ pub(crate) fn install_iterator(
     );
     helper_prototype.define_non_enumerable(
         "next".to_owned(),
-        Value::Function(Function::new_native(
+        Value::function(Function::new_native(
             Some("next"),
             0,
             NativeFunction::IteratorHelperPrototypeNext,
@@ -224,7 +224,7 @@ pub(crate) fn install_iterator(
     );
     helper_prototype.define_non_enumerable(
         "return".to_owned(),
-        Value::Function(Function::new_native(
+        Value::function(Function::new_native(
             Some("return"),
             0,
             NativeFunction::IteratorHelperPrototypeReturn,
@@ -236,7 +236,7 @@ pub(crate) fn install_iterator(
         helper_prototype.define_symbol_property(
             tag_symbol,
             Property::data(
-                Value::String("Iterator Helper".to_owned().into()),
+                Value::string("Iterator Helper".to_owned().into()),
                 false,
                 false,
                 true,
@@ -258,11 +258,11 @@ pub(crate) fn install_iterator(
     );
     iterator_function.define_property(
         "prototype".to_owned(),
-        Property::fixed_non_enumerable(Value::Object(iterator_prototype.clone())),
+        Property::fixed_non_enumerable(Value::object(iterator_prototype.clone())),
     );
     iterator_function.define_property(
         "from".to_owned(),
-        Property::non_enumerable(Value::Function(Function::new_native(
+        Property::non_enumerable(Value::function(Function::new_native(
             Some("from"),
             1,
             NativeFunction::IteratorFrom,
@@ -272,7 +272,7 @@ pub(crate) fn install_iterator(
     );
     iterator_function.define_property(
         "concat".to_owned(),
-        Property::non_enumerable(Value::Function(Function::new_native(
+        Property::non_enumerable(Value::function(Function::new_native(
             Some("concat"),
             0,
             NativeFunction::IteratorConcat,
@@ -282,7 +282,7 @@ pub(crate) fn install_iterator(
     );
     iterator_function.define_property(
         "zip".to_owned(),
-        Property::non_enumerable(Value::Function(Function::new_native(
+        Property::non_enumerable(Value::function(Function::new_native(
             Some("zip"),
             1,
             NativeFunction::IteratorZip,
@@ -292,7 +292,7 @@ pub(crate) fn install_iterator(
     );
     iterator_function.define_property(
         "zipKeyed".to_owned(),
-        Property::non_enumerable(Value::Function(Function::new_native(
+        Property::non_enumerable(Value::function(Function::new_native(
             Some("zipKeyed"),
             1,
             NativeFunction::IteratorZipKeyed,
@@ -319,7 +319,7 @@ pub(crate) fn install_iterator(
         );
         prototype.define_non_enumerable(
             "next".to_owned(),
-            Value::Function(Function::new_native(
+            Value::function(Function::new_native(
                 Some("next"),
                 0,
                 kind.next_native(),
@@ -331,7 +331,7 @@ pub(crate) fn install_iterator(
             prototype.define_symbol_property(
                 tag_symbol,
                 Property::data(
-                    Value::String(kind.tag().to_owned().into()),
+                    Value::string(kind.tag().to_owned().into()),
                     false,
                     false,
                     true,
@@ -355,9 +355,9 @@ pub(crate) fn install_iterator(
         iterator_function.clone(),
     );
 
-    let value = Value::Function(iterator_function);
+    let value = Value::function(iterator_function);
     env.insert_realm("Iterator".to_owned(), value.clone());
-    if let Value::Object(global_object) = global_this {
+    if let crate::ValueView::Object(global_object) = global_this.view() {
         global_object.define_non_enumerable("Iterator".to_owned(), value);
     }
 }
@@ -407,7 +407,7 @@ pub(crate) fn iterator_prototype_to_string_tag_get(
     _info: CallInfo<'_>,
     _argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
-    Ok(Value::String("Iterator".to_owned().into()))
+    Ok(Value::string("Iterator".to_owned().into()))
 }
 
 pub(crate) fn iterator_prototype_to_string_tag_set(
@@ -438,8 +438,8 @@ pub(crate) fn iterator_prototype_constructor_get(
             env.realm()
                 .intrinsic_constructor(crate::context::IntrinsicConstructor::Iterator)
         })
-        .map(Value::Function)
-        .unwrap_or(Value::Undefined))
+        .map(Value::function)
+        .unwrap_or(Value::undefined()))
 }
 
 pub(crate) fn iterator_prototype_constructor_set(
@@ -644,8 +644,11 @@ fn native_iterator_dispose(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let return_method = crate::property_value(this_value.clone(), "return", env)?;
-    if !matches!(return_method, Value::Undefined | Value::Null) {
-        if !matches!(return_method, Value::Function(_)) {
+    if !matches!(
+        return_method.view(),
+        crate::ValueView::Undefined | crate::ValueView::Null
+    ) {
+        if !matches!(return_method.view(), crate::ValueView::Function(_)) {
             return Err(RuntimeError {
                 thrown: None,
                 message: "TypeError: iterator return is not a function".to_owned(),
@@ -653,7 +656,7 @@ fn native_iterator_dispose(
         }
         crate::call_function(return_method, this_value, Vec::new(), env, false)?;
     }
-    Ok(Value::Undefined)
+    Ok(Value::undefined())
 }
 
 /// The `Iterator` constructor (27.1.1.1): throws a TypeError when called
@@ -672,9 +675,9 @@ fn native_iterator_constructor(
             message: "TypeError: Iterator is not directly constructable".to_owned(),
         });
     }
-    let directly = match env.new_target() {
-        None | Some(Value::Undefined) => true,
-        Some(Value::Function(target)) => target.ptr_eq(function),
+    let directly = match env.new_target().as_ref().map(|v| v.view()) {
+        None | Some(crate::ValueView::Undefined) => true,
+        Some(crate::ValueView::Function(target)) => target.ptr_eq(function),
         _ => false,
     };
     if directly {
@@ -685,9 +688,9 @@ fn native_iterator_constructor(
                 .to_owned(),
         });
     }
-    match this_value {
-        Value::Object(_) => Ok(this_value),
-        _ => Ok(Value::Object(ObjectRef::with_prototype_slot(
+    match this_value.into_owned() {
+        crate::ValueOwned::Object(object) => Ok(Value::object(object)),
+        _ => Ok(Value::object(ObjectRef::with_prototype_slot(
             HashMap::new(),
             crate::native_construct_prototype_slot(function, env)?,
             env.realm().atoms(),
@@ -712,7 +715,7 @@ fn setter_ignoring_prototype(
     argument_values: &[Value],
     env: &crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let Value::Object(receiver) = &this_value else {
+    let crate::ValueView::Object(receiver) = (this_value).view() else {
         return Err(RuntimeError {
             thrown: None,
             message: "TypeError: receiver must be an object".to_owned(),
@@ -730,7 +733,10 @@ fn setter_ignoring_prototype(
             message: "TypeError: cannot set property on %Iterator.prototype%".to_owned(),
         });
     }
-    let value = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let value = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     match key {
         Some(SetterKey::Named(name)) => {
             if let Some(mut existing) = receiver.own_property(name) {
@@ -750,5 +756,5 @@ fn setter_ignoring_prototype(
         }
         None => {}
     }
-    Ok(Value::Undefined)
+    Ok(Value::undefined())
 }

@@ -24,22 +24,22 @@ mod uri;
 use uri::{UriDecodeKind, UriEncodeKind, decode_uri, encode_uri};
 
 pub(super) fn install_globals(env: &mut crate::context::Context<'_>, global_this: &Value) {
-    env.insert_realm("NaN".to_owned(), Value::Number(f64::NAN));
-    env.insert_realm("Infinity".to_owned(), Value::Number(f64::INFINITY));
-    env.insert_realm("undefined".to_owned(), Value::Undefined);
+    env.insert_realm("NaN".to_owned(), Value::number(f64::NAN));
+    env.insert_realm("Infinity".to_owned(), Value::number(f64::INFINITY));
+    env.insert_realm("undefined".to_owned(), Value::undefined());
     env.insert_realm("globalThis".to_owned(), global_this.clone());
-    if let Value::Object(global_object) = global_this {
+    if let crate::ValueView::Object(global_object) = global_this.view() {
         global_object.define_property(
             "NaN".to_owned(),
-            Property::data(Value::Number(f64::NAN), false, false, false),
+            Property::data(Value::number(f64::NAN), false, false, false),
         );
         global_object.define_property(
             "Infinity".to_owned(),
-            Property::data(Value::Number(f64::INFINITY), false, false, false),
+            Property::data(Value::number(f64::INFINITY), false, false, false),
         );
         global_object.define_property(
             "undefined".to_owned(),
-            Property::data(Value::Undefined, false, false, false),
+            Property::data(Value::undefined(), false, false, false),
         );
         global_object.define_property(
             "globalThis".to_owned(),
@@ -220,7 +220,7 @@ fn define_global_function(
     length: usize,
     native: NativeFunction,
 ) {
-    let value = Value::Function(Function::new_native(
+    let value = Value::function(Function::new_native(
         Some(key),
         length,
         native,
@@ -228,19 +228,19 @@ fn define_global_function(
         env.realm(),
     ));
     env.insert_realm(key.to_owned(), value.clone());
-    if let Value::Object(global_object) = global_this {
+    if let crate::ValueView::Object(global_object) = global_this.view() {
         global_object.define_non_enumerable(key.to_owned(), value);
     }
 }
 
 fn define_is_html_dda(env: &mut crate::context::Context<'_>, global_this: &Value) {
     let key = "__quickjsRustIsHTMLDDA";
-    let value = Value::Function(crate::html_dda::new_is_html_dda_function(
+    let value = Value::function(crate::html_dda::new_is_html_dda_function(
         env.realm(),
         env.realm().atoms(),
     ));
     env.insert_realm(key.to_owned(), value.clone());
-    if let Value::Object(global_object) = global_this {
+    if let crate::ValueView::Object(global_object) = global_this.view() {
         global_object.define_non_enumerable(key.to_owned(), value);
     }
 }
@@ -261,19 +261,25 @@ pub(super) fn native_global_print(
         line.push_str(&to_js_string_with_env(value.clone(), env)?.to_utf8_lossy());
     }
     println!("{line}");
-    Ok(Value::Undefined)
+    Ok(Value::undefined())
 }
 
 pub(crate) fn native_test262_assert_same_value(
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
-    let actual = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    let expected = argument_values.get(1).cloned().unwrap_or(Value::Undefined);
+    let actual = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    let expected = argument_values
+        .get(1)
+        .cloned()
+        .unwrap_or(Value::undefined());
     if actual.same_value(&expected) {
-        return Ok(Value::Undefined);
+        return Ok(Value::undefined());
     }
-    let message = match argument_values.get(2) {
-        Some(Value::String(message)) if !message.is_empty() => {
+    let message = match argument_values.get(2).as_ref().map(|v| v.view()) {
+        Some(crate::ValueView::String(message)) if !message.is_empty() => {
             format!("{message} Expected SameValue to be true")
         }
         _ => "Expected SameValue to be true".to_owned(),
@@ -293,25 +299,31 @@ pub(crate) fn native_test262_verify_property(
             "verifyProperty should receive at least 3 arguments: obj, name, and descriptor",
         );
     }
-    let target = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    let key = match argument_values.get(1) {
-        Some(Value::String(key)) => key.clone(),
-        _ => return Ok(Value::Boolean(false)),
+    let target = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    let key = match argument_values.get(1).as_ref().map(|v| v.view()) {
+        Some(crate::ValueView::String(key)) => key.clone(),
+        _ => return Ok(Value::boolean(false)),
     };
     if !matches!(
-        target,
-        Value::Object(_) | Value::Array(_) | Value::Function(_)
+        target.view(),
+        crate::ValueView::Object(_) | crate::ValueView::Array(_) | crate::ValueView::Function(_)
     ) {
-        return Ok(Value::Boolean(false));
+        return Ok(Value::boolean(false));
     }
-    if matches!(&target, Value::Object(object) if crate::typed_array::is_typed_array_object(object))
+    if matches!((target).view(), crate::ValueView::Object(object) if crate::typed_array::is_typed_array_object(object))
     {
-        return Ok(Value::Boolean(false));
+        return Ok(Value::boolean(false));
     }
     if let Some(options) = argument_values.get(3)
-        && !matches!(options, Value::Undefined | Value::Null)
+        && !matches!(
+            options.view(),
+            crate::ValueView::Undefined | crate::ValueView::Null
+        )
     {
-        return Ok(Value::Boolean(false));
+        return Ok(Value::boolean(false));
     }
 
     let original = crate::object::own_property_descriptor_key(
@@ -319,10 +331,13 @@ pub(crate) fn native_test262_verify_property(
         &PropertyKey::String(key.clone()),
         env,
     )?;
-    let desc = argument_values.get(2).cloned().unwrap_or(Value::Undefined);
-    if matches!(desc, Value::Undefined) {
+    let desc = argument_values
+        .get(2)
+        .cloned()
+        .unwrap_or(Value::undefined());
+    if matches!(desc.view(), crate::ValueView::Undefined) {
         if original.is_none() {
-            return Ok(Value::Boolean(true));
+            return Ok(Value::boolean(true));
         }
         return verify_property_failure(&format!("{key} descriptor should be undefined"));
     }
@@ -330,27 +345,30 @@ pub(crate) fn native_test262_verify_property(
         return verify_property_failure(&format!("{key} should be an own property"));
     };
     if original.is_accessor() {
-        return Ok(Value::Boolean(false));
+        return Ok(Value::boolean(false));
     }
-    let Value::Object(desc_object) = desc else {
-        if matches!(desc, Value::Array(_) | Value::Function(_) | Value::Proxy(_)) {
-            return Ok(Value::Boolean(false));
+    let crate::ValueView::Object(desc_object) = desc.view() else {
+        if matches!(
+            desc.view(),
+            crate::ValueView::Array(_) | crate::ValueView::Function(_) | crate::ValueView::Proxy(_)
+        ) {
+            return Ok(Value::boolean(false));
         }
         return verify_property_failure("The desc argument should be an object or undefined");
     };
-    if crate::typed_array::is_typed_array_object(&desc_object) {
-        return Ok(Value::Boolean(false));
+    if crate::typed_array::is_typed_array_object(desc_object) {
+        return Ok(Value::boolean(false));
     }
     for name in desc_object.own_property_names() {
         let Some(desc_field) = desc_object.own_property_js(&name) else {
-            return Ok(Value::Boolean(false));
+            return Ok(Value::boolean(false));
         };
         if desc_field.is_accessor() {
-            return Ok(Value::Boolean(false));
+            return Ok(Value::boolean(false));
         }
         match name.as_ascii() {
             Some("value" | "writable" | "enumerable" | "configurable") => {}
-            Some("get" | "set") => return Ok(Value::Boolean(false)),
+            Some("get" | "set") => return Ok(Value::boolean(false)),
             _ => return verify_property_failure(&format!("Invalid descriptor field: {name}")),
         }
     }
@@ -367,18 +385,18 @@ pub(crate) fn native_test262_verify_property(
             return verify_property_failure(&format!("{key} value mismatch"));
         }
     }
-    if let Some(expected) = optional_bool_descriptor_field(&desc_object, "enumerable")? {
+    if let Some(expected) = optional_bool_descriptor_field(desc_object, "enumerable")? {
         if expected != original.enumerable || expected != is_string_key_enumerable(&target, &key) {
             return verify_property_failure(&format!("{key} descriptor enumerable mismatch"));
         }
     }
-    if let Some(expected) = optional_bool_descriptor_field(&desc_object, "writable")? {
+    if let Some(expected) = optional_bool_descriptor_field(desc_object, "writable")? {
         if expected != original.writable || expected != is_string_key_writable(&target, &key, env)?
         {
             return verify_property_failure(&format!("{key} descriptor writable mismatch"));
         }
     }
-    if let Some(expected) = optional_bool_descriptor_field(&desc_object, "configurable")? {
+    if let Some(expected) = optional_bool_descriptor_field(desc_object, "configurable")? {
         if expected != original.configurable
             || expected != is_string_key_configurable(&target, &key, &original, env)?
         {
@@ -386,7 +404,7 @@ pub(crate) fn native_test262_verify_property(
         }
     }
 
-    Ok(Value::Boolean(true))
+    Ok(Value::boolean(true))
 }
 
 pub(crate) fn native_test262_to_numbers(
@@ -395,39 +413,41 @@ pub(crate) fn native_test262_to_numbers(
 ) -> Result<Value, RuntimeError> {
     use num_traits::ToPrimitive;
 
-    let Some(Value::Object(object)) = argument_values.first() else {
-        return Ok(Value::Undefined);
+    let Some(crate::ValueView::Object(object)) = argument_values.first().as_ref().map(|v| v.view())
+    else {
+        return Ok(Value::undefined());
     };
     if !crate::typed_array::is_typed_array_object(object) {
-        return Ok(Value::Undefined);
+        return Ok(Value::undefined());
     }
     let length = crate::typed_array::typed_array_length(object);
     let values = crate::typed_array::read_view_elements(object, 0, length)
         .into_iter()
-        .map(|value| match value {
-            Value::BigInt(big) => Value::Number(big.to_f64().unwrap_or(f64::NAN)),
-            value => value,
+        .map(|value| match value.into_owned() {
+            crate::ValueOwned::BigInt(big) => Value::number(big.to_f64().unwrap_or(f64::NAN)),
+            value => value.into_value(),
         })
         .collect();
-    Ok(Value::Array(ArrayRef::new(realm, values)))
+    Ok(Value::array(ArrayRef::new(realm, values)))
 }
 
 pub(crate) fn native_test262_compare_array(
     argument_values: &[Value],
     env: &crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let (Some(Value::Array(actual)), Some(Value::Array(expected))) =
-        (argument_values.first(), argument_values.get(1))
-    else {
-        return Ok(Value::Boolean(false));
+    let (Some(crate::ValueView::Array(actual)), Some(crate::ValueView::Array(expected))) = (
+        argument_values.first().as_ref().map(|v| v.view()),
+        argument_values.get(1).as_ref().map(|v| v.view()),
+    ) else {
+        return Ok(Value::boolean(false));
     };
     let Some(actual_values) = actual.dense_argument_values(env) else {
-        return Ok(Value::Boolean(false));
+        return Ok(Value::boolean(false));
     };
     let Some(expected_values) = expected.dense_argument_values(env) else {
-        return Ok(Value::Boolean(false));
+        return Ok(Value::boolean(false));
     };
-    Ok(Value::Boolean(
+    Ok(Value::boolean(
         actual_values.len() == expected_values.len()
             && actual_values
                 .iter()
@@ -440,39 +460,42 @@ pub(crate) fn native_test262_assert_iterator_result(
     argument_values: &[Value],
     env: &crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let Some(Value::Object(object)) = argument_values.first() else {
-        return Ok(Value::Boolean(false));
+    let Some(crate::ValueView::Object(object)) = argument_values.first().as_ref().map(|v| v.view())
+    else {
+        return Ok(Value::boolean(false));
     };
     let Some(expected_value) = argument_values.get(1) else {
-        return Ok(Value::Boolean(false));
+        return Ok(Value::boolean(false));
     };
-    let Some(Value::Boolean(expected_done)) = argument_values.get(2) else {
-        return Ok(Value::Boolean(false));
+    let Some(crate::ValueView::Boolean(expected_done)) =
+        argument_values.get(2).as_ref().map(|v| v.view())
+    else {
+        return Ok(Value::boolean(false));
     };
     if !object_uses_default_object_prototype(object, env) || !object.is_extensible() {
-        return Ok(Value::Boolean(false));
+        return Ok(Value::boolean(false));
     }
     if !object.own_property_symbols().is_empty()
         || object.own_property_names() != ["value".to_owned(), "done".to_owned()]
     {
-        return Ok(Value::Boolean(false));
+        return Ok(Value::boolean(false));
     }
     let Some(value_property) = object.own_property("value") else {
-        return Ok(Value::Boolean(false));
+        return Ok(Value::boolean(false));
     };
     let Some(done_property) = object.own_property("done") else {
-        return Ok(Value::Boolean(false));
+        return Ok(Value::boolean(false));
     };
     if !is_default_enumerable_data_property(&value_property)
         || !is_default_enumerable_data_property(&done_property)
     {
-        return Ok(Value::Boolean(false));
+        return Ok(Value::boolean(false));
     }
-    let Value::Boolean(actual_done) = done_property.value else {
-        return Ok(Value::Boolean(false));
+    let crate::ValueView::Boolean(actual_done) = done_property.value.view() else {
+        return Ok(Value::boolean(false));
     };
-    Ok(Value::Boolean(
-        value_property.value.same_value(expected_value) && actual_done == *expected_done,
+    Ok(Value::boolean(
+        value_property.value.same_value(expected_value) && actual_done == expected_done,
     ))
 }
 
@@ -480,8 +503,9 @@ pub(crate) fn native_test262_assert_packed_array(
     argument_values: &[Value],
     env: &crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let Some(Value::Array(array)) = argument_values.first() else {
-        return Ok(Value::Boolean(false));
+    let Some(crate::ValueView::Array(array)) = argument_values.first().as_ref().map(|v| v.view())
+    else {
+        return Ok(Value::boolean(false));
     };
     if !array.is_extensible()
         || !array.is_length_writable()
@@ -492,9 +516,9 @@ pub(crate) fn native_test262_assert_packed_array(
         || !array.property_names().is_empty()
         || !array.own_property_symbols().is_empty()
     {
-        return Ok(Value::Boolean(false));
+        return Ok(Value::boolean(false));
     }
-    Ok(Value::Boolean(
+    Ok(Value::boolean(
         (0..array.len()).all(|index| array.has_index(index)),
     ))
 }
@@ -502,16 +526,17 @@ pub(crate) fn native_test262_assert_packed_array(
 pub(crate) fn native_test262_assert_null_proto_mutable_object(
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
-    let Some(Value::Object(object)) = argument_values.first() else {
-        return Ok(Value::Boolean(false));
+    let Some(crate::ValueView::Object(object)) = argument_values.first().as_ref().map(|v| v.view())
+    else {
+        return Ok(Value::boolean(false));
     };
     if object.prototype_slot().is_some()
         || !object.is_extensible()
         || !object.own_property_symbols().is_empty()
     {
-        return Ok(Value::Boolean(false));
+        return Ok(Value::boolean(false));
     }
-    Ok(Value::Boolean(object.own_property_names().into_iter().all(
+    Ok(Value::boolean(object.own_property_names().into_iter().all(
         |key| {
             object
                 .own_property_js(&key)
@@ -541,9 +566,9 @@ fn optional_bool_descriptor_field(
     let Some(property) = desc_object.own_property(key) else {
         return Ok(None);
     };
-    match property.value {
-        Value::Undefined => Ok(None),
-        Value::Boolean(value) => Ok(Some(value)),
+    match property.value.into_owned() {
+        crate::ValueOwned::Undefined => Ok(None),
+        crate::ValueOwned::Boolean(value) => Ok(Some(value)),
         _ => verify_property_failure(&format!("{key} descriptor field must be boolean")),
     }
 }
@@ -556,13 +581,13 @@ fn verify_property_failure<T>(message: &str) -> Result<T, RuntimeError> {
 }
 
 fn is_string_key_enumerable(target: &Value, key: &JsString) -> bool {
-    match target {
-        Value::Object(object) => object
+    match target.view() {
+        crate::ValueView::Object(object) => object
             .property_js(key)
             .is_some_and(|property| property.enumerable),
-        Value::Array(elements) => crate::array_own_js_property_descriptor(elements, key)
+        crate::ValueView::Array(elements) => crate::array_own_js_property_descriptor(elements, key)
             .is_some_and(|property| property.enumerable),
-        Value::Function(function) => function_own_js_property_descriptor(function, key)
+        crate::ValueView::Function(function) => function_own_js_property_descriptor(function, key)
             .is_some_and(|property| property.enumerable),
         _ => false,
     }
@@ -577,13 +602,14 @@ fn is_string_key_writable(
     let had_value =
         crate::object::own_property_descriptor_key(target.clone(), &prop_key, env)?.is_some();
     let old_value = property_value_key(target.clone(), &prop_key, env)?;
-    let mut new_value = if matches!(target, Value::Array(_)) && key.eq_str("length") {
-        Value::Number((u32::MAX) as f64)
-    } else {
-        Value::String(JsString::from("unlikelyValue"))
-    };
+    let mut new_value =
+        if matches!(target.view(), crate::ValueView::Array(_)) && key.eq_str("length") {
+            Value::number((u32::MAX) as f64)
+        } else {
+            Value::string(JsString::from("unlikelyValue"))
+        };
     if new_value.same_value(&old_value) {
-        new_value = Value::String(JsString::from("unlikelyValue2"));
+        new_value = Value::string(JsString::from("unlikelyValue2"));
     }
     let _ = crate::bytecode::set_object_property_key(
         target.clone(),
@@ -621,16 +647,16 @@ fn is_string_key_configurable(
 }
 
 fn delete_string_key(target: &Value, key: &JsString) -> bool {
-    match target {
-        Value::Object(object) => object.delete_own_property_js(key),
-        Value::Array(elements) => {
+    match target.view() {
+        crate::ValueView::Object(object) => object.delete_own_property_js(key),
+        crate::ValueView::Array(elements) => {
             if let Some(index) = key.as_ascii().and_then(crate::array_index_property_key) {
                 elements.delete_index(index)
             } else {
                 elements.delete_js_property(key)
             }
         }
-        Value::Function(function) => function_delete_own_js_property(function, key),
+        crate::ValueView::Function(function) => function_delete_own_js_property(function, key),
         _ => false,
     }
 }
@@ -639,7 +665,10 @@ pub(crate) fn native_test262_build_string(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let args = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let args = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     let lone_code_points = property_value(args.clone(), "loneCodePoints", env)?;
     let ranges = property_value(args, "ranges", env)?;
     let mut result = JsStringBuilder::new();
@@ -667,7 +696,7 @@ pub(crate) fn native_test262_build_string(
             result.push_code_point(code_point);
         }
     }
-    Ok(Value::String(result.finish()))
+    Ok(Value::string(result.finish()))
 }
 
 fn append_code_point_list(
@@ -692,9 +721,12 @@ fn array_like_len(
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<usize, RuntimeError> {
-    match value {
-        Value::Array(array) => Ok(array.len()),
-        value => to_length_with_env(property_value(value, "length", env)?, env),
+    match value.into_owned() {
+        crate::ValueOwned::Array(array) => Ok(array.len()),
+        value => {
+            let value = value.into_value();
+            to_length_with_env(property_value(value, "length", env)?, env)
+        }
     }
 }
 
@@ -718,52 +750,70 @@ pub(super) fn native_global_is_finite(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let value = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    Ok(Value::Boolean(to_number_with_env(value, env)?.is_finite()))
+    let value = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    Ok(Value::boolean(to_number_with_env(value, env)?.is_finite()))
 }
 
 pub(super) fn native_global_is_nan(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let value = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    Ok(Value::Boolean(to_number_with_env(value, env)?.is_nan()))
+    let value = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    Ok(Value::boolean(to_number_with_env(value, env)?.is_nan()))
 }
 
 pub(super) fn native_global_encode_uri(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let value = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let value = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     let source = to_js_string_with_env(value, env)?;
-    encode_uri_string(&source).map(Value::String)
+    encode_uri_string(&source).map(Value::string)
 }
 
 pub(super) fn native_global_encode_uri_component(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let value = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let value = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     let source = to_js_string_with_env(value, env)?;
-    encode_uri_component_string(&source).map(Value::String)
+    encode_uri_component_string(&source).map(Value::string)
 }
 
 pub(super) fn native_global_decode_uri(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let value = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let value = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     let source = to_js_string_with_env(value, env)?;
-    decode_uri_string(&source).map(Value::String)
+    decode_uri_string(&source).map(Value::string)
 }
 
 pub(super) fn native_global_decode_uri_component(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let value = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let value = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     let source = to_js_string_with_env(value, env)?;
-    decode_uri_component_string(&source).map(Value::String)
+    decode_uri_component_string(&source).map(Value::string)
 }
 
 pub(crate) fn decode_uri_string(source: &JsString) -> Result<JsString, RuntimeError> {
@@ -786,22 +836,25 @@ pub(super) fn native_global_eval(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let value = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    let Value::String(source) = value else {
+    let value = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    let crate::ValueView::String(source) = value.view() else {
         return Ok(value);
     };
     let direct_eval = env.direct_eval_site().is_some();
-    if let Some(value) = try_eval_regexp_literal_source(&source, env)? {
+    if let Some(value) = try_eval_regexp_literal_source(source, env)? {
         return Ok(value);
     }
-    if eval_source_is_only_comments_and_whitespace(&source) {
-        return Ok(Value::Undefined);
+    if eval_source_is_only_comments_and_whitespace(source) {
+        return Ok(Value::undefined());
     }
     let direct_parse_context = direct_eval.then(|| direct_eval_parse_context(env));
     let caller_strict = direct_eval && env.direct_eval_site().is_some_and(|site| site.strict);
     let bytecode = match direct_parse_context
         .as_ref()
-        .and_then(|context| env.cached_direct_eval_bytecode(&source, context))
+        .and_then(|context| env.cached_direct_eval_bytecode(source, context))
     {
         Some(bytecode) => bytecode,
         None => {
@@ -908,8 +961,11 @@ pub(super) fn native_eval_script(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let value = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    let Value::String(source) = value else {
+    let value = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    let crate::ValueView::String(source) = value.view() else {
         return Ok(value);
     };
     let wtf16_source = source.to_lexer_wtf16();
@@ -1041,10 +1097,12 @@ fn validate_eval_global_lexical_bindings(
     include_captured_global_lexicals: bool,
     check_lexical_conflict: bool,
 ) -> Result<(), RuntimeError> {
-    let global_this = env.get(GLOBAL_THIS_BINDING).and_then(|value| match value {
-        Value::Object(object) => Some(object),
-        _ => None,
-    });
+    let global_this = env
+        .get(GLOBAL_THIS_BINDING)
+        .and_then(|value| match value.into_owned() {
+            crate::ValueOwned::Object(object) => Some(object),
+            _ => None,
+        });
     if let Some(global_this) = &global_this {
         for name in bytecode.global_lexical_names() {
             if is_internal_binding_name(name) {
@@ -1088,10 +1146,13 @@ fn validate_sloppy_global_eval_declarations(
     function_names: &HashSet<String>,
     include_captured_global_lexicals: bool,
 ) -> Result<(), RuntimeError> {
-    let Some(global_this) = env.get(GLOBAL_THIS_BINDING).and_then(|value| match value {
-        Value::Object(object) => Some(object),
-        _ => None,
-    }) else {
+    let Some(global_this) =
+        env.get(GLOBAL_THIS_BINDING)
+            .and_then(|value| match value.into_owned() {
+                crate::ValueOwned::Object(object) => Some(object),
+                _ => None,
+            })
+    else {
         return Ok(());
     };
     for name in bytecode.hoisted_local_names() {
@@ -1177,10 +1238,7 @@ fn initialize_eval_script_bindings(
         ));
     }
     for name in bytecode.hoisted_local_names() {
-        let global_this = env.get(GLOBAL_THIS_BINDING).and_then(|value| match value {
-            Value::Object(object) => Some(object),
-            _ => None,
-        });
+        let global_this = env.get(GLOBAL_THIS_BINDING).and_then(Value::into_object);
         if let Some(property) = global_this
             .as_ref()
             .and_then(|object| object.own_property(name))
@@ -1195,7 +1253,7 @@ fn initialize_eval_script_bindings(
                 }
             }
         } else {
-            create_eval_script_global_var_binding(env, name, Value::Undefined);
+            create_eval_script_global_var_binding(env, name, Value::undefined());
         }
     }
 }
@@ -1205,10 +1263,12 @@ fn create_eval_script_global_var_binding(
     name: &str,
     value: Value,
 ) {
-    let global_this = env.get(GLOBAL_THIS_BINDING).and_then(|value| match value {
-        Value::Object(object) => Some(object),
-        _ => None,
-    });
+    let global_this = env
+        .get(GLOBAL_THIS_BINDING)
+        .and_then(|value| match value.into_owned() {
+            crate::ValueOwned::Object(object) => Some(object),
+            _ => None,
+        });
     if let Some(global_this) = global_this {
         if global_this.has_own_property(name) {
             global_this.set(name.to_owned(), value.clone());
@@ -1231,7 +1291,10 @@ pub(super) fn native_global_escape(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let value = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let value = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     let source = to_js_string_with_env(value, env)?;
     let mut escaped = JsStringBuilder::with_capacity(source.len_units());
     for code_unit in source.units().iter() {
@@ -1243,7 +1306,7 @@ pub(super) fn native_global_escape(
             let _ = write!(escaped, "%u{code_unit:04X}");
         }
     }
-    Ok(Value::String(escaped.finish()))
+    Ok(Value::string(escaped.finish()))
 }
 
 fn is_escape_unescaped(code_unit: u16) -> bool {
@@ -1255,7 +1318,10 @@ pub(super) fn native_global_unescape(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let value = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let value = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     let source = to_js_string_with_env(value, env)?;
     let units = source.units();
     let len = units.len();
@@ -1273,7 +1339,7 @@ pub(super) fn native_global_unescape(
         output.push_unit(unit);
         index += 1;
     }
-    Ok(Value::String(output.finish()))
+    Ok(Value::string(output.finish()))
 }
 
 fn parse_hex_escape(units: StringUnits<'_>, index: usize) -> Option<(u16, usize)> {

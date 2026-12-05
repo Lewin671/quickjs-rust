@@ -46,11 +46,11 @@ pub(crate) fn new_promise_capability(
         let promise = new_pending_promise(env);
         let (resolve, reject) = resolving_function_pair(
             env.realm(),
-            Value::Object(promise.clone()),
+            Value::object(promise.clone()),
             env.realm().atoms(),
         );
         return Ok(PromiseCapability {
-            promise: Value::Object(promise),
+            promise: Value::object(promise),
             resolve,
             reject,
         });
@@ -68,17 +68,19 @@ pub(crate) fn new_promise_capability(
     );
     executor.set_native_captures(NativeCaptures::PromiseCapability(record.clone()));
 
-    let promise = construct_function(c.clone(), c.clone(), vec![Value::Function(executor)], env)?;
+    let promise = construct_function(c.clone(), c.clone(), vec![Value::function(executor)], env)?;
 
     let resolve = record
         .own_property(CAPABILITY_RESOLVE)
         .map(|property| property.value)
-        .unwrap_or(Value::Undefined);
+        .unwrap_or(Value::undefined());
     let reject = record
         .own_property(CAPABILITY_REJECT)
         .map(|property| property.value)
-        .unwrap_or(Value::Undefined);
-    if !matches!(resolve, Value::Function(_)) || !matches!(reject, Value::Function(_)) {
+        .unwrap_or(Value::undefined());
+    if !matches!(resolve.view(), crate::ValueView::Function(_))
+        || !matches!(reject.view(), crate::ValueView::Function(_))
+    {
         return Err(RuntimeError {
             thrown: None,
             message: "TypeError: Promise resolve or reject function is not callable".to_owned(),
@@ -115,25 +117,31 @@ pub(crate) fn native_get_capabilities_executor(
     let stored_reject = record
         .own_property(CAPABILITY_REJECT)
         .map(|property| property.value);
-    if matches!(stored_resolve, Some(value) if !matches!(value, Value::Undefined))
-        || matches!(stored_reject, Some(value) if !matches!(value, Value::Undefined))
+    if matches!(stored_resolve, Some(value) if !matches!(value.view(), crate::ValueView::Undefined))
+        || matches!(stored_reject, Some(value) if !matches!(value.view(), crate::ValueView::Undefined))
     {
         return Err(RuntimeError {
             thrown: None,
             message: "TypeError: Promise capability executor already invoked".to_owned(),
         });
     }
-    let resolve = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    let reject = argument_values.get(1).cloned().unwrap_or(Value::Undefined);
+    let resolve = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    let reject = argument_values
+        .get(1)
+        .cloned()
+        .unwrap_or(Value::undefined());
     record.define_non_enumerable(CAPABILITY_RESOLVE.to_owned(), resolve);
     record.define_non_enumerable(CAPABILITY_REJECT.to_owned(), reject);
-    Ok(Value::Undefined)
+    Ok(Value::undefined())
 }
 
 /// Returns true when `c` is the realm's own `%Promise%` constructor, so the
 /// capability can be built without observable user code.
 fn is_native_promise_constructor(c: &Value, env: &crate::context::Context<'_>) -> bool {
-    let Value::Function(function) = c else {
+    let crate::ValueView::Function(function) = c.view() else {
         return false;
     };
     if function.native != Some(NativeFunction::Promise) {
@@ -147,11 +155,12 @@ fn is_native_promise_constructor(c: &Value, env: &crate::context::Context<'_>) -
     else {
         return true;
     };
-    match function
+    match (function
         .own_property("prototype")
-        .map(|property| property.value)
+        .map(|property| property.value))
+    .map(crate::Value::into_owned)
     {
-        Some(Value::Object(prototype)) => prototype.ptr_eq(&realm_prototype),
+        Some(crate::ValueOwned::Object(prototype)) => prototype.ptr_eq(&realm_prototype),
         _ => true,
     }
 }
@@ -165,7 +174,7 @@ pub(crate) fn capability_resolve(
 ) -> Result<Value, RuntimeError> {
     call_function(
         capability.resolve.clone(),
-        Value::Undefined,
+        Value::undefined(),
         vec![value],
         env,
         false,
@@ -180,7 +189,7 @@ pub(crate) fn capability_reject(
 ) -> Result<Value, RuntimeError> {
     call_function(
         capability.reject.clone(),
-        Value::Undefined,
+        Value::undefined(),
         vec![reason],
         env,
         false,

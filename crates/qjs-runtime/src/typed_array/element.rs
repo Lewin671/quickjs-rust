@@ -29,7 +29,7 @@ pub(crate) fn coerce_element(
 }
 
 fn coerce_number_element(native: NativeFunction, number: f64) -> Value {
-    Value::Number(
+    Value::number(
         coerce_number_for_storage(native, number).expect("non-bigint typed array native expected"),
     )
 }
@@ -85,7 +85,7 @@ pub(crate) fn zero_value(native: NativeFunction) -> Value {
     if is_big_int_kind(native) {
         Value::bigint(BigInt::from(0))
     } else {
-        Value::Number(0.0)
+        Value::number(0.0)
     }
 }
 
@@ -99,28 +99,28 @@ pub(crate) fn read_element(native: NativeFunction, bytes: &[u8], byte_index: usi
     };
     match native {
         NativeFunction::Uint8Array | NativeFunction::Uint8ClampedArray => {
-            Value::Number(slice[0] as f64)
+            Value::number(slice[0] as f64)
         }
-        NativeFunction::Int8Array => Value::Number(slice[0] as i8 as f64),
+        NativeFunction::Int8Array => Value::number(slice[0] as i8 as f64),
         NativeFunction::Uint16Array => {
-            Value::Number(u16::from_le_bytes([slice[0], slice[1]]) as f64)
+            Value::number(u16::from_le_bytes([slice[0], slice[1]]) as f64)
         }
         NativeFunction::Int16Array => {
-            Value::Number(i16::from_le_bytes([slice[0], slice[1]]) as f64)
+            Value::number(i16::from_le_bytes([slice[0], slice[1]]) as f64)
         }
         NativeFunction::Uint32Array => {
-            Value::Number(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]) as f64)
+            Value::number(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]) as f64)
         }
         NativeFunction::Int32Array => {
-            Value::Number(i32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]) as f64)
+            Value::number(i32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]) as f64)
         }
-        NativeFunction::Float32Array => Value::Number(f64::from(f32::from_le_bytes([
+        NativeFunction::Float32Array => Value::number(f64::from(f32::from_le_bytes([
             slice[0], slice[1], slice[2], slice[3],
         ]))),
         NativeFunction::Float64Array => {
             let mut buf = [0u8; 8];
             buf.copy_from_slice(slice);
-            Value::Number(f64::from_le_bytes(buf))
+            Value::number(f64::from_le_bytes(buf))
         }
         NativeFunction::BigInt64Array => {
             let mut buf = [0u8; 8];
@@ -175,16 +175,16 @@ pub(crate) fn write_element(
 }
 
 fn number_of(value: &Value) -> f64 {
-    match value {
-        Value::Number(number) => *number,
+    match value.view() {
+        crate::ValueView::Number(number) => number,
         _ => 0.0,
     }
 }
 
 fn big_int_of(value: &Value) -> i64 {
     use num_traits::ToPrimitive;
-    match value {
-        Value::BigInt(big) => {
+    match value.view() {
+        crate::ValueView::BigInt(big) => {
             // Take the low 64 bits.
             let modulo = BigInt::from(1u128 << 64);
             let wrapped = ((big.as_ref() % &modulo) + &modulo) % &modulo;
@@ -271,7 +271,7 @@ pub(crate) fn indexed_element_value(object: &ObjectRef, key: &str) -> IndexedRea
 pub(crate) fn integer_indexed_value(object: &ObjectRef, index: usize) -> Value {
     match valid_integer_index(object, index as f64) {
         Some(index) => get_view_element(object, index),
-        None => Value::Undefined,
+        None => Value::undefined(),
     }
 }
 
@@ -352,18 +352,22 @@ pub(crate) fn try_set_integer_indexed_primitive_element(
         return Some(false);
     }
     let native = typed_array_kind(object);
-    let coerced = match (is_big_int_kind(native), value) {
-        (false, Value::Number(number)) => coerce_number_element(native, *number),
-        (false, Value::Boolean(value)) => coerce_number_element(native, f64::from(*value)),
-        (false, Value::Null) => coerce_number_element(native, 0.0),
-        (false, Value::Undefined) => coerce_number_element(native, f64::NAN),
-        (false, Value::String(value)) => {
+    let coerced = match (is_big_int_kind(native), value.view()) {
+        (false, crate::ValueView::Number(number)) => coerce_number_element(native, number),
+        (false, crate::ValueView::Boolean(value)) => {
+            coerce_number_element(native, f64::from(value))
+        }
+        (false, crate::ValueView::Null) => coerce_number_element(native, 0.0),
+        (false, crate::ValueView::Undefined) => coerce_number_element(native, f64::NAN),
+        (false, crate::ValueView::String(value)) => {
             let Ok(number) = crate::js_string_to_number(value) else {
                 return None;
             };
             coerce_number_element(native, number)
         }
-        (true, Value::BigInt(big)) => Value::bigint(wrap_big_int(native, big.as_ref().clone())),
+        (true, crate::ValueView::BigInt(big)) => {
+            Value::bigint(wrap_big_int(native, big.as_ref().clone()))
+        }
         _ => return None,
     };
     if super::typed_array_buffer_detached(object) || index >= typed_array_length(object) {
@@ -486,16 +490,16 @@ fn valid_integer_index(object: &ObjectRef, number: f64) -> Option<usize> {
 pub(crate) fn get_view_element(object: &ObjectRef, index: usize) -> Value {
     let native = typed_array_kind(object);
     let Some(buffer) = super::typed_array_buffer(object) else {
-        return Value::Undefined;
+        return Value::undefined();
     };
     if array_buffer::is_detached(&buffer) {
-        return Value::Undefined;
+        return Value::undefined();
     }
     let element = bytes_per_element(native);
     let byte_index = typed_array_byte_offset(object) + index * element;
     array_buffer::with_buffer_bytes(&buffer, |bytes| {
         if index >= typed_array_length_for_buffer_byte_length(object, bytes.len()) {
-            return Value::Undefined;
+            return Value::undefined();
         }
         read_element(native, bytes, byte_index)
     })

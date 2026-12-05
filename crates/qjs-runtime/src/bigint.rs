@@ -24,7 +24,7 @@ pub(crate) fn install_bigint(
     bigint_prototype.set_to_string_tag("BigInt");
     bigint_prototype.define_non_enumerable(
         "constructor".to_owned(),
-        Value::Function(bigint_function.clone()),
+        Value::function(bigint_function.clone()),
     );
     define_prototype_native(
         env.realm(),
@@ -56,12 +56,12 @@ pub(crate) fn install_bigint(
     );
     bigint_function.define_property(
         "prototype".to_owned(),
-        Property::fixed_non_enumerable(Value::Object(bigint_prototype)),
+        Property::fixed_non_enumerable(Value::object(bigint_prototype)),
     );
 
-    let bigint_value = Value::Function(bigint_function);
+    let bigint_value = Value::function(bigint_function);
     env.insert_realm("BigInt".to_owned(), bigint_value.clone());
-    if let Value::Object(global_object) = global_this {
+    if let crate::ValueView::Object(global_object) = global_this.view() {
         global_object.define_non_enumerable("BigInt".to_owned(), bigint_value);
     }
 }
@@ -81,7 +81,7 @@ fn define_prototype_native(
 ) {
     prototype.define_non_enumerable(
         key.to_owned(),
-        Value::Function(Function::new_native(
+        Value::function(Function::new_native(
             Some(key),
             length,
             native,
@@ -94,7 +94,7 @@ fn define_prototype_native(
 fn define_static_native(function: &Function, key: &str, length: usize, native: NativeFunction) {
     function.define_property(
         key.to_owned(),
-        Property::non_enumerable(Value::Function(Function::new_native(
+        Property::non_enumerable(Value::function(Function::new_native(
             Some(key),
             length,
             native,
@@ -116,7 +116,10 @@ pub(crate) fn native_bigint(
         });
     }
     let value = to_bigint_constructor_value(
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
     Ok(Value::bigint(value))
@@ -127,11 +130,17 @@ pub(crate) fn native_bigint_as_int_n(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let bits = to_index(
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
     let value = to_bigint(
-        argument_values.get(1).cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .get(1)
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
     if bits == 0 {
@@ -153,11 +162,17 @@ pub(crate) fn native_bigint_as_uint_n(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let bits = to_index(
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
     let value = to_bigint(
-        argument_values.get(1).cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .get(1)
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
     if bits == 0 {
@@ -173,9 +188,15 @@ pub(crate) fn native_bigint_prototype_to_string(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let value = this_bigint_value(this_value)?;
-    let radix = match argument_values.first().cloned().unwrap_or(Value::Undefined) {
-        Value::Undefined => 10,
+    let radix = match argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined())
+        .into_owned()
+    {
+        crate::ValueOwned::Undefined => 10,
         value => {
+            let value = value.into_value();
             let radix = to_number_with_env(value, env)?;
             if !radix.is_finite() || radix.fract() != 0.0 || !(2.0..=36.0).contains(&radix) {
                 return Err(RuntimeError {
@@ -186,7 +207,7 @@ pub(crate) fn native_bigint_prototype_to_string(
             radix as u32
         }
     };
-    Ok(Value::String(bigint_to_string_radix(&value, radix).into()))
+    Ok(Value::string(bigint_to_string_radix(&value, radix).into()))
 }
 
 pub(crate) fn native_bigint_prototype_value_of(this_value: Value) -> Result<Value, RuntimeError> {
@@ -219,14 +240,19 @@ pub(crate) fn to_bigint(
     env: &mut crate::context::Context<'_>,
 ) -> Result<BigInt, RuntimeError> {
     let primitive = to_primitive_with_hint(value, PreferredType::Number, env)?;
-    match primitive {
-        Value::BigInt(value) => Ok(std::rc::Rc::unwrap_or_clone(value)),
-        Value::Boolean(value) => Ok(BigInt::from(if value { 1 } else { 0 })),
-        Value::Number(_) => Err(invalid_bigint_conversion()),
-        Value::String(value) => parse_bigint_js_string(&value).ok_or_else(invalid_bigint_string),
-        Value::Null | Value::Undefined => Err(invalid_bigint_conversion()),
-        value => parse_bigint_js_string(&to_js_string_with_env(value, env)?)
-            .ok_or_else(invalid_bigint_string),
+    match primitive.into_owned() {
+        crate::ValueOwned::BigInt(value) => Ok(std::rc::Rc::unwrap_or_clone(value)),
+        crate::ValueOwned::Boolean(value) => Ok(BigInt::from(if value { 1 } else { 0 })),
+        crate::ValueOwned::Number(_) => Err(invalid_bigint_conversion()),
+        crate::ValueOwned::String(value) => {
+            parse_bigint_js_string(&value).ok_or_else(invalid_bigint_string)
+        }
+        crate::ValueOwned::Null | crate::ValueOwned::Undefined => Err(invalid_bigint_conversion()),
+        value => {
+            let value = value.into_value();
+            parse_bigint_js_string(&to_js_string_with_env(value, env)?)
+                .ok_or_else(invalid_bigint_string)
+        }
     }
 }
 
@@ -235,16 +261,19 @@ fn to_bigint_constructor_value(
     env: &mut crate::context::Context<'_>,
 ) -> Result<BigInt, RuntimeError> {
     let primitive = to_primitive_with_hint(value, PreferredType::Number, env)?;
-    match primitive {
-        Value::Number(number) if number.is_finite() && number.fract() == 0.0 => {
+    match primitive.into_owned() {
+        crate::ValueOwned::Number(number) if number.is_finite() && number.fract() == 0.0 => {
             let text = format!("{number:.0}");
             parse_bigint_string_value(&text).ok_or_else(invalid_bigint_conversion)
         }
-        Value::Number(_) => Err(RuntimeError {
+        crate::ValueOwned::Number(_) => Err(RuntimeError {
             thrown: None,
             message: "RangeError: cannot convert non-integer number to BigInt".to_owned(),
         }),
-        value => to_bigint(value, env),
+        value => {
+            let value = value.into_value();
+            to_bigint(value, env)
+        }
     }
 }
 
@@ -303,9 +332,9 @@ fn parse_bigint_text(raw: &str, allow_separators: bool) -> Option<BigInt> {
 }
 
 fn this_bigint_value(value: Value) -> Result<BigInt, RuntimeError> {
-    match value {
-        Value::BigInt(value) => Ok(std::rc::Rc::unwrap_or_clone(value)),
-        Value::Object(object) => object
+    match value.into_owned() {
+        crate::ValueOwned::BigInt(value) => Ok(std::rc::Rc::unwrap_or_clone(value)),
+        crate::ValueOwned::Object(object) => object
             .bigint_data()
             .map(std::rc::Rc::unwrap_or_clone)
             .ok_or_else(|| bigint_method_error("object")),

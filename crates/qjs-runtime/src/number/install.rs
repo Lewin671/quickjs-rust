@@ -16,11 +16,11 @@ pub(crate) fn install_number(
     number_prototype.set_number_data(0.0);
     number_prototype.define_non_enumerable(
         "constructor".to_owned(),
-        Value::Function(number_function.clone()),
+        Value::function(number_function.clone()),
     );
     number_prototype.define_non_enumerable(
         "toExponential".to_owned(),
-        Value::Function(Function::new_native(
+        Value::function(Function::new_native(
             Some("toExponential"),
             1,
             NativeFunction::NumberPrototypeToExponential,
@@ -30,7 +30,7 @@ pub(crate) fn install_number(
     );
     number_prototype.define_non_enumerable(
         "toFixed".to_owned(),
-        Value::Function(Function::new_native(
+        Value::function(Function::new_native(
             Some("toFixed"),
             1,
             NativeFunction::NumberPrototypeToFixed,
@@ -40,7 +40,7 @@ pub(crate) fn install_number(
     );
     number_prototype.define_non_enumerable(
         "toPrecision".to_owned(),
-        Value::Function(Function::new_native(
+        Value::function(Function::new_native(
             Some("toPrecision"),
             1,
             NativeFunction::NumberPrototypeToPrecision,
@@ -50,7 +50,7 @@ pub(crate) fn install_number(
     );
     number_prototype.define_non_enumerable(
         "toString".to_owned(),
-        Value::Function(Function::new_native(
+        Value::function(Function::new_native(
             Some("toString"),
             1,
             NativeFunction::NumberPrototypeToString,
@@ -60,7 +60,7 @@ pub(crate) fn install_number(
     );
     number_prototype.define_non_enumerable(
         "toLocaleString".to_owned(),
-        Value::Function(Function::new_native(
+        Value::function(Function::new_native(
             Some("toLocaleString"),
             0,
             NativeFunction::NumberPrototypeToLocaleString,
@@ -70,7 +70,7 @@ pub(crate) fn install_number(
     );
     number_prototype.define_non_enumerable(
         "valueOf".to_owned(),
-        Value::Function(Function::new_native(
+        Value::function(Function::new_native(
             Some("valueOf"),
             0,
             NativeFunction::NumberPrototypeValueOf,
@@ -80,7 +80,7 @@ pub(crate) fn install_number(
     );
     number_function.define_property(
         "prototype".to_owned(),
-        Property::fixed_non_enumerable(Value::Object(number_prototype)),
+        Property::fixed_non_enumerable(Value::object(number_prototype)),
     );
     define_number_constant(&number_function, "EPSILON", f64::EPSILON);
     define_number_constant(
@@ -117,14 +117,14 @@ pub(crate) fn install_number(
         1,
         NativeFunction::NumberIsSafeInteger,
     );
-    let parse_float_value = Value::Function(Function::new_native(
+    let parse_float_value = Value::function(Function::new_native(
         Some("parseFloat"),
         1,
         NativeFunction::ParseFloat,
         false,
         env.realm(),
     ));
-    let parse_int_value = Value::Function(Function::new_native(
+    let parse_int_value = Value::function(Function::new_native(
         Some("parseInt"),
         2,
         NativeFunction::ParseInt,
@@ -139,19 +139,19 @@ pub(crate) fn install_number(
         "parseInt".to_owned(),
         Property::non_enumerable(parse_int_value.clone()),
     );
-    let number_value = Value::Function(number_function);
+    let number_value = Value::function(number_function);
     env.insert_realm("Number".to_owned(), number_value.clone());
-    if let Value::Object(global_object) = global_this {
+    if let crate::ValueView::Object(global_object) = global_this.view() {
         global_object.define_non_enumerable("Number".to_owned(), number_value);
     }
 
     env.insert_realm("parseFloat".to_owned(), parse_float_value.clone());
-    if let Value::Object(global_object) = global_this {
+    if let crate::ValueView::Object(global_object) = global_this.view() {
         global_object.define_non_enumerable("parseFloat".to_owned(), parse_float_value);
     }
 
     env.insert_realm("parseInt".to_owned(), parse_int_value.clone());
-    if let Value::Object(global_object) = global_this {
+    if let crate::ValueView::Object(global_object) = global_this.view() {
         global_object.define_non_enumerable("parseInt".to_owned(), parse_int_value);
     }
 }
@@ -159,14 +159,14 @@ pub(crate) fn install_number(
 fn define_number_constant(function: &Function, key: &str, value: f64) {
     function.define_property(
         key.to_owned(),
-        Property::data(Value::Number(value), false, false, false),
+        Property::data(Value::number(value), false, false, false),
     );
 }
 
 fn define_function_property(function: &Function, key: &str, length: usize, native: NativeFunction) {
     function.define_property(
         key.to_owned(),
-        Property::non_enumerable(Value::Function(Function::new_native(
+        Property::non_enumerable(Value::function(Function::new_native(
             Some(key),
             length,
             native,

@@ -20,14 +20,14 @@ pub(crate) fn native_date(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     if !is_construct {
-        return Ok(Value::String(
+        return Ok(Value::string(
             super::iso::format_local_string(current_time_ms()).into(),
         ));
     }
 
     let date_value = construct_date_value(argument_values, env)?;
-    let object = match this_value {
-        Value::Object(object) => object,
+    let object = match this_value.into_owned() {
+        crate::ValueOwned::Object(object) => object,
         _ => ObjectRef::with_prototype_slot(
             HashMap::new(),
             crate::native_construct_prototype_slot(function, env)?,
@@ -35,7 +35,7 @@ pub(crate) fn native_date(
         ),
     };
     define_date_value(&object, date_value);
-    Ok(Value::Object(object))
+    Ok(Value::object(object))
 }
 
 pub(crate) fn fast_construct_date_from_number(
@@ -46,31 +46,31 @@ pub(crate) fn fast_construct_date_from_number(
     let prototype = crate::property::get_prototype_from_constructor(
         &constructor,
         Some(crate::NativeFunction::Date),
-        match &constructor {
-            Value::Function(function) => Some(function),
+        match (constructor).view() {
+            crate::ValueView::Function(function) => Some(function),
             _ => None,
         },
         env,
     )?;
     let object = ObjectRef::with_prototype_slot(HashMap::new(), prototype, env.realm().atoms());
     define_date_value(&object, time_clip(date_value));
-    Ok(Value::Object(object))
+    Ok(Value::object(object))
 }
 
 pub(crate) fn native_date_now() -> Result<Value, RuntimeError> {
-    Ok(Value::Number(current_time_ms()))
+    Ok(Value::number(current_time_ms()))
 }
 
 pub(crate) fn native_date_parse(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    match argument_values.first() {
-        Some(Value::String(source)) => Ok(Value::Number(parse_date_string(source))),
-        Some(value) => Ok(Value::Number(parse_date_string(
-            &crate::to_js_string_with_env(value.clone(), env)?,
+    match argument_values.first().as_ref().map(|v| v.view()) {
+        Some(crate::ValueView::String(source)) => Ok(Value::number(parse_date_string(source))),
+        Some(value) => Ok(Value::number(parse_date_string(
+            &crate::to_js_string_with_env(value.to_value(), env)?,
         ))),
-        None => Ok(Value::Number(f64::NAN)),
+        None => Ok(Value::number(f64::NAN)),
     }
 }
 
@@ -78,7 +78,7 @@ pub(crate) fn native_date_utc(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    Ok(Value::Number(time_clip(date_utc_from_arguments(
+    Ok(Value::number(time_clip(date_utc_from_arguments(
         argument_values,
         env,
     )?)))
@@ -92,18 +92,22 @@ fn construct_date_value(
         return Ok(current_time_ms());
     }
     if argument_values.len() == 1 {
-        return match &argument_values[0] {
-            Value::String(source) => Ok(parse_date_string(source)),
+        return match (argument_values[0]).view() {
+            crate::ValueView::String(source) => Ok(parse_date_string(source)),
             // `new Date(dateObject)` copies the existing [[DateValue]] directly,
             // without invoking ToPrimitive/valueOf/toString on the argument.
-            Value::Object(object) if is_date_object(object) => {
+            crate::ValueView::Object(object) if is_date_object(object) => {
                 date_value_from_object(object).map(time_clip)
             }
             value => {
-                let primitive = to_primitive_with_hint(value.clone(), PreferredType::Default, env)?;
-                match primitive {
-                    Value::String(source) => Ok(parse_date_string(&source)),
-                    value => to_number_with_env(value, env).map(time_clip),
+                let primitive =
+                    to_primitive_with_hint(value.to_value(), PreferredType::Default, env)?;
+                match primitive.into_owned() {
+                    crate::ValueOwned::String(source) => Ok(parse_date_string(&source)),
+                    value => {
+                        let value = value.into_value();
+                        to_number_with_env(value, env).map(time_clip)
+                    }
                 }
             }
         };

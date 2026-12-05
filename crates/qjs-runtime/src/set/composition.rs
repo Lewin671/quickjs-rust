@@ -19,15 +19,27 @@ impl SetRecord {
         argument_values: &[Value],
         env: &mut crate::context::Context<'_>,
     ) -> Result<Self, RuntimeError> {
-        match argument_values.first().cloned().unwrap_or(Value::Undefined) {
-            Value::Set(set) => Ok(Self::Set(set)),
-            Value::Map(map) => Ok(Self::Map(map)),
-            Value::Object(object) => Self::from_set_like_object(Value::Object(object), env),
-            Value::Array(array) => Self::from_set_like_object(Value::Array(array), env),
-            value => Err(RuntimeError {
-                thrown: None,
-                message: format!("TypeError: Set composition argument must be set-like: {value:?}"),
-            }),
+        match argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined())
+            .into_owned()
+        {
+            crate::ValueOwned::Set(set) => Ok(Self::Set(set)),
+            crate::ValueOwned::Map(map) => Ok(Self::Map(map)),
+            crate::ValueOwned::Object(object) => {
+                Self::from_set_like_object(Value::object(object), env)
+            }
+            crate::ValueOwned::Array(array) => Self::from_set_like_object(Value::array(array), env),
+            value => {
+                let value = value.into_value();
+                Err(RuntimeError {
+                    thrown: None,
+                    message: format!(
+                        "TypeError: Set composition argument must be set-like: {value:?}"
+                    ),
+                })
+            }
         }
     }
 
@@ -113,14 +125,14 @@ impl SetRecord {
     ) -> Result<Self, RuntimeError> {
         let size = set_record_size(property_value(object.clone(), "size", env)?, env)?;
         let has = property_value(object.clone(), "has", env)?;
-        if !matches!(has, Value::Function(_)) {
+        if !matches!(has.view(), crate::ValueView::Function(_)) {
             return Err(RuntimeError {
                 thrown: None,
                 message: "TypeError: Set-like has must be callable".to_owned(),
             });
         }
         let keys = property_value(object.clone(), "keys", env)?;
-        if !matches!(keys, Value::Function(_)) {
+        if !matches!(keys.view(), crate::ValueView::Function(_)) {
             return Err(RuntimeError {
                 thrown: None,
                 message: "TypeError: Set-like keys must be callable".to_owned(),
@@ -140,13 +152,13 @@ fn iterator_all_values_in_set(
     set: &SetRef,
     env: &mut crate::context::Context<'_>,
 ) -> Result<bool, RuntimeError> {
-    if !matches!(value, Value::Object(_)) {
+    if !matches!(value.view(), crate::ValueView::Object(_)) {
         return Ok(array_like_values_with_env(value, "Set-like keys", env)?
             .into_iter()
             .all(|value| set.has(&value)));
     }
     let next = property_value(value.clone(), "next", env)?;
-    if !matches!(next, Value::Function(_)) {
+    if !matches!(next.view(), crate::ValueView::Function(_)) {
         return Ok(array_like_values_with_env(value, "Set-like keys", env)?
             .into_iter()
             .all(|value| set.has(&value)));
@@ -191,13 +203,13 @@ fn iterator_has_value_in_set(
     set: &SetRef,
     env: &mut crate::context::Context<'_>,
 ) -> Result<bool, RuntimeError> {
-    if !matches!(value, Value::Object(_)) {
+    if !matches!(value.view(), crate::ValueView::Object(_)) {
         return Ok(array_like_values_with_env(value, "Set-like keys", env)?
             .into_iter()
             .any(|value| set.has(&value)));
     }
     let next = property_value(value.clone(), "next", env)?;
-    if !matches!(next, Value::Function(_)) {
+    if !matches!(next.view(), crate::ValueView::Function(_)) {
         return Ok(array_like_values_with_env(value, "Set-like keys", env)?
             .into_iter()
             .any(|value| set.has(&value)));
@@ -221,10 +233,10 @@ fn close_iterator(
     env: &mut crate::context::Context<'_>,
 ) -> Result<(), RuntimeError> {
     let return_method = property_value(iterator.clone(), "return", env)?;
-    match return_method {
-        Value::Undefined => Ok(()),
-        Value::Function(_) => {
-            let _ = call_function(return_method, iterator, Vec::new(), env, false)?;
+    match return_method.into_owned() {
+        crate::ValueOwned::Undefined => Ok(()),
+        crate::ValueOwned::Function(f) => {
+            let _ = call_function(Value::function(f), iterator, Vec::new(), env, false)?;
             Ok(())
         }
         _ => Err(RuntimeError {
@@ -239,11 +251,11 @@ fn iterator_values(
     context: &str,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Vec<Value>, RuntimeError> {
-    if !matches!(value, Value::Object(_)) {
+    if !matches!(value.view(), crate::ValueView::Object(_)) {
         return array_like_values_with_env(value, context, env);
     }
     let next = property_value(value.clone(), "next", env)?;
-    if !matches!(next, Value::Function(_)) {
+    if !matches!(next.view(), crate::ValueView::Function(_)) {
         return array_like_values_with_env(value, context, env);
     }
 

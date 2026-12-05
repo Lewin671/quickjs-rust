@@ -4,42 +4,45 @@ pub(crate) fn native_reflect_get_prototype_of(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    if let Some(Value::Proxy(proxy)) = argument_values.first() {
+    if let Some(crate::ValueView::Proxy(proxy)) = argument_values.first().as_ref().map(|v| v.view())
+    {
         return crate::proxy::proxy_get_prototype_of(proxy.clone(), env);
     }
-    match argument_values.first() {
-        Some(Value::Object(object)) if symbol::is_symbol_primitive(object) => Err(RuntimeError {
-            thrown: None,
-            message: "Reflect.getPrototypeOf target must be an object".to_owned(),
-        }),
-        Some(Value::Object(object)) => Ok(object
+    match argument_values.first().as_ref().map(|v| v.view()) {
+        Some(crate::ValueView::Object(object)) if symbol::is_symbol_primitive(object) => {
+            Err(RuntimeError {
+                thrown: None,
+                message: "Reflect.getPrototypeOf target must be an object".to_owned(),
+            })
+        }
+        Some(crate::ValueView::Object(object)) => Ok(object
             .prototype_slot()
             .map(|prototype| prototype.to_value())
-            .unwrap_or(Value::Null)),
-        Some(Value::Map(map)) => Ok(map
+            .unwrap_or(Value::null())),
+        Some(crate::ValueView::Map(map)) => Ok(map
             .object()
             .prototype_slot()
             .map(|prototype| prototype.to_value())
-            .unwrap_or(Value::Null)),
-        Some(Value::Set(set)) => Ok(set
+            .unwrap_or(Value::null())),
+        Some(crate::ValueView::Set(set)) => Ok(set
             .object()
             .prototype_slot()
             .map(|prototype| prototype.to_value())
-            .unwrap_or(Value::Null)),
-        Some(Value::Array(elements)) => Ok(match elements.prototype_slot_override() {
+            .unwrap_or(Value::null())),
+        Some(crate::ValueView::Array(elements)) => Ok(match elements.prototype_slot_override() {
             Some(slot) => slot
                 .map(|prototype| prototype.to_value())
-                .unwrap_or(Value::Null),
+                .unwrap_or(Value::null()),
             None => array_prototype(env)
-                .map(Value::Object)
-                .unwrap_or(Value::Null),
+                .map(Value::object)
+                .unwrap_or(Value::null()),
         }),
-        Some(Value::Function(function)) => Ok(crate::value_prototype_slot(
-            Value::Function(function.clone()),
+        Some(crate::ValueView::Function(function)) => Ok(crate::value_prototype_slot(
+            Value::function(function.clone()),
             env,
         )
         .map(|prototype| prototype.to_value())
-        .unwrap_or(Value::Null)),
+        .unwrap_or(Value::null())),
         _ => Err(RuntimeError {
             thrown: None,
             message: "Reflect.getPrototypeOf target must be an object".to_owned(),
@@ -51,22 +54,28 @@ pub(crate) fn native_reflect_set_prototype_of(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let target = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    let prototype_value = argument_values.get(1).cloned().unwrap_or(Value::Undefined);
-    match &prototype_value {
-        Value::Object(prototype) if symbol::is_symbol_primitive(prototype) => {
+    let target = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    let prototype_value = argument_values
+        .get(1)
+        .cloned()
+        .unwrap_or(Value::undefined());
+    match (prototype_value).view() {
+        crate::ValueView::Object(prototype) if symbol::is_symbol_primitive(prototype) => {
             return Err(RuntimeError {
                 thrown: None,
                 message: "Reflect.setPrototypeOf prototype must be an object or null".to_owned(),
             });
         }
-        Value::Object(_)
-        | Value::Map(_)
-        | Value::Set(_)
-        | Value::Array(_)
-        | Value::Function(_)
-        | Value::Proxy(_)
-        | Value::Null => {}
+        crate::ValueView::Object(_)
+        | crate::ValueView::Map(_)
+        | crate::ValueView::Set(_)
+        | crate::ValueView::Array(_)
+        | crate::ValueView::Function(_)
+        | crate::ValueView::Proxy(_)
+        | crate::ValueView::Null => {}
         _ => {
             return Err(RuntimeError {
                 thrown: None,
@@ -75,25 +84,29 @@ pub(crate) fn native_reflect_set_prototype_of(
         }
     }
 
-    let success = match &target {
-        Value::Object(object) if symbol::is_symbol_primitive(object) => {
+    let success = match (target).view() {
+        crate::ValueView::Object(object) if symbol::is_symbol_primitive(object) => {
             return Err(RuntimeError {
                 thrown: None,
                 message: "Reflect.setPrototypeOf target must be an object".to_owned(),
             });
         }
-        Value::Proxy(proxy) => {
+        crate::ValueView::Proxy(proxy) => {
             crate::proxy::proxy_set_prototype_of(proxy.clone(), prototype_value, env)?
         }
-        Value::Object(_) | Value::Map(_) | Value::Set(_) | Value::Array(_) | Value::Function(_) => {
+        crate::ValueView::Object(_)
+        | crate::ValueView::Map(_)
+        | crate::ValueView::Set(_)
+        | crate::ValueView::Array(_)
+        | crate::ValueView::Function(_) => {
             crate::object::ordinary_set_prototype_of(&target, prototype_value, env)?
         }
-        Value::String(_)
-        | Value::Number(_)
-        | Value::BigInt(_)
-        | Value::Boolean(_)
-        | Value::Null
-        | Value::Undefined => {
+        crate::ValueView::String(_)
+        | crate::ValueView::Number(_)
+        | crate::ValueView::BigInt(_)
+        | crate::ValueView::Boolean(_)
+        | crate::ValueView::Null
+        | crate::ValueView::Undefined => {
             return Err(RuntimeError {
                 thrown: None,
                 message: "Reflect.setPrototypeOf target must be an object".to_owned(),
@@ -101,5 +114,5 @@ pub(crate) fn native_reflect_set_prototype_of(
         }
     };
 
-    Ok(Value::Boolean(success))
+    Ok(Value::boolean(success))
 }

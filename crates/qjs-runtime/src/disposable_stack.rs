@@ -25,11 +25,11 @@ pub(crate) fn install_disposable_stack(
         true,
         env.realm(),
     );
-    prototype.define_non_enumerable("constructor".to_owned(), Value::Function(function.clone()));
+    prototype.define_non_enumerable("constructor".to_owned(), Value::function(function.clone()));
     prototype.define_property(
         "disposed".to_owned(),
         Property::accessor(
-            Some(Value::Function(Function::new_native(
+            Some(Value::function(Function::new_native(
                 Some("get disposed"),
                 0,
                 NativeFunction::DisposableStackPrototypeDisposed,
@@ -63,7 +63,7 @@ pub(crate) fn install_disposable_stack(
         false,
         env.realm(),
     );
-    let dispose_value = Value::Function(dispose);
+    let dispose_value = Value::function(dispose);
     prototype.define_non_enumerable("dispose".to_owned(), dispose_value.clone());
     if let Some(dispose_symbol) = symbol::dispose_symbol(env) {
         prototype.define_symbol_property(dispose_symbol, Property::non_enumerable(dispose_value));
@@ -89,12 +89,12 @@ pub(crate) fn install_disposable_stack(
     );
     function.define_property(
         "prototype".to_owned(),
-        Property::fixed_non_enumerable(Value::Object(prototype)),
+        Property::fixed_non_enumerable(Value::object(prototype)),
     );
 
-    let value = Value::Function(function);
+    let value = Value::function(function);
     env.insert_realm("DisposableStack".to_owned(), value.clone());
-    if let Value::Object(global_object) = global_this {
+    if let crate::ValueView::Object(global_object) = global_this.view() {
         global_object.define_non_enumerable("DisposableStack".to_owned(), value);
     }
 }
@@ -116,11 +116,11 @@ fn install_async_disposable_stack(
         true,
         env.realm(),
     );
-    prototype.define_non_enumerable("constructor".to_owned(), Value::Function(function.clone()));
+    prototype.define_non_enumerable("constructor".to_owned(), Value::function(function.clone()));
     prototype.define_property(
         "disposed".to_owned(),
         Property::accessor(
-            Some(Value::Function(Function::new_native(
+            Some(Value::function(Function::new_native(
                 Some("get disposed"),
                 0,
                 NativeFunction::AsyncDisposableStackPrototypeDisposed,
@@ -153,7 +153,7 @@ fn install_async_disposable_stack(
         false,
         env.realm(),
     );
-    let dispose_async_value = Value::Function(dispose_async);
+    let dispose_async_value = Value::function(dispose_async);
     prototype.define_non_enumerable("disposeAsync".to_owned(), dispose_async_value.clone());
     if let Some(async_dispose_symbol) = symbol::async_dispose_symbol(env) {
         prototype.define_symbol_property(
@@ -181,12 +181,12 @@ fn install_async_disposable_stack(
     );
     function.define_property(
         "prototype".to_owned(),
-        Property::fixed_non_enumerable(Value::Object(prototype)),
+        Property::fixed_non_enumerable(Value::object(prototype)),
     );
 
-    let value = Value::Function(function);
+    let value = Value::function(function);
     env.insert_realm("AsyncDisposableStack".to_owned(), value.clone());
-    if let Value::Object(global_object) = global_this {
+    if let crate::ValueView::Object(global_object) = global_this.view() {
         global_object.define_non_enumerable("AsyncDisposableStack".to_owned(), value);
     }
 }
@@ -209,7 +209,7 @@ pub(crate) fn native_async_disposable_stack(
     );
     object.set_to_string_tag("AsyncDisposableStack");
     object.init_disposable_stack(true, Vec::new());
-    Ok(Value::Object(object))
+    Ok(Value::object(object))
 }
 
 pub(crate) fn native_disposable_stack(
@@ -230,7 +230,7 @@ pub(crate) fn native_disposable_stack(
     );
     object.set_to_string_tag("DisposableStack");
     object.init_disposable_stack(false, Vec::new());
-    Ok(Value::Object(object))
+    Ok(Value::object(object))
 }
 
 pub(crate) fn native_async_disposable_stack_prototype_adopt(
@@ -239,8 +239,14 @@ pub(crate) fn native_async_disposable_stack_prototype_adopt(
 ) -> Result<Value, RuntimeError> {
     let object = async_disposable_stack_object(&this_value)?;
     ensure_async_pending(&object)?;
-    let value = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    let on_dispose = argument_values.get(1).cloned().unwrap_or(Value::Undefined);
+    let value = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    let on_dispose = argument_values
+        .get(1)
+        .cloned()
+        .unwrap_or(Value::undefined());
     if !is_callable(&on_dispose) {
         return Err(not_callable_error(
             "AsyncDisposableStack.prototype.adopt disposer",
@@ -262,7 +268,10 @@ pub(crate) fn native_async_disposable_stack_prototype_defer(
 ) -> Result<Value, RuntimeError> {
     let object = async_disposable_stack_object(&this_value)?;
     ensure_async_pending(&object)?;
-    let on_dispose = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let on_dispose = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     if !is_callable(&on_dispose) {
         return Err(not_callable_error(
             "AsyncDisposableStack.prototype.defer disposer",
@@ -272,17 +281,17 @@ pub(crate) fn native_async_disposable_stack_prototype_defer(
         &object,
         true,
         DisposableResourceKind::Defer,
-        Value::Undefined,
+        Value::undefined(),
         on_dispose,
     )?;
-    Ok(Value::Undefined)
+    Ok(Value::undefined())
 }
 
 pub(crate) fn native_async_disposable_stack_prototype_disposed(
     this_value: Value,
 ) -> Result<Value, RuntimeError> {
     let object = async_disposable_stack_object(&this_value)?;
-    Ok(Value::Boolean(is_async_disposed(&object)))
+    Ok(Value::boolean(is_async_disposed(&object)))
 }
 
 pub(crate) fn native_async_disposable_stack_prototype_dispose_async(
@@ -295,21 +304,21 @@ pub(crate) fn native_async_disposable_stack_prototype_dispose_async(
         Err(error) => {
             let reason = crate::error::runtime_error_to_value(error, env);
             crate::promise::reject_promise_capability(&promise, reason, env);
-            return Ok(Value::Object(promise));
+            return Ok(Value::object(promise));
         }
     };
     if let Some(resources) = take_pending_resources(&object, true) {
         if resources.is_empty() {
-            crate::promise::resolve_promise_capability(&promise, Value::Undefined, env);
+            crate::promise::resolve_promise_capability(&promise, Value::undefined(), env);
         } else {
             let rejection = dispose_async_resources(resources, env)?
                 .map(|error| crate::error::runtime_error_to_value(error, env));
             crate::promise::enqueue_async_dispose_settle_job(env, promise.clone(), rejection);
         }
     } else {
-        crate::promise::resolve_promise_capability(&promise, Value::Undefined, env);
+        crate::promise::resolve_promise_capability(&promise, Value::undefined(), env);
     }
-    Ok(Value::Object(promise))
+    Ok(Value::object(promise))
 }
 
 pub(crate) fn native_async_disposable_stack_prototype_move(
@@ -327,7 +336,7 @@ pub(crate) fn native_async_disposable_stack_prototype_move(
     let new_stack = ObjectRef::with_prototype_slot(HashMap::new(), prototype, env.realm().atoms());
     new_stack.set_to_string_tag("AsyncDisposableStack");
     new_stack.init_disposable_stack(true, moved_resources);
-    Ok(Value::Object(new_stack))
+    Ok(Value::object(new_stack))
 }
 
 pub(crate) fn native_async_disposable_stack_prototype_use(
@@ -337,14 +346,20 @@ pub(crate) fn native_async_disposable_stack_prototype_use(
 ) -> Result<Value, RuntimeError> {
     let object = async_disposable_stack_object(&this_value)?;
     ensure_async_pending(&object)?;
-    let value = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    if matches!(value, Value::Null | Value::Undefined) {
+    let value = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    if matches!(
+        value.view(),
+        crate::ValueView::Null | crate::ValueView::Undefined
+    ) {
         push_resource(
             &object,
             true,
             DisposableResourceKind::Use,
             value.clone(),
-            Value::Undefined,
+            Value::undefined(),
         )?;
         return Ok(value);
     }
@@ -367,7 +382,10 @@ pub(crate) fn native_async_disposable_stack_prototype_use(
         &PropertyKey::Symbol(async_dispose_symbol),
         env,
     )?;
-    let dispose_method = if matches!(async_dispose_method, Value::Null | Value::Undefined) {
+    let dispose_method = if matches!(
+        async_dispose_method.view(),
+        crate::ValueView::Null | crate::ValueView::Undefined
+    ) {
         let Some(dispose_symbol) = symbol::dispose_symbol(env) else {
             return Err(RuntimeError {
                 thrown: None,
@@ -378,7 +396,10 @@ pub(crate) fn native_async_disposable_stack_prototype_use(
     } else {
         async_dispose_method
     };
-    if matches!(dispose_method, Value::Null | Value::Undefined) {
+    if matches!(
+        dispose_method.view(),
+        crate::ValueView::Null | crate::ValueView::Undefined
+    ) {
         return Err(RuntimeError {
             thrown: None,
             message:
@@ -405,8 +426,14 @@ pub(crate) fn native_disposable_stack_prototype_adopt(
 ) -> Result<Value, RuntimeError> {
     let object = disposable_stack_object(&this_value)?;
     ensure_pending(&object)?;
-    let value = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    let on_dispose = argument_values.get(1).cloned().unwrap_or(Value::Undefined);
+    let value = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    let on_dispose = argument_values
+        .get(1)
+        .cloned()
+        .unwrap_or(Value::undefined());
     if !is_callable(&on_dispose) {
         return Err(not_callable_error(
             "DisposableStack.prototype.adopt disposer",
@@ -428,7 +455,10 @@ pub(crate) fn native_disposable_stack_prototype_defer(
 ) -> Result<Value, RuntimeError> {
     let object = disposable_stack_object(&this_value)?;
     ensure_pending(&object)?;
-    let on_dispose = argument_values.first().cloned().unwrap_or(Value::Undefined);
+    let on_dispose = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
     if !is_callable(&on_dispose) {
         return Err(not_callable_error(
             "DisposableStack.prototype.defer disposer",
@@ -438,17 +468,17 @@ pub(crate) fn native_disposable_stack_prototype_defer(
         &object,
         false,
         DisposableResourceKind::Defer,
-        Value::Undefined,
+        Value::undefined(),
         on_dispose,
     )?;
-    Ok(Value::Undefined)
+    Ok(Value::undefined())
 }
 
 pub(crate) fn native_disposable_stack_prototype_disposed(
     this_value: Value,
 ) -> Result<Value, RuntimeError> {
     let object = disposable_stack_object(&this_value)?;
-    Ok(Value::Boolean(is_disposed(&object)))
+    Ok(Value::boolean(is_disposed(&object)))
 }
 
 pub(crate) fn native_disposable_stack_prototype_dispose(
@@ -457,7 +487,7 @@ pub(crate) fn native_disposable_stack_prototype_dispose(
 ) -> Result<Value, RuntimeError> {
     let object = disposable_stack_object(&this_value)?;
     let Some(mut resources) = take_pending_resources(&object, false) else {
-        return Ok(Value::Undefined);
+        return Ok(Value::undefined());
     };
     let mut completion: Option<RuntimeError> = None;
     while let Some(resource) = resources.pop() {
@@ -472,7 +502,7 @@ pub(crate) fn native_disposable_stack_prototype_dispose(
     if let Some(error) = completion {
         return Err(error);
     }
-    Ok(Value::Undefined)
+    Ok(Value::undefined())
 }
 
 pub(crate) fn native_disposable_stack_prototype_move(
@@ -490,7 +520,7 @@ pub(crate) fn native_disposable_stack_prototype_move(
     let new_stack = ObjectRef::with_prototype_slot(HashMap::new(), prototype, env.realm().atoms());
     new_stack.set_to_string_tag("DisposableStack");
     new_stack.init_disposable_stack(false, moved_resources);
-    Ok(Value::Object(new_stack))
+    Ok(Value::object(new_stack))
 }
 
 pub(crate) fn native_disposable_stack_prototype_use(
@@ -500,8 +530,14 @@ pub(crate) fn native_disposable_stack_prototype_use(
 ) -> Result<Value, RuntimeError> {
     let object = disposable_stack_object(&this_value)?;
     ensure_pending(&object)?;
-    let value = argument_values.first().cloned().unwrap_or(Value::Undefined);
-    if matches!(value, Value::Null | Value::Undefined) {
+    let value = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    if matches!(
+        value.view(),
+        crate::ValueView::Null | crate::ValueView::Undefined
+    ) {
         return Ok(value);
     }
     if !is_object_like(&value) {
@@ -518,7 +554,10 @@ pub(crate) fn native_disposable_stack_prototype_use(
     };
     let dispose_method =
         property_value_key(value.clone(), &PropertyKey::Symbol(dispose_symbol), env)?;
-    if matches!(dispose_method, Value::Null | Value::Undefined) {
+    if matches!(
+        dispose_method.view(),
+        crate::ValueView::Null | crate::ValueView::Undefined
+    ) {
         return Err(RuntimeError {
             thrown: None,
             message: "TypeError: disposable value is missing Symbol.dispose".to_owned(),
@@ -538,7 +577,7 @@ pub(crate) fn native_disposable_stack_prototype_use(
 }
 
 fn disposable_stack_object(value: &Value) -> Result<ObjectRef, RuntimeError> {
-    let Value::Object(object) = value else {
+    let crate::ValueView::Object(object) = value.view() else {
         return Err(incompatible_receiver());
     };
     if object.with_disposable_stack(false, |_| ()).is_some() {
@@ -549,7 +588,7 @@ fn disposable_stack_object(value: &Value) -> Result<ObjectRef, RuntimeError> {
 }
 
 fn async_disposable_stack_object(value: &Value) -> Result<ObjectRef, RuntimeError> {
-    let Value::Object(object) = value else {
+    let crate::ValueView::Object(object) = value.view() else {
         return Err(incompatible_receiver());
     };
     if object.with_disposable_stack(true, |_| ()).is_some() {
@@ -568,7 +607,7 @@ fn define_prototype_method(
 ) {
     prototype.define_non_enumerable(
         name.to_owned(),
-        Value::Function(Function::new_native(
+        Value::function(Function::new_native(
             Some(name),
             length,
             native,
@@ -647,8 +686,8 @@ fn dispose_resource(
     resource: DisposableResource,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    if matches!(resource.method, Value::Undefined) {
-        return Ok(Value::Undefined);
+    if matches!(resource.method.view(), crate::ValueView::Undefined) {
+        return Ok(Value::undefined());
     }
     match resource.kind {
         DisposableResourceKind::Use => {
@@ -656,13 +695,13 @@ fn dispose_resource(
         }
         DisposableResourceKind::Adopt => call_function(
             resource.method,
-            Value::Undefined,
+            Value::undefined(),
             vec![resource.value],
             env,
             false,
         ),
         DisposableResourceKind::Defer => {
-            call_function(resource.method, Value::Undefined, Vec::new(), env, false)
+            call_function(resource.method, Value::undefined(), Vec::new(), env, false)
         }
     }
 }
@@ -694,7 +733,7 @@ fn dispose_async_resources(
 }
 
 fn async_dispose_rejection(value: Value) -> Option<RuntimeError> {
-    let Value::Object(promise) = value else {
+    let crate::ValueOwned::Object(promise) = value.into_owned() else {
         return None;
     };
     match crate::promise::settled_outcome(&promise) {
@@ -721,22 +760,22 @@ fn suppressed_error(
 }
 
 fn is_callable(value: &Value) -> bool {
-    match value {
-        Value::Function(_) => true,
-        Value::Proxy(proxy) => crate::proxy::proxy_is_callable(proxy),
+    match value.view() {
+        crate::ValueView::Function(_) => true,
+        crate::ValueView::Proxy(proxy) => crate::proxy::proxy_is_callable(proxy),
         _ => false,
     }
 }
 
 fn is_object_like(value: &Value) -> bool {
     matches!(
-        value,
-        Value::Object(_)
-            | Value::Array(_)
-            | Value::Function(_)
-            | Value::Map(_)
-            | Value::Set(_)
-            | Value::Proxy(_)
+        value.view(),
+        crate::ValueView::Object(_)
+            | crate::ValueView::Array(_)
+            | crate::ValueView::Function(_)
+            | crate::ValueView::Map(_)
+            | crate::ValueView::Set(_)
+            | crate::ValueView::Proxy(_)
     )
 }
 

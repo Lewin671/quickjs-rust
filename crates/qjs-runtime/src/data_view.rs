@@ -56,7 +56,7 @@ pub(crate) fn install_data_view(
     );
     prototype.define_non_enumerable(
         "constructor".to_owned(),
-        Value::Function(constructor.clone()),
+        Value::function(constructor.clone()),
     );
 
     // Accessors: buffer / byteLength / byteOffset (no setters, configurable).
@@ -68,7 +68,7 @@ pub(crate) fn install_data_view(
         prototype.define_property(
             name.to_owned(),
             Property::accessor(
-                Some(Value::Function(Function::new_native(
+                Some(Value::function(Function::new_native(
                     Some(&format!("get {name}")),
                     0,
                     native,
@@ -126,7 +126,7 @@ pub(crate) fn install_data_view(
     ] {
         prototype.define_non_enumerable(
             name.to_owned(),
-            Value::Function(Function::new_native(
+            Value::function(Function::new_native(
                 Some(name),
                 length,
                 native,
@@ -146,12 +146,12 @@ pub(crate) fn install_data_view(
     );
     constructor.define_property(
         "prototype".to_owned(),
-        Property::fixed_non_enumerable(Value::Object(prototype)),
+        Property::fixed_non_enumerable(Value::object(prototype)),
     );
 
-    let value = Value::Function(constructor);
+    let value = Value::function(constructor);
     env.insert_realm("DataView".to_owned(), value.clone());
-    if let Value::Object(global_object) = global_this {
+    if let crate::ValueView::Object(global_object) = global_this.view() {
         global_object.define_non_enumerable("DataView".to_owned(), value);
     }
 }
@@ -169,8 +169,8 @@ pub(crate) fn native_data_view(
     }
 
     // Step 2: buffer must be an ArrayBuffer or SharedArrayBuffer (brand check).
-    let buffer = match argument_values.first() {
-        Some(Value::Object(object))
+    let buffer = match argument_values.first().as_ref().map(|v| v.view()) {
+        Some(crate::ValueView::Object(object))
             if array_buffer::is_array_buffer_or_shared_array_buffer_object(object) =>
         {
             object.clone()
@@ -180,7 +180,10 @@ pub(crate) fn native_data_view(
 
     // Step 4: offset = ToIndex(byteOffset).
     let offset = to_index(
-        argument_values.get(1).cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .get(1)
+            .cloned()
+            .unwrap_or(Value::undefined()),
         env,
     )?;
 
@@ -200,10 +203,13 @@ pub(crate) fn native_data_view(
     }
 
     // Steps 9-12: resolve the view byte length before prototype access.
-    let length_arg = argument_values.get(2).cloned().unwrap_or(Value::Undefined);
-    let byte_length_tracking =
-        matches!(length_arg, Value::Undefined) && array_buffer::is_resizable_or_growable(&buffer);
-    let fixed_byte_length = if matches!(length_arg, Value::Undefined) {
+    let length_arg = argument_values
+        .get(2)
+        .cloned()
+        .unwrap_or(Value::undefined());
+    let byte_length_tracking = matches!(length_arg.view(), crate::ValueView::Undefined)
+        && array_buffer::is_resizable_or_growable(&buffer);
+    let fixed_byte_length = if matches!(length_arg.view(), crate::ValueView::Undefined) {
         None
     } else {
         let length = to_index(length_arg, env)?;
@@ -223,8 +229,8 @@ pub(crate) fn native_data_view(
     // OrdinaryCreateFromConstructor reads `new.target.prototype`, which can run
     // user code that detaches or resizes the buffer. `DataView` therefore
     // allocates its receiver here instead of using the VM's early allocation.
-    let object = match this_value {
-        Value::Object(object) => object,
+    let object = match this_value.into_owned() {
+        crate::ValueOwned::Object(object) => object,
         _ => ObjectRef::with_prototype_slot(
             HashMap::new(),
             crate::native_construct_prototype_slot(function, env)?,
@@ -262,7 +268,7 @@ pub(crate) fn native_data_view(
         byte_offset: offset,
     });
 
-    Ok(Value::Object(object))
+    Ok(Value::object(object))
 }
 
 // --- prototype accessors -----------------------------------------------------
@@ -270,7 +276,7 @@ pub(crate) fn native_data_view(
 /// `get DataView.prototype.buffer`.
 pub(crate) fn native_data_view_prototype_buffer(this_value: Value) -> Result<Value, RuntimeError> {
     let slots = data_view_slots(&this_value)?;
-    Ok(Value::Object(slots.buffer))
+    Ok(Value::object(slots.buffer))
 }
 
 /// `get DataView.prototype.byteLength`.
@@ -287,7 +293,7 @@ pub(crate) fn native_data_view_prototype_byte_length(
     if data_view_out_of_bounds(&object, &buffer) {
         return Err(type_error("DataView is out of bounds"));
     }
-    Ok(Value::Number(data_view_byte_length(&object, &buffer) as f64))
+    Ok(Value::number(data_view_byte_length(&object, &buffer) as f64))
 }
 
 /// `get DataView.prototype.byteOffset`.
@@ -304,7 +310,7 @@ pub(crate) fn native_data_view_prototype_byte_offset(
     if data_view_out_of_bounds(&object, &buffer) {
         return Err(type_error("DataView is out of bounds"));
     }
-    Ok(Value::Number(data_view_byte_offset(&object) as f64))
+    Ok(Value::number(data_view_byte_offset(&object) as f64))
 }
 
 // --- get/set dispatch --------------------------------------------------------
@@ -318,8 +324,14 @@ pub(crate) fn native_data_view_prototype_get(
     let element = element_type_for(native);
     get_view_value(
         this_value,
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
-        argument_values.get(1).cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
+        argument_values
+            .get(1)
+            .cloned()
+            .unwrap_or(Value::undefined()),
         element,
         env,
     )
@@ -334,9 +346,18 @@ pub(crate) fn native_data_view_prototype_set(
     let element = element_type_for(native);
     set_view_value(
         this_value,
-        argument_values.first().cloned().unwrap_or(Value::Undefined),
-        argument_values.get(1).cloned().unwrap_or(Value::Undefined),
-        argument_values.get(2).cloned().unwrap_or(Value::Undefined),
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
+        argument_values
+            .get(1)
+            .cloned()
+            .unwrap_or(Value::undefined()),
+        argument_values
+            .get(2)
+            .cloned()
+            .unwrap_or(Value::undefined()),
         element,
         env,
     )
@@ -434,7 +455,7 @@ fn set_view_value(
     let ordered = order_bytes(encoded, little_endian);
     bytes[buffer_index..buffer_index + element_size].copy_from_slice(&ordered);
     array_buffer::set_buffer_bytes(&buffer, bytes);
-    Ok(Value::Undefined)
+    Ok(Value::undefined())
 }
 
 // --- byte encode/decode ------------------------------------------------------
@@ -472,30 +493,30 @@ fn encode_big_int(element: ElementType, value: &BigInt) -> Vec<u8> {
 fn decode(element: ElementType, slice: &[u8], little_endian: bool) -> Value {
     let ordered = order_bytes(slice.to_vec(), little_endian);
     match element {
-        ElementType::Int8 => Value::Number(f64::from(ordered[0] as i8)),
-        ElementType::Uint8 => Value::Number(f64::from(ordered[0])),
+        ElementType::Int8 => Value::number(f64::from(ordered[0] as i8)),
+        ElementType::Uint8 => Value::number(f64::from(ordered[0])),
         ElementType::Int16 => {
-            Value::Number(f64::from(i16::from_be_bytes([ordered[0], ordered[1]])))
+            Value::number(f64::from(i16::from_be_bytes([ordered[0], ordered[1]])))
         }
         ElementType::Uint16 => {
-            Value::Number(f64::from(u16::from_be_bytes([ordered[0], ordered[1]])))
+            Value::number(f64::from(u16::from_be_bytes([ordered[0], ordered[1]])))
         }
-        ElementType::Int32 => Value::Number(f64::from(i32::from_be_bytes([
+        ElementType::Int32 => Value::number(f64::from(i32::from_be_bytes([
             ordered[0], ordered[1], ordered[2], ordered[3],
         ]))),
-        ElementType::Uint32 => Value::Number(f64::from(u32::from_be_bytes([
+        ElementType::Uint32 => Value::number(f64::from(u32::from_be_bytes([
             ordered[0], ordered[1], ordered[2], ordered[3],
         ]))),
-        ElementType::Float16 => Value::Number(f16_bits_to_f64(u16::from_be_bytes([
+        ElementType::Float16 => Value::number(f16_bits_to_f64(u16::from_be_bytes([
             ordered[0], ordered[1],
         ]))),
-        ElementType::Float32 => Value::Number(f64::from(f32::from_be_bytes([
+        ElementType::Float32 => Value::number(f64::from(f32::from_be_bytes([
             ordered[0], ordered[1], ordered[2], ordered[3],
         ]))),
         ElementType::Float64 => {
             let mut buf = [0u8; 8];
             buf.copy_from_slice(&ordered);
-            Value::Number(f64::from_be_bytes(buf))
+            Value::number(f64::from_be_bytes(buf))
         }
         ElementType::BigInt64 => {
             let mut buf = [0u8; 8];
@@ -670,8 +691,8 @@ pub(crate) fn is_data_view_object(object: &ObjectRef) -> bool {
 }
 
 fn data_view_slots(value: &Value) -> Result<DataViewSlots, RuntimeError> {
-    match value {
-        Value::Object(object) => object
+    match value.view() {
+        crate::ValueView::Object(object) => object
             .data_view_slots()
             .ok_or_else(|| type_error("DataView method called on incompatible receiver")),
         _ => Err(type_error(
@@ -681,8 +702,8 @@ fn data_view_slots(value: &Value) -> Result<DataViewSlots, RuntimeError> {
 }
 
 fn data_view_receiver(value: &Value) -> Result<ObjectRef, RuntimeError> {
-    match value {
-        Value::Object(object) if is_data_view_object(object) => Ok(object.clone()),
+    match value.view() {
+        crate::ValueView::Object(object) if is_data_view_object(object) => Ok(object.clone()),
         _ => Err(type_error(
             "DataView method called on incompatible receiver",
         )),
