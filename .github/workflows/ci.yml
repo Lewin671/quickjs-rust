@@ -96,3 +96,43 @@ jobs:
         env:
           TEST262_CASE_TIMEOUT_SECONDS: 30
         run: ./scripts/test262-subset.sh
+
+  value-repr-aarch64-linux:
+    # The packed 8-byte `Value` encoding assumes every heap allocation fits in
+    # 48 bits and stays 8-byte aligned (`value::layout_tests::
+    # host_allocations_fit_48_bits`, and `check_heap_address`, which aborts if
+    # it ever fails). The `check` job covers x86_64 Linux. aarch64 Linux ships
+    # a release binary that `release.yml` only cross-builds, so it had no
+    # runtime coverage, and an aarch64 kernel configured for 52-bit virtual
+    # addresses is the one realistic way the assumption could break.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+          submodules: false
+
+      - name: Install Rust toolchain
+        # Deliberately does not use ./.github/actions/setup-rust: that file is
+        # in the frozen hosted-implementation inventory of
+        # benchmarks/performance-policy.json, and its cache key is keyed on
+        # runner.os, which is "Linux" on both x86_64 and arm64 runners. Sharing
+        # it would make this job restore x86_64 artifacts, and re-keying it
+        # would drift a hash that exists to pin the performance-measurement
+        # implementation. This job builds one crate's tests, so it skips the
+        # cache entirely instead.
+        run: rustup show
+
+      - name: Report the host virtual-address layout
+        # Recorded so a later reader can tell whether this runner was a 48-bit
+        # or 52-bit VA kernel, rather than inferring it from a passing test.
+        run: |
+          uname -srm
+          echo "page size: $(getconf PAGESIZE)"
+          echo "highest mapped user address:"
+          awk -F'[- ]' 'END { print $2 }' /proc/self/maps
+
+      - name: Value representation and allocation-address tests
+        run: 'cargo test -q -p qjs-runtime --lib value::'
