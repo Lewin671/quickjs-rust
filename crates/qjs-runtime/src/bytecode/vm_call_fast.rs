@@ -225,7 +225,8 @@ fn classify_borrowed_callee(callee: &Value) -> BorrowedCalleeAction {
 }
 
 impl Vm<'_, '_> {
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn classify_borrowed_received_upvalue(&self, callee_slot: u16) -> BorrowedCalleeAction {
         let idx = self.current_bytecode().fast_received_index[callee_slot as usize];
         if idx != u8::MAX
@@ -469,7 +470,8 @@ impl Vm<'_, '_> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn push_borrowed_leaf_frame(
         &mut self,
         effective_dst: u16,

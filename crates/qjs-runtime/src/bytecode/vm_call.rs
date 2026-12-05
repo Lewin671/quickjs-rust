@@ -286,6 +286,16 @@ impl Vm<'_, '_> {
         {
             return Ok(exit);
         }
+        self.call_with_discard_fallback(effective_dst, base, argc)
+    }
+
+    #[inline(never)]
+    fn call_with_discard_fallback(
+        &mut self,
+        effective_dst: u16,
+        base: u16,
+        argc: usize,
+    ) -> Result<Option<FrameExit>, RuntimeError> {
         if self.try_zero_copy_general_native_call(effective_dst, None, base, base + 1, argc)? {
             return Ok(None);
         }
@@ -329,6 +339,16 @@ impl Vm<'_, '_> {
         {
             return Ok(exit);
         }
+        self.call_resolved_with_discard_fallback(effective_dst, base, argc)
+    }
+
+    #[inline(never)]
+    fn call_resolved_with_discard_fallback(
+        &mut self,
+        effective_dst: u16,
+        base: u16,
+        argc: usize,
+    ) -> Result<Option<FrameExit>, RuntimeError> {
         // Zero-alloc in-place forwarding for `fn.call(thisArg, a, b, ...)` (`argc >= 1`):
         // `regs[base]` holds `fn`, `regs[base + 1]` holds `Function.prototype.call`,
         // `regs[base + 2]` holds `thisArg`, and `regs[base + 3 ..]` holds `fn`'s args.
@@ -354,7 +374,7 @@ impl Vm<'_, '_> {
                 return Ok(None);
             }
             let caller_base = self.top_base();
-            if let Some(exit) = self.try_fast_direct_leaf_call(
+            if let Some(exit) = self.try_fast_direct_leaf_call_ool(
                 effective_dst,
                 Some(base + 2),
                 base,
@@ -451,6 +471,19 @@ impl Vm<'_, '_> {
     }
 
     #[inline(never)]
+    fn try_fast_direct_leaf_call_ool(
+        &mut self,
+        dst: u16,
+        this_reg: Option<u16>,
+        callee_reg: u16,
+        arg_start: u16,
+        argc: usize,
+    ) -> Result<Option<Option<FrameExit>>, RuntimeError> {
+        self.try_fast_direct_leaf_call(dst, this_reg, callee_reg, arg_start, argc)
+    }
+
+    #[cfg_attr(debug_assertions, inline(never))]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn try_fast_direct_leaf_call(
         &mut self,
         dst: u16,
