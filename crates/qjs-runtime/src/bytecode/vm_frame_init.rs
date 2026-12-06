@@ -5,9 +5,9 @@ use std::rc::Rc;
 
 use super::DirectCallSlots;
 use super::frame_bank::{
-    CLEAN_SIMPLE, CONSTRUCT, CONSTRUCT_DERIVED, DIRECT_MUTABLE_UPVALUES, HAS_GLOBAL_ROOT,
-    HAS_MODULE_IMPORTS, PREFIX, READONLY_UPVALUES, RECEIVER, REFERENCE_HOOKS, ROOT_FULL_ENV,
-    STRICT, store_slot,
+    CLEAN_SIMPLE, CONSTRUCT, CONSTRUCT_DERIVED, DIRECT_MUTABLE_UPVALUES, FAST_CAPTURED_CELLS,
+    HAS_GLOBAL_ROOT, HAS_MODULE_IMPORTS, PREFIX, READONLY_UPVALUES, RECEIVER, REFERENCE_HOOKS,
+    ROOT_FULL_ENV, STRICT, store_slot,
 };
 use super::frame_program::FrameBytecode;
 use super::ir::Bytecode;
@@ -655,7 +655,7 @@ impl<'a, 's> Vm<'a, 's> {
         use super::vm_call_fast::{FAST_CALL_DIRECT_MUTABLE_UPVALUES, FAST_CALL_READONLY_UPVALUES};
         match kind {
             FAST_CALL_READONLY_UPVALUES => (
-                READONLY_UPVALUES,
+                READONLY_UPVALUES | FAST_CAPTURED_CELLS,
                 0_u128,
                 func.realm_upvalue_slots & tpl.received_upvalue_mask,
             ),
@@ -666,7 +666,7 @@ impl<'a, 's> Vm<'a, 's> {
                     0_u128
                 };
                 (
-                    DIRECT_MUTABLE_UPVALUES,
+                    DIRECT_MUTABLE_UPVALUES | FAST_CAPTURED_CELLS,
                     ims,
                     func.realm_upvalue_slots & tpl.received_upvalue_mask,
                 )
@@ -1000,6 +1000,9 @@ impl<'a, 's> Vm<'a, 's> {
 
         if can_be_clean_simple {
             flags |= CLEAN_SIMPLE;
+            if (flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0 {
+                flags |= FAST_CAPTURED_CELLS;
+            }
             let header = &mut self.runtime.active_storage.frames[top];
             header.flags = flags;
             header.written = tpl_init_mask as u32;

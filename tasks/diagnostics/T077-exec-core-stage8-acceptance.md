@@ -62,18 +62,35 @@ where the remaining gap is.** Do not re-propose it without first making the fetc
 
 ### S8.2 (dictionary-mode `GlobalBindingCache`) — reverted
 
-This was meant to be the real answer to `global_read`, after Stage 7's S7.3 established that moving
-code around cannot help because `globalThis` holds more than `DICTIONARY_WIDTH = 128` builtins and is
-therefore permanently in dictionary mode. It did fix its primary target and broke two others:
+This was meant to address `broad/global_read` under the assumption that `globalThis` held more than
+`DICTIONARY_WIDTH = 128` builtins and was therefore permanently in dictionary mode. It improved
+`global_read` on its first attempt but regressed two other targets:
 - initial `48094ee7`, job `20261205T041205Z`: `global_read` 0.8970, `captured_read` 0.9790, but
   `bitops-bitwise-and` **1.1366** and `math-partial-sums` **1.0754**; seven targets 1.0097 together;
 - repair `349a6bca`, job `20261205T042345Z`: `global_read` 0.9787, `bitops-bitwise-and` still
   **1.1059**, `math-partial-sums` **1.0454**; seven targets **1.0150**, worse than the first attempt.
 
-The repair also surfaced a design fault rather than a tuning problem: `fast_layout_epoch` on
-`BindingKind::ObjectStorage` suffers permanent stale-epoch misses, because any later `var` declaration
-bumps `globalThis`'s dictionary epoch. Reverted in `9780b942` after its one repair round.
-`global_read` therefore stays at Stage 7's level and remains open.
+Reverted in `9780b942` after its one repair round.
+
+**Root-cause correction (Stage 10 attribution, job `20261205T151214Z-t077-s10-main-profile`):**
+both premises of the original Stage 8 S8.2 diagnosis were wrong:
+1. A fresh `Runtime::new()` starts `globalThis` with **65** own properties (`< DICTIONARY_WIDTH = 128`)
+   in **shared ordinary layout mode** (`!global_object.with_named(|s| s.is_dictionary())`), not
+   dictionary mode. Both `GlobalBindingCache::fast_layout_id` (shared-layout fast fields for own
+   data properties defined without a `realm.bindings` cell, e.g. `Object.defineProperty(globalThis, ...)`)
+   and `load_prop_cache_cold` (`GlobalLoadEntry::GlobalObjectProp`, hit for those same properties
+   after `globalThis` enters dictionary mode via `delete` or `>= 128` own properties, and for
+   properties inherited from `globalThis`'s prototype chain) are live and reachable by real JS
+   programs, verified by unit test
+   `global_binding_cache_fast_layout_and_dictionary_cold_paths_are_both_live`.
+2. `broad/global_read` does **not** use `GlobalBindingCache` in its hot loop (`glob_op = 7` total
+   across the run): `broadGlobalOne` is lowered as a `received_upvalue` local and its hot loop spends
+   49% of its wall time in `try_binary_miss -> try_binary_slow -> read_captured_number_inline`, not
+   in `GlobalBindingCache`. Across all 86 selection cases, both `fast_layout_id` and
+   `load_prop_cache_cold` record zero hits because every case uses declared globals, `globalThis.x = ...`
+   assignments (which sync into `realm.bindings` via `prop_ops.rs`), or standard builtins registered
+   in `realm.bindings` (`GlobalLoadEntry::RealmCell`). S8.2's `global_read` movement was therefore
+   secondary code-layout/cache movement rather than dictionary-global caching.
 
 ### S8.3 — kept, after one repair
 
@@ -189,15 +206,13 @@ per-body allocation at all — S8.1, the only sub-step that would have added a p
 
 ## Noted for a later task, not Stage 8
 
-- **`global_read` is still open.** S7.3 proved the problem is not code placement and S8.2 proved that an
-  epoch on `BindingKind::ObjectStorage` is the wrong invalidation point. The question remains whether a
-  dictionary-mode global read can be made fast at all, or whether `globalThis` should stop being
-  dictionary-mode.
-- **Release has no backstop for the `CLEAN_SIMPLE` captured-cell invariant.** The reviewer's hardening
-  item: the fast prefix in `try_captured_cell_load` relies in release on `CLEAN_SIMPLE` implying no
-  binding scope, no scope cursor, no global root, no `DIRECT_EVAL_WITH_STACK` and no direct eval. That
-  holds today and is proven above, but nothing in release catches a future change that breaks it. Worth a
-  compile-time or admission-time encoding rather than a `debug_assert!`.
+- **`broad/global_read` hot path corrected (Stage 10).** Contrary to the original Stage 8 note,
+  `globalThis` starts in shared ordinary layout mode (65 own properties, `< DICTIONARY_WIDTH = 128`),
+  and `broad/global_read` does not consult `GlobalBindingCache` in its hot loop (`glob_op = 7`); it
+  reads `broadGlobalOne` as a `received_upvalue` local through binary-slow / captured-cell loading
+  (addressed in Stage 10 S10.3b).
+- **Release backstop for the `CLEAN_SIMPLE` captured-cell invariant.** Addressed in Stage 10 S10.3a
+  via the structural `FAST_CAPTURED_CELLS` frame header flag cleared on demotion and scope entry.
 - **Unfinalized heap values.** The reviewer found that about 5–15% of its generated programs end with a
   heap value that is never finalized, byte-identical on `c4a04317` and `7613b6b8`. This is almost
   certainly reference cycles under `Rc`/`RefCell`, which the planned tracing GC is meant to collect. Not

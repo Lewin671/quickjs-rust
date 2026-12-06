@@ -23,10 +23,22 @@ pub(in crate::bytecode) const ROOT_FULL_ENV: u32 = 1 << 10;
 pub(in crate::bytecode) const HAS_GLOBAL_ROOT: u32 = 1 << 11;
 pub(in crate::bytecode) const HAS_MODULE_IMPORTS: u32 = 1 << 12;
 pub(in crate::bytecode) const STRICT: u32 = 1 << 13;
+/// Structural capability encoding the `try_captured_cell_load` fast-path
+/// invariant in release builds: set only on frames with
+/// `(READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)` and guaranteed to have no
+/// `binding_scope`, no `scope_cursor`, no `HAS_GLOBAL_ROOT`, no
+/// `DIRECT_EVAL_WITH_STACK`, and no `contains_direct_eval`. Cleared atomically
+/// on `demote_clean_simple_to_cold()` and on activating a binding scope or
+/// direct-eval `with` stack.
+pub(in crate::bytecode) const FAST_CAPTURED_CELLS: u32 = 1 << 14;
 /// Bit-width of [`FrameHeader::written`], which carries the low bits of a
 /// `CLEAN_SIMPLE` frame's live `local_init_mask` across nested calls without
 /// allocating a `ColdFrame`.
 pub(in crate::bytecode) const CLEAN_SIMPLE_INIT_MASK_BITS: usize = u32::BITS as usize;
+/// Number of low local slots indexed by `Bytecode::fast_received_index` for
+/// direct received-upvalue lookup in `try_captured_cell_load`,
+/// `resolve_local_upvalue_cell`, and `try_fast_call_local`.
+pub(in crate::bytecode) const FAST_RECEIVED_INDEX_BITS: usize = 64;
 /// The borrowed Context capability; base fills the header's alignment gap.
 #[repr(C)]
 pub(crate) struct FrameContext {

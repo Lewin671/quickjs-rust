@@ -10,8 +10,9 @@
 use super::*;
 use crate::bytecode::frame_bank::{
     CLEAN_SIMPLE, CLEAN_SIMPLE_INIT_MASK_BITS, DIRECT_EVAL_WITH_STACK, DIRECT_MUTABLE_UPVALUES,
-    FrameHeader, HAS_GLOBAL_ROOT, HAS_MODULE_IMPORTS, READONLY_UPVALUES, clear_slot,
-    copy_reg_slot_fast, copy_value_into_slot, store_bool_slot, store_number_slot, store_slot,
+    FAST_CAPTURED_CELLS, FAST_RECEIVED_INDEX_BITS, FrameHeader, HAS_GLOBAL_ROOT,
+    HAS_MODULE_IMPORTS, READONLY_UPVALUES, clear_slot, copy_reg_slot_fast, copy_value_into_slot,
+    store_bool_slot, store_number_slot, store_slot,
 };
 use crate::bytecode::global_binding_cache::GlobalBindingCache;
 use crate::bytecode::reg_code::{
@@ -395,23 +396,22 @@ fn try_captured_cell_load(
     slot: usize,
 ) -> bool {
     let flags = meta.header.flags;
-    if (flags & CLEAN_SIMPLE) != 0
-        && (flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0
-        && slot < CLEAN_SIMPLE_INIT_MASK_BITS
-    {
+    if (flags & FAST_CAPTURED_CELLS) != 0 && slot < FAST_RECEIVED_INDEX_BITS {
         debug_assert!(
             !active.has_binding_scope()
                 && !meta.bytecode.contains_direct_eval()
                 && meta.scope_cursor_is_none()
-                && (flags & (HAS_GLOBAL_ROOT | DIRECT_EVAL_WITH_STACK)) == 0,
-            "CLEAN_SIMPLE captured-cell load invariant violated"
+                && (flags & (HAS_GLOBAL_ROOT | DIRECT_EVAL_WITH_STACK)) == 0
+                && (flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0,
+            "FAST_CAPTURED_CELLS captured-cell load invariant violated"
         );
         let idx = meta.bytecode.fast_received_index[slot];
         if idx != u8::MAX
             && let Some(owner) = (meta.prefix[0]).as_function()
             && let Some(cell) = owner.upvalues.get(idx as usize)
+            && let Some(dst_slot) = regs.get_mut(dst as usize)
         {
-            if cell.copy_value_into(&mut regs[dst as usize]) {
+            if cell.copy_value_into(dst_slot) {
                 #[cfg(feature = "perf-counters")]
                 if (meta.indexed_cell_slots() & (1_u128 << slot)) != 0 {
                     crate::diagnostics::count!(indexed_cell_reads);

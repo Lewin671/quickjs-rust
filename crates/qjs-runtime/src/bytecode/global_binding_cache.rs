@@ -1101,4 +1101,70 @@ mod tests {
             Ok(Value::boolean(true))
         );
     }
+
+    #[test]
+    fn global_binding_cache_fast_layout_and_dictionary_cold_paths_are_both_live() {
+        let rt = Runtime::new();
+        let realm = rt.main_realm();
+        let inner = realm.inner_realm();
+
+        // 1. Fresh `globalThis` starts in shared ordinary layout mode (< DICTIONARY_WIDTH = 128).
+        //    Defining an own data property via `Object.defineProperty(globalThis, ...)` does not
+        //    create a `realm.bindings` cell, so reading it arms `fast_layout_id != 0`
+        //    (`try_load_fast_fields_into`).
+        let global_obj = inner.global_object().expect("globalThis");
+        assert!(
+            !global_obj.with_named(|s| s.is_dictionary()),
+            "fresh globalThis must start in shared ordinary layout mode"
+        );
+        assert_eq!(
+            realm.eval(
+                "Object.defineProperty(globalThis, 'defProp', { value: 42, configurable: true, writable: true });\
+                 globalThis.tmpDelete = 1;"
+            ),
+            Ok(Value::number(1.0))
+        );
+        assert!(inner.cell("defProp").is_none());
+        assert!(!global_obj.with_named(|s| s.is_dictionary()));
+
+        let cache = super::GlobalBindingCache::new("defProp", &[], false);
+        cache.populate_load(inner, "defProp");
+        assert_ne!(
+            cache.fast_layout_id.get(),
+            0,
+            "shared-layout defineProperty globalThis property must arm fast_layout_id"
+        );
+        let mut dst = Value::undefined();
+        assert!(cache.try_load_into(inner, &mut dst));
+        assert_eq!(dst, Value::number(42.0));
+        assert_eq!(cache.try_load_number(inner), Some(42.0));
+
+        // 2. Exceeding `DICTIONARY_WIDTH = 128` own properties transitions `globalThis` to
+        //    dictionary mode; re-populating clears `fast_layout_id`, installs
+        //    `GlobalLoadEntry::GlobalObjectProp`, and hits `load_prop_cache_cold`.
+        assert_eq!(
+            realm.eval(
+                "for (let i = 0; i < 70; i++) globalThis['extraDict_' + i] = i;\
+                 Object.defineProperty(globalThis, 'defProp', { value: 99, configurable: true, writable: true });"
+            ),
+            Ok(Value::object(global_obj.clone()))
+        );
+        assert!(inner.cell("defProp").is_none());
+        assert!(global_obj.with_named(|s| s.is_dictionary()));
+
+        cache.populate_load(inner, "defProp");
+        assert_eq!(
+            cache.fast_layout_id.get(),
+            0,
+            "dictionary-mode globalThis must clear fast_layout_id and use GlobalObjectProp"
+        );
+        assert!(matches!(
+            cache.state.borrow().load,
+            super::GlobalLoadEntry::GlobalObjectProp { .. }
+        ));
+        let mut dict_dst = Value::undefined();
+        assert!(cache.try_load_into(inner, &mut dict_dst));
+        assert_eq!(dict_dst, Value::number(99.0));
+        assert_eq!(cache.try_load_number(inner), Some(99.0));
+    }
 }

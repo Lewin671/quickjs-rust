@@ -314,7 +314,7 @@ impl Vm<'_, '_> {
             };
             (func.clone(), kind)
         } else if !self.direct_eval_with_stack()
-            && (callee_slot as usize) < crate::bytecode::frame_bank::CLEAN_SIMPLE_INIT_MASK_BITS
+            && (callee_slot as usize) < crate::bytecode::frame_bank::FAST_RECEIVED_INDEX_BITS
             && (self.top_header().flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0
         {
             match self.classify_borrowed_received_upvalue(callee_slot) {

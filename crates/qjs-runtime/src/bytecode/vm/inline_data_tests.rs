@@ -156,3 +156,57 @@ fn dispatch_verifier_rejects_a_scope_transfer_without_a_checkpoint() {
         &bytecode.reg_code.insts,
     );
 }
+
+#[test]
+fn fast_captured_cells_widens_to_64_slots_and_clears_on_demotion() {
+    use crate::bytecode::frame_bank::{CLEAN_SIMPLE, FAST_CAPTURED_CELLS};
+
+    // 1. Closure with > 32 local params/vars so captured upvalues occupy slots >= 32 and < 64.
+    assert_eq!(
+        crate::eval(
+            r#"
+            let mutCap = 5;
+            const roCap = 100;
+            const helperCap = (x) => x + 7;
+            function outer() {
+                return function inner(
+                    p0, p1, p2, p3, p4, p5, p6, p7, p8, p9,
+                    p10, p11, p12, p13, p14, p15, p16, p17, p18, p19,
+                    p20, p21, p22, p23, p24, p25, p26, p27, p28, p29,
+                    p30, p31, p32, p33, p34, p35
+                ) {
+                    let s = p0 + p35 + roCap + mutCap + helperCap(3);
+                    mutCap += 2;
+                    return s + mutCap;
+                };
+            }
+            const f = outer();
+            const r1 = f(1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,2);
+            const r2 = f(1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,2);
+            `${r1},${r2},${mutCap}`;
+            "#
+        ),
+        Ok(Value::string("125,129,9".into()))
+    );
+
+    // 2. Structural invariant: demote_clean_simple_to_cold() clears FAST_CAPTURED_CELLS.
+    let script = qjs_parser::parse_script("let x = 1;").unwrap();
+    let bytecode = crate::bytecode::compile_script(&script).unwrap();
+    let (mut runtime, activation) = crate::context::HostRoot::script().into_parts();
+    let mut vm = Vm::new(&bytecode, &mut runtime, activation).unwrap();
+    // Simulate a CLEAN_SIMPLE frame carrying FAST_CAPTURED_CELLS on top of the stack.
+    vm.top_header_mut().cold = None;
+    vm.top_header_mut().flags |= CLEAN_SIMPLE | FAST_CAPTURED_CELLS;
+    vm.demote_clean_simple_to_cold();
+    assert_eq!(vm.top_header().flags & CLEAN_SIMPLE, 0);
+    assert_eq!(vm.top_header().flags & FAST_CAPTURED_CELLS, 0);
+
+    // Setting a binding scope or direct-eval with-stack also clears FAST_CAPTURED_CELLS.
+    vm.top_header_mut().flags |= FAST_CAPTURED_CELLS;
+    vm.set_binding_scope(Some(crate::binding::ScopeId(0)));
+    assert_eq!(vm.top_header().flags & FAST_CAPTURED_CELLS, 0);
+
+    vm.top_header_mut().flags |= FAST_CAPTURED_CELLS;
+    vm.set_direct_eval_with_stack(true);
+    assert_eq!(vm.top_header().flags & FAST_CAPTURED_CELLS, 0);
+}
