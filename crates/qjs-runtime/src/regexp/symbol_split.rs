@@ -44,14 +44,27 @@ pub(crate) fn native_regexp_prototype_split(
             .unwrap_or(Value::undefined()),
         env,
     )?;
+    let limit_arg = argument_values
+        .get(1)
+        .cloned()
+        .unwrap_or(Value::undefined());
+    let limit_is_pure_primitive = matches!(
+        limit_arg.view(),
+        crate::ValueView::Undefined
+            | crate::ValueView::Null
+            | crate::ValueView::Boolean(_)
+            | crate::ValueView::Number(_)
+            | crate::ValueView::String(_)
+    );
+    if limit_is_pure_primitive
+        && let Some((_object, source, flags)) = super::unmodified_native_regexp(&this_value, env)
+    {
+        let limit = split_limit(limit_arg, env)?;
+        return fast_native_split(&source, &flags, &input, limit, env);
+    }
+
     let (splitter, unicode_matching) = split_regexp_clone(this_value, env)?;
-    let limit = split_limit(
-        argument_values
-            .get(1)
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
+    let limit = split_limit(limit_arg, env)?;
     let mut parts = Vec::new();
     if limit == 0 {
         return Ok(Value::array(ArrayRef::new(env.realm(), parts)));
@@ -103,6 +116,124 @@ pub(crate) fn native_regexp_prototype_split(
     }
 
     parts.push(Value::string(input.slice_units(segment_start, input_len)));
+    Ok(Value::array(ArrayRef::new(env.realm(), parts)))
+}
+
+fn fast_native_split(
+    source: &JsString,
+    flags: &JsString,
+    input: &JsString,
+    limit: usize,
+    env: &mut crate::context::Context<'_>,
+) -> Result<Value, RuntimeError> {
+    let mut parts = Vec::new();
+    if limit == 0 {
+        return Ok(Value::array(ArrayRef::new(env.realm(), parts)));
+    }
+
+    let unicode = flags.contains_ascii(b'u') || flags.contains_ascii(b'v');
+    let compile_flags = super::bytecode::RegExpFlags::new(
+        flags.contains_ascii(b'i'),
+        flags.contains_ascii(b'm'),
+        flags.contains_ascii(b's'),
+        flags.contains_ascii(b'u'),
+        flags.contains_ascii(b'v'),
+    );
+    let (program, mut scratch) = {
+        let mut cache = env.realm().regexp_programs().borrow_mut();
+        let program = cache.program(source, compile_flags)?;
+        let scratch = cache.take_scratch();
+        (program, scratch)
+    };
+
+    let input_len = input.len_units();
+    let stack_policy = Some(env.runtime.stack_policy.as_ref());
+    let loop_result: Result<(), RuntimeError> = (|| {
+        if input_len == 0 {
+            if super::vm::exec_test(&program, input, 0, true, &mut scratch, stack_policy)?.is_none()
+            {
+                parts.push(Value::string(JsString::default()));
+            }
+            return Ok(());
+        }
+
+        let mut segment_start = 0usize;
+        let mut search_index = 0usize;
+        if program.capture_count == 0 {
+            while search_index < input_len {
+                let Some((match_start, match_end)) = super::vm::exec_test(
+                    &program,
+                    input,
+                    search_index,
+                    false,
+                    &mut scratch,
+                    stack_policy,
+                )?
+                else {
+                    break;
+                };
+                if match_start == input_len {
+                    break;
+                }
+                if match_end == segment_start {
+                    search_index = advance_js_string_index(input, match_start, unicode);
+                    continue;
+                }
+                parts.push(Value::string(input.slice_units(segment_start, match_start)));
+                if parts.len() == limit {
+                    return Ok(());
+                }
+                segment_start = match_end;
+                search_index = match_end;
+            }
+        } else {
+            while search_index < input_len {
+                let Some(match_result) = super::vm::exec_match(
+                    &program,
+                    input,
+                    search_index,
+                    false,
+                    &mut scratch,
+                    stack_policy,
+                )?
+                else {
+                    break;
+                };
+                if match_result.start == input_len {
+                    break;
+                }
+                if match_result.end == segment_start {
+                    search_index = advance_js_string_index(input, match_result.start, unicode);
+                    continue;
+                }
+                parts.push(Value::string(
+                    input.slice_units(segment_start, match_result.start),
+                ));
+                if parts.len() == limit {
+                    return Ok(());
+                }
+                for capture in &match_result.captures {
+                    let val = capture
+                        .map(|(s, e)| Value::string(input.slice_units(s, e)))
+                        .unwrap_or(Value::undefined());
+                    parts.push(val);
+                    if parts.len() == limit {
+                        return Ok(());
+                    }
+                }
+                segment_start = match_result.end;
+                search_index = match_result.end;
+            }
+        }
+        parts.push(Value::string(input.slice_units(segment_start, input_len)));
+        Ok(())
+    })();
+
+    env.realm()
+        .regexp_programs()
+        .borrow_mut()
+        .put_scratch(scratch);
+    loop_result?;
     Ok(Value::array(ArrayRef::new(env.realm(), parts)))
 }
 

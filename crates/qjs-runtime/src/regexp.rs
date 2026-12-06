@@ -770,13 +770,6 @@ fn regexp_flags(
     }
 }
 
-pub(crate) fn regexp_source_flags(value: &Value) -> Option<(JsString, JsString)> {
-    let crate::ValueView::Object(object) = value.view() else {
-        return None;
-    };
-    object.regexp_slots()
-}
-
 pub(crate) fn regexp_is_global(value: &Value) -> bool {
     let crate::ValueView::Object(object) = value.view() else {
         return false;
@@ -1070,6 +1063,129 @@ pub(super) fn regexp_groups_object(
         groups.define_js_property(name, Property::enumerable(value));
     }
     Value::object(groups)
+}
+
+pub(super) fn unmodified_native_regexp(
+    regexp: &Value,
+    env: &crate::context::Context<'_>,
+) -> Option<(ObjectRef, JsString, JsString)> {
+    const FLAG_GETTERS: &[(&str, NativeFunction)] = &[
+        ("hasIndices", NativeFunction::RegExpPrototypeHasIndices),
+        ("global", NativeFunction::RegExpPrototypeGlobal),
+        ("ignoreCase", NativeFunction::RegExpPrototypeIgnoreCase),
+        ("multiline", NativeFunction::RegExpPrototypeMultiline),
+        ("dotAll", NativeFunction::RegExpPrototypeDotAll),
+        ("unicode", NativeFunction::RegExpPrototypeUnicode),
+        ("unicodeSets", NativeFunction::RegExpPrototypeUnicodeSets),
+        ("sticky", NativeFunction::RegExpPrototypeSticky),
+    ];
+
+    let crate::ValueView::Object(object) = regexp.view() else {
+        return None;
+    };
+    let (source, flags) = object.regexp_slots()?;
+
+    let last_index = object.own_property("lastIndex")?;
+    if last_index.is_accessor() || !last_index.writable {
+        return None;
+    }
+
+    let crate::Prototype::Object(prototype) = object.prototype_slot()? else {
+        return None;
+    };
+    let realm_prototype = env
+        .realm()
+        .constructor_prototype(crate::context::ConstructorIntrinsic::RegExp)?;
+    if !prototype.ptr_eq(&realm_prototype) {
+        return None;
+    }
+
+    let match_symbol = symbol::match_symbol(env)?;
+    if object.has_own_property("constructor")
+        || object.has_own_property("exec")
+        || object.has_own_property("flags")
+        || object.has_own_symbol_property(&match_symbol)
+    {
+        return None;
+    }
+    for &(flag_name, _) in FLAG_GETTERS {
+        if object.has_own_property(flag_name) {
+            return None;
+        }
+    }
+
+    let exec = prototype.own_property("exec")?;
+    if exec.is_accessor()
+        || !matches!(
+            exec.value.view(),
+            crate::ValueView::Function(function)
+                if function.native_kind() == Some(NativeFunction::RegExpPrototypeExec)
+        )
+    {
+        return None;
+    }
+
+    let realm_ctor = env
+        .realm()
+        .intrinsic_constructor(crate::context::IntrinsicConstructor::RegExp)?;
+    let proto_ctor = prototype.own_property("constructor")?;
+    if proto_ctor.is_accessor()
+        || !matches!(
+            proto_ctor.value.view(),
+            crate::ValueView::Function(function) if function.ptr_eq(&realm_ctor)
+        )
+    {
+        return None;
+    }
+
+    let species_symbol = symbol::species_symbol(env)?;
+    let species = realm_ctor.own_symbol_property(&species_symbol)?;
+    if !species.is_accessor()
+        || !matches!(
+            species.getter().map(Value::view),
+            Some(crate::ValueView::Function(function))
+                if function.native_kind() == Some(NativeFunction::SpeciesGetter)
+        )
+    {
+        return None;
+    }
+
+    let proto_match = prototype.own_symbol_property(&match_symbol)?;
+    if proto_match.is_accessor()
+        || !matches!(
+            proto_match.value.view(),
+            crate::ValueView::Function(function)
+                if function.native_kind() == Some(NativeFunction::RegExpPrototypeMatch)
+        )
+    {
+        return None;
+    }
+
+    let proto_flags = prototype.own_property("flags")?;
+    if !proto_flags.is_accessor()
+        || !matches!(
+            proto_flags.getter().map(Value::view),
+            Some(crate::ValueView::Function(function))
+                if function.native_kind() == Some(NativeFunction::RegExpPrototypeFlags)
+        )
+    {
+        return None;
+    }
+
+    for &(flag_name, expected_getter) in FLAG_GETTERS {
+        let prop = prototype.own_property(flag_name)?;
+        if !prop.is_accessor()
+            || !matches!(
+                prop.getter().map(Value::view),
+                Some(crate::ValueView::Function(function))
+                    if function.native_kind() == Some(expected_getter)
+            )
+        {
+            return None;
+        }
+    }
+
+    Some((object.clone(), source, flags))
 }
 
 fn validate_regexp_init_cached(

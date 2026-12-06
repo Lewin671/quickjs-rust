@@ -1,8 +1,8 @@
 use crate::string::advance_js_string_index;
 use crate::value::{JsStringBuilder, StringUnits};
 use crate::{
-    Function, JsString, NativeFunction, ObjectRef, Property, PropertyKey, Prototype, RuntimeError,
-    Value, call_function, property_value, property_value_key, reflect, symbol,
+    Function, JsString, NativeFunction, ObjectRef, Property, PropertyKey, RuntimeError, Value,
+    call_function, property_value, property_value_key, reflect, symbol,
     to_js_string_value_with_env, to_js_string_with_env, to_length_with_env,
 };
 
@@ -56,6 +56,25 @@ pub(crate) fn native_regexp_prototype_replace(
         Replacement::String(to_js_string_with_env(replace_value, env)?)
     };
 
+    if let Some((object, source, flags)) = super::unmodified_native_regexp(&this_value, env) {
+        let global = flags.contains_ascii(b'g');
+        let unicode = flags.contains_ascii(b'u') || flags.contains_ascii(b'v');
+        if global {
+            super::regexp_set_last_index_object(&object, 0, env)?;
+        }
+        let matches = prepared_native_matches(
+            &this_value,
+            &object,
+            &source,
+            &flags,
+            &input,
+            global,
+            unicode,
+            env,
+        )?;
+        return replace_matches(input, matches, replacement, env);
+    }
+
     let flags = to_js_string_with_env(property_value(this_value.clone(), "flags", env)?, env)?;
     let global = flags.contains_ascii(b'g');
     let unicode = flags.contains_ascii(b'u') || flags.contains_ascii(b'v');
@@ -87,10 +106,6 @@ fn collect_matches(
     unicode: bool,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Vec<MatchRecord>, RuntimeError> {
-    if let Some(matches) = prepared_native_global_matches(&regexp, input, global, unicode, env)? {
-        return Ok(matches);
-    }
-
     let mut matches = Vec::new();
     loop {
         let exec_result = regexp_exec(regexp.clone(), input, env)?;
@@ -113,25 +128,17 @@ fn collect_matches(
     Ok(matches)
 }
 
-fn prepared_native_global_matches(
+#[allow(clippy::too_many_arguments)]
+fn prepared_native_matches(
     regexp: &Value,
+    object: &ObjectRef,
+    source: &JsString,
+    flags: &JsString,
     input: &JsString,
     global: bool,
     unicode: bool,
     env: &mut crate::context::Context<'_>,
-) -> Result<Option<Vec<MatchRecord>>, RuntimeError> {
-    if !global {
-        return Ok(None);
-    }
-    let Some((object, source, flags)) = original_native_regexp(regexp, env) else {
-        return Ok(None);
-    };
-    if flags.contains_ascii(b'g') != global
-        || (flags.contains_ascii(b'u') || flags.contains_ascii(b'v')) != unicode
-    {
-        return Ok(None);
-    }
-
+) -> Result<Vec<MatchRecord>, RuntimeError> {
     let compile_flags = super::bytecode::RegExpFlags::new(
         flags.contains_ascii(b'i'),
         flags.contains_ascii(b'm'),
@@ -142,14 +149,15 @@ fn prepared_native_global_matches(
     let sticky = flags.contains_ascii(b'y');
     let (program, mut scratch) = {
         let mut cache = env.realm().regexp_programs().borrow_mut();
-        let program = cache.program(&source, compile_flags)?;
+        let program = cache.program(source, compile_flags)?;
         let scratch = cache.take_scratch();
         (program, scratch)
     };
     let mut matches = Vec::new();
     let loop_result: Result<(), RuntimeError> = (|| {
-        loop {
-            let start = super::regexp_last_index(regexp, env)?;
+        if !global {
+            let last_index = super::regexp_last_index(regexp, env)?;
+            let start = if sticky { last_index } else { 0 };
             let match_result = super::vm::exec_match(
                 &program,
                 input,
@@ -159,13 +167,58 @@ fn prepared_native_global_matches(
                 Some(env.runtime.stack_policy.as_ref()),
             )?;
             let Some(match_result) = match_result else {
-                super::regexp_set_last_index_object(&object, 0, env)?;
+                if sticky {
+                    super::regexp_set_last_index_object(object, 0, env)?;
+                }
+                return Ok(());
+            };
+            if sticky {
+                super::regexp_set_last_index_object(object, match_result.end, env)?;
+            }
+            let matched = input.slice_units(match_result.start, match_result.end);
+            let captures = match_result
+                .captures
+                .iter()
+                .map(|capture| {
+                    capture
+                        .map(|(s, e)| Value::string(input.slice_units(s, e)))
+                        .unwrap_or(Value::undefined())
+                })
+                .collect();
+            let groups = super::regexp_groups_object(
+                input,
+                &match_result.captures,
+                program.group_names(),
+                env.realm().atoms(),
+            );
+            matches.push(MatchRecord {
+                start: match_result.start,
+                end: match_result.end,
+                matched,
+                captures,
+                groups,
+            });
+            return Ok(());
+        }
+
+        let mut start = 0usize;
+        loop {
+            let match_result = super::vm::exec_match(
+                &program,
+                input,
+                start,
+                sticky,
+                &mut scratch,
+                Some(env.runtime.stack_policy.as_ref()),
+            )?;
+            let Some(match_result) = match_result else {
+                super::regexp_set_last_index_object(object, 0, env)?;
                 break;
             };
 
             let match_start = match_result.start;
             let match_end = match_result.end;
-            super::regexp_set_last_index_object(&object, match_end, env)?;
+            super::regexp_set_last_index_object(object, match_end, env)?;
 
             let matched = input.slice_units(match_start, match_end);
             let captures = match_result
@@ -173,7 +226,7 @@ fn prepared_native_global_matches(
                 .iter()
                 .map(|capture| {
                     capture
-                        .map(|(start, end)| Value::string(input.slice_units(start, end)))
+                        .map(|(s, e)| Value::string(input.slice_units(s, e)))
                         .unwrap_or(Value::undefined())
                 })
                 .collect();
@@ -191,10 +244,13 @@ fn prepared_native_global_matches(
                 captures,
                 groups,
             });
-            if empty {
+            start = if empty {
                 let next_index = advance_js_string_index(input, match_end, unicode);
-                super::regexp_set_last_index_object(&object, next_index, env)?;
-            }
+                super::regexp_set_last_index_object(object, next_index, env)?;
+                next_index
+            } else {
+                match_end
+            };
         }
         Ok(())
     })();
@@ -203,40 +259,7 @@ fn prepared_native_global_matches(
         .borrow_mut()
         .put_scratch(scratch);
     loop_result?;
-    Ok(Some(matches))
-}
-
-fn original_native_regexp(
-    regexp: &Value,
-    env: &crate::context::Context<'_>,
-) -> Option<(ObjectRef, JsString, JsString)> {
-    let crate::ValueView::Object(object) = regexp.view() else {
-        return None;
-    };
-    if object.own_property("exec").is_some() {
-        return None;
-    }
-    let Prototype::Object(prototype) = object.prototype_slot()? else {
-        return None;
-    };
-    let realm_prototype = env
-        .realm()
-        .constructor_prototype(crate::context::ConstructorIntrinsic::RegExp)?;
-    if !prototype.ptr_eq(&realm_prototype) {
-        return None;
-    }
-    let exec = prototype.own_property("exec")?;
-    if exec.is_accessor()
-        || !matches!(
-            exec.value.view(),
-            crate::ValueView::Function(function)
-                if function.native_kind() == Some(NativeFunction::RegExpPrototypeExec)
-        )
-    {
-        return None;
-    }
-    let (source, flags) = super::regexp_source_flags(regexp)?;
-    Some((object.clone(), source, flags))
+    Ok(matches)
 }
 
 fn regexp_exec(

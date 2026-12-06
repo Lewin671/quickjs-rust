@@ -1102,3 +1102,273 @@ fn start_filter_leaves_every_position_to_patterns_it_does_not_model() {
     let matched = regexp_match_range(r"\ba", "b a", 0, false, false, false).unwrap();
     assert_eq!((matched.start, matched.end), (2, 3));
 }
+
+#[test]
+fn symbol_split_falls_back_when_any_spec_observable_lookup_is_modified() {
+    // 1. Own `constructor` override
+    assert_eq!(
+        crate::eval(
+            r#"
+            let ctorCalls = 0;
+            const re = /,/;
+            re.constructor = {
+                [Symbol.species]: function(src, flags) {
+                    ctorCalls++;
+                    return new RegExp(src, flags);
+                }
+            };
+            const out = "a,b,c".split(re);
+            ctorCalls + ":" + out.join("|");
+            "#
+        ),
+        Ok(crate::Value::string("1:a|b|c".into()))
+    );
+
+    // 2. RegExp.prototype.constructor override
+    assert_eq!(
+        crate::eval(
+            r#"
+            let protoCtorCalls = 0;
+            const orig = RegExp.prototype.constructor;
+            RegExp.prototype.constructor = {
+                [Symbol.species]: function(src, flags) {
+                    protoCtorCalls++;
+                    return new orig(src, flags);
+                }
+            };
+            const out = "a,b".split(/,/);
+            protoCtorCalls + ":" + out.join("|");
+            "#
+        ),
+        Ok(crate::Value::string("1:a|b".into()))
+    );
+
+    // 3. RegExp[Symbol.species] override
+    assert_eq!(
+        crate::eval(
+            r#"
+            let speciesCalls = 0;
+            Object.defineProperty(RegExp, Symbol.species, {
+                get() {
+                    speciesCalls++;
+                    return function(src, flags) {
+                        return new RegExp(src, flags);
+                    };
+                },
+                configurable: true
+            });
+            const out = "x-y-z".split(/-/);
+            speciesCalls + ":" + out.join("|");
+            "#
+        ),
+        Ok(crate::Value::string("1:x|y|z".into()))
+    );
+
+    // 4. Own and prototype `flags` override
+    assert_eq!(
+        crate::eval(
+            r#"
+            let ownFlags = 0;
+            const r1 = /a/;
+            Object.defineProperty(r1, "flags", {
+                get() { ownFlags++; return "i"; }
+            });
+            const s1 = "xAx".split(r1).join("|");
+
+            let protoFlags = 0;
+            Object.defineProperty(RegExp.prototype, "flags", {
+                get() { protoFlags++; return "i"; },
+                configurable: true
+            });
+            const s2 = "xAx".split(/a/).join("|");
+            ownFlags + ":" + s1 + ";" + protoFlags + ":" + s2;
+            "#
+        ),
+        Ok(crate::Value::string("1:x|x;1:x|x".into()))
+    );
+
+    // 5. Each of the 8 individual flag getters (own and prototype)
+    for flag_prop in [
+        "hasIndices",
+        "global",
+        "ignoreCase",
+        "multiline",
+        "dotAll",
+        "unicode",
+        "unicodeSets",
+        "sticky",
+    ] {
+        let script = format!(
+            r#"
+            let ownHits = 0;
+            const r1 = /,/;
+            Object.defineProperty(r1, "{flag_prop}", {{
+                get() {{ ownHits++; return false; }}
+            }});
+            const a1 = "a,b".split(r1).join("|");
+
+            let protoHits = 0;
+            const origDesc = Object.getOwnPropertyDescriptor(RegExp.prototype, "{flag_prop}");
+            Object.defineProperty(RegExp.prototype, "{flag_prop}", {{
+                get() {{ protoHits++; return origDesc.get.call(this); }},
+                configurable: true
+            }});
+            const a2 = "a,b".split(/,/).join("|");
+            ownHits + ":" + a1 + ";" + protoHits + ":" + a2;
+            "#
+        );
+        assert_eq!(
+            crate::eval(&script),
+            Ok(crate::Value::string("1:a|b;1:a|b".into())),
+            "flag getter {flag_prop} must be observable in Symbol.split"
+        );
+    }
+
+    // 6. Own and prototype `Symbol.match` override (observed by `new RegExp(rx, newFlags)`)
+    assert_eq!(
+        crate::eval(
+            r#"
+            let matchHits = 0;
+            const r1 = /,/;
+            Object.defineProperty(r1, Symbol.match, {
+                get() { matchHits++; return true; }
+            });
+            const a1 = "a,b".split(r1).join("|");
+
+            let protoMatchHits = 0;
+            Object.defineProperty(RegExp.prototype, Symbol.match, {
+                get() { protoMatchHits++; return true; },
+                configurable: true
+            });
+            const a2 = "a,b".split(/,/).join("|");
+            (matchHits >= 1) + ":" + a1 + ";" + (protoMatchHits >= 1) + ":" + a2;
+            "#
+        ),
+        Ok(crate::Value::string("true:a|b;true:a|b".into()))
+    );
+
+    // 7. RegExp.prototype.exec override
+    assert_eq!(
+        crate::eval(
+            r#"
+            let execCalls = 0;
+            const origExec = RegExp.prototype.exec;
+            RegExp.prototype.exec = function(s) {
+                execCalls++;
+                return origExec.call(this, s);
+            };
+            const out = "a,b".split(/,/).join("|");
+            (execCalls > 0) + ":" + out;
+            "#
+        ),
+        Ok(crate::Value::string("true:a|b".into()))
+    );
+
+    // 8. `lastIndex` non-writable or observable object value on receiver
+    assert_eq!(
+        crate::eval(
+            r#"
+            const r1 = /,/;
+            Object.defineProperty(r1, "lastIndex", { value: 0, writable: false });
+            const a1 = "a,b".split(r1).join("|");
+
+            const r2 = /,/;
+            let lastIdxReads = 0;
+            r2.lastIndex = { valueOf() { lastIdxReads++; return 0; } };
+            const a2 = "a,b".split(r2).join("|");
+            const rep = "a,b".replace(r2, ";");
+            a1 + "|" + a2 + "|" + rep + "|" + (lastIdxReads > 0);
+            "#
+        ),
+        Ok(crate::Value::string("a|b|a|b|a;b|true".into()))
+    );
+
+    // 9. `limit` object mutating `RegExp.prototype.exec` during ToUint32(limit)
+    assert_eq!(
+        crate::eval(
+            r#"
+            let mutatedExecCalls = 0;
+            const origExec = RegExp.prototype.exec;
+            const limitObj = {
+                valueOf() {
+                    RegExp.prototype.exec = function(s) {
+                        mutatedExecCalls++;
+                        return origExec.call(this, s);
+                    };
+                    return 2;
+                }
+            };
+            const out = "a,b,c".split(/,/, limitObj).join("|");
+            (mutatedExecCalls > 0) + ":" + out;
+            "#
+        ),
+        Ok(crate::Value::string("true:a|b".into()))
+    );
+}
+
+#[test]
+fn symbol_replace_falls_back_when_any_spec_observable_lookup_is_modified() {
+    // 1. Prototype `flags` getter override on Symbol.replace
+    assert_eq!(
+        crate::eval(
+            r#"
+            let hits = 0;
+            Object.defineProperty(RegExp.prototype, "flags", {
+                get() { hits++; return ""; },
+                configurable: true
+            });
+            const out = "aba".replace(/a/g, "X");
+            hits + ":" + out;
+            "#
+        ),
+        Ok(crate::Value::string("1:Xba".into()))
+    );
+
+    // 2. Own `exec` override on Symbol.replace
+    assert_eq!(
+        crate::eval(
+            r#"
+            let calls = 0;
+            const r = /a/g;
+            const orig = RegExp.prototype.exec;
+            r.exec = function(s) { calls++; return orig.call(this, s); };
+            const out = "aba".replace(r, "X");
+            calls + ":" + out;
+            "#
+        ),
+        Ok(crate::Value::string("3:XbX".into()))
+    );
+
+    // 3. Non-writable `lastIndex` throws TypeError on global replace
+    assert_eq!(
+        crate::eval(
+            r#"
+            const r = /a/g;
+            Object.defineProperty(r, "lastIndex", { value: 0, writable: false });
+            try {
+                "aba".replace(r, "X");
+                "no-throw";
+            } catch (e) {
+                e.name;
+            }
+            "#
+        ),
+        Ok(crate::Value::string("TypeError".into()))
+    );
+
+    // 4. Non-global sticky replace updates lastIndex on fast path
+    assert_eq!(
+        crate::eval(
+            r#"
+            const r = /a/y;
+            r.lastIndex = 1;
+            const out1 = "baa".replace(r, "X");
+            const li1 = r.lastIndex;
+            const out2 = "bxx".replace(r, "X");
+            const li2 = r.lastIndex;
+            out1 + ":" + li1 + ":" + out2 + ":" + li2;
+            "#
+        ),
+        Ok(crate::Value::string("bXa:2:bxx:0".into()))
+    );
+}

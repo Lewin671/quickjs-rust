@@ -12,7 +12,13 @@ use crate::{JsString, RuntimeError};
 /// Distinct patterns kept per flag table before the table is cleared.
 const MAX_ENTRIES: usize = 64;
 
+/// Size of the pointer-identity MRU front cache checked before hashing.
+const MRU_ENTRIES: usize = 4;
+
 pub(crate) struct ProgramCache {
+    /// 4-entry MRU front cache keyed by `(JsString::ptr_eq, RegExpFlags)` so
+    /// repeated hot RegExp literals skip `JsString` hashing and `HashMap` lookup.
+    recent: [Option<(JsString, RegExpFlags, Rc<CompiledRegexp>)>; MRU_ENTRIES],
     /// Compiled programs by source, one table per compile-time flag combination
     /// (`(i, m, s)` x `{legacy, u, v}` = 24 tables).
     programs: [HashMap<JsString, Rc<CompiledRegexp>>; 24],
@@ -31,6 +37,7 @@ pub(crate) struct ProgramCache {
 impl Default for ProgramCache {
     fn default() -> Self {
         Self {
+            recent: std::array::from_fn(|_| None),
             programs: std::array::from_fn(|_| HashMap::new()),
             validated: HashMap::new(),
             last_validated: None,
@@ -46,15 +53,31 @@ impl ProgramCache {
         source: &JsString,
         flags: RegExpFlags,
     ) -> Result<Rc<CompiledRegexp>, RuntimeError> {
+        for i in 0..MRU_ENTRIES {
+            if let Some((cached_source, cached_flags, cached_program)) = &self.recent[i]
+                && *cached_flags == flags
+                && JsString::ptr_eq(cached_source, source)
+            {
+                let hit = Rc::clone(cached_program);
+                if i > 0 {
+                    self.recent[..=i].rotate_right(1);
+                }
+                return Ok(hit);
+            }
+        }
         let table = &mut self.programs[flags.table_index()];
-        if let Some(program) = table.get(source) {
-            return Ok(Rc::clone(program));
-        }
-        if table.len() >= MAX_ENTRIES {
-            table.clear();
-        }
-        let program = Rc::new(compiler::compile(source, flags)?);
-        table.insert(source.clone(), Rc::clone(&program));
+        let program = if let Some(program) = table.get(source) {
+            Rc::clone(program)
+        } else {
+            if table.len() >= MAX_ENTRIES {
+                table.clear();
+            }
+            let compiled = Rc::new(compiler::compile(source, flags)?);
+            table.insert(source.clone(), Rc::clone(&compiled));
+            compiled
+        };
+        self.recent.rotate_right(1);
+        self.recent[0] = Some((source.clone(), flags, Rc::clone(&program)));
         Ok(program)
     }
 
