@@ -1,5 +1,7 @@
-use super::{PreparedRegexp, RegexpMatch};
+use super::{RegexpMatch, RegexpScratch, exec_match};
 use crate::JsString;
+use crate::regexp::bytecode::{RegExpFlags, SearchHint};
+use crate::regexp::compiler;
 
 /// Compiles `source` and matches it once, as `exec` does through the realm's
 /// program cache.
@@ -14,12 +16,18 @@ fn prepared_match_js(
     multiline: bool,
     exact_start: bool,
 ) -> Option<RegexpMatch> {
-    let program = PreparedRegexp::new(source, ignore_case, unicode, dot_all, multiline);
-    if exact_start {
-        program.match_at(input, start_index)
-    } else {
-        program.match_range(input, start_index)
-    }
+    let flags = RegExpFlags::new(ignore_case, multiline, dot_all, unicode, false);
+    let program = compiler::compile(source, flags).expect("valid test regexp");
+    let mut scratch = RegexpScratch::default();
+    exec_match(
+        &program,
+        input,
+        start_index,
+        exact_start,
+        &mut scratch,
+        None,
+    )
+    .expect("regexp test execution must not fail")
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1014,18 +1022,12 @@ fn lookbehind_backreferences_use_reverse_matching_order() {
     assert_eq!(matched.captures, vec![Some((0, 4))]);
 }
 
-/// Whether the search skips start positions for `source` (see
-/// `start_filter`), so a test of skipped positions cannot pass vacuously.
+/// Whether the search skips start positions for `source` (see `SearchHint`),
+/// so a test of skipped positions cannot pass vacuously.
 fn filters_starts(source: &str, ignore_case: bool, multiline: bool) -> bool {
-    PreparedRegexp::new(
-        &JsString::from(source),
-        ignore_case,
-        false,
-        false,
-        multiline,
-    )
-    .start_filter
-    .is_some()
+    let flags = RegExpFlags::new(ignore_case, multiline, false, false, false);
+    let program = compiler::compile(&JsString::from(source), flags).expect("valid test regexp");
+    !matches!(program.search_hint, SearchHint::None)
 }
 
 #[test]
@@ -1065,8 +1067,14 @@ fn start_filter_admits_only_input_start_for_a_leading_caret() {
     let matched = regexp_match_range(r"(?:^|:|,)(?:\s*\[)+", "[x", 0, false, false, false).unwrap();
     assert_eq!((matched.start, matched.end), (0, 1));
 
-    // Under multiline `^` also matches after a line terminator.
-    assert!(!filters_starts(r"^ab", false, true));
+    // Under multiline `^` matches after a line terminator, so `^ab` is not
+    // `AnchoredStart` (though FIRST-set still filters start chars to `'a'`).
+    let ml_prog = compiler::compile(
+        &JsString::from(r"^ab"),
+        RegExpFlags::new(false, true, false, false, false),
+    )
+    .expect("valid regexp");
+    assert!(!matches!(ml_prog.search_hint, SearchHint::AnchoredStart));
     let matched = regexp_match_range_inner(
         r"^ab",
         &crate::JsString::from("x\nab"),
@@ -1082,17 +1090,12 @@ fn start_filter_admits_only_input_start_for_a_leading_caret() {
 
 #[test]
 fn start_filter_leaves_every_position_to_patterns_it_does_not_model() {
-    for source in [
-        r"a?",
-        r"a*b?",
-        r"(?:ab)?c",
-        r"(?=a)a",
-        r"\ba",
-        r"$",
-        r"a|",
-        r"(a)?b",
-    ] {
+    for source in [r"a?", r"a*b?", r"$", r"a|"] {
         assert!(!filters_starts(source, false, false), "{source}");
+    }
+    // FIRST-set dataflow models optional groups and zero-width assertions too.
+    for source in [r"(?:ab)?c", r"(?=a)a", r"\ba", r"(a)?b"] {
+        assert!(filters_starts(source, false, false), "{source}");
     }
     let matched = regexp_match_range(r"(a)?b", "xxb", 0, false, false, false).unwrap();
     assert_eq!((matched.start, matched.end), (2, 3));

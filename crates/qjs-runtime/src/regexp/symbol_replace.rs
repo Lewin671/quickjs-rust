@@ -132,65 +132,77 @@ fn prepared_native_global_matches(
         return Ok(None);
     }
 
-    let ignore_case = flags.contains_ascii(b'i');
-    let dot_all = flags.contains_ascii(b's');
-    let multiline = flags.contains_ascii(b'm');
-    let sticky = flags.contains_ascii(b'y');
-    let matcher = env.realm().regexp_programs().borrow_mut().program(
-        &source,
-        ignore_case,
-        unicode,
-        dot_all,
-        multiline,
+    let compile_flags = super::bytecode::RegExpFlags::new(
+        flags.contains_ascii(b'i'),
+        flags.contains_ascii(b'm'),
+        flags.contains_ascii(b's'),
+        flags.contains_ascii(b'u'),
+        flags.contains_ascii(b'v'),
     );
-    let group_names = super::matcher::regexp_group_names(&source);
+    let sticky = flags.contains_ascii(b'y');
+    let (program, mut scratch) = {
+        let mut cache = env.realm().regexp_programs().borrow_mut();
+        let program = cache.program(&source, compile_flags)?;
+        let scratch = cache.take_scratch();
+        (program, scratch)
+    };
     let mut matches = Vec::new();
+    let loop_result: Result<(), RuntimeError> = (|| {
+        loop {
+            let start = super::regexp_last_index(regexp, env)?;
+            let match_result = super::vm::exec_match(
+                &program,
+                input,
+                start,
+                sticky,
+                &mut scratch,
+                Some(env.runtime.stack_policy.as_ref()),
+            )?;
+            let Some(match_result) = match_result else {
+                super::regexp_set_last_index_object(&object, 0, env)?;
+                break;
+            };
 
-    loop {
-        let start = super::regexp_last_index(regexp, env)?;
-        let match_result = if sticky {
-            matcher.match_at(input, start)
-        } else {
-            matcher.match_range(input, start)
-        };
-        let Some(match_result) = match_result else {
-            super::regexp_set_last_index_object(&object, 0, env)?;
-            break;
-        };
+            let match_start = match_result.start;
+            let match_end = match_result.end;
+            super::regexp_set_last_index_object(&object, match_end, env)?;
 
-        let match_start = match_result.start;
-        let match_end = match_result.end;
-        super::regexp_set_last_index_object(&object, match_end, env)?;
-
-        let matched = input.slice_units(match_start, match_end);
-        let captures = match_result
-            .captures
-            .iter()
-            .map(|capture| {
-                capture
-                    .map(|(start, end)| Value::string(input.slice_units(start, end)))
-                    .unwrap_or(Value::undefined())
-            })
-            .collect();
-        let groups = super::regexp_groups_object(
-            input,
-            &match_result.captures,
-            &group_names,
-            env.realm().atoms(),
-        );
-        let empty = matched.is_empty();
-        matches.push(MatchRecord {
-            start: match_start,
-            end: match_end,
-            matched,
-            captures,
-            groups,
-        });
-        if empty {
-            let next_index = advance_js_string_index(input, match_end, unicode);
-            super::regexp_set_last_index_object(&object, next_index, env)?;
+            let matched = input.slice_units(match_start, match_end);
+            let captures = match_result
+                .captures
+                .iter()
+                .map(|capture| {
+                    capture
+                        .map(|(start, end)| Value::string(input.slice_units(start, end)))
+                        .unwrap_or(Value::undefined())
+                })
+                .collect();
+            let groups = super::regexp_groups_object(
+                input,
+                &match_result.captures,
+                program.group_names(),
+                env.realm().atoms(),
+            );
+            let empty = matched.is_empty();
+            matches.push(MatchRecord {
+                start: match_start,
+                end: match_end,
+                matched,
+                captures,
+                groups,
+            });
+            if empty {
+                let next_index = advance_js_string_index(input, match_end, unicode);
+                super::regexp_set_last_index_object(&object, next_index, env)?;
+            }
         }
-    }
+        Ok(())
+    })();
+    env.realm()
+        .regexp_programs()
+        .borrow_mut()
+        .put_scratch(scratch);
+    loop_result?;
     Ok(Some(matches))
 }
 
