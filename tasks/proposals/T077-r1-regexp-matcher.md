@@ -333,4 +333,43 @@ Jobs (all valid blocks, zero heavy intruders; x86_64 iMac):
   - `tools/regexp_fuzz/fuzz.py`: `8,000 / 8,000` seeds `0` diffs vs QuickJS-NG; in a `10,000`-seed run `9,999 / 10,000` matched NG and the single diff (seed 8400) was confirmed against Node/V8 as QuickJS-NG's `libregexp.c:1585` `RepeatMatcher` capture-reset bug where our VM matches ES2025/V8.
   - Amendment 1 long-input parity (`10^5`, `10^6`, `4×10^6` chars for `/(?:a|bc)*$/`, `/(a|b)*c/`, `/(\w+\s?)*$/`): `9/9` identical `ok:true` across `main` (`c2f42874`), R1.2 (`fbd6de83`), and QuickJS-NG (`f7830186`).
 
+---
+
+## 10. Independent Review Repair Round (`b05acbb3`)
+
+Following the formal 30-block run of `10b27775` (`20261206T105417Z-t077-r1-formal-b30`: Development `0.9165×`, External `0.9648×`, Broad+Sentinel `1.0046×`, 86-case Portfolio `0.9731×`), independent differential review identified three correctness defects and three resource-behavior regressions. All six were fixed in commit `b05acbb3` (`agent/t077-regexp-matcher/agy`) in the shared RegExp compiler/VM layer with zero pattern-text special cases and zero changes outside `crates/qjs-runtime/src/regexp/`, `crates/qjs-runtime/src/stack_policy.rs`, and `tools/regexp_fuzz/`:
+
+1. **Items 1 & 2 — Shared Unicode property case-folding order (`bytecode.rs`, `compiler.rs`)**: Unified standalone `CompiledClass::from_property` and in-class `parse_property_escape_ranges` onto one shared `property_escape_ranges(set, negated, flags)` helper applying ES2025 mode order (`u`: complement then simple-case-fold; `v`: simple-case-fold then complement). Verified on all `0..=0x10FFFF` code points (`120` combinations of `{u,iu,v,iv} × {Lu,Ll,Lt,Lowercase,ASCII} × {\p,\P,[\p],[\P],[^\p],[^\P]}`): `114/120` have `0` diffs vs Node, and the `6` `iv × ASCII` diffs on `ſ` (`U+017F`) / `K` (`U+212A`) are V8's confirmed `/\p{ASCII}/iv` inconsistency (Node returns `true` for `/[\x00-\x7f]/iv.test('ſ')` and `false` for `/\p{ASCII}/iv.test('ſ')`).
+2. **Item 3 — Wide capture undo representation (`vm.rs`, `vm/latin1.rs`, `vm/wide.rs`)**: Widened `UndoEntry.tag` from `u16` to `u32` (preserving `size_of::<UndoEntry>() == 8`), moved reserved register undo sentinels to `0xFFFF_FFFD..=0xFFFF_FFFF`, and replaced raw `slot as u16` pushes with typed `push_undo_capture(slot: usize, old_val: u32)` so `>32,767` capture slots up to `2*65535-1` cannot truncate or collide.
+3. **Item 4 — Linear counted-quantifier bytecode & construction-time limits (`validation.rs`, `bytecode.rs`, `compiler.rs`, `compiler/emit.rs`, `vm/{latin1,wide}.rs`)**: Added single-copy counted-loop opcodes (`RepeatHeadGreedy`/`RepeatHeadLazy`/`RepeatInc`/`CheckAdvanceMin`) so nested counted quantifiers (`'('.repeat(20)+'a'+'){2,3}'.repeat(20)`) emit each body once (linear bytecode size), moved `capture_count > 65_535` rejection to `validation.rs` (construction-time `SyntaxError`, never exec-time), added `Class32` for `>65,535` classes, raised `MAX_BYTECODE_BYTES` to `256 MiB` (OOM error, never exec-time `SyntaxError`), and split code emission into `compiler/emit.rs`.
+4. **Items 5 & 6 — Backtrack/undo stack density & nested optional loops (`vm.rs`, `compiler.rs`, `compiler/emit.rs`, `vm/{latin1,wide}.rs`)**:
+   - Packed `FrameKind` into `BacktrackFrame.pc_and_kind: u32` and moved rare atom `aux` to `scratch.atom_aux` (`size_of::<BacktrackFrame>()`: `20 B -> 12 B`).
+   - Added `effective_reset_span` to skip redundant `ResetCaptures` on outer capturing groups without self-backreferences (`-16 B/iter`), `try_coalesce_char_alt` to merge pure single-char alternations (`a|b|c`) into one `CompiledClass`, and `RepeatCaptureAtomGreedy`/`RepeatCaptureAtomLazy` for `(<simple_atom>){min,max}` (`0 B/iter`, `32 B` constant total).
+   - Added dead-register undo cancellation in `push_undo_reg_set`/`push_undo_reg_pop` (eliminating `24 B/iter` undo accumulation on nested `{2}` optional loops) and raised `MAX_BACKTRACK_STACK_BYTES` to `512 MiB` (still trims back to `4 KiB` after oversized calls).
+   - **Bytes/iteration before vs after**: single-atom / coalescable capture loops (`(.)*`, `(a|b|c)*`, `(a|b)*`): `52–72 B/iter -> 0 B/iter (32 B constant)`; general capture loops (`(\w+\s?)*`, `(a|bc)*`): `52–72 B/iter -> 28–40 B/iter`; nested optional loops (`'(?:'.repeat(24)+'a?'+'){2}'.repeat(24)`): `24 B/iter (384 MiB OOM) -> 0 B net growth (<= 384 B total)`.
+
+### 10.1 Verification & 3-Block Preview (`b05acbb3` vs `c2f42874`)
+
+- **Quiet iMac 3-block preview**: `20261206T122418Z-t077-r1-repair-preview` (`b05acbb3` vs `c2f42874`, 0 intruders, 0 measurement issues):
+  - **Development (10)**: **`0.9302×`** (`-6.98%`; vs NG `1.4571×`); **Dev excl-`papaparse` (9)**: **`0.9731×`** (`<= 0.985×` PASS).
+  - **External (45)**: **`0.9736×`** (`-2.64%`; vs NG `1.0151×`; `<= 0.995×` PASS).
+  - **Broad+Sentinel (31)**: **`1.0044×`** (vs NG `1.2031×`; matches `10b27775` formal `1.0046×`).
+  - **86-case Portfolio**: **`0.9794×`** (`-2.06%`; `<= 0.990×` PASS).
+  - **Named cases**: `papaparse/csv` `0.6200×` (vs NG `1.1058×`), `js-yaml/document` `0.8061×` (`1.4422×`), `diff/compare` `0.9021×` (`1.2783×`), `moment/dates` `0.9194×` (`1.7064×`), `sunspider-1.0/regexp-dna` `0.4496×` (`0.4339×`, Amend 3 PASS), `kraken-1.1/stanford-crypto-ccm` `0.9855×` (`0.9065×`, Amend 3 PASS), `sunspider-1.0/string-tagcloud` `0.7470×` (`0.5608×`), `sunspider-1.0/string-unpack-code` `0.7532×` (`0.3793×`), `sunspider-1.0/string-validate-input` `0.8887×` (`1.1718×`).
+- **Correctness at `b05acbb3`**:
+  - `./scripts/check.sh`: PASS (all 4 feature sets, 2,429 `qjs-runtime` tests, file-size, context, curated Test262 subset).
+  - 4-way `./scripts/compare-qjs.sh` (`debug`/`release` × default/`QJS_DISABLE_IC=1`): PASS (`4/4`).
+  - Complete Test262 (`QJS_CLI_PROFILE=release QJS_AGENTS=1 ./scripts/find-qjsng-gaps.sh --exact --all --no-recommend --out-dir target/test262-r1-repair`): **`42,672 / 42,672` pass** (`0` fail, `0` timeout, `0` gaps, `0` lost passes, `70` rust-only passes over NG; `built-ins/RegExp` `1,579/1,579`, `String.prototype.{match,matchAll,replace,replaceAll,search,split}` `337/337`, `annexB/built-ins/RegExp` `35/35`).
+  - Extended `tools/regexp_fuzz/fuzz.py` (`--seeds 8000 --inputs-per-seed 3`, `24,000` cases vs Node): `0` engine bugs; `24/24` diffs triaged to two V8/Node bugs (`7` V8 `/\p{ASCII}/iv` on `ſ`/`K`; `17` V8 Irregexp zero-width surrogate-pair splitting under `/u`/`/v`, where NG and JSC agree with `quickjs-rust`).
+  - Reviewer probes (`p1`–`p8`, `q`, `q2`, `r1ff`, and 12-case `10^7`/`2×10^7` parity matrix vs `old`/`NG`): `p1`, `p2`, `p8` `0` diffs vs Node; every diff in `p3`–`p7` belongs strictly to the recorded out-of-scope pre-existing items below or the two V8 bugs; all 12 scale/backtracking/capture cases match `old`/`NG` in `0–302 ms`.
+
+### 10.2 Open Pre-existing Items (Not In This Unit)
+
+The following four pre-existing behaviors (identical in `main` `c2f42874` and `b05acbb3`) are explicitly out of scope for T077 R1 and tracked as follow-up conformance items:
+1. Validator accepts quantified assertions `/^*/`, `/$?/`, `/\b+/`, `/$+/`, `/^?/u` instead of throwing `SyntaxError`.
+2. `lastIndex` set inside a UTF-16 surrogate pair under `/u` (or `/v`) advances past the pair instead of matching from the pair start per ES2025 `RegExpBuiltinExec`.
+3. `/v`-flag nested character classes, set operations (`&&`, `--`), and string literals (`\q{...}`) are rejected by `validation.rs`.
+4. `\p{RGI_Emoji}` under `/v` matches single code points via an approximation rather than multi-code-point emoji strings.
+
+
 
