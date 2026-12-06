@@ -7,19 +7,20 @@
 //! frame metadata lives in [`FrameMeta`] and is passed by shared reference
 //! only to out-of-line Tier B helpers.
 
+use super::unchecked::{ConstIdx, OpInst, Reg, RegWindow, VerifiedTables};
 use super::*;
 use crate::bytecode::frame_bank::{
     CLEAN_SIMPLE, CLEAN_SIMPLE_INIT_MASK_BITS, DIRECT_EVAL_WITH_STACK, DIRECT_MUTABLE_UPVALUES,
     FAST_CAPTURED_CELLS, FAST_RECEIVED_INDEX_BITS, FrameHeader, HAS_GLOBAL_ROOT,
-    HAS_MODULE_IMPORTS, READONLY_UPVALUES, clear_slot, copy_reg_slot_fast, copy_value_into_slot,
-    store_bool_slot, store_number_slot, store_slot,
+    HAS_MODULE_IMPORTS, READONLY_UPVALUES, clear_slot, copy_reg_slot_fast, store_bool_slot,
+    store_number_slot, store_slot,
 };
 use crate::bytecode::global_binding_cache::GlobalBindingCache;
 use crate::bytecode::reg_code::{
     FLAG_BIN_ASSIGN_DST, FLAG_BIN_LHS_LOCAL, FLAG_BIN_RHS_LOCAL, FLAG_CMP_LHS_LOCAL,
     FLAG_CMP_OP_MASK, FLAG_CMP_POP_FALLTHROUGH, FLAG_CMP_RHS_LOCAL, FLAG_DST_ASSIGN_LOCAL,
     FLAG_SRC_LOCAL, FLAG_UNARY_OP_MASK, FLAG_UNARY_SRC_LOCAL, FLAG_UPDATE_OP_MASK,
-    FLAG_UPDATE_POSTFIX, FLAG_UPDATE_PRODUCE_VALUE, RegCode, decode_unary_op,
+    FLAG_UPDATE_POSTFIX, RegCode, decode_unary_op,
 };
 use crate::bytecode::vm::frame_access::{
     resolve_frame_initialized_receiver, resolve_frame_scope_cursor, resolve_is_local_initialized,
@@ -321,20 +322,27 @@ pub(super) fn try_fast_global_op(
 
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn try_private_load(
-    regs: &mut [Value],
+pub(super) fn try_private_load<'s>(
+    regs: &mut RegWindow<'s, '_>,
+    tables: &VerifiedTables<'s, '_>,
     active: &ActiveFrameCache,
     meta: &FrameMeta<'_>,
-    dst: u16,
-    slot: usize,
+    dst: Reg<'s>,
+    slot: Reg<'s>,
 ) -> bool {
-    if active.fast_read_slot_hot(slot) {
-        copy_reg_slot_fast(regs, dst as usize, slot);
+    if active.fast_read_slot_hot(slot.idx()) {
+        regs.copy_slot(dst, slot);
         crate::diagnostics::count!(authoritative_load_local_hits);
         return true;
     }
-    if slot < 128 {
-        return try_captured_cell_load(regs, active, meta, dst, slot);
+    if slot.idx() < 128 {
+        return try_captured_cell_load(
+            regs.as_slice_mut(tables),
+            active,
+            meta,
+            dst.raw_u16(),
+            slot.idx(),
+        );
     }
     false
 }
@@ -505,21 +513,23 @@ fn try_captured_cell_load_cold(
     false
 }
 
+#[allow(clippy::too_many_arguments)]
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn try_private_store(
-    regs: &mut [Value],
+pub(super) fn try_private_store<'s>(
+    regs: &mut RegWindow<'s, '_>,
+    tables: &VerifiedTables<'s, '_>,
     active: &mut ActiveFrameCache,
     meta: &FrameMeta<'_>,
-    slot: usize,
-    src: u16,
+    slot: Reg<'s>,
+    src: Reg<'s>,
     assign: bool,
     src_is_local: bool,
 ) -> bool {
-    if active.fast_assign_slot_hot(slot) {
+    if active.fast_assign_slot_hot(slot.idx()) {
         if src_is_local {
-            if active.fast_read_slot_hot(src as usize) {
-                copy_reg_slot_fast(regs, slot, src as usize);
+            if active.fast_read_slot_hot(src.idx()) {
+                regs.copy_slot(slot, src);
                 if assign {
                     crate::diagnostics::count!(authoritative_assign_local_hits);
                 } else {
@@ -527,10 +537,16 @@ pub(super) fn try_private_store(
                 }
                 return true;
             }
-            return try_private_store_local_src(regs, active, meta, slot, src, assign);
+            return try_private_store_local_src(
+                regs.as_slice_mut(tables),
+                active,
+                meta,
+                slot.idx(),
+                src.raw_u16(),
+                assign,
+            );
         }
-        let value = std::mem::replace(&mut regs[src as usize], Value::undefined());
-        store_slot(&mut regs[slot], value);
+        regs.move_slot(slot, src);
         if assign {
             crate::diagnostics::count!(authoritative_assign_local_hits);
         } else {
@@ -538,19 +554,27 @@ pub(super) fn try_private_store(
         }
         return true;
     }
+    let regs_slice = regs.as_slice_mut(tables);
     if src_is_local {
-        return try_private_store_local_src(regs, active, meta, slot, src, assign);
+        return try_private_store_local_src(
+            regs_slice,
+            active,
+            meta,
+            slot.idx(),
+            src.raw_u16(),
+            assign,
+        );
     }
     if assign {
-        if slot < 128 {
-            return try_captured_cell_assign(regs, active, meta, slot, src);
+        if slot.idx() < 128 {
+            return try_captured_cell_assign(regs_slice, active, meta, slot.idx(), src.raw_u16());
         }
         return false;
     }
-    if slot >= 128 {
+    if slot.idx() >= 128 {
         return false;
     }
-    try_store_local_slow(regs, active, meta, slot, src)
+    try_store_local_slow(regs_slice, active, meta, slot.idx(), src.raw_u16())
 }
 
 #[inline(never)]
@@ -701,23 +725,23 @@ fn try_captured_cell_assign(
     false
 }
 
+#[allow(clippy::too_many_arguments)]
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn try_store_const_local(
-    regs: &mut [Value],
+pub(super) fn try_store_const_local<'s>(
+    regs: &mut RegWindow<'s, '_>,
+    tables: &VerifiedTables<'s, '_>,
     active: &mut ActiveFrameCache,
     meta: &FrameMeta<'_>,
     constants: &[Value],
-    slot: usize,
-    const_idx: usize,
+    slot: Reg<'s>,
+    const_idx: ConstIdx<'s>,
     assign: bool,
 ) -> bool {
-    debug_assert!(slot < 128);
-    if active.fast_assign_slot_hot(slot)
-        && let Some(constant) = constants.get(const_idx)
-    {
-        let value = crate::bytecode::vm_bindings::clone_local_value(constant);
-        store_slot(&mut regs[slot], value);
+    debug_assert!(slot.idx() < 128);
+    if active.fast_assign_slot_hot(slot.idx()) {
+        let value = crate::bytecode::vm_bindings::clone_local_value(tables.const_at(const_idx));
+        store_slot(regs.get_mut(slot), value);
         if assign {
             crate::diagnostics::count!(authoritative_assign_local_hits);
         } else {
@@ -725,7 +749,15 @@ pub(super) fn try_store_const_local(
         }
         return true;
     }
-    try_store_const_local_slow(regs, active, meta, constants, slot, const_idx, assign)
+    try_store_const_local_slow(
+        regs.as_slice_mut(tables),
+        active,
+        meta,
+        constants,
+        slot.idx(),
+        const_idx.idx(),
+        assign,
+    )
 }
 
 #[inline(never)]
@@ -1166,42 +1198,51 @@ pub(super) fn try_binary_const_miss(
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn try_compare_jump_false(
-    regs: &mut [Value],
+pub(super) fn try_compare_jump_false<'s>(
+    regs: &mut RegWindow<'s, '_>,
+    tables: &VerifiedTables<'s, '_>,
     active: &ActiveFrameCache,
     meta: &FrameMeta<'_>,
-    dst: u16,
-    left_reg: u16,
-    right_reg: u16,
+    dst: Reg<'s>,
+    left_reg: Reg<'s>,
+    right_reg: Reg<'s>,
     flags: u8,
 ) -> Option<bool> {
     const HOT_LOCAL_CMP: u8 = FLAG_CMP_LHS_LOCAL | FLAG_CMP_RHS_LOCAL | FLAG_CMP_POP_FALLTHROUGH;
     const BOTH_LOCAL_CMP: u8 = FLAG_CMP_LHS_LOCAL | FLAG_CMP_RHS_LOCAL;
     if flags >= HOT_LOCAL_CMP {
-        if active.fast_read_two_hot(left_reg as usize, right_reg as usize)
+        if active.fast_read_two_hot(left_reg.idx(), right_reg.idx())
             && let (Some(l), Some(r)) = (
-                (regs[left_reg as usize]).as_number(),
-                (regs[right_reg as usize]).as_number(),
+                regs.get(left_reg).as_number(),
+                regs.get(right_reg).as_number(),
             )
         {
             let cond = eval_number_compare_code(l, r, flags & FLAG_CMP_OP_MASK)?;
             if !cond {
-                store_bool_slot(&mut regs[dst as usize], false);
+                store_bool_slot(regs.get_mut(dst), false);
             }
             return Some(cond);
         }
     } else if (flags & BOTH_LOCAL_CMP) == BOTH_LOCAL_CMP
-        && active.fast_read_two_hot(left_reg as usize, right_reg as usize)
+        && active.fast_read_two_hot(left_reg.idx(), right_reg.idx())
         && let (Some(l), Some(r)) = (
-            (regs[left_reg as usize]).as_number(),
-            (regs[right_reg as usize]).as_number(),
+            regs.get(left_reg).as_number(),
+            regs.get(right_reg).as_number(),
         )
     {
         let cond = eval_number_compare_code(l, r, flags & FLAG_CMP_OP_MASK)?;
-        store_bool_slot(&mut regs[dst as usize], cond);
+        store_bool_slot(regs.get_mut(dst), cond);
         return Some(cond);
     }
-    try_compare_jump_false_general(regs, active, meta, dst, left_reg, right_reg, flags)
+    try_compare_jump_false_general(
+        regs.as_slice_mut(tables),
+        active,
+        meta,
+        dst.raw_u16(),
+        left_reg.raw_u16(),
+        right_reg.raw_u16(),
+        flags,
+    )
 }
 
 #[inline(always)]
@@ -1315,31 +1356,33 @@ pub(super) fn try_compare_jump_false_general(
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn try_compare_const_jump_false(
-    regs: &mut [Value],
+pub(super) fn try_compare_const_jump_false<'s>(
+    regs: &mut RegWindow<'s, '_>,
+    tables: &VerifiedTables<'s, '_>,
     active: &ActiveFrameCache,
     meta: &FrameMeta<'_>,
     constants: &[Value],
-    dst: u16,
-    left_reg: u16,
-    const_idx: usize,
+    dst: Reg<'s>,
+    left_reg: Reg<'s>,
+    const_idx: ConstIdx<'s>,
     flags: u8,
 ) -> Option<bool> {
     let pop_fallthrough = (flags & FLAG_CMP_POP_FALLTHROUGH) != 0;
     if pop_fallthrough {
         let lhs_local = (flags & FLAG_CMP_LHS_LOCAL) != 0;
         let lhs_ok = if lhs_local {
-            active.fast_read_slot_hot(left_reg as usize)
+            active.fast_read_slot_hot(left_reg.idx())
         } else {
             true
         };
-        if lhs_ok && let Some(right) = constants.get(const_idx) {
-            let left = &regs[left_reg as usize];
+        if lhs_ok {
+            let left = regs.get(left_reg);
+            let right = tables.const_at(const_idx);
             let op_code = flags & FLAG_CMP_OP_MASK;
             if let (Some(l), Some(r)) = (left.as_number(), right.as_number()) {
                 let cond = eval_number_compare_code(l, r, op_code)?;
                 if !cond {
-                    store_bool_slot(&mut regs[dst as usize], false);
+                    store_bool_slot(regs.get_mut(dst), false);
                 }
                 return Some(cond);
             }
@@ -1348,14 +1391,21 @@ pub(super) fn try_compare_const_jump_false(
                     eval_primitive_compare_fast(left, right, decode_binary_op(op_code))
             {
                 if !cond {
-                    store_bool_slot(&mut regs[dst as usize], false);
+                    store_bool_slot(regs.get_mut(dst), false);
                 }
                 return Some(cond);
             }
         }
     }
     try_compare_const_jump_false_general(
-        regs, active, meta, constants, dst, left_reg, const_idx, flags,
+        regs.as_slice_mut(tables),
+        active,
+        meta,
+        constants,
+        dst.raw_u16(),
+        left_reg.raw_u16(),
+        const_idx.idx(),
+        flags,
     )
 }
 
@@ -1409,16 +1459,16 @@ pub(super) fn try_compare_const_jump_false_general(
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn finish_num_bin_hot(
-    regs: &mut [Value],
+pub(super) fn finish_num_bin_hot<'s>(
+    regs: &mut RegWindow<'s, '_>,
     num_left: f64,
     num_op_code: u8,
     num_right: f64,
-    num_dst: u16,
+    num_dst: Reg<'s>,
     num_assign_dst: bool,
 ) -> bool {
     if !crate::bytecode::vm_props::eval_number_binary_code_into(
-        &mut regs[num_dst as usize],
+        regs.get_mut(num_dst),
         num_left,
         num_op_code,
         num_right,
@@ -1433,28 +1483,28 @@ pub(super) fn finish_num_bin_hot(
 
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn try_update_local_number(
-    regs: &mut [Value],
+pub(super) fn try_update_local_number<'s>(
+    regs: &mut RegWindow<'s, '_>,
     active: &ActiveFrameCache,
-    slot: usize,
-    dst: u16,
-    flags: u8,
+    inst: OpInst<'s, '_, { RegOp::UpdateLocal as u8 }>,
 ) -> bool {
-    if active.fast_assign_slot_hot(slot) {
-        if let Some(old) = regs[slot].as_number() {
+    let slot = inst.reg_a();
+    let flags = inst.flags();
+    if active.fast_assign_slot_hot(slot.idx()) {
+        if let Some(old) = regs.get(slot).as_number() {
             let next = if (flags & FLAG_UPDATE_OP_MASK) == 0 {
                 old + 1.0
             } else {
                 old - 1.0
             };
-            regs[slot].overwrite_if_number(next);
-            if (flags & FLAG_UPDATE_PRODUCE_VALUE) != 0 {
+            regs.get_mut(slot).overwrite_if_number(next);
+            if let Some(dst) = inst.update_local_dst() {
                 let out = if (flags & FLAG_UPDATE_POSTFIX) != 0 {
                     old
                 } else {
                     next
                 };
-                store_number_slot(&mut regs[dst as usize], out);
+                store_number_slot(regs.get_mut(dst), out);
             }
             return true;
         }
@@ -1535,17 +1585,17 @@ pub(super) fn try_compare_global_const_numbers(
 
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn try_number_unary(
-    regs: &mut [Value],
+pub(super) fn try_number_unary<'s>(
+    regs: &mut RegWindow<'s, '_>,
     active: &ActiveFrameCache,
-    dst: u16,
-    src: u16,
+    dst: Reg<'s>,
+    src: Reg<'s>,
     flags: u8,
 ) -> bool {
     let src_is_local = (flags & FLAG_UNARY_SRC_LOCAL) != 0;
     let assign_dst = (flags & FLAG_DST_ASSIGN_LOCAL) != 0;
-    if (src_is_local && !active.fast_read_slot_hot(src as usize))
-        || (assign_dst && !active.fast_assign_slot_hot(dst as usize))
+    if (src_is_local && !active.fast_read_slot_hot(src.idx()))
+        || (assign_dst && !active.fast_assign_slot_hot(dst.idx()))
     {
         return false;
     }
@@ -1555,27 +1605,6 @@ pub(super) fn try_number_unary(
         crate::diagnostics::count!(authoritative_assign_local_hits);
     }
     ok
-}
-
-#[cfg_attr(debug_assertions, inline(never))]
-#[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn try_constant(
-    regs: &mut [Value],
-    constants: &[Value],
-    dst: u16,
-    index: usize,
-) -> bool {
-    if let Some(value) = constants.get(index) {
-        copy_value_into_slot(&mut regs[dst as usize], value);
-        return true;
-    }
-    false
-}
-
-#[cfg_attr(debug_assertions, inline(never))]
-#[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn inline_dup(regs: &mut [Value], dst: u16, src: u16) {
-    copy_reg_slot_fast(regs, dst as usize, src as usize);
 }
 
 #[inline(never)]
@@ -1602,21 +1631,21 @@ pub(super) fn try_fast_clear_local(
 
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn try_fast_to_property_key_for_access(
-    regs: &mut [Value],
+pub(super) fn try_fast_to_property_key_for_access<'s>(
+    regs: &mut RegWindow<'s, '_>,
     active: &ActiveFrameCache,
-    dst: u16,
-    src: u16,
+    dst: Reg<'s>,
+    src: Reg<'s>,
     flags: u8,
 ) -> bool {
     let src_is_local = (flags & FLAG_SRC_LOCAL) != 0;
     let assign_dst = (flags & FLAG_DST_ASSIGN_LOCAL) != 0;
-    if (src_is_local && !active.fast_read_slot_hot(src as usize))
-        || (assign_dst && !active.fast_assign_slot_hot(dst as usize))
+    if (src_is_local && !active.fast_read_slot_hot(src.idx()))
+        || (assign_dst && !active.fast_assign_slot_hot(dst.idx()))
     {
         return false;
     }
-    let ok = match (regs[src as usize]).view() {
+    let ok = match regs.get(src).view() {
         crate::ValueView::Number(number) => {
             crate::bytecode::vm_props::array_index_from_number(number).is_some()
         }
@@ -1625,10 +1654,9 @@ pub(super) fn try_fast_to_property_key_for_access(
     };
     if ok {
         if src_is_local {
-            copy_reg_slot_fast(regs, dst as usize, src as usize);
+            regs.copy_slot(dst, src);
         } else if dst != src {
-            let value = std::mem::replace(&mut regs[src as usize], Value::undefined());
-            store_slot(&mut regs[dst as usize], value);
+            regs.move_slot(dst, src);
         }
         if assign_dst {
             crate::diagnostics::count!(authoritative_assign_local_hits);

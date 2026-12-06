@@ -499,8 +499,25 @@ pub(super) fn verify_and_lower(
     let strings = tables.strings.into_boxed_slice();
     debug_assert_eq!(strings.len(), global_caches.len());
 
+    if insts
+        .last()
+        .is_some_and(|inst| !super::vm::unchecked::is_dispatch_terminator(inst.op))
+    {
+        insts.push(RegInst::new(RegOp::Unreachable));
+    }
+
+    let verified_insts = super::vm::unchecked::VerifiedInsts::verify(
+        insts.into_boxed_slice(),
+        num_registers,
+        num_constants,
+        tables.named_get_sites.len(),
+        tables.named_set_sites.len(),
+        global_caches.len(),
+    )
+    .expect("reg_lower produced malformed RegCode");
+
     RegCode {
-        insts: insts.into_boxed_slice(),
+        insts: verified_insts,
         num_locals: num_locals_u16,
         num_registers,
         written_ranges,
