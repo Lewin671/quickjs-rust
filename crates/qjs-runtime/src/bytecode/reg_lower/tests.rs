@@ -26,7 +26,7 @@ fn reg_inst_fits_compact_12_byte_budget() {
 #[should_panic(expected = "bytecode stack underflow")]
 fn verifier_rejects_stack_underflow() {
     let mut plan = BindingPlan::default();
-    verify_and_lower(vec![Op::Return], &mut plan, &[], false, 0, false);
+    verify_and_lower(vec![Op::Return], &mut plan, &[], false, Vec::new(), false);
 }
 
 #[test]
@@ -43,7 +43,7 @@ fn verifier_rejects_inconsistent_join_depths() {
         &mut plan,
         &[],
         false,
-        1,
+        vec![Value::undefined()],
         false,
     );
 }

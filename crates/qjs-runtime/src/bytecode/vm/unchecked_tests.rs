@@ -4,15 +4,76 @@
 //! safe branded-index API.
 #![deny(unsafe_code)]
 
+use std::rc::Rc;
+
 use super::*;
+use crate::bytecode::ir::{NamedPropertyCache, PropertyNameId};
+
+fn dummy_consts(n: usize) -> Rc<[Value]> {
+    vec![Value::undefined(); n].into()
+}
+
+fn dummy_get_sites(n: usize) -> Rc<[NamedGetSite]> {
+    (0..n)
+        .map(|_| {
+            NamedGetSite::new(
+                Rc::from("x"),
+                PropertyNameId::UNASSIGNED,
+                NamedPropertyCache::default(),
+            )
+        })
+        .collect::<Vec<_>>()
+        .into()
+}
+
+fn dummy_set_sites(n: usize) -> Rc<[NamedSetSite]> {
+    (0..n)
+        .map(|_| NamedSetSite {
+            key: Rc::from("x"),
+            name: PropertyNameId::UNASSIGNED,
+            cache: Some(NamedPropertyCache::default()),
+        })
+        .collect::<Vec<_>>()
+        .into()
+}
+
+fn dummy_global_caches(n: usize) -> Rc<[GlobalBindingCache]> {
+    (0..n)
+        .map(|_| GlobalBindingCache::new("g", &[], false))
+        .collect::<Vec<_>>()
+        .into()
+}
+
+fn verify_with_counts(
+    insts: Box<[RegInst]>,
+    num_registers: u16,
+    num_constants: usize,
+    num_named_get_sites: usize,
+    num_named_set_sites: usize,
+    num_global_caches: usize,
+) -> Result<VerifiedInsts, VerifyError> {
+    VerifiedInsts::verify(
+        insts,
+        num_registers,
+        dummy_consts(num_constants),
+        dummy_get_sites(num_named_get_sites),
+        dummy_set_sites(num_named_set_sites),
+        dummy_global_caches(num_global_caches),
+    )
+}
 
 struct FnRunner<F>(F);
 
-impl<'r, 'c, R, F> SegmentRunner<'r, 'c> for FnRunner<F>
+impl<'r, 'c, F> SegmentRunner<'r, 'c> for FnRunner<F>
 where
-    F: for<'s> FnOnce(CodeRef<'s, 'c>, RegWindow<'s, 'r>, VerifiedTables<'s, 'c>, Pc<'s>) -> R,
+    F: for<'s> FnOnce(
+        CodeRef<'s, 'c>,
+        RegWindow<'s, 'r>,
+        VerifiedTables<'s, 'c>,
+        Pc<'s>,
+    ) -> (usize, SegmentTag, RegInst),
 {
-    type Output = R;
+    type Output = (usize, SegmentTag, RegInst);
 
     fn run<'s>(
         self,
@@ -20,32 +81,23 @@ where
         regs: RegWindow<'s, 'r>,
         tables: VerifiedTables<'s, 'c>,
         entry_pc: Pc<'s>,
-    ) -> R {
+    ) -> (usize, SegmentTag, RegInst) {
         (self.0)(code, regs, tables, entry_pc)
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn enter_segment_fn<'r, 'c, R>(
+fn enter_segment_fn<'r, 'c>(
     regs: &'r mut [Value],
     verified: &'c VerifiedInsts,
-    constants: &'c [Value],
-    named_get_sites: &'c [NamedGetSite],
-    named_set_sites: &'c [NamedSetSite],
-    global_caches: &'c [GlobalBindingCache],
     entry_pc: usize,
-    f: impl for<'s> FnOnce(CodeRef<'s, 'c>, RegWindow<'s, 'r>, VerifiedTables<'s, 'c>, Pc<'s>) -> R,
-) -> Option<R> {
-    enter_segment(
-        regs,
-        verified,
-        constants,
-        named_get_sites,
-        named_set_sites,
-        global_caches,
-        entry_pc,
-        FnRunner(f),
-    )
+    f: impl for<'s> FnOnce(
+        CodeRef<'s, 'c>,
+        RegWindow<'s, 'r>,
+        VerifiedTables<'s, 'c>,
+        Pc<'s>,
+    ) -> (usize, SegmentTag, RegInst),
+) -> (usize, SegmentTag, RegInst) {
+    enter_segment(regs, verified, entry_pc, FnRunner(f))
 }
 
 #[test]
@@ -58,12 +110,12 @@ fn walks_every_reg_op_and_enforces_op_spec_table() {
         let valid = RegInst::full(op, 0, 0, 0, 0, 0);
         let stream = vec![valid, RegInst::op_a(RegOp::Return, 0)].into_boxed_slice();
         assert!(
-            VerifiedInsts::verify(stream, 1, 1, 1, 1, 1).is_ok(),
+            verify_with_counts(stream, 1, 1, 1, 1, 1).is_ok(),
             "valid instruction for {op:?} failed verification"
         );
 
         let solo = vec![valid].into_boxed_slice();
-        let solo_res = VerifiedInsts::verify(solo, 1, 1, 1, 1, 1);
+        let solo_res = verify_with_counts(solo, 1, 1, 1, 1, 1);
         if spec.terminator {
             assert!(solo_res.is_ok(), "terminator {op:?} rejected solo");
         } else {
@@ -77,7 +129,7 @@ fn walks_every_reg_op_and_enforces_op_spec_table() {
             let bad = RegInst::full(op, 0, 1, 0, 0, 0);
             let s = vec![bad, RegInst::op_a(RegOp::Return, 0)].into_boxed_slice();
             assert_eq!(
-                VerifiedInsts::verify(s, 1, 1, 1, 1, 1).unwrap_err(),
+                verify_with_counts(s, 1, 1, 1, 1, 1).unwrap_err(),
                 VerifyError::RegOutOfBounds {
                     pc: 0,
                     reg: 1,
@@ -89,7 +141,7 @@ fn walks_every_reg_op_and_enforces_op_spec_table() {
             let bad = RegInst::full(op, 0, 0, 0, 0, 2);
             let s = vec![bad, RegInst::op_a(RegOp::Return, 0)].into_boxed_slice();
             assert_eq!(
-                VerifiedInsts::verify(s, 1, 1, 1, 1, 1).unwrap_err(),
+                verify_with_counts(s, 1, 1, 1, 1, 1).unwrap_err(),
                 VerifyError::JumpOutOfBounds {
                     pc: 0,
                     target: 2,
@@ -104,7 +156,7 @@ fn walks_every_reg_op_and_enforces_op_spec_table() {
 fn rejects_malformed_reg_code_missing_terminator() {
     let insts = vec![RegInst::op_ab(RegOp::Dup, 0, 1)].into_boxed_slice();
     assert_eq!(
-        VerifiedInsts::verify(insts, 2, 0, 0, 0, 0).unwrap_err(),
+        verify_with_counts(insts, 2, 0, 0, 0, 0).unwrap_err(),
         VerifyError::MissingTerminator {
             last_op: RegOp::Dup
         }
@@ -119,7 +171,7 @@ fn rejects_malformed_reg_code_operand_out_of_bounds() {
     ]
     .into_boxed_slice();
     assert_eq!(
-        VerifiedInsts::verify(insts, 2, 0, 0, 0, 0).unwrap_err(),
+        verify_with_counts(insts, 2, 0, 0, 0, 0).unwrap_err(),
         VerifyError::RegOutOfBounds {
             pc: 0,
             reg: 2,
@@ -140,7 +192,7 @@ fn rejects_malformed_reg_code_operand_out_of_bounds() {
     ]
     .into_boxed_slice();
     assert_eq!(
-        VerifiedInsts::verify(bad_set_prop, 4, 0, 0, 0, 0).unwrap_err(),
+        verify_with_counts(bad_set_prop, 4, 0, 0, 0, 0).unwrap_err(),
         VerifyError::RegOutOfBounds {
             pc: 0,
             reg: 5,
@@ -154,7 +206,7 @@ fn rejects_malformed_reg_code_operand_out_of_bounds() {
     ]
     .into_boxed_slice();
     assert_eq!(
-        VerifiedInsts::verify(bad_update, 2, 0, 0, 0, 0).unwrap_err(),
+        verify_with_counts(bad_update, 2, 0, 0, 0, 0).unwrap_err(),
         VerifyError::RegOutOfBounds {
             pc: 0,
             reg: 3,
@@ -171,7 +223,7 @@ fn rejects_malformed_reg_code_jump_target_out_of_bounds() {
     ]
     .into_boxed_slice();
     assert_eq!(
-        VerifiedInsts::verify(insts, 1, 0, 0, 0, 0).unwrap_err(),
+        verify_with_counts(insts, 1, 0, 0, 0, 0).unwrap_err(),
         VerifyError::JumpOutOfBounds {
             pc: 0,
             target: 2,
@@ -188,7 +240,7 @@ fn rejects_malformed_reg_code_table_indices_out_of_bounds() {
     ]
     .into_boxed_slice();
     assert_eq!(
-        VerifiedInsts::verify(bad_const, 1, 1, 0, 0, 0).unwrap_err(),
+        verify_with_counts(bad_const, 1, 1, 0, 0, 0).unwrap_err(),
         VerifyError::ConstOutOfBounds {
             pc: 0,
             index: 1,
@@ -202,7 +254,7 @@ fn rejects_malformed_reg_code_table_indices_out_of_bounds() {
     ]
     .into_boxed_slice();
     assert_eq!(
-        VerifiedInsts::verify(bad_get_site, 1, 0, 1, 0, 0).unwrap_err(),
+        verify_with_counts(bad_get_site, 1, 0, 1, 0, 0).unwrap_err(),
         VerifyError::NamedGetSiteOutOfBounds {
             pc: 0,
             index: 1,
@@ -216,7 +268,7 @@ fn rejects_malformed_reg_code_table_indices_out_of_bounds() {
     ]
     .into_boxed_slice();
     assert_eq!(
-        VerifiedInsts::verify(bad_set_site, 1, 0, 0, 1, 0).unwrap_err(),
+        verify_with_counts(bad_set_site, 1, 0, 0, 1, 0).unwrap_err(),
         VerifyError::NamedSetSiteOutOfBounds {
             pc: 0,
             index: 1,
@@ -230,7 +282,7 @@ fn rejects_malformed_reg_code_table_indices_out_of_bounds() {
     ]
     .into_boxed_slice();
     assert_eq!(
-        VerifiedInsts::verify(bad_global_cache, 1, 1, 0, 0, 1).unwrap_err(),
+        verify_with_counts(bad_global_cache, 1, 1, 0, 0, 1).unwrap_err(),
         VerifyError::GlobalCacheOutOfBounds {
             pc: 0,
             index: 1,
@@ -246,35 +298,23 @@ fn rejects_undersized_window_or_oob_entry_pc() {
         RegInst::op_a(RegOp::Return, 0),
     ]
     .into_boxed_slice();
-    let verified = VerifiedInsts::verify(insts, 2, 0, 0, 0, 0).expect("valid");
+    let verified = verify_with_counts(insts, 2, 0, 0, 0, 0).expect("valid");
     let mut too_small = vec![Value::undefined()];
-    assert!(
-        enter_segment_fn(
-            &mut too_small,
-            &verified,
-            &[],
-            &[],
-            &[],
-            &[],
-            0,
-            |_, _, _, _| ()
-        )
-        .is_none()
+    assert_eq!(
+        enter_segment_fn(&mut too_small, &verified, 0, |_, _, _, _| {
+            (0, SegmentTag::Miss, RegInst::new(RegOp::Unreachable))
+        })
+        .1,
+        SegmentTag::OutOfBounds
     );
 
     let mut ok_regs = vec![Value::undefined(), Value::number(7.0)];
-    assert!(
-        enter_segment_fn(
-            &mut ok_regs,
-            &verified,
-            &[],
-            &[],
-            &[],
-            &[],
-            2,
-            |_, _, _, _| ()
-        )
-        .is_none()
+    assert_eq!(
+        enter_segment_fn(&mut ok_regs, &verified, 2, |_, _, _, _| {
+            (0, SegmentTag::Miss, RegInst::new(RegOp::Unreachable))
+        })
+        .1,
+        SegmentTag::OutOfBounds
     );
 }
 
@@ -286,8 +326,20 @@ fn segment_break_reforms_window_safely_across_vec_reallocation() {
         RegInst::op_a(RegOp::Return, 1),
     ]
     .into_boxed_slice();
-    let verified = VerifiedInsts::verify(insts, 2, 1, 0, 0, 0).expect("valid");
-    let constants = [Value::number(42.0)];
+    let verified = VerifiedInsts::verify(
+        insts,
+        2,
+        Rc::from([Value::number(42.0)]),
+        dummy_get_sites(1),
+        dummy_set_sites(1),
+        dummy_global_caches(1),
+    )
+    .expect("valid");
+    let cloned = verified.clone_with_fresh_caches();
+    assert_eq!(cloned.constants().len(), 1);
+    assert_eq!(cloned.named_get_sites().len(), 1);
+    assert_eq!(cloned.named_set_sites().len(), 1);
+    assert_eq!(cloned.global_caches().len(), 1);
 
     let mut storage: Vec<Value> = Vec::with_capacity(2);
     storage.push(Value::undefined());
@@ -295,13 +347,9 @@ fn segment_break_reforms_window_safely_across_vec_reallocation() {
     let old_ptr = storage.as_ptr();
 
     // Segment 1: execute LoadConst and Dup via compile-time typed OpInst, then exit.
-    let resume_pc = enter_segment_fn(
+    let (resume_pc, tag1, _) = enter_segment_fn(
         &mut storage[0..2],
         &verified,
-        &constants,
-        &[],
-        &[],
-        &[],
         0,
         |code, mut regs, tables, pc0| {
             let f0 = code.fetch(pc0);
@@ -318,10 +366,14 @@ fn segment_break_reforms_window_safely_across_vec_reallocation() {
                 Some(42.0)
             );
             assert!(regs.get_checked(2, &tables).is_none());
-            i1.next_pc().raw()
+            (
+                i1.next_pc().raw(),
+                SegmentTag::Miss,
+                code.inst_copy_prev(f1.after_pc()),
+            )
         },
-    )
-    .expect("valid segment 1");
+    );
+    assert_eq!(tag1, SegmentTag::Miss);
     assert_eq!(resume_pc, 2);
 
     // Simulate frame growth reallocating FrameStorage::registers.
@@ -331,13 +383,9 @@ fn segment_break_reforms_window_safely_across_vec_reallocation() {
     assert_ne!(storage.as_ptr(), old_ptr, "expected Vec reallocation");
 
     // Segment 2: re-form RegWindow on moved storage and read/mutate safely.
-    enter_segment_fn(
+    let (pc_end, tag2, ret_inst) = enter_segment_fn(
         &mut storage[0..2],
-        &verified,
-        &constants,
-        &[],
-        &[],
-        &[],
+        &cloned,
         1,
         |code, mut regs, tables, pc1| {
             let f1 = code.fetch(pc1);
@@ -353,9 +401,15 @@ fn segment_break_reforms_window_safely_across_vec_reallocation() {
             let pc2 = i1.next_pc();
             let f2 = code.fetch(pc2);
             assert_eq!(f2.op(), RegOp::Return);
-            assert_eq!(code.inst_copy_prev(f2.after_pc()).op, RegOp::Return);
             assert_eq!(regs.as_slice_mut(&tables).len(), 2);
+            (
+                f2.after_pc().raw(),
+                SegmentTag::Miss,
+                code.inst_copy_prev(f2.after_pc()),
+            )
         },
-    )
-    .expect("valid segment 2");
+    );
+    assert_eq!(tag2, SegmentTag::Miss);
+    assert_eq!(pc_end, 3);
+    assert_eq!(ret_inst.op, RegOp::Return);
 }

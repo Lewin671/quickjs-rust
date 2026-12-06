@@ -614,7 +614,6 @@ pub(crate) struct CachedTemplate {
 
 #[derive(Clone, Debug)]
 pub struct Bytecode {
-    pub(super) constants: Vec<Value>,
     pub(super) locals: Vec<Local>,
     local_slots: crate::value::name_hash::NameMap<String, usize>,
     /// The slot compiled for an own `this` local, if the body has one. Frame
@@ -744,7 +743,6 @@ impl Bytecode {
             }
         }
         let mut bytecode = Self {
-            constants,
             local_slots,
             constant_return,
             parameter_slots,
@@ -901,17 +899,22 @@ impl Bytecode {
             &mut bytecode.binding_plan,
             &bytecode.locals,
             bytecode.global_scope,
-            bytecode.constants.len(),
+            constants,
             elide_prologue_end,
         );
-        bytecode.has_domain_state = !bytecode.reg_code.named_get_sites.is_empty()
-            || !bytecode.reg_code.named_set_sites.is_empty()
-            || !bytecode.reg_code.global_caches.is_empty()
+        bytecode.has_domain_state = !bytecode.reg_code.named_get_sites().is_empty()
+            || !bytecode.reg_code.named_set_sites().is_empty()
+            || !bytecode.reg_code.global_caches().is_empty()
             || !bytecode.reg_code.local_global_caches.is_empty()
             || !bytecode.reg_code.enum_caches.is_empty()
             || !bytecode.reg_code.templates.is_empty();
         bytecode.direct_leaf_template = bytecode.compute_direct_leaf_template();
         bytecode
+    }
+
+    #[inline(always)]
+    pub(super) fn constants(&self) -> &[Value] {
+        self.reg_code.insts.constants()
     }
 
     #[inline(always)]

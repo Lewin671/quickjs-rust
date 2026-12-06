@@ -32,6 +32,7 @@
 
 use std::marker::PhantomData;
 use std::ops::Deref;
+use std::rc::Rc;
 
 use crate::Value;
 use crate::bytecode::frame_bank::{copy_value_into_slot, store_slot};
@@ -509,11 +510,11 @@ pub(in crate::bytecode) const fn is_dispatch_terminator(op: RegOp) -> bool {
 #[derive(Clone, Debug, Default)]
 pub(in crate::bytecode) struct VerifiedInsts {
     insts: Box<[RegInst]>,
+    constants: Rc<[Value]>,
+    named_get_sites: Rc<[NamedGetSite]>,
+    named_set_sites: Rc<[NamedSetSite]>,
+    global_caches: Rc<[GlobalBindingCache]>,
     num_registers: u16,
-    num_constants: usize,
-    num_named_get_sites: usize,
-    num_named_set_sites: usize,
-    num_global_caches: usize,
 }
 
 impl Deref for VerifiedInsts {
@@ -537,16 +538,21 @@ impl<'a> IntoIterator for &'a VerifiedInsts {
 
 impl VerifiedInsts {
     /// Verifies all memory-safety bounds in a single zero-allocation linear
-    /// pass over `insts`, driven exclusively by [`op_spec`]. Runs in both debug
-    /// and release builds.
+    /// pass over `insts`, driven exclusively by [`op_spec`]. Co-owns the
+    /// immutable constant and inline-cache tables so their lengths are proven
+    /// once at construction time rather than re-checked on every segment entry.
     pub(in crate::bytecode) fn verify(
         insts: Box<[RegInst]>,
         num_registers: u16,
-        num_constants: usize,
-        num_named_get_sites: usize,
-        num_named_set_sites: usize,
-        num_global_caches: usize,
+        constants: Rc<[Value]>,
+        named_get_sites: Rc<[NamedGetSite]>,
+        named_set_sites: Rc<[NamedSetSite]>,
+        global_caches: Rc<[GlobalBindingCache]>,
     ) -> Result<Self, VerifyError> {
+        let num_constants = constants.len();
+        let num_named_get_sites = named_get_sites.len();
+        let num_named_set_sites = named_set_sites.len();
+        let num_global_caches = global_caches.len();
         let len = insts.len();
         if len > 0 {
             let last_op = insts[len - 1].op;
@@ -653,12 +659,76 @@ impl VerifiedInsts {
         }
         Ok(Self {
             insts,
+            constants,
+            named_get_sites,
+            named_set_sites,
+            global_caches,
             num_registers,
-            num_constants,
-            num_named_get_sites,
-            num_named_set_sites,
-            num_global_caches,
         })
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn constants(&self) -> &[Value] {
+        &self.constants
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn named_get_sites(&self) -> &Rc<[NamedGetSite]> {
+        &self.named_get_sites
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn named_set_sites(&self) -> &Rc<[NamedSetSite]> {
+        &self.named_set_sites
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn global_caches(&self) -> &Rc<[GlobalBindingCache]> {
+        &self.global_caches
+    }
+
+    /// Clones `self` with fresh per-domain cache slots while structurally
+    /// preserving the exact verified slice lengths.
+    pub(in crate::bytecode) fn clone_with_fresh_caches(&self) -> Self {
+        let global_caches: Rc<[GlobalBindingCache]> = self
+            .global_caches
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>()
+            .into();
+        let named_get_sites: Rc<[NamedGetSite]> = self
+            .named_get_sites
+            .iter()
+            .map(|site| {
+                let mut fresh = site.clone();
+                fresh.cache = site.cache.fresh_copy();
+                fresh
+            })
+            .collect::<Vec<_>>()
+            .into();
+        let named_set_sites: Rc<[NamedSetSite]> = self
+            .named_set_sites
+            .iter()
+            .map(|site| {
+                let mut fresh = site.clone();
+                if let Some(cache) = &mut fresh.cache {
+                    *cache = cache.fresh_copy();
+                }
+                fresh
+            })
+            .collect::<Vec<_>>()
+            .into();
+        debug_assert_eq!(global_caches.len(), self.global_caches.len());
+        debug_assert_eq!(named_get_sites.len(), self.named_get_sites.len());
+        debug_assert_eq!(named_set_sites.len(), self.named_set_sites.len());
+        Self {
+            insts: self.insts.clone(),
+            constants: Rc::clone(&self.constants),
+            named_get_sites,
+            named_set_sites,
+            global_caches,
+            num_registers: self.num_registers,
+        }
     }
 }
 
@@ -1500,90 +1570,93 @@ impl<'s, 'r> RegWindow<'s, 'r> {
     }
 }
 
-type VerifiedTablesMarker<'s, 'c> = (
-    &'c [Value],
-    &'c [NamedGetSite],
-    &'c [NamedSetSite],
-    &'c [GlobalBindingCache],
-    Brand<'s>,
-);
-
-/// Verified length-free table pointers + private `regs_len`, branded to
-/// segment `'s`.
+/// Verified table view backed by the single co-owned [`VerifiedInsts`]
+/// reference plus private `regs_len`, branded to segment `'s`.
+///
+/// Storing `&'c VerifiedInsts` rather than four eager table base pointers avoids
+/// loading and spilling `constants`, `named_get_sites`, `named_set_sites`, and
+/// `global_caches` pointers on every call/return segment entry that never reads
+/// those tables.
 #[derive(Clone, Copy)]
 pub(super) struct VerifiedTables<'s, 'c> {
-    constants_ptr: *const Value,
-    #[cfg(debug_assertions)]
-    constants_len: usize,
-    named_get_sites_ptr: *const NamedGetSite,
-    #[cfg(debug_assertions)]
-    named_get_sites_len: usize,
-    named_set_sites_ptr: *const NamedSetSite,
-    #[cfg(debug_assertions)]
-    named_set_sites_len: usize,
-    global_caches_ptr: *const GlobalBindingCache,
-    #[cfg(debug_assertions)]
-    global_caches_len: usize,
+    verified: &'c VerifiedInsts,
     regs_len: usize,
-    _marker: PhantomData<VerifiedTablesMarker<'s, 'c>>,
+    _marker: PhantomData<Brand<'s>>,
 }
 
 impl<'s, 'c> VerifiedTables<'s, 'c> {
     #[inline(always)]
+    pub(super) fn constants(&self) -> &'c [Value] {
+        &self.verified.constants
+    }
+
+    #[inline(always)]
     pub(super) fn const_at(&self, idx: ConstIdx<'s>) -> &'c Value {
-        #[cfg(debug_assertions)]
         debug_assert!(
-            idx.0 < self.constants_len,
+            idx.0 < self.verified.constants.len(),
             "VerifiedTables::const_at idx={} >= len={}",
             idx.0,
-            self.constants_len
+            self.verified.constants.len()
         );
-        // SAFETY: `enter_segment` verified `constants.len() >= num_constants`,
-        // `idx: ConstIdx<'s>` was verified `< num_constants` for segment `'s`.
-        unsafe { &*self.constants_ptr.add(idx.0) }
+        // SAFETY: `VerifiedInsts::verify` proved `idx < self.verified.constants.len()`
+        // on this co-owned immutable `Rc<[Value]>`, and `Brand<'s>` ties `idx`
+        // to the same `VerifiedInsts`.
+        unsafe { &*self.verified.constants.as_ptr().add(idx.0) }
     }
 
     #[inline(always)]
     pub(super) fn named_get_site_at(&self, idx: NamedGetSiteIdx<'s>) -> &'c NamedGetSite {
-        #[cfg(debug_assertions)]
         debug_assert!(
-            idx.0 < self.named_get_sites_len,
+            idx.0 < self.verified.named_get_sites.len(),
             "VerifiedTables::named_get_site_at idx={} >= len={}",
             idx.0,
-            self.named_get_sites_len
+            self.verified.named_get_sites.len()
         );
-        // SAFETY: `enter_segment` verified `named_get_sites.len() >= num_named_get_sites`,
-        // `idx` was verified `< num_named_get_sites` for segment `'s`.
-        unsafe { &*self.named_get_sites_ptr.add(idx.0) }
+        // SAFETY: `VerifiedInsts::verify` proved `idx < self.verified.named_get_sites.len()`
+        // on this co-owned immutable `Rc<[NamedGetSite]>`, and `Brand<'s>` ties
+        // `idx` to the same `VerifiedInsts`.
+        unsafe { &*self.verified.named_get_sites.as_ptr().add(idx.0) }
     }
 
     #[inline(always)]
     pub(super) fn named_set_site_at(&self, idx: NamedSetSiteIdx<'s>) -> &'c NamedSetSite {
-        #[cfg(debug_assertions)]
         debug_assert!(
-            idx.0 < self.named_set_sites_len,
+            idx.0 < self.verified.named_set_sites.len(),
             "VerifiedTables::named_set_site_at idx={} >= len={}",
             idx.0,
-            self.named_set_sites_len
+            self.verified.named_set_sites.len()
         );
-        // SAFETY: `enter_segment` verified `named_set_sites.len() >= num_named_set_sites`,
-        // `idx` was verified `< num_named_set_sites` for segment `'s`.
-        unsafe { &*self.named_set_sites_ptr.add(idx.0) }
+        // SAFETY: `VerifiedInsts::verify` proved `idx < self.verified.named_set_sites.len()`
+        // on this co-owned immutable `Rc<[NamedSetSite]>`, and `Brand<'s>` ties
+        // `idx` to the same `VerifiedInsts`.
+        unsafe { &*self.verified.named_set_sites.as_ptr().add(idx.0) }
     }
 
     #[inline(always)]
     pub(super) fn global_cache_at(&self, idx: GlobalCacheIdx<'s>) -> &'c GlobalBindingCache {
-        #[cfg(debug_assertions)]
         debug_assert!(
-            idx.0 < self.global_caches_len,
+            idx.0 < self.verified.global_caches.len(),
             "VerifiedTables::global_cache_at idx={} >= len={}",
             idx.0,
-            self.global_caches_len
+            self.verified.global_caches.len()
         );
-        // SAFETY: `enter_segment` verified `global_caches.len() >= num_global_caches`,
-        // `idx` was verified `< num_global_caches` for segment `'s`.
-        unsafe { &*self.global_caches_ptr.add(idx.0) }
+        // SAFETY: `VerifiedInsts::verify` proved `idx < self.verified.global_caches.len()`
+        // on this co-owned immutable `Rc<[GlobalBindingCache]>`, and `Brand<'s>`
+        // ties `idx` to the same `VerifiedInsts`.
+        unsafe { &*self.verified.global_caches.as_ptr().add(idx.0) }
     }
+}
+
+/// Separate 1-byte exit discriminator returned alongside `(pc, RegInst)` so
+/// rustc never niche-packs `RegInst` inside nested `Option<Option<RegInst>>`
+/// (which splits byte 0 from bytes 1..12 and causes overlapping unaligned stack
+/// copies on every call and return).
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SegmentTag {
+    Miss = 0,
+    Interrupt = 1,
+    OutOfBounds = 2,
 }
 
 /// Rank-2 runner invoked inside [`enter_segment`] so the caller can annotate
@@ -1602,30 +1675,27 @@ pub(super) trait SegmentRunner<'r, 'c> {
     ) -> Self::Output;
 }
 
-/// Single segment-entry proof boundary: checks `entry_pc`, `regs.len()`, and
-/// all verified table lengths once, then invokes `runner.run(...)` with a fresh
-/// invariant lifetime brand `'s`.
-#[allow(clippy::too_many_arguments)]
+/// Single segment-entry proof boundary: checks `entry_pc` and `regs.len()`
+/// once (all bytecode tables are structurally co-owned by `verified`), then
+/// invokes `runner.run(...)` with a fresh invariant lifetime brand `'s`.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn enter_segment<'r, 'c, T: SegmentRunner<'r, 'c>>(
+pub(super) fn enter_segment<
+    'r,
+    'c,
+    T: SegmentRunner<'r, 'c, Output = (usize, SegmentTag, RegInst)>,
+>(
     regs: &'r mut [Value],
     verified: &'c VerifiedInsts,
-    constants: &'c [Value],
-    named_get_sites: &'c [NamedGetSite],
-    named_set_sites: &'c [NamedSetSite],
-    global_caches: &'c [GlobalBindingCache],
     entry_pc: usize,
     runner: T,
-) -> Option<T::Output> {
-    if entry_pc >= verified.insts.len()
-        || regs.len() < usize::from(verified.num_registers)
-        || constants.len() < verified.num_constants
-        || named_get_sites.len() < verified.num_named_get_sites
-        || named_set_sites.len() < verified.num_named_set_sites
-        || global_caches.len() < verified.num_global_caches
-    {
-        return None;
+) -> (usize, SegmentTag, RegInst) {
+    if entry_pc >= verified.insts.len() || regs.len() < usize::from(verified.num_registers) {
+        return (
+            entry_pc,
+            SegmentTag::OutOfBounds,
+            RegInst::new(RegOp::Unreachable),
+        );
     }
     let regs_len = regs.len();
     let brand = Brand::new();
@@ -1642,22 +1712,11 @@ pub(super) fn enter_segment<'r, 'c, T: SegmentRunner<'r, 'c>>(
         _marker: PhantomData,
     };
     let tables = VerifiedTables {
-        constants_ptr: constants.as_ptr(),
-        #[cfg(debug_assertions)]
-        constants_len: constants.len(),
-        named_get_sites_ptr: named_get_sites.as_ptr(),
-        #[cfg(debug_assertions)]
-        named_get_sites_len: named_get_sites.len(),
-        named_set_sites_ptr: named_set_sites.as_ptr(),
-        #[cfg(debug_assertions)]
-        named_set_sites_len: named_set_sites.len(),
-        global_caches_ptr: global_caches.as_ptr(),
-        #[cfg(debug_assertions)]
-        global_caches_len: global_caches.len(),
+        verified,
         regs_len,
         _marker: PhantomData,
     };
-    Some(runner.run(code, window, tables, Pc(entry_pc, brand)))
+    runner.run(code, window, tables, Pc(entry_pc, brand))
 }
 
 #[cfg(test)]

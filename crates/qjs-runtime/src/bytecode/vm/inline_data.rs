@@ -171,14 +171,14 @@ pub(super) fn try_fast_global_op(
 ) -> bool {
     match inst.op {
         RegOp::LoadGlobal => {
-            let cache = &reg_code.global_caches[inst.imm as usize];
+            let cache = &reg_code.global_caches()[inst.imm as usize];
             if !meta.can_fast_read_global(active, cache) {
                 return false;
             }
             cache.try_load_into(meta.realm, &mut regs[inst.a as usize])
         }
         RegOp::StoreGlobalStrict => {
-            let cache = &reg_code.global_caches[inst.imm as usize];
+            let cache = &reg_code.global_caches()[inst.imm as usize];
             if !meta.fast_global_guards(active) {
                 return false;
             }
@@ -193,7 +193,7 @@ pub(super) fn try_fast_global_op(
             )
         }
         RegOp::StoreGlobalSloppy => {
-            let cache = &reg_code.global_caches[inst.imm as usize];
+            let cache = &reg_code.global_caches()[inst.imm as usize];
             if !meta.fast_global_guards(active) {
                 return false;
             }
@@ -208,7 +208,7 @@ pub(super) fn try_fast_global_op(
             )
         }
         RegOp::StoreLocalOrGlobalSloppy => {
-            let cache = &reg_code.global_caches[inst.imm as usize];
+            let cache = &reg_code.global_caches()[inst.imm as usize];
             let slot = inst.b;
             if !meta.fast_global_guards(active)
                 || cache.sloppy_fallback_slot != slot
@@ -227,7 +227,7 @@ pub(super) fn try_fast_global_op(
             )
         }
         RegOp::UpdateGlobal => {
-            let cache = &reg_code.global_caches[inst.imm as usize];
+            let cache = &reg_code.global_caches()[inst.imm as usize];
             if !meta.fast_global_guards(active) {
                 return false;
             }
@@ -269,7 +269,7 @@ pub(super) fn try_fast_global_op(
         RegOp::BinaryGlobal => {
             let op = decode_binary_op(inst.flags & 0x1f);
             let rhs_kind = inst.flags >> 5;
-            let lhs_cache = &reg_code.global_caches[inst.b as usize];
+            let lhs_cache = &reg_code.global_caches()[inst.b as usize];
             if !meta.can_fast_read_global(active, lhs_cache) {
                 return false;
             }
@@ -279,7 +279,7 @@ pub(super) fn try_fast_global_op(
             let rhs_idx = inst.c as usize;
             let right = match rhs_kind {
                 0 => {
-                    let rhs_cache = &reg_code.global_caches[rhs_idx];
+                    let rhs_cache = &reg_code.global_caches()[rhs_idx];
                     if !meta.can_fast_read_global(active, rhs_cache) {
                         return false;
                     }

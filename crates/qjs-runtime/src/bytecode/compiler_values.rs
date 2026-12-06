@@ -995,7 +995,7 @@ mod tests {
         assert_eq!(
             bytecode
                 .reg_code
-                .named_get_sites
+                .named_get_sites()
                 .iter()
                 .filter(|site| {
                     site.key.as_ref() == "value" && site.cache.local_slot().is_some()
@@ -1006,7 +1006,7 @@ mod tests {
         assert_eq!(
             bytecode
                 .reg_code
-                .named_get_sites
+                .named_get_sites()
                 .iter()
                 .filter(|site| {
                     site.key.as_ref() == "value" && site.cache.local_slot().is_none()

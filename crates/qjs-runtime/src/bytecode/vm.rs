@@ -386,7 +386,7 @@ impl Vm<'_, '_> {
             let width = header.width as usize;
             let entry_pc = header.pc as usize;
 
-            let (pc, segment_break): (usize, Option<RegInst>) = {
+            let (pc, exit_tag, slow_inst): (usize, unchecked::SegmentTag, RegInst) = {
                 let (before_frame, frame_tail) =
                     self.runtime.active_storage.registers.split_at_mut(base);
                 let prefix: &[Value] = &before_frame[base - PREFIX..base];
@@ -404,7 +404,6 @@ impl Vm<'_, '_> {
                 let interrupt_state = self.runtime.stack_policy.interrupt_state_cell();
                 let active = &mut self.active;
                 let reg_code = &bytecode.reg_code;
-                let constants: &[Value] = &bytecode.constants;
                 let header_flags = header.flags;
                 let meta = FrameMeta {
                     prefix,
@@ -416,40 +415,38 @@ impl Vm<'_, '_> {
                     is_root,
                 };
 
-                let Some(exit) = unchecked::enter_segment(
+                unchecked::enter_segment(
                     regs_slice,
                     &reg_code.insts,
-                    constants,
-                    &reg_code.named_get_sites,
-                    &reg_code.named_set_sites,
-                    &reg_code.global_caches,
                     entry_pc,
                     DispatchSegment::<SLOW> {
                         active,
                         meta,
                         reg_code,
-                        constants,
                         interrupt_state,
                         header_flags,
                         #[cfg(debug_assertions)]
                         authority_at_entry,
                     },
-                ) else {
-                    return Err(RuntimeError {
-                        thrown: None,
-                        message: "bytecode instruction pointer out of bounds".to_owned(),
-                    });
-                };
-                exit
+                )
             };
 
             // Outside `'segment`: `regs` borrow is ended; handle backedge
             // interrupt polls, fast frame transitions, and cold segment misses.
             self.runtime.active_storage.frames[top_idx].pc = pc as u32;
-            let Some(slow_inst) = segment_break else {
-                self.runtime.stack_policy.poll_interrupt_slow()?;
-                continue 'frame;
-            };
+            match exit_tag {
+                unchecked::SegmentTag::OutOfBounds => {
+                    return Err(RuntimeError {
+                        thrown: None,
+                        message: "bytecode instruction pointer out of bounds".to_owned(),
+                    });
+                }
+                unchecked::SegmentTag::Interrupt => {
+                    self.runtime.stack_policy.poll_interrupt_slow()?;
+                    continue 'frame;
+                }
+                unchecked::SegmentTag::Miss => {}
+            }
             match slow_inst.op {
                 RegOp::Return
                     if self.try_fast_return_to_caller(
@@ -675,7 +672,7 @@ impl Vm<'_, '_> {
         let owner = self.clone_current_bytecode();
         let program = FrameProgramView::new(&owner);
         let reg_code = program.reg_code;
-        let constants = &program.bytecode.constants;
+        let constants = program.bytecode.constants();
         match inst.op {
             RegOp::BindingBoundary => {
                 let cleanup = (inst.flags & 1) != 0;
@@ -693,7 +690,11 @@ impl Vm<'_, '_> {
             }
             RegOp::LoadGlobal => {
                 let idx = inst.imm as usize;
-                self.op_load_global(inst.a, &reg_code.strings[idx], &reg_code.global_caches[idx])?;
+                self.op_load_global(
+                    inst.a,
+                    &reg_code.strings[idx],
+                    &reg_code.global_caches()[idx],
+                )?;
                 return Ok(None);
             }
             RegOp::StoreGlobalStrict => {
@@ -701,7 +702,7 @@ impl Vm<'_, '_> {
                 self.op_store_global_strict(
                     inst.a,
                     &reg_code.strings[idx],
-                    &reg_code.global_caches[idx],
+                    &reg_code.global_caches()[idx],
                 )?;
                 return Ok(None);
             }
@@ -711,7 +712,7 @@ impl Vm<'_, '_> {
                     inst.b as usize,
                     inst.a,
                     &reg_code.strings[idx],
-                    &reg_code.global_caches[idx],
+                    &reg_code.global_caches()[idx],
                 )?;
                 return Ok(None);
             }
@@ -721,7 +722,7 @@ impl Vm<'_, '_> {
                     inst.b as usize,
                     inst.a,
                     &reg_code.strings[idx],
-                    &reg_code.global_caches[idx],
+                    &reg_code.global_caches()[idx],
                 )?;
                 return Ok(None);
             }
@@ -734,32 +735,32 @@ impl Vm<'_, '_> {
                     inst.b as usize,
                     op,
                     &reg_code.strings[idx],
-                    &reg_code.global_caches[idx],
+                    &reg_code.global_caches()[idx],
                 )?;
                 return Ok(None);
             }
             RegOp::GetPropNamed => {
-                let site = &reg_code.named_get_sites[inst.imm as usize];
+                let site = &reg_code.named_get_sites()[inst.imm as usize];
                 self.op_get_prop_named(program.bytecode, inst.a, inst.b, inst.c, site, inst.flags)?;
                 return Ok(None);
             }
             RegOp::GetThisPropNamed => {
-                let site = &reg_code.named_get_sites[inst.imm as usize];
+                let site = &reg_code.named_get_sites()[inst.imm as usize];
                 self.op_get_this_prop_named(program.bytecode, inst.a, site, inst.flags)?;
                 return Ok(None);
             }
             RegOp::GetThisMethodNamed => {
-                let site = &reg_code.named_get_sites[inst.imm as usize];
+                let site = &reg_code.named_get_sites()[inst.imm as usize];
                 self.op_get_this_method_named(program.bytecode, inst.a, site)?;
                 return Ok(None);
             }
             RegOp::GetMethodNamed => {
-                let site = &reg_code.named_get_sites[inst.imm as usize];
+                let site = &reg_code.named_get_sites()[inst.imm as usize];
                 self.op_get_method_named(program.bytecode, inst.a, inst.b, inst.c, site)?;
                 return Ok(None);
             }
             RegOp::SetPropNamed => {
-                let site = &reg_code.named_set_sites[inst.imm as usize];
+                let site = &reg_code.named_set_sites()[inst.imm as usize];
                 self.op_set_prop_named(
                     program.bytecode,
                     inst.a,
@@ -783,7 +784,7 @@ impl Vm<'_, '_> {
                 self.op_binary_global(
                     constants,
                     &reg_code.strings,
-                    &reg_code.global_caches,
+                    reg_code.global_caches(),
                     inst.a,
                     inst.b as usize,
                     inst.c as usize,
@@ -809,7 +810,7 @@ impl Vm<'_, '_> {
                     constants,
                     inst.a,
                     &reg_code.strings[str_idx],
-                    &reg_code.global_caches[str_idx],
+                    &reg_code.global_caches()[str_idx],
                     inst.c as usize,
                     decode_binary_op(inst.flags),
                     inst.imm as usize,
@@ -851,7 +852,6 @@ struct DispatchSegment<'a, 'c, const SLOW: bool> {
     active: &'a mut ActiveFrameCache,
     meta: FrameMeta<'c>,
     reg_code: &'c super::reg_code::RegCode,
-    constants: &'c [Value],
     interrupt_state: &'c std::cell::Cell<u8>,
     header_flags: u32,
     #[cfg(debug_assertions)]
@@ -861,7 +861,7 @@ struct DispatchSegment<'a, 'c, const SLOW: bool> {
 impl<'a, 'r, 'c, const SLOW: bool> unchecked::SegmentRunner<'r, 'c>
     for DispatchSegment<'a, 'c, SLOW>
 {
-    type Output = (usize, Option<RegInst>);
+    type Output = (usize, unchecked::SegmentTag, RegInst);
 
     #[cfg_attr(debug_assertions, inline(never))]
     #[cfg_attr(not(debug_assertions), inline(always))]
@@ -871,11 +871,11 @@ impl<'a, 'r, 'c, const SLOW: bool> unchecked::SegmentRunner<'r, 'c>
         mut regs: unchecked::RegWindow<'s, 'r>,
         tables: unchecked::VerifiedTables<'s, 'c>,
         mut pc: Pc<'s>,
-    ) -> (usize, Option<RegInst>) {
+    ) -> (usize, unchecked::SegmentTag, RegInst) {
         let active = self.active;
         let meta = self.meta;
         let reg_code = self.reg_code;
-        let constants = self.constants;
+        let constants = tables.constants();
         let interrupt_state = self.interrupt_state;
         let header_flags = self.header_flags;
         #[cfg(debug_assertions)]
@@ -1802,8 +1802,16 @@ impl<'a, 'r, 'c, const SLOW: bool> unchecked::SegmentRunner<'r, 'c>
             pc = target;
         };
         match exit {
-            unchecked::SegmentExit::Interrupt(target) => (target.raw(), None),
-            unchecked::SegmentExit::Miss(after) => (after.raw(), Some(code.inst_copy_prev(after))),
+            unchecked::SegmentExit::Interrupt(target) => (
+                target.raw(),
+                unchecked::SegmentTag::Interrupt,
+                RegInst::new(RegOp::Unreachable),
+            ),
+            unchecked::SegmentExit::Miss(after) => (
+                after.raw(),
+                unchecked::SegmentTag::Miss,
+                code.inst_copy_prev(after),
+            ),
         }
     }
 }

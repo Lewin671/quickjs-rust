@@ -371,7 +371,7 @@ impl Vm<'_, '_> {
         if args_fast {
             let action = {
                 let bc = self.current_bytecode();
-                let cache = &bc.reg_code.global_caches[str_idx];
+                let cache = &bc.reg_code.global_caches()[str_idx];
                 if self.can_fast_read_global(cache) {
                     cache.with_loaded_value(self.realm(), classify_borrowed_callee)
                 } else {
@@ -397,7 +397,7 @@ impl Vm<'_, '_> {
         self.op_call_global(
             dst,
             &reg_code.strings[str_idx],
-            &reg_code.global_caches[str_idx],
+            &reg_code.global_caches()[str_idx],
             arg0_slot,
             arg1_slot,
             argc,
