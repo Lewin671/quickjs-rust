@@ -289,3 +289,48 @@ The lead reviewed and accepted `4d95132f` with the following four binding amendm
   - Valid blocks and zero heavy intruders.
 - The tighter §5 thresholds (`Dev <= 0.970`, `Dev excl-papaparse <= 0.985`, `Ext <= 0.995`, `Portfolio <= 0.990`, `regexp-dna <= 0.75`) are **reported against**, not automatic revert triggers: if they are missed while the rule above holds, stop and report the data; if the rule above fails after the single allowed repair round, stop and report. **Do not revert the branch automatically; the lead decides.** The formal 30-block run and held-out belong to the lead; never run held-out.
 
+---
+
+## 9. Implementation & 3-Block Preview Results
+
+Implemented on branch `agent/t077-regexp-matcher/agy` atop `main` `c2f42874` with zero changes to `bytecode/vm*`, `value/`, or the dispatch loop (verified `0 B` delta on x86_64 iMac across `Vm::dispatch::<false>` `21,120 B`, `Vm::dispatch::<true>` `22,608 B`, `dispatch_call_slice` `10,816 B`, and `dispatch_construct_slice` `7,680 B`).
+
+### 9.1 Commits
+- `4d95132f`: Attribution diagnostic and frozen proposal (`tasks/diagnostics/T077-r1-regexp/`, `tasks/proposals/T077-r1-regexp-matcher.md`).
+- `d5f77a00`: Recorded Lead Amendments 1–4 in `tasks/proposals/T077-r1-regexp-matcher.md`.
+- `a95f1b6c`: **R1.1** — compiled RegExp bytecode engine (`qjs-unicode/src/case_fold.rs`, `regexp/{bytecode.rs, compiler.rs, vm.rs, vm/latin1.rs, vm/wide.rs}`), reusable `RegexpScratch` with `256 MiB` memory-bounded explicit stacks + `StackPolicy::poll_interrupt()`, full deletion of all 12 legacy text-walking matcher files (`-4,530` lines), `InternalError` OOM reification, Amendment 1 tests, and `tools/regexp_fuzz/`.
+- `fbd6de83`: **R1.2** — 4-entry `JsString::ptr_eq` MRU front cache in `ProgramCache`, shared `unmodified_native_regexp` predicate in `regexp.rs` used by both `symbol_replace.rs` and `symbol_split.rs` (Amendment 2), native fast split loop (`vm::exec_test` when `capture_count == 0`), and Amendment 2 tests covering every spec-observable lookup.
+
+### 9.2 Quiet iMac Screen & 3-Block Preview vs `c2f42874`
+Jobs (all valid blocks, zero heavy intruders; x86_64 iMac):
+- R1.1 3-block wall screen: `20261206T052732Z-t077-r1-1-screen` (`a95f1b6c` vs `c2f42874`, 0 heavy intruders, 1 light sample below threshold).
+- R1.2 3-block wall preview: `20261206T094546Z-t077-r1-preview` (`fbd6de83` vs `c2f42874`, 0 intruders).
+- Retired instructions, peak RSS, x86_64 symbol sizes & Amendment 1 parity: `20261206T094816Z-t077-r1-insns-rss` + 5-sample median RSS & dispatch check `20261206T102116Z-t077-r1-sym-rss-verify2`.
+
+| Lane / Case | R1.1 Wall | R1.1 Insns | **R1.2 Wall (3-blk)** | **R1.2 Insns** | R1.2 / NG Wall | §5 Target / Guard |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| **Development (10)** | `0.9351×` | `0.9074×` | **`0.9170×`** (`-8.30%`) | **`0.8907×`** (`-10.93%`) | `1.4338×` | `<= 0.970×` / `< 1.000` **PASS** |
+| **Dev excl-`papaparse` (9)** | `0.9692×` | `0.9492×` | **`0.9559×`** (`-4.41%`) | **`0.9378×`** (`-6.22%`) | — | `<= 0.985×` **PASS** |
+| `papaparse/csv` | `0.6769×` | `0.6050×` | **`0.6309×`** (`-36.91%`) | **`0.5604×`** (`-43.96%`) | `1.106×` | — |
+| `js-yaml/document` | `0.8127×` | `0.7620×` | **`0.8078×`** (`-19.22%`) | **`0.7552×`** (`-24.48%`) | `1.426×` | — |
+| `diff/compare` | `1.0105×` | `0.9782×` | **`0.9079×`** (`-9.21%`) | **`0.8916×`** (`-10.84%`) | `1.289×` | — |
+| `moment/dates` | `0.9029×` | `0.8410×` | **`0.9100×`** (`-9.00%`) | **`0.8370×`** (`-16.30%`) | `1.668×` | — |
+| **External (45)** | `0.9697×` | `0.9634×` | **`0.9652×`** (`-3.48%`) | **`0.9591×`** (`-4.09%`) | `1.0072×` | `<= 0.995×` / `<= 1.000` **PASS** |
+| `sunspider-1.0/regexp-dna` | `0.4494×` | `0.3635×` | **`0.4476×`** (`-55.24%`) | **`0.3592×`** (`-64.08%`) | `0.431×` | `<= 0.75×` / Amend 3 **PASS** |
+| `kraken-1.1/stanford-crypto-ccm` | `0.9947×` | `0.9923×` | **`0.9793×`** (`-2.07%`) | **`0.9841×`** (`-1.59%`) | `0.901×` | Amend 3 **PASS** |
+| `sunspider-1.0/string-tagcloud` | `0.7586×` | `0.6946×` | **`0.7391×`** (`-26.09%`) | **`0.6745×`** (`-32.55%`) | `0.552×` | — |
+| `sunspider-1.0/string-unpack-code` | `0.8272×` | `0.8095×` | **`0.7396×`** (`-26.04%`) | **`0.6932×`** (`-30.68%`) | `0.371×` | — |
+| `sunspider-1.0/string-validate-input` | `0.9381×` | `0.9176×` | **`0.8984×`** (`-10.16%`) | **`0.9130×`** (`-8.70%`) | `1.174×` | — |
+| **Broad+Sentinel (31)** | `1.0049×` | `0.9994×` | **`1.0051×`** | **`1.0008×`** | — | `<= 1.010×` / band **PASS** |
+| **86-case Portfolio** | `0.9781×` | `0.9695×` | **`0.9736×`** (`-2.64%`) | **`0.9656×`** (`-3.44%`) | — | `<= 0.990×` / `<= 1.000` **PASS** |
+
+- **Peak RSS**: 86-case geomean `1.0026×` (peak footprint `1.0059×`, well under `<= 1.05×`); every RegExp-using case `<= 1.022×` (`stanford-crypto-ccm` `0.8673×`, `string-tagcloud` `0.8674×`, `papaparse/csv` `0.9815×`, `js-yaml/document` `0.9730×`). Two single-sample non-RegExp Kraken outliers verified at 5-sample median (`audio-fft` `0.9923×`, `imaging-desaturate` `0.9891×`; `moment/dates` `1.0294×`, `meriyah/parse` `0.9924×`), satisfying per-case `<= 1.10×`.
+- **Correctness at `fbd6de83`**:
+  - `./scripts/check.sh`: PASS (format, clippy across default/`agents`/`perf-counters`/`portable-value`, all workspace tests including 2,425 `qjs-runtime` tests, file-size, context, 5,176 curated Test262 subset cases).
+  - `RUSTFLAGS="-D warnings" cargo build --release -p qjs-cli`: PASS (0 warnings).
+  - Complete Test262 (`QJS_CLI_PROFILE=release QJS_AGENTS=1 ./scripts/find-qjsng-gaps.sh --exact --all --no-recommend`): **`42,672 / 42,672` pass** (`0` fail, `0` timeout, `0` gaps, `70` rust-only passes over NG; `built-ins/RegExp` `1,579/1,579`, `String.prototype.{match,matchAll,replace,replaceAll,search,split}` `337/337`, `annexB/built-ins/RegExp` `35/35`).
+  - 4-way `./scripts/compare-qjs.sh` (debug/release × default/`QJS_DISABLE_IC=1`): `349/349 × 4` PASS.
+  - `tools/regexp_fuzz/fuzz.py`: `8,000 / 8,000` seeds `0` diffs vs QuickJS-NG; in a `10,000`-seed run `9,999 / 10,000` matched NG and the single diff (seed 8400) was confirmed against Node/V8 as QuickJS-NG's `libregexp.c:1585` `RepeatMatcher` capture-reset bug where our VM matches ES2025/V8.
+  - Amendment 1 long-input parity (`10^5`, `10^6`, `4×10^6` chars for `/(?:a|bc)*$/`, `/(a|b)*c/`, `/(\w+\s?)*$/`): `9/9` identical `ok:true` across `main` (`c2f42874`), R1.2 (`fbd6de83`), and QuickJS-NG (`f7830186`).
+
+
