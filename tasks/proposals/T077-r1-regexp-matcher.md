@@ -138,7 +138,7 @@ Computed by a general compile-time FIRST-set dataflow pass over the compiled AST
 7. **Bounded Explicit Backtrack Stack, `StackPolicy` & Interrupt Hooks, Zero Native Recursion**:
    - Execution is a single flat `loop { match opcode { ... } }` with **zero native recursion** — constant ~250 B Rust stack regardless of pattern nesting or input length (eliminating `subq $840` + `subq $616 × depth`).
    - Compiler recursion remains bounded by `MAX_REGEXP_DEPTH = 512` (`SyntaxError`), compiled bytecode capped at `1 MiB`, `max_reg_stack <= 1024`.
-   - Explicit `bt_stack` is capped at `MAX_BACKTRACK_FRAMES = 2_000_000` (returning catchable `RangeError: regular expression backtrack limit exceeded`, never OOMing).
+   - Explicit `bt_stack` is sized by a memory budget (`MAX_BACKTRACK_STACK_BYTES = 256 MiB`, plus fallible `try_reserve`; see Lead Amendment 1 below) rather than a small frame-count cap, throwing `InternalError: out of memory in regexp execution` (matching QuickJS-NG's `LRE_RET_MEMORY_ERROR` class) only if the memory budget or allocator fails — never rejecting long valid inputs (`10^5`–`4×10^6` chars) that `main` or QuickJS-NG match.
    - **Interrupt polling**: `RegexpVm` carries `stack_policy: &StackPolicy` and decrements a local `poll_countdown: u16` (reset `1024`) on backward `Jump`, `DecLoop`, `RepeatAtom*` loops, and backtrack pops; at `0`, calls `stack_policy.poll_interrupt()?` (single-byte load when idle; terminates catastrophic backtracking like `/(a+)+b/` promptly with uncatchable `InternalError: interrupted` when a host interrupt handler is installed!).
    - Realm-owned `RegexpScratch` (`bt_stack`, `reg_stack`, `undo_stack`, `captures`) is reused across match calls (shrunk back to a modest cap e.g. `4 KiB` if a pathological call grew it, keeping steady-state RSS flat and steady-state per-match heap allocation at **zero**).
 
@@ -240,7 +240,8 @@ Every landing must satisfy ALL five verification gates with zero waivers:
    - Deterministic seeded generator producing thousands of patterns (literals, `.`, `^`, `$`, `\b`/`\B`, classes/ranges/negated classes, `\d`/`\s`/`\w`/`\D`/`\S`/`\W`, `\p{...}`/`\P{...}`, capturing/non-capturing/named groups, alternations, greedy/lazy `{m}`, `{m,}`, `{m,n}`, `*`, `+`, `?`, nested nullable quantifiers, positive/negative lookahead & lookbehind, forward/backward numeric & named backreferences, Annex B escapes) × inputs (empty, ASCII, Latin-1, BMP, astral surrogate pairs, lone surrogates, line terminators `\n`/`\r`/`\u2028`/`\u2029`) × flag combinations (`""`, `"i"`, `"m"`, `"s"`, `"u"`, `"v"`, `"g"`, `"y"`, `"d"`, and multi-flag combos).
    - Executes both `qjs` (ours) and `third_party/quickjs-ng/build/qjs` on `exec`, `test`, `Symbol.match`, `Symbol.replace`, `Symbol.split`, `Symbol.search`, comparing match result, every capture group, `groups`, `indices` + `indices.groups`, final `lastIndex`, and thrown `SyntaxError` parity. Zero divergences allowed across `>= 10,000` seeded cases.
 5. **Pathological & resource-bound test suite** (in `crates/qjs-runtime/src/regexp/` and `stack_policy.rs`):
-   - Catastrophic backtracking (`/(a+)+b/`, `/((a+)*)+b/`, `/(a|aa)+b/` on `"a".repeat(35) + "!"`) with `Runtime::set_interrupt_handler` installed must terminate cleanly within bounded polls with uncatchable `InternalError: interrupted`, and without an interrupt handler must hit the explicit backtrack cap cleanly (`RangeError`) without crashing or leaking memory.
+   - Catastrophic backtracking (`/(a+)+b/`, `/((a+)*)+b/`, `/(a|aa)+b/` on `"a".repeat(35) + "!"`) is exponential in **steps**, not stack depth: with `Runtime::set_interrupt_handler` installed it must terminate cleanly within bounded polls with uncatchable `InternalError: interrupted`; without a handler it runs as long as QuickJS-NG does (no false depth-cap claim; see Lead Amendment 1).
+   - Long-input stack-depth parity tests (`/(?:a|bc)*$/`, `/(a|b)*c/`, `/(\w+\s?)*$/` over `10^5`, `10^6`, and `4×10^6` characters) comparing result and error against `main` and QuickJS-NG: every case `main` or NG matches must match.
    - Deep nesting (`"(".repeat(400) + "a" + ")".repeat(400)`, `"(".repeat(5000)` -> `SyntaxError`), long sequences (`"a".repeat(5000)`), long lookbehinds (`(?<=a{300})`), huge counted quantifiers (`/(a){1000000}/`, `/(a?){1000}/`) must neither stack-overflow nor diverge from QuickJS-NG.
 
 ---
@@ -257,3 +258,34 @@ Every landing must satisfy ALL five verification gates with zero waivers:
 2. **Linker code-layout effect on non-RegExp cases**: Deleting `~80 KiB` of matcher `.text` shifts binary layout downstream; while `dispatch::<false>` is untouched, broad/sentinel wall sensitivity to unrelated `.text` layout shifts is a known iMac phenomenon (T050/T073) and must be verified on the 3-block preview and formal K=6 / 30-block runs.
 3. **Held-out lane magnitude**: Held-out is strictly acceptance-only and was not inspected, so whether held-out sees a net speedup (if held-out workloads exercise RegExp) or pure neutrality (`~1.000×`) will be observed only at formal acceptance.
 4. **Worth-doing verdict**: **Clearly YES.** Unlike VM dispatch edits, R1 is orthogonal (`0 B` `dispatch::<false>` impact, 100% safe Rust), addresses the largest non-VM excess against QuickJS-NG (`+922.7 ms` in `match_input`, `+1,189.6 ms` total RegExp subtree on Dev; `+544.9 ms` / `+3.33%` Dev excluding `papaparse`), improves 4+ real Dev libraries and 4+ External RegExp cases, fixes an existing interruptibility gap on catastrophic backtracking, and deletes ~4,376 lines (`~105 KiB`) of legacy dual-matcher complexity.
+
+---
+
+## 8. Lead Amendments (Accepted With Amendments; Go-Ahead Recorded)
+
+The lead reviewed and accepted `4d95132f` with the following four binding amendments:
+
+### Amendment 1 — Backtrack Limit Must Not Reject What Works Today
+- Replace the fixed `MAX_BACKTRACK_FRAMES = 2_000_000` / `RangeError` cap with a **memory-sized** cap (`MAX_BACKTRACK_STACK_BYTES = 256 * 1024 * 1024`, 256 MiB, combined with fallible `Vec::try_reserve` so allocator exhaustion never panics; at `16–24 B` per `BacktrackFrame` this holds `>= 10.6M` entries while `RegexpScratch` shrinks back to `4 KiB` after oversized calls so RSS stays flat).
+- **Observable error class parity**:
+  - Current `main` (`c2f42874`): `validation.rs` throws `SyntaxError: regular expression group nesting depth exceeded` at `MAX_REGEXP_DEPTH = 512` (preserved unchanged); at match time `FirstMatcher` has no `RangeError` for backtrack exhaustion (it silently returns `false` at `MAX_MATCHER_RECURSION = 512` / `768 KiB` native stack, and its iterative `match_repeated_group` has no cap other than heap OOM).
+  - QuickJS-NG (`f7830186`, `quickjs.c:48576-48581`): throws **`InternalError: out of memory in regexp execution`** on `LRE_RET_MEMORY_ERROR` and uncatchable **`InternalError: interrupted`** on `LRE_RET_TIMEOUT`.
+  - R1 matches both: compile-time depth throws `SyntaxError`, interrupt throws uncatchable `InternalError: interrupted`, and backtrack memory-budget / `try_reserve` exhaustion throws **`InternalError: out of memory in regexp execution`** (never a new user-visible `RangeError` on inputs `main` or NG accept).
+- **Long-input parity tests**: Add tests on capture-group star shapes (`/(?:a|bc)*$/`, `/(a|b)*c/`, `/(\w+\s?)*$/`) over `10^5`, `10^6`, and `4×10^6` characters comparing result and error against `main` and QuickJS-NG (verified on QuickJS-NG: all 9 combinations return `true`). Any case `main` or NG matches must match.
+- **§6 correction**: `/(a+)+b/` on `"a".repeat(35) + "!"` is exponential in **steps**, not depth, so it will not hit a memory/depth cap. Keep the `set_interrupt_handler` termination test; drop the no-handler cap claim and test for that pattern.
+
+### Amendment 2 — `Symbol.split` Fast Loop Shares the Replace Predicate
+- Move the unmodified-prototype predicate (`original_native_regexp` in `symbol_replace.rs`) to a single shared helper in `regexp.rs` (or `regexp/fast_protocol.rs`) used by **both** `symbol_replace.rs` and `symbol_split.rs`.
+- For `Symbol.split`, the shared predicate must verify **every** spec-observable lookup that ES2025 22.2.6.13 performs before bypassing JS dispatch: `constructor` and `Symbol.species` (no own override on receiver, prototype `constructor` is intrinsic `RegExp`, `RegExp[Symbol.species]` is unmodified default getter returning `RegExp`), `flags` and its component getters (`unicode`, `unicodeSets`, `sticky`, `ignoreCase`, `dotAll`, `multiline`, `global`, `hasIndices` — i.e., `RegExp.prototype.flags` and all flag getters unmodified, no own overrides on receiver), `exec` (no own override, `RegExp.prototype.exec` is unmodified intrinsic), and `lastIndex` (writable own data property on receiver).
+- Add focused unit tests mutating each of these (`constructor`, `Symbol.species`, `flags`, individual flag getters, `exec`, `lastIndex` accessor/non-writable) to prove the slow spec path runs with exact spec-compliant results.
+
+### Amendment 3 — External Per-Case Guards
+- `external/sunspider-1.0/regexp-dna` and `external/kraken-1.1/stanford-crypto-ccm` are already faster than QuickJS-NG thanks to `StartFilter`; **neither may regress beyond its wall band** in any screen or the 3-block preview. Both must be reported explicitly in every screen and preview report.
+
+### Amendment 4 — Preview and Stopping Rule
+- The 3-block preview against `c2f42874` must show:
+  - Development geomean **`< 1.000`**;
+  - External, Broad+Sentinel, and 86-case portfolio **`<= 1.000`** within the formal precision band;
+  - Valid blocks and zero heavy intruders.
+- The tighter §5 thresholds (`Dev <= 0.970`, `Dev excl-papaparse <= 0.985`, `Ext <= 0.995`, `Portfolio <= 0.990`, `regexp-dna <= 0.75`) are **reported against**, not automatic revert triggers: if they are missed while the rule above holds, stop and report the data; if the rule above fails after the single allowed repair round, stop and report. **Do not revert the branch automatically; the lead decides.** The formal 30-block run and held-out belong to the lead; never run held-out.
+
