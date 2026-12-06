@@ -23,11 +23,13 @@ use wide::{exec_at_wide, is_trailing_surrogate_at, wide_step_at};
 /// Sentinel value in `captures: Vec<u32>` indicating an unmatched capture boundary.
 pub(crate) const UNSET: u32 = u32::MAX;
 
-/// Combined memory cap for the explicit backtrack and undo stacks (256 MiB).
-/// At 20 bytes per `BacktrackFrame` and 8 bytes per `UndoEntry`, this comfortably
-/// accommodates multi-million-character capture-star inputs (`4 * 10^6` chars)
-/// that `main` and QuickJS-NG match, while preventing unbounded OOM.
-const MAX_BACKTRACK_STACK_BYTES: usize = 256 * 1024 * 1024;
+/// Combined memory cap for the explicit backtrack and undo stacks (512 MiB).
+/// At 12 bytes per `BacktrackFrame` and 8 bytes per `UndoEntry`, paired with
+/// O(1)-stack single-atom capture loops and dead-register undo cancellation,
+/// this comfortably accommodates 10M–20M+ character inputs while preventing
+/// unbounded OOM, and `trim_if_oversized` shrinks scratch buffers back to 4 KiB
+/// after oversized calls so steady-state RSS stays flat.
+const MAX_BACKTRACK_STACK_BYTES: usize = 512 * 1024 * 1024;
 
 /// Oversized scratch buffers beyond this byte threshold are shrunk back to
 /// `STEADY_SCRATCH_CAP` after a match finishes so peak RSS does not stick.
@@ -38,9 +40,12 @@ const STEADY_UNDO_CAP: usize = 256;
 /// Interrupt-polling stride (in VM backward jumps / loops / backtracks).
 const INTERRUPT_POLL_STRIDE: u16 = 1024;
 
-pub(super) const UNDO_REG_PUSH: u16 = 0xFFFD;
-pub(super) const UNDO_REG_POP: u16 = 0xFFFE;
-pub(super) const UNDO_REG_DEC: u16 = 0xFFFF;
+const UNDO_REG_PUSH: u32 = 0xFFFF_FFFD;
+const UNDO_REG_POP: u32 = 0xFFFF_FFFE;
+const UNDO_REG_SET: u32 = 0xFFFF_FFFF;
+
+const FRAME_KIND_SHIFT: u32 = 29;
+const FRAME_PC_MASK: u32 = (1u32 << FRAME_KIND_SHIFT) - 1;
 
 /// Completed RegExp match coordinates (UTF-16 code-unit offsets).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,40 +55,81 @@ pub(crate) struct RegexpMatch {
     pub(crate) captures: Vec<Option<(usize, usize)>>,
 }
 
+#[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum FrameKind {
-    Split,
-    LookaroundPos,
-    LookaroundNeg,
-    GreedyAtom,
-    LazyAtom,
+    Split = 0,
+    LookaroundPos = 1,
+    LookaroundNeg = 2,
+    GreedyAtom = 3,
+    LazyAtom = 4,
+    GreedyCaptureAtom = 5,
+    LazyCaptureAtom = 6,
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct BacktrackFrame {
-    /// Target PC (`after_pc` for lookaround; `RepeatAtom*` opcode PC for greedy/lazy atom).
-    pub(super) pc: u32,
+    /// Low 29 bits: target PC (`after_pc` for lookaround; opcode PC for atom quantifiers).
+    /// Top 3 bits: `FrameKind` discriminant.
+    pc_and_kind: u32,
     /// Input code-unit position.
     pub(super) pos: u32,
     /// Checkpoint into `undo_stack`.
     pub(super) undo_len: u32,
-    /// Remaining backtrack/advance iterations for `GreedyAtom` / `LazyAtom`.
-    pub(super) aux: u32,
-    pub(super) kind: FrameKind,
+}
+
+impl BacktrackFrame {
+    #[inline(always)]
+    pub(super) fn new(kind: FrameKind, pc: usize, pos: usize, undo_len: usize) -> Self {
+        debug_assert!(pc <= FRAME_PC_MASK as usize);
+        Self {
+            pc_and_kind: ((kind as u32) << FRAME_KIND_SHIFT) | (pc as u32 & FRAME_PC_MASK),
+            pos: pos as u32,
+            undo_len: undo_len as u32,
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn kind(self) -> FrameKind {
+        match (self.pc_and_kind >> FRAME_KIND_SHIFT) as u8 {
+            0 => FrameKind::Split,
+            1 => FrameKind::LookaroundPos,
+            2 => FrameKind::LookaroundNeg,
+            3 => FrameKind::GreedyAtom,
+            4 => FrameKind::LazyAtom,
+            5 => FrameKind::GreedyCaptureAtom,
+            _ => FrameKind::LazyCaptureAtom,
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn pc(self) -> usize {
+        (self.pc_and_kind & FRAME_PC_MASK) as usize
+    }
+
+    #[inline(always)]
+    pub(super) fn has_atom_aux(self) -> bool {
+        (self.pc_and_kind >> FRAME_KIND_SHIFT) >= FrameKind::GreedyAtom as u32
+    }
 }
 
 #[derive(Clone, Copy)]
 struct UndoEntry {
-    /// `0..0xFFFD`: capture boundary slot; `0xFFFD..=0xFFFF`: `reg_stack` undo ops.
-    tag: u16,
+    /// `0..0xFFFF_FFFD`: capture boundary slot (covers all 2*65535 = 131,070 slots
+    /// with zero truncation or collision); `0xFFFF_FFFD..=0xFFFF_FFFF`: `reg_stack` undo ops.
+    tag: u32,
     val: u32,
 }
+
+const _: () = assert!(std::mem::size_of::<BacktrackFrame>() == 12);
+const _: () = assert!(std::mem::size_of::<UndoEntry>() == 8);
 
 /// Realm-owned reusable scratch storage for RegExp VM execution.
 /// Eliminates all per-match heap allocations on steady-state workloads.
 #[derive(Default)]
 pub(crate) struct RegexpScratch {
     bt_stack: Vec<BacktrackFrame>,
+    atom_aux: Vec<u32>,
     undo_stack: Vec<UndoEntry>,
     reg_stack: Vec<u32>,
     captures: Vec<u32>,
@@ -93,6 +139,7 @@ impl RegexpScratch {
     #[inline]
     fn prepare(&mut self, capture_count: usize, max_reg_stack: usize) {
         self.bt_stack.clear();
+        self.atom_aux.clear();
         self.undo_stack.clear();
         self.reg_stack.clear();
         let needed_caps = capture_count * 2;
@@ -107,6 +154,7 @@ impl RegexpScratch {
     #[inline]
     fn reset_attempt(&mut self) {
         self.bt_stack.clear();
+        self.atom_aux.clear();
         self.undo_stack.clear();
         self.reg_stack.clear();
         self.captures.fill(UNSET);
@@ -119,6 +167,10 @@ impl RegexpScratch {
         if bt_bytes > SHRINK_THRESHOLD_BYTES {
             self.bt_stack.clear();
             self.bt_stack.shrink_to(STEADY_BT_CAP);
+        }
+        if self.atom_aux.capacity() * std::mem::size_of::<u32>() > SHRINK_THRESHOLD_BYTES {
+            self.atom_aux.clear();
+            self.atom_aux.shrink_to(32);
         }
         if undo_bytes > SHRINK_THRESHOLD_BYTES {
             self.undo_stack.clear();
@@ -133,6 +185,7 @@ impl RegexpScratch {
     #[inline]
     fn check_memory_budget(&self) -> Result<(), RuntimeError> {
         let used = self.bt_stack.len() * std::mem::size_of::<BacktrackFrame>()
+            + self.atom_aux.len() * std::mem::size_of::<u32>()
             + self.undo_stack.len() * std::mem::size_of::<UndoEntry>();
         if used >= MAX_BACKTRACK_STACK_BYTES {
             return Err(regexp_oom_error());
@@ -142,6 +195,7 @@ impl RegexpScratch {
 
     #[inline]
     pub(super) fn push_bt(&mut self, frame: BacktrackFrame) -> Result<(), RuntimeError> {
+        debug_assert!(!frame.has_atom_aux());
         if self.bt_stack.len() == self.bt_stack.capacity() {
             self.check_memory_budget()?;
             self.bt_stack
@@ -153,7 +207,51 @@ impl RegexpScratch {
     }
 
     #[inline]
-    pub(super) fn push_undo(&mut self, tag: u16, val: u32) -> Result<(), RuntimeError> {
+    pub(super) fn push_bt_atom(
+        &mut self,
+        frame: BacktrackFrame,
+        aux: u32,
+    ) -> Result<(), RuntimeError> {
+        debug_assert!(frame.has_atom_aux());
+        if self.bt_stack.len() == self.bt_stack.capacity() {
+            self.check_memory_budget()?;
+            self.bt_stack
+                .try_reserve(self.bt_stack.len().clamp(32, 65_536))
+                .map_err(|_| regexp_oom_error())?;
+        }
+        if self.atom_aux.len() == self.atom_aux.capacity() {
+            self.check_memory_budget()?;
+            self.atom_aux
+                .try_reserve(self.atom_aux.len().clamp(16, 16_384))
+                .map_err(|_| regexp_oom_error())?;
+        }
+        self.bt_stack.push(frame);
+        self.atom_aux.push(aux);
+        Ok(())
+    }
+
+    #[inline]
+    pub(super) fn pop_bt(&mut self) -> Option<BacktrackFrame> {
+        let frame = self.bt_stack.pop()?;
+        if frame.has_atom_aux() {
+            let popped = self.atom_aux.pop();
+            debug_assert!(popped.is_some());
+        }
+        Some(frame)
+    }
+
+    #[inline]
+    pub(super) fn top_atom_aux(&self) -> u32 {
+        *self.atom_aux.last().expect("atom_aux synchronized")
+    }
+
+    #[inline]
+    pub(super) fn set_top_atom_aux(&mut self, val: u32) {
+        *self.atom_aux.last_mut().expect("atom_aux synchronized") = val;
+    }
+
+    #[inline]
+    fn push_undo_raw(&mut self, tag: u32, val: u32) -> Result<(), RuntimeError> {
         if self.undo_stack.len() == self.undo_stack.capacity() {
             self.check_memory_budget()?;
             self.undo_stack
@@ -162,6 +260,58 @@ impl RegexpScratch {
         }
         self.undo_stack.push(UndoEntry { tag, val });
         Ok(())
+    }
+
+    #[inline]
+    pub(super) fn push_undo_capture(
+        &mut self,
+        slot: usize,
+        old_val: u32,
+    ) -> Result<(), RuntimeError> {
+        if self.bt_stack.is_empty() {
+            return Ok(());
+        }
+        debug_assert!(slot < UNDO_REG_PUSH as usize);
+        self.push_undo_raw(slot as u32, old_val)
+    }
+
+    #[inline]
+    pub(super) fn push_undo_reg_push(&mut self) -> Result<(), RuntimeError> {
+        if self.bt_stack.is_empty() {
+            return Ok(());
+        }
+        self.push_undo_raw(UNDO_REG_PUSH, 0)
+    }
+
+    #[inline]
+    pub(super) fn push_undo_reg_set(&mut self, old_val: u32) -> Result<(), RuntimeError> {
+        let Some(top_bt) = self.bt_stack.last() else {
+            return Ok(());
+        };
+        if self.undo_stack.len() > top_bt.undo_len as usize
+            && let Some(last) = self.undo_stack.last()
+            && (last.tag == UNDO_REG_PUSH || last.tag == UNDO_REG_SET)
+        {
+            return Ok(());
+        }
+        self.push_undo_raw(UNDO_REG_SET, old_val)
+    }
+
+    #[inline]
+    pub(super) fn push_undo_reg_pop(&mut self, popped_val: u32) -> Result<(), RuntimeError> {
+        let Some(top_bt) = self.bt_stack.last() else {
+            return Ok(());
+        };
+        if self.undo_stack.len() > top_bt.undo_len as usize
+            && self
+                .undo_stack
+                .last()
+                .is_some_and(|last| last.tag == UNDO_REG_PUSH)
+        {
+            self.undo_stack.pop();
+            return Ok(());
+        }
+        self.push_undo_raw(UNDO_REG_POP, popped_val)
     }
 
     #[inline]
@@ -175,7 +325,7 @@ impl RegexpScratch {
                 UNDO_REG_POP => {
                     self.reg_stack.push(entry.val);
                 }
-                UNDO_REG_DEC => {
+                UNDO_REG_SET => {
                     if let Some(top) = self.reg_stack.last_mut() {
                         *top = entry.val;
                     }

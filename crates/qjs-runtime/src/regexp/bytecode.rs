@@ -197,13 +197,8 @@ impl CompiledClass {
     }
 
     /// Builds a `CompiledClass` for a standalone Unicode property escape `\p{...}` / `\P{...}`.
-    pub(crate) fn from_property(
-        set: PropertySet,
-        negated: bool,
-        ignore_case: bool,
-        unicode: bool,
-    ) -> Self {
-        if !ignore_case {
+    pub(crate) fn from_property(set: PropertySet, negated: bool, flags: RegExpFlags) -> Self {
+        if !flags.ignore_case() {
             let mut ascii_mask = 0u128;
             for b in 0..128u32 {
                 if set.contains(b) != negated {
@@ -215,9 +210,8 @@ impl CompiledClass {
                 non_ascii: NonAsciiSet::Property { set, negated },
             };
         }
-        // Under `/i`, expand ranges with case-folding closure before optional negation.
-        let base_ranges = property_set_to_ranges(set);
-        Self::from_ranges(base_ranges, negated, true, unicode)
+        let ranges = property_escape_ranges(set, negated, flags);
+        Self::from_normalized_ranges(&ranges, 0x10_FFFF)
     }
 
     /// Computes the union of two `CompiledClass` values (used for FIRST-set `SearchHint`).
@@ -247,6 +241,42 @@ impl CompiledClass {
 }
 
 /// Converts a `PropertySet` into inclusive `(start, end)` ranges.
+/// Computes normalized, mode-exact ranges for a Unicode property escape
+/// `\p{...}` / `\P{...}` shared by both standalone escapes and class atoms.
+///
+/// ES2025 order under `/i`:
+/// - `u` mode: complement first (`\P{...}`), then apply simple case folding.
+/// - `v` mode (`unicodeSets`): apply simple case folding first, then complement.
+pub(crate) fn property_escape_ranges(
+    set: PropertySet,
+    negated: bool,
+    flags: RegExpFlags,
+) -> Vec<(u32, u32)> {
+    let base = normalize_ranges(property_set_to_ranges(set));
+    if !flags.ignore_case() {
+        return if negated {
+            invert_ranges(&base, 0x10_FFFF)
+        } else {
+            base
+        };
+    }
+    if flags.unicode_sets() {
+        let folded = regexp_case_fold_closure(&base, true);
+        if negated {
+            invert_ranges(&folded, 0x10_FFFF)
+        } else {
+            folded
+        }
+    } else {
+        let raw = if negated {
+            invert_ranges(&base, 0x10_FFFF)
+        } else {
+            base
+        };
+        regexp_case_fold_closure(&raw, true)
+    }
+}
+
 pub(crate) fn property_set_to_ranges(set: PropertySet) -> Vec<(u32, u32)> {
     match set {
         PropertySet::Ranges(slice) => slice.to_vec(),
@@ -415,6 +445,13 @@ pub(crate) enum ReOp {
     RepeatAtomLazy = 30,
     LookaheadPos = 31,
     LookaheadNeg = 32,
+    Class32 = 33,
+    RepeatHeadGreedy = 34,
+    RepeatHeadLazy = 35,
+    RepeatInc = 36,
+    CheckAdvanceMin = 37,
+    RepeatCaptureAtomGreedy = 38,
+    RepeatCaptureAtomLazy = 39,
 }
 
 impl ReOp {
@@ -454,6 +491,13 @@ impl ReOp {
             30 => Some(Self::RepeatAtomLazy),
             31 => Some(Self::LookaheadPos),
             32 => Some(Self::LookaheadNeg),
+            33 => Some(Self::Class32),
+            34 => Some(Self::RepeatHeadGreedy),
+            35 => Some(Self::RepeatHeadLazy),
+            36 => Some(Self::RepeatInc),
+            37 => Some(Self::CheckAdvanceMin),
+            38 => Some(Self::RepeatCaptureAtomGreedy),
+            39 => Some(Self::RepeatCaptureAtomLazy),
             _ => None,
         }
     }

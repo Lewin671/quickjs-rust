@@ -4,21 +4,25 @@
 
 use std::collections::HashMap;
 
-use qjs_unicode::{self as unicode, normalize_ranges, regexp_canonicalize};
+use qjs_unicode::{self as unicode, normalize_ranges};
 
 use super::bytecode::{
     CompiledClass, CompiledRegexp, DIGIT_RANGES, LINE_TERMINATOR_RANGES, NonAsciiSet,
-    RGI_EMOJI_COMPONENT_RANGES, ReOp, RegExpFlags, SearchHint, SimpleRepeatAtom, WHITESPACE_RANGES,
-    WORD_RANGES, invert_ranges, property_set_to_ranges, write_i32,
+    RGI_EMOJI_COMPONENT_RANGES, ReOp, RegExpFlags, SearchHint, WHITESPACE_RANGES, WORD_RANGES,
+    invert_ranges, property_escape_ranges, property_set_to_ranges,
 };
 use super::validation::pattern_units;
 use crate::value::JsStringBuilder;
 use crate::{JsString, RuntimeError};
 
+mod emit;
+
+use emit::{Emitter, compute_max_reg_stack};
+
 const MAX_COMPILE_DEPTH: usize = 512;
-const MAX_BYTECODE_BYTES: usize = 1 << 20;
-const MAX_REG_STACK: u16 = 1024;
-const MAX_CAPTURES: usize = 65_535;
+pub(super) const MAX_BYTECODE_BYTES: usize = 256 * 1024 * 1024;
+pub(super) const MAX_REG_STACK: u16 = 2048;
+pub(super) const MAX_CAPTURES: usize = 65_535;
 
 /// Compiles a validated RegExp pattern and compile-time flags into an immutable
 /// `CompiledRegexp`.
@@ -146,13 +150,13 @@ fn scan_groups(pattern: &[u32], unicode_sets: bool) -> Result<GroupScan, Runtime
     })
 }
 
-enum Node {
+pub(super) enum Node {
     Empty,
     Seq(Vec<Node>),
     Alt(Vec<Node>),
     Char(u32),
     Dot,
-    Class(CompiledClass),
+    Class(Box<CompiledClass>),
     LineStart,
     LineEnd,
     WordBoundary {
@@ -196,10 +200,18 @@ impl<'a> Parser<'a> {
         if self.peek() != Some(u('|')) {
             return Ok(first);
         }
+        self.parse_disjunction_tail(first, depth)
+    }
+
+    #[inline(never)]
+    fn parse_disjunction_tail(&mut self, first: Node, depth: usize) -> Result<Node, RuntimeError> {
         let mut alts = vec![first];
         while self.peek() == Some(u('|')) {
             self.pos += 1;
             alts.push(self.parse_alternative(depth)?);
+        }
+        if let Some(coalesced) = try_coalesce_char_alt(&alts, self.flags) {
+            return Ok(Node::Class(Box::new(coalesced)));
         }
         Ok(Node::Alt(alts))
     }
@@ -241,7 +253,7 @@ impl<'a> Parser<'a> {
             0x005B => {
                 // [
                 let cls = self.parse_char_class(depth)?;
-                (Node::Class(cls), true)
+                (Node::Class(Box::new(cls)), true)
             }
             0x0028 => {
                 // (
@@ -396,7 +408,7 @@ impl<'a> Parser<'a> {
                     false,
                     unicode,
                 );
-                return Ok((Node::Class(cls), true));
+                return Ok((Node::Class(Box::new(cls)), true));
             }
             0x0073 | 0x0053 => {
                 // \s \S
@@ -407,7 +419,7 @@ impl<'a> Parser<'a> {
                     false,
                     unicode,
                 );
-                return Ok((Node::Class(cls), true));
+                return Ok((Node::Class(Box::new(cls)), true));
             }
             0x0077 | 0x0057 => {
                 // \w \W (in i+u mode, fold closure includes 0x017F and 0x212A)
@@ -418,14 +430,14 @@ impl<'a> Parser<'a> {
                     ignore_case && unicode,
                     unicode,
                 );
-                return Ok((Node::Class(cls), true));
+                return Ok((Node::Class(Box::new(cls)), true));
             }
             0x0070 | 0x0050 if unicode => {
                 if let Some((cls, next)) =
                     parse_property_escape_class(self.pattern, start, self.flags)
                 {
                     self.pos = next;
-                    return Ok((Node::Class(cls), true));
+                    return Ok((Node::Class(Box::new(cls)), true));
                 }
             }
             0x006B if unicode || !self.named_groups.is_empty() => {
@@ -817,7 +829,7 @@ fn analyze_first(node: &Node, flags: RegExpFlags) -> FirstInfo {
             anchored_start: false,
             also_at_start: false,
             nullable_non_anchored: false,
-            first: cls.clone(),
+            first: (**cls).clone(),
         },
         Node::Backref(_) => FirstInfo {
             anchored_start: false,
@@ -896,7 +908,7 @@ fn analyze_first(node: &Node, flags: RegExpFlags) -> FirstInfo {
     }
 }
 
-fn may_match_empty(node: &Node) -> bool {
+pub(super) fn may_match_empty(node: &Node) -> bool {
     match node {
         Node::Empty
         | Node::LineStart
@@ -948,531 +960,137 @@ fn capture_span(node: &Node) -> Option<(u16, u16)> {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Bytecode Emitter
-// ---------------------------------------------------------------------------
-
-struct Emitter {
-    code: Vec<u8>,
-    classes: Vec<CompiledClass>,
-    ascii_literals: Vec<u8>,
-    flags: RegExpFlags,
+fn contains_backref_to(node: &Node, target: u16) -> bool {
+    match node {
+        Node::Backref(slot) => *slot == target,
+        Node::Group { body, .. } | Node::Lookaround { body, .. } | Node::Repeat { body, .. } => {
+            contains_backref_to(body, target)
+        }
+        Node::Seq(items) | Node::Alt(items) => {
+            items.iter().any(|child| contains_backref_to(child, target))
+        }
+        Node::Empty
+        | Node::Char(_)
+        | Node::Dot
+        | Node::Class(_)
+        | Node::LineStart
+        | Node::LineEnd
+        | Node::WordBoundary { .. } => false,
+    }
 }
 
-impl Emitter {
-    fn check_size(&self) -> Result<(), RuntimeError> {
-        if self.code.len() > MAX_BYTECODE_BYTES {
-            return Err(compile_error("regular expression bytecode too large"));
+/// Returns the capture range that must be reset at the start of each quantifier
+/// iteration. When `body` is a capturing group `(inner)` whose `inner` contains
+/// no self-backreference to the outer group, `SaveStart`/`SaveEnd` unconditionally
+/// overwrite the outer slot so resetting it would only push redundant undo entries.
+pub(super) fn effective_reset_span(body: &Node) -> Option<(u16, u16)> {
+    if let Node::Group {
+        capture: Some(id),
+        body: inner,
+    } = body
+        && !contains_backref_to(inner, *id)
+    {
+        return capture_span(inner);
+    }
+    capture_span(body)
+}
+
+/// Coalesces a pure single-character alternation (`a|b|c`, `\d|[a-f]`, ...) into
+/// one `CompiledClass`. Semantically identical in all modes (every alternative
+/// matches one code unit / code point with no captures or side effects).
+fn try_coalesce_char_alt(alts: &[Node], flags: RegExpFlags) -> Option<CompiledClass> {
+    if alts.len() < 2 {
+        return None;
+    }
+    let ignore_case = flags.ignore_case();
+    let unicode = flags.unicode_mode();
+    let max_cp = if unicode { 0x10_FFFF } else { 0xFFFF };
+    let mut ascii_mask = 0u128;
+    let mut non_ascii_all = false;
+    let mut non_ascii_ranges: Vec<(u32, u32)> = Vec::new();
+    for alt in alts {
+        let mut cur = alt;
+        while let Node::Group {
+            capture: None,
+            body,
+        } = cur
+        {
+            cur = body;
         }
-        Ok(())
-    }
-
-    fn emit_op(&mut self, op: ReOp) -> Result<(), RuntimeError> {
-        self.code.push(op as u8);
-        self.check_size()
-    }
-
-    fn emit_u8(&mut self, v: u8) {
-        self.code.push(v);
-    }
-
-    fn emit_u16(&mut self, v: u16) {
-        self.code.extend_from_slice(&v.to_le_bytes());
-    }
-
-    fn emit_u32(&mut self, v: u32) {
-        self.code.extend_from_slice(&v.to_le_bytes());
-    }
-
-    fn emit_jump_placeholder(&mut self, op: ReOp) -> Result<usize, RuntimeError> {
-        self.emit_op(op)?;
-        let patch_pos = self.code.len();
-        self.emit_u32(0);
-        Ok(patch_pos)
-    }
-
-    fn emit_jump_to(&mut self, op: ReOp, target: usize) -> Result<(), RuntimeError> {
-        self.emit_op(op)?;
-        let next_pc = self.code.len() + 4;
-        let rel = (target as isize - next_pc as isize) as i32;
-        self.code.extend_from_slice(&rel.to_le_bytes());
-        Ok(())
-    }
-
-    fn patch_jump(&mut self, patch_pos: usize, target: usize) {
-        let next_pc = patch_pos + 4;
-        let rel = (target as isize - next_pc as isize) as i32;
-        write_i32(&mut self.code, patch_pos, rel);
-    }
-
-    fn add_class(&mut self, cls: CompiledClass) -> Result<u16, RuntimeError> {
-        let idx = self.classes.len();
-        if idx >= u16::MAX as usize {
-            return Err(compile_error(
-                "too many character classes in regular expression",
-            ));
-        }
-        self.classes.push(cls);
-        Ok(idx as u16)
-    }
-
-    fn emit(&mut self, node: &Node, backward: bool) -> Result<(), RuntimeError> {
-        match node {
-            Node::Empty => Ok(()),
-            Node::Seq(items) => self.emit_seq(items, backward),
-            Node::Alt(alts) => self.emit_alt(alts, backward),
-            Node::Char(cp) => self.emit_char(*cp, backward),
+        match cur {
+            Node::Char(cp) => {
+                if !ignore_case && *cp < 128 {
+                    ascii_mask |= 1u128 << *cp;
+                } else {
+                    let cls =
+                        CompiledClass::from_ranges(vec![(*cp, *cp)], false, ignore_case, unicode);
+                    ascii_mask |= cls.ascii_mask;
+                    match cls.non_ascii {
+                        NonAsciiSet::Empty => {}
+                        NonAsciiSet::All => non_ascii_all = true,
+                        _ => {
+                            if !non_ascii_all {
+                                non_ascii_ranges.extend(compiled_class_to_ranges(&cls, max_cp));
+                            }
+                        }
+                    }
+                }
+            }
             Node::Dot => {
-                if backward {
-                    self.emit_op(ReOp::Prev)?;
+                if flags.dot_all() {
+                    return Some(universal_class());
                 }
-                self.emit_op(if self.flags.dot_all() {
-                    ReOp::Any
-                } else {
-                    ReOp::Dot
-                })?;
-                if backward {
-                    self.emit_op(ReOp::Prev)?;
-                }
-                Ok(())
-            }
-            Node::Class(cls) => {
-                if backward {
-                    self.emit_op(ReOp::Prev)?;
-                }
-                if cls.is_universal() {
-                    self.emit_op(ReOp::Any)?;
-                } else {
-                    let idx = self.add_class(cls.clone())?;
-                    self.emit_op(ReOp::Class)?;
-                    self.emit_u16(idx);
-                }
-                if backward {
-                    self.emit_op(ReOp::Prev)?;
-                }
-                Ok(())
-            }
-            Node::LineStart => self.emit_op(if self.flags.multiline() {
-                ReOp::LineStartM
-            } else {
-                ReOp::LineStart
-            }),
-            Node::LineEnd => self.emit_op(if self.flags.multiline() {
-                ReOp::LineEndM
-            } else {
-                ReOp::LineEnd
-            }),
-            Node::WordBoundary { negated } => self.emit_op(if *negated {
-                ReOp::NotWordBoundary
-            } else {
-                ReOp::WordBoundary
-            }),
-            Node::Backref(slot) => {
-                self.emit_op(if backward {
-                    ReOp::BackrefBack
-                } else {
-                    ReOp::Backref
-                })?;
-                self.emit_u16(*slot);
-                Ok(())
-            }
-            Node::Group { capture, body } => {
-                if let Some(slot) = capture {
-                    self.emit_op(if backward {
-                        ReOp::SaveEnd
-                    } else {
-                        ReOp::SaveStart
-                    })?;
-                    self.emit_u16(*slot);
-                    self.emit(body, backward)?;
-                    self.emit_op(if backward {
-                        ReOp::SaveStart
-                    } else {
-                        ReOp::SaveEnd
-                    })?;
-                    self.emit_u16(*slot);
-                    Ok(())
-                } else {
-                    self.emit(body, backward)
-                }
-            }
-            Node::Lookaround {
-                behind,
-                positive,
-                body,
-            } => {
-                let patch = self.emit_jump_placeholder(if *positive {
-                    ReOp::LookaheadPos
-                } else {
-                    ReOp::LookaheadNeg
-                })?;
-                self.emit(body, *behind)?;
-                self.emit_op(ReOp::Match)?;
-                let after = self.code.len();
-                self.patch_jump(patch, after);
-                Ok(())
-            }
-            Node::Repeat {
-                body,
-                min,
-                max,
-                greedy,
-            } => self.emit_repeat(body, *min, *max, *greedy, backward),
-        }
-    }
-
-    fn emit_seq(&mut self, items: &[Node], backward: bool) -> Result<(), RuntimeError> {
-        if backward {
-            for item in items.iter().rev() {
-                self.emit(item, true)?;
-            }
-            return Ok(());
-        }
-
-        let ignore_case = self.flags.ignore_case();
-        let unicode = self.flags.unicode_mode();
-        let mut i = 0usize;
-        while i < items.len() {
-            // Coalesce consecutive ASCII literal chars into a single LiteralAscii* op.
-            if let Node::Char(cp) = items[i]
-                && is_coalesceable_ascii(cp, ignore_case, unicode)
-            {
-                let run_start = i;
-                while i < items.len() {
-                    if let Node::Char(c) = items[i]
-                        && is_coalesceable_ascii(c, ignore_case, unicode)
-                    {
-                        i += 1;
-                    } else {
-                        break;
-                    }
-                }
-                let run_len = i - run_start;
-                if run_len >= 2
-                    && self.ascii_literals.len() + run_len <= u16::MAX as usize
-                    && run_len <= u16::MAX as usize
-                {
-                    let off = self.ascii_literals.len() as u16;
-                    for item in &items[run_start..i] {
-                        let Node::Char(c) = *item else { unreachable!() };
-                        let b = if ignore_case {
-                            (c as u8).to_ascii_lowercase()
-                        } else {
-                            c as u8
-                        };
-                        self.ascii_literals.push(b);
-                    }
-                    self.emit_op(if ignore_case {
-                        ReOp::LiteralAsciiICase
-                    } else {
-                        ReOp::LiteralAscii
-                    })?;
-                    self.emit_u16(off);
-                    self.emit_u16(run_len as u16);
-                    continue;
-                }
-                for item in &items[run_start..i] {
-                    self.emit(item, false)?;
-                }
-                continue;
-            }
-            self.emit(&items[i], false)?;
-            i += 1;
-        }
-        Ok(())
-    }
-
-    fn emit_alt(&mut self, alts: &[Node], backward: bool) -> Result<(), RuntimeError> {
-        if alts.is_empty() {
-            return Ok(());
-        }
-        if alts.len() == 1 {
-            return self.emit(&alts[0], backward);
-        }
-        let mut end_jumps = Vec::with_capacity(alts.len() - 1);
-        for (idx, alt) in alts.iter().enumerate() {
-            let is_last = idx + 1 == alts.len();
-            if is_last {
-                self.emit(alt, backward)?;
-            } else {
-                let split_patch = self.emit_jump_placeholder(ReOp::SplitNextFirst)?;
-                self.emit(alt, backward)?;
-                let jump_patch = self.emit_jump_placeholder(ReOp::Jump)?;
-                end_jumps.push(jump_patch);
-                let next_alt = self.code.len();
-                self.patch_jump(split_patch, next_alt);
-            }
-        }
-        let after = self.code.len();
-        for patch in end_jumps {
-            self.patch_jump(patch, after);
-        }
-        Ok(())
-    }
-
-    fn emit_char(&mut self, cp: u32, backward: bool) -> Result<(), RuntimeError> {
-        if backward {
-            self.emit_op(ReOp::Prev)?;
-        }
-        let ignore_case = self.flags.ignore_case();
-        let unicode = self.flags.unicode_mode();
-        if cp < 128 {
-            let b = cp as u8;
-            if ignore_case && b.is_ascii_alphabetic() {
-                self.emit_op(ReOp::Char8ICase)?;
-                self.emit_u8(b.to_ascii_lowercase());
-            } else {
-                self.emit_op(ReOp::Char8)?;
-                self.emit_u8(b);
-            }
-        } else {
-            let val = if ignore_case {
-                regexp_canonicalize(cp, unicode)
-            } else {
-                cp
-            };
-            self.emit_op(ReOp::Char32)?;
-            self.emit_u32(val);
-        }
-        if backward {
-            self.emit_op(ReOp::Prev)?;
-        }
-        Ok(())
-    }
-
-    fn emit_repeat(
-        &mut self,
-        body: &Node,
-        min: u32,
-        max: Option<u32>,
-        greedy: bool,
-        backward: bool,
-    ) -> Result<(), RuntimeError> {
-        if max == Some(0) {
-            return Ok(());
-        }
-
-        // Fast single-atom quantifier opcode (forward-only, capture-free, non-nullable).
-        if !backward && let Some((atom_tag, atom_arg)) = self.try_simple_repeat_atom(body)? {
-            let encoded_max = max.map_or(u32::MAX, |m| m.min(u32::MAX - 1));
-            self.emit_op(if greedy {
-                ReOp::RepeatAtomGreedy
-            } else {
-                ReOp::RepeatAtomLazy
-            })?;
-            self.emit_u8(atom_tag as u8);
-            self.emit_u16(atom_arg);
-            self.emit_u32(min);
-            self.emit_u32(encoded_max);
-            return Ok(());
-        }
-
-        let cap_span = capture_span(body);
-        let needs_empty_check = may_match_empty(body);
-        let split_op = if greedy {
-            ReOp::SplitNextFirst
-        } else {
-            ReOp::SplitJumpFirst
-        };
-
-        // Case 1: min == 1, unbounded, non-nullable, capture-free (`(?:a|bc)+`)
-        if min == 1 && max.is_none() && !needs_empty_check && cap_span.is_none() {
-            let loop_start = self.code.len();
-            self.emit(body, backward)?;
-            self.emit_jump_to(
-                if greedy {
-                    ReOp::SplitJumpFirst
-                } else {
-                    ReOp::SplitNextFirst
-                },
-                loop_start,
-            )?;
-            return Ok(());
-        }
-
-        // Emit mandatory `min` iterations (empty matches allowed during 0..min).
-        if min == 1 {
-            self.emit_body_iter(body, cap_span, false, backward)?;
-        } else if min >= 2 {
-            self.emit_op(ReOp::PushCounter)?;
-            self.emit_u32(min);
-            let m_start = self.code.len();
-            self.emit_body_iter(body, cap_span, false, backward)?;
-            self.emit_jump_to(ReOp::DecLoop, m_start)?;
-            self.emit_op(ReOp::PopReg)?;
-        }
-
-        // Emit optional tail (empty matches rejected when `needs_empty_check`).
-        match max {
-            Some(m) if m <= min => Ok(()),
-            Some(m) if m == min + 1 => {
-                let split_patch = self.emit_jump_placeholder(split_op)?;
-                self.emit_body_iter(body, cap_span, needs_empty_check, backward)?;
-                let after = self.code.len();
-                self.patch_jump(split_patch, after);
-                Ok(())
-            }
-            None => {
-                let loop_start = self.code.len();
-                let split_patch = self.emit_jump_placeholder(split_op)?;
-                self.emit_body_iter(body, cap_span, needs_empty_check, backward)?;
-                self.emit_jump_to(ReOp::Jump, loop_start)?;
-                let after = self.code.len();
-                self.patch_jump(split_patch, after);
-                Ok(())
-            }
-            Some(m) => {
-                let extra = m - min;
-                self.emit_op(ReOp::PushCounter)?;
-                self.emit_u32(extra);
-                let loop_start = self.code.len();
-                let split_patch = self.emit_jump_placeholder(split_op)?;
-                self.emit_body_iter(body, cap_span, needs_empty_check, backward)?;
-                self.emit_jump_to(ReOp::DecLoop, loop_start)?;
-                let after = self.code.len();
-                self.patch_jump(split_patch, after);
-                self.emit_op(ReOp::PopReg)?;
-                Ok(())
-            }
-        }
-    }
-
-    fn emit_body_iter(
-        &mut self,
-        body: &Node,
-        cap_span: Option<(u16, u16)>,
-        check_empty: bool,
-        backward: bool,
-    ) -> Result<(), RuntimeError> {
-        if check_empty {
-            self.emit_op(ReOp::PushPos)?;
-        }
-        if let Some((lo, hi)) = cap_span {
-            self.emit_op(ReOp::ResetCaptures)?;
-            self.emit_u16(lo);
-            self.emit_u16(hi);
-        }
-        self.emit(body, backward)?;
-        if check_empty {
-            self.emit_op(ReOp::CheckAdvance)?;
-        }
-        Ok(())
-    }
-
-    fn try_simple_repeat_atom(
-        &mut self,
-        body: &Node,
-    ) -> Result<Option<(SimpleRepeatAtom, u16)>, RuntimeError> {
-        let ignore_case = self.flags.ignore_case();
-        let unicode = self.flags.unicode_mode();
-        match body {
-            Node::Dot => Ok(Some((
-                if self.flags.dot_all() {
-                    SimpleRepeatAtom::Any
-                } else {
-                    SimpleRepeatAtom::Dot
-                },
-                0,
-            ))),
-            Node::Char(cp) if *cp < 128 => {
-                let b = *cp as u8;
-                if ignore_case && b.is_ascii_alphabetic() {
-                    let lower = b.to_ascii_lowercase();
-                    // In unicode mode, 'k' and 's' also match U+212A and U+017F;
-                    // promote to a CompiledClass so the fast loop stays 100% exact!
-                    if unicode && (lower == b'k' || lower == b's') {
-                        let cls = CompiledClass::from_ranges(vec![(*cp, *cp)], false, true, true);
-                        let idx = self.add_class(cls)?;
-                        Ok(Some((SimpleRepeatAtom::Class, idx)))
-                    } else {
-                        Ok(Some((SimpleRepeatAtom::Char8ICase, u16::from(lower))))
-                    }
-                } else {
-                    Ok(Some((SimpleRepeatAtom::Char8, u16::from(b))))
+                let cls = CompiledClass::from_ranges(
+                    LINE_TERMINATOR_RANGES.to_vec(),
+                    true,
+                    false,
+                    unicode,
+                );
+                ascii_mask |= cls.ascii_mask;
+                if !non_ascii_all {
+                    non_ascii_ranges.extend(compiled_class_to_ranges(&cls, max_cp));
                 }
             }
             Node::Class(cls) => {
                 if cls.is_universal() {
-                    Ok(Some((SimpleRepeatAtom::Any, 0)))
-                } else {
-                    let idx = self.add_class(cls.clone())?;
-                    Ok(Some((SimpleRepeatAtom::Class, idx)))
+                    return Some(universal_class());
+                }
+                ascii_mask |= cls.ascii_mask;
+                match cls.non_ascii {
+                    NonAsciiSet::Empty => {}
+                    NonAsciiSet::All => non_ascii_all = true,
+                    _ => {
+                        if !non_ascii_all {
+                            non_ascii_ranges.extend(compiled_class_to_ranges(cls, max_cp));
+                        }
+                    }
                 }
             }
-            _ => Ok(None),
+            _ => return None,
         }
     }
-}
-
-#[inline]
-fn is_coalesceable_ascii(cp: u32, ignore_case: bool, unicode: bool) -> bool {
-    if cp >= 128 {
-        return false;
-    }
-    if ignore_case && unicode {
-        let lo = (cp as u8).to_ascii_lowercase();
-        if lo == b'k' || lo == b's' {
-            return false;
+    let non_ascii = if non_ascii_all {
+        NonAsciiSet::All
+    } else if non_ascii_ranges.is_empty() {
+        NonAsciiSet::Empty
+    } else {
+        let filtered: Vec<(u32, u32)> = non_ascii_ranges
+            .into_iter()
+            .filter_map(|(s, e)| (e >= 128).then_some((s.max(128), e.min(max_cp))))
+            .collect();
+        let merged = normalize_ranges(filtered);
+        if merged.is_empty() {
+            NonAsciiSet::Empty
+        } else if merged.len() == 1 && merged[0].0 == 128 && merged[0].1 >= max_cp {
+            NonAsciiSet::All
+        } else {
+            NonAsciiSet::Ranges(merged.into_boxed_slice())
         }
-    }
-    true
-}
-
-fn compute_max_reg_stack(code: &[u8]) -> Result<u16, RuntimeError> {
-    let mut pc = 0usize;
-    let mut depth: i32 = 0;
-    let mut max_depth: i32 = 0;
-    while pc < code.len() {
-        let Some(op) = ReOp::from_byte(code[pc]) else {
-            return Err(compile_error("invalid regexp bytecode"));
-        };
-        let step = match op {
-            ReOp::Match
-            | ReOp::Dot
-            | ReOp::Any
-            | ReOp::Prev
-            | ReOp::LineStart
-            | ReOp::LineStartM
-            | ReOp::LineEnd
-            | ReOp::LineEndM
-            | ReOp::WordBoundary
-            | ReOp::NotWordBoundary => 1,
-            ReOp::PushPos => {
-                depth += 1;
-                max_depth = max_depth.max(depth);
-                1
-            }
-            ReOp::PopReg | ReOp::CheckAdvance => {
-                depth = (depth - 1).max(0);
-                1
-            }
-            ReOp::Char8 | ReOp::Char8ICase => 2,
-            ReOp::Class | ReOp::SaveStart | ReOp::SaveEnd | ReOp::Backref | ReOp::BackrefBack => 3,
-            ReOp::Jump
-            | ReOp::SplitNextFirst
-            | ReOp::SplitJumpFirst
-            | ReOp::Char32
-            | ReOp::LiteralAscii
-            | ReOp::LiteralAsciiICase
-            | ReOp::ResetCaptures
-            | ReOp::DecLoop
-            | ReOp::LookaheadPos
-            | ReOp::LookaheadNeg => 5,
-            ReOp::PushCounter => {
-                depth += 1;
-                max_depth = max_depth.max(depth);
-                5
-            }
-            ReOp::RepeatAtomGreedy | ReOp::RepeatAtomLazy => 12,
-        };
-        if max_depth > i32::from(MAX_REG_STACK) {
-            return Err(compile_error(
-                "regular expression quantifier nesting too deep",
-            ));
-        }
-        pc += step;
-    }
-    Ok(max_depth as u16)
+    };
+    Some(CompiledClass {
+        ascii_mask,
+        non_ascii,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1667,10 +1285,7 @@ fn parse_property_escape_class(
         ));
     }
     let set = unicode::resolve_property(&body)?;
-    Some((
-        CompiledClass::from_property(set, negated, flags.ignore_case(), flags.unicode_mode()),
-        next,
-    ))
+    Some((CompiledClass::from_property(set, negated, flags), next))
 }
 
 fn parse_property_escape_ranges(
@@ -1683,11 +1298,7 @@ fn parse_property_escape_ranges(
         return Some((RGI_EMOJI_COMPONENT_RANGES.to_vec(), next));
     }
     let set = unicode::resolve_property(&body)?;
-    let mut ranges = property_set_to_ranges(set);
-    if negated {
-        ranges = invert_ranges(&normalize_ranges(ranges), 0x10_FFFF);
-    }
-    Some((ranges, next))
+    Some((property_escape_ranges(set, negated, flags), next))
 }
 
 fn decode_group_name(pattern: &[u32], start: usize) -> Option<(JsString, usize)> {
@@ -1803,7 +1414,7 @@ fn subtract_ranges(a: &[(u32, u32)], b: &[(u32, u32)]) -> Vec<(u32, u32)> {
     out
 }
 
-fn compile_error(message: &str) -> RuntimeError {
+pub(super) fn compile_error(message: &str) -> RuntimeError {
     RuntimeError {
         thrown: None,
         message: format!("SyntaxError: {message}"),

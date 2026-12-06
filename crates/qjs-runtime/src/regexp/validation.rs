@@ -141,6 +141,9 @@ fn validate_regexp_pattern(
     let pattern = pattern_units(source, unicode);
     validate_nesting_depth(&pattern)?;
     let capture_count = regexp_capture_count(&pattern);
+    if capture_count > super::compiler::MAX_CAPTURES {
+        return Err(regexp_syntax_error("too many capturing groups"));
+    }
     validate_named_group_definitions(&pattern)?;
     validate_named_group_references(&pattern, unicode)?;
     validate_pattern_range(

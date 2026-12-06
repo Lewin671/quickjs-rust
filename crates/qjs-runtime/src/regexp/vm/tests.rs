@@ -1372,3 +1372,210 @@ fn symbol_replace_falls_back_when_any_spec_observable_lookup_is_modified() {
         Ok(crate::Value::string("bXa:2:bxx:0".into()))
     );
 }
+
+#[test]
+fn unicode_property_escape_case_folding_order_matches_u_and_v_modes() {
+    // Defect 1 & 2: u-mode complements before folding; v-mode folds before complementing.
+    // Both standalone `\P{...}` and in-class `[\P{...}]` share `property_escape_ranges`.
+    assert_eq!(
+        crate::eval(
+            r#"
+            [
+                /\P{Lu}/iu.test("a"),
+                /\P{Lu}/iu.test("A"),
+                /[\P{Lu}]/iu.test("a"),
+                /[^\P{Lu}]/iu.test("a"),
+                /\P{Lu}/iv.test("a"),
+                /\P{Lu}/iv.test("A"),
+                /[\P{Lu}]/iv.test("a"),
+                /[^\P{Lu}]/iv.test("a"),
+                /\P{Ll}/iu.test("A"),
+                /[\P{Ll}]/iv.test("A"),
+                /\P{Lowercase}/iu.test("A"),
+                /[\P{Lowercase}]/iv.test("A"),
+                /\P{ASCII}/iu.test("s"),
+                /\P{ASCII}/iu.test("\u017f"),
+                /\P{ASCII}/iv.test("s"),
+                /[\P{ASCII}]/iv.test("s"),
+            ].join(",");
+            "#
+        ),
+        Ok(crate::Value::string(
+            "true,true,true,false,false,false,false,true,true,false,true,false,true,true,false,false"
+                .into()
+        ))
+    );
+
+    // Exhaustive code-point parity between standalone `\p`/`\P` and in-class `[\p]`/`[\P]`
+    // across all 0..=0x10FFFF for Lu, Ll, Lt, Lowercase, and ASCII under both `iu` and `iv`.
+    for prop in ["Lu", "Ll", "Lt", "Lowercase", "ASCII"] {
+        for unicode_sets in [false, true] {
+            let flags = RegExpFlags::new(true, false, false, !unicode_sets, unicode_sets);
+            for negated in [false, true] {
+                let esc = if negated { "P" } else { "p" };
+                let standalone =
+                    compiler::compile(&JsString::from(format!("^\\{esc}{{{prop}}}$")), flags)
+                        .expect("standalone property");
+                let in_class =
+                    compiler::compile(&JsString::from(format!("^[\\{esc}{{{prop}}}]$")), flags)
+                        .expect("in-class property");
+                assert_eq!(
+                    standalone.code, in_class.code,
+                    "bytecode mismatch for \\{esc}{{{prop}}} v={unicode_sets}"
+                );
+                assert_eq!(
+                    standalone.classes.len(),
+                    in_class.classes.len(),
+                    "class count mismatch for \\{esc}{{{prop}}} v={unicode_sets}"
+                );
+                if let (Some(c1), Some(c2)) = (standalone.classes.first(), in_class.classes.first())
+                {
+                    assert_eq!(
+                        c1.ascii_mask, c2.ascii_mask,
+                        "ASCII mask mismatch for \\{esc}{{{prop}}} v={unicode_sets}"
+                    );
+                    assert_same_non_ascii(&c1.non_ascii, &c2.non_ascii);
+                }
+                // Under `iv`, `[^\p{X}]` and `\P{X}` are also identical (fold then complement).
+                if unicode_sets {
+                    let opp_esc = if negated { "p" } else { "P" };
+                    let neg_class = compiler::compile(
+                        &JsString::from(format!("^[^\\{opp_esc}{{{prop}}}]$")),
+                        flags,
+                    )
+                    .expect("negated in-class property");
+                    assert_eq!(
+                        standalone.code, neg_class.code,
+                        "iv negated-class bytecode mismatch for \\{esc}{{{prop}}}"
+                    );
+                    assert_eq!(
+                        standalone.classes.len(),
+                        neg_class.classes.len(),
+                        "iv negated-class count mismatch for \\{esc}{{{prop}}}"
+                    );
+                    if let (Some(c1), Some(c2)) =
+                        (standalone.classes.first(), neg_class.classes.first())
+                    {
+                        assert_eq!(c1.ascii_mask, c2.ascii_mask);
+                        assert_same_non_ascii(&c1.non_ascii, &c2.non_ascii);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn assert_same_non_ascii(
+    a: &super::super::bytecode::NonAsciiSet,
+    b: &super::super::bytecode::NonAsciiSet,
+) {
+    use super::super::bytecode::NonAsciiSet;
+    match (a, b) {
+        (NonAsciiSet::Empty, NonAsciiSet::Empty) | (NonAsciiSet::All, NonAsciiSet::All) => {}
+        (NonAsciiSet::Ranges(r1), NonAsciiSet::Ranges(r2)) => assert_eq!(r1, r2),
+        _ => panic!("non-ASCII class representation mismatch"),
+    }
+}
+
+#[test]
+fn more_than_32767_capture_groups_preserve_exact_backtracking_and_65535_limit() {
+    // Defect 3: capture slots above 65,535 (group > 32,767) must not truncate or collide
+    // with UNDO_REG_* tags on backtracking.
+    assert_eq!(
+        crate::eval(
+            r#"
+            const n = 33000;
+            const r1 = new RegExp("()".repeat(n - 1) + "(a)(?:x|y)");
+            const m1 = r1.exec("ay");
+            const r2 = new RegExp("()".repeat(n - 1) + "(?:(a)x|(b)y)");
+            const m2 = r2.exec("by");
+            const r3 = new RegExp("()".repeat(65534) + "(z)");
+            const m3 = r3.exec("z");
+            let overLimitCtor = "none";
+            try {
+                new RegExp("()".repeat(65536));
+            } catch (e) {
+                overLimitCtor = e.name;
+            }
+            [
+                m1.length,
+                m1[n],
+                m2.length,
+                m2[n] === undefined,
+                m2[n + 1],
+                m3.length,
+                m3[65535],
+                overLimitCtor,
+            ].join(":");
+            "#
+        ),
+        Ok(crate::Value::string(
+            "33001:a:33002:true:b:65536:z:SyntaxError".into()
+        ))
+    );
+}
+
+#[test]
+fn counted_quantifiers_compile_linearly_and_large_patterns_never_throw_at_exec() {
+    // Item 4: nested counted quantifiers emit body once (linear bytecode size).
+    let nested_src = format!("{}a{}", "(".repeat(20), "){2,3}".repeat(20));
+    let compiled = compiler::compile(&JsString::from(nested_src.as_str()), RegExpFlags::default())
+        .expect("nested counted quantifier compiles cleanly");
+    assert!(
+        compiled.code.len() < 2048,
+        "expected linear bytecode size, got {} bytes",
+        compiled.code.len()
+    );
+
+    assert_eq!(
+        crate::eval(
+            r#"
+            const nested = new RegExp("(".repeat(20) + "a" + "){2,3}".repeat(20));
+            const countedOk = !nested.test("a") && /(?:a){2,3}/.exec("aaaa")[0] === "aaa";
+            const lazyCounted = /(a?){2,3}?b/.exec("aab");
+            const seq = "ab".repeat(50000);
+            const seqOk = new RegExp(seq).test(seq);
+            const altWords = [];
+            for (let i = 0; i < 10000; i++) altWords.push("w" + i);
+            const altRe = new RegExp(altWords.join("|"));
+            const altOk = altRe.exec("w9999")[0] === "w9" && altRe.exec("zzz") === null;
+            countedOk && lazyCounted[0] === "aab" && lazyCounted[1] === "a" && seqOk && altOk;
+            "#
+        ),
+        Ok(crate::Value::boolean(true))
+    );
+}
+
+#[test]
+fn single_atom_capture_quantifiers_and_nested_optional_loops_stay_bounded() {
+    // Items 5 & 6: RepeatCaptureAtom greedy/lazy correctness (including backtracking to 0
+    // and preserving prior capture values) plus dead-register undo collapse on nested `{2}`.
+    assert_eq!(
+        crate::eval(
+            r#"
+            const g1 = /^(.)*x/.exec("abx");
+            const g2 = /^(.)*b/.exec("ab");
+            const g3 = /^(.)*a/.exec("a");
+            const l1 = /^(.)*?b/.exec("aab");
+            const l2 = /^(.)+?b/.exec("aab");
+            const alt = /^(a|b|c)*x/.exec("abcbx");
+            const altFail = /^(a|b)*c/.test("ababa");
+            const nestOpt = new RegExp("(?:".repeat(16) + "a?" + "){2}".repeat(16));
+            [
+                g1[1],
+                g2[1],
+                g3[1] === undefined,
+                l1[1],
+                l2[1],
+                alt[1],
+                altFail,
+                nestOpt.test("a"),
+                nestOpt.test(""),
+            ].join(":");
+            "#
+        ),
+        Ok(crate::Value::string(
+            "b:a:true:a:a:b:false:true:true".into()
+        ))
+    );
+}

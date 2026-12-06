@@ -7,10 +7,7 @@ use qjs_unicode::regexp_canonicalize;
 use super::super::bytecode::{
     CompiledClass, CompiledRegexp, NonAsciiSet, SimpleRepeatAtom, read_i32, read_u16, read_u32,
 };
-use super::{
-    BacktrackFrame, FrameKind, RegexpScratch, UNDO_REG_DEC, UNDO_REG_POP, UNDO_REG_PUSH, UNSET,
-    poll_interrupt,
-};
+use super::{BacktrackFrame, FrameKind, RegexpScratch, UNSET, poll_interrupt};
 use crate::RuntimeError;
 use crate::stack_policy::StackPolicy;
 
@@ -48,11 +45,11 @@ pub(super) fn exec_at_latin1(
                 }
                 lookaround_depth -= 1;
                 let mut resolved_outer_fail = false;
-                while let Some(frame) = scratch.bt_stack.pop() {
-                    match frame.kind {
+                while let Some(frame) = scratch.pop_bt() {
+                    match frame.kind() {
                         FrameKind::LookaroundPos => {
                             pos = frame.pos as usize;
-                            pc = frame.pc as usize;
+                            pc = frame.pc();
                             break;
                         }
                         FrameKind::LookaroundNeg => {
@@ -60,7 +57,11 @@ pub(super) fn exec_at_latin1(
                             resolved_outer_fail = true;
                             break;
                         }
-                        FrameKind::Split | FrameKind::GreedyAtom | FrameKind::LazyAtom => {}
+                        FrameKind::Split
+                        | FrameKind::GreedyAtom
+                        | FrameKind::LazyAtom
+                        | FrameKind::GreedyCaptureAtom
+                        | FrameKind::LazyCaptureAtom => {}
                     }
                 }
                 if !resolved_outer_fail {
@@ -82,13 +83,12 @@ pub(super) fn exec_at_latin1(
                 let rel = read_i32(code, pc);
                 let next_pc = pc + 4;
                 let target = next_pc.wrapping_add_signed(rel as isize);
-                scratch.push_bt(BacktrackFrame {
-                    pc: target as u32,
-                    pos: pos as u32,
-                    undo_len: scratch.undo_stack.len() as u32,
-                    aux: 0,
-                    kind: FrameKind::Split,
-                })?;
+                scratch.push_bt(BacktrackFrame::new(
+                    FrameKind::Split,
+                    target,
+                    pos,
+                    scratch.undo_stack.len(),
+                ))?;
                 pc = next_pc;
                 false
             }
@@ -97,13 +97,12 @@ pub(super) fn exec_at_latin1(
                 let rel = read_i32(code, pc);
                 let next_pc = pc + 4;
                 let target = next_pc.wrapping_add_signed(rel as isize);
-                scratch.push_bt(BacktrackFrame {
-                    pc: next_pc as u32,
-                    pos: pos as u32,
-                    undo_len: scratch.undo_stack.len() as u32,
-                    aux: 0,
-                    kind: FrameKind::Split,
-                })?;
+                scratch.push_bt(BacktrackFrame::new(
+                    FrameKind::Split,
+                    next_pc,
+                    pos,
+                    scratch.undo_stack.len(),
+                ))?;
                 pc = target;
                 false
             }
@@ -262,9 +261,7 @@ pub(super) fn exec_at_latin1(
                 let new_val = pos as u32;
                 let old = scratch.captures[slot];
                 if old != new_val {
-                    if !scratch.bt_stack.is_empty() {
-                        scratch.push_undo(slot as u16, old)?;
-                    }
+                    scratch.push_undo_capture(slot, old)?;
                     scratch.captures[slot] = new_val;
                 }
                 false
@@ -276,9 +273,7 @@ pub(super) fn exec_at_latin1(
                 let new_val = pos as u32;
                 let old = scratch.captures[slot];
                 if old != new_val {
-                    if !scratch.bt_stack.is_empty() {
-                        scratch.push_undo(slot as u16, old)?;
-                    }
+                    scratch.push_undo_capture(slot, old)?;
                     scratch.captures[slot] = new_val;
                 }
                 false
@@ -294,7 +289,7 @@ pub(super) fn exec_at_latin1(
                     let old_s = scratch.captures[s];
                     if old_s != UNSET {
                         if log {
-                            scratch.push_undo(s as u16, old_s)?;
+                            scratch.push_undo_capture(s, old_s)?;
                         }
                         scratch.captures[s] = UNSET;
                     }
@@ -302,7 +297,7 @@ pub(super) fn exec_at_latin1(
                     let old_e = scratch.captures[e];
                     if old_e != UNSET {
                         if log {
-                            scratch.push_undo(e as u16, old_e)?;
+                            scratch.push_undo_capture(e, old_e)?;
                         }
                         scratch.captures[e] = UNSET;
                     }
@@ -389,9 +384,7 @@ pub(super) fn exec_at_latin1(
                 let n = read_u32(code, pc);
                 pc += 4;
                 scratch.reg_stack.push(n);
-                if !scratch.bt_stack.is_empty() {
-                    scratch.push_undo(UNDO_REG_PUSH, 0)?;
-                }
+                scratch.push_undo_reg_push()?;
                 false
             }
             // DecLoop = 25
@@ -402,9 +395,7 @@ pub(super) fn exec_at_latin1(
                 let old = *top;
                 let new_val = old.saturating_sub(1);
                 *top = new_val;
-                if !scratch.bt_stack.is_empty() {
-                    scratch.push_undo(UNDO_REG_DEC, old)?;
-                }
+                scratch.push_undo_reg_set(old)?;
                 if new_val != 0 {
                     pc = next_pc.wrapping_add_signed(rel as isize);
                     poll_interrupt(stack_policy, poll_countdown)?;
@@ -416,25 +407,19 @@ pub(super) fn exec_at_latin1(
             // PopReg = 26
             26 => {
                 let popped = scratch.reg_stack.pop().expect("reg_stack non-empty");
-                if !scratch.bt_stack.is_empty() {
-                    scratch.push_undo(UNDO_REG_POP, popped)?;
-                }
+                scratch.push_undo_reg_pop(popped)?;
                 false
             }
             // PushPos = 27
             27 => {
                 scratch.reg_stack.push(pos as u32);
-                if !scratch.bt_stack.is_empty() {
-                    scratch.push_undo(UNDO_REG_PUSH, 0)?;
-                }
+                scratch.push_undo_reg_push()?;
                 false
             }
             // CheckAdvance = 28
             28 => {
                 let saved = scratch.reg_stack.pop().expect("reg_stack non-empty");
-                if !scratch.bt_stack.is_empty() {
-                    scratch.push_undo(UNDO_REG_POP, saved)?;
-                }
+                scratch.push_undo_reg_pop(saved)?;
                 saved == pos as u32
             }
             // RepeatAtomGreedy = 29
@@ -460,13 +445,15 @@ pub(super) fn exec_at_latin1(
                         pos += matched;
                         let extra = matched - min;
                         if extra > 0 {
-                            scratch.push_bt(BacktrackFrame {
-                                pc: op_pc as u32,
-                                pos: pos as u32,
-                                undo_len: scratch.undo_stack.len() as u32,
-                                aux: extra as u32,
-                                kind: FrameKind::GreedyAtom,
-                            })?;
+                            scratch.push_bt_atom(
+                                BacktrackFrame::new(
+                                    FrameKind::GreedyAtom,
+                                    op_pc,
+                                    pos,
+                                    scratch.undo_stack.len(),
+                                ),
+                                extra as u32,
+                            )?;
                         }
                         false
                     }
@@ -499,13 +486,15 @@ pub(super) fn exec_at_latin1(
                         pos += matched;
                         let remaining = max - min;
                         if remaining > 0 {
-                            scratch.push_bt(BacktrackFrame {
-                                pc: op_pc as u32,
-                                pos: pos as u32,
-                                undo_len: scratch.undo_stack.len() as u32,
-                                aux: remaining as u32,
-                                kind: FrameKind::LazyAtom,
-                            })?;
+                            scratch.push_bt_atom(
+                                BacktrackFrame::new(
+                                    FrameKind::LazyAtom,
+                                    op_pc,
+                                    pos,
+                                    scratch.undo_stack.len(),
+                                ),
+                                remaining as u32,
+                            )?;
                         }
                         false
                     }
@@ -516,20 +505,208 @@ pub(super) fn exec_at_latin1(
                 let rel = read_i32(code, pc);
                 let next_pc = pc + 4;
                 let after = next_pc.wrapping_add_signed(rel as isize);
-                scratch.push_bt(BacktrackFrame {
-                    pc: after as u32,
-                    pos: pos as u32,
-                    undo_len: scratch.undo_stack.len() as u32,
-                    aux: 0,
-                    kind: if op == 31 {
+                scratch.push_bt(BacktrackFrame::new(
+                    if op == 31 {
                         FrameKind::LookaroundPos
                     } else {
                         FrameKind::LookaroundNeg
                     },
-                })?;
+                    after,
+                    pos,
+                    scratch.undo_stack.len(),
+                ))?;
                 lookaround_depth += 1;
                 pc = next_pc;
                 false
+            }
+            // Class32 = 33
+            33 => {
+                let idx = read_u32(code, pc) as usize;
+                pc += 4;
+                if pos < len {
+                    let b = bytes[pos];
+                    let cls = &classes[idx];
+                    let matched = if b < 128 {
+                        ((cls.ascii_mask >> b) & 1) != 0
+                    } else {
+                        cls.non_ascii.contains(u32::from(b))
+                    };
+                    if matched {
+                        pos += 1;
+                        false
+                    } else {
+                        true
+                    }
+                } else {
+                    true
+                }
+            }
+            // RepeatHeadGreedy = 34 | RepeatHeadLazy = 35
+            34 | 35 => {
+                let min = read_u32(code, pc);
+                let max = read_u32(code, pc + 4);
+                let rel = read_i32(code, pc + 8);
+                let next_pc = pc + 12;
+                let after = next_pc.wrapping_add_signed(rel as isize);
+                let r = *scratch.reg_stack.last().expect("reg_stack non-empty");
+                if r < min {
+                    pc = next_pc;
+                } else if max != u32::MAX && r >= max {
+                    pc = after;
+                } else if op == 34 {
+                    scratch.push_bt(BacktrackFrame::new(
+                        FrameKind::Split,
+                        after,
+                        pos,
+                        scratch.undo_stack.len(),
+                    ))?;
+                    pc = next_pc;
+                } else {
+                    scratch.push_bt(BacktrackFrame::new(
+                        FrameKind::Split,
+                        next_pc,
+                        pos,
+                        scratch.undo_stack.len(),
+                    ))?;
+                    pc = after;
+                }
+                false
+            }
+            // RepeatInc = 36
+            36 => {
+                let min = read_u32(code, pc);
+                let max = read_u32(code, pc + 4);
+                let rel = read_i32(code, pc + 8);
+                let next_pc = pc + 12;
+                let top = scratch.reg_stack.last_mut().expect("reg_stack non-empty");
+                let old = *top;
+                if max != u32::MAX || old < min {
+                    *top = old + 1;
+                    scratch.push_undo_reg_set(old)?;
+                }
+                pc = next_pc.wrapping_add_signed(rel as isize);
+                poll_interrupt(stack_policy, poll_countdown)?;
+                false
+            }
+            // CheckAdvanceMin = 37
+            37 => {
+                let min = read_u32(code, pc);
+                pc += 4;
+                let saved = scratch.reg_stack.pop().expect("reg_stack non-empty");
+                scratch.push_undo_reg_pop(saved)?;
+                let r = *scratch.reg_stack.last().expect("reg_stack non-empty");
+                r >= min && saved == pos as u32
+            }
+            // RepeatCaptureAtomGreedy = 38
+            38 => {
+                let op_pc = pc - 1;
+                let group = usize::from(read_u16(code, pc));
+                let atom = SimpleRepeatAtom::from_byte(code[pc + 2]);
+                let arg = read_u16(code, pc + 3);
+                let min = read_u32(code, pc + 5) as usize;
+                let max_raw = read_u32(code, pc + 9);
+                pc += 13;
+                let max = if max_raw == u32::MAX {
+                    len - pos
+                } else {
+                    (max_raw as usize).min(len - pos)
+                };
+                if max < min {
+                    true
+                } else {
+                    let matched = scan_simple_atom_latin1(bytes, pos, max, atom, arg, classes);
+                    if matched < min {
+                        true
+                    } else {
+                        pos += matched;
+                        let extra = matched - min;
+                        let undo_before = scratch.undo_stack.len();
+                        if extra > 0 {
+                            scratch.push_bt_atom(
+                                BacktrackFrame::new(
+                                    FrameKind::GreedyCaptureAtom,
+                                    op_pc,
+                                    pos,
+                                    undo_before,
+                                ),
+                                extra as u32,
+                            )?;
+                        }
+                        if matched > 0 {
+                            let s = group * 2;
+                            let old_s = scratch.captures[s];
+                            let old_e = scratch.captures[s + 1];
+                            let new_s = (pos - 1) as u32;
+                            let new_e = pos as u32;
+                            if old_s != new_s {
+                                scratch.push_undo_capture(s, old_s)?;
+                                scratch.captures[s] = new_s;
+                            }
+                            if old_e != new_e {
+                                scratch.push_undo_capture(s + 1, old_e)?;
+                                scratch.captures[s + 1] = new_e;
+                            }
+                        }
+                        false
+                    }
+                }
+            }
+            // RepeatCaptureAtomLazy = 39
+            39 => {
+                let op_pc = pc - 1;
+                let group = usize::from(read_u16(code, pc));
+                let atom = SimpleRepeatAtom::from_byte(code[pc + 2]);
+                let arg = read_u16(code, pc + 3);
+                let min = read_u32(code, pc + 5) as usize;
+                let max_raw = read_u32(code, pc + 9);
+                pc += 13;
+                let max = if max_raw == u32::MAX {
+                    len - pos
+                } else {
+                    (max_raw as usize).min(len - pos)
+                };
+                if max < min {
+                    true
+                } else {
+                    let matched = if min == 0 {
+                        0
+                    } else {
+                        scan_simple_atom_latin1(bytes, pos, min, atom, arg, classes)
+                    };
+                    if matched < min {
+                        true
+                    } else {
+                        pos += matched;
+                        if matched > 0 {
+                            let s = group * 2;
+                            let old_s = scratch.captures[s];
+                            let old_e = scratch.captures[s + 1];
+                            let new_s = (pos - 1) as u32;
+                            let new_e = pos as u32;
+                            if old_s != new_s {
+                                scratch.push_undo_capture(s, old_s)?;
+                                scratch.captures[s] = new_s;
+                            }
+                            if old_e != new_e {
+                                scratch.push_undo_capture(s + 1, old_e)?;
+                                scratch.captures[s + 1] = new_e;
+                            }
+                        }
+                        let remaining = max - min;
+                        if remaining > 0 {
+                            scratch.push_bt_atom(
+                                BacktrackFrame::new(
+                                    FrameKind::LazyCaptureAtom,
+                                    op_pc,
+                                    pos,
+                                    scratch.undo_stack.len(),
+                                ),
+                                remaining as u32,
+                            )?;
+                        }
+                        false
+                    }
+                }
             }
             _ => unreachable!("invalid regexp opcode"),
         };
@@ -542,25 +719,24 @@ pub(super) fn exec_at_latin1(
                     return Ok(None);
                 };
                 let frame = scratch.bt_stack[top_idx];
-                match frame.kind {
+                match frame.kind() {
                     FrameKind::Split => {
-                        scratch.bt_stack.pop();
+                        scratch.pop_bt();
                         scratch.unwind_undo(frame.undo_len as usize);
-                        pc = frame.pc as usize;
+                        pc = frame.pc();
                         pos = frame.pos as usize;
                         break;
                     }
                     FrameKind::GreedyAtom => {
                         scratch.unwind_undo(frame.undo_len as usize);
                         let new_pos = (frame.pos as usize) - 1;
-                        let new_rem = frame.aux - 1;
-                        let resume_pc = (frame.pc as usize) + 12;
+                        let new_rem = scratch.top_atom_aux() - 1;
+                        let resume_pc = frame.pc() + 12;
                         if new_rem == 0 {
-                            scratch.bt_stack.pop();
+                            scratch.pop_bt();
                         } else {
-                            let f = &mut scratch.bt_stack[top_idx];
-                            f.pos = new_pos as u32;
-                            f.aux = new_rem;
+                            scratch.bt_stack[top_idx].pos = new_pos as u32;
+                            scratch.set_top_atom_aux(new_rem);
                         }
                         pos = new_pos;
                         pc = resume_pc;
@@ -568,7 +744,7 @@ pub(super) fn exec_at_latin1(
                     }
                     FrameKind::LazyAtom => {
                         scratch.unwind_undo(frame.undo_len as usize);
-                        let op_pc = frame.pc as usize;
+                        let op_pc = frame.pc();
                         let cur_pos = frame.pos as usize;
                         let atom = SimpleRepeatAtom::from_byte(code[op_pc + 1]);
                         let arg = read_u16(code, op_pc + 2);
@@ -576,34 +752,106 @@ pub(super) fn exec_at_latin1(
                             && match_simple_atom_byte_latin1(bytes[cur_pos], atom, arg, classes)
                         {
                             let new_pos = cur_pos + 1;
-                            let new_rem = frame.aux - 1;
+                            let new_rem = scratch.top_atom_aux() - 1;
                             let resume_pc = op_pc + 12;
                             if new_rem == 0 {
-                                scratch.bt_stack.pop();
+                                scratch.pop_bt();
                             } else {
-                                let f = &mut scratch.bt_stack[top_idx];
-                                f.pos = new_pos as u32;
-                                f.aux = new_rem;
+                                scratch.bt_stack[top_idx].pos = new_pos as u32;
+                                scratch.set_top_atom_aux(new_rem);
                             }
                             pos = new_pos;
                             pc = resume_pc;
                             break;
                         } else {
-                            scratch.bt_stack.pop();
+                            scratch.pop_bt();
+                        }
+                    }
+                    FrameKind::GreedyCaptureAtom => {
+                        scratch.unwind_undo(frame.undo_len as usize);
+                        let op_pc = frame.pc();
+                        let new_pos = (frame.pos as usize) - 1;
+                        let new_rem = scratch.top_atom_aux() - 1;
+                        let group = usize::from(read_u16(code, op_pc + 1));
+                        let min = read_u32(code, op_pc + 6);
+                        let new_count = min + new_rem;
+                        let resume_pc = op_pc + 14;
+                        if new_rem == 0 {
+                            scratch.pop_bt();
+                        } else {
+                            scratch.bt_stack[top_idx].pos = new_pos as u32;
+                            scratch.set_top_atom_aux(new_rem);
+                        }
+                        if new_count > 0 {
+                            let s = group * 2;
+                            let old_s = scratch.captures[s];
+                            let old_e = scratch.captures[s + 1];
+                            let new_s = (new_pos - 1) as u32;
+                            let new_e = new_pos as u32;
+                            if old_s != new_s {
+                                scratch.push_undo_capture(s, old_s)?;
+                                scratch.captures[s] = new_s;
+                            }
+                            if old_e != new_e {
+                                scratch.push_undo_capture(s + 1, old_e)?;
+                                scratch.captures[s + 1] = new_e;
+                            }
+                        }
+                        pos = new_pos;
+                        pc = resume_pc;
+                        break;
+                    }
+                    FrameKind::LazyCaptureAtom => {
+                        scratch.unwind_undo(frame.undo_len as usize);
+                        let op_pc = frame.pc();
+                        let cur_pos = frame.pos as usize;
+                        let group = usize::from(read_u16(code, op_pc + 1));
+                        let atom = SimpleRepeatAtom::from_byte(code[op_pc + 3]);
+                        let arg = read_u16(code, op_pc + 4);
+                        if cur_pos < len
+                            && match_simple_atom_byte_latin1(bytes[cur_pos], atom, arg, classes)
+                        {
+                            let new_pos = cur_pos + 1;
+                            let new_rem = scratch.top_atom_aux() - 1;
+                            let resume_pc = op_pc + 14;
+                            if new_rem == 0 {
+                                scratch.pop_bt();
+                            } else {
+                                scratch.bt_stack[top_idx].pos = new_pos as u32;
+                                scratch.set_top_atom_aux(new_rem);
+                            }
+                            let s = group * 2;
+                            let old_s = scratch.captures[s];
+                            let old_e = scratch.captures[s + 1];
+                            let new_s = cur_pos as u32;
+                            let new_e = new_pos as u32;
+                            if old_s != new_s {
+                                scratch.push_undo_capture(s, old_s)?;
+                                scratch.captures[s] = new_s;
+                            }
+                            if old_e != new_e {
+                                scratch.push_undo_capture(s + 1, old_e)?;
+                                scratch.captures[s + 1] = new_e;
+                            }
+                            pos = new_pos;
+                            pc = resume_pc;
+                            break;
+                        } else {
+                            scratch.pop_bt();
                         }
                     }
                     FrameKind::LookaroundPos => {
-                        scratch.bt_stack.pop();
+                        scratch.pop_bt();
                         scratch.unwind_undo(frame.undo_len as usize);
                         lookaround_depth -= 1;
                         // Positive lookaround failed -> continue backtracking outer!
                     }
                     FrameKind::LookaroundNeg => {
-                        scratch.bt_stack.pop();
+                        scratch.pop_bt();
                         scratch.unwind_undo(frame.undo_len as usize);
                         lookaround_depth -= 1;
                         // Negative lookaround body failed -> lookaround SUCCEEDS!
-                        pc = frame.pc as usize;
+                        pc = frame.pc();
                         pos = frame.pos as usize;
                         break;
                     }

@@ -727,9 +727,12 @@ mod tests {
                 const okStar1 = /(?:a|bc)*$/.test(s1);
                 const okStar2 = /(a|b)*c/.test(s2);
                 const okStar3 = /(\w+\s?)*$/.test(s3);
+                const okCapDot = /^(.)*x/.test(s1 + "x");
+                const okCapAlt = /^(a|b|c)*x/.test(s1 + "x");
+                const okCapFail = !/^(a|b)*c/.test(s1);
                 const okHugeCount = new RegExp("a{100000}").test(s1);
                 const okNullableCount = /(a?){1000}/.test("a".repeat(50));
-                okStar1 && okStar2 && okStar3 && okHugeCount && okNullableCount;
+                okStar1 && okStar2 && okStar3 && okCapDot && okCapAlt && okCapFail && okHugeCount && okNullableCount;
                 "#,
             )
             .expect("long capture-group star and large quantifiers must match cleanly");
