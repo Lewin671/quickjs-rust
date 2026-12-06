@@ -1,5 +1,7 @@
-use super::{PreparedRegexp, RegexpMatch};
+use super::{RegexpMatch, RegexpScratch, exec_match};
 use crate::JsString;
+use crate::regexp::bytecode::{RegExpFlags, SearchHint};
+use crate::regexp::compiler;
 
 /// Compiles `source` and matches it once, as `exec` does through the realm's
 /// program cache.
@@ -14,12 +16,18 @@ fn prepared_match_js(
     multiline: bool,
     exact_start: bool,
 ) -> Option<RegexpMatch> {
-    let program = PreparedRegexp::new(source, ignore_case, unicode, dot_all, multiline);
-    if exact_start {
-        program.match_at(input, start_index)
-    } else {
-        program.match_range(input, start_index)
-    }
+    let flags = RegExpFlags::new(ignore_case, multiline, dot_all, unicode, false);
+    let program = compiler::compile(source, flags).expect("valid test regexp");
+    let mut scratch = RegexpScratch::default();
+    exec_match(
+        &program,
+        input,
+        start_index,
+        exact_start,
+        &mut scratch,
+        None,
+    )
+    .expect("regexp test execution must not fail")
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1014,18 +1022,12 @@ fn lookbehind_backreferences_use_reverse_matching_order() {
     assert_eq!(matched.captures, vec![Some((0, 4))]);
 }
 
-/// Whether the search skips start positions for `source` (see
-/// `start_filter`), so a test of skipped positions cannot pass vacuously.
+/// Whether the search skips start positions for `source` (see `SearchHint`),
+/// so a test of skipped positions cannot pass vacuously.
 fn filters_starts(source: &str, ignore_case: bool, multiline: bool) -> bool {
-    PreparedRegexp::new(
-        &JsString::from(source),
-        ignore_case,
-        false,
-        false,
-        multiline,
-    )
-    .start_filter
-    .is_some()
+    let flags = RegExpFlags::new(ignore_case, multiline, false, false, false);
+    let program = compiler::compile(&JsString::from(source), flags).expect("valid test regexp");
+    !matches!(program.search_hint, SearchHint::None)
 }
 
 #[test]
@@ -1065,8 +1067,14 @@ fn start_filter_admits_only_input_start_for_a_leading_caret() {
     let matched = regexp_match_range(r"(?:^|:|,)(?:\s*\[)+", "[x", 0, false, false, false).unwrap();
     assert_eq!((matched.start, matched.end), (0, 1));
 
-    // Under multiline `^` also matches after a line terminator.
-    assert!(!filters_starts(r"^ab", false, true));
+    // Under multiline `^` matches after a line terminator, so `^ab` is not
+    // `AnchoredStart` (though FIRST-set still filters start chars to `'a'`).
+    let ml_prog = compiler::compile(
+        &JsString::from(r"^ab"),
+        RegExpFlags::new(false, true, false, false, false),
+    )
+    .expect("valid regexp");
+    assert!(!matches!(ml_prog.search_hint, SearchHint::AnchoredStart));
     let matched = regexp_match_range_inner(
         r"^ab",
         &crate::JsString::from("x\nab"),
@@ -1082,20 +1090,516 @@ fn start_filter_admits_only_input_start_for_a_leading_caret() {
 
 #[test]
 fn start_filter_leaves_every_position_to_patterns_it_does_not_model() {
-    for source in [
-        r"a?",
-        r"a*b?",
-        r"(?:ab)?c",
-        r"(?=a)a",
-        r"\ba",
-        r"$",
-        r"a|",
-        r"(a)?b",
-    ] {
+    for source in [r"a?", r"a*b?", r"$", r"a|"] {
         assert!(!filters_starts(source, false, false), "{source}");
+    }
+    // FIRST-set dataflow models optional groups and zero-width assertions too.
+    for source in [r"(?:ab)?c", r"(?=a)a", r"\ba", r"(a)?b"] {
+        assert!(filters_starts(source, false, false), "{source}");
     }
     let matched = regexp_match_range(r"(a)?b", "xxb", 0, false, false, false).unwrap();
     assert_eq!((matched.start, matched.end), (2, 3));
     let matched = regexp_match_range(r"\ba", "b a", 0, false, false, false).unwrap();
     assert_eq!((matched.start, matched.end), (2, 3));
+}
+
+#[test]
+fn symbol_split_falls_back_when_any_spec_observable_lookup_is_modified() {
+    // 1. Own `constructor` override
+    assert_eq!(
+        crate::eval(
+            r#"
+            let ctorCalls = 0;
+            const re = /,/;
+            re.constructor = {
+                [Symbol.species]: function(src, flags) {
+                    ctorCalls++;
+                    return new RegExp(src, flags);
+                }
+            };
+            const out = "a,b,c".split(re);
+            ctorCalls + ":" + out.join("|");
+            "#
+        ),
+        Ok(crate::Value::string("1:a|b|c".into()))
+    );
+
+    // 2. RegExp.prototype.constructor override
+    assert_eq!(
+        crate::eval(
+            r#"
+            let protoCtorCalls = 0;
+            const orig = RegExp.prototype.constructor;
+            RegExp.prototype.constructor = {
+                [Symbol.species]: function(src, flags) {
+                    protoCtorCalls++;
+                    return new orig(src, flags);
+                }
+            };
+            const out = "a,b".split(/,/);
+            protoCtorCalls + ":" + out.join("|");
+            "#
+        ),
+        Ok(crate::Value::string("1:a|b".into()))
+    );
+
+    // 3. RegExp[Symbol.species] override
+    assert_eq!(
+        crate::eval(
+            r#"
+            let speciesCalls = 0;
+            Object.defineProperty(RegExp, Symbol.species, {
+                get() {
+                    speciesCalls++;
+                    return function(src, flags) {
+                        return new RegExp(src, flags);
+                    };
+                },
+                configurable: true
+            });
+            const out = "x-y-z".split(/-/);
+            speciesCalls + ":" + out.join("|");
+            "#
+        ),
+        Ok(crate::Value::string("1:x|y|z".into()))
+    );
+
+    // 4. Own and prototype `flags` override
+    assert_eq!(
+        crate::eval(
+            r#"
+            let ownFlags = 0;
+            const r1 = /a/;
+            Object.defineProperty(r1, "flags", {
+                get() { ownFlags++; return "i"; }
+            });
+            const s1 = "xAx".split(r1).join("|");
+
+            let protoFlags = 0;
+            Object.defineProperty(RegExp.prototype, "flags", {
+                get() { protoFlags++; return "i"; },
+                configurable: true
+            });
+            const s2 = "xAx".split(/a/).join("|");
+            ownFlags + ":" + s1 + ";" + protoFlags + ":" + s2;
+            "#
+        ),
+        Ok(crate::Value::string("1:x|x;1:x|x".into()))
+    );
+
+    // 5. Each of the 8 individual flag getters (own and prototype)
+    for flag_prop in [
+        "hasIndices",
+        "global",
+        "ignoreCase",
+        "multiline",
+        "dotAll",
+        "unicode",
+        "unicodeSets",
+        "sticky",
+    ] {
+        let script = format!(
+            r#"
+            let ownHits = 0;
+            const r1 = /,/;
+            Object.defineProperty(r1, "{flag_prop}", {{
+                get() {{ ownHits++; return false; }}
+            }});
+            const a1 = "a,b".split(r1).join("|");
+
+            let protoHits = 0;
+            const origDesc = Object.getOwnPropertyDescriptor(RegExp.prototype, "{flag_prop}");
+            Object.defineProperty(RegExp.prototype, "{flag_prop}", {{
+                get() {{ protoHits++; return origDesc.get.call(this); }},
+                configurable: true
+            }});
+            const a2 = "a,b".split(/,/).join("|");
+            ownHits + ":" + a1 + ";" + protoHits + ":" + a2;
+            "#
+        );
+        assert_eq!(
+            crate::eval(&script),
+            Ok(crate::Value::string("1:a|b;1:a|b".into())),
+            "flag getter {flag_prop} must be observable in Symbol.split"
+        );
+    }
+
+    // 6. Own and prototype `Symbol.match` override (observed by `new RegExp(rx, newFlags)`)
+    assert_eq!(
+        crate::eval(
+            r#"
+            let matchHits = 0;
+            const r1 = /,/;
+            Object.defineProperty(r1, Symbol.match, {
+                get() { matchHits++; return true; }
+            });
+            const a1 = "a,b".split(r1).join("|");
+
+            let protoMatchHits = 0;
+            Object.defineProperty(RegExp.prototype, Symbol.match, {
+                get() { protoMatchHits++; return true; },
+                configurable: true
+            });
+            const a2 = "a,b".split(/,/).join("|");
+            (matchHits >= 1) + ":" + a1 + ";" + (protoMatchHits >= 1) + ":" + a2;
+            "#
+        ),
+        Ok(crate::Value::string("true:a|b;true:a|b".into()))
+    );
+
+    // 7. RegExp.prototype.exec override
+    assert_eq!(
+        crate::eval(
+            r#"
+            let execCalls = 0;
+            const origExec = RegExp.prototype.exec;
+            RegExp.prototype.exec = function(s) {
+                execCalls++;
+                return origExec.call(this, s);
+            };
+            const out = "a,b".split(/,/).join("|");
+            (execCalls > 0) + ":" + out;
+            "#
+        ),
+        Ok(crate::Value::string("true:a|b".into()))
+    );
+
+    // 8. `lastIndex` non-writable or observable object value on receiver
+    assert_eq!(
+        crate::eval(
+            r#"
+            const r1 = /,/;
+            Object.defineProperty(r1, "lastIndex", { value: 0, writable: false });
+            const a1 = "a,b".split(r1).join("|");
+
+            const r2 = /,/;
+            let lastIdxReads = 0;
+            r2.lastIndex = { valueOf() { lastIdxReads++; return 0; } };
+            const a2 = "a,b".split(r2).join("|");
+            const rep = "a,b".replace(r2, ";");
+            a1 + "|" + a2 + "|" + rep + "|" + (lastIdxReads > 0);
+            "#
+        ),
+        Ok(crate::Value::string("a|b|a|b|a;b|true".into()))
+    );
+
+    // 9. `limit` object mutating `RegExp.prototype.exec` during ToUint32(limit)
+    assert_eq!(
+        crate::eval(
+            r#"
+            let mutatedExecCalls = 0;
+            const origExec = RegExp.prototype.exec;
+            const limitObj = {
+                valueOf() {
+                    RegExp.prototype.exec = function(s) {
+                        mutatedExecCalls++;
+                        return origExec.call(this, s);
+                    };
+                    return 2;
+                }
+            };
+            const out = "a,b,c".split(/,/, limitObj).join("|");
+            (mutatedExecCalls > 0) + ":" + out;
+            "#
+        ),
+        Ok(crate::Value::string("true:a|b".into()))
+    );
+}
+
+#[test]
+fn symbol_replace_falls_back_when_any_spec_observable_lookup_is_modified() {
+    // 1. Prototype `flags` getter override on Symbol.replace
+    assert_eq!(
+        crate::eval(
+            r#"
+            let hits = 0;
+            Object.defineProperty(RegExp.prototype, "flags", {
+                get() { hits++; return ""; },
+                configurable: true
+            });
+            const out = "aba".replace(/a/g, "X");
+            hits + ":" + out;
+            "#
+        ),
+        Ok(crate::Value::string("1:Xba".into()))
+    );
+
+    // 2. Own `exec` override on Symbol.replace
+    assert_eq!(
+        crate::eval(
+            r#"
+            let calls = 0;
+            const r = /a/g;
+            const orig = RegExp.prototype.exec;
+            r.exec = function(s) { calls++; return orig.call(this, s); };
+            const out = "aba".replace(r, "X");
+            calls + ":" + out;
+            "#
+        ),
+        Ok(crate::Value::string("3:XbX".into()))
+    );
+
+    // 3. Non-writable `lastIndex` throws TypeError on global replace
+    assert_eq!(
+        crate::eval(
+            r#"
+            const r = /a/g;
+            Object.defineProperty(r, "lastIndex", { value: 0, writable: false });
+            try {
+                "aba".replace(r, "X");
+                "no-throw";
+            } catch (e) {
+                e.name;
+            }
+            "#
+        ),
+        Ok(crate::Value::string("TypeError".into()))
+    );
+
+    // 4. Non-global sticky replace updates lastIndex on fast path
+    assert_eq!(
+        crate::eval(
+            r#"
+            const r = /a/y;
+            r.lastIndex = 1;
+            const out1 = "baa".replace(r, "X");
+            const li1 = r.lastIndex;
+            const out2 = "bxx".replace(r, "X");
+            const li2 = r.lastIndex;
+            out1 + ":" + li1 + ":" + out2 + ":" + li2;
+            "#
+        ),
+        Ok(crate::Value::string("bXa:2:bxx:0".into()))
+    );
+}
+
+#[test]
+fn unicode_property_escape_case_folding_order_matches_u_and_v_modes() {
+    // Defect 1 & 2: u-mode complements before folding; v-mode folds before complementing.
+    // Both standalone `\P{...}` and in-class `[\P{...}]` share `property_escape_ranges`.
+    assert_eq!(
+        crate::eval(
+            r#"
+            [
+                /\P{Lu}/iu.test("a"),
+                /\P{Lu}/iu.test("A"),
+                /[\P{Lu}]/iu.test("a"),
+                /[^\P{Lu}]/iu.test("a"),
+                /\P{Lu}/iv.test("a"),
+                /\P{Lu}/iv.test("A"),
+                /[\P{Lu}]/iv.test("a"),
+                /[^\P{Lu}]/iv.test("a"),
+                /\P{Ll}/iu.test("A"),
+                /[\P{Ll}]/iv.test("A"),
+                /\P{Lowercase}/iu.test("A"),
+                /[\P{Lowercase}]/iv.test("A"),
+                /\P{ASCII}/iu.test("s"),
+                /\P{ASCII}/iu.test("\u017f"),
+                /\P{ASCII}/iv.test("s"),
+                /[\P{ASCII}]/iv.test("s"),
+            ].join(",");
+            "#
+        ),
+        Ok(crate::Value::string(
+            "true,true,true,false,false,false,false,true,true,false,true,false,true,true,false,false"
+                .into()
+        ))
+    );
+
+    // Exhaustive code-point parity between standalone `\p`/`\P` and in-class `[\p]`/`[\P]`
+    // across all 0..=0x10FFFF for Lu, Ll, Lt, Lowercase, and ASCII under both `iu` and `iv`.
+    for prop in ["Lu", "Ll", "Lt", "Lowercase", "ASCII"] {
+        for unicode_sets in [false, true] {
+            let flags = RegExpFlags::new(true, false, false, !unicode_sets, unicode_sets);
+            for negated in [false, true] {
+                let esc = if negated { "P" } else { "p" };
+                let standalone =
+                    compiler::compile(&JsString::from(format!("^\\{esc}{{{prop}}}$")), flags)
+                        .expect("standalone property");
+                let in_class =
+                    compiler::compile(&JsString::from(format!("^[\\{esc}{{{prop}}}]$")), flags)
+                        .expect("in-class property");
+                assert_eq!(
+                    standalone.code, in_class.code,
+                    "bytecode mismatch for \\{esc}{{{prop}}} v={unicode_sets}"
+                );
+                assert_eq!(
+                    standalone.classes.len(),
+                    in_class.classes.len(),
+                    "class count mismatch for \\{esc}{{{prop}}} v={unicode_sets}"
+                );
+                if let (Some(c1), Some(c2)) = (standalone.classes.first(), in_class.classes.first())
+                {
+                    assert_eq!(
+                        c1.ascii_mask, c2.ascii_mask,
+                        "ASCII mask mismatch for \\{esc}{{{prop}}} v={unicode_sets}"
+                    );
+                    assert_same_non_ascii(&c1.non_ascii, &c2.non_ascii);
+                }
+                // Under `iv`, `[^\p{X}]` and `\P{X}` are also identical (fold then complement).
+                if unicode_sets {
+                    let opp_esc = if negated { "p" } else { "P" };
+                    let neg_class = compiler::compile(
+                        &JsString::from(format!("^[^\\{opp_esc}{{{prop}}}]$")),
+                        flags,
+                    )
+                    .expect("negated in-class property");
+                    assert_eq!(
+                        standalone.code, neg_class.code,
+                        "iv negated-class bytecode mismatch for \\{esc}{{{prop}}}"
+                    );
+                    assert_eq!(
+                        standalone.classes.len(),
+                        neg_class.classes.len(),
+                        "iv negated-class count mismatch for \\{esc}{{{prop}}}"
+                    );
+                    if let (Some(c1), Some(c2)) =
+                        (standalone.classes.first(), neg_class.classes.first())
+                    {
+                        assert_eq!(c1.ascii_mask, c2.ascii_mask);
+                        assert_same_non_ascii(&c1.non_ascii, &c2.non_ascii);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn assert_same_non_ascii(
+    a: &super::super::bytecode::NonAsciiSet,
+    b: &super::super::bytecode::NonAsciiSet,
+) {
+    use super::super::bytecode::NonAsciiSet;
+    match (a, b) {
+        (NonAsciiSet::Empty, NonAsciiSet::Empty) | (NonAsciiSet::All, NonAsciiSet::All) => {}
+        (NonAsciiSet::Ranges(r1), NonAsciiSet::Ranges(r2)) => assert_eq!(r1, r2),
+        _ => panic!("non-ASCII class representation mismatch"),
+    }
+}
+
+#[test]
+fn more_than_32767_capture_groups_preserve_exact_backtracking_and_65535_limit() {
+    // Defect 3: capture slots above 65,535 (group > 32,767) must not truncate or collide
+    // with UNDO_REG_* tags on backtracking.
+    assert_eq!(
+        crate::eval(
+            r#"
+            const n = 33000;
+            const r1 = new RegExp("()".repeat(n - 1) + "(a)(?:x|y)");
+            const m1 = r1.exec("ay");
+            const r2 = new RegExp("()".repeat(n - 1) + "(?:(a)x|(b)y)");
+            const m2 = r2.exec("by");
+            const r3 = new RegExp("()".repeat(65534) + "(z)");
+            const m3 = r3.exec("z");
+            let overLimitCtor = "none";
+            try {
+                new RegExp("()".repeat(65536));
+            } catch (e) {
+                overLimitCtor = e.name;
+            }
+            [
+                m1.length,
+                m1[n],
+                m2.length,
+                m2[n] === undefined,
+                m2[n + 1],
+                m3.length,
+                m3[65535],
+                overLimitCtor,
+            ].join(":");
+            "#
+        ),
+        Ok(crate::Value::string(
+            "33001:a:33002:true:b:65536:z:SyntaxError".into()
+        ))
+    );
+}
+
+#[test]
+fn counted_quantifiers_compile_linearly_and_large_patterns_never_throw_at_exec() {
+    // Item 4: nested counted quantifiers emit body once (linear bytecode size).
+    let nested_src = format!("{}a{}", "(".repeat(20), "){2,3}".repeat(20));
+    let compiled = compiler::compile(&JsString::from(nested_src.as_str()), RegExpFlags::default())
+        .expect("nested counted quantifier compiles cleanly");
+    assert!(
+        compiled.code.len() < 2048,
+        "expected linear bytecode size, got {} bytes",
+        compiled.code.len()
+    );
+
+    assert_eq!(
+        crate::eval(
+            r#"
+            const nested = new RegExp("(".repeat(20) + "a" + "){2,3}".repeat(20));
+            const countedOk = !nested.test("a") && /(?:a){2,3}/.exec("aaaa")[0] === "aaa";
+            const lazyCounted = /(a?){2,3}?b/.exec("aab");
+            const seq = "ab".repeat(50000);
+            const seqOk = new RegExp(seq).test(seq);
+            const altWords = [];
+            for (let i = 0; i < 10000; i++) altWords.push("w" + i);
+            const altRe = new RegExp(altWords.join("|"));
+            const altOk = altRe.exec("w9999")[0] === "w9" && altRe.exec("zzz") === null;
+            countedOk && lazyCounted[0] === "aab" && lazyCounted[1] === "a" && seqOk && altOk;
+            "#
+        ),
+        Ok(crate::Value::boolean(true))
+    );
+}
+
+#[test]
+fn single_atom_capture_quantifiers_and_nested_optional_loops_stay_bounded() {
+    // Items 5 & 6: RepeatCaptureAtom greedy/lazy correctness (including backtracking to 0
+    // and preserving prior capture values) plus dead-register undo collapse on nested `{2}`.
+    assert_eq!(
+        crate::eval(
+            r#"
+            const g1 = /^(.)*x/.exec("abx");
+            const g2 = /^(.)*b/.exec("ab");
+            const g3 = /^(.)*a/.exec("a");
+            const l1 = /^(.)*?b/.exec("aab");
+            const l2 = /^(.)+?b/.exec("aab");
+            const alt = /^(a|b|c)*x/.exec("abcbx");
+            const altFail = /^(a|b)*c/.test("ababa");
+            const nestOpt = new RegExp("(?:".repeat(16) + "a?" + "){2}".repeat(16));
+            [
+                g1[1],
+                g2[1],
+                g3[1] === undefined,
+                l1[1],
+                l2[1],
+                alt[1],
+                altFail,
+                nestOpt.test("a"),
+                nestOpt.test(""),
+            ].join(":");
+            "#
+        ),
+        Ok(crate::Value::string(
+            "b:a:true:a:a:b:false:true:true".into()
+        ))
+    );
+}
+
+#[test]
+fn single_char_alternation_with_universal_alternative_keeps_later_alternatives() {
+    // A match-anything alternative must not end the coalescing scan early: a
+    // later multi-character or empty alternative still forbids coalescing.
+    assert_eq!(
+        crate::eval(
+            r#"
+            const show = (m) => (m === null ? "null" : JSON.stringify(Array.from(m)));
+            [
+                show(/(?:[^]|ab)c/.exec("abc")),
+                show(/(?:.|ab)c/s.exec("abc")),
+                show(/(?:a|[\s\S]|bb)c/.exec("abbc")),
+                show(/(?:[^]|)/.exec("")),
+                show(/(?:[\w\W]|(a?)+?|.{2,4}b{2,}?){2,4}/.exec("")),
+                show(/(?:x|[^]|y)z/.exec("qz")),
+            ].join(" ");
+            "#
+        ),
+        Ok(crate::Value::string(
+            r#"["abc"] ["abc"] ["bbc"] [""] ["",""] ["qz"]"#.into()
+        ))
+    );
 }

@@ -10,16 +10,18 @@ use crate::{
     symbol, to_js_string_with_env, to_length_with_env,
 };
 
+mod bytecode;
+mod compiler;
 mod escape;
 mod formatting;
 mod match_all;
-mod matcher;
 mod program_cache;
 mod symbol_match;
 mod symbol_replace;
 mod symbol_search;
 mod symbol_split;
 mod validation;
+mod vm;
 
 pub(crate) use escape::native_regexp_escape;
 use formatting::canonical_regexp_flags;
@@ -423,10 +425,7 @@ pub(crate) fn native_regexp_prototype_exec(
         source,
         global,
         sticky,
-        ignore_case,
-        unicode,
-        dot_all,
-        multiline,
+        compile_flags,
         has_indices,
     } = regexp_data(&object).ok_or_else(|| RuntimeError {
         thrown: None,
@@ -443,18 +442,25 @@ pub(crate) fn native_regexp_prototype_exec(
     let last_index = regexp_last_index(&this_value, env)?;
     let start = if stateful { last_index } else { 0 };
 
-    let program = env.realm().regexp_programs().borrow_mut().program(
-        &source,
-        ignore_case,
-        unicode,
-        dot_all,
-        multiline,
-    );
-    let match_result = if sticky {
-        program.match_at(&input, start)
-    } else {
-        program.match_range(&input, start)
+    let (program, mut scratch) = {
+        let mut cache = env.realm().regexp_programs().borrow_mut();
+        let program = cache.program(&source, compile_flags)?;
+        let scratch = cache.take_scratch();
+        (program, scratch)
     };
+    let match_result = vm::exec_match(
+        &program,
+        &input,
+        start,
+        sticky,
+        &mut scratch,
+        Some(env.runtime.stack_policy.as_ref()),
+    );
+    env.realm()
+        .regexp_programs()
+        .borrow_mut()
+        .put_scratch(scratch);
+    let match_result = match_result?;
 
     let Some(match_result) = match_result else {
         if stateful {
@@ -465,12 +471,11 @@ pub(crate) fn native_regexp_prototype_exec(
     if stateful {
         regexp_set_last_index_object(&object, match_result.end, env)?;
     }
-    let group_names = matcher::regexp_group_names(&source);
     Ok(regexp_match_array(
         env.realm(),
         &input,
         match_result,
-        &group_names,
+        program.group_names(),
         has_indices,
         env.realm().atoms(),
     ))
@@ -515,10 +520,7 @@ pub(crate) fn native_regexp_prototype_test(
         source,
         global,
         sticky,
-        ignore_case,
-        unicode,
-        dot_all,
-        multiline,
+        compile_flags,
         ..
     } = regexp_data(&object).ok_or_else(|| RuntimeError {
         thrown: None,
@@ -535,27 +537,34 @@ pub(crate) fn native_regexp_prototype_test(
     let last_index = regexp_last_index(&this_value, env)?;
     let start = if stateful { last_index } else { 0 };
 
-    let program = env.realm().regexp_programs().borrow_mut().program(
-        &source,
-        ignore_case,
-        unicode,
-        dot_all,
-        multiline,
-    );
-    let match_result = if sticky {
-        program.match_at(&input, start)
-    } else {
-        program.match_range(&input, start)
+    let (program, mut scratch) = {
+        let mut cache = env.realm().regexp_programs().borrow_mut();
+        let program = cache.program(&source, compile_flags)?;
+        let scratch = cache.take_scratch();
+        (program, scratch)
     };
+    let match_result = vm::exec_test(
+        &program,
+        &input,
+        start,
+        sticky,
+        &mut scratch,
+        Some(env.runtime.stack_policy.as_ref()),
+    );
+    env.realm()
+        .regexp_programs()
+        .borrow_mut()
+        .put_scratch(scratch);
+    let match_result = match_result?;
 
-    let Some(match_result) = match_result else {
+    let Some((_, end)) = match_result else {
         if stateful {
             regexp_set_last_index_object(&object, 0, env)?;
         }
         return Ok(Value::boolean(false));
     };
     if stateful {
-        regexp_set_last_index_object(&object, match_result.end, env)?;
+        regexp_set_last_index_object(&object, end, env)?;
     }
     Ok(Value::boolean(true))
 }
@@ -761,13 +770,6 @@ fn regexp_flags(
     }
 }
 
-pub(crate) fn regexp_source_flags(value: &Value) -> Option<(JsString, JsString)> {
-    let crate::ValueView::Object(object) = value.view() else {
-        return None;
-    };
-    object.regexp_slots()
-}
-
 pub(crate) fn regexp_is_global(value: &Value) -> bool {
     let crate::ValueView::Object(object) = value.view() else {
         return false;
@@ -849,23 +851,19 @@ struct RegexpData {
     source: JsString,
     global: bool,
     sticky: bool,
-    ignore_case: bool,
-    unicode: bool,
-    dot_all: bool,
-    multiline: bool,
+    compile_flags: bytecode::RegExpFlags,
     has_indices: bool,
 }
 
 fn regexp_data(object: &ObjectRef) -> Option<RegexpData> {
     let (source, flags) = object.regexp_slots()?;
     let has = |flag: u8| flags.contains_ascii(flag);
+    let compile_flags =
+        bytecode::RegExpFlags::new(has(b'i'), has(b'm'), has(b's'), has(b'u'), has(b'v'));
     Some(RegexpData {
         global: has(b'g'),
         sticky: has(b'y'),
-        ignore_case: has(b'i'),
-        unicode: has(b'u') || has(b'v'),
-        dot_all: has(b's'),
-        multiline: has(b'm'),
+        compile_flags,
         has_indices: has(b'd'),
         source,
     })
@@ -966,7 +964,7 @@ fn regexp_set_last_index_object(
 fn regexp_match_array(
     realm: &crate::function::Realm,
     input: &JsString,
-    match_result: matcher::RegexpMatch,
+    match_result: vm::RegexpMatch,
     group_names: &[Option<JsString>],
     has_indices: bool,
     domain: &crate::property::atom::AtomDomain,
@@ -1065,6 +1063,129 @@ pub(super) fn regexp_groups_object(
         groups.define_js_property(name, Property::enumerable(value));
     }
     Value::object(groups)
+}
+
+pub(super) fn unmodified_native_regexp(
+    regexp: &Value,
+    env: &crate::context::Context<'_>,
+) -> Option<(ObjectRef, JsString, JsString)> {
+    const FLAG_GETTERS: &[(&str, NativeFunction)] = &[
+        ("hasIndices", NativeFunction::RegExpPrototypeHasIndices),
+        ("global", NativeFunction::RegExpPrototypeGlobal),
+        ("ignoreCase", NativeFunction::RegExpPrototypeIgnoreCase),
+        ("multiline", NativeFunction::RegExpPrototypeMultiline),
+        ("dotAll", NativeFunction::RegExpPrototypeDotAll),
+        ("unicode", NativeFunction::RegExpPrototypeUnicode),
+        ("unicodeSets", NativeFunction::RegExpPrototypeUnicodeSets),
+        ("sticky", NativeFunction::RegExpPrototypeSticky),
+    ];
+
+    let crate::ValueView::Object(object) = regexp.view() else {
+        return None;
+    };
+    let (source, flags) = object.regexp_slots()?;
+
+    let last_index = object.own_property("lastIndex")?;
+    if last_index.is_accessor() || !last_index.writable {
+        return None;
+    }
+
+    let crate::Prototype::Object(prototype) = object.prototype_slot()? else {
+        return None;
+    };
+    let realm_prototype = env
+        .realm()
+        .constructor_prototype(crate::context::ConstructorIntrinsic::RegExp)?;
+    if !prototype.ptr_eq(&realm_prototype) {
+        return None;
+    }
+
+    let match_symbol = symbol::match_symbol(env)?;
+    if object.has_own_property("constructor")
+        || object.has_own_property("exec")
+        || object.has_own_property("flags")
+        || object.has_own_symbol_property(&match_symbol)
+    {
+        return None;
+    }
+    for &(flag_name, _) in FLAG_GETTERS {
+        if object.has_own_property(flag_name) {
+            return None;
+        }
+    }
+
+    let exec = prototype.own_property("exec")?;
+    if exec.is_accessor()
+        || !matches!(
+            exec.value.view(),
+            crate::ValueView::Function(function)
+                if function.native_kind() == Some(NativeFunction::RegExpPrototypeExec)
+        )
+    {
+        return None;
+    }
+
+    let realm_ctor = env
+        .realm()
+        .intrinsic_constructor(crate::context::IntrinsicConstructor::RegExp)?;
+    let proto_ctor = prototype.own_property("constructor")?;
+    if proto_ctor.is_accessor()
+        || !matches!(
+            proto_ctor.value.view(),
+            crate::ValueView::Function(function) if function.ptr_eq(&realm_ctor)
+        )
+    {
+        return None;
+    }
+
+    let species_symbol = symbol::species_symbol(env)?;
+    let species = realm_ctor.own_symbol_property(&species_symbol)?;
+    if !species.is_accessor()
+        || !matches!(
+            species.getter().map(Value::view),
+            Some(crate::ValueView::Function(function))
+                if function.native_kind() == Some(NativeFunction::SpeciesGetter)
+        )
+    {
+        return None;
+    }
+
+    let proto_match = prototype.own_symbol_property(&match_symbol)?;
+    if proto_match.is_accessor()
+        || !matches!(
+            proto_match.value.view(),
+            crate::ValueView::Function(function)
+                if function.native_kind() == Some(NativeFunction::RegExpPrototypeMatch)
+        )
+    {
+        return None;
+    }
+
+    let proto_flags = prototype.own_property("flags")?;
+    if !proto_flags.is_accessor()
+        || !matches!(
+            proto_flags.getter().map(Value::view),
+            Some(crate::ValueView::Function(function))
+                if function.native_kind() == Some(NativeFunction::RegExpPrototypeFlags)
+        )
+    {
+        return None;
+    }
+
+    for &(flag_name, expected_getter) in FLAG_GETTERS {
+        let prop = prototype.own_property(flag_name)?;
+        if !prop.is_accessor()
+            || !matches!(
+                prop.getter().map(Value::view),
+                Some(crate::ValueView::Function(function))
+                    if function.native_kind() == Some(expected_getter)
+            )
+        {
+            return None;
+        }
+    }
+
+    Some((object.clone(), source, flags))
 }
 
 fn validate_regexp_init_cached(

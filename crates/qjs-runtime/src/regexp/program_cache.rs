@@ -1,25 +1,49 @@
-//! Realm-owned cache of compiled regular-expression programs.
+//! Realm-owned cache of compiled regular-expression bytecode programs and
+//! reusable VM scratch storage.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use super::matcher::PreparedRegexp;
-use crate::JsString;
+use super::bytecode::{CompiledRegexp, RegExpFlags};
+use super::compiler;
+use super::vm::RegexpScratch;
+use crate::{JsString, RuntimeError};
 
-/// Distinct patterns kept per table before the table is cleared.
+/// Distinct patterns kept per flag table before the table is cleared.
 const MAX_ENTRIES: usize = 64;
 
-#[derive(Default)]
+/// Size of the pointer-identity MRU front cache checked before hashing.
+const MRU_ENTRIES: usize = 4;
+
 pub(crate) struct ProgramCache {
-    /// Programs by source, one table per combination of the matching flags
-    /// (`i`, `u`/`v`, `s`, `m`).
-    programs: [HashMap<JsString, Rc<PreparedRegexp>>; 16],
+    /// 4-entry MRU front cache keyed by `(JsString::ptr_eq, RegExpFlags)` so
+    /// repeated hot RegExp literals skip `JsString` hashing and `HashMap` lookup.
+    recent: [Option<(JsString, RegExpFlags, Rc<CompiledRegexp>)>; MRU_ENTRIES],
+    /// Compiled programs by source, one table per compile-time flag combination
+    /// (`(i, m, s)` x `{legacy, u, v}` = 24 tables).
+    programs: [HashMap<JsString, Rc<CompiledRegexp>>; 24],
     /// Sources that passed pattern validation, by their complete flags text.
     validated: HashMap<JsString, HashSet<JsString>>,
     /// The last pair validated through `is_validated_strings`: a literal in a
     /// loop passes the same constant strings every time, so this answers it
     /// with a pointer comparison instead of hashing the whole pattern.
     last_validated: Option<(JsString, JsString)>,
+    /// Reusable RegExp VM scratch buffers (taken before execution and returned
+    /// afterward so steady-state matching allocates zero heap buffers while
+    /// keeping `RefCell` borrows released during host interrupt callbacks).
+    scratch: RegexpScratch,
+}
+
+impl Default for ProgramCache {
+    fn default() -> Self {
+        Self {
+            recent: std::array::from_fn(|_| None),
+            programs: std::array::from_fn(|_| HashMap::new()),
+            validated: HashMap::new(),
+            last_validated: None,
+            scratch: RegexpScratch::default(),
+        }
+    }
 }
 
 #[allow(clippy::mutable_key_type)]
@@ -27,30 +51,44 @@ impl ProgramCache {
     pub(super) fn program(
         &mut self,
         source: &JsString,
-        ignore_case: bool,
-        unicode: bool,
-        dot_all: bool,
-        multiline: bool,
-    ) -> Rc<PreparedRegexp> {
-        let table = &mut self.programs[usize::from(ignore_case)
-            | usize::from(unicode) << 1
-            | usize::from(dot_all) << 2
-            | usize::from(multiline) << 3];
-        if let Some(program) = table.get(source) {
-            return Rc::clone(program);
+        flags: RegExpFlags,
+    ) -> Result<Rc<CompiledRegexp>, RuntimeError> {
+        for i in 0..MRU_ENTRIES {
+            if let Some((cached_source, cached_flags, cached_program)) = &self.recent[i]
+                && *cached_flags == flags
+                && JsString::ptr_eq(cached_source, source)
+            {
+                let hit = Rc::clone(cached_program);
+                if i > 0 {
+                    self.recent[..=i].rotate_right(1);
+                }
+                return Ok(hit);
+            }
         }
-        if table.len() >= MAX_ENTRIES {
-            table.clear();
-        }
-        let program = Rc::new(PreparedRegexp::new(
-            source,
-            ignore_case,
-            unicode,
-            dot_all,
-            multiline,
-        ));
-        table.insert(source.clone(), Rc::clone(&program));
-        program
+        let table = &mut self.programs[flags.table_index()];
+        let program = if let Some(program) = table.get(source) {
+            Rc::clone(program)
+        } else {
+            if table.len() >= MAX_ENTRIES {
+                table.clear();
+            }
+            let compiled = Rc::new(compiler::compile(source, flags)?);
+            table.insert(source.clone(), Rc::clone(&compiled));
+            compiled
+        };
+        self.recent.rotate_right(1);
+        self.recent[0] = Some((source.clone(), flags, Rc::clone(&program)));
+        Ok(program)
+    }
+
+    #[inline]
+    pub(super) fn take_scratch(&mut self) -> RegexpScratch {
+        std::mem::take(&mut self.scratch)
+    }
+
+    #[inline]
+    pub(super) fn put_scratch(&mut self, scratch: RegexpScratch) {
+        self.scratch = scratch;
     }
 
     pub(super) fn is_validated(&self, source: &JsString, flags: &JsString) -> bool {

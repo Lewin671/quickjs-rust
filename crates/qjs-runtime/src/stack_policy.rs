@@ -677,6 +677,31 @@ mod tests {
         assert_eq!(err.message, "InternalError: interrupted");
         assert_eq!(polls.get(), 10);
 
+        // Catastrophic RegExp backtracking honours the host interrupt handler
+        // and cannot be caught by JS try/catch.
+        for pattern in [r"/(a+)+b/", r"/((a+)*)+b/", r"/(a|aa)+b/"] {
+            polls.set(0);
+            let polls_in_re = Rc::clone(&polls);
+            runtime.set_interrupt_handler(Some(Box::new(move || {
+                let next = polls_in_re.get() + 1;
+                polls_in_re.set(next);
+                next >= 8
+            })));
+            let src = format!(
+                r#"try {{ {pattern}.test("a".repeat(35) + "!"); }} catch (e) {{ "caught"; }}"#
+            );
+            let err = realm
+                .eval_classified(&src)
+                .expect_err("catastrophic RegExp backtracking must interrupt");
+            assert_eq!(err.kind, EvalErrorKind::Runtime, "pattern: {pattern}");
+            assert_eq!(err.error_type_name(), "InternalError", "pattern: {pattern}");
+            assert_eq!(
+                err.message, "InternalError: interrupted",
+                "pattern: {pattern}"
+            );
+            assert!(polls.get() >= 8, "pattern: {pattern}");
+        }
+
         runtime.set_interrupt_handler(None);
         assert_eq!(
             realm.eval("globalThis.depth <= 10"),
@@ -686,5 +711,31 @@ mod tests {
             realm.eval("let s = 0; for (let i = 0; i < 100; i++) s += i; s"),
             Ok(Value::number(4950.0))
         );
+    }
+
+    #[test]
+    fn regexp_long_input_and_large_quantifier_parity() {
+        let runtime = Runtime::new();
+        let realm = runtime.main_realm();
+        let result = realm
+            .eval(
+                r#"
+                const n = 100000;
+                const s1 = "a".repeat(n);
+                const s2 = "a".repeat(n) + "c";
+                const s3 = "ab ".repeat(Math.floor(n / 3));
+                const okStar1 = /(?:a|bc)*$/.test(s1);
+                const okStar2 = /(a|b)*c/.test(s2);
+                const okStar3 = /(\w+\s?)*$/.test(s3);
+                const okCapDot = /^(.)*x/.test(s1 + "x");
+                const okCapAlt = /^(a|b|c)*x/.test(s1 + "x");
+                const okCapFail = !/^(a|b)*c/.test(s1);
+                const okHugeCount = new RegExp("a{100000}").test(s1);
+                const okNullableCount = /(a?){1000}/.test("a".repeat(50));
+                okStar1 && okStar2 && okStar3 && okCapDot && okCapAlt && okCapFail && okHugeCount && okNullableCount;
+                "#,
+            )
+            .expect("long capture-group star and large quantifiers must match cleanly");
+        assert_eq!(result, Value::boolean(true));
     }
 }

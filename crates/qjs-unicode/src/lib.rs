@@ -11,7 +11,10 @@
 pub mod wtf16;
 
 mod aliases;
+mod case_fold;
 mod tables;
+
+pub use case_fold::{normalize_ranges, regexp_canonicalize, regexp_case_fold_closure};
 
 use std::sync::OnceLock;
 

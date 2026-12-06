@@ -436,6 +436,21 @@ pub(crate) fn runtime_error_to_value(
     let message = error
         .message
         .trim_start_matches("throw statement executed: ");
+    if let Some(detail) = message.strip_prefix("InternalError: ")
+        && let Some(value) = intrinsic_error_from_creation(
+            env.creation_context_ref(),
+            crate::context::ErrorKind::Error,
+            detail,
+        )
+    {
+        if let crate::ValueView::Object(object) = value.view() {
+            object.define_property(
+                "name".into(),
+                Property::data(Value::string("InternalError".into()), false, true, true),
+            );
+        }
+        return value;
+    }
     let (constructor_name, detail) = split_native_error_message(message);
     if let Some(kind) = crate::context::ErrorKind::from_name(constructor_name)
         && let Some(value) =
