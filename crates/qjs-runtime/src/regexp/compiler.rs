@@ -1038,7 +1038,11 @@ fn try_coalesce_char_alt(alts: &[Node], flags: RegExpFlags) -> Option<CompiledCl
             }
             Node::Dot => {
                 if flags.dot_all() {
-                    return Some(universal_class());
+                    // Universal, but keep scanning: a later alternative that is
+                    // not a single character must still reject coalescing.
+                    ascii_mask = u128::MAX;
+                    non_ascii_all = true;
+                    continue;
                 }
                 let cls = CompiledClass::from_ranges(
                     LINE_TERMINATOR_RANGES.to_vec(),
@@ -1053,7 +1057,9 @@ fn try_coalesce_char_alt(alts: &[Node], flags: RegExpFlags) -> Option<CompiledCl
             }
             Node::Class(cls) => {
                 if cls.is_universal() {
-                    return Some(universal_class());
+                    ascii_mask = u128::MAX;
+                    non_ascii_all = true;
+                    continue;
                 }
                 ascii_mask |= cls.ascii_mask;
                 match cls.non_ascii {

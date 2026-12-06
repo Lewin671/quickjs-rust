@@ -1579,3 +1579,27 @@ fn single_atom_capture_quantifiers_and_nested_optional_loops_stay_bounded() {
         ))
     );
 }
+
+#[test]
+fn single_char_alternation_with_universal_alternative_keeps_later_alternatives() {
+    // A match-anything alternative must not end the coalescing scan early: a
+    // later multi-character or empty alternative still forbids coalescing.
+    assert_eq!(
+        crate::eval(
+            r#"
+            const show = (m) => (m === null ? "null" : JSON.stringify(Array.from(m)));
+            [
+                show(/(?:[^]|ab)c/.exec("abc")),
+                show(/(?:.|ab)c/s.exec("abc")),
+                show(/(?:a|[\s\S]|bb)c/.exec("abbc")),
+                show(/(?:[^]|)/.exec("")),
+                show(/(?:[\w\W]|(a?)+?|.{2,4}b{2,}?){2,4}/.exec("")),
+                show(/(?:x|[^]|y)z/.exec("qz")),
+            ].join(" ");
+            "#
+        ),
+        Ok(crate::Value::string(
+            r#"["abc"] ["abc"] ["bbc"] [""] ["",""] ["qz"]"#.into()
+        ))
+    );
+}
