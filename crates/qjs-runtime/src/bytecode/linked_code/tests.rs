@@ -16,13 +16,13 @@ fn compile(source: &str) -> Bytecode {
 fn named_operands(bytecode: &Bytecode) -> Vec<(Rc<str>, PropertyNameId)> {
     bytecode
         .reg_code
-        .named_get_sites
+        .named_get_sites()
         .iter()
         .map(|site| (Rc::clone(&site.key), site.name))
         .chain(
             bytecode
                 .reg_code
-                .named_set_sites
+                .named_set_sites()
                 .iter()
                 .map(|site| (Rc::clone(&site.key), site.name)),
         )
@@ -703,13 +703,13 @@ fn two_live_domains_each_share_warm_ics_across_closures_of_one_literal() {
         Value::string("ok-b|ok-b".into())
     );
     assert_ne!(
-        a2_bc.reg_code.named_get_sites[0]
+        a2_bc.reg_code.named_get_sites()[0]
             .cache
             .mono_layout_id_for_test(),
         0
     );
     assert_ne!(
-        b2_bc.reg_code.named_get_sites[0]
+        b2_bc.reg_code.named_get_sites()[0]
             .cache
             .mono_layout_id_for_test(),
         0
@@ -744,12 +744,12 @@ fn clear_all_domain_state_releases_old_domain_global_cells_and_append_recipes() 
             .iter()
             .all(|entry| entry.realm.strong_count() > 0)
     );
-    for site in bc.reg_code.named_set_sites.iter() {
+    for site in bc.reg_code.named_set_sites().iter() {
         if let Some(cache) = &site.cache {
             assert!(!cache.has_add_for_test());
         }
     }
-    for cache in bc.reg_code.global_caches.iter() {
+    for cache in bc.reg_code.global_caches().iter() {
         assert!(cache.is_empty_for_test());
     }
     for cache in bc.reg_code.local_global_caches.iter().flatten() {

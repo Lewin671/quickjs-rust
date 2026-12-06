@@ -472,10 +472,10 @@ impl Bytecode {
     fn weak_domain_caches(&self) -> BoundDomainCaches {
         BoundDomainCaches {
             ic_domain: Rc::downgrade(&self.ic_domain.0),
-            global_caches: Rc::downgrade(&self.reg_code.global_caches),
+            global_caches: Rc::downgrade(self.reg_code.global_caches()),
             local_global_caches: Rc::downgrade(&self.reg_code.local_global_caches),
-            named_get_sites: Rc::downgrade(&self.reg_code.named_get_sites),
-            named_set_sites: Rc::downgrade(&self.reg_code.named_set_sites),
+            named_get_sites: Rc::downgrade(self.reg_code.named_get_sites()),
+            named_set_sites: Rc::downgrade(self.reg_code.named_set_sites()),
             enum_caches: Rc::downgrade(&self.reg_code.enum_caches),
             object_shapes: Rc::downgrade(&self.reg_code.object_shapes),
             template_objects: Rc::downgrade(&self.template_objects),
@@ -484,7 +484,7 @@ impl Bytecode {
 
     pub(crate) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
         if self.ic_domain.is_owned_by(visitor.domain()) {
-            for cache in self.reg_code.global_caches.iter() {
+            for cache in self.reg_code.global_caches().iter() {
                 cache.visit_gc_edges(visitor);
             }
             for cache in self.reg_code.local_global_caches.iter().flatten() {
@@ -521,15 +521,15 @@ impl Bytecode {
         }
         let state = &self.ic_domain.0;
         if self.ic_domain.is_owned_by(domain) && state.active_roots.get() == 0 {
-            for site in self.reg_code.named_get_sites.iter() {
+            for site in self.reg_code.named_get_sites().iter() {
                 site.cache.clear();
             }
-            for site in self.reg_code.named_set_sites.iter() {
+            for site in self.reg_code.named_set_sites().iter() {
                 if let Some(cache) = &site.cache {
                     cache.clear();
                 }
             }
-            for cache in self.reg_code.global_caches.iter() {
+            for cache in self.reg_code.global_caches().iter() {
                 cache.clear();
             }
             for cache in self.reg_code.local_global_caches.iter().flatten() {
@@ -549,15 +549,15 @@ impl Bytecode {
     }
 
     fn clear_all_domain_state(&self) {
-        for site in self.reg_code.named_get_sites.iter() {
+        for site in self.reg_code.named_get_sites().iter() {
             site.cache.clear();
         }
-        for site in self.reg_code.named_set_sites.iter() {
+        for site in self.reg_code.named_set_sites().iter() {
             if let Some(cache) = &site.cache {
                 cache.clear();
             }
         }
-        for cache in self.reg_code.global_caches.iter() {
+        for cache in self.reg_code.global_caches().iter() {
             cache.clear();
         }
         for cache in self.reg_code.local_global_caches.iter().flatten() {
@@ -575,42 +575,12 @@ impl Bytecode {
 
     fn clone_with_fresh_domain_state(&self, domain: &AtomDomain) -> Self {
         let mut cloned = self.clone();
-        cloned.reg_code.global_caches = self
-            .reg_code
-            .global_caches
-            .iter()
-            .cloned()
-            .collect::<Vec<_>>()
-            .into();
+        cloned.reg_code.insts = self.reg_code.insts.clone_with_fresh_caches();
         cloned.reg_code.local_global_caches = self
             .reg_code
             .local_global_caches
             .iter()
             .cloned()
-            .collect::<Vec<_>>()
-            .into();
-        cloned.reg_code.named_get_sites = self
-            .reg_code
-            .named_get_sites
-            .iter()
-            .map(|site| {
-                let mut fresh = site.clone();
-                fresh.cache = site.cache.fresh_copy();
-                fresh
-            })
-            .collect::<Vec<_>>()
-            .into();
-        cloned.reg_code.named_set_sites = self
-            .reg_code
-            .named_set_sites
-            .iter()
-            .map(|site| {
-                let mut fresh = site.clone();
-                if let Some(cache) = &mut fresh.cache {
-                    *cache = cache.fresh_copy();
-                }
-                fresh
-            })
             .collect::<Vec<_>>()
             .into();
         cloned.reg_code.enum_caches = self

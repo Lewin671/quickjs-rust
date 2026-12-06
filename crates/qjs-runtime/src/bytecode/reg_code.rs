@@ -388,18 +388,15 @@ pub(super) struct TryHandlerDef {
 /// Verified register bytecode and immutable side tables for one script or function body.
 #[derive(Clone, Debug, Default)]
 pub(super) struct RegCode {
-    pub(super) insts: Box<[RegInst]>,
+    pub(super) insts: super::vm::unchecked::VerifiedInsts,
     pub(super) num_locals: u16,
     pub(super) num_registers: u16,
     pub(super) written_ranges: Box<[std::ops::Range<u16>]>,
     pub(super) strings: Box<[String]>,
-    pub(super) global_caches: Rc<[GlobalBindingCache]>,
     pub(super) local_global_caches: Rc<[Option<GlobalBindingCache>]>,
     pub(super) append_strings: Box<[JsString]>,
     pub(super) append_globals: Box<[AppendGlobalSite]>,
     pub(super) with_sites: Box<[WithIdentSite]>,
-    pub(super) named_get_sites: Rc<[NamedGetSite]>,
-    pub(super) named_set_sites: Rc<[NamedSetSite]>,
     pub(super) arrays: Box<[Box<[ArrayElementKind]>]>,
     pub(super) const_arrays: Box<[Rc<[crate::Value]>]>,
     pub(super) templates: Box<[TemplateSite]>,
@@ -411,6 +408,23 @@ pub(super) struct RegCode {
     pub(super) classes: Box<[Rc<ClassDefinition>]>,
     pub(super) iter_scopes: Box<[Box<[usize]>]>,
     pub(super) try_handlers: Box<[TryHandlerDef]>,
+}
+
+impl RegCode {
+    #[inline(always)]
+    pub(super) fn named_get_sites(&self) -> &Rc<[NamedGetSite]> {
+        self.insts.named_get_sites()
+    }
+
+    #[inline(always)]
+    pub(super) fn named_set_sites(&self) -> &Rc<[NamedSetSite]> {
+        self.insts.named_set_sites()
+    }
+
+    #[inline(always)]
+    pub(super) fn global_caches(&self) -> &Rc<[GlobalBindingCache]> {
+        self.insts.global_caches()
+    }
 }
 
 #[inline(always)]

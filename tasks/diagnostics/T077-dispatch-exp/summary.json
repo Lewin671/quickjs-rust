@@ -1,0 +1,374 @@
+{
+  "base_sha": "3b23b5ac",
+  "step_a_sha": "43628fb3",
+  "job_id": "20261206T104905Z-t077-s12-exp-step-a",
+  "verdict": "KILLED_AT_STEP_A",
+  "triggered_kill_criteria": [
+    "Kill 1a: regs_ptr_callee_saved == False (evicted to caller-saved %r11, mirrored at -64(%rbp))",
+    "Kill 1b: (%rbp) stack_ops = 327 (> 260 kill threshold; code.len() spilled to -120(%rbp), regs.len() 81 ops at -48(%rbp))",
+    "Kill 2 (Development): instruction geomean = 1.0857 (> 1.015; wall = 1.1018)",
+    "Kill 2 (External 12 / 14): instruction geomean = 1.1072 / 1.1126 (> 1.015; wall = 1.1243 / 1.1311)",
+    "Kill 2 (Broad+Sentinel, Amendment 2): instruction geomean = 1.0694 (> 1.015; wall = 1.1171)"
+  ],
+  "verification_before_measure": [
+    "./scripts/check.sh (passed)",
+    "QJS_CLI_PROFILE=release ./scripts/compare-qjs.sh (349/349 passed)"
+  ],
+  "codegen_step_a_x86_64": {
+    "total_span_bytes": 15824,
+    "hot_body_bytes": 11294,
+    "prologue_subq_bytes": 360,
+    "stack_ops_rbp": 327,
+    "stack_ops_rsp": 0,
+    "regs_ptr_callee_saved": false,
+    "regs_ptr_actual_reg": "%r11 (caller-saved, mirrored at -64(%rbp))",
+    "active_actual_reg": "%r9 (caller-saved, mirrored at -56(%rbp))",
+    "callee_saved_assignments": {
+      "%rbx": "pc",
+      "%r13": "inst (&RegInst)",
+      "%r14": "code.as_ptr()",
+      "%r12": "arm-local temporary",
+      "%r15": "arm-local temporary"
+    },
+    "code_len_slot": "-120(%rbp) (reloaded on every op)",
+    "regs_len_slot": "-48(%rbp) (81 total / 64 hot ops)",
+    "dispatch_loop_callq_count": 24,
+    "dispatch_loop_stack_arg_calls": 0,
+    "dispatch_other_callq_count": 1,
+    "value_cold_leaf_callq_count": 23,
+    "loop_top_alignment": "0x1000c8cdc (mod32=28)"
+  },
+  "debug_aarch64_step_a": {
+    "Vm::dispatch::<false>_bytes": 3616,
+    "Vm::dispatch::<true>_bytes": 3616,
+    "dispatch_other_bytes": 1840,
+    "depth_probe_debug": {
+      "forEach": 1051,
+      "map": 1022,
+      "reduce": 1030,
+      "yield_star": 469
+    }
+  },
+  "geomeans": {
+    "development_10": {
+      "instructions": 1.0857,
+      "wall": 1.1018
+    },
+    "external_12_s11": {
+      "instructions": 1.1062,
+      "wall": 1.1243
+    },
+    "external_14_all": {
+      "instructions": 1.1126,
+      "wall": 1.1311
+    },
+    "broad_sentinel_13": {
+      "instructions": 1.0693,
+      "wall": 1.1171
+    }
+  },
+  "lanes": {
+    "development": {
+      "development/lodash/transform": {
+        "insn_med": 1.0795,
+        "insn_min": 1.0787,
+        "insn_max": 1.0803,
+        "wall_med": 1.0753,
+        "wall_min": 1.0684,
+        "wall_max": 1.0833
+      },
+      "development/meriyah/parse": {
+        "insn_med": 1.0831,
+        "insn_min": 1.0815,
+        "insn_max": 1.087,
+        "wall_med": 1.0787,
+        "wall_min": 1.0666,
+        "wall_max": 1.0968
+      },
+      "development/immutable/persistent": {
+        "insn_med": 1.0865,
+        "insn_min": 1.0863,
+        "insn_max": 1.0868,
+        "wall_med": 1.088,
+        "wall_min": 1.0574,
+        "wall_max": 1.1064
+      },
+      "development/moment/dates": {
+        "insn_med": 1.0821,
+        "insn_min": 1.0819,
+        "insn_max": 1.0822,
+        "wall_med": 1.0949,
+        "wall_min": 1.0625,
+        "wall_max": 1.1134
+      },
+      "development/diff/compare": {
+        "insn_med": 1.13,
+        "insn_min": 1.13,
+        "insn_max": 1.1301,
+        "wall_med": 1.1613,
+        "wall_min": 1.1523,
+        "wall_max": 1.1945
+      },
+      "development/papaparse/csv": {
+        "insn_med": 1.0356,
+        "insn_min": 1.0348,
+        "insn_max": 1.0358,
+        "wall_med": 1.0423,
+        "wall_min": 1.0336,
+        "wall_max": 1.0643
+      },
+      "development/js-yaml/document": {
+        "insn_med": 1.0527,
+        "insn_min": 1.0526,
+        "insn_max": 1.0528,
+        "wall_med": 1.0571,
+        "wall_min": 1.0382,
+        "wall_max": 1.0818
+      },
+      "development/big.js/arith": {
+        "insn_med": 1.1424,
+        "insn_min": 1.1423,
+        "insn_max": 1.1424,
+        "wall_med": 1.2474,
+        "wall_min": 1.233,
+        "wall_max": 1.2568
+      },
+      "development/matter-js/simulate": {
+        "insn_med": 1.0797,
+        "insn_min": 1.0796,
+        "insn_max": 1.0797,
+        "wall_med": 1.1091,
+        "wall_min": 1.1007,
+        "wall_max": 1.1109
+      },
+      "development/graphlib/paths": {
+        "insn_med": 1.0896,
+        "insn_min": 1.0893,
+        "insn_max": 1.0899,
+        "wall_med": 1.0779,
+        "wall_min": 1.0622,
+        "wall_max": 1.1055
+      }
+    },
+    "external": {
+      "external/sunspider-1.0/bitops-bitwise-and": {
+        "insn_med": 1.2824,
+        "insn_min": 1.2824,
+        "insn_max": 1.2825,
+        "wall_med": 1.217,
+        "wall_min": 1.2114,
+        "wall_max": 1.2287
+      },
+      "external/sunspider-1.0/controlflow-recursive": {
+        "insn_med": 1.1214,
+        "insn_min": 1.1212,
+        "insn_max": 1.1217,
+        "wall_med": 1.1267,
+        "wall_min": 1.0989,
+        "wall_max": 1.1556
+      },
+      "external/sunspider-1.0/crypto-md5": {
+        "insn_med": 1.0847,
+        "insn_min": 1.0832,
+        "insn_max": 1.0849,
+        "wall_med": 1.0913,
+        "wall_min": 1.0738,
+        "wall_max": 1.1056
+      },
+      "external/sunspider-1.0/crypto-sha1": {
+        "insn_med": 1.0826,
+        "insn_min": 1.0823,
+        "insn_max": 1.0828,
+        "wall_med": 1.0536,
+        "wall_min": 1.0409,
+        "wall_max": 1.0647
+      },
+      "external/sunspider-1.0/math-partial-sums": {
+        "insn_med": 1.2204,
+        "insn_min": 1.2203,
+        "insn_max": 1.2209,
+        "wall_med": 1.1555,
+        "wall_min": 1.1165,
+        "wall_max": 1.1905
+      },
+      "external/sunspider-1.0/bitops-3bit-bits-in-byte": {
+        "insn_med": 1.0187,
+        "insn_min": 1.0186,
+        "insn_max": 1.0189,
+        "wall_med": 1.1428,
+        "wall_min": 1.0518,
+        "wall_max": 1.1533
+      },
+      "external/jetstream3-js-subset/hash-map": {
+        "insn_med": 1.0808,
+        "insn_min": 1.0803,
+        "insn_max": 1.0812,
+        "wall_med": 1.0616,
+        "wall_min": 1.0467,
+        "wall_max": 1.0712
+      },
+      "external/sunspider-1.0/math-spectral-norm": {
+        "insn_med": 1.0158,
+        "insn_min": 1.0155,
+        "insn_max": 1.0163,
+        "wall_med": 1.0195,
+        "wall_min": 0.9873,
+        "wall_max": 1.0485
+      },
+      "external/kraken-1.1/imaging-desaturate": {
+        "insn_med": 1.2221,
+        "insn_min": 1.2209,
+        "insn_max": 1.2228,
+        "wall_med": 1.4666,
+        "wall_min": 1.4565,
+        "wall_max": 1.4829
+      },
+      "external/kraken-1.1/imaging-darkroom": {
+        "insn_med": 1.0821,
+        "insn_min": 1.0808,
+        "insn_max": 1.0828,
+        "wall_med": 1.0937,
+        "wall_min": 1.0794,
+        "wall_max": 1.139
+      },
+      "external/jetstream3-js-subset/gaussian-blur": {
+        "insn_med": 1.1008,
+        "insn_min": 1.1004,
+        "insn_max": 1.1011,
+        "wall_med": 1.1255,
+        "wall_min": 1.1161,
+        "wall_max": 1.139
+      },
+      "external/sunspider-1.0/regexp-dna": {
+        "insn_med": 1.0001,
+        "insn_min": 1.0,
+        "insn_max": 1.0001,
+        "wall_med": 1.0026,
+        "wall_min": 1.0005,
+        "wall_max": 1.0189
+      },
+      "external/sunspider-1.0/3d-morph": {
+        "insn_med": 1.103,
+        "insn_min": 1.1029,
+        "insn_max": 1.1031,
+        "wall_med": 1.1202,
+        "wall_min": 1.101,
+        "wall_max": 1.1309
+      },
+      "external/kraken-1.1/imaging-gaussian-blur": {
+        "insn_med": 1.2035,
+        "insn_min": 1.2034,
+        "insn_max": 1.2036,
+        "wall_med": 1.2276,
+        "wall_min": 1.2247,
+        "wall_max": 1.2297
+      }
+    },
+    "broad_sentinel": {
+      "broad/local_read": {
+        "insn_med": 1.0195,
+        "insn_min": 1.0194,
+        "insn_max": 1.0196,
+        "wall_med": 1.056,
+        "wall_min": 1.033,
+        "wall_max": 1.0819
+      },
+      "broad/empty_loop": {
+        "insn_med": 1.0259,
+        "insn_min": 1.0258,
+        "insn_max": 1.026,
+        "wall_med": 1.1161,
+        "wall_min": 1.0997,
+        "wall_max": 1.133
+      },
+      "broad/property_read": {
+        "insn_med": 0.9767,
+        "insn_min": 0.9767,
+        "insn_max": 0.9768,
+        "wall_med": 1.0101,
+        "wall_min": 0.9807,
+        "wall_max": 1.0271
+      },
+      "broad/branch_arithmetic": {
+        "insn_med": 1.0158,
+        "insn_min": 1.0157,
+        "insn_max": 1.016,
+        "wall_med": 1.0769,
+        "wall_min": 1.0521,
+        "wall_max": 1.2798
+      },
+      "broad/global_read": {
+        "insn_med": 1.1272,
+        "insn_min": 1.127,
+        "insn_max": 1.1274,
+        "wall_med": 1.1853,
+        "wall_min": 1.1716,
+        "wall_max": 1.2028
+      },
+      "broad/many_locals_call": {
+        "insn_med": 1.0114,
+        "insn_min": 1.0114,
+        "insn_max": 1.0115,
+        "wall_med": 1.1143,
+        "wall_min": 1.0146,
+        "wall_max": 1.206
+      },
+      "broad/property_write": {
+        "insn_med": 1.1156,
+        "insn_min": 1.1155,
+        "insn_max": 1.1158,
+        "wall_med": 1.1756,
+        "wall_min": 1.1552,
+        "wall_max": 1.2522
+      },
+      "broad/top_level_function_call": {
+        "insn_med": 1.1011,
+        "insn_min": 1.101,
+        "insn_max": 1.1013,
+        "wall_med": 1.1655,
+        "wall_min": 1.1461,
+        "wall_max": 1.1739
+      },
+      "broad/plain_function_call": {
+        "insn_med": 1.0115,
+        "insn_min": 1.0112,
+        "insn_max": 1.0116,
+        "wall_med": 1.0177,
+        "wall_min": 0.9219,
+        "wall_max": 1.1124
+      },
+      "broad/captured_read": {
+        "insn_med": 1.0396,
+        "insn_min": 1.0394,
+        "insn_max": 1.0397,
+        "wall_med": 1.0541,
+        "wall_min": 0.9756,
+        "wall_max": 1.0818
+      },
+      "broad/method_call": {
+        "insn_med": 1.077,
+        "insn_min": 1.0769,
+        "insn_max": 1.0772,
+        "wall_med": 1.1121,
+        "wall_min": 1.072,
+        "wall_max": 1.1733
+      },
+      "sentinel/recursive_call_tree": {
+        "insn_med": 1.0823,
+        "insn_min": 1.0822,
+        "insn_max": 1.0826,
+        "wall_med": 1.0953,
+        "wall_min": 1.07,
+        "wall_max": 1.1713
+      },
+      "sentinel/heterogeneous_property_read": {
+        "insn_med": 1.3422,
+        "insn_min": 1.3421,
+        "insn_max": 1.3423,
+        "wall_med": 1.3911,
+        "wall_min": 1.3101,
+        "wall_max": 1.4202
+      }
+    }
+  }
+}

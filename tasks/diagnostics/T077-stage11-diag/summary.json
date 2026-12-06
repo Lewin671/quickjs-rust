@@ -1,0 +1,1010 @@
+{
+  "base_sha": "c2f42874",
+  "r1r3_sha": "81622252",
+  "s111_sha": "1c4c201b",
+  "cand_sha": "3b23b5ac",
+  "jobs": {
+    "decomp": "20261206T082854Z-t077-s11-diag-decomp",
+    "h1_ool_h2": "20261206T083617Z-t077-s11-diag-h1-h2-h4",
+    "h1_inline_h4_clean": "20261206T094222Z-t077-s11-diag-h1inline-h4clean-r3"
+  },
+  "note_cycles_and_branch_counters": "iMac cycle counter unreliable since 20261205T032714Z; tools/benchmark/counters.py uses macOS proc_pid_rusage(RUSAGE_INFO_V4) which exposes only ri_instructions and ri_cycles (no branch-miss counter).",
+  "debug_stack_frames_aarch64_bytes": {
+    "Vm::dispatch::<false>": {
+      "base_c2f42874": 3264,
+      "cand_3b23b5ac": 3664,
+      "delta": 400
+    },
+    "Vm::dispatch::<true>": {
+      "base_c2f42874": 3680,
+      "cand_3b23b5ac": 4112,
+      "delta": 432
+    },
+    "call_function": {
+      "base_c2f42874": 144,
+      "cand_3b23b5ac": 144,
+      "delta": 0
+    },
+    "iterator::eager::for_each": {
+      "base_c2f42874": 1232,
+      "cand_3b23b5ac": 1232,
+      "delta": 0
+    }
+  },
+  "experiments": {
+    "A_r1r3_vs_base": {
+      "development/matter-js/simulate": {
+        "insn_med": 0.998,
+        "insn_min": 0.9979,
+        "insn_max": 0.9981,
+        "wall_med": 0.9939,
+        "wall_min": 0.985,
+        "wall_max": 1.0021
+      },
+      "development/lodash/transform": {
+        "insn_med": 1.0067,
+        "insn_min": 1.0061,
+        "insn_max": 1.007,
+        "wall_med": 1.0136,
+        "wall_min": 1.0019,
+        "wall_max": 1.0338
+      },
+      "development/immutable/persistent": {
+        "insn_med": 1.0076,
+        "insn_min": 1.0074,
+        "insn_max": 1.0078,
+        "wall_med": 1.011,
+        "wall_min": 0.9866,
+        "wall_max": 1.0177
+      },
+      "development/papaparse/csv": {
+        "insn_med": 1.0019,
+        "insn_min": 1.0011,
+        "insn_max": 1.0025,
+        "wall_med": 0.9941,
+        "wall_min": 0.981,
+        "wall_max": 1.0086
+      },
+      "development/meriyah/parse": {
+        "insn_med": 1.0039,
+        "insn_min": 1.002,
+        "insn_max": 1.0052,
+        "wall_med": 1.0162,
+        "wall_min": 0.9932,
+        "wall_max": 1.0391
+      },
+      "development/moment/dates": {
+        "insn_med": 1.0044,
+        "insn_min": 1.0043,
+        "insn_max": 1.0046,
+        "wall_med": 1.0102,
+        "wall_min": 0.9979,
+        "wall_max": 1.0222
+      },
+      "development/diff/compare": {
+        "insn_med": 1.0014,
+        "insn_min": 1.0014,
+        "insn_max": 1.0015,
+        "wall_med": 1.0015,
+        "wall_min": 0.9951,
+        "wall_max": 1.0299
+      },
+      "development/js-yaml/document": {
+        "insn_med": 1.003,
+        "insn_min": 1.0029,
+        "insn_max": 1.0031,
+        "wall_med": 0.9952,
+        "wall_min": 0.9821,
+        "wall_max": 1.0223
+      },
+      "development/big.js/arith": {
+        "insn_med": 0.9969,
+        "insn_min": 0.9969,
+        "insn_max": 0.9969,
+        "wall_med": 0.9726,
+        "wall_min": 0.971,
+        "wall_max": 1.0031
+      },
+      "development/graphlib/paths": {
+        "insn_med": 1.0082,
+        "insn_min": 1.0079,
+        "insn_max": 1.0085,
+        "wall_med": 1.0063,
+        "wall_min": 0.984,
+        "wall_max": 1.0344
+      },
+      "external/sunspider-1.0/bitops-bitwise-and": {
+        "insn_med": 1.0119,
+        "insn_min": 1.0118,
+        "insn_max": 1.012,
+        "wall_med": 1.0112,
+        "wall_min": 1.0027,
+        "wall_max": 1.018
+      },
+      "external/sunspider-1.0/math-partial-sums": {
+        "insn_med": 1.0117,
+        "insn_min": 1.0113,
+        "insn_max": 1.0118,
+        "wall_med": 1.0666,
+        "wall_min": 1.0247,
+        "wall_max": 1.0764
+      },
+      "external/sunspider-1.0/3d-morph": {
+        "insn_med": 0.9903,
+        "insn_min": 0.99,
+        "insn_max": 0.9904,
+        "wall_med": 0.9636,
+        "wall_min": 0.958,
+        "wall_max": 0.9722
+      },
+      "external/kraken-1.1/imaging-gaussian-blur": {
+        "insn_med": 1.0025,
+        "insn_min": 1.0024,
+        "insn_max": 1.0026,
+        "wall_med": 0.9497,
+        "wall_min": 0.9337,
+        "wall_max": 0.96
+      },
+      "external/sunspider-1.0/date-format-xparb": {
+        "insn_med": 1.0056,
+        "insn_min": 1.0051,
+        "insn_max": 1.0058,
+        "wall_med": 1.0155,
+        "wall_min": 0.974,
+        "wall_max": 1.0471
+      },
+      "sentinel/heterogeneous_property_read": {
+        "insn_med": 0.9954,
+        "insn_min": 0.9953,
+        "insn_max": 0.9954,
+        "wall_med": 0.9918,
+        "wall_min": 0.9601,
+        "wall_max": 1.065
+      }
+    },
+    "B_s111_vs_r1r3": {
+      "development/matter-js/simulate": {
+        "insn_med": 1.0128,
+        "insn_min": 1.0127,
+        "insn_max": 1.0128,
+        "wall_med": 1.0065,
+        "wall_min": 0.9971,
+        "wall_max": 1.0139
+      },
+      "development/lodash/transform": {
+        "insn_med": 1.0077,
+        "insn_min": 1.0072,
+        "insn_max": 1.0085,
+        "wall_med": 0.9861,
+        "wall_min": 0.9662,
+        "wall_max": 0.9974
+      },
+      "development/immutable/persistent": {
+        "insn_med": 1.0077,
+        "insn_min": 1.0074,
+        "insn_max": 1.0079,
+        "wall_med": 0.9967,
+        "wall_min": 0.9796,
+        "wall_max": 1.019
+      },
+      "development/papaparse/csv": {
+        "insn_med": 1.0016,
+        "insn_min": 1.0007,
+        "insn_max": 1.0023,
+        "wall_med": 1.0207,
+        "wall_min": 1.0166,
+        "wall_max": 1.0482
+      },
+      "development/meriyah/parse": {
+        "insn_med": 1.0047,
+        "insn_min": 1.0035,
+        "insn_max": 1.0081,
+        "wall_med": 0.9837,
+        "wall_min": 0.9559,
+        "wall_max": 1.0105
+      },
+      "development/moment/dates": {
+        "insn_med": 1.0059,
+        "insn_min": 1.0057,
+        "insn_max": 1.006,
+        "wall_med": 0.9973,
+        "wall_min": 0.9908,
+        "wall_max": 1.0303
+      },
+      "development/diff/compare": {
+        "insn_med": 1.0061,
+        "insn_min": 1.0061,
+        "insn_max": 1.0062,
+        "wall_med": 0.9868,
+        "wall_min": 0.9788,
+        "wall_max": 0.9972
+      },
+      "development/js-yaml/document": {
+        "insn_med": 1.007,
+        "insn_min": 1.0069,
+        "insn_max": 1.0072,
+        "wall_med": 1.0041,
+        "wall_min": 0.9875,
+        "wall_max": 1.0259
+      },
+      "development/big.js/arith": {
+        "insn_med": 1.0209,
+        "insn_min": 1.0209,
+        "insn_max": 1.0209,
+        "wall_med": 1.0185,
+        "wall_min": 1.0154,
+        "wall_max": 1.0247
+      },
+      "development/graphlib/paths": {
+        "insn_med": 1.0041,
+        "insn_min": 1.0035,
+        "insn_max": 1.0044,
+        "wall_med": 1.0033,
+        "wall_min": 0.9754,
+        "wall_max": 1.0254
+      },
+      "external/sunspider-1.0/bitops-bitwise-and": {
+        "insn_med": 1.0149,
+        "insn_min": 1.0148,
+        "insn_max": 1.0149,
+        "wall_med": 1.0318,
+        "wall_min": 1.0214,
+        "wall_max": 1.0337
+      },
+      "external/sunspider-1.0/math-partial-sums": {
+        "insn_med": 0.9951,
+        "insn_min": 0.994,
+        "insn_max": 0.9953,
+        "wall_med": 0.966,
+        "wall_min": 0.9467,
+        "wall_max": 0.9926
+      },
+      "external/sunspider-1.0/3d-morph": {
+        "insn_med": 1.0137,
+        "insn_min": 1.0136,
+        "insn_max": 1.0138,
+        "wall_med": 1.0263,
+        "wall_min": 1.0032,
+        "wall_max": 1.0305
+      },
+      "external/kraken-1.1/imaging-gaussian-blur": {
+        "insn_med": 1.0108,
+        "insn_min": 1.0106,
+        "insn_max": 1.0109,
+        "wall_med": 1.0156,
+        "wall_min": 1.0127,
+        "wall_max": 1.0195
+      },
+      "external/sunspider-1.0/date-format-xparb": {
+        "insn_med": 1.0041,
+        "insn_min": 1.0037,
+        "insn_max": 1.0043,
+        "wall_med": 0.9966,
+        "wall_min": 0.9633,
+        "wall_max": 1.0144
+      },
+      "sentinel/heterogeneous_property_read": {
+        "insn_med": 1.0092,
+        "insn_min": 1.0091,
+        "insn_max": 1.0093,
+        "wall_med": 1.0571,
+        "wall_min": 1.0063,
+        "wall_max": 1.0936
+      }
+    },
+    "C_s112_vs_s111": {
+      "development/matter-js/simulate": {
+        "insn_med": 1.029,
+        "insn_min": 1.0288,
+        "insn_max": 1.029,
+        "wall_med": 1.1009,
+        "wall_min": 1.0868,
+        "wall_max": 1.1065
+      },
+      "development/lodash/transform": {
+        "insn_med": 0.9971,
+        "insn_min": 0.9963,
+        "insn_max": 0.9978,
+        "wall_med": 1.0408,
+        "wall_min": 1.0117,
+        "wall_max": 1.0598
+      },
+      "development/immutable/persistent": {
+        "insn_med": 0.9944,
+        "insn_min": 0.9942,
+        "insn_max": 0.9946,
+        "wall_med": 1.0179,
+        "wall_min": 0.9992,
+        "wall_max": 1.0587
+      },
+      "development/papaparse/csv": {
+        "insn_med": 0.9987,
+        "insn_min": 0.9982,
+        "insn_max": 0.9991,
+        "wall_med": 0.9988,
+        "wall_min": 0.9828,
+        "wall_max": 1.0087
+      },
+      "development/meriyah/parse": {
+        "insn_med": 0.9977,
+        "insn_min": 0.9957,
+        "insn_max": 1.0,
+        "wall_med": 1.0078,
+        "wall_min": 0.9942,
+        "wall_max": 1.0498
+      },
+      "development/moment/dates": {
+        "insn_med": 0.9979,
+        "insn_min": 0.9978,
+        "insn_max": 0.9981,
+        "wall_med": 1.0122,
+        "wall_min": 0.9826,
+        "wall_max": 1.0289
+      },
+      "development/diff/compare": {
+        "insn_med": 0.9908,
+        "insn_min": 0.9907,
+        "insn_max": 0.9908,
+        "wall_med": 1.0031,
+        "wall_min": 0.9892,
+        "wall_max": 1.0143
+      },
+      "development/js-yaml/document": {
+        "insn_med": 0.9954,
+        "insn_min": 0.9953,
+        "insn_max": 0.9955,
+        "wall_med": 0.9956,
+        "wall_min": 0.9877,
+        "wall_max": 1.0215
+      },
+      "development/big.js/arith": {
+        "insn_med": 0.9176,
+        "insn_min": 0.9176,
+        "insn_max": 0.9177,
+        "wall_med": 1.0101,
+        "wall_min": 1.0082,
+        "wall_max": 1.0149
+      },
+      "development/graphlib/paths": {
+        "insn_med": 0.9895,
+        "insn_min": 0.9894,
+        "insn_max": 0.9897,
+        "wall_med": 0.9868,
+        "wall_min": 0.9773,
+        "wall_max": 1.0063
+      },
+      "external/sunspider-1.0/bitops-bitwise-and": {
+        "insn_med": 0.9989,
+        "insn_min": 0.9988,
+        "insn_max": 0.999,
+        "wall_med": 1.0235,
+        "wall_min": 1.0169,
+        "wall_max": 1.1672
+      },
+      "external/sunspider-1.0/math-partial-sums": {
+        "insn_med": 1.0101,
+        "insn_min": 1.0098,
+        "insn_max": 1.0102,
+        "wall_med": 1.0211,
+        "wall_min": 1.0094,
+        "wall_max": 1.0331
+      },
+      "external/sunspider-1.0/3d-morph": {
+        "insn_med": 1.0396,
+        "insn_min": 1.0395,
+        "insn_max": 1.0398,
+        "wall_med": 1.0736,
+        "wall_min": 1.0651,
+        "wall_max": 1.0924
+      },
+      "external/kraken-1.1/imaging-gaussian-blur": {
+        "insn_med": 1.0466,
+        "insn_min": 1.0462,
+        "insn_max": 1.0469,
+        "wall_med": 1.0956,
+        "wall_min": 1.0904,
+        "wall_max": 1.0975
+      },
+      "external/sunspider-1.0/date-format-xparb": {
+        "insn_med": 1.0013,
+        "insn_min": 1.0004,
+        "insn_max": 1.0015,
+        "wall_med": 0.9882,
+        "wall_min": 0.9782,
+        "wall_max": 1.0441
+      },
+      "sentinel/heterogeneous_property_read": {
+        "insn_med": 0.9758,
+        "insn_min": 0.9757,
+        "insn_max": 0.9758,
+        "wall_med": 1.1524,
+        "wall_min": 1.103,
+        "wall_max": 1.1895
+      }
+    },
+    "H1_ool_vs_cand": {
+      "development/matter-js/simulate": {
+        "insn_med": 0.9916,
+        "insn_min": 0.9915,
+        "insn_max": 0.9917,
+        "wall_med": 0.9866,
+        "wall_min": 0.9742,
+        "wall_max": 0.9994
+      },
+      "development/lodash/transform": {
+        "insn_med": 1.0033,
+        "insn_min": 1.0029,
+        "insn_max": 1.0039,
+        "wall_med": 1.0055,
+        "wall_min": 1.0008,
+        "wall_max": 1.0101
+      },
+      "development/immutable/persistent": {
+        "insn_med": 1.0071,
+        "insn_min": 1.0069,
+        "insn_max": 1.0072,
+        "wall_med": 1.0193,
+        "wall_min": 1.0008,
+        "wall_max": 1.0546
+      },
+      "development/papaparse/csv": {
+        "insn_med": 1.0019,
+        "insn_min": 1.0016,
+        "insn_max": 1.0028,
+        "wall_med": 1.0147,
+        "wall_min": 1.0,
+        "wall_max": 1.0188
+      },
+      "development/meriyah/parse": {
+        "insn_med": 1.0052,
+        "insn_min": 1.0035,
+        "insn_max": 1.0078,
+        "wall_med": 1.0011,
+        "wall_min": 0.9965,
+        "wall_max": 1.0106
+      },
+      "development/moment/dates": {
+        "insn_med": 1.0043,
+        "insn_min": 1.0042,
+        "insn_max": 1.0043,
+        "wall_med": 1.0219,
+        "wall_min": 0.9864,
+        "wall_max": 1.0312
+      },
+      "development/diff/compare": {
+        "insn_med": 1.0064,
+        "insn_min": 1.0063,
+        "insn_max": 1.0064,
+        "wall_med": 1.0269,
+        "wall_min": 1.0159,
+        "wall_max": 1.07
+      },
+      "development/js-yaml/document": {
+        "insn_med": 1.0034,
+        "insn_min": 1.0034,
+        "insn_max": 1.0037,
+        "wall_med": 1.0266,
+        "wall_min": 1.002,
+        "wall_max": 1.043
+      },
+      "development/big.js/arith": {
+        "insn_med": 1.0103,
+        "insn_min": 1.0103,
+        "insn_max": 1.0103,
+        "wall_med": 1.0106,
+        "wall_min": 1.0006,
+        "wall_max": 1.0184
+      },
+      "development/graphlib/paths": {
+        "insn_med": 1.0043,
+        "insn_min": 1.0041,
+        "insn_max": 1.0047,
+        "wall_med": 1.0146,
+        "wall_min": 0.9781,
+        "wall_max": 1.0331
+      },
+      "external/sunspider-1.0/bitops-bitwise-and": {
+        "insn_med": 1.0031,
+        "insn_min": 1.0028,
+        "insn_max": 1.0031,
+        "wall_med": 0.9981,
+        "wall_min": 0.9816,
+        "wall_max": 1.005
+      },
+      "external/sunspider-1.0/math-partial-sums": {
+        "insn_med": 1.0033,
+        "insn_min": 1.0032,
+        "insn_max": 1.0034,
+        "wall_med": 0.9973,
+        "wall_min": 0.972,
+        "wall_max": 1.0204
+      },
+      "external/sunspider-1.0/3d-morph": {
+        "insn_med": 1.0299,
+        "insn_min": 1.0298,
+        "insn_max": 1.03,
+        "wall_med": 1.0403,
+        "wall_min": 1.0078,
+        "wall_max": 1.0557
+      },
+      "external/kraken-1.1/imaging-gaussian-blur": {
+        "insn_med": 1.0383,
+        "insn_min": 1.038,
+        "insn_max": 1.0384,
+        "wall_med": 1.0786,
+        "wall_min": 1.0753,
+        "wall_max": 1.0809
+      },
+      "external/sunspider-1.0/date-format-xparb": {
+        "insn_med": 1.0083,
+        "insn_min": 1.0081,
+        "insn_max": 1.0084,
+        "wall_med": 1.0124,
+        "wall_min": 0.9697,
+        "wall_max": 1.0255
+      },
+      "external/sunspider-1.0/bitops-3bit-bits-in-byte": {
+        "insn_med": 1.0187,
+        "insn_min": 1.0183,
+        "insn_max": 1.0189,
+        "wall_med": 1.0343,
+        "wall_min": 1.0028,
+        "wall_max": 1.0594
+      },
+      "external/sunspider-1.0/crypto-sha1": {
+        "insn_med": 1.0119,
+        "insn_min": 1.0116,
+        "insn_max": 1.0122,
+        "wall_med": 1.0193,
+        "wall_min": 1.0099,
+        "wall_max": 1.0219
+      },
+      "sentinel/heterogeneous_property_read": {
+        "insn_med": 1.0217,
+        "insn_min": 1.0215,
+        "insn_max": 1.0218,
+        "wall_med": 0.9118,
+        "wall_min": 0.876,
+        "wall_max": 0.9146
+      }
+    },
+    "H2_const_vs_cand": {
+      "development/matter-js/simulate": {
+        "insn_med": 1.0035,
+        "insn_min": 1.0034,
+        "insn_max": 1.0036,
+        "wall_med": 1.0414,
+        "wall_min": 1.0373,
+        "wall_max": 1.0529
+      },
+      "development/lodash/transform": {
+        "insn_med": 1.0058,
+        "insn_min": 1.0049,
+        "insn_max": 1.0066,
+        "wall_med": 1.0269,
+        "wall_min": 1.0121,
+        "wall_max": 1.0352
+      },
+      "development/immutable/persistent": {
+        "insn_med": 1.0028,
+        "insn_min": 1.0027,
+        "insn_max": 1.003,
+        "wall_med": 1.0101,
+        "wall_min": 0.9958,
+        "wall_max": 1.0158
+      },
+      "development/papaparse/csv": {
+        "insn_med": 1.0009,
+        "insn_min": 1.0005,
+        "insn_max": 1.0014,
+        "wall_med": 0.9984,
+        "wall_min": 0.9816,
+        "wall_max": 1.0074
+      },
+      "development/meriyah/parse": {
+        "insn_med": 1.0039,
+        "insn_min": 1.0015,
+        "insn_max": 1.0062,
+        "wall_med": 1.0171,
+        "wall_min": 0.9931,
+        "wall_max": 1.0381
+      },
+      "development/moment/dates": {
+        "insn_med": 1.0017,
+        "insn_min": 1.0016,
+        "insn_max": 1.0019,
+        "wall_med": 1.0278,
+        "wall_min": 0.9896,
+        "wall_max": 1.0469
+      },
+      "development/diff/compare": {
+        "insn_med": 1.0047,
+        "insn_min": 1.0047,
+        "insn_max": 1.0048,
+        "wall_med": 1.0365,
+        "wall_min": 0.9928,
+        "wall_max": 1.0516
+      },
+      "development/js-yaml/document": {
+        "insn_med": 1.0014,
+        "insn_min": 1.0012,
+        "insn_max": 1.0016,
+        "wall_med": 1.0273,
+        "wall_min": 1.0075,
+        "wall_max": 1.0484
+      },
+      "development/big.js/arith": {
+        "insn_med": 1.0106,
+        "insn_min": 1.0106,
+        "insn_max": 1.0107,
+        "wall_med": 1.0409,
+        "wall_min": 1.0253,
+        "wall_max": 1.0551
+      },
+      "development/graphlib/paths": {
+        "insn_med": 0.9975,
+        "insn_min": 0.9969,
+        "insn_max": 0.9978,
+        "wall_med": 1.0033,
+        "wall_min": 0.992,
+        "wall_max": 1.0226
+      },
+      "external/sunspider-1.0/bitops-bitwise-and": {
+        "insn_med": 1.0018,
+        "insn_min": 1.0017,
+        "insn_max": 1.0019,
+        "wall_med": 1.0008,
+        "wall_min": 0.9037,
+        "wall_max": 1.0029
+      },
+      "external/sunspider-1.0/math-partial-sums": {
+        "insn_med": 1.0138,
+        "insn_min": 1.0137,
+        "insn_max": 1.0139,
+        "wall_med": 1.0498,
+        "wall_min": 1.0253,
+        "wall_max": 1.1071
+      },
+      "external/sunspider-1.0/3d-morph": {
+        "insn_med": 1.0085,
+        "insn_min": 1.0084,
+        "insn_max": 1.0086,
+        "wall_med": 1.0292,
+        "wall_min": 1.0218,
+        "wall_max": 1.0369
+      },
+      "external/kraken-1.1/imaging-gaussian-blur": {
+        "insn_med": 1.0011,
+        "insn_min": 1.0009,
+        "insn_max": 1.0012,
+        "wall_med": 1.0447,
+        "wall_min": 1.0431,
+        "wall_max": 1.0468
+      },
+      "external/sunspider-1.0/date-format-xparb": {
+        "insn_med": 1.0073,
+        "insn_min": 1.0072,
+        "insn_max": 1.0077,
+        "wall_med": 0.9973,
+        "wall_min": 0.9804,
+        "wall_max": 1.0097
+      },
+      "external/sunspider-1.0/bitops-3bit-bits-in-byte": {
+        "insn_med": 1.097,
+        "insn_min": 1.0968,
+        "insn_max": 1.0971,
+        "wall_med": 1.1078,
+        "wall_min": 1.1009,
+        "wall_max": 1.12
+      },
+      "external/sunspider-1.0/crypto-sha1": {
+        "insn_med": 1.049,
+        "insn_min": 1.0483,
+        "insn_max": 1.0494,
+        "wall_med": 1.0486,
+        "wall_min": 1.0339,
+        "wall_max": 1.0601
+      },
+      "sentinel/heterogeneous_property_read": {
+        "insn_med": 0.9908,
+        "insn_min": 0.9907,
+        "insn_max": 0.9909,
+        "wall_med": 1.1374,
+        "wall_min": 1.0147,
+        "wall_max": 1.1563
+      }
+    },
+    "H1_inline_vs_cand": {
+      "development/matter-js/simulate": {
+        "insn_med": 0.986,
+        "insn_min": 0.9859,
+        "insn_max": 0.986,
+        "wall_med": 0.9296,
+        "wall_min": 0.9214,
+        "wall_max": 0.9363
+      },
+      "development/lodash/transform": {
+        "insn_med": 1.0016,
+        "insn_min": 1.0008,
+        "insn_max": 1.0021,
+        "wall_med": 0.9852,
+        "wall_min": 0.9722,
+        "wall_max": 0.9944
+      },
+      "development/immutable/persistent": {
+        "insn_med": 1.0001,
+        "insn_min": 0.9997,
+        "insn_max": 1.0003,
+        "wall_med": 1.0034,
+        "wall_min": 0.9836,
+        "wall_max": 1.0291
+      },
+      "development/papaparse/csv": {
+        "insn_med": 1.0005,
+        "insn_min": 0.9996,
+        "insn_max": 1.0011,
+        "wall_med": 0.9997,
+        "wall_min": 0.9761,
+        "wall_max": 1.0134
+      },
+      "development/meriyah/parse": {
+        "insn_med": 1.0003,
+        "insn_min": 0.9964,
+        "insn_max": 1.0027,
+        "wall_med": 0.996,
+        "wall_min": 0.9876,
+        "wall_max": 1.0105
+      },
+      "development/moment/dates": {
+        "insn_med": 1.0005,
+        "insn_min": 1.0003,
+        "insn_max": 1.0007,
+        "wall_med": 1.0078,
+        "wall_min": 0.9865,
+        "wall_max": 1.0248
+      },
+      "development/diff/compare": {
+        "insn_med": 1.0011,
+        "insn_min": 1.001,
+        "insn_max": 1.0011,
+        "wall_med": 1.0119,
+        "wall_min": 1.0053,
+        "wall_max": 1.0254
+      },
+      "development/js-yaml/document": {
+        "insn_med": 1.001,
+        "insn_min": 1.0009,
+        "insn_max": 1.0013,
+        "wall_med": 0.9986,
+        "wall_min": 0.9784,
+        "wall_max": 1.0195
+      },
+      "development/big.js/arith": {
+        "insn_med": 0.9995,
+        "insn_min": 0.9995,
+        "insn_max": 0.9995,
+        "wall_med": 0.997,
+        "wall_min": 0.9895,
+        "wall_max": 1.0064
+      },
+      "development/graphlib/paths": {
+        "insn_med": 0.9998,
+        "insn_min": 0.9995,
+        "insn_max": 1.0003,
+        "wall_med": 0.9986,
+        "wall_min": 0.975,
+        "wall_max": 1.0153
+      },
+      "external/sunspider-1.0/bitops-bitwise-and": {
+        "insn_med": 1.0,
+        "insn_min": 0.9999,
+        "insn_max": 1.0,
+        "wall_med": 1.009,
+        "wall_min": 0.988,
+        "wall_max": 1.0235
+      },
+      "external/sunspider-1.0/math-partial-sums": {
+        "insn_med": 0.9953,
+        "insn_min": 0.9948,
+        "insn_max": 0.9954,
+        "wall_med": 0.9638,
+        "wall_min": 0.929,
+        "wall_max": 0.9869
+      },
+      "external/sunspider-1.0/3d-morph": {
+        "insn_med": 0.9883,
+        "insn_min": 0.9883,
+        "insn_max": 0.9884,
+        "wall_med": 1.0106,
+        "wall_min": 1.0024,
+        "wall_max": 1.014
+      },
+      "external/kraken-1.1/imaging-gaussian-blur": {
+        "insn_med": 0.9843,
+        "insn_min": 0.9843,
+        "insn_max": 0.9845,
+        "wall_med": 1.0107,
+        "wall_min": 1.0065,
+        "wall_max": 1.0237
+      },
+      "external/sunspider-1.0/date-format-xparb": {
+        "insn_med": 0.9997,
+        "insn_min": 0.999,
+        "insn_max": 0.9999,
+        "wall_med": 0.9756,
+        "wall_min": 0.9337,
+        "wall_max": 1.0181
+      },
+      "external/sunspider-1.0/bitops-3bit-bits-in-byte": {
+        "insn_med": 1.009,
+        "insn_min": 1.0088,
+        "insn_max": 1.0091,
+        "wall_med": 1.0205,
+        "wall_min": 1.0067,
+        "wall_max": 1.0356
+      },
+      "external/sunspider-1.0/crypto-sha1": {
+        "insn_med": 1.0021,
+        "insn_min": 1.0017,
+        "insn_max": 1.0029,
+        "wall_med": 0.9893,
+        "wall_min": 0.9732,
+        "wall_max": 1.0163
+      },
+      "sentinel/heterogeneous_property_read": {
+        "insn_med": 1.0008,
+        "insn_min": 1.0006,
+        "insn_max": 1.001,
+        "wall_med": 1.0725,
+        "wall_min": 1.0292,
+        "wall_max": 1.1024
+      }
+    },
+    "H4_clean_vs_cand": {
+      "development/matter-js/simulate": {
+        "insn_med": 1.0001,
+        "insn_min": 1.0,
+        "insn_max": 1.0001,
+        "wall_med": 0.9846,
+        "wall_min": 0.9743,
+        "wall_max": 0.9922
+      },
+      "development/lodash/transform": {
+        "insn_med": 1.0004,
+        "insn_min": 1.0002,
+        "insn_max": 1.0014,
+        "wall_med": 1.004,
+        "wall_min": 0.9958,
+        "wall_max": 1.0329
+      },
+      "development/immutable/persistent": {
+        "insn_med": 1.0014,
+        "insn_min": 1.0012,
+        "insn_max": 1.0016,
+        "wall_med": 1.0025,
+        "wall_min": 0.9847,
+        "wall_max": 1.048
+      },
+      "development/papaparse/csv": {
+        "insn_med": 1.0013,
+        "insn_min": 1.0003,
+        "insn_max": 1.0018,
+        "wall_med": 0.9961,
+        "wall_min": 0.9818,
+        "wall_max": 1.0123
+      },
+      "development/meriyah/parse": {
+        "insn_med": 1.0011,
+        "insn_min": 0.9995,
+        "insn_max": 1.0034,
+        "wall_med": 1.0142,
+        "wall_min": 0.9903,
+        "wall_max": 1.0401
+      },
+      "development/moment/dates": {
+        "insn_med": 1.001,
+        "insn_min": 1.0008,
+        "insn_max": 1.0011,
+        "wall_med": 1.0188,
+        "wall_min": 1.0065,
+        "wall_max": 1.0649
+      },
+      "development/diff/compare": {
+        "insn_med": 1.0007,
+        "insn_min": 1.0006,
+        "insn_max": 1.0007,
+        "wall_med": 1.0171,
+        "wall_min": 0.9863,
+        "wall_max": 1.0491
+      },
+      "development/js-yaml/document": {
+        "insn_med": 1.0008,
+        "insn_min": 1.0008,
+        "insn_max": 1.0011,
+        "wall_med": 0.9906,
+        "wall_min": 0.9863,
+        "wall_max": 1.0168
+      },
+      "development/big.js/arith": {
+        "insn_med": 1.0001,
+        "insn_min": 1.0,
+        "insn_max": 1.0001,
+        "wall_med": 0.9831,
+        "wall_min": 0.9808,
+        "wall_max": 0.9943
+      },
+      "development/graphlib/paths": {
+        "insn_med": 1.0007,
+        "insn_min": 1.0002,
+        "insn_max": 1.0011,
+        "wall_med": 1.0161,
+        "wall_min": 0.992,
+        "wall_max": 1.0617
+      },
+      "external/sunspider-1.0/bitops-bitwise-and": {
+        "insn_med": 0.9999,
+        "insn_min": 0.9997,
+        "insn_max": 0.9999,
+        "wall_med": 0.9868,
+        "wall_min": 0.8621,
+        "wall_max": 0.9893
+      },
+      "external/sunspider-1.0/math-partial-sums": {
+        "insn_med": 0.9998,
+        "insn_min": 0.9997,
+        "insn_max": 0.9999,
+        "wall_med": 0.9966,
+        "wall_min": 0.9917,
+        "wall_max": 1.0129
+      },
+      "external/sunspider-1.0/3d-morph": {
+        "insn_med": 1.0002,
+        "insn_min": 0.9997,
+        "insn_max": 1.0002,
+        "wall_med": 0.994,
+        "wall_min": 0.9811,
+        "wall_max": 1.004
+      },
+      "external/kraken-1.1/imaging-gaussian-blur": {
+        "insn_med": 1.0001,
+        "insn_min": 1.0,
+        "insn_max": 1.0002,
+        "wall_med": 1.0077,
+        "wall_min": 1.0004,
+        "wall_max": 1.0115
+      },
+      "external/sunspider-1.0/date-format-xparb": {
+        "insn_med": 1.0006,
+        "insn_min": 1.0004,
+        "insn_max": 1.0007,
+        "wall_med": 0.9827,
+        "wall_min": 0.9677,
+        "wall_max": 1.014
+      },
+      "external/sunspider-1.0/bitops-3bit-bits-in-byte": {
+        "insn_med": 1.0006,
+        "insn_min": 1.0005,
+        "insn_max": 1.0008,
+        "wall_med": 1.0075,
+        "wall_min": 0.9836,
+        "wall_max": 1.0283
+      },
+      "external/sunspider-1.0/crypto-sha1": {
+        "insn_med": 1.0009,
+        "insn_min": 1.0008,
+        "insn_max": 1.0011,
+        "wall_med": 1.0088,
+        "wall_min": 0.9978,
+        "wall_max": 1.0157
+      },
+      "sentinel/heterogeneous_property_read": {
+        "insn_med": 1.0001,
+        "insn_min": 0.9999,
+        "insn_max": 1.0002,
+        "wall_med": 1.0304,
+        "wall_min": 1.0077,
+        "wall_max": 1.0608
+      }
+    }
+  }
+}

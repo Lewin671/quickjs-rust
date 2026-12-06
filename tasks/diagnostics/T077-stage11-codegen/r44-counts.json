@@ -1,0 +1,675 @@
+{
+  "measured_at_rev": "81622252",
+  "note": "Amendment 2 pre-R4.4 dynamic hit count of eval_primitive_compare_fast inside try_compare_const_jump_false across all 86 selection cases (internal cases run at 1000 iterations; whole external/development cases at canonical size). Post-R4.4 inline hit count is 0 (path routes to out-of-line try_compare_const_jump_false_general).",
+  "total_cases": 86,
+  "nonzero_cases": 9,
+  "top_by_hit_share": [
+    {
+      "case": "external/sunspider-1.0/date-format-xparb",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 20000,
+      "executed_ops": 763909,
+      "hit_share_pct": 2.6181
+    },
+    {
+      "case": "development/lodash/transform",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 1406681,
+      "executed_ops": 75409447,
+      "hit_share_pct": 1.8654
+    },
+    {
+      "case": "development/moment/dates",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 561622,
+      "executed_ops": 153089756,
+      "hit_share_pct": 0.3669
+    },
+    {
+      "case": "development/immutable/persistent",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 100044,
+      "executed_ops": 86297468,
+      "hit_share_pct": 0.1159
+    },
+    {
+      "case": "development/graphlib/paths",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 6245,
+      "executed_ops": 25573904,
+      "hit_share_pct": 0.0244
+    },
+    {
+      "case": "development/diff/compare",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 960,
+      "executed_ops": 140049838,
+      "hit_share_pct": 0.0007
+    },
+    {
+      "case": "development/papaparse/csv",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 21,
+      "executed_ops": 39827849,
+      "hit_share_pct": 0.0001
+    },
+    {
+      "case": "development/js-yaml/document",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 26,
+      "executed_ops": 92111240,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "external/jetstream3-js-subset/hash-map",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 19,
+      "executed_ops": 53459832,
+      "hit_share_pct": 0.0
+    }
+  ],
+  "all_cases": [
+    {
+      "case": "development/lodash/transform",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 1406681,
+      "executed_ops": 75409447,
+      "hit_share_pct": 1.8654
+    },
+    {
+      "case": "development/meriyah/parse",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 63881720,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "development/immutable/persistent",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 100044,
+      "executed_ops": 86297468,
+      "hit_share_pct": 0.1159
+    },
+    {
+      "case": "development/moment/dates",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 561622,
+      "executed_ops": 153089756,
+      "hit_share_pct": 0.3669
+    },
+    {
+      "case": "development/diff/compare",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 960,
+      "executed_ops": 140049838,
+      "hit_share_pct": 0.0007
+    },
+    {
+      "case": "development/papaparse/csv",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 21,
+      "executed_ops": 39827849,
+      "hit_share_pct": 0.0001
+    },
+    {
+      "case": "development/js-yaml/document",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 26,
+      "executed_ops": 92111240,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "development/big.js/arith",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 189083667,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "development/matter-js/simulate",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 229348352,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "development/graphlib/paths",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 6245,
+      "executed_ops": 25573904,
+      "hit_share_pct": 0.0244
+    },
+    {
+      "case": "external/jetstream3-js-subset/cdjs",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 41539200,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "external/jetstream3-js-subset/hash-map",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 19,
+      "executed_ops": 53459832,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "external/jetstream3-js-subset/gaussian-blur",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 114564010,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "external/jetstream3-js-subset/stanford-crypto-aes",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 35055560,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "external/jetstream3-js-subset/raytrace-public-class-fields",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 30921794,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "external/kraken-1.1/ai-astar",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 474870662,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "external/kraken-1.1/audio-beat-detection",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 215256478,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "external/kraken-1.1/audio-dft",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 179608290,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "external/kraken-1.1/audio-fft",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 207092835,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "external/kraken-1.1/audio-oscillator",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 196735688,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "external/kraken-1.1/imaging-gaussian-blur",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 1777852818,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "external/kraken-1.1/imaging-darkroom",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 239438765,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "external/kraken-1.1/imaging-desaturate",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 384486260,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "external/kraken-1.1/json-parse-financial",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 14130,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "external/kraken-1.1/json-stringify-tinderbox",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 17043,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "external/kraken-1.1/stanford-crypto-aes",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 90022932,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "external/kraken-1.1/stanford-crypto-ccm",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 50996199,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "external/kraken-1.1/stanford-crypto-pbkdf2",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 172620939,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "external/kraken-1.1/stanford-crypto-sha256-iterative",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 55175393,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "external/sunspider-1.0/3d-cube",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 3014471,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "external/sunspider-1.0/3d-morph",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 3771911,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "external/sunspider-1.0/3d-raytrace",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 3095721,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "external/sunspider-1.0/access-binary-trees",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 1076426,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "external/sunspider-1.0/access-fannkuch",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 9395853,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "external/sunspider-1.0/access-nbody",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 3496390,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "external/sunspider-1.0/access-nsieve",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 3363561,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "external/sunspider-1.0/bitops-3bit-bits-in-byte",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 3075545,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "external/sunspider-1.0/bitops-bits-in-byte",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 5916095,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "external/sunspider-1.0/bitops-bitwise-and",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 7800043,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "external/sunspider-1.0/bitops-nsieve-bits",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 7365590,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "external/sunspider-1.0/controlflow-recursive",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 1651186,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "external/sunspider-1.0/crypto-aes",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 2887385,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "external/sunspider-1.0/crypto-md5",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 1681202,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "external/sunspider-1.0/crypto-sha1",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 1838127,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "external/sunspider-1.0/date-format-tofte",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 1965014,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "external/sunspider-1.0/date-format-xparb",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 20000,
+      "executed_ops": 763909,
+      "hit_share_pct": 2.6181
+    },
+    {
+      "case": "external/sunspider-1.0/math-cordic",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 4900130,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "external/sunspider-1.0/math-partial-sums",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 3174792,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "external/sunspider-1.0/math-spectral-norm",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 2242888,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "external/sunspider-1.0/regexp-dna",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 705,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "external/sunspider-1.0/string-base64",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 1777956,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "external/sunspider-1.0/string-fasta",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 4591782,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "external/sunspider-1.0/string-tagcloud",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 1137957,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "external/sunspider-1.0/string-unpack-code",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 600881,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "external/sunspider-1.0/string-validate-input",
+      "kind": "whole",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 1376118,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "broad/plain_function_call",
+      "kind": "internal",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 7152,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "broad/method_call",
+      "kind": "internal",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 9157,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "broad/captured_read",
+      "kind": "internal",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 7161,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "broad/captured_write",
+      "kind": "internal",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 13163,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "broad/many_locals_call",
+      "kind": "internal",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 38160,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "broad/property_read",
+      "kind": "internal",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 9170,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "broad/array_read",
+      "kind": "internal",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 11169,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "broad/function_call_two_args",
+      "kind": "internal",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 10166,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "broad/function_call_reordered",
+      "kind": "internal",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 7168,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "broad/top_level_function_call",
+      "kind": "internal",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 14155,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "broad/dynamic_method_call",
+      "kind": "internal",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 14176,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "broad/local_read",
+      "kind": "internal",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 5177,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "broad/global_read",
+      "kind": "internal",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 4174,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "broad/property_dynamic_read",
+      "kind": "internal",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 9187,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "broad/property_write",
+      "kind": "internal",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 14186,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "broad/array_dynamic_read",
+      "kind": "internal",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 11189,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "broad/array_write",
+      "kind": "internal",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 16187,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "broad/empty_loop",
+      "kind": "internal",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 3183,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "broad/branch_arithmetic",
+      "kind": "internal",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 7186,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "broad/math_abs",
+      "kind": "internal",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 9188,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "broad/array_index_of",
+      "kind": "internal",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 7192,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "broad/string_slice",
+      "kind": "internal",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 9193,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "broad/object_allocation",
+      "kind": "internal",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 11194,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "broad/array_allocation",
+      "kind": "internal",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 10196,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "broad/closure_allocation_call",
+      "kind": "internal",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 11198,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "sentinel/recursive_call_tree",
+      "kind": "internal",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 1208138,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "sentinel/prototype_method_call",
+      "kind": "internal",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 12849,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "sentinel/polymorphic_call_site",
+      "kind": "internal",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 11645,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "sentinel/capturing_closure_call",
+      "kind": "internal",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 12167,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "sentinel/heterogeneous_property_read",
+      "kind": "internal",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 13091,
+      "hit_share_pct": 0.0
+    },
+    {
+      "case": "sentinel/string_key_map_churn",
+      "kind": "internal",
+      "r44_const_prim_compare_hits": 0,
+      "executed_ops": 35335,
+      "hit_share_pct": 0.0
+    }
+  ]
+}

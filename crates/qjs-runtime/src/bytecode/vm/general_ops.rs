@@ -37,7 +37,7 @@ impl Vm<'_, '_> {
                 );
             }
             RegOp::LoadConst => {
-                let Some(value) = bytecode.constants.get(inst.imm as usize) else {
+                let Some(value) = bytecode.constants().get(inst.imm as usize) else {
                     return Err(RuntimeError {
                         thrown: None,
                         message: "bytecode constant index out of bounds".to_owned(),

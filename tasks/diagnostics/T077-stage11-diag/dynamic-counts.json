@@ -1,0 +1,762 @@
+{
+  "development/matter-js/simulate": {
+    "total_ops": 229348352,
+    "rr": {
+      "ii": 10185543,
+      "ff": 63019054,
+      "if": 588563,
+      "fi": 684254,
+      "nn": 102005,
+      "mono_ii": 9377923,
+      "mono_ff": 54340093,
+      "mono_if": 302899,
+      "mono_fi": 109762,
+      "poly": 10346737
+    },
+    "rc": {
+      "ii": 6110982,
+      "ff": 27,
+      "if": 0,
+      "fi": 1608808,
+      "nn": 149772,
+      "mono_ii": 5540504,
+      "mono_ff": 27,
+      "mono_if": 0,
+      "mono_fi": 1335785,
+      "poly": 843501
+    },
+    "rc_arith": {
+      "ii": 5448282,
+      "ff": 27,
+      "if": 0,
+      "fi": 177124,
+      "nn": 33949
+    },
+    "s111": {
+      "load_this": 1,
+      "jump_truthy_total": 6488870,
+      "jump_truthy_heap": 182683,
+      "r44_non_num": 110704
+    }
+  },
+  "development/lodash/transform": {
+    "total_ops": 75409447,
+    "rr": {
+      "ii": 2501074,
+      "ff": 2793715,
+      "if": 365,
+      "fi": 202,
+      "nn": 1334665,
+      "mono_ii": 2501041,
+      "mono_ff": 562871,
+      "mono_if": 249,
+      "mono_fi": 195,
+      "poly": 2231000
+    },
+    "rc": {
+      "ii": 83604,
+      "ff": 0,
+      "if": 0,
+      "fi": 80182,
+      "nn": 5709641,
+      "mono_ii": 83595,
+      "mono_ff": 0,
+      "mono_if": 0,
+      "mono_fi": 80105,
+      "poly": 86
+    },
+    "rc_arith": {
+      "ii": 2020,
+      "ff": 0,
+      "if": 0,
+      "fi": 80131,
+      "nn": 2532653
+    },
+    "s111": {
+      "load_this": 40788,
+      "jump_truthy_total": 13909379,
+      "jump_truthy_heap": 41528,
+      "r44_non_num": 2010952
+    }
+  },
+  "development/immutable/persistent": {
+    "total_ops": 86297468,
+    "rr": {
+      "ii": 3800558,
+      "ff": 1130066,
+      "if": 678305,
+      "fi": 441907,
+      "nn": 4273016,
+      "mono_ii": 3344815,
+      "mono_ff": 362150,
+      "mono_if": 242421,
+      "mono_fi": 1,
+      "poly": 2101449
+    },
+    "rc": {
+      "ii": 1134066,
+      "ff": 0,
+      "if": 75023,
+      "fi": 1103637,
+      "nn": 1070743,
+      "mono_ii": 675259,
+      "mono_ff": 0,
+      "mono_if": 75023,
+      "mono_fi": 341650,
+      "poly": 1220794
+    },
+    "rc_arith": {
+      "ii": 759173,
+      "ff": 0,
+      "if": 50022,
+      "fi": 508382,
+      "nn": 158286
+    },
+    "s111": {
+      "load_this": 691948,
+      "jump_truthy_total": 8601933,
+      "jump_truthy_heap": 2155995,
+      "r44_non_num": 350182
+    }
+  },
+  "development/papaparse/csv": {
+    "total_ops": 39827849,
+    "rr": {
+      "ii": 940716,
+      "ff": 174257,
+      "if": 1688,
+      "fi": 816511,
+      "nn": 1035229,
+      "mono_ii": 937849,
+      "mono_ff": 172687,
+      "mono_if": 1,
+      "mono_fi": 812651,
+      "poly": 9984
+    },
+    "rc": {
+      "ii": 217506,
+      "ff": 18,
+      "if": 0,
+      "fi": 81432,
+      "nn": 2094571,
+      "mono_ii": 217504,
+      "mono_ff": 18,
+      "mono_if": 0,
+      "mono_fi": 80000,
+      "poly": 1434
+    },
+    "rc_arith": {
+      "ii": 93762,
+      "ff": 0,
+      "if": 0,
+      "fi": 41432,
+      "nn": 136134
+    },
+    "s111": {
+      "load_this": 109,
+      "jump_truthy_total": 5853501,
+      "jump_truthy_heap": 11480,
+      "r44_non_num": 67
+    }
+  },
+  "development/meriyah/parse": {
+    "total_ops": 63881720,
+    "rr": {
+      "ii": 891533,
+      "ff": 134251,
+      "if": 265219,
+      "fi": 412126,
+      "nn": 70209,
+      "mono_ii": 869433,
+      "mono_ff": 52163,
+      "mono_if": 19500,
+      "mono_fi": 18200,
+      "poly": 743833
+    },
+    "rc": {
+      "ii": 2373249,
+      "ff": 0,
+      "if": 0,
+      "fi": 3629620,
+      "nn": 2337577,
+      "mono_ii": 1900049,
+      "mono_ff": 0,
+      "mono_if": 0,
+      "mono_fi": 3155067,
+      "poly": 947753
+    },
+    "rc_arith": {
+      "ii": 1425245,
+      "ff": 0,
+      "if": 0,
+      "fi": 530158,
+      "nn": 475833
+    },
+    "s111": {
+      "load_this": 1,
+      "jump_truthy_total": 4166566,
+      "jump_truthy_heap": 83207,
+      "r44_non_num": 2
+    }
+  },
+  "development/moment/dates": {
+    "total_ops": 153089756,
+    "rr": {
+      "ii": 1484395,
+      "ff": 335255,
+      "if": 358589,
+      "fi": 454991,
+      "nn": 1862526,
+      "mono_ii": 1219426,
+      "mono_ff": 191288,
+      "mono_if": 83258,
+      "mono_fi": 323258,
+      "poly": 816000
+    },
+    "rc": {
+      "ii": 2204720,
+      "ff": 0,
+      "if": 0,
+      "fi": 2065845,
+      "nn": 5423991,
+      "mono_ii": 748888,
+      "mono_ff": 0,
+      "mono_if": 0,
+      "mono_fi": 895218,
+      "poly": 2626459
+    },
+    "rc_arith": {
+      "ii": 1133638,
+      "ff": 0,
+      "if": 0,
+      "fi": 1285649,
+      "nn": 887949
+    },
+    "s111": {
+      "load_this": 1886363,
+      "jump_truthy_total": 17887903,
+      "jump_truthy_heap": 1046454,
+      "r44_non_num": 1610461
+    }
+  },
+  "development/diff/compare": {
+    "total_ops": 140049838,
+    "rr": {
+      "ii": 6063983,
+      "ff": 40093,
+      "if": 21940,
+      "fi": 30849,
+      "nn": 5549265,
+      "mono_ii": 1047636,
+      "mono_ff": 24650,
+      "mono_if": 13760,
+      "mono_fi": 480,
+      "poly": 5070339
+    },
+    "rc": {
+      "ii": 8704605,
+      "ff": 0,
+      "if": 0,
+      "fi": 49714,
+      "nn": 1006941,
+      "mono_ii": 2892342,
+      "mono_ff": 0,
+      "mono_if": 0,
+      "mono_fi": 24320,
+      "poly": 5837657
+    },
+    "rc_arith": {
+      "ii": 8690687,
+      "ff": 0,
+      "if": 0,
+      "fi": 39152,
+      "nn": 934137
+    },
+    "s111": {
+      "load_this": 3,
+      "jump_truthy_total": 16636128,
+      "jump_truthy_heap": 3492249,
+      "r44_non_num": 41121
+    }
+  },
+  "development/js-yaml/document": {
+    "total_ops": 92111240,
+    "rr": {
+      "ii": 1890931,
+      "ff": 376775,
+      "if": 170694,
+      "fi": 138473,
+      "nn": 1903618,
+      "mono_ii": 1512281,
+      "mono_ff": 79860,
+      "mono_if": 2433,
+      "mono_fi": 39704,
+      "poly": 942595
+    },
+    "rc": {
+      "ii": 7680411,
+      "ff": 0,
+      "if": 0,
+      "fi": 214155,
+      "nn": 2401368,
+      "mono_ii": 7411172,
+      "mono_ff": 0,
+      "mono_if": 0,
+      "mono_fi": 14683,
+      "poly": 468711
+    },
+    "rc_arith": {
+      "ii": 1559890,
+      "ff": 0,
+      "if": 0,
+      "fi": 199029,
+      "nn": 211793
+    },
+    "s111": {
+      "load_this": 177,
+      "jump_truthy_total": 14240244,
+      "jump_truthy_heap": 306929,
+      "r44_non_num": 539313
+    }
+  },
+  "development/big.js/arith": {
+    "total_ops": 189083667,
+    "rr": {
+      "ii": 2667442,
+      "ff": 14128635,
+      "if": 1107201,
+      "fi": 1037533,
+      "nn": 77788,
+      "mono_ii": 2533223,
+      "mono_ff": 5132,
+      "mono_if": 3588,
+      "mono_fi": 6696,
+      "poly": 16392172
+    },
+    "rc": {
+      "ii": 1011589,
+      "ff": 0,
+      "if": 0,
+      "fi": 4964031,
+      "nn": 20157,
+      "mono_ii": 919995,
+      "mono_ff": 0,
+      "mono_if": 0,
+      "mono_fi": 669711,
+      "poly": 4385914
+    },
+    "rc_arith": {
+      "ii": 687906,
+      "ff": 0,
+      "if": 0,
+      "fi": 4935387,
+      "nn": 12649
+    },
+    "s111": {
+      "load_this": 20721,
+      "jump_truthy_total": 15158490,
+      "jump_truthy_heap": 0,
+      "r44_non_num": 6005
+    }
+  },
+  "development/graphlib/paths": {
+    "total_ops": 25573904,
+    "rr": {
+      "ii": 190303,
+      "ff": 638799,
+      "if": 28703,
+      "fi": 4550,
+      "nn": 364708,
+      "mono_ii": 190273,
+      "mono_ff": 912,
+      "mono_if": 1986,
+      "mono_fi": 0,
+      "poly": 669184
+    },
+    "rc": {
+      "ii": 1126895,
+      "ff": 0,
+      "if": 0,
+      "fi": 56326,
+      "nn": 24231,
+      "mono_ii": 1124012,
+      "mono_ff": 0,
+      "mono_if": 0,
+      "mono_fi": 38402,
+      "poly": 20807
+    },
+    "rc_arith": {
+      "ii": 562410,
+      "ff": 0,
+      "if": 0,
+      "fi": 1979,
+      "nn": 13637
+    },
+    "s111": {
+      "load_this": 12716,
+      "jump_truthy_total": 262817,
+      "jump_truthy_heap": 3015,
+      "r44_non_num": 6965
+    }
+  },
+  "external/sunspider-1.0/bitops-bitwise-and": {
+    "total_ops": 7800043,
+    "rr": {
+      "ii": 0,
+      "ff": 0,
+      "if": 0,
+      "fi": 0,
+      "nn": 600002,
+      "mono_ii": 0,
+      "mono_ff": 0,
+      "mono_if": 0,
+      "mono_fi": 0,
+      "poly": 0
+    },
+    "rc": {
+      "ii": 0,
+      "ff": 0,
+      "if": 0,
+      "fi": 0,
+      "nn": 1,
+      "mono_ii": 0,
+      "mono_ff": 0,
+      "mono_if": 0,
+      "mono_fi": 0,
+      "poly": 0
+    },
+    "rc_arith": {
+      "ii": 0,
+      "ff": 0,
+      "if": 0,
+      "fi": 0,
+      "nn": 0
+    },
+    "s111": {
+      "load_this": 0,
+      "jump_truthy_total": 1,
+      "jump_truthy_heap": 0,
+      "r44_non_num": 0
+    }
+  },
+  "external/sunspider-1.0/math-partial-sums": {
+    "total_ops": 3174792,
+    "rr": {
+      "ii": 286721,
+      "ff": 349185,
+      "if": 94226,
+      "fi": 0,
+      "nn": 1,
+      "mono_ii": 285696,
+      "mono_ff": 63498,
+      "mono_if": 63488,
+      "mono_fi": 0,
+      "poly": 317450
+    },
+    "rc": {
+      "ii": 95237,
+      "ff": 0,
+      "if": 0,
+      "fi": 0,
+      "nn": 12,
+      "mono_ii": 95237,
+      "mono_ff": 0,
+      "mono_if": 0,
+      "mono_fi": 0,
+      "poly": 0
+    },
+    "rc_arith": {
+      "ii": 95237,
+      "ff": 0,
+      "if": 0,
+      "fi": 0,
+      "nn": 5
+    },
+    "s111": {
+      "load_this": 0,
+      "jump_truthy_total": 1,
+      "jump_truthy_heap": 0,
+      "r44_non_num": 6
+    }
+  },
+  "external/sunspider-1.0/3d-morph": {
+    "total_ops": 3771911,
+    "rr": {
+      "ii": 1,
+      "ff": 257533,
+      "if": 433937,
+      "fi": 216000,
+      "nn": 479225,
+      "mono_ii": 0,
+      "mono_ff": 15,
+      "mono_if": 432120,
+      "mono_fi": 216000,
+      "poly": 259336
+    },
+    "rc": {
+      "ii": 216000,
+      "ff": 0,
+      "if": 0,
+      "fi": 259351,
+      "nn": 1,
+      "mono_ii": 216000,
+      "mono_ff": 0,
+      "mono_if": 0,
+      "mono_fi": 259351,
+      "poly": 0
+    },
+    "rc_arith": {
+      "ii": 216000,
+      "ff": 0,
+      "if": 0,
+      "fi": 259351,
+      "nn": 0
+    },
+    "s111": {
+      "load_this": 0,
+      "jump_truthy_total": 1,
+      "jump_truthy_heap": 0,
+      "r44_non_num": 0
+    }
+  },
+  "external/kraken-1.1/imaging-gaussian-blur": {
+    "total_ops": 1777852818,
+    "rr": {
+      "ii": 398,
+      "ff": 211814403,
+      "if": 251453874,
+      "fi": 427200,
+      "nn": 113023655,
+      "mono_ii": 398,
+      "mono_ff": 141494306,
+      "mono_if": 251026667,
+      "mono_fi": 427200,
+      "poly": 70747304
+    },
+    "rc": {
+      "ii": 7,
+      "ff": 7,
+      "if": 0,
+      "fi": 90393528,
+      "nn": 1,
+      "mono_ii": 7,
+      "mono_ff": 7,
+      "mono_if": 0,
+      "mono_fi": 90393528,
+      "poly": 0
+    },
+    "rc_arith": {
+      "ii": 0,
+      "ff": 0,
+      "if": 0,
+      "fi": 90393528,
+      "nn": 0
+    },
+    "s111": {
+      "load_this": 0,
+      "jump_truthy_total": 38438401,
+      "jump_truthy_heap": 0,
+      "r44_non_num": 0
+    }
+  },
+  "external/sunspider-1.0/date-format-xparb": {
+    "total_ops": 763909,
+    "rr": {
+      "ii": 6768,
+      "ff": 22,
+      "if": 2,
+      "fi": 20000,
+      "nn": 42805,
+      "mono_ii": 0,
+      "mono_ff": 0,
+      "mono_if": 0,
+      "mono_fi": 0,
+      "poly": 26792
+    },
+    "rc": {
+      "ii": 0,
+      "ff": 0,
+      "if": 0,
+      "fi": 19666,
+      "nn": 72474,
+      "mono_ii": 0,
+      "mono_ff": 0,
+      "mono_if": 0,
+      "mono_fi": 19666,
+      "poly": 0
+    },
+    "rc_arith": {
+      "ii": 0,
+      "ff": 0,
+      "if": 0,
+      "fi": 15666,
+      "nn": 44037
+    },
+    "s111": {
+      "load_this": 16000,
+      "jump_truthy_total": 4067,
+      "jump_truthy_heap": 0,
+      "r44_non_num": 28000
+    }
+  },
+  "external/sunspider-1.0/bitops-3bit-bits-in-byte": {
+    "total_ops": 3075545,
+    "rr": {
+      "ii": 1281001,
+      "ff": 0,
+      "if": 0,
+      "fi": 0,
+      "nn": 1,
+      "mono_ii": 1281001,
+      "mono_ff": 0,
+      "mono_if": 0,
+      "mono_fi": 0,
+      "poly": 0
+    },
+    "rc": {
+      "ii": 768000,
+      "ff": 0,
+      "if": 0,
+      "fi": 0,
+      "nn": 1,
+      "mono_ii": 768000,
+      "mono_ff": 0,
+      "mono_if": 0,
+      "mono_fi": 0,
+      "poly": 0
+    },
+    "rc_arith": {
+      "ii": 768000,
+      "ff": 0,
+      "if": 0,
+      "fi": 0,
+      "nn": 0
+    },
+    "s111": {
+      "load_this": 0,
+      "jump_truthy_total": 1,
+      "jump_truthy_heap": 0,
+      "r44_non_num": 0
+    }
+  },
+  "external/sunspider-1.0/bitops-nsieve-bits": {
+    "total_ops": 7365590,
+    "rr": {
+      "ii": 2182327,
+      "ff": 0,
+      "if": 0,
+      "fi": 14998,
+      "nn": 1,
+      "mono_ii": 1609086,
+      "mono_ff": 0,
+      "mono_if": 0,
+      "mono_fi": 0,
+      "poly": 588239
+    },
+    "rc": {
+      "ii": 1156482,
+      "ff": 0,
+      "if": 0,
+      "fi": 0,
+      "nn": 1,
+      "mono_ii": 1156482,
+      "mono_ff": 0,
+      "mono_if": 0,
+      "mono_fi": 0,
+      "poly": 0
+    },
+    "rc_arith": {
+      "ii": 1156480,
+      "ff": 0,
+      "if": 0,
+      "fi": 0,
+      "nn": 0
+    },
+    "s111": {
+      "load_this": 0,
+      "jump_truthy_total": 159999,
+      "jump_truthy_heap": 0,
+      "r44_non_num": 0
+    }
+  },
+  "external/sunspider-1.0/crypto-sha1": {
+    "total_ops": 1838127,
+    "rr": {
+      "ii": 445821,
+      "ff": 20129,
+      "if": 10090,
+      "fi": 2550,
+      "nn": 42853,
+      "mono_ii": 185704,
+      "mono_ff": 0,
+      "mono_if": 10066,
+      "mono_fi": 0,
+      "poly": 282820
+    },
+    "rc": {
+      "ii": 469728,
+      "ff": 0,
+      "if": 0,
+      "fi": 20164,
+      "nn": 21,
+      "mono_ii": 213030,
+      "mono_ff": 0,
+      "mono_if": 0,
+      "mono_fi": 4,
+      "poly": 276858
+    },
+    "rc_arith": {
+      "ii": 400208,
+      "ff": 0,
+      "if": 0,
+      "fi": 20164,
+      "nn": 20
+    },
+    "s111": {
+      "load_this": 0,
+      "jump_truthy_total": 2,
+      "jump_truthy_heap": 0,
+      "r44_non_num": 0
+    }
+  },
+  "sentinel/heterogeneous_property_read": {
+    "total_ops": 2401091,
+    "rr": {
+      "ii": 799992,
+      "ff": 8,
+      "if": 4,
+      "fi": 199998,
+      "nn": 200066,
+      "mono_ii": 200001,
+      "mono_ff": 0,
+      "mono_if": 0,
+      "mono_fi": 1,
+      "poly": 800000
+    },
+    "rc": {
+      "ii": 173,
+      "ff": 0,
+      "if": 0,
+      "fi": 0,
+      "nn": 6,
+      "mono_ii": 173,
+      "mono_ff": 0,
+      "mono_if": 0,
+      "mono_fi": 0,
+      "poly": 0
+    },
+    "rc_arith": {
+      "ii": 66,
+      "ff": 0,
+      "if": 0,
+      "fi": 0,
+      "nn": 0
+    },
+    "s111": {
+      "load_this": 0,
+      "jump_truthy_total": 3,
+      "jump_truthy_heap": 0,
+      "r44_non_num": 1
+    }
+  }
+}

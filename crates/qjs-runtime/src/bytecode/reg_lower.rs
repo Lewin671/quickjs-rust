@@ -355,9 +355,10 @@ pub(super) fn verify_and_lower(
     plan: &mut BindingPlan,
     locals: &[Local],
     global_scope: bool,
-    num_constants: usize,
+    constants: Vec<crate::Value>,
     elide_prologue_end: bool,
 ) -> RegCode {
+    let num_constants = constants.len();
     let num_locals = locals.len();
     let len = code.len();
     let (depths, max_depth) = verify_stack_depths(&code, num_locals, num_constants);
@@ -499,19 +500,33 @@ pub(super) fn verify_and_lower(
     let strings = tables.strings.into_boxed_slice();
     debug_assert_eq!(strings.len(), global_caches.len());
 
+    if insts
+        .last()
+        .is_some_and(|inst| !super::vm::unchecked::is_dispatch_terminator(inst.op))
+    {
+        insts.push(RegInst::new(RegOp::Unreachable));
+    }
+
+    let verified_insts = super::vm::unchecked::VerifiedInsts::verify(
+        insts.into_boxed_slice(),
+        num_registers,
+        Rc::from(constants),
+        Rc::from(tables.named_get_sites),
+        Rc::from(tables.named_set_sites),
+        global_caches,
+    )
+    .expect("reg_lower produced malformed RegCode");
+
     RegCode {
-        insts: insts.into_boxed_slice(),
+        insts: verified_insts,
         num_locals: num_locals_u16,
         num_registers,
         written_ranges,
         strings,
-        global_caches,
         local_global_caches,
         append_strings: tables.append_strings.into_boxed_slice(),
         append_globals: tables.append_globals.into_boxed_slice(),
         with_sites: tables.with_sites.into_boxed_slice(),
-        named_get_sites: Rc::from(tables.named_get_sites),
-        named_set_sites: Rc::from(tables.named_set_sites),
         arrays: tables.arrays.into_boxed_slice(),
         const_arrays: tables.const_arrays.into_boxed_slice(),
         templates: tables.templates.into_boxed_slice(),

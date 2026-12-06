@@ -1076,7 +1076,7 @@ mod tests {
                 .iter()
                 .all(|inst| inst.op != RegOp::SetProp)
         );
-        assert!(bytecode.constants.iter().all(
+        assert!(bytecode.constants().iter().all(
             |value| !matches!(value.view(), crate::ValueView::Number(number) if number == 0.0)
         ));
     }
@@ -1090,7 +1090,7 @@ mod tests {
         assert_eq!(
             bytecode
                 .reg_code
-                .named_set_sites
+                .named_set_sites()
                 .iter()
                 .filter(|site| site.cache.is_some())
                 .count(),
@@ -1118,7 +1118,7 @@ mod tests {
         assert_eq!(
             bytecode
                 .reg_code
-                .named_set_sites
+                .named_set_sites()
                 .iter()
                 .filter(|site| site.cache.is_some())
                 .count(),

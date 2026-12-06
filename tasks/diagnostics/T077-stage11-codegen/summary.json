@@ -1,0 +1,396 @@
+{
+  "frozen_base_sha": "c2f42874",
+  "disassembly_source_sha": "6c3af86e (dispatch::<false> byte-identical at c2f42874)",
+  "disassembly_job_id": "20261205T151214Z-t077-s10-main-profile",
+  "cycle_counter_note": "iMac cycle counter is unreliable since 20261205T032714Z; all figures use retired instructions and wall time only.",
+  "dispatch_false_byte_accounting": {
+    "total_bytes": 21122,
+    "prologue_and_frame_entry_bytes": 591,
+    "main_dispatch_loop_header_bytes": 68,
+    "opcode_arms_exclusive_bytes": 12948,
+    "opcode_arms_shared_bytes": 1215,
+    "jump_backedge_interrupt_tail_bytes": 106,
+    "segment_break_and_call_routers_bytes": 668,
+    "try_fast_return_to_caller_inlined_bytes": 2157,
+    "oob_pc_error_and_epilogue_bytes": 313,
+    "non_bounds_panic_pads_bytes": 479,
+    "panic_bounds_check_97_pads_bytes": 1631,
+    "embedded_jump_tables_bytes": 946,
+    "hot_dispatch_body_bytes_excl_tails_panics_jts": 14928,
+    "rbp_stack_ops": 530,
+    "movabsq_total_count": 187,
+    "movabsq_total_bytes": 1870,
+    "real_indirect_jumps": 7,
+    "raw_disasm_ijmp_matches": 9,
+    "subq_bytes": 376,
+    "r12_holds_regs_ptr": true,
+    "loop_top_movq_r12_r11_addr": "0x1000ca920 (mod32=0)",
+    "loop_top_cmp_pc_addr": "0x1000ca923 (mod32=3)"
+  },
+  "movabsq_classification": {
+    "TAG_IMM_BASE_is_heap_or_prim_count": 79,
+    "TAG_IMM_BASE_and_immediates_literals_count": 21,
+    "DOUBLE_OFFSET_plus_count": 40,
+    "DOUBLE_OFFSET_minus_count": 20,
+    "f64_sign_abs_masks_count": 14,
+    "ENCODED_CANON_NAN_lto_inlined_count": 7,
+    "ascii_panic_literals_count": 5,
+    "other_count": 1,
+    "total_count": 187,
+    "total_bytes": 1870
+  },
+  "top_opcode_arms_by_exclusive_bytes": [
+    {
+      "arm": "GetThisPropNamed+1",
+      "exclusive_bytes": 1541,
+      "total_reachable_bytes": 1585,
+      "movabsq_count": 13,
+      "rbp_ops": 27
+    },
+    {
+      "arm": "CompareConstJumpFalse",
+      "exclusive_bytes": 855,
+      "total_reachable_bytes": 899,
+      "movabsq_count": 6,
+      "rbp_ops": 36
+    },
+    {
+      "arm": "SetProp",
+      "exclusive_bytes": 854,
+      "total_reachable_bytes": 854,
+      "movabsq_count": 8,
+      "rbp_ops": 14
+    },
+    {
+      "arm": "Unary",
+      "exclusive_bytes": 850,
+      "total_reachable_bytes": 859,
+      "movabsq_count": 14,
+      "rbp_ops": 11
+    },
+    {
+      "arm": "CompareJumpFalse",
+      "exclusive_bytes": 812,
+      "total_reachable_bytes": 812,
+      "movabsq_count": 9,
+      "rbp_ops": 15
+    },
+    {
+      "arm": "GetProp",
+      "exclusive_bytes": 640,
+      "total_reachable_bytes": 670,
+      "movabsq_count": 6,
+      "rbp_ops": 6
+    },
+    {
+      "arm": "CmpConstStrictEqJumpFalse",
+      "exclusive_bytes": 556,
+      "total_reachable_bytes": 609,
+      "movabsq_count": 7,
+      "rbp_ops": 20
+    },
+    {
+      "arm": "Binary",
+      "exclusive_bytes": 527,
+      "total_reachable_bytes": 1332,
+      "movabsq_count": 1,
+      "rbp_ops": 14
+    },
+    {
+      "arm": "StrictEqConst",
+      "exclusive_bytes": 445,
+      "total_reachable_bytes": 507,
+      "movabsq_count": 5,
+      "rbp_ops": 15
+    },
+    {
+      "arm": "StoreLocal+1",
+      "exclusive_bytes": 404,
+      "total_reachable_bytes": 463,
+      "movabsq_count": 2,
+      "rbp_ops": 12
+    },
+    {
+      "arm": "CmpLtJumpFalse",
+      "exclusive_bytes": 402,
+      "total_reachable_bytes": 468,
+      "movabsq_count": 6,
+      "rbp_ops": 9
+    },
+    {
+      "arm": "BinaryConst",
+      "exclusive_bytes": 385,
+      "total_reachable_bytes": 1190,
+      "movabsq_count": 2,
+      "rbp_ops": 18
+    },
+    {
+      "arm": "ToPropertyKeyForAccess",
+      "exclusive_bytes": 364,
+      "total_reachable_bytes": 433,
+      "movabsq_count": 7,
+      "rbp_ops": 8
+    },
+    {
+      "arm": "UpdateLocal",
+      "exclusive_bytes": 357,
+      "total_reachable_bytes": 399,
+      "movabsq_count": 9,
+      "rbp_ops": 10
+    },
+    {
+      "arm": "Sub",
+      "exclusive_bytes": 284,
+      "total_reachable_bytes": 405,
+      "movabsq_count": 3,
+      "rbp_ops": 3
+    },
+    {
+      "arm": "Mul",
+      "exclusive_bytes": 284,
+      "total_reachable_bytes": 405,
+      "movabsq_count": 3,
+      "rbp_ops": 3
+    },
+    {
+      "arm": "JumpIfFalse",
+      "exclusive_bytes": 276,
+      "total_reachable_bytes": 276,
+      "movabsq_count": 4,
+      "rbp_ops": 3
+    },
+    {
+      "arm": "JumpIfTrue",
+      "exclusive_bytes": 276,
+      "total_reachable_bytes": 276,
+      "movabsq_count": 4,
+      "rbp_ops": 3
+    },
+    {
+      "arm": "LoadThis",
+      "exclusive_bytes": 274,
+      "total_reachable_bytes": 323,
+      "movabsq_count": 1,
+      "rbp_ops": 8
+    },
+    {
+      "arm": "Add",
+      "exclusive_bytes": 245,
+      "total_reachable_bytes": 396,
+      "movabsq_count": 2,
+      "rbp_ops": 3
+    },
+    {
+      "arm": "AddConst",
+      "exclusive_bytes": 213,
+      "total_reachable_bytes": 358,
+      "movabsq_count": 2,
+      "rbp_ops": 7
+    },
+    {
+      "arm": "StoreConstLocal",
+      "exclusive_bytes": 194,
+      "total_reachable_bytes": 233,
+      "movabsq_count": 1,
+      "rbp_ops": 10
+    },
+    {
+      "arm": "CompareGlobalConstJumpFalse",
+      "exclusive_bytes": 174,
+      "total_reachable_bytes": 214,
+      "movabsq_count": 1,
+      "rbp_ops": 6
+    },
+    {
+      "arm": "LoadLocal",
+      "exclusive_bytes": 159,
+      "total_reachable_bytes": 218,
+      "movabsq_count": 1,
+      "rbp_ops": 6
+    },
+    {
+      "arm": "ToNumeric",
+      "exclusive_bytes": 148,
+      "total_reachable_bytes": 178,
+      "movabsq_count": 4,
+      "rbp_ops": 2
+    }
+  ],
+  "historical_dispatch_false_codegen": [
+    {
+      "total_bytes": 20128,
+      "code_bytes_excl_jt": 19120,
+      "subq_bytes": 440,
+      "rbp_stack_ops": 687,
+      "panic_bounds_check": 86,
+      "movabsq_count": 26,
+      "real_indirect_jumps": 17,
+      "raw_disasm_ijmp_matches": 22,
+      "loop_top_mod32": 12,
+      "r12_holds_regs_ptr": true,
+      "label": "Stage 2 final (1ad0109c)"
+    },
+    {
+      "total_bytes": 21088,
+      "code_bytes_excl_jt": 19864,
+      "subq_bytes": 456,
+      "rbp_stack_ops": 731,
+      "panic_bounds_check": 87,
+      "movabsq_count": 30,
+      "real_indirect_jumps": 18,
+      "raw_disasm_ijmp_matches": 25,
+      "loop_top_mod32": 0,
+      "r12_holds_regs_ptr": true,
+      "label": "Stage 5 final (58a7a980)"
+    },
+    {
+      "total_bytes": 20257,
+      "code_bytes_excl_jt": 19536,
+      "subq_bytes": 456,
+      "rbp_stack_ops": 670,
+      "panic_bounds_check": 85,
+      "movabsq_count": 29,
+      "real_indirect_jumps": 19,
+      "raw_disasm_ijmp_matches": 20,
+      "loop_top_mod32": 16,
+      "r12_holds_regs_ptr": true,
+      "label": "Stage 7.1a (b2cc24d5)"
+    },
+    {
+      "total_bytes": 20114,
+      "code_bytes_excl_jt": 18944,
+      "subq_bytes": 440,
+      "rbp_stack_ops": 587,
+      "panic_bounds_check": 97,
+      "movabsq_count": 19,
+      "real_indirect_jumps": 13,
+      "raw_disasm_ijmp_matches": 13,
+      "loop_top_mod32": 4,
+      "r12_holds_regs_ptr": true,
+      "label": "Stage 7.2 (df2c5be7)"
+    },
+    {
+      "total_bytes": 20594,
+      "code_bytes_excl_jt": 19424,
+      "subq_bytes": 440,
+      "rbp_stack_ops": 576,
+      "panic_bounds_check": 97,
+      "movabsq_count": 21,
+      "real_indirect_jumps": 13,
+      "raw_disasm_ijmp_matches": 31,
+      "loop_top_mod32": 24,
+      "r12_holds_regs_ptr": true,
+      "label": "Stage 7.3 reverted (383e74eb)"
+    },
+    {
+      "total_bytes": 20048,
+      "code_bytes_excl_jt": 18876,
+      "subq_bytes": 440,
+      "rbp_stack_ops": 580,
+      "panic_bounds_check": 97,
+      "movabsq_count": 19,
+      "real_indirect_jumps": 13,
+      "raw_disasm_ijmp_matches": 19,
+      "loop_top_mod32": 4,
+      "r12_holds_regs_ptr": true,
+      "label": "Stage 7 final (c4a04317)"
+    },
+    {
+      "total_bytes": 20112,
+      "code_bytes_excl_jt": 18948,
+      "subq_bytes": 440,
+      "rbp_stack_ops": 585,
+      "panic_bounds_check": 97,
+      "movabsq_count": 19,
+      "real_indirect_jumps": 13,
+      "raw_disasm_ijmp_matches": 15,
+      "loop_top_mod32": 4,
+      "r12_holds_regs_ptr": true,
+      "label": "Stage 8 final (a7678211)"
+    },
+    {
+      "total_bytes": 21122,
+      "code_bytes_excl_jt": 20176,
+      "subq_bytes": 376,
+      "rbp_stack_ops": 530,
+      "panic_bounds_check": 97,
+      "movabsq_count": 187,
+      "real_indirect_jumps": 7,
+      "raw_disasm_ijmp_matches": 9,
+      "loop_top_mod32": 3,
+      "r12_holds_regs_ptr": true,
+      "label": "Stage 9 / main (6c3af86e / c2f42874)"
+    },
+    {
+      "total_bytes": 21234,
+      "code_bytes_excl_jt": 20288,
+      "subq_bytes": 344,
+      "rbp_stack_ops": 578,
+      "panic_bounds_check": 97,
+      "movabsq_count": 187,
+      "real_indirect_jumps": 7,
+      "raw_disasm_ijmp_matches": 14,
+      "loop_top_mod32": 5,
+      "r12_holds_regs_ptr": true,
+      "label": "Stage 10.2a initial (68744ea6, rev)"
+    },
+    {
+      "total_bytes": 21122,
+      "code_bytes_excl_jt": 20176,
+      "subq_bytes": 376,
+      "rbp_stack_ops": 530,
+      "panic_bounds_check": 97,
+      "movabsq_count": 187,
+      "real_indirect_jumps": 7,
+      "raw_disasm_ijmp_matches": 9,
+      "loop_top_mod32": 19,
+      "r12_holds_regs_ptr": true,
+      "label": "Stage 10.2a R1 (486f24ba, rev)"
+    },
+    {
+      "total_bytes": 21122,
+      "code_bytes_excl_jt": 20176,
+      "subq_bytes": 376,
+      "rbp_stack_ops": 530,
+      "panic_bounds_check": 97,
+      "movabsq_count": 187,
+      "real_indirect_jumps": 7,
+      "raw_disasm_ijmp_matches": 9,
+      "loop_top_mod32": 19,
+      "r12_holds_regs_ptr": true,
+      "label": "Stage 10.3a (0ded8f10, kept)"
+    },
+    {
+      "total_bytes": 21073,
+      "code_bytes_excl_jt": 20132,
+      "subq_bytes": 376,
+      "rbp_stack_ops": 583,
+      "panic_bounds_check": 97,
+      "movabsq_count": 187,
+      "real_indirect_jumps": 7,
+      "raw_disasm_ijmp_matches": 11,
+      "loop_top_mod32": 2,
+      "r12_holds_regs_ptr": false,
+      "label": "Stage 10.3b (a5f5d0af, rev)"
+    },
+    {
+      "total_bytes": 21122,
+      "code_bytes_excl_jt": 20176,
+      "subq_bytes": 376,
+      "rbp_stack_ops": 530,
+      "panic_bounds_check": 97,
+      "movabsq_count": 187,
+      "real_indirect_jumps": 7,
+      "raw_disasm_ijmp_matches": 9,
+      "loop_top_mod32": 19,
+      "r12_holds_regs_ptr": true,
+      "label": "Stage 10 repair (8a300d61, rev)"
+    }
+  ],
+  "rustc_1_95_x86_64_probe_findings": {
+    "compiler": "rustc 1.95.0 (59807616e 2026-04-14) --target x86_64-apple-darwin -C opt-level=3",
+    "safe_collapsed_reg_oob": "All 3 bounds checks share 1 single 5-byte callq reg_oob pad with 0 extra hot-path instructions (identical cmpq+jae).",
+    "memory_first_is_heap_overwrite": "Checking dst.is_heap() before overwriting emits `cmpw $0, 6(%rdi,%rax,8); je store_drop_cold; movq %val, (%rdi,%rax,8)` (10 B, 0 movabsq, 0 old-value load).",
+    "int32_all1_tag_0xffff_ffff": "Both-i32 check `((lb & rb) as i64) >> 32 == -1` emits 1 `movabsq $-4294967297` reused for BOTH check (`andq; cmpq; jbe`) and re-box (`leaq 1(%rax,%rcx)`). Inline mixed/f64 fallback auto-vectorizes via SSE4.1 `cvtdq2pd`+`paddq`+`blendvpd` with 0 branches between (f64,f64), (i32,f64), and (f64,i32)."
+  }
+}
