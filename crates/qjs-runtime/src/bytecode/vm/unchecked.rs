@@ -1606,7 +1606,8 @@ pub(super) trait SegmentRunner<'r, 'c> {
 /// all verified table lengths once, then invokes `runner.run(...)` with a fresh
 /// invariant lifetime brand `'s`.
 #[allow(clippy::too_many_arguments)]
-#[inline(always)]
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn enter_segment<'r, 'c, T: SegmentRunner<'r, 'c>>(
     regs: &'r mut [Value],
     verified: &'c VerifiedInsts,

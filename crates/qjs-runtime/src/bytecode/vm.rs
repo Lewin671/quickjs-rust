@@ -863,7 +863,8 @@ impl<'a, 'r, 'c, const SLOW: bool> unchecked::SegmentRunner<'r, 'c>
 {
     type Output = (usize, Option<RegInst>);
 
-    #[inline(always)]
+    #[cfg_attr(debug_assertions, inline(never))]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn run<'s>(
         self,
         code: unchecked::CodeRef<'s, 'c>,
