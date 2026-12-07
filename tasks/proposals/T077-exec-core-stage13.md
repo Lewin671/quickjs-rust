@@ -124,3 +124,20 @@ Measured via `objdump` on the iMac canonical x86_64 release binary after each su
 - **Sub-step revert / kill criteria**:
   - Any sub-step (S13.1–S13.4) that fails its codegen gate, fails to improve instructions on its target lane, or regresses any lane wall geomean above `1.003` after its single repair round is **reverted immediately** (`git revert`, no history rewrite) before proceeding to the next sub-step.
   - If the 3-block preview of the combined retained sub-steps misses `< 1.000` on any of the four aggregates (Development, External, Broad+Sentinel, 86-case Portfolio), execute one stage-level diagnosis/repair or revert the offending sub-step; if still failing, retain only S13.0 housekeeping and verified winning sub-steps (or source-revert to `3dd30fe9`). Never retain dual execution paths.
+
+---
+
+## 6. Lead Amendments (Approved 2026-12-07)
+
+Recorded prior to the first runtime commit per `brief-stage13-go.md`:
+
+1. **Order and dependency**: execute strictly in order **S13.0 → S13.1 → S13.2 → S13.3 → S13.4**. Attempt S13.4 only if S13.3 is kept; if S13.3 is reverted, skip S13.4 and record that decision.
+2. **S13.1, `diff/compare`**: fix the `warm_captured_cell` regression by removing the redundant `FAST_CAPTURED_CELLS` check and the eager `indexed_cell_slots()` probe from the hot order (or probing it only after the `local_upvalue_cell` path misses), and confirm in the S13.1 screen that Stage 12 S12.3 wins (`papaparse`, `imaging-gaussian-blur`, `captured_read`) are preserved.
+3. **S13.1, `Function == null`**: preserve exact Annex B `IsHTMLDDA` semantics — the new path must still call `html_dda::is_html_dda` (or prove the value cannot be the HTMLDDA object). Run the Annex B `IsHTMLDDA` Test262 cases explicitly and name them in the report.
+4. **S13.3 (`unsafe` pointer `Pc<'s>`)**: preserve branded guarantees — every pointer stays inside the verified instruction slice or one past its end, derived from the slice base with provenance intact (no integer-to-pointer round trips); recompute the segment-exit index with `offset_from` in one place checked by `debug_assert!`. Include `// SAFETY:` comments, unit tests for first/last instruction, jumps to index `0` and the last instruction, and segment exit at every exit kind. Run Miri (`-Zmiri-strict-provenance -Zmiri-tree-borrows -Zmiri-symbolic-alignment-check`) on `bytecode::vm::unchecked` before the S13.3 screen; keep the change confined to `unchecked.rs` and its callers for independent review.
+5. **Codegen gates**:
+   - **S13.0–S13.2**: `Vm::dispatch::<false>` must be byte-identical to the previous kept sub-step.
+   - **S13.3**: `span <=` base (`19,456 B`), `(%rbp)` refs `<= 510`, `regs_ptr` and `inst_ptr` callee-saved, and one callee-saved register free.
+   - **S13.4**: on top of S13.3, zero callee-saved eviction and `(%rbp)` refs `<=` S13.3's `+8`. Report `ASM_SUMMARY` per sub-step.
+6. **Per-sub-step decision rule**: 9-pair 40-case iMac screen against the previous kept sub-step; keep if the target lane improves in instructions and no lane's wall geomean exceeds `1.003`; otherwise one repair round, then `git revert`. Judge lanes, not single microbenchmarks.
+7. **Before preview & final report**: run full `./scripts/check.sh`, release `./scripts/compare-qjs.sh`, Miri on `bytecode::vm::unchecked`, ASan release `compare-qjs`, dual debug binding/poisoning stress, debug depths (`forEach/map/reduce/yield_star >= 1195/1158/1167/490`), complete Test262 `--all --exact` once on the final head, 3-block preview vs `main` `3dd30fe9` (all 4 aggregates `< 1.000`), and final `N → 2N` per-call instruction counts for the 4 call cases; record receipts in §7 (docs commit).
