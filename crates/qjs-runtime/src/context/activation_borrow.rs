@@ -234,8 +234,10 @@ impl ActivationBorrow<'_> {
         match self {
             Self::Full(value) => value,
             Self::Frame(idx) => {
+                // A mutable borrow may install dynamic scopes even when an
+                // earlier `ensure` already materialized the owner.
+                storage.frames[*idx].clear_fast_captured_cells();
                 if storage.frames[*idx].service.owner.get().is_none() {
-                    storage.frames[*idx].clear_fast_captured_cells();
                     let context = materialize_frame_activation(storage, *idx);
                     let _ = storage.frames[*idx].service.owner.set(context);
                 }
