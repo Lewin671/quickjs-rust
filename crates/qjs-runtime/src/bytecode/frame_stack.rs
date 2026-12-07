@@ -77,7 +77,8 @@ impl Vm<'_, '_> {
         popped
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(super) fn try_fast_return_to_caller(&mut self, reg: u16, src_is_local: bool) -> bool {
         let storage = &mut self.runtime.active_storage;
         let len = storage.frames.len();
