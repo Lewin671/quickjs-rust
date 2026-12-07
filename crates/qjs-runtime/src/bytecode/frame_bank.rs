@@ -493,6 +493,7 @@ impl FrameStorage {
     /// `drop_in_place<Option<Box<ColdFrame>>>` / `ActivationContext` drop glue
     /// on the hot return path when all three `Drop` fields (`program`, `cold`,
     /// `service.owner`) are `None`.
+    #[allow(dead_code)]
     #[cfg_attr(debug_assertions, inline(never))]
     #[cfg_attr(not(debug_assertions), inline(always))]
     pub(in crate::bytecode) fn pop_clean_simple(&mut self) -> u32 {
