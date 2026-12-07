@@ -7,13 +7,15 @@
 //! frame metadata lives in [`FrameMeta`] and is passed by shared reference
 //! only to out-of-line Tier B helpers.
 
-use super::unchecked::{ConstIdx, OpInst, Reg, RegWindow, VerifiedTables};
+pub(super) use super::frame_meta::FrameMeta;
+use super::unchecked::{
+    ActiveAccess, ActiveRef, ConstIdx, FastCtx, FrameRef, OpInst, Reg, RegWindow, VerifiedTables,
+};
 use super::*;
 use crate::bytecode::frame_bank::{
     CLEAN_SIMPLE, CLEAN_SIMPLE_INIT_MASK_BITS, DIRECT_EVAL_WITH_STACK, DIRECT_MUTABLE_UPVALUES,
-    FAST_CAPTURED_CELLS, FAST_RECEIVED_INDEX_BITS, FrameHeader, HAS_GLOBAL_ROOT,
-    HAS_MODULE_IMPORTS, READONLY_UPVALUES, clear_slot, copy_reg_slot_fast, store_bool_slot,
-    store_number_slot, store_slot,
+    FAST_CAPTURED_CELLS, FAST_RECEIVED_INDEX_BITS, HAS_GLOBAL_ROOT, READONLY_UPVALUES, clear_slot,
+    copy_reg_slot_fast, store_bool_slot, store_number_slot, store_slot,
 };
 use crate::bytecode::global_binding_cache::GlobalBindingCache;
 use crate::bytecode::reg_code::{
@@ -22,132 +24,36 @@ use crate::bytecode::reg_code::{
     FLAG_SRC_LOCAL, FLAG_UNARY_OP_MASK, FLAG_UNARY_SRC_LOCAL, FLAG_UPDATE_OP_MASK,
     FLAG_UPDATE_POSTFIX, RegCode, decode_unary_op,
 };
-use crate::bytecode::vm::frame_access::{
-    resolve_frame_initialized_receiver, resolve_frame_scope_cursor, resolve_is_local_initialized,
-    resolve_local_upvalue_cell,
-};
-
-/// Read-only frame metadata passed by `&FrameMeta` only to out-of-line Tier B
-/// helpers. Deliberately excludes `regs`, `active`, `code`, and `pc` so taking
-/// `&FrameMeta` never aliases or forces spills of hot dispatch state.
-#[derive(Clone, Copy)]
-pub(super) struct FrameMeta<'r> {
-    pub(super) prefix: &'r [Value],
-    pub(super) header: &'r FrameHeader,
-    pub(super) bytecode: &'r Bytecode,
-    pub(super) realm: &'r Realm,
-    pub(super) domain: &'r crate::property::atom::AtomDomain,
-    pub(super) root_env: Option<&'r crate::context::ActivationContext>,
-    pub(super) is_root: bool,
-}
-
-impl<'r> FrameMeta<'r> {
-    #[inline(always)]
-    pub(super) fn direct_eval_with_stack(&self) -> bool {
-        (self.header.flags & DIRECT_EVAL_WITH_STACK) != 0
-    }
-
-    #[inline(always)]
-    pub(super) fn has_global_binding_root(&self) -> bool {
-        (self.header.flags & HAS_GLOBAL_ROOT) != 0
-    }
-
-    #[inline(always)]
-    pub(super) fn has_module_imports(&self) -> bool {
-        (self.header.flags & HAS_MODULE_IMPORTS) != 0
-    }
-
-    #[inline(always)]
-    pub(super) fn scope_cursor_is_none(&self) -> bool {
-        resolve_frame_scope_cursor(self.is_root, self.header.flags, self.root_env, self.header)
-            .is_none()
-    }
-
-    #[inline(always)]
-    pub(super) fn indexed_cell_slots(&self) -> u128 {
-        if self.has_global_binding_root() {
-            0
-        } else {
-            self.bytecode.binding_plan.indexed_cells
-        }
-    }
-
-    #[inline(always)]
-    pub(super) fn local_upvalue_cell(&self, slot: usize) -> Option<&'r BindingCell> {
-        resolve_local_upvalue_cell(self.prefix, self.header, self.bytecode, slot)
-    }
-
-    #[inline(always)]
-    pub(super) fn is_local_initialized(&self, active: &ActiveFrameCache, slot: usize) -> bool {
-        resolve_is_local_initialized(active, self.header, slot)
-    }
-
-    #[inline(always)]
-    pub(super) fn initialized_receiver(&self) -> Option<&'r Value> {
-        resolve_frame_initialized_receiver(
-            self.is_root,
-            self.header.flags,
-            self.root_env,
-            self.prefix,
-            self.header,
-        )
-    }
-
-    #[inline(always)]
-    pub(super) fn fast_global_guards(&self, active: &ActiveFrameCache) -> bool {
-        !active.has_binding_scope()
-            && active.active_reference_count == 0
-            && !self.direct_eval_with_stack()
-            && self.scope_cursor_is_none()
-            && !self.has_module_imports()
-    }
-
-    #[inline(always)]
-    pub(super) fn can_fast_read_global(
-        &self,
-        active: &ActiveFrameCache,
-        cache: &GlobalBindingCache,
-    ) -> bool {
-        if !self.fast_global_guards(active) {
-            return false;
-        }
-        if !self.has_global_binding_root() {
-            if cache.sloppy_fallback_slot != NO_REG
-                && self.is_local_initialized(active, cache.sloppy_fallback_slot as usize)
-            {
-                return false;
-            }
-            if cache.has_global_hoist_slot {
-                return false;
-            }
-        }
-        true
-    }
-}
 
 #[inline(always)]
 fn set_local_under_128(
     regs: &mut [Value],
-    active: &mut ActiveFrameCache,
+    active: &mut ActiveAccess<'_>,
     meta: &FrameMeta<'_>,
     slot: usize,
     value: Value,
-) {
+) -> bool {
     debug_assert!(slot < 128);
-    store_slot(&mut regs[slot], value);
     let bit = 1_u128 << slot;
-    if (active.local_init_mask & bit) == 0 {
+    if (active.get().local_init_mask & bit) == 0 {
+        let Some(active_mut) = active.get_mut() else {
+            return false;
+        };
         debug_assert!(
-            slot < CLEAN_SIMPLE_INIT_MASK_BITS || (meta.header.flags & CLEAN_SIMPLE) == 0,
+            slot < CLEAN_SIMPLE_INIT_MASK_BITS || (meta.header_flags() & CLEAN_SIMPLE) == 0,
             "CLEAN_SIMPLE frame must not dynamically initialize slot >= CLEAN_SIMPLE_INIT_MASK_BITS"
         );
-        active.local_init_mask |= bit;
-        active.recompute_fast_local_masks(
-            meta.bytecode.mutable_mask(),
-            meta.bytecode.locals.len(),
+        store_slot(&mut regs[slot], value);
+        active_mut.local_init_mask |= bit;
+        active_mut.recompute_fast_local_masks(
+            meta.bytecode().mutable_mask(),
+            meta.bytecode().locals.len(),
             meta.direct_eval_with_stack(),
         );
+    } else {
+        store_slot(&mut regs[slot], value);
     }
+    true
 }
 
 /// Tier B out-of-line handler for all callback-free global binding cache ops
@@ -156,7 +62,7 @@ fn set_local_under_128(
 #[inline(never)]
 pub(super) fn try_fast_global_op(
     regs: &mut [Value],
-    active: &mut ActiveFrameCache,
+    mut active: ActiveAccess<'_>,
     meta: &FrameMeta<'_>,
     inst: &RegInst,
     reg_code: &RegCode,
@@ -165,37 +71,37 @@ pub(super) fn try_fast_global_op(
     match inst.op {
         RegOp::LoadGlobal => {
             let cache = &reg_code.global_caches()[inst.imm as usize];
-            if !meta.can_fast_read_global(active, cache) {
+            if !meta.can_fast_read_global(active.get(), cache) {
                 return false;
             }
-            cache.try_load_into(meta.realm, &mut regs[inst.a as usize])
+            cache.try_load_into(meta.realm(), &mut regs[inst.a as usize])
         }
         RegOp::StoreGlobalStrict => {
             let cache = &reg_code.global_caches()[inst.imm as usize];
-            if !meta.fast_global_guards(active) {
+            if !meta.fast_global_guards(active.get()) {
                 return false;
             }
             cache.try_store(
                 regs,
-                active,
-                meta.header,
-                meta.bytecode,
-                meta.realm,
+                active.get_mut(),
+                meta.header_flags(),
+                meta.bytecode(),
+                meta.realm(),
                 inst.a,
                 cache.mirror_slot,
             )
         }
         RegOp::StoreGlobalSloppy => {
             let cache = &reg_code.global_caches()[inst.imm as usize];
-            if !meta.fast_global_guards(active) {
+            if !meta.fast_global_guards(active.get()) {
                 return false;
             }
             cache.try_store(
                 regs,
-                active,
-                meta.header,
-                meta.bytecode,
-                meta.realm,
+                active.get_mut(),
+                meta.header_flags(),
+                meta.bytecode(),
+                meta.realm(),
                 inst.a,
                 inst.b,
             )
@@ -203,30 +109,30 @@ pub(super) fn try_fast_global_op(
         RegOp::StoreLocalOrGlobalSloppy => {
             let cache = &reg_code.global_caches()[inst.imm as usize];
             let slot = inst.b;
-            if !meta.fast_global_guards(active)
+            if !meta.fast_global_guards(active.get())
                 || cache.sloppy_fallback_slot != slot
-                || meta.is_local_initialized(active, slot as usize)
+                || meta.is_local_initialized(active.get(), slot as usize)
             {
                 return false;
             }
             cache.try_store(
                 regs,
-                active,
-                meta.header,
-                meta.bytecode,
-                meta.realm,
+                active.get_mut(),
+                meta.header_flags(),
+                meta.bytecode(),
+                meta.realm(),
                 inst.a,
                 NO_REG,
             )
         }
         RegOp::UpdateGlobal => {
             let cache = &reg_code.global_caches()[inst.imm as usize];
-            if !meta.fast_global_guards(active) {
+            if !meta.fast_global_guards(active.get()) {
                 return false;
             }
             if !meta.has_global_binding_root() {
                 if cache.sloppy_fallback_slot != NO_REG
-                    && meta.is_local_initialized(active, cache.sloppy_fallback_slot as usize)
+                    && meta.is_local_initialized(active.get(), cache.sloppy_fallback_slot as usize)
                 {
                     return false;
                 }
@@ -242,7 +148,7 @@ pub(super) fn try_fast_global_op(
                 1 => slot,
                 _ => {
                     if cache.sloppy_fallback_slot != slot
-                        || meta.is_local_initialized(active, slot as usize)
+                        || meta.is_local_initialized(active.get(), slot as usize)
                     {
                         return false;
                     }
@@ -251,10 +157,10 @@ pub(super) fn try_fast_global_op(
             };
             cache.try_update_number(
                 regs,
-                active,
-                meta.header,
-                meta.bytecode,
-                meta.realm,
+                active.get_mut(),
+                meta.header_flags(),
+                meta.bytecode(),
+                meta.realm(),
                 op,
                 mirror_slot,
             )
@@ -263,32 +169,33 @@ pub(super) fn try_fast_global_op(
             let op = decode_binary_op(inst.flags & 0x1f);
             let rhs_kind = inst.flags >> 5;
             let lhs_cache = &reg_code.global_caches()[inst.b as usize];
-            if !meta.can_fast_read_global(active, lhs_cache) {
+            if !meta.can_fast_read_global(active.get(), lhs_cache) {
                 return false;
             }
-            let Some(left) = lhs_cache.try_load_number(meta.realm) else {
+            let Some(left) = lhs_cache.try_load_number(meta.realm()) else {
                 return false;
             };
             let rhs_idx = inst.c as usize;
             let right = match rhs_kind {
                 0 => {
                     let rhs_cache = &reg_code.global_caches()[rhs_idx];
-                    if !meta.can_fast_read_global(active, rhs_cache) {
+                    if !meta.can_fast_read_global(active.get(), rhs_cache) {
                         return false;
                     }
-                    let Some(n) = rhs_cache.try_load_number(meta.realm) else {
+                    let Some(n) = rhs_cache.try_load_number(meta.realm()) else {
                         return false;
                     };
                     n
                 }
                 1 => {
-                    if (active.fast_read_locals & (1_u128 << rhs_idx)) != 0 {
+                    if (active.get().fast_read_locals & (1_u128 << rhs_idx)) != 0 {
                         let Some(n) = regs[rhs_idx].as_number() else {
                             return false;
                         };
                         n
                     } else {
-                        let Some(n) = read_captured_number_inline(active, meta, rhs_idx) else {
+                        let Some(n) = read_captured_number_inline(active.get(), meta, rhs_idx)
+                        else {
                             return false;
                         };
                         n
@@ -360,13 +267,13 @@ fn warm_captured_cell_core<'r>(
     }
     let bit = 1_u128 << slot;
     if !active.has_binding_scope()
-        && !meta.bytecode.contains_direct_eval()
+        && !meta.bytecode().contains_direct_eval()
         && meta.scope_cursor_is_none()
         && (((flags & HAS_GLOBAL_ROOT) == 0
             && (flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0)
             || (active.initialized_mutable_slots & bit) != 0
             || ((active.realm_binding_slots & bit) != 0
-                && meta.realm.binding_cells().generation() == active.realm_binding_generation))
+                && meta.realm().binding_cells().generation() == active.realm_binding_generation))
     {
         return meta.local_upvalue_cell(slot);
     }
@@ -383,11 +290,11 @@ fn warm_captured_cell<'r>(
     slot: usize,
     check_indexed_fallback: bool,
 ) -> Option<&'r BindingCell> {
-    let flags = meta.header.flags;
+    let flags = meta.header_flags();
     if (flags & FAST_CAPTURED_CELLS) != 0 && slot < FAST_RECEIVED_INDEX_BITS {
-        let idx = meta.bytecode.fast_received_index[slot];
+        let idx = meta.bytecode().fast_received_index[slot];
         if idx != u8::MAX
-            && let Some(owner) = (meta.prefix[0]).as_function()
+            && let Some(owner) = meta.callee_fn().or_else(|| meta.prefix()[0].as_function())
         {
             return owner.upvalues.get(idx as usize);
         }
@@ -420,19 +327,19 @@ fn try_captured_cell_load(
     dst: u16,
     slot: usize,
 ) -> bool {
-    let flags = meta.header.flags;
+    let flags = meta.header_flags();
     if (flags & FAST_CAPTURED_CELLS) != 0 && slot < FAST_RECEIVED_INDEX_BITS {
         debug_assert!(
             !active.has_binding_scope()
-                && !meta.bytecode.contains_direct_eval()
+                && !meta.bytecode().contains_direct_eval()
                 && meta.scope_cursor_is_none()
                 && (flags & (HAS_GLOBAL_ROOT | DIRECT_EVAL_WITH_STACK)) == 0
                 && (flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0,
             "FAST_CAPTURED_CELLS captured-cell load invariant violated"
         );
-        let idx = meta.bytecode.fast_received_index[slot];
+        let idx = meta.bytecode().fast_received_index[slot];
         if idx != u8::MAX
-            && let Some(owner) = (meta.prefix[0]).as_function()
+            && let Some(owner) = meta.callee_fn().or_else(|| meta.prefix()[0].as_function())
             && let Some(cell) = owner.upvalues.get(idx as usize)
             && let Some(dst_slot) = regs.get_mut(dst as usize)
         {
@@ -465,8 +372,8 @@ fn try_captured_cell_load_slow(
     }
     if (flags & HAS_GLOBAL_ROOT) != 0 {
         if meta.fast_global_guards(active)
-            && let Some(Some(cache)) = meta.bytecode.reg_code.local_global_caches.get(slot)
-            && cache.try_load_into(meta.realm, &mut regs[dst as usize])
+            && let Some(Some(cache)) = meta.bytecode().reg_code.local_global_caches.get(slot)
+            && cache.try_load_into(meta.realm(), &mut regs[dst as usize])
         {
             return true;
         }
@@ -503,12 +410,12 @@ fn try_captured_cell_load_cold(
                 return true;
             }
         } else if !active.has_binding_scope()
-            && !meta.bytecode.contains_direct_eval()
+            && !meta.bytecode().contains_direct_eval()
             && meta.scope_cursor_is_none()
         {
             if (active.initialized_mutable_slots & bit) != 0
                 || ((active.realm_binding_slots & bit) != 0
-                    && meta.realm.binding_cells().generation() == active.realm_binding_generation)
+                    && meta.realm().binding_cells().generation() == active.realm_binding_generation)
             {
                 if let Some(cell) = meta.local_upvalue_cell(slot)
                     && cell.copy_value_into(&mut regs[dst as usize])
@@ -516,9 +423,9 @@ fn try_captured_cell_load_cold(
                     return true;
                 }
             } else if (flags & HAS_GLOBAL_ROOT) == 0
-                && !meta.bytecode.is_direct_eval_code()
+                && !meta.bytecode().is_direct_eval_code()
                 && let Some(cell) = meta.local_upvalue_cell(slot)
-                && let Some(local) = meta.bytecode.locals.get(slot)
+                && let Some(local) = meta.bytecode().locals.get(slot)
                 && !local.sloppy_global_fallback
                 && local.name != "this"
                 && cell.copy_value_into(&mut regs[dst as usize])
@@ -533,16 +440,19 @@ fn try_captured_cell_load_cold(
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn try_private_store<'s>(
+pub(super) fn try_private_store<'s, 'c>(
     regs: &mut RegWindow<'s, '_>,
     tables: &VerifiedTables<'s, '_>,
-    active: &mut ActiveFrameCache,
+    ctx: &FastCtx<'c>,
+    frame: FrameRef<'s, 'c>,
+    active_ref: ActiveRef<'s, 'c>,
     meta: &FrameMeta<'_>,
     slot: Reg<'s>,
     src: Reg<'s>,
     assign: bool,
     src_is_local: bool,
 ) -> bool {
+    let active = active_ref.get();
     if active.fast_assign_slot_hot(slot.idx()) {
         if src_is_local {
             if active.fast_read_slot_hot(src.idx()) {
@@ -556,7 +466,7 @@ pub(super) fn try_private_store<'s>(
             }
             return try_private_store_local_src(
                 regs.as_slice_mut(tables),
-                active,
+                ctx.active_access(frame, active_ref),
                 meta,
                 slot.idx(),
                 src.raw_u16(),
@@ -575,7 +485,7 @@ pub(super) fn try_private_store<'s>(
     if src_is_local {
         return try_private_store_local_src(
             regs_slice,
-            active,
+            ctx.active_access(frame, active_ref),
             meta,
             slot.idx(),
             src.raw_u16(),
@@ -591,20 +501,27 @@ pub(super) fn try_private_store<'s>(
     if slot.idx() >= 128 {
         return false;
     }
-    try_store_local_slow(regs_slice, active, meta, slot.idx(), src.raw_u16())
+    try_store_local_slow(
+        regs_slice,
+        ctx.active_access(frame, active_ref),
+        meta,
+        slot.idx(),
+        src.raw_u16(),
+    )
 }
 
 #[inline(never)]
 fn try_private_store_local_src(
     regs: &mut [Value],
-    active: &mut ActiveFrameCache,
+    mut active: ActiveAccess<'_>,
     meta: &FrameMeta<'_>,
     slot: usize,
     src: u16,
     assign: bool,
 ) -> bool {
     let src_idx = src as usize;
-    if active.fast_read_slot_hot(src_idx) && active.fast_assign_slot_hot(slot) {
+    let act = active.get();
+    if act.fast_read_slot_hot(src_idx) && act.fast_assign_slot_hot(slot) {
         copy_reg_slot_fast(regs, slot, src_idx);
         if assign {
             crate::diagnostics::count!(authoritative_assign_local_hits);
@@ -613,29 +530,30 @@ fn try_private_store_local_src(
         }
         return true;
     }
-    if slot >= 128 || src_idx >= 128 || (active.fast_read_locals & (1_u128 << src_idx)) == 0 {
+    if slot >= 128 || src_idx >= 128 || (act.fast_read_locals & (1_u128 << src_idx)) == 0 {
         return false;
     }
     let bit = 1_u128 << slot;
     if assign {
-        if (active.fast_assign_locals & bit) != 0 {
+        if (act.fast_assign_locals & bit) != 0 {
             copy_reg_slot_fast(regs, slot, src_idx);
             crate::diagnostics::count!(authoritative_assign_local_hits);
             return true;
         }
         let value = crate::bytecode::vm_bindings::clone_local_value(&regs[src_idx]);
-        return try_assign_captured_value(active, meta, slot, value);
+        return try_assign_captured_value(act, meta, slot, value);
     }
-    if (active.fast_store_locals & bit) != 0
+    if (act.fast_store_locals & bit) != 0
         || (!meta.has_global_binding_root()
-            && (active.authoritative_slots & bit) != 0
-            && (active.local_init_mask & bit) == 0
-            && (slot < CLEAN_SIMPLE_INIT_MASK_BITS || (meta.header.flags & CLEAN_SIMPLE) == 0))
+            && (act.authoritative_slots & bit) != 0
+            && (act.local_init_mask & bit) == 0
+            && (slot < CLEAN_SIMPLE_INIT_MASK_BITS || (meta.header_flags() & CLEAN_SIMPLE) == 0))
     {
         let value = crate::bytecode::vm_bindings::clone_local_value(&regs[src_idx]);
-        set_local_under_128(regs, active, meta, slot, value);
-        crate::diagnostics::count!(authoritative_store_local_hits);
-        return true;
+        if set_local_under_128(regs, &mut active, meta, slot, value) {
+            crate::diagnostics::count!(authoritative_store_local_hits);
+            return true;
+        }
     }
     false
 }
@@ -643,24 +561,30 @@ fn try_private_store_local_src(
 #[inline(never)]
 fn try_store_local_slow(
     regs: &mut [Value],
-    active: &mut ActiveFrameCache,
+    mut active: ActiveAccess<'_>,
     meta: &FrameMeta<'_>,
     slot: usize,
     src: u16,
 ) -> bool {
     let bit = 1_u128 << slot;
-    if (active.fast_store_locals & bit) != 0
+    let act = active.get();
+    if (act.fast_store_locals & bit) != 0
         || (!meta.has_global_binding_root()
-            && (active.authoritative_slots & bit) != 0
-            && (active.local_init_mask & bit) == 0
-            && (slot < CLEAN_SIMPLE_INIT_MASK_BITS || (meta.header.flags & CLEAN_SIMPLE) == 0))
+            && (act.authoritative_slots & bit) != 0
+            && (act.local_init_mask & bit) == 0
+            && (slot < CLEAN_SIMPLE_INIT_MASK_BITS || (meta.header_flags() & CLEAN_SIMPLE) == 0))
     {
+        if (act.local_init_mask & bit) == 0 && matches!(active, ActiveAccess::Shared(_)) {
+            return false;
+        }
         let value = std::mem::replace(&mut regs[src as usize], Value::undefined());
-        set_local_under_128(regs, active, meta, slot, value);
-        crate::diagnostics::count!(authoritative_store_local_hits);
-        return true;
+        if set_local_under_128(regs, &mut active, meta, slot, value) {
+            crate::diagnostics::count!(authoritative_store_local_hits);
+            return true;
+        }
+        return false;
     }
-    try_store_local_global_cache(regs, active, meta, slot, src)
+    try_store_local_global_cache(regs, act, meta, slot, src)
 }
 
 #[inline(never)]
@@ -674,17 +598,17 @@ fn try_store_local_global_cache(
     if meta.has_global_binding_root()
         && meta.fast_global_guards(active)
         && meta
-            .bytecode
+            .bytecode()
             .reg_code
             .local_global_caches
             .get(slot)
             .is_some_and(Option::is_some)
     {
         let value = std::mem::replace(&mut regs[src as usize], Value::undefined());
-        let cache = meta.bytecode.reg_code.local_global_caches[slot]
+        let cache = meta.bytecode().reg_code.local_global_caches[slot]
             .as_ref()
             .expect("verified local global cache");
-        match cache.try_store_in_realm(meta.realm, value) {
+        match cache.try_store_in_realm(meta.realm(), value) {
             Ok(()) => return true,
             Err(restored) => {
                 regs[src as usize] = restored;
@@ -721,10 +645,10 @@ fn try_captured_cell_assign(
                 return true;
             }
             regs[src as usize] = value;
-        } else if !meta.bytecode.contains_direct_eval()
+        } else if !meta.bytecode().contains_direct_eval()
             && !meta.has_global_binding_root()
             && !meta.has_module_imports()
-            && !meta.bytecode.is_direct_eval_code()
+            && !meta.bytecode().is_direct_eval_code()
         {
             let value = std::mem::replace(&mut regs[src as usize], Value::undefined());
             if let Some(cell) = meta.local_upvalue_cell(slot) {
@@ -745,10 +669,12 @@ fn try_captured_cell_assign(
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn try_store_const_local<'s>(
+pub(super) fn try_store_const_local<'s, 'c>(
     regs: &mut RegWindow<'s, '_>,
     tables: &VerifiedTables<'s, '_>,
-    active: &mut ActiveFrameCache,
+    ctx: &FastCtx<'c>,
+    frame: FrameRef<'s, 'c>,
+    active_ref: ActiveRef<'s, 'c>,
     meta: &FrameMeta<'_>,
     constants: &[Value],
     slot: Reg<'s>,
@@ -756,7 +682,7 @@ pub(super) fn try_store_const_local<'s>(
     assign: bool,
 ) -> bool {
     debug_assert!(slot.idx() < 128);
-    if active.fast_assign_slot_hot(slot.idx()) {
+    if active_ref.get().fast_assign_slot_hot(slot.idx()) {
         let value = crate::bytecode::vm_bindings::clone_local_value(tables.const_at(const_idx));
         store_slot(regs.get_mut(slot), value);
         if assign {
@@ -768,7 +694,7 @@ pub(super) fn try_store_const_local<'s>(
     }
     try_store_const_local_slow(
         regs.as_slice_mut(tables),
-        active,
+        ctx.active_access(frame, active_ref),
         meta,
         constants,
         slot.idx(),
@@ -780,7 +706,7 @@ pub(super) fn try_store_const_local<'s>(
 #[inline(never)]
 fn try_store_const_local_slow(
     regs: &mut [Value],
-    active: &mut ActiveFrameCache,
+    mut active: ActiveAccess<'_>,
     meta: &FrameMeta<'_>,
     constants: &[Value],
     slot: usize,
@@ -788,8 +714,9 @@ fn try_store_const_local_slow(
     assign: bool,
 ) -> bool {
     let bit = 1_u128 << slot;
+    let act = active.get();
     if assign {
-        if (active.fast_assign_locals & bit) != 0
+        if (act.fast_assign_locals & bit) != 0
             && let Some(constant) = constants.get(const_idx)
         {
             let value = crate::bytecode::vm_bindings::clone_local_value(constant);
@@ -797,21 +724,23 @@ fn try_store_const_local_slow(
             crate::diagnostics::count!(authoritative_assign_local_hits);
             return true;
         }
-        return try_store_const_captured_cell(active, meta, constants, slot, const_idx);
+        return try_store_const_captured_cell(act, meta, constants, slot, const_idx);
     }
-    if ((active.fast_store_locals & bit) != 0
+    if ((act.fast_store_locals & bit) != 0
         || (!meta.has_global_binding_root()
-            && (active.authoritative_slots & bit) != 0
-            && (active.local_init_mask & bit) == 0
-            && (slot < CLEAN_SIMPLE_INIT_MASK_BITS || (meta.header.flags & CLEAN_SIMPLE) == 0)))
+            && (act.authoritative_slots & bit) != 0
+            && (act.local_init_mask & bit) == 0
+            && (slot < CLEAN_SIMPLE_INIT_MASK_BITS || (meta.header_flags() & CLEAN_SIMPLE) == 0)))
         && let Some(constant) = constants.get(const_idx)
     {
         let value = crate::bytecode::vm_bindings::clone_local_value(constant);
-        set_local_under_128(regs, active, meta, slot, value);
-        crate::diagnostics::count!(authoritative_store_local_hits);
-        return true;
+        if set_local_under_128(regs, &mut active, meta, slot, value) {
+            crate::diagnostics::count!(authoritative_store_local_hits);
+            return true;
+        }
+        return false;
     }
-    try_store_const_local_global_cache(active, meta, constants, slot, const_idx)
+    try_store_const_local_global_cache(act, meta, constants, slot, const_idx)
 }
 
 #[inline(never)]
@@ -824,11 +753,11 @@ fn try_store_const_local_global_cache(
 ) -> bool {
     if meta.has_global_binding_root()
         && meta.fast_global_guards(active)
-        && let Some(Some(cache)) = meta.bytecode.reg_code.local_global_caches.get(slot)
+        && let Some(Some(cache)) = meta.bytecode().reg_code.local_global_caches.get(slot)
         && let Some(constant) = constants.get(const_idx)
     {
         let value = crate::bytecode::vm_bindings::clone_local_value(constant);
-        return cache.try_store_in_realm(meta.realm, value).is_ok();
+        return cache.try_store_in_realm(meta.realm(), value).is_ok();
     }
     false
 }
@@ -856,10 +785,10 @@ fn try_store_const_captured_cell(
                 cell.replace_initialized_mutable(value);
                 return true;
             }
-        } else if !meta.bytecode.contains_direct_eval()
+        } else if !meta.bytecode().contains_direct_eval()
             && !meta.has_global_binding_root()
             && !meta.has_module_imports()
-            && !meta.bytecode.is_direct_eval_code()
+            && !meta.bytecode().is_direct_eval_code()
             && let Some(cell) = meta.local_upvalue_cell(slot)
         {
             let value = crate::bytecode::vm_bindings::clone_local_value(constant);
@@ -877,11 +806,11 @@ fn read_captured_number_inline(
     meta: &FrameMeta<'_>,
     slot: usize,
 ) -> Option<f64> {
-    let flags = meta.header.flags;
+    let flags = meta.header_flags();
     if (flags & HAS_GLOBAL_ROOT) != 0 {
         if meta.fast_global_guards(active)
-            && let Some(Some(cache)) = meta.bytecode.reg_code.local_global_caches.get(slot)
-            && let Some(number) = cache.try_load_number(meta.realm)
+            && let Some(Some(cache)) = meta.bytecode().reg_code.local_global_caches.get(slot)
+            && let Some(number) = cache.try_load_number(meta.realm())
         {
             return Some(number);
         }
@@ -907,21 +836,21 @@ fn read_captured_number_cold(
                 .and_then(|cell| cell.number_if_active_object_route());
         }
         if !active.has_binding_scope()
-            && !meta.bytecode.contains_direct_eval()
+            && !meta.bytecode().contains_direct_eval()
             && meta.scope_cursor_is_none()
         {
             if (active.initialized_mutable_slots & bit) != 0
                 || ((active.realm_binding_slots & bit) != 0
-                    && meta.realm.binding_cells().generation() == active.realm_binding_generation)
+                    && meta.realm().binding_cells().generation() == active.realm_binding_generation)
             {
                 return meta
                     .local_upvalue_cell(slot)
                     .and_then(|cell| cell.number_if_active_object_route());
             }
             if (flags & HAS_GLOBAL_ROOT) == 0
-                && !meta.bytecode.is_direct_eval_code()
+                && !meta.bytecode().is_direct_eval_code()
                 && let Some(cell) = meta.local_upvalue_cell(slot)
-                && let Some(local) = meta.bytecode.locals.get(slot)
+                && let Some(local) = meta.bytecode().locals.get(slot)
                 && !local.sloppy_global_fallback
                 && local.name != "this"
             {
@@ -941,9 +870,9 @@ pub(super) fn try_assign_captured_value(
 ) -> bool {
     if meta.has_global_binding_root()
         && meta.fast_global_guards(active)
-        && let Some(Some(cache)) = meta.bytecode.reg_code.local_global_caches.get(slot)
+        && let Some(Some(cache)) = meta.bytecode().reg_code.local_global_caches.get(slot)
     {
-        return cache.try_store_in_realm(meta.realm, value).is_ok();
+        return cache.try_store_in_realm(meta.realm(), value).is_ok();
     }
     let bit = 1_u128 << slot;
     if !meta.direct_eval_with_stack() && !active.has_binding_scope() && meta.scope_cursor_is_none()
@@ -953,10 +882,10 @@ pub(super) fn try_assign_captured_value(
                 cell.replace_initialized_mutable(value);
                 return true;
             }
-        } else if !meta.bytecode.contains_direct_eval()
+        } else if !meta.bytecode().contains_direct_eval()
             && !meta.has_global_binding_root()
             && !meta.has_module_imports()
-            && !meta.bytecode.is_direct_eval_code()
+            && !meta.bytecode().is_direct_eval_code()
             && let Some(cell) = meta.local_upvalue_cell(slot)
         {
             return cell.try_replace_initialized_lexical(value).is_ok();
@@ -1596,7 +1525,7 @@ pub(super) fn try_compare_global_const_numbers(
         return None;
     }
     let right = constants.get(const_idx).and_then(crate::Value::as_number)?;
-    let left = cache.try_load_number(meta.realm)?;
+    let left = cache.try_load_number(meta.realm())?;
     eval_number_compare(left, right, op)
 }
 
@@ -1627,20 +1556,23 @@ pub(super) fn try_number_unary<'s>(
 #[inline(never)]
 pub(super) fn try_fast_clear_local(
     regs: &mut [Value],
-    active: &mut ActiveFrameCache,
+    mut active: ActiveAccess<'_>,
     header_flags: u32,
     slot: usize,
 ) -> bool {
+    let Some(active_mut) = active.get_mut() else {
+        return false;
+    };
     if slot < 128
-        && (active.authoritative_slots & (1_u128 << slot)) != 0
+        && (active_mut.authoritative_slots & (1_u128 << slot)) != 0
         && (slot < CLEAN_SIMPLE_INIT_MASK_BITS || (header_flags & CLEAN_SIMPLE) == 0)
     {
         clear_slot(&mut regs[slot]);
         let clear = !(1_u128 << slot);
-        active.local_init_mask &= clear;
-        active.fast_read_locals &= clear;
-        active.fast_assign_locals &= clear;
-        active.fast_local_flags = 0;
+        active_mut.local_init_mask &= clear;
+        active_mut.fast_read_locals &= clear;
+        active_mut.fast_assign_locals &= clear;
+        active_mut.fast_local_flags = 0;
         return true;
     }
     false
@@ -1843,7 +1775,7 @@ impl Vm<'_, '_> {
     ) {
         verify_dispatch_interval_inner::<SLOW>(
             &self.active,
-            self.top_header(),
+            self.top_header().flags,
             self.current_bytecode(),
             authority_at_entry,
             pc,
@@ -1856,7 +1788,7 @@ impl Vm<'_, '_> {
 #[inline(never)]
 pub(super) fn verify_dispatch_interval_inner<const SLOW: bool>(
     active: &ActiveFrameCache,
-    header: &FrameHeader,
+    header_flags: u32,
     bytecode: &Bytecode,
     authority_at_entry: u128,
     pc: usize,
@@ -1871,7 +1803,7 @@ pub(super) fn verify_dispatch_interval_inner<const SLOW: bool>(
     }
     debug_assert!(
         SLOW || (!active.has_binding_scope()
-            && (header.flags & crate::bytecode::frame_bank::REFERENCE_HOOKS) == 0
+            && (header_flags & crate::bytecode::frame_bank::REFERENCE_HOOKS) == 0
             && active.authoritative_slots == authority_at_entry),
         "the fast dispatch loop outlived a slow-path change"
     );

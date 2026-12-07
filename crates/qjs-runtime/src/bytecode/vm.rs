@@ -32,6 +32,7 @@ use crate::{
 };
 
 pub(super) mod frame_access;
+mod frame_meta;
 mod general_ops;
 mod inline_data;
 mod inline_props;
@@ -41,10 +42,7 @@ mod rare_ops;
 pub(super) mod unchecked;
 
 pub(in crate::bytecode) use frame_access::{ActiveFrameCache, ColdFrame};
-use frame_access::{
-    resolve_frame_bytecode_and_realm, resolve_frame_creation, resolve_frame_scope_cursor,
-};
-use inline_data::FrameMeta;
+use frame_access::{resolve_frame_creation, resolve_frame_scope_cursor};
 use unchecked::{Pc, Reg};
 
 pub(super) fn eval_bytecode(bytecode: &Bytecode) -> Result<Value, RuntimeError> {
@@ -395,59 +393,48 @@ impl Vm<'_, '_> {
             }
             self.verify_binding_authority();
             let authority_at_entry = self.active.authoritative_slots;
-            let header = &self.runtime.active_storage.frames[top_idx];
-            let base = header.service.base as usize;
-            let width = header.width as usize;
-            let entry_pc = header.pc as usize;
+            let is_root = top_idx == self.boundary_depth;
+            let root_env = self.root_env.as_deref();
+            let allow_fast_calls = false;
 
-            let (pc, exit_tag, slow_inst): (usize, unchecked::SegmentTag, RegInst) = {
-                let (before_frame, frame_tail) =
-                    self.runtime.active_storage.registers.split_at_mut(base);
-                let prefix: &[Value] = &before_frame[base - PREFIX..base];
-                let regs_slice: &mut [Value] = &mut frame_tail[..width];
-                let is_root = top_idx == self.boundary_depth;
-                let root_env = self.root_env.as_deref();
-                let (bytecode, realm) = resolve_frame_bytecode_and_realm(
-                    is_root,
-                    self.root_bytecode,
-                    root_env,
-                    prefix,
-                    header,
+            let (pc, exit_tag, slow_inst, fast_depth): (
+                usize,
+                unchecked::SegmentTag,
+                RegInst,
+                usize,
+            ) = unchecked::enter_fast_segment(
+                &mut self.runtime.active_storage,
+                top_idx,
+                &mut self.active,
+                self.root_bytecode,
+                root_env,
+                is_root,
+                self.runtime.stack_policy.js_frames_cell(),
+                self.runtime.stack_policy.max_js_frames(),
+                self.runtime.stack_policy.interrupt_state_cell(),
+                allow_fast_calls,
+                DispatchSegment::<SLOW> {
+                    #[cfg(debug_assertions)]
+                    authority_at_entry,
+                },
+            );
+
+            // Outside `'segment`: `regs` borrow is ended; materialize any
+            // pending in-dispatch frames before handling slow misses/interrupts.
+            let authority_at_entry = if fast_depth == 0 {
+                self.runtime.active_storage.frames[top_idx].pc = pc as u32;
+                authority_at_entry
+            } else {
+                self.flush_active_to_top();
+                unchecked::materialize_fast_frames(
+                    &mut self.runtime.active_storage,
+                    top_idx,
+                    fast_depth,
+                    pc,
+                    &mut self.active,
                 );
-                let domain = realm.atoms();
-                let interrupt_state = self.runtime.stack_policy.interrupt_state_cell();
-                let active = &mut self.active;
-                let reg_code = &bytecode.reg_code;
-                let header_flags = header.flags;
-                let meta = FrameMeta {
-                    prefix,
-                    header,
-                    bytecode,
-                    realm,
-                    domain,
-                    root_env,
-                    is_root,
-                };
-
-                unchecked::enter_segment(
-                    regs_slice,
-                    &reg_code.insts,
-                    entry_pc,
-                    DispatchSegment::<SLOW> {
-                        active,
-                        meta,
-                        reg_code,
-                        interrupt_state,
-                        header_flags,
-                        #[cfg(debug_assertions)]
-                        authority_at_entry,
-                    },
-                )
+                self.active.authoritative_slots
             };
-
-            // Outside `'segment`: `regs` borrow is ended; handle backedge
-            // interrupt polls, fast frame transitions, and cold segment misses.
-            self.runtime.active_storage.frames[top_idx].pc = pc as u32;
             match exit_tag {
                 unchecked::SegmentTag::OutOfBounds => {
                     return Err(RuntimeError {
@@ -862,49 +849,44 @@ impl Vm<'_, '_> {
     }
 }
 
-struct DispatchSegment<'a, 'c, const SLOW: bool> {
-    active: &'a mut ActiveFrameCache,
-    meta: FrameMeta<'c>,
-    reg_code: &'c super::reg_code::RegCode,
-    interrupt_state: &'c std::cell::Cell<u8>,
-    header_flags: u32,
+struct DispatchSegment<const SLOW: bool> {
     #[cfg(debug_assertions)]
     authority_at_entry: u128,
 }
 
-impl<'a, 'r, 'c, const SLOW: bool> unchecked::SegmentRunner<'r, 'c>
-    for DispatchSegment<'a, 'c, SLOW>
-{
-    type Output = (usize, unchecked::SegmentTag, RegInst);
+impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for DispatchSegment<SLOW> {
+    type Output = (usize, unchecked::SegmentTag, RegInst, usize);
 
     #[cfg_attr(debug_assertions, inline(never))]
     #[cfg_attr(not(debug_assertions), inline(always))]
     fn run<'s>(
         self,
-        code: unchecked::CodeRef<'s, 'c>,
+        ctx: unchecked::FastCtx<'c>,
+        frame: unchecked::FrameRef<'s, 'c>,
         mut regs: unchecked::RegWindow<'s, 'r>,
-        tables: unchecked::VerifiedTables<'s, 'c>,
+        active_ref: unchecked::ActiveRef<'s, 'c>,
         mut pc: Pc<'s>,
-    ) -> (usize, unchecked::SegmentTag, RegInst) {
-        let active = self.active;
-        let meta = self.meta;
-        let reg_code = self.reg_code;
+    ) -> (usize, unchecked::SegmentTag, RegInst, usize) {
+        let code = frame.code_ref();
+        let tables = frame.tables();
+        let active = active_ref.get();
+        let meta = frame.meta();
         let constants = tables.constants();
-        let interrupt_state = self.interrupt_state;
-        let header_flags = self.header_flags;
+        let reg_code = &frame.bytecode().reg_code;
+        let interrupt_state = ctx.interrupt_state();
+        let header_flags = frame.header_flags();
         #[cfg(debug_assertions)]
         let authority_at_entry = self.authority_at_entry;
-        let header = meta.header;
-        let bytecode = meta.bytecode;
-        let realm = meta.realm;
-        let prefix = meta.prefix;
-        let root_env = meta.root_env;
-        let is_root = meta.is_root;
+        let bytecode = frame.bytecode();
+        let realm = frame.realm();
+        let prefix = frame.prefix();
+        let root_env = frame.root_env();
+        let is_root = frame.is_root();
         let exit: unchecked::SegmentExit<'_> = 'dispatch: loop {
             #[cfg(debug_assertions)]
             inline_data::verify_dispatch_interval_inner::<SLOW>(
                 active,
-                header,
+                header_flags,
                 bytecode,
                 authority_at_entry,
                 code.pc_index(pc),
@@ -930,6 +912,9 @@ impl<'a, 'r, 'c, const SLOW: bool> unchecked::SegmentRunner<'r, 'c>
                             crate::diagnostics::count!(binding_boundary_events);
                             crate::diagnostics::count!(dispatched_general_ops);
                             if SLOW {
+                                let Some(header) = frame.header() else {
+                                    break 'dispatch unchecked::SegmentExit::Miss(after_pc);
+                                };
                                 let admission = AdmissionContext {
                                     creation: resolve_frame_creation(
                                         is_root,
@@ -992,7 +977,7 @@ impl<'a, 'r, 'c, const SLOW: bool> unchecked::SegmentRunner<'r, 'c>
                             crate::diagnostics::count!(dispatched_general_ops);
                             if inline_data::try_fast_clear_local(
                                 regs.as_slice_mut(&tables),
-                                active,
+                                ctx.active_access(frame, active_ref),
                                 header_flags,
                                 inst.reg_a().idx(),
                             ) {
@@ -1030,7 +1015,9 @@ impl<'a, 'r, 'c, const SLOW: bool> unchecked::SegmentRunner<'r, 'c>
                             if inline_data::try_private_store(
                                 &mut regs,
                                 &tables,
-                                active,
+                                &ctx,
+                                frame,
+                                active_ref,
                                 &meta,
                                 inst.reg_a(),
                                 inst.reg_b(),
@@ -1054,7 +1041,9 @@ impl<'a, 'r, 'c, const SLOW: bool> unchecked::SegmentRunner<'r, 'c>
                             if inline_data::try_store_const_local(
                                 &mut regs,
                                 &tables,
-                                active,
+                                &ctx,
+                                frame,
+                                active_ref,
                                 &meta,
                                 constants,
                                 inst.reg_a(),
@@ -1099,7 +1088,7 @@ impl<'a, 'r, 'c, const SLOW: bool> unchecked::SegmentRunner<'r, 'c>
                             }
                             if inline_data::try_fast_global_op(
                                 regs.as_slice_mut(&tables),
-                                active,
+                                ctx.active_access(frame, active_ref),
                                 &meta,
                                 raw,
                                 reg_code,
@@ -1815,16 +1804,19 @@ impl<'a, 'r, 'c, const SLOW: bool> unchecked::SegmentRunner<'r, 'c>
             }
             pc = target;
         };
+        let depth = ctx.fast_depth(frame);
         match exit {
             unchecked::SegmentExit::Interrupt(target) => (
                 code.pc_index(target),
                 unchecked::SegmentTag::Interrupt,
                 RegInst::new(RegOp::Unreachable),
+                depth,
             ),
             unchecked::SegmentExit::Miss(after) => (
                 code.after_pc_index(after),
                 unchecked::SegmentTag::Miss,
                 code.inst_copy_prev(after),
+                depth,
             ),
         }
     }

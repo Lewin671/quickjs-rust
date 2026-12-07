@@ -20,7 +20,7 @@ use crate::{
 };
 
 use super::{
-    frame_bank::{DIRECT_EVAL_WITH_STACK, FrameHeader, HAS_GLOBAL_ROOT, store_slot},
+    frame_bank::{DIRECT_EVAL_WITH_STACK, HAS_GLOBAL_ROOT, store_slot},
     ir::{Bytecode, Local},
     named_property_cache::NamedPropertyCache,
     reg_code::NO_REG,
@@ -425,18 +425,20 @@ impl GlobalBindingCache {
     #[inline(always)]
     fn clear_mirror_slot_if_needed(
         regs: &mut [Value],
-        active: &mut ActiveFrameCache,
-        header: &FrameHeader,
+        active: Option<&mut ActiveFrameCache>,
+        header_flags: u32,
         bytecode: &Bytecode,
         mirror_slot: u16,
     ) {
-        if mirror_slot != NO_REG {
+        if mirror_slot != NO_REG
+            && let Some(active) = active
+        {
             let slot_idx = mirror_slot as usize;
             if slot_idx < 128
                 && (active.local_init_mask & (1_u128 << slot_idx)) != 0
-                && (header.flags & HAS_GLOBAL_ROOT) == 0
+                && (header_flags & HAS_GLOBAL_ROOT) == 0
             {
-                Self::clear_mirror_slot_cold(regs, active, header, bytecode, slot_idx);
+                Self::clear_mirror_slot_cold(regs, active, header_flags, bytecode, slot_idx);
             }
         }
     }
@@ -446,7 +448,7 @@ impl GlobalBindingCache {
     fn clear_mirror_slot_cold(
         regs: &mut [Value],
         active: &mut ActiveFrameCache,
-        header: &FrameHeader,
+        header_flags: u32,
         bytecode: &Bytecode,
         slot_idx: usize,
     ) {
@@ -465,7 +467,7 @@ impl GlobalBindingCache {
                 active.recompute_fast_local_masks(
                     bytecode.mutable_mask(),
                     bytecode.locals.len(),
-                    (header.flags & DIRECT_EVAL_WITH_STACK) != 0,
+                    (header_flags & DIRECT_EVAL_WITH_STACK) != 0,
                 );
             }
         }
@@ -476,8 +478,8 @@ impl GlobalBindingCache {
     fn eval_store_entry(
         entry: &GlobalStoreEntry,
         regs: &mut [Value],
-        active: &mut ActiveFrameCache,
-        header: &FrameHeader,
+        active: Option<&mut ActiveFrameCache>,
+        header_flags: u32,
         bytecode: &Bytecode,
         realm: &Realm,
         src_reg: u16,
@@ -532,7 +534,13 @@ impl GlobalBindingCache {
                     cell.publish_object_value(cell_value)
                 };
                 debug_assert!(published, "guarded ObjectStorage cell must accept write");
-                Self::clear_mirror_slot_if_needed(regs, active, header, bytecode, mirror_slot);
+                Self::clear_mirror_slot_if_needed(
+                    regs,
+                    active,
+                    header_flags,
+                    bytecode,
+                    mirror_slot,
+                );
                 true
             }
             GlobalStoreEntry::Lexical {
@@ -559,26 +567,33 @@ impl GlobalBindingCache {
     pub(super) fn try_store(
         &self,
         regs: &mut [Value],
-        active: &mut ActiveFrameCache,
-        header: &FrameHeader,
+        mut active: Option<&mut ActiveFrameCache>,
+        header_flags: u32,
         bytecode: &Bytecode,
         realm: &Realm,
         src_reg: u16,
         mirror_slot: u16,
     ) -> bool {
-        if mirror_slot != NO_REG && mirror_slot >= 128 {
+        if mirror_slot != NO_REG && (mirror_slot >= 128 || active.is_none()) {
             return false;
         }
         let state = self.state.borrow();
         let entry_ok = match &state.store {
             GlobalStoreEntry::Empty => return false,
             entry => Self::eval_store_entry(
-                entry, regs, active, header, bytecode, realm, src_reg, NO_REG,
+                entry,
+                regs,
+                active.as_deref_mut(),
+                header_flags,
+                bytecode,
+                realm,
+                src_reg,
+                NO_REG,
             ),
         };
         drop(state);
         if entry_ok {
-            Self::clear_mirror_slot_if_needed(regs, active, header, bytecode, mirror_slot);
+            Self::clear_mirror_slot_if_needed(regs, active, header_flags, bytecode, mirror_slot);
         }
         entry_ok
     }
@@ -743,8 +758,8 @@ impl GlobalBindingCache {
     fn eval_update_entry(
         entry: &GlobalStoreEntry,
         regs: &mut [Value],
-        active: &mut ActiveFrameCache,
-        header: &FrameHeader,
+        active: Option<&mut ActiveFrameCache>,
+        header_flags: u32,
         bytecode: &Bytecode,
         realm: &Realm,
         delta: f64,
@@ -752,7 +767,7 @@ impl GlobalBindingCache {
     ) -> bool {
         let ok = Self::eval_update_in_realm(entry, realm, delta);
         if ok && matches!(entry, GlobalStoreEntry::ObjectData { .. }) {
-            Self::clear_mirror_slot_if_needed(regs, active, header, bytecode, mirror_slot);
+            Self::clear_mirror_slot_if_needed(regs, active, header_flags, bytecode, mirror_slot);
         }
         ok
     }
@@ -762,14 +777,14 @@ impl GlobalBindingCache {
     pub(super) fn try_update_number(
         &self,
         regs: &mut [Value],
-        active: &mut ActiveFrameCache,
-        header: &FrameHeader,
+        mut active: Option<&mut ActiveFrameCache>,
+        header_flags: u32,
         bytecode: &Bytecode,
         realm: &Realm,
         op: qjs_ast::UpdateOp,
         mirror_slot: u16,
     ) -> bool {
-        if mirror_slot != NO_REG && mirror_slot >= 128 {
+        if mirror_slot != NO_REG && (mirror_slot >= 128 || active.is_none()) {
             return false;
         }
         let delta = match op {
@@ -779,13 +794,20 @@ impl GlobalBindingCache {
         let state = self.state.borrow();
         let ok = match &state.store {
             GlobalStoreEntry::Empty => return false,
-            entry => {
-                Self::eval_update_entry(entry, regs, active, header, bytecode, realm, delta, NO_REG)
-            }
+            entry => Self::eval_update_entry(
+                entry,
+                regs,
+                active.as_deref_mut(),
+                header_flags,
+                bytecode,
+                realm,
+                delta,
+                NO_REG,
+            ),
         };
         drop(state);
         if ok {
-            Self::clear_mirror_slot_if_needed(regs, active, header, bytecode, mirror_slot);
+            Self::clear_mirror_slot_if_needed(regs, active, header_flags, bytecode, mirror_slot);
         }
         ok
     }

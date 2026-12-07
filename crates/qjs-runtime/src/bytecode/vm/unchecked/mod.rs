@@ -1730,6 +1730,7 @@ pub(super) enum SegmentTag {
 /// `run` with `#[cfg_attr(not(debug_assertions), inline(always))]` (which Rust
 /// closures cannot carry), guaranteeing single-function release codegen while
 /// keeping debug builds out-of-line for callback recursion depth.
+#[cfg(test)]
 pub(super) trait SegmentRunner<'r, 'c> {
     type Output;
 
@@ -1745,6 +1746,7 @@ pub(super) trait SegmentRunner<'r, 'c> {
 /// Single segment-entry proof boundary: checks `entry_pc` and `regs.len()`
 /// once (all bytecode tables are structurally co-owned by `verified`), then
 /// invokes `runner.run(...)` with a fresh invariant lifetime brand `'s`.
+#[cfg(test)]
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn enter_segment<
@@ -1790,6 +1792,13 @@ pub(super) fn enter_segment<
     runner.run(code, window, tables, Pc(entry_ptr, brand))
 }
 
+mod fast_frame;
+pub(in crate::bytecode) use fast_frame::FastFrame;
+pub(super) use fast_frame::{
+    ActiveAccess, ActiveRef, FastCtx, FastSegmentRunner, FrameRef, enter_fast_segment,
+    materialize_fast_frames,
+};
+
 #[cfg(test)]
-#[path = "unchecked_tests.rs"]
+#[path = "../unchecked_tests.rs"]
 mod tests;

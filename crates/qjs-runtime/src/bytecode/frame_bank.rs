@@ -105,6 +105,7 @@ impl FrameHeader {
 pub(crate) struct FrameStorage {
     pub(crate) registers: Vec<Value>,
     pub(crate) frames: Vec<FrameHeader>,
+    pub(in crate::bytecode) fast_frames: Vec<super::vm::unchecked::FastFrame>,
     pub(in crate::bytecode) poison: bool,
 }
 impl FrameStorage {
@@ -112,6 +113,7 @@ impl FrameStorage {
         std::mem::size_of::<Self>()
             + self.registers.capacity() * std::mem::size_of::<Value>()
             + self.frames.capacity() * std::mem::size_of::<FrameHeader>()
+            + self.fast_frames.capacity() * std::mem::size_of::<super::vm::unchecked::FastFrame>()
     }
     #[inline]
     pub(in crate::bytecode) fn reserve(&mut self, needed: usize) -> Result<(), RuntimeError> {
