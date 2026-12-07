@@ -109,9 +109,7 @@ impl<'r> FrameMeta<'r> {
 
     #[inline(always)]
     pub(super) fn local_upvalue_cell(&self, slot: usize) -> Option<&'r BindingCell> {
-        if let Some(header) = self.header() {
-            resolve_local_upvalue_cell(self.prefix(), header, self.bytecode(), slot)
-        } else if (self.header_flags() & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0
+        if (self.header_flags() & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0
             && let Some(owner) = self.callee_fn()
         {
             if slot < FAST_RECEIVED_INDEX_BITS {
@@ -124,7 +122,10 @@ impl<'r> FrameMeta<'r> {
             {
                 return owner.upvalues.get(index);
             }
-            None
+            return None;
+        }
+        if let Some(header) = self.header() {
+            resolve_local_upvalue_cell(self.prefix(), header, self.bytecode(), slot)
         } else {
             None
         }

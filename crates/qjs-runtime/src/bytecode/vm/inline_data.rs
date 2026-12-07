@@ -294,7 +294,7 @@ fn warm_captured_cell<'r>(
     if (flags & FAST_CAPTURED_CELLS) != 0 && slot < FAST_RECEIVED_INDEX_BITS {
         let idx = meta.bytecode().fast_received_index[slot];
         if idx != u8::MAX
-            && let Some(owner) = meta.callee_fn().or_else(|| meta.prefix()[0].as_function())
+            && let Some(owner) = meta.callee_fn()
         {
             return owner.upvalues.get(idx as usize);
         }
@@ -339,7 +339,7 @@ fn try_captured_cell_load(
         );
         let idx = meta.bytecode().fast_received_index[slot];
         if idx != u8::MAX
-            && let Some(owner) = meta.callee_fn().or_else(|| meta.prefix()[0].as_function())
+            && let Some(owner) = meta.callee_fn()
             && let Some(cell) = owner.upvalues.get(idx as usize)
             && let Some(dst_slot) = regs.get_mut(dst as usize)
         {

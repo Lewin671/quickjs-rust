@@ -403,7 +403,7 @@ pub(in crate::bytecode::vm) trait FastSegmentRunner<'r, 'c> {
 
     fn run<'s>(
         self,
-        ctx: FastCtx<'c>,
+        ctx: &FastCtx<'c>,
         frame: FrameRef<'s, 'c>,
         regs: RegWindow<'s, 'r>,
         active: ActiveRef<'s, 'c>,
@@ -507,7 +507,11 @@ pub(in crate::bytecode::vm) fn enter_fast_segment<
             domain: domain_ptr,
             header: header_ptr,
             root_env: root_env.map_or(std::ptr::null(), |e| e as *const ActivationContext),
-            callee_val_ptr: std::ptr::null(),
+            callee_val_ptr: if is_root {
+                std::ptr::null()
+            } else {
+                prefix_ptr
+            },
             regs_base_idx: base as u32,
             callee_source_slot: 0,
             header_flags,
@@ -540,7 +544,7 @@ pub(in crate::bytecode::vm) fn enter_fast_segment<
     // SAFETY: `entry_pc < insts_len` was verified above.
     let entry_ptr = unsafe { code_base.add(entry_pc) };
     let out = runner.run(
-        ctx,
+        &ctx,
         FrameRef::from_ptr(frame_base),
         window,
         ActiveRef {
@@ -681,7 +685,7 @@ mod tests {
             type Output = (usize, SegmentTag, RegInst, usize);
             fn run<'s>(
                 self,
-                ctx: FastCtx<'c>,
+                ctx: &FastCtx<'c>,
                 frame: FrameRef<'s, 'c>,
                 regs: RegWindow<'s, 'r>,
                 active: ActiveRef<'s, 'c>,

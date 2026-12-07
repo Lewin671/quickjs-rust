@@ -861,7 +861,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
     #[cfg_attr(not(debug_assertions), inline(always))]
     fn run<'s>(
         self,
-        ctx: unchecked::FastCtx<'c>,
+        ctx: &unchecked::FastCtx<'c>,
         frame: unchecked::FrameRef<'s, 'c>,
         mut regs: unchecked::RegWindow<'s, 'r>,
         active_ref: unchecked::ActiveRef<'s, 'c>,
@@ -871,23 +871,14 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
         let tables = frame.tables();
         let active = active_ref.get();
         let meta = frame.meta();
-        let constants = tables.constants();
-        let reg_code = &frame.bytecode().reg_code;
-        let interrupt_state = ctx.interrupt_state();
-        let header_flags = frame.header_flags();
         #[cfg(debug_assertions)]
         let authority_at_entry = self.authority_at_entry;
-        let bytecode = frame.bytecode();
-        let realm = frame.realm();
-        let prefix = frame.prefix();
-        let root_env = frame.root_env();
-        let is_root = frame.is_root();
         let exit: unchecked::SegmentExit<'_> = 'dispatch: loop {
             #[cfg(debug_assertions)]
             inline_data::verify_dispatch_interval_inner::<SLOW>(
                 active,
-                header_flags,
-                bytecode,
+                frame.header_flags(),
+                frame.bytecode(),
                 authority_at_entry,
                 code.pc_index(pc),
                 code.as_slice(),
@@ -915,30 +906,34 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                 let Some(header) = frame.header() else {
                                     break 'dispatch unchecked::SegmentExit::Miss(after_pc);
                                 };
+                                let hf = frame.header_flags();
+                                let is_root = frame.is_root();
+                                let root_env = frame.root_env();
                                 let admission = AdmissionContext {
                                     creation: resolve_frame_creation(
                                         is_root,
-                                        header_flags,
+                                        hf,
                                         root_env,
-                                        prefix,
+                                        frame.prefix(),
                                         header.service.owner.get().map(|b| &**b),
                                     ),
                                     has_scope_cursor: resolve_frame_scope_cursor(
-                                        is_root,
-                                        header_flags,
-                                        root_env,
-                                        header,
+                                        is_root, hf, root_env, header,
                                     )
                                     .is_some(),
-                                    has_global_root: (header_flags & HAS_GLOBAL_ROOT) != 0,
+                                    has_global_root: (hf & HAS_GLOBAL_ROOT) != 0,
                                 };
                                 if !active.has_binding_scope()
                                     && active.active_reference_count == 0
                                     && ((inst.flags() & 2) == 0
-                                        || bytecode.binding_plan.references.try_elide_event_inline(
-                                            inst.raw().imm as usize,
-                                            admission,
-                                        ))
+                                        || frame
+                                            .bytecode()
+                                            .binding_plan
+                                            .references
+                                            .try_elide_event_inline(
+                                                inst.raw().imm as usize,
+                                                admission,
+                                            ))
                                 {
                                     pc = inst.next_pc();
                                     continue 'dispatch;
@@ -978,7 +973,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                             if inline_data::try_fast_clear_local(
                                 regs.as_slice_mut(&tables),
                                 ctx.active_access(frame, active_ref),
-                                header_flags,
+                                frame.header_flags(),
                                 inst.reg_a().idx(),
                             ) {
                                 pc = inst.next_pc();
@@ -1015,7 +1010,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                             if inline_data::try_private_store(
                                 &mut regs,
                                 &tables,
-                                &ctx,
+                                ctx,
                                 frame,
                                 active_ref,
                                 &meta,
@@ -1041,11 +1036,11 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                             if inline_data::try_store_const_local(
                                 &mut regs,
                                 &tables,
-                                &ctx,
+                                ctx,
                                 frame,
                                 active_ref,
                                 &meta,
-                                constants,
+                                tables.constants(),
                                 inst.reg_a(),
                                 inst.const_imm(),
                                 assign,
@@ -1058,7 +1053,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                         RegOp::LoadThis => {
                             let inst = fetched.narrow::<{ RegOp::LoadThis as u8 }>();
                             crate::diagnostics::count!(dispatched_global_binding_ops);
-                            if (header_flags & DIRECT_EVAL_WITH_STACK) == 0
+                            if (frame.header_flags() & DIRECT_EVAL_WITH_STACK) == 0
                                 && let Some(receiver) = meta.initialized_receiver()
                             {
                                 super::frame_bank::copy_value_into_slot(
@@ -1091,8 +1086,8 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                 ctx.active_access(frame, active_ref),
                                 &meta,
                                 raw,
-                                reg_code,
-                                constants,
+                                &frame.bytecode().reg_code,
+                                tables.constants(),
                             ) {
                                 pc = next_pc;
                                 continue 'dispatch;
@@ -1109,7 +1104,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                 &tables,
                                 active,
                                 &meta,
-                                header_flags,
+                                frame.header_flags(),
                                 inst,
                                 site,
                             ) {
@@ -1267,7 +1262,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                 .is_some_and(|f| f.native_entry.is_some())
                                 && super::vm_fast_native::try_fast_native_slice_call_in_regs(
                                     regs.as_slice_mut(&tables),
-                                    realm,
+                                    frame.realm(),
                                     eff_dst,
                                     None,
                                     callee_reg.raw_u16(),
@@ -1297,7 +1292,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                 .is_some_and(|f| f.native_entry.is_some())
                                 && super::vm_fast_native::try_fast_native_slice_call_in_regs(
                                     regs.as_slice_mut(&tables),
-                                    realm,
+                                    frame.realm(),
                                     eff_dst,
                                     Some(raw.b),
                                     raw.b + 1,
@@ -1432,7 +1427,12 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                             let inst = fetched.narrow::<{ RegOp::AddConst as u8 }>();
                             crate::diagnostics::count!(dispatched_numeric_ops);
                             if inline_specialized::try_add_const(
-                                &mut regs, &tables, active, &meta, constants, inst,
+                                &mut regs,
+                                &tables,
+                                active,
+                                &meta,
+                                tables.constants(),
+                                inst,
                             ) {
                                 pc = inst.next_pc();
                                 continue 'dispatch;
@@ -1443,7 +1443,12 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                             let inst = fetched.narrow::<{ RegOp::StrictEqConst as u8 }>();
                             crate::diagnostics::count!(dispatched_numeric_ops);
                             if inline_specialized::try_strict_eq_const(
-                                &mut regs, &tables, active, &meta, constants, inst,
+                                &mut regs,
+                                &tables,
+                                active,
+                                &meta,
+                                tables.constants(),
+                                inst,
                             ) {
                                 pc = inst.next_pc();
                                 continue 'dispatch;
@@ -1553,7 +1558,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                 }
                                 if inline_data::try_binary_const_non_number(
                                     regs.as_slice_mut(&tables),
-                                    constants,
+                                    tables.constants(),
                                     dst.raw_u16(),
                                     lhs.raw_u16(),
                                     const_idx.idx(),
@@ -1568,7 +1573,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                 regs.as_slice_mut(&tables),
                                 active,
                                 &meta,
-                                constants,
+                                tables.constants(),
                                 dst.raw_u16(),
                                 lhs.raw_u16(),
                                 const_idx.idx(),
@@ -1599,7 +1604,12 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                             crate::diagnostics::count!(dispatched_branch_return_ops);
                             if let Some(cond) =
                                 inline_specialized::try_cmp_const_strict_eq_jump_false(
-                                    &mut regs, &tables, active, &meta, constants, inst,
+                                    &mut regs,
+                                    &tables,
+                                    active,
+                                    &meta,
+                                    tables.constants(),
+                                    inst,
                                 )
                             {
                                 if !cond {
@@ -1639,7 +1649,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                 &tables,
                                 active,
                                 &meta,
-                                constants,
+                                tables.constants(),
                                 inst.reg_a(),
                                 inst.reg_b(),
                                 inst.const_c(),
@@ -1662,7 +1672,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                             if let Some(cond) = inline_data::try_compare_global_const_numbers(
                                 active,
                                 &meta,
-                                constants,
+                                tables.constants(),
                                 cache,
                                 inst.const_c().idx(),
                                 op,
@@ -1764,9 +1774,9 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                             let raw = fetched.raw();
                             if inline_data::try_inline_general_op(
                                 regs.as_slice_mut(&tables),
-                                realm,
+                                frame.realm(),
                                 raw,
-                                reg_code,
+                                &frame.bytecode().reg_code,
                             ) {
                                 pc = next_pc;
                                 continue 'dispatch;
@@ -1798,7 +1808,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
             };
             if target.is_before(after_pc) {
                 crate::diagnostics::count!(loop_backedges);
-                if interrupt_state.get() != 0 {
+                if ctx.interrupt_state().get() != 0 {
                     break 'dispatch unchecked::SegmentExit::Interrupt(target);
                 }
             }
