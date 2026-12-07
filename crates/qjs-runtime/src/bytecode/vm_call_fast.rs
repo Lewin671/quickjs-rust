@@ -24,9 +24,7 @@ pub(super) const FAST_CALL_READONLY_UPVALUES: u8 = 3;
 pub(super) const FAST_CALL_DIRECT_MUTABLE_UPVALUES: u8 = 4;
 pub(super) const FAST_CALL_SLOPPY_DIRECT: u8 = 5;
 pub(super) const FAST_CALL_KIND_MASK: u8 = 0x07;
-#[allow(dead_code)]
 pub(super) const FAST_CALL_NO_THIS: u8 = 0x10;
-#[allow(dead_code)]
 pub(super) const FAST_CALL_IN_DISPATCH: u8 = 0x20;
 pub(super) const FAST_CALL_CLEAN_SIMPLE: u8 = 0x40;
 pub(super) const FAST_CALL_NEEDS_REF_HOOKS: u8 = 0x80;

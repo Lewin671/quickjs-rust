@@ -75,6 +75,16 @@ declare_counters! {
     ordinary_call_forwardings,
     /// Calls that built a slot-seeded direct-leaf frame.
     direct_leaf_frames,
+    /// JS->JS calls switched in-dispatch via `FastFrame` trampolines.
+    in_dispatch_fast_calls,
+    /// In-dispatch JS->JS call attempts that fell back to the slow path.
+    in_dispatch_fast_call_fallbacks,
+    /// In-dispatch JS->JS returns completed via `FastCtx::try_fast_return`.
+    in_dispatch_fast_returns,
+    /// Cold exits from a nested fast chain requiring `materialize_fast_frames`.
+    in_dispatch_fast_frame_materializations,
+    /// Total nested `FastFrame`s materialized into `FrameStorage::frames`.
+    in_dispatch_materialized_frames,
     /// Calls that took the general `call_function` path with a bytecode body.
     generic_call_frames,
     /// Calls dispatched to a native builtin.

@@ -586,10 +586,8 @@ pub(super) struct DirectLeafTemplate {
     pub(super) contiguous_param_base: u16,
     pub(super) has_dynamic_high_locals: bool,
     pub(super) static_active_safe: bool,
-    #[allow(dead_code)]
     pub(super) written_ranges_inline: [(u16, u16); 2],
     pub(super) written_range_count: u8,
-    #[allow(dead_code)]
     pub(super) param_count: u16,
     pub(super) param_slots: Box<[u16]>,
     pub(super) received_upvalues: Box<[(u16, u16)]>,
@@ -603,7 +601,6 @@ pub(super) struct DirectLeafTemplate {
     pub(super) all_locals_mask: u128,
     pub(super) fast_local_flags: u8,
     pub(super) can_skip_references: bool,
-    #[allow(dead_code)]
     pub(super) clean_active: super::vm::ActiveFrameCache,
 }
 

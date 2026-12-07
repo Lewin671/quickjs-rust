@@ -23,7 +23,6 @@ pub(in crate::bytecode) const ROOT_FULL_ENV: u32 = 1 << 10;
 pub(in crate::bytecode) const HAS_GLOBAL_ROOT: u32 = 1 << 11;
 pub(in crate::bytecode) const HAS_MODULE_IMPORTS: u32 = 1 << 12;
 pub(in crate::bytecode) const STRICT: u32 = 1 << 13;
-#[allow(dead_code)]
 pub(in crate::bytecode) const LEXICAL_THIS: u32 = 1 << 15;
 /// Structural capability encoding the `try_captured_cell_load` fast-path
 /// invariant in release builds: set only on frames with
@@ -128,7 +127,11 @@ impl FrameStorage {
     #[cold]
     #[inline(never)]
     fn grow_registers(&mut self, needed: usize) {
-        self.registers.resize(needed, Value::undefined());
+        // Grow with modest headroom strictly outside any fast segment
+        // (Invariant 7) so nested in-dispatch calls do not repeatedly exit on
+        // `regs_end` during call-stack ramp-up.
+        let target = needed.max(self.registers.len().saturating_add(256));
+        self.registers.resize(target, Value::undefined());
     }
     #[cfg_attr(debug_assertions, inline(never))]
     #[cfg_attr(not(debug_assertions), inline(always))]
@@ -495,7 +498,6 @@ impl FrameStorage {
     /// `drop_in_place<Option<Box<ColdFrame>>>` / `ActivationContext` drop glue
     /// on the hot return path when all three `Drop` fields (`program`, `cold`,
     /// `service.owner`) are `None`.
-    #[allow(dead_code)]
     #[cfg_attr(debug_assertions, inline(never))]
     #[cfg_attr(not(debug_assertions), inline(always))]
     pub(in crate::bytecode) fn pop_clean_simple(&mut self) -> u32 {
