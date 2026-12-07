@@ -295,7 +295,7 @@ fn finish_shared_stack_direct_leaf(vm: &mut Vm<'_, '_>) {
             &bc.reg_code.written_ranges,
             storage.poison,
         );
-        let _ = storage.pop();
+        let _ = storage.pop_clean_simple();
     }
 }
 

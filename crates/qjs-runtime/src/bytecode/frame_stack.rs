@@ -39,6 +39,23 @@ pub(super) fn is_constructor_return_object(value: &Value) -> bool {
     )
 }
 
+#[cold]
+#[inline(never)]
+fn resolve_construct_return_cold(
+    storage: &mut super::frame_bank::FrameStorage,
+    base: usize,
+    value: Value,
+) -> Value {
+    if is_constructor_return_object(&value) {
+        value
+    } else {
+        std::mem::replace(
+            &mut storage.registers[base - PREFIX + 1],
+            Value::undefined(),
+        )
+    }
+}
+
 impl Vm<'_, '_> {
     /// Pops and clears the active frame, recycling any attached `ColdFrame`.
     #[cold]
@@ -60,8 +77,7 @@ impl Vm<'_, '_> {
         popped
     }
 
-    #[cfg_attr(debug_assertions, inline(never))]
-    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[inline(never)]
     pub(super) fn try_fast_return_to_caller(&mut self, reg: u16, src_is_local: bool) -> bool {
         let storage = &mut self.runtime.active_storage;
         let len = storage.frames.len();
@@ -69,24 +85,26 @@ impl Vm<'_, '_> {
             return false;
         }
         let top = len - 1;
-        let flags = storage.frames[top].flags;
+        let (flags, base, width) = {
+            let header = &storage.frames[top];
+            (
+                header.flags,
+                header.service.base as usize,
+                header.width as usize,
+            )
+        };
         if (flags & CLEAN_SIMPLE) == 0 || (flags & CONSTRUCT_DERIVED) != 0 {
             return false;
         }
         if src_is_local && !self.active.fast_read_slot_hot(reg as usize) {
             return false;
         }
-        let base = storage.frames[top].service.base as usize;
-        let width = storage.frames[top].width as usize;
         let value = std::mem::replace(
             &mut storage.registers[base + reg as usize],
             Value::undefined(),
         );
-        let out = if (flags & CONSTRUCT) != 0 && !is_constructor_return_object(&value) {
-            std::mem::replace(
-                &mut storage.registers[base - PREFIX + 1],
-                Value::undefined(),
-            )
+        let out = if (flags & CONSTRUCT) != 0 {
+            resolve_construct_return_cold(storage, base, value)
         } else {
             value
         };
@@ -105,7 +123,7 @@ impl Vm<'_, '_> {
                 storage.poison,
             );
         }
-        let dst = storage.pop();
+        let dst = storage.pop_clean_simple();
         self.runtime.stack_policy.pop_js_frame();
         if dst != u32::from(NO_REG) {
             let caller_base = storage.frames[top - 1].service.base as usize;
