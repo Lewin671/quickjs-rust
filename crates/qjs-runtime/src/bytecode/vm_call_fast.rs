@@ -924,4 +924,75 @@ mod tests {
         let with_let_kind = fast_call_kind_if_admitted(&with_let).expect("let admitted");
         assert_eq!(with_let_kind & FAST_CALL_IN_DISPATCH, 0);
     }
+
+    #[test]
+    fn fast_call_chain_observable_state_and_self_overwrite_drop_parity() {
+        // 1. Sloppy fn.caller / fn.arguments / Error.stack parity + x = x(...) borrowed-callee overwrite.
+        let src = r#"
+            function sloppyInner(v) {
+                return (sloppyInner.caller === undefined ? "u" : "x") + ":" +
+                       (sloppyInner.arguments === null ? "n" : "x") + ":" +
+                       (new Error("e").stack === undefined ? "s" : "x") + ":" + v;
+            }
+            function sloppyOuter(v) {
+                return sloppyInner(v + 1);
+            }
+            function selfOverwriteBorrowed() {
+                var f = function(a) { return { ans: a + 10 }; };
+                f = f(32);
+                return f.ans;
+            }
+            function overwriteHeapDst(holder) {
+                var helper = function(x) { return x + 1; };
+                var tmp = holder;
+                tmp = helper(41);
+                return tmp;
+            }
+            sloppyOuter(5) + "|" + selfOverwriteBorrowed() + "|" + overwriteHeapDst({ tag: 1 });
+        "#;
+        let program = qjs_parser::parse_script(src).expect("parse");
+        let code = crate::compile_script(&program).expect("compile");
+        let mut root = crate::context::HostRoot::script();
+        let out = crate::bytecode::eval_bytecode_in_realm(
+            &code,
+            root.activation.realm(),
+            &mut root.runtime,
+            None,
+        )
+        .expect("eval");
+        assert_eq!(out, Value::string_from_utf8("u:n:s:6|42|42"));
+
+        // 2. Exact RangeError depth parity under a bounded max_js_frames policy (past initial 64 fast_frames).
+        let depth_src = r#"
+            function rec(n) {
+                if (n <= 0) return 0;
+                return 1 + rec(n - 1);
+            }
+            function check(n) {
+                try {
+                    return "ok:" + rec(n);
+                } catch (e) {
+                    return "err:" + e.name;
+                }
+            }
+            check(75) + "|" + check(95);
+        "#;
+        let depth_prog = qjs_parser::parse_script(depth_src).expect("parse");
+        let depth_code = crate::compile_script(&depth_prog).expect("compile");
+        let mut bounded_root = crate::context::HostRoot::script();
+        bounded_root.runtime.stack_policy = std::rc::Rc::new(
+            crate::stack_policy::StackPolicy::new(crate::RuntimeOptions {
+                max_js_frames: 90,
+                ..crate::RuntimeOptions::default()
+            }),
+        );
+        let depth_out = crate::bytecode::eval_bytecode_in_realm(
+            &depth_code,
+            bounded_root.activation.realm(),
+            &mut bounded_root.runtime,
+            None,
+        )
+        .expect("eval bounded");
+        assert_eq!(depth_out, Value::string_from_utf8("ok:75|err:RangeError"));
+    }
 }
