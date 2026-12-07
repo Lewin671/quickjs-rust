@@ -141,3 +141,68 @@ Recorded prior to the first runtime commit per `brief-stage13-go.md`:
    - **S13.4**: on top of S13.3, zero callee-saved eviction and `(%rbp)` refs `<=` S13.3's `+8`. Report `ASM_SUMMARY` per sub-step.
 6. **Per-sub-step decision rule**: 9-pair 40-case iMac screen against the previous kept sub-step; keep if the target lane improves in instructions and no lane's wall geomean exceeds `1.003`; otherwise one repair round, then `git revert`. Judge lanes, not single microbenchmarks.
 7. **Before preview & final report**: run full `./scripts/check.sh`, release `./scripts/compare-qjs.sh`, Miri on `bytecode::vm::unchecked`, ASan release `compare-qjs`, dual debug binding/poisoning stress, debug depths (`forEach/map/reduce/yield_star >= 1195/1158/1167/490`), complete Test262 `--all --exact` once on the final head, 3-block preview vs `main` `3dd30fe9` (all 4 aggregates `< 1.000`), and final `N → 2N` per-call instruction counts for the 4 call cases; record receipts in §7 (docs commit).
+
+---
+
+## 7. Stage 13 Execution Receipts (2026-12-07)
+
+- **Branch / final runtime head**: `agent/t077-exec-core-s13/agy` at `e68e9da69ab0617884af372bda625476412e7ffd` atop `main` `3dd30fe9c23092b13866df2ad0986df66ef19601` (kept: **S13.0, S13.1, S13.2, S13.3** + portable-value clippy gate `6c4f643a` + debug-depth restoration `e68e9da6`; reverted: **S13.4** in `5efc3bac`). **Held-out was never run or read.**
+
+### 7.1 Per-Sub-Step Codegen, 9-Pair 40-Case iMac Screens, and Decisions
+
+| Sub-step | Commit(s) | iMac Job | `Vm::dispatch::<false>` `ASM_SUMMARY` | Dev10 (`i / w`) | Ext14 (`i / w`) | Broad13 (`i / w`) | Extra3 (`i / w`) | Decision |
+|---|---|---|---|---:|---:|---:|---:|---|
+| Base (`main`) | `3dd30fe9` | `20261207T155528Z-t077-s13-final-n2n-r2` | `span=19456 B, insns=4455, subq=344 B, rbp=524, pbc=12, scaled8_top=[('%r13',60),('%rcx',26),('%r15',24)]` | — | — | — | — | Base |
+| S13.0 att. 1 | `141d5646` | `20261207T125813Z-t077-s130-asm` | `span=20032 B (+576), rbp=584 (+60), regs_ptr -> %rdx` (FAIL) | — | — | — | — | Repair 1 |
+| **S13.0 rep. 1** | `84c8ffcc` | `20261207T130308Z-t077-s130-r1-asm` | `span=19456 B (+0), insns=4455 (+0), subq=344 B, rbp=524 (+0), pbc=12 (+0), structurally_identical=True` | — (ASM gate) | — | — | — | **KEEP** |
+| **S13.1** | `4c9f8fe0` | `20261207T131454Z-t077-s131-screen` | `span=19456 B (+0), insns=4455 (+0), rbp=524 (+0), pbc=12 (+0), structurally_identical=True` | `0.9937 / 0.9925` | `0.9993 / 1.0012` | `0.9982 / 1.0008` | `0.9990 / 0.9963` | **KEEP** |
+| **S13.2** | `b7846fd7` | `20261207T133803Z-t077-s132-screen` | `span=19456 B (+0), insns=4455 (+0), rbp=524 (+0), pbc=12 (+0), structurally_identical=True` | `0.9925 / 0.9896` | `0.9928 / 0.9868` | `0.9911 / 0.9885` | `0.9898 / 0.9897` | **KEEP** |
+| **S13.3** | `e81d83b8` | `20261207T140552Z-t077-s133-screen` | `span=19360 B (-96), insns=4500 (+45), subq=344 B, rbp=498 (-26), pbc=12 (+0), scaled8_top=[('%r14',43),('%r15',26),('%r13',25)], step12=[('%r12',1)]` | `0.9966 / 0.9957` | `0.9924 / 0.9979` | `0.9976 / 0.9968` | `0.9973 / 0.9907` | **KEEP** |
+| S13.4 att. 1 | `97e77eed` | `20261207T142436Z-t077-s134-screen` (cancelled after Dev10) | `span=16992 B (-2368), insns=4063, rbp=440 (-58), pbc=2, scaled8_top=[('%r11',134)]` (**FAIL**: `regs_ptr` evicted to caller-saved `%r11`) | `1.0039 / 1.0102` | — | — | — | Repair 1 |
+| S13.4 rep. 1 | `540e5b17` | `20261207T143311Z-t077-s134-r1-screen` (cancelled after Dev10) | `span=19200 B (-160), insns=4544, subq=360 B, rbp=471 (-27), pbc=11, scaled8_top=[('%r11',134)]` (**FAIL**: `regs_ptr` still evicted to `%r11`) | `0.9944 / 1.0038` | — | — | — | **REVERT** (`5efc3bac`) |
+| **Final head** | `e68e9da6` | `20261207T155528Z-t077-s13-final-n2n-r2` | `span=19360 B (-96 vs 3dd30fe9), insns=4500, subq=344 B, rbp=498 (-26), pbc=12, scaled8_top=[('%r14',43),('%r15',26),('%r13',25)], step12=[('%r12',1)]` | See §7.3 | See §7.3 | See §7.3 | See §7.3 | **PREVIEW PASS** |
+
+- **Amendment 2 confirmation (S13.1 screen `20261207T131454Z-t077-s131-screen`)**: `development/diff/compare` improved (`0.9946i`), `matter-js/simulate` `0.9673i / 0.9632w`, `moment/dates` `0.9820i / 0.9844w`, and Stage 12 S12.3 wins stayed intact and improved further (`papaparse/csv` `0.9984i`, `imaging-gaussian-blur` `0.9970i`, `broad/captured_read` `0.9961i`).
+- **Amendment 3 Annex B `IsHTMLDDA` explicit Test262 verification (18/18 PASS)**:
+  - `test/annexB/built-ins/Object/is/emulates-undefined.js`
+  - `test/annexB/language/expressions/equals/emulates-undefined.js`
+  - `test/annexB/language/expressions/does-not-equals/emulates-undefined.js`
+  - `test/annexB/language/expressions/strict-equals/emulates-undefined.js`
+  - `test/annexB/language/expressions/strict-does-not-equals/emulates-undefined.js`
+  - `test/annexB/language/expressions/coalesce/emulates-undefined.js`
+  - `test/annexB/language/expressions/conditional/emulates-undefined.js`
+  - `test/annexB/language/expressions/logical-and/emulates-undefined.js`
+  - `test/annexB/language/expressions/logical-or/emulates-undefined.js`
+  - `test/annexB/language/expressions/logical-not/emulates-undefined.js`
+  - `test/annexB/language/expressions/logical-assignment/emulates-undefined-{and,coalesce,or}.js`
+  - `test/annexB/language/expressions/typeof/emulates-undefined.js`
+  - `test/annexB/language/expressions/assignment/dstr/{array,object}-pattern-emulates-undefined.js`
+  - `test/annexB/language/expressions/yield/star-iterable-{return,throw}-emulates-undefined-throws-when-called.js`
+
+### 7.2 Pre-Preview Verification Gates (All Run on Final Head `e68e9da6`)
+
+1. **`./scripts/check.sh`**: PASS (`fmt`, `clippy` default/`agents`/`perf-counters`/`portable-value`, `check-file-size`, `check-context`, all workspace unit & integration tests `2,446/2,446`, Test262 curated subset).
+2. **Release `./scripts/compare-qjs.sh`**: PASS (`349/349` exact parity with QuickJS-NG).
+3. **Miri (`-Zmiri-strict-provenance -Zmiri-tree-borrows -Zmiri-symbolic-alignment-check`) on `bytecode::vm::unchecked`**: PASS (`11/11`, including `pointer_pc_handles_boundary_fetches_jumps_and_all_segment_exits`; also verified prior to the S13.3 screen on `e81d83b8`).
+4. **ASan release `./scripts/compare-qjs.sh`** (`RUSTFLAGS="-Zsanitizer=address" cargo +nightly build --release --target aarch64-apple-darwin -p qjs-cli`): PASS (`349/349`).
+5. **Dual debug binding/poisoning stress**: PASS (`2,446/2,446` with `QJS_VERIFY_BINDINGS=1 QJS_POISON_RELEASED_SCOPES=1` and `2,446/2,446` with `+ QJS_FORCE_EVAL_EXPOSURE=1`).
+6. **Recursion depth probe (`tasks/diagnostics/T077-s3a-depth-probe.py`)**: PASS — debug `forEach=1195`, `map=1158`, `reduce=1167`, `yield_star=490` (exact match to `>= 1195/1158/1167/490`, 0 lost frames after moving `refine_segment_oob_error(&mut RuntimeError)` out of `Vm::run_current_activation` in `e68e9da6`); release `4096/4096/4096/4096 cap`.
+7. **Complete Test262 `--all --exact`** (release, `e68e9da6`): **42,611 / 42,611** eligible pass (`0` fail, `0` timeout, `0` gaps; 61 skipped `$262.agent` `Atomics/{wait,notify}` cases verified separately with `QJS_CLI_PROFILE=release QJS_AGENTS=1`: **289 / 289** `test/built-ins/Atomics/` pass, `0` fail, `0` gaps -> **42,672 / 42,672** configured).
+
+### 7.3 3-Block Preview (`20261207T154251Z-t077-s13-preview`, `e68e9da6` vs `3dd30fe9`, `--workers 4`)
+
+- **Health**: `3/3` valid blocks across all 86 cases (`225/225` Broad records, `54/54` Sentinel records), `measurement_issues: []`.
+- **Aggregates (all four `< 1.000`)**:
+  - **Development (10 cases, 7/10 win)**: **`0.9869`** vs `3dd30fe9` (`1.3518×` QuickJS-NG) — `moment` `0.9568`, `matter-js` `0.9646`, `js-yaml` `0.9655`, `diff` `0.9775` (Stage 12 regression recovered), `immutable` `0.9830`, `meriyah` `0.9933`, `lodash` `0.9948`, `graphlib` `1.0057`, `papaparse` `1.0075`, `big.js` `1.0224`.
+  - **External (45 cases, 23/45 win)**: **`0.9947`** vs `3dd30fe9` (`0.9589×` QuickJS-NG).
+  - **Broad+Sentinel (31 cases, 24/31 win)**: **`0.9833`** vs `3dd30fe9` (`1.1117×` QuickJS-NG) — Broad `0.9816` (`21/25` win; `captured_read` `0.9285`, `global_read` `0.9541`, `plain_function_call` `0.9741`, `method_call` `0.9877`), Sentinel `0.9904` (`recursive_call_tree` `0.9449`, `capturing_closure_call` `0.9671`, `heterogeneous_property_read` `0.9927`).
+  - **86-case Portfolio (54/86 win)**: **`0.9897`** vs `3dd30fe9` (`1.0526×` QuickJS-NG).
+
+### 7.4 Final `N → 2N` Per-Call Retired Instructions (`20261207T155528Z-t077-s13-final-n2n-r2`, `e68e9da6`)
+
+| Case | `3dd30fe9` (insns / ns) | Final `e68e9da6` (insns / ns) | Delta vs `3dd30fe9` | QuickJS-NG (insns / ns) | Final Rust / NG (`insns / wall`) |
+|---|---:|---:|---:|---:|---:|
+| `broad/plain_function_call` | `1,174.2` / `71.8 ns` | **`1,141.7`** / `67.6 ns` | **`-32.5` insns** (`-2.77%`) | `734.5` / `44.2 ns` | `1.554×` / `1.528×` |
+| `broad/method_call` | `1,340.9` / `81.9 ns` | **`1,338.9`** / `81.6 ns` | `-2.0` insns (`-0.15%`) | `789.6` / `47.3 ns` | `1.696×` / `1.724×` |
+| `sentinel/capturing_closure_call` | `1,663.9` / `104.4 ns` | **`1,615.1`** / `100.4 ns` | **`-48.8` insns** (`-2.93%`) | `952.7` / `56.9 ns` | `1.695×` / `1.764×` |
+| `sentinel/recursive_call_tree` | `1,373.3` / `93.5 ns` | **`1,334.2`** / `87.7 ns` | **`-39.1` insns** (`-2.85%`) | `629.3` / `42.5 ns` | `2.120×` / `2.065×` |
