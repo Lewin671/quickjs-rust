@@ -116,3 +116,16 @@ A failed proxy gate stops that sub-step for diagnosis / repair or a lead decisio
 - **Sub-step revert / kill criteria**:
   - Any sub-step (S12.1–S12.4) that fails to improve instructions on its target lane or regresses Development wall after its single repair round is **reverted immediately** before proceeding to the next sub-step (no cumulative masking of a losing sub-step).
   - If the 3-block preview of the combined retained sub-steps misses `< 1.000` on any of the four aggregates (Development, External, Broad+Sentinel, 86-case Portfolio), execute one stage-level diagnosis/repair or revert the offending sub-step; if still failing, execute fallback exit retaining only S12.0 housekeeping and verified winning sub-steps (or source-revert to `6db75ce4`). Never retain dual execution paths.
+
+---
+
+## 6. Lead Amendments (Approved 2026-12-07)
+
+Recorded prior to the first runtime commit per `brief-stage12-go.md`:
+
+1. **Order by risk**: execute in order **S12.0 → S12.1 → S12.4 → S12.3 → S12.2** so S12.2 (the only sub-step near `Vm::dispatch::<false>` residency) goes last and can be dropped cleanly if its gate fails after one repair round.
+2. **Stricter dispatch codegen gate**: for S12.0, S12.1, S12.3, and S12.4, `Vm::dispatch::<false>` hot body must be byte-identical to the previous sub-step (or within `±64 B` with all four pointers in `%r12`–`%r15` and `(%rbp)` refs within `+4` if a shared type layout changes, e.g. `insts: Rc<[RegInst]>` in S12.0). Report `ASM_SUMMARY` for every sub-step.
+3. **Layout-noise discipline**: judge sub-steps by lane geomeans (instructions first, wall second) of the 9-pair 40-case screen vs the previous sub-step, never on a single alignment-sensitive microbenchmark. Keep a sub-step if its target lane improves in instructions and no lane's wall geomean exceeds `1.003`; otherwise one repair round, then `git revert` (no history rewrite) and proceed.
+4. **S12.4 evidence first**: before editing property ICs, record per-site hit breakdowns on all 10 Development cases for `try_fast_get_named_same_reg`, `try_fast_get_method_named`, `try_fast_set_named`, and `CacheData::get_slow_into` (monomorphic own-data, polymorphic 2–4, prototype, megamorphic/dictionary, and pre-hit checks); implement only branches with measured avoidable work and report dropped branches.
+5. **S12.3**: keep `fast_layout_id` outlining only as part of the `RealmCell` single-borrow change, not as a standalone claim.
+6. **`other` bucket**: do not add a sub-step; break down the `+1,211 ms` Development `other` bucket by top 8 symbols and carrying cases in the final report for Stage 13.
