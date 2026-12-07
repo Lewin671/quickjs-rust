@@ -435,19 +435,9 @@ impl Vm<'_, '_> {
             // interrupt polls, fast frame transitions, and cold segment misses.
             self.runtime.active_storage.frames[top_idx].pc = pc as u32;
             match exit_tag {
-                unchecked::SegmentTag::PcOutOfBounds => {
-                    return Err(RuntimeError {
-                        thrown: None,
-                        message: "bytecode instruction pointer out of bounds".to_owned(),
-                    });
-                }
-                unchecked::SegmentTag::RegsTooShort => {
-                    return Err(RuntimeError {
-                        thrown: None,
-                        message:
-                            "bytecode frame register window shorter than verified register count"
-                                .to_owned(),
-                    });
+                tag @ (unchecked::SegmentTag::PcOutOfBounds
+                | unchecked::SegmentTag::RegsTooShort) => {
+                    return Err(segment_entry_error(tag));
                 }
                 unchecked::SegmentTag::Interrupt => {
                     self.runtime.stack_policy.poll_interrupt_slow()?;
@@ -1821,5 +1811,23 @@ impl<'a, 'r, 'c, const SLOW: bool> unchecked::SegmentRunner<'r, 'c>
                 code.inst_copy_prev(after),
             ),
         }
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn segment_entry_error(tag: unchecked::SegmentTag) -> RuntimeError {
+    let message = match tag {
+        unchecked::SegmentTag::PcOutOfBounds => "bytecode instruction pointer out of bounds",
+        unchecked::SegmentTag::RegsTooShort => {
+            "bytecode frame register window shorter than verified register count"
+        }
+        unchecked::SegmentTag::Miss | unchecked::SegmentTag::Interrupt => {
+            unreachable!("non-error segment tag routed to segment_entry_error")
+        }
+    };
+    RuntimeError {
+        thrown: None,
+        message: message.to_owned(),
     }
 }

@@ -1676,6 +1676,17 @@ pub(super) trait SegmentRunner<'r, 'c> {
     ) -> Self::Output;
 }
 
+#[cold]
+#[inline(never)]
+fn segment_entry_oob(entry_pc: usize, insts_len: usize) -> (usize, SegmentTag, RegInst) {
+    let tag = if entry_pc >= insts_len {
+        SegmentTag::PcOutOfBounds
+    } else {
+        SegmentTag::RegsTooShort
+    };
+    (entry_pc, tag, RegInst::new(RegOp::Unreachable))
+}
+
 /// Single segment-entry proof boundary: checks `entry_pc` and `regs.len()`
 /// once (all bytecode tables are structurally co-owned by `verified`), then
 /// invokes `runner.run(...)` with a fresh invariant lifetime brand `'s`.
@@ -1691,19 +1702,8 @@ pub(super) fn enter_segment<
     entry_pc: usize,
     runner: T,
 ) -> (usize, SegmentTag, RegInst) {
-    if entry_pc >= verified.insts.len() {
-        return (
-            entry_pc,
-            SegmentTag::PcOutOfBounds,
-            RegInst::new(RegOp::Unreachable),
-        );
-    }
-    if regs.len() < usize::from(verified.num_registers) {
-        return (
-            entry_pc,
-            SegmentTag::RegsTooShort,
-            RegInst::new(RegOp::Unreachable),
-        );
+    if entry_pc >= verified.insts.len() || regs.len() < usize::from(verified.num_registers) {
+        return segment_entry_oob(entry_pc, verified.insts.len());
     }
     let regs_len = regs.len();
     let brand = Brand::new();
