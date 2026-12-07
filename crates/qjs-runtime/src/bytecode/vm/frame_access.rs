@@ -1066,7 +1066,14 @@ impl<'a> Vm<'a, '_> {
                 let (initialized_mutable_slots, realm_binding_slots) = if upv_flags == 0 {
                     (0_u128, 0_u128)
                 } else {
-                    Self::load_clean_simple_upvalue_masks(func, tpl, upv_flags)
+                    let ims = if (upv_flags & DIRECT_MUTABLE_UPVALUES) != 0
+                        && func.has_initialized_mutable_upvalues()
+                    {
+                        tpl.initialized_mutable_cells
+                    } else {
+                        0
+                    };
+                    (ims, func.realm_upvalue_slots & tpl.received_upvalue_mask)
                 };
                 self.active = ActiveFrameCache {
                     slow_flags: 0,
@@ -1088,22 +1095,6 @@ impl<'a> Vm<'a, '_> {
         } else {
             self.load_active_from_cold();
         }
-    }
-
-    #[inline(never)]
-    fn load_clean_simple_upvalue_masks(
-        func: &Function,
-        tpl: &crate::bytecode::ir::DirectLeafTemplate,
-        upv_flags: u32,
-    ) -> (u128, u128) {
-        let ims = if (upv_flags & DIRECT_MUTABLE_UPVALUES) != 0
-            && func.has_initialized_mutable_upvalues()
-        {
-            tpl.initialized_mutable_cells
-        } else {
-            0
-        };
-        (ims, func.realm_upvalue_slots & tpl.received_upvalue_mask)
     }
 
     #[cold]

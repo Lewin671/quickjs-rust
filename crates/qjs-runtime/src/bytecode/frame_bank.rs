@@ -470,8 +470,6 @@ pub(in crate::bytecode) fn clear_written(
 }
 impl FrameStorage {
     #[cfg_attr(not(debug_assertions), inline(always))]
-    #[cfg_attr(debug_assertions, inline(never))]
-    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(in crate::bytecode) fn pop(&mut self) -> u32 {
         self.pop_header().dst
     }
