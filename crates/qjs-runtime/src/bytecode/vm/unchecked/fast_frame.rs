@@ -57,15 +57,17 @@ use crate::{Function, Value};
 
 #[inline(always)]
 fn is_fast_object_receiver(value: &Value) -> bool {
-    match value.view() {
-        crate::ValueView::Array(_) | crate::ValueView::Function(_) => true,
-        crate::ValueView::Object(object) => !crate::symbol::is_symbol_primitive(object),
-        _ => false,
+    if let Some(object) = value.as_object() {
+        !crate::symbol::is_symbol_primitive(object)
+    } else {
+        value.as_array().is_some() || value.as_function().is_some()
     }
 }
 
 pub(in crate::bytecode) const FAST_BORROWED_CALLEE: u8 = 1 << 0;
 pub(in crate::bytecode) const FAST_IS_ROOT: u8 = 1 << 1;
+pub(in crate::bytecode) const FAST_OWNED_ACTIVE: u8 = 1 << 2;
+pub(in crate::bytecode) const FAST_DEPTH_ZERO: u8 = 1 << 3;
 
 /// Compact frame record stored in `FrameStorage::fast_frames` for in-dispatch
 /// JS->JS call/return switching.
@@ -73,13 +75,10 @@ pub(in crate::bytecode) const FAST_IS_ROOT: u8 = 1 << 1;
 #[derive(Clone, Copy)]
 pub(in crate::bytecode) struct FastFrame {
     pub(super) regs_ptr: *mut Value,
-    pub(super) active_ptr: *const ActiveFrameCache,
+    pub(super) active_ptr: *mut ActiveFrameCache,
     pub(super) resume_pc: *const RegInst,
-    pub(super) code_base: *const RegInst,
-    pub(super) verified: *const VerifiedInsts,
     pub(super) bytecode: *const Bytecode,
     pub(super) realm: *const Realm,
-    pub(super) domain: *const AtomDomain,
     pub(super) header: *const FrameHeader,
     pub(super) root_env: *const ActivationContext,
     pub(super) callee_val_ptr: *const Value,
@@ -87,8 +86,8 @@ pub(in crate::bytecode) struct FastFrame {
     pub(super) callee_source_slot: u32,
     pub(super) header_flags: u32,
     pub(super) argc: u32,
-    pub(super) width: u16,
     pub(super) written_ranges: [(u16, u16); 2],
+    pub(super) width: u16,
     pub(super) dst: u16,
     pub(super) written_range_count: u8,
     pub(super) fast_flags: u8,
@@ -98,13 +97,10 @@ impl FastFrame {
     pub(in crate::bytecode) const fn zeroed() -> Self {
         Self {
             regs_ptr: std::ptr::null_mut(),
-            active_ptr: std::ptr::null(),
+            active_ptr: std::ptr::null_mut(),
             resume_pc: std::ptr::null(),
-            code_base: std::ptr::null(),
-            verified: std::ptr::null(),
             bytecode: std::ptr::null(),
             realm: std::ptr::null(),
-            domain: std::ptr::null(),
             header: std::ptr::null(),
             root_env: std::ptr::null(),
             callee_val_ptr: std::ptr::null(),
@@ -112,8 +108,8 @@ impl FastFrame {
             callee_source_slot: 0,
             header_flags: 0,
             argc: 0,
-            width: 0,
             written_ranges: [(0, 0), (0, 0)],
+            width: 0,
             dst: NO_REG,
             written_range_count: 0,
             fast_flags: 0,
@@ -121,12 +117,18 @@ impl FastFrame {
     }
 
     #[inline(always)]
+    fn verified_insts<'c>(&self) -> &'c VerifiedInsts {
+        // SAFETY: `self.bytecode` is valid for `'c` while this `FastFrame` is active (Invariant 4).
+        unsafe { &(&*self.bytecode).reg_code.insts }
+    }
+
+    #[inline(always)]
     pub(in crate::bytecode::vm) fn code_ref<'s, 'c>(&self) -> CodeRef<'s, 'c> {
+        let verified = self.verified_insts();
         CodeRef {
-            base: self.code_base,
+            base: verified.as_ptr(),
             #[cfg(debug_assertions)]
-            // SAFETY: `self.verified` is valid for `'c` while this `FastFrame` is active (Invariant 4).
-            len: unsafe { (&*self.verified).insts.len() },
+            len: verified.insts.len(),
             _marker: PhantomData,
         }
     }
@@ -134,8 +136,7 @@ impl FastFrame {
     #[inline(always)]
     pub(in crate::bytecode::vm) fn tables<'s, 'c>(&self) -> VerifiedTables<'s, 'c> {
         VerifiedTables {
-            // SAFETY: `self.verified` is valid for `'c` and `self.width >= verified.num_registers` (Invariant 4).
-            verified: unsafe { &*self.verified },
+            verified: self.verified_insts(),
             regs_len: usize::from(self.width),
             _marker: PhantomData,
         }
@@ -188,8 +189,7 @@ impl FastFrame {
 
     #[inline(always)]
     pub(in crate::bytecode::vm) fn domain(&self) -> &AtomDomain {
-        // SAFETY: `self.domain` is live for the duration of this frame inside `'dispatch` (Invariant 4).
-        unsafe { &*self.domain }
+        self.realm().atoms()
     }
 
     #[inline(always)]
@@ -334,10 +334,30 @@ impl<'s, 'c> FrameRef<'s, 'c> {
     }
 
     #[inline(always)]
+    pub(in crate::bytecode::vm) fn is_depth_zero(&self) -> bool {
+        (self.get().fast_flags & FAST_DEPTH_ZERO) != 0
+    }
+
+    #[inline(always)]
     pub(in crate::bytecode::vm) fn active_ref(&self) -> ActiveRef<'s, 'c> {
         ActiveRef {
-            ptr: self.get().active_ptr,
+            ptr: self.get().active_ptr as *const ActiveFrameCache,
             _marker: PhantomData,
+        }
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode::vm) fn active_access(&self) -> ActiveAccess<'_> {
+        let f = self.get();
+        if (f.fast_flags & FAST_OWNED_ACTIVE) != 0 {
+            // SAFETY: `FAST_OWNED_ACTIVE` is set only for frames owning an
+            // exclusively borrowed `ActiveFrameCache` (depth-0 `vm_active`,
+            // Invariant 1), and `active_ptr` retains its mutable provenance.
+            ActiveAccess::Unique(unsafe { &mut *f.active_ptr })
+        } else {
+            // SAFETY: Without `FAST_OWNED_ACTIVE`, `active_ptr` points to
+            // immutable `DirectLeafTemplate::clean_active` (Invariant 1).
+            ActiveAccess::Shared(unsafe { &*f.active_ptr })
         }
     }
 
@@ -362,7 +382,6 @@ pub(in crate::bytecode::vm) struct FastCtx<'c> {
     frame_base: *mut FastFrame,
     frame_limit: *mut FastFrame,
     regs_end: *mut Value,
-    vm_active: *mut ActiveFrameCache,
     js_frames: &'c Cell<usize>,
     max_js_frames: usize,
     interrupt_state: &'c Cell<u8>,
@@ -373,24 +392,6 @@ impl<'c> FastCtx<'c> {
     #[inline(always)]
     pub(in crate::bytecode::vm) fn interrupt_state(&self) -> &'c Cell<u8> {
         self.interrupt_state
-    }
-
-    #[inline(always)]
-    pub(in crate::bytecode::vm) fn active_access<'s>(
-        &self,
-        frame: FrameRef<'s, 'c>,
-        active: ActiveRef<'s, 'c>,
-    ) -> ActiveAccess<'_> {
-        if frame.ptr.as_ptr() == self.frame_base {
-            // SAFETY: At depth 0, `vm_active` was exclusively borrowed by
-            // `enter_fast_segment` and no other reference to `vm_active` exists
-            // for the lifetime of this returned `ActiveAccess` (Invariant 1).
-            ActiveAccess::Unique(unsafe { &mut *self.vm_active })
-        } else {
-            // SAFETY: At depth > 0, `active.ptr` points to immutable
-            // `DirectLeafTemplate::clean_active` (Invariant 1).
-            ActiveAccess::Shared(unsafe { &*active.ptr })
-        }
     }
 
     #[inline(always)]
@@ -574,13 +575,10 @@ impl<'c> FastCtx<'c> {
                 let next_ptr = frame_ptr.add(1);
                 *next_ptr = FastFrame {
                     regs_ptr: callee_regs_ptr,
-                    active_ptr: &tpl.clean_active as *const ActiveFrameCache,
+                    active_ptr: std::ptr::from_ref(&tpl.clean_active).cast_mut(),
                     resume_pc: bc.reg_code.insts.as_ptr(),
-                    code_base: bc.reg_code.insts.as_ptr(),
-                    verified: &bc.reg_code.insts as *const VerifiedInsts,
                     bytecode: bc as *const Bytecode,
                     realm: realm as *const Realm,
-                    domain: realm.atoms() as *const AtomDomain,
                     header: std::ptr::null(),
                     root_env: std::ptr::null(),
                     callee_val_ptr,
@@ -588,8 +586,8 @@ impl<'c> FastCtx<'c> {
                     callee_source_slot: cur.regs_base_idx + callee_slot as u32,
                     header_flags: callee_flags,
                     argc: argc as u32,
-                    width: tpl.num_registers,
                     written_ranges: tpl.written_ranges_inline,
+                    width: tpl.num_registers,
                     dst,
                     written_range_count: tpl.written_range_count,
                     fast_flags: FAST_BORROWED_CALLEE,
@@ -708,7 +706,7 @@ impl<'c> FastCtx<'c> {
     /// bounds, `FAST_CALL_IN_DISPATCH | FAST_CALL_NO_THIS`, and
     /// `self.js_frames.get() < self.max_js_frames`.
     #[allow(clippy::too_many_arguments)]
-    #[inline(always)]
+    #[inline(never)]
     unsafe fn push_owned_borrowed_args_frame<'s>(
         &self,
         frame_ptr: *mut FastFrame,
@@ -728,10 +726,8 @@ impl<'c> FastCtx<'c> {
             let (
                 callee_width,
                 callee_code_base,
-                callee_verified,
                 callee_bc_ptr,
                 callee_realm_ptr,
-                callee_domain_ptr,
                 callee_active_ptr,
                 param_count,
                 param_base,
@@ -746,11 +742,9 @@ impl<'c> FastCtx<'c> {
                 (
                     usize::from(tpl.num_registers),
                     bc.reg_code.insts.as_ptr(),
-                    &bc.reg_code.insts as *const VerifiedInsts,
                     bc as *const Bytecode,
                     realm as *const Realm,
-                    realm.atoms() as *const AtomDomain,
-                    &tpl.clean_active as *const ActiveFrameCache,
+                    std::ptr::from_ref(&tpl.clean_active).cast_mut(),
                     usize::from(tpl.param_count),
                     usize::from(tpl.contiguous_param_base),
                     tpl.written_ranges_inline,
@@ -799,11 +793,8 @@ impl<'c> FastCtx<'c> {
                 regs_ptr: callee_regs_ptr,
                 active_ptr: callee_active_ptr,
                 resume_pc: callee_code_base,
-                code_base: callee_code_base,
-                verified: callee_verified,
                 bytecode: callee_bc_ptr,
                 realm: callee_realm_ptr,
-                domain: callee_domain_ptr,
                 header: std::ptr::null(),
                 root_env: std::ptr::null(),
                 callee_val_ptr: prefix0_ptr,
@@ -811,8 +802,8 @@ impl<'c> FastCtx<'c> {
                 callee_source_slot: callee_base_idx - PREFIX as u32,
                 header_flags: callee_flags,
                 argc: argc as u32,
-                width: callee_width as u16,
                 written_ranges,
+                width: callee_width as u16,
                 dst,
                 written_range_count,
                 fast_flags: 0,
@@ -891,12 +882,10 @@ impl<'c> FastCtx<'c> {
             }
             let callee_regs_ptr = regs_base.add(callee_rel);
             let callee_code_base = bc.reg_code.insts.as_ptr();
-            let callee_verified = &bc.reg_code.insts as *const VerifiedInsts;
             let callee_bc_ptr = bc as *const Bytecode;
             let realm = func.creation_realm();
             let callee_realm_ptr = realm as *const Realm;
-            let callee_domain_ptr = realm.atoms() as *const AtomDomain;
-            let callee_active_ptr = &tpl.clean_active as *const ActiveFrameCache;
+            let callee_active_ptr = std::ptr::from_ref(&tpl.clean_active).cast_mut();
             let param_count = usize::from(tpl.param_count);
             let param_base = usize::from(tpl.contiguous_param_base);
             let written_ranges = tpl.written_ranges_inline;
@@ -950,11 +939,8 @@ impl<'c> FastCtx<'c> {
                 regs_ptr: callee_regs_ptr,
                 active_ptr: callee_active_ptr,
                 resume_pc: callee_code_base,
-                code_base: callee_code_base,
-                verified: callee_verified,
                 bytecode: callee_bc_ptr,
                 realm: callee_realm_ptr,
-                domain: callee_domain_ptr,
                 header: std::ptr::null(),
                 root_env: std::ptr::null(),
                 callee_val_ptr: prefix0_ptr,
@@ -962,8 +948,8 @@ impl<'c> FastCtx<'c> {
                 callee_source_slot: callee_base_idx - PREFIX as u32,
                 header_flags: callee_flags,
                 argc: argc as u32,
-                width: callee_width as u16,
                 written_ranges,
+                width: callee_width as u16,
                 dst,
                 written_range_count,
                 fast_flags: 0,
@@ -1031,7 +1017,7 @@ pub(in crate::bytecode::vm) fn enter_fast_segment<
             regs_storage_ptr.add(regs_total_len),
         )
     };
-    let (bytecode_ptr, realm_ptr, domain_ptr, verified_ptr, code_base, insts_len, num_regs) = {
+    let (bytecode_ptr, realm_ptr, code_base, insts_len, num_regs) = {
         // SAFETY: `prefix_ptr` is valid for `PREFIX` immutable elements in `storage.registers`.
         let prefix = unsafe { std::slice::from_raw_parts(prefix_ptr, PREFIX) };
         // SAFETY: `header_ptr` points to the live `storage.frames[top_idx]` while `frames` is unmodified.
@@ -1042,8 +1028,6 @@ pub(in crate::bytecode::vm) fn enter_fast_segment<
         (
             bytecode as *const Bytecode,
             realm as *const Realm,
-            realm.atoms() as *const AtomDomain,
-            verified as *const VerifiedInsts,
             verified.as_ptr(),
             verified.len(),
             usize::from(verified.num_registers),
@@ -1076,13 +1060,10 @@ pub(in crate::bytecode::vm) fn enter_fast_segment<
     unsafe {
         *frame_base = FastFrame {
             regs_ptr,
-            active_ptr: active_const_ptr,
+            active_ptr: vm_active_ptr,
             resume_pc: std::ptr::null(),
-            code_base,
-            verified: verified_ptr,
             bytecode: bytecode_ptr,
             realm: realm_ptr,
-            domain: domain_ptr,
             header: header_ptr,
             root_env: root_env.map_or(std::ptr::null(), |e| e as *const ActivationContext),
             callee_val_ptr: if is_root {
@@ -1094,11 +1075,13 @@ pub(in crate::bytecode::vm) fn enter_fast_segment<
             callee_source_slot: 0,
             header_flags,
             argc: header_ref.argc,
-            width: width as u16,
             written_ranges: [(0, 0), (0, 0)],
+            width: width as u16,
             dst: header_ref.dst as u16,
             written_range_count: 0,
-            fast_flags: if is_root { FAST_IS_ROOT } else { 0 },
+            fast_flags: FAST_OWNED_ACTIVE
+                | FAST_DEPTH_ZERO
+                | if is_root { FAST_IS_ROOT } else { 0 },
         };
     }
 
@@ -1113,7 +1096,6 @@ pub(in crate::bytecode::vm) fn enter_fast_segment<
         frame_base,
         frame_limit,
         regs_end,
-        vm_active: vm_active_ptr,
         js_frames,
         max_js_frames,
         interrupt_state,
@@ -1174,8 +1156,11 @@ pub(in crate::bytecode::vm) fn materialize_fast_frames(
     // 1. Update depth-0 frame's resume PC from `fast_frames[0].resume_pc`.
     let f0 = storage.fast_frames[0];
     debug_assert!(!f0.resume_pc.is_null());
-    // SAFETY: `f0.resume_pc` was derived from `f0.code_base` within the same slice.
-    let f0_pc = unsafe { f0.resume_pc.offset_from(f0.code_base) } as u32;
+    // SAFETY: `f0.resume_pc` was derived from `(*f0.bytecode).reg_code.insts.as_ptr()`.
+    let f0_pc = unsafe {
+        f0.resume_pc
+            .offset_from((*f0.bytecode).reg_code.insts.as_ptr())
+    } as u32;
     storage.frames[base_top_idx].pc = f0_pc;
 
     // 2. Push `FrameHeader`s for fast depths `1..=fast_depth`.
@@ -1200,8 +1185,11 @@ pub(in crate::bytecode::vm) fn materialize_fast_frames(
             exit_pc as u32
         } else {
             debug_assert!(!ff.resume_pc.is_null());
-            // SAFETY: `ff.resume_pc` was derived from `ff.code_base` within the same slice.
-            unsafe { ff.resume_pc.offset_from(ff.code_base) as u32 }
+            // SAFETY: `ff.resume_pc` was derived from `(*ff.bytecode).reg_code.insts.as_ptr()`.
+            unsafe {
+                ff.resume_pc
+                    .offset_from((*ff.bytecode).reg_code.insts.as_ptr()) as u32
+            }
         };
         if (ff.header_flags & LEXICAL_THIS) != 0 {
             header.service.routes.receiver.set(CallSlotRef::LEXICAL);
@@ -1241,7 +1229,7 @@ mod tests {
 
     #[test]
     fn enter_fast_segment_depth0_and_active_access_under_miri() {
-        let root = HostRoot::script();
+        let root = minimal_root();
         let program = qjs_parser::parse_script("1 + 2;").expect("parse");
         let bc = crate::compile_script(&program).expect("compile");
         let width = usize::from(bc.reg_code.num_registers).max(4);
@@ -1276,7 +1264,7 @@ mod tests {
                 assert_eq!(ctx.fast_depth(frame), 0);
                 // Depth 0 must yield ActiveAccess::Unique and mutate vm_active cleanly.
                 {
-                    let mut access = ctx.active_access(frame, active);
+                    let mut access = frame.active_access();
                     assert!(access.get_mut().is_some());
                     access.get_mut().unwrap().local_init_mask = 0x55;
                 }
@@ -1361,13 +1349,10 @@ mod tests {
         };
         storage.fast_frames[0] = FastFrame {
             regs_ptr: d0_regs_ptr,
-            active_ptr: std::ptr::null(),
+            active_ptr: std::ptr::null_mut(),
             resume_pc: d0_resume_pc,
-            code_base: d0_code,
-            verified: &bc.reg_code.insts,
             bytecode: &bc,
             realm: root.activation.realm(),
-            domain: root.activation.realm().atoms(),
             header: &storage.frames[0],
             root_env: &root.activation,
             callee_val_ptr: std::ptr::null(),
@@ -1375,21 +1360,18 @@ mod tests {
             callee_source_slot: 0,
             header_flags: CLEAN_SIMPLE,
             argc: 0,
-            width: 4,
             written_ranges: [(0, 0), (0, 0)],
+            width: 4,
             dst: NO_REG,
             written_range_count: 0,
-            fast_flags: FAST_IS_ROOT,
+            fast_flags: FAST_IS_ROOT | FAST_OWNED_ACTIVE | FAST_DEPTH_ZERO,
         };
         storage.fast_frames[1] = FastFrame {
             regs_ptr: d1_regs_ptr,
-            active_ptr: &tpl.clean_active,
+            active_ptr: std::ptr::from_ref(&tpl.clean_active).cast_mut(),
             resume_pc: d1_code,
-            code_base: d1_code,
-            verified: &callee_bc.reg_code.insts,
             bytecode: callee_bc,
             realm: func.creation_realm(),
-            domain: func.creation_realm().atoms(),
             header: std::ptr::null(),
             root_env: std::ptr::null(),
             callee_val_ptr: d0_callee_ptr,
@@ -1397,8 +1379,8 @@ mod tests {
             callee_source_slot: d0_base as u32,
             header_flags: CLEAN_SIMPLE,
             argc: 1,
-            width: tpl.num_registers,
             written_ranges: tpl.written_ranges_inline,
+            width: tpl.num_registers,
             dst: 2,
             written_range_count: tpl.written_range_count,
             fast_flags: FAST_BORROWED_CALLEE,

@@ -31,7 +31,7 @@ fn regs_src_dst_mut(regs: &mut [Value], src: usize, dst: usize) -> (&Value, &mut
 #[inline(never)]
 fn try_fast_get_named_same_reg_slow(
     slot: &mut Value,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     site: &NamedGetSite,
 ) -> bool {
     if site.is_length {
@@ -69,7 +69,7 @@ fn try_fast_get_named_same_reg_slow(
 #[inline(never)]
 fn try_fast_get_named_same_reg(
     regs: &mut [Value],
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     reg: usize,
     site: &NamedGetSite,
 ) -> bool {
@@ -99,7 +99,7 @@ fn try_fast_get_named_same_reg(
 fn try_fast_get_named_captured_local(
     regs: &mut [Value],
     active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     dst: usize,
     slot: usize,
     assign_dst: bool,
@@ -178,7 +178,7 @@ pub(super) fn try_fast_get_named_op<'s>(
     regs: &mut RegWindow<'s, '_>,
     tables: &VerifiedTables<'s, '_>,
     active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     header_flags: u32,
     inst: GetNamedInst<'s, '_>,
     site: &NamedGetSite,
@@ -395,7 +395,7 @@ pub(super) fn fast_get_named_hot_into(
 #[inline(never)]
 pub(super) fn try_fast_get_this_method_named(
     regs: &mut [Value],
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     dst: u16,
     site: &NamedGetSite,
 ) -> bool {
@@ -441,7 +441,7 @@ fn try_fast_get_method_named_same_reg(
 fn try_fast_get_method_named_captured(
     regs: &mut [Value],
     active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     dst_idx: usize,
     slot: usize,
     site: &NamedGetSite,
@@ -479,7 +479,7 @@ fn try_fast_get_method_named_captured(
 pub(super) fn try_fast_get_method_named(
     regs: &mut [Value],
     active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     dst: u16,
     recv_reg: u16,
     local_slot_reg: u16,
@@ -579,7 +579,7 @@ fn realm_array_has_no_index_hazard(realm: &Realm, elements: &crate::ArrayRef) ->
 #[inline(never)]
 fn try_fast_set_named_this(
     regs: &mut [Value],
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     dst: u16,
     val_reg: u16,
     cache: &NamedPropertyCache,
@@ -642,7 +642,7 @@ fn fast_read_slot_128(active: &ActiveFrameCache, slot: u16) -> bool {
 pub(super) fn try_fast_set_named(
     regs: &mut [Value],
     active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     inst: &RegInst,
     site: &NamedSetSite,
 ) -> bool {
@@ -728,7 +728,7 @@ pub(super) fn try_fast_set_named(
 pub(super) fn try_fast_set_index(
     regs: &mut [Value],
     active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     dst: u16,
     obj_reg: u16,
     val_reg: u16,
@@ -913,7 +913,7 @@ fn try_fast_set_typed_array_index(
 fn try_fast_set_named_captured(
     regs: &mut [Value],
     active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     dst: u16,
     obj_reg: u16,
     val_reg: u16,
@@ -958,7 +958,7 @@ fn try_fast_set_named_captured(
 fn try_fast_set_prop_captured(
     regs: &mut [Value],
     active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     dst: u16,
     key_or_zero: u16,
     val_reg: u16,
@@ -1047,7 +1047,7 @@ fn try_fast_set_prop_captured(
 pub(super) fn try_fast_set_prop(
     regs: &mut [Value],
     active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     dst: u16,
     key_or_zero: u16,
     val_reg: u16,
@@ -1342,7 +1342,7 @@ fn read_computed_prop_refs(obj_ref: &Value, key_ref: &Value) -> Option<Value> {
 fn try_fast_get_prop_captured(
     regs: &mut [Value],
     active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     dst: u16,
     obj_reg: u16,
     key_reg: u16,
@@ -1386,7 +1386,7 @@ fn try_fast_get_prop_captured(
 pub(super) fn try_fast_get_prop(
     regs: &mut [Value],
     active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     dst: u16,
     obj_reg: u16,
     key_reg: u16,

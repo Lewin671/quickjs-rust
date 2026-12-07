@@ -23,7 +23,7 @@ pub(super) fn try_add<'s>(
     regs: &mut RegWindow<'s, '_>,
     tables: &VerifiedTables<'s, '_>,
     active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     inst: OpInst<'s, '_, { RegOp::Add as u8 }>,
 ) -> bool {
     let flags = inst.flags();
@@ -55,7 +55,7 @@ pub(super) fn try_sub<'s>(
     regs: &mut RegWindow<'s, '_>,
     tables: &VerifiedTables<'s, '_>,
     active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     inst: OpInst<'s, '_, { RegOp::Sub as u8 }>,
 ) -> bool {
     let flags = inst.flags();
@@ -87,7 +87,7 @@ pub(super) fn try_mul<'s>(
     regs: &mut RegWindow<'s, '_>,
     tables: &VerifiedTables<'s, '_>,
     active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     inst: OpInst<'s, '_, { RegOp::Mul as u8 }>,
 ) -> bool {
     let flags = inst.flags();
@@ -119,7 +119,7 @@ pub(super) fn try_add_const<'s>(
     regs: &mut RegWindow<'s, '_>,
     tables: &VerifiedTables<'s, '_>,
     active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     constants: &[Value],
     inst: OpInst<'s, '_, { RegOp::AddConst as u8 }>,
 ) -> bool {
@@ -158,7 +158,7 @@ pub(super) fn try_strict_eq_const<'s>(
     regs: &mut RegWindow<'s, '_>,
     tables: &VerifiedTables<'s, '_>,
     active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     constants: &[Value],
     inst: OpInst<'s, '_, { RegOp::StrictEqConst as u8 }>,
 ) -> bool {
@@ -196,7 +196,7 @@ pub(super) fn try_cmp_lt_jump_false<'s>(
     regs: &mut RegWindow<'s, '_>,
     tables: &VerifiedTables<'s, '_>,
     active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     inst: OpInst<'s, '_, { RegOp::CmpLtJumpFalse as u8 }>,
 ) -> Option<bool> {
     let flags = inst.flags();
@@ -238,7 +238,7 @@ pub(super) fn try_cmp_const_strict_eq_jump_false<'s>(
     regs: &mut RegWindow<'s, '_>,
     tables: &VerifiedTables<'s, '_>,
     active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     constants: &[Value],
     inst: OpInst<'s, '_, { RegOp::CmpConstStrictEqJumpFalse as u8 }>,
 ) -> Option<bool> {

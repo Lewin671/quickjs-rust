@@ -871,10 +871,11 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
         ctx: &unchecked::FastCtx<'c>,
         mut frame: unchecked::FrameRef<'s, 'c>,
         mut regs: unchecked::RegWindow<'s, 'r>,
-        mut active_ref: unchecked::ActiveRef<'s, 'c>,
+        _entry_active: unchecked::ActiveRef<'s, 'c>,
         mut pc: Pc<'s>,
     ) -> (usize, unchecked::SegmentTag, RegInst, usize) {
         let exit: unchecked::SegmentExit<'_> = 'frame_loop: loop {
+            let active_ref = frame.active_ref();
             let code = frame.code_ref();
             let tables = frame.tables();
             let meta = frame.meta();
@@ -980,7 +981,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                 crate::diagnostics::count!(dispatched_general_ops);
                                 if inline_data::try_fast_clear_local(
                                     regs.as_slice_mut(&tables),
-                                    ctx.active_access(frame, active_ref),
+                                    frame.active_access(),
                                     frame.header_flags(),
                                     inst.reg_a().idx(),
                                 ) {
@@ -997,7 +998,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                     &mut regs,
                                     &tables,
                                     active,
-                                    &meta,
+                                    meta,
                                     inst.reg_a(),
                                     inst.reg_b(),
                                 ) {
@@ -1018,10 +1019,9 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                 if inline_data::try_private_store(
                                     &mut regs,
                                     &tables,
-                                    ctx,
                                     frame,
                                     active_ref,
-                                    &meta,
+                                    meta,
                                     inst.reg_a(),
                                     inst.reg_b(),
                                     assign,
@@ -1044,10 +1044,9 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                 if inline_data::try_store_const_local(
                                     &mut regs,
                                     &tables,
-                                    ctx,
                                     frame,
                                     active_ref,
-                                    &meta,
+                                    meta,
                                     tables.constants(),
                                     inst.reg_a(),
                                     inst.const_imm(),
@@ -1091,8 +1090,8 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                 }
                                 if inline_data::try_fast_global_op(
                                     regs.as_slice_mut(&tables),
-                                    ctx.active_access(frame, active_ref),
-                                    &meta,
+                                    frame.active_access(),
+                                    meta,
                                     raw,
                                     &frame.bytecode().reg_code,
                                     tables.constants(),
@@ -1111,7 +1110,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                     &mut regs,
                                     &tables,
                                     active,
-                                    &meta,
+                                    meta,
                                     frame.header_flags(),
                                     inst,
                                     site,
@@ -1128,7 +1127,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                 let site = tables.named_get_site_at(inst.named_get_site_imm());
                                 if inline_props::try_fast_get_this_method_named(
                                     regs.as_slice_mut(&tables),
-                                    &meta,
+                                    meta,
                                     inst.reg_a().raw_u16(),
                                     site,
                                 ) {
@@ -1146,7 +1145,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                 if inline_props::try_fast_get_method_named(
                                     regs.as_slice_mut(&tables),
                                     active,
-                                    &meta,
+                                    meta,
                                     raw.a,
                                     raw.b,
                                     raw.c,
@@ -1165,7 +1164,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                 if inline_props::try_fast_set_named(
                                     regs.as_slice_mut(&tables),
                                     active,
-                                    &meta,
+                                    meta,
                                     inst.raw(),
                                     site,
                                 ) {
@@ -1203,7 +1202,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                 ) || inline_props::try_fast_get_prop(
                                     regs.as_slice_mut(&tables),
                                     active,
-                                    &meta,
+                                    meta,
                                     raw.a,
                                     raw.b,
                                     raw.c,
@@ -1224,7 +1223,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                 ) || inline_props::try_fast_set_prop(
                                     regs.as_slice_mut(&tables),
                                     active,
-                                    &meta,
+                                    meta,
                                     raw.a,
                                     raw.b,
                                     raw.c,
@@ -1244,7 +1243,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                 if inline_props::try_fast_set_index(
                                     regs.as_slice_mut(&tables),
                                     active,
-                                    &meta,
+                                    meta,
                                     raw.a,
                                     raw.b,
                                     raw.c,
@@ -1449,7 +1448,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                 let inst = fetched.narrow::<{ RegOp::Add as u8 }>();
                                 crate::diagnostics::count!(dispatched_numeric_ops);
                                 if inline_specialized::try_add(
-                                    &mut regs, &tables, active, &meta, inst,
+                                    &mut regs, &tables, active, meta, inst,
                                 ) {
                                     pc = inst.next_pc();
                                     continue 'dispatch;
@@ -1460,7 +1459,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                 let inst = fetched.narrow::<{ RegOp::Sub as u8 }>();
                                 crate::diagnostics::count!(dispatched_numeric_ops);
                                 if inline_specialized::try_sub(
-                                    &mut regs, &tables, active, &meta, inst,
+                                    &mut regs, &tables, active, meta, inst,
                                 ) {
                                     pc = inst.next_pc();
                                     continue 'dispatch;
@@ -1471,7 +1470,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                 let inst = fetched.narrow::<{ RegOp::Mul as u8 }>();
                                 crate::diagnostics::count!(dispatched_numeric_ops);
                                 if inline_specialized::try_mul(
-                                    &mut regs, &tables, active, &meta, inst,
+                                    &mut regs, &tables, active, meta, inst,
                                 ) {
                                     pc = inst.next_pc();
                                     continue 'dispatch;
@@ -1485,7 +1484,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                     &mut regs,
                                     &tables,
                                     active,
-                                    &meta,
+                                    meta,
                                     tables.constants(),
                                     inst,
                                 ) {
@@ -1501,7 +1500,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                     &mut regs,
                                     &tables,
                                     active,
-                                    &meta,
+                                    meta,
                                     tables.constants(),
                                     inst,
                                 ) {
@@ -1567,7 +1566,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                 if inline_data::try_binary_slow(
                                     regs.as_slice_mut(&tables),
                                     active,
-                                    &meta,
+                                    meta,
                                     dst.raw_u16(),
                                     lhs.raw_u16(),
                                     rhs.raw_u16(),
@@ -1627,7 +1626,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                 if inline_data::try_binary_const_slow(
                                     regs.as_slice_mut(&tables),
                                     active,
-                                    &meta,
+                                    meta,
                                     tables.constants(),
                                     dst.raw_u16(),
                                     lhs.raw_u16(),
@@ -1643,7 +1642,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                 let inst = fetched.narrow::<{ RegOp::CmpLtJumpFalse as u8 }>();
                                 crate::diagnostics::count!(dispatched_branch_return_ops);
                                 if let Some(cond) = inline_specialized::try_cmp_lt_jump_false(
-                                    &mut regs, &tables, active, &meta, inst,
+                                    &mut regs, &tables, active, meta, inst,
                                 ) {
                                     if !cond {
                                         break 'branch inst.jump_target(code);
@@ -1662,7 +1661,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                         &mut regs,
                                         &tables,
                                         active,
-                                        &meta,
+                                        meta,
                                         tables.constants(),
                                         inst,
                                     )
@@ -1682,7 +1681,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                     &mut regs,
                                     &tables,
                                     active,
-                                    &meta,
+                                    meta,
                                     inst.reg_a(),
                                     inst.reg_b(),
                                     inst.reg_c(),
@@ -1704,7 +1703,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                     &mut regs,
                                     &tables,
                                     active,
-                                    &meta,
+                                    meta,
                                     tables.constants(),
                                     inst.reg_a(),
                                     inst.reg_b(),
@@ -1727,7 +1726,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                 let cache = tables.global_cache_at(inst.global_cache_b());
                                 if let Some(cond) = inline_data::try_compare_global_const_numbers(
                                     active,
-                                    &meta,
+                                    meta,
                                     tables.constants(),
                                     cache,
                                     inst.const_c().idx(),
@@ -1843,6 +1842,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                             RegOp::Return => {
                                 crate::diagnostics::count!(dispatched_branch_return_ops);
                                 if !SLOW
+                                    && !frame.is_depth_zero()
                                     && let Some(next_frame) =
                                         ctx.try_fast_return(frame, fetched.raw())
                                 {
@@ -1880,7 +1880,6 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
             };
             frame = next_frame;
             frame.apply_regs(&mut regs);
-            active_ref = frame.active_ref();
             pc = frame.resume_pc();
         };
         let code = frame.code_ref();

@@ -9,7 +9,7 @@
 
 pub(super) use super::frame_meta::FrameMeta;
 use super::unchecked::{
-    ActiveAccess, ActiveRef, ConstIdx, FastCtx, FrameRef, OpInst, Reg, RegWindow, VerifiedTables,
+    ActiveAccess, ActiveRef, ConstIdx, FrameRef, OpInst, Reg, RegWindow, VerifiedTables,
 };
 use super::*;
 use crate::bytecode::frame_bank::{
@@ -29,7 +29,7 @@ use crate::bytecode::reg_code::{
 fn set_local_under_128(
     regs: &mut [Value],
     active: &mut ActiveAccess<'_>,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     slot: usize,
     value: Value,
 ) -> bool {
@@ -63,7 +63,7 @@ fn set_local_under_128(
 pub(super) fn try_fast_global_op(
     regs: &mut [Value],
     mut active: ActiveAccess<'_>,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     inst: &RegInst,
     reg_code: &RegCode,
     constants: &[Value],
@@ -226,7 +226,7 @@ pub(super) fn try_private_load<'s>(
     regs: &mut RegWindow<'s, '_>,
     tables: &VerifiedTables<'s, '_>,
     active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     dst: Reg<'s>,
     slot: Reg<'s>,
 ) -> bool {
@@ -257,7 +257,7 @@ pub(super) fn try_private_load<'s>(
 #[inline(always)]
 fn warm_captured_cell_core<'r>(
     active: &ActiveFrameCache,
-    meta: &FrameMeta<'r>,
+    meta: FrameMeta<'r>,
     slot: usize,
     flags: u32,
     check_indexed_fallback: bool,
@@ -286,7 +286,7 @@ fn warm_captured_cell_core<'r>(
 #[inline(always)]
 fn warm_captured_cell<'r>(
     active: &ActiveFrameCache,
-    meta: &FrameMeta<'r>,
+    meta: FrameMeta<'r>,
     slot: usize,
     check_indexed_fallback: bool,
 ) -> Option<&'r BindingCell> {
@@ -311,7 +311,7 @@ fn warm_captured_cell<'r>(
 #[inline(always)]
 pub(super) fn with_captured_local_ref<R>(
     active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     slot: usize,
     f: impl FnOnce(&Value) -> Option<R>,
 ) -> Option<R> {
@@ -323,7 +323,7 @@ pub(super) fn with_captured_local_ref<R>(
 fn try_captured_cell_load(
     regs: &mut [Value],
     active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     dst: u16,
     slot: usize,
 ) -> bool {
@@ -360,7 +360,7 @@ fn try_captured_cell_load(
 fn try_captured_cell_load_slow(
     regs: &mut [Value],
     active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     dst: u16,
     slot: usize,
     flags: u32,
@@ -395,7 +395,7 @@ fn try_captured_cell_load_slow(
 fn try_captured_cell_load_cold(
     regs: &mut [Value],
     active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     dst: u16,
     slot: usize,
     flags: u32,
@@ -443,10 +443,9 @@ fn try_captured_cell_load_cold(
 pub(super) fn try_private_store<'s, 'c>(
     regs: &mut RegWindow<'s, '_>,
     tables: &VerifiedTables<'s, '_>,
-    ctx: &FastCtx<'c>,
     frame: FrameRef<'s, 'c>,
     active_ref: ActiveRef<'s, 'c>,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     slot: Reg<'s>,
     src: Reg<'s>,
     assign: bool,
@@ -466,7 +465,7 @@ pub(super) fn try_private_store<'s, 'c>(
             }
             return try_private_store_local_src(
                 regs.as_slice_mut(tables),
-                ctx.active_access(frame, active_ref),
+                frame.active_access(),
                 meta,
                 slot.idx(),
                 src.raw_u16(),
@@ -485,7 +484,7 @@ pub(super) fn try_private_store<'s, 'c>(
     if src_is_local {
         return try_private_store_local_src(
             regs_slice,
-            ctx.active_access(frame, active_ref),
+            frame.active_access(),
             meta,
             slot.idx(),
             src.raw_u16(),
@@ -503,7 +502,7 @@ pub(super) fn try_private_store<'s, 'c>(
     }
     try_store_local_slow(
         regs_slice,
-        ctx.active_access(frame, active_ref),
+        frame.active_access(),
         meta,
         slot.idx(),
         src.raw_u16(),
@@ -514,7 +513,7 @@ pub(super) fn try_private_store<'s, 'c>(
 fn try_private_store_local_src(
     regs: &mut [Value],
     mut active: ActiveAccess<'_>,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     slot: usize,
     src: u16,
     assign: bool,
@@ -562,7 +561,7 @@ fn try_private_store_local_src(
 fn try_store_local_slow(
     regs: &mut [Value],
     mut active: ActiveAccess<'_>,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     slot: usize,
     src: u16,
 ) -> bool {
@@ -591,7 +590,7 @@ fn try_store_local_slow(
 fn try_store_local_global_cache(
     regs: &mut [Value],
     active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     slot: usize,
     src: u16,
 ) -> bool {
@@ -622,7 +621,7 @@ fn try_store_local_global_cache(
 fn try_captured_cell_assign(
     regs: &mut [Value],
     active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     slot: usize,
     src: u16,
 ) -> bool {
@@ -672,10 +671,9 @@ fn try_captured_cell_assign(
 pub(super) fn try_store_const_local<'s, 'c>(
     regs: &mut RegWindow<'s, '_>,
     tables: &VerifiedTables<'s, '_>,
-    ctx: &FastCtx<'c>,
     frame: FrameRef<'s, 'c>,
     active_ref: ActiveRef<'s, 'c>,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     constants: &[Value],
     slot: Reg<'s>,
     const_idx: ConstIdx<'s>,
@@ -694,7 +692,7 @@ pub(super) fn try_store_const_local<'s, 'c>(
     }
     try_store_const_local_slow(
         regs.as_slice_mut(tables),
-        ctx.active_access(frame, active_ref),
+        frame.active_access(),
         meta,
         constants,
         slot.idx(),
@@ -707,7 +705,7 @@ pub(super) fn try_store_const_local<'s, 'c>(
 fn try_store_const_local_slow(
     regs: &mut [Value],
     mut active: ActiveAccess<'_>,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     constants: &[Value],
     slot: usize,
     const_idx: usize,
@@ -746,7 +744,7 @@ fn try_store_const_local_slow(
 #[inline(never)]
 fn try_store_const_local_global_cache(
     active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     constants: &[Value],
     slot: usize,
     const_idx: usize,
@@ -765,7 +763,7 @@ fn try_store_const_local_global_cache(
 #[inline(never)]
 fn try_store_const_captured_cell(
     active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     constants: &[Value],
     slot: usize,
     const_idx: usize,
@@ -803,7 +801,7 @@ fn try_store_const_captured_cell(
 #[inline(always)]
 fn read_captured_number_inline(
     active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     slot: usize,
 ) -> Option<f64> {
     let flags = meta.header_flags();
@@ -824,7 +822,7 @@ fn read_captured_number_inline(
 #[inline(never)]
 fn read_captured_number_cold(
     active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     slot: usize,
     flags: u32,
 ) -> Option<f64> {
@@ -864,7 +862,7 @@ fn read_captured_number_cold(
 #[inline(never)]
 pub(super) fn try_assign_captured_value(
     active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     slot: usize,
     value: Value,
 ) -> bool {
@@ -899,7 +897,7 @@ pub(super) fn try_assign_captured_value(
 pub(super) fn try_binary_slow(
     regs: &mut [Value],
     active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     dst: u16,
     left_reg: u16,
     right_reg: u16,
@@ -971,7 +969,7 @@ pub(super) fn try_binary_slow(
 pub(super) fn try_binary_const_slow(
     regs: &mut [Value],
     active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     constants: &[Value],
     dst: u16,
     left_reg: u16,
@@ -1091,7 +1089,7 @@ pub(super) fn try_strict_eq_fast(left: &Value, right: &Value) -> Option<bool> {
 pub(super) fn try_binary_miss(
     regs: &mut [Value],
     active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     inst: &RegInst,
 ) -> bool {
     let flags = inst.flags;
@@ -1116,7 +1114,7 @@ pub(super) fn try_binary_miss(
 pub(super) fn try_binary_const_miss(
     regs: &mut [Value],
     active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     constants: &[Value],
     inst: &RegInst,
 ) -> bool {
@@ -1148,7 +1146,7 @@ pub(super) fn try_compare_jump_false<'s>(
     regs: &mut RegWindow<'s, '_>,
     tables: &VerifiedTables<'s, '_>,
     active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     dst: Reg<'s>,
     left_reg: Reg<'s>,
     right_reg: Reg<'s>,
@@ -1253,7 +1251,7 @@ fn eval_non_number_compare_inline(left: &Value, right: &Value, op_code: u8) -> O
 pub(super) fn try_compare_jump_false_general(
     regs: &mut [Value],
     active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     dst: u16,
     left_reg: u16,
     right_reg: u16,
@@ -1306,7 +1304,7 @@ pub(super) fn try_compare_const_jump_false<'s>(
     regs: &mut RegWindow<'s, '_>,
     tables: &VerifiedTables<'s, '_>,
     active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     constants: &[Value],
     dst: Reg<'s>,
     left_reg: Reg<'s>,
@@ -1360,7 +1358,7 @@ pub(super) fn try_compare_const_jump_false<'s>(
 pub(super) fn try_compare_const_jump_false_general(
     regs: &mut [Value],
     active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     constants: &[Value],
     dst: u16,
     left_reg: u16,
@@ -1464,7 +1462,7 @@ pub(super) fn try_update_local_number<'s>(
 fn try_compare_numbers_slow(
     regs: &[Value],
     active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     left_reg: u16,
     right_reg: u16,
     lhs_local: bool,
@@ -1495,7 +1493,7 @@ fn try_compare_numbers_slow(
 fn try_compare_const_numbers_slow(
     regs: &[Value],
     active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     constants: &[Value],
     lhs_slot: usize,
     const_idx: usize,
@@ -1515,7 +1513,7 @@ fn try_compare_const_numbers_slow(
 #[inline(never)]
 pub(super) fn try_compare_global_const_numbers(
     active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     constants: &[Value],
     cache: &GlobalBindingCache,
     const_idx: usize,
