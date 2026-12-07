@@ -349,11 +349,16 @@ fn warm_captured_cell<'r>(
     meta: &FrameMeta<'r>,
     slot: usize,
 ) -> Option<&'r BindingCell> {
-    if slot >= 128 {
-        return None;
-    }
     let flags = meta.header.flags;
-    if (flags & DIRECT_EVAL_WITH_STACK) != 0 {
+    if (flags & FAST_CAPTURED_CELLS) != 0 && slot < FAST_RECEIVED_INDEX_BITS {
+        let idx = meta.bytecode.fast_received_index[slot];
+        if idx != u8::MAX
+            && let Some(owner) = (meta.prefix[0]).as_function()
+        {
+            return owner.upvalues.get(idx as usize);
+        }
+    }
+    if slot >= 128 || (flags & DIRECT_EVAL_WITH_STACK) != 0 {
         return None;
     }
     let bit = 1_u128 << slot;

@@ -29,46 +29,18 @@ use super::{
 };
 
 #[derive(Debug)]
-struct GlobalObjectPropEntry {
-    realm_addr: usize,
-    realm_generation: u64,
-    prop_cache: NamedPropertyCache,
-}
-
-#[derive(Debug)]
 enum GlobalLoadEntry {
     Empty,
-    GlobalObjectProp { inner: Box<GlobalObjectPropEntry> },
-}
-
-/// Restores a temporarily taken `BindingCell` into `GlobalBindingCache::fast_cell`
-/// on scope exit (including unwind), keeping the hot `RealmCell` load path
-/// `RefCell`-borrow-free in 100% safe Rust.
-struct FastCellGuard<'a> {
-    slot: &'a Cell<Option<BindingCell>>,
-    cell: Option<BindingCell>,
-}
-
-impl<'a> FastCellGuard<'a> {
-    #[inline(always)]
-    fn take(slot: &'a Cell<Option<BindingCell>>) -> Option<Self> {
-        slot.take().map(|cell| Self {
-            slot,
-            cell: Some(cell),
-        })
-    }
-
-    #[inline(always)]
-    fn cell(&self) -> &BindingCell {
-        self.cell.as_ref().expect("FastCellGuard always holds cell")
-    }
-}
-
-impl Drop for FastCellGuard<'_> {
-    #[inline(always)]
-    fn drop(&mut self) {
-        self.slot.set(self.cell.take());
-    }
+    RealmCell {
+        realm_addr: usize,
+        realm_generation: u64,
+        cell: BindingCell,
+    },
+    GlobalObjectProp {
+        realm_addr: usize,
+        realm_generation: u64,
+        prop_cache: NamedPropertyCache,
+    },
 }
 
 #[derive(Debug)]
@@ -106,37 +78,21 @@ impl Default for GlobalCacheState {
 
 const FAST_GLOBAL_SLOT_MASK: u32 = crate::value::layout::MAX_LAYOUT_SLOT;
 
+#[derive(Debug)]
 pub(super) struct GlobalBindingCache {
     pub(super) key: JsString,
     pub(super) sloppy_fallback_slot: u16,
     pub(super) mirror_slot: u16,
     pub(super) has_global_hoist_slot: bool,
-    /// `Cell` fast fields shared by the hot `RealmCell` load path (`fast_cell`
-    /// is `Some`) and the cold own-shared `globalThis` property path
-    /// (`fast_layout_id != 0`), bypassing `self.state.borrow()` on repeated
-    /// realm-cell global loads.
+    /// `Cell` fast fields mirroring `CacheData` for own-shared `globalThis`
+    /// data properties. Checked against exact `realm_addr`, `realm_generation`,
+    /// and `globalThis` `LayoutId` (within `realm.atoms()`), bypassing
+    /// `self.state.borrow()` and `NamedPropertyCache` on hot global loads.
     fast_realm_addr: Cell<usize>,
     fast_realm_gen: Cell<u64>,
-    fast_cell: Cell<Option<BindingCell>>,
     fast_layout_id: Cell<u64>,
     fast_slot_flags: Cell<u32>,
     state: RefCell<GlobalCacheState>,
-}
-
-impl std::fmt::Debug for GlobalBindingCache {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("GlobalBindingCache")
-            .field("key", &self.key)
-            .field("sloppy_fallback_slot", &self.sloppy_fallback_slot)
-            .field("mirror_slot", &self.mirror_slot)
-            .field("has_global_hoist_slot", &self.has_global_hoist_slot)
-            .field("fast_realm_addr", &self.fast_realm_addr.get())
-            .field("fast_realm_gen", &self.fast_realm_gen.get())
-            .field("fast_layout_id", &self.fast_layout_id.get())
-            .field("fast_slot_flags", &self.fast_slot_flags.get())
-            .field("state", &self.state)
-            .finish()
-    }
 }
 
 impl Clone for GlobalBindingCache {
@@ -148,7 +104,6 @@ impl Clone for GlobalBindingCache {
             has_global_hoist_slot: self.has_global_hoist_slot,
             fast_realm_addr: Cell::new(0),
             fast_realm_gen: Cell::new(0),
-            fast_cell: Cell::new(None),
             fast_layout_id: Cell::new(0),
             fast_slot_flags: Cell::new(0),
             state: RefCell::new(GlobalCacheState::default()),
@@ -189,7 +144,6 @@ impl GlobalBindingCache {
             has_global_hoist_slot,
             fast_realm_addr: Cell::new(0),
             fast_realm_gen: Cell::new(0),
-            fast_cell: Cell::new(None),
             fast_layout_id: Cell::new(0),
             fast_slot_flags: Cell::new(0),
             state: RefCell::new(GlobalCacheState::default()),
@@ -199,17 +153,16 @@ impl GlobalBindingCache {
     pub(super) fn clear(&self) {
         self.fast_realm_addr.set(0);
         self.fast_realm_gen.set(0);
-        self.fast_cell.set(None);
         self.fast_layout_id.set(0);
         self.fast_slot_flags.set(0);
         *self.state.borrow_mut() = GlobalCacheState::default();
     }
 
     pub(super) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
-        if let Some(guard) = FastCellGuard::take(&self.fast_cell) {
-            visitor.visit_binding_cell(guard.cell());
-        }
         if let Ok(state) = self.state.try_borrow() {
+            if let GlobalLoadEntry::RealmCell { cell, .. } = &state.load {
+                visitor.visit_binding_cell(cell);
+            }
             match &state.store {
                 GlobalStoreEntry::Empty => {}
                 GlobalStoreEntry::ObjectData { cell, .. }
@@ -223,22 +176,18 @@ impl GlobalBindingCache {
     #[cfg(test)]
     pub(super) fn is_empty_for_test(&self) -> bool {
         let state = self.state.borrow();
-        let has_fast_cell = FastCellGuard::take(&self.fast_cell).is_some();
-        !has_fast_cell
-            && self.fast_layout_id.get() == 0
+        self.fast_layout_id.get() == 0
             && self.fast_realm_addr.get() == 0
             && matches!(state.load, GlobalLoadEntry::Empty)
             && matches!(state.store, GlobalStoreEntry::Empty)
     }
 
-    #[cold]
-    #[inline(never)]
-    fn try_load_into_cold(&self, realm: &Realm, realm_addr: usize, dst: &mut Value) -> bool {
-        let realm_generation = realm.binding_cells().generation();
+    #[inline(always)]
+    fn try_load_fast_fields_into(&self, realm: &Realm, dst: &mut Value) -> bool {
         let expected_id = self.fast_layout_id.get();
         if expected_id != 0
-            && self.fast_realm_addr.get() == realm_addr
-            && self.fast_realm_gen.get() == realm_generation
+            && self.fast_realm_addr.get() == Rc::as_ptr(realm) as usize
+            && self.fast_realm_gen.get() == realm.binding_cells().generation()
             && let Some(global_this) = realm.global_object()
         {
             let slot = (self.fast_slot_flags.get() & FAST_GLOBAL_SLOT_MASK) as usize;
@@ -246,31 +195,45 @@ impl GlobalBindingCache {
                 return true;
             }
         }
-        let state = self.state.borrow();
-        let GlobalLoadEntry::GlobalObjectProp { inner } = &state.load else {
-            return false;
-        };
-        if inner.realm_addr != realm_addr || inner.realm_generation != realm_generation {
-            return false;
-        }
-        let Some(val) = Self::load_prop_cache_cold(realm, &inner.prop_cache) else {
-            return false;
-        };
-        drop(state);
-        store_slot(dst, val);
-        true
+        false
     }
 
     #[inline(always)]
     pub(super) fn try_load_into(&self, realm: &Realm, dst: &mut Value) -> bool {
-        let realm_addr = Rc::as_ptr(realm) as usize;
-        if self.fast_realm_addr.get() == realm_addr
-            && self.fast_realm_gen.get() == realm.binding_cells().generation()
-            && let Some(guard) = FastCellGuard::take(&self.fast_cell)
-        {
-            return guard.cell().copy_value_into(dst);
+        if self.try_load_fast_fields_into(realm, dst) {
+            return true;
         }
-        self.try_load_into_cold(realm, realm_addr, dst)
+        let state = self.state.borrow();
+        let realm_addr = Rc::as_ptr(realm) as usize;
+        let realm_generation = realm.binding_cells().generation();
+        match &state.load {
+            GlobalLoadEntry::Empty => false,
+            GlobalLoadEntry::RealmCell {
+                realm_addr: cached_addr,
+                realm_generation: cached_gen,
+                cell,
+            } => {
+                if *cached_addr != realm_addr || *cached_gen != realm_generation {
+                    return false;
+                }
+                cell.copy_value_into(dst)
+            }
+            GlobalLoadEntry::GlobalObjectProp {
+                realm_addr: cached_addr,
+                realm_generation: cached_gen,
+                prop_cache,
+            } => {
+                if *cached_addr != realm_addr || *cached_gen != realm_generation {
+                    return false;
+                }
+                let Some(val) = Self::load_prop_cache_cold(realm, prop_cache) else {
+                    return false;
+                };
+                drop(state);
+                store_slot(dst, val);
+                true
+            }
+        }
     }
 
     #[cold]
@@ -283,14 +246,12 @@ impl GlobalBindingCache {
         prop_cache.get(global_this)
     }
 
-    #[cold]
-    #[inline(never)]
-    fn try_load_number_cold(&self, realm: &Realm, realm_addr: usize) -> Option<f64> {
-        let realm_generation = realm.binding_cells().generation();
+    #[inline(always)]
+    pub(super) fn try_load_number(&self, realm: &Realm) -> Option<f64> {
         let expected_id = self.fast_layout_id.get();
         if expected_id != 0
-            && self.fast_realm_addr.get() == realm_addr
-            && self.fast_realm_gen.get() == realm_generation
+            && self.fast_realm_addr.get() == Rc::as_ptr(realm) as usize
+            && self.fast_realm_gen.get() == realm.binding_cells().generation()
             && let Some(global_this) = realm.global_object()
         {
             let slot = (self.fast_slot_flags.get() & FAST_GLOBAL_SLOT_MASK) as usize;
@@ -300,25 +261,31 @@ impl GlobalBindingCache {
             }
         }
         let state = self.state.borrow();
-        let GlobalLoadEntry::GlobalObjectProp { inner } = &state.load else {
-            return None;
-        };
-        if inner.realm_addr != realm_addr || inner.realm_generation != realm_generation {
-            return None;
-        }
-        Self::load_prop_cache_number_cold(realm, &inner.prop_cache)
-    }
-
-    #[inline(always)]
-    pub(super) fn try_load_number(&self, realm: &Realm) -> Option<f64> {
         let realm_addr = Rc::as_ptr(realm) as usize;
-        if self.fast_realm_addr.get() == realm_addr
-            && self.fast_realm_gen.get() == realm.binding_cells().generation()
-            && let Some(guard) = FastCellGuard::take(&self.fast_cell)
-        {
-            return guard.cell().number_if_active_object_route();
+        let realm_generation = realm.binding_cells().generation();
+        match &state.load {
+            GlobalLoadEntry::Empty => None,
+            GlobalLoadEntry::RealmCell {
+                realm_addr: cached_addr,
+                realm_generation: cached_gen,
+                cell,
+            } => {
+                if *cached_addr != realm_addr || *cached_gen != realm_generation {
+                    return None;
+                }
+                cell.number_if_active_object_route()
+            }
+            GlobalLoadEntry::GlobalObjectProp {
+                realm_addr: cached_addr,
+                realm_generation: cached_gen,
+                prop_cache,
+            } => {
+                if *cached_addr != realm_addr || *cached_gen != realm_generation {
+                    return None;
+                }
+                Self::load_prop_cache_number_cold(realm, prop_cache)
+            }
         }
-        self.try_load_number_cold(realm, realm_addr)
     }
 
     #[cold]
@@ -330,20 +297,17 @@ impl GlobalBindingCache {
         }
     }
 
-    #[cold]
-    #[inline(never)]
-    fn with_loaded_value_cold<R>(
+    #[inline(always)]
+    pub(super) fn with_loaded_value<R>(
         &self,
         realm: &Realm,
-        realm_addr: usize,
         f: impl FnOnce(&Value) -> R,
     ) -> Option<R> {
         let mut f = Some(f);
-        let realm_generation = realm.binding_cells().generation();
         let expected_id = self.fast_layout_id.get();
         if expected_id != 0
-            && self.fast_realm_addr.get() == realm_addr
-            && self.fast_realm_gen.get() == realm_generation
+            && self.fast_realm_addr.get() == Rc::as_ptr(realm) as usize
+            && self.fast_realm_gen.get() == realm.binding_cells().generation()
             && let Some(global_this) = realm.global_object()
         {
             let slot = (self.fast_slot_flags.get() & FAST_GLOBAL_SLOT_MASK) as usize;
@@ -359,30 +323,32 @@ impl GlobalBindingCache {
         }
         let f = f.expect("callback unconsumed on miss");
         let state = self.state.borrow();
-        let GlobalLoadEntry::GlobalObjectProp { inner } = &state.load else {
-            return None;
-        };
-        if inner.realm_addr != realm_addr || inner.realm_generation != realm_generation {
-            return None;
-        }
-        let val = Self::load_prop_cache_cold(realm, &inner.prop_cache)?;
-        Some(f(&val))
-    }
-
-    #[inline(always)]
-    pub(super) fn with_loaded_value<R>(
-        &self,
-        realm: &Realm,
-        f: impl FnOnce(&Value) -> R,
-    ) -> Option<R> {
         let realm_addr = Rc::as_ptr(realm) as usize;
-        if self.fast_realm_addr.get() == realm_addr
-            && self.fast_realm_gen.get() == realm.binding_cells().generation()
-            && let Some(guard) = FastCellGuard::take(&self.fast_cell)
-        {
-            return guard.cell().with_value(f);
+        let realm_generation = realm.binding_cells().generation();
+        match &state.load {
+            GlobalLoadEntry::Empty => None,
+            GlobalLoadEntry::RealmCell {
+                realm_addr: cached_addr,
+                realm_generation: cached_gen,
+                cell,
+            } => {
+                if *cached_addr != realm_addr || *cached_gen != realm_generation {
+                    return None;
+                }
+                cell.with_value(f)
+            }
+            GlobalLoadEntry::GlobalObjectProp {
+                realm_addr: cached_addr,
+                realm_generation: cached_gen,
+                prop_cache,
+            } => {
+                if *cached_addr != realm_addr || *cached_gen != realm_generation {
+                    return None;
+                }
+                let val = Self::load_prop_cache_cold(realm, prop_cache)?;
+                Some(f(&val))
+            }
         }
-        self.with_loaded_value_cold(realm, realm_addr, f)
     }
 
     #[cold]
@@ -391,7 +357,6 @@ impl GlobalBindingCache {
         let realm_addr = Rc::as_ptr(realm) as usize;
         let realm_generation = realm.binding_cells().generation();
         self.fast_layout_id.set(0);
-        self.fast_cell.set(None);
         self.fast_realm_addr.set(0);
         self.fast_realm_gen.set(0);
         self.fast_slot_flags.set(0);
@@ -425,34 +390,29 @@ impl GlobalBindingCache {
         };
         let new_entry = if let Some(cell) = realm.cell(name) {
             if !cell.is_initialized() {
-                self.state.borrow_mut().load = GlobalLoadEntry::Empty;
                 return;
             }
-            self.fast_realm_addr.set(realm_addr);
-            self.fast_realm_gen.set(realm_generation);
-            self.fast_cell.set(Some(cell));
-            GlobalLoadEntry::Empty
+            GlobalLoadEntry::RealmCell {
+                realm_addr,
+                realm_generation,
+                cell,
+            }
         } else {
             let Some(global_this) = realm.global_object() else {
-                self.state.borrow_mut().load = GlobalLoadEntry::Empty;
                 return;
             };
             if global_this.is_typed_array_exotic() {
-                self.state.borrow_mut().load = GlobalLoadEntry::Empty;
                 return;
             }
             let prop_cache = NamedPropertyCache::default();
             if !prop_cache.record_existing_data(global_this, &self.key, Some(realm.atoms())) {
-                self.state.borrow_mut().load = GlobalLoadEntry::Empty;
                 return;
             }
             try_sync_fast_global_slot(global_this);
             GlobalLoadEntry::GlobalObjectProp {
-                inner: Box::new(GlobalObjectPropEntry {
-                    realm_addr,
-                    realm_generation,
-                    prop_cache,
-                }),
+                realm_addr,
+                realm_generation,
+                prop_cache,
             }
         };
         self.state.borrow_mut().load = new_entry;
