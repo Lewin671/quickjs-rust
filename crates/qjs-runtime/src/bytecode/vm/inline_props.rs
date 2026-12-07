@@ -586,6 +586,15 @@ fn try_fast_set_named_this(
     false
 }
 
+#[inline(always)]
+fn fast_read_slot_128(active: &ActiveFrameCache, slot: u16) -> bool {
+    if slot < 64 {
+        ((active.fast_read_locals as u64) & (1_u64 << slot)) != 0
+    } else {
+        slot < 128 && (((active.fast_read_locals >> 64) as u64) & (1_u64 << (slot - 64))) != 0
+    }
+}
+
 /// Single Tier-B out-of-line handler for `SetPropNamed` (ordinary + fused
 /// `this`/local receiver and value variants).
 #[inline(never)]
@@ -607,13 +616,13 @@ pub(super) fn try_fast_set_named(
     let obj_is_local = (flags & 0x02) != 0;
     let obj_is_this = (flags & 0x04) != 0;
     let val_is_local = (flags & 0x08) != 0;
-    if val_is_local && !active.fast_read_slot_hot(val_reg as usize) {
+    if val_is_local && !fast_read_slot_128(active, val_reg) {
         return false;
     }
     if obj_is_this {
         return try_fast_set_named_this(regs, meta, dst, val_reg, cache, discard_res, val_is_local);
     }
-    if obj_is_local && !active.fast_read_slot_hot(obj_reg as usize) {
+    if obj_is_local && !fast_read_slot_128(active, obj_reg) {
         return try_fast_set_named_captured(
             regs, active, meta, dst, obj_reg, val_reg, cache, flags,
         );
