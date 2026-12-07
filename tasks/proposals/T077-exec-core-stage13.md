@@ -206,3 +206,11 @@ Recorded prior to the first runtime commit per `brief-stage13-go.md`:
 | `broad/method_call` | `1,340.9` / `81.9 ns` | **`1,338.9`** / `81.6 ns` | `-2.0` insns (`-0.15%`) | `789.6` / `47.3 ns` | `1.696×` / `1.724×` |
 | `sentinel/capturing_closure_call` | `1,663.9` / `104.4 ns` | **`1,615.1`** / `100.4 ns` | **`-48.8` insns** (`-2.93%`) | `952.7` / `56.9 ns` | `1.695×` / `1.764×` |
 | `sentinel/recursive_call_tree` | `1,373.3` / `93.5 ns` | **`1,334.2`** / `87.7 ns` | **`-39.1` insns** (`-2.85%`) | `629.3` / `42.5 ns` | `2.120×` / `2.065×` |
+
+---
+
+## 8. Lead Acceptance (2026-12-07)
+
+- **Formal 30-block** vs `3dd30fe9` (`20261207T155938Z-t077-s13-formal-b30`, head `47f6c011`): development `0.9783` (`big.js/arith 1.023` the only loss), external `0.9943`, broad+sentinel `0.9832`, 86-case portfolio `0.9884`; vs QuickJS-NG development `1.3468`, external `0.9603`.
+- **Held-out** (`20261207T155939Z-t077-s13-heldout`): wall `0.9920`, instructions `0.9922`.
+- **Independent review** (different model): pointer `Pc<'s>`/`AfterPc<'s>` sound (provenance from the verified slice, in bounds or one past the end, brand invariant, `offset_from` same allocation; Miri strict provenance and tree borrows 11/11; no malformed `RegCode` passes `verify` into an out-of-bounds access); no semantic bug in S13.0–S13.2. Hardening applied by the lead on merge: `ActivationBorrow::ensure_mut` clears `FAST_CAPTURED_CELLS` on every call, not only on first materialization (cold path, `Context::caller_mut` only).
