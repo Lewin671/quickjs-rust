@@ -105,7 +105,7 @@ impl Vm<'_, '_> {
                 storage.poison,
             );
         }
-        let dst = storage.pop();
+        let dst = storage.pop_clean_simple();
         self.runtime.stack_policy.pop_js_frame();
         if dst != u32::from(NO_REG) {
             let caller_base = storage.frames[top - 1].service.base as usize;

@@ -585,6 +585,12 @@ pub(super) struct DirectLeafTemplate {
     pub(super) has_sloppy_global_fallback: bool,
     pub(super) contiguous_param_base: u16,
     pub(super) has_dynamic_high_locals: bool,
+    pub(super) static_active_safe: bool,
+    #[allow(dead_code)]
+    pub(super) written_ranges_inline: [(u16, u16); 2],
+    pub(super) written_range_count: u8,
+    #[allow(dead_code)]
+    pub(super) param_count: u16,
     pub(super) param_slots: Box<[u16]>,
     pub(super) received_upvalues: Box<[(u16, u16)]>,
     pub(super) received_upvalue_mask: u128,
@@ -597,6 +603,8 @@ pub(super) struct DirectLeafTemplate {
     pub(super) all_locals_mask: u128,
     pub(super) fast_local_flags: u8,
     pub(super) can_skip_references: bool,
+    #[allow(dead_code)]
+    pub(super) clean_active: super::vm::ActiveFrameCache,
 }
 
 /// Compiled bytecode for a script.
@@ -1063,6 +1071,36 @@ impl Bytecode {
             (base_authoritative_slots & (1_u128 << slot)) != 0
                 && (local_init_mask & (1_u128 << slot)) == 0
         });
+        let has_clear_local = self
+            .reg_code
+            .insts
+            .iter()
+            .any(|inst| inst.op == super::reg_code::RegOp::ClearLocal);
+        let static_active_safe = (local_init_mask & base_authoritative_slots)
+            == base_authoritative_slots
+            && !has_clear_local;
+        let (written_ranges_inline, written_range_count) =
+            match self.reg_code.written_ranges.as_ref() {
+                [] => ([(0, 0), (0, 0)], 0_u8),
+                [r0] => ([(r0.start, r0.end), (0, 0)], 1_u8),
+                [r0, r1] => ([(r0.start, r0.end), (r1.start, r1.end)], 2_u8),
+                _ => ([(0, 0), (0, 0)], u8::MAX),
+            };
+        let param_count = param_slots.len() as u16;
+        let clean_active = super::vm::ActiveFrameCache {
+            slow_flags: 0,
+            fast_local_flags,
+            active_reference_count: 0,
+            binding_scope_raw: super::vm::NO_BINDING_SCOPE,
+            local_init_mask,
+            fast_read_locals,
+            fast_store_locals,
+            fast_assign_locals,
+            authoritative_slots: base_authoritative_slots,
+            initialized_mutable_slots: 0,
+            realm_binding_slots: 0,
+            realm_binding_generation: u64::MAX,
+        };
         Some(Box::new(DirectLeafTemplate {
             num_registers: self.reg_code.num_registers,
             uses_this: self.cached_uses_lexical_this,
@@ -1071,6 +1109,10 @@ impl Bytecode {
             has_sloppy_global_fallback,
             contiguous_param_base,
             has_dynamic_high_locals,
+            static_active_safe,
+            written_ranges_inline,
+            written_range_count,
+            param_count,
             param_slots: param_slots.into_boxed_slice(),
             received_upvalues: received_upvalues.into_boxed_slice(),
             received_upvalue_mask,
@@ -1084,6 +1126,7 @@ impl Bytecode {
             all_locals_mask,
             fast_local_flags,
             can_skip_references,
+            clean_active,
         }))
     }
 

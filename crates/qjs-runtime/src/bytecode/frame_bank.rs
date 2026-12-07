@@ -23,6 +23,8 @@ pub(in crate::bytecode) const ROOT_FULL_ENV: u32 = 1 << 10;
 pub(in crate::bytecode) const HAS_GLOBAL_ROOT: u32 = 1 << 11;
 pub(in crate::bytecode) const HAS_MODULE_IMPORTS: u32 = 1 << 12;
 pub(in crate::bytecode) const STRICT: u32 = 1 << 13;
+#[allow(dead_code)]
+pub(in crate::bytecode) const LEXICAL_THIS: u32 = 1 << 15;
 /// Structural capability encoding the `try_captured_cell_load` fast-path
 /// invariant in release builds: set only on frames with
 /// `(READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)` and guaranteed to have no
@@ -477,6 +479,34 @@ impl FrameStorage {
     #[cfg_attr(not(debug_assertions), inline(always))]
     pub(in crate::bytecode) fn pop(&mut self) -> u32 {
         self.pop_header().dst
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn pop_clean_simple_cold(&mut self, frame: FrameHeader) -> u32 {
+        let dst = frame.dst;
+        drop(frame);
+        dst
+    }
+
+    /// Pops a `CLEAN_SIMPLE` frame without emitting the unconditional
+    /// `drop_in_place<Option<Box<ColdFrame>>>` / `ActivationContext` drop glue
+    /// on the hot return path when all three `Drop` fields (`program`, `cold`,
+    /// `service.owner`) are `None`.
+    #[cfg_attr(debug_assertions, inline(never))]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(in crate::bytecode) fn pop_clean_simple(&mut self) -> u32 {
+        const _: () = {
+            assert!(!std::mem::needs_drop::<CallRoutes>());
+        };
+        let frame = self.pop_header();
+        let dst = frame.dst;
+        if frame.program.is_none() && frame.cold.is_none() && frame.service.owner.get().is_none() {
+            std::mem::forget(frame);
+            dst
+        } else {
+            self.pop_clean_simple_cold(frame)
+        }
     }
 }
 
@@ -934,5 +964,42 @@ mod owner_tests {
         let _ = crate::gc::collect_cycles_and_sweep(&group);
         drop(group);
         drop(root);
+    }
+
+    #[test]
+    fn pop_clean_simple_fast_and_cold_drop_paths() {
+        let mut storage = FrameStorage::default();
+        storage
+            .push(
+                Value::undefined(),
+                Value::undefined(),
+                None,
+                2,
+                0,
+                7,
+                CLEAN_SIMPLE,
+            )
+            .expect("push clean frame");
+        assert_eq!(storage.pop_clean_simple(), 7);
+        assert!(storage.frames.is_empty());
+
+        // Non-empty `program` field must take the cold drop path and release the Rc.
+        let program = qjs_parser::parse_script("1 + 2;").expect("script parses");
+        let bc = Rc::new(crate::compile_script(&program).expect("script compiles"));
+        storage
+            .push(
+                Value::undefined(),
+                Value::undefined(),
+                None,
+                2,
+                0,
+                9,
+                CLEAN_SIMPLE,
+            )
+            .expect("push frame with program");
+        storage.frames.last_mut().unwrap().program = Some(Rc::clone(&bc));
+        assert_eq!(Rc::strong_count(&bc), 2);
+        assert_eq!(storage.pop_clean_simple(), 9);
+        assert_eq!(Rc::strong_count(&bc), 1);
     }
 }

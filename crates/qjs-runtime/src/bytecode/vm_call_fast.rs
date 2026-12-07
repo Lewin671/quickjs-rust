@@ -23,7 +23,11 @@ pub(super) const FAST_CALL_NO_UPVALUES: u8 = 2;
 pub(super) const FAST_CALL_READONLY_UPVALUES: u8 = 3;
 pub(super) const FAST_CALL_DIRECT_MUTABLE_UPVALUES: u8 = 4;
 pub(super) const FAST_CALL_SLOPPY_DIRECT: u8 = 5;
-pub(super) const FAST_CALL_KIND_MASK: u8 = 0x3f;
+pub(super) const FAST_CALL_KIND_MASK: u8 = 0x07;
+#[allow(dead_code)]
+pub(super) const FAST_CALL_NO_THIS: u8 = 0x10;
+#[allow(dead_code)]
+pub(super) const FAST_CALL_IN_DISPATCH: u8 = 0x20;
 pub(super) const FAST_CALL_CLEAN_SIMPLE: u8 = 0x40;
 pub(super) const FAST_CALL_NEEDS_REF_HOOKS: u8 = 0x80;
 
@@ -72,6 +76,21 @@ fn classify_direct_leaf_kind(
         }
     {
         raw |= FAST_CALL_CLEAN_SIMPLE;
+        if !tpl.uses_this {
+            raw |= FAST_CALL_NO_THIS;
+        }
+        if matches!(
+            base_kind,
+            FAST_CALL_NO_UPVALUES | FAST_CALL_READONLY_UPVALUES
+        ) && func.realm_upvalue_slots == 0
+            && tpl.static_active_safe
+            && tpl.contiguous_param_base != NO_REG
+            && tpl.written_range_count <= 2
+            && !bytecode.reg_code.insts.is_empty()
+            && (!func.lexical_this || !tpl.uses_this)
+        {
+            raw |= FAST_CALL_IN_DISPATCH;
+        }
     }
     Some(raw)
 }
@@ -847,5 +866,62 @@ mod tests {
                 "4321,54321,5542,6702,32,NaN,327,8,13,5,15,103".into()
             ))
         );
+    }
+
+    #[test]
+    fn direct_leaf_template_fast_call_metadata_and_flags() {
+        use super::{
+            FAST_CALL_CLEAN_SIMPLE, FAST_CALL_IN_DISPATCH, FAST_CALL_NO_THIS,
+            fast_call_kind_if_admitted,
+        };
+        let mut root = crate::context::HostRoot::script();
+        let eval_fn = |root: &mut crate::context::HostRoot, src: &str| {
+            let program = qjs_parser::parse_script(src).expect("parse");
+            let code = crate::compile_script(&program).expect("compile");
+            let val = crate::bytecode::eval_bytecode_in_realm(
+                &code,
+                root.activation.realm(),
+                &mut root.runtime,
+                None,
+            )
+            .expect("eval");
+            val.into_function().expect("function")
+        };
+
+        let plain = eval_fn(&mut root, "(function add(a, b) { return a + b; })");
+        let plain_kind = fast_call_kind_if_admitted(&plain).expect("plain admitted");
+        assert_eq!(
+            plain_kind & (FAST_CALL_IN_DISPATCH | FAST_CALL_NO_THIS | FAST_CALL_CLEAN_SIMPLE),
+            FAST_CALL_IN_DISPATCH | FAST_CALL_NO_THIS | FAST_CALL_CLEAN_SIMPLE
+        );
+        let plain_tpl = plain
+            .bytecode
+            .as_deref()
+            .unwrap()
+            .direct_leaf_template()
+            .unwrap();
+        assert!(plain_tpl.static_active_safe);
+        assert_eq!(plain_tpl.param_count, 2);
+        assert!(plain_tpl.written_range_count <= 2);
+        assert_eq!(
+            plain_tpl.clean_active.local_init_mask,
+            plain_tpl.local_init_mask
+        );
+
+        let method = eval_fn(&mut root, "(function m(x) { return this.v + x; })");
+        let method_kind = fast_call_kind_if_admitted(&method).expect("method admitted");
+        assert_eq!(method_kind & FAST_CALL_IN_DISPATCH, FAST_CALL_IN_DISPATCH);
+        assert_eq!(method_kind & FAST_CALL_NO_THIS, 0);
+
+        let with_let = eval_fn(&mut root, "(function f(x) { let y = x + 1; return y; })");
+        let with_let_tpl = with_let
+            .bytecode
+            .as_deref()
+            .unwrap()
+            .direct_leaf_template()
+            .unwrap();
+        assert!(!with_let_tpl.static_active_safe);
+        let with_let_kind = fast_call_kind_if_admitted(&with_let).expect("let admitted");
+        assert_eq!(with_let_kind & FAST_CALL_IN_DISPATCH, 0);
     }
 }
