@@ -982,7 +982,7 @@ fn try_fast_set_prop_captured(
         return false;
     }
     let Some(number) = (regs[key_reg as usize]).as_number() else {
-        return try_fast_set_string_prop(regs, realm, dst, obj_reg, key_reg, val_reg, flags);
+        return false;
     };
     let Some(index) = array_index_from_number(number) else {
         return false;
@@ -1200,44 +1200,21 @@ fn try_fast_set_string_prop(
     let Some(object) = regs[obj_reg as usize].as_object() else {
         return false;
     };
-    if crate::symbol::is_symbol_primitive(object)
-        || object.is_typed_array_exotic()
-        || object.is_array_prototype_exotic()
-        || object.is_module_namespace_exotic()
-        || object.string_data().is_some()
-        || realm.is_global_object(object)
-    {
+    if realm.is_global_object(object) {
         return false;
     }
-    let wrote_existing = matches!(
-        object.write_existing_own_data_property_js(key, &regs[val_reg as usize]),
+    // Match `prop_ops::set_prop_values`: `write_or_create_computed_data_key`
+    // routes newly created dynamic keys through `define_dynamic` (preventing
+    // shared-layout fragmentation on prototype-inheriting objects) and checks
+    // all exotic/prototype/extensibility invariants in one pass.
+    let lease = key.intern_property_key_lease(realm.atoms());
+    if !matches!(
+        object
+            .write_or_create_computed_data_key(&lease, &regs[val_reg as usize])
+            .result,
         OwnDataPropertyWrite::Written
-    );
-    if !wrote_existing {
-        let can_create_new = object.is_extensible()
-            && matches!(
-                object.own_data_property_read_string(key),
-                crate::value::OwnDataPropertyRead::Missing
-            )
-            && match object.prototype_slot() {
-                None => true,
-                Some(crate::Prototype::Object(proto)) => {
-                    proto.prototype_slot().is_none()
-                        && !proto.is_typed_array_exotic()
-                        && !proto.is_module_namespace_exotic()
-                        && proto.string_data().is_none()
-                        && matches!(
-                            proto.own_data_property_read_string(key),
-                            crate::value::OwnDataPropertyRead::Missing
-                        )
-                }
-                _ => false,
-            };
-        if !can_create_new {
-            return false;
-        }
-        let val = crate::bytecode::vm_bindings::clone_local_value(&regs[val_reg as usize]);
-        object.set_js_string(key, val);
+    ) {
+        return false;
     }
     let obj_is_local = (flags & FLAG_SET_OBJ_LOCAL) != 0;
     let key_is_local = (flags & FLAG_SET_KEY_LOCAL) != 0;

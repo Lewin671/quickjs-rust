@@ -1823,6 +1823,21 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                         crate::diagnostics::count!(dispatched_branch_return_ops);
                         break 'branch inst.jump_target(code);
                     }
+                    RegOp::NewFunction => {
+                        let inst = fetched.narrow::<{ RegOp::NewFunction as u8 }>();
+                        let raw = inst.raw();
+                        if frame_meta::try_fast_new_function(
+                            regs.as_slice_mut(&tables),
+                            active,
+                            meta,
+                            raw.a,
+                            raw.imm as usize,
+                        ) {
+                            pc = inst.next_pc();
+                            continue 'dispatch;
+                        }
+                        return FrameStep::Miss(after_pc);
+                    }
                     RegOp::LoadLocalOrUndefined => {
                         let inst = fetched.narrow::<{ RegOp::LoadLocalOrUndefined as u8 }>();
                         let raw = inst.raw();
@@ -1868,23 +1883,12 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                         let inst = fetched.narrow::<{ RegOp::JumpIfTrue as u8 }>();
                         crate::diagnostics::count!(dispatched_branch_return_ops);
                         let src = inst.reg_a();
-                        let take = if (inst.flags() & FLAG_SRC_LOCAL) != 0
+                        if (inst.flags() & FLAG_SRC_LOCAL) != 0
                             && !active.fast_read_slot_hot(src.idx())
                         {
-                            let Some(t) = inline_data::try_jump_cond_slow(
-                                regs.as_slice_mut(&tables),
-                                active,
-                                meta,
-                                src.idx(),
-                                1,
-                            ) else {
-                                return FrameStep::Miss(after_pc);
-                            };
-                            t
-                        } else {
-                            is_truthy(regs.get(src))
-                        };
-                        if take {
+                            return FrameStep::Miss(after_pc);
+                        }
+                        if is_truthy(regs.get(src)) {
                             break 'branch inst.jump_target(code);
                         }
                         pc = inst.next_pc();
@@ -1894,23 +1898,12 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                         let inst = fetched.narrow::<{ RegOp::JumpIfNotNullish as u8 }>();
                         crate::diagnostics::count!(dispatched_branch_return_ops);
                         let src = inst.reg_a();
-                        let take = if (inst.flags() & FLAG_SRC_LOCAL) != 0
+                        if (inst.flags() & FLAG_SRC_LOCAL) != 0
                             && !active.fast_read_slot_hot(src.idx())
                         {
-                            let Some(t) = inline_data::try_jump_cond_slow(
-                                regs.as_slice_mut(&tables),
-                                active,
-                                meta,
-                                src.idx(),
-                                2,
-                            ) else {
-                                return FrameStep::Miss(after_pc);
-                            };
-                            t
-                        } else {
-                            !regs.get(src).is_nullish()
-                        };
-                        if take {
+                            return FrameStep::Miss(after_pc);
+                        }
+                        if !regs.get(src).is_nullish() {
                             break 'branch inst.jump_target(code);
                         }
                         pc = inst.next_pc();

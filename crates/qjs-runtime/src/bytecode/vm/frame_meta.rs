@@ -190,3 +190,68 @@ impl<'r> FrameMeta<'r> {
         true
     }
 }
+
+/// Non-materializing `NewFunction` fast path for zero-capture plain closures
+/// created inside `CLEAN_SIMPLE` fast frames (no upvalues, no `with`/eval
+/// scope cursor, no generator/async intrinsic wiring, no lexical call owner).
+#[inline(never)]
+pub(super) fn try_fast_new_function(
+    regs: &mut [Value],
+    active: &ActiveFrameCache,
+    meta: FrameMeta<'_>,
+    dst: u16,
+    fn_idx: usize,
+) -> bool {
+    if (meta.header_flags() & crate::bytecode::frame_bank::CLEAN_SIMPLE) == 0
+        || active.has_binding_scope()
+        || !meta.scope_cursor_is_none()
+        || meta.bytecode().contains_direct_eval()
+    {
+        return false;
+    }
+    let Some(tpl) = meta.bytecode().reg_code.functions.get(fn_idx) else {
+        return false;
+    };
+    if !tpl.bytecode.binding_plan.received.is_empty()
+        || tpl.is_generator
+        || tpl.is_async
+        || (tpl.lexical_this && tpl.bytecode.needs_lexical_owner())
+        || tpl.bytecode.has_dynamic_scope_tree()
+    {
+        return false;
+    }
+    let Some(callee) = meta.callee_fn() else {
+        return false;
+    };
+    if meta
+        .header()
+        .is_some_and(|header| header.service.owner.get().is_some())
+    {
+        return false;
+    }
+    let function = crate::Function::new_user_compiled(crate::function::CompiledUserFunction {
+        name: tpl.name.clone(),
+        has_name_binding: tpl.has_name_binding,
+        params: std::rc::Rc::clone(&tpl.params),
+        creation: std::rc::Rc::clone(callee.creation_context()),
+        bytecode: std::rc::Rc::clone(&tpl.bytecode),
+        source_text: tpl.source_text.clone(),
+        local_names: std::rc::Rc::clone(&tpl.local_names),
+        constructable: tpl.constructable,
+        is_strict: tpl.is_strict,
+        lexical_this: tpl.lexical_this,
+        lexical_arguments: tpl.lexical_arguments,
+        lexical_call: None,
+        is_generator: false,
+        is_async: false,
+        is_class_constructor: false,
+        is_derived_constructor: false,
+        owner_kind: crate::context::OwnerKind::Function,
+        home_object: None,
+        super_constructor: None,
+        lexical_scope: None,
+        upvalues: Vec::new(),
+    });
+    crate::bytecode::frame_bank::store_slot(&mut regs[dst as usize], Value::function(function));
+    true
+}

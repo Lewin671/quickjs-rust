@@ -848,6 +848,36 @@ impl<'c> FastCtx<'c> {
                 crate::diagnostics::count!(in_dispatch_fast_calls);
                 return Some(FrameRef::from_ptr(next_ptr));
             }
+            // Direct `FAST_CAPTURED_CELLS` received-upvalue path (Mechanism 1):
+            // single `Function::clone()`, zero `[Value; 2]` staging, shared helper.
+            if args_fast
+                && (cur.header_flags & FAST_CAPTURED_CELLS) != 0
+                && let Some(&idx) = (&*cur.bytecode).fast_received_index.get(callee_slot)
+                && idx != u8::MAX
+                && let Some(owner) = cur.callee_fn()
+                && let Some(cell) = owner.upvalues.get(usize::from(idx))
+            {
+                let maybe_func = {
+                    let guard = cell.borrow_state();
+                    if let crate::binding::BindingState::Initialized(val) = &*guard
+                        && let Some(f) = val.as_function()
+                    {
+                        let rk = f.fast_call_kind.get();
+                        if plain_call_admits_in_dispatch(f, rk) {
+                            Some((f.clone(), rk))
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                };
+                if let Some((func, raw_kind)) = maybe_func {
+                    return self.push_owned_borrowed_args_frame(
+                        frame_ptr, after_pc, func, raw_kind, arg0, arg1, argc, dst,
+                    );
+                }
+            }
             self.try_fast_call_local_slow(frame_ptr, after_pc, callee_slot, arg0, arg1, argc, dst)
         }
     }
@@ -883,13 +913,29 @@ impl<'c> FastCtx<'c> {
                 if !meta.fast_global_guards(active_ref) {
                     return None;
                 }
-                let cache = meta
+                if let Some(Some(cache)) = meta
                     .bytecode()
                     .reg_code
                     .local_global_caches
-                    .get(callee_slot)?
-                    .as_ref()?;
-                cache.load_borrowed_callee(cur.realm())?
+                    .get(callee_slot)
+                {
+                    cache.load_borrowed_callee(cur.realm())?
+                } else if callee_slot < 128
+                    && !meta.bytecode().contains_direct_eval()
+                    && (active_ref.realm_binding_slots & (1_u128 << callee_slot)) != 0
+                    && cur.realm().binding_cells().generation()
+                        == active_ref.realm_binding_generation
+                    && let Some(cell) = meta.local_upvalue_cell(callee_slot)
+                {
+                    let guard = cell.borrow_state();
+                    if let crate::binding::BindingState::Initialized(val) = &*guard {
+                        classify_borrowed_callee(val)
+                    } else {
+                        return None;
+                    }
+                } else {
+                    return None;
+                }
             } else {
                 let mut callee_val = Value::undefined();
                 if !load_local_value_for_call(cur, active_ref, callee_slot, &mut callee_val) {
@@ -983,90 +1029,9 @@ impl<'c> FastCtx<'c> {
                         return None;
                     }
                     if args_fast {
-                        // Hot `CallGlobal` path: write directly into callee window
-                        // without staging a `[Value; 2]` buffer or drop glue.
-                        let cur = &mut *frame_ptr;
-                        let regs_base = cur.regs_ptr;
-                        let next_ptr = frame_ptr.add(1);
-                        let (
-                            callee_width,
-                            callee_code_base,
-                            callee_bc_ptr,
-                            callee_realm_ptr,
-                            callee_flags,
-                            callee_active_ptr,
-                            active_flag,
-                            param_count,
-                            param_base,
-                            written_ranges,
-                            written_range_count,
-                        ) = {
-                            let bc = func.bytecode.as_deref()?;
-                            let tpl = bc.direct_leaf_template()?;
-                            let callee_width = usize::from(tpl.num_registers);
-                            let avail_slots = self.regs_end.offset_from(regs_base) as usize;
-                            if cur_width + PREFIX + callee_width > avail_slots {
-                                return None;
-                            }
-                            let (callee_flags, callee_active_ptr, active_flag) =
-                                self.install_callee_active_and_flags(next_ptr, &func, tpl, kind);
-                            let realm = func.creation_realm();
-                            (
-                                callee_width,
-                                bc.reg_code.insts.as_ptr(),
-                                bc as *const Bytecode,
-                                realm as *const Realm,
-                                callee_flags,
-                                callee_active_ptr,
-                                active_flag,
-                                usize::from(tpl.param_count),
-                                usize::from(tpl.contiguous_param_base),
-                                tpl.written_ranges_inline,
-                                tpl.written_range_count,
-                            )
-                        };
-                        let callee_regs_ptr = regs_base.add(cur_width + PREFIX);
-                        cur.resume_pc = after_pc.0;
-                        let prefix0_ptr = callee_regs_ptr.sub(PREFIX);
-                        store_into_undefined_slot(&mut *prefix0_ptr, Value::function(func));
-                        let copy_count = argc.min(param_count);
-                        if copy_count >= 1 {
-                            debug_assert!(param_base + copy_count <= callee_width);
-                            store_into_undefined_slot(
-                                &mut *callee_regs_ptr.add(param_base),
-                                clone_local_value(&*regs_base.add(arg0)),
-                            );
-                            if copy_count >= 2 {
-                                store_into_undefined_slot(
-                                    &mut *callee_regs_ptr.add(param_base + 1),
-                                    clone_local_value(&*regs_base.add(arg1)),
-                                );
-                            }
-                        }
-                        let callee_base_idx = cur.regs_base_idx + cur.width as u32 + PREFIX as u32;
-                        *next_ptr = FastFrame {
-                            regs_ptr: callee_regs_ptr,
-                            active_ptr: callee_active_ptr,
-                            resume_pc: callee_code_base,
-                            bytecode: callee_bc_ptr,
-                            realm: callee_realm_ptr,
-                            header: std::ptr::null(),
-                            root_env: std::ptr::null(),
-                            callee_val_ptr: prefix0_ptr,
-                            regs_base_idx: callee_base_idx,
-                            callee_source_slot: callee_base_idx - PREFIX as u32,
-                            header_flags: callee_flags,
-                            argc: argc as u32,
-                            written_ranges,
-                            width: callee_width as u16,
-                            dst,
-                            written_range_count,
-                            fast_flags: active_flag,
-                        };
-                        self.js_frames.set(js_frames + 1);
-                        crate::diagnostics::count!(ordinary_call_attempts);
-                        crate::diagnostics::count!(in_dispatch_fast_calls);
-                        Some(FrameRef::from_ptr(next_ptr))
+                        self.push_owned_borrowed_args_frame(
+                            frame_ptr, after_pc, func, kind, arg0, arg1, argc, dst,
+                        )
                     } else {
                         self.try_fast_call_global_cold_args(
                             frame_ptr, after_pc, func, kind, arg0, arg1, argc, dst,
@@ -1086,6 +1051,115 @@ impl<'c> FastCtx<'c> {
                 }
                 BorrowedCalleeAction::NotFast => None,
             }
+        }
+    }
+
+    /// Shared out-of-line owned-callee push with direct register-to-register
+    /// argument copy (used by both `try_fast_call_local`'s `FAST_CAPTURED_CELLS`
+    /// received-upvalue fast path and `try_fast_call_global`, avoiding any
+    /// intermediate `[Value; 2]` staging buffer or drop glue).
+    ///
+    /// # Safety
+    /// Caller verified `frame_ptr < self.frame_limit`, `arg0`/`arg1`/`dst`
+    /// bounds, `plain_call_admits_in_dispatch`, and `js_frames < max_js_frames`.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
+    unsafe fn push_owned_borrowed_args_frame<'s>(
+        &self,
+        frame_ptr: *mut FastFrame,
+        after_pc: AfterPc<'s>,
+        func: Function,
+        raw_kind: u8,
+        arg0: usize,
+        arg1: usize,
+        argc: usize,
+        dst: u16,
+    ) -> Option<FrameRef<'s, 'c>> {
+        // SAFETY: Preconditions established by caller; `avail_slots` checked before `add`.
+        unsafe {
+            let cur = &mut *frame_ptr;
+            let cur_width = usize::from(cur.width);
+            let regs_base = cur.regs_ptr;
+            let next_ptr = frame_ptr.add(1);
+            let (
+                callee_width,
+                callee_code_base,
+                callee_bc_ptr,
+                callee_realm_ptr,
+                callee_flags,
+                callee_active_ptr,
+                active_flag,
+                param_count,
+                param_base,
+                written_ranges,
+                written_range_count,
+            ) = {
+                let bc = func.bytecode.as_deref()?;
+                let tpl = bc.direct_leaf_template()?;
+                let callee_width = usize::from(tpl.num_registers);
+                let avail_slots = self.regs_end.offset_from(regs_base) as usize;
+                if cur_width + PREFIX + callee_width > avail_slots {
+                    return None;
+                }
+                let (callee_flags, callee_active_ptr, active_flag) =
+                    self.install_callee_active_and_flags(next_ptr, &func, tpl, raw_kind);
+                let realm = func.creation_realm();
+                (
+                    callee_width,
+                    bc.reg_code.insts.as_ptr(),
+                    bc as *const Bytecode,
+                    realm as *const Realm,
+                    callee_flags,
+                    callee_active_ptr,
+                    active_flag,
+                    usize::from(tpl.param_count),
+                    usize::from(tpl.contiguous_param_base),
+                    tpl.written_ranges_inline,
+                    tpl.written_range_count,
+                )
+            };
+            let callee_regs_ptr = regs_base.add(cur_width + PREFIX);
+            cur.resume_pc = after_pc.0;
+            let prefix0_ptr = callee_regs_ptr.sub(PREFIX);
+            store_into_undefined_slot(&mut *prefix0_ptr, Value::function(func));
+            let copy_count = argc.min(param_count);
+            if copy_count >= 1 {
+                debug_assert!(param_base + copy_count <= callee_width);
+                store_into_undefined_slot(
+                    &mut *callee_regs_ptr.add(param_base),
+                    clone_local_value(&*regs_base.add(arg0)),
+                );
+                if copy_count >= 2 {
+                    store_into_undefined_slot(
+                        &mut *callee_regs_ptr.add(param_base + 1),
+                        clone_local_value(&*regs_base.add(arg1)),
+                    );
+                }
+            }
+            let callee_base_idx = cur.regs_base_idx + cur.width as u32 + PREFIX as u32;
+            *next_ptr = FastFrame {
+                regs_ptr: callee_regs_ptr,
+                active_ptr: callee_active_ptr,
+                resume_pc: callee_code_base,
+                bytecode: callee_bc_ptr,
+                realm: callee_realm_ptr,
+                header: std::ptr::null(),
+                root_env: std::ptr::null(),
+                callee_val_ptr: prefix0_ptr,
+                regs_base_idx: callee_base_idx,
+                callee_source_slot: callee_base_idx - PREFIX as u32,
+                header_flags: callee_flags,
+                argc: argc as u32,
+                written_ranges,
+                width: callee_width as u16,
+                dst,
+                written_range_count,
+                fast_flags: active_flag,
+            };
+            self.js_frames.set(self.js_frames.get() + 1);
+            crate::diagnostics::count!(ordinary_call_attempts);
+            crate::diagnostics::count!(in_dispatch_fast_calls);
+            Some(FrameRef::from_ptr(next_ptr))
         }
     }
 

@@ -344,7 +344,8 @@ fn s143_widening_owned_actives_upvalues_and_global_call_under_miri() {
                 rCaught = e;
             }
 
-            // 5. Dynamic string-key SetProp/GetProp, captured JumpIfFalse, LoadLocalOrUndefined.
+            // 5. Dynamic string-key SetProp/GetProp, captured JumpIfFalse, LoadLocalOrUndefined,
+            //    and zero-capture NewFunction created inside a fast frame.
             let flag = true;
             let dict = {};
             function dictStep(k, v) {
@@ -352,12 +353,20 @@ fn s143_widening_owned_actives_upvalues_and_global_call_under_miri() {
                 if (flag) {
                     dict[k] = cur === undefined ? v : cur + v;
                 }
-                return dict[k];
+                let mk = function(z) { return z * 2; };
+                return dict[k] + mk(1);
             }
             let rDict = dictStep("a", 3) + dictStep("a", 4) + dictStep("b", 5);
             return rMut + "|" + rStrict + "|" + rCaught + "|" + rDict;
         }
-        topSum + ";" + testWidened();
+        // 6. Top-level hoisted function reassigned mid-loop (`realm_binding_slots` guard).
+        function topStep(x) { return x + 1; }
+        var topReassign = 0;
+        for (var j = 0; j < 4; j++) {
+            if (j === 2) topStep = function(x) { return x + 10; };
+            topReassign += topStep(j);
+        }
+        topSum + ";" + testWidened() + ";" + topReassign;
     "#;
     let program = qjs_parser::parse_script(src).expect("parse");
     let bc = crate::compile_script(&program).expect("compile");
@@ -373,7 +382,7 @@ fn s143_widening_owned_actives_upvalues_and_global_call_under_miri() {
     }
     let mut vm = crate::bytecode::vm::Vm::new(&bc, &mut runtime, activation).expect("vm");
     let out = vm.run().expect("eval");
-    assert_eq!(out, Value::string_from_utf8("10;144|29|0|15"));
+    assert_eq!(out, Value::string_from_utf8("10;144|29|0|21;28"));
     assert!(
         vm.runtime.active_storage.fast_actives.len() > 32,
         "expected fast_actives to grow alongside fast_frames past initial 32"
