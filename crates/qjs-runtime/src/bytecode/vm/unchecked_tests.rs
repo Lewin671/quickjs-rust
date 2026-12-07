@@ -596,14 +596,20 @@ fn segment_oob_error_distinguishes_pc_and_register_window_bounds() {
     let script = qjs_parser::parse_script("1 + 2;").unwrap();
     let bytecode = crate::bytecode::compile_script(&script).unwrap();
     let (mut runtime, activation) = crate::context::HostRoot::script().into_parts();
-    let vm = crate::bytecode::vm::Vm::new(&bytecode, &mut runtime, activation).unwrap();
+    let mut vm = crate::bytecode::vm::Vm::new(&bytecode, &mut runtime, activation).unwrap();
     let len = bytecode.reg_code.insts.len();
+    let base_err = || crate::RuntimeError {
+        thrown: None,
+        message: "bytecode instruction pointer out of bounds".to_owned(),
+    };
+    vm.top_header_mut().pc = len as u32;
     assert_eq!(
-        vm.segment_oob_error(len).message,
+        vm.refine_segment_oob_error(base_err()).message,
         "bytecode instruction pointer out of bounds"
     );
+    vm.top_header_mut().pc = 0;
     assert_eq!(
-        vm.segment_oob_error(0).message,
+        vm.refine_segment_oob_error(base_err()).message,
         "bytecode frame register window shorter than verified register count"
     );
 }
