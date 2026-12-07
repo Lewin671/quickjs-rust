@@ -1424,3 +1424,75 @@ fn s61b_shared_poly_mixed_outcomes_mega_sentinel_and_two_add_recipes() {
     );
     assert_eq!(result, Ok(Value::boolean(true)));
 }
+
+#[test]
+fn mono_missing_shared_poly_write_and_same_reg_get_preserve_invalidation_semantics() {
+    let result = crate::eval_test262(
+        r#"
+        // 1. Monomorphic MISSING property read -> prototype mutation invalidates immediately.
+        const proto = {};
+        function readMissing(o) { return o.missingProp; }
+        const m1 = Object.create(proto);
+        m1.a = 1;
+        const m2 = Object.create(proto);
+        m2.a = 2;
+        for (let i = 0; i < 10; i++) {
+            if (readMissing(m1) !== undefined || readMissing(m2) !== undefined) {
+                throw new Error("mono-missing");
+            }
+        }
+        proto.missingProp = 42;
+        if (readMissing(m1) !== 42 || readMissing(m2) !== 42) {
+            throw new Error("mono-missing-proto-invalidate");
+        }
+        m1.missingProp = 99;
+        if (readMissing(m1) !== 99 || readMissing(m2) !== 42) {
+            throw new Error("mono-missing-own-shadow");
+        }
+
+        // 2. SharedPoly write site that also has add recipes: overwrite existing shapes,
+        //    append on new objects, and respect readonly / setter invalidation.
+        function setVal(o, v) { o.val = v; }
+        const s1 = { a: 1, val: 0 };
+        const s2 = { b: 2, val: 0 };
+        for (let i = 0; i < 8; i++) {
+            const fresh = { c: i };
+            setVal(fresh, i);
+            setVal(s1, i + 10);
+            setVal(s2, i + 20);
+            if (fresh.val !== i || s1.val !== i + 10 || s2.val !== i + 20) {
+                throw new Error("shared-poly-write-with-add");
+            }
+        }
+        const ro = { a: 1 };
+        Object.defineProperty(ro, "val", { value: 7, writable: false, configurable: true });
+        setVal(ro, 123);
+        if (ro.val !== 7) throw new Error("readonly-write");
+
+        // 3. Same-register named get (`x = x.prop`) across own-shared, array/string length, and missing.
+        function walkSameReg(x) {
+            x = x.next;
+            x = x.next;
+            return x;
+        }
+        const leaf = { v: 1 };
+        const mid = { next: leaf };
+        const head = { next: mid };
+        for (let i = 0; i < 8; i++) {
+            if (walkSameReg(head) !== leaf) throw new Error("same-reg-chain");
+        }
+        function sameRegLen(x) {
+            x = x.length;
+            return x;
+        }
+        const objLen = { length: 55 };
+        for (let i = 0; i < 6; i++) {
+            if (sameRegLen(objLen) !== 55 || sameRegLen([1, 2, 3]) !== 3 || sameRegLen("abcd") !== 4) {
+                throw new Error("same-reg-length");
+            }
+        }
+        true;
+        "#,
+    );
+    assert_eq!(result, Ok(Value::boolean(true)));
+}

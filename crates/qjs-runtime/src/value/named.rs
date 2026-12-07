@@ -1,7 +1,9 @@
 //! Pure named lookup outcomes shared by every IC consumer. Probing never
 //! installs lazy properties, allocates payloads, interns keys, or runs JS.
+#[cfg(test)]
+use super::OwnDataPropertyWrite;
 use super::layout::{LayoutVersion, NamedStore, StructuralDependency};
-use super::{ArrayWeakRef, ObjectWeakRef, OwnDataPropertyWrite};
+use super::{ArrayWeakRef, ObjectWeakRef};
 use crate::property::atom::{IcPolicy, KeyLease};
 use crate::{ArrayRef, Function, ObjectRef, Property, Prototype, Value};
 
@@ -279,6 +281,7 @@ impl<'a> NamedTarget<'a> {
         }
     }
     #[inline(always)]
+    #[cfg(test)]
     pub(crate) fn write_matched_data(
         self,
         v: &LayoutVersion,

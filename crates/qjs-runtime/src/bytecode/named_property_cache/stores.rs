@@ -147,6 +147,7 @@ impl CacheData {
             self.write_target(t, new, true, None)
         })?
     }
+    #[cfg(test)]
     #[inline]
     fn try_apply_hot_add_owned(
         &self,
@@ -192,6 +193,7 @@ impl CacheData {
         }
     }
 
+    #[cfg(test)]
     #[inline(never)]
     fn write_target(
         &self,
@@ -271,8 +273,107 @@ impl CacheData {
         target.write_matched_data(&entry.version, entry.slot, value)
     }
 
+    /// Single-borrow slow path for `write_in_domain`: checks `SharedPoly`
+    /// overwrites before `add` recipes (eliminating wasted add probes + value
+    /// clones on polymorphic sites that also saw an append), checks `add`
+    /// recipes once, and routes dictionary/non-shared fallback to `#[cold]`.
     #[inline(never)]
-    fn write_object_other_owned(
+    fn write_slow_in_domain(
+        &self,
+        domain: &AtomDomain,
+        object: &ObjectRef,
+        value: &Value,
+    ) -> Option<OwnDataPropertyWrite> {
+        let state = self.state.borrow();
+        if let Entries::SharedPoly(poly) = &state.entries
+            && let Some(res) = object.write_poly_shared_slot_by_id_ref(
+                domain,
+                &poly.layout_ids,
+                &poly.slots,
+                value,
+            )
+        {
+            return Some(res);
+        }
+        if let Some(adds) = state.add.as_deref()
+            && object.named_kind() == Some(0)
+            && object.is_extensible()
+        {
+            let mut appended = None;
+            object.with_named_mut(|store| {
+                for add in adds.iter().flatten() {
+                    if !add
+                        .validity
+                        .as_ref()
+                        .is_none_or(StructuralDependency::is_valid)
+                    {
+                        continue;
+                    }
+                    if add.recipe.apply(
+                        store,
+                        crate::bytecode::vm_bindings::clone_local_value(value),
+                    ) {
+                        appended = Some(add.recipe.is_index());
+                        return;
+                    }
+                }
+            });
+            drop(state);
+            if let Some(is_index) = appended {
+                object.note_cached_append(is_index);
+                return Some(OwnDataPropertyWrite::Written);
+            }
+            return self.write_dict_fallback_cold(object, value);
+        }
+        self.write_dict_fallback_with_state_cold(&state, object, value)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn write_dict_fallback_cold(
+        &self,
+        object: &ObjectRef,
+        value: &Value,
+    ) -> Option<OwnDataPropertyWrite> {
+        let state = self.state.borrow();
+        self.write_dict_fallback_with_state_cold(&state, object, value)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn write_dict_fallback_with_state_cold(
+        &self,
+        state: &State,
+        object: &ObjectRef,
+        value: &Value,
+    ) -> Option<OwnDataPropertyWrite> {
+        object.with_named_mut(|store| {
+            let entry = match &state.entries {
+                Entries::MonoFirst | Entries::Mono(_) => state.entries.mono(&self.first),
+                Entries::Poly(es) => es.iter().find(|e| store.matches_own_version(&e.version)),
+                Entries::SharedPoly(poly) => poly
+                    .entries
+                    .iter()
+                    .find(|e| store.matches_own_version(&e.version)),
+                _ => None,
+            };
+            if let Some(e) = entry
+                && e.flags & (7 | OWN | WRITE_FORBIDDEN) == DATA | OWN
+                && store.matches_own_version(&e.version)
+            {
+                if e.flags & WRITABLE == 0 {
+                    return Some(OwnDataPropertyWrite::ReadOnly);
+                }
+                return store
+                    .overwrite_guarded_data(e.slot as usize, value.clone())
+                    .then_some(OwnDataPropertyWrite::Written);
+            }
+            None
+        })
+    }
+
+    #[inline(never)]
+    fn write_slow_owned_in_domain(
         &self,
         domain: &AtomDomain,
         object: &ObjectRef,
@@ -292,7 +393,62 @@ impl CacheData {
         } else {
             value
         };
-        let mut appended = None;
+        if let Some(adds) = state.add.as_deref()
+            && object.named_kind() == Some(0)
+            && object.is_extensible()
+        {
+            let mut cell = Some(value);
+            let mut appended = None;
+            object.with_named_mut(|store| {
+                for add in adds.iter().flatten() {
+                    if !add
+                        .validity
+                        .as_ref()
+                        .is_none_or(StructuralDependency::is_valid)
+                    {
+                        continue;
+                    }
+                    let val = cell.take().expect("owned add value");
+                    match add.recipe.apply_owned(store, val) {
+                        Ok(()) => {
+                            appended = Some(add.recipe.is_index());
+                            return;
+                        }
+                        Err(restored) => {
+                            cell = Some(restored);
+                        }
+                    }
+                }
+            });
+            drop(state);
+            if let Some(is_index) = appended {
+                object.note_cached_append(is_index);
+                return Ok(OwnDataPropertyWrite::Written);
+            }
+            return self.write_dict_fallback_owned_cold(object, cell.unwrap_or(Value::undefined()));
+        }
+        self.write_dict_fallback_owned_with_state_cold(&state, object, value)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn write_dict_fallback_owned_cold(
+        &self,
+        object: &ObjectRef,
+        value: Value,
+    ) -> Result<OwnDataPropertyWrite, Value> {
+        let state = self.state.borrow();
+        self.write_dict_fallback_owned_with_state_cold(&state, object, value)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn write_dict_fallback_owned_with_state_cold(
+        &self,
+        state: &State,
+        object: &ObjectRef,
+        value: Value,
+    ) -> Result<OwnDataPropertyWrite, Value> {
         let mut cell = Some(value);
         let ok = object.with_named_mut(|store| {
             let entry = match &state.entries {
@@ -309,41 +465,10 @@ impl CacheData {
                 && store.matches_own_version(&e.version)
             {
                 let val = cell.take().expect("owned poly write value");
-                if store.overwrite_guarded_data(e.slot as usize, val) {
-                    return true;
-                }
-                return false;
-            }
-            let Some(adds) = state.add.as_deref() else {
-                return false;
-            };
-            if object.named_kind() != Some(0) || !object.is_extensible() {
-                return false;
-            }
-            for add in adds.iter().flatten() {
-                if !add
-                    .validity
-                    .as_ref()
-                    .is_none_or(StructuralDependency::is_valid)
-                {
-                    continue;
-                }
-                let val = cell.take().expect("owned add value");
-                match add.recipe.apply_owned(store, val) {
-                    Ok(()) => {
-                        appended = Some(add.recipe.is_index());
-                        return true;
-                    }
-                    Err(restored) => {
-                        cell = Some(restored);
-                    }
-                }
+                return store.overwrite_guarded_data(e.slot as usize, val);
             }
             false
         });
-        if let Some(index) = appended {
-            object.note_cached_append(index);
-        }
         if ok {
             Ok(OwnDataPropertyWrite::Written)
         } else {
@@ -372,15 +497,7 @@ impl CacheData {
                 return Some(OwnDataPropertyWrite::Written);
             }
         }
-        if self.has_add.get()
-            && let Ok(written) = self.try_apply_hot_add_owned(
-                object,
-                crate::bytecode::vm_bindings::clone_local_value(value),
-            )
-        {
-            return Some(written);
-        }
-        self.write_target(NamedTarget::Object(object), value, true, Some(domain))
+        self.write_slow_in_domain(domain, object, value)
     }
 
     #[cfg(test)]
@@ -435,15 +552,7 @@ impl CacheData {
         } else {
             value
         };
-        let value = if self.has_add.get() {
-            match self.try_apply_hot_add_owned(object, value) {
-                Ok(written) => return Ok(written),
-                Err(restored) => restored,
-            }
-        } else {
-            value
-        };
-        self.write_object_other_owned(domain, object, value)
+        self.write_slow_owned_in_domain(domain, object, value)
     }
     #[cfg(test)]
     pub(in crate::bytecode) fn write_hot(

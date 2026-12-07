@@ -300,6 +300,22 @@ impl BindingCell {
         self.with_value(Clone::clone)
     }
 
+    #[cold]
+    #[inline(never)]
+    fn copy_lazy_arguments_into(&self, dst: &mut Value) -> bool {
+        self.materialize_arguments();
+        let state = self.0.state.borrow();
+        match &*state {
+            BindingState::Initialized(value) => {
+                let cloned = crate::bytecode::frame_bank::clone_value_fast(value);
+                drop(state);
+                crate::bytecode::frame_bank::store_slot(dst, cloned);
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Copies an initialized binding value directly into `dst` without
     /// returning an intermediate `Option<Value>` across `sret`, releasing the
     /// `RefCell` borrow before dropping any overwritten value in `dst`.
@@ -308,44 +324,31 @@ impl BindingCell {
         let state = self.0.state.borrow();
         match &*state {
             BindingState::Initialized(value) => {
-                let cloned = value.clone();
+                let cloned = crate::bytecode::frame_bank::clone_value_fast(value);
                 drop(state);
-                *dst = cloned;
+                crate::bytecode::frame_bank::store_slot(dst, cloned);
                 true
             }
             BindingState::Uninitialized | BindingState::InvalidatedObjectRoute => false,
             BindingState::LazyArguments(_) => {
                 drop(state);
-                self.materialize_arguments();
-                let state = self.0.state.borrow();
-                match &*state {
-                    BindingState::Initialized(value) => {
-                        let cloned = crate::bytecode::frame_bank::clone_value_fast(value);
-                        drop(state);
-                        crate::bytecode::frame_bank::store_slot(dst, cloned);
-                        true
-                    }
-                    _ => false,
-                }
+                self.copy_lazy_arguments_into(dst)
             }
         }
     }
 
-    #[inline(always)]
+    #[cfg_attr(debug_assertions, inline(never))]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn with_value<R>(&self, read: impl FnOnce(&Value) -> R) -> Option<R> {
-        let state = self.0.state.borrow();
+        let mut state = self.0.state.borrow();
+        if matches!(&*state, BindingState::LazyArguments(_)) {
+            drop(state);
+            self.materialize_arguments();
+            state = self.0.state.borrow();
+        }
         match &*state {
             BindingState::Initialized(value) => Some(read(value)),
-            BindingState::Uninitialized | BindingState::InvalidatedObjectRoute => None,
-            BindingState::LazyArguments(_) => {
-                drop(state);
-                self.materialize_arguments();
-                let state = self.0.state.borrow();
-                match &*state {
-                    BindingState::Initialized(value) => Some(read(value)),
-                    _ => None,
-                }
-            }
+            _ => None,
         }
     }
 

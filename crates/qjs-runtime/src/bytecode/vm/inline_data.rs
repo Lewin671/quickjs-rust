@@ -83,13 +83,6 @@ impl<'r> FrameMeta<'r> {
     }
 
     #[inline(always)]
-    pub(super) fn is_global_object(&self, object: &Value) -> bool {
-        object
-            .as_object()
-            .is_some_and(|obj| self.realm.is_global_object(obj))
-    }
-
-    #[inline(always)]
     pub(super) fn initialized_receiver(&self) -> Option<&'r Value> {
         resolve_frame_initialized_receiver(
             self.is_root,
@@ -356,12 +349,23 @@ fn warm_captured_cell<'r>(
     meta: &FrameMeta<'r>,
     slot: usize,
 ) -> Option<&'r BindingCell> {
-    if slot >= 128 {
+    let flags = meta.header.flags;
+    if (flags & FAST_CAPTURED_CELLS) != 0 && slot < FAST_RECEIVED_INDEX_BITS {
+        let idx = meta.bytecode.fast_received_index[slot];
+        if idx != u8::MAX
+            && let Some(owner) = (meta.prefix[0]).as_function()
+        {
+            return owner.upvalues.get(idx as usize);
+        }
+    }
+    if slot >= 128 || (flags & DIRECT_EVAL_WITH_STACK) != 0 {
         return None;
     }
-    let flags = meta.header.flags;
-    if (flags & DIRECT_EVAL_WITH_STACK) != 0
-        || active.has_binding_scope()
+    let bit = 1_u128 << slot;
+    if (meta.indexed_cell_slots() & bit) != 0 {
+        return meta.local_upvalue_cell(slot);
+    }
+    if active.has_binding_scope()
         || meta.bytecode.contains_direct_eval()
         || !meta.scope_cursor_is_none()
     {
@@ -369,8 +373,8 @@ fn warm_captured_cell<'r>(
     }
     if ((flags & HAS_GLOBAL_ROOT) == 0
         && (flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0)
-        || (active.initialized_mutable_slots & (1_u128 << slot)) != 0
-        || ((active.realm_binding_slots & (1_u128 << slot)) != 0
+        || (active.initialized_mutable_slots & bit) != 0
+        || ((active.realm_binding_slots & bit) != 0
             && meta.realm.binding_cells().generation() == active.realm_binding_generation)
     {
         return meta.local_upvalue_cell(slot);
