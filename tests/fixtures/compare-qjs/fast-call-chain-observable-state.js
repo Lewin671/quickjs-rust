@@ -31,7 +31,7 @@
     caught = e.name + "|" + e.message + "|" + (e instanceof TypeError);
   }
 
-  // Method call chain with finally and throw.
+  /* Method call chain with finally and throw. */
   var obj = {
     step: 10,
     run: function (x) {
@@ -54,7 +54,7 @@
     mErr = e.name + "|" + e.message;
   }
 
-  // Borrowed callee overwritten by its own return value (`x = x(...)`).
+  /* Borrowed callee overwritten by its own return value (`x = x(...)`). */
   function selfReplaceTest() {
     var fn = function (v) {
       return v + 100;
@@ -64,7 +64,7 @@
   }
   var selfReplaced = selfReplaceTest();
 
-  // Sloppy arguments.callee called from inside a fast call chain.
+  /* Sloppy arguments.callee called from inside a fast call chain. */
   function usesCallee(n) {
     if (n <= 0) return 1;
     return n + arguments.callee(n - 1);
@@ -74,7 +74,7 @@
   }
   var calleeSum = fastCallerOfCallee(5);
 
-  // Strict function .caller throws TypeError when read from inside a fast chain.
+  /* Strict function .caller throws TypeError when read from inside a fast chain. */
   function strictFn(x) {
     "use strict";
     return x + 1;
@@ -89,7 +89,7 @@
   }
   var strictCaller = readStrictCaller();
 
-  // Deep recursion past 64 frames (and recovery after RangeError).
+  /* Deep recursion past 64 frames (and recovery after RangeError). */
   function sumDown(n) {
     if (n <= 0) return 0;
     return 1 + sumDown(n - 1);
