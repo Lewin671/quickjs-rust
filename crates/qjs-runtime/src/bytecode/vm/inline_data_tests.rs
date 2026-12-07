@@ -210,3 +210,51 @@ fn fast_captured_cells_widens_to_64_slots_and_clears_on_demotion() {
     vm.set_direct_eval_with_stack(true);
     assert_eq!(vm.top_header().flags & FAST_CAPTURED_CELLS, 0);
 }
+
+#[test]
+fn non_clean_simple_fast_captured_cells_indexed_cells_and_lazy_arguments_stay_sound() {
+    assert_eq!(
+        crate::eval(
+            r#"
+            // 1. Outer function with promoted indexed_cell_slots used in numeric ops & comparisons.
+            function outerIndexed(n) {
+                let acc = 0;
+                let step = 2;
+                const bump = () => { step += 1; return acc; };
+                for (let i = 0; i < n; i++) {
+                    if (acc < 100) acc += step;
+                }
+                const before = bump();
+                return `${before}:${step}:${acc + step}`;
+            }
+
+            // 2. Non-CLEAN_SIMPLE (>32 dynamic locals) closure reading received upvalues.
+            let capturedOuter = 11;
+            function bigClosure() {
+                let v0 = 0, v1 = 1, v2 = 2, v3 = 3, v4 = 4, v5 = 5, v6 = 6, v7 = 7;
+                let v8 = 8, v9 = 9, v10 = 10, v11 = 11, v12 = 12, v13 = 13, v14 = 14, v15 = 15;
+                let v16 = 16, v17 = 17, v18 = 18, v19 = 19, v20 = 20, v21 = 21, v22 = 22, v23 = 23;
+                let v24 = 24, v25 = 25, v26 = 26, v27 = 27, v28 = 28, v29 = 29, v30 = 30, v31 = 31;
+                let v32 = 32, v33 = 33, v34 = 34, v35 = 35;
+                let total = 0;
+                for (let k = 0; k < 5; k++) {
+                    total += capturedOuter + v35 - v34;
+                }
+                return total + v0 + v1 + v2 + v3 + v4 + v5 + v6 + v7 + v8 + v9
+                    + v10 + v11 + v12 + v13 + v14 + v15 + v16 + v17 + v18 + v19
+                    + v20 + v21 + v22 + v23 + v24 + v25 + v26 + v27 + v28 + v29
+                    + v30 + v31 + v32 + v33;
+            }
+
+            // 3. LazyArguments materialized via captured BindingCell::copy_value_into.
+            function lazyArgsCapture(a, b) {
+                const readArgs = () => arguments[0] + arguments[1] + arguments.length;
+                return readArgs();
+            }
+
+            `${outerIndexed(10)}|${bigClosure()}|${lazyArgsCapture(10, 20)}`;
+            "#
+        ),
+        Ok(Value::string("20:3:23|621|32".into()))
+    );
+}

@@ -1007,6 +1007,9 @@ impl<'a, 's> Vm<'a, 's> {
             header.flags = flags;
             header.written = tpl_init_mask as u32;
         } else {
+            if !forcing && (flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0 {
+                flags |= FAST_CAPTURED_CELLS;
+            }
             let mut cold = self.runtime.frame_stacks.general().take_cold();
             cold.local_init_mask = tpl_init_mask;
             cold.authoritative_slots = tpl_auth;

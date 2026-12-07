@@ -353,8 +353,14 @@ fn warm_captured_cell<'r>(
         return None;
     }
     let flags = meta.header.flags;
-    if (flags & DIRECT_EVAL_WITH_STACK) != 0
-        || active.has_binding_scope()
+    if (flags & DIRECT_EVAL_WITH_STACK) != 0 {
+        return None;
+    }
+    let bit = 1_u128 << slot;
+    if (meta.indexed_cell_slots() & bit) != 0 {
+        return meta.local_upvalue_cell(slot);
+    }
+    if active.has_binding_scope()
         || meta.bytecode.contains_direct_eval()
         || !meta.scope_cursor_is_none()
     {
@@ -362,8 +368,8 @@ fn warm_captured_cell<'r>(
     }
     if ((flags & HAS_GLOBAL_ROOT) == 0
         && (flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0)
-        || (active.initialized_mutable_slots & (1_u128 << slot)) != 0
-        || ((active.realm_binding_slots & (1_u128 << slot)) != 0
+        || (active.initialized_mutable_slots & bit) != 0
+        || ((active.realm_binding_slots & bit) != 0
             && meta.realm.binding_cells().generation() == active.realm_binding_generation)
     {
         return meta.local_upvalue_cell(slot);

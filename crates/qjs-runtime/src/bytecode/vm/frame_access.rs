@@ -876,6 +876,7 @@ impl<'a> Vm<'a, '_> {
             return self.root_env.as_deref_mut().expect("root activation");
         }
         if header.service.owner.get().is_none() {
+            header.flags &= !FAST_CAPTURED_CELLS;
             let base = header.service.base as usize;
             let prefix = &self.runtime.active_storage.registers[base - PREFIX..base];
             let Some(function) = (prefix[0]).as_function() else {
