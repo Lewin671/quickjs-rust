@@ -154,3 +154,13 @@ Recorded prior to the first runtime commit per `brief-stage14-go.md`:
 7. **Development per-case reporting & `perf-counters` diagnostics**: In every S14.x screen, report all 10 Development cases individually and, for any case losing by `> 1%`, identify the mechanism (spill, fallback rate, materialization count). Report per-Development-case fast-call hit, fallback, and materialization counts (via a `perf-counters` / `diagnostics` build) at the end of S14.2 and S14.3.
 8. **Extended codegen gates**: All §4 gates stand, plus: (a) `Vm::dispatch::<true>` must not grow by more than `+1 KiB` vs `da537c75`, and (b) **zero** new `panic_bounds_check` calls in the four trampolines' (`try_fast_return`, `try_fast_call_local`, `try_fast_call_global`, `try_fast_call_or_resolved`) hot paths.
 
+### Lead decision 1 (after S14.2 stop at `a2ca7a01`, 2026-12-07)
+
+Recorded per `brief-stage14-decision1.md`:
+
+1. **S14.2b — loop-invariant dispatch state (Option A)**: Make `regs_ptr`, the active pointer, and `pc` loop-invariant inside the hot inner dispatch loop (e.g., an `#[inline(never)]` per-frame inner dispatch taking them as parameters and returning a small `Copy` switch request to an outer loop that switches frames without rebuilding `FrameMeta` or exiting the segment). Gate: `(%rbp)` refs `<= 498`, `regs_ptr` and `pc` in callee-saved registers with no spill in non-call arms, `empty_loop`/`local_read`/`property_read <= 1.010i`, `matter-js`/`big.js <= 1.005i`, and call cases retaining `>= 80%` of S14.2's instruction gain. Budget: 1 implementation pass + 1 repair round.
+2. **Materialization triggers**: Before S14.3, measure what triggers each materialization across all 10 Development cases (native/builtin call from a fast frame, throw, generator, getter/setter, interrupt, other) and report the table. If native/builtin calls from fast frames drive materializations, make that path non-materializing (or cheap) in S14.3 under the same invariants; otherwise explain the trigger and avoidability.
+3. **S14.3**: Coverage widening (realm upvalues, `let`/TDZ via per-frame active state, `DIRECT_MUTABLE_UPVALUES`, global-script callers) plus item 2's fix. Budget: 1 implementation pass + 1 repair round.
+4. **Stop rules**: If S14.2b misses its gate after its repair, continue to S14.3 and judge on the combined screen. After S14.3, if any lane's wall or instruction geomean vs `da537c75` is `>= 1.000`, stop and report with the per-case Development table and mechanisms instead of running the preview; otherwise run the full pre-preview suite (§3.2 + Amendments 3 & 4) and 3-block preview vs `da537c75`, and record receipts in §7.
+
+
