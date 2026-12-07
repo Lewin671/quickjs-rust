@@ -858,6 +858,19 @@ impl<'s> Pc<'s> {
 #[derive(Clone, Copy)]
 pub(super) struct AfterPc<'s>(*const RegInst, Brand<'s>);
 
+impl<'s> AfterPc<'s> {
+    /// Returns a shared reference to the instruction immediately preceding
+    /// `self` (`after.0.sub(1)`), which is the instruction that exited
+    /// `run_frame_dispatch`.
+    #[inline(always)]
+    pub(in crate::bytecode::vm) fn prev_inst_ref(&self) -> &RegInst {
+        // SAFETY: Every `AfterPc<'s>` is minted from `fetched.after_pc()` where
+        // `fetched` pointed into the active frame's live `VerifiedInsts` slice
+        // and `after.0 == fetched.0.add(1)`.
+        unsafe { &*self.0.sub(1) }
+    }
+}
+
 /// Typed exit value of `'dispatch`: either an interrupt at `target: Pc<'s>` or
 /// a segment miss immediately after the instruction at `after.0.sub(1)`.
 #[derive(Clone, Copy)]
@@ -1525,6 +1538,16 @@ pub(in crate::bytecode) struct RegWindow<'s, 'r> {
 }
 
 impl<'s, 'r> RegWindow<'s, 'r> {
+    #[inline(always)]
+    pub(in crate::bytecode::vm) fn reborrow<'a>(&'a mut self) -> RegWindow<'s, 'a> {
+        RegWindow {
+            base: self.base,
+            #[cfg(debug_assertions)]
+            len: self.len,
+            _marker: PhantomData,
+        }
+    }
+
     #[inline(always)]
     pub(in crate::bytecode) fn get(&self, reg: Reg<'s>) -> &Value {
         #[cfg(debug_assertions)]

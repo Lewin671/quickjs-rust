@@ -395,6 +395,11 @@ impl<'c> FastCtx<'c> {
     }
 
     #[inline(always)]
+    pub(in crate::bytecode::vm) fn allow_fast_calls(&self) -> bool {
+        self.allow_fast_calls
+    }
+
+    #[inline(always)]
     pub(in crate::bytecode::vm) fn fast_depth<'s>(&self, frame: FrameRef<'s, 'c>) -> usize {
         // SAFETY: `frame.ptr` is always in `[frame_base, frame_limit]` within
         // the non-reallocated `storage.fast_frames` buffer (Invariant 7).
