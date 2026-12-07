@@ -1,0 +1,1613 @@
+{
+  "base_sha": "da537c752eeca0437e76e357aa4c13a5088f2076",
+  "prior_base_sha": "3dd30fe9c23092b13866df2ad0986df66ef19601",
+  "note": "Cycle counter unreliable on iMac since 20261205T032714Z; retired instructions and wall time only. Held-out never read, profiled, or run.",
+  "imac_jobs": {
+    "part_a1_bigjs_bisect": "20261207T175254Z-t077-s14-bigjs-bisect",
+    "part_b_proto1_design_a": "20261207T182721Z-t077-s14-proto1",
+    "part_b_proto2_design_b": "20261207T184728Z-t077-s14-proto2-r2"
+  },
+  "base_asm_summary": {
+    "sha": "da537c75",
+    "span_bytes": 19358,
+    "insns": 4500,
+    "subq_bytes": 344,
+    "rbp_refs": 498,
+    "pbc": 12,
+    "scaled8_top": [
+      [
+        "%r14",
+        43
+      ],
+      [
+        "%r15",
+        26
+      ],
+      [
+        "%r13",
+        25
+      ],
+      [
+        "%rcx",
+        22
+      ]
+    ],
+    "regs": {
+      "%rbx": 210,
+      "%r12": 30,
+      "%r13": 187,
+      "%r14": 232,
+      "%r15": 277
+    }
+  },
+  "part_a1_bigjs_bisect": {
+    "verdict": "100% pure Comet Lake 32-byte JCC/DSB code layout",
+    "mechanism": "e68e9da6 outlined refine_segment_oob_error out of Vm::run_current_activation (-144 B / -0x90), shifting immediately following Vm::dispatch::<false> from 0x1000c2dd0 (mod 32 = 16) to 0x1000c2d40 (mod 32 = 0) with identical 4,500 instructions and identical retired instruction count (-1.42% vs 3dd30fe9).",
+    "data": {
+      "rounds": 9,
+      "rows": [
+        {
+          "label": "base",
+          "sha": "3dd30fe9",
+          "median_insns": 12612084814,
+          "median_wall_ms": 813.03951,
+          "insns_vs_base": 1.0,
+          "wall_vs_base": 1.0,
+          "wall_vs_base_range": [
+            1.0,
+            1.0
+          ],
+          "insns_vs_prev": 1.0,
+          "wall_vs_prev": 1.0,
+          "asm": {
+            "sha": "3dd30fe9",
+            "dispatch_addr": "0x1000c3050",
+            "addr_mod64": 16,
+            "addr_mod32": 16,
+            "insns": 4455,
+            "jcc_32b_boundary": 175
+          }
+        },
+        {
+          "label": "s130",
+          "sha": "84c8ffcc",
+          "median_insns": 12610791746,
+          "median_wall_ms": 812.883014,
+          "insns_vs_base": 0.99989303766707,
+          "wall_vs_base": 0.9968243509581067,
+          "wall_vs_base_range": [
+            0.9878464959824451,
+            1.0514717405753886
+          ],
+          "insns_vs_prev": 0.9998974738896012,
+          "wall_vs_prev": 0.9998075173493106,
+          "asm": {
+            "sha": "84c8ffcc",
+            "dispatch_addr": "0x1000c3fd0",
+            "addr_mod64": 16,
+            "addr_mod32": 16,
+            "insns": 4455,
+            "jcc_32b_boundary": 175
+          }
+        },
+        {
+          "label": "s131",
+          "sha": "4c9f8fe0",
+          "median_insns": 12610543086,
+          "median_wall_ms": 813.639213,
+          "insns_vs_base": 0.9998801419414559,
+          "wall_vs_base": 1.0000072693928415,
+          "wall_vs_base_range": [
+            0.9931966070588197,
+            1.0099433094653378
+          ],
+          "insns_vs_prev": 0.9999802819676188,
+          "wall_vs_prev": 1.0009302679315182,
+          "asm": {
+            "sha": "4c9f8fe0",
+            "dispatch_addr": "0x1000c2390",
+            "addr_mod64": 16,
+            "addr_mod32": 16,
+            "insns": 4455,
+            "jcc_32b_boundary": 175
+          }
+        },
+        {
+          "label": "s132",
+          "sha": "b7846fd7",
+          "median_insns": 12610633383,
+          "median_wall_ms": 812.889275,
+          "insns_vs_base": 0.9998885266725372,
+          "wall_vs_base": 1.0000401481603831,
+          "wall_vs_base_range": [
+            0.9960717972265972,
+            1.0562282372312726
+          ],
+          "insns_vs_prev": 1.0000071604370553,
+          "wall_vs_prev": 0.9990782917194528,
+          "asm": {
+            "sha": "b7846fd7",
+            "dispatch_addr": "0x1000c2dd0",
+            "addr_mod64": 16,
+            "addr_mod32": 16,
+            "insns": 4455,
+            "jcc_32b_boundary": 175
+          }
+        },
+        {
+          "label": "s133",
+          "sha": "e81d83b8",
+          "median_insns": 12433281980,
+          "median_wall_ms": 797.631159,
+          "insns_vs_base": 0.9858238872955428,
+          "wall_vs_base": 0.9818386713355652,
+          "wall_vs_base_range": [
+            0.9741026047070624,
+            0.9933934728460638
+          ],
+          "insns_vs_prev": 0.9859363604020809,
+          "wall_vs_prev": 0.9812297732677061,
+          "asm": {
+            "sha": "e81d83b8",
+            "dispatch_addr": "0x1000c2dd0",
+            "addr_mod64": 16,
+            "addr_mod32": 16,
+            "insns": 4500,
+            "jcc_32b_boundary": 181
+          }
+        },
+        {
+          "label": "s13f",
+          "sha": "e68e9da6",
+          "median_insns": 12433450830,
+          "median_wall_ms": 830.896124,
+          "insns_vs_base": 0.9858362842754033,
+          "wall_vs_base": 1.0231765017459593,
+          "wall_vs_base_range": [
+            1.0154688982281115,
+            1.0499091845841224
+          ],
+          "insns_vs_prev": 1.0000135804850458,
+          "wall_vs_prev": 1.0417046959921985,
+          "asm": {
+            "sha": "e68e9da6",
+            "dispatch_addr": "0x1000c2d40",
+            "addr_mod64": 0,
+            "addr_mod32": 0,
+            "insns": 4500,
+            "jcc_32b_boundary": 167
+          }
+        },
+        {
+          "label": "main",
+          "sha": "da537c75",
+          "median_insns": 12433533708,
+          "median_wall_ms": 834.43468,
+          "insns_vs_base": 0.9858428555918209,
+          "wall_vs_base": 1.02455904348348,
+          "wall_vs_base_range": [
+            1.0148030872534775,
+            2.0895786314480596
+          ],
+          "insns_vs_prev": 1.0000066657278928,
+          "wall_vs_prev": 1.0042587224778052,
+          "asm": {
+            "sha": "da537c75",
+            "dispatch_addr": "0x1000c2d40",
+            "addr_mod64": 0,
+            "addr_mod32": 0,
+            "insns": 4500,
+            "jcc_32b_boundary": 167
+          }
+        }
+      ]
+    }
+  },
+  "part_b_prototypes": {
+    "proto1_design_a_inline_indispatch": {
+      "label": "Design A (inline CallLocal+Return in dispatch, per-arm 72 B FrameMeta)",
+      "sha": "72b3d2aeb849846da3dd68486015e5424b140696",
+      "branch_deleted": true,
+      "imac_job": "20261207T182721Z-t077-s14-proto1",
+      "asm_summary": {
+        "span_bytes": 23424,
+        "insns": 5296,
+        "rbp_refs": 676,
+        "pbc": 4,
+        "scaled8_top": [
+          [
+            "%r14",
+            47
+          ],
+          [
+            "%rbx",
+            29
+          ],
+          [
+            "%rdi",
+            14
+          ],
+          [
+            "%r15",
+            12
+          ]
+        ],
+        "regs": {
+          "%rbx": 479,
+          "%r12": 249,
+          "%r13": 159,
+          "%r14": 275,
+          "%r15": 229
+        }
+      },
+      "n2n": {
+        "cases": [
+          {
+            "case_id": "broad/plain_function_call",
+            "base_insns": 1141.7858635,
+            "base_ns": 68.8989345,
+            "cand_insns": 1428.956229,
+            "cand_ns": 89.38853,
+            "ng_insns": 734.506662,
+            "ng_ns": 43.848038,
+            "delta_insns": 287.1703654999999,
+            "ratio_vs_base_insns": 1.2515098274379712,
+            "ratio_vs_base_wall": 1.2973862462270735,
+            "ratio_vs_ng_insns": 1.9454639459757546,
+            "ratio_vs_ng_wall": 2.038598169432347
+          },
+          {
+            "case_id": "broad/method_call",
+            "base_insns": 1338.87315,
+            "base_ns": 81.6305505,
+            "cand_insns": 944.6172315,
+            "cand_ns": 53.7163135,
+            "ng_insns": 789.5488535,
+            "ng_ns": 47.2096195,
+            "delta_insns": -394.2559184999999,
+            "ratio_vs_base_insns": 0.7055315370989403,
+            "ratio_vs_base_wall": 0.6580417891460869,
+            "ratio_vs_ng_insns": 1.1964012452333959,
+            "ratio_vs_ng_wall": 1.1378255971751687
+          },
+          {
+            "case_id": "sentinel/capturing_closure_call",
+            "base_insns": 1615.208455,
+            "base_ns": 100.046498,
+            "cand_insns": 1226.7625985,
+            "cand_ns": 72.9119015,
+            "ng_insns": 952.632485,
+            "ng_ns": 56.6510685,
+            "delta_insns": -388.4458565,
+            "ratio_vs_base_insns": 0.7595072912740541,
+            "ratio_vs_base_wall": 0.7287801468073375,
+            "ratio_vs_ng_insns": 1.2877606189337538,
+            "ratio_vs_ng_wall": 1.2870348861998957
+          },
+          {
+            "case_id": "sentinel/recursive_call_tree",
+            "base_insns": 1334.2574622047243,
+            "base_ns": 87.12815787401574,
+            "cand_insns": 1771.8848283464567,
+            "cand_ns": 123.72970511811023,
+            "ng_insns": 629.246674015748,
+            "ng_ns": 42.25228661417323,
+            "delta_insns": 437.6273661417324,
+            "ratio_vs_base_insns": 1.3279931936214153,
+            "ratio_vs_base_wall": 1.4200886158642196,
+            "ratio_vs_ng_insns": 2.815882707871273,
+            "ratio_vs_ng_wall": 2.9283552449586474
+          },
+          {
+            "case_id": "broad/empty_loop",
+            "base_insns": 116.0735095,
+            "base_ns": 5.9612855,
+            "cand_insns": 147.0707815,
+            "cand_ns": 7.4220265,
+            "ng_insns": 138.0807405,
+            "ng_ns": 7.398062,
+            "delta_insns": 30.99727200000001,
+            "ratio_vs_base_insns": 1.267048632659806,
+            "ratio_vs_base_wall": 1.2450379200929063,
+            "ratio_vs_ng_insns": 1.065107132011651,
+            "ratio_vs_ng_wall": 1.0032392942908561
+          },
+          {
+            "case_id": "broad/captured_read",
+            "base_insns": 1246.8577495,
+            "base_ns": 77.6427045,
+            "cand_insns": 736.4661605,
+            "cand_ns": 42.0258965,
+            "ng_insns": 739.489899,
+            "ng_ns": 44.6676945,
+            "delta_insns": -510.39158899999995,
+            "ratio_vs_base_insns": 0.590657724022912,
+            "ratio_vs_base_wall": 0.541272960165884,
+            "ratio_vs_ng_insns": 0.9959110482724794,
+            "ratio_vs_ng_wall": 0.9408566296162879
+          }
+        ],
+        "call_empty_fn": {
+          "name": "call_empty_fn",
+          "base_insns": 1008.776016,
+          "base_ns": 61.931686,
+          "cand_insns": 1241.8561995,
+          "cand_ns": 77.55695,
+          "ng_insns": 448.275237,
+          "ng_ns": 27.0065015
+        }
+      },
+      "screen_9pair_40case": {
+        "groups": {
+          "dev": {
+            "count": 10,
+            "geomean_instructions": 1.1202865816917635,
+            "geomean_wall_ns": 1.1340879197752003,
+            "cases": [
+              {
+                "id": "development/lodash/transform",
+                "instructions_median": 1.1003008180887044,
+                "instructions_range": [
+                  1.0998242571559234,
+                  1.1011228077643662
+                ],
+                "wall_median": 1.1323585333262005,
+                "wall_range": [
+                  1.1257519874962452,
+                  1.1420911134064733
+                ]
+              },
+              {
+                "id": "development/meriyah/parse",
+                "instructions_median": 1.109599370289247,
+                "instructions_range": [
+                  1.107165905600054,
+                  1.111758726747532
+                ],
+                "wall_median": 1.1084603742527155,
+                "wall_range": [
+                  1.071269391785264,
+                  1.12620346479501
+                ]
+              },
+              {
+                "id": "development/immutable/persistent",
+                "instructions_median": 1.0885771274895502,
+                "instructions_range": [
+                  1.088189855627228,
+                  1.0890585173041725
+                ],
+                "wall_median": 1.115016989361654,
+                "wall_range": [
+                  1.0835584987551024,
+                  1.1470696036760608
+                ]
+              },
+              {
+                "id": "development/moment/dates",
+                "instructions_median": 1.069802554806676,
+                "instructions_range": [
+                  1.069713982286601,
+                  1.0699229063955036
+                ],
+                "wall_median": 1.0778079741202558,
+                "wall_range": [
+                  1.0641626905574533,
+                  1.114871251180892
+                ]
+              },
+              {
+                "id": "development/diff/compare",
+                "instructions_median": 1.0990595205026754,
+                "instructions_range": [
+                  1.0990349976020446,
+                  1.099104265774104
+                ],
+                "wall_median": 1.1129302498500202,
+                "wall_range": [
+                  1.1008337040068024,
+                  1.1270073067675064
+                ]
+              },
+              {
+                "id": "development/papaparse/csv",
+                "instructions_median": 1.0650842295412262,
+                "instructions_range": [
+                  1.0638863091139814,
+                  1.067699286294402
+                ],
+                "wall_median": 1.104231363394884,
+                "wall_range": [
+                  1.0845939292584776,
+                  1.1126170587778672
+                ]
+              },
+              {
+                "id": "development/js-yaml/document",
+                "instructions_median": 1.1465513671514949,
+                "instructions_range": [
+                  1.1463161976560499,
+                  1.1466204576168761
+                ],
+                "wall_median": 1.153623993177716,
+                "wall_range": [
+                  1.125637179779059,
+                  1.1592844470657526
+                ]
+              },
+              {
+                "id": "development/big.js/arith",
+                "instructions_median": 1.1039472731477609,
+                "instructions_range": [
+                  1.1039235195940071,
+                  1.1039682975653513
+                ],
+                "wall_median": 1.1365572027634854,
+                "wall_range": [
+                  1.1192428990806773,
+                  1.1719538935209208
+                ]
+              },
+              {
+                "id": "development/matter-js/simulate",
+                "instructions_median": 1.3087212807859079,
+                "instructions_range": [
+                  1.3086351618850673,
+                  1.308808499290477
+                ],
+                "wall_median": 1.2736335071984783,
+                "wall_range": [
+                  1.25618470097627,
+                  1.2861465688107563
+                ]
+              },
+              {
+                "id": "development/graphlib/paths",
+                "instructions_median": 1.129423162499262,
+                "instructions_range": [
+                  1.1289692901900548,
+                  1.1295919155754288
+                ],
+                "wall_median": 1.136873536853594,
+                "wall_range": [
+                  1.1168272564263018,
+                  1.1599569818443323
+                ]
+              }
+            ]
+          },
+          "ext": {
+            "count": 14,
+            "geomean_instructions": 1.103151097316255,
+            "geomean_wall_ns": 1.1010755124433187,
+            "cases": [
+              {
+                "id": "external/sunspider-1.0/bitops-bitwise-and",
+                "instructions_median": 1.1173103219630236,
+                "instructions_range": [
+                  1.1172772191001719,
+                  1.117365939280744
+                ],
+                "wall_median": 1.0921486916202543,
+                "wall_range": [
+                  1.0833915562864136,
+                  1.0979655066567624
+                ]
+              },
+              {
+                "id": "external/sunspider-1.0/controlflow-recursive",
+                "instructions_median": 1.2727654484962843,
+                "instructions_range": [
+                  1.2726459192624207,
+                  1.2728865570084524
+                ],
+                "wall_median": 1.2570228493021032,
+                "wall_range": [
+                  1.2489480275962477,
+                  1.2734134108577557
+                ]
+              },
+              {
+                "id": "external/sunspider-1.0/crypto-md5",
+                "instructions_median": 1.0345515577070812,
+                "instructions_range": [
+                  1.0343687264932395,
+                  1.03493100229714
+                ],
+                "wall_median": 1.057789044516685,
+                "wall_range": [
+                  1.0302982436929646,
+                  1.0738362106007162
+                ]
+              },
+              {
+                "id": "external/sunspider-1.0/crypto-sha1",
+                "instructions_median": 0.8863313699892682,
+                "instructions_range": [
+                  0.8858786285874647,
+                  0.8864702273477597
+                ],
+                "wall_median": 0.9065172061330516,
+                "wall_range": [
+                  0.9014465789300944,
+                  0.9293262769861356
+                ]
+              },
+              {
+                "id": "external/sunspider-1.0/math-partial-sums",
+                "instructions_median": 1.1304399109874825,
+                "instructions_range": [
+                  1.1302768644744277,
+                  1.130708318898212
+                ],
+                "wall_median": 1.0750415425784283,
+                "wall_range": [
+                  1.0427784449036281,
+                  1.1134849018837318
+                ]
+              },
+              {
+                "id": "external/sunspider-1.0/bitops-3bit-bits-in-byte",
+                "instructions_median": 0.8244397839584529,
+                "instructions_range": [
+                  0.8242205023968856,
+                  0.824621886275023
+                ],
+                "wall_median": 0.9141946889914243,
+                "wall_range": [
+                  0.9072951079230949,
+                  0.9329833992856682
+                ]
+              },
+              {
+                "id": "external/jetstream3-js-subset/hash-map",
+                "instructions_median": 1.054033920842983,
+                "instructions_range": [
+                  1.0539538556246297,
+                  1.054101528136662
+                ],
+                "wall_median": 1.061169816310977,
+                "wall_range": [
+                  1.0397123084020234,
+                  1.071768742779159
+                ]
+              },
+              {
+                "id": "external/sunspider-1.0/math-spectral-norm",
+                "instructions_median": 1.2492118573758755,
+                "instructions_range": [
+                  1.249119903320723,
+                  1.2496817654865997
+                ],
+                "wall_median": 1.1985427639564812,
+                "wall_range": [
+                  1.130889968058516,
+                  1.3332639521178353
+                ]
+              },
+              {
+                "id": "external/kraken-1.1/imaging-desaturate",
+                "instructions_median": 1.1144440512806841,
+                "instructions_range": [
+                  1.1136975429379476,
+                  1.1153184125130502
+                ],
+                "wall_median": 1.15066318334518,
+                "wall_range": [
+                  1.0394685146054767,
+                  1.1667204377539233
+                ]
+              },
+              {
+                "id": "external/kraken-1.1/imaging-darkroom",
+                "instructions_median": 1.2586328809036045,
+                "instructions_range": [
+                  1.2574204738291177,
+                  1.2598319972657472
+                ],
+                "wall_median": 1.2744254108840976,
+                "wall_range": [
+                  1.2595280985170973,
+                  1.2814662675823048
+                ]
+              },
+              {
+                "id": "external/jetstream3-js-subset/gaussian-blur",
+                "instructions_median": 1.2188886704772217,
+                "instructions_range": [
+                  1.2186377299161497,
+                  1.2191983684379613
+                ],
+                "wall_median": 1.1589024014976184,
+                "wall_range": [
+                  1.1259933916885718,
+                  1.1655254922065392
+                ]
+              },
+              {
+                "id": "external/sunspider-1.0/regexp-dna",
+                "instructions_median": 0.9999628415932378,
+                "instructions_range": [
+                  0.9980524132000353,
+                  1.0003601131149171
+                ],
+                "wall_median": 0.9860515016806517,
+                "wall_range": [
+                  0.9739990831944831,
+                  0.9997788644936338
+                ]
+              },
+              {
+                "id": "external/sunspider-1.0/3d-morph",
+                "instructions_median": 1.1659460612853298,
+                "instructions_range": [
+                  1.1653503099323241,
+                  1.1662222580436095
+                ],
+                "wall_median": 1.1112046024672126,
+                "wall_range": [
+                  1.1015988361231022,
+                  1.1192921874985353
+                ]
+              },
+              {
+                "id": "external/kraken-1.1/imaging-gaussian-blur",
+                "instructions_median": 1.2391924451040572,
+                "instructions_range": [
+                  1.2390229237040014,
+                  1.2394194558714362
+                ],
+                "wall_median": 1.2564172879433186,
+                "wall_range": [
+                  1.2438707059664782,
+                  1.2645809110293076
+                ]
+              }
+            ]
+          },
+          "broad": {
+            "count": 13,
+            "geomean_instructions": 1.1647400223089428,
+            "geomean_wall_ns": 1.1998408152373852,
+            "cases": [
+              {
+                "id": "broad/local_read",
+                "instructions_median": 1.337353605044542,
+                "instructions_range": [
+                  1.3371648547009123,
+                  1.3374713482976743
+                ],
+                "wall_median": 1.3800733811233763,
+                "wall_range": [
+                  1.3681919982143225,
+                  1.4141140208927843
+                ]
+              },
+              {
+                "id": "broad/empty_loop",
+                "instructions_median": 1.2672053451468555,
+                "instructions_range": [
+                  1.2671485849036062,
+                  1.2673551455642735
+                ],
+                "wall_median": 1.241994436059437,
+                "wall_range": [
+                  1.199208516942091,
+                  1.2495294305453584
+                ]
+              },
+              {
+                "id": "broad/property_read",
+                "instructions_median": 1.356868422347677,
+                "instructions_range": [
+                  1.356790251889581,
+                  1.3571631505066033
+                ],
+                "wall_median": 1.3359996428602343,
+                "wall_range": [
+                  1.3261348911424924,
+                  1.3518015999253403
+                ]
+              },
+              {
+                "id": "broad/branch_arithmetic",
+                "instructions_median": 1.2861517939148785,
+                "instructions_range": [
+                  1.2861277638351947,
+                  1.2862508574203502
+                ],
+                "wall_median": 1.2162361382091749,
+                "wall_range": [
+                  1.209264338713879,
+                  1.2324044984131988
+                ]
+              },
+              {
+                "id": "broad/global_read",
+                "instructions_median": 1.2552948398204282,
+                "instructions_range": [
+                  1.2552587874872303,
+                  1.2555034123758726
+                ],
+                "wall_median": 1.3047846175284241,
+                "wall_range": [
+                  1.29395478482413,
+                  1.3233378796345276
+                ]
+              },
+              {
+                "id": "broad/many_locals_call",
+                "instructions_median": 1.5218649012068948,
+                "instructions_range": [
+                  1.521721335128669,
+                  1.5220782138188453
+                ],
+                "wall_median": 1.5402748884483752,
+                "wall_range": [
+                  1.3681903263216322,
+                  1.839251016463614
+                ]
+              },
+              {
+                "id": "broad/property_write",
+                "instructions_median": 1.2938053181794966,
+                "instructions_range": [
+                  1.2934442315694052,
+                  1.2940667645809394
+                ],
+                "wall_median": 1.353278114542324,
+                "wall_range": [
+                  1.3465757486359833,
+                  1.3783240081911392
+                ]
+              },
+              {
+                "id": "broad/top_level_function_call",
+                "instructions_median": 1.1402573080854372,
+                "instructions_range": [
+                  1.1401436828144267,
+                  1.1404590751704782
+                ],
+                "wall_median": 1.170526363489039,
+                "wall_range": [
+                  1.1630133966100014,
+                  1.210091512607765
+                ]
+              },
+              {
+                "id": "broad/plain_function_call",
+                "instructions_median": 1.251625797088255,
+                "instructions_range": [
+                  1.2514025554603023,
+                  1.2516968316296608
+                ],
+                "wall_median": 1.3588658580470352,
+                "wall_range": [
+                  1.1965622016376198,
+                  1.4031376071605062
+                ]
+              },
+              {
+                "id": "broad/captured_read",
+                "instructions_median": 0.5907126909708229,
+                "instructions_range": [
+                  0.590609327461212,
+                  0.5908581085871472
+                ],
+                "wall_median": 0.5670781001765389,
+                "wall_range": [
+                  0.5438409866697631,
+                  0.5812211665289104
+                ]
+              },
+              {
+                "id": "broad/method_call",
+                "instructions_median": 0.7055127430324805,
+                "instructions_range": [
+                  0.7054229198144657,
+                  0.7055957221126387
+                ],
+                "wall_median": 0.6652210941263785,
+                "wall_range": [
+                  0.6412874981917236,
+                  0.6785222592098188
+                ]
+              },
+              {
+                "id": "sentinel/recursive_call_tree",
+                "instructions_median": 1.3279867067953184,
+                "instructions_range": [
+                  1.3278707387516004,
+                  1.3281492745329517
+                ],
+                "wall_median": 1.4069029360913459,
+                "wall_range": [
+                  1.3670884005392814,
+                  1.4410934468476244
+                ]
+              },
+              {
+                "id": "sentinel/heterogeneous_property_read",
+                "instructions_median": 1.2575079333212587,
+                "instructions_range": [
+                  1.2573368618377432,
+                  1.2575381381756676
+                ],
+                "wall_median": 1.6703450725426887,
+                "wall_range": [
+                  1.573674156568006,
+                  1.7492994651842528
+                ]
+              }
+            ]
+          },
+          "extra": {
+            "count": 3,
+            "geomean_instructions": 0.8277366005593962,
+            "geomean_wall_ns": 0.8140432142189004,
+            "cases": [
+              {
+                "id": "broad/function_call_two_args",
+                "instructions_median": 0.6954203445356518,
+                "instructions_range": [
+                  0.6953362426456374,
+                  0.6955390545882342
+                ],
+                "wall_median": 0.6679718611526038,
+                "wall_range": [
+                  0.6309512981826735,
+                  0.6950910760453245
+                ]
+              },
+              {
+                "id": "sentinel/capturing_closure_call",
+                "instructions_median": 0.7596111960751032,
+                "instructions_range": [
+                  0.7593766401437876,
+                  0.7597049703981815
+                ],
+                "wall_median": 0.7457914177514213,
+                "wall_range": [
+                  0.5772414881271163,
+                  0.783900433053481
+                ]
+              },
+              {
+                "id": "external/sunspider-1.0/bitops-nsieve-bits",
+                "instructions_median": 1.0735881969332643,
+                "instructions_range": [
+                  1.073453195729481,
+                  1.0736165993052778
+                ],
+                "wall_median": 1.0828463376177764,
+                "wall_range": [
+                  1.075075942752053,
+                  1.0908864180269386
+                ]
+              }
+            ]
+          }
+        },
+        "portfolio_40_geomean_instructions": 1.1031152043351973,
+        "portfolio_40_geomean_wall_ns": 1.1150938158237675
+      },
+      "local_depths": {
+        "debug": {
+          "forEach": 1277,
+          "map": 1235,
+          "reduce": 1244,
+          "yield_star": 503
+        },
+        "release": {
+          "forEach": 4096,
+          "map": 4096,
+          "reduce": 4096,
+          "yield_star": 4096
+        }
+      }
+    },
+    "proto2_design_b_ool_trampoline": {
+      "label": "Design B (compact OOL NonNull<FastFrame> trampoline + 8 B FrameMeta(&FastFrame) + static clean_active + lazy FrameHeader materialization)",
+      "sha": "d54a37d0718be024833bec7810badca482cb8b77",
+      "branch_deleted": true,
+      "imac_job": "20261207T184728Z-t077-s14-proto2-r2",
+      "asm_summary": {
+        "span_bytes": 19344,
+        "insns": 4674,
+        "subq_bytes": 392,
+        "rbp_refs": 440,
+        "pbc": 3,
+        "scaled8_top": [
+          [
+            "%r12",
+            118
+          ],
+          [
+            "%rax",
+            17
+          ],
+          [
+            "%rcx",
+            11
+          ],
+          [
+            "%r15",
+            10
+          ]
+        ],
+        "regs": {
+          "%rbx": 231,
+          "%r12": 289,
+          "%r13": 240,
+          "%r14": 263,
+          "%r15": 280
+        }
+      },
+      "n2n": {
+        "cases": [
+          {
+            "case_id": "broad/plain_function_call",
+            "base_insns": 1141.816559,
+            "base_ns": 69.228464,
+            "cand_insns": 592.3683035,
+            "cand_ns": 34.53492,
+            "ng_insns": 734.490628,
+            "ng_ns": 43.8872895,
+            "delta_insns": -549.4482555000001,
+            "ratio_vs_base_insns": 0.5187946337183922,
+            "ratio_vs_base_wall": 0.4988543440744258,
+            "ratio_vs_ng_insns": 0.8065021947427762,
+            "ratio_vs_ng_wall": 0.78690027097709
+          },
+          {
+            "case_id": "broad/method_call",
+            "base_insns": 1338.932678,
+            "base_ns": 79.38333,
+            "cand_insns": 822.459065,
+            "cand_ns": 43.332651,
+            "ng_insns": 789.5277065,
+            "ng_ns": 47.108173,
+            "delta_insns": -516.4736129999999,
+            "ratio_vs_base_insns": 0.6142646889674315,
+            "ratio_vs_base_wall": 0.5458658763748006,
+            "ratio_vs_ng_insns": 1.0417101999447058,
+            "ratio_vs_ng_wall": 0.9198542044922863
+          },
+          {
+            "case_id": "sentinel/capturing_closure_call",
+            "base_insns": 1615.1095445,
+            "base_ns": 99.9414805,
+            "cand_insns": 1090.688436,
+            "cand_ns": 62.5427025,
+            "ng_insns": 952.6372725,
+            "ng_ns": 56.785535,
+            "delta_insns": -524.4211085000002,
+            "ratio_vs_base_insns": 0.6753030713700917,
+            "ratio_vs_base_wall": 0.6257932360727836,
+            "ratio_vs_ng_insns": 1.1449147198888336,
+            "ratio_vs_ng_wall": 1.1013844018551555
+          },
+          {
+            "case_id": "sentinel/recursive_call_tree",
+            "base_insns": 1334.2269078740158,
+            "base_ns": 87.42511220472441,
+            "cand_insns": 1596.053396062992,
+            "cand_ns": 107.67530393700787,
+            "ng_insns": 629.2619003937008,
+            "ng_ns": 42.286766141732286,
+            "delta_insns": 261.8264881889763,
+            "ratio_vs_base_insns": 1.196238350945999,
+            "ratio_vs_base_wall": 1.2316290047745475,
+            "ratio_vs_ng_insns": 2.536389689355757,
+            "ratio_vs_ng_wall": 2.546312091497213
+          },
+          {
+            "case_id": "broad/empty_loop",
+            "base_insns": 116.066104,
+            "base_ns": 6.01745,
+            "cand_insns": 119.0143395,
+            "cand_ns": 5.712369,
+            "ng_insns": 138.08183,
+            "ng_ns": 7.403809,
+            "delta_insns": 2.94823550000001,
+            "ratio_vs_base_insns": 1.02540134801113,
+            "ratio_vs_base_wall": 0.9493006173711456,
+            "ratio_vs_ng_insns": 0.8619116613677557,
+            "ratio_vs_ng_wall": 0.771544619803131
+          },
+          {
+            "case_id": "broad/captured_read",
+            "base_insns": 1246.720036,
+            "base_ns": 73.5835325,
+            "cand_insns": 712.4638665,
+            "cand_ns": 40.232809,
+            "ng_insns": 739.5054335,
+            "ng_ns": 44.3520315,
+            "delta_insns": -534.2561694999999,
+            "ratio_vs_base_insns": 0.571470615637078,
+            "ratio_vs_base_wall": 0.5467637613075996,
+            "ratio_vs_ng_insns": 0.9634329028902261,
+            "ratio_vs_ng_wall": 0.9071243782824243
+          }
+        ],
+        "call_empty_fn": {
+          "name": "call_empty_fn",
+          "base_insns": 1008.6853285,
+          "base_ns": 62.3441025,
+          "cand_insns": 477.430596,
+          "cand_ns": 28.458338,
+          "ng_insns": 448.3187425,
+          "ng_ns": 27.253834
+        }
+      },
+      "screen_9pair_40case": {
+        "groups": {
+          "dev": {
+            "count": 10,
+            "geomean_instructions": 0.9913116446592016,
+            "geomean_wall_ns": 0.9954084302787293,
+            "cases": [
+              {
+                "id": "development/lodash/transform",
+                "instructions_median": 0.8943766078023315,
+                "instructions_range": [
+                  0.8937699461904073,
+                  0.8949799612390404
+                ],
+                "wall_median": 0.9322081676087538,
+                "wall_range": [
+                  0.9285639942634629,
+                  0.9379417528405906
+                ]
+              },
+              {
+                "id": "development/meriyah/parse",
+                "instructions_median": 1.0175941894084957,
+                "instructions_range": [
+                  1.0157684591632896,
+                  1.020599895956815
+                ],
+                "wall_median": 1.0164133894537863,
+                "wall_range": [
+                  1.0018396260657934,
+                  1.0353704957701793
+                ]
+              },
+              {
+                "id": "development/immutable/persistent",
+                "instructions_median": 0.9710806373811778,
+                "instructions_range": [
+                  0.9709612184891261,
+                  0.9712571236844947
+                ],
+                "wall_median": 1.005313316983325,
+                "wall_range": [
+                  0.9727465911806501,
+                  1.0244242312347114
+                ]
+              },
+              {
+                "id": "development/moment/dates",
+                "instructions_median": 0.967451237843081,
+                "instructions_range": [
+                  0.9672697239590872,
+                  0.9676718838885557
+                ],
+                "wall_median": 1.0020932442755324,
+                "wall_range": [
+                  0.988484649931052,
+                  1.033152250035641
+                ]
+              },
+              {
+                "id": "development/diff/compare",
+                "instructions_median": 1.025338989393288,
+                "instructions_range": [
+                  1.0253067315488043,
+                  1.0253742196833178
+                ],
+                "wall_median": 1.0344641279574354,
+                "wall_range": [
+                  1.0129699193564647,
+                  1.0646372977067018
+                ]
+              },
+              {
+                "id": "development/papaparse/csv",
+                "instructions_median": 1.0077138938678496,
+                "instructions_range": [
+                  1.0062227562410395,
+                  1.0093431586145298
+                ],
+                "wall_median": 1.0293829735740863,
+                "wall_range": [
+                  1.0249027129087118,
+                  1.0632284368114935
+                ]
+              },
+              {
+                "id": "development/js-yaml/document",
+                "instructions_median": 0.908922996981052,
+                "instructions_range": [
+                  0.9087396444747856,
+                  0.9089643266717219
+                ],
+                "wall_median": 0.9417092628191467,
+                "wall_range": [
+                  0.9255382849045797,
+                  0.963393925096104
+                ]
+              },
+              {
+                "id": "development/big.js/arith",
+                "instructions_median": 1.0269481957272892,
+                "instructions_range": [
+                  1.0269284485197023,
+                  1.0270071778134602
+                ],
+                "wall_median": 0.9556728291017904,
+                "wall_range": [
+                  0.9507940392740064,
+                  1.011405500297939
+                ]
+              },
+              {
+                "id": "development/matter-js/simulate",
+                "instructions_median": 1.0364751657999662,
+                "instructions_range": [
+                  1.0364023004604146,
+                  1.0365281377709712
+                ],
+                "wall_median": 0.9857021339204325,
+                "wall_range": [
+                  0.9771946725341426,
+                  0.9917166485044367
+                ]
+              },
+              {
+                "id": "development/graphlib/paths",
+                "instructions_median": 1.0722187574398885,
+                "instructions_range": [
+                  1.0718564497125473,
+                  1.0725525035999495
+                ],
+                "wall_median": 1.0591466596072774,
+                "wall_range": [
+                  1.0408058402109894,
+                  1.0740539979634984
+                ]
+              }
+            ]
+          },
+          "ext": {
+            "count": 14,
+            "geomean_instructions": 0.9449499940009826,
+            "geomean_wall_ns": 0.947561450162273,
+            "cases": [
+              {
+                "id": "external/sunspider-1.0/bitops-bitwise-and",
+                "instructions_median": 1.0586867675053095,
+                "instructions_range": [
+                  1.0586013684645244,
+                  1.058915167058283
+                ],
+                "wall_median": 1.0505565777146688,
+                "wall_range": [
+                  1.0464442701643795,
+                  1.0736394898249682
+                ]
+              },
+              {
+                "id": "external/sunspider-1.0/controlflow-recursive",
+                "instructions_median": 1.1960713980462672,
+                "instructions_range": [
+                  1.1958888238460537,
+                  1.1962488992744662
+                ],
+                "wall_median": 1.1796942307027658,
+                "wall_range": [
+                  1.155124950201943,
+                  1.198401641488646
+                ]
+              },
+              {
+                "id": "external/sunspider-1.0/crypto-md5",
+                "instructions_median": 0.8763112958664017,
+                "instructions_range": [
+                  0.8760121939188025,
+                  0.8765277981501808
+                ],
+                "wall_median": 0.9080068614173156,
+                "wall_range": [
+                  0.8939288212747769,
+                  0.9160104959158585
+                ]
+              },
+              {
+                "id": "external/sunspider-1.0/crypto-sha1",
+                "instructions_median": 0.7794454847127367,
+                "instructions_range": [
+                  0.7792342035542438,
+                  0.7795878418808437
+                ],
+                "wall_median": 0.8108169401472004,
+                "wall_range": [
+                  0.7917268272327964,
+                  0.9323591699056203
+                ]
+              },
+              {
+                "id": "external/sunspider-1.0/math-partial-sums",
+                "instructions_median": 1.0537310053301725,
+                "instructions_range": [
+                  1.0532707135919266,
+                  1.0538930287029644
+                ],
+                "wall_median": 1.031343017152412,
+                "wall_range": [
+                  1.0110167103813785,
+                  1.0484594214657375
+                ]
+              },
+              {
+                "id": "external/sunspider-1.0/bitops-3bit-bits-in-byte",
+                "instructions_median": 0.7837812860728431,
+                "instructions_range": [
+                  0.7832819420425137,
+                  0.7839326706895652
+                ],
+                "wall_median": 0.8399848667781282,
+                "wall_range": [
+                  0.8277751665412625,
+                  0.8577136271786293
+                ]
+              },
+              {
+                "id": "external/jetstream3-js-subset/hash-map",
+                "instructions_median": 0.8437355160111801,
+                "instructions_range": [
+                  0.8437105996132273,
+                  0.8437918594277033
+                ],
+                "wall_median": 0.84740123241339,
+                "wall_range": [
+                  0.8355577461106414,
+                  0.8561828968599703
+                ]
+              },
+              {
+                "id": "external/sunspider-1.0/math-spectral-norm",
+                "instructions_median": 0.7146821968745736,
+                "instructions_range": [
+                  0.7144733694103054,
+                  0.7147625079097876
+                ],
+                "wall_median": 0.7678380936588355,
+                "wall_range": [
+                  0.7492552414664941,
+                  0.8699452581465508
+                ]
+              },
+              {
+                "id": "external/kraken-1.1/imaging-desaturate",
+                "instructions_median": 1.020237378699265,
+                "instructions_range": [
+                  1.0194021616883373,
+                  1.0212266233305975
+                ],
+                "wall_median": 1.0406189082545354,
+                "wall_range": [
+                  0.9107449783437624,
+                  1.0448694261146436
+                ]
+              },
+              {
+                "id": "external/kraken-1.1/imaging-darkroom",
+                "instructions_median": 0.9563139158977855,
+                "instructions_range": [
+                  0.9549723863445295,
+                  0.9570952099105233
+                ],
+                "wall_median": 0.9222870106666807,
+                "wall_range": [
+                  0.9165570734026202,
+                  0.9325780085195349
+                ]
+              },
+              {
+                "id": "external/jetstream3-js-subset/gaussian-blur",
+                "instructions_median": 1.0223837354546654,
+                "instructions_range": [
+                  1.022245938217264,
+                  1.0226702684855735
+                ],
+                "wall_median": 0.9734667968230136,
+                "wall_range": [
+                  0.9705571053444245,
+                  0.9896769777663246
+                ]
+              },
+              {
+                "id": "external/sunspider-1.0/regexp-dna",
+                "instructions_median": 1.0000487716824213,
+                "instructions_range": [
+                  0.9997034402797819,
+                  1.000309592129017
+                ],
+                "wall_median": 0.9832615546641009,
+                "wall_range": [
+                  0.9773707691021308,
+                  0.9942196745479293
+                ]
+              },
+              {
+                "id": "external/sunspider-1.0/3d-morph",
+                "instructions_median": 1.0213503555782673,
+                "instructions_range": [
+                  1.0208101544118815,
+                  1.0217654673260534
+                ],
+                "wall_median": 0.9890479151246856,
+                "wall_range": [
+                  0.9604828411544685,
+                  0.9995381559113963
+                ]
+              },
+              {
+                "id": "external/kraken-1.1/imaging-gaussian-blur",
+                "instructions_median": 1.0313339642017632,
+                "instructions_range": [
+                  1.031252233955964,
+                  1.0315349249677672
+                ],
+                "wall_median": 1.00670876648567,
+                "wall_range": [
+                  0.9981927796294751,
+                  1.0293570767675686
+                ]
+              }
+            ]
+          },
+          "broad": {
+            "count": 13,
+            "geomean_instructions": 0.9011037917502506,
+            "geomean_wall_ns": 0.8872842946134227,
+            "cases": [
+              {
+                "id": "broad/local_read",
+                "instructions_median": 1.011890133959701,
+                "instructions_range": [
+                  1.0117778831290387,
+                  1.0119827363846596
+                ],
+                "wall_median": 1.0353017582925275,
+                "wall_range": [
+                  1.007198963243036,
+                  1.0448455034856603
+                ]
+              },
+              {
+                "id": "broad/empty_loop",
+                "instructions_median": 1.0258525994990366,
+                "instructions_range": [
+                  1.0257382913570248,
+                  1.025910547328528
+                ],
+                "wall_median": 0.9553860709355901,
+                "wall_range": [
+                  0.8418126902763626,
+                  0.970475165488266
+                ]
+              },
+              {
+                "id": "broad/property_read",
+                "instructions_median": 1.0738311892489336,
+                "instructions_range": [
+                  1.0737269397287583,
+                  1.0738974065346052
+                ],
+                "wall_median": 1.0529571630178831,
+                "wall_range": [
+                  1.0284637193448178,
+                  1.0630572224418104
+                ]
+              },
+              {
+                "id": "broad/branch_arithmetic",
+                "instructions_median": 1.0250100744406818,
+                "instructions_range": [
+                  1.0248931147268308,
+                  1.025202359960483
+                ],
+                "wall_median": 0.9187963895108063,
+                "wall_range": [
+                  0.9039063582541581,
+                  0.9322874634957277
+                ]
+              },
+              {
+                "id": "broad/global_read",
+                "instructions_median": 1.0273256144261989,
+                "instructions_range": [
+                  1.02724194918959,
+                  1.0274756202225388
+                ],
+                "wall_median": 1.035295242372325,
+                "wall_range": [
+                  1.0042862451574237,
+                  1.0592011971047035
+                ]
+              },
+              {
+                "id": "broad/many_locals_call",
+                "instructions_median": 0.826612117058273,
+                "instructions_range": [
+                  0.826411323789757,
+                  0.8269168628572332
+                ],
+                "wall_median": 0.8855945766216128,
+                "wall_range": [
+                  0.6843525473495601,
+                  0.9756283475148138
+                ]
+              },
+              {
+                "id": "broad/property_write",
+                "instructions_median": 1.076911501849644,
+                "instructions_range": [
+                  1.0767279522602686,
+                  1.0769984532743544
+                ],
+                "wall_median": 1.0073903955801962,
+                "wall_range": [
+                  0.9882496084937702,
+                  1.0331009543195557
+                ]
+              },
+              {
+                "id": "broad/top_level_function_call",
+                "instructions_median": 1.095565449108294,
+                "instructions_range": [
+                  1.0954251513483344,
+                  1.0957051972947218
+                ],
+                "wall_median": 1.2112767748140911,
+                "wall_range": [
+                  1.1935108632648963,
+                  1.2278040599654965
+                ]
+              },
+              {
+                "id": "broad/plain_function_call",
+                "instructions_median": 0.5188328203242828,
+                "instructions_range": [
+                  0.5187474009145774,
+                  0.5189342734193622
+                ],
+                "wall_median": 0.4969494324447592,
+                "wall_range": [
+                  0.4769786563425241,
+                  0.5436516859550482
+                ]
+              },
+              {
+                "id": "broad/captured_read",
+                "instructions_median": 0.5713922059925018,
+                "instructions_range": [
+                  0.5713606151660966,
+                  0.5714359160898619
+                ],
+                "wall_median": 0.5582141483128477,
+                "wall_range": [
+                  0.5457670313209821,
+                  0.5774288669012417
+                ]
+              },
+              {
+                "id": "broad/method_call",
+                "instructions_median": 0.6143083760386352,
+                "instructions_range": [
+                  0.6142596463689264,
+                  0.6144037085317328
+                ],
+                "wall_median": 0.5356263375366056,
+                "wall_range": [
+                  0.5184399203862278,
+                  0.5545206240534458
+                ]
+              },
+              {
+                "id": "sentinel/recursive_call_tree",
+                "instructions_median": 1.1961823325180296,
+                "instructions_range": [
+                  1.1959914547699955,
+                  1.1962825732840785
+                ],
+                "wall_median": 1.2253038674494152,
+                "wall_range": [
+                  1.198675486672269,
+                  1.2376752612306294
+                ]
+              },
+              {
+                "id": "sentinel/heterogeneous_property_read",
+                "instructions_median": 1.0356579667621302,
+                "instructions_range": [
+                  1.035521352174996,
+                  1.0357625352639428
+                ],
+                "wall_median": 1.0838803856373627,
+                "wall_range": [
+                  1.0176812261790715,
+                  1.14770878688629
+                ]
+              }
+            ]
+          },
+          "extra": {
+            "count": 3,
+            "geomean_instructions": 0.7416934887306826,
+            "geomean_wall_ns": 0.7061952499583466,
+            "cases": [
+              {
+                "id": "broad/function_call_two_args",
+                "instructions_median": 0.5957627441051656,
+                "instructions_range": [
+                  0.5956968063719578,
+                  0.5958186556732579
+                ],
+                "wall_median": 0.5675351178450408,
+                "wall_range": [
+                  0.535838852331998,
+                  0.572346827753967
+                ]
+              },
+              {
+                "id": "sentinel/capturing_closure_call",
+                "instructions_median": 0.6752869562747191,
+                "instructions_range": [
+                  0.6751560914385215,
+                  0.6753775040927962
+                ],
+                "wall_median": 0.6280792651303888,
+                "wall_range": [
+                  0.6183086240007448,
+                  0.7173228675401027
+                ]
+              },
+              {
+                "id": "external/sunspider-1.0/bitops-nsieve-bits",
+                "instructions_median": 1.0141721888112165,
+                "instructions_range": [
+                  1.0141145686010886,
+                  1.0145589604717988
+                ],
+                "wall_median": 0.9880232855576012,
+                "wall_range": [
+                  0.9598510996547814,
+                  1.021120243191009
+                ]
+              }
+            ]
+          }
+        },
+        "portfolio_40_geomean_instructions": 0.9247286044899053,
+        "portfolio_40_geomean_wall_ns": 0.9185497442269744
+      },
+      "local_depths": {
+        "debug": {
+          "forEach": 1277,
+          "map": 1235,
+          "reduce": 1244,
+          "yield_star": 503
+        },
+        "release": {
+          "forEach": 4096,
+          "map": 4096,
+          "reduce": 4096,
+          "yield_star": 4096
+        }
+      }
+    }
+  }
+}
