@@ -939,9 +939,7 @@ pub(super) struct OpInst<'s, 'c, const OP: u8> {
     raw: &'c RegInst,
     after_pc: *const RegInst,
     #[cfg(debug_assertions)]
-    code_base: *const RegInst,
-    #[cfg(debug_assertions)]
-    code_len: usize,
+    code_end: *const RegInst,
     brand: Brand<'s>,
 }
 
@@ -952,17 +950,14 @@ impl<'s, 'c, const OP: u8> OpInst<'s, 'c, OP> {
     fn new(
         raw: &'c RegInst,
         after_pc: *const RegInst,
-        #[cfg(debug_assertions)] code_base: *const RegInst,
-        #[cfg(debug_assertions)] code_len: usize,
+        #[cfg(debug_assertions)] code_end: *const RegInst,
     ) -> Self {
         debug_assert_eq!(raw.op as u8, OP);
         Self {
             raw,
             after_pc,
             #[cfg(debug_assertions)]
-            code_base,
-            #[cfg(debug_assertions)]
-            code_len,
+            code_end,
             brand: Brand::new(),
         }
     }
@@ -986,11 +981,7 @@ impl<'s, 'c, const OP: u8> OpInst<'s, 'c, OP> {
             assert!(!Self::SPEC.terminator, "next_pc called on terminator");
         }
         #[cfg(debug_assertions)]
-        {
-            // SAFETY: `code_base` is valid for `code_len` elements from `enter_segment`.
-            let end = unsafe { self.code_base.add(self.code_len) };
-            debug_assert!(self.after_pc >= self.code_base && self.after_pc < end);
-        }
+        debug_assert!(self.after_pc < self.code_end);
         Pc(self.after_pc, self.brand)
     }
 
@@ -1004,7 +995,11 @@ impl<'s, 'c, const OP: u8> OpInst<'s, 'c, OP> {
         }
         let target = self.raw.imm as usize;
         #[cfg(debug_assertions)]
-        debug_assert!(target < self.code_len && std::ptr::eq(code.base, self.code_base));
+        {
+            // SAFETY: `code.base` is valid for `code.len` elements from `enter_segment`.
+            let end = unsafe { code.base.add(code.len) };
+            debug_assert!(target < code.len && std::ptr::eq(end, self.code_end));
+        }
         // SAFETY: `VerifiedInsts::verify` proved `target < len` for every
         // `ImmKind::JumpTarget`, and `Brand<'s>` ties `code` to this exact
         // verified slice, so `code.base.add(target)` is strictly inside
@@ -1158,9 +1153,7 @@ pub(super) struct StoreOrAssignInst<'s, 'c> {
     op: RegOp,
     after_pc: *const RegInst,
     #[cfg(debug_assertions)]
-    code_base: *const RegInst,
-    #[cfg(debug_assertions)]
-    code_len: usize,
+    code_end: *const RegInst,
     brand: Brand<'s>,
 }
 
@@ -1196,11 +1189,7 @@ impl<'s, 'c> StoreOrAssignInst<'s, 'c> {
     #[inline(always)]
     pub(super) fn next_pc(&self) -> Pc<'s> {
         #[cfg(debug_assertions)]
-        {
-            // SAFETY: `code_base` is valid for `code_len` elements from `enter_segment`.
-            let end = unsafe { self.code_base.add(self.code_len) };
-            debug_assert!(self.after_pc >= self.code_base && self.after_pc < end);
-        }
+        debug_assert!(self.after_pc < self.code_end);
         Pc(self.after_pc, self.brand)
     }
 }
@@ -1213,9 +1202,7 @@ pub(super) struct GetNamedInst<'s, 'c> {
     op: RegOp,
     after_pc: *const RegInst,
     #[cfg(debug_assertions)]
-    code_base: *const RegInst,
-    #[cfg(debug_assertions)]
-    code_len: usize,
+    code_end: *const RegInst,
     brand: Brand<'s>,
 }
 
@@ -1260,11 +1247,7 @@ impl<'s, 'c> GetNamedInst<'s, 'c> {
     #[inline(always)]
     pub(super) fn next_pc(&self) -> Pc<'s> {
         #[cfg(debug_assertions)]
-        {
-            // SAFETY: `code_base` is valid for `code_len` elements from `enter_segment`.
-            let end = unsafe { self.code_base.add(self.code_len) };
-            debug_assert!(self.after_pc >= self.code_base && self.after_pc < end);
-        }
+        debug_assert!(self.after_pc < self.code_end);
         Pc(self.after_pc, self.brand)
     }
 }
@@ -1284,9 +1267,7 @@ pub(super) struct FetchedInst<'s, 'c> {
     op: RegOp,
     after_pc: *const RegInst,
     #[cfg(debug_assertions)]
-    code_base: *const RegInst,
-    #[cfg(debug_assertions)]
-    code_len: usize,
+    code_end: *const RegInst,
     brand: Brand<'s>,
 }
 
@@ -1315,9 +1296,7 @@ impl<'s, 'c> FetchedInst<'s, 'c> {
             self.raw,
             self.after_pc,
             #[cfg(debug_assertions)]
-            self.code_base,
-            #[cfg(debug_assertions)]
-            self.code_len,
+            self.code_end,
         )
     }
 
@@ -1334,9 +1313,7 @@ impl<'s, 'c> FetchedInst<'s, 'c> {
             op: self.op,
             after_pc: self.after_pc,
             #[cfg(debug_assertions)]
-            code_base: self.code_base,
-            #[cfg(debug_assertions)]
-            code_len: self.code_len,
+            code_end: self.code_end,
             brand: self.brand,
         }
     }
@@ -1354,9 +1331,7 @@ impl<'s, 'c> FetchedInst<'s, 'c> {
             op: self.op,
             after_pc: self.after_pc,
             #[cfg(debug_assertions)]
-            code_base: self.code_base,
-            #[cfg(debug_assertions)]
-            code_len: self.code_len,
+            code_end: self.code_end,
             brand: self.brand,
         }
     }
@@ -1385,11 +1360,7 @@ impl<'s, 'c> FetchedInst<'s, 'c> {
             "next_pc_global_op opcode mismatch"
         );
         #[cfg(debug_assertions)]
-        {
-            // SAFETY: `code_base` is valid for `code_len` elements from `enter_segment`.
-            let end = unsafe { self.code_base.add(self.code_len) };
-            debug_assert!(self.after_pc >= self.code_base && self.after_pc < end);
-        }
+        debug_assert!(self.after_pc < self.code_end);
         Pc(self.after_pc, self.brand)
     }
 
@@ -1417,11 +1388,7 @@ impl<'s, 'c> FetchedInst<'s, 'c> {
             "next_pc_inline_general opcode mismatch"
         );
         #[cfg(debug_assertions)]
-        {
-            // SAFETY: `code_base` is valid for `code_len` elements from `enter_segment`.
-            let end = unsafe { self.code_base.add(self.code_len) };
-            debug_assert!(self.after_pc >= self.code_base && self.after_pc < end);
-        }
+        debug_assert!(self.after_pc < self.code_end);
         Pc(self.after_pc, self.brand)
     }
 }
@@ -1530,9 +1497,8 @@ impl<'s, 'c> CodeRef<'s, 'c> {
             op: raw.op,
             after_pc,
             #[cfg(debug_assertions)]
-            code_base: self.base,
-            #[cfg(debug_assertions)]
-            code_len: self.len,
+            // SAFETY: `self.base` is valid for `self.len` elements from `enter_segment`.
+            code_end: unsafe { self.base.add(self.len) },
             brand: Brand::new(),
         }
     }

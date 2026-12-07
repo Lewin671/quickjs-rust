@@ -364,20 +364,16 @@ impl Vm<'_, '_> {
     #[inline(never)]
     pub(super) fn run_current_activation(&mut self) -> Result<FrameExit, RuntimeError> {
         self.active.slow_flags = 0;
-        let result = if self.active.has_binding_scope() || self.reference_hooks() {
+        if self.active.has_binding_scope() || self.reference_hooks() {
             self.dispatch::<true>()
         } else {
             self.dispatch::<false>()
-        };
-        match result {
-            Ok(exit) => Ok(exit),
-            Err(err) => Err(self.refine_segment_oob_error(err)),
         }
     }
 
     #[cold]
     #[inline(never)]
-    fn refine_segment_oob_error(&self, mut err: RuntimeError) -> RuntimeError {
+    pub(super) fn refine_segment_oob_error(&self, err: &mut RuntimeError) {
         if err.thrown.is_none()
             && err.message == "bytecode instruction pointer out of bounds"
             && let Some(top) = self.runtime.active_storage.frames.last()
@@ -386,7 +382,6 @@ impl Vm<'_, '_> {
             err.message =
                 "bytecode frame register window shorter than verified register count".to_owned();
         }
-        err
     }
 
     #[inline(never)]

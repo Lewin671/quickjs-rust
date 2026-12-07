@@ -649,7 +649,8 @@ impl<'a, 's> Vm<'a, 's> {
     /// Installs `CLEAN_SIMPLE` `ActiveFrameCache` fields directly into `active`
     /// from a single borrow of `(func, tpl)` with zero stack copy, returning
     /// `Some((header_flags, initial_written))` when admitted.
-    #[inline(always)]
+    #[cfg_attr(debug_assertions, inline(never))]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(super) fn install_clean_direct_leaf_active_into(
         active: &mut ActiveFrameCache,
         func: &crate::Function,

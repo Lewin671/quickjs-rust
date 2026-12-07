@@ -603,13 +603,14 @@ fn segment_oob_error_distinguishes_pc_and_register_window_bounds() {
         message: "bytecode instruction pointer out of bounds".to_owned(),
     };
     vm.top_header_mut().pc = len as u32;
-    assert_eq!(
-        vm.refine_segment_oob_error(base_err()).message,
-        "bytecode instruction pointer out of bounds"
-    );
+    let mut err_pc = base_err();
+    vm.refine_segment_oob_error(&mut err_pc);
+    assert_eq!(err_pc.message, "bytecode instruction pointer out of bounds");
     vm.top_header_mut().pc = 0;
+    let mut err_reg = base_err();
+    vm.refine_segment_oob_error(&mut err_reg);
     assert_eq!(
-        vm.refine_segment_oob_error(base_err()).message,
+        err_reg.message,
         "bytecode frame register window shorter than verified register count"
     );
 }
