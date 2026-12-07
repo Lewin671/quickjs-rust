@@ -376,7 +376,12 @@ fn segment_break_reforms_window_safely_across_vec_reallocation() {
     assert_eq!(tag1, SegmentTag::Miss);
     assert_eq!(resume_pc, 2);
 
-    // Simulate frame growth reallocating FrameStorage::registers.
+    // Simulate frame growth reallocating FrameStorage::registers. `push` may
+    // grow the block in place (glibc `realloc`), so move into a buffer that is
+    // allocated while the old one is still live: its address must differ.
+    let mut grown: Vec<Value> = Vec::with_capacity(storage.len() + 128);
+    grown.append(&mut storage);
+    storage = grown;
     for _ in 0..128 {
         storage.push(Value::number(99.0));
     }
