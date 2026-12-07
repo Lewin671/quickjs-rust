@@ -914,11 +914,12 @@ impl CacheData {
         dst: &mut Value,
     ) -> bool {
         let expected_id = self.mono_layout_id.get();
-        if expected_id != 0 && expected_id != MONO_MEGA_SENTINEL {
+        if expected_id.wrapping_sub(1) < (MONO_MEGA_SENTINEL - 1) {
             let raw = self.mono_slot_flags.get();
             if (raw as i32) < 0 {
+                debug_assert!(self.first_active.get());
                 if object.matches_shared_layout_id(domain, expected_id)
-                    && let Some(entry) = self.hot_mono()
+                    && let Some(entry) = self.first.get()
                     && let Some(chain) = entry.chain.as_deref()
                     && chain.validity.is_valid()
                     && let Some(constant) = chain.constant.as_ref()
@@ -956,38 +957,98 @@ impl CacheData {
 
     #[cold]
     #[inline(never)]
-    fn get_shared_poly_chain_cold(
+    fn get_slow_state_cold(
         &self,
         state: &State,
-        poly: &SharedPolyData,
-        way: usize,
-        target: NamedTarget<'_>,
+        domain: &AtomDomain,
+        bytecode: Option<&crate::Bytecode>,
+        site_name: Option<crate::bytecode::linked_code::PropertyNameId>,
+        object: &ObjectRef,
         dst: &mut Value,
     ) -> bool {
-        #[cfg(not(debug_assertions))]
-        let _ = state;
-        let entry = &poly.entries[way];
-        if entry.chain.as_ref().is_none_or(|c| c.validity.is_valid()) {
-            if (poly.slots[way] & POLY_MISSING_BIT) != 0 {
-                #[cfg(debug_assertions)]
-                self.verify_entry(state, entry, target);
-                crate::bytecode::frame_bank::clear_slot(dst);
-                count_event(target, Event::Hit);
-                return true;
-            }
-            if let Some(constant) = entry.chain.as_ref().and_then(|c| c.constant.as_ref()) {
-                let hit = constant.copy_data_into(dst);
-                #[cfg(debug_assertions)]
-                if hit {
-                    self.verify_entry(state, entry, target);
+        let target = NamedTarget::Object(object);
+        match &state.entries {
+            Entries::Mega => {
+                if let (Some(bc), Some(name_id)) = (bytecode, site_name)
+                    && let Some(key) = bc.linked_property_name_if_linked(domain, name_id)
+                    && domain.mega_lookup_into(object, key, dst)
+                {
+                    #[cfg(debug_assertions)]
+                    if domain.ic_policy().verify {
+                        self.verify_mega_hit(target, key, dst);
+                    }
+                    count_event(target, Event::Hit);
+                    return true;
                 }
-                count_event(target, if hit { Event::Hit } else { Event::Miss });
-                return hit;
+                crate::diagnostics::count!(ic_misses_mega_site);
+                count_event(target, Event::Miss);
+                false
+            }
+            Entries::SharedPoly(_) | Entries::Poly(_) => {
+                if let Some(value) = self.data_value_multiple(state, target) {
+                    crate::bytecode::frame_bank::store_slot(dst, value);
+                    return true;
+                }
+                false
+            }
+            Entries::MonoFirst | Entries::Mono(_) => {
+                if let Some(entry) = state.entries.mono(&self.first) {
+                    if entry.flags & (7 | OWN) == DATA | OWN {
+                        let value = target.load_matched_data(&entry.version, entry.slot);
+                        #[cfg(debug_assertions)]
+                        if value.is_some() {
+                            self.verify_entry(state, entry, target);
+                        }
+                        count_event(
+                            target,
+                            if value.is_some() {
+                                Event::Hit
+                            } else {
+                                Event::Miss
+                            },
+                        );
+                        if let Some(value) = value {
+                            crate::bytecode::frame_bank::store_slot(dst, value);
+                            return true;
+                        }
+                        return false;
+                    }
+                    if entry.flags & 7 == DATA
+                        && entry.matches(target)
+                        && let Some(constant) =
+                            entry.chain.as_ref().and_then(|c| c.constant.as_ref())
+                    {
+                        let hit = constant.copy_data_into(dst);
+                        #[cfg(debug_assertions)]
+                        if hit {
+                            self.verify_entry(state, entry, target);
+                        }
+                        count_event(target, if hit { Event::Hit } else { Event::Miss });
+                        return hit;
+                    }
+                    if entry.flags & (7 | FIRST_HOLDER) == DATA | FIRST_HOLDER
+                        && entry.chain.as_ref().is_some_and(|c| c.validity.is_valid())
+                        && let Some(value) = target.first_prototype_data(&entry.version, entry.slot)
+                    {
+                        #[cfg(debug_assertions)]
+                        self.verify_entry(state, entry, target);
+                        count_event(target, Event::Hit);
+                        crate::bytecode::frame_bank::store_slot(dst, value);
+                        return true;
+                    }
+                }
+                if let Some(value) = self.data_value_slow(state, target) {
+                    crate::bytecode::frame_bank::store_slot(dst, value);
+                    return true;
+                }
+                false
+            }
+            Entries::Empty => {
+                crate::diagnostics::count!(ic_misses_empty_site);
+                count_event(target, Event::Miss);
+                false
             }
         }
-        crate::diagnostics::count!(ic_misses_poly_site);
-        count_event(target, Event::Miss);
-        false
     }
 
     #[inline(never)]
@@ -1017,6 +1078,18 @@ impl CacheData {
             return false;
         }
         if let Some(entry) = self.hot_mono() {
+            if entry.flags & 7 == MISSING {
+                if entry.matches(target) {
+                    #[cfg(debug_assertions)]
+                    self.verify_hot(entry, target);
+                    crate::bytecode::frame_bank::clear_slot(dst);
+                    count_event(target, Event::Hit);
+                    return true;
+                }
+                crate::diagnostics::count!(ic_misses_mono_site);
+                count_event(target, Event::Miss);
+                return false;
+            }
             if entry.flags & (7 | OWN) == DATA | OWN {
                 if let Some(value) = self.versioned_own_value(entry, target) {
                     crate::bytecode::frame_bank::store_slot(dst, value);
@@ -1024,135 +1097,50 @@ impl CacheData {
                 }
                 return false;
             }
-            if entry.flags & 7 == DATA
-                && entry.matches(target)
-                && let Some(constant) = entry.chain.as_ref().and_then(|c| c.constant.as_ref())
-            {
-                let hit = constant.copy_data_into(dst);
-                #[cfg(debug_assertions)]
-                if hit {
-                    self.verify_hot(entry, target);
-                }
-                count_event(target, if hit { Event::Hit } else { Event::Miss });
-                return hit;
-            }
-            if entry.flags & (7 | FIRST_HOLDER) == DATA | FIRST_HOLDER
-                && entry.chain.as_ref().is_some_and(|c| c.validity.is_valid())
-                && let Some(value) = target.first_prototype_data(&entry.version, entry.slot)
-            {
-                #[cfg(debug_assertions)]
-                self.verify_hot(entry, target);
-                count_event(target, Event::Hit);
-                crate::bytecode::frame_bank::store_slot(dst, value);
-                return true;
-            }
+            let state = self.state.borrow();
+            return self.get_slow_state_cold(&state, domain, bytecode, site_name, object, dst);
         }
         let state = self.state.borrow();
-        match &state.entries {
-            Entries::Mega => {
-                drop(state);
-                if let (Some(bc), Some(name_id)) = (bytecode, site_name)
-                    && let Some(key) = bc.linked_property_name_if_linked(domain, name_id)
-                    && domain.mega_lookup_into(object, key, dst)
-                {
+        if let Entries::SharedPoly(poly) = &state.entries {
+            match object.load_poly_shared_by_id_into(domain, &poly.layout_ids, &poly.slots, dst) {
+                PolySharedMatch::Loaded(way) => {
                     #[cfg(debug_assertions)]
-                    if domain.ic_policy().verify {
-                        self.verify_mega_hit(target, key, dst);
-                    }
+                    self.verify_entry(&state, &poly.entries[way], target);
+                    #[cfg(not(debug_assertions))]
+                    let _ = way;
                     count_event(target, Event::Hit);
                     return true;
                 }
-                crate::diagnostics::count!(ic_misses_mega_site);
-                count_event(target, Event::Miss);
-                false
-            }
-            Entries::SharedPoly(poly) => {
-                match object.load_poly_shared_by_id_into(domain, &poly.layout_ids, &poly.slots, dst)
-                {
-                    PolySharedMatch::Loaded(way) => {
-                        #[cfg(debug_assertions)]
-                        self.verify_entry(&state, &poly.entries[way], target);
-                        #[cfg(not(debug_assertions))]
-                        let _ = way;
-                        count_event(target, Event::Hit);
-                        return true;
-                    }
-                    PolySharedMatch::CheckChain(way) => {
-                        return self.get_shared_poly_chain_cold(&state, poly, way, target, dst);
-                    }
-                    PolySharedMatch::Miss => {}
-                }
-                if let Some(value) = self.data_value_multiple(&state, target) {
-                    crate::bytecode::frame_bank::store_slot(dst, value);
-                    return true;
-                }
-                false
-            }
-            Entries::MonoFirst | Entries::Mono(_) => {
-                if let Some(entry) = state.entries.mono(&self.first) {
-                    if entry.flags & (7 | OWN) == DATA | OWN {
-                        let value = target.load_matched_data(&entry.version, entry.slot);
-                        #[cfg(debug_assertions)]
-                        if value.is_some() {
+                PolySharedMatch::CheckChain(way) => {
+                    let entry = &poly.entries[way];
+                    if entry.chain.as_ref().is_none_or(|c| c.validity.is_valid()) {
+                        if (poly.slots[way] & POLY_MISSING_BIT) != 0 {
+                            #[cfg(debug_assertions)]
                             self.verify_entry(&state, entry, target);
-                        }
-                        count_event(
-                            target,
-                            if value.is_some() {
-                                Event::Hit
-                            } else {
-                                Event::Miss
-                            },
-                        );
-                        if let Some(value) = value {
-                            crate::bytecode::frame_bank::store_slot(dst, value);
+                            crate::bytecode::frame_bank::clear_slot(dst);
+                            count_event(target, Event::Hit);
                             return true;
                         }
-                        return false;
-                    }
-                    if entry.flags & 7 == DATA
-                        && entry.matches(target)
-                        && let Some(constant) =
+                        if let Some(constant) =
                             entry.chain.as_ref().and_then(|c| c.constant.as_ref())
-                    {
-                        let hit = constant.copy_data_into(dst);
-                        #[cfg(debug_assertions)]
-                        if hit {
-                            self.verify_entry(&state, entry, target);
+                        {
+                            let hit = constant.copy_data_into(dst);
+                            #[cfg(debug_assertions)]
+                            if hit {
+                                self.verify_entry(&state, entry, target);
+                            }
+                            count_event(target, if hit { Event::Hit } else { Event::Miss });
+                            return hit;
                         }
-                        count_event(target, if hit { Event::Hit } else { Event::Miss });
-                        return hit;
                     }
-                    if entry.flags & (7 | FIRST_HOLDER) == DATA | FIRST_HOLDER
-                        && entry.chain.as_ref().is_some_and(|c| c.validity.is_valid())
-                        && let Some(value) = target.first_prototype_data(&entry.version, entry.slot)
-                    {
-                        #[cfg(debug_assertions)]
-                        self.verify_entry(&state, entry, target);
-                        count_event(target, Event::Hit);
-                        crate::bytecode::frame_bank::store_slot(dst, value);
-                        return true;
-                    }
+                    crate::diagnostics::count!(ic_misses_poly_site);
+                    count_event(target, Event::Miss);
+                    return false;
                 }
-                if let Some(value) = self.data_value_slow(&state, target) {
-                    crate::bytecode::frame_bank::store_slot(dst, value);
-                    return true;
-                }
-                false
-            }
-            Entries::Poly(_) => {
-                if let Some(value) = self.data_value_multiple(&state, target) {
-                    crate::bytecode::frame_bank::store_slot(dst, value);
-                    return true;
-                }
-                false
-            }
-            Entries::Empty => {
-                crate::diagnostics::count!(ic_misses_empty_site);
-                count_event(target, Event::Miss);
-                false
+                PolySharedMatch::Miss => {}
             }
         }
+        self.get_slow_state_cold(&state, domain, bytecode, site_name, object, dst)
     }
     #[cfg(test)]
     pub(super) fn get_number(&self, object: &ObjectRef) -> Option<f64> {

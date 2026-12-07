@@ -83,13 +83,6 @@ impl<'r> FrameMeta<'r> {
     }
 
     #[inline(always)]
-    pub(super) fn is_global_object(&self, object: &Value) -> bool {
-        object
-            .as_object()
-            .is_some_and(|obj| self.realm.is_global_object(obj))
-    }
-
-    #[inline(always)]
     pub(super) fn initialized_receiver(&self) -> Option<&'r Value> {
         resolve_frame_initialized_receiver(
             self.is_root,

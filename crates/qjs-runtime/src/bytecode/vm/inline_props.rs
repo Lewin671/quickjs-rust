@@ -28,10 +28,37 @@ fn regs_src_dst_mut(regs: &mut [Value], src: usize, dst: usize) -> (&Value, &mut
     }
 }
 
+#[inline(never)]
+fn try_fast_get_named_same_reg_slow(
+    slot: &mut Value,
+    meta: &FrameMeta<'_>,
+    site: &NamedGetSite,
+) -> bool {
+    if site.is_length {
+        let len = if let Some(array) = slot.as_array() {
+            Some(array.len() as f64)
+        } else {
+            slot.as_js_string().map(|text| text.len_units() as f64)
+        };
+        if let Some(len) = len {
+            store_number_slot(slot, len);
+            return true;
+        }
+    }
+    let mut out = Value::undefined();
+    if fast_get_named_hot_into(meta.realm, meta.domain, meta.bytecode, slot, site, &mut out) {
+        store_slot(slot, out);
+        return true;
+    }
+    false
+}
+
 /// Cold helper for `dst == obj_reg` (e.g. `x = x.next` or in-place temp reuse)
 /// so the common `dst != obj_reg` fast path writes directly into `&mut regs[dst]`
-/// with zero intermediate `Value` moves. Reads from `&regs[reg]` into a stack
-/// `out` before overwriting `regs[reg]`, avoiding `clone_value_fast` + `discard`.
+/// with zero intermediate `Value` moves. Checks monomorphic own-shared object
+/// hits first with a single `regs[reg]` bounds check (skipping `site.is_length`
+/// on the 89.6% own-shared object hits) and outlines `.length` / non-object /
+/// slow IC states.
 #[inline(never)]
 fn try_fast_get_named_same_reg(
     regs: &mut [Value],
@@ -39,30 +66,25 @@ fn try_fast_get_named_same_reg(
     reg: usize,
     site: &NamedGetSite,
 ) -> bool {
-    if site.is_length {
-        let len = if let Some(array) = regs[reg].as_array() {
-            Some(array.len() as f64)
-        } else {
-            regs[reg].as_js_string().map(|text| text.len_units() as f64)
-        };
-        if let Some(len) = len {
-            store_number_slot(&mut regs[reg], len);
+    let slot = &mut regs[reg];
+    if let crate::ValueView::Object(receiver) = slot.view()
+        && !receiver.is_typed_array_exotic()
+        && !crate::symbol::is_symbol_primitive(receiver)
+    {
+        let mut out = Value::undefined();
+        if site.cache.get_hot_own_shared_into(
+            meta.domain,
+            Some(meta.bytecode),
+            Some(site.name),
+            receiver,
+            &mut out,
+        ) {
+            store_slot(slot, out);
             return true;
         }
+        return false;
     }
-    let mut out = Value::undefined();
-    if fast_get_named_hot_into(
-        meta.realm,
-        meta.domain,
-        meta.bytecode,
-        &regs[reg],
-        site,
-        &mut out,
-    ) {
-        store_slot(&mut regs[reg], out);
-        return true;
-    }
-    false
+    try_fast_get_named_same_reg_slow(slot, meta, site)
 }
 
 #[cold]
@@ -513,6 +535,57 @@ fn realm_array_has_no_index_hazard(realm: &Realm, elements: &crate::ArrayRef) ->
         && !object_prototype.has_own_index_property()
 }
 
+#[inline(never)]
+fn try_fast_set_named_this(
+    regs: &mut [Value],
+    meta: &FrameMeta<'_>,
+    dst: u16,
+    val_reg: u16,
+    cache: &NamedPropertyCache,
+    discard_res: bool,
+    val_is_local: bool,
+) -> bool {
+    if meta.direct_eval_with_stack() {
+        return false;
+    }
+    let Some(receiver_val) = meta.initialized_receiver() else {
+        return false;
+    };
+    let Some(receiver) = receiver_val.as_ordinary_object() else {
+        return false;
+    };
+    if meta.realm.is_global_object(receiver) {
+        return false;
+    }
+    if discard_res && !val_is_local {
+        let value = std::mem::replace(&mut regs[val_reg as usize], Value::undefined());
+        match cache.write_owned_in_domain(meta.domain, receiver, value) {
+            Ok(OwnDataPropertyWrite::Written) => return true,
+            Ok(_) => unreachable!("write_owned only returns Written"),
+            Err(restored) => {
+                regs[val_reg as usize] = restored;
+                return false;
+            }
+        }
+    }
+    if let Some(OwnDataPropertyWrite::Written) =
+        cache.write_in_domain(meta.domain, receiver, &regs[val_reg as usize])
+    {
+        if !discard_res {
+            let out = if val_is_local {
+                crate::bytecode::vm_bindings::clone_local_value(&regs[val_reg as usize])
+            } else {
+                std::mem::replace(&mut regs[val_reg as usize], Value::undefined())
+            };
+            store_slot(&mut regs[dst as usize], out);
+        } else if !val_is_local {
+            clear_slot(&mut regs[val_reg as usize]);
+        }
+        return true;
+    }
+    false
+}
+
 /// Single Tier-B out-of-line handler for `SetPropNamed` (ordinary + fused
 /// `this`/local receiver and value variants).
 #[inline(never)]
@@ -534,63 +607,25 @@ pub(super) fn try_fast_set_named(
     let obj_is_local = (flags & 0x02) != 0;
     let obj_is_this = (flags & 0x04) != 0;
     let val_is_local = (flags & 0x08) != 0;
-    if val_is_local && (val_reg >= 128 || (active.fast_read_locals & (1_u128 << val_reg)) == 0) {
+    if val_is_local && !active.fast_read_slot_hot(val_reg as usize) {
         return false;
     }
     if obj_is_this {
-        if meta.direct_eval_with_stack() {
-            return false;
-        }
-        let Some(receiver_val) = meta.initialized_receiver() else {
-            return false;
-        };
-        let Some(receiver) = receiver_val.as_ordinary_object() else {
-            return false;
-        };
-        if meta.realm.is_global_object(receiver) {
-            return false;
-        }
-        if discard_res && !val_is_local {
-            let value = std::mem::replace(&mut regs[val_reg as usize], Value::undefined());
-            match cache.write_owned_in_domain(meta.domain, receiver, value) {
-                Ok(OwnDataPropertyWrite::Written) => return true,
-                Ok(_) => unreachable!("write_owned only returns Written"),
-                Err(restored) => {
-                    regs[val_reg as usize] = restored;
-                    return false;
-                }
-            }
-        }
-        if let Some(OwnDataPropertyWrite::Written) =
-            cache.write_in_domain(meta.domain, receiver, &regs[val_reg as usize])
-        {
-            if !discard_res {
-                let out = if val_is_local {
-                    crate::bytecode::vm_bindings::clone_local_value(&regs[val_reg as usize])
-                } else {
-                    std::mem::replace(&mut regs[val_reg as usize], Value::undefined())
-                };
-                store_slot(&mut regs[dst as usize], out);
-            } else if !val_is_local {
-                clear_slot(&mut regs[val_reg as usize]);
-            }
-            return true;
-        }
-        return false;
+        return try_fast_set_named_this(regs, meta, dst, val_reg, cache, discard_res, val_is_local);
     }
-    if obj_is_local && (obj_reg >= 128 || (active.fast_read_locals & (1_u128 << obj_reg)) == 0) {
+    if obj_is_local && !active.fast_read_slot_hot(obj_reg as usize) {
         return try_fast_set_named_captured(
             regs, active, meta, dst, obj_reg, val_reg, cache, flags,
         );
-    }
-    if meta.is_global_object(&regs[obj_reg as usize]) {
-        return false;
     }
     if discard_res && !val_is_local && obj_reg < val_reg {
         let (head, tail) = regs.split_at_mut(val_reg as usize);
         let Some(receiver) = head[obj_reg as usize].as_ordinary_object() else {
             return false;
         };
+        if meta.realm.is_global_object(receiver) {
+            return false;
+        }
         let value = std::mem::replace(&mut tail[0], Value::undefined());
         match cache.write_owned_in_domain(meta.domain, receiver, value) {
             Ok(OwnDataPropertyWrite::Written) => {
@@ -606,9 +641,14 @@ pub(super) fn try_fast_set_named(
             }
         }
     }
-    if let Some(receiver) = regs[obj_reg as usize].as_ordinary_object()
-        && let Some(OwnDataPropertyWrite::Written) =
-            cache.write_in_domain(meta.domain, receiver, &regs[val_reg as usize])
+    let Some(receiver) = regs[obj_reg as usize].as_ordinary_object() else {
+        return false;
+    };
+    if meta.realm.is_global_object(receiver) {
+        return false;
+    }
+    if let Some(OwnDataPropertyWrite::Written) =
+        cache.write_in_domain(meta.domain, receiver, &regs[val_reg as usize])
     {
         if discard_res {
             if !val_is_local {
