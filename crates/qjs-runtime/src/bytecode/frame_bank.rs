@@ -470,9 +470,51 @@ pub(in crate::bytecode) fn clear_written(
 }
 impl FrameStorage {
     #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline(never))]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(in crate::bytecode) fn pop(&mut self) -> u32 {
         self.pop_header().dst
     }
+
+    /// Drop-free pop for `CLEAN_SIMPLE` returns: skips all three `FrameHeader`
+    /// drop glue paths (`program`, `owner`, `cold`) when empty and routes any
+    /// populated header to `#[cold] drop_header_cold`.
+    #[cfg_attr(debug_assertions, inline(never))]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(in crate::bytecode) fn pop_clean_simple(&mut self) -> u32 {
+        let frame = self.pop_header();
+        let dst = frame.dst;
+        if frame.program.is_none() && frame.cold.is_none() && frame.service.owner.get().is_none() {
+            // Exhaustively destructure every field so adding a new `Drop` field
+            // to `FrameHeader` fails to compile rather than leaking silently.
+            let FrameHeader {
+                program,
+                service:
+                    FrameContext {
+                        owner,
+                        routes: _,
+                        base: _,
+                    },
+                cold,
+                width: _,
+                written: _,
+                pc: _,
+                dst: _,
+                argc: _,
+                flags: _,
+            } = frame;
+            std::mem::forget((program, owner, cold));
+        } else {
+            drop_header_cold(frame);
+        }
+        dst
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn drop_header_cold(frame: FrameHeader) {
+    drop(frame);
 }
 
 /// Clones a [`Value`] inline on the 8-byte word (no-op for primitives;
@@ -929,5 +971,31 @@ mod owner_tests {
         let _ = crate::gc::collect_cycles_and_sweep(&group);
         drop(group);
         drop(root);
+    }
+
+    #[test]
+    fn pop_clean_simple_forgets_empty_header_and_drops_populated_header() {
+        let script = qjs_parser::parse_script("1 + 2;").expect("parses");
+        let bc = Rc::new(crate::bytecode::compile_script(&script).expect("compiles"));
+        assert_eq!(Rc::strong_count(&bc), 1);
+
+        let mut storage = FrameStorage::default();
+        // 1. Empty header takes the drop-free forget path and returns dst.
+        storage
+            .push(Value::undefined(), Value::undefined(), None, 2, 0, 7, 0)
+            .expect("push empty");
+        assert_eq!(storage.pop_clean_simple(), 7);
+        assert!(storage.frames.is_empty());
+
+        // 2. Populated header (with `program: Some(Rc<Bytecode>)`) routes to
+        //    `drop_header_cold` and decrements the `Rc` strong count.
+        storage
+            .push(Value::undefined(), Value::undefined(), None, 2, 0, 9, 0)
+            .expect("push populated");
+        storage.frames.last_mut().unwrap().program = Some(Rc::clone(&bc));
+        assert_eq!(Rc::strong_count(&bc), 2);
+        assert_eq!(storage.pop_clean_simple(), 9);
+        assert_eq!(Rc::strong_count(&bc), 1);
+        assert!(storage.frames.is_empty());
     }
 }

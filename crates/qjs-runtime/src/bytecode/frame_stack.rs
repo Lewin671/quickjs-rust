@@ -39,6 +39,16 @@ pub(super) fn is_constructor_return_object(value: &Value) -> bool {
     )
 }
 
+#[cold]
+#[inline(never)]
+fn resolve_construct_return(registers: &mut [Value], base: usize, value: Value) -> Value {
+    if is_constructor_return_object(&value) {
+        value
+    } else {
+        std::mem::replace(&mut registers[base - PREFIX + 1], Value::undefined())
+    }
+}
+
 impl Vm<'_, '_> {
     /// Pops and clears the active frame, recycling any attached `ColdFrame`.
     #[cold]
@@ -82,11 +92,8 @@ impl Vm<'_, '_> {
             &mut storage.registers[base + reg as usize],
             Value::undefined(),
         );
-        let out = if (flags & CONSTRUCT) != 0 && !is_constructor_return_object(&value) {
-            std::mem::replace(
-                &mut storage.registers[base - PREFIX + 1],
-                Value::undefined(),
-            )
+        let out = if (flags & CONSTRUCT) != 0 {
+            resolve_construct_return(&mut storage.registers, base, value)
         } else {
             value
         };
@@ -105,7 +112,7 @@ impl Vm<'_, '_> {
                 storage.poison,
             );
         }
-        let dst = storage.pop();
+        let dst = storage.pop_clean_simple();
         self.runtime.stack_policy.pop_js_frame();
         if dst != u32::from(NO_REG) {
             let caller_base = storage.frames[top - 1].service.base as usize;

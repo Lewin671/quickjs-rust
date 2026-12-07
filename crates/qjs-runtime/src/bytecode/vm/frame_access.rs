@@ -1049,7 +1049,8 @@ impl<'a> Vm<'a, '_> {
     pub(in crate::bytecode) fn load_active_from_top(&mut self) {
         let top = self.runtime.active_storage.frames.len() - 1;
         let header = &self.runtime.active_storage.frames[top];
-        if (header.flags & CLEAN_SIMPLE) != 0 {
+        let flags = header.flags;
+        if (flags & CLEAN_SIMPLE) != 0 {
             debug_assert!(header.cold.is_none());
             let base = header.service.base as usize;
             let Some(func) = (self.runtime.active_storage.registers[base - PREFIX]).as_function()
@@ -1061,18 +1062,11 @@ impl<'a> Vm<'a, '_> {
                 .direct_leaf_template()
                 .expect("CLEAN_SIMPLE frame has DirectLeafTemplate");
             if header.written == tpl.local_init_mask as u32 {
-                let upv_flags = header.flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES);
+                let upv_flags = flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES);
                 let (initialized_mutable_slots, realm_binding_slots) = if upv_flags == 0 {
                     (0_u128, 0_u128)
                 } else {
-                    let ims = if (upv_flags & DIRECT_MUTABLE_UPVALUES) != 0
-                        && func.has_initialized_mutable_upvalues()
-                    {
-                        tpl.initialized_mutable_cells
-                    } else {
-                        0
-                    };
-                    (ims, func.realm_upvalue_slots & tpl.received_upvalue_mask)
+                    Self::load_clean_simple_upvalue_masks(func, tpl, upv_flags)
                 };
                 self.active = ActiveFrameCache {
                     slow_flags: 0,
@@ -1094,6 +1088,22 @@ impl<'a> Vm<'a, '_> {
         } else {
             self.load_active_from_cold();
         }
+    }
+
+    #[inline(never)]
+    fn load_clean_simple_upvalue_masks(
+        func: &Function,
+        tpl: &crate::bytecode::ir::DirectLeafTemplate,
+        upv_flags: u32,
+    ) -> (u128, u128) {
+        let ims = if (upv_flags & DIRECT_MUTABLE_UPVALUES) != 0
+            && func.has_initialized_mutable_upvalues()
+        {
+            tpl.initialized_mutable_cells
+        } else {
+            0
+        };
+        (ims, func.realm_upvalue_slots & tpl.received_upvalue_mask)
     }
 
     #[cold]
