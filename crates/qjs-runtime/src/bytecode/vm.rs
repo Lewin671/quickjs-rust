@@ -889,7 +889,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
         let exit: unchecked::SegmentExit<'_> = 'frame_loop: loop {
             let active_ref = frame.active_ref();
             let step =
-                run_frame_dispatch::<SLOW>(frame, regs.reborrow(), active_ref, pc, interrupt_state);
+                run_frame_dispatch::<SLOW>(regs.reborrow(), active_ref, pc, frame, interrupt_state);
             let next_frame = match step {
                 FrameStep::Miss(after_pc) => {
                     break 'frame_loop unchecked::SegmentExit::Miss(after_pc);
@@ -898,7 +898,9 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                     break 'frame_loop unchecked::SegmentExit::Interrupt(target);
                 }
                 FrameStep::FastReturn(after_pc) => {
-                    if let Some(nf) = ctx.try_fast_return(frame, after_pc.prev_inst_ref()) {
+                    if !frame.is_depth_zero()
+                        && let Some(nf) = ctx.try_fast_return(frame, after_pc.prev_inst_ref())
+                    {
                         nf
                     } else {
                         break 'frame_loop unchecked::SegmentExit::Miss(after_pc);
@@ -989,10 +991,10 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
 /// call/return boundaries.
 #[inline(never)]
 fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
-    frame: unchecked::FrameRef<'s, 'c>,
     mut regs: unchecked::RegWindow<'s, 'r>,
     active_ref: unchecked::ActiveRef<'s, 'c>,
     mut pc: Pc<'s>,
+    frame: unchecked::FrameRef<'s, 'c>,
     interrupt_state: &'c std::cell::Cell<u8>,
 ) -> FrameStep<'s> {
     let code = frame.code_ref();
@@ -1223,13 +1225,7 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                         crate::diagnostics::count!(named_property_reads);
                         let site = tables.named_get_site_at(inst.named_get_site_imm());
                         if inline_props::try_fast_get_named_op(
-                            &mut regs,
-                            &tables,
-                            active,
-                            meta,
-                            frame.header_flags(),
-                            inst,
-                            site,
+                            &mut regs, &tables, active, meta, inst, site,
                         ) {
                             pc = inst.next_pc();
                             continue 'dispatch;
@@ -1914,7 +1910,7 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                     }
                     RegOp::Return => {
                         crate::diagnostics::count!(dispatched_branch_return_ops);
-                        if !SLOW && !frame.is_depth_zero() {
+                        if !SLOW {
                             return FrameStep::FastReturn(after_pc);
                         }
                         return FrameStep::Miss(after_pc);

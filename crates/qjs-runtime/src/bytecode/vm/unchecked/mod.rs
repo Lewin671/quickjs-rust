@@ -1531,7 +1531,7 @@ impl<'s, 'c> CodeRef<'s, 'c> {
 /// Lifetime `'r` borrows `FrameStorage::registers` exclusively for the duration
 /// of `enter_segment`.
 pub(in crate::bytecode) struct RegWindow<'s, 'r> {
-    base: *mut Value,
+    base: std::ptr::NonNull<Value>,
     #[cfg(debug_assertions)]
     len: usize,
     _marker: PhantomData<(&'r mut [Value], Brand<'s>)>,
@@ -1561,7 +1561,7 @@ impl<'s, 'r> RegWindow<'s, 'r> {
         // `reg: Reg<'s>` was minted from a verified operand `< num_registers`
         // of the same `'s`-branded `VerifiedInsts`. `&self` prevents aliasing
         // mutable references.
-        unsafe { &*self.base.add(reg.0) }
+        unsafe { &*self.base.as_ptr().add(reg.0) }
     }
 
     #[inline(always)]
@@ -1575,7 +1575,7 @@ impl<'s, 'r> RegWindow<'s, 'r> {
         );
         // SAFETY: `reg.0 < num_registers <= regs.len()`, `'s`-branded to this
         // segment, and `&mut self` guarantees exclusive access.
-        unsafe { &mut *self.base.add(reg.0) }
+        unsafe { &mut *self.base.as_ptr().add(reg.0) }
     }
 
     /// Checked accessor for any computed index outside a verified operand field
@@ -1591,7 +1591,7 @@ impl<'s, 'r> RegWindow<'s, 'r> {
         if idx < tables.regs_len {
             // SAFETY: `idx < tables.regs_len`, and `Brand<'s>` guarantees
             // `tables.regs_len` is the exact length of `self`'s backing slice.
-            Some(unsafe { &*self.base.add(idx) })
+            Some(unsafe { &*self.base.as_ptr().add(idx) })
         } else {
             None
         }
@@ -1613,9 +1613,10 @@ impl<'s, 'r> RegWindow<'s, 'r> {
             debug_assert!(src.0 < self.len);
             debug_assert!(dst.0 < self.len);
         }
+        let base = self.base.as_ptr();
         // SAFETY: `src.0 != dst.0` (checked above), both `< num_registers <= regs.len()`,
         // and `&mut self` guarantees exclusive access to the register window.
-        Some(unsafe { (&*self.base.add(src.0), &mut *self.base.add(dst.0)) })
+        Some(unsafe { (&*base.add(src.0), &mut *base.add(dst.0)) })
     }
 
     /// Copies `regs[src]` into `regs[dst]` without per-op bounds checks.
@@ -1629,8 +1630,9 @@ impl<'s, 'r> RegWindow<'s, 'r> {
             debug_assert!(src.0 < self.len);
             debug_assert!(dst.0 < self.len);
         }
+        let base = self.base.as_ptr();
         // SAFETY: `src.0 != dst.0` and both `< num_registers <= regs.len()`.
-        let (src_ref, dst_mut) = unsafe { (&*self.base.add(src.0), &mut *self.base.add(dst.0)) };
+        let (src_ref, dst_mut) = unsafe { (&*base.add(src.0), &mut *base.add(dst.0)) };
         copy_value_into_slot(dst_mut, src_ref);
     }
 
@@ -1656,7 +1658,7 @@ impl<'s, 'r> RegWindow<'s, 'r> {
         // SAFETY: `Brand<'s>` guarantees `tables` was constructed by the same
         // `enter_segment` call as `self`, so `self.base` is valid for
         // `tables.regs_len` contiguous `Value` slots for the borrow duration.
-        unsafe { std::slice::from_raw_parts_mut(self.base, tables.regs_len) }
+        unsafe { std::slice::from_raw_parts_mut(self.base.as_ptr(), tables.regs_len) }
     }
 }
 
@@ -1798,7 +1800,8 @@ pub(super) fn enter_segment<
         _marker: PhantomData,
     };
     let window = RegWindow {
-        base: regs.as_mut_ptr(),
+        // SAFETY: `regs` is a valid Rust slice, so `regs.as_mut_ptr()` is non-null.
+        base: unsafe { std::ptr::NonNull::new_unchecked(regs.as_mut_ptr()) },
         #[cfg(debug_assertions)]
         len: regs_len,
         _marker: PhantomData,

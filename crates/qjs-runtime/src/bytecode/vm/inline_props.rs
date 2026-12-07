@@ -179,7 +179,6 @@ pub(super) fn try_fast_get_named_op<'s>(
     tables: &VerifiedTables<'s, '_>,
     active: &ActiveFrameCache,
     meta: FrameMeta<'_>,
-    header_flags: u32,
     inst: GetNamedInst<'s, '_>,
     site: &NamedGetSite,
 ) -> bool {
@@ -235,7 +234,7 @@ pub(super) fn try_fast_get_named_op<'s>(
                 pair
             }
             GetNamedTarget::This => {
-                if (header_flags & DIRECT_EVAL_WITH_STACK) != 0 {
+                if (meta.header_flags() & DIRECT_EVAL_WITH_STACK) != 0 {
                     return false;
                 }
                 let Some(receiver) = meta.initialized_receiver() else {

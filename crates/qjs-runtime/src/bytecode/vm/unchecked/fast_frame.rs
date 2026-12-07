@@ -244,7 +244,7 @@ impl<'a> ActiveAccess<'a> {
 /// Safe branded read-only handle to the active [`ActiveFrameCache`].
 #[derive(Clone, Copy)]
 pub(in crate::bytecode::vm) struct ActiveRef<'s, 'c> {
-    ptr: *const ActiveFrameCache,
+    ptr: NonNull<ActiveFrameCache>,
     _marker: PhantomData<(Brand<'s>, &'c ActiveFrameCache)>,
 }
 
@@ -253,7 +253,7 @@ impl<'s, 'c> ActiveRef<'s, 'c> {
     pub(in crate::bytecode::vm) fn get(&self) -> &'c ActiveFrameCache {
         // SAFETY: `self.ptr` points either to `vm_active` (depth 0) or immutable
         // `DirectLeafTemplate::clean_active` (depth > 0), live for `'c` (Invariant 1).
-        unsafe { &*self.ptr }
+        unsafe { self.ptr.as_ref() }
     }
 }
 
@@ -340,8 +340,11 @@ impl<'s, 'c> FrameRef<'s, 'c> {
 
     #[inline(always)]
     pub(in crate::bytecode::vm) fn active_ref(&self) -> ActiveRef<'s, 'c> {
+        let ptr = self.get().active_ptr;
+        debug_assert!(!ptr.is_null());
         ActiveRef {
-            ptr: self.get().active_ptr as *const ActiveFrameCache,
+            // SAFETY: Every active `FastFrame::active_ptr` is non-null (Invariant 1).
+            ptr: unsafe { NonNull::new_unchecked(ptr) },
             _marker: PhantomData,
         }
     }
@@ -369,7 +372,9 @@ impl<'s, 'c> FrameRef<'s, 'c> {
     #[inline(always)]
     pub(in crate::bytecode::vm) fn apply_regs<'r>(&self, regs: &mut RegWindow<'s, 'r>) {
         let f = self.get();
-        regs.base = f.regs_ptr;
+        debug_assert!(!f.regs_ptr.is_null());
+        // SAFETY: Every active `FastFrame::regs_ptr` lies within `storage.registers` (Invariant 2).
+        regs.base = unsafe { NonNull::new_unchecked(f.regs_ptr) };
         #[cfg(debug_assertions)]
         {
             regs.len = usize::from(f.width);
@@ -1060,7 +1065,6 @@ pub(in crate::bytecode::vm) fn enter_fast_segment<
     // SAFETY: `fast_frames_len >= min_fast_frames >= 1`.
     let frame_limit = unsafe { frame_base.add(fast_frames_len - 1) };
     let vm_active_ptr = vm_active as *mut ActiveFrameCache;
-    let active_const_ptr = vm_active_ptr as *const ActiveFrameCache;
     // SAFETY: `frame_base` points to `storage.fast_frames[0]`.
     unsafe {
         *frame_base = FastFrame {
@@ -1092,7 +1096,8 @@ pub(in crate::bytecode::vm) fn enter_fast_segment<
 
     let brand = Brand::new();
     let window = RegWindow {
-        base: regs_ptr,
+        // SAFETY: `regs_ptr` is derived from `storage.registers.as_mut_ptr()` (non-null).
+        base: unsafe { NonNull::new_unchecked(regs_ptr) },
         #[cfg(debug_assertions)]
         len: width,
         _marker: PhantomData,
@@ -1113,7 +1118,8 @@ pub(in crate::bytecode::vm) fn enter_fast_segment<
         FrameRef::from_ptr(frame_base),
         window,
         ActiveRef {
-            ptr: active_const_ptr,
+            // SAFETY: `vm_active_ptr` comes from `&mut ActiveFrameCache` (non-null).
+            ptr: unsafe { NonNull::new_unchecked(vm_active_ptr) },
             _marker: PhantomData,
         },
         Pc(entry_ptr, brand),
