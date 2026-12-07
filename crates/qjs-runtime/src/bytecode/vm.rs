@@ -415,10 +415,7 @@ impl Vm<'_, '_> {
                 self.runtime.stack_policy.max_js_frames(),
                 self.runtime.stack_policy.interrupt_state_cell(),
                 allow_fast_calls,
-                DispatchSegment::<SLOW> {
-                    #[cfg(debug_assertions)]
-                    authority_at_entry,
-                },
+                DispatchSegment::<SLOW>,
             );
 
             // Outside `'segment`: `regs` borrow is ended; materialize any
@@ -862,10 +859,7 @@ impl Vm<'_, '_> {
     }
 }
 
-struct DispatchSegment<const SLOW: bool> {
-    #[cfg(debug_assertions)]
-    authority_at_entry: u128,
-}
+struct DispatchSegment<const SLOW: bool>;
 
 impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for DispatchSegment<SLOW> {
     type Output = (usize, unchecked::SegmentTag, RegInst, usize);
@@ -880,28 +874,28 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
         mut active_ref: unchecked::ActiveRef<'s, 'c>,
         mut pc: Pc<'s>,
     ) -> (usize, unchecked::SegmentTag, RegInst, usize) {
-        let mut code = frame.code_ref();
-        let mut tables = frame.tables();
-        #[cfg(debug_assertions)]
-        let mut authority_at_entry = self.authority_at_entry;
-        let exit: unchecked::SegmentExit<'_> = 'dispatch: loop {
-            let active = active_ref.get();
+        let exit: unchecked::SegmentExit<'_> = 'frame_loop: loop {
+            let code = frame.code_ref();
+            let tables = frame.tables();
             let meta = frame.meta();
             #[cfg(debug_assertions)]
-            inline_data::verify_dispatch_interval_inner::<SLOW>(
-                active,
-                frame.header_flags(),
-                frame.bytecode(),
-                authority_at_entry,
-                code.pc_index(pc),
-                code.as_slice(),
-            );
-            #[cfg(feature = "perf-counters")]
-            crate::diagnostics::update(|c| c.executed_ops += 1);
+            let authority_at_entry = active_ref.get().authoritative_slots;
+            let next_frame: unchecked::FrameRef<'_, '_> = 'dispatch: loop {
+                let active = active_ref.get();
+                #[cfg(debug_assertions)]
+                inline_data::verify_dispatch_interval_inner::<SLOW>(
+                    active,
+                    frame.header_flags(),
+                    frame.bytecode(),
+                    authority_at_entry,
+                    code.pc_index(pc),
+                    code.as_slice(),
+                );
+                #[cfg(feature = "perf-counters")]
+                crate::diagnostics::update(|c| c.executed_ops += 1);
 
-            let fetched = code.fetch(pc);
-            let after_pc = fetched.after_pc();
-            let next_frame: unchecked::FrameRef<'_, '_> = 'switch: {
+                let fetched = code.fetch(pc);
+                let after_pc = fetched.after_pc();
                 let target: Pc<'_> = 'branch: {
                     let (num_left, num_right, num_op, num_dst, num_assign_dst, num_next_pc): (
                         f64,
@@ -918,7 +912,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                 crate::diagnostics::count!(dispatched_general_ops);
                                 if SLOW {
                                     let Some(header) = frame.header() else {
-                                        break 'dispatch unchecked::SegmentExit::Miss(after_pc);
+                                        break 'frame_loop unchecked::SegmentExit::Miss(after_pc);
                                     };
                                     let hf = frame.header_flags();
                                     let is_root = frame.is_root();
@@ -952,7 +946,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                         pc = inst.next_pc();
                                         continue 'dispatch;
                                     }
-                                    break 'dispatch unchecked::SegmentExit::Miss(after_pc);
+                                    break 'frame_loop unchecked::SegmentExit::Miss(after_pc);
                                 }
                                 pc = inst.next_pc();
                                 continue 'dispatch;
@@ -993,7 +987,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                     pc = inst.next_pc();
                                     continue 'dispatch;
                                 }
-                                break 'dispatch unchecked::SegmentExit::Miss(after_pc);
+                                break 'frame_loop unchecked::SegmentExit::Miss(after_pc);
                             }
                             RegOp::LoadLocal => {
                                 let inst = fetched.narrow::<{ RegOp::LoadLocal as u8 }>();
@@ -1010,7 +1004,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                     pc = inst.next_pc();
                                     continue 'dispatch;
                                 }
-                                break 'dispatch unchecked::SegmentExit::Miss(after_pc);
+                                break 'frame_loop unchecked::SegmentExit::Miss(after_pc);
                             }
                             RegOp::StoreLocal | RegOp::AssignLocal => {
                                 let inst = fetched.narrow_store_or_assign();
@@ -1036,7 +1030,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                     pc = inst.next_pc();
                                     continue 'dispatch;
                                 }
-                                break 'dispatch unchecked::SegmentExit::Miss(after_pc);
+                                break 'frame_loop unchecked::SegmentExit::Miss(after_pc);
                             }
                             RegOp::StoreConstLocal => {
                                 let inst = fetched.narrow::<{ RegOp::StoreConstLocal as u8 }>();
@@ -1062,7 +1056,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                     pc = inst.next_pc();
                                     continue 'dispatch;
                                 }
-                                break 'dispatch unchecked::SegmentExit::Miss(after_pc);
+                                break 'frame_loop unchecked::SegmentExit::Miss(after_pc);
                             }
                             RegOp::LoadThis => {
                                 let inst = fetched.narrow::<{ RegOp::LoadThis as u8 }>();
@@ -1077,7 +1071,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                     pc = inst.next_pc();
                                     continue 'dispatch;
                                 }
-                                break 'dispatch unchecked::SegmentExit::Miss(after_pc);
+                                break 'frame_loop unchecked::SegmentExit::Miss(after_pc);
                             }
                             RegOp::LoadGlobal
                             | RegOp::StoreGlobalStrict
@@ -1106,7 +1100,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                     pc = next_pc;
                                     continue 'dispatch;
                                 }
-                                break 'dispatch unchecked::SegmentExit::Miss(after_pc);
+                                break 'frame_loop unchecked::SegmentExit::Miss(after_pc);
                             }
                             RegOp::GetPropNamed | RegOp::GetThisPropNamed => {
                                 let inst = fetched.narrow_get_named();
@@ -1125,7 +1119,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                     pc = inst.next_pc();
                                     continue 'dispatch;
                                 }
-                                break 'dispatch unchecked::SegmentExit::Miss(after_pc);
+                                break 'frame_loop unchecked::SegmentExit::Miss(after_pc);
                             }
                             RegOp::GetThisMethodNamed => {
                                 let inst = fetched.narrow::<{ RegOp::GetThisMethodNamed as u8 }>();
@@ -1141,7 +1135,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                     pc = inst.next_pc();
                                     continue 'dispatch;
                                 }
-                                break 'dispatch unchecked::SegmentExit::Miss(after_pc);
+                                break 'frame_loop unchecked::SegmentExit::Miss(after_pc);
                             }
                             RegOp::GetMethodNamed => {
                                 let inst = fetched.narrow::<{ RegOp::GetMethodNamed as u8 }>();
@@ -1161,7 +1155,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                     pc = inst.next_pc();
                                     continue 'dispatch;
                                 }
-                                break 'dispatch unchecked::SegmentExit::Miss(after_pc);
+                                break 'frame_loop unchecked::SegmentExit::Miss(after_pc);
                             }
                             RegOp::SetPropNamed => {
                                 let inst = fetched.narrow::<{ RegOp::SetPropNamed as u8 }>();
@@ -1178,7 +1172,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                     pc = inst.next_pc();
                                     continue 'dispatch;
                                 }
-                                break 'dispatch unchecked::SegmentExit::Miss(after_pc);
+                                break 'frame_loop unchecked::SegmentExit::Miss(after_pc);
                             }
                             RegOp::GetPropIndex => {
                                 let inst = fetched.narrow::<{ RegOp::GetPropIndex as u8 }>();
@@ -1197,7 +1191,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                     pc = inst.next_pc();
                                     continue 'dispatch;
                                 }
-                                break 'dispatch unchecked::SegmentExit::Miss(after_pc);
+                                break 'frame_loop unchecked::SegmentExit::Miss(after_pc);
                             }
                             RegOp::GetProp => {
                                 let inst = fetched.narrow::<{ RegOp::GetProp as u8 }>();
@@ -1218,7 +1212,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                     pc = inst.next_pc();
                                     continue 'dispatch;
                                 }
-                                break 'dispatch unchecked::SegmentExit::Miss(after_pc);
+                                break 'frame_loop unchecked::SegmentExit::Miss(after_pc);
                             }
                             RegOp::SetProp => {
                                 let inst = fetched.narrow::<{ RegOp::SetProp as u8 }>();
@@ -1240,7 +1234,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                     pc = inst.next_pc();
                                     continue 'dispatch;
                                 }
-                                break 'dispatch unchecked::SegmentExit::Miss(after_pc);
+                                break 'frame_loop unchecked::SegmentExit::Miss(after_pc);
                             }
                             RegOp::SetPropIndex => {
                                 let inst = fetched.narrow::<{ RegOp::SetPropIndex as u8 }>();
@@ -1260,7 +1254,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                     pc = inst.next_pc();
                                     continue 'dispatch;
                                 }
-                                break 'dispatch unchecked::SegmentExit::Miss(after_pc);
+                                break 'frame_loop unchecked::SegmentExit::Miss(after_pc);
                             }
                             RegOp::Call => {
                                 let inst = fetched.narrow::<{ RegOp::Call as u8 }>();
@@ -1291,11 +1285,11 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                     if let Some(next_frame) =
                                         ctx.try_fast_call_or_resolved(frame, after_pc, raw, false)
                                     {
-                                        break 'switch next_frame;
+                                        break 'dispatch next_frame;
                                     }
                                     crate::diagnostics::count!(in_dispatch_fast_call_fallbacks);
                                 }
-                                break 'dispatch unchecked::SegmentExit::Miss(after_pc);
+                                break 'frame_loop unchecked::SegmentExit::Miss(after_pc);
                             }
                             RegOp::CallLocal => {
                                 crate::diagnostics::count!(dispatched_call_construct_ops);
@@ -1303,11 +1297,11 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                     if let Some(next_frame) =
                                         ctx.try_fast_call_local(frame, after_pc, fetched.raw())
                                     {
-                                        break 'switch next_frame;
+                                        break 'dispatch next_frame;
                                     }
                                     crate::diagnostics::count!(in_dispatch_fast_call_fallbacks);
                                 }
-                                break 'dispatch unchecked::SegmentExit::Miss(after_pc);
+                                break 'frame_loop unchecked::SegmentExit::Miss(after_pc);
                             }
                             RegOp::CallGlobal => {
                                 crate::diagnostics::count!(dispatched_call_construct_ops);
@@ -1315,15 +1309,15 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                     if let Some(next_frame) =
                                         ctx.try_fast_call_global(frame, after_pc, fetched.raw())
                                     {
-                                        break 'switch next_frame;
+                                        break 'dispatch next_frame;
                                     }
                                     crate::diagnostics::count!(in_dispatch_fast_call_fallbacks);
                                 }
-                                break 'dispatch unchecked::SegmentExit::Miss(after_pc);
+                                break 'frame_loop unchecked::SegmentExit::Miss(after_pc);
                             }
                             RegOp::New => {
                                 crate::diagnostics::count!(dispatched_call_construct_ops);
-                                break 'dispatch unchecked::SegmentExit::Miss(after_pc);
+                                break 'frame_loop unchecked::SegmentExit::Miss(after_pc);
                             }
                             RegOp::CallResolved => {
                                 let inst = fetched.narrow::<{ RegOp::CallResolved as u8 }>();
@@ -1353,11 +1347,11 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                     if let Some(next_frame) =
                                         ctx.try_fast_call_or_resolved(frame, after_pc, raw, true)
                                     {
-                                        break 'switch next_frame;
+                                        break 'dispatch next_frame;
                                     }
                                     crate::diagnostics::count!(in_dispatch_fast_call_fallbacks);
                                 }
-                                break 'dispatch unchecked::SegmentExit::Miss(after_pc);
+                                break 'frame_loop unchecked::SegmentExit::Miss(after_pc);
                             }
                             RegOp::CallResolvedGuardedMathUnary => {
                                 let inst = fetched
@@ -1372,7 +1366,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                     pc = inst.next_pc();
                                     continue 'dispatch;
                                 }
-                                break 'dispatch unchecked::SegmentExit::Miss(after_pc);
+                                break 'frame_loop unchecked::SegmentExit::Miss(after_pc);
                             }
                             RegOp::Unary => {
                                 let inst = fetched.narrow::<{ RegOp::Unary as u8 }>();
@@ -1387,7 +1381,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                     pc = inst.next_pc();
                                     continue 'dispatch;
                                 }
-                                break 'dispatch unchecked::SegmentExit::Miss(after_pc);
+                                break 'frame_loop unchecked::SegmentExit::Miss(after_pc);
                             }
                             RegOp::ToPropertyKeyForAccess => {
                                 let inst =
@@ -1403,7 +1397,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                     pc = inst.next_pc();
                                     continue 'dispatch;
                                 }
-                                break 'dispatch unchecked::SegmentExit::Miss(after_pc);
+                                break 'frame_loop unchecked::SegmentExit::Miss(after_pc);
                             }
                             RegOp::ToNumeric => {
                                 let inst = fetched.narrow::<{ RegOp::ToNumeric as u8 }>();
@@ -1420,7 +1414,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                     pc = inst.next_pc();
                                     continue 'dispatch;
                                 }
-                                break 'dispatch unchecked::SegmentExit::Miss(after_pc);
+                                break 'frame_loop unchecked::SegmentExit::Miss(after_pc);
                             }
                             RegOp::Update => {
                                 let inst = fetched.narrow::<{ RegOp::Update as u8 }>();
@@ -1438,7 +1432,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                     pc = inst.next_pc();
                                     continue 'dispatch;
                                 }
-                                break 'dispatch unchecked::SegmentExit::Miss(after_pc);
+                                break 'frame_loop unchecked::SegmentExit::Miss(after_pc);
                             }
                             RegOp::UpdateLocal => {
                                 let inst = fetched.narrow::<{ RegOp::UpdateLocal as u8 }>();
@@ -1449,7 +1443,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                     pc = inst.next_pc();
                                     continue 'dispatch;
                                 }
-                                break 'dispatch unchecked::SegmentExit::Miss(after_pc);
+                                break 'frame_loop unchecked::SegmentExit::Miss(after_pc);
                             }
                             RegOp::Add => {
                                 let inst = fetched.narrow::<{ RegOp::Add as u8 }>();
@@ -1460,7 +1454,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                     pc = inst.next_pc();
                                     continue 'dispatch;
                                 }
-                                break 'dispatch unchecked::SegmentExit::Miss(after_pc);
+                                break 'frame_loop unchecked::SegmentExit::Miss(after_pc);
                             }
                             RegOp::Sub => {
                                 let inst = fetched.narrow::<{ RegOp::Sub as u8 }>();
@@ -1471,7 +1465,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                     pc = inst.next_pc();
                                     continue 'dispatch;
                                 }
-                                break 'dispatch unchecked::SegmentExit::Miss(after_pc);
+                                break 'frame_loop unchecked::SegmentExit::Miss(after_pc);
                             }
                             RegOp::Mul => {
                                 let inst = fetched.narrow::<{ RegOp::Mul as u8 }>();
@@ -1482,7 +1476,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                     pc = inst.next_pc();
                                     continue 'dispatch;
                                 }
-                                break 'dispatch unchecked::SegmentExit::Miss(after_pc);
+                                break 'frame_loop unchecked::SegmentExit::Miss(after_pc);
                             }
                             RegOp::AddConst => {
                                 let inst = fetched.narrow::<{ RegOp::AddConst as u8 }>();
@@ -1498,7 +1492,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                     pc = inst.next_pc();
                                     continue 'dispatch;
                                 }
-                                break 'dispatch unchecked::SegmentExit::Miss(after_pc);
+                                break 'frame_loop unchecked::SegmentExit::Miss(after_pc);
                             }
                             RegOp::StrictEqConst => {
                                 let inst = fetched.narrow::<{ RegOp::StrictEqConst as u8 }>();
@@ -1514,7 +1508,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                     pc = inst.next_pc();
                                     continue 'dispatch;
                                 }
-                                break 'dispatch unchecked::SegmentExit::Miss(after_pc);
+                                break 'frame_loop unchecked::SegmentExit::Miss(after_pc);
                             }
                             RegOp::Binary => {
                                 let inst = fetched.narrow::<{ RegOp::Binary as u8 }>();
@@ -1568,7 +1562,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                         pc = inst.next_pc();
                                         continue 'dispatch;
                                     }
-                                    break 'dispatch unchecked::SegmentExit::Miss(after_pc);
+                                    break 'frame_loop unchecked::SegmentExit::Miss(after_pc);
                                 }
                                 if inline_data::try_binary_slow(
                                     regs.as_slice_mut(&tables),
@@ -1582,7 +1576,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                     pc = inst.next_pc();
                                     continue 'dispatch;
                                 }
-                                break 'dispatch unchecked::SegmentExit::Miss(after_pc);
+                                break 'frame_loop unchecked::SegmentExit::Miss(after_pc);
                             }
                             RegOp::BinaryConst => {
                                 let inst = fetched.narrow::<{ RegOp::BinaryConst as u8 }>();
@@ -1628,7 +1622,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                         pc = inst.next_pc();
                                         continue 'dispatch;
                                     }
-                                    break 'dispatch unchecked::SegmentExit::Miss(after_pc);
+                                    break 'frame_loop unchecked::SegmentExit::Miss(after_pc);
                                 }
                                 if inline_data::try_binary_const_slow(
                                     regs.as_slice_mut(&tables),
@@ -1643,7 +1637,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                     pc = inst.next_pc();
                                     continue 'dispatch;
                                 }
-                                break 'dispatch unchecked::SegmentExit::Miss(after_pc);
+                                break 'frame_loop unchecked::SegmentExit::Miss(after_pc);
                             }
                             RegOp::CmpLtJumpFalse => {
                                 let inst = fetched.narrow::<{ RegOp::CmpLtJumpFalse as u8 }>();
@@ -1657,7 +1651,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                     pc = inst.next_pc();
                                     continue 'dispatch;
                                 }
-                                break 'dispatch unchecked::SegmentExit::Miss(after_pc);
+                                break 'frame_loop unchecked::SegmentExit::Miss(after_pc);
                             }
                             RegOp::CmpConstStrictEqJumpFalse => {
                                 let inst =
@@ -1679,7 +1673,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                     pc = inst.next_pc();
                                     continue 'dispatch;
                                 }
-                                break 'dispatch unchecked::SegmentExit::Miss(after_pc);
+                                break 'frame_loop unchecked::SegmentExit::Miss(after_pc);
                             }
                             RegOp::CompareJumpFalse => {
                                 let inst = fetched.narrow::<{ RegOp::CompareJumpFalse as u8 }>();
@@ -1700,7 +1694,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                     pc = inst.next_pc();
                                     continue 'dispatch;
                                 }
-                                break 'dispatch unchecked::SegmentExit::Miss(after_pc);
+                                break 'frame_loop unchecked::SegmentExit::Miss(after_pc);
                             }
                             RegOp::CompareConstJumpFalse => {
                                 let inst =
@@ -1723,7 +1717,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                     pc = inst.next_pc();
                                     continue 'dispatch;
                                 }
-                                break 'dispatch unchecked::SegmentExit::Miss(after_pc);
+                                break 'frame_loop unchecked::SegmentExit::Miss(after_pc);
                             }
                             RegOp::CompareGlobalConstJumpFalse => {
                                 let inst = fetched
@@ -1749,7 +1743,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                     pc = inst.next_pc();
                                     continue 'dispatch;
                                 }
-                                break 'dispatch unchecked::SegmentExit::Miss(after_pc);
+                                break 'frame_loop unchecked::SegmentExit::Miss(after_pc);
                             }
                             RegOp::Jump => {
                                 let inst = fetched.narrow::<{ RegOp::Jump as u8 }>();
@@ -1763,7 +1757,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                 if (inst.flags() & FLAG_SRC_LOCAL) != 0
                                     && !active.fast_read_slot_hot(src.idx())
                                 {
-                                    break 'dispatch unchecked::SegmentExit::Miss(after_pc);
+                                    break 'frame_loop unchecked::SegmentExit::Miss(after_pc);
                                 }
                                 if !is_truthy(regs.get(src)) {
                                     break 'branch inst.jump_target(code);
@@ -1778,7 +1772,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                 if (inst.flags() & FLAG_SRC_LOCAL) != 0
                                     && !active.fast_read_slot_hot(src.idx())
                                 {
-                                    break 'dispatch unchecked::SegmentExit::Miss(after_pc);
+                                    break 'frame_loop unchecked::SegmentExit::Miss(after_pc);
                                 }
                                 if is_truthy(regs.get(src)) {
                                     break 'branch inst.jump_target(code);
@@ -1793,7 +1787,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                 if (inst.flags() & FLAG_SRC_LOCAL) != 0
                                     && !active.fast_read_slot_hot(src.idx())
                                 {
-                                    break 'dispatch unchecked::SegmentExit::Miss(after_pc);
+                                    break 'frame_loop unchecked::SegmentExit::Miss(after_pc);
                                 }
                                 if !regs.get(src).is_nullish() {
                                     break 'branch inst.jump_target(code);
@@ -1809,13 +1803,13 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                 if (inst.flags() & FLAG_SRC_LOCAL) != 0
                                     && !active.fast_read_slot_hot(src.idx())
                                 {
-                                    break 'dispatch unchecked::SegmentExit::Miss(after_pc);
+                                    break 'frame_loop unchecked::SegmentExit::Miss(after_pc);
                                 }
                                 if !regs.get(src).is_nullish() {
                                     pc = inst.next_pc();
                                     continue 'dispatch;
                                 }
-                                break 'dispatch unchecked::SegmentExit::Miss(after_pc);
+                                break 'frame_loop unchecked::SegmentExit::Miss(after_pc);
                             }
                             RegOp::RequireCallable => {
                                 let inst = fetched.narrow::<{ RegOp::RequireCallable as u8 }>();
@@ -1824,7 +1818,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                     pc = inst.next_pc();
                                     continue 'dispatch;
                                 }
-                                break 'dispatch unchecked::SegmentExit::Miss(after_pc);
+                                break 'frame_loop unchecked::SegmentExit::Miss(after_pc);
                             }
                             RegOp::Typeof
                             | RegOp::NewArray
@@ -1844,7 +1838,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                     pc = next_pc;
                                     continue 'dispatch;
                                 }
-                                break 'dispatch unchecked::SegmentExit::Miss(after_pc);
+                                break 'frame_loop unchecked::SegmentExit::Miss(after_pc);
                             }
                             RegOp::Return => {
                                 crate::diagnostics::count!(dispatched_branch_return_ops);
@@ -1852,13 +1846,13 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                                     && let Some(next_frame) =
                                         ctx.try_fast_return(frame, fetched.raw())
                                 {
-                                    break 'switch next_frame;
+                                    break 'dispatch next_frame;
                                 }
-                                break 'dispatch unchecked::SegmentExit::Miss(after_pc);
+                                break 'frame_loop unchecked::SegmentExit::Miss(after_pc);
                             }
                             _ => {
                                 crate::diagnostics::count!(dispatched_general_ops);
-                                break 'dispatch unchecked::SegmentExit::Miss(after_pc);
+                                break 'frame_loop unchecked::SegmentExit::Miss(after_pc);
                             }
                         }
                     };
@@ -1870,7 +1864,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                         num_dst,
                         num_assign_dst,
                     ) {
-                        break 'dispatch unchecked::SegmentExit::Miss(after_pc);
+                        break 'frame_loop unchecked::SegmentExit::Miss(after_pc);
                     }
                     pc = num_next_pc;
                     continue 'dispatch;
@@ -1878,7 +1872,7 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
                 if target.is_before(after_pc) {
                     crate::diagnostics::count!(loop_backedges);
                     if ctx.interrupt_state().get() != 0 {
-                        break 'dispatch unchecked::SegmentExit::Interrupt(target);
+                        break 'frame_loop unchecked::SegmentExit::Interrupt(target);
                     }
                 }
                 pc = target;
@@ -1887,14 +1881,9 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
             frame = next_frame;
             frame.apply_regs(&mut regs);
             active_ref = frame.active_ref();
-            code = frame.code_ref();
-            tables = frame.tables();
             pc = frame.resume_pc();
-            #[cfg(debug_assertions)]
-            {
-                authority_at_entry = active_ref.get().authoritative_slots;
-            }
         };
+        let code = frame.code_ref();
         let depth = ctx.fast_depth(frame);
         match exit {
             unchecked::SegmentExit::Interrupt(target) => (
