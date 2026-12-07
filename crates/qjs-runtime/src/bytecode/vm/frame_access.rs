@@ -1074,18 +1074,20 @@ impl<'a> Vm<'a, '_> {
                     };
                     (ims, func.realm_upvalue_slots & tpl.received_upvalue_mask)
                 };
-                self.active.slow_flags = 0;
-                self.active.fast_local_flags = tpl.fast_local_flags;
-                self.active.active_reference_count = 0;
-                self.active.binding_scope_raw = NO_BINDING_SCOPE;
-                self.active.local_init_mask = tpl.local_init_mask;
-                self.active.fast_read_locals = tpl.fast_read_locals;
-                self.active.fast_store_locals = tpl.fast_store_locals;
-                self.active.fast_assign_locals = tpl.fast_assign_locals;
-                self.active.authoritative_slots = tpl.base_authoritative_slots;
-                self.active.initialized_mutable_slots = initialized_mutable_slots;
-                self.active.realm_binding_slots = realm_binding_slots;
-                self.active.realm_binding_generation = u64::MAX;
+                self.active = ActiveFrameCache {
+                    slow_flags: 0,
+                    fast_local_flags: tpl.fast_local_flags,
+                    active_reference_count: 0,
+                    binding_scope_raw: NO_BINDING_SCOPE,
+                    local_init_mask: tpl.local_init_mask,
+                    fast_read_locals: tpl.fast_read_locals,
+                    fast_store_locals: tpl.fast_store_locals,
+                    fast_assign_locals: tpl.fast_assign_locals,
+                    authoritative_slots: tpl.base_authoritative_slots,
+                    initialized_mutable_slots,
+                    realm_binding_slots,
+                    realm_binding_generation: u64::MAX,
+                };
             } else {
                 self.load_active_clean_simple_dynamic();
             }
@@ -1126,19 +1128,20 @@ impl<'a> Vm<'a, '_> {
         let fast_store = tpl.fast_store_locals;
         let fast_read = auth & init;
         let fast_assign = fast_store & init;
-        self.active.slow_flags = 0;
-        self.active.fast_local_flags =
-            compute_fast_local_flags(tpl.all_locals_mask, fast_read, fast_assign);
-        self.active.active_reference_count = 0;
-        self.active.binding_scope_raw = NO_BINDING_SCOPE;
-        self.active.local_init_mask = init;
-        self.active.fast_read_locals = fast_read;
-        self.active.fast_store_locals = fast_store;
-        self.active.fast_assign_locals = fast_assign;
-        self.active.authoritative_slots = auth;
-        self.active.initialized_mutable_slots = initialized_mutable_slots;
-        self.active.realm_binding_slots = realm_binding_slots;
-        self.active.realm_binding_generation = u64::MAX;
+        self.active = ActiveFrameCache {
+            slow_flags: 0,
+            fast_local_flags: compute_fast_local_flags(tpl.all_locals_mask, fast_read, fast_assign),
+            active_reference_count: 0,
+            binding_scope_raw: NO_BINDING_SCOPE,
+            local_init_mask: init,
+            fast_read_locals: fast_read,
+            fast_store_locals: fast_store,
+            fast_assign_locals: fast_assign,
+            authoritative_slots: auth,
+            initialized_mutable_slots,
+            realm_binding_slots,
+            realm_binding_generation: u64::MAX,
+        };
     }
 
     #[cold]

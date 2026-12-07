@@ -474,47 +474,10 @@ pub(in crate::bytecode) fn clear_written(
     }
 }
 impl FrameStorage {
-    #[cfg(test)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(in crate::bytecode) fn pop(&mut self) -> u32 {
         self.pop_header().dst
     }
-
-    /// Fast drop-free pop for a `CLEAN_SIMPLE` frame whose `FrameHeader` owns
-    /// no heap allocations (`program`, `cold`, `service.owner` all `None`).
-    /// Verifies all three before `mem::forget` and routes any materialized
-    /// field to a cold drop helper so nothing can leak.
-    #[cfg_attr(not(debug_assertions), inline(always))]
-    pub(in crate::bytecode) fn pop_clean_simple(&mut self) -> u32 {
-        let frame = self.frames.pop().expect("current frame");
-        let base = frame.service.base as usize;
-        let dst = frame.dst;
-        let flags = frame.flags;
-        clear_slot(&mut self.registers[base - PREFIX]);
-        if flags & RECEIVER != 0 {
-            clear_slot(&mut self.registers[base - PREFIX + 1]);
-        }
-        if flags & TARGET != 0 {
-            clear_slot(&mut self.registers[base - PREFIX + 2]);
-        }
-        if cfg!(debug_assertions) && self.poison {
-            for slot in &mut self.registers[base - PREFIX..base] {
-                assert!(slot.is_undefined(), "unrecorded prefix write");
-                *slot = poison_value();
-            }
-        }
-        if frame.program.is_none() && frame.cold.is_none() && frame.service.owner.get().is_none() {
-            std::mem::forget(frame);
-        } else {
-            drop_frame_header_cold(frame);
-        }
-        dst
-    }
-}
-
-#[cold]
-#[inline(never)]
-fn drop_frame_header_cold(frame: FrameHeader) {
-    drop(frame);
 }
 
 /// Clones a [`Value`] inline on the 8-byte word (no-op for primitives;
