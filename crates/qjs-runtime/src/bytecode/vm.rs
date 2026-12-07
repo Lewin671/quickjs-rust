@@ -912,7 +912,7 @@ impl<'a, 'r, 'c, const SLOW: bool> unchecked::SegmentRunner<'r, 'c>
                 header,
                 bytecode,
                 authority_at_entry,
-                pc.raw(),
+                code.pc_index(pc),
                 code.as_slice(),
             );
             #[cfg(feature = "perf-counters")]
@@ -1602,7 +1602,7 @@ impl<'a, 'r, 'c, const SLOW: bool> unchecked::SegmentRunner<'r, 'c>
                                 &mut regs, &tables, active, &meta, inst,
                             ) {
                                 if !cond {
-                                    break 'branch inst.jump_target();
+                                    break 'branch inst.jump_target(code);
                                 }
                                 pc = inst.next_pc();
                                 continue 'dispatch;
@@ -1619,7 +1619,7 @@ impl<'a, 'r, 'c, const SLOW: bool> unchecked::SegmentRunner<'r, 'c>
                                 )
                             {
                                 if !cond {
-                                    break 'branch inst.jump_target();
+                                    break 'branch inst.jump_target(code);
                                 }
                                 pc = inst.next_pc();
                                 continue 'dispatch;
@@ -1640,7 +1640,7 @@ impl<'a, 'r, 'c, const SLOW: bool> unchecked::SegmentRunner<'r, 'c>
                                 inst.flags(),
                             ) {
                                 if !cond {
-                                    break 'branch inst.jump_target();
+                                    break 'branch inst.jump_target(code);
                                 }
                                 pc = inst.next_pc();
                                 continue 'dispatch;
@@ -1662,7 +1662,7 @@ impl<'a, 'r, 'c, const SLOW: bool> unchecked::SegmentRunner<'r, 'c>
                                 inst.flags(),
                             ) {
                                 if !cond {
-                                    break 'branch inst.jump_target();
+                                    break 'branch inst.jump_target(code);
                                 }
                                 pc = inst.next_pc();
                                 continue 'dispatch;
@@ -1688,7 +1688,7 @@ impl<'a, 'r, 'c, const SLOW: bool> unchecked::SegmentRunner<'r, 'c>
                                         regs.get_mut(inst.reg_a()),
                                         false,
                                     );
-                                    break 'branch inst.jump_target();
+                                    break 'branch inst.jump_target(code);
                                 }
                                 pc = inst.next_pc();
                                 continue 'dispatch;
@@ -1698,7 +1698,7 @@ impl<'a, 'r, 'c, const SLOW: bool> unchecked::SegmentRunner<'r, 'c>
                         RegOp::Jump => {
                             let inst = fetched.narrow::<{ RegOp::Jump as u8 }>();
                             crate::diagnostics::count!(dispatched_branch_return_ops);
-                            break 'branch inst.jump_target();
+                            break 'branch inst.jump_target(code);
                         }
                         RegOp::JumpIfFalse => {
                             let inst = fetched.narrow::<{ RegOp::JumpIfFalse as u8 }>();
@@ -1710,7 +1710,7 @@ impl<'a, 'r, 'c, const SLOW: bool> unchecked::SegmentRunner<'r, 'c>
                                 break 'dispatch unchecked::SegmentExit::Miss(after_pc);
                             }
                             if !is_truthy(regs.get(src)) {
-                                break 'branch inst.jump_target();
+                                break 'branch inst.jump_target(code);
                             }
                             pc = inst.next_pc();
                             continue 'dispatch;
@@ -1725,7 +1725,7 @@ impl<'a, 'r, 'c, const SLOW: bool> unchecked::SegmentRunner<'r, 'c>
                                 break 'dispatch unchecked::SegmentExit::Miss(after_pc);
                             }
                             if is_truthy(regs.get(src)) {
-                                break 'branch inst.jump_target();
+                                break 'branch inst.jump_target(code);
                             }
                             pc = inst.next_pc();
                             continue 'dispatch;
@@ -1740,7 +1740,7 @@ impl<'a, 'r, 'c, const SLOW: bool> unchecked::SegmentRunner<'r, 'c>
                                 break 'dispatch unchecked::SegmentExit::Miss(after_pc);
                             }
                             if !regs.get(src).is_nullish() {
-                                break 'branch inst.jump_target();
+                                break 'branch inst.jump_target(code);
                             }
                             pc = inst.next_pc();
                             continue 'dispatch;
@@ -1812,7 +1812,7 @@ impl<'a, 'r, 'c, const SLOW: bool> unchecked::SegmentRunner<'r, 'c>
                 pc = num_next_pc;
                 continue 'dispatch;
             };
-            if target.raw() < after_pc.raw() {
+            if target.is_before(after_pc) {
                 crate::diagnostics::count!(loop_backedges);
                 if interrupt_state.get() != 0 {
                     break 'dispatch unchecked::SegmentExit::Interrupt(target);
@@ -1822,12 +1822,12 @@ impl<'a, 'r, 'c, const SLOW: bool> unchecked::SegmentRunner<'r, 'c>
         };
         match exit {
             unchecked::SegmentExit::Interrupt(target) => (
-                target.raw(),
+                code.pc_index(target),
                 unchecked::SegmentTag::Interrupt,
                 RegInst::new(RegOp::Unreachable),
             ),
             unchecked::SegmentExit::Miss(after) => (
-                after.raw(),
+                code.after_pc_index(after),
                 unchecked::SegmentTag::Miss,
                 code.inst_copy_prev(after),
             ),

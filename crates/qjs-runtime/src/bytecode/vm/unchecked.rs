@@ -832,35 +832,34 @@ impl<'s> Brand<'s> {
     }
 }
 
-/// Verified instruction index strictly `< code.len()` for segment `'s`.
+/// Verified instruction pointer strictly within `[code.base, code.base + len)`
+/// for segment `'s`. Always derived from `code.base` via pointer `add` so its
+/// provenance stays tied to the verified immutable instruction slice.
 #[derive(Clone, Copy)]
-pub(super) struct Pc<'s>(usize, Brand<'s>);
+pub(super) struct Pc<'s>(*const RegInst, Brand<'s>);
 
 impl<'s> Pc<'s> {
+    /// Returns `true` iff `self` points to an earlier instruction than `after`
+    /// within the same `'s`-branded instruction slice (backward branch check).
     #[inline(always)]
-    pub(super) fn raw(self) -> usize {
-        self.0
+    pub(super) fn is_before(self, after: AfterPc<'s>) -> bool {
+        self.0 < after.0
     }
 }
 
-/// Verified post-fetch instruction pointer `1 <= after_pc <= code.len()` for
-/// segment `'s` (always `inst_pc + 1` for a valid `inst_pc < code.len()`).
+/// Verified post-fetch instruction pointer strictly within
+/// `[code.base + 1, code.base + len]` (always `inst_ptr.add(1)` for a valid
+/// `inst_ptr` in `[code.base, code.base + len)`) for segment `'s`.
 ///
-/// Guarantees `after_pc - 1 < code.len()`, allowing [`CodeRef::inst_copy_prev`]
-/// to reload the missed instruction once outside the hot `'dispatch` loop
-/// without keeping a duplicate `pc` register alive inside the loop.
+/// Guarantees `after.0.sub(1)` points inside `[code.base, code.base + len)`,
+/// allowing [`CodeRef::inst_copy_prev`] to reload the missed instruction once
+/// outside the hot `'dispatch` loop without keeping a duplicate `pc` register
+/// alive inside the loop.
 #[derive(Clone, Copy)]
-pub(super) struct AfterPc<'s>(usize, Brand<'s>);
-
-impl<'s> AfterPc<'s> {
-    #[inline(always)]
-    pub(super) fn raw(self) -> usize {
-        self.0
-    }
-}
+pub(super) struct AfterPc<'s>(*const RegInst, Brand<'s>);
 
 /// Typed exit value of `'dispatch`: either an interrupt at `target: Pc<'s>` or
-/// a segment miss immediately after the instruction at `after.raw() - 1`.
+/// a segment miss immediately after the instruction at `after.0.sub(1)`.
 #[derive(Clone, Copy)]
 pub(super) enum SegmentExit<'s> {
     Interrupt(Pc<'s>),
@@ -938,7 +937,9 @@ pub(super) enum GetNamedTarget<'s> {
 #[derive(Clone, Copy)]
 pub(super) struct OpInst<'s, 'c, const OP: u8> {
     raw: &'c RegInst,
-    after_pc: usize,
+    after_pc: *const RegInst,
+    #[cfg(debug_assertions)]
+    code_base: *const RegInst,
     #[cfg(debug_assertions)]
     code_len: usize,
     brand: Brand<'s>,
@@ -948,11 +949,18 @@ impl<'s, 'c, const OP: u8> OpInst<'s, 'c, OP> {
     const SPEC: OpSpec = op_spec(reg_op_from_u8(OP));
 
     #[inline(always)]
-    fn new(raw: &'c RegInst, after_pc: usize, #[cfg(debug_assertions)] code_len: usize) -> Self {
+    fn new(
+        raw: &'c RegInst,
+        after_pc: *const RegInst,
+        #[cfg(debug_assertions)] code_base: *const RegInst,
+        #[cfg(debug_assertions)] code_len: usize,
+    ) -> Self {
         debug_assert_eq!(raw.op as u8, OP);
         Self {
             raw,
             after_pc,
+            #[cfg(debug_assertions)]
+            code_base,
             #[cfg(debug_assertions)]
             code_len,
             brand: Brand::new(),
@@ -978,12 +986,16 @@ impl<'s, 'c, const OP: u8> OpInst<'s, 'c, OP> {
             assert!(!Self::SPEC.terminator, "next_pc called on terminator");
         }
         #[cfg(debug_assertions)]
-        debug_assert!(self.after_pc < self.code_len);
+        {
+            // SAFETY: `code_base` is valid for `code_len` elements from `enter_segment`.
+            let end = unsafe { self.code_base.add(self.code_len) };
+            debug_assert!(self.after_pc >= self.code_base && self.after_pc < end);
+        }
         Pc(self.after_pc, self.brand)
     }
 
     #[inline(always)]
-    pub(super) fn jump_target(&self) -> Pc<'s> {
+    pub(super) fn jump_target(&self, code: CodeRef<'s, 'c>) -> Pc<'s> {
         const {
             assert!(
                 matches!(Self::SPEC.imm, ImmKind::JumpTarget),
@@ -992,8 +1004,12 @@ impl<'s, 'c, const OP: u8> OpInst<'s, 'c, OP> {
         }
         let target = self.raw.imm as usize;
         #[cfg(debug_assertions)]
-        debug_assert!(target < self.code_len);
-        Pc(target, self.brand)
+        debug_assert!(target < self.code_len && std::ptr::eq(code.base, self.code_base));
+        // SAFETY: `VerifiedInsts::verify` proved `target < len` for every
+        // `ImmKind::JumpTarget`, and `Brand<'s>` ties `code` to this exact
+        // verified slice, so `code.base.add(target)` is strictly inside
+        // `[code.base, code.base + len)` with `code.base` provenance intact.
+        Pc(unsafe { code.base.add(target) }, self.brand)
     }
 
     #[inline(always)]
@@ -1140,7 +1156,9 @@ impl<'s, 'c, const OP: u8> OpInst<'s, 'c, OP> {
 pub(super) struct StoreOrAssignInst<'s, 'c> {
     raw: &'c RegInst,
     op: RegOp,
-    after_pc: usize,
+    after_pc: *const RegInst,
+    #[cfg(debug_assertions)]
+    code_base: *const RegInst,
     #[cfg(debug_assertions)]
     code_len: usize,
     brand: Brand<'s>,
@@ -1178,7 +1196,11 @@ impl<'s, 'c> StoreOrAssignInst<'s, 'c> {
     #[inline(always)]
     pub(super) fn next_pc(&self) -> Pc<'s> {
         #[cfg(debug_assertions)]
-        debug_assert!(self.after_pc < self.code_len);
+        {
+            // SAFETY: `code_base` is valid for `code_len` elements from `enter_segment`.
+            let end = unsafe { self.code_base.add(self.code_len) };
+            debug_assert!(self.after_pc >= self.code_base && self.after_pc < end);
+        }
         Pc(self.after_pc, self.brand)
     }
 }
@@ -1189,7 +1211,9 @@ impl<'s, 'c> StoreOrAssignInst<'s, 'c> {
 pub(super) struct GetNamedInst<'s, 'c> {
     raw: &'c RegInst,
     op: RegOp,
-    after_pc: usize,
+    after_pc: *const RegInst,
+    #[cfg(debug_assertions)]
+    code_base: *const RegInst,
     #[cfg(debug_assertions)]
     code_len: usize,
     brand: Brand<'s>,
@@ -1236,7 +1260,11 @@ impl<'s, 'c> GetNamedInst<'s, 'c> {
     #[inline(always)]
     pub(super) fn next_pc(&self) -> Pc<'s> {
         #[cfg(debug_assertions)]
-        debug_assert!(self.after_pc < self.code_len);
+        {
+            // SAFETY: `code_base` is valid for `code_len` elements from `enter_segment`.
+            let end = unsafe { self.code_base.add(self.code_len) };
+            debug_assert!(self.after_pc >= self.code_base && self.after_pc < end);
+        }
         Pc(self.after_pc, self.brand)
     }
 }
@@ -1247,13 +1275,16 @@ impl<'s, 'c> GetNamedInst<'s, 'c> {
 /// (identical to `3b23b5ac`, with zero intermediate enum or second switch)
 /// while enforcing soundness: every `narrow*` method checks `raw.op` against
 /// the expected opcode(s), which LLVM constant-folds away inside the matching
-/// arm. Stores `after_pc = pc + 1` computed once at fetch so `pc` occupies a
-/// single register across the entire loop.
+/// arm. Stores `after_pc = pc.add(1)` computed once at fetch so `pc` occupies
+/// a single pointer register across the entire loop without needing `code.base`
+/// on sequential instructions.
 #[derive(Clone, Copy)]
 pub(super) struct FetchedInst<'s, 'c> {
     raw: &'c RegInst,
     op: RegOp,
-    after_pc: usize,
+    after_pc: *const RegInst,
+    #[cfg(debug_assertions)]
+    code_base: *const RegInst,
     #[cfg(debug_assertions)]
     code_len: usize,
     brand: Brand<'s>,
@@ -1284,6 +1315,8 @@ impl<'s, 'c> FetchedInst<'s, 'c> {
             self.raw,
             self.after_pc,
             #[cfg(debug_assertions)]
+            self.code_base,
+            #[cfg(debug_assertions)]
             self.code_len,
         )
     }
@@ -1300,6 +1333,8 @@ impl<'s, 'c> FetchedInst<'s, 'c> {
             raw: self.raw,
             op: self.op,
             after_pc: self.after_pc,
+            #[cfg(debug_assertions)]
+            code_base: self.code_base,
             #[cfg(debug_assertions)]
             code_len: self.code_len,
             brand: self.brand,
@@ -1318,6 +1353,8 @@ impl<'s, 'c> FetchedInst<'s, 'c> {
             raw: self.raw,
             op: self.op,
             after_pc: self.after_pc,
+            #[cfg(debug_assertions)]
+            code_base: self.code_base,
             #[cfg(debug_assertions)]
             code_len: self.code_len,
             brand: self.brand,
@@ -1348,7 +1385,11 @@ impl<'s, 'c> FetchedInst<'s, 'c> {
             "next_pc_global_op opcode mismatch"
         );
         #[cfg(debug_assertions)]
-        debug_assert!(self.after_pc < self.code_len);
+        {
+            // SAFETY: `code_base` is valid for `code_len` elements from `enter_segment`.
+            let end = unsafe { self.code_base.add(self.code_len) };
+            debug_assert!(self.after_pc >= self.code_base && self.after_pc < end);
+        }
         Pc(self.after_pc, self.brand)
     }
 
@@ -1376,7 +1417,11 @@ impl<'s, 'c> FetchedInst<'s, 'c> {
             "next_pc_inline_general opcode mismatch"
         );
         #[cfg(debug_assertions)]
-        debug_assert!(self.after_pc < self.code_len);
+        {
+            // SAFETY: `code_base` is valid for `code_len` elements from `enter_segment`.
+            let end = unsafe { self.code_base.add(self.code_len) };
+            debug_assert!(self.after_pc >= self.code_base && self.after_pc < end);
+        }
         Pc(self.after_pc, self.brand)
     }
 }
@@ -1392,44 +1437,100 @@ pub(super) struct CodeRef<'s, 'c> {
 }
 
 impl<'s, 'c> CodeRef<'s, 'c> {
-    /// Copies the raw [`RegInst`] at `after.raw() - 1` (used once per segment
+    /// Single segment-exit index recomputation helper: converts a branded
+    /// pointer `ptr` in `[self.base, self.base + len]` back to its `usize`
+    /// instruction index via `offset_from`.
+    ///
+    /// # Safety
+    /// `ptr` must be derived from `self.base` and lie in `[self.base, self.base + len]`.
+    #[inline(always)]
+    unsafe fn ptr_to_index(self, ptr: *const RegInst) -> usize {
+        #[cfg(debug_assertions)]
+        {
+            // SAFETY: `enter_segment` constructed `self.base` and `self.len`
+            // from `&'c [RegInst]`.
+            let end = unsafe { self.base.add(self.len) };
+            debug_assert!(
+                ptr >= self.base && ptr <= end,
+                "CodeRef::ptr_to_index out of bounds: base={:?} ptr={:?} end={:?}",
+                self.base,
+                ptr,
+                end
+            );
+        }
+        // SAFETY: Caller guarantees `ptr` was derived from `self.base` within
+        // the same allocated `[RegInst]` object (`[self.base, self.base + len]`),
+        // with `ptr >= self.base` and aligned to `RegInst`.
+        let idx = unsafe { ptr.offset_from(self.base) };
+        debug_assert!(idx >= 0);
+        #[cfg(debug_assertions)]
+        debug_assert!((idx as usize) <= self.len);
+        idx as usize
+    }
+
+    /// Converts a verified `Pc<'s>` (`[self.base, self.base + len)`) back to
+    /// its `usize` instruction index (`0..len`).
+    #[inline(always)]
+    pub(super) fn pc_index(self, pc: Pc<'s>) -> usize {
+        // SAFETY: `Pc<'s>` is always derived from `self.base` inside
+        // `[self.base, self.base + len)` (enforced by `Brand<'s>`).
+        let idx = unsafe { self.ptr_to_index(pc.0) };
+        #[cfg(debug_assertions)]
+        debug_assert!(idx < self.len);
+        idx
+    }
+
+    /// Converts a verified `AfterPc<'s>` (`[self.base + 1, self.base + len]`)
+    /// back to its `usize` instruction index (`1..=len`).
+    #[inline(always)]
+    pub(super) fn after_pc_index(self, after: AfterPc<'s>) -> usize {
+        // SAFETY: `AfterPc<'s>` is always `pc.0.add(1)` for a verified `Pc<'s>`
+        // in `[self.base, self.base + len)`, so `after.0` lies in
+        // `[self.base + 1, self.base + len]` with `self.base` provenance.
+        let idx = unsafe { self.ptr_to_index(after.0) };
+        #[cfg(debug_assertions)]
+        debug_assert!(idx >= 1 && idx <= self.len);
+        idx
+    }
+
+    /// Copies the raw [`RegInst`] at `after.0.sub(1)` (used once per segment
     /// exit outside the hot `'dispatch` loop).
     #[inline(always)]
     pub(super) fn inst_copy_prev(self, after: AfterPc<'s>) -> RegInst {
-        let idx = after.0 - 1;
         #[cfg(debug_assertions)]
-        debug_assert!(
-            after.0 >= 1 && idx < self.len,
-            "CodeRef::inst_copy_prev after={} len={}",
-            after.0,
-            self.len
-        );
-        // SAFETY: `AfterPc<'s>` is constructed solely from `pc.0 + 1` where
-        // `pc: Pc<'s>` satisfies `pc.0 < self.len`, so `after.0 - 1 < self.len`.
-        unsafe { *self.base.add(idx) }
+        {
+            let idx = self.after_pc_index(after);
+            debug_assert!(idx >= 1 && idx <= self.len);
+        }
+        // SAFETY: `AfterPc<'s>` is constructed solely from `pc.0.add(1)` where
+        // `pc: Pc<'s>` points inside `[self.base, self.base + len)`, so
+        // `after.0.sub(1)` points to that valid initialized `RegInst` for `'c`.
+        unsafe { *after.0.sub(1) }
     }
 
-    /// Fetches the instruction at verified `pc` and advances `after_pc = pc + 1`
-    /// once up front (matching `3b23b5ac`'s single-register `pc += 1`).
+    /// Fetches the instruction at verified `pc` and advances
+    /// `after_pc = pc.add(1)` once up front without reading `self.base`.
     #[inline(always)]
     pub(super) fn fetch(self, pc: Pc<'s>) -> FetchedInst<'s, 'c> {
         #[cfg(debug_assertions)]
-        debug_assert!(
-            pc.0 < self.len,
-            "CodeRef::fetch pc={} >= len={}",
-            pc.0,
-            self.len
-        );
+        let _ = self.pc_index(pc);
         // SAFETY: `pc: Pc<'s>` can only be constructed by `enter_segment`
-        // (checking `entry_pc < len`), `OpInst::jump_target` (verified `< len`),
-        // or `next_pc` on a compile-time proven non-terminator (verified
-        // `insts[len - 1]` is a terminator, so `pc + 1 < len`). `Brand<'s>`
-        // guarantees `pc` belongs to this exact `CodeRef`, live for `'c`.
-        let raw = unsafe { &*self.base.add(pc.0) };
+        // (checking `entry_pc < len`), `OpInst::jump_target` (verified `< len`
+        // added to `code.base`), or `next_pc` on a compile-time proven
+        // non-terminator (verified `insts[len - 1]` is a terminator, so
+        // `pc.0.add(1) < base + len`). `Brand<'s>` guarantees `pc` belongs to
+        // this exact `CodeRef`, live for `'c`.
+        let raw = unsafe { &*pc.0 };
+        // SAFETY: `pc.0` is in `[self.base, self.base + len)`, so `pc.0.add(1)`
+        // is in `[self.base + 1, self.base + len]` (at most one-past-end of
+        // the same allocated `[RegInst]` object), preserving provenance.
+        let after_pc = unsafe { pc.0.add(1) };
         FetchedInst {
             raw,
             op: raw.op,
-            after_pc: pc.0 + 1,
+            after_pc,
+            #[cfg(debug_assertions)]
+            code_base: self.base,
             #[cfg(debug_assertions)]
             code_len: self.len,
             brand: Brand::new(),
@@ -1716,7 +1817,11 @@ pub(super) fn enter_segment<
         regs_len,
         _marker: PhantomData,
     };
-    runner.run(code, window, tables, Pc(entry_pc, brand))
+    // SAFETY: `entry_pc < verified.insts.len()` was just verified above, so
+    // `code.base.add(entry_pc)` lies strictly inside `[code.base, code.base + len)`
+    // with `code.base`'s provenance intact.
+    let entry_ptr = unsafe { code.base.add(entry_pc) };
+    runner.run(code, window, tables, Pc(entry_ptr, brand))
 }
 
 #[cfg(test)]

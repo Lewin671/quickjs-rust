@@ -367,7 +367,7 @@ fn segment_break_reforms_window_safely_across_vec_reallocation() {
             );
             assert!(regs.get_checked(2, &tables).is_none());
             (
-                i1.next_pc().raw(),
+                code.pc_index(i1.next_pc()),
                 SegmentTag::Miss,
                 code.inst_copy_prev(f1.after_pc()),
             )
@@ -408,7 +408,7 @@ fn segment_break_reforms_window_safely_across_vec_reallocation() {
             assert_eq!(f2.op(), RegOp::Return);
             assert_eq!(regs.as_slice_mut(&tables).len(), 2);
             (
-                f2.after_pc().raw(),
+                code.after_pc_index(f2.after_pc()),
                 SegmentTag::Miss,
                 code.inst_copy_prev(f2.after_pc()),
             )
@@ -583,7 +583,7 @@ fn enforces_op_spec_const_invariants() {
         let _ = (f6.reg_a(), f6.reg_b(), f6.assign());
         let f7 = code.fetch(f6.next_pc());
         (
-            f7.after_pc().raw(),
+            code.after_pc_index(f7.after_pc()),
             SegmentTag::Miss,
             code.inst_copy_prev(f7.after_pc()),
         )
@@ -612,4 +612,146 @@ fn segment_oob_error_distinguishes_pc_and_register_window_bounds() {
         vm.refine_segment_oob_error(base_err()).message,
         "bytecode frame register window shorter than verified register count"
     );
+}
+
+#[test]
+fn pointer_pc_handles_boundary_fetches_jumps_and_all_segment_exits() {
+    // Stream of length 4:
+    //   0: Jump -> 2          (forward jump)
+    //   1: Jump -> 3          (jump to last instruction `len - 1`)
+    //   2: Jump -> 0          (backward jump to first instruction `0`)
+    //   3: Return r0          (last instruction, terminator)
+    let insts = vec![
+        RegInst::op_imm(RegOp::Jump, 2),
+        RegInst::op_imm(RegOp::Jump, 3),
+        RegInst::op_imm(RegOp::Jump, 0),
+        RegInst::op_a(RegOp::Return, 0),
+    ]
+    .into_boxed_slice();
+    let verified = verify_with_counts(insts, 1, 0, 0, 0, 0).expect("valid");
+    let mut regs = vec![Value::number(7.0)];
+
+    // 1. Entry at first instruction (0): forward jump to 2, backward jump to 0
+    //    checking `is_before`, then Interrupt exit at index 0.
+    let (pc_int0, tag_int0, _) = enter_segment_fn(&mut regs, &verified, 0, |code, _, _, pc0| {
+        assert_eq!(code.pc_index(pc0), 0);
+        let f0 = code.fetch(pc0);
+        let after0 = f0.after_pc();
+        assert_eq!(code.after_pc_index(after0), 1);
+        let t2 = f0.narrow::<{ RegOp::Jump as u8 }>().jump_target(code);
+        assert!(!t2.is_before(after0));
+        assert_eq!(code.pc_index(t2), 2);
+
+        let f2 = code.fetch(t2);
+        let after2 = f2.after_pc();
+        assert_eq!(code.after_pc_index(after2), 3);
+        let t0 = f2.narrow::<{ RegOp::Jump as u8 }>().jump_target(code);
+        assert!(t0.is_before(after2));
+        assert_eq!(code.pc_index(t0), 0);
+
+        (
+            code.pc_index(t0),
+            SegmentTag::Interrupt,
+            RegInst::new(RegOp::Unreachable),
+        )
+    });
+    assert_eq!(tag_int0, SegmentTag::Interrupt);
+    assert_eq!(pc_int0, 0);
+
+    // 2. Entry at 1: jump directly to last instruction (len - 1 = 3),
+    //    verify Interrupt exit at last instruction (3) and Miss exit at 3
+    //    (where `after_pc` is one-past-end `base.add(len)`).
+    let (pc_int_last, tag_int_last, _) =
+        enter_segment_fn(&mut regs, &verified, 1, |code, _, _, pc1| {
+            let f1 = code.fetch(pc1);
+            let t_last = f1.narrow::<{ RegOp::Jump as u8 }>().jump_target(code);
+            assert!(!t_last.is_before(f1.after_pc()));
+            assert_eq!(code.pc_index(t_last), 3);
+            (
+                code.pc_index(t_last),
+                SegmentTag::Interrupt,
+                RegInst::new(RegOp::Unreachable),
+            )
+        });
+    assert_eq!(tag_int_last, SegmentTag::Interrupt);
+    assert_eq!(pc_int_last, 3);
+
+    let (pc_miss_last, tag_miss_last, inst_last) =
+        enter_segment_fn(&mut regs, &verified, 3, |code, _, _, pc3| {
+            assert_eq!(code.pc_index(pc3), 3);
+            let f3 = code.fetch(pc3);
+            assert_eq!(f3.op(), RegOp::Return);
+            let after3 = f3.after_pc();
+            assert_eq!(code.after_pc_index(after3), 4);
+            (
+                code.after_pc_index(after3),
+                SegmentTag::Miss,
+                code.inst_copy_prev(after3),
+            )
+        });
+    assert_eq!(tag_miss_last, SegmentTag::Miss);
+    assert_eq!(pc_miss_last, 4);
+    assert_eq!(inst_last.op, RegOp::Return);
+
+    // 3. Miss exit at index 0 (first instruction).
+    let (pc_miss0, tag_miss0, inst0) =
+        enter_segment_fn(&mut regs, &verified, 0, |code, _, _, pc0| {
+            let f0 = code.fetch(pc0);
+            let after0 = f0.after_pc();
+            (
+                code.after_pc_index(after0),
+                SegmentTag::Miss,
+                code.inst_copy_prev(after0),
+            )
+        });
+    assert_eq!(tag_miss0, SegmentTag::Miss);
+    assert_eq!(pc_miss0, 1);
+    assert_eq!(inst0.op, RegOp::Jump);
+    assert_eq!(inst0.imm, 2);
+
+    // 4. OutOfBounds exits: entry_pc == len, empty stream, and undersized regs.
+    let (pc_oob, tag_oob, _) = enter_segment_fn(&mut regs, &verified, 4, |_, _, _, _| {
+        unreachable!("oob entry_pc must not enter runner")
+    });
+    assert_eq!(tag_oob, SegmentTag::OutOfBounds);
+    assert_eq!(pc_oob, 4);
+
+    let empty = verify_with_counts(Box::new([]), 0, 0, 0, 0, 0).expect("empty valid");
+    let (_, tag_empty, _) = enter_segment_fn(&mut regs, &empty, 0, |_, _, _, _| {
+        unreachable!("empty stream must exit OutOfBounds")
+    });
+    assert_eq!(tag_empty, SegmentTag::OutOfBounds);
+
+    let mut no_regs: Vec<Value> = Vec::new();
+    let (pc_small, tag_small, _) = enter_segment_fn(&mut no_regs, &verified, 0, |_, _, _, _| {
+        unreachable!("undersized regs must exit OutOfBounds")
+    });
+    assert_eq!(tag_small, SegmentTag::OutOfBounds);
+    assert_eq!(pc_small, 0);
+
+    // 5. Single-instruction stream (first == last == index 0): Miss exit at one-past-end.
+    let solo = verify_with_counts(
+        vec![RegInst::op_a(RegOp::Return, 0)].into_boxed_slice(),
+        1,
+        0,
+        0,
+        0,
+        0,
+    )
+    .expect("solo valid");
+    let (pc_solo, tag_solo, inst_solo) =
+        enter_segment_fn(&mut regs, &solo, 0, |code, _, _, pc0| {
+            assert_eq!(code.pc_index(pc0), 0);
+            let f0 = code.fetch(pc0);
+            let after0 = f0.after_pc();
+            assert_eq!(code.after_pc_index(after0), 1);
+            (
+                code.after_pc_index(after0),
+                SegmentTag::Miss,
+                code.inst_copy_prev(after0),
+            )
+        });
+    assert_eq!(tag_solo, SegmentTag::Miss);
+    assert_eq!(pc_solo, 1);
+    assert_eq!(inst_solo.op, RegOp::Return);
 }
