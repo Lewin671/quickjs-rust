@@ -578,6 +578,16 @@ impl RawValue {
         }
     }
 
+    #[cold]
+    #[inline(never)]
+    fn strict_eq_distinct_bigint_cold(&self, other: &Self) -> bool {
+        // SAFETY: Caller verified both headers have `kind == HeapKind::BigInt`.
+        let l: &BigIntRef = unsafe { self.borrow_matched_heap_wrapper::<BigInt, _>() };
+        // SAFETY: Caller verified both headers have `kind == HeapKind::BigInt`.
+        let r: &BigIntRef = unsafe { other.borrow_matched_heap_wrapper::<BigInt, _>() };
+        l == r
+    }
+
     /// Cold value-equality check for two distinct heap pointers (only
     /// `JsString` and `BigInt` can be equal across distinct allocations).
     #[cold]
@@ -592,23 +602,17 @@ impl RawValue {
         if left_kind != right_kind {
             return false;
         }
-        match left_kind {
-            HeapKind::String => {
-                // SAFETY: Both headers have `kind == HeapKind::String`.
-                let l: &JsString = unsafe { self.borrow_matched_heap_wrapper::<StringData, _>() };
-                // SAFETY: Both headers have `kind == HeapKind::String`.
-                let r: &JsString = unsafe { other.borrow_matched_heap_wrapper::<StringData, _>() };
-                l == r
-            }
-            HeapKind::BigInt => {
-                // SAFETY: Both headers have `kind == HeapKind::BigInt`.
-                let l: &BigIntRef = unsafe { self.borrow_matched_heap_wrapper::<BigInt, _>() };
-                // SAFETY: Both headers have `kind == HeapKind::BigInt`.
-                let r: &BigIntRef = unsafe { other.borrow_matched_heap_wrapper::<BigInt, _>() };
-                l == r
-            }
-            _ => false,
+        if left_kind == HeapKind::String {
+            // SAFETY: Both headers have `kind == HeapKind::String`.
+            let l: &JsString = unsafe { self.borrow_matched_heap_wrapper::<StringData, _>() };
+            // SAFETY: Both headers have `kind == HeapKind::String`.
+            let r: &JsString = unsafe { other.borrow_matched_heap_wrapper::<StringData, _>() };
+            return l.eq_distinct(r);
         }
+        if left_kind == HeapKind::BigInt {
+            return self.strict_eq_distinct_bigint_cold(other);
+        }
+        false
     }
 
     /// ECMAScript `IsStrictlyEqual` (`===`) directly on the 8-byte word.

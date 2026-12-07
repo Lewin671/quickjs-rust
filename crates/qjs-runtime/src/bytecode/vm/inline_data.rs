@@ -343,11 +343,45 @@ pub(super) fn try_private_load<'s>(
 /// Single shared guard predicate for warm captured-cell access, reused by
 /// `try_captured_cell_load`, `read_captured_number_inline`, and
 /// `with_captured_local_ref` so their invariants cannot drift.
+/// Resolves a captured local cell without re-checking `FAST_CAPTURED_CELLS`.
+/// Checks the direct `local_upvalue_cell` fast path before `cold.indexed_cell_slots`
+/// so frames without a binding scope (e.g. `diff/compare`'s `6.98M` captured reads)
+/// avoid an extra `ColdFrame` pointer chase and `u128` mask on every load.
+#[inline(always)]
+fn warm_captured_cell_core<'r>(
+    active: &ActiveFrameCache,
+    meta: &FrameMeta<'r>,
+    slot: usize,
+    flags: u32,
+    check_indexed_fallback: bool,
+) -> Option<&'r BindingCell> {
+    if slot >= 128 || (flags & DIRECT_EVAL_WITH_STACK) != 0 {
+        return None;
+    }
+    let bit = 1_u128 << slot;
+    if !active.has_binding_scope()
+        && !meta.bytecode.contains_direct_eval()
+        && meta.scope_cursor_is_none()
+        && (((flags & HAS_GLOBAL_ROOT) == 0
+            && (flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0)
+            || (active.initialized_mutable_slots & bit) != 0
+            || ((active.realm_binding_slots & bit) != 0
+                && meta.realm.binding_cells().generation() == active.realm_binding_generation))
+    {
+        return meta.local_upvalue_cell(slot);
+    }
+    if check_indexed_fallback && (meta.indexed_cell_slots() & bit) != 0 {
+        return meta.local_upvalue_cell(slot);
+    }
+    None
+}
+
 #[inline(always)]
 fn warm_captured_cell<'r>(
     active: &ActiveFrameCache,
     meta: &FrameMeta<'r>,
     slot: usize,
+    check_indexed_fallback: bool,
 ) -> Option<&'r BindingCell> {
     let flags = meta.header.flags;
     if (flags & FAST_CAPTURED_CELLS) != 0 && slot < FAST_RECEIVED_INDEX_BITS {
@@ -358,28 +392,7 @@ fn warm_captured_cell<'r>(
             return owner.upvalues.get(idx as usize);
         }
     }
-    if slot >= 128 || (flags & DIRECT_EVAL_WITH_STACK) != 0 {
-        return None;
-    }
-    let bit = 1_u128 << slot;
-    if (meta.indexed_cell_slots() & bit) != 0 {
-        return meta.local_upvalue_cell(slot);
-    }
-    if active.has_binding_scope()
-        || meta.bytecode.contains_direct_eval()
-        || !meta.scope_cursor_is_none()
-    {
-        return None;
-    }
-    if ((flags & HAS_GLOBAL_ROOT) == 0
-        && (flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0)
-        || (active.initialized_mutable_slots & bit) != 0
-        || ((active.realm_binding_slots & bit) != 0
-            && meta.realm.binding_cells().generation() == active.realm_binding_generation)
-    {
-        return meta.local_upvalue_cell(slot);
-    }
-    None
+    warm_captured_cell_core(active, meta, slot, flags, check_indexed_fallback)
 }
 
 /// Shared Tier-B helper for borrowing a captured local's value without cloning
@@ -395,7 +408,7 @@ pub(super) fn with_captured_local_ref<R>(
     slot: usize,
     f: impl FnOnce(&Value) -> Option<R>,
 ) -> Option<R> {
-    let cell = warm_captured_cell(active, meta, slot)?;
+    let cell = warm_captured_cell(active, meta, slot, true)?;
     cell.with_value(f).flatten()
 }
 
@@ -457,7 +470,7 @@ fn try_captured_cell_load_slow(
         {
             return true;
         }
-    } else if let Some(cell) = warm_captured_cell(active, meta, slot) {
+    } else if let Some(cell) = warm_captured_cell_core(active, meta, slot, flags, true) {
         if cell.copy_value_into(&mut regs[dst as usize]) {
             #[cfg(feature = "perf-counters")]
             if (meta.indexed_cell_slots() & (1_u128 << slot)) != 0 {
@@ -872,7 +885,7 @@ fn read_captured_number_inline(
         {
             return Some(number);
         }
-    } else if let Some(cell) = warm_captured_cell(active, meta, slot) {
+    } else if let Some(cell) = warm_captured_cell(active, meta, slot, false) {
         return cell.number_if_active_object_route();
     }
     read_captured_number_cold(active, meta, slot, flags)

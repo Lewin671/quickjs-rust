@@ -409,8 +409,17 @@ pub(crate) fn eval_binary_without_env(left: &Value, op: BinaryOp, right: &Value)
                 crate::ValueView::Null | crate::ValueView::Undefined,
                 crate::ValueView::Null | crate::ValueView::Undefined,
             ) => true,
-            // Exclude `Value::Function` so Annex B `IsHTMLDDA` (`== null`/`undefined`)
-            // always routes through `abstract_eq`.
+            // Handle `Value::Function` directly using read-only `is_html_dda`
+            // so Annex B `IsHTMLDDA == null/undefined` stays exact without
+            // bouncing ordinary `fn == null` checks through `abstract_eq`.
+            (
+                crate::ValueView::Function(_),
+                crate::ValueView::Null | crate::ValueView::Undefined,
+            ) => crate::html_dda::is_html_dda(left),
+            (
+                crate::ValueView::Null | crate::ValueView::Undefined,
+                crate::ValueView::Function(_),
+            ) => crate::html_dda::is_html_dda(right),
             (
                 crate::ValueView::Null | crate::ValueView::Undefined,
                 crate::ValueView::Number(_)
@@ -909,19 +918,23 @@ mod tests {
         );
         assert_eq!(
             eval_binary_without_env(&func, BinaryOp::Eq, const { &Value::null() }),
-            None
+            Some(Value::boolean(false))
         );
         assert_eq!(
             eval_binary_without_env(const { &Value::undefined() }, BinaryOp::Ne, &func),
-            None
+            Some(Value::boolean(true))
         );
         assert_eq!(
             eval_binary_without_env(&html_dda, BinaryOp::Eq, const { &Value::null() }),
-            None
+            Some(Value::boolean(true))
         );
         assert_eq!(
             eval_binary_without_env(const { &Value::null() }, BinaryOp::Eq, &html_dda),
-            None
+            Some(Value::boolean(true))
+        );
+        assert_eq!(
+            eval_binary_without_env(&html_dda, BinaryOp::Ne, const { &Value::undefined() }),
+            Some(Value::boolean(false))
         );
 
         // Same-family object and symbol equality vs mixed symbol/object fallback.

@@ -282,3 +282,37 @@ fn non_clean_simple_fast_captured_cells_indexed_cells_and_lazy_arguments_stay_so
         0
     );
 }
+
+#[test]
+fn high_slot_named_get_and_distinct_string_strict_eq_stay_sound() {
+    let mut decls = String::new();
+    for i in 0..70 {
+        decls.push_str(&format!("let v{i} = {i};\n"));
+    }
+    let src = format!(
+        r#"
+        function run() {{
+            {decls}
+            let obj = {{ x: 10, y: 20 }};
+            let arr = [1, 2, 3, 4];
+            let str = "abcd";
+            let total = 0;
+            for (let k = 0; k < 5; k++) {{
+                total += obj.x + obj.y + arr.length + str.length;
+                obj = obj;
+            }}
+            let s1 = "a" + "bc";
+            let s2 = "a" + "bd";
+            let s3 = "a" + "bc";
+            let s4 = "x" + "bc";
+            let eqs = `${{s1 === s3}}:${{s1 === s2}}:${{s1 === s4}}:${{s1 === "ab"}}:${{"" === "".slice(0)}}`;
+            return `${{total + v0 + v69}}|${{eqs}}`;
+        }}
+        run();
+        "#
+    );
+    assert_eq!(
+        crate::eval(&src),
+        Ok(Value::string("259|true:false:false:false:true".into()))
+    );
+}
