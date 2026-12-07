@@ -7,7 +7,7 @@ mod cell;
 mod plan;
 mod scope;
 
-pub(crate) use cell::BindingCell;
+pub(crate) use cell::{BindingCell, BindingState};
 pub(crate) use plan::*;
 pub(crate) use scope::*;
 

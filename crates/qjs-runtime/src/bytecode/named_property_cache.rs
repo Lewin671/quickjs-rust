@@ -813,6 +813,54 @@ impl CacheData {
             ),
         }
     }
+    /// Direct monomorphic own-data / prototype-constant read for `Function`
+    /// receivers (`moment.fn`, `fn.call`, etc.), avoiding `NamedTarget` enum
+    /// dispatch and `Option<Value>` `sret` copies while staying outside
+    /// `Vm::dispatch`.
+    #[inline(never)]
+    pub(super) fn get_function_into(&self, func: &crate::Function, dst: &mut Value) -> bool {
+        if let Some(entry) = self.hot_mono() {
+            if entry.flags & (7 | OWN) == DATA | OWN {
+                let hit = func.load_own_version_slot_into(&entry.version, entry.slot as usize, dst);
+                #[cfg(debug_assertions)]
+                if hit {
+                    self.verify_hot(entry, NamedTarget::Function(func));
+                }
+                if !hit {
+                    crate::diagnostics::count!(ic_misses_mono_site);
+                }
+                count_event(
+                    NamedTarget::Function(func),
+                    if hit { Event::Hit } else { Event::Miss },
+                );
+                return hit;
+            }
+            if entry.flags & 7 == DATA
+                && entry.flags & OWN == 0
+                && func.named_matches(&entry.version)
+                && entry.chain.as_ref().is_none_or(|c| c.validity.is_valid())
+                && let Some(constant) = entry.chain.as_ref().and_then(|c| c.constant.as_ref())
+            {
+                let hit = constant.copy_data_into(dst);
+                #[cfg(debug_assertions)]
+                if hit {
+                    self.verify_hot(entry, NamedTarget::Function(func));
+                }
+                count_event(
+                    NamedTarget::Function(func),
+                    if hit { Event::Hit } else { Event::Miss },
+                );
+                return hit;
+            }
+        }
+        if let Some(val) = self.data_value_other(NamedTarget::Function(func)) {
+            crate::bytecode::frame_bank::store_slot(dst, val);
+            true
+        } else {
+            false
+        }
+    }
+
     /// Writes a cached data value for non-ordinary receivers (`Array`,
     /// `Function`, `Map`, `Set`) directly into `dst`, avoiding `Option<Value>`
     /// `sret` copies on hot prototype-constant method lookups while staying
@@ -1091,11 +1139,17 @@ impl CacheData {
                 return false;
             }
             if entry.flags & (7 | OWN) == DATA | OWN {
-                if let Some(value) = self.versioned_own_value(entry, target) {
-                    crate::bytecode::frame_bank::store_slot(dst, value);
-                    return true;
+                let hit =
+                    object.load_own_version_slot_into(&entry.version, entry.slot as usize, dst);
+                #[cfg(debug_assertions)]
+                if hit {
+                    self.verify_hot(entry, target);
                 }
-                return false;
+                if !hit {
+                    crate::diagnostics::count!(ic_misses_mono_site);
+                }
+                count_event(target, if hit { Event::Hit } else { Event::Miss });
+                return hit;
             }
             let state = self.state.borrow();
             return self.get_slow_state_cold(&state, domain, bytecode, site_name, object, dst);

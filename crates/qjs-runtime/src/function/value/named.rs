@@ -101,6 +101,32 @@ impl Function {
         read(named.store())
     }
 
+    /// Direct monomorphic own-data slot load guarded by `LayoutVersion`
+    /// (covering both shared and dictionary function stores). Releases the
+    /// `RefCell` borrow before dropping any overwritten value in `dst`.
+    #[inline(always)]
+    pub(crate) fn load_own_version_slot_into(
+        &self,
+        expected: &crate::value::layout::LayoutVersion,
+        slot: usize,
+        dst: &mut Value,
+    ) -> bool {
+        let named = self.named.borrow();
+        let Some(store) = named.store() else {
+            return false;
+        };
+        if !store.matches_own_version(expected) {
+            return false;
+        }
+        let Some(value) = store.slot_value(slot) else {
+            return false;
+        };
+        let cloned = crate::bytecode::frame_bank::clone_value_fast(value);
+        drop(named);
+        crate::bytecode::frame_bank::store_slot(dst, cloned);
+        true
+    }
+
     pub(crate) fn with_named_mut<R>(&self, edit: impl FnOnce(&mut NamedStore) -> R) -> R {
         let mut named = self.named.borrow_mut();
         let register_native = self.native.is_some()

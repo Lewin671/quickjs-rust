@@ -147,6 +147,29 @@ impl ObjectRef {
         true
     }
 
+    /// Direct monomorphic own-data slot load guarded by `LayoutVersion`
+    /// (covering dictionary ordinary objects in `get_slow_into`). Releases the
+    /// `RefCell` borrow before dropping any overwritten value in `dst`.
+    #[inline(always)]
+    pub(crate) fn load_own_version_slot_into(
+        &self,
+        expected: &crate::value::layout::LayoutVersion,
+        slot: usize,
+        dst: &mut Value,
+    ) -> bool {
+        let store = self.0.properties.borrow();
+        if !store.matches_own_version(expected) {
+            return false;
+        }
+        let Some(value) = store.slot_value(slot) else {
+            return false;
+        };
+        let cloned = crate::bytecode::frame_bank::clone_value_fast(value);
+        drop(store);
+        crate::bytecode::frame_bank::store_slot(dst, cloned);
+        true
+    }
+
     /// Direct monomorphic own-shared numeric slot load keyed by never-reused
     /// `LayoutId` plus live `AtomDomain` identity.
     #[inline(always)]

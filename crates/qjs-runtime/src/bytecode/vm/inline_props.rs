@@ -539,10 +539,10 @@ fn fast_get_named_method_into(
             };
             proto
         }
-        crate::ValueView::Array(_)
-        | crate::ValueView::Function(_)
-        | crate::ValueView::Map(_)
-        | crate::ValueView::Set(_) => {
+        crate::ValueView::Function(func) => {
+            return site.cache.get_function_into(func, dst);
+        }
+        crate::ValueView::Array(_) | crate::ValueView::Map(_) | crate::ValueView::Set(_) => {
             return site.cache.get_value_into(object, dst);
         }
         _ => return false,
@@ -1424,10 +1424,10 @@ fn fast_get_named_non_object_into(
     dst: &mut Value,
 ) -> bool {
     match object.view() {
-        crate::ValueView::Array(_)
-        | crate::ValueView::Function(_)
-        | crate::ValueView::Map(_)
-        | crate::ValueView::Set(_) => site.cache.get_value_into(object, dst),
+        crate::ValueView::Function(func) => site.cache.get_function_into(func, dst),
+        crate::ValueView::Array(_) | crate::ValueView::Map(_) | crate::ValueView::Set(_) => {
+            site.cache.get_value_into(object, dst)
+        }
         crate::ValueView::String(_) if site.is_non_index => {
             let Some(proto) = realm.string_prototype_ref() else {
                 return false;

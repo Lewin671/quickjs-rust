@@ -298,12 +298,11 @@ impl GlobalBindingCache {
     }
 
     #[inline(always)]
-    pub(super) fn with_loaded_value<R>(
+    pub(super) fn load_borrowed_callee(
         &self,
         realm: &Realm,
-        f: impl FnOnce(&Value) -> R,
-    ) -> Option<R> {
-        let mut f = Some(f);
+    ) -> Option<super::vm_call_fast::BorrowedCalleeAction> {
+        use super::vm_call_fast::classify_borrowed_callee;
         let expected_id = self.fast_layout_id.get();
         if expected_id != 0
             && self.fast_realm_addr.get() == Rc::as_ptr(realm) as usize
@@ -315,13 +314,13 @@ impl GlobalBindingCache {
                 if store.layout_id().get() != expected_id || !store.domain().ptr_eq(realm.atoms()) {
                     return None;
                 }
-                store.slot_value(slot).map(|v| (f.take().unwrap())(v))
+                let value = store.slot_value(slot)?;
+                Some(classify_borrowed_callee(value))
             });
             if hit.is_some() {
                 return hit;
             }
         }
-        let f = f.expect("callback unconsumed on miss");
         let state = self.state.borrow();
         let realm_addr = Rc::as_ptr(realm) as usize;
         let realm_generation = realm.binding_cells().generation();
@@ -335,7 +334,12 @@ impl GlobalBindingCache {
                 if *cached_addr != realm_addr || *cached_gen != realm_generation {
                     return None;
                 }
-                cell.with_value(f)
+                match &*cell.borrow_state() {
+                    crate::binding::BindingState::Initialized(v) => {
+                        Some(classify_borrowed_callee(v))
+                    }
+                    _ => None,
+                }
             }
             GlobalLoadEntry::GlobalObjectProp {
                 realm_addr: cached_addr,
@@ -346,7 +350,7 @@ impl GlobalBindingCache {
                     return None;
                 }
                 let val = Self::load_prop_cache_cold(realm, prop_cache)?;
-                Some(f(&val))
+                Some(classify_borrowed_callee(&val))
             }
         }
     }
