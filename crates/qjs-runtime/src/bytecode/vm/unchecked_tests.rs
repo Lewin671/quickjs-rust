@@ -418,3 +418,192 @@ fn segment_break_reforms_window_safely_across_vec_reallocation() {
     assert_eq!(pc_end, 3);
     assert_eq!(ret_inst.op, RegOp::Return);
 }
+
+#[test]
+fn verifies_flag_dependent_operand_fields_for_both_flag_polarities() {
+    use crate::bytecode::reg_code::{
+        FLAG_SET_KEY_LOCAL, FLAG_SET_OBJ_LOCAL, FLAG_UPDATE_PRODUCE_VALUE, NO_REG,
+    };
+
+    // 1. RegIfBIsNoReg (GetPropNamed): when b == NO_REG, c must be < num_registers;
+    //    when b != NO_REG, b must be < num_registers and c is ignored.
+    let valid_get_reg = vec![
+        RegInst::full(RegOp::GetPropNamed, 0, 0, NO_REG, 1, 0),
+        RegInst::op_a(RegOp::Return, 0),
+    ]
+    .into_boxed_slice();
+    assert!(verify_with_counts(valid_get_reg, 2, 0, 1, 0, 0).is_ok());
+
+    let bad_get_reg = vec![
+        RegInst::full(RegOp::GetPropNamed, 0, 0, NO_REG, 2, 0),
+        RegInst::op_a(RegOp::Return, 0),
+    ]
+    .into_boxed_slice();
+    assert_eq!(
+        verify_with_counts(bad_get_reg, 2, 0, 1, 0, 0).unwrap_err(),
+        VerifyError::RegOutOfBounds {
+            pc: 0,
+            reg: 2,
+            num_registers: 2,
+        }
+    );
+
+    let valid_get_local = vec![
+        RegInst::full(RegOp::GetPropNamed, 0, 0, 1, 999, 0),
+        RegInst::op_a(RegOp::Return, 0),
+    ]
+    .into_boxed_slice();
+    assert!(verify_with_counts(valid_get_local, 2, 0, 1, 0, 0).is_ok());
+
+    // 2. RegIfUpdateProducesValue (UpdateLocal): when FLAG_UPDATE_PRODUCE_VALUE is set,
+    //    b (dst) must be < num_registers; when clear, b is ignored.
+    let valid_update_prod = vec![
+        RegInst::full(RegOp::UpdateLocal, FLAG_UPDATE_PRODUCE_VALUE, 0, 1, 0, 0),
+        RegInst::op_a(RegOp::Return, 0),
+    ]
+    .into_boxed_slice();
+    assert!(verify_with_counts(valid_update_prod, 2, 0, 0, 0, 0).is_ok());
+
+    let bad_update_prod = vec![
+        RegInst::full(RegOp::UpdateLocal, FLAG_UPDATE_PRODUCE_VALUE, 0, 2, 0, 0),
+        RegInst::op_a(RegOp::Return, 0),
+    ]
+    .into_boxed_slice();
+    assert_eq!(
+        verify_with_counts(bad_update_prod, 2, 0, 0, 0, 0).unwrap_err(),
+        VerifyError::RegOutOfBounds {
+            pc: 0,
+            reg: 2,
+            num_registers: 2,
+        }
+    );
+
+    let valid_update_discard = vec![
+        RegInst::full(RegOp::UpdateLocal, 0, 0, 999, 0, 0),
+        RegInst::op_a(RegOp::Return, 0),
+    ]
+    .into_boxed_slice();
+    assert!(verify_with_counts(valid_update_discard, 2, 0, 0, 0, 0).is_ok());
+
+    // 3. RegIfSetObjNotLocal & RegIfSetKeyNotLocal (SetProp):
+    //    when FLAG_SET_OBJ_LOCAL is clear, a must be < num_registers (when set, a is ignored);
+    //    when FLAG_SET_KEY_LOCAL is clear, b must be < num_registers (when set, b is ignored).
+    let bad_set_obj = vec![
+        RegInst::full(RegOp::SetProp, FLAG_SET_KEY_LOCAL, 2, 999, 0, 0),
+        RegInst::op_a(RegOp::Return, 0),
+    ]
+    .into_boxed_slice();
+    assert_eq!(
+        verify_with_counts(bad_set_obj, 2, 0, 0, 0, 0).unwrap_err(),
+        VerifyError::RegOutOfBounds {
+            pc: 0,
+            reg: 2,
+            num_registers: 2,
+        }
+    );
+
+    let bad_set_key = vec![
+        RegInst::full(RegOp::SetProp, FLAG_SET_OBJ_LOCAL, 999, 2, 0, 0),
+        RegInst::op_a(RegOp::Return, 0),
+    ]
+    .into_boxed_slice();
+    assert_eq!(
+        verify_with_counts(bad_set_key, 2, 0, 0, 0, 0).unwrap_err(),
+        VerifyError::RegOutOfBounds {
+            pc: 0,
+            reg: 2,
+            num_registers: 2,
+        }
+    );
+
+    let valid_set_both_local = vec![
+        RegInst::full(
+            RegOp::SetProp,
+            FLAG_SET_OBJ_LOCAL | FLAG_SET_KEY_LOCAL,
+            999,
+            888,
+            1,
+            0,
+        ),
+        RegInst::op_a(RegOp::Return, 0),
+    ]
+    .into_boxed_slice();
+    assert!(verify_with_counts(valid_set_both_local, 2, 0, 0, 0, 0).is_ok());
+}
+
+#[test]
+fn enforces_op_spec_const_invariants() {
+    use crate::bytecode::reg_code::{FLAG_UPDATE_PRODUCE_VALUE, NO_REG};
+
+    let () = StoreOrAssignInst::_CHECK;
+    let () = GetNamedInst::_CHECK;
+
+    for (idx, &op) in ALL_REG_OPS.iter().enumerate() {
+        assert_eq!(reg_op_from_u8(idx as u8), op);
+        assert_eq!(is_dispatch_terminator(op), op_spec(op).terminator);
+    }
+
+    let insts = vec![
+        RegInst::full(RegOp::LoadConst, 0, 0, 0, 0, 0),
+        RegInst::full(RegOp::CompareGlobalConstJumpFalse, 0, 0, 0, 0, 0),
+        RegInst::full(RegOp::GetPropNamed, 0, 0, NO_REG, 1, 0),
+        RegInst::full(RegOp::SetPropNamed, 0, 0, 1, 0, 0),
+        RegInst::full(RegOp::UpdateLocal, FLAG_UPDATE_PRODUCE_VALUE, 0, 1, 0, 0),
+        RegInst::full(RegOp::SetProp, 0, 0, 1, 1, 0),
+        RegInst::full(RegOp::StoreLocal, 0, 0, 1, 0, 0),
+        RegInst::op_a(RegOp::Return, 0),
+    ]
+    .into_boxed_slice();
+    let verified = verify_with_counts(insts, 2, 1, 1, 1, 1).expect("valid");
+    let mut regs = vec![Value::undefined(), Value::number(1.0)];
+    let (_, tag, _) = enter_segment_fn(&mut regs, &verified, 0, |code, _regs, tables, pc0| {
+        let f0 = code.fetch(pc0).narrow::<{ RegOp::LoadConst as u8 }>();
+        let _ = tables.const_at(f0.const_imm());
+        let f1 = code
+            .fetch(f0.next_pc())
+            .narrow::<{ RegOp::CompareGlobalConstJumpFalse as u8 }>();
+        let _ = tables.global_cache_at(f1.global_cache_b());
+        let _ = tables.const_at(f1.const_c());
+        let f2 = code.fetch(f1.next_pc()).narrow_get_named();
+        let _ = tables.named_get_site_at(f2.named_get_site_imm());
+        let f3 = code
+            .fetch(f2.next_pc())
+            .narrow::<{ RegOp::SetPropNamed as u8 }>();
+        let _ = tables.named_set_site_at(f3.named_set_site_imm());
+        let f4 = code
+            .fetch(f3.next_pc())
+            .narrow::<{ RegOp::UpdateLocal as u8 }>();
+        let _ = f4.update_local_dst();
+        let f5 = code
+            .fetch(f4.next_pc())
+            .narrow::<{ RegOp::SetProp as u8 }>();
+        let _ = f5.set_prop_obj_reg();
+        let _ = f5.set_prop_key_reg();
+        let f6 = code.fetch(f5.next_pc()).narrow_store_or_assign();
+        let _ = (f6.reg_a(), f6.reg_b(), f6.assign());
+        let f7 = code.fetch(f6.next_pc());
+        (
+            f7.after_pc().raw(),
+            SegmentTag::Miss,
+            code.inst_copy_prev(f7.after_pc()),
+        )
+    });
+    assert_eq!(tag, SegmentTag::Miss);
+}
+
+#[test]
+fn segment_oob_error_distinguishes_pc_and_register_window_bounds() {
+    let script = qjs_parser::parse_script("1 + 2;").unwrap();
+    let bytecode = crate::bytecode::compile_script(&script).unwrap();
+    let (mut runtime, activation) = crate::context::HostRoot::script().into_parts();
+    let vm = crate::bytecode::vm::Vm::new(&bytecode, &mut runtime, activation).unwrap();
+    let len = bytecode.reg_code.insts.len();
+    assert_eq!(
+        vm.segment_oob_error(len).message,
+        "bytecode instruction pointer out of bounds"
+    );
+    assert_eq!(
+        vm.segment_oob_error(0).message,
+        "bytecode frame register window shorter than verified register count"
+    );
+}

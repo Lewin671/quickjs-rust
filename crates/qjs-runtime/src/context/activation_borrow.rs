@@ -211,6 +211,11 @@ impl ActivationBorrow<'_> {
                 .and_then(|ctx| ctx.module_live_binding_cell(name)),
         }
     }
+    /// Materializes an immutable `ActivationContext` on demand. Because
+    /// `ActivationContext.scopes` has no interior mutability, immutable borrows
+    /// cannot install dynamic scopes or a `with` stack, so `FAST_CAPTURED_CELLS`
+    /// remains valid until a mutable borrow (`ensure_mut` or `Vm::env_mut`)
+    /// clears it.
     #[inline]
     pub(crate) fn ensure<'a>(&'a self, storage: &'a FrameStorage) -> &'a ActivationContext {
         match self {
@@ -230,6 +235,7 @@ impl ActivationBorrow<'_> {
             Self::Full(value) => value,
             Self::Frame(idx) => {
                 if storage.frames[*idx].service.owner.get().is_none() {
+                    storage.frames[*idx].clear_fast_captured_cells();
                     let context = materialize_frame_activation(storage, *idx);
                     let _ = storage.frames[*idx].service.owner.set(context);
                 }

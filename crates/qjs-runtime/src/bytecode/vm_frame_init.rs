@@ -910,6 +910,7 @@ impl<'a, 's> Vm<'a, 's> {
 
         let (
             can_be_clean_simple,
+            can_fast_captured,
             tpl_init_mask,
             tpl_fast_read,
             tpl_fast_store,
@@ -973,6 +974,8 @@ impl<'a, 's> Vm<'a, 's> {
                 _ => unreachable!("verified fast call kind"),
             };
             let realm_gen = u64::MAX;
+            let can_fast_captured =
+                !forcing && !bytecode.has_dynamic_scope_tree() && !bytecode.contains_direct_eval();
             let first_scope = if forcing {
                 bytecode
                     .binding_plan
@@ -985,6 +988,7 @@ impl<'a, 's> Vm<'a, 's> {
             };
             (
                 clean,
+                can_fast_captured,
                 tpl.local_init_mask,
                 tpl.fast_read_locals,
                 tpl.fast_store_locals,
@@ -1007,7 +1011,7 @@ impl<'a, 's> Vm<'a, 's> {
             header.flags = flags;
             header.written = tpl_init_mask as u32;
         } else {
-            if !forcing && (flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0 {
+            if can_fast_captured && (flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0 {
                 flags |= FAST_CAPTURED_CELLS;
             }
             let mut cold = self.runtime.frame_stacks.general().take_cold();

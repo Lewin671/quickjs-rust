@@ -257,4 +257,28 @@ fn non_clean_simple_fast_captured_cells_indexed_cells_and_lazy_arguments_stay_so
         ),
         Ok(Value::string("20:3:23|621|32".into()))
     );
+
+    // 4. ActivationBorrow::ensure_mut clears FAST_CAPTURED_CELLS on materialization.
+    let func_val = crate::eval("function f() { return 1; } f").expect("compiled function value");
+    let (mut runtime, _activation) = crate::context::HostRoot::script().into_parts();
+    runtime
+        .active_storage
+        .push(
+            func_val,
+            Value::undefined(),
+            None,
+            4,
+            0,
+            0,
+            crate::bytecode::frame_bank::FAST_CAPTURED_CELLS,
+        )
+        .expect("push function frame");
+    let top_idx = runtime.active_storage.frames.len() - 1;
+    let mut borrow = crate::context::ActivationBorrow::Frame(top_idx);
+    let _ = borrow.ensure_mut(&mut runtime.active_storage);
+    assert_eq!(
+        runtime.active_storage.frames[top_idx].flags
+            & crate::bytecode::frame_bank::FAST_CAPTURED_CELLS,
+        0
+    );
 }

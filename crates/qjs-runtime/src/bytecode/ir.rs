@@ -702,6 +702,60 @@ pub struct Bytecode {
 }
 
 impl Bytecode {
+    /// Clones this `Bytecode` with a freshly instantiated `RegCode` and
+    /// `IcDomainGuard` without first cloning `self.reg_code.insts`.
+    pub(super) fn clone_with_fresh_reg_code(
+        &self,
+        reg_code: super::reg_code::RegCode,
+        ic_domain: IcDomainGuard,
+    ) -> Self {
+        Self {
+            locals: self.locals.clone(),
+            local_slots: self.local_slots.clone(),
+            constant_return: self.constant_return.clone(),
+            parameter_slots: self.parameter_slots.clone(),
+            binding_plan: self.binding_plan.clone(),
+            fast_received_index: self.fast_received_index,
+            received_upvalue_slots: self.received_upvalue_slots.clone(),
+            has_direct_local_upvalue_routes: self.has_direct_local_upvalue_routes,
+            direct_readonly_received_upvalue_slots: self.direct_readonly_received_upvalue_slots,
+            readonly_received_upvalue_slots: self.readonly_received_upvalue_slots,
+            global_names: self.global_names.clone(),
+            global_lexical_names: self.global_lexical_names.clone(),
+            sloppy_global_assignment_names: self.sloppy_global_assignment_names.clone(),
+            global_scope: self.global_scope,
+            strict: self.strict,
+            reg_code,
+            property_names: self.property_names.clone(),
+            atom_links: self.atom_links.clone(),
+            ic_domain,
+            has_domain_state: self.has_domain_state,
+            template_objects: self.template_objects.clone(),
+            cached_closure_referenced_global_names: self
+                .cached_closure_referenced_global_names
+                .clone(),
+            cached_written_binding_names: self.cached_written_binding_names.clone(),
+            cached_closure_written_binding_names: self.cached_closure_written_binding_names.clone(),
+            cached_creates_closures: self.cached_creates_closures,
+            cached_creates_capturing_closures: self.cached_creates_capturing_closures,
+            cached_needs_arguments_object: self.cached_needs_arguments_object,
+            cached_reads_arguments: self.cached_reads_arguments,
+            cached_contains_direct_eval: self.cached_contains_direct_eval,
+            cached_can_suspend: self.cached_can_suspend,
+            cached_contains_top_level_await: self.cached_contains_top_level_await,
+            cached_contains_with: self.cached_contains_with,
+            cached_contains_super_operation: self.cached_contains_super_operation,
+            cached_uses_lexical_this: self.cached_uses_lexical_this,
+            cached_used_local_slots: self.cached_used_local_slots.clone(),
+            cached_hoisted_slots: self.cached_hoisted_slots.clone(),
+            cached_hoisted_mask: self.cached_hoisted_mask,
+            cached_mutable_mask: self.cached_mutable_mask,
+            cached_authoritative_mask_clean: self.cached_authoritative_mask_clean,
+            direct_leaf_template: self.direct_leaf_template.clone(),
+            direct_eval_code: self.direct_eval_code,
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn build_from_ops(
         constants: Vec<Value>,

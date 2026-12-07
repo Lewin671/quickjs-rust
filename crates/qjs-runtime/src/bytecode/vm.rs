@@ -437,10 +437,7 @@ impl Vm<'_, '_> {
             self.runtime.active_storage.frames[top_idx].pc = pc as u32;
             match exit_tag {
                 unchecked::SegmentTag::OutOfBounds => {
-                    return Err(RuntimeError {
-                        thrown: None,
-                        message: "bytecode instruction pointer out of bounds".to_owned(),
-                    });
+                    return Err(self.segment_oob_error(pc));
                 }
                 unchecked::SegmentTag::Interrupt => {
                     self.runtime.stack_policy.poll_interrupt_slow()?;
@@ -556,6 +553,20 @@ impl Vm<'_, '_> {
                 self.construct_with_discard(inst.a, inst.b, inst.imm as usize, discard)
             }
             _ => unreachable!("non-call/return routed to handle_call_or_return_miss"),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn segment_oob_error(&self, pc: usize) -> RuntimeError {
+        let message = if pc >= self.current_bytecode().reg_code.insts.len() {
+            "bytecode instruction pointer out of bounds"
+        } else {
+            "bytecode frame register window shorter than verified register count"
+        };
+        RuntimeError {
+            thrown: None,
+            message: message.to_owned(),
         }
     }
 
