@@ -509,7 +509,7 @@ pub(in crate::bytecode) const fn is_dispatch_terminator(op: RegOp) -> bool {
 ///   `num_named_get_sites`, `num_named_set_sites`, `num_global_caches`).
 #[derive(Clone, Debug, Default)]
 pub(in crate::bytecode) struct VerifiedInsts {
-    insts: Rc<[RegInst]>,
+    insts: Box<[RegInst]>,
     constants: Rc<[Value]>,
     named_get_sites: Rc<[NamedGetSite]>,
     named_set_sites: Rc<[NamedSetSite]>,
@@ -658,7 +658,7 @@ impl VerifiedInsts {
             }
         }
         Ok(Self {
-            insts: Rc::from(insts),
+            insts,
             constants,
             named_get_sites,
             named_set_sites,
@@ -722,7 +722,7 @@ impl VerifiedInsts {
         debug_assert_eq!(named_get_sites.len(), self.named_get_sites.len());
         debug_assert_eq!(named_set_sites.len(), self.named_set_sites.len());
         Self {
-            insts: Rc::clone(&self.insts),
+            insts: self.insts.clone(),
             constants: Rc::clone(&self.constants),
             named_get_sites,
             named_set_sites,
@@ -1656,8 +1656,7 @@ impl<'s, 'c> VerifiedTables<'s, 'c> {
 pub(super) enum SegmentTag {
     Miss = 0,
     Interrupt = 1,
-    PcOutOfBounds = 2,
-    RegsTooShort = 3,
+    OutOfBounds = 2,
 }
 
 /// Rank-2 runner invoked inside [`enter_segment`] so the caller can annotate
@@ -1676,17 +1675,6 @@ pub(super) trait SegmentRunner<'r, 'c> {
     ) -> Self::Output;
 }
 
-#[cold]
-#[inline(never)]
-fn segment_entry_oob(entry_pc: usize, insts_len: usize) -> (usize, SegmentTag, RegInst) {
-    let tag = if entry_pc >= insts_len {
-        SegmentTag::PcOutOfBounds
-    } else {
-        SegmentTag::RegsTooShort
-    };
-    (entry_pc, tag, RegInst::new(RegOp::Unreachable))
-}
-
 /// Single segment-entry proof boundary: checks `entry_pc` and `regs.len()`
 /// once (all bytecode tables are structurally co-owned by `verified`), then
 /// invokes `runner.run(...)` with a fresh invariant lifetime brand `'s`.
@@ -1703,7 +1691,11 @@ pub(super) fn enter_segment<
     runner: T,
 ) -> (usize, SegmentTag, RegInst) {
     if entry_pc >= verified.insts.len() || regs.len() < usize::from(verified.num_registers) {
-        return segment_entry_oob(entry_pc, verified.insts.len());
+        return (
+            entry_pc,
+            SegmentTag::OutOfBounds,
+            RegInst::new(RegOp::Unreachable),
+        );
     }
     let regs_len = regs.len();
     let brand = Brand::new();
