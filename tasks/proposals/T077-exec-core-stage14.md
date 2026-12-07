@@ -163,4 +163,16 @@ Recorded per `brief-stage14-decision1.md`:
 3. **S14.3**: Coverage widening (realm upvalues, `let`/TDZ via per-frame active state, `DIRECT_MUTABLE_UPVALUES`, global-script callers) plus item 2's fix. Budget: 1 implementation pass + 1 repair round.
 4. **Stop rules**: If S14.2b misses its gate after its repair, continue to S14.3 and judge on the combined screen. After S14.3, if any lane's wall or instruction geomean vs `da537c75` is `>= 1.000`, stop and report with the per-case Development table and mechanisms instead of running the preview; otherwise run the full pre-preview suite (§3.2 + Amendments 3 & 4) and 3-block preview vs `da537c75`, and record receipts in §7.
 
+### Lead decision 2 (after post-S14.3 stop at `43881e6b` / runtime `7ebce2e6`, 2026-12-07)
+
+Recorded per `brief-stage14-decision2.md`:
+
+- **S14.4 — one final cleanup round** (1 implementation pass + 1 repair round, nothing else):
+  1. **Mechanism 1**: Restore direct `FAST_CAPTURED_CELLS` received-upvalue `CallLocal` through a shared `#[inline(never)] push_owned_borrowed_args_frame` (one `Function` clone, no `[Value; 2]` staging); target `plain_function_call`, `math-spectral-norm`, `many_locals_call` back to S14.2b-r1 instruction ratios (±1%).
+  2. **Mechanism 2 (`moment/dates`)**: Bisect `d45c657c -> 7ebce2e6` on `moment/dates` (instructions and materialization count), name and fix/revert the edit that added `+60.7k` materializations, shrink `try_fast_call_global` back via the shared helper, and diagnose `NewFunction` (`744k`) — fixing it only if a clean general fix fits under existing invariants, else reporting what it would take.
+  3. **Mechanism 3**: Hoisted top-level functions through `realm_binding_slots` / `local_upvalue_cell` preserving exact reassignment, deletion, cross-script shadowing, and sloppy/strict semantics, backed by a `compare-qjs` fixture reassigning a hoisted global function between calls from a fast frame and a loop.
+  4. **Explain `big.js 1.0219i` and `matter-js 1.0220i`**: Identify the exact mechanism (unchanged since S14.2b); fix only if small and general, else report.
+  5. **Wall vs instructions (`moment`, `immutable`)**: Diagnose whether `> 3%` wall-over-instructions gaps are layout (32-byte alignment / JCC erratum or padding probe) or microarchitectural (cache misses / branch mispredictions).
+- **Gates & stop rule**: `run_frame_dispatch::<false>` `(%rbp) <= 316` and `pbc = 0`, trampolines `0 pbc`, combined slow delta `<= +1 KiB`; 40-case 9-pair screen vs `da537c75` must put every lane `< 1.000` in **both** instructions and wall. If any lane is `>= 1.000` after S14.4's repair, stop and report (no further round). If all pass, run the full pre-preview suite (§3.2 + Amendments 3 & 4 + differential fuzzing + complete Test262 `--all --exact` + `Atomics` agents) and 3-block preview vs `da537c75`, record receipts in §7, and report.
+
 
