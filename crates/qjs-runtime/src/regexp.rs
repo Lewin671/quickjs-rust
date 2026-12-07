@@ -569,6 +569,66 @@ pub(crate) fn native_regexp_prototype_test(
     Ok(Value::boolean(true))
 }
 
+/// Callback-free in-place `RegExp.prototype.test` fast path for
+/// `eval_fast_native_in_place`. Falls back (`None`) on non-RegExp receivers,
+/// non-string inputs, accessor/missing/out-of-range/non-writable `lastIndex`,
+/// compilation/match errors, or pending interrupts.
+pub(crate) fn fast_regexp_prototype_test_in_realm(
+    this_val: &Value,
+    args: &[Value],
+    realm: &crate::function::Realm,
+) -> Option<Value> {
+    let object = this_val.as_object()?;
+    let RegexpData {
+        source,
+        global,
+        sticky,
+        compile_flags,
+        ..
+    } = regexp_data(object)?;
+    let input = args.first().and_then(Value::as_js_string)?;
+    let last_index_num = match object.own_data_property_read("lastIndex") {
+        crate::value::OwnDataPropertyRead::Data(v) => v.as_number()?,
+        _ => return None,
+    };
+    let stateful = global || sticky;
+    let start = if !stateful || last_index_num.is_nan() || last_index_num <= 0.0 {
+        0
+    } else if last_index_num.is_finite() && last_index_num <= 9_007_199_254_740_991.0 {
+        last_index_num.trunc() as usize
+    } else {
+        return None;
+    };
+
+    let (program, mut scratch) = {
+        let mut cache = realm.regexp_programs().try_borrow_mut().ok()?;
+        let program = cache.program(&source, compile_flags).ok()?;
+        let scratch = cache.take_scratch();
+        (program, scratch)
+    };
+    let match_result = vm::exec_test(
+        &program,
+        input,
+        start,
+        sticky,
+        &mut scratch,
+        Some(realm.group().stack_policy().as_ref()),
+    );
+    realm.regexp_programs().borrow_mut().put_scratch(scratch);
+    let match_result = match_result.ok()?;
+
+    if stateful {
+        let next_idx = match_result.map_or(0, |(_, end)| end);
+        if !matches!(
+            object.write_existing_own_data_property("lastIndex", &Value::number(next_idx as f64)),
+            crate::value::OwnDataPropertyWrite::Written
+        ) {
+            return None;
+        }
+    }
+    Some(Value::boolean(match_result.is_some()))
+}
+
 #[derive(Clone, Copy)]
 enum RegExpSlotField {
     Source,

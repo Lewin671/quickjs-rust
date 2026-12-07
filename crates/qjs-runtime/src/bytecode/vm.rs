@@ -442,6 +442,10 @@ impl Vm<'_, '_> {
                         .active_storage
                         .fast_frames
                         .resize(new_len, unchecked::FastFrame::zeroed());
+                    self.runtime
+                        .active_storage
+                        .fast_actives
+                        .resize(new_len, ActiveFrameCache::default());
                 }
                 self.active.authoritative_slots
             };

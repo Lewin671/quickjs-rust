@@ -9,8 +9,9 @@
 //!
 //! 1. **Disjoint aliasing (`ActiveAccess`)**: `ActiveAccess::Unique` is handed
 //!    out only for depth-0 `vm_active` (exclusively borrowed by
-//!    `enter_fast_segment`); immutable `&DirectLeafTemplate::clean_active` is
-//!    strictly `ActiveAccess::Shared`.
+//!    `enter_fast_segment`) or depth `d > 0` slots in `storage.fast_actives`
+//!    (`FAST_OWNED_ACTIVE`, disjoint per depth); immutable
+//!    `&DirectLeafTemplate::clean_active` is strictly `ActiveAccess::Shared`.
 //! 2. **Monotonic non-overlapping register windows & provenance**: every
 //!    `FastFrame::regs_ptr` is derived from `storage.registers.as_mut_ptr()`,
 //!    monotonically increases by `cur.width + PREFIX`, and is verified
@@ -27,11 +28,12 @@
 //!    `js_frames < max_js_frames`, and fast return decrements it.
 //! 6. **Clean register teardown**: fast return clears every written register
 //!    and prefix slot back to `Value::undefined()`.
-//! 7. **Structural pointer lifetime across `Vec` growth**: neither
-//!    `storage.fast_frames` nor `storage.registers` is ever grown or
-//!    reallocated inside `enter_fast_segment`. Any growth happens only after
-//!    leaving the fast segment and materializing pending frames; verified by
-//!    entry/exit `debug_assert!`s on both buffer pointers and lengths.
+//! 7. **Structural pointer lifetime across `Vec` growth**: none of
+//!    `storage.fast_frames`, `storage.fast_actives`, or `storage.registers` is
+//!    ever grown or reallocated inside `enter_fast_segment`. Any growth happens
+//!    only after leaving the fast segment and materializing pending frames;
+//!    verified by entry/exit `debug_assert!`s on all three buffer pointers and
+//!    lengths.
 
 use std::cell::Cell;
 use std::marker::PhantomData;
@@ -39,21 +41,131 @@ use std::ptr::NonNull;
 
 use super::{AfterPc, Brand, CodeRef, Pc, RegWindow, SegmentTag, VerifiedInsts, VerifiedTables};
 use crate::bytecode::frame_bank::{
-    CLEAN_SIMPLE, FAST_CAPTURED_CELLS, FrameHeader, FrameStorage, LEXICAL_THIS, PREFIX,
+    CLEAN_SIMPLE, DIRECT_EVAL_WITH_STACK, DIRECT_MUTABLE_UPVALUES, FAST_CAPTURED_CELLS,
+    FAST_RECEIVED_INDEX_BITS, FrameHeader, FrameStorage, HAS_GLOBAL_ROOT, LEXICAL_THIS, PREFIX,
     READONLY_UPVALUES, RECEIVER, STRICT, TARGET, clear_slot, store_into_undefined_slot, store_slot,
 };
-use crate::bytecode::ir::Bytecode;
+use crate::bytecode::ir::{Bytecode, DirectLeafTemplate};
 use crate::bytecode::reg_code::{FLAG_SRC_LOCAL, NO_REG, RegInst, RegOp};
 use crate::bytecode::vm::ActiveFrameCache;
 use crate::bytecode::vm::frame_access::{ALL_LOCALS_FAST_READ, resolve_frame_bytecode_and_realm};
 use crate::bytecode::vm::inline_data::FrameMeta;
 use crate::bytecode::vm_bindings::clone_local_value;
 use crate::bytecode::vm_call_fast::{
-    FAST_CALL_IN_DISPATCH, FAST_CALL_KIND_MASK, FAST_CALL_NO_THIS, FAST_CALL_READONLY_UPVALUES,
+    BorrowedCalleeAction, FAST_CALL_DIRECT_MUTABLE_UPVALUES, FAST_CALL_IN_DISPATCH,
+    FAST_CALL_KIND_MASK, FAST_CALL_NO_THIS, FAST_CALL_READONLY_UPVALUES, classify_borrowed_callee,
 };
+use crate::bytecode::vm_fast_native::try_fast_native_borrowed_args_values;
 use crate::context::{ActivationContext, CallSlotRef, Realm};
 use crate::property::atom::AtomDomain;
 use crate::{Function, Value};
+
+#[inline(always)]
+fn plain_call_admits_in_dispatch(func: &Function, raw_kind: u8) -> bool {
+    (raw_kind & FAST_CALL_IN_DISPATCH) != 0
+        && ((raw_kind & FAST_CALL_NO_THIS) != 0 || (func.is_strict && !func.lexical_this))
+        && func.lexical_scope_proof.get() == 0
+}
+
+#[inline(always)]
+fn fast_read_slot_128(active: &ActiveFrameCache, slot: usize) -> bool {
+    if slot < 64 {
+        ((active.fast_read_locals as u64) & (1_u64 << slot)) != 0
+    } else if slot < 128 {
+        (((active.fast_read_locals >> 64) as u64) & (1_u64 << (slot - 64))) != 0
+    } else {
+        false
+    }
+}
+
+/// Cold teardown for returning fast frames with more than two disjoint written
+/// register ranges (`written_range_count == u8::MAX`).
+///
+/// # Safety
+/// `regs_base` must point to `width` live register slots of the returning frame
+/// and `bytecode` must remain valid for the duration of the call.
+#[cold]
+#[inline(never)]
+unsafe fn clear_written_from_bytecode(
+    regs_base: *mut Value,
+    width: usize,
+    bytecode: *const Bytecode,
+) {
+    // SAFETY: Caller proved `regs_base..regs_base + width` and `bytecode` are live.
+    unsafe {
+        let regs = std::slice::from_raw_parts_mut(regs_base, width);
+        for range in (&*bytecode).reg_code.written_ranges.iter() {
+            let start = usize::from(range.start);
+            let end = usize::from(range.end).min(width);
+            if let Some(slice) = regs.get_mut(start..end) {
+                for slot in slice {
+                    clear_slot(slot);
+                }
+            }
+        }
+    }
+}
+
+/// Callback-free local read for non-`fast_read_locals` `CallLocal`/`CallGlobal`
+/// operands (global-root script `local_global_caches`, `FAST_CAPTURED_CELLS`
+/// received upvalues, and warm captured cells).
+///
+/// # Safety
+/// `slot < usize::from(cur.width)` and `cur` is a live `FastFrame`.
+#[inline]
+unsafe fn load_local_value_for_call(
+    cur: &FastFrame,
+    active: &ActiveFrameCache,
+    slot: usize,
+    dst: &mut Value,
+) -> bool {
+    if (active.fast_local_flags & ALL_LOCALS_FAST_READ) != 0 || fast_read_slot_128(active, slot) {
+        // SAFETY: `slot < cur.width` was verified by the caller (Invariant 2).
+        let val = clone_local_value(unsafe { &*cur.regs_ptr.add(slot) });
+        store_slot(dst, val);
+        return true;
+    }
+    let flags = cur.header_flags;
+    if (flags & HAS_GLOBAL_ROOT) != 0 {
+        let meta = cur.meta();
+        if meta.fast_global_guards(active)
+            && let Some(Some(cache)) = meta.bytecode().reg_code.local_global_caches.get(slot)
+        {
+            return cache.try_load_into(cur.realm(), dst);
+        }
+        return false;
+    }
+    if (flags & FAST_CAPTURED_CELLS) != 0 && slot < FAST_RECEIVED_INDEX_BITS {
+        let idx = cur.bytecode().fast_received_index[slot];
+        if idx != u8::MAX
+            && let Some(owner) = cur.callee_fn()
+            && let Some(cell) = owner.upvalues.get(usize::from(idx))
+        {
+            return cell.copy_value_into(dst);
+        }
+    }
+    if slot < 128 && (flags & DIRECT_EVAL_WITH_STACK) == 0 {
+        let meta = cur.meta();
+        let bit = 1_u128 << slot;
+        if !active.has_binding_scope()
+            && !meta.bytecode().contains_direct_eval()
+            && meta.scope_cursor_is_none()
+            && ((flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0
+                || (active.initialized_mutable_slots & bit) != 0
+                || ((active.realm_binding_slots & bit) != 0
+                    && cur.realm().binding_cells().generation() == active.realm_binding_generation))
+            && let Some(cell) = meta.local_upvalue_cell(slot)
+        {
+            return cell.copy_value_into(dst);
+        }
+        if (meta.indexed_cell_slots() & bit) != 0
+            && let Some(cell) = meta.local_upvalue_cell(slot)
+        {
+            return cell.copy_value_into(dst);
+        }
+    }
+    false
+}
 
 #[inline(always)]
 fn is_fast_object_receiver(value: &Value) -> bool {
@@ -386,6 +498,7 @@ impl<'s, 'c> FrameRef<'s, 'c> {
 pub(in crate::bytecode::vm) struct FastCtx<'c> {
     frame_base: *mut FastFrame,
     frame_limit: *mut FastFrame,
+    fast_actives_base: *mut ActiveFrameCache,
     regs_end: *mut Value,
     js_frames: &'c Cell<usize>,
     max_js_frames: usize,
@@ -411,6 +524,121 @@ impl<'c> FastCtx<'c> {
         let depth = unsafe { frame.ptr.as_ptr().offset_from(self.frame_base) };
         debug_assert!(depth >= 0);
         depth as usize
+    }
+
+    /// Computes callee `header_flags`, `active_ptr`, and `FAST_OWNED_ACTIVE`
+    /// flag for an admitted `FAST_CALL_IN_DISPATCH` callee at `next_ptr`.
+    ///
+    /// # Safety
+    /// `next_ptr` must lie in `(self.frame_base, self.frame_limit]` so its
+    /// depth indexes a valid disjoint slot in `storage.fast_actives`.
+    #[inline(always)]
+    unsafe fn install_callee_active_and_flags(
+        &self,
+        next_ptr: *mut FastFrame,
+        func: &Function,
+        tpl: &DirectLeafTemplate,
+        raw_kind: u8,
+    ) -> (u32, *mut ActiveFrameCache, u8) {
+        let base_kind = raw_kind & FAST_CALL_KIND_MASK;
+        let (kind_flag, init_mutable, realm_binding_slots) = match base_kind {
+            FAST_CALL_READONLY_UPVALUES => (
+                READONLY_UPVALUES | FAST_CAPTURED_CELLS,
+                0_u128,
+                func.realm_upvalue_slots & tpl.received_upvalue_mask,
+            ),
+            FAST_CALL_DIRECT_MUTABLE_UPVALUES => (
+                DIRECT_MUTABLE_UPVALUES | FAST_CAPTURED_CELLS,
+                if func.has_initialized_mutable_upvalues() {
+                    tpl.initialized_mutable_cells
+                } else {
+                    0_u128
+                },
+                func.realm_upvalue_slots & tpl.received_upvalue_mask,
+            ),
+            _ => (0_u32, 0_u128, 0_u128),
+        };
+        let mut callee_flags = CLEAN_SIMPLE | kind_flag;
+        if func.is_strict {
+            callee_flags |= STRICT;
+        }
+        if func.lexical_this {
+            callee_flags |= LEXICAL_THIS;
+        }
+        if tpl.static_active_safe && init_mutable == 0 && realm_binding_slots == 0 {
+            (
+                callee_flags,
+                std::ptr::from_ref(&tpl.clean_active).cast_mut(),
+                0,
+            )
+        } else {
+            // SAFETY: `next_ptr` is within `(self.frame_base, self.frame_limit]` and
+            // `storage.fast_actives.len() >= storage.fast_frames.len()` (Invariant 7).
+            let active_slot = unsafe {
+                let next_depth = next_ptr.offset_from(self.frame_base) as usize;
+                let slot = self.fast_actives_base.add(next_depth);
+                let mut active = tpl.clean_active;
+                active.initialized_mutable_slots = init_mutable;
+                active.realm_binding_slots = realm_binding_slots;
+                *slot = active;
+                slot
+            };
+            (callee_flags, active_slot, FAST_OWNED_ACTIVE)
+        }
+    }
+
+    /// Evaluates a pure native builtin in place without materializing the
+    /// active fast chain, resuming the caller at `after_pc`.
+    ///
+    /// # Safety
+    /// `frame_ptr` is a live `FastFrame` and `dst` is either `NO_REG` or `< cur.width`.
+    #[inline(never)]
+    unsafe fn try_fast_native_values_in_frame<'s>(
+        &self,
+        frame_ptr: *mut FastFrame,
+        after_pc: AfterPc<'s>,
+        func: &Function,
+        args: &mut [Value],
+        dst: u16,
+    ) -> Option<FrameRef<'s, 'c>> {
+        // SAFETY: Caller verified `frame_ptr` and `dst` bounds.
+        unsafe {
+            let cur = &mut *frame_ptr;
+            let result = try_fast_native_borrowed_args_values(cur.realm(), func, args)?;
+            if dst != NO_REG {
+                store_slot(&mut *cur.regs_ptr.add(usize::from(dst)), result);
+            }
+            cur.resume_pc = after_pc.0;
+            Some(FrameRef::from_ptr(frame_ptr))
+        }
+    }
+
+    /// # Safety
+    /// `frame_ptr` is a live `FastFrame` and `arg0`, `arg1`, `dst` are in bounds.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
+    unsafe fn try_fast_native_local_in_frame<'s>(
+        &self,
+        frame_ptr: *mut FastFrame,
+        after_pc: AfterPc<'s>,
+        func: &Function,
+        arg0: usize,
+        arg1: usize,
+        argc: usize,
+        dst: u16,
+    ) -> Option<FrameRef<'s, 'c>> {
+        // SAFETY: Caller verified `frame_ptr`, `arg0`, `arg1`, and `dst` bounds.
+        unsafe {
+            let cur = &*frame_ptr;
+            let mut buf = [Value::undefined(), Value::undefined()];
+            if argc >= 1 {
+                buf[0] = clone_local_value(&*cur.regs_ptr.add(arg0));
+                if argc >= 2 {
+                    buf[1] = clone_local_value(&*cur.regs_ptr.add(arg1));
+                }
+            }
+            self.try_fast_native_values_in_frame(frame_ptr, after_pc, func, &mut buf[..argc], dst)
+        }
     }
 
     /// Out-of-line in-dispatch `Return` trampoline (Design B).
@@ -444,7 +672,9 @@ impl<'c> FastCtx<'c> {
             let regs_base = cur.regs_ptr;
             let ret_val = std::ptr::replace(regs_base.add(src_reg), Value::undefined());
             let range_count = cur.written_range_count;
-            if range_count >= 1 {
+            if range_count == u8::MAX {
+                clear_written_from_bytecode(regs_base, usize::from(cur.width), cur.bytecode);
+            } else if range_count >= 1 {
                 let (s0, e0) = cur.written_ranges[0];
                 let mut p = regs_base.add(usize::from(s0));
                 let end_p = regs_base.add(usize::from(e0));
@@ -525,25 +755,22 @@ impl<'c> FastCtx<'c> {
             }
             let active_ref = &*cur.active_ptr;
             let all_fast = (active_ref.fast_local_flags & ALL_LOCALS_FAST_READ) != 0;
-            let low = active_ref.fast_read_locals as u64;
-            if !all_fast && argc >= 1 {
-                if arg0 >= 64 || (low & (1_u64 << arg0)) == 0 {
-                    return None;
-                }
-                if argc >= 2 && (arg1 >= 64 || (low & (1_u64 << arg1)) == 0) {
-                    return None;
-                }
-            }
-            let callee_fast = all_fast || (callee_slot < 64 && (low & (1_u64 << callee_slot)) != 0);
-            if callee_fast {
+            let args_fast = all_fast
+                || (argc == 0
+                    || (fast_read_slot_128(active_ref, arg0)
+                        && (argc < 2 || fast_read_slot_128(active_ref, arg1))));
+            let callee_fast = all_fast || fast_read_slot_128(active_ref, callee_slot);
+            if callee_fast && args_fast {
                 let regs_base = cur.regs_ptr;
                 let callee_val_ptr = regs_base.add(callee_slot) as *const Value;
                 let func = (*callee_val_ptr).as_function()?;
+                if func.native_entry.is_some() {
+                    return self.try_fast_native_local_in_frame(
+                        frame_ptr, after_pc, func, arg0, arg1, argc, dst,
+                    );
+                }
                 let raw_kind = func.fast_call_kind.get();
-                if (raw_kind & (FAST_CALL_IN_DISPATCH | FAST_CALL_NO_THIS))
-                    != (FAST_CALL_IN_DISPATCH | FAST_CALL_NO_THIS)
-                    || func.lexical_scope_proof.get() != 0
-                {
+                if !plain_call_admits_in_dispatch(func, raw_kind) {
                     return None;
                 }
                 let bc = func.bytecode.as_deref()?;
@@ -555,6 +782,9 @@ impl<'c> FastCtx<'c> {
                     return None;
                 }
                 let callee_regs_ptr = regs_base.add(callee_rel);
+                let next_ptr = frame_ptr.add(1);
+                let (callee_flags, callee_active_ptr, active_flag) =
+                    self.install_callee_active_and_flags(next_ptr, func, tpl, raw_kind);
                 cur.resume_pc = after_pc.0;
                 let copy_count = argc.min(usize::from(tpl.param_count));
                 if copy_count >= 1 {
@@ -572,20 +802,9 @@ impl<'c> FastCtx<'c> {
                     }
                 }
                 let realm = func.creation_realm();
-                let mut callee_flags = CLEAN_SIMPLE;
-                if (raw_kind & FAST_CALL_KIND_MASK) == FAST_CALL_READONLY_UPVALUES {
-                    callee_flags |= READONLY_UPVALUES | FAST_CAPTURED_CELLS;
-                }
-                if func.is_strict {
-                    callee_flags |= STRICT;
-                }
-                if func.lexical_this {
-                    callee_flags |= LEXICAL_THIS;
-                }
-                let next_ptr = frame_ptr.add(1);
                 *next_ptr = FastFrame {
                     regs_ptr: callee_regs_ptr,
-                    active_ptr: std::ptr::from_ref(&tpl.clean_active).cast_mut(),
+                    active_ptr: callee_active_ptr,
                     resume_pc: bc.reg_code.insts.as_ptr(),
                     bytecode: bc as *const Bytecode,
                     realm: realm as *const Realm,
@@ -600,46 +819,92 @@ impl<'c> FastCtx<'c> {
                     width: tpl.num_registers,
                     dst,
                     written_range_count: tpl.written_range_count,
-                    fast_flags: FAST_BORROWED_CALLEE,
+                    fast_flags: FAST_BORROWED_CALLEE | active_flag,
                 };
                 self.js_frames.set(js_frames + 1);
                 crate::diagnostics::count!(ordinary_call_attempts);
                 crate::diagnostics::count!(in_dispatch_fast_calls);
                 return Some(FrameRef::from_ptr(next_ptr));
             }
+            self.try_fast_call_local_slow(frame_ptr, after_pc, callee_slot, arg0, arg1, argc, dst)
+        }
+    }
 
-            // Received-upvalue callee path (cloned into callee prefix[0]).
-            if (cur.header_flags & FAST_CAPTURED_CELLS) != 0
-                && let Some(&idx) = (&*cur.bytecode).fast_received_index.get(callee_slot)
-                && idx != u8::MAX
-                && let Some(owner) = cur.callee_fn()
-                && let Some(cell) = owner.upvalues.get(usize::from(idx))
+    /// Cold-path `CallLocal` resolver for captured-cell / global-root-script
+    /// callees or arguments and native callees.
+    ///
+    /// # Safety
+    /// Caller verified `frame_ptr < self.frame_limit`, `js_frames < max_js_frames`,
+    /// and all register bounds against `cur.width`.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
+    unsafe fn try_fast_call_local_slow<'s>(
+        &self,
+        frame_ptr: *mut FastFrame,
+        after_pc: AfterPc<'s>,
+        callee_slot: usize,
+        arg0: usize,
+        arg1: usize,
+        argc: usize,
+        dst: u16,
+    ) -> Option<FrameRef<'s, 'c>> {
+        // SAFETY: Preconditions established by `try_fast_call_local`.
+        unsafe {
+            let cur = &*frame_ptr;
+            let active_ref = &*cur.active_ptr;
+            let action = if (active_ref.fast_local_flags & ALL_LOCALS_FAST_READ) != 0
+                || fast_read_slot_128(active_ref, callee_slot)
             {
-                let maybe_func = {
-                    let guard = cell.borrow_state();
-                    if let crate::binding::BindingState::Initialized(val) = &*guard
-                        && let Some(f) = val.as_function()
-                    {
-                        let rk = f.fast_call_kind.get();
-                        if (rk & (FAST_CALL_IN_DISPATCH | FAST_CALL_NO_THIS))
-                            == (FAST_CALL_IN_DISPATCH | FAST_CALL_NO_THIS)
-                            && f.lexical_scope_proof.get() == 0
-                        {
-                            Some((f.clone(), rk))
-                        } else {
-                            None
-                        }
-                    } else {
-                        None
-                    }
-                };
-                if let Some((func, raw_kind)) = maybe_func {
-                    return self.push_owned_borrowed_args_frame(
-                        frame_ptr, after_pc, func, raw_kind, arg0, arg1, argc, dst,
-                    );
+                classify_borrowed_callee(&*cur.regs_ptr.add(callee_slot))
+            } else if (cur.header_flags & HAS_GLOBAL_ROOT) != 0 {
+                let meta = cur.meta();
+                if !meta.fast_global_guards(active_ref) {
+                    return None;
+                }
+                let cache = meta
+                    .bytecode()
+                    .reg_code
+                    .local_global_caches
+                    .get(callee_slot)?
+                    .as_ref()?;
+                cache.load_borrowed_callee(cur.realm())?
+            } else {
+                let mut callee_val = Value::undefined();
+                if !load_local_value_for_call(cur, active_ref, callee_slot, &mut callee_val) {
+                    return None;
+                }
+                classify_borrowed_callee(&callee_val)
+            };
+
+            let mut arg_vals = [Value::undefined(), Value::undefined()];
+            if argc >= 1 {
+                if !load_local_value_for_call(cur, active_ref, arg0, &mut arg_vals[0]) {
+                    return None;
+                }
+                if argc >= 2 && !load_local_value_for_call(cur, active_ref, arg1, &mut arg_vals[1])
+                {
+                    return None;
                 }
             }
-            None
+
+            match action {
+                BorrowedCalleeAction::Native(func) => self.try_fast_native_values_in_frame(
+                    frame_ptr,
+                    after_pc,
+                    &func,
+                    &mut arg_vals[..argc],
+                    dst,
+                ),
+                BorrowedCalleeAction::JsLeaf { func, kind } => {
+                    if !plain_call_admits_in_dispatch(&func, kind) {
+                        return None;
+                    }
+                    self.push_owned_values_frame(
+                        frame_ptr, after_pc, func, kind, arg_vals, argc, dst,
+                    )
+                }
+                BorrowedCalleeAction::NotFast => None,
+            }
         }
     }
 
@@ -679,52 +944,77 @@ impl<'c> FastCtx<'c> {
                 return None;
             }
             let active_ref = &*cur.active_ptr;
-            if (active_ref.fast_local_flags & ALL_LOCALS_FAST_READ) == 0 && argc >= 1 {
-                let low = active_ref.fast_read_locals as u64;
-                if arg0 >= 64 || (low & (1_u64 << arg0)) == 0 {
-                    return None;
-                }
-                if argc >= 2 && (arg1 >= 64 || (low & (1_u64 << arg1)) == 0) {
-                    return None;
-                }
-            }
             let cur_bc = &*cur.bytecode;
             let cache = cur_bc.reg_code.global_caches().get(str_idx)?;
             let meta = cur.meta();
             if !meta.can_fast_read_global(active_ref, cache) {
                 return None;
             }
-            let Some(crate::bytecode::vm_call_fast::BorrowedCalleeAction::JsLeaf { func, kind }) =
-                cache.load_borrowed_callee(cur.realm())
-            else {
-                return None;
+            let action = cache.load_borrowed_callee(cur.realm())?;
+            let mut arg_vals = [Value::undefined(), Value::undefined()];
+            let load_args = |vals: &mut [Value; 2]| -> bool {
+                if (active_ref.fast_local_flags & ALL_LOCALS_FAST_READ) != 0
+                    || (argc == 0
+                        || (fast_read_slot_128(active_ref, arg0)
+                            && (argc < 2 || fast_read_slot_128(active_ref, arg1))))
+                {
+                    if argc >= 1 {
+                        vals[0] = clone_local_value(&*cur.regs_ptr.add(arg0));
+                        if argc >= 2 {
+                            vals[1] = clone_local_value(&*cur.regs_ptr.add(arg1));
+                        }
+                    }
+                    true
+                } else {
+                    if argc >= 1 && !load_local_value_for_call(cur, active_ref, arg0, &mut vals[0])
+                    {
+                        return false;
+                    }
+                    if argc >= 2 && !load_local_value_for_call(cur, active_ref, arg1, &mut vals[1])
+                    {
+                        return false;
+                    }
+                    true
+                }
             };
-            if (kind & (FAST_CALL_IN_DISPATCH | FAST_CALL_NO_THIS))
-                != (FAST_CALL_IN_DISPATCH | FAST_CALL_NO_THIS)
-                || func.lexical_scope_proof.get() != 0
-            {
-                return None;
+            match action {
+                BorrowedCalleeAction::JsLeaf { func, kind } => {
+                    if !plain_call_admits_in_dispatch(&func, kind) || !load_args(&mut arg_vals) {
+                        return None;
+                    }
+                    self.push_owned_values_frame(
+                        frame_ptr, after_pc, func, kind, arg_vals, argc, dst,
+                    )
+                }
+                BorrowedCalleeAction::Native(func) => {
+                    if !load_args(&mut arg_vals) {
+                        return None;
+                    }
+                    self.try_fast_native_values_in_frame(
+                        frame_ptr,
+                        after_pc,
+                        &func,
+                        &mut arg_vals[..argc],
+                        dst,
+                    )
+                }
+                BorrowedCalleeAction::NotFast => None,
             }
-            self.push_owned_borrowed_args_frame(
-                frame_ptr, after_pc, func, kind, arg0, arg1, argc, dst,
-            )
         }
     }
 
     /// # Safety
-    /// Caller verified `frame_ptr < self.frame_limit`, `arg0`/`arg1`/`dst`
-    /// bounds, `FAST_CALL_IN_DISPATCH | FAST_CALL_NO_THIS`, and
-    /// `self.js_frames.get() < self.max_js_frames`.
+    /// Caller verified `frame_ptr < self.frame_limit`, `dst` bounds,
+    /// `plain_call_admits_in_dispatch`, and `js_frames < max_js_frames`.
     #[allow(clippy::too_many_arguments)]
     #[inline(never)]
-    unsafe fn push_owned_borrowed_args_frame<'s>(
+    unsafe fn push_owned_values_frame<'s>(
         &self,
         frame_ptr: *mut FastFrame,
         after_pc: AfterPc<'s>,
         func: Function,
         raw_kind: u8,
-        arg0: usize,
-        arg1: usize,
+        mut arg_vals: [Value; 2],
         argc: usize,
         dst: u16,
     ) -> Option<FrameRef<'s, 'c>> {
@@ -733,42 +1023,45 @@ impl<'c> FastCtx<'c> {
             let cur = &mut *frame_ptr;
             let cur_width = usize::from(cur.width);
             let regs_base = cur.regs_ptr;
+            let next_ptr = frame_ptr.add(1);
             let (
                 callee_width,
                 callee_code_base,
                 callee_bc_ptr,
                 callee_realm_ptr,
+                callee_flags,
                 callee_active_ptr,
+                active_flag,
                 param_count,
                 param_base,
                 written_ranges,
                 written_range_count,
-                is_strict,
-                lexical_this,
             ) = {
                 let bc = func.bytecode.as_deref()?;
                 let tpl = bc.direct_leaf_template()?;
+                let callee_width = usize::from(tpl.num_registers);
+                let avail_slots = self.regs_end.offset_from(regs_base) as usize;
+                if cur_width + PREFIX + callee_width > avail_slots {
+                    return None;
+                }
+                let (callee_flags, callee_active_ptr, active_flag) =
+                    self.install_callee_active_and_flags(next_ptr, &func, tpl, raw_kind);
                 let realm = func.creation_realm();
                 (
-                    usize::from(tpl.num_registers),
+                    callee_width,
                     bc.reg_code.insts.as_ptr(),
                     bc as *const Bytecode,
                     realm as *const Realm,
-                    std::ptr::from_ref(&tpl.clean_active).cast_mut(),
+                    callee_flags,
+                    callee_active_ptr,
+                    active_flag,
                     usize::from(tpl.param_count),
                     usize::from(tpl.contiguous_param_base),
                     tpl.written_ranges_inline,
                     tpl.written_range_count,
-                    func.is_strict,
-                    func.lexical_this,
                 )
             };
-            let avail_slots = self.regs_end.offset_from(regs_base) as usize;
-            let callee_rel = cur_width + PREFIX;
-            if callee_rel + callee_width > avail_slots {
-                return None;
-            }
-            let callee_regs_ptr = regs_base.add(callee_rel);
+            let callee_regs_ptr = regs_base.add(cur_width + PREFIX);
             cur.resume_pc = after_pc.0;
             let prefix0_ptr = callee_regs_ptr.sub(PREFIX);
             store_into_undefined_slot(&mut *prefix0_ptr, Value::function(func));
@@ -776,29 +1069,14 @@ impl<'c> FastCtx<'c> {
             let copy_count = argc.min(param_count);
             if copy_count >= 1 {
                 debug_assert!(param_base + copy_count <= callee_width);
-                store_into_undefined_slot(
-                    &mut *callee_regs_ptr.add(param_base),
-                    clone_local_value(&*regs_base.add(arg0)),
-                );
+                let v0 = std::mem::replace(&mut arg_vals[0], Value::undefined());
+                store_into_undefined_slot(&mut *callee_regs_ptr.add(param_base), v0);
                 if copy_count >= 2 {
-                    store_into_undefined_slot(
-                        &mut *callee_regs_ptr.add(param_base + 1),
-                        clone_local_value(&*regs_base.add(arg1)),
-                    );
+                    let v1 = std::mem::replace(&mut arg_vals[1], Value::undefined());
+                    store_into_undefined_slot(&mut *callee_regs_ptr.add(param_base + 1), v1);
                 }
             }
-            let mut callee_flags = CLEAN_SIMPLE;
-            if (raw_kind & FAST_CALL_KIND_MASK) == FAST_CALL_READONLY_UPVALUES {
-                callee_flags |= READONLY_UPVALUES | FAST_CAPTURED_CELLS;
-            }
-            if is_strict {
-                callee_flags |= STRICT;
-            }
-            if lexical_this {
-                callee_flags |= LEXICAL_THIS;
-            }
             let callee_base_idx = cur.regs_base_idx + cur.width as u32 + PREFIX as u32;
-            let next_ptr = frame_ptr.add(1);
             *next_ptr = FastFrame {
                 regs_ptr: callee_regs_ptr,
                 active_ptr: callee_active_ptr,
@@ -816,7 +1094,7 @@ impl<'c> FastCtx<'c> {
                 width: callee_width as u16,
                 dst,
                 written_range_count,
-                fast_flags: 0,
+                fast_flags: active_flag,
             };
             self.js_frames.set(self.js_frames.get() + 1);
             crate::diagnostics::count!(ordinary_call_attempts);
@@ -876,10 +1154,7 @@ impl<'c> FastCtx<'c> {
                 {
                     return None;
                 }
-            } else if (raw_kind & (FAST_CALL_IN_DISPATCH | FAST_CALL_NO_THIS))
-                != (FAST_CALL_IN_DISPATCH | FAST_CALL_NO_THIS)
-                || func.lexical_scope_proof.get() != 0
-            {
+            } else if !plain_call_admits_in_dispatch(func, raw_kind) {
                 return None;
             }
             let bc = func.bytecode.as_deref()?;
@@ -891,17 +1166,17 @@ impl<'c> FastCtx<'c> {
                 return None;
             }
             let callee_regs_ptr = regs_base.add(callee_rel);
+            let next_ptr = frame_ptr.add(1);
+            let (mut callee_flags, callee_active_ptr, active_flag) =
+                self.install_callee_active_and_flags(next_ptr, func, tpl, raw_kind);
             let callee_code_base = bc.reg_code.insts.as_ptr();
             let callee_bc_ptr = bc as *const Bytecode;
             let realm = func.creation_realm();
             let callee_realm_ptr = realm as *const Realm;
-            let callee_active_ptr = std::ptr::from_ref(&tpl.clean_active).cast_mut();
             let param_count = usize::from(tpl.param_count);
             let param_base = usize::from(tpl.contiguous_param_base);
             let written_ranges = tpl.written_ranges_inline;
             let written_range_count = tpl.written_range_count;
-            let is_strict = func.is_strict;
-            let lexical_this = func.lexical_this;
 
             // Commit: move callee (and optional receiver) into callee prefix.
             cur.resume_pc = after_pc.0;
@@ -909,7 +1184,6 @@ impl<'c> FastCtx<'c> {
             let prefix0_ptr = callee_regs_ptr.sub(PREFIX);
             store_into_undefined_slot(&mut *prefix0_ptr, callee_val);
 
-            let mut callee_flags = CLEAN_SIMPLE;
             if resolved {
                 if (raw_kind & FAST_CALL_NO_THIS) == 0 {
                     let recv = std::ptr::replace(regs_base.add(base_reg), Value::undefined());
@@ -923,15 +1197,6 @@ impl<'c> FastCtx<'c> {
                     clear_slot(&mut *regs_base.add(base_reg));
                 }
             }
-            if (raw_kind & FAST_CALL_KIND_MASK) == FAST_CALL_READONLY_UPVALUES {
-                callee_flags |= READONLY_UPVALUES | FAST_CAPTURED_CELLS;
-            }
-            if is_strict {
-                callee_flags |= STRICT;
-            }
-            if lexical_this {
-                callee_flags |= LEXICAL_THIS;
-            }
 
             let copy_count = argc.min(param_count);
             debug_assert!(param_base + copy_count <= callee_width);
@@ -944,7 +1209,6 @@ impl<'c> FastCtx<'c> {
             }
 
             let callee_base_idx = cur.regs_base_idx + cur.width as u32 + PREFIX as u32;
-            let next_ptr = frame_ptr.add(1);
             *next_ptr = FastFrame {
                 regs_ptr: callee_regs_ptr,
                 active_ptr: callee_active_ptr,
@@ -962,7 +1226,7 @@ impl<'c> FastCtx<'c> {
                 width: callee_width as u16,
                 dst,
                 written_range_count,
-                fast_flags: 0,
+                fast_flags: active_flag,
             };
             self.js_frames.set(js_frames + 1);
             crate::diagnostics::count!(ordinary_call_attempts);
@@ -1052,16 +1316,25 @@ pub(in crate::bytecode::vm) fn enter_fast_segment<
         );
     }
 
-    // Invariant 7: Any `fast_frames` sizing happens strictly BEFORE minting any
-    // `FrameRef`, and never inside `runner.run`.
-    let min_fast_frames = if allow_fast_calls { 64 } else { 1 };
+    // Invariant 7: Any `fast_frames` / `fast_actives` sizing happens strictly
+    // BEFORE minting any `FrameRef`, and never inside `runner.run`.
+    // 32 entries (~7.4 KiB for both buffers) stays well inside `StackPool`'s
+    // 16 KiB retention budget while doubling cleanly up to 512 on deep chains.
+    let min_fast_frames = if allow_fast_calls { 32 } else { 1 };
     if storage.fast_frames.len() < min_fast_frames {
         storage
             .fast_frames
             .resize(min_fast_frames, FastFrame::zeroed());
     }
     let fast_frames_len = storage.fast_frames.len();
+    if storage.fast_actives.len() < fast_frames_len {
+        storage
+            .fast_actives
+            .resize(fast_frames_len, ActiveFrameCache::default());
+    }
+    let fast_actives_len = storage.fast_actives.len();
     let frame_base = storage.fast_frames.as_mut_ptr();
+    let fast_actives_base = storage.fast_actives.as_mut_ptr();
     // SAFETY: `fast_frames_len >= min_fast_frames >= 1`.
     let frame_limit = unsafe { frame_base.add(fast_frames_len - 1) };
     let vm_active_ptr = vm_active as *mut ActiveFrameCache;
@@ -1105,6 +1378,7 @@ pub(in crate::bytecode::vm) fn enter_fast_segment<
     let ctx = FastCtx {
         frame_base,
         frame_limit,
+        fast_actives_base,
         regs_end,
         js_frames,
         max_js_frames,
@@ -1124,8 +1398,8 @@ pub(in crate::bytecode::vm) fn enter_fast_segment<
         },
         Pc(entry_ptr, brand),
     );
-    // Invariant 7: neither `storage.fast_frames` nor `storage.registers` may
-    // grow or reallocate while `FrameRef` / `RegWindow` are live.
+    // Invariant 7: none of `storage.fast_frames`, `storage.fast_actives`, or
+    // `storage.registers` may grow or reallocate while `FrameRef` / `RegWindow` are live.
     debug_assert_eq!(
         storage.fast_frames.as_mut_ptr(),
         frame_base,
@@ -1135,6 +1409,16 @@ pub(in crate::bytecode::vm) fn enter_fast_segment<
         storage.fast_frames.len(),
         fast_frames_len,
         "storage.fast_frames length changed during fast segment"
+    );
+    debug_assert_eq!(
+        storage.fast_actives.as_mut_ptr(),
+        fast_actives_base,
+        "storage.fast_actives reallocated during fast segment"
+    );
+    debug_assert_eq!(
+        storage.fast_actives.len(),
+        fast_actives_len,
+        "storage.fast_actives length changed during fast segment"
     );
     debug_assert_eq!(
         storage.registers.as_mut_ptr(),
@@ -1190,7 +1474,8 @@ pub(in crate::bytecode::vm) fn materialize_fast_frames(
             ff.argc as usize,
             ff.header_flags & !LEXICAL_THIS,
         );
-        // SAFETY: `ff.active_ptr` points to immutable `DirectLeafTemplate::clean_active`.
+        // SAFETY: `ff.active_ptr` points either to `storage.fast_actives[d]`
+        // (unmodified since segment exit) or immutable `DirectLeafTemplate::clean_active`.
         header.written = unsafe { (*ff.active_ptr).local_init_mask as u32 };
         header.pc = if d == fast_depth {
             exit_pc as u32
@@ -1228,7 +1513,8 @@ pub(in crate::bytecode::vm) fn materialize_fast_frames(
 
     // 3. Install top materialized frame's `ActiveFrameCache` into `vm_active`.
     let top_ff = storage.fast_frames[fast_depth];
-    // SAFETY: `top_ff.active_ptr` points to immutable `DirectLeafTemplate::clean_active`.
+    // SAFETY: `top_ff.active_ptr` points either to `storage.fast_actives[fast_depth]`
+    // (unmodified since segment exit) or immutable `DirectLeafTemplate::clean_active`.
     *vm_active = unsafe { *top_ff.active_ptr };
 }
 
@@ -1520,12 +1806,88 @@ mod tests {
         let reg_len = vm.runtime.active_storage.registers.len();
         drop(vm);
         assert!(
-            ff_len > 64,
-            "expected fast_frames to grow past 64 during depth-72 recursion, got {ff_len}"
+            ff_len > 32,
+            "expected fast_frames to grow past initial 32 during depth-72 recursion, got {ff_len}"
         );
         assert!(
             reg_len > 256,
             "expected registers to grow past initial headroom, got {reg_len}"
+        );
+    }
+
+    #[test]
+    fn s143_widening_owned_actives_upvalues_and_global_call_under_miri() {
+        let root = minimal_root();
+        let src = r#"
+            // 1. Top-level global-root script caller (`HAS_GLOBAL_ROOT` local_global_caches)
+            //    calling a recursive function with `realm_upvalue_slots != 0` and `let`/TDZ.
+            function recLet(n) {
+                let base = 1;
+                if (n <= 0) return base;
+                let prev = recLet(n - 1);
+                return base + prev;
+            }
+            var topSum = 0;
+            for (var i = 0; i < 4; i++) {
+                topSum += recLet(i);
+            }
+
+            // 2. DIRECT_MUTABLE_UPVALUES + ClearLocal + deep owned fast_actives growth past 64.
+            function testWidened() {
+                let acc = 0;
+                function mutRec(n) {
+                    let step = 1;
+                    acc += step;
+                    if (n <= 0) return acc;
+                    return mutRec(n - 1);
+                }
+                mutRec(1);
+                mutRec(70);
+                let rMut = mutRec(70);
+
+                // 3. Strict `this = undefined` on plain Call / CallLocal, and `this === arr` on CallResolved.
+                function strictThis(x) {
+                    "use strict";
+                    return (this === undefined ? 10 : 0) + x;
+                }
+                let arr = [strictThis];
+                let rStrict = strictThis(2) + (0, strictThis)(3) + arr[0](4);
+
+                // 4. Mid-chain materialization of a `let`/TDZ frame with live mutated `fast_actives`.
+                function matLet(n) {
+                    let before = n * 2;
+                    if (n <= 0) throw before;
+                    let after = matLet(n - 1);
+                    return before + after;
+                }
+                let rCaught = -1;
+                try {
+                    matLet(5);
+                } catch (e) {
+                    rCaught = e;
+                }
+                return rMut + "|" + rStrict + "|" + rCaught;
+            }
+            topSum + ";" + testWidened();
+        "#;
+        let program = qjs_parser::parse_script(src).expect("parse");
+        let bc = crate::compile_script(&program).expect("compile");
+        let (mut runtime, activation) = root.into_parts();
+        #[cfg(miri)]
+        {
+            runtime.stack_policy = std::rc::Rc::new(crate::stack_policy::StackPolicy::new(
+                crate::RuntimeOptions {
+                    native_stack_bytes: usize::MAX,
+                    ..crate::RuntimeOptions::default()
+                },
+            ));
+        }
+        let mut vm = crate::bytecode::vm::Vm::new(&bc, &mut runtime, activation).expect("vm");
+        let out = vm.run().expect("eval");
+        assert_eq!(out, Value::string_from_utf8("10;144|29|0"));
+        assert!(
+            vm.runtime.active_storage.fast_actives.len() > 32,
+            "expected fast_actives to grow alongside fast_frames past initial 32"
         );
     }
 }

@@ -79,11 +79,8 @@ fn classify_direct_leaf_kind(
         }
         if matches!(
             base_kind,
-            FAST_CALL_NO_UPVALUES | FAST_CALL_READONLY_UPVALUES
-        ) && func.realm_upvalue_slots == 0
-            && tpl.static_active_safe
-            && tpl.contiguous_param_base != NO_REG
-            && tpl.written_range_count <= 2
+            FAST_CALL_NO_UPVALUES | FAST_CALL_READONLY_UPVALUES | FAST_CALL_DIRECT_MUTABLE_UPVALUES
+        ) && tpl.contiguous_param_base != NO_REG
             && !bytecode.reg_code.insts.is_empty()
             && (!func.lexical_this || !tpl.uses_this)
         {
@@ -920,7 +917,29 @@ mod tests {
             .unwrap();
         assert!(!with_let_tpl.static_active_safe);
         let with_let_kind = fast_call_kind_if_admitted(&with_let).expect("let admitted");
-        assert_eq!(with_let_kind & FAST_CALL_IN_DISPATCH, 0);
+        assert_eq!(with_let_kind & FAST_CALL_IN_DISPATCH, FAST_CALL_IN_DISPATCH);
+
+        let with_mut_upval = eval_fn(
+            &mut root,
+            "(function() { let c = 0; return function inc(d) { c += d; return c; }; })()",
+        );
+        let mut_upval_kind =
+            fast_call_kind_if_admitted(&with_mut_upval).expect("mutable upval admitted");
+        assert_eq!(
+            mut_upval_kind & FAST_CALL_IN_DISPATCH,
+            FAST_CALL_IN_DISPATCH
+        );
+
+        let with_realm_upval = eval_fn(
+            &mut root,
+            "function recTest(n) { return n <= 0 ? 0 : recTest(n - 1); } recTest",
+        );
+        let realm_upval_kind =
+            fast_call_kind_if_admitted(&with_realm_upval).expect("realm upval admitted");
+        assert_eq!(
+            realm_upval_kind & FAST_CALL_IN_DISPATCH,
+            FAST_CALL_IN_DISPATCH
+        );
     }
 
     #[test]

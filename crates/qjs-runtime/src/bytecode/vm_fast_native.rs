@@ -58,6 +58,21 @@ pub(super) fn try_fast_native_slice_call_in_regs(
     true
 }
 
+#[inline]
+pub(super) fn try_fast_native_borrowed_args_values(
+    realm: &Realm,
+    func: &crate::Function,
+    args: &mut [Value],
+) -> Option<Value> {
+    if func.bound.is_some() || func.is_class_constructor || func.native_entry.is_none() {
+        return None;
+    }
+    let native = func.native?;
+    let result = eval_fast_native_in_place(native, realm, const { &Value::undefined() }, args)?;
+    crate::diagnostics::count!(native_calls);
+    Some(result)
+}
+
 impl Vm<'_, '_> {
     #[inline]
     pub(super) fn try_fast_native_slice_call(
@@ -453,6 +468,106 @@ fn eval_fast_native_in_place(
                 Value::string(JsString::from_code_unit(u))
             }))
         }
+        NativeFunction::StringPrototypeTrim => {
+            let text = this_val.as_js_string()?;
+            let (start, end) = text.units().trim_range(true, true);
+            Some(Value::string(text.slice_units(start, end)))
+        }
+        NativeFunction::StringPrototypeTrimStart => {
+            let text = this_val.as_js_string()?;
+            let (start, end) = text.units().trim_range(true, false);
+            Some(Value::string(text.slice_units(start, end)))
+        }
+        NativeFunction::StringPrototypeTrimEnd => {
+            let text = this_val.as_js_string()?;
+            let (start, end) = text.units().trim_range(false, true);
+            Some(Value::string(text.slice_units(start, end)))
+        }
+        NativeFunction::StringPrototypeToString | NativeFunction::StringPrototypeValueOf => {
+            let text = this_val.as_js_string()?;
+            Some(Value::string(text.clone()))
+        }
+        NativeFunction::Boolean => Some(Value::boolean(
+            args.first().is_some_and(crate::conversion::is_truthy),
+        )),
+        NativeFunction::RegExpPrototypeTest => {
+            crate::regexp::fast_regexp_prototype_test_in_realm(this_val, args, realm)
+        }
+        NativeFunction::ObjectCreate => {
+            if !args.get(1).is_none_or(Value::is_undefined) {
+                return None;
+            }
+            match args.first().as_ref().map(|v| v.view()) {
+                Some(crate::ValueView::Null) => Some(Value::object(crate::ObjectRef::new(
+                    std::collections::HashMap::new(),
+                    realm.atoms(),
+                ))),
+                Some(crate::ValueView::Object(prototype))
+                    if !crate::symbol::is_symbol_primitive(prototype) =>
+                {
+                    Some(Value::object(crate::ObjectRef::with_prototype_slot(
+                        std::collections::HashMap::new(),
+                        Some(crate::Prototype::Object(prototype.clone())),
+                        realm.atoms(),
+                    )))
+                }
+                Some(crate::ValueView::Function(prototype)) => {
+                    Some(Value::object(crate::ObjectRef::with_prototype_slot(
+                        std::collections::HashMap::new(),
+                        Some(crate::Prototype::Function(prototype.clone())),
+                        realm.atoms(),
+                    )))
+                }
+                Some(crate::ValueView::Proxy(prototype)) => {
+                    Some(Value::object(crate::ObjectRef::with_prototype_slot(
+                        std::collections::HashMap::new(),
+                        Some(crate::Prototype::Proxy(prototype.clone())),
+                        realm.atoms(),
+                    )))
+                }
+                Some(crate::ValueView::Map(prototype)) => {
+                    Some(Value::object(crate::ObjectRef::with_prototype_slot(
+                        std::collections::HashMap::new(),
+                        Some(crate::Prototype::Map(prototype.clone())),
+                        realm.atoms(),
+                    )))
+                }
+                Some(crate::ValueView::Set(prototype)) => {
+                    Some(Value::object(crate::ObjectRef::with_prototype_slot(
+                        std::collections::HashMap::new(),
+                        Some(crate::Prototype::Set(prototype.clone())),
+                        realm.atoms(),
+                    )))
+                }
+                _ => None,
+            }
+        }
+        NativeFunction::ObjectIsFrozen => match args.first().as_ref().map(|v| v.view()) {
+            Some(crate::ValueView::Object(object))
+                if !crate::symbol::is_symbol_primitive(object)
+                    && !object.is_module_namespace_exotic()
+                    && !crate::typed_array::is_typed_array_object(object) =>
+            {
+                Some(Value::boolean(object.is_frozen()))
+            }
+            Some(crate::ValueView::Map(map)) => Some(Value::boolean(map.object().is_frozen())),
+            Some(crate::ValueView::Set(set)) => Some(Value::boolean(set.object().is_frozen())),
+            Some(crate::ValueView::Array(elements)) => Some(Value::boolean(elements.is_frozen())),
+            Some(crate::ValueView::Function(function)) => {
+                Some(Value::boolean(function.is_frozen()))
+            }
+            Some(
+                crate::ValueView::String(_)
+                | crate::ValueView::Number(_)
+                | crate::ValueView::BigInt(_)
+                | crate::ValueView::Boolean(_)
+                | crate::ValueView::Null
+                | crate::ValueView::Undefined,
+            )
+            | None => Some(Value::boolean(true)),
+            _ => None,
+        },
+        NativeFunction::DateNow => crate::date::native_date_now().ok(),
         NativeFunction::NumberIsFinite => Some(Value::boolean(
             matches!(args.first().as_ref().map(|v| v.view()), Some(crate::ValueView::Number(n)) if n.is_finite()),
         )),
@@ -1003,6 +1118,53 @@ mod tests {
             ),
             Ok(Value::string(
                 "true:false:true:true:30:true:true:-1:true:2:true:4:0:0:true:1:true:2:2,3:3:true:true:true:128512:c:true:true:false:false:true:false:true:false:true:true:false:true:true:false:true:false"
+                    .into()
+            ))
+        );
+    }
+
+    #[test]
+    fn fast_regexp_test_object_create_trim_boolean_and_frozen_preserve_semantics() {
+        assert_eq!(
+            eval(
+                r#"
+                function inner() {
+                    const re = /ab/g;
+                    const t1 = re.test("xxabxxab");
+                    const li1 = re.lastIndex;
+                    const t2 = re.test("xxabxxab");
+                    const li2 = re.lastIndex;
+                    const t3 = re.test("xxabxxab");
+                    const li3 = re.lastIndex;
+                    const ro = /a/g;
+                    Object.defineProperty(ro, "lastIndex", { value: 0, writable: false });
+                    let roErr = false;
+                    try { ro.test("a"); } catch (e) { roErr = e instanceof TypeError; }
+                    const base = { k: 9 };
+                    const c1 = Object.create(base);
+                    const c0 = Object.create(null);
+                    let primErr = false;
+                    try { Object.create(123); } catch (e) { primErr = e instanceof TypeError; }
+                    const fr = Object.freeze({ a: 1 });
+                    const unfr = { a: 1 };
+                    const trim = " \t hi \n ".trim();
+                    const ts = "  hi  ".trimStart();
+                    const te = "  hi  ".trimEnd();
+                    const sv = "ok".valueOf() + "ok".toString();
+                    const b = Boolean(0) + ":" + Boolean("x") + ":" + Boolean();
+                    const nowOk = typeof Date.now() === "number" && Date.now() > 0;
+                    return [
+                        t1, li1, t2, li2, t3, li3, roErr,
+                        c1.k, Object.getPrototypeOf(c0) === null, primErr,
+                        Object.isFrozen(fr), Object.isFrozen(unfr), Object.isFrozen(42),
+                        trim, ts, te, sv, b, nowOk
+                    ].join("|");
+                }
+                inner();
+                "#
+            ),
+            Ok(Value::string(
+                "true|4|true|8|false|0|true|9|true|true|true|false|true|hi|hi  |  hi|okok|false:true:false|true"
                     .into()
             ))
         );
