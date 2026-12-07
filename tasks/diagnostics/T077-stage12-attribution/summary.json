@@ -1,0 +1,2499 @@
+{
+  "measured_main_sha": "6db75ce4fa201621533c281869881e9e2c583883",
+  "reference_base_sha": "1b3ed6e36a534814ed3d0152802f5a5639acae40",
+  "quickjs_ng_sha": "f7830186043e4488f2998759d60a514faf07cbc9",
+  "cycle_counter_note": "iMac cycle counter unreliable since 20261205T032714Z; instructions and wall time only.",
+  "main_profile_job": "20261206T231024Z-t077-s12-main-profile",
+  "formal_s11v_standing_vs_ng": {
+    "job": "20261206T211730Z-t077-s11v-formal-b30",
+    "development_10": 1.4065,
+    "external_45": 0.9819,
+    "broad_25": 1.0791,
+    "sentinel_6": 1.5602,
+    "broad_sentinel_31": 1.1589,
+    "portfolio_86": 1.0868,
+    "development_cases": {
+      "lodash/transform": 1.7427,
+      "meriyah/parse": 1.7927,
+      "immutable/persistent": 1.8656,
+      "moment/dates": 1.6594,
+      "diff/compare": 1.2288,
+      "papaparse/csv": 1.0986,
+      "js-yaml/document": 1.4083,
+      "big.js/arith": 1.0296,
+      "matter-js/simulate": 1.1628,
+      "graphlib/paths": 1.3763
+    }
+  },
+  "active_thread_attribution": {
+    "rust_dev_10": {
+      "case_count": 10,
+      "active_samples": 15104,
+      "total_ms": 16080.4,
+      "buckets": {
+        "dispatch": {
+          "mean_pct": 42.25,
+          "pooled_pct": 38.93,
+          "ms": 6279.3,
+          "top_case": "development/big.js/arith",
+          "top_case_pct": 83.71
+        },
+        "calls_returns": {
+          "mean_pct": 9.73,
+          "pooled_pct": 10.08,
+          "ms": 1618.9,
+          "top_case": "development/lodash/transform",
+          "top_case_pct": 17.34
+        },
+        "property_access": {
+          "mean_pct": 15.35,
+          "pooled_pct": 17.04,
+          "ms": 2723.2,
+          "top_case": "development/graphlib/paths",
+          "top_case_pct": 24.05
+        },
+        "closures_captures_globals": {
+          "mean_pct": 7.19,
+          "pooled_pct": 7.06,
+          "ms": 1143.7,
+          "top_case": "development/graphlib/paths",
+          "top_case_pct": 13.56
+        },
+        "numbers": {
+          "mean_pct": 2.05,
+          "pooled_pct": 2.21,
+          "ms": 357.2,
+          "top_case": "development/diff/compare",
+          "top_case_pct": 3.6
+        },
+        "allocation_gc": {
+          "mean_pct": 5.95,
+          "pooled_pct": 6.14,
+          "ms": 987.4,
+          "top_case": "development/meriyah/parse",
+          "top_case_pct": 14.73
+        },
+        "strings": {
+          "mean_pct": 2.4,
+          "pooled_pct": 2.58,
+          "ms": 412.0,
+          "top_case": "development/papaparse/csv",
+          "top_case_pct": 5.11
+        },
+        "builtins": {
+          "mean_pct": 4.19,
+          "pooled_pct": 4.04,
+          "ms": 651.0,
+          "top_case": "development/papaparse/csv",
+          "top_case_pct": 12.21
+        },
+        "other": {
+          "mean_pct": 10.88,
+          "pooled_pct": 11.93,
+          "ms": 1907.8,
+          "top_case": "development/moment/dates",
+          "top_case_pct": 15.95
+        }
+      },
+      "top_25_symbols": [
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::dispatch::<b0_>",
+          "bucket": "dispatch",
+          "pooled_pct": 38.17,
+          "top_case": "development/big.js/arith",
+          "top_case_pct": 83.71
+        },
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::try_fast_call_local",
+          "bucket": "calls_returns",
+          "pooled_pct": 2.18,
+          "top_case": "development/lodash/transform",
+          "top_case_pct": 7.53
+        },
+        {
+          "symbol": "<std::thread::local::LocalKey::<qjs::allocator::Pool>>::with::<qjs::allocator::allocate::{closure}, O<u8>>",
+          "bucket": "allocation_gc",
+          "pooled_pct": 2.0,
+          "top_case": "development/diff/compare",
+          "top_case_pct": 3.49
+        },
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::call_with_discard",
+          "bucket": "calls_returns",
+          "pooled_pct": 1.53,
+          "top_case": "development/lodash/transform",
+          "top_case_pct": 3.72
+        },
+        {
+          "symbol": "qjs_runtime::bytecode::vm::inline_data::try_captured_cell_load",
+          "bucket": "closures_captures_globals",
+          "pooled_pct": 1.38,
+          "top_case": "development/lodash/transform",
+          "top_case_pct": 2.37
+        },
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::call_resolved_with_discard",
+          "bucket": "calls_returns",
+          "pooled_pct": 1.26,
+          "top_case": "development/graphlib/paths",
+          "top_case_pct": 4.52
+        },
+        {
+          "symbol": "qjs_runtime::bytecode::vm::inline_props::try_fast_get_method_named",
+          "bucket": "property_access",
+          "pooled_pct": 1.2,
+          "top_case": "development/js-yaml/document",
+          "top_case_pct": 3.07
+        },
+        {
+          "symbol": "qjs_runtime::bytecode::vm::inline_props::try_fast_set_named",
+          "bucket": "property_access",
+          "pooled_pct": 1.12,
+          "top_case": "development/matter-js/simulate",
+          "top_case_pct": 4.6
+        },
+        {
+          "symbol": "<qjs_runtime::bytecode::named_property_cache::CacheData>::get_slow_into",
+          "bucket": "property_access",
+          "pooled_pct": 1.02,
+          "top_case": "development/diff/compare",
+          "top_case_pct": 3.03
+        },
+        {
+          "symbol": "qjs_runtime::bytecode::vm::inline_data::try_fast_global_op",
+          "bucket": "closures_captures_globals",
+          "pooled_pct": 0.85,
+          "top_case": "development/immutable/persistent",
+          "top_case_pct": 1.64
+        },
+        {
+          "symbol": "<std::thread::local::LocalKey::<qjs::allocator::Pool>>::with::<qjs::allocator::release::{closure}, ()>",
+          "bucket": "allocation_gc",
+          "pooled_pct": 0.79,
+          "top_case": "development/diff/compare",
+          "top_case_pct": 1.39
+        },
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::dispatch::<b1_>",
+          "bucket": "dispatch",
+          "pooled_pct": 0.76,
+          "top_case": "development/papaparse/csv",
+          "top_case_pct": 7.52
+        },
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::handle_segment_miss::<b0_>",
+          "bucket": "other",
+          "pooled_pct": 0.72,
+          "top_case": "development/graphlib/paths",
+          "top_case_pct": 1.27
+        },
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::load_local_slow",
+          "bucket": "closures_captures_globals",
+          "pooled_pct": 0.7,
+          "top_case": "development/papaparse/csv",
+          "top_case_pct": 2.92
+        },
+        {
+          "symbol": "qjs_runtime::bytecode::vm::inline_props::try_fast_get_named_same_reg",
+          "bucket": "property_access",
+          "pooled_pct": 0.7,
+          "top_case": "development/matter-js/simulate",
+          "top_case_pct": 6.01
+        },
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::try_zero_copy_general_native_call",
+          "bucket": "calls_returns",
+          "pooled_pct": 0.65,
+          "top_case": "development/moment/dates",
+          "top_case_pct": 1.21
+        },
+        {
+          "symbol": "qjs_runtime::bytecode::vm_fast_native::eval_fast_native_in_place",
+          "bucket": "builtins",
+          "pooled_pct": 0.64,
+          "top_case": "development/js-yaml/document",
+          "top_case_pct": 1.61
+        },
+        {
+          "symbol": "qjs_runtime::bytecode::vm::inline_data::try_fast_clear_local",
+          "bucket": "closures_captures_globals",
+          "pooled_pct": 0.64,
+          "top_case": "development/diff/compare",
+          "top_case_pct": 3.7
+        },
+        {
+          "symbol": "libdyld.dylib!tlv_get_addr",
+          "bucket": "allocation_gc",
+          "pooled_pct": 0.62,
+          "top_case": "development/moment/dates",
+          "top_case_pct": 0.98
+        },
+        {
+          "symbol": "qjs_runtime::bytecode::vm_fast_native::try_fast_native_slice_call_in_regs",
+          "bucket": "calls_returns",
+          "pooled_pct": 0.6,
+          "top_case": "development/papaparse/csv",
+          "top_case_pct": 1.77
+        },
+        {
+          "symbol": "qjs_runtime::bytecode::vm_frame_init::prepare_full_frame_into_storage",
+          "bucket": "calls_returns",
+          "pooled_pct": 0.59,
+          "top_case": "development/immutable/persistent",
+          "top_case_pct": 1.51
+        },
+        {
+          "symbol": "<qjs_runtime::value::layout::NamedStore>::get",
+          "bucket": "property_access",
+          "pooled_pct": 0.57,
+          "top_case": "development/papaparse/csv",
+          "top_case_pct": 1.67
+        },
+        {
+          "symbol": "qjs_runtime::bytecode::eval_shared_stack_direct_leaf",
+          "bucket": "calls_returns",
+          "pooled_pct": 0.55,
+          "top_case": "development/lodash/transform",
+          "top_case_pct": 2.79
+        },
+        {
+          "symbol": "qjs_runtime::bytecode::vm::inline_data::try_binary_slow",
+          "bucket": "numbers",
+          "pooled_pct": 0.53,
+          "top_case": "development/immutable/persistent",
+          "top_case_pct": 1.45
+        },
+        {
+          "symbol": "<qjs_runtime::value::layout::NamedStore>::read_data_slot",
+          "bucket": "property_access",
+          "pooled_pct": 0.53,
+          "top_case": "development/moment/dates",
+          "top_case_pct": 1.01
+        }
+      ]
+    },
+    "ng_dev_10": {
+      "case_count": 10,
+      "active_samples": 10399,
+      "total_ms": 11231.0,
+      "buckets": {
+        "dispatch": {
+          "mean_pct": 47.85,
+          "pooled_pct": 45.55,
+          "ms": 5127.6,
+          "top_case": "development/matter-js/simulate",
+          "top_case_pct": 78.82
+        },
+        "calls_returns": {
+          "mean_pct": 0.65,
+          "pooled_pct": 0.79,
+          "ms": 87.5,
+          "top_case": "development/papaparse/csv",
+          "top_case_pct": 1.58
+        },
+        "property_access": {
+          "mean_pct": 11.95,
+          "pooled_pct": 10.33,
+          "ms": 1167.0,
+          "top_case": "development/graphlib/paths",
+          "top_case_pct": 32.13
+        },
+        "closures_captures_globals": {
+          "mean_pct": 0.1,
+          "pooled_pct": 0.15,
+          "ms": 16.7,
+          "top_case": "development/moment/dates",
+          "top_case_pct": 0.42
+        },
+        "numbers": {
+          "mean_pct": 0.63,
+          "pooled_pct": 0.74,
+          "ms": 83.1,
+          "top_case": "development/matter-js/simulate",
+          "top_case_pct": 2.85
+        },
+        "allocation_gc": {
+          "mean_pct": 25.64,
+          "pooled_pct": 28.66,
+          "ms": 3204.9,
+          "top_case": "development/diff/compare",
+          "top_case_pct": 48.78
+        },
+        "strings": {
+          "mean_pct": 3.65,
+          "pooled_pct": 3.67,
+          "ms": 413.2,
+          "top_case": "development/papaparse/csv",
+          "top_case_pct": 11.39
+        },
+        "builtins": {
+          "mean_pct": 3.53,
+          "pooled_pct": 3.88,
+          "ms": 433.6,
+          "top_case": "development/papaparse/csv",
+          "top_case_pct": 16.57
+        },
+        "other": {
+          "mean_pct": 6.0,
+          "pooled_pct": 6.23,
+          "ms": 697.2,
+          "top_case": "development/lodash/transform",
+          "top_case_pct": 9.63
+        }
+      },
+      "top_25_symbols": [
+        {
+          "symbol": "JS_CallInternal",
+          "bucket": "dispatch",
+          "pooled_pct": 45.55,
+          "top_case": "development/matter-js/simulate",
+          "top_case_pct": 78.82
+        },
+        {
+          "symbol": "libsystem_malloc.dylib!nanov2_pointer_size",
+          "bucket": "allocation_gc",
+          "pooled_pct": 9.07,
+          "top_case": "development/diff/compare",
+          "top_case_pct": 16.28
+        },
+        {
+          "symbol": "libsystem_malloc.dylib!nanov2_allocate_from_block",
+          "bucket": "allocation_gc",
+          "pooled_pct": 3.29,
+          "top_case": "development/diff/compare",
+          "top_case_pct": 5.86
+        },
+        {
+          "symbol": "libsystem_malloc.dylib!nanov2_free_to_block",
+          "bucket": "allocation_gc",
+          "pooled_pct": 3.18,
+          "top_case": "development/diff/compare",
+          "top_case_pct": 6.55
+        },
+        {
+          "symbol": "libsystem_malloc.dylib!nanov2_allocate",
+          "bucket": "allocation_gc",
+          "pooled_pct": 2.72,
+          "top_case": "development/diff/compare",
+          "top_case_pct": 4.68
+        },
+        {
+          "symbol": "lre_exec_backtrack",
+          "bucket": "builtins",
+          "pooled_pct": 2.37,
+          "top_case": "development/papaparse/csv",
+          "top_case_pct": 13.98
+        },
+        {
+          "symbol": "JS_GetPropertyValue",
+          "bucket": "property_access",
+          "pooled_pct": 1.99,
+          "top_case": "development/big.js/arith",
+          "top_case_pct": 13.37
+        },
+        {
+          "symbol": "libsystem_malloc.dylib!malloc_size",
+          "bucket": "allocation_gc",
+          "pooled_pct": 1.99,
+          "top_case": "development/diff/compare",
+          "top_case_pct": 3.24
+        },
+        {
+          "symbol": "libsystem_platform.dylib!_platform_memmove$VARIANT$Haswell",
+          "bucket": "strings",
+          "pooled_pct": 1.77,
+          "top_case": "development/papaparse/csv",
+          "top_case_pct": 4.06
+        },
+        {
+          "symbol": "js_get_fast_array_element",
+          "bucket": "property_access",
+          "pooled_pct": 1.72,
+          "top_case": "development/big.js/arith",
+          "top_case_pct": 10.43
+        },
+        {
+          "symbol": "JS_GetPropertyInternal",
+          "bucket": "property_access",
+          "pooled_pct": 1.39,
+          "top_case": "development/papaparse/csv",
+          "top_case_pct": 3.38
+        },
+        {
+          "symbol": "add_property",
+          "bucket": "property_access",
+          "pooled_pct": 0.93,
+          "top_case": "development/graphlib/paths",
+          "top_case_pct": 3.6
+        },
+        {
+          "symbol": "__JS_NewAtom",
+          "bucket": "property_access",
+          "pooled_pct": 0.86,
+          "top_case": "development/graphlib/paths",
+          "top_case_pct": 2.57
+        },
+        {
+          "symbol": "libsystem_malloc.dylib!free",
+          "bucket": "allocation_gc",
+          "pooled_pct": 0.82,
+          "top_case": "development/diff/compare",
+          "top_case_pct": 1.43
+        },
+        {
+          "symbol": "js_call_c_function",
+          "bucket": "calls_returns",
+          "pooled_pct": 0.77,
+          "top_case": "development/papaparse/csv",
+          "top_case_pct": 1.58
+        },
+        {
+          "symbol": "JS_SetPropertyInternal2",
+          "bucket": "property_access",
+          "pooled_pct": 0.75,
+          "top_case": "development/graphlib/paths",
+          "top_case_pct": 2.06
+        },
+        {
+          "symbol": "libsystem_malloc.dylib!_malloc_zone_malloc",
+          "bucket": "allocation_gc",
+          "pooled_pct": 0.75,
+          "top_case": "development/js-yaml/document",
+          "top_case_pct": 1.66
+        },
+        {
+          "symbol": "libsystem_malloc.dylib!nanov2_size",
+          "bucket": "allocation_gc",
+          "pooled_pct": 0.75,
+          "top_case": "development/diff/compare",
+          "top_case_pct": 1.37
+        },
+        {
+          "symbol": "JS_GetOwnPropertyNamesInternal",
+          "bucket": "other",
+          "pooled_pct": 0.74,
+          "top_case": "development/moment/dates",
+          "top_case_pct": 2.6
+        },
+        {
+          "symbol": "js_relational_slow",
+          "bucket": "other",
+          "pooled_pct": 0.57,
+          "top_case": "development/matter-js/simulate",
+          "top_case_pct": 4.67
+        },
+        {
+          "symbol": "JS_ToPrimitiveFree",
+          "bucket": "other",
+          "pooled_pct": 0.55,
+          "top_case": "development/matter-js/simulate",
+          "top_case_pct": 4.41
+        },
+        {
+          "symbol": "libsystem_malloc.dylib!nanov2_malloc",
+          "bucket": "allocation_gc",
+          "pooled_pct": 0.54,
+          "top_case": "development/graphlib/paths",
+          "top_case_pct": 1.03
+        },
+        {
+          "symbol": "add_shape_property",
+          "bucket": "property_access",
+          "pooled_pct": 0.54,
+          "top_case": "development/moment/dates",
+          "top_case_pct": 1.0
+        },
+        {
+          "symbol": "js_free_shape0",
+          "bucket": "property_access",
+          "pooled_pct": 0.52,
+          "top_case": "development/graphlib/paths",
+          "top_case_pct": 7.2
+        },
+        {
+          "symbol": "JS_ToStringInternal",
+          "bucket": "strings",
+          "pooled_pct": 0.52,
+          "top_case": "development/papaparse/csv",
+          "top_case_pct": 1.35
+        }
+      ]
+    },
+    "rust_ext_12": {
+      "case_count": 12,
+      "active_samples": 10097,
+      "total_ms": 5736.9,
+      "buckets": {
+        "dispatch": {
+          "mean_pct": 56.89,
+          "pooled_pct": 59.45,
+          "ms": 3375.9,
+          "top_case": "external/sunspider-1.0/bitops-3bit-bits-in-byte",
+          "top_case_pct": 87.16
+        },
+        "calls_returns": {
+          "mean_pct": 9.5,
+          "pooled_pct": 8.37,
+          "ms": 356.6,
+          "top_case": "external/sunspider-1.0/controlflow-recursive",
+          "top_case_pct": 27.54
+        },
+        "property_access": {
+          "mean_pct": 5.43,
+          "pooled_pct": 6.56,
+          "ms": 631.2,
+          "top_case": "external/kraken-1.1/imaging-desaturate",
+          "top_case_pct": 18.87
+        },
+        "closures_captures_globals": {
+          "mean_pct": 8.07,
+          "pooled_pct": 8.45,
+          "ms": 120.9,
+          "top_case": "external/sunspider-1.0/bitops-bitwise-and",
+          "top_case_pct": 44.55
+        },
+        "numbers": {
+          "mean_pct": 4.05,
+          "pooled_pct": 4.55,
+          "ms": 188.7,
+          "top_case": "external/sunspider-1.0/math-partial-sums",
+          "top_case_pct": 15.95
+        },
+        "allocation_gc": {
+          "mean_pct": 0.72,
+          "pooled_pct": 0.76,
+          "ms": 76.1,
+          "top_case": "external/jetstream3-js-subset/hash-map",
+          "top_case_pct": 3.33
+        },
+        "strings": {
+          "mean_pct": 0.54,
+          "pooled_pct": 0.5,
+          "ms": 48.5,
+          "top_case": "external/sunspider-1.0/regexp-dna",
+          "top_case_pct": 2.1
+        },
+        "builtins": {
+          "mean_pct": 11.4,
+          "pooled_pct": 7.28,
+          "ms": 554.1,
+          "top_case": "external/sunspider-1.0/regexp-dna",
+          "top_case_pct": 92.31
+        },
+        "other": {
+          "mean_pct": 3.4,
+          "pooled_pct": 4.09,
+          "ms": 385.1,
+          "top_case": "external/kraken-1.1/imaging-darkroom",
+          "top_case_pct": 8.54
+        }
+      },
+      "top_25_symbols": [
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::dispatch::<b0_>",
+          "bucket": "dispatch",
+          "pooled_pct": 51.9,
+          "top_case": "external/sunspider-1.0/bitops-3bit-bits-in-byte",
+          "top_case_pct": 87.16
+        },
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::dispatch::<b1_>",
+          "bucket": "dispatch",
+          "pooled_pct": 7.56,
+          "top_case": "external/sunspider-1.0/math-partial-sums",
+          "top_case_pct": 47.14
+        },
+        {
+          "symbol": "qjs_runtime::bytecode::vm::inline_data::try_fast_global_op",
+          "bucket": "closures_captures_globals",
+          "pooled_pct": 6.21,
+          "top_case": "external/sunspider-1.0/bitops-bitwise-and",
+          "top_case_pct": 36.83
+        },
+        {
+          "symbol": "qjs_runtime::bytecode::vm::inline_props::try_fast_set_prop",
+          "bucket": "property_access",
+          "pooled_pct": 3.5,
+          "top_case": "external/kraken-1.1/imaging-desaturate",
+          "top_case_pct": 18.87
+        },
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::try_fast_call_local",
+          "bucket": "calls_returns",
+          "pooled_pct": 3.36,
+          "top_case": "external/sunspider-1.0/math-spectral-norm",
+          "top_case_pct": 16.95
+        },
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::call_with_discard",
+          "bucket": "calls_returns",
+          "pooled_pct": 3.26,
+          "top_case": "external/sunspider-1.0/controlflow-recursive",
+          "top_case_pct": 18.56
+        },
+        {
+          "symbol": "qjs_runtime::regexp::vm::latin1::exec_at_latin1",
+          "bucket": "builtins",
+          "pooled_pct": 1.98,
+          "top_case": "external/sunspider-1.0/regexp-dna",
+          "top_case_pct": 69.93
+        },
+        {
+          "symbol": "qjs_runtime::bytecode::vm::inline_data::try_captured_cell_load",
+          "bucket": "closures_captures_globals",
+          "pooled_pct": 1.19,
+          "top_case": "external/sunspider-1.0/controlflow-recursive",
+          "top_case_pct": 8.08
+        },
+        {
+          "symbol": "libsystem_m.dylib!???",
+          "bucket": "numbers",
+          "pooled_pct": 1.18,
+          "top_case": "external/sunspider-1.0/math-partial-sums",
+          "top_case_pct": 6.07
+        },
+        {
+          "symbol": "<qjs_runtime::value::array::ArrayRef>::try_overwrite_dense_index",
+          "bucket": "builtins",
+          "pooled_pct": 1.1,
+          "top_case": "external/kraken-1.1/imaging-desaturate",
+          "top_case_pct": 6.63
+        },
+        {
+          "symbol": "qjs_runtime::bytecode::vm::inline_data::try_compare_numbers_slow",
+          "bucket": "numbers",
+          "pooled_pct": 0.88,
+          "top_case": "external/sunspider-1.0/bitops-bitwise-and",
+          "top_case_pct": 9.42
+        },
+        {
+          "symbol": "qjs_runtime::typed_array::typed_array_length_for_buffer_byte_length",
+          "bucket": "builtins",
+          "pooled_pct": 0.87,
+          "top_case": "external/jetstream3-js-subset/gaussian-blur",
+          "top_case_pct": 9.08
+        },
+        {
+          "symbol": "qjs_runtime::bytecode::vm_call_fast::stage_non_identity_direct_leaf_args",
+          "bucket": "calls_returns",
+          "pooled_pct": 0.86,
+          "top_case": "external/sunspider-1.0/controlflow-recursive",
+          "top_case_pct": 8.98
+        },
+        {
+          "symbol": "qjs_runtime::bytecode::vm::inline_props::try_fast_get_method_named",
+          "bucket": "property_access",
+          "pooled_pct": 0.65,
+          "top_case": "external/sunspider-1.0/math-partial-sums",
+          "top_case_pct": 2.5
+        },
+        {
+          "symbol": "qjs_runtime::bytecode::vm::inline_data::try_captured_cell_load_slow",
+          "bucket": "closures_captures_globals",
+          "pooled_pct": 0.61,
+          "top_case": "external/sunspider-1.0/bitops-bitwise-and",
+          "top_case_pct": 6.56
+        },
+        {
+          "symbol": "qjs_runtime::regexp::vm::exec_core",
+          "bucket": "builtins",
+          "pooled_pct": 0.61,
+          "top_case": "external/sunspider-1.0/regexp-dna",
+          "top_case_pct": 21.68
+        },
+        {
+          "symbol": "qjs_runtime::bytecode::vm::inline_data::try_binary_slow",
+          "bucket": "numbers",
+          "pooled_pct": 0.51,
+          "top_case": "external/sunspider-1.0/crypto-md5",
+          "top_case_pct": 2.63
+        },
+        {
+          "symbol": "qjs_runtime::bytecode::vm::inline_data::try_compare_jump_false_general",
+          "bucket": "numbers",
+          "pooled_pct": 0.47,
+          "top_case": "external/sunspider-1.0/bitops-bitwise-and",
+          "top_case_pct": 4.13
+        },
+        {
+          "symbol": "qjs_runtime::typed_array::element::set_view_element",
+          "bucket": "builtins",
+          "pooled_pct": 0.47,
+          "top_case": "external/jetstream3-js-subset/gaussian-blur",
+          "top_case_pct": 4.85
+        },
+        {
+          "symbol": "qjs_runtime::bytecode::vm::inline_props::try_fast_get_prop",
+          "bucket": "property_access",
+          "pooled_pct": 0.46,
+          "top_case": "external/jetstream3-js-subset/gaussian-blur",
+          "top_case_pct": 3.82
+        },
+        {
+          "symbol": "<qjs_parser::Parser>::primary",
+          "bucket": "other",
+          "pooled_pct": 0.43,
+          "top_case": "external/kraken-1.1/imaging-desaturate",
+          "top_case_pct": 1.37
+        },
+        {
+          "symbol": "qjs_runtime::bytecode::vm_props::fast_number_binary_numbers",
+          "bucket": "property_access",
+          "pooled_pct": 0.42,
+          "top_case": "external/sunspider-1.0/bitops-bitwise-and",
+          "top_case_pct": 3.17
+        },
+        {
+          "symbol": "qjs_runtime::typed_array::element::get_view_element",
+          "bucket": "builtins",
+          "pooled_pct": 0.39,
+          "top_case": "external/jetstream3-js-subset/gaussian-blur",
+          "top_case_pct": 4.02
+        },
+        {
+          "symbol": "qjs_runtime::bytecode::vm::inline_data::try_binary_const_slow",
+          "bucket": "numbers",
+          "pooled_pct": 0.39,
+          "top_case": "external/jetstream3-js-subset/gaussian-blur",
+          "top_case_pct": 4.02
+        },
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::call_resolved_with_discard",
+          "bucket": "calls_returns",
+          "pooled_pct": 0.38,
+          "top_case": "external/jetstream3-js-subset/hash-map",
+          "top_case_pct": 7.02
+        }
+      ]
+    },
+    "ng_ext_12": {
+      "case_count": 12,
+      "active_samples": 9747,
+      "total_ms": 5778.7,
+      "buckets": {
+        "dispatch": {
+          "mean_pct": 77.41,
+          "pooled_pct": 76.07,
+          "ms": 4397.8,
+          "top_case": "external/sunspider-1.0/bitops-bitwise-and",
+          "top_case_pct": 100.0
+        },
+        "calls_returns": {
+          "mean_pct": 0.77,
+          "pooled_pct": 0.68,
+          "ms": 23.3,
+          "top_case": "external/sunspider-1.0/math-partial-sums",
+          "top_case_pct": 6.39
+        },
+        "property_access": {
+          "mean_pct": 3.83,
+          "pooled_pct": 5.39,
+          "ms": 474.8,
+          "top_case": "external/kraken-1.1/imaging-desaturate",
+          "top_case_pct": 12.89
+        },
+        "closures_captures_globals": {
+          "mean_pct": 0.0,
+          "pooled_pct": 0.0,
+          "ms": 0.0,
+          "top_case": "external/sunspider-1.0/bitops-bitwise-and",
+          "top_case_pct": 0.0
+        },
+        "numbers": {
+          "mean_pct": 5.07,
+          "pooled_pct": 5.29,
+          "ms": 393.7,
+          "top_case": "external/sunspider-1.0/math-partial-sums",
+          "top_case_pct": 26.04
+        },
+        "allocation_gc": {
+          "mean_pct": 1.47,
+          "pooled_pct": 0.77,
+          "ms": 67.5,
+          "top_case": "external/jetstream3-js-subset/hash-map",
+          "top_case_pct": 13.88
+        },
+        "strings": {
+          "mean_pct": 1.64,
+          "pooled_pct": 1.6,
+          "ms": 36.3,
+          "top_case": "external/sunspider-1.0/regexp-dna",
+          "top_case_pct": 15.5
+        },
+        "builtins": {
+          "mean_pct": 6.97,
+          "pooled_pct": 7.26,
+          "ms": 106.7,
+          "top_case": "external/sunspider-1.0/regexp-dna",
+          "top_case_pct": 82.96
+        },
+        "other": {
+          "mean_pct": 2.85,
+          "pooled_pct": 2.93,
+          "ms": 278.2,
+          "top_case": "external/jetstream3-js-subset/hash-map",
+          "top_case_pct": 11.04
+        }
+      },
+      "top_25_symbols": [
+        {
+          "symbol": "JS_CallInternal",
+          "bucket": "dispatch",
+          "pooled_pct": 76.07,
+          "top_case": "external/sunspider-1.0/bitops-bitwise-and",
+          "top_case_pct": 100.0
+        },
+        {
+          "symbol": "lre_exec_backtrack",
+          "bucket": "builtins",
+          "pooled_pct": 6.26,
+          "top_case": "external/sunspider-1.0/regexp-dna",
+          "top_case_pct": 72.19
+        },
+        {
+          "symbol": "js_get_fast_array_element",
+          "bucket": "property_access",
+          "pooled_pct": 2.74,
+          "top_case": "external/kraken-1.1/imaging-desaturate",
+          "top_case_pct": 7.67
+        },
+        {
+          "symbol": "JS_GetPropertyValue",
+          "bucket": "property_access",
+          "pooled_pct": 1.95,
+          "top_case": "external/kraken-1.1/imaging-desaturate",
+          "top_case_pct": 5.14
+        },
+        {
+          "symbol": "js_binary_arith_slow",
+          "bucket": "numbers",
+          "pooled_pct": 1.86,
+          "top_case": "external/kraken-1.1/imaging-darkroom",
+          "top_case_pct": 7.65
+        },
+        {
+          "symbol": "JS_ToNumberHintFree",
+          "bucket": "numbers",
+          "pooled_pct": 1.4,
+          "top_case": "external/jetstream3-js-subset/gaussian-blur",
+          "top_case_pct": 7.95
+        },
+        {
+          "symbol": "libsystem_platform.dylib!_platform_memmove$VARIANT$Haswell",
+          "bucket": "strings",
+          "pooled_pct": 1.15,
+          "top_case": "external/sunspider-1.0/regexp-dna",
+          "top_case_pct": 12.07
+        },
+        {
+          "symbol": "libsystem_m.dylib!???",
+          "bucket": "numbers",
+          "pooled_pct": 0.97,
+          "top_case": "external/sunspider-1.0/math-partial-sums",
+          "top_case_pct": 8.47
+        },
+        {
+          "symbol": "lre_canonicalize",
+          "bucket": "builtins",
+          "pooled_pct": 0.9,
+          "top_case": "external/sunspider-1.0/regexp-dna",
+          "top_case_pct": 10.41
+        },
+        {
+          "symbol": "js_call_c_function",
+          "bucket": "calls_returns",
+          "pooled_pct": 0.68,
+          "top_case": "external/sunspider-1.0/math-partial-sums",
+          "top_case_pct": 6.39
+        },
+        {
+          "symbol": "JS_GetPropertyInternal",
+          "bucket": "property_access",
+          "pooled_pct": 0.47,
+          "top_case": "external/sunspider-1.0/crypto-md5",
+          "top_case_pct": 3.73
+        },
+        {
+          "symbol": "libsystem_m.dylib!cos",
+          "bucket": "numbers",
+          "pooled_pct": 0.4,
+          "top_case": "external/sunspider-1.0/math-partial-sums",
+          "top_case_pct": 6.23
+        },
+        {
+          "symbol": "js_relational_slow",
+          "bucket": "other",
+          "pooled_pct": 0.4,
+          "top_case": "external/kraken-1.1/imaging-darkroom",
+          "top_case_pct": 2.9
+        },
+        {
+          "symbol": "libsystem_pthread.dylib!___chkstk_darwin",
+          "bucket": "other",
+          "pooled_pct": 0.34,
+          "top_case": "external/sunspider-1.0/controlflow-recursive",
+          "top_case_pct": 2.82
+        },
+        {
+          "symbol": "js_binary_logic_slow",
+          "bucket": "other",
+          "pooled_pct": 0.31,
+          "top_case": "external/jetstream3-js-subset/gaussian-blur",
+          "top_case_pct": 4.2
+        },
+        {
+          "symbol": "JS_ToPrimitiveFree",
+          "bucket": "other",
+          "pooled_pct": 0.26,
+          "top_case": "external/kraken-1.1/imaging-darkroom",
+          "top_case_pct": 1.86
+        },
+        {
+          "symbol": "js_parse_expr_binary",
+          "bucket": "other",
+          "pooled_pct": 0.25,
+          "top_case": "external/kraken-1.1/imaging-darkroom",
+          "top_case_pct": 0.89
+        },
+        {
+          "symbol": "js_add_slow",
+          "bucket": "numbers",
+          "pooled_pct": 0.24,
+          "top_case": "external/jetstream3-js-subset/gaussian-blur",
+          "top_case_pct": 1.35
+        },
+        {
+          "symbol": "libsystem_m.dylib!sin",
+          "bucket": "numbers",
+          "pooled_pct": 0.22,
+          "top_case": "external/sunspider-1.0/math-partial-sums",
+          "top_case_pct": 3.35
+        },
+        {
+          "symbol": "libsystem_platform.dylib!DYLD-STUB$$_platform_memmove",
+          "bucket": "strings",
+          "pooled_pct": 0.21,
+          "top_case": "external/sunspider-1.0/regexp-dna",
+          "top_case_pct": 2.37
+        },
+        {
+          "symbol": "libsystem_malloc.dylib!nanov2_pointer_size",
+          "bucket": "allocation_gc",
+          "pooled_pct": 0.18,
+          "top_case": "external/jetstream3-js-subset/hash-map",
+          "top_case_pct": 4.73
+        },
+        {
+          "symbol": "js_atod",
+          "bucket": "numbers",
+          "pooled_pct": 0.15,
+          "top_case": "external/kraken-1.1/imaging-darkroom",
+          "top_case_pct": 0.67
+        },
+        {
+          "symbol": "js_atof",
+          "bucket": "other",
+          "pooled_pct": 0.11,
+          "top_case": "external/kraken-1.1/imaging-darkroom",
+          "top_case_pct": 0.52
+        },
+        {
+          "symbol": "code_match",
+          "bucket": "other",
+          "pooled_pct": 0.11,
+          "top_case": "external/kraken-1.1/imaging-darkroom",
+          "top_case_pct": 0.37
+        },
+        {
+          "symbol": "js_strict_eq_slow",
+          "bucket": "other",
+          "pooled_pct": 0.09,
+          "top_case": "external/jetstream3-js-subset/hash-map",
+          "top_case_pct": 2.84
+        }
+      ]
+    },
+    "rust_broad_sent_14": {
+      "case_count": 14,
+      "active_samples": 41477,
+      "total_ms": 112728.5,
+      "buckets": {
+        "dispatch": {
+          "mean_pct": 72.48,
+          "pooled_pct": 69.96,
+          "ms": 77160.8,
+          "top_case": "broad/local_read",
+          "top_case_pct": 100.0
+        },
+        "calls_returns": {
+          "mean_pct": 12.3,
+          "pooled_pct": 19.93,
+          "ms": 25579.0,
+          "top_case": "broad/plain_function_call",
+          "top_case_pct": 28.85
+        },
+        "property_access": {
+          "mean_pct": 2.59,
+          "pooled_pct": 1.37,
+          "ms": 632.2,
+          "top_case": "broad/property_write",
+          "top_case_pct": 29.01
+        },
+        "closures_captures_globals": {
+          "mean_pct": 5.51,
+          "pooled_pct": 6.56,
+          "ms": 8070.3,
+          "top_case": "broad/top_level_function_call",
+          "top_case_pct": 41.76
+        },
+        "numbers": {
+          "mean_pct": 5.9,
+          "pooled_pct": 1.59,
+          "ms": 727.6,
+          "top_case": "broad/global_read",
+          "top_case_pct": 58.43
+        },
+        "allocation_gc": {
+          "mean_pct": 0.04,
+          "pooled_pct": 0.01,
+          "ms": 5.6,
+          "top_case": "broad/branch_arithmetic",
+          "top_case_pct": 0.15
+        },
+        "strings": {
+          "mean_pct": 0.01,
+          "pooled_pct": 0.0,
+          "ms": 1.1,
+          "top_case": "broad/global_read",
+          "top_case_pct": 0.12
+        },
+        "builtins": {
+          "mean_pct": 0.0,
+          "pooled_pct": 0.0,
+          "ms": 0.0,
+          "top_case": "broad/top_level_function_call",
+          "top_case_pct": 0.0
+        },
+        "other": {
+          "mean_pct": 1.17,
+          "pooled_pct": 0.57,
+          "ms": 561.5,
+          "top_case": "broad/top_level_function_call",
+          "top_case_pct": 9.97
+        }
+      },
+      "top_25_symbols": [
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::dispatch::<b0_>",
+          "bucket": "dispatch",
+          "pooled_pct": 69.96,
+          "top_case": "broad/local_read",
+          "top_case_pct": 100.0
+        },
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::call_with_discard",
+          "bucket": "calls_returns",
+          "pooled_pct": 13.41,
+          "top_case": "broad/function_call_two_args",
+          "top_case_pct": 23.93
+        },
+        {
+          "symbol": "qjs_runtime::bytecode::vm::inline_data::try_captured_cell_load",
+          "bucket": "closures_captures_globals",
+          "pooled_pct": 4.81,
+          "top_case": "broad/captured_write",
+          "top_case_pct": 8.52
+        },
+        {
+          "symbol": "qjs_runtime::bytecode::vm_call_fast::stage_non_identity_direct_leaf_args",
+          "bucket": "calls_returns",
+          "pooled_pct": 4.59,
+          "top_case": "sentinel/recursive_call_tree",
+          "top_case_pct": 6.38
+        },
+        {
+          "symbol": "qjs_runtime::bytecode::vm::inline_props::try_fast_set_named",
+          "bucket": "property_access",
+          "pooled_pct": 1.25,
+          "top_case": "broad/property_write",
+          "top_case_pct": 29.01
+        },
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::try_fast_call_local",
+          "bucket": "calls_returns",
+          "pooled_pct": 1.2,
+          "top_case": "broad/plain_function_call",
+          "top_case_pct": 28.85
+        },
+        {
+          "symbol": "qjs_runtime::bytecode::vm::inline_data::try_binary_slow",
+          "bucket": "numbers",
+          "pooled_pct": 1.13,
+          "top_case": "broad/global_read",
+          "top_case_pct": 46.27
+        },
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::clean_upvalue_meta",
+          "bucket": "closures_captures_globals",
+          "pooled_pct": 0.87,
+          "top_case": "broad/captured_read",
+          "top_case_pct": 1.53
+        },
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::call_resolved_with_discard",
+          "bucket": "calls_returns",
+          "pooled_pct": 0.65,
+          "top_case": "broad/method_call",
+          "top_case_pct": 19.17
+        },
+        {
+          "symbol": "core::ptr::drop_in_place::<core::option::Option::<alloc::boxed::Box::<qjs_runtime::bytecode::vm::frame_access::ColdFrame>>>",
+          "bucket": "other",
+          "pooled_pct": 0.36,
+          "top_case": "broad/plain_function_call",
+          "top_case_pct": 0.61
+        },
+        {
+          "symbol": "qjs_runtime::bytecode::vm::inline_data::try_binary_miss",
+          "bucket": "numbers",
+          "pooled_pct": 0.34,
+          "top_case": "broad/global_read",
+          "top_case_pct": 12.17
+        },
+        {
+          "symbol": "qjs_runtime::bytecode::vm::inline_data::try_fast_global_op",
+          "bucket": "closures_captures_globals",
+          "pooled_pct": 0.25,
+          "top_case": "broad/top_level_function_call",
+          "top_case_pct": 14.74
+        },
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::load_local_slow",
+          "bucket": "closures_captures_globals",
+          "pooled_pct": 0.17,
+          "top_case": "broad/top_level_function_call",
+          "top_case_pct": 10.26
+        },
+        {
+          "symbol": "qjs_runtime::bytecode::vm::inline_data::try_captured_cell_assign",
+          "bucket": "closures_captures_globals",
+          "pooled_pct": 0.17,
+          "top_case": "broad/captured_write",
+          "top_case_pct": 8.78
+        },
+        {
+          "symbol": "qjs_runtime::bytecode::vm::inline_props::try_fast_get_method_named",
+          "bucket": "property_access",
+          "pooled_pct": 0.12,
+          "top_case": "broad/method_call",
+          "top_case_pct": 7.08
+        },
+        {
+          "symbol": "qjs_runtime::bytecode::vm::inline_data::try_compare_numbers_slow",
+          "bucket": "numbers",
+          "pooled_pct": 0.11,
+          "top_case": "broad/top_level_function_call",
+          "top_case_pct": 6.5
+        },
+        {
+          "symbol": "qjs_runtime::bytecode::vm::inline_data::try_captured_cell_load_cold",
+          "bucket": "closures_captures_globals",
+          "pooled_pct": 0.1,
+          "top_case": "broad/top_level_function_call",
+          "top_case_pct": 5.78
+        },
+        {
+          "symbol": "qjs_runtime::bytecode::vm::inline_data::read_captured_number_cold",
+          "bucket": "other",
+          "pooled_pct": 0.09,
+          "top_case": "broad/top_level_function_call",
+          "top_case_pct": 5.49
+        },
+        {
+          "symbol": "qjs_runtime::bytecode::vm::inline_data::try_captured_cell_load_slow",
+          "bucket": "closures_captures_globals",
+          "pooled_pct": 0.09,
+          "top_case": "broad/top_level_function_call",
+          "top_case_pct": 5.2
+        },
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::op_call_local",
+          "bucket": "other",
+          "pooled_pct": 0.06,
+          "top_case": "broad/top_level_function_call",
+          "top_case_pct": 3.61
+        },
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::load_active_from_cold",
+          "bucket": "calls_returns",
+          "pooled_pct": 0.06,
+          "top_case": "broad/top_level_function_call",
+          "top_case_pct": 3.32
+        },
+        {
+          "symbol": "<qjs_runtime::bytecode::vm::Vm>::eval_load_local_op",
+          "bucket": "closures_captures_globals",
+          "pooled_pct": 0.04,
+          "top_case": "broad/top_level_function_call",
+          "top_case_pct": 2.6
+        },
+        {
+          "symbol": "<qjs_runtime::bytecode::vm_call_fast::classify_borrowed_callee as core::ops::function::FnOnce::<T<R<qjs_runtime::value::Value>>>>::call_once",
+          "bucket": "other",
+          "pooled_pct": 0.04,
+          "top_case": "broad/plain_function_call",
+          "top_case_pct": 2.29
+        },
+        {
+          "symbol": "<qjs_runtime::binding::cell::BindingCell>::read",
+          "bucket": "closures_captures_globals",
+          "pooled_pct": 0.03,
+          "top_case": "broad/top_level_function_call",
+          "top_case_pct": 2.02
+        },
+        {
+          "symbol": "qjs_runtime::bytecode::vm::inline_data::try_store_local_global_cache",
+          "bucket": "closures_captures_globals",
+          "pooled_pct": 0.03,
+          "top_case": "broad/captured_write",
+          "top_case_pct": 1.65
+        }
+      ]
+    }
+  },
+  "probe_86_lanes": {
+    "development": {
+      "executed_ops": 1094673241,
+      "probe_slot_overwrite_heap": 151191684,
+      "probe_slot_overwrite_prim": 837894116,
+      "probe_arith_both_i32": 41100160,
+      "probe_arith_mixed": 20165402,
+      "probe_arith_both_f64": 21203340,
+      "probe_arith_non_num": 1001308,
+      "probe_cmp_both_i32": 25607146,
+      "probe_cmp_mixed": 527997,
+      "probe_cmp_both_f64": 6162828,
+      "probe_cmp_non_num": 0,
+      "probe_strict_eq_both_i32": 9591556,
+      "probe_strict_eq_other_num": 5064,
+      "probe_strict_eq_non_num": 9996478,
+      "probe_dl_identity": 11243640,
+      "probe_dl_contiguous_non_id": 15692325,
+      "probe_dl_non_contiguous": 0,
+      "probe_gbc_load_fast_layout": 0,
+      "probe_gbc_load_realm_cell": 9958993,
+      "probe_gbc_load_prop_cold": 0,
+      "probe_gbc_load_miss": 9684,
+      "probe_gbc_store_obj_shared": 594228,
+      "probe_gbc_store_obj_dict": 0,
+      "probe_ret_fast_clean_non_ctor": 26390296,
+      "probe_ret_fast_ctor": 308516,
+      "probe_ret_slow": 1096660
+    },
+    "external": {
+      "executed_ops": 4409585148,
+      "probe_slot_overwrite_heap": 527903352,
+      "probe_slot_overwrite_prim": 3052493143,
+      "probe_arith_both_i32": 563412685,
+      "probe_arith_mixed": 113921988,
+      "probe_arith_both_f64": 394581092,
+      "probe_arith_non_num": 389933,
+      "probe_cmp_both_i32": 105057912,
+      "probe_cmp_mixed": 29049,
+      "probe_cmp_both_f64": 2176507,
+      "probe_cmp_non_num": 25886,
+      "probe_strict_eq_both_i32": 2943962,
+      "probe_strict_eq_other_num": 19320,
+      "probe_strict_eq_non_num": 3643796,
+      "probe_dl_identity": 9470575,
+      "probe_dl_contiguous_non_id": 7786496,
+      "probe_dl_non_contiguous": 0,
+      "probe_gbc_load_fast_layout": 0,
+      "probe_gbc_load_realm_cell": 162881427,
+      "probe_gbc_load_prop_cold": 0,
+      "probe_gbc_load_miss": 247415,
+      "probe_gbc_store_obj_shared": 1776009,
+      "probe_gbc_store_obj_dict": 0,
+      "probe_ret_fast_clean_non_ctor": 17186981,
+      "probe_ret_fast_ctor": 1290341,
+      "probe_ret_slow": 90798
+    },
+    "broad": {
+      "executed_ops": 26504427,
+      "probe_slot_overwrite_heap": 2100340,
+      "probe_slot_overwrite_prim": 19205371,
+      "probe_arith_both_i32": 5920755,
+      "probe_arith_mixed": 379245,
+      "probe_arith_both_f64": 0,
+      "probe_arith_non_num": 25,
+      "probe_cmp_both_i32": 2400024,
+      "probe_cmp_mixed": 0,
+      "probe_cmp_both_f64": 0,
+      "probe_cmp_non_num": 0,
+      "probe_strict_eq_both_i32": 200000,
+      "probe_strict_eq_other_num": 0,
+      "probe_strict_eq_non_num": 300,
+      "probe_dl_identity": 900025,
+      "probe_dl_contiguous_non_id": 100073,
+      "probe_dl_non_contiguous": 0,
+      "probe_gbc_load_fast_layout": 0,
+      "probe_gbc_load_realm_cell": 100099,
+      "probe_gbc_load_prop_cold": 0,
+      "probe_gbc_load_miss": 400103,
+      "probe_gbc_store_obj_shared": 199998,
+      "probe_gbc_store_obj_dict": 0,
+      "probe_ret_fast_clean_non_ctor": 1000098,
+      "probe_ret_fast_ctor": 0,
+      "probe_ret_slow": 2
+    },
+    "sentinel": {
+      "executed_ops": 126677133,
+      "probe_slot_overwrite_heap": 13506557,
+      "probe_slot_overwrite_prim": 181592720,
+      "probe_arith_both_i32": 26329728,
+      "probe_arith_mixed": 172320,
+      "probe_arith_both_f64": 0,
+      "probe_arith_non_num": 1030,
+      "probe_cmp_both_i32": 601031,
+      "probe_cmp_mixed": 0,
+      "probe_cmp_both_f64": 0,
+      "probe_cmp_non_num": 0,
+      "probe_strict_eq_both_i32": 106,
+      "probe_strict_eq_other_num": 0,
+      "probe_strict_eq_non_num": 21,
+      "probe_dl_identity": 200009,
+      "probe_dl_contiguous_non_id": 12800018,
+      "probe_dl_non_contiguous": 0,
+      "probe_gbc_load_fast_layout": 0,
+      "probe_gbc_load_realm_cell": 18,
+      "probe_gbc_load_prop_cold": 0,
+      "probe_gbc_load_miss": 30,
+      "probe_gbc_store_obj_shared": 0,
+      "probe_gbc_store_obj_dict": 0,
+      "probe_ret_fast_clean_non_ctor": 13000027,
+      "probe_ret_fast_ctor": 64,
+      "probe_ret_slow": 4
+    }
+  },
+  "item1_alignment_isolation": {
+    "job": "20261206T232234Z-t077-s12-item1-align",
+    "results": {
+      "broad/global_read": {
+        "cand_a4": {
+          "insns_med": 0.94,
+          "wall_med": 1.0876,
+          "wall_range": [
+            1.0689,
+            1.0944
+          ]
+        },
+        "cand_a5": {
+          "insns_med": 0.9398,
+          "wall_med": 0.9609,
+          "wall_range": [
+            0.9531,
+            0.9749
+          ]
+        }
+      },
+      "external/sunspider-1.0/math-partial-sums": {
+        "cand_a4": {
+          "insns_med": 0.9878,
+          "wall_med": 1.0398,
+          "wall_range": [
+            1.02,
+            1.0465
+          ]
+        },
+        "cand_a5": {
+          "insns_med": 0.986,
+          "wall_med": 1.0237,
+          "wall_range": [
+            1.0022,
+            1.0436
+          ]
+        }
+      }
+    },
+    "symbol_addrs": {
+      "base_a4": {
+        "__RINvMs_NtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vmNtB5_2Vm8dispatchKb0_EB9_": {
+          "addr": "0x1000c1580",
+          "mod32": 0,
+          "mod64": 0
+        },
+        "__RINvMs_NtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vmNtB5_2Vm8dispatchKb1_EB9_": {
+          "addr": "0x1000c6800",
+          "mod32": 0,
+          "mod64": 0
+        },
+        "__RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data15try_binary_miss": {
+          "addr": "0x10028be20",
+          "mod32": 0,
+          "mod64": 32
+        },
+        "__RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data15try_binary_slow": {
+          "addr": "0x10028bee0",
+          "mod32": 0,
+          "mod64": 32
+        },
+        "__RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data18try_fast_global_op": {
+          "addr": "0x10028daa0",
+          "mod32": 0,
+          "mod64": 32
+        }
+      },
+      "cand_a4": {
+        "__RINvMs_NtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vmNtB5_2Vm8dispatchKb0_EB9_": {
+          "addr": "0x1000c3740",
+          "mod32": 0,
+          "mod64": 0
+        },
+        "__RINvMs_NtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vmNtB5_2Vm8dispatchKb1_EB9_": {
+          "addr": "0x1000c8340",
+          "mod32": 0,
+          "mod64": 0
+        },
+        "__RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data15try_binary_miss": {
+          "addr": "0x1002f5b30",
+          "mod32": 16,
+          "mod64": 48
+        },
+        "__RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data15try_binary_slow": {
+          "addr": "0x1002f5bf0",
+          "mod32": 16,
+          "mod64": 48
+        },
+        "__RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data18try_fast_global_op": {
+          "addr": "0x1002f77b0",
+          "mod32": 16,
+          "mod64": 48
+        }
+      },
+      "cand_a5": {
+        "__RINvMs_NtNtCs5Dy3eOyD8ut_11qjs_runtime8bytecode2vmNtB5_2Vm8dispatchKb0_EB9_": {
+          "addr": "0x100084a00",
+          "mod32": 0,
+          "mod64": 0
+        },
+        "__RINvMs_NtNtCs5Dy3eOyD8ut_11qjs_runtime8bytecode2vmNtB5_2Vm8dispatchKb1_EB9_": {
+          "addr": "0x100089600",
+          "mod32": 0,
+          "mod64": 0
+        },
+        "__RNvNtNtNtCs5Dy3eOyD8ut_11qjs_runtime8bytecode2vm11inline_data15try_binary_miss": {
+          "addr": "0x1003dbda0",
+          "mod32": 0,
+          "mod64": 32
+        },
+        "__RNvNtNtNtCs5Dy3eOyD8ut_11qjs_runtime8bytecode2vm11inline_data15try_binary_slow": {
+          "addr": "0x1003dbe60",
+          "mod32": 0,
+          "mod64": 32
+        },
+        "__RNvNtNtNtCs5Dy3eOyD8ut_11qjs_runtime8bytecode2vm11inline_data18try_fast_global_op": {
+          "addr": "0x1003dda60",
+          "mod32": 0,
+          "mod64": 32
+        }
+      }
+    }
+  },
+  "isolating_experiments": {
+    "exp_fastret_value_5ad9ba76": {
+      "codegen": {
+        "dispatch_false_bytes": 20176,
+        "subq": 392,
+        "rbp_refs": 613,
+        "pbc": 10,
+        "regs_ptr": "%rsi (evicted)"
+      },
+      "job": "20261206T232557Z-t077-s12-exp-fastret",
+      "intruders": "",
+      "dev": {
+        "cases": 10,
+        "geomean_insns": 1.0054,
+        "geomean_wall": 1.005,
+        "per_case": {
+          "development/lodash/transform": {
+            "insns": 0.9931,
+            "wall": 1.0042
+          },
+          "development/meriyah/parse": {
+            "insns": 1.0066,
+            "wall": 1.0151
+          },
+          "development/immutable/persistent": {
+            "insns": 1.0007,
+            "wall": 1.0003
+          },
+          "development/moment/dates": {
+            "insns": 1.0015,
+            "wall": 1.0095
+          },
+          "development/diff/compare": {
+            "insns": 1.007,
+            "wall": 1.0006
+          },
+          "development/papaparse/csv": {
+            "insns": 0.997,
+            "wall": 0.98
+          },
+          "development/js-yaml/document": {
+            "insns": 1.0,
+            "wall": 1.0013
+          },
+          "development/big.js/arith": {
+            "insns": 1.0105,
+            "wall": 0.9967
+          },
+          "development/matter-js/simulate": {
+            "insns": 1.0333,
+            "wall": 1.0236
+          },
+          "development/graphlib/paths": {
+            "insns": 1.0053,
+            "wall": 1.0191
+          }
+        }
+      },
+      "ext": {
+        "cases": 14,
+        "geomean_insns": 0.9975,
+        "geomean_wall": 0.9912,
+        "per_case": {
+          "external/sunspider-1.0/bitops-bitwise-and": {
+            "insns": 0.9741,
+            "wall": 0.9793
+          },
+          "external/sunspider-1.0/controlflow-recursive": {
+            "insns": 0.983,
+            "wall": 0.9837
+          },
+          "external/sunspider-1.0/crypto-md5": {
+            "insns": 0.9913,
+            "wall": 0.9848
+          },
+          "external/sunspider-1.0/crypto-sha1": {
+            "insns": 0.9901,
+            "wall": 0.9798
+          },
+          "external/sunspider-1.0/math-partial-sums": {
+            "insns": 0.9798,
+            "wall": 0.9726
+          },
+          "external/sunspider-1.0/bitops-3bit-bits-in-byte": {
+            "insns": 0.9902,
+            "wall": 1.0274
+          },
+          "external/jetstream3-js-subset/hash-map": {
+            "insns": 0.9979,
+            "wall": 0.9907
+          },
+          "external/sunspider-1.0/math-spectral-norm": {
+            "insns": 1.0051,
+            "wall": 0.9883
+          },
+          "external/kraken-1.1/imaging-desaturate": {
+            "insns": 1.0007,
+            "wall": 0.992
+          },
+          "external/kraken-1.1/imaging-darkroom": {
+            "insns": 1.0111,
+            "wall": 0.9719
+          },
+          "external/jetstream3-js-subset/gaussian-blur": {
+            "insns": 1.0146,
+            "wall": 0.9991
+          },
+          "external/sunspider-1.0/regexp-dna": {
+            "insns": 1.0,
+            "wall": 0.998
+          },
+          "external/sunspider-1.0/3d-morph": {
+            "insns": 1.0053,
+            "wall": 1.0079
+          },
+          "external/kraken-1.1/imaging-gaussian-blur": {
+            "insns": 1.0234,
+            "wall": 1.0023
+          }
+        }
+      },
+      "broad": {
+        "cases": 13,
+        "geomean_insns": 1.0136,
+        "geomean_wall": 0.9874,
+        "per_case": {
+          "broad/local_read": {
+            "insns": 1.0511,
+            "wall": 0.9961
+          },
+          "broad/empty_loop": {
+            "insns": 1.0258,
+            "wall": 0.9836
+          },
+          "broad/property_read": {
+            "insns": 1.0503,
+            "wall": 0.9992
+          },
+          "broad/branch_arithmetic": {
+            "insns": 1.0118,
+            "wall": 0.9305
+          },
+          "broad/global_read": {
+            "insns": 1.0115,
+            "wall": 0.8761
+          },
+          "broad/many_locals_call": {
+            "insns": 1.0368,
+            "wall": 1.0352
+          },
+          "broad/property_write": {
+            "insns": 1.0262,
+            "wall": 1.0695
+          },
+          "broad/top_level_function_call": {
+            "insns": 0.9924,
+            "wall": 0.9808
+          },
+          "broad/plain_function_call": {
+            "insns": 0.9825,
+            "wall": 0.9532
+          },
+          "broad/captured_read": {
+            "insns": 0.9843,
+            "wall": 0.9328
+          },
+          "broad/method_call": {
+            "insns": 0.9859,
+            "wall": 0.9568
+          },
+          "sentinel/recursive_call_tree": {
+            "insns": 0.9891,
+            "wall": 0.9925
+          },
+          "sentinel/heterogeneous_property_read": {
+            "insns": 1.0332,
+            "wall": 1.1584
+          }
+        }
+      },
+      "extra": {
+        "cases": 3,
+        "geomean_insns": 0.9929,
+        "geomean_wall": 0.9835,
+        "per_case": {
+          "broad/function_call_two_args": {
+            "insns": 0.9876,
+            "wall": 0.9817
+          },
+          "sentinel/capturing_closure_call": {
+            "insns": 0.9906,
+            "wall": 0.9835
+          },
+          "external/sunspider-1.0/bitops-nsieve-bits": {
+            "insns": 1.0005,
+            "wall": 0.9854
+          }
+        }
+      }
+    },
+    "exp_fastret_ool_319f4b5e": {
+      "codegen": {
+        "dispatch_false_bytes": 17552,
+        "subq": 328,
+        "rbp_refs": 527,
+        "pbc": 2,
+        "regs_ptr": "%r12",
+        "code_ptr": "%r11 (evicted)"
+      },
+      "job": "20261206T234259Z-t077-s12-exp-fastret2",
+      "intruders": "00:14:00 94.5 WorldClockWidget",
+      "dev": {
+        "cases": 10,
+        "geomean_insns": 1.0065,
+        "geomean_wall": 1.0007,
+        "per_case": {
+          "development/lodash/transform": {
+            "insns": 1.005,
+            "wall": 0.9739
+          },
+          "development/meriyah/parse": {
+            "insns": 1.0057,
+            "wall": 1.0008
+          },
+          "development/immutable/persistent": {
+            "insns": 1.0043,
+            "wall": 0.9865
+          },
+          "development/moment/dates": {
+            "insns": 1.0024,
+            "wall": 1.0056
+          },
+          "development/diff/compare": {
+            "insns": 1.0049,
+            "wall": 1.0092
+          },
+          "development/papaparse/csv": {
+            "insns": 0.999,
+            "wall": 0.9965
+          },
+          "development/js-yaml/document": {
+            "insns": 1.005,
+            "wall": 0.9926
+          },
+          "development/big.js/arith": {
+            "insns": 1.0207,
+            "wall": 1.018
+          },
+          "development/matter-js/simulate": {
+            "insns": 1.0161,
+            "wall": 1.0172
+          },
+          "development/graphlib/paths": {
+            "insns": 1.0023,
+            "wall": 1.0077
+          }
+        }
+      },
+      "ext": {
+        "cases": 14,
+        "geomean_insns": 1.0038,
+        "geomean_wall": 0.9961,
+        "per_case": {
+          "external/sunspider-1.0/bitops-bitwise-and": {
+            "insns": 0.9848,
+            "wall": 0.9828
+          },
+          "external/sunspider-1.0/controlflow-recursive": {
+            "insns": 0.9998,
+            "wall": 1.0077
+          },
+          "external/sunspider-1.0/crypto-md5": {
+            "insns": 1.0039,
+            "wall": 1.0139
+          },
+          "external/sunspider-1.0/crypto-sha1": {
+            "insns": 1.0045,
+            "wall": 1.0077
+          },
+          "external/sunspider-1.0/math-partial-sums": {
+            "insns": 0.9852,
+            "wall": 0.9458
+          },
+          "external/sunspider-1.0/bitops-3bit-bits-in-byte": {
+            "insns": 1.0082,
+            "wall": 1.014
+          },
+          "external/jetstream3-js-subset/hash-map": {
+            "insns": 1.0031,
+            "wall": 0.9964
+          },
+          "external/sunspider-1.0/math-spectral-norm": {
+            "insns": 1.0111,
+            "wall": 0.9876
+          },
+          "external/kraken-1.1/imaging-desaturate": {
+            "insns": 1.0094,
+            "wall": 1.0311
+          },
+          "external/kraken-1.1/imaging-darkroom": {
+            "insns": 1.0114,
+            "wall": 0.9649
+          },
+          "external/jetstream3-js-subset/gaussian-blur": {
+            "insns": 1.0105,
+            "wall": 1.0209
+          },
+          "external/sunspider-1.0/regexp-dna": {
+            "insns": 1.0002,
+            "wall": 0.9972
+          },
+          "external/sunspider-1.0/3d-morph": {
+            "insns": 1.0084,
+            "wall": 0.9983
+          },
+          "external/kraken-1.1/imaging-gaussian-blur": {
+            "insns": 1.0131,
+            "wall": 0.9808
+          }
+        }
+      },
+      "broad": {
+        "cases": 13,
+        "geomean_insns": 1.0148,
+        "geomean_wall": 0.9895,
+        "per_case": {
+          "broad/local_read": {
+            "insns": 1.0315,
+            "wall": 1.0006
+          },
+          "broad/empty_loop": {
+            "insns": 1.0345,
+            "wall": 1.0099
+          },
+          "broad/property_read": {
+            "insns": 1.0244,
+            "wall": 1.0016
+          },
+          "broad/branch_arithmetic": {
+            "insns": 1.0265,
+            "wall": 0.9658
+          },
+          "broad/global_read": {
+            "insns": 1.0115,
+            "wall": 0.8939
+          },
+          "broad/many_locals_call": {
+            "insns": 1.0261,
+            "wall": 0.9603
+          },
+          "broad/property_write": {
+            "insns": 1.0162,
+            "wall": 1.0778
+          },
+          "broad/top_level_function_call": {
+            "insns": 1.0018,
+            "wall": 0.9785
+          },
+          "broad/plain_function_call": {
+            "insns": 1.0025,
+            "wall": 0.9986
+          },
+          "broad/captured_read": {
+            "insns": 1.0001,
+            "wall": 0.9833
+          },
+          "broad/method_call": {
+            "insns": 1.0029,
+            "wall": 0.9709
+          },
+          "sentinel/recursive_call_tree": {
+            "insns": 1.0043,
+            "wall": 1.0199
+          },
+          "sentinel/heterogeneous_property_read": {
+            "insns": 1.0117,
+            "wall": 1.0132
+          }
+        }
+      },
+      "extra": {
+        "cases": 3,
+        "geomean_insns": 1.0063,
+        "geomean_wall": 0.9806,
+        "per_case": {
+          "broad/function_call_two_args": {
+            "insns": 1.0039,
+            "wall": 0.9608
+          },
+          "sentinel/capturing_closure_call": {
+            "insns": 1.0029,
+            "wall": 0.9991
+          },
+          "external/sunspider-1.0/bitops-nsieve-bits": {
+            "insns": 1.0122,
+            "wall": 0.9825
+          }
+        }
+      }
+    },
+    "exp_c4_param_def8acb9": {
+      "codegen": {
+        "dispatch_false_bytes": 19456,
+        "subq": 344,
+        "rbp_refs": 524,
+        "pbc": 12,
+        "regs_ptr": "%r13",
+        "try_fast_call_local_bytes": 3696
+      },
+      "job": "20261206T232649Z-t077-s12-exp-c4param",
+      "intruders": "",
+      "dev": {
+        "cases": 10,
+        "geomean_insns": 0.9936,
+        "geomean_wall": 0.9932,
+        "per_case": {
+          "development/lodash/transform": {
+            "insns": 0.9844,
+            "wall": 0.9909
+          },
+          "development/meriyah/parse": {
+            "insns": 0.9948,
+            "wall": 1.006
+          },
+          "development/immutable/persistent": {
+            "insns": 0.9883,
+            "wall": 0.9776
+          },
+          "development/moment/dates": {
+            "insns": 0.9945,
+            "wall": 0.9858
+          },
+          "development/diff/compare": {
+            "insns": 0.9954,
+            "wall": 0.998
+          },
+          "development/papaparse/csv": {
+            "insns": 0.9925,
+            "wall": 0.9912
+          },
+          "development/js-yaml/document": {
+            "insns": 0.9892,
+            "wall": 0.9846
+          },
+          "development/big.js/arith": {
+            "insns": 0.9999,
+            "wall": 1.0035
+          },
+          "development/matter-js/simulate": {
+            "insns": 0.9992,
+            "wall": 0.9901
+          },
+          "development/graphlib/paths": {
+            "insns": 0.9974,
+            "wall": 1.0047
+          }
+        }
+      },
+      "ext": {
+        "cases": 14,
+        "geomean_insns": 0.9929,
+        "geomean_wall": 0.9958,
+        "per_case": {
+          "external/sunspider-1.0/bitops-bitwise-and": {
+            "insns": 1.0,
+            "wall": 1.0171
+          },
+          "external/sunspider-1.0/controlflow-recursive": {
+            "insns": 0.9703,
+            "wall": 0.9678
+          },
+          "external/sunspider-1.0/crypto-md5": {
+            "insns": 0.9877,
+            "wall": 1.0
+          },
+          "external/sunspider-1.0/crypto-sha1": {
+            "insns": 0.9959,
+            "wall": 1.0105
+          },
+          "external/sunspider-1.0/math-partial-sums": {
+            "insns": 1.0,
+            "wall": 0.9919
+          },
+          "external/sunspider-1.0/bitops-3bit-bits-in-byte": {
+            "insns": 0.9833,
+            "wall": 0.9701
+          },
+          "external/jetstream3-js-subset/hash-map": {
+            "insns": 0.9918,
+            "wall": 0.9928
+          },
+          "external/sunspider-1.0/math-spectral-norm": {
+            "insns": 0.9841,
+            "wall": 0.9759
+          },
+          "external/kraken-1.1/imaging-desaturate": {
+            "insns": 1.0001,
+            "wall": 1.0083
+          },
+          "external/kraken-1.1/imaging-darkroom": {
+            "insns": 0.9884,
+            "wall": 0.9945
+          },
+          "external/jetstream3-js-subset/gaussian-blur": {
+            "insns": 0.9995,
+            "wall": 1.011
+          },
+          "external/sunspider-1.0/regexp-dna": {
+            "insns": 0.9999,
+            "wall": 1.0039
+          },
+          "external/sunspider-1.0/3d-morph": {
+            "insns": 0.9999,
+            "wall": 1.0024
+          },
+          "external/kraken-1.1/imaging-gaussian-blur": {
+            "insns": 1.0001,
+            "wall": 0.9962
+          }
+        }
+      },
+      "broad": {
+        "cases": 13,
+        "geomean_insns": 0.991,
+        "geomean_wall": 0.9887,
+        "per_case": {
+          "broad/local_read": {
+            "insns": 1.0001,
+            "wall": 1.0054
+          },
+          "broad/empty_loop": {
+            "insns": 1.0,
+            "wall": 1.0343
+          },
+          "broad/property_read": {
+            "insns": 1.0,
+            "wall": 0.9885
+          },
+          "broad/branch_arithmetic": {
+            "insns": 1.0,
+            "wall": 1.0294
+          },
+          "broad/global_read": {
+            "insns": 0.9999,
+            "wall": 0.91
+          },
+          "broad/many_locals_call": {
+            "insns": 0.9885,
+            "wall": 0.9797
+          },
+          "broad/property_write": {
+            "insns": 1.0,
+            "wall": 1.0439
+          },
+          "broad/top_level_function_call": {
+            "insns": 0.9934,
+            "wall": 0.9968
+          },
+          "broad/plain_function_call": {
+            "insns": 0.9766,
+            "wall": 0.9626
+          },
+          "broad/captured_read": {
+            "insns": 0.9584,
+            "wall": 0.9294
+          },
+          "broad/method_call": {
+            "insns": 0.9956,
+            "wall": 0.9817
+          },
+          "sentinel/recursive_call_tree": {
+            "insns": 0.9711,
+            "wall": 0.9748
+          },
+          "sentinel/heterogeneous_property_read": {
+            "insns": 1.0,
+            "wall": 1.0273
+          }
+        }
+      },
+      "extra": {
+        "cases": 3,
+        "geomean_insns": 0.9923,
+        "geomean_wall": 0.9916,
+        "per_case": {
+          "broad/function_call_two_args": {
+            "insns": 0.9954,
+            "wall": 1.0019
+          },
+          "sentinel/capturing_closure_call": {
+            "insns": 0.9818,
+            "wall": 0.9707
+          },
+          "external/sunspider-1.0/bitops-nsieve-bits": {
+            "insns": 0.9999,
+            "wall": 1.0026
+          }
+        }
+      }
+    },
+    "exp_c4_gbc_a1005e37": {
+      "codegen": {
+        "dispatch_false_bytes": 19456,
+        "regs_ptr": "%r13"
+      },
+      "job": "20261206T234259Z-t077-s12-exp-c4gbc5",
+      "intruders": "23:58:54 204.4 searchpartyuseragent",
+      "dev": {
+        "cases": 10,
+        "geomean_insns": 0.9999,
+        "geomean_wall": 0.9962,
+        "per_case": {
+          "development/lodash/transform": {
+            "insns": 1.0,
+            "wall": 0.9863
+          },
+          "development/meriyah/parse": {
+            "insns": 0.999,
+            "wall": 0.9984
+          },
+          "development/immutable/persistent": {
+            "insns": 0.9999,
+            "wall": 0.9952
+          },
+          "development/moment/dates": {
+            "insns": 1.0003,
+            "wall": 1.0174
+          },
+          "development/diff/compare": {
+            "insns": 1.0,
+            "wall": 1.0058
+          },
+          "development/papaparse/csv": {
+            "insns": 1.0001,
+            "wall": 1.0256
+          },
+          "development/js-yaml/document": {
+            "insns": 1.0003,
+            "wall": 0.9893
+          },
+          "development/big.js/arith": {
+            "insns": 1.0,
+            "wall": 0.9647
+          },
+          "development/matter-js/simulate": {
+            "insns": 1.0,
+            "wall": 0.9994
+          },
+          "development/graphlib/paths": {
+            "insns": 0.9999,
+            "wall": 0.9813
+          }
+        }
+      },
+      "ext": {
+        "cases": 14,
+        "geomean_insns": 0.9991,
+        "geomean_wall": 0.9819,
+        "per_case": {
+          "external/sunspider-1.0/bitops-bitwise-and": {
+            "insns": 0.993,
+            "wall": 0.9945
+          },
+          "external/sunspider-1.0/controlflow-recursive": {
+            "insns": 0.9999,
+            "wall": 0.9914
+          },
+          "external/sunspider-1.0/crypto-md5": {
+            "insns": 0.9999,
+            "wall": 0.9905
+          },
+          "external/sunspider-1.0/crypto-sha1": {
+            "insns": 0.9999,
+            "wall": 0.9879
+          },
+          "external/sunspider-1.0/math-partial-sums": {
+            "insns": 0.9971,
+            "wall": 0.9778
+          },
+          "external/sunspider-1.0/bitops-3bit-bits-in-byte": {
+            "insns": 1.0,
+            "wall": 0.9735
+          },
+          "external/jetstream3-js-subset/hash-map": {
+            "insns": 1.0,
+            "wall": 0.9965
+          },
+          "external/sunspider-1.0/math-spectral-norm": {
+            "insns": 0.9998,
+            "wall": 0.9731
+          },
+          "external/kraken-1.1/imaging-desaturate": {
+            "insns": 1.0,
+            "wall": 1.0013
+          },
+          "external/kraken-1.1/imaging-darkroom": {
+            "insns": 0.9997,
+            "wall": 0.9523
+          },
+          "external/jetstream3-js-subset/gaussian-blur": {
+            "insns": 1.0,
+            "wall": 0.9851
+          },
+          "external/sunspider-1.0/regexp-dna": {
+            "insns": 0.9999,
+            "wall": 1.0029
+          },
+          "external/sunspider-1.0/3d-morph": {
+            "insns": 0.9989,
+            "wall": 0.9795
+          },
+          "external/kraken-1.1/imaging-gaussian-blur": {
+            "insns": 0.9991,
+            "wall": 0.9429
+          }
+        }
+      },
+      "broad": {
+        "cases": 13,
+        "geomean_insns": 1.0,
+        "geomean_wall": 0.9784,
+        "per_case": {
+          "broad/local_read": {
+            "insns": 1.0,
+            "wall": 0.9543
+          },
+          "broad/empty_loop": {
+            "insns": 1.0,
+            "wall": 1.0325
+          },
+          "broad/property_read": {
+            "insns": 1.0,
+            "wall": 0.9515
+          },
+          "broad/branch_arithmetic": {
+            "insns": 1.0,
+            "wall": 0.9646
+          },
+          "broad/global_read": {
+            "insns": 0.9999,
+            "wall": 0.8902
+          },
+          "broad/many_locals_call": {
+            "insns": 0.9999,
+            "wall": 0.944
+          },
+          "broad/property_write": {
+            "insns": 1.0025,
+            "wall": 1.043
+          },
+          "broad/top_level_function_call": {
+            "insns": 0.9972,
+            "wall": 0.9767
+          },
+          "broad/plain_function_call": {
+            "insns": 1.0,
+            "wall": 1.0351
+          },
+          "broad/captured_read": {
+            "insns": 0.9999,
+            "wall": 0.9512
+          },
+          "broad/method_call": {
+            "insns": 1.0001,
+            "wall": 1.0013
+          },
+          "sentinel/recursive_call_tree": {
+            "insns": 1.0,
+            "wall": 0.9772
+          },
+          "sentinel/heterogeneous_property_read": {
+            "insns": 1.0001,
+            "wall": 1.0092
+          }
+        }
+      },
+      "extra": {
+        "cases": 3,
+        "geomean_insns": 0.9999,
+        "geomean_wall": 0.9901,
+        "per_case": {
+          "broad/function_call_two_args": {
+            "insns": 0.9999,
+            "wall": 0.9879
+          },
+          "sentinel/capturing_closure_call": {
+            "insns": 1.0,
+            "wall": 0.9863
+          },
+          "external/sunspider-1.0/bitops-nsieve-bits": {
+            "insns": 0.9998,
+            "wall": 0.9962
+          }
+        }
+      }
+    },
+    "exp_int32_clean_1675be38": {
+      "codegen": {
+        "dispatch_false_bytes": 20384,
+        "subq": 328,
+        "rbp_refs": 465,
+        "pbc": 12,
+        "regs_ptr": "%r10 (evicted)"
+      },
+      "job": "20261206T234642Z-t077-s12-exp-int32-5",
+      "intruders": "",
+      "dev": {
+        "cases": 10,
+        "geomean_insns": 0.9978,
+        "geomean_wall": 1.0046,
+        "per_case": {
+          "development/lodash/transform": {
+            "insns": 1.0077,
+            "wall": 1.0046
+          },
+          "development/meriyah/parse": {
+            "insns": 1.0061,
+            "wall": 1.012
+          },
+          "development/immutable/persistent": {
+            "insns": 1.0042,
+            "wall": 0.9983
+          },
+          "development/moment/dates": {
+            "insns": 1.0054,
+            "wall": 1.0277
+          },
+          "development/diff/compare": {
+            "insns": 0.9999,
+            "wall": 1.0052
+          },
+          "development/papaparse/csv": {
+            "insns": 0.9989,
+            "wall": 1.0067
+          },
+          "development/js-yaml/document": {
+            "insns": 1.0058,
+            "wall": 1.0025
+          },
+          "development/big.js/arith": {
+            "insns": 0.9267,
+            "wall": 0.9384
+          },
+          "development/matter-js/simulate": {
+            "insns": 1.0318,
+            "wall": 1.0348
+          },
+          "development/graphlib/paths": {
+            "insns": 0.9948,
+            "wall": 1.0189
+          }
+        }
+      },
+      "ext": {
+        "cases": 14,
+        "geomean_insns": 0.997,
+        "geomean_wall": 1.0138,
+        "per_case": {
+          "external/sunspider-1.0/bitops-bitwise-and": {
+            "insns": 1.0253,
+            "wall": 1.0812
+          },
+          "external/sunspider-1.0/controlflow-recursive": {
+            "insns": 1.0423,
+            "wall": 1.0311
+          },
+          "external/sunspider-1.0/crypto-md5": {
+            "insns": 0.9271,
+            "wall": 0.9334
+          },
+          "external/sunspider-1.0/crypto-sha1": {
+            "insns": 0.9234,
+            "wall": 0.9337
+          },
+          "external/sunspider-1.0/math-partial-sums": {
+            "insns": 1.0314,
+            "wall": 1.0307
+          },
+          "external/sunspider-1.0/bitops-3bit-bits-in-byte": {
+            "insns": 0.8259,
+            "wall": 0.8577
+          },
+          "external/jetstream3-js-subset/hash-map": {
+            "insns": 0.9972,
+            "wall": 0.9878
+          },
+          "external/sunspider-1.0/math-spectral-norm": {
+            "insns": 1.0058,
+            "wall": 1.0009
+          },
+          "external/kraken-1.1/imaging-desaturate": {
+            "insns": 1.0227,
+            "wall": 1.093
+          },
+          "external/kraken-1.1/imaging-darkroom": {
+            "insns": 1.0498,
+            "wall": 1.0805
+          },
+          "external/jetstream3-js-subset/gaussian-blur": {
+            "insns": 1.0294,
+            "wall": 1.0428
+          },
+          "external/sunspider-1.0/regexp-dna": {
+            "insns": 1.0,
+            "wall": 0.9906
+          },
+          "external/sunspider-1.0/3d-morph": {
+            "insns": 1.0455,
+            "wall": 1.0635
+          },
+          "external/kraken-1.1/imaging-gaussian-blur": {
+            "insns": 1.0612,
+            "wall": 1.099
+          }
+        }
+      },
+      "broad": {
+        "cases": 13,
+        "geomean_insns": 0.9779,
+        "geomean_wall": 0.9533,
+        "per_case": {
+          "broad/local_read": {
+            "insns": 0.9211,
+            "wall": 0.8523
+          },
+          "broad/empty_loop": {
+            "insns": 0.8964,
+            "wall": 0.8368
+          },
+          "broad/property_read": {
+            "insns": 1.0365,
+            "wall": 1.0084
+          },
+          "broad/branch_arithmetic": {
+            "insns": 0.8538,
+            "wall": 0.7897
+          },
+          "broad/global_read": {
+            "insns": 0.9767,
+            "wall": 0.8936
+          },
+          "broad/many_locals_call": {
+            "insns": 0.964,
+            "wall": 0.9451
+          },
+          "broad/property_write": {
+            "insns": 1.067,
+            "wall": 1.1147
+          },
+          "broad/top_level_function_call": {
+            "insns": 1.0204,
+            "wall": 1.0299
+          },
+          "broad/plain_function_call": {
+            "insns": 1.0034,
+            "wall": 0.9771
+          },
+          "broad/captured_read": {
+            "insns": 1.0058,
+            "wall": 0.9639
+          },
+          "broad/method_call": {
+            "insns": 1.003,
+            "wall": 1.0026
+          },
+          "sentinel/recursive_call_tree": {
+            "insns": 1.0059,
+            "wall": 0.967
+          },
+          "sentinel/heterogeneous_property_read": {
+            "insns": 0.9802,
+            "wall": 1.0675
+          }
+        }
+      },
+      "extra": {
+        "cases": 3,
+        "geomean_insns": 0.9054,
+        "geomean_wall": 0.9103,
+        "per_case": {
+          "broad/function_call_two_args": {
+            "insns": 1.0008,
+            "wall": 1.0046
+          },
+          "sentinel/capturing_closure_call": {
+            "insns": 0.9824,
+            "wall": 0.9684
+          },
+          "external/sunspider-1.0/bitops-nsieve-bits": {
+            "insns": 0.7548,
+            "wall": 0.7753
+          }
+        }
+      }
+    }
+  }
+}
