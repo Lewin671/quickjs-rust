@@ -435,10 +435,18 @@ impl Vm<'_, '_> {
             // interrupt polls, fast frame transitions, and cold segment misses.
             self.runtime.active_storage.frames[top_idx].pc = pc as u32;
             match exit_tag {
-                unchecked::SegmentTag::OutOfBounds => {
+                unchecked::SegmentTag::PcOutOfBounds => {
                     return Err(RuntimeError {
                         thrown: None,
                         message: "bytecode instruction pointer out of bounds".to_owned(),
+                    });
+                }
+                unchecked::SegmentTag::RegsTooShort => {
+                    return Err(RuntimeError {
+                        thrown: None,
+                        message:
+                            "bytecode frame register window shorter than verified register count"
+                                .to_owned(),
                     });
                 }
                 unchecked::SegmentTag::Interrupt => {

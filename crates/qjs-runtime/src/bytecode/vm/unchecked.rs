@@ -509,7 +509,7 @@ pub(in crate::bytecode) const fn is_dispatch_terminator(op: RegOp) -> bool {
 ///   `num_named_get_sites`, `num_named_set_sites`, `num_global_caches`).
 #[derive(Clone, Debug, Default)]
 pub(in crate::bytecode) struct VerifiedInsts {
-    insts: Box<[RegInst]>,
+    insts: Rc<[RegInst]>,
     constants: Rc<[Value]>,
     named_get_sites: Rc<[NamedGetSite]>,
     named_set_sites: Rc<[NamedSetSite]>,
@@ -658,7 +658,7 @@ impl VerifiedInsts {
             }
         }
         Ok(Self {
-            insts,
+            insts: Rc::from(insts),
             constants,
             named_get_sites,
             named_set_sites,
@@ -722,7 +722,7 @@ impl VerifiedInsts {
         debug_assert_eq!(named_get_sites.len(), self.named_get_sites.len());
         debug_assert_eq!(named_set_sites.len(), self.named_set_sites.len());
         Self {
-            insts: self.insts.clone(),
+            insts: Rc::clone(&self.insts),
             constants: Rc::clone(&self.constants),
             named_get_sites,
             named_set_sites,
@@ -1656,7 +1656,8 @@ impl<'s, 'c> VerifiedTables<'s, 'c> {
 pub(super) enum SegmentTag {
     Miss = 0,
     Interrupt = 1,
-    OutOfBounds = 2,
+    PcOutOfBounds = 2,
+    RegsTooShort = 3,
 }
 
 /// Rank-2 runner invoked inside [`enter_segment`] so the caller can annotate
@@ -1690,10 +1691,17 @@ pub(super) fn enter_segment<
     entry_pc: usize,
     runner: T,
 ) -> (usize, SegmentTag, RegInst) {
-    if entry_pc >= verified.insts.len() || regs.len() < usize::from(verified.num_registers) {
+    if entry_pc >= verified.insts.len() {
         return (
             entry_pc,
-            SegmentTag::OutOfBounds,
+            SegmentTag::PcOutOfBounds,
+            RegInst::new(RegOp::Unreachable),
+        );
+    }
+    if regs.len() < usize::from(verified.num_registers) {
+        return (
+            entry_pc,
+            SegmentTag::RegsTooShort,
             RegInst::new(RegOp::Unreachable),
         );
     }
