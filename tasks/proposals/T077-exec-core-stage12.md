@@ -129,3 +129,75 @@ Recorded prior to the first runtime commit per `brief-stage12-go.md`:
 4. **S12.4 evidence first**: before editing property ICs, record per-site hit breakdowns on all 10 Development cases for `try_fast_get_named_same_reg`, `try_fast_get_method_named`, `try_fast_set_named`, and `CacheData::get_slow_into` (monomorphic own-data, polymorphic 2–4, prototype, megamorphic/dictionary, and pre-hit checks); implement only branches with measured avoidable work and report dropped branches.
 5. **S12.3**: keep `fast_layout_id` outlining only as part of the `RealmCell` single-borrow change, not as a standalone claim.
 6. **`other` bucket**: do not add a sub-step; break down the `+1,211 ms` Development `other` bucket by top 8 symbols and carrying cases in the final report for Stage 13.
+
+---
+
+## 7. Implementation Receipts and Acceptance (Lead, 2026-12-07)
+
+Final head `9fc7b7b2` (S12.1 + S12.4 + S12.3 kept; S12.0 reverted `721fe8c9`, S12.2 reverted `9fc7b7b2`). Merged to `main` by the lead.
+
+- **Formal 30-block** vs `6db75ce4` (`20261207T101827Z-t077-s12-formal-b30`): development `0.9771` (9/10 win; `diff/compare 1.013`), external `0.9842`, broad+sentinel `0.9771`, 86-case portfolio `0.9808`; vs QuickJS-NG development `1.3756`, external `0.9665`.
+- **Held-out** (`20261207T101828Z-t077-s12-heldout`): wall `0.9930`, instructions `0.9949`.
+- **Independent review** (different model): no semantic bug; one invariant note — `FAST_CAPTURED_CELLS` on cold direct-leaf frames relies on direct-leaf templates having no closures, direct eval or `with` (`ActivationContext::ensure` does not clear the flag), guarded only by the debug assertion in `vm_binding_debug.rs`.
+
+The implementer's report follows (sections 2–4: per-sub-step codegen and screens, S12.4 site data, development `other` bucket).
+
+### 7.2. Per-Sub-Step Codegen (`ASM_SUMMARY`), 9-Pair 40-Case Screens, and Decisions
+
+Baseline `6db75ce4`:
+`BASE_ASM_SUMMARY span=19456 B insns=4455 subq=344 B rbp=524 pbc=12 scaled8_top=[('%r13', 60), ('%rcx', 26), ('%r15', 24), ('%rdi', 16)]`
+
+| Sub-Step (Order) | Commit / Job (vs Base) | `Vm::dispatch::<false>` `ASM_SUMMARY` | 9-Pair Screen (`insns / wall`) | Decision |
+|---|---|---|---|---|
+| **Amendments doc** | `c1a9f876` | — | — | Kept (recorded §6 in proposal) |
+| **S12.0** attempt 1 | `e2913ed7` / `t077-s120-screen` (vs `6db75ce4`) | `span=19264 B (-192 B) insns=4541 (+86) subq=344 B rbp=509 pbc=12 scaled8_top=[('%r11', 137), ...]` | Cancelled after codegen gate fail | Failed Amendment 2 (`regs_ptr` evicted to `%r11`) |
+| **S12.0** repair 1 | `cb9f25be` / `t077-s120-r1-screen` (vs `6db75ce4`) | `span=20000 B (+544 B) insns=4680 (+225) subq=376 B (+32) rbp=550 (+26) pbc=12 scaled8_top=[('%rdx', 47), ...]` | Cancelled after codegen gate fail | **Reverted (`721fe8c9`)** — `Rc<[RegInst]>` drops `Box`'s `noalias`/direct-ptr in `enter_segment`, evicting `regs_ptr` |
+| **S12.1** (`C4a` param base + `CallLocal`) | `9c19d37c` / `t077-s121-screen` (vs `6db75ce4`) | `span=19456 B (+0 B) insns=4455 (+0) subq=344 B rbp=524 pbc=12 scaled8_top=[('%r13', 60), ('%rcx', 26), ('%r15', 24), ('%rdi', 16)]` | Dev **`0.9936 / 0.9967`**, Ext14 **`0.9929 / 0.9965`**, Broad+Sent13 **`0.9910 / 0.9839`**, Extra3 **`0.9923 / 0.9851`** | **Kept** (4/4 lanes win insns & wall; byte-identical dispatch) |
+| **S12.4** attempt 1 | `7ed49348` / `t077-s124-screen` (vs `9c19d37c`) | `span=19456 B (+0 B) insns=4455 (+0) subq=344 B rbp=524 pbc=12 scaled8_top=[('%r13', 60), ...]` | Dev `0.9997 / 0.9868` (9/10 win, `matter-js 1.0322` due to `slot >= 64` in `fast_read_slot_hot`), Ext14 `1.0000 / 0.9826`, Broad+Sent13 `0.9962 / 0.9829`, Extra3 `0.9999 / 0.9838` | Repaired (`fast_read_slot_128`) |
+| **S12.4** repair 1 | `7797f560` / `t077-s124-r1-screen` (vs `9c19d37c`) | `span=19456 B (+0 B) insns=4455 (+0) subq=344 B rbp=524 pbc=12 scaled8_top=[('%r13', 60), ('%rcx', 26), ('%r15', 24), ('%rdi', 16)]` | Dev **`0.9953 / 0.9835`** (10/10 Dev insns win; `matter-js 0.9859`), Ext14 `1.0001 / 0.9875`, Broad+Sent13 **`0.9958 / 0.9645`**, Extra3 **`0.9999 / 0.9851`** | **Kept** (Dev target wins insns 10/10 & all 4 wall `< 0.988`; byte-identical dispatch) |
+| **S12.3** attempt 1 | `10825ff9` / `t077-s123-screen` (vs `7797f560`) | `span=19440 B (-16 B) insns=4449 (-6) subq=344 B rbp=521 (-3) pbc=12 scaled8_top=[('%r13', 60), ('%rcx', 28), ('%r15', 24), ('%rdi', 18)]` | Dev `0.9997 / 1.0156`, Ext14 `1.0025 / 1.0115`, Broad+Sent13 `1.0103 / 1.0436`, Extra3 `1.0036 / 1.0164` (`FastCellGuard` regressed `global_read +6.98%`, `3d-morph +3.49%`; `indexed_cell_slots` order regressed `captured_read +1.86%`) | Repaired (dropped `FastCellGuard` & `global_binding_cache.rs` edits per Amendment 5; put `FAST_CAPTURED_CELLS` first in `warm_captured_cell`) |
+| **S12.3** repair 1 | `8d4e055e` / `t077-s123-r1-screen` (vs `7797f560`) | `span=19456 B (+0 B) insns=4455 (+0) subq=344 B rbp=524 pbc=12 scaled8_top=[('%r13', 60), ('%rcx', 26), ('%r15', 24), ('%rdi', 16)]` | Dev **`0.9986 / 1.0017`** (`papaparse 0.9886/0.9736`), Ext14 **`0.9971 / 0.9898`** (`imaging-gaussian-blur 0.9881/0.9760`), Broad+Sent13 **`0.9964 / 1.0024`** (`captured_read 0.9930`), Extra3 **`0.9969 / 1.0009`** | **Kept** (4/4 lanes improve insns, all 4 wall `<= 1.003`; byte-identical dispatch) |
+| **S12.2** attempt 1 | `0f7178a4` / `t077-s122-screen` (vs `8d4e055e`) | `span=19648 B (+192 B) insns=4592 (+137) subq=360 B (+16) rbp=597 (+73) pbc=11 scaled8_top=[('%rcx', 55), ('%rdx', 49), ('%rsi', 15), ...]` | Cancelled after §4 codegen gate fail (`rbp 597 > 540`, `%r13/%r15` evicted) | Repaired (`#[inline(never)] try_fast_return_to_caller`) |
+| **S12.2** repair 1 | `f3ed5fe7` / `t077-s122-r1-screen` (vs `8d4e055e`) | `span=17054 B (-2402 B) insns=4074 (-381) subq=344 B rbp=459 (-65) pbc=2 scaled8_top=[('%r11', 136), ...]` | Dev `1.0053 / 1.0100` (9/10 Dev insns regress due to `regs_ptr` evicted to caller-saved `%r11`); cancelled remaining lanes | **Reverted (`9fc7b7b2`)** per Amendment 1 |
+
+---
+
+### 7.3. S12.4 Evidence-First Site Probe (Amendment 4 — Pooled 10 Development Cases)
+
+Measured locally with throwaway `--features perf-counters` counters before editing property ICs (then cleanly reverted before implementation):
+
+- **`try_fast_get_named_same_reg` (`20,086,993` calls; `16.90M` `matter-js/simulate`)**:
+  - Monomorphic own-data hit: **`18,005,243` (`89.64%`)** (`mono_own_miss=3`); non-object hit: `1,222,353` (`6.09%`); `.length` hit: `739,964` (`3.68%`); `get_slow_into` hit: `117,466` (`0.58%`); miss: `1,967` (`0.01%`).
+  - *Pre-hit avoidable work*: ran `site.is_length` check and two separate `regs[reg]` bounds checks (`&regs[reg]` then `&mut regs[reg]`) before the `89.64%` own-shared object hit, with non-object/slow paths inline.
+  - *Implemented*: single `let slot = &mut regs[reg];`, check `ValueView::Object` + `get_hot_own_shared_into` first (skipping `site.is_length`), outline `.length`/non-object to `try_fast_get_named_same_reg_slow`. *Dropped*: prototype/slow-path specialization (`0.58%`).
+- **`try_fast_get_method_named` (`16,103,837` calls)**:
+  - Mono proto-const hit (ordinary obj): `4,063,120` (`25.23%`); non-object (`Array/Function/Map/Set`) hit: `3,984,808` (`24.74%`); `String` receiver hit (via `string_prototype_ref` → mono proto-const): `3,392,888` (`21.07%`); mono own-data hit: `3,092,714` (`19.20%`); captured receiver: `972,514` (`6.04%`); `get_slow_into` hit: `421,945` (`2.62%`); miss: `175,848` (`1.09%`); `same_reg`: **`0` (`0.00%`)**.
+  - *Implemented*: in `get_hot_method_into`, combined `expected_id != 0 && expected_id != MONO_MEGA_SENTINEL` into one unsigned range check and read `self.first.get()` directly on `MONO_PROTO_CONST_BIT` (`7.46M` combined obj+string hits, skipping redundant `first_active.get()`). *Dropped*: `same_reg` (`0` hits) and captured-receiver changes.
+- **`try_fast_set_named` (`17,098,518` calls; `7.59M` `matter-js`, `2.53M` `moment`, `2.31M` `meriyah`, `1.97M` `js-yaml`)**:
+  - Mono own-data overwrite hit: `13,373,190` (`78.21%`); `hot_add` hit: `2,527,335` (`14.78%`); **`hot_add` wasted (missed after `state.borrow()` + `clone_local_value` + `with_named_mut`): `1,393,609` (`8.15%`, `moment 684K`, `meriyah 476K`, `js-yaml 219K`)**; `SharedPoly` overwrite hit: `925,952` (`5.42%`); `obj_is_this`: `929,418` (`5.44%`); miss: `272,037` (`1.59%`); captured receiver: **`16`**; dictionary mono/poly writes: **`0`**; secondary `adds` loop hit: **`0`**.
+  - *Implemented*: keep only mono `mono_layout_id` overwrite inline in `write_in_domain`/`write_owned_in_domain`; single-borrow `write_slow_in_domain`/`write_slow_owned_in_domain` checking `Entries::SharedPoly` *before* `state.add` and checking `state.add` only once (eliminating all `1.39M` wasted add probes/double-borrows/redundant clones); outline `obj_is_this` (`5.44%`) to `try_fast_set_named_this`; replace `u128` shifts with `fast_read_slot_128`; unify `as_ordinary_object` + `is_global_object` (eliminating double unboxing). *Dropped*: dictionary write fast path (`0` hits), captured-local write fast path (`16` hits), secondary add loop (`0` hits).
+- **`CacheData::get_slow_into` (`17,428,518` calls; `9.29M` `moment`, `5.99M` `diff`, `1.04M` `papaparse`)**:
+  - `SharedPoly::CheckChain` hit (poly missing / proto-const — was `#[cold] #[inline(never)]`!): **`5,895,682` (`33.83%`, `diff 4.63M`, `moment 874K`)**; `SharedPoly::Loaded` own-data hit: **`5,103,553` (`29.28%`, `moment 3.01M`, `diff 1.21M`)**; `Mega` fast hit: **`4,380,515` (`25.13%`, `moment 3.91M`)**; monomorphic `MISSING` (`state_mono_data_slow_hit`, falling through 3 `DATA` checks + `state.borrow()` + 3 duplicate `DATA` checks + `#[cold] data_value_slow`!): **`1,152,464` (`6.61%`, `moment 780K`, `papaparse 193K`)**; misses: `889,281` (`5.10%`); `hot_mono` dictionary own: `6,497` (`0.04%`); `hot_mono` proto-const: `193`; `SharedPoly` miss fallback saved: `138`; `Entries::Poly` dict: **`1`**; `hot_mono FIRST_HOLDER`: **`0`**; `state.entries::Mega`: **`0`**.
+  - *Implemented*: inline `SharedPoly::CheckChain` directly in `get_slow_into` (eliminating `5.90M` `#[cold]` calls); handle monomorphic `MISSING` directly inside `hot_mono()` before `self.state.borrow()` (eliminating `1.15M` double-check + `state.borrow()` + `#[cold] data_value_slow` calls); outline all cold `state.entries` variants (`Poly`, `Mega`, `Mono`, `Empty`, `SharedPoly::Miss` fallback) to `#[cold] get_slow_state_cold`. *Dropped*: `Entries::Poly` (`1` hit), `FIRST_HOLDER` (`0` hits), `state.entries::Mega` (`0` hits).
+
+---
+
+### 7.4. Development `other` Bucket Top-8 Breakdown (Amendment 6, Input for Stage 13)
+
+From `20261206T231024Z-t077-s12-main-profile` (`6db75ce4`, `other` bucket total `1,907.8 ms` / `1,802` active-thread samples; `+1,211 ms` vs NG):
+
+| Rank | Symbol | Pooled Self Time | Share of Dev | Top Carrying Cases |
+|---:|---|---:|---:|---|
+| 1 | `Vm::handle_segment_miss::<false>` | `116.0 ms` | `0.72%` | `moment` (`32 ms`), `immutable` (`20 ms`), `diff` (`15 ms`) |
+| 2 | `operations::eval_binary_without_env` | `80.7 ms` | `0.50%` | `moment` (`33 ms`), `lodash` (`24 ms`), `diff` (`5 ms`) |
+| 3 | `vm_call_fast::classify_borrowed_callee` | `64.6 ms` | `0.40%` | `moment` (`22 ms`), `js-yaml` (`14 ms`), `lodash` (`12 ms`) |
+| 4 | `value::named::NamedTarget::load_matched_data` | `54.2 ms` | `0.34%` | `moment` (`30 ms`), `matter-js` (`8 ms`), `papaparse` (`7 ms`) |
+| 5 | `inline_data::read_captured_number_cold` | `46.0 ms` | `0.28%` | `diff` (`45 ms`), `papaparse` (`1 ms`) |
+| 6 | `frame_pool::GeneralPool::put_cold` | `44.2 ms` | `0.28%` | `moment` (`16 ms`), `meriyah` (`12 ms`), `immutable` (`10 ms`) |
+| 7 | `inline_data::try_inline_general_op` | `39.6 ms` | `0.24%` | `moment` (`11 ms`), `lodash` (`9 ms`), `meriyah` (`5 ms`) |
+| 8 | `RawValue::strict_eq_distinct_heap_cold` | `37.3 ms` | `0.24%` | `moment` (`19 ms`), `js-yaml` (`8 ms`), `papaparse` (`4 ms`) |
+
+*(Note: #5 `read_captured_number_cold` is partially addressed by S12.3's `indexed_cell_slots` handling in `warm_captured_cell`.)*
+
+---
+
