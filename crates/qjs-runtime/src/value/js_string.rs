@@ -1551,6 +1551,32 @@ impl From<char> for JsString {
     }
 }
 
+impl JsString {
+    /// Equality check for two distinct `JsString` heap allocations: skips the
+    /// redundant `ptr_eq` check, prioritizes the common Latin-1 path, rejects on
+    /// length mismatch, and fast-rejects on the first byte before `memcmp`.
+    #[cfg(not(feature = "portable-value"))]
+    #[inline]
+    pub(crate) fn eq_distinct(&self, other: &Self) -> bool {
+        match (&self.0.units, &other.0.units) {
+            (UnitStorage::Latin1(a), UnitStorage::Latin1(b)) => {
+                if a.len() != b.len() {
+                    return false;
+                }
+                if a.is_empty() {
+                    return true;
+                }
+                if a[0] != b[0] {
+                    return false;
+                }
+                a == b
+            }
+            (UnitStorage::Wide(a), UnitStorage::Wide(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
 impl PartialEq for JsString {
     #[inline]
     fn eq(&self, other: &Self) -> bool {

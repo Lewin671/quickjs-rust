@@ -646,39 +646,11 @@ impl<'a, 's> Vm<'a, 's> {
 
     /// Completes pushing a direct-leaf frame whose `FrameHeader`, `prefix[0]`
     /// (`Value::Function`), and arguments were already staged onto `self.storage`.
-    #[inline(never)]
-    fn clean_upvalue_meta(
-        func: &crate::Function,
-        tpl: &super::ir::DirectLeafTemplate,
-        kind: u8,
-    ) -> (u32, u128, u128) {
-        use super::vm_call_fast::{FAST_CALL_DIRECT_MUTABLE_UPVALUES, FAST_CALL_READONLY_UPVALUES};
-        match kind {
-            FAST_CALL_READONLY_UPVALUES => (
-                READONLY_UPVALUES | FAST_CAPTURED_CELLS,
-                0_u128,
-                func.realm_upvalue_slots & tpl.received_upvalue_mask,
-            ),
-            FAST_CALL_DIRECT_MUTABLE_UPVALUES => {
-                let ims = if func.has_initialized_mutable_upvalues() {
-                    tpl.initialized_mutable_cells
-                } else {
-                    0_u128
-                };
-                (
-                    DIRECT_MUTABLE_UPVALUES | FAST_CAPTURED_CELLS,
-                    ims,
-                    func.realm_upvalue_slots & tpl.received_upvalue_mask,
-                )
-            }
-            _ => unreachable!("FAST_CALL_CLEAN_SIMPLE set only on admitted kinds"),
-        }
-    }
-
     /// Installs `CLEAN_SIMPLE` `ActiveFrameCache` fields directly into `active`
     /// from a single borrow of `(func, tpl)` with zero stack copy, returning
     /// `Some((header_flags, initial_written))` when admitted.
-    #[inline(always)]
+    #[cfg_attr(debug_assertions, inline(never))]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(super) fn install_clean_direct_leaf_active_into(
         active: &mut ActiveFrameCache,
         func: &crate::Function,
@@ -687,16 +659,30 @@ impl<'a, 's> Vm<'a, 's> {
         forcing: bool,
     ) -> Option<(u32, u32)> {
         use super::vm_call_fast::{
-            FAST_CALL_CLEAN_SIMPLE, FAST_CALL_KIND_MASK, FAST_CALL_NO_UPVALUES,
+            FAST_CALL_CLEAN_SIMPLE, FAST_CALL_DIRECT_MUTABLE_UPVALUES, FAST_CALL_KIND_MASK,
+            FAST_CALL_NO_UPVALUES, FAST_CALL_READONLY_UPVALUES,
         };
         if forcing || (raw_kind & FAST_CALL_CLEAN_SIMPLE) == 0 {
             return None;
         }
         let kind = raw_kind & FAST_CALL_KIND_MASK;
-        let (kind_flag, init_mutable, realm_binding_slots) = if kind == FAST_CALL_NO_UPVALUES {
-            (0_u32, 0_u128, 0_u128)
-        } else {
-            Self::clean_upvalue_meta(func, tpl, kind)
+        let (kind_flag, init_mutable, realm_binding_slots) = match kind {
+            FAST_CALL_NO_UPVALUES => (0_u32, 0_u128, 0_u128),
+            FAST_CALL_READONLY_UPVALUES => (
+                READONLY_UPVALUES | FAST_CAPTURED_CELLS,
+                0_u128,
+                func.realm_upvalue_slots & tpl.received_upvalue_mask,
+            ),
+            FAST_CALL_DIRECT_MUTABLE_UPVALUES => (
+                DIRECT_MUTABLE_UPVALUES | FAST_CAPTURED_CELLS,
+                if func.has_initialized_mutable_upvalues() {
+                    tpl.initialized_mutable_cells
+                } else {
+                    0_u128
+                },
+                func.realm_upvalue_slots & tpl.received_upvalue_mask,
+            ),
+            _ => unreachable!("FAST_CALL_CLEAN_SIMPLE set only on admitted kinds"),
         };
         let strict_flag = if func.is_strict { STRICT } else { 0 };
         active.slow_flags = 0;
@@ -910,6 +896,7 @@ impl<'a, 's> Vm<'a, 's> {
 
         let (
             can_be_clean_simple,
+            can_fast_captured,
             tpl_init_mask,
             tpl_fast_read,
             tpl_fast_store,
@@ -973,6 +960,8 @@ impl<'a, 's> Vm<'a, 's> {
                 _ => unreachable!("verified fast call kind"),
             };
             let realm_gen = u64::MAX;
+            let can_fast_captured =
+                !forcing && !bytecode.has_dynamic_scope_tree() && !bytecode.contains_direct_eval();
             let first_scope = if forcing {
                 bytecode
                     .binding_plan
@@ -985,6 +974,7 @@ impl<'a, 's> Vm<'a, 's> {
             };
             (
                 clean,
+                can_fast_captured,
                 tpl.local_init_mask,
                 tpl.fast_read_locals,
                 tpl.fast_store_locals,
@@ -1007,7 +997,7 @@ impl<'a, 's> Vm<'a, 's> {
             header.flags = flags;
             header.written = tpl_init_mask as u32;
         } else {
-            if !forcing && (flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0 {
+            if can_fast_captured && (flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0 {
                 flags |= FAST_CAPTURED_CELLS;
             }
             let mut cold = self.runtime.frame_stacks.general().take_cold();

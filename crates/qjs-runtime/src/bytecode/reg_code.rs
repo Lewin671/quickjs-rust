@@ -425,6 +425,43 @@ impl RegCode {
     pub(super) fn global_caches(&self) -> &Rc<[GlobalBindingCache]> {
         self.insts.global_caches()
     }
+
+    /// Clones `RegCode` with fresh per-domain inline caches, cloning `insts`
+    /// once without the double copy of `RegCode::clone()` followed by overwrite.
+    pub(super) fn clone_with_fresh_domain_state(&self) -> Self {
+        Self {
+            insts: self.insts.clone_with_fresh_caches(),
+            num_locals: self.num_locals,
+            num_registers: self.num_registers,
+            written_ranges: self.written_ranges.clone(),
+            strings: self.strings.clone(),
+            local_global_caches: self
+                .local_global_caches
+                .iter()
+                .cloned()
+                .collect::<Vec<_>>()
+                .into(),
+            append_strings: self.append_strings.clone(),
+            append_globals: self.append_globals.clone(),
+            with_sites: self.with_sites.clone(),
+            arrays: self.arrays.clone(),
+            const_arrays: self.const_arrays.clone(),
+            templates: self.templates.clone(),
+            regexps: self.regexps.clone(),
+            object_shapes: self.object_shapes.clone(),
+            enum_caches: self
+                .enum_caches
+                .iter()
+                .map(|_| EnumerateKeysCache::default())
+                .collect::<Vec<_>>()
+                .into(),
+            object_rests: self.object_rests.clone(),
+            functions: self.functions.clone(),
+            classes: self.classes.clone(),
+            iter_scopes: self.iter_scopes.clone(),
+            try_handlers: self.try_handlers.clone(),
+        }
+    }
 }
 
 #[inline(always)]

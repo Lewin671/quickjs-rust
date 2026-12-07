@@ -257,4 +257,131 @@ fn non_clean_simple_fast_captured_cells_indexed_cells_and_lazy_arguments_stay_so
         ),
         Ok(Value::string("20:3:23|621|32".into()))
     );
+
+    // 4. ActivationBorrow::ensure_mut clears FAST_CAPTURED_CELLS on materialization.
+    let func_val = crate::eval("function f() { return 1; } f").expect("compiled function value");
+    let (mut runtime, _activation) = crate::context::HostRoot::script().into_parts();
+    runtime
+        .active_storage
+        .push(
+            func_val,
+            Value::undefined(),
+            None,
+            4,
+            0,
+            0,
+            crate::bytecode::frame_bank::FAST_CAPTURED_CELLS,
+        )
+        .expect("push function frame");
+    let top_idx = runtime.active_storage.frames.len() - 1;
+    let mut borrow = crate::context::ActivationBorrow::Frame(top_idx);
+    let _ = borrow.ensure_mut(&mut runtime.active_storage);
+    assert_eq!(
+        runtime.active_storage.frames[top_idx].flags
+            & crate::bytecode::frame_bank::FAST_CAPTURED_CELLS,
+        0
+    );
+}
+
+#[test]
+fn high_slot_named_get_and_distinct_string_strict_eq_stay_sound() {
+    let mut decls = String::new();
+    for i in 0..70 {
+        decls.push_str(&format!("let v{i} = {i};\n"));
+    }
+    let src = format!(
+        r#"
+        function run() {{
+            {decls}
+            let obj = {{ x: 10, y: 20 }};
+            let arr = [1, 2, 3, 4];
+            let str = "abcd";
+            let total = 0;
+            for (let k = 0; k < 5; k++) {{
+                total += obj.x + obj.y + arr.length + str.length;
+                obj = obj;
+            }}
+            let s1 = "a" + "bc";
+            let s2 = "a" + "bd";
+            let s3 = "a" + "bc";
+            let s4 = "x" + "bc";
+            let eqs = `${{s1 === s3}}:${{s1 === s2}}:${{s1 === s4}}:${{s1 === "ab"}}:${{"" === "".slice(0)}}`;
+            return `${{total + v0 + v69}}|${{eqs}}`;
+        }}
+        run();
+        "#
+    );
+    assert_eq!(
+        crate::eval(&src),
+        Ok(Value::string("259|true:false:false:false:true".into()))
+    );
+}
+
+#[test]
+fn function_own_property_ic_and_borrowed_callee_upvalues_stay_sound() {
+    assert_eq!(
+        crate::eval(
+            r#"
+            // 1. Shared-layout and dictionary-layout Function own-property IC hits,
+            //    mutations, deletion, getter reconfiguration, and prototype changes.
+            function sharedFn() { return 1; }
+            sharedFn.a = 10;
+            sharedFn.mul = function(x) { return x * this.a; };
+            function readShared(f) { return f.a + f.mul(2); }
+            const s1 = readShared(sharedFn);
+            const s2 = readShared(sharedFn);
+            sharedFn.a = 15;
+            const s3 = readShared(sharedFn);
+            Object.defineProperty(sharedFn, "a", { get() { return 100; }, configurable: true });
+            const s4 = readShared(sharedFn);
+            delete sharedFn.a;
+            const s5 = String(sharedFn.a);
+
+            function dictFn() {}
+            for (let i = 0; i < 45; i++) {
+                dictFn["k" + i] = i;
+            }
+            dictFn.helper = function(v) { return v + this.k40; };
+            function readDict(f) { return f.k0 + f.k40 + f.helper(5); }
+            const d1 = readDict(dictFn);
+            const d2 = readDict(dictFn);
+            dictFn.k40 = 50;
+            const d3 = readDict(dictFn);
+            delete dictFn.k40;
+            const d4 = String(dictFn.k40);
+
+            // Prototype-constant IC on Function.prototype + invalidation on shadow.
+            function callHelper(f, x) { return f.call(null, x); }
+            const add1 = (x) => x + 1;
+            const p1 = callHelper(add1, 4);
+            const p2 = callHelper(add1, 5);
+            add1.call = () => 999;
+            const p3 = callHelper(add1, 6);
+
+            // 2. Borrowed callee via received upvalue & global binding + READONLY / MUTABLE upvalues.
+            function globalInc(x) { return x + 2; }
+            function makeRunner() {
+                const factor = 3;
+                let acc = 0;
+                const mul = (x) => x * factor;
+                const bump = (x) => { acc += x; return acc; };
+                return function run(n) {
+                    let out = 0;
+                    for (let i = 0; i < n; i++) {
+                        out += mul(i) + bump(1) + globalInc(i);
+                    }
+                    return out;
+                };
+            }
+            const runner = makeRunner();
+            const c1 = runner(4);
+            const c2 = runner(4);
+
+            `${s1},${s2},${s3},${s4},${s5}|${d1},${d2},${d3},${d4}|${p1},${p2},${p3}|${c1},${c2}`;
+            "#
+        ),
+        Ok(Value::string(
+            "30,30,45,300,undefined|85,85,105,undefined|5,6,999|42,58".into()
+        ))
+    );
 }

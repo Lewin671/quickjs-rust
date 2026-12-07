@@ -574,24 +574,10 @@ impl Bytecode {
     }
 
     fn clone_with_fresh_domain_state(&self, domain: &AtomDomain) -> Self {
-        let mut cloned = self.clone();
-        cloned.reg_code.insts = self.reg_code.insts.clone_with_fresh_caches();
-        cloned.reg_code.local_global_caches = self
-            .reg_code
-            .local_global_caches
-            .iter()
-            .cloned()
-            .collect::<Vec<_>>()
-            .into();
-        cloned.reg_code.enum_caches = self
-            .reg_code
-            .enum_caches
-            .iter()
-            .map(|_| super::enumerate_keys_cache::EnumerateKeysCache::default())
-            .collect::<Vec<_>>()
-            .into();
-        cloned.ic_domain = IcDomainGuard::for_domain(domain);
-        cloned
+        self.clone_with_fresh_reg_code(
+            self.reg_code.clone_with_fresh_domain_state(),
+            IcDomainGuard::for_domain(domain),
+        )
     }
 
     /// Number of foreign-domain clones created from this body's IC guard.

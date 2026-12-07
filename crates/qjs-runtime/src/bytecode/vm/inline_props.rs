@@ -98,6 +98,40 @@ fn try_fast_get_named_captured_local(
     assign_dst: bool,
     site: &NamedGetSite,
 ) -> bool {
+    if (64..128).contains(&slot) && (active.fast_read_locals & (1_u128 << slot)) != 0 {
+        let hit = if slot == dst {
+            try_fast_get_named_same_reg(regs, meta, dst, site)
+        } else {
+            let (obj_ref, dst_slot) = regs_src_dst_mut(regs, slot, dst);
+            let mut hit = false;
+            if site.is_length {
+                let len = if let Some(array) = obj_ref.as_array() {
+                    Some(array.len())
+                } else {
+                    obj_ref.as_js_string().map(crate::JsString::len_units)
+                };
+                if let Some(len) = len {
+                    store_number_slot(dst_slot, len as f64);
+                    hit = true;
+                }
+            }
+            if !hit {
+                hit = fast_get_named_hot_into(
+                    meta.realm,
+                    meta.domain,
+                    meta.bytecode,
+                    obj_ref,
+                    site,
+                    dst_slot,
+                );
+            }
+            hit
+        };
+        if hit && assign_dst {
+            crate::diagnostics::count!(authoritative_assign_local_hits);
+        }
+        return hit;
+    }
     let Some(out) = with_captured_local_ref(active, meta, slot, |obj_ref| {
         if site.is_length {
             if let Some(array) = obj_ref.as_array() {
@@ -505,10 +539,10 @@ fn fast_get_named_method_into(
             };
             proto
         }
-        crate::ValueView::Array(_)
-        | crate::ValueView::Function(_)
-        | crate::ValueView::Map(_)
-        | crate::ValueView::Set(_) => {
+        crate::ValueView::Function(func) => {
+            return site.cache.get_function_into(func, dst);
+        }
+        crate::ValueView::Array(_) | crate::ValueView::Map(_) | crate::ValueView::Set(_) => {
             return site.cache.get_value_into(object, dst);
         }
         _ => return false,
@@ -1390,10 +1424,10 @@ fn fast_get_named_non_object_into(
     dst: &mut Value,
 ) -> bool {
     match object.view() {
-        crate::ValueView::Array(_)
-        | crate::ValueView::Function(_)
-        | crate::ValueView::Map(_)
-        | crate::ValueView::Set(_) => site.cache.get_value_into(object, dst),
+        crate::ValueView::Function(func) => site.cache.get_function_into(func, dst),
+        crate::ValueView::Array(_) | crate::ValueView::Map(_) | crate::ValueView::Set(_) => {
+            site.cache.get_value_into(object, dst)
+        }
         crate::ValueView::String(_) if site.is_non_index => {
             let Some(proto) = realm.string_prototype_ref() else {
                 return false;

@@ -337,17 +337,32 @@ impl BindingCell {
         }
     }
 
+    #[inline(always)]
+    pub(crate) fn borrow_state(&self) -> std::cell::Ref<'_, BindingState> {
+        self.0.state.borrow()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn with_lazy_arguments_cold<R>(&self, read: impl FnOnce(&Value) -> R) -> Option<R> {
+        self.materialize_arguments();
+        let state = self.0.state.borrow();
+        match &*state {
+            BindingState::Initialized(value) => Some(read(value)),
+            _ => None,
+        }
+    }
+
     #[cfg_attr(debug_assertions, inline(never))]
     #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn with_value<R>(&self, read: impl FnOnce(&Value) -> R) -> Option<R> {
-        let mut state = self.0.state.borrow();
-        if matches!(&*state, BindingState::LazyArguments(_)) {
-            drop(state);
-            self.materialize_arguments();
-            state = self.0.state.borrow();
-        }
+        let state = self.0.state.borrow();
         match &*state {
             BindingState::Initialized(value) => Some(read(value)),
+            BindingState::LazyArguments(_) => {
+                drop(state);
+                self.with_lazy_arguments_cold(read)
+            }
             _ => None,
         }
     }

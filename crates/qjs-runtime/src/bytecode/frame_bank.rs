@@ -93,6 +93,11 @@ impl FrameHeader {
             flags,
         }
     }
+
+    #[inline(always)]
+    pub(crate) fn clear_fast_captured_cells(&mut self) {
+        self.flags &= !FAST_CAPTURED_CELLS;
+    }
 }
 #[derive(Default)]
 pub(crate) struct FrameStorage {

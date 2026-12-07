@@ -163,10 +163,11 @@ impl Vm<'_, '_> {
                     }
                     return Ok(completion);
                 }
-                Err(error) if self.runtime.active_storage.frames.len() == base_len => {
+                Err(mut error) if self.runtime.active_storage.frames.len() == base_len => {
                     if stack_policy.is_interrupted() {
                         return Err(RuntimeError::interrupted());
                     }
+                    self.refine_segment_oob_error(&mut error);
                     return Err(error);
                 }
                 exit => self.settle_stacked_exit(exit, &stack_policy)?,
@@ -189,7 +190,8 @@ impl Vm<'_, '_> {
                     self.unwind_error(error, stack_policy)?;
                 }
             }
-            Err(error) => {
+            Err(mut error) => {
+                self.refine_segment_oob_error(&mut error);
                 self.unwind_error(error, stack_policy)?;
             }
         }

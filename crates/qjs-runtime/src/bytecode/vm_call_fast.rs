@@ -241,7 +241,7 @@ pub(super) fn fast_construct_kind_if_admitted(func: &Function) -> Option<u8> {
     classify_direct_leaf_kind(func, bytecode, tpl)
 }
 
-enum BorrowedCalleeAction {
+pub(super) enum BorrowedCalleeAction {
     NotFast,
     Native(Function),
     JsLeaf { func: Function, kind: u8 },
@@ -249,7 +249,7 @@ enum BorrowedCalleeAction {
 
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn classify_borrowed_callee(callee: &Value) -> BorrowedCalleeAction {
+pub(super) fn classify_borrowed_callee(callee: &Value) -> BorrowedCalleeAction {
     let Some(func) = callee.as_function() else {
         return BorrowedCalleeAction::NotFast;
     };
@@ -276,10 +276,9 @@ impl Vm<'_, '_> {
         if idx != u8::MAX
             && let Some(owner) = self.direct_readonly_upvalue_owner()
             && let Some(cell) = owner.upvalues.get(idx as usize)
+            && let crate::binding::BindingState::Initialized(callee) = &*cell.borrow_state()
         {
-            return cell
-                .with_value(classify_borrowed_callee)
-                .unwrap_or(BorrowedCalleeAction::NotFast);
+            return classify_borrowed_callee(callee);
         }
         BorrowedCalleeAction::NotFast
     }
@@ -385,7 +384,7 @@ impl Vm<'_, '_> {
                 let bc = self.current_bytecode();
                 let cache = &bc.reg_code.global_caches()[str_idx];
                 if self.can_fast_read_global(cache) {
-                    cache.with_loaded_value(self.realm(), classify_borrowed_callee)
+                    cache.load_borrowed_callee(self.realm())
                 } else {
                     None
                 }

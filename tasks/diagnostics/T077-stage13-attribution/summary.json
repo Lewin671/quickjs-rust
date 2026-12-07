@@ -1,0 +1,1637 @@
+{
+  "base_sha": "3dd30fe9c23092b13866df2ad0986df66ef19601",
+  "prior_base_sha": "6db75ce4fa201621533c281869881e9e2c583883",
+  "imac_jobs": {
+    "part_a_diag": "20261207T121208Z-t077-s13-parta-diag",
+    "regbudget_exp": "20261207T123220Z-t077-s13-exp-regbudget",
+    "s12_formal_b30": "20261207T101827Z-t077-s12-formal-b30"
+  },
+  "part_a1_calls": {
+    "n2n_cases": [
+      {
+        "case_id": "broad/plain_function_call",
+        "n": 2000000,
+        "calls_per_iter": 1,
+        "total_delta_calls": 2000000,
+        "rust_insns_per_call": 1174.218378,
+        "ng_insns_per_call": 734.500884,
+        "excess_insns_per_call": 439.717494,
+        "insns_ratio_rust_over_ng": 1.5986616266618408,
+        "rust_ns_per_call": 71.7766435,
+        "ng_ns_per_call": 45.0984395,
+        "wall_ratio_rust_over_ng": 1.5915549250878183
+      },
+      {
+        "case_id": "broad/method_call",
+        "n": 2000000,
+        "calls_per_iter": 1,
+        "total_delta_calls": 2000000,
+        "rust_insns_per_call": 1340.942037,
+        "ng_insns_per_call": 789.5424455,
+        "excess_insns_per_call": 551.3995915,
+        "insns_ratio_rust_over_ng": 1.6983786554386076,
+        "rust_ns_per_call": 81.85478,
+        "ng_ns_per_call": 47.133667,
+        "wall_ratio_rust_over_ng": 1.7366520623146084
+      },
+      {
+        "case_id": "sentinel/capturing_closure_call",
+        "n": 2000000,
+        "calls_per_iter": 1,
+        "total_delta_calls": 2000000,
+        "rust_insns_per_call": 1663.8667005,
+        "ng_insns_per_call": 952.614648,
+        "excess_insns_per_call": 711.2520525,
+        "insns_ratio_rust_over_ng": 1.7466314464020294,
+        "rust_ns_per_call": 104.444938,
+        "ng_ns_per_call": 57.599132,
+        "wall_ratio_rust_over_ng": 1.8133074991477303
+      },
+      {
+        "case_id": "sentinel/recursive_call_tree",
+        "n": 20000,
+        "calls_per_iter": 127,
+        "total_delta_calls": 2540000,
+        "rust_insns_per_call": 1373.2908177165355,
+        "ng_insns_per_call": 629.2182082677166,
+        "excess_insns_per_call": 744.0726094488189,
+        "insns_ratio_rust_over_ng": 2.1825350882602472,
+        "rust_ns_per_call": 93.52880826771654,
+        "ng_ns_per_call": 41.37178385826772,
+        "wall_ratio_rust_over_ng": 2.260690730381107
+      },
+      {
+        "case_id": "broad/empty_loop",
+        "n": 2000000,
+        "calls_per_iter": 1,
+        "total_delta_calls": 2000000,
+        "rust_insns_per_call": 116.055594,
+        "ng_insns_per_call": 138.094782,
+        "excess_insns_per_call": -22.039188,
+        "insns_ratio_rust_over_ng": 0.8404053528974035,
+        "rust_ns_per_call": 6.089518,
+        "ng_ns_per_call": 7.3856335,
+        "wall_ratio_rust_over_ng": 0.8245085543440519
+      },
+      {
+        "case_id": "broad/local_read",
+        "n": 2000000,
+        "calls_per_iter": 1,
+        "total_delta_calls": 2000000,
+        "rust_insns_per_call": 254.121235,
+        "ng_insns_per_call": 246.17174,
+        "excess_insns_per_call": 7.949495,
+        "insns_ratio_rust_over_ng": 1.0322924759763246,
+        "rust_ns_per_call": 12.5301005,
+        "ng_ns_per_call": 13.3332505,
+        "wall_ratio_rust_over_ng": 0.939763375779972
+      },
+      {
+        "case_id": "broad/captured_read",
+        "n": 2000000,
+        "calls_per_iter": 1,
+        "total_delta_calls": 2000000,
+        "rust_insns_per_call": 1282.9194085,
+        "ng_insns_per_call": 739.5133585,
+        "excess_insns_per_call": 543.40605,
+        "insns_ratio_rust_over_ng": 1.7348157322028956,
+        "rust_ns_per_call": 77.737198,
+        "ng_ns_per_call": 44.4550025,
+        "wall_ratio_rust_over_ng": 1.7486715471447787
+      },
+      {
+        "case_id": "broad/function_call_two_args",
+        "n": 2000000,
+        "calls_per_iter": 1,
+        "total_delta_calls": 2000000,
+        "rust_insns_per_call": 1277.8300965,
+        "ng_insns_per_call": 757.5778745,
+        "excess_insns_per_call": 520.252222,
+        "insns_ratio_rust_over_ng": 1.6867310140800582,
+        "rust_ns_per_call": 76.4677475,
+        "ng_ns_per_call": 46.071655,
+        "wall_ratio_rust_over_ng": 1.6597569047606386
+      },
+      {
+        "case_id": "broad/many_locals_call",
+        "n": 1000000,
+        "calls_per_iter": 1,
+        "total_delta_calls": 1000000,
+        "rust_insns_per_call": 2423.50087,
+        "ng_insns_per_call": 2220.895692,
+        "excess_insns_per_call": 202.605178,
+        "insns_ratio_rust_over_ng": 1.0912267868904488,
+        "rust_ns_per_call": 146.950524,
+        "ng_ns_per_call": 171.173594,
+        "wall_ratio_rust_over_ng": 0.858488278279651
+      },
+      {
+        "case_id": "sentinel/prototype_method_call",
+        "n": 2000000,
+        "calls_per_iter": 1,
+        "total_delta_calls": 2000000,
+        "rust_insns_per_call": 1806.1623505,
+        "ng_insns_per_call": 1128.8761015,
+        "excess_insns_per_call": 677.286249,
+        "insns_ratio_rust_over_ng": 1.59996508748839,
+        "rust_ns_per_call": 117.507397,
+        "ng_ns_per_call": 74.2936545,
+        "wall_ratio_rust_over_ng": 1.5816612844102318
+      },
+      {
+        "case_id": "sentinel/polymorphic_call_site",
+        "n": 2000000,
+        "calls_per_iter": 1,
+        "total_delta_calls": 2000000,
+        "rust_insns_per_call": 1423.882372,
+        "ng_insns_per_call": 928.285786,
+        "excess_insns_per_call": 495.596586,
+        "insns_ratio_rust_over_ng": 1.5338836309618986,
+        "rust_ns_per_call": 93.854427,
+        "ng_ns_per_call": 57.9279115,
+        "wall_ratio_rust_over_ng": 1.6201935227718334
+      }
+    ],
+    "inline_controls": [
+      {
+        "name": "inline_add_one",
+        "n": 2000000,
+        "rust_insns_per_iter": 189.1015285,
+        "ng_insns_per_iter": 401.2539515,
+        "rust_ns_per_iter": 10.7202485,
+        "ng_ns_per_iter": 23.826174
+      },
+      {
+        "name": "inline_method_loop",
+        "n": 2000000,
+        "rust_insns_per_iter": 189.1472505,
+        "ng_insns_per_iter": 412.2636805,
+        "rust_ns_per_iter": 10.7914545,
+        "ng_ns_per_iter": 24.5703575
+      },
+      {
+        "name": "inline_table_mask",
+        "n": 2000000,
+        "rust_insns_per_iter": 368.213769,
+        "ng_insns_per_iter": 598.50486,
+        "rust_ns_per_iter": 15.500562,
+        "ng_ns_per_iter": 34.6961885
+      },
+      {
+        "name": "call_empty_fn",
+        "n": 2000000,
+        "rust_insns_per_iter": 1039.5717445,
+        "ng_insns_per_iter": 448.427948,
+        "rust_ns_per_iter": 65.617107,
+        "ng_ns_per_iter": 27.656273
+      },
+      {
+        "name": "call_empty_1arg",
+        "n": 2000000,
+        "rust_insns_per_iter": 1122.2931265,
+        "ng_insns_per_iter": 691.446615,
+        "rust_ns_per_iter": 69.6539045,
+        "ng_ns_per_iter": 41.5945605
+      },
+      {
+        "name": "call_method_empty",
+        "n": 2000000,
+        "rust_insns_per_iter": 1224.8705605,
+        "ng_insns_per_iter": 505.1393115,
+        "rust_ns_per_iter": 74.935276,
+        "ng_ns_per_iter": 30.6864335
+      },
+      {
+        "name": "call_closure_empty",
+        "n": 2000000,
+        "rust_insns_per_iter": 1409.4491345,
+        "ng_insns_per_iter": 689.6889185,
+        "rust_ns_per_iter": 88.0792625,
+        "ng_ns_per_iter": 43.730061
+      }
+    ],
+    "plain_call_step_breakdown_insns": {
+      "note": "Exact x86_64 taken-path instruction counts from 3dd30fe9 vs QuickJS-NG disassembly, reconciled against measured N->2N pure call+return delta (call_empty_fn - empty_loop = 923.5 Rust vs 310.3 NG; plain_function_call - inline_add_one = 985.1 Rust vs 333.2 NG).",
+      "rust_3dd30fe9": {
+        "caller_call_op_and_segment_exit": 48,
+        "callee_lookup_classify_and_rc_clone": 78,
+        "stack_policy_and_flush_install_active_136B": 115,
+        "frame_header_64B_push_and_reg_reserve": 72,
+        "arg_staging_and_helper_epilogue": 58,
+        "callee_segment_entry_and_frame_meta_25_stores": 102,
+        "callee_return_op_and_segment_exit": 44,
+        "return_value_extract_and_clear_written_loop": 82,
+        "storage_pop_64B_copy_rc_drop_and_cold_drop_call": 118,
+        "caller_dst_store_and_load_active_136B": 105,
+        "caller_segment_reentry_and_frame_meta_25_stores": 102,
+        "total_pure_call_return_empty": 924,
+        "extra_addOne_1arg_and_body_dispatch": 61,
+        "total_plain_call_minus_inline_loop": 985
+      },
+      "quickjs_ng": {
+        "caller_op_call_and_argv_setup": 26,
+        "js_call_internal_prologue_and_class_check": 42,
+        "alloca_and_stack_frame_init_no_arg_copy": 58,
+        "callee_return_op_and_done_loop_and_epilogue": 92,
+        "caller_post_call_free_and_dispatch_next": 92,
+        "total_pure_call_return_empty": 310,
+        "extra_addOne_1arg_and_body_dispatch": 23,
+        "total_plain_call_minus_inline_loop": 333
+      }
+    }
+  },
+  "part_a2_register_budget": {
+    "exp_sha": "26c9fc0b41bfb5951bf6708c7a826f96bb55b7e2",
+    "base_asm": {
+      "label": "base",
+      "span": 19456,
+      "insns": 4455,
+      "subq": 344,
+      "rbp": 524,
+      "pbc": 12,
+      "scaled8_top": [
+        [
+          "%r13",
+          60
+        ],
+        [
+          "%rcx",
+          26
+        ],
+        [
+          "%r15",
+          24
+        ],
+        [
+          "%rdi",
+          16
+        ],
+        [
+          "%rax",
+          14
+        ],
+        [
+          "%rdx",
+          12
+        ]
+      ],
+      "regs": {
+        "%rbx": {
+          "mentions": 207,
+          "mem": 67
+        },
+        "%r12": {
+          "mentions": 25,
+          "mem": 2
+        },
+        "%r13": {
+          "mentions": 235,
+          "mem": 123
+        },
+        "%r14": {
+          "mentions": 65,
+          "mem": 40
+        },
+        "%r15": {
+          "mentions": 336,
+          "mem": 189
+        }
+      },
+      "fetch_snip": [
+        " 148 1000c330f: movq       -56(%rbp), %r11",
+        " 149 1000c3313: addq       $16, %rsp",
+        " 150 1000c3317: nopw       (%rax,%rax)",
+        " 151 1000c3320: testb      %al, %al",
+        " 152 1000c3322: je         0x1000c69a0 <__RINvMs_NtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vmNtB5_2Vm8dispatchKb0_EB9_+0x3950>",
+        " 153 1000c3328: leaq       (%r12,%r12,2), %rcx",
+        " 154 1000c332c: movzbl     (%r14,%rcx,4), %eax",
+        " 155 1000c3331: incq       %r12",
+        " 156 1000c3334: cmpq       $120, %rax",
+        " 157 1000c3338: ja         0x1000c69a0 <__RINvMs_NtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vmNtB5_2Vm8dispatchKb0_EB9_+0x3950>",
+        " 158 1000c333e: leaq       (%r14,%rcx,4), %r15",
+        " 159 1000c3342: leaq       17747(%rip), %rdx       ## 0x1000c789c <__RINvMs_NtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vmNtB5_2Vm8dispatchKb0_EB9_+0x484c>",
+        " 160 1000c3349: movslq     (%rdx,%rax,4), %rcx",
+        " 161 1000c334d: addq       %rdx, %rcx",
+        " 162 1000c3350: jmpq       *%rcx",
+        " 163 1000c3352: leal       -17(%rax), %ecx"
+      ]
+    },
+    "cand_asm": {
+      "label": "cand",
+      "span": 19360,
+      "insns": 4500,
+      "subq": 344,
+      "rbp": 498,
+      "pbc": 12,
+      "scaled8_top": [
+        [
+          "%r14",
+          43
+        ],
+        [
+          "%r15",
+          26
+        ],
+        [
+          "%r13",
+          25
+        ],
+        [
+          "%rcx",
+          22
+        ],
+        [
+          "%rdi",
+          22
+        ],
+        [
+          "%rdx",
+          16
+        ]
+      ],
+      "regs": {
+        "%rbx": {
+          "mentions": 210,
+          "mem": 65
+        },
+        "%r12": {
+          "mentions": 30,
+          "mem": 1
+        },
+        "%r13": {
+          "mentions": 187,
+          "mem": 80
+        },
+        "%r14": {
+          "mentions": 232,
+          "mem": 100
+        },
+        "%r15": {
+          "mentions": 277,
+          "mem": 189
+        }
+      },
+      "fetch_snip": [
+        " 154 1000c332d: movq       -48(%rbp), %r11",
+        " 155 1000c3331: addq       $16, %rsp",
+        " 156 1000c3335: nopw       %cs:(%rax,%rax)",
+        " 157 1000c333f: nop        ",
+        " 158 1000c3340: testb      %al, %al",
+        " 159 1000c3342: je         0x1000c6940 <__RINvMs_NtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vmNtB5_2Vm8dispatchKb0_EB9_+0x38f0>",
+        " 160 1000c3348: movq       %r12, %r15",
+        " 161 1000c334b: addq       $12, %r12",
+        " 162 1000c334f: movzbl     (%r15), %eax",
+        " 163 1000c3353: cmpq       $120, %rax",
+        " 164 1000c3357: ja         0x1000c6940 <__RINvMs_NtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vmNtB5_2Vm8dispatchKb0_EB9_+0x38f0>",
+        " 165 1000c335d: leaq       17628(%rip), %rdx       ## 0x1000c7840 <__RINvMs_NtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vmNtB5_2Vm8dispatchKb0_EB9_+0x47f0>",
+        " 166 1000c3364: movslq     (%rdx,%rax,4), %rcx",
+        " 167 1000c3368: addq       %rdx, %rcx",
+        " 168 1000c336b: jmpq       *%rcx",
+        " 169 1000c336d: leal       -17(%rax), %ecx"
+      ]
+    },
+    "screen_5p_aggs": {
+      "dev_insns": 0.9964260538573028,
+      "dev_wall": 0.9904888141226333,
+      "ext_insns": 0.9924232213700177,
+      "ext_wall": 0.9942377633965407,
+      "bs_insns": 0.9978874752098743,
+      "bs_wall": 0.9855720183719521
+    },
+    "screen_5p_cases": [
+      {
+        "case_id": "development/lodash/transform",
+        "insns_ratio": 0.999352232479668,
+        "wall_ratio": 0.991646742528607
+      },
+      {
+        "case_id": "development/meriyah/parse",
+        "insns_ratio": 0.9979391660722137,
+        "wall_ratio": 0.986479357556062
+      },
+      {
+        "case_id": "development/immutable/persistent",
+        "insns_ratio": 0.9998290259098354,
+        "wall_ratio": 0.9892377907720731
+      },
+      {
+        "case_id": "development/moment/dates",
+        "insns_ratio": 1.0001158087845692,
+        "wall_ratio": 1.0119528752392584
+      },
+      {
+        "case_id": "development/diff/compare",
+        "insns_ratio": 0.9969850894520433,
+        "wall_ratio": 0.9730639498977601
+      },
+      {
+        "case_id": "development/papaparse/csv",
+        "insns_ratio": 0.9947574576143282,
+        "wall_ratio": 1.0051855909658391
+      },
+      {
+        "case_id": "development/js-yaml/document",
+        "insns_ratio": 0.9989880807848868,
+        "wall_ratio": 0.9871460900792871
+      },
+      {
+        "case_id": "development/big.js/arith",
+        "insns_ratio": 0.9859156155128045,
+        "wall_ratio": 0.9860761615766173
+      },
+      {
+        "case_id": "development/matter-js/simulate",
+        "insns_ratio": 0.9926177387928392,
+        "wall_ratio": 0.9765639265308785
+      },
+      {
+        "case_id": "development/graphlib/paths",
+        "insns_ratio": 0.9978473496953483,
+        "wall_ratio": 0.9981816204351708
+      },
+      {
+        "case_id": "external/sunspider-1.0/bitops-3bit-bits-in-byte",
+        "insns_ratio": 0.9999449492368413,
+        "wall_ratio": 1.025710187754578
+      },
+      {
+        "case_id": "external/sunspider-1.0/bitops-nsieve-bits",
+        "insns_ratio": 0.9904613745967175,
+        "wall_ratio": 0.9559852071786131
+      },
+      {
+        "case_id": "external/sunspider-1.0/controlflow-recursive",
+        "insns_ratio": 1.0036584143083895,
+        "wall_ratio": 0.9818283371027815
+      },
+      {
+        "case_id": "external/sunspider-1.0/crypto-md5",
+        "insns_ratio": 1.0003148402880178,
+        "wall_ratio": 1.0041588411401074
+      },
+      {
+        "case_id": "external/kraken-1.1/imaging-gaussian-blur",
+        "insns_ratio": 0.9890641568344068,
+        "wall_ratio": 1.014993102888235
+      },
+      {
+        "case_id": "external/jetstream3-js-subset/hash-map",
+        "insns_ratio": 0.9997903602223528,
+        "wall_ratio": 0.9995733683326361
+      },
+      {
+        "case_id": "external/sunspider-1.0/math-partial-sums",
+        "insns_ratio": 0.9677257727800584,
+        "wall_ratio": 0.9746086568055262
+      },
+      {
+        "case_id": "external/sunspider-1.0/3d-morph",
+        "insns_ratio": 0.9889022116647938,
+        "wall_ratio": 0.9988497941291771
+      },
+      {
+        "case_id": "broad/empty_loop",
+        "insns_ratio": 0.9999460088084788,
+        "wall_ratio": 0.9417290424358635
+      },
+      {
+        "case_id": "broad/local_read",
+        "insns_ratio": 0.9921617367015662,
+        "wall_ratio": 1.0216139152312602
+      },
+      {
+        "case_id": "broad/branch_arithmetic",
+        "insns_ratio": 1.0000434126607147,
+        "wall_ratio": 0.9603923976624353
+      },
+      {
+        "case_id": "broad/property_read",
+        "insns_ratio": 0.9908689332847408,
+        "wall_ratio": 1.0053483433741304
+      },
+      {
+        "case_id": "broad/array_read",
+        "insns_ratio": 0.9914831479907357,
+        "wall_ratio": 0.9650872713324008
+      },
+      {
+        "case_id": "broad/plain_function_call",
+        "insns_ratio": 1.004200268198203,
+        "wall_ratio": 0.9895031371473128
+      },
+      {
+        "case_id": "broad/method_call",
+        "insns_ratio": 1.0030306218516123,
+        "wall_ratio": 0.9977609225114299
+      },
+      {
+        "case_id": "sentinel/capturing_closure_call",
+        "insns_ratio": 1.0000403377601859,
+        "wall_ratio": 1.024841345167849
+      },
+      {
+        "case_id": "sentinel/recursive_call_tree",
+        "insns_ratio": 1.0014426299922268,
+        "wall_ratio": 0.9886003689692837
+      },
+      {
+        "case_id": "sentinel/heterogeneous_property_read",
+        "insns_ratio": 0.9957680121677415,
+        "wall_ratio": 0.9643128286650838
+      }
+    ]
+  },
+  "part_a3_other_bucket": {
+    "dev10_pooled_totals": {
+      "seg_miss": {
+        "GetProp": 3126219,
+        "GetPropNamed": 2995942,
+        "SetProp": 2130284,
+        "Binary": 1904554,
+        "LoadLocal": 1600818,
+        "Add": 1061391,
+        "FreshIterationScope": 935796,
+        "NewFunction": 924999,
+        "CompareJumpFalse": 908996,
+        "GetMethodNamed": 886526,
+        "LoadLocalOrUndefined": 859764,
+        "BinaryConst": 762154,
+        "JumpIfFalse": 702005,
+        "BindingBoundary": 592365,
+        "FunctionPrologueEnd": 493994,
+        "AssignLocal": 281793,
+        "SetPropNamed": 272053,
+        "EnumerateKeys": 230191,
+        "Unary": 154533,
+        "TypeofGlobal": 114732,
+        "CmpConstStrictEqJumpFalse": 96001,
+        "GetPropIndex": 86735,
+        "AddConst": 85293,
+        "NewRegExp": 76287,
+        "StrictEqConst": 73721,
+        "DeleteProp": 62418,
+        "LoadGlobal": 58497,
+        "StoreLocal": 57660,
+        "SuperMethod": 37440,
+        "CompareConstJumpFalse": 36361,
+        "Sub": 36000,
+        "DefineGlobalVar": 29638,
+        "DefineObjectProperty": 26187,
+        "AppendStringLiteralLocal": 19625,
+        "IteratorStep": 14565,
+        "EnterTry": 6282,
+        "UpdateLocal": 5976,
+        "GetThisPropNamed": 5891,
+        "CopyObjectSpread": 5203,
+        "ExitTry": 4967,
+        "GetIterator": 4961,
+        "ClearLocal": 1167,
+        "StoreConstLocal": 236,
+        "ToPropertyKey": 181,
+        "GetThisMethodNamed": 150,
+        "DefineClassElement": 142,
+        "StoreGlobalSloppy": 18,
+        "BeginClass": 16,
+        "FinishClass": 16,
+        "NewClass": 16,
+        "SetPropIndex": 15,
+        "BinaryGlobal": 10,
+        "CmpLtJumpFalse": 10,
+        "StoreLocalOrGlobalSloppy": 10,
+        "SuperCallSpread": 8,
+        "NewArray": 6,
+        "LoadThis": 2,
+        "ToString": 2,
+        "CallResolvedSpread": 2,
+        "ForInKeyIsEnumerable": 1,
+        "ObjectRestExcluding": 1
+      },
+      "eval_bin": {
+        "Eq:String:String:hit": 3195016,
+        "Eq:Object:Null:miss": 1488522,
+        "StrictEq:Boolean:Boolean:hit": 1368956,
+        "StrictEq:String:String:hit": 1264686,
+        "StrictNe:Number:Undefined:hit": 1210730,
+        "Add:String:String:miss": 795993,
+        "StrictNe:String:String:hit": 582821,
+        "StrictEq:Undefined:Undefined:hit": 398022,
+        "StrictNe:Object:Object:hit": 354075,
+        "Instanceof:Number:Object:miss": 325510,
+        "StrictEq:Object:Object:hit": 315740,
+        "StrictEq:Object:Undefined:hit": 285274,
+        "StrictEq:Number:Undefined:hit": 234127,
+        "Instanceof:Object:Object:miss": 204831,
+        "StrictEq:Boolean:Undefined:hit": 192002,
+        "Add:String:Number:miss": 168965,
+        "In:String:Object:miss": 129465,
+        "StrictEq:Number:Object:hit": 100135,
+        "Instanceof:String:Object:miss": 92707,
+        "StrictNe:Number:Object:hit": 75001,
+        "Eq:Number:Null:hit": 72000,
+        "Sub:Object:Object:miss": 72000,
+        "StrictNe:String:Null:hit": 53220,
+        "StrictEq:Object:Number:hit": 50000,
+        "StrictEq:String:Undefined:hit": 48737,
+        "StrictNe:String:Undefined:hit": 40387,
+        "StrictNe:Number:String:hit": 40097,
+        "StrictNe:Object:Number:hit": 40000,
+        "StrictNe:Null:Null:hit": 39236,
+        "StrictNe:Undefined:Boolean:hit": 37021,
+        "Shl:Boolean:Number:miss": 36400,
+        "Instanceof:Undefined:Object:miss": 24004,
+        "StrictEq:Null:Number:hit": 19612,
+        "Eq:String:Null:hit": 17606,
+        "Ne:String:Null:hit": 17600,
+        "Ne:Undefined:Null:hit": 12001,
+        "Gt:String:String:hit": 3468,
+        "StrictNe:Undefined:Undefined:hit": 1819,
+        "Lt:String:String:hit": 1600,
+        "In:Symbol:Object:miss": 1308,
+        "BitwiseXor:Boolean:Boolean:miss": 1200,
+        "Ne:Object:Null:miss": 682,
+        "Add:Number:String:miss": 600,
+        "Eq:Number:String:miss": 322,
+        "Ne:Null:Null:hit": 320,
+        "StrictEq:Undefined:Object:hit": 172,
+        "Eq:Undefined:Null:hit": 160,
+        "BitwiseAnd:Undefined:Number:miss": 130,
+        "Eq:Object:Null:hit": 130,
+        "Add:Object:String:miss": 100,
+        "Ne:String:String:hit": 49,
+        "Gt:Undefined:Number:miss": 2,
+        "StrictNe:Undefined:Number:hit": 2,
+        "Gt:String:Number:miss": 2,
+        "Lt:String:Number:miss": 2,
+        "Rem:String:Number:miss": 2,
+        "StrictNe:Object:Undefined:hit": 2,
+        "StrictEq:Undefined:Number:hit": 1
+      },
+      "classify_callee": {
+        "js_leaf:k3": 5181144,
+        "js_leaf:k2": 3723964,
+        "native_fast": 451816,
+        "js_leaf:k4": 254528,
+        "not_fast:js_creates_closures": 4131,
+        "not_fast:js_other_admit": 1299
+      },
+      "load_matched": {
+        "Function:hit": 2932773,
+        "Object:hit": 2359995,
+        "Object:miss": 144160,
+        "Function:miss": 10
+      },
+      "cold_frame": {
+        "put_cold:upv=nonempty:extra=0": 916120,
+        "dl:sloppy_direct": 403431,
+        "full:creates_closures": 338462,
+        "full:has_tpl_other": 217478,
+        "put_cold:upv=0:extra=0": 185499,
+        "dl_nonclean:high_locals_or_uninit_mut": 140917,
+        "demote_clean_simple": 1321,
+        "full:global_scope": 10,
+        "full:no_tpl_other": 6,
+        "put_cold:upv=nonempty:extra=nonempty": 6
+      },
+      "strict_eq_cold": {
+        "String:ne_diff_len": 5045430,
+        "String:ne_same_len": 2773185,
+        "String:eq": 750526,
+        "same_kind_ne:Object": 503977,
+        "same_kind_ne:Function": 124337,
+        "diff_kind:Array:Object": 50336,
+        "diff_kind:Object:Function": 136,
+        "diff_kind:Object:Array": 104,
+        "same_kind_ne:Array": 8,
+        "diff_kind:Function:Object": 1
+      },
+      "captured": {
+        "tccl:fast_hit": 16920258,
+        "tccl:no_fast_flag": 10170797,
+        "warm:fast_recv_hit": 8122148,
+        "warm:indexed_cell_hit": 838014,
+        "warm:none_hi_or_eval": 190
+      }
+    },
+    "dev10_per_case": {
+      "big.js/arith": {
+        "seg_miss": {
+          "Binary": 66683,
+          "GetProp": 43536,
+          "Unary": 8494,
+          "SetPropNamed": 4835,
+          "CompareJumpFalse": 4213,
+          "GetMethodNamed": 3664,
+          "NewRegExp": 3003,
+          "LoadLocal": 2409,
+          "Add": 2403,
+          "DefineGlobalVar": 1507,
+          "AddConst": 1504,
+          "GetPropNamed": 992,
+          "NewFunction": 30,
+          "StoreLocal": 9,
+          "LoadGlobal": 6,
+          "StoreConstLocal": 4,
+          "GetThisPropNamed": 3,
+          "TypeofGlobal": 3,
+          "GetThisMethodNamed": 2,
+          "StoreGlobalSloppy": 2,
+          "BinaryConst": 1,
+          "BinaryGlobal": 1,
+          "CmpLtJumpFalse": 1,
+          "FunctionPrologueEnd": 1,
+          "JumpIfFalse": 1,
+          "SetProp": 1,
+          "StoreLocalOrGlobalSloppy": 1
+        },
+        "eval_bin": {
+          "StrictNe:Number:Undefined:hit": 45674,
+          "Instanceof:Object:Object:miss": 18032,
+          "Eq:String:String:hit": 13546,
+          "Add:String:String:miss": 3305,
+          "StrictEq:Number:Undefined:hit": 2113,
+          "Instanceof:Number:Object:miss": 1501,
+          "Instanceof:String:Object:miss": 1501,
+          "BitwiseXor:Boolean:Boolean:miss": 1200,
+          "StrictEq:Undefined:Undefined:hit": 1200,
+          "Add:Number:String:miss": 600,
+          "Add:String:Number:miss": 300,
+          "StrictNe:Undefined:Undefined:hit": 275
+        },
+        "classify_callee": {
+          "js_leaf:k3": 3002,
+          "native_fast": 1500
+        },
+        "load_matched": {
+          "Function:hit": 9265,
+          "Object:hit": 315
+        },
+        "cold_frame": {
+          "put_cold:upv=nonempty:extra=0": 2403,
+          "dl:sloppy_direct": 2400,
+          "full:creates_closures": 2,
+          "full:global_scope": 1
+        },
+        "strict_eq_cold": {
+          "String:ne_same_len": 1799,
+          "String:ne_diff_len": 303,
+          "String:eq": 300
+        },
+        "captured": {
+          "warm:fast_recv_hit": 54077,
+          "tccl:fast_hit": 18332,
+          "tccl:no_fast_flag": 3940,
+          "warm:indexed_cell_hit": 37
+        }
+      },
+      "diff/compare": {
+        "seg_miss": {
+          "FreshIterationScope": 935788,
+          "GetProp": 867104,
+          "SetProp": 671387,
+          "NewRegExp": 69120,
+          "Add": 67203,
+          "GetPropNamed": 46023,
+          "SuperMethod": 37440,
+          "CompareConstJumpFalse": 35520,
+          "LoadGlobal": 27543,
+          "Unary": 23050,
+          "CompareJumpFalse": 17600,
+          "AddConst": 15362,
+          "NewFunction": 14711,
+          "IteratorStep": 14560,
+          "FunctionPrologueEnd": 13699,
+          "DeleteProp": 13614,
+          "SetPropNamed": 9306,
+          "GetThisPropNamed": 5687,
+          "LoadLocalOrUndefined": 5600,
+          "LoadLocal": 5125,
+          "EnterTry": 4960,
+          "ExitTry": 4960,
+          "GetIterator": 4960,
+          "StoreLocal": 2100,
+          "JumpIfFalse": 1921,
+          "DefineGlobalVar": 1607,
+          "ClearLocal": 1129,
+          "Binary": 960,
+          "GetPropIndex": 320,
+          "GetMethodNamed": 271,
+          "AssignLocal": 160,
+          "StoreConstLocal": 160,
+          "GetThisMethodNamed": 62,
+          "DefineClassElement": 26,
+          "BeginClass": 9,
+          "FinishClass": 9,
+          "NewClass": 9,
+          "SuperCallSpread": 8,
+          "TypeofGlobal": 4,
+          "LoadThis": 2,
+          "NewArray": 2,
+          "StoreGlobalSloppy": 2,
+          "ToString": 2,
+          "BinaryConst": 1,
+          "BinaryGlobal": 1,
+          "CmpLtJumpFalse": 1,
+          "StoreLocalOrGlobalSloppy": 1
+        },
+        "eval_bin": {
+          "StrictEq:Boolean:Boolean:hit": 1199235,
+          "StrictEq:String:String:hit": 831062,
+          "Eq:String:String:hit": 244954,
+          "Add:String:String:miss": 55685,
+          "Eq:String:Null:hit": 17600,
+          "Ne:String:Null:hit": 17600,
+          "Add:String:Number:miss": 9280,
+          "In:String:Object:miss": 1920,
+          "Gt:String:String:hit": 1600,
+          "Lt:String:String:hit": 1600,
+          "StrictNe:Undefined:Undefined:hit": 960,
+          "StrictEq:String:Undefined:hit": 640,
+          "StrictEq:Undefined:Undefined:hit": 480,
+          "StrictNe:String:Undefined:hit": 480,
+          "Ne:Null:Null:hit": 320,
+          "Eq:Undefined:Null:hit": 160
+        },
+        "classify_callee": {
+          "js_leaf:k2": 2720,
+          "js_leaf:k3": 640,
+          "js_leaf:k4": 480,
+          "not_fast:js_creates_closures": 160
+        },
+        "load_matched": {
+          "Function:hit": 24164,
+          "Object:hit": 1146,
+          "Object:miss": 22
+        },
+        "cold_frame": {
+          "put_cold:upv=nonempty:extra=0": 75638,
+          "full:has_tpl_other": 59866,
+          "full:creates_closures": 12419,
+          "dl:sloppy_direct": 3360,
+          "put_cold:upv=0:extra=0": 1817,
+          "dl_nonclean:high_locals_or_uninit_mut": 1809,
+          "full:global_scope": 1
+        },
+        "strict_eq_cold": {
+          "String:ne_same_len": 656679,
+          "String:ne_diff_len": 51140,
+          "String:eq": 14875,
+          "same_kind_ne:Function": 8
+        },
+        "captured": {
+          "tccl:no_fast_flag": 6982899,
+          "tccl:fast_hit": 212341,
+          "warm:fast_recv_hit": 46929,
+          "warm:indexed_cell_hit": 24490
+        }
+      },
+      "graphlib/paths": {
+        "seg_miss": {
+          "SetProp": 1148505,
+          "Add": 170302,
+          "CompareJumpFalse": 68807,
+          "Binary": 66282,
+          "AssignLocal": 34543,
+          "GetPropNamed": 33573,
+          "GetProp": 25505,
+          "FunctionPrologueEnd": 18053,
+          "DeleteProp": 17943,
+          "LoadGlobal": 17363,
+          "DefineGlobalVar": 1011,
+          "NewFunction": 816,
+          "JumpIfFalse": 301,
+          "AddConst": 300,
+          "LoadLocal": 294,
+          "GetMethodNamed": 99,
+          "DefineClassElement": 48,
+          "GetThisPropNamed": 45,
+          "StoreLocal": 28,
+          "SetPropNamed": 22,
+          "GetThisMethodNamed": 16,
+          "ClearLocal": 12,
+          "IteratorStep": 5,
+          "FreshIterationScope": 4,
+          "StoreConstLocal": 4,
+          "BeginClass": 3,
+          "EnumerateKeys": 3,
+          "FinishClass": 3,
+          "GetPropIndex": 3,
+          "NewClass": 3,
+          "StoreGlobalSloppy": 3,
+          "EnterTry": 2,
+          "ExitTry": 2,
+          "BinaryGlobal": 1,
+          "BindingBoundary": 1,
+          "GetIterator": 1,
+          "StoreLocalOrGlobalSloppy": 1,
+          "StrictEqConst": 1,
+          "TypeofGlobal": 1
+        },
+        "eval_bin": {
+          "In:String:Object:miss": 127543,
+          "Add:String:String:miss": 112535,
+          "StrictEq:String:String:hit": 48001,
+          "StrictNe:String:String:hit": 20807,
+          "Add:String:Number:miss": 4309,
+          "Gt:String:String:hit": 1868,
+          "StrictNe:String:Undefined:hit": 4
+        },
+        "classify_callee": {
+          "native_fast": 47999,
+          "js_leaf:k3": 21730,
+          "not_fast:js_creates_closures": 1
+        },
+        "load_matched": {
+          "Function:hit": 91822,
+          "Object:hit": 30668,
+          "Object:miss": 4
+        },
+        "cold_frame": {
+          "put_cold:upv=nonempty:extra=0": 53715,
+          "full:has_tpl_other": 35503,
+          "full:creates_closures": 18057,
+          "dl:sloppy_direct": 157,
+          "put_cold:upv=0:extra=0": 4,
+          "demote_clean_simple": 1,
+          "full:global_scope": 1
+        },
+        "strict_eq_cold": {
+          "String:ne_same_len": 29482,
+          "String:ne_diff_len": 22001,
+          "String:eq": 20832
+        },
+        "captured": {
+          "tccl:fast_hit": 248805,
+          "tccl:no_fast_flag": 41384,
+          "warm:indexed_cell_hit": 34702,
+          "warm:fast_recv_hit": 21730
+        }
+      },
+      "immutable/persistent": {
+        "seg_miss": {
+          "JumpIfFalse": 549855,
+          "CompareJumpFalse": 479316,
+          "FunctionPrologueEnd": 187616,
+          "GetPropNamed": 171155,
+          "GetProp": 151692,
+          "Binary": 149925,
+          "GetMethodNamed": 75209,
+          "NewFunction": 71276,
+          "Unary": 41649,
+          "StoreLocal": 25229,
+          "Add": 25001,
+          "AssignLocal": 4096,
+          "SetPropNamed": 477,
+          "LoadLocal": 246,
+          "SetProp": 178,
+          "LoadGlobal": 107,
+          "GetThisPropNamed": 68,
+          "GetThisMethodNamed": 23,
+          "DefineGlobalVar": 16,
+          "StoreConstLocal": 16,
+          "TypeofGlobal": 7,
+          "StoreGlobalSloppy": 3,
+          "BinaryConst": 1,
+          "BinaryGlobal": 1,
+          "CmpLtJumpFalse": 1,
+          "CompareConstJumpFalse": 1,
+          "EnterTry": 1,
+          "StoreLocalOrGlobalSloppy": 1
+        },
+        "eval_bin": {
+          "StrictNe:Object:Object:hit": 354074,
+          "StrictEq:Object:Object:hit": 246229,
+          "StrictEq:String:String:hit": 141255,
+          "StrictEq:Number:Object:hit": 100135,
+          "StrictEq:Object:Undefined:hit": 93269,
+          "StrictNe:Number:Object:hit": 75001,
+          "StrictEq:Object:Number:hit": 50000,
+          "StrictNe:String:String:hit": 25002,
+          "Add:String:Number:miss": 25000,
+          "StrictNe:Undefined:Boolean:hit": 25000,
+          "StrictNe:Number:Undefined:hit": 5,
+          "StrictNe:Undefined:Undefined:hit": 5,
+          "StrictEq:Undefined:Undefined:hit": 3,
+          "Gt:Undefined:Number:miss": 2,
+          "StrictNe:Undefined:Number:hit": 2,
+          "Add:String:String:miss": 1
+        },
+        "classify_callee": {
+          "js_leaf:k3": 679856,
+          "js_leaf:k2": 437142,
+          "js_leaf:k4": 254045,
+          "not_fast:js_creates_closures": 3911
+        },
+        "load_matched": {
+          "Function:hit": 241724,
+          "Object:hit": 25007,
+          "Object:miss": 8,
+          "Function:miss": 3
+        },
+        "cold_frame": {
+          "put_cold:upv=nonempty:extra=0": 237633,
+          "full:creates_closures": 212616,
+          "full:has_tpl_other": 25001,
+          "dl:sloppy_direct": 15,
+          "demote_clean_simple": 1,
+          "full:global_scope": 1,
+          "full:no_tpl_other": 1,
+          "put_cold:upv=0:extra=0": 1,
+          "put_cold:upv=nonempty:extra=nonempty": 1
+        },
+        "strict_eq_cold": {
+          "same_kind_ne:Object": 428565,
+          "String:ne_diff_len": 145784,
+          "String:ne_same_len": 141349,
+          "same_kind_ne:Function": 50022,
+          "diff_kind:Array:Object": 50015,
+          "String:eq": 24905,
+          "diff_kind:Object:Array": 5,
+          "same_kind_ne:Array": 5
+        },
+        "captured": {
+          "tccl:fast_hit": 3220441,
+          "warm:fast_recv_hit": 2677180,
+          "tccl:no_fast_flag": 508798,
+          "warm:indexed_cell_hit": 101,
+          "warm:none_hi_or_eval": 67
+        }
+      },
+      "js-yaml/document": {
+        "seg_miss": {
+          "Add": 278694,
+          "NewFunction": 39422,
+          "SetProp": 30888,
+          "DeleteProp": 30811,
+          "GetMethodNamed": 24186,
+          "StoreLocal": 19730,
+          "FunctionPrologueEnd": 19678,
+          "CompareJumpFalse": 19612,
+          "AppendStringLiteralLocal": 19610,
+          "AddConst": 18226,
+          "GetProp": 9966,
+          "GetPropNamed": 6701,
+          "LoadLocal": 6461,
+          "Binary": 5623,
+          "NewRegExp": 3831,
+          "UpdateLocal": 256,
+          "SetPropNamed": 144,
+          "DefineGlobalVar": 48,
+          "LoadGlobal": 45,
+          "SetPropIndex": 15,
+          "GetThisPropNamed": 10,
+          "StoreConstLocal": 8,
+          "TypeofGlobal": 4,
+          "BinaryConst": 1,
+          "BinaryGlobal": 1,
+          "CmpLtJumpFalse": 1,
+          "GetThisMethodNamed": 1,
+          "JumpIfFalse": 1,
+          "StoreGlobalSloppy": 1,
+          "StoreLocalOrGlobalSloppy": 1
+        },
+        "eval_bin": {
+          "Add:String:String:miss": 284320,
+          "StrictNe:String:String:hit": 86830,
+          "StrictNe:String:Null:hit": 53220,
+          "StrictNe:Null:Null:hit": 39236,
+          "StrictEq:Null:Number:hit": 19612,
+          "Instanceof:Object:Object:miss": 11230,
+          "Add:String:Number:miss": 7000
+        },
+        "classify_callee": {
+          "js_leaf:k2": 1219449,
+          "js_leaf:k3": 963093,
+          "native_fast": 32030
+        },
+        "load_matched": {
+          "Function:hit": 231010,
+          "Object:hit": 5974,
+          "Object:miss": 38
+        },
+        "cold_frame": {
+          "put_cold:upv=nonempty:extra=0": 45391,
+          "full:creates_closures": 39292,
+          "dl:sloppy_direct": 6098,
+          "full:global_scope": 1,
+          "full:no_tpl_other": 1,
+          "put_cold:upv=nonempty:extra=nonempty": 1
+        },
+        "strict_eq_cold": {
+          "String:ne_same_len": 740210,
+          "String:ne_diff_len": 554759,
+          "String:eq": 114000,
+          "same_kind_ne:Object": 7014,
+          "diff_kind:Array:Object": 1,
+          "diff_kind:Object:Array": 1
+        },
+        "captured": {
+          "warm:fast_recv_hit": 1575876,
+          "tccl:fast_hit": 1232634,
+          "tccl:no_fast_flag": 221840,
+          "warm:indexed_cell_hit": 525,
+          "warm:none_hi_or_eval": 3
+        }
+      },
+      "lodash/transform": {
+        "seg_miss": {
+          "Binary": 1167026,
+          "BindingBoundary": 120000,
+          "GetProp": 82009,
+          "JumpIfFalse": 81155,
+          "LoadLocal": 81074,
+          "CompareJumpFalse": 80864,
+          "NewFunction": 41351,
+          "SetProp": 41328,
+          "FunctionPrologueEnd": 41033,
+          "GetMethodNamed": 40084,
+          "Add": 40061,
+          "AssignLocal": 40003,
+          "CompareConstJumpFalse": 818,
+          "StoreLocal": 720,
+          "SetPropNamed": 373,
+          "GetPropNamed": 288,
+          "Unary": 205,
+          "AddConst": 109,
+          "NewRegExp": 100,
+          "EnterTry": 19,
+          "LoadGlobal": 17,
+          "DefineGlobalVar": 16,
+          "GetPropIndex": 11,
+          "GetThisPropNamed": 10,
+          "DeleteProp": 5,
+          "EnumerateKeys": 5,
+          "ExitTry": 5,
+          "TypeofGlobal": 5,
+          "GetThisMethodNamed": 4,
+          "BinaryConst": 2,
+          "BinaryGlobal": 1,
+          "CmpLtJumpFalse": 1,
+          "ForInKeyIsEnumerable": 1,
+          "NewArray": 1,
+          "StoreConstLocal": 1,
+          "StoreGlobalSloppy": 1,
+          "StoreLocalOrGlobalSloppy": 1
+        },
+        "eval_bin": {
+          "Eq:String:String:hit": 2936516,
+          "StrictNe:Number:Undefined:hit": 1165051,
+          "StrictNe:Number:String:hit": 40097,
+          "StrictEq:Number:Undefined:hit": 40012,
+          "Add:String:Number:miss": 40000,
+          "StrictNe:Object:Number:hit": 40000,
+          "StrictNe:String:Undefined:hit": 39903,
+          "StrictEq:Object:Object:hit": 2872,
+          "In:Symbol:Object:miss": 1308,
+          "Ne:Object:Null:miss": 678,
+          "Eq:Object:Null:miss": 636,
+          "StrictNe:Undefined:Undefined:hit": 579,
+          "Eq:Number:String:miss": 322,
+          "StrictEq:Undefined:Undefined:hit": 312,
+          "Instanceof:Object:Object:miss": 199,
+          "BitwiseAnd:Undefined:Number:miss": 130,
+          "Eq:Object:Null:hit": 130,
+          "Add:Object:String:miss": 100,
+          "StrictEq:String:Undefined:hit": 97,
+          "Add:String:String:miss": 82,
+          "StrictEq:String:String:hit": 64,
+          "Ne:String:String:hit": 49,
+          "Eq:String:Null:hit": 6,
+          "Gt:String:Number:miss": 2,
+          "In:String:Object:miss": 2,
+          "Lt:String:Number:miss": 2,
+          "Rem:String:Number:miss": 2,
+          "StrictEq:Object:Undefined:hit": 2,
+          "StrictNe:Object:Undefined:hit": 2,
+          "StrictEq:Undefined:Number:hit": 1,
+          "StrictNe:Object:Object:hit": 1
+        },
+        "classify_callee": {
+          "js_leaf:k2": 1205811,
+          "js_leaf:k3": 1127748,
+          "native_fast": 81960,
+          "not_fast:js_creates_closures": 50
+        },
+        "load_matched": {
+          "Function:hit": 643,
+          "Function:miss": 7,
+          "Object:miss": 4,
+          "Object:hit": 3
+        },
+        "cold_frame": {
+          "put_cold:upv=nonempty:extra=0": 41167,
+          "full:creates_closures": 41034,
+          "full:has_tpl_other": 108,
+          "dl:sloppy_direct": 74,
+          "put_cold:upv=0:extra=0": 69,
+          "demote_clean_simple": 19,
+          "full:no_tpl_other": 2,
+          "put_cold:upv=nonempty:extra=nonempty": 2,
+          "full:global_scope": 1
+        },
+        "strict_eq_cold": {
+          "same_kind_ne:Object": 2472,
+          "diff_kind:Array:Object": 320,
+          "diff_kind:Object:Array": 98,
+          "String:ne_diff_len": 4,
+          "same_kind_ne:Array": 3,
+          "same_kind_ne:Function": 2,
+          "diff_kind:Function:Object": 1
+        },
+        "captured": {
+          "tccl:fast_hit": 2387501,
+          "warm:fast_recv_hit": 1205577,
+          "tccl:no_fast_flag": 241652,
+          "warm:none_hi_or_eval": 101,
+          "warm:indexed_cell_hit": 4
+        }
+      },
+      "matter-js/simulate": {
+        "seg_miss": {
+          "GetPropNamed": 1884981,
+          "GetMethodNamed": 67485,
+          "Add": 34168,
+          "AddConst": 33828,
+          "AssignLocal": 33134,
+          "GetProp": 2445,
+          "TypeofGlobal": 1805,
+          "SetProp": 1433,
+          "SetPropNamed": 584,
+          "NewFunction": 432,
+          "EnumerateKeys": 351,
+          "LoadLocal": 339,
+          "DefineGlobalVar": 176,
+          "FunctionPrologueEnd": 122,
+          "NewRegExp": 84,
+          "StoreLocal": 54,
+          "DeleteProp": 45,
+          "LoadGlobal": 24,
+          "CmpLtJumpFalse": 2,
+          "StoreGlobalSloppy": 2,
+          "BinaryConst": 1,
+          "BinaryGlobal": 1,
+          "JumpIfFalse": 1,
+          "StoreLocalOrGlobalSloppy": 1,
+          "Unary": 1
+        },
+        "eval_bin": {
+          "Add:String:String:miss": 67936,
+          "StrictEq:Object:Object:hit": 66639,
+          "StrictEq:Undefined:Object:hit": 172,
+          "Add:String:Number:miss": 60
+        },
+        "classify_callee": {
+          "native_fast": 1103,
+          "js_leaf:k3": 83
+        },
+        "load_matched": {
+          "Object:hit": 1883250,
+          "Function:hit": 77491,
+          "Object:miss": 23
+        },
+        "cold_frame": {
+          "put_cold:upv=nonempty:extra=0": 532,
+          "full:has_tpl_other": 200,
+          "dl:sloppy_direct": 174,
+          "full:creates_closures": 157,
+          "full:global_scope": 1
+        },
+        "strict_eq_cold": {
+          "same_kind_ne:Object": 65926,
+          "String:ne_diff_len": 43018,
+          "same_kind_ne:Function": 585,
+          "String:ne_same_len": 462,
+          "String:eq": 294
+        },
+        "captured": {
+          "tccl:fast_hit": 617278,
+          "warm:fast_recv_hit": 285432,
+          "tccl:no_fast_flag": 3715,
+          "warm:indexed_cell_hit": 92
+        }
+      },
+      "meriyah/parse": {
+        "seg_miss": {
+          "LoadLocalOrUndefined": 854164,
+          "GetProp": 790455,
+          "SetPropNamed": 237975,
+          "FunctionPrologueEnd": 201517,
+          "EnumerateKeys": 85806,
+          "GetPropNamed": 49615,
+          "DefineObjectProperty": 26187,
+          "BinaryConst": 18201,
+          "LoadGlobal": 10422,
+          "StoreLocal": 9263,
+          "Add": 9101,
+          "AddConst": 9100,
+          "Unary": 9100,
+          "SetProp": 6524,
+          "GetMethodNamed": 5530,
+          "CopyObjectSpread": 5203,
+          "LoadLocal": 2610,
+          "EnterTry": 1300,
+          "NewFunction": 208,
+          "ToPropertyKey": 181,
+          "DefineClassElement": 68,
+          "ClearLocal": 26,
+          "GetThisPropNamed": 16,
+          "DefineGlobalVar": 8,
+          "TypeofGlobal": 5,
+          "BeginClass": 4,
+          "FinishClass": 4,
+          "NewClass": 4,
+          "NewArray": 3,
+          "AssignLocal": 2,
+          "CallResolvedSpread": 2,
+          "BinaryGlobal": 1,
+          "CmpLtJumpFalse": 1,
+          "JumpIfFalse": 1,
+          "ObjectRestExcluding": 1,
+          "StoreGlobalSloppy": 1,
+          "StoreLocalOrGlobalSloppy": 1
+        },
+        "eval_bin": {
+          "StrictNe:String:String:hit": 447232,
+          "Shl:Boolean:Number:miss": 36400,
+          "Add:String:String:miss": 9101,
+          "Add:String:Number:miss": 1300
+        },
+        "classify_callee": {
+          "js_leaf:k2": 283456,
+          "js_leaf:k3": 102708,
+          "not_fast:js_other_admit": 1299
+        },
+        "load_matched": {
+          "Function:hit": 109208,
+          "Object:hit": 6506,
+          "Object:miss": 5
+        },
+        "cold_frame": {
+          "put_cold:upv=nonempty:extra=0": 258721,
+          "dl:sloppy_direct": 245719,
+          "put_cold:upv=0:extra=0": 140408,
+          "dl_nonclean:high_locals_or_uninit_mut": 139108,
+          "full:has_tpl_other": 10400,
+          "full:creates_closures": 2601,
+          "demote_clean_simple": 1300,
+          "full:global_scope": 1,
+          "full:no_tpl_other": 1,
+          "put_cold:upv=nonempty:extra=nonempty": 1
+        },
+        "strict_eq_cold": {
+          "String:ne_diff_len": 763280,
+          "String:ne_same_len": 512252,
+          "String:eq": 94909
+        },
+        "captured": {
+          "tccl:fast_hit": 1350838,
+          "tccl:no_fast_flag": 154717,
+          "warm:fast_recv_hit": 66307,
+          "warm:indexed_cell_hit": 2
+        }
+      },
+      "moment/dates": {
+        "seg_miss": {
+          "GetProp": 931323,
+          "GetPropNamed": 768169,
+          "NewFunction": 756463,
+          "BinaryConst": 743945,
+          "Binary": 439294,
+          "Add": 230416,
+          "GetMethodNamed": 223301,
+          "LoadLocal": 209262,
+          "SetProp": 156292,
+          "EnumerateKeys": 144020,
+          "TypeofGlobal": 112891,
+          "CmpConstStrictEqJumpFalse": 96001,
+          "GetPropIndex": 86400,
+          "Unary": 72000,
+          "Sub": 36000,
+          "DefineGlobalVar": 24007,
+          "SetPropNamed": 18243,
+          "FunctionPrologueEnd": 12223,
+          "StoreLocal": 278,
+          "NewRegExp": 94,
+          "LoadGlobal": 53,
+          "GetThisMethodNamed": 39,
+          "GetThisPropNamed": 26,
+          "AppendStringLiteralLocal": 15,
+          "StoreConstLocal": 10,
+          "AssignLocal": 4,
+          "AddConst": 3,
+          "BinaryGlobal": 1,
+          "CmpLtJumpFalse": 1,
+          "CompareConstJumpFalse": 1,
+          "JumpIfFalse": 1,
+          "StoreGlobalSloppy": 1,
+          "StoreLocalOrGlobalSloppy": 1
+        },
+        "eval_bin": {
+          "Eq:Object:Null:miss": 1487886,
+          "StrictEq:Undefined:Undefined:hit": 396006,
+          "Instanceof:Number:Object:miss": 324009,
+          "StrictEq:Object:Undefined:hit": 192003,
+          "StrictEq:Boolean:Undefined:hit": 192002,
+          "StrictEq:Number:Undefined:hit": 192002,
+          "Add:String:String:miss": 182419,
+          "Instanceof:Object:Object:miss": 175370,
+          "StrictEq:Boolean:Boolean:hit": 96001,
+          "Instanceof:String:Object:miss": 91206,
+          "Eq:Number:Null:hit": 72000,
+          "Sub:Object:Object:miss": 72000,
+          "Add:String:Number:miss": 48000,
+          "StrictEq:String:Undefined:hit": 48000,
+          "Instanceof:Undefined:Object:miss": 24002,
+          "Ne:Undefined:Null:hit": 12001,
+          "StrictNe:Undefined:Boolean:hit": 12000,
+          "Ne:Object:Null:miss": 4
+        },
+        "classify_callee": {
+          "js_leaf:k3": 1595951,
+          "js_leaf:k2": 575374,
+          "native_fast": 95226,
+          "not_fast:js_creates_closures": 6
+        },
+        "load_matched": {
+          "Function:hit": 2073720,
+          "Object:miss": 144027,
+          "Object:hit": 12012
+        },
+        "cold_frame": {
+          "put_cold:upv=nonempty:extra=0": 199424,
+          "dl:sloppy_direct": 144000,
+          "full:has_tpl_other": 86400,
+          "put_cold:upv=0:extra=0": 43200,
+          "full:creates_closures": 12223,
+          "full:global_scope": 1,
+          "full:no_tpl_other": 1,
+          "put_cold:upv=nonempty:extra=nonempty": 1
+        },
+        "strict_eq_cold": {
+          "String:ne_diff_len": 2359229,
+          "String:eq": 477544,
+          "String:ne_same_len": 199229,
+          "diff_kind:Object:Function": 136
+        },
+        "captured": {
+          "tccl:fast_hit": 6060076,
+          "warm:fast_recv_hit": 508804,
+          "tccl:no_fast_flag": 447028,
+          "warm:indexed_cell_hit": 148,
+          "warm:none_hi_or_eval": 19
+        }
+      },
+      "papaparse/csv": {
+        "seg_miss": {
+          "LoadLocal": 1292998,
+          "BindingBoundary": 472364,
+          "GetMethodNamed": 446697,
+          "CompareJumpFalse": 238584,
+          "GetProp": 222184,
+          "Add": 204042,
+          "AssignLocal": 169851,
+          "SetProp": 73748,
+          "StrictEqConst": 73720,
+          "JumpIfFalse": 68768,
+          "GetPropNamed": 34445,
+          "Binary": 8761,
+          "AddConst": 6861,
+          "UpdateLocal": 5720,
+          "LoadGlobal": 2917,
+          "DefineGlobalVar": 1242,
+          "NewFunction": 290,
+          "StoreLocal": 249,
+          "SetPropNamed": 94,
+          "NewRegExp": 55,
+          "FunctionPrologueEnd": 52,
+          "Unary": 34,
+          "StoreConstLocal": 33,
+          "GetThisPropNamed": 26,
+          "CompareConstJumpFalse": 21,
+          "TypeofGlobal": 7,
+          "EnumerateKeys": 6,
+          "FreshIterationScope": 4,
+          "GetThisMethodNamed": 3,
+          "StoreGlobalSloppy": 2,
+          "BinaryConst": 1,
+          "BinaryGlobal": 1,
+          "CmpLtJumpFalse": 1,
+          "GetPropIndex": 1,
+          "StoreLocalOrGlobalSloppy": 1
+        },
+        "eval_bin": {
+          "StrictEq:String:String:hit": 244304,
+          "Add:String:String:miss": 80609,
+          "StrictEq:Boolean:Boolean:hit": 73720,
+          "Add:String:Number:miss": 33716,
+          "StrictNe:String:String:hit": 2950,
+          "StrictEq:Undefined:Undefined:hit": 21,
+          "StrictNe:Undefined:Boolean:hit": 21,
+          "Instanceof:Undefined:Object:miss": 2
+        },
+        "classify_callee": {
+          "js_leaf:k3": 686333,
+          "native_fast": 191998,
+          "js_leaf:k2": 12,
+          "js_leaf:k4": 3,
+          "not_fast:js_creates_closures": 3
+        },
+        "load_matched": {
+          "Object:hit": 395114,
+          "Function:hit": 73726,
+          "Object:miss": 29
+        },
+        "cold_frame": {
+          "put_cold:upv=nonempty:extra=0": 1496,
+          "dl:sloppy_direct": 1434,
+          "full:creates_closures": 61,
+          "full:global_scope": 1
+        },
+        "strict_eq_cold": {
+          "String:ne_diff_len": 1105912,
+          "String:ne_same_len": 491723,
+          "same_kind_ne:Function": 73720,
+          "String:eq": 2867
+        },
+        "captured": {
+          "warm:fast_recv_hit": 1680236,
+          "tccl:fast_hit": 1572012,
+          "tccl:no_fast_flag": 1564824,
+          "warm:indexed_cell_hit": 777913
+        }
+      }
+    }
+  },
+  "part_a4_diff_compare": {
+    "formal_b30_wall_ratio_vs_6db75ce4": 1.013,
+    "formal_b30_ci": [
+      1.009,
+      1.019
+    ],
+    "s12_per_substep_screens_on_diff": {
+      "s121_vs_6db75ce4": {
+        "insns": 0.9955,
+        "wall": 0.9996
+      },
+      "s124_r1_vs_s121": {
+        "insns": 0.9967,
+        "wall": 0.9833
+      },
+      "s123_r1_vs_s124_r1": {
+        "insns": 1.0069,
+        "wall": 1.0356
+      },
+      "s123_attempt1_vs_s124_r1": {
+        "insns": 1.0047,
+        "wall": 1.0161
+      }
+    },
+    "imac_3p_6db75ce4_vs_3dd30fe9": [
+      {
+        "base": {
+          "instructions": 23262847871,
+          "duration_ns": 2185760447
+        },
+        "cand": {
+          "instructions": 23242141312,
+          "duration_ns": 2196849141
+        }
+      },
+      {
+        "cand": {
+          "instructions": 23242689103,
+          "duration_ns": 2238668530
+        },
+        "base": {
+          "instructions": 23265942422,
+          "duration_ns": 2199272913
+        }
+      },
+      {
+        "base": {
+          "instructions": 23262838442,
+          "duration_ns": 2185752082
+        },
+        "cand": {
+          "instructions": 23239657898,
+          "duration_ns": 2221286099
+        }
+      }
+    ],
+    "local_s123_hunk_bisect_insns": {
+      "head_3dd30fe9": 20893845691,
+      "pre_s123_7797f560": 20866799084,
+      "head_minus_inline_data_rs": 20789664853,
+      "head_minus_binding_cell_rs": 20973126302,
+      "head_minus_vm_frame_init_rs": 20883057595,
+      "delta_inline_data_rs": 104180838,
+      "delta_binding_cell_rs": -79280611,
+      "delta_vm_frame_init_rs": 10788096
+    },
+    "diff_captured_counts": {
+      "tccl:no_fast_flag": 6982899,
+      "tccl:fast_hit": 212341,
+      "warm:fast_recv_hit": 46929,
+      "warm:indexed_cell_hit": 24490
+    }
+  }
+}
