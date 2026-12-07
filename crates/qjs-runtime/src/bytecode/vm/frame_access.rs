@@ -1049,8 +1049,7 @@ impl<'a> Vm<'a, '_> {
     pub(in crate::bytecode) fn load_active_from_top(&mut self) {
         let top = self.runtime.active_storage.frames.len() - 1;
         let header = &self.runtime.active_storage.frames[top];
-        let flags = header.flags;
-        if (flags & CLEAN_SIMPLE) != 0 {
+        if (header.flags & CLEAN_SIMPLE) != 0 {
             debug_assert!(header.cold.is_none());
             let base = header.service.base as usize;
             let Some(func) = (self.runtime.active_storage.registers[base - PREFIX]).as_function()
@@ -1062,7 +1061,7 @@ impl<'a> Vm<'a, '_> {
                 .direct_leaf_template()
                 .expect("CLEAN_SIMPLE frame has DirectLeafTemplate");
             if header.written == tpl.local_init_mask as u32 {
-                let upv_flags = flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES);
+                let upv_flags = header.flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES);
                 let (initialized_mutable_slots, realm_binding_slots) = if upv_flags == 0 {
                     (0_u128, 0_u128)
                 } else {
