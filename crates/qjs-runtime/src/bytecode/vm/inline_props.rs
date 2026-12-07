@@ -982,7 +982,7 @@ fn try_fast_set_prop_captured(
         return false;
     }
     let Some(number) = (regs[key_reg as usize]).as_number() else {
-        return false;
+        return try_fast_set_string_prop(regs, realm, dst, obj_reg, key_reg, val_reg, flags);
     };
     let Some(index) = array_index_from_number(number) else {
         return false;
@@ -1089,7 +1089,7 @@ pub(super) fn try_fast_set_prop(
         return false;
     }
     let Some(number) = (regs[key_reg as usize]).as_number() else {
-        return false;
+        return try_fast_set_string_prop(regs, realm, dst, obj_reg, key_reg, val_reg, flags);
     };
     let Some(index) = array_index_from_number(number) else {
         return false;
@@ -1181,6 +1181,93 @@ pub(super) fn try_fast_set_prop(
         }
         _ => false,
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn try_fast_set_string_prop(
+    regs: &mut [Value],
+    realm: &Realm,
+    dst: u16,
+    obj_reg: u16,
+    key_reg: u16,
+    val_reg: u16,
+    flags: u8,
+) -> bool {
+    let Some(key) = regs[key_reg as usize].as_js_string() else {
+        return false;
+    };
+    let Some(object) = regs[obj_reg as usize].as_object() else {
+        return false;
+    };
+    if crate::symbol::is_symbol_primitive(object)
+        || object.is_typed_array_exotic()
+        || object.is_array_prototype_exotic()
+        || object.is_module_namespace_exotic()
+        || object.string_data().is_some()
+        || realm.is_global_object(object)
+    {
+        return false;
+    }
+    let wrote_existing = matches!(
+        object.write_existing_own_data_property_js(key, &regs[val_reg as usize]),
+        OwnDataPropertyWrite::Written
+    );
+    if !wrote_existing {
+        let can_create_new = object.is_extensible()
+            && matches!(
+                object.own_data_property_read_string(key),
+                crate::value::OwnDataPropertyRead::Missing
+            )
+            && match object.prototype_slot() {
+                None => true,
+                Some(crate::Prototype::Object(proto)) => {
+                    proto.prototype_slot().is_none()
+                        && !proto.is_typed_array_exotic()
+                        && !proto.is_module_namespace_exotic()
+                        && proto.string_data().is_none()
+                        && matches!(
+                            proto.own_data_property_read_string(key),
+                            crate::value::OwnDataPropertyRead::Missing
+                        )
+                }
+                _ => false,
+            };
+        if !can_create_new {
+            return false;
+        }
+        let val = crate::bytecode::vm_bindings::clone_local_value(&regs[val_reg as usize]);
+        object.set_js_string(key, val);
+    }
+    let obj_is_local = (flags & FLAG_SET_OBJ_LOCAL) != 0;
+    let key_is_local = (flags & FLAG_SET_KEY_LOCAL) != 0;
+    let val_is_local = (flags & FLAG_SET_VAL_LOCAL) != 0;
+    let discard_res = (flags & FLAG_SET_DISCARD) != 0;
+    if discard_res {
+        if !val_is_local {
+            clear_slot(&mut regs[val_reg as usize]);
+        }
+        if !key_is_local {
+            clear_slot(&mut regs[key_reg as usize]);
+        }
+        if !obj_is_local {
+            clear_slot(&mut regs[obj_reg as usize]);
+        }
+    } else {
+        let out = if val_is_local {
+            crate::bytecode::vm_bindings::clone_local_value(&regs[val_reg as usize])
+        } else {
+            std::mem::replace(&mut regs[val_reg as usize], Value::undefined())
+        };
+        if !key_is_local && dst != key_reg {
+            clear_slot(&mut regs[key_reg as usize]);
+        }
+        if !obj_is_local && dst != obj_reg {
+            clear_slot(&mut regs[obj_reg as usize]);
+        }
+        store_slot(&mut regs[dst as usize], out);
+    }
+    true
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1323,7 +1410,21 @@ fn read_computed_prop_refs(obj_ref: &Value, key_ref: &Value) -> Option<Value> {
                 match receiver.own_data_property_read_string(name) {
                     crate::value::OwnDataPropertyRead::Data(value) => Some(value),
                     crate::value::OwnDataPropertyRead::Missing
-                        if receiver.prototype_slot().is_none() =>
+                        if receiver.string_data().is_none()
+                            && match receiver.prototype_slot() {
+                                None => true,
+                                Some(crate::Prototype::Object(proto)) => {
+                                    proto.prototype_slot().is_none()
+                                        && !proto.is_typed_array_exotic()
+                                        && !proto.is_module_namespace_exotic()
+                                        && proto.string_data().is_none()
+                                        && matches!(
+                                            proto.own_data_property_read_string(name),
+                                            crate::value::OwnDataPropertyRead::Missing
+                                        )
+                                }
+                                _ => false,
+                            } =>
                     {
                         Some(Value::undefined())
                     }

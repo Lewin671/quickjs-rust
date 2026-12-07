@@ -1899,6 +1899,57 @@ pub(super) fn eval_number_compare(l: f64, r: f64, op: qjs_ast::BinaryOp) -> Opti
     eval_number_compare_code(l, r, crate::bytecode::reg_code::encode_binary_op(op))
 }
 
+/// Evaluates a branch condition (`0` = JumpIfFalse, `1` = JumpIfTrue,
+/// `2` = JumpIfNotNullish) for a local slot that missed `fast_read_slot_hot`
+/// (slots `64..128` or warm captured cells).
+#[inline(never)]
+pub(super) fn try_jump_cond_slow(
+    regs: &[Value],
+    active: &ActiveFrameCache,
+    meta: FrameMeta<'_>,
+    slot: usize,
+    kind: u8,
+) -> Option<bool> {
+    let eval = |val: &Value| match kind {
+        0 => !crate::conversion::is_truthy(val),
+        1 => crate::conversion::is_truthy(val),
+        _ => !val.is_nullish(),
+    };
+    if (64..128).contains(&slot)
+        && (((active.fast_read_locals >> 64) as u64) & (1_u64 << (slot - 64))) != 0
+    {
+        return Some(eval(&regs[slot]));
+    }
+    with_captured_local_ref(active, meta, slot, |val| Some(eval(val)))
+}
+
+/// Callback-free fast path for `LoadLocalOrUndefined` inside `run_frame_dispatch`.
+#[inline(never)]
+pub(super) fn try_load_local_or_undefined(
+    regs: &mut [Value],
+    active: &ActiveFrameCache,
+    meta: FrameMeta<'_>,
+    dst: u16,
+    slot: usize,
+) -> bool {
+    if slot < 128 && (active.authoritative_slots & (1_u128 << slot)) != 0 {
+        if (active.local_init_mask & (1_u128 << slot)) != 0 {
+            copy_reg_slot_fast(regs, dst as usize, slot);
+        } else {
+            clear_slot(&mut regs[dst as usize]);
+        }
+        return true;
+    }
+    if let Some(cell) = warm_captured_cell(active, meta, slot, true) {
+        if cell.copy_value_into(&mut regs[dst as usize]) {
+            return true;
+        }
+        clear_slot(&mut regs[dst as usize]);
+        return true;
+    }
+    false
+}
+
 #[cfg(test)]
 #[path = "inline_data_tests.rs"]
 mod tests;

@@ -443,11 +443,13 @@ impl Vm<'_, '_> {
         let Some(callee) = self.handle_runtime_result(callee_res)? else {
             return Ok(None);
         };
+        self.populate_local_global_load_cache(callee_slot as usize);
         let arg0 = if argc >= 1 {
             let arg0_res = self.eval_load_local_op(arg0_slot as usize);
             let Some(v) = self.handle_runtime_result(arg0_res)? else {
                 return Ok(None);
             };
+            self.populate_local_global_load_cache(arg0_slot as usize);
             Some(v)
         } else {
             None
@@ -457,6 +459,7 @@ impl Vm<'_, '_> {
             let Some(v) = self.handle_runtime_result(arg1_res)? else {
                 return Ok(None);
             };
+            self.populate_local_global_load_cache(arg1_slot as usize);
             Some(v)
         } else {
             None
@@ -491,6 +494,7 @@ impl Vm<'_, '_> {
             let Some(v) = self.handle_runtime_result(arg0_res)? else {
                 return Ok(None);
             };
+            self.populate_local_global_load_cache(arg0_slot as usize);
             Some(v)
         } else {
             None
@@ -500,6 +504,7 @@ impl Vm<'_, '_> {
             let Some(v) = self.handle_runtime_result(arg1_res)? else {
                 return Ok(None);
             };
+            self.populate_local_global_load_cache(arg1_slot as usize);
             Some(v)
         } else {
             None
