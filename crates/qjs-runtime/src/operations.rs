@@ -370,6 +370,7 @@ fn strict_eq(left: &Value, right: &Value) -> bool {
 /// comparisons, pure primitive string concatenation, and callback-free
 /// `instanceof` against ordinary functions with default `Symbol.hasInstance`.
 /// `None` sends the caller down `eval_binary`.
+#[inline(never)]
 pub(crate) fn eval_binary_without_env(left: &Value, op: BinaryOp, right: &Value) -> Option<Value> {
     if op == BinaryOp::Add && (left.is_string() || right.is_string()) {
         return crate::bytecode::concat_primitives(left.clone(), right.clone()).ok();

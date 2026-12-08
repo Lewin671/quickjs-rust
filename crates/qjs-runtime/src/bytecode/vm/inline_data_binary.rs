@@ -2,10 +2,9 @@
 //!
 //! Owns the Tier B `#[inline(never)]` handlers invoked when a `Binary`,
 //! `BinaryConst`, specialized binary, or compare-jump instruction misses the
-//! hot numeric-register path (captured locals, slots `>= 64`, non-numeric
-//! equality/string-concat/callback-free `instanceof`). Keeping these handlers
-//! out-of-line guarantees zero register-pressure or size growth in
-//! `run_frame_dispatch::<false>`.
+//! hot numeric-register path. Every numeric fast path keeps its register
+//! footprint untouched by delegating non-numeric captured operands to
+//! `#[cold] #[inline(never)]` helpers.
 
 use super::{
     ActiveFrameCache, FrameMeta, eval_number_compare_code, read_captured_number_inline,
@@ -24,7 +23,7 @@ fn is_unique_string(value: &Value) -> bool {
     matches!(value.view(), crate::ValueView::String(s) if s.is_unique())
 }
 
-#[inline(always)]
+#[inline(never)]
 fn read_operand_value_slow(
     regs: &[Value],
     active: &ActiveFrameCache,
@@ -41,6 +40,7 @@ fn read_operand_value_slow(
     None
 }
 
+#[cold]
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn try_binary_slow_non_number(
@@ -118,29 +118,34 @@ pub(in super::super) fn try_binary_slow(
         || active.fast_read_slot_hot(left_reg as usize)
         || ((64..128).contains(&left_reg) && (active.fast_read_locals & (1_u128 << left_reg)) != 0)
     {
-        regs[left_reg as usize].as_number()
+        let Some(n) = regs[left_reg as usize].as_number() else {
+            return try_binary_slow_non_number(regs, active, meta, dst, left_reg, right_reg, flags);
+        };
+        n
     } else if left_reg < 128 {
-        read_captured_number_inline(active, meta, left_reg as usize)
+        let Some(n) = read_captured_number_inline(active, meta, left_reg as usize) else {
+            return try_binary_slow_non_number(regs, active, meta, dst, left_reg, right_reg, flags);
+        };
+        n
     } else {
         return false;
     };
-    let right = if left.is_some() {
-        if !rhs_local
-            || active.fast_read_slot_hot(right_reg as usize)
-            || ((64..128).contains(&right_reg)
-                && (active.fast_read_locals & (1_u128 << right_reg)) != 0)
-        {
-            regs[right_reg as usize].as_number()
-        } else if right_reg < 128 {
-            read_captured_number_inline(active, meta, right_reg as usize)
-        } else {
-            return false;
-        }
+    let right = if !rhs_local
+        || active.fast_read_slot_hot(right_reg as usize)
+        || ((64..128).contains(&right_reg)
+            && (active.fast_read_locals & (1_u128 << right_reg)) != 0)
+    {
+        let Some(n) = regs[right_reg as usize].as_number() else {
+            return try_binary_slow_non_number(regs, active, meta, dst, left_reg, right_reg, flags);
+        };
+        n
+    } else if right_reg < 128 {
+        let Some(n) = read_captured_number_inline(active, meta, right_reg as usize) else {
+            return try_binary_slow_non_number(regs, active, meta, dst, left_reg, right_reg, flags);
+        };
+        n
     } else {
-        None
-    };
-    let (Some(left), Some(right)) = (left, right) else {
-        return try_binary_slow_non_number(regs, active, meta, dst, left_reg, right_reg, flags);
+        return false;
     };
     let write_reg_in_place = !assign_dst
         || active.fast_assign_slot_hot(dst as usize)
@@ -166,6 +171,7 @@ pub(in super::super) fn try_binary_slow(
     try_assign_captured_value(active, meta, dst as usize, value)
 }
 
+#[cold]
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn try_binary_const_slow_non_number(
@@ -230,22 +236,29 @@ pub(in super::super) fn try_binary_const_slow(
     let op_code = flags & FLAG_BIN_OP_MASK;
     let lhs_local = (flags & FLAG_BIN_LHS_LOCAL) != 0;
     let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
-    let right = constants.get(const_idx).and_then(crate::Value::as_number);
-    let left = if right.is_some() {
-        if !lhs_local || (left_reg < 128 && (active.fast_read_locals & (1_u128 << left_reg)) != 0) {
-            regs[left_reg as usize].as_number()
-        } else if left_reg < 128 {
-            read_captured_number_inline(active, meta, left_reg as usize)
-        } else {
-            return false;
-        }
-    } else {
-        None
-    };
-    let (Some(left), Some(right)) = (left, right) else {
+    let Some(right) = constants.get(const_idx).and_then(crate::Value::as_number) else {
         return try_binary_const_slow_non_number(
             regs, active, meta, constants, dst, left_reg, const_idx, flags,
         );
+    };
+    let left = if !lhs_local
+        || (left_reg < 128 && (active.fast_read_locals & (1_u128 << left_reg)) != 0)
+    {
+        let Some(l) = regs[left_reg as usize].as_number() else {
+            return try_binary_const_slow_non_number(
+                regs, active, meta, constants, dst, left_reg, const_idx, flags,
+            );
+        };
+        l
+    } else if left_reg < 128 {
+        let Some(l) = read_captured_number_inline(active, meta, left_reg as usize) else {
+            return try_binary_const_slow_non_number(
+                regs, active, meta, constants, dst, left_reg, const_idx, flags,
+            );
+        };
+        l
+    } else {
+        return false;
     };
     let op = decode_binary_op(op_code);
     let Some(value) = crate::bytecode::vm_props::fast_number_binary_numbers(left, op, right) else {
@@ -301,8 +314,6 @@ pub(in super::super) fn try_non_number_binary_fast(
                 }
             }
         }
-        // Preserve unique-buffer mirror-detaching reuse in `op_binary` for
-        // shared strings (or `s = s + s`).
         return false;
     }
     let Some(value) = crate::operations::eval_binary_without_env(
@@ -529,10 +540,17 @@ pub(in super::super) fn try_compare_jump_false_general(
         } else {
             (eval_non_number_compare_inline(left, right, op_code)?, false)
         }
+    } else if let Some(cond) = try_compare_numbers_slow(
+        regs, active, meta, left_reg, right_reg, lhs_local, rhs_local, op_code,
+    ) {
+        (cond, true)
     } else {
-        try_compare_slow(
-            regs, active, meta, left_reg, right_reg, lhs_local, rhs_local, op_code,
-        )?
+        (
+            try_compare_non_number_slow(
+                regs, active, meta, left_reg, right_reg, lhs_local, rhs_local, op_code,
+            )?,
+            false,
+        )
     };
     let write_dst = !cond || !pop_fallthrough;
     if !prim {
@@ -572,16 +590,29 @@ pub(in super::super) fn try_compare_const_jump_false_general(
         } else {
             (eval_non_number_compare_inline(left, right, op_code)?, false)
         }
+    } else if let Some(cond) = try_compare_const_numbers_slow(
+        regs,
+        active,
+        meta,
+        constants,
+        left_reg as usize,
+        const_idx,
+        op_code,
+    ) {
+        (cond, true)
     } else {
-        try_compare_const_slow(
-            regs,
-            active,
-            meta,
-            constants,
-            left_reg as usize,
-            const_idx,
-            op_code,
-        )?
+        (
+            try_compare_const_non_number_slow(
+                regs,
+                active,
+                meta,
+                constants,
+                left_reg as usize,
+                const_idx,
+                op_code,
+            )?,
+            false,
+        )
     };
     let write_dst = !cond || !pop_fallthrough;
     if !prim && !lhs_local && (!write_dst || dst != left_reg) {
@@ -595,7 +626,7 @@ pub(in super::super) fn try_compare_const_jump_false_general(
 
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
-fn try_compare_slow(
+fn try_compare_numbers_slow(
     regs: &[Value],
     active: &ActiveFrameCache,
     meta: FrameMeta<'_>,
@@ -604,45 +635,47 @@ fn try_compare_slow(
     lhs_local: bool,
     rhs_local: bool,
     op_code: u8,
-) -> Option<(bool, bool)> {
-    let left_num = if !lhs_local
+) -> Option<bool> {
+    let left = if !lhs_local
         || active.fast_read_slot_hot(left_reg as usize)
         || ((64..128).contains(&left_reg) && (active.fast_read_locals & (1_u128 << left_reg)) != 0)
     {
-        regs[left_reg as usize].as_number()
-    } else if left_reg < 128 {
-        read_captured_number_inline(active, meta, left_reg as usize)
+        regs[left_reg as usize].as_number()?
     } else {
-        return None;
+        read_captured_number_inline(active, meta, left_reg as usize)?
     };
-    let right_num = if left_num.is_some() {
-        if !rhs_local
-            || active.fast_read_slot_hot(right_reg as usize)
-            || ((64..128).contains(&right_reg)
-                && (active.fast_read_locals & (1_u128 << right_reg)) != 0)
-        {
-            regs[right_reg as usize].as_number()
-        } else if right_reg < 128 {
-            read_captured_number_inline(active, meta, right_reg as usize)
-        } else {
-            return None;
-        }
+    let right = if !rhs_local
+        || active.fast_read_slot_hot(right_reg as usize)
+        || ((64..128).contains(&right_reg)
+            && (active.fast_read_locals & (1_u128 << right_reg)) != 0)
+    {
+        regs[right_reg as usize].as_number()?
     } else {
-        None
+        read_captured_number_inline(active, meta, right_reg as usize)?
     };
-    if let (Some(left), Some(right)) = (left_num, right_num) {
-        return Some((eval_number_compare_code(left, right, op_code)?, true));
-    }
-    let left = read_operand_value_slow(regs, active, meta, left_reg as usize, lhs_local)?;
-    let right = read_operand_value_slow(regs, active, meta, right_reg as usize, rhs_local)?;
-    Some((
-        eval_non_number_compare_inline(&left, &right, op_code)?,
-        false,
-    ))
+    eval_number_compare_code(left, right, op_code)
 }
 
+#[cold]
 #[inline(never)]
-fn try_compare_const_slow(
+#[allow(clippy::too_many_arguments)]
+fn try_compare_non_number_slow(
+    regs: &[Value],
+    active: &ActiveFrameCache,
+    meta: FrameMeta<'_>,
+    left_reg: u16,
+    right_reg: u16,
+    lhs_local: bool,
+    rhs_local: bool,
+    op_code: u8,
+) -> Option<bool> {
+    let left = read_operand_value_slow(regs, active, meta, left_reg as usize, lhs_local)?;
+    let right = read_operand_value_slow(regs, active, meta, right_reg as usize, rhs_local)?;
+    eval_non_number_compare_inline(&left, &right, op_code)
+}
+
+#[inline(always)]
+fn try_compare_const_numbers_slow(
     regs: &[Value],
     active: &ActiveFrameCache,
     meta: FrameMeta<'_>,
@@ -650,26 +683,30 @@ fn try_compare_const_slow(
     lhs_slot: usize,
     const_idx: usize,
     op_code: u8,
-) -> Option<(bool, bool)> {
+) -> Option<bool> {
+    let right = constants.get(const_idx).and_then(crate::Value::as_number)?;
+    let left = if active.fast_read_slot_hot(lhs_slot)
+        || (lhs_slot >= 64 && (active.fast_read_locals & (1_u128 << lhs_slot)) != 0)
+    {
+        regs[lhs_slot].as_number()?
+    } else {
+        read_captured_number_inline(active, meta, lhs_slot)?
+    };
+    eval_number_compare_code(left, right, op_code)
+}
+
+#[cold]
+#[inline(never)]
+fn try_compare_const_non_number_slow(
+    regs: &[Value],
+    active: &ActiveFrameCache,
+    meta: FrameMeta<'_>,
+    constants: &[Value],
+    lhs_slot: usize,
+    const_idx: usize,
+    op_code: u8,
+) -> Option<bool> {
     let right = constants.get(const_idx)?;
-    if let Some(r_num) = right.as_number() {
-        let left_num = if active.fast_read_slot_hot(lhs_slot)
-            || ((64..128).contains(&lhs_slot)
-                && (active.fast_read_locals & (1_u128 << lhs_slot)) != 0)
-        {
-            regs[lhs_slot].as_number()
-        } else if lhs_slot < 128 {
-            read_captured_number_inline(active, meta, lhs_slot)
-        } else {
-            return None;
-        };
-        if let Some(l_num) = left_num {
-            return Some((eval_number_compare_code(l_num, r_num, op_code)?, true));
-        }
-    }
     let left = read_operand_value_slow(regs, active, meta, lhs_slot, true)?;
-    Some((
-        eval_non_number_compare_inline(&left, right, op_code)?,
-        false,
-    ))
+    eval_non_number_compare_inline(&left, right, op_code)
 }
