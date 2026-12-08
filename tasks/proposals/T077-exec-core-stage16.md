@@ -203,6 +203,16 @@ Recorded before the first Stage 16 runtime commit. These amendments supersede th
    - Keep a sub-step only if its target lane improves in wall, no lane's wall geomean is above `1.003` against the previous kept sub-step, and all 7 cases without calls are `<= 1.010` wall against `main` (with S16.0's tighter sentinel gate `<= 1.010` wall vs `963d59b9`). Otherwise one repair round (`1 + 1` budget), then `git revert`.
    - Before preview: full §3.2 matrix, `./scripts/check.sh`, release & ASan `compare-qjs`, Miri on every touched `unsafe` module, dual debug binding/poisoning stress, debug depth probe, complete Test262 `--exact --all` + `Atomics` agents, and RSS report. Preview: 3-block against `main` `7401c700`, all four lanes `< 1.000`.
 
+### Lead Decision 1 (After S16.0-r1 Non-Call Gate Failure at `3e8f9227`)
+
+Neither Option A nor Option B without cross-layout data: a single-layout screen cannot separate a `mod 32` linker-alignment shift from a real branch-history regression on `empty_loop` and `global_read` (both leave `run_frame_dispatch::<false>` instruction-identical).
+
+- **Measurement**: Re-measure all **seven cases without calls** (`broad/local_read`, `broad/empty_loop`, `broad/property_read`, `broad/branch_arithmetic`, `broad/global_read`, `broad/property_write`, `sentinel/heterogeneous_property_read`) on `3e8f9227` against `661691c2` (plus `sentinel/heterogeneous_property_read` against `963d59b9`) across the 6-variant `tools.benchmark.layout_variants` matrix used by the formal and held-out protocols. Report per case the cross-layout median and spread, plus each variant's `run_frame_dispatch::<false>` link address and dispatch-head `js` `mod 32` position.
+- **Fixed decision rule (pre-committed before data)**:
+  - **Cross-layout median `<= 1.010` wall for all seven** (with `sentinel/heterogeneous_property_read <= 1.010` vs `963d59b9`) → gate met in substance; keep `3e8f9227` as S16.0 base and proceed to S16.1 and S16.2.
+  - **Any case `> 1.010` in the cross-layout median** → regression is real; revert S16.0 per Amendment 8 and proceed to S16.1 and S16.2 on `f8e77e48` (retaining `branch_diversity.rs` receipts in docs).
+- **Follow-on knowledge rule**: If the alignment hypothesis is confirmed, state its implication for earlier single-layout screens and record the cross-layout-median rule for small-loop / non-call gates in [docs/performance-knowledge.md](../../docs/performance-knowledge.md).
+
 ---
 
 ## 7. Implementation & Preview Receipts
