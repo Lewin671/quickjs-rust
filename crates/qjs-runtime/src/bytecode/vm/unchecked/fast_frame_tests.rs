@@ -440,3 +440,139 @@ fn end_to_end_run_frame_dispatch_chain_materialize_and_fast_return_under_miri() 
     let out = vm.run().expect("eval");
     assert_eq!(out, Value::string_from_utf8("14|11|107|42"));
 }
+
+#[test]
+fn s153_fast_fn_proto_call_and_aliasing_under_miri() {
+    let atoms = crate::property::atom::AtomDomain::new();
+    let global_obj = crate::ObjectRef::new(std::collections::HashMap::new(), &atoms);
+    let mut values = std::collections::HashMap::new();
+    values.insert(
+        crate::GLOBAL_THIS_BINDING.into(),
+        Value::object(global_obj.clone()),
+    );
+    values.insert("undefined".into(), Value::undefined());
+    let realm = crate::context::new_realm_sharing_atoms(values, atoms);
+    let fn_call = Value::function(crate::Function::new_native(
+        Some("call"),
+        1,
+        crate::NativeFunction::FunctionPrototypeCall,
+        false,
+        &realm,
+    ));
+    global_obj.define_property(
+        "fnCall".to_owned(),
+        crate::Property::data(fn_call, true, true, true),
+    );
+    let root = HostRoot::new(realm);
+
+    let src = r#"
+        function strictThis(a, b) {
+            "use strict";
+            return (this === null ? "null" : typeof this) + ":" + a + ":" + b;
+        }
+        function sloppyObj(a, b) {
+            return this.v + a + b;
+        }
+        function noThis(a, b) {
+            return a * 10 + (b === undefined ? 0 : b);
+        }
+        function strictRecurse(n) {
+            "use strict";
+            if (n <= 0) throw "boom:" + this;
+            return strictRecurse.call(this, n - 1);
+        }
+        strictThis.call = this.fnCall;
+        sloppyObj.call = this.fnCall;
+        noThis.call = this.fnCall;
+        strictRecurse.call = this.fnCall;
+
+        function driver() {
+            // Warm up fast_call_kind once each (1st call populates cache), then repeat in-dispatch.
+            let rStrict = "";
+            let rSloppy = 0;
+            let rNoThis = 0;
+            let rZero = "";
+            let rExcess = 0;
+            for (let i = 0; i < 3; i++) {
+                rStrict = strictThis.call(null, 1, 2) + "," + strictThis.call(7, 3, 4);
+                rSloppy = sloppyObj.call({ v: 10 }, 2, 3);
+                rNoThis = noThis.call(null, 4, 5);
+                rZero = strictThis.call();
+                rExcess = noThis.call(undefined, 6, 7, 8, 9);
+            }
+            // Aliasing: x = fn.call(x, ...)
+            let x = { v: 20 };
+            x = sloppyObj.call(x, 1, 2);
+            // Deep fast fn.call chain throwing -> triggers materialize_fast_frames.
+            let caught = "";
+            try {
+                strictRecurse.call(42, 4);
+            } catch (e) {
+                caught = e;
+            }
+            return rStrict + "|" + rSloppy + "|" + rNoThis + "|" + rZero + "|" + rExcess + "|" + x + "|" + caught;
+        }
+        driver();
+    "#;
+    let program = qjs_parser::parse_script(src).expect("parse");
+    let bc = crate::compile_script(&program).expect("compile");
+    let (mut runtime, activation) = root.into_parts();
+    #[cfg(miri)]
+    {
+        runtime.stack_policy = std::rc::Rc::new(crate::stack_policy::StackPolicy::new(
+            crate::RuntimeOptions {
+                native_stack_bytes: usize::MAX,
+                ..crate::RuntimeOptions::default()
+            },
+        ));
+    }
+    let mut vm = crate::bytecode::vm::Vm::new(&bc, &mut runtime, activation).expect("vm");
+    let out = vm.run().expect("eval");
+    assert_eq!(
+        out,
+        Value::string_from_utf8(
+            "null:1:2,number:3:4|15|45|undefined:undefined:undefined|67|23|boom:42"
+        )
+    );
+}
+
+#[cfg(not(miri))]
+#[test]
+fn s153_fast_fn_proto_call_sloppy_fallback_and_stack_parity() {
+    assert_eq!(
+        crate::eval(
+            r#"
+            function sloppyThis() { return this === globalThis ? "global" : typeof this; }
+            function sloppyBox() { return typeof this + ":" + this.valueOf(); }
+            function strictThis() { "use strict"; return this === null ? "null" : typeof this; }
+            function boomCall(n) {
+                if (n <= 0) throw new RangeError("call-boom");
+                return boomCall.call(this, n - 1);
+            }
+            function boomDirect(n) {
+                if (n <= 0) throw new RangeError("direct-boom");
+                return boomDirect(n - 1);
+            }
+            function run() {
+                let s1 = "", s2 = "", s3 = "", s4 = "", s5 = "";
+                for (let i = 0; i < 3; i++) {
+                    s1 = sloppyThis.call();
+                    s2 = sloppyThis.call(null);
+                    s3 = sloppyBox.call(9);
+                    s4 = strictThis.call(null);
+                    s5 = strictThis.call(9);
+                }
+                let callErr = "";
+                let directErr = "";
+                try { boomCall.call({}, 4); } catch (e) { callErr = e.name + ":" + e.message; }
+                try { boomDirect(4); } catch (e) { directErr = e.name + ":" + e.message; }
+                return [s1, s2, s3, s4, s5, callErr, directErr].join("|");
+            }
+            run();
+            "#
+        ),
+        Ok(Value::string_from_utf8(
+            "global|global|object:9|null|number|RangeError:call-boom|RangeError:direct-boom"
+        ))
+    );
+}
