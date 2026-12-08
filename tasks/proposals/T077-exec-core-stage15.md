@@ -156,13 +156,39 @@ Measured via `objdump` on the iMac canonical x86_64 release binary (`ASM_SUMMARY
 - **Stage acceptance contract** (against `main` `963d59b9`):
   - **3-block preview** (before formal): Development, External, Broad+Sentinel, and 86-case Portfolio **all `< 1.000`** with `3/3` valid blocks and zero measurement issues.
   - **Formal 30-block + held-out** (run by the lead): Development, External, Broad+Sentinel, 86-case Portfolio, and held-out geomean **all `< 1.000`** under the formal precision/health protocol; report cumulative QuickJS-NG ratios and RSS.
-- **Per-sub-step gates** (9-pair 40-case iMac screen vs the prior kept sub-step, and cumulatively vs `963d59b9`):
-  1. Target lane improves instructions and wall (`< 1.000`), and no lane geomean regresses above `1.003` wall (or `1.002` instructions);
-  2. **All 7 cases without calls (`broad/local_read`, `broad/property_read`, `sentinel/heterogeneous_property_read`, `broad/empty_loop`, `broad/global_read`, `broad/property_write`, `broad/branch_arithmetic`) MUST be `<= 1.010` in wall** (both vs the prior kept sub-step and cumulatively vs `963d59b9`);
-  3. All §4 codegen proxy gates pass;
+- **Per-sub-step gates** (9-pair 40-case iMac screen vs the prior kept sub-step, and cumulatively vs `963d59b9`; governed by **Lead Amendment 3**):
+  1. Target lane improves in **wall** (`< 1.000`; instructions alone do not carry a decision), and no lane's wall geomean is above `1.003` against the previous kept sub-step;
+  2. **All 7 cases without calls (`broad/local_read`, `broad/property_read`, `sentinel/heterogeneous_property_read`, `broad/empty_loop`, `broad/global_read`, `broad/property_write`, `broad/branch_arithmetic`) MUST each be `<= 1.010` in wall against `963d59b9`**;
+  3. All §4 and Lead Amendment 6 codegen proxy gates pass;
   4. Report all 10 Development cases individually and explain any case regressing `> 1%`.
 - **Attempt budget**: **one implementation pass plus at most one repair round (`1 + 1`) per sub-step** (S15.0–S15.4).
 - **Kill criteria**:
-  - If **S15.0, S15.2, S15.3, or S15.4** fails its codegen gate, regresses any lane wall above `1.003`, or pushes any of the 7 non-call cases above `1.010` wall after its single repair round, **`git revert` that sub-step** and continue with the remaining independent sub-steps (each sub-step is self-contained).
-  - If **S15.1** fails the `<= 1.010` wall gate on `sentinel/heterogeneous_property_read` (or any other non-call case) on pass 1, its single repair round may restrict/adjust `FLAG_GET_NAMED_STATIC` (or the offending op's inline branch placement) to clear the Comet Lake 32 B layout stall while preserving the `-28.9%` `local_read` / `-12.0%` `empty_loop` / `-8.9%` `big.js` / `-8.6%` `matter-js` wins. If S15.1 still violates any non-call `<= 1.010` wall gate after its single repair round, stop and escalate to the lead (do not silently waive the gate).
-  - If the 3-block preview of the combined retained sub-steps misses `< 1.000` on any of the four aggregates (Development, External, Broad+Sentinel, 86-case Portfolio), execute at most one stage-level diagnosis/repair round; if still failing, revert runtime to `963d59b9` — never ship dual execution paths or relaxed gates.
+  - If **S15.0, S15.2, S15.3, or S15.4** fails its codegen gate, regresses any lane wall above `1.003` against the previous kept sub-step, fails to improve its target lane in wall, or pushes any of the 7 non-call cases above `1.010` wall against `963d59b9` after its single repair round, **`git revert` that sub-step** and continue with the remaining independent sub-steps (S15.3 and S15.4 are explicitly independent).
+  - If **S15.1** fails the `<= 1.010` wall gate on `sentinel/heterogeneous_property_read` (or any other non-call case) on pass 1, its single repair round may change code placement (never adding alignment padding or benchmark-specific paths) to clear the layout stall. If S15.1 still violates any non-call `<= 1.010` wall gate after its single repair round, stop and report to the lead instead of waiving the gate.
+  - If the 3-block preview of the combined retained sub-steps misses `< 1.000` on any of the four aggregates (Development, External, Broad+Sentinel, 86-case Portfolio), stop and report with the per-case data instead.
+
+---
+
+## 6. Lead Amendments (Approved atop `81312c6e`)
+
+Recorded before any Stage 15 runtime commit:
+
+1. **S15.1 soundness proof & targeted fuzzing**: Write down the complete soundness argument in §3.1 listing every runtime event that can move a local's authority out of its register mid-frame (`ensure_mut` installing dynamic scopes per `81b5d43d` / `FAST_CAPTURED_CELLS`, activation materialization, binding-debug and reference hooks, legacy `fn.arguments` / `fn.caller`, generator and async resume, exception handlers, `materialize_fast_frames`, and any others found). For each, prove either static exclusion by stamping conditions or forced exit from `<false>` dispatch before the next statically flagged instruction runs. Add tests triggering each event between two flagged reads of the same slot. Right after S15.1, run `binding_fuzz` and `fuzzs8` (debug, `QJS_VERIFY_BINDINGS=1 QJS_POISON_RELEASED_SCOPES=1`), at least 200 seeds each, and report divergences against `main`.
+2. **Final-instruction dataflow & `VerifiedInsts` check**: Dataflow runs on final post-peephole instructions, and the bytecode verifier (`VerifiedInsts`) rechecks the must-init / static-flag property at load time (or in debug builds if expensive, explicitly documented) so a stamping bug becomes a verification failure rather than a wrong read.
+3. **Wall-based sub-step decisions**: Held-out passed Stage 14 by a thin wall margin (`0.9985`), so instructions alone do not carry a decision. Keep a sub-step only if: (a) its target lane improves in wall, (b) no lane's wall geomean is above `1.003` against the previous kept sub-step, and (c) all 7 cases without calls are each `<= 1.010` wall against `963d59b9`. Otherwise run one repair round, then `git revert`. S15.0 and S15.2 must verify `proto2`'s broad/extra/external wall losses are gone.
+4. **S15.2 semantic parity & `compare-qjs` fixtures**:
+   - `Object.prototype.toString`: check `@@toStringTag` along the whole prototype chain; any accessor, Proxy, or exotic object on the chain falls back to the full native.
+   - `Function.prototype.call` forwarding: preserve exact `this` semantics of the inner native, including primitive `this`, `null`, and `undefined` in sloppy and strict callers.
+   - Add `compare-qjs` fixtures covering every one of these cases.
+5. **S15.3 and S15.4 independence & `unsafe` discipline**: If S15.3 is reverted, still attempt S15.4. Each adds `unsafe` strictly inside `vm/unchecked/fast_frame.rs` with `// SAFETY:` comments, `debug_assert!`s, unit tests, and Miri (`-Zmiri-strict-provenance -Zmiri-tree-borrows -Zmiri-symbolic-alignment-check`) before its screen, preserving Invariant 7.
+6. **Codegen gates**:
+   - S15.0, S15.2, S15.3, S15.4: `run_frame_dispatch::<false>` within `+64 B` of the previous kept sub-step, with **no new `(%rbp)` reloads**.
+   - S15.1: `<= +250 B` as proposed; `regs_ptr` and `pc` stay callee-saved; `-0x38(%rbp)` `active_ref` reloads in the flagged arms go to `0`.
+   - Report `ASM_SUMMARY` for every sub-step.
+7. **Layout rule for `heterogeneous_property_read`**: A repair may change code placement, never add alignment padding or benchmark-specific paths. If the case stays `> 1.010` wall after the single repair, stop and report instead of waiving the gate.
+
+---
+
+## 7. Implementation & Preview Receipts
+
+*(Populated after sub-step screens, pre-preview verification, and 3-block preview.)*
