@@ -365,19 +365,11 @@ fn strict_eq(left: &Value, right: &Value) -> bool {
 }
 
 /// `left op right` for the operand pairs whose evaluation runs no user code
-/// and needs no environment: strict equality always, loose equality between
-/// same-kind primitives/objects or `null`/`undefined`, string relational
-/// comparisons, pure primitive string concatenation, and callback-free
-/// `instanceof` against ordinary functions with default `Symbol.hasInstance`.
-/// `None` sends the caller down `eval_binary`.
-#[inline(never)]
+/// and needs no environment: strict equality always, and loose equality
+/// between two strings, two booleans, or `null`/`undefined`. `None` sends
+/// the caller down `eval_binary`. Executors that would otherwise build a
+/// throwaway frame just to compare two strings use this first.
 pub(crate) fn eval_binary_without_env(left: &Value, op: BinaryOp, right: &Value) -> Option<Value> {
-    if op == BinaryOp::Add && (left.is_string() || right.is_string()) {
-        return crate::bytecode::concat_primitives(left.clone(), right.clone()).ok();
-    }
-    if op == BinaryOp::Instanceof {
-        return eval_instanceof_without_env(left, right).map(Value::boolean);
-    }
     if let (
         BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge,
         crate::ValueView::String(left),
@@ -788,60 +780,6 @@ fn value_get_prototype_of(
                 .unwrap_or(Value::null()))
         }
     }
-}
-
-fn eval_instanceof_without_env(left: &Value, right: &Value) -> Option<bool> {
-    let crate::ValueView::Function(function) = right.view() else {
-        return None;
-    };
-    if function.bound.is_some()
-        || function.is_generator
-        || function.is_async
-        || function.internal_prototype_slot().is_some()
-    {
-        return None;
-    }
-    let realm = function.realm()?;
-    let symbol = crate::symbol::has_instance_symbol_in_realm(realm)?;
-    if function.own_symbol_property(&symbol).is_some() {
-        return None;
-    }
-    // OrdinaryHasInstance step 3: a non-object operand is never an instance
-    // (checked before reading `right.prototype`).
-    if !instanceof_prototype_is_object(left) {
-        return Some(false);
-    }
-    // OrdinaryHasInstance steps 4–6 for ordinary objects whose `right.prototype`
-    // is an own data property holding an ordinary object and whose prototype
-    // chain contains only ordinary objects (no Proxy/accessor can run).
-    let prop = function.own_property("prototype")?;
-    if prop.is_accessor() {
-        return None;
-    }
-    let crate::ValueView::Object(target_proto) = prop.value.view() else {
-        return None;
-    };
-    if crate::symbol::is_symbol_primitive(target_proto) {
-        return None;
-    }
-    let mut proto = match left.view() {
-        crate::ValueView::Object(object) => object.prototype_slot(),
-        crate::ValueView::Map(map) => map.object().prototype_slot(),
-        crate::ValueView::Set(set) => set.object().prototype_slot(),
-        _ => return None,
-    };
-    while let Some(current) = proto {
-        match current {
-            crate::Prototype::Object(obj) => {
-                if obj.ptr_eq(target_proto) {
-                    return Some(true);
-                }
-                proto = obj.prototype_slot();
-            }
-            _ => return None,
-        }
-    }
-    Some(false)
 }
 
 fn instanceof_prototype_is_object(value: &Value) -> bool {
