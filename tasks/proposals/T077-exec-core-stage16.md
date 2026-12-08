@@ -1,0 +1,167 @@
+# T077 Execution-Core Stage 16 Frozen Proposal: Memory-Subsystem & Lock-Free Object/Array Representation (Designs 2 + 1)
+
+Frozen implementation brief per [T077 "Stage acceptance"](../T077-core-rebuild.md#stage-acceptance-overrides-ordinary-unit-gates-for-t077-only) and [Stage 16 attribution, A1 differential diagnosis & design study](../diagnostics/T077-stage16-attribution/README.md) ([summary.json](../diagnostics/T077-stage16-attribution/summary.json)). **Analysis, design, and frozen proposal only; zero runtime code exists on this branch.**
+
+> **Measurement note:** The iMac hardware cycle counter has been unreliable since `20261205T032714Z`. Every figure, screen, gate, and projection below uses **retired instructions and wall time only**. **Held-out was never read, listed, run, profiled, or used for scope selection.**
+
+---
+
+## 1. Frozen Source Base, Chosen Design, and Exclusions
+
+- **Frozen source base (`main` HEAD)**: `7401c700` (Stage 15 merge commit `661691c25f8d3e13d8970e621f556d326c42e449`, runtime `595fc963` byte-identical to formal candidate `b7b3de56`).
+- **Standing Stage 15 formal 30-block ratios** (`20261208T161413Z-t077-s15-formal` vs `963d59b9`): Development `0.9759` (**`1.2731×` QuickJS-NG**), External `0.9753` (**`0.9091×` QuickJS-NG**), Broad+Sentinel `0.9167`, 86-case Portfolio `0.9538`; held-out (`20261208T161414Z-t077-s15-heldout`) wall `0.9982`, instructions `0.9922`; carried regression `sentinel/heterogeneous_property_read = 1.1336`.
+- **Part A1 diagnosis summary (`sentinel/heterogeneous_property_read = 1.1336`)**:
+  - Differential experiments (`20261208T184728Z-t077-s16-a1-diag`, `20261208T190228Z-t077-s16-a1-followup`) **jointly confirmed H1 (global PHR path into unchanged callees) and H2 (indirect-target prediction at `.Ldispatch` iBTB)** and **ruled out H3 (load-dependency chain) and H4 (front-end DSB/I-cache layout)**:
+    - Regression is already `+9.23%` wall (`1.0923w`) at `N = 1` (monomorphic, `get_slow_into` never called), flat at `+14.0%–14.9%` for `N = 2, 3, 4`, and flips to a **`-9.0%` win (`0.9109w` mod / `0.9020w` rand)** at `N = 8` (`MegaTable`).
+    - On a **byte-identical** `run_frame_dispatch::<false>`, unstamping any single one of `Add #0`, `#1`, or `#2` breaks the 3-way PHR symmetry across the repeating `(GetPropNamed, Add)` pairs and flips wall from `1.1619w` to **`0.9432w–0.9458w`** (`IPC 14.43 -> 18.03–18.36`), while unstamping `Add #3` does nothing (`1.2140w`).
+    - A zero-load flags-differentiated branch in `try_add` (`723297c7`) fixes `heterogeneous_property_read` to **`0.9329w`** vs `963d59b9` (`0.8323w` vs `main`), fixes `N = 1` to **`0.8929w`**, and drops `get_slow_into` CPU samples by **`-25.9%`** (`754 -> 559`). Uniform branches (`branch_nt`/`branch_t`) and `load_only` fail (`1.184w–1.230w`).
+  - **Consequence**: We do **not** propose a dummy branch or sentinel-only fix. Part A2's general representation & allocator/GC mechanisms target far larger real-world wins across all four lanes and earn Stage 16 priority.
+- **Chosen design — Staged Combination of Design 2 (`S16.0`: Runtime Exclusive-Thread Allocator Fast-Path + Deferred Cycle-GC Registration) + Design 1 (`S16.1`: Flat-Header Inline-4 `ObjectData` + Lock-Free Named Property Access; `S16.2`: Lock-Free Dense `ArrayData` + Unified Inline `same_reg` `GetPropNamed`)**:
+  - **Why Designs 2 + 1 beat the alternatives**:
+    - Part A2 proved that **`127.9M` monomorphic object IC hits + `94.5M` dense array ops** (`1,872 ms` OOL + a large share of `5,177 ms` inner dispatch) and **`1,233 ms` (`8.4%` of Dev10) in TLS allocator pool + Cycle GC** (`732 ms` in `Pool`/`tlv_get_addr`/`dealloc`, `158.5 ms` = `12.1%` of `meriyah/parse` in Cycle GC sweeping acyclic AST nodes) are the two largest structural bottlenecks that remain untouched after Stages 11–15.
+    - **Prototype 1 (`8e905ca3`) and Prototype 1-r2 (`a6745555`)** proved Design 1 cuts instructions across **all 4 benchmark groups** (`Dev 0.9744i / 0.9860w` with `10/10` Dev insn wins and `9/10` Dev wall wins including Stage 15 non-winners `meriyah 0.9765i/0.9816w` and `immutable 0.9844i/0.9811w`, `matter-js 0.8884i/0.9186w`, `moment 0.9859i/0.9856w`, `js-yaml 0.9731i/0.9840w`; `Ext 0.9945i`; `Broad+Sent 0.9760i` with `property_read 0.8690i/0.9227w`, `property_write 0.8922i/0.9328w`; `Extra 0.9988i`), while isolating the exact two causes of Proto 1/1-r2's non-object wall drift (`black_box(active)` inflating `rbp 253 -> 280`, and `try_fast_get_named_op` CFG churn hoisting `-56(%rbp)` reloads).
+    - **Prototype 2 (`942d805a`)** exposed the exact build constraint that would otherwise trap S16.0 (`tools/benchmark/build_cache.py:45` always passes `--features agents`, and `qjs-cli/src/main.rs:66` spawns a 16 MiB `qjs-main` thread), telling us to implement a **runtime exclusive-thread handoff** (disabled dynamically if an agent worker spawns) at **`+0 B` in `run_frame_dispatch::<false>`**.
+    - Pairing **S16.0** (allocator + deferred GC -> hits `meriyah`, `papaparse`, `diff`, `immutable`, `moment` at `+0 B` dispatch), **S16.1** (flat-header inline-4 `ObjectData` + lock-free `NamedStore` -> hits `matter-js`, `meriyah`, `js-yaml`, `graphlib`, `moment`, `hash-map`, `property_read/write`), and **S16.2** (lock-free dense `ArrayData` + unified `same_reg` -> hits `big.js`, `matter-js`, and array-heavy External benchmarks `imaging-*`, `spectral-norm`, `3d-morph`, `nsieve-bits`) gives broad, orthogonal wins on **all four lanes** with only **three focused sub-steps**.
+- **Explicit exclusions**:
+  - **No Stage 15 materializer re-runs (Design 3: `S15.0`/`S15.2`/`S15.3`/`S15.4`, `New`)**: Stage 15 already spent a full `1 + 1` budget on all four OOL materializer sub-steps and reverted every one on wall/layout gates. Re-attempting them before landing Designs 2 + 1 risks repeating Stage 15's revert loop; defer to Stage 17 after memory/object/array wins widen the lane margins.
+  - **No dummy branch or sentinel-only fix for `heterogeneous_property_read`**: ruled out on principle; Stage 16 gates it at "no worse than `main`" (`<= 1.010` vs `661691c2`).
+  - **No tail-threaded dispatch / bytecode superinstructions (Design 4)**: blocked by unstable Rust `become` and dispatch-size / benchmark-shape risks.
+  - **No `black_box(active)` in `cold_active`**: directly caused Proto 1-r2's `rbp 253 -> 280` spill bloat and `empty_loop`/`3d-morph`/`spectral-norm` wall regressions.
+
+---
+
+## 2. Ordered Sub-Steps, Scope, and Prototype-Backed Expected Gains
+
+Execute strictly in order **S16.0 → S16.1 → S16.2**. Each sub-step is independently reviewable, passes the full test suite + `compare-qjs` + Miri (on touched `unsafe` modules), and is gated on its own 9-pair 40-case iMac screen before advancing.
+
+### S16.0 — Runtime Exclusive-Thread `qjs-cli` Allocator Fast-Path + Deferred Cycle-GC Registration (`+0 B` Dispatch, Small Audited `unsafe`)
+
+- **Files**: `crates/qjs-cli/src/allocator.rs`, `crates/qjs-cli/src/main.rs`, `crates/qjs-runtime/src/builtins/agent.rs` (or the agent-spawn entry point, calling a registered disable hook before spawning any worker thread), `crates/qjs-runtime/src/gc/weak_list.rs`, `crates/qjs-runtime/src/value/{object,array,heap_rc}.rs`.
+- **Changes**:
+  1. **Runtime exclusive-thread allocator fast-path (`qjs-cli/src/allocator.rs`)**:
+     - Keep `SizeClassAllocator`'s existing `thread_local!` `Pool` for multi-threaded / test / pre-handoff / `agents`-worker execution.
+     - Add an `AtomicU8` mode (`0 = TLS`, `1 = EXCLUSIVE_ACTIVE`, `2 = MULTI_THREADED_PERMANENT`) and an exclusive owner thread-id + single global `UnsafeCell<Pool>` active **only** while `qjs-main` (`main.rs:66`) is the sole running JS thread (entered via an RAII guard around `run()` after `qjs-main` starts and exited before `qjs-main` returns; permanently transitioned to `2` with `SeqCst` fence + draining back to TLS/global heap before any `$262.agent` / `SharedArrayBuffer` worker thread is spawned).
+     - Eliminates macOS `tlv_get_addr` (`87.1 ms`) and `RefCell` borrow-flag checks on every `<= 512 B` alloc/dealloc (`731.8 ms` = `5.0%` of Dev10) **even under `--features agents`** (resolving Proto 2's build-config discovery).
+  2. **Deferred Cycle-GC registration (`0` new `unsafe`)**:
+     - Stop eagerly pushing every newly allocated `ObjectRef` and `ArrayRef` into `GcWeakLists` at creation time.
+     - An object or array with only primitive values (or an empty prototype-only container that has never received a heap-container edge) **cannot participate in a reference cycle**. Set a `GC_REGISTERED` header bit (in existing `HeapHeader` flags) and register into `GcWeakLists` lazily on the first insertion of a cycle-capable edge (another `Object`, `Array`, `Function`, `Map`, `Set`, `Proxy`, `Promise`, `Generator`, or custom prototype mutation) or `WeakRef`/`FinalizationRegistry` attachment.
+     - Directly targets `meriyah/parse`'s **`158.5 ms` (`12.1%`)** Cycle-GC overhead on acyclic AST nodes + `ObjectRef::from_ready_named`'s weak-list churn across all Dev10 workloads.
+- **Expected gain (vs `main` `661691c2`)**:
+  - **Development (10)**: **`-2.0% to -3.5%`** (`meriyah -6% to -11%`, `papaparse -2.5% to -4.5%`, `diff -2% to -3.5%`, `immutable -1.5% to -3%`, `moment -1.5% to -3%`).
+  - **External (45)**: **`-0.3% to -1.0%`** (`hash-map` and allocation-bearing benchmarks).
+  - **Broad+Sentinel (31) & Non-Call 7**: **`~1.000`** (`run_frame_dispatch::<false>` 100% byte-identical!).
+
+### S16.1 — Flat-Header Inline-4 `ObjectData` + Lock-Free Named Property Access (Zero Dispatch CFG Churn, Small Audited `unsafe`)
+
+- **Files**: `crates/qjs-runtime/src/value/layout/{mod.rs,slots.rs,named_store.rs,tests.rs}`, `crates/qjs-runtime/src/value/object/{mod.rs,storage.rs}`, `crates/qjs-runtime/src/bytecode/named_property_cache.rs`, `crates/qjs-runtime/src/bytecode/vm/inline_props.rs`.
+- **Changes**:
+  1. **Flat-header inline-4 `ObjectData` (`128 B` exact `HeapBox` size class)**:
+     - Move `fast_layout_id: Cell<u32>` and `fast_domain: Cell<*const ()>` directly into `ObjectData`'s Cache Line 0 right after `HeapHeader`, updated on every shape transition / dictionary conversion (dictionary mode sets `fast_layout_id = 0` so IC probes miss cleanly).
+     - Expand inline storage in `ValueSlots` from `Inline2` (`[Value; 2]`) to **`Inline4` (`[Value; 4]`)** so `size_of::<ObjectData>() == 112 B` and `size_of::<HeapBox<ObjectData>>() == 128 B` (exact size-class fit in `SizeClassAllocator`, verified by `physical_budgets` unit test; eliminates the secondary `Vec<Value>` heap allocation on every 3–4 property object in `meriyah`, `matter-js`, `graphlib`, `moment`, `js-yaml`, and `hash-map`).
+  2. **Lock-free `FastStoreCell<NamedStore>`**:
+     - Small single-threaded interior-mutability wrapper in `value/layout/`: uses **`RefCell<T>` under `#[cfg(debug_assertions)]`** (so every debug test & fuzzer catches any aliasing/re-entrancy bug immediately!) and **`UnsafeCell<T>` under `#[cfg(not(debug_assertions))]`** behind safe scoped borrow helpers that never call arbitrary JS while held.
+     - Single-threaded invariant: JS `ObjectData` instances are strictly realm/thread-local (`!Send`, `!Sync`; `SharedArrayBuffer` workers run isolated runtimes with no shared `ObjectData`).
+  3. **In-place IC slot read/write without dispatch CFG churn**:
+     - Update `ObjectRef::load_shared_slot_by_id_into` and `store_shared_slot_by_id` to check `fast_layout_id` + `fast_domain` directly on Cache Line 0 and index inline `[Value; 4]` (or overflow slice) with zero `RefCell` borrow/drop and zero `Rc<Layout>` chase.
+     - Update `CacheData::get_slow_into` / `get_slow_value` to avoid redundant double-dispatch on poly/mega hits.
+     - **Explicitly keep `try_fast_get_named_op`'s dispatch CFG unchanged and do NOT add `black_box(active)`**, avoiding both Proto 1's 10 hoisted `-56(%rbp)` reloads and Proto 1-r2's `rbp 253 -> 280` spill bloat.
+- **Expected gain (incremental over S16.0, backed by Proto 1 `8e905ca3` + Proto 1-r2 `a6745555`)**:
+  - **Development (10)**: **`-2.0% to -3.0%`** (`matter-js -5% to -7%`, `meriyah -2%`, `js-yaml -2.5%`, `immutable -1.5%`, `moment -1.5%`, `graphlib -2%`).
+  - **External (45)**: **`-0.5% to -1.5%`** (`hash-map -3–4%`, `imaging-gaussian-blur -1–2%`, zero non-object regressions).
+  - **Broad+Sentinel (31)**: **`-2.0% to -3.5%`** (`property_read -6% to -9%`, `property_write -6% to -8%`, `local_read`/`empty_loop`/`heterogeneous_property_read` neutral `<= 1.010`).
+
+### S16.2 — Lock-Free Dense `ArrayData` + Unified Inline `same_reg` `GetPropNamed` (Small Audited `unsafe`)
+
+- **Files**: `crates/qjs-runtime/src/value/array/{mod.rs,elements.rs}`, `crates/qjs-runtime/src/bytecode/vm/inline_props.rs`, `crates/qjs-runtime/src/bytecode/vm/dispatch.rs`.
+- **Changes**:
+  1. **Lock-free `FastStoreCell<ArrayElements>` (dense slice fast-path)**:
+     - Replace `ArrayData.elements: RefCell<ArrayElements>` with the same `FastStoreCell<ArrayElements>` (`RefCell` in debug, `UnsafeCell` in release) plus a Cache-Line-0 `dense_len_or_zero` / `is_dense` fast indicator so `ArrayRef::direct_dense_index_value` and `GetProp`/`SetProp` dense element reads/writes skip `RefCell::borrow/drop` and non-dense dispatch overhead on `55.5M` array ops in `big.js`, `15.2M` in `matter-js`, and array-heavy External benchmarks (`spectral-norm`, `3d-morph`, `imaging-darkroom`, `imaging-desaturate`, `imaging-gaussian-blur`, `bitops-nsieve-bits`).
+     - All sparse, hole-with-prototype-lookup, out-of-bounds, non-writable-length, and exotic/accessor writes still route through the exact existing slow path with no borrows held across callbacks.
+  2. **Unified inline `same_reg` `GetPropNamed` (`dst == obj`)**:
+     - Eliminate the `dst == obj` inline-arm decline that currently sends `try_fast_get_named_same_reg` out-of-line for **`95.7 ms` (`7.7%` of `matter-js`!)** by reading the slot value into a local `Value` before replacing `regs[dst]` (preserving exact `Value` drop order and refcount safety when `dst == obj`), verified against the `ASM_SUMMARY` `rbp <= 253` and `0` hoisted `-56(%rbp)` reload gates.
+- **Expected gain (incremental over S16.1)**:
+  - **Development (10)**: **`-1.0% to -2.0%`** (`matter-js -4% to -6%`, `big.js -3% to -5%`, `diff -1%`, `immutable -1%`).
+  - **External (45)**: **`-1.5% to -3.5%`** (`imaging-*`, `3d-morph`, `spectral-norm`, `bitops-nsieve-bits`).
+  - **Broad+Sentinel (31)**: **`-0.5% to -1.5%`** (`property_read`, array-indexed benchmarks).
+
+### Summary of Expected Stage 16 Value
+
+| Sub-Step | `run_frame_dispatch::<false>` Delta | New `unsafe` | Dev (10) | External (45) | Broad+Sent (31) | Evidence Basis |
+|---|---|---|---:|---:|---:|---|
+| **S16.0** Runtime excl-thread alloc + deferred Cycle-GC | **`+0 B` (byte-identical)** | `~50` lines (`qjs-cli`) | `-2.0% to -3.5%` | `-0.3% to -1.0%` | `~0.0%` | Part A2 (`732 ms` `Pool`/`tlv` + `158.5 ms` `meriyah` Cycle GC) + Proto 2 `--features agents` discovery |
+| **S16.1** Flat-header inline-4 `ObjectData` + lock-free store | **`<= +0 B` (shrinks `~100–250 B`)** | `~35` lines (`value/layout`) | `-2.0% to -3.0%` | `-0.5% to -1.5%` | `-2.0% to -3.5%` | **Measured Proto 1 & 1-r2** (`Dev 0.9744i/0.9860w`, `matter-js 0.882i`, `meriyah 0.977i`, `property_read 0.869i/0.923w`, `property_write 0.892i/0.933w`) |
+| **S16.2** Lock-free dense `ArrayData` + inline `same_reg` | `<= +150 B` | `~35` lines (`value/array`) | `-1.0% to -2.0%` | `-1.5% to -3.5%` | `-0.5% to -1.5%` | Part A2 (`95.7 ms` `same_reg` in `matter-js`; `55.5M` dense array ops in `big.js`; `15.2M` in `matter-js`) |
+| **Cumulative Stage 16 Target** | **`<= +150 B` net** | **`~120` lines isolated** | **`-4.5% to -8.0%`** | **`-2.0% to -5.5%`** | **`-2.5% to -5.0%`** | Portfolio **`-3.0% to -6.0%`**; Dev vs NG **`~1.17–1.22×`**, Ext vs NG **`~0.86–0.89×`** |
+
+---
+
+## 3. Correctness and `unsafe` Review Plan
+
+No correctness waiver or silent fallback.
+
+### 3.1 Soundness Invariants & `unsafe` Surface
+
+1. **S16.0 exclusive-thread allocator handoff (`crates/qjs-cli/src/allocator.rs`, `~50` lines `unsafe`)**:
+   - **Invariant**: The exclusive `UnsafeCell<Pool>` is accessed **only** when `ALLOC_MODE.load(Ordering::Relaxed) == MODE_EXCLUSIVE` AND the current thread matches `OWNER_THREAD_ID` (cached in a tiny non-TLS/fast check or guaranteed by `MODE_EXCLUSIVE` only being set while `qjs-main` is the sole user thread running and the parent thread is blocked inside `handle.join()`).
+   - **Multi-thread / `agents` safety**: Before any `$262.agent` worker thread is spawned (or whenever `#[cfg(test)]` is active), `disable_exclusive_allocator()` transitions `ALLOC_MODE` to `MODE_MULTI_THREADED` (`SeqCst`), drains any exclusive-pool free-list pointers into the system/TLS backing safely on the owner thread *before* `thread::spawn`, and permanently routes all subsequent alloc/dealloc calls to the existing TLS `Pool`.
+   - **Re-entrancy safety**: Inside `Pool::allocate` / `Pool::release`, no Rust allocation occurs on the fast path; fallback to `System` allocator never touches the exclusive pool while a mutable borrow is live.
+   - **Proof**: Every `unsafe` block carries a `// SAFETY:` comment; `debug_assert!` verifies owner thread ID and non-re-entrancy; unit tests exercise pre-handoff, in-handoff, post-handoff, `agents` worker spawn (`21/21` `agents` tests + `289/289` `Atomics` Test262), and multi-threaded stress under Miri / ASan.
+2. **S16.0 deferred Cycle-GC registration (`0` new `unsafe`)**:
+   - **Invariant**: Every `ObjectRef` or `ArrayRef` that holds **any** reference to a cycle-capable heap container (or has a non-realm custom prototype, or is observed by a `WeakRef` / `FinalizationRegistry`) has `GC_REGISTERED` set and is present in `GcWeakLists` before returning to JS.
+   - **Completeness audit**: Every write path into `NamedStore` (own data slots, dictionary slots, accessor getter/setter, prototype change, internal slots) and `ArrayElements` (dense set, push, splice, sparse store, prototype change) checks `value.may_form_cycle()` (cheap tag check: only heap object/array/function/map/set/proxy/etc., false for numbers/bools/null/undefined/strings/symbols/bigints) and calls `#[cold] register_for_cycle_gc()` once when `!header.is_gc_registered()`.
+   - **Verification**: All existing cycle-GC tests (`cycle`, `ephemeron`, `weak_ref`, `finalization_registry`, `fuzzs8` leak/finalizer checks) must pass with zero leaked cycles (return to exact live-node baseline).
+3. **S16.1 `FastStoreCell<NamedStore>` & flat header mirror (`crates/qjs-runtime/src/value/layout/`, `~35` lines `unsafe`)**:
+   - **Invariant**: (a) `ObjectData` is strictly single-threaded (`!Send`, `!Sync`); (b) every `borrow()` / `borrow_mut()` scope on `FastStoreCell` is non-re-entrant (never invokes arbitrary JS, getters, proxies, or `Drop` of arbitrary `Value`s while a mutable reference to `NamedStore` is live — overwritten `Value`s are returned and dropped *outside* the mutable borrow scope!); (c) under `#[cfg(debug_assertions)]`, `FastStoreCell` delegates to `std::cell::RefCell`, turning any aliasing or re-entrant borrow into an immediate deterministic panic across all `2,459+` unit tests and debug fuzzers; (d) `fast_layout_id` and `fast_domain` are always updated atomically with `NamedStore.layout` (and set to `0` on dictionary mode), checked by `debug_assert!` on every `NamedStore` read/write.
+   - **Verification**: Miri (`-Zmiri-strict-provenance -Zmiri-tree-borrows -Zmiri-symbolic-alignment-check`) on `value::layout` and `value::object` tests, including self-referential object drops (`o.a = o; o.a = 1;`) and accessor re-entrancy (`Object.defineProperty` getter modifying the same object).
+4. **S16.2 `FastStoreCell<ArrayElements>` & inline `same_reg` (`crates/qjs-runtime/src/value/array/`, `~35` lines `unsafe`)**:
+   - **Invariant**: Same non-re-entrant single-threaded invariant as `FastStoreCell<NamedStore>` (debug builds use `RefCell`; replaced `Value`s on `SetProp` are dropped *outside* the mutable borrow scope so a `Drop` chain cannot re-enter `ArrayElements`). For `same_reg` `GetPropNamed` (`dst == obj`), the loaded `Value` is cloned into a temporary register before `regs[dst]` (holding the receiver `ObjectRef`) is dropped, so the receiver stays alive throughout the slot read even if its refcount was 1.
+   - **Verification**: Miri (`strict-provenance`, `tree-borrows`, `symbolic-alignment-check`) on `value::array` + `bytecode::vm::unchecked`; targeted `same_reg` unit tests where `obj` has refcount `1` and `obj = obj.prop` drops the old object synchronously.
+5. **Mandatory independent review (different model)** before merge to `main`:
+   - Audit (a) S16.0's exclusive-thread allocator state machine & `agents` handoff + deferred Cycle-GC edge completeness, (b) S16.1/S16.2's `FastStoreCell` non-re-entrancy & drop-outside-borrow discipline, and (c) Miri + ASan + differential-fuzzing outputs.
+
+### 3.2 Mandatory Verification Matrix
+
+1. **Per sub-step (S16.0–S16.2)**:
+   - `./scripts/check-touched.sh --staged --explain`;
+   - Focused unit tests + `compare-qjs` fixtures for every new path and negative/fallback edge case:
+     - S16.0: exclusive-thread alloc/dealloc stress, `agents` worker spawn disabling exclusive mode (`cargo test --features agents`), deferred GC registration across all cycle topologies (object-object, array-array, object-array, closure-object, getter/setter-object, custom prototype cycle, `WeakRef`/`FinalizationRegistry` on initially primitive-only objects);
+     - S16.1: `physical_budgets` (`size_of::<HeapBox<ObjectData>>() == 128` in release), Inline4 transitions (`0->1->2->3->4->5` overflow to `Vec` and delete/dictionary fallback), re-entrant getter mutating the same object under debug `RefCell`, self-referential property overwrite (`o.x = o; o.x = 0`), Miri on `value::layout` + `value::object`;
+     - S16.2: dense array read/write/hole/prototype-setter/out-of-bounds/non-writable-length/shrink, `same_reg` (`x = x.a`) with refcount-1 receiver and nested object drop, Miri on `value::array` + `bytecode::vm::unchecked`.
+2. **Pre-preview full verification**: Miri (`strict-provenance`, `tree-borrows`, `symbolic-alignment-check`) on `value::layout`, `value::object`, `value::array`, `bytecode::vm::unchecked`, and `qjs-cli::allocator`; ASan release `./scripts/compare-qjs.sh` (`352+/352+`); dual debug binding/poisoning stress (`QJS_VERIFY_BINDINGS=1 QJS_POISON_RELEASED_SCOPES=1` and `+ QJS_FORCE_EVAL_EXPOSURE=1`); debug & release recursion depth probe (`forEach/map/reduce/yield_star >= 1195/1158/1167/490`, release `4096`); differential fuzzer campaign (`>= 2,500` seeds including `fuzzs8` cycle/leak/finalizer checks, `fuzzic`, `fuzzcall`, `fuzzcb`, `0` divergences); release `./scripts/compare-qjs.sh`; full `./scripts/check.sh` (including `portable-value`, `agents`, `perf-counters`).
+3. **Before formal acceptance**: complete configured Test262 `--exact --all` comparison (`42,610+/42,610+` + `289/289` `Atomics` with `QJS_AGENTS=1`) with zero gaps, zero lost passes, and no new exclusions.
+
+---
+
+## 4. x86_64 Codegen Proxy Gates (Stop for Repair or Lead Decision)
+
+Measured via `objdump` on the iMac canonical x86_64 release binary (`ASM_SUMMARY` reported for every sub-step; baseline `main` `661691c2`: `Vm::dispatch::<false>` `4,048 B / 959 insns / subq 376 / rbp 227 / pbc 3`, `run_frame_dispatch::<false>` `span = 14,858 B`, `insns = 3,470`, `subq = 152 B`, `rbp = 253`, `pbc = 0`, `regs_ptr = %rbx`, `pc = %r12`):
+
+- **S16.0 (allocator + deferred Cycle GC)**:
+  - `run_frame_dispatch::<false>` and `Vm::dispatch::<false>` **100% byte-identical** to `661691c2` (`delta_span == 0`, `delta_insns == 0`, `delta_rbp == 0`, `pbc == 0`).
+- **S16.1 (flat-header inline-4 `ObjectData` + lock-free named store)**:
+  - `run_frame_dispatch::<false>`: **`span <= 14,858 B`** (must not grow; Proto 1 measured `14,577 B`), **`rbp <= 253`** (no `black_box(active)` spill bloat!), **`0` hoisted `-56(%rbp)` reloads** in `FLAG_*_STATIC` arms, `subq <= 152 B`, `pbc == 0`, `regs_ptr = %rbx`, `pc = %r12`;
+  - `Vm::dispatch::<false>`: `span <= 4,112 B`, `pbc <= 3`.
+- **S16.2 (lock-free dense `ArrayData` + unified inline `same_reg`)**:
+  - `run_frame_dispatch::<false>`: **`span <= 15,008 B`** (`<= +150 B` over `661691c2`), **`rbp <= 253`**, **`0` hoisted `-56(%rbp)` reloads** in `FLAG_*_STATIC` arms, `subq <= 152 B`, `pbc == 0`, `regs_ptr = %rbx`, `pc = %r12`;
+  - `Vm::dispatch::<false>`: `span <= 4,112 B`, `pbc <= 3`.
+- **Debug stack-frame gate**: debug `forEach/map/reduce/yield_star >= 1195/1158/1167/490`.
+
+---
+
+## 5. Stage Contract, Per-Sub-Step Gates, Attempt Budget, and Kill Criteria
+
+- **Stage acceptance contract** (against `main` `7401c700` / `661691c2`):
+  - **3-block preview** (before formal): Development, External, Broad+Sentinel, and 86-case Portfolio **all `< 1.000`** with `3/3` valid blocks and zero measurement issues.
+  - **Formal 30-block + held-out** (run by the lead): Development, External, Broad+Sentinel, 86-case Portfolio, and held-out geomean **all `< 1.000`** under the formal precision/health protocol; report cumulative QuickJS-NG ratios and RSS (verifying `128 B` `ObjectData` stays within RSS policy — inline-4 *saves* a secondary `Vec` heap allocation for `>= 3`-property objects while adding `+32 B` for `0..2`-property objects; report exact RSS ratio across all workloads).
+- **Per-sub-step gates** (9-pair 40-case iMac screen vs the prior kept sub-step, and cumulatively vs `661691c2`):
+  1. **Wall decides**: Target lane improves in **wall** (`< 1.000`; instructions alone do not carry a decision), and **no lane's wall geomean is above `1.003`** against the previous kept sub-step.
+  2. **Cases without calls (explicit rule)**:
+     - The **6 non-call cases** (`broad/local_read`, `broad/property_read`, `broad/empty_loop`, `broad/global_read`, `broad/property_write`, `broad/branch_arithmetic`) MUST each be **`<= 1.010` in wall** against `main` (`661691c2`).
+     - **`sentinel/heterogeneous_property_read` explicit rule**: None of S16.0, S16.1, or S16.2 is aimed at the sentinel's PHR symmetry collapse, so its gate is **"no worse than `main` (`<= 1.010` in wall against `661691c2`)"**. (If any future sub-step or lead-directed repair explicitly targets `heterogeneous_property_read`, its gate tightens to `<= 1.010` vs `963d59b9`.)
+  3. All §4 codegen proxy gates pass (`ASM_SUMMARY` reported for every sub-step).
+  4. Report all 10 Development cases individually and explain any case regressing `> 1%`.
+- **Attempt budget**: **one implementation pass plus at most one repair round (`1 + 1`) per sub-step** (S16.0, S16.1, S16.2).
+- **Kill criteria**:
+  - If **S16.0**, **S16.1**, or **S16.2** fails its §4 codegen gate, fails to improve its target lane in wall, regresses any lane wall above `1.003` vs the prior kept sub-step, pushes any of the 6 non-call cases above `1.010` wall vs `main`, or pushes `sentinel/heterogeneous_property_read` worse than `main` (`> 1.010` vs `661691c2`) after its single repair round, **`git revert` that sub-step** and proceed with any remaining independent sub-step (S16.0 is independent of S16.1/S16.2; S16.2's dense-array part is independent of S16.1's `ObjectData` layout).
+  - If S16.1 increases RSS unexpectedly on `0..2`-property-heavy workloads without offsetting wall/allocation gains, evaluate shrinking inline storage or reverting S16.1 cleanly in its single repair round.
+  - If the 3-block preview of the combined retained sub-steps misses `< 1.000` on any of the four aggregates (Development, External, Broad+Sentinel, 86-case Portfolio), **stop and report** to the lead with the per-case data instead of tweaking gates or pushing into formal.
