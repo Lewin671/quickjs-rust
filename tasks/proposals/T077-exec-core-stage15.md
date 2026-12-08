@@ -1,0 +1,168 @@
+# T077 Execution-Core Stage 15 Frozen Proposal: Static Local-Authority Elision + Out-of-Line Materializer Elimination (Design C)
+
+Frozen implementation brief per [T077 "Stage acceptance"](../T077-core-rebuild.md#stage-acceptance-overrides-ordinary-unit-gates-for-t077-only) and [Stage 15 attribution & design study](../diagnostics/T077-stage15-attribution/README.md) ([summary.json](../diagnostics/T077-stage15-attribution/summary.json)). **Analysis, design, and frozen proposal only; zero runtime code exists on this branch.**
+
+> **Measurement note:** The iMac hardware cycle counter has been unreliable since `20261205T032714Z`. Every figure, screen, gate, and projection below uses **retired instructions and wall time only**. **Held-out was never read, listed, run, profiled, or used for scope selection.**
+
+---
+
+## 1. Frozen Source Base, Chosen Design, and Exclusions
+
+- **Frozen source base (`main` HEAD)**: `963d59b9baa066b064dd422ab049ced93d86faae` (`963d59b9`, Stage 14 merged at `d99523e8`, runtime `0348007d`).
+- **Standing formal 30-block ratios vs QuickJS-NG** (`20261208T061709Z-t077-s14r2-formal`): Development **`1.306×`**, External **`0.932×`** (faster than NG); vs `da537c75`: Development `0.9691`, External `0.9712`, Broad+Sentinel `0.8161`, 86-case Portfolio `0.9119`; held-out (`20261208T061710Z-t077-s14r2-heldout`) wall `0.9985`, instructions `0.9766`.
+- **Chosen design — Design C: Staged Combination of Static Local-Authority Elision (Design A) + Out-of-Line Materializer Elimination (Design B)**:
+  - **Why Design C beats Designs A or B alone**:
+    - Part A proved that `main` `963d59b9` has **two orthogonal structural bottlenecks** that hit disjoint halves of the benchmark portfolio:
+      1. **Per-instruction `active_ref` reloads & `fast_local_flags` misses (Design A)**: `ALL_LOCALS_FAST_READ == 0` on **100.0%** of all 7 non-call benchmarks and **76.5%** of Development local checks (`82%–99.3%` in 8/10 cases), forcing 9–13 instructions and 3 memory loads per local operand, even though **`87.3%` of Dev10 (`484.3M / 554.6M`) and `100.0%` of 5/7 non-call cases are statically provable** at post-peephole lowering time. **Prototype 1-r2 (`782bcf0e`, `20261208T092549Z-t077-s15-proto1-r2`, zero new `unsafe`)** won **all 4 benchmark groups outright**: **Dev `0.9681i / 0.9754w`** (`10/10` win insns: `big.js 0.8593i/0.9111w`, `matter-js 0.9078i/0.9141w`), **Ext `0.9734i / 0.9755w`**, **Broad+Sent `0.8949i / 0.9414w`** (`local_read 0.6759i/0.7106w`, `empty_loop 0.7608i/0.8800w`, `property_read 0.8447i/0.9086w`, `property_write 0.9656i/0.9408w`), **Extra `0.9495i / 0.9557w`**, **40-case geomean `0.9441i / 0.9628w`**.
+      2. **Fast-call materializers in real libraries (Design B)**: `4,722,478` materialization events (`8,917,789` materialized frames) per Dev10 run cost `~2,400–2,800` insns/event and dominate the four worst NG-gap workloads (`lodash 1.612×`, `immutable 1.700×`, `moment 1.511×`, `js-yaml 1.215×`). **Prototype 2 (`1f9eecb2`, `20261208T090421Z-t077-s15-proto2`)** won **Dev `0.9729i / 0.9810w`** (`lodash 0.8462i/0.8689w`, `immutable 0.9598i/0.9803w`, `js-yaml 0.9654i/0.9633w`, `graphlib 0.9845i`, `papaparse 0.9904i`, `moment 0.9918i`) *before* adding `Object.prototype.toString.call`, primitive `Instanceof`, or `fck=1/3/5` — and directly isolated two shortcuts to avoid in Stage 15 (cold-outline `try_fast_fn_proto_call` so normal calls pay `+0` insns; keep `ValueView::Number` strictly in `#[inline(never)]` helpers so `run_frame_dispatch::<false>` stays byte-identical).
+    - Combining A + B targets **both** non-call/numeric code (`big.js`, `matter-js`, External, Broad) and call/library code (`lodash`, `immutable`, `moment`, `js-yaml`, `graphlib`, `meriyah`, `papaparse`), giving a wide expected margin on all four aggregates and on held-out.
+- **Explicit exclusions**:
+  - **No `RegOp::New` in-dispatch arm** (`207.9k` events / `3.6%` of materialized frames): requires adding a hot arm to `run_frame_dispatch::<false>` and a `CONSTRUCT` return-override check on every fast return; lower ROI and higher dispatch/unsafe risk than Design B's `+0 B` materializers (`66.8%` of materialized frames).
+  - **No inline-assembly `pc` pinning for the `'seq`/`'branch` phi move**: Part A.1 proved the `movq %r12, %r8; movq %r8, %r12` round-trip comes from `RAGreedy` splitting `pc` across `target.is_backward_from(pc)` and is 0-cycle renamed on Skylake/Coffee Lake; Design A already eliminates `28–36` insns/iter on `local_read` (`-32.4%i / -28.9%w`) with zero new `unsafe`.
+  - **No allocator / TLS pool redesign** (`meriyah 17.5%`, `papaparse 10.1%`, `diff 9.5%`): deferred to a dedicated memory-subsystem stage (Stage 16 candidate).
+  - **No benchmark-shape recognizers, dual execution paths, or silent correctness fallbacks**: static flags prove binding/initialization soundness from `BindingPlan` + post-peephole CFG dataflow alone; all materializer eliminations handle general JS semantics and fall back to the single existing slow path on any exotic/callback case.
+
+---
+
+## 2. Ordered Sub-Steps, Scope, and Prototype-Backed Expected Gains
+
+Execute strictly in order **S15.0 → S15.1 → S15.2 → S15.3 → S15.4**. Each sub-step is independently reviewable, passes the full test suite + `compare-qjs`, and is gated on its own 9-pair 40-case iMac screen before moving on.
+
+### S15.0 — Out-of-Line Non-Numeric `Binary`/`Add`/`Compare` & Primitive `Instanceof` (`+0 B` Dispatch, `0` New `unsafe`)
+
+- **Files**: `crates/qjs-runtime/src/operations.rs`, `crates/qjs-runtime/src/bytecode/vm/inline_data.rs`, `crates/qjs-runtime/src/bytecode/vm/inline_data_tests.rs`.
+- **Changes**:
+  1. **Captured non-number `Binary`/`Compare` fallback** (`~836k` events / `~1.64M` frames: `562.5k` `StrictNe` in `lodash`, `100k` `StrictEq` in `immutable`, `174k` `CompareJumpFalse` in `immutable`/`js-yaml`/`big.js`): add `read_operand_value_slow` + `try_binary_slow_non_number` in `inline_data.rs` so `try_binary_slow`, `try_binary_const_slow`, `try_compare_jump_false_general`, and `try_compare_const_jump_false_general` evaluate non-numeric captured operands via `eval_binary_without_env` / `eval_non_number_compare_inline` instead of bailing on `as_number() == None`.
+  2. **Pure primitive `Add` string concatenation** (`155.6k` events / `319k` frames in `js-yaml`/`moment`/`graphlib`): handle `BinaryOp::Add` when `left.is_string() || right.is_string()` via `concat_primitives` inside `eval_binary_without_env`, while preserving `vm_string_append`'s unique-buffer reuse (in-place `std::mem::replace` when `dst == left_reg` and `left.is_unique()`, returning `false` for non-unique `dst == left_reg` and captured `lhs_local` so mirror-detaching reuse stays 100% intact).
+  3. **Callback-free primitive `Instanceof`** (`~276k` events / `~384k` frames in `moment`): when `op == BinaryOp::Instanceof`, `left` is a primitive (`!Object && !Array && !Function && !Map && !Set && !Proxy`), and `right` is a plain `Function` whose prototype chain has no custom `Symbol.hasInstance` (checked via read-only realm/object guard), return `Some(Value::boolean(false))` without materializing.
+- **Expected gain** (directly measured in Prototype 2 `1f9eecb2` + primitive `Instanceof`):
+  - **Development (10)**: **`-2.5% to -3.8%`** (`lodash ~0.85i/0.87w`, `immutable ~0.96i/0.98w`, `js-yaml ~0.97i/0.96w`, `moment ~0.97i`, `graphlib ~0.985i`).
+  - **External / Broad+Sentinel / Non-call 7**: **`~1.000`** (`run_frame_dispatch::<false>` byte-identical!).
+
+### S15.1 — Static Local-Authority Elision (`FLAG_*_STATIC`, `0` New `unsafe`)
+
+- **Files**: `crates/qjs-runtime/src/bytecode/{reg_code.rs,ir.rs,reg_lower.rs,reg_lower/tests.rs,vm.rs,vm/frame_access.rs,vm/dispatch.rs,vm/inline_data.rs,vm/inline_props.rs,vm/inline_specialized.rs}`, `crates/qjs-runtime/src/bytecode/vm_string_append.rs` (mask `FLAG_SPEC_BIN_STATIC` in existing unit test).
+- **Changes**:
+  1. Allocate 1 free bit in `RegInst.flags: u8` per hot opcode family (`FLAG_SPEC_BIN_STATIC = 0x10`, `FLAG_SPEC_CMP_STATIC = 0x01`, `FLAG_GET_NAMED_STATIC = 0x01`, `FLAG_SET_NAMED_STATIC = 0x10`, `FLAG_GET_PROP_STATIC = 0x04`, `FLAG_SET_PROP_STATIC = 0x10`, `FLAG_UPDATE_STATIC = 0x80`, `FLAG_LOCAL_OP_STATIC = 0x80`, `FLAG_SRC_STATIC = 0x02`), leaving existing `FLAG_*_LOCAL` bits untouched for slow/temp-clearing paths.
+  2. Add post-peephole, post-`select_specialized_ops` `compute_reg_must_init` (`StoreLocal`/`StoreConstLocal`-only forward CFG dataflow directly over final `RegInst`s) and `stamp_static_local_flags` in `reg_lower.rs`, proving per-slot authority (`!global_scope && is_function_body && !direct_eval_code && !plan.dynamic_scope_tree`, excluding `sloppy_global_fallback`, `is_received_upvalue`, `this`, `realm_lexical_slots`, `cell_slots`, `arguments_slot`, `arguments_body_copy`, and `parameters.mapped_slots` when `arguments_slot.is_some()`).
+  3. Route `self.direct_eval_with_stack() || self.runtime.binding_debug.forcing()` into `SLOW = true` in `vm.rs`, gate every static fast check with `!SLOW && (flags & FLAG_*_STATIC) != 0` (const-folded to 0 instructions in `<false>` and `false` in `<true>`), and verify every stamped site with 128-bit `debug_assert!(active.debug_fast_read_slot / debug_fast_assign_slot)`.
+  4. **Layout guard for `sentinel/heterogeneous_property_read`**: Prototype 1-r2 cut `heterogeneous_property_read` instructions by `-9.57%` (`0.9043i`) while wall hit `1.1763w` from a Comet Lake 32 B JCC/DSB boundary in `GetPropNamed`. During S15.1 (or its single repair round if `heterogeneous_property_read > 1.010w`), inspect `objdump` of the `GetPropNamed` arm (or keep `FLAG_GET_NAMED_STATIC` out-of-line/trimmed if its inline branch triggers the JCC-cross-32B stall) so **all 7 non-call cases pass `<= 1.010` wall**.
+- **Expected gain (incremental over S15.0, directly measured in Prototype 1-r2 `782bcf0e`)**:
+  - **Development (10)**: **`-2.5% to -3.5%`** (`big.js ~0.86i/0.91w`, `matter-js ~0.91i/0.91w`, `10/10` win insns).
+  - **External (45)**: **`-2.0% to -3.0%`** (`imaging-darkroom ~0.90i`, `spectral-norm ~0.93i`, `imaging-gaussian-blur ~0.95i`).
+  - **Broad+Sentinel (31)**: **`-5.5% to -10.0%`** (`local_read ~0.68i/0.71w`, `empty_loop ~0.76i/0.88w`, `property_read ~0.84i/0.91w`, `branch_arithmetic ~0.87i/0.98w`, `property_write ~0.97i/0.94w`).
+
+### S15.2 — Out-of-Line `Number` Prototype Lookup + Fast-Native `Function.prototype.call` & `Object.prototype.toString` (`+0 B` Dispatch, `0` New `unsafe`)
+
+- **Files**: `crates/qjs-runtime/src/context/realm.rs`, `crates/qjs-runtime/src/bytecode/vm/inline_props.rs`, `crates/qjs-runtime/src/bytecode/vm_fast_native.rs`.
+- **Changes**:
+  1. Add `Realm::number_prototype_ref(&self) -> Option<&ObjectRef>` and handle `ValueView::Number(_)` strictly inside `#[inline(never)]` `try_fast_get_method_named` and `fast_get_named_non_object_into` (avoiding `#[inline(always)] fast_get_named_hot_into` so `run_frame_dispatch::<false>` stays byte-identical!). Eliminates `40.1k` `GetMethodNamed:Num.toString` (`76.7%` of `matter-js` materializations + `7k` in `js-yaml`) and `57k` `GetPropNamed:Num.*` (`papaparse`/`immutable`).
+  2. In `vm_fast_native::eval_fast_native_in_place`: handle `NativeFunction::FunctionPrototypeCall` by forwarding `(args[0] or undefined, args[1..])` to any inner fast native (`hasOwnProperty`, `slice`, `NumberPrototypeToString`, etc.; reject nested `FunctionPrototypeCall`, bound, and class constructors).
+  3. Add callback-free `NativeFunction::ObjectPrototypeToString` to `eval_fast_native_in_place` for `Undefined`, `Null`, and plain objects/arrays/functions/strings/numbers/booleans/dates/regexps when `Symbol.toStringTag` is absent on the receiver and its realm prototype chain (guarding prototype validity; falling back to slow `native_object_prototype_to_string` whenever a custom `@@toStringTag` or Proxy/exotic is present). Together with (2), keeps `Object.prototype.toString.call(x)` and `Object.prototype.hasOwnProperty.call(o, k)` 100% in-dispatch across `moment`, `lodash`, `js-yaml`, and `immutable`.
+- **Expected gain (incremental over S15.1)**:
+  - **Development (10)**: **`-1.0% to -2.0%`** (concentrated in `moment`, `lodash`, `js-yaml`, `papaparse`, `matter-js`).
+  - **External / Broad+Sentinel / Non-call 7**: **`~1.000`** (`+0 B` in `run_frame_dispatch::<false>`).
+
+### S15.3 — Cold-Outlined JS-Target `Function.prototype.call` in `FastCtx` (`+0 B` Dispatch, Audited `unsafe`)
+
+- **Files**: `crates/qjs-runtime/src/bytecode/vm/unchecked/fast_frame.rs`, `crates/qjs-runtime/src/bytecode/vm/unchecked/fast_frame_tests.rs`.
+- **Changes**:
+  1. Inside `FastCtx::try_fast_call_or_resolved` (only on the existing `(raw_kind & FAST_CALL_IN_DISPATCH) == 0` miss branch when `resolved == true`), dispatch `func.native == Some(NativeFunction::FunctionPrototypeCall) && func.bound.is_none()` to a dedicated **`#[cold] #[inline(never)] fn try_fast_fn_proto_call(...)`**.
+  2. Because the hot path of `try_fast_call_or_resolved` is untouched (`+0` instructions on normal JS calls), this eliminates Prototype 2's `+1.8%–3.0%` regression on `broad/method_call`, `controlflow-recursive`, `capturing_closure_call`, and `function_call_two_args`, while keeping all `~900k+` JS-target `fn.call(thisArg, ...)` calls in `moment`, `js-yaml`, `lodash`, and `immutable` in-dispatch.
+- **Expected gain (incremental over S15.2)**:
+  - **Development (10)**: **`-0.8% to -1.8%`** (`moment`, `js-yaml`, `lodash`, `immutable`).
+  - **External / Broad+Sentinel / Non-call 7**: **`~1.000`** (`+0 B` in `run_frame_dispatch::<false>`, `+0` hot insns in `try_fast_call_or_resolved`).
+
+### S15.4 — In-Dispatch Admission Widening for `fck=1/3/5` (`has_dynamic_high_locals` & Non-Contiguous Params; Independently Revertible)
+
+- **Files**: `crates/qjs-runtime/src/bytecode/{vm_call_fast.rs,vm/unchecked/fast_frame.rs,vm/unchecked/fast_frame_tests.rs}`.
+- **Changes**:
+  1. Widen `FAST_CALL_IN_DISPATCH` (`464.4k` events / `596.0k` frames in `meriyah` [`193.7k`], `immutable` [`158.6k`], `lodash` [`40.3k`], `graphlib` [`38.0k`], `diff` [`33.8k`]) to admit:
+     - `tpl.has_dynamic_high_locals` callees by initializing their per-`FastFrame` `fast_actives[depth]` slot (already allocated per `FastFrame`, carrying the full 128-bit `local_init_mask`) and flushing full 128-bit `local_init_mask` if materialized to a `ColdFrame`;
+     - `tpl.contiguous_param_base == NO_REG` callees via a `#[cold] #[inline(never)]` parameter-staging helper off the existing fast-call trampoline.
+- **Expected gain (incremental over S15.3)**:
+  - **Development (10)**: **`-0.8% to -1.8%`** (`meriyah`, `immutable`, `graphlib`, `diff`, `lodash`).
+  - **External / Broad+Sentinel / Non-call 7**: **`~1.000` to `-0.5%`** (`+0 B` in `run_frame_dispatch::<false>`).
+
+### Summary of Expected Stage 15 Value
+
+| Sub-Step | `run_frame_dispatch` Delta | New `unsafe` | Dev (10) | External (45) | Broad+Sent (31) | Evidence Basis |
+|---|---|---|---:|---:|---:|---|
+| **S15.0** OOL non-num `Binary`/`Add`/`Compare` + prim `Instanceof` | **`+0 B`** | **0** | `-2.5% to -3.8%` | `~0.0%` | `~0.0%` | **Measured Proto 2** (`lodash -15.4%i`, `immutable -4.0%i`, `js-yaml -3.5%i`) + `moment` `276k` `Instanceof` |
+| **S15.1** Static local-authority elision (`FLAG_*_STATIC`) | `<= +250 B` | **0** | `-2.5% to -3.5%` | `-2.0% to -3.0%` | `-5.5% to -10.0%` | **Measured Proto 1-r2** (`782bcf0e`: Dev `-2.5%w`, Ext `-2.5%w`, Broad13 `-5.9%w`, `local_read -28.9%w`, `big.js -8.9%w`, `matter-js -8.6%w`) |
+| **S15.2** OOL `Number` proto + fast-native `call` & `Object.toString` | **`+0 B`** | **0** | `-1.0% to -2.0%` | `~0.0%` | `~0.0%` | Part A.3 (`912k` `moment` `call`, `40k` `matter-js`/`js-yaml` `Num.toString`, `57k` `Num.*`) |
+| **S15.3** Cold-outlined JS `Function.prototype.call` in `FastCtx` | **`+0 B`** | `~40` lines | `-0.8% to -1.8%` | `~0.0%` | `~0.0%` | Proto 2 + cold-branch separation |
+| **S15.4** Widen `FAST_CALL_IN_DISPATCH` (`fck=1/3/5`) | **`+0 B`** | `~30` lines | `-0.8% to -1.8%` | `-0.0% to -0.5%` | `~0.0%` | Part A.3 (`464k` ev / `596k` fr in `meriyah`/`immutable`/`graphlib`/`diff`/`lodash`) |
+| **Cumulative Stage 15 Target** | **`<= +250 B`** | **`~70` lines** | **`-7.0% to -11.0%`** | **`-2.0% to -3.5%`** | **`-5.5% to -10.0%`** | Portfolio **`-4.5% to -7.5%`**; Dev vs NG **`~1.16–1.21×`**, Ext vs NG **`~0.90×`** |
+
+---
+
+## 3. Correctness and `unsafe` Review Plan
+
+No correctness waiver or silent fallback.
+
+### 3.1 Soundness Invariants (Static Authority & `unsafe` Surface)
+
+1. **S15.1 static local-authority soundness (safe Rust, zero `unsafe`)**:
+   - A local slot `s < 128` at final post-peephole instruction `pc` receives `FLAG_*_STATIC` only when:
+     - `!global_scope && is_function_body && !direct_eval_code && !plan.dynamic_scope_tree`,
+     - `s` is not in `sloppy_global_fallback`, `is_received_upvalue()`, `local.name == "this"` (derived constructor `this` cell), `plan.realm_lexical_slots`, `plan.cell_slots`, `plan.arguments_slot`, `plan.arguments_body_copy`, or `plan.parameters.mapped_slots` (when `arguments_slot.is_some()`),
+     - `compute_reg_must_init` (post-peephole `StoreLocal`/`StoreConstLocal`-only forward CFG dataflow, clearing on `ClearLocal`, `FreshIterationScope`, `BindingBoundary`, and intersecting with `always_init` at `EnterTry` handlers and `EndFinally`) proves bit `s` is initialized on every reachable path to `pc`,
+     - for assigning writes, `local.mutable == true` (and for `UpdateLocal`, `!plan.references.dynamic && plan.references.sites.is_empty()`),
+     - runtime `SLOW == false`, where `SLOW = has_binding_scope || reference_hooks || direct_eval_with_stack || binding_debug.forcing()`.
+   - Enforced at runtime in debug builds by 128-bit `debug_assert!(active.debug_fast_read_slot(s) / debug_fast_assign_slot(s))` at every static-flagged arm (already proven across `2,455/2,455` tests in `782bcf0e`).
+2. **S15.0 / S15.2 semantic parity (safe Rust, zero `unsafe`)**:
+   - `concat_primitives` preserves unique-buffer in-place string reuse (`vm_string_append` tests) and declines `Symbol` / `Object` operands.
+   - Primitive `Instanceof` checks for absent/default `Symbol.hasInstance` on the RHS function and its prototype chain; any exotic/Proxy/custom `@@hasInstance` falls back to `eval_instanceof`.
+   - `Object.prototype.toString` checks for absent `Symbol.toStringTag` across receiver + prototype chain and falls back to `native_object_prototype_to_string` on any custom tag, Proxy, or exotic object.
+3. **S15.3 / S15.4 `unsafe` invariants & independent review**:
+   - All new `unsafe` stays strictly inside `crates/qjs-runtime/src/bytecode/vm/unchecked/fast_frame.rs` (keeping file size under `scripts/check-file-size.sh` limits) behind existing `FastCtx` branded APIs, obeying all 7 Stage 14 invariants (including Invariant 7: `fast_frames` and `registers` never reallocate inside `enter_fast_segment`).
+   - `try_fast_fn_proto_call` drops all `&Function` borrows before moving `target_fn` from `regs_base.add(base_reg)` into `prefix0_ptr`, clears `regs_base.add(callee_reg)` (`Function.prototype.call`), handles `argc == 0` (`new_this = undefined`, `fwd_argc = 0`), enforces `is_fast_object_receiver` for sloppy targets using `this`, and preserves exact `js_frames` / `max_js_frames` parity.
+   - **Independent review (different model)**: mandatory before merge to `main`, auditing (a) S15.1's static authority proof and `SLOW` mode routing, (b) S15.0/S15.2 semantic edge cases (`@@hasInstance`, `@@toStringTag`, string reuse, `Number.prototype` getters/mutated prototypes), and (c) S15.3/S15.4 `unsafe` diffs in `fast_frame.rs` alongside Miri output.
+
+### 3.2 Mandatory Verification Matrix
+
+1. **Per sub-step (S15.0–S15.4)**:
+   - `./scripts/check-touched.sh --staged --explain`;
+   - Focused unit tests for every new fast path and negative/fallback edge case:
+     - S15.0: captured non-number `===`/`!==`/`==`/`!=`, self-aliased captured `x === x`, `vm_string_append` unique-buffer reuse + alias COW, `1 instanceof Fn`, `1 instanceof Proxy`, `1 instanceof CustomHasInstanceFn`, `1 instanceof NonCallable` (TypeError!);
+     - S15.1: TDZ `let`/`const` before/after init, `try/catch/finally` TDZ, `for (let i...)` `FreshIterationScope`, mapped `arguments` + duplicate params, derived-class `this`, `with`/`eval` dynamic scopes, programmatic `binding_debug.forcing()`, slots `64..128`, dual debug stress (`QJS_VERIFY_BINDINGS=1 QJS_POISON_RELEASED_SCOPES=1` and `+ QJS_FORCE_EVAL_EXPOSURE=1`);
+     - S15.2: mutated `Number.prototype.toString`, getter on `Number.prototype`, `Object.prototype.hasOwnProperty.call`, `Object.prototype.toString.call` with and without custom `Symbol.toStringTag` on object or prototype, `Function.prototype.call.call(...)` fallback;
+     - S15.3: `fn.call()` (0 args), `fn.call(obj, a, b)` (strict & sloppy), `fn.call(null)` / `fn.call(1)` (sloppy boxing fallback vs strict primitive `this`), `fn.call` throwing inside a deep fast chain (`materialize_fast_frames` + `Error.prototype.stack` parity), `x = fn.call(x, ...)` aliasing, Miri (`-Zmiri-strict-provenance -Zmiri-tree-borrows -Zmiri-symbolic-alignment-check`) on `bytecode::vm::unchecked`;
+     - S15.4: `has_dynamic_high_locals` (`>32` locals with `let` TDZ in slot `>=32`) throwing/materializing mid-frame, non-contiguous parameter staging, Miri on `bytecode::vm::unchecked`.
+2. **Pre-preview full verification**: Miri on `bytecode::vm::unchecked`, ASan release `./scripts/compare-qjs.sh` (`349/349`), dual debug binding/poisoning stress (`2,455+/2,455+ × 2`), debug & release recursion depth probe (`forEach/map/reduce/yield_star >= 1195/1158/1167/490`, release `4096`), differential fuzzer campaign (`>=` Stage 14 seed budget), release `./scripts/compare-qjs.sh` (`349/349`), full `./scripts/check.sh` (including `portable-value` and `agents`).
+3. **Before formal acceptance**: complete configured Test262 `--exact --all` comparison (`42,611/42,611` + `289/289` `Atomics` with `QJS_AGENTS=1`) with zero gaps, zero lost passes, and no new exclusions.
+
+---
+
+## 4. x86_64 Codegen Proxy Gates (Stop for Repair or Lead Decision)
+
+Measured via `objdump` on the iMac canonical x86_64 release binary (`ASM_SUMMARY` reported for every sub-step; baseline `963d59b9`: `Vm::dispatch::<false>` `4,048 B`, `run_frame_dispatch::<false>` `span = 14,766 B`, `insns = 3,461`, `subq = 152 B`, `rbp = 215`, `pbc = 0`):
+
+- **S15.0, S15.2, S15.3, S15.4 (strictly out-of-line sub-steps)**:
+  - `run_frame_dispatch::<false>` **byte-identical** (or `|delta_span| <= 32 B`, `delta_insns == 0`, `delta_rbp == 0`, `pbc == 0`) to the immediately preceding kept sub-step;
+  - `Vm::dispatch::<false>` byte-identical (`4,048 B`), `Vm::dispatch::<true>` `delta <= +256 B`;
+  - All 4 `FastCtx` trampolines keep **`pbc == 0`**; S15.3's `try_fast_call_or_resolved` hot path (`!is_fn_proto_call`) adds **`<= 4` instructions** (cold path outlined to `try_fast_fn_proto_call`).
+- **S15.1 (static local-authority elision)**:
+  - `run_frame_dispatch::<false>`: `span <= 15,200 B` (Prototype 1-r2 measured `14,958 B`), `subq <= 168 B` (measured `152 B`), `pbc == 0`, `regs_ptr` and `pc` strictly callee-saved (`%rbx` and `%r12`, zero spills of either inside `'dispatch`);
+  - `Vm::dispatch::<false>` `span <= 4,160 B` (measured `4,048 B`), `Vm::dispatch::<true>` `delta <= +512 B` (measured `+32 B`);
+  - Dynamic `-56(%rbp)` reloads eliminated on all 17 static-flagged hot arms.
+- **Debug stack-frame gate**: debug `forEach/map/reduce/yield_star >= 1195/1158/1167/490`.
+
+---
+
+## 5. Stage Contract, Per-Sub-Step Gates, Attempt Budget, and Kill Criteria
+
+- **Stage acceptance contract** (against `main` `963d59b9`):
+  - **3-block preview** (before formal): Development, External, Broad+Sentinel, and 86-case Portfolio **all `< 1.000`** with `3/3` valid blocks and zero measurement issues.
+  - **Formal 30-block + held-out** (run by the lead): Development, External, Broad+Sentinel, 86-case Portfolio, and held-out geomean **all `< 1.000`** under the formal precision/health protocol; report cumulative QuickJS-NG ratios and RSS.
+- **Per-sub-step gates** (9-pair 40-case iMac screen vs the prior kept sub-step, and cumulatively vs `963d59b9`):
+  1. Target lane improves instructions and wall (`< 1.000`), and no lane geomean regresses above `1.003` wall (or `1.002` instructions);
+  2. **All 7 cases without calls (`broad/local_read`, `broad/property_read`, `sentinel/heterogeneous_property_read`, `broad/empty_loop`, `broad/global_read`, `broad/property_write`, `broad/branch_arithmetic`) MUST be `<= 1.010` in wall** (both vs the prior kept sub-step and cumulatively vs `963d59b9`);
+  3. All §4 codegen proxy gates pass;
+  4. Report all 10 Development cases individually and explain any case regressing `> 1%`.
+- **Attempt budget**: **one implementation pass plus at most one repair round (`1 + 1`) per sub-step** (S15.0–S15.4).
+- **Kill criteria**:
+  - If **S15.0, S15.2, S15.3, or S15.4** fails its codegen gate, regresses any lane wall above `1.003`, or pushes any of the 7 non-call cases above `1.010` wall after its single repair round, **`git revert` that sub-step** and continue with the remaining independent sub-steps (each sub-step is self-contained).
+  - If **S15.1** fails the `<= 1.010` wall gate on `sentinel/heterogeneous_property_read` (or any other non-call case) on pass 1, its single repair round may restrict/adjust `FLAG_GET_NAMED_STATIC` (or the offending op's inline branch placement) to clear the Comet Lake 32 B layout stall while preserving the `-28.9%` `local_read` / `-12.0%` `empty_loop` / `-8.9%` `big.js` / `-8.6%` `matter-js` wins. If S15.1 still violates any non-call `<= 1.010` wall gate after its single repair round, stop and escalate to the lead (do not silently waive the gate).
+  - If the 3-block preview of the combined retained sub-steps misses `< 1.000` on any of the four aggregates (Development, External, Broad+Sentinel, 86-case Portfolio), execute at most one stage-level diagnosis/repair round; if still failing, revert runtime to `963d59b9` — never ship dual execution paths or relaxed gates.

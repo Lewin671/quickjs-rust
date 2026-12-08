@@ -1,0 +1,2685 @@
+{
+  "stage": "T077-stage15-plan",
+  "main_sha": "963d59b9baa066b064dd422ab049ced93d86faae",
+  "base_sha": "da537c752eeca0437e76e357aa4c13a5088f2076",
+  "imac_parta_job": "20261208T081340Z-t077-s15-parta-attr-r2",
+  "main_run_frame_dispatch_asm": {
+    "span_bytes": 14766,
+    "insns": 3461,
+    "subq_bytes": 152,
+    "rbp_refs": 215,
+    "active_ref_reloads": 66,
+    "frame_reloads": 67,
+    "pbc": 0
+  },
+  "part_a1_noncall7": [
+    {
+      "case": "broad/local_read",
+      "iterations": 18454937,
+      "main": {
+        "instructions": 4702866898,
+        "wall_ns": 251038895,
+        "insns_per_ns": 18.733618541461475
+      },
+      "base": {
+        "instructions": 4684115753,
+        "wall_ns": 233476496,
+        "insns_per_ns": 20.062472382659024
+      },
+      "ng": {
+        "instructions": 4560484259,
+        "wall_ns": 254834608,
+        "insns_per_ns": 17.895859180162844
+      },
+      "main_vs_base": {
+        "instructions": 1.004003134420406,
+        "wall": 1.0752212719519314
+      },
+      "main_vs_ng": {
+        "instructions": 1.0312209473629936,
+        "wall": 0.9851051902652092
+      },
+      "local_checks": {
+        "total_ops": 500177,
+        "local_checked": 400034,
+        "static_provable": 400024,
+        "all_fast_read_zero": 400032,
+        "all_fast_assign_zero": 400032
+      }
+    },
+    {
+      "case": "broad/empty_loop",
+      "iterations": 33554432,
+      "main": {
+        "instructions": 3959070203,
+        "wall_ns": 198248390,
+        "insns_per_ns": 19.970251475938845
+      },
+      "base": {
+        "instructions": 3925559101,
+        "wall_ns": 212505547,
+        "insns_per_ns": 18.472737095187448
+      },
+      "ng": {
+        "instructions": 4651165750,
+        "wall_ns": 256343419,
+        "insns_per_ns": 18.14427601903835
+      },
+      "main_vs_base": {
+        "instructions": 1.008536644370343,
+        "wall": 0.9329092477760121
+      },
+      "main_vs_ng": {
+        "instructions": 0.851199552069285,
+        "wall": 0.7733703122684807
+      },
+      "local_checks": {
+        "total_ops": 300183,
+        "local_checked": 200038,
+        "static_provable": 200028,
+        "all_fast_read_zero": 200036,
+        "all_fast_assign_zero": 200036
+      }
+    },
+    {
+      "case": "broad/property_read",
+      "iterations": 8388608,
+      "main": {
+        "instructions": 5597074649,
+        "wall_ns": 383566437,
+        "insns_per_ns": 14.592190841244017
+      },
+      "base": {
+        "instructions": 5487679750,
+        "wall_ns": 372610259,
+        "insns_per_ns": 14.727666824653907
+      },
+      "ng": {
+        "instructions": 4600875043,
+        "wall_ns": 269189755,
+        "insns_per_ns": 17.091568150504095
+      },
+      "main_vs_base": {
+        "instructions": 1.0199346361274089,
+        "wall": 1.0294038549271398
+      },
+      "main_vs_ng": {
+        "instructions": 1.2165239430954917,
+        "wall": 1.4248924035017603
+      },
+      "local_checks": {
+        "total_ops": 900170,
+        "local_checked": 800030,
+        "static_provable": 800020,
+        "all_fast_read_zero": 800028,
+        "all_fast_assign_zero": 800028
+      }
+    },
+    {
+      "case": "broad/branch_arithmetic",
+      "iterations": 11534336,
+      "main": {
+        "instructions": 4047492767,
+        "wall_ns": 215294813,
+        "insns_per_ns": 18.799769072931635
+      },
+      "base": {
+        "instructions": 3943587676,
+        "wall_ns": 228756770,
+        "insns_per_ns": 17.23921733988463
+      },
+      "ng": {
+        "instructions": 3624523811,
+        "wall_ns": 204166352,
+        "insns_per_ns": 17.752797047576184
+      },
+      "main_vs_base": {
+        "instructions": 1.0263478587359294,
+        "wall": 0.9411516564078082
+      },
+      "main_vs_ng": {
+        "instructions": 1.1166964208419157,
+        "wall": 1.054506831762366
+      },
+      "local_checks": {
+        "total_ops": 700186,
+        "local_checked": 400039,
+        "static_provable": 400029,
+        "all_fast_read_zero": 400037,
+        "all_fast_assign_zero": 400037
+      }
+    },
+    {
+      "case": "broad/global_read",
+      "iterations": 13182098,
+      "main": {
+        "instructions": 4383699700,
+        "wall_ns": 225428450,
+        "insns_per_ns": 19.446080119878392
+      },
+      "base": {
+        "instructions": 4370628176,
+        "wall_ns": 239786410,
+        "insns_per_ns": 18.227172157087633
+      },
+      "ng": {
+        "instructions": 3394759058,
+        "wall_ns": 216573454,
+        "insns_per_ns": 15.674862247891193
+      },
+      "main_vs_base": {
+        "instructions": 1.0029907655086696,
+        "wall": 0.9401218776326815
+      },
+      "main_vs_ng": {
+        "instructions": 1.2913139416093429,
+        "wall": 1.0408868023132696
+      },
+      "local_checks": {
+        "total_ops": 400174,
+        "local_checked": 300033,
+        "static_provable": 200023,
+        "all_fast_read_zero": 300031,
+        "all_fast_assign_zero": 300031
+      }
+    },
+    {
+      "case": "broad/property_write",
+      "iterations": 2883584,
+      "main": {
+        "instructions": 3643801019,
+        "wall_ns": 223471102,
+        "insns_per_ns": 16.305468520936547
+      },
+      "base": {
+        "instructions": 3557306022,
+        "wall_ns": 232194835,
+        "insns_per_ns": 15.320349490116781
+      },
+      "ng": {
+        "instructions": 2988711474,
+        "wall_ns": 182787438,
+        "insns_per_ns": 16.350748753314218
+      },
+      "main_vs_base": {
+        "instructions": 1.0243147473017715,
+        "wall": 0.962429254724809
+      },
+      "main_vs_ng": {
+        "instructions": 1.219187951295696,
+        "wall": 1.2225736322208314
+      },
+      "local_checks": {
+        "total_ops": 1400186,
+        "local_checked": 1000038,
+        "static_provable": 1000028,
+        "all_fast_read_zero": 1000036,
+        "all_fast_assign_zero": 1000036
+      }
+    },
+    {
+      "case": "sentinel/heterogeneous_property_read",
+      "iterations": 3844778,
+      "main": {
+        "instructions": 4555856987,
+        "wall_ns": 239356181,
+        "insns_per_ns": 19.03379711343239
+      },
+      "base": {
+        "instructions": 4555767912,
+        "wall_ns": 240687971,
+        "insns_per_ns": 18.928108010848618
+      },
+      "ng": {
+        "instructions": 3757913737,
+        "wall_ns": 259144712,
+        "insns_per_ns": 14.501217130758972
+      },
+      "main_vs_base": {
+        "instructions": 1.000019552137361,
+        "wall": 0.9944667363538496
+      },
+      "main_vs_ng": {
+        "instructions": 1.2123367660474853,
+        "wall": 0.923639070821557
+      },
+      "local_checks": {
+        "total_ops": 1201091,
+        "local_checked": 900480,
+        "static_provable": 800404,
+        "all_fast_read_zero": 900478,
+        "all_fast_assign_zero": 900478
+      }
+    }
+  ],
+  "part_a2_dev10": [
+    {
+      "case": "development/lodash/transform",
+      "main": {
+        "instructions": 11727828356,
+        "wall_ns": 1018868638,
+        "insns_per_ns": 11.510638288976365
+      },
+      "base": {
+        "instructions": 12606817836,
+        "wall_ns": 1056538309,
+        "insns_per_ns": 11.932191884203604
+      },
+      "ng": {
+        "instructions": 8120757951,
+        "wall_ns": 631924906,
+        "insns_per_ns": 12.85082748582155
+      },
+      "main_vs_base": {
+        "instructions": 0.9302766573266443,
+        "wall": 0.9643461380632248
+      },
+      "main_vs_ng": {
+        "instructions": 1.4441790319037673,
+        "wall": 1.612325496789329
+      },
+      "samples": 2163,
+      "category_pct": {
+        "dispatch": 52.3,
+        "property": 2.3,
+        "calls_fast": 15.3,
+        "calls_mat_slow": 17.0,
+        "alloc_rc": 4.6,
+        "builtins": 1.5,
+        "parse_compile": 1.2,
+        "other": 6.0
+      },
+      "local_checks": {
+        "total_ops": 75409447,
+        "local_checked": 31554842,
+        "static_provable": 24932736,
+        "all_fast_read_zero": 26404000,
+        "all_fast_assign_zero": 26404000
+      },
+      "materialization_events": 726532,
+      "materialized_frames": 1410869,
+      "materializers_by_bucket": {
+        "binary_add": {
+          "events": 562777,
+          "frames": 1125295
+        },
+        "fn_proto_call": {
+          "events": 81274,
+          "frames": 81274
+        },
+        "get_set_prop": {
+          "events": 40470,
+          "frames": 160755
+        },
+        "call_js_non_fast": {
+          "events": 40264,
+          "frames": 40270
+        },
+        "call_other": {
+          "events": 1541,
+          "frames": 3043
+        },
+        "compare_jump": {
+          "events": 163,
+          "frames": 163
+        },
+        "get_prop_named": {
+          "events": 22,
+          "frames": 39
+        },
+        "other": {
+          "events": 15,
+          "frames": 23
+        },
+        "get_method_named": {
+          "events": 5,
+          "frames": 6
+        },
+        "new": {
+          "events": 1,
+          "frames": 1
+        }
+      },
+      "top_materializers": [
+        {
+          "events": 562517,
+          "frames": 1125034,
+          "reason": "Binary(op=12):Num+Undef"
+        },
+        {
+          "events": 81274,
+          "frames": 81274,
+          "reason": "CallResolved:native:call"
+        },
+        {
+          "events": 40469,
+          "frames": 160754,
+          "reason": "GetProp"
+        },
+        {
+          "events": 40260,
+          "frames": 40266,
+          "reason": "Call:js:has_tpl(fck=1)"
+        },
+        {
+          "events": 1539,
+          "frames": 3041,
+          "reason": "CallLocal:nonfn:Undef"
+        },
+        {
+          "events": 196,
+          "frames": 196,
+          "reason": "Binary(op=21):Obj+Undef"
+        },
+        {
+          "events": 160,
+          "frames": 160,
+          "reason": "CompareConstJumpFalse"
+        },
+        {
+          "events": 63,
+          "frames": 63,
+          "reason": "Binary(op=13):Undef+Undef"
+        },
+        {
+          "events": 10,
+          "frames": 17,
+          "reason": "GetPropNamed:Obj.length"
+        },
+        {
+          "events": 8,
+          "frames": 15,
+          "reason": "GetPropNamed:Obj.constructor"
+        }
+      ]
+    },
+    {
+      "case": "development/meriyah/parse",
+      "main": {
+        "instructions": 11353518430,
+        "wall_ns": 1304463551,
+        "insns_per_ns": 8.703591925812269
+      },
+      "base": {
+        "instructions": 11859595726,
+        "wall_ns": 1310992915,
+        "insns_per_ns": 9.046269884685074
+      },
+      "ng": {
+        "instructions": 7337518171,
+        "wall_ns": 759008309,
+        "insns_per_ns": 9.66724353870018
+      },
+      "main_vs_base": {
+        "instructions": 0.9573276098366054,
+        "wall": 0.9950195276226951
+      },
+      "main_vs_ng": {
+        "instructions": 1.5473240631788003,
+        "wall": 1.7186419905187098
+      },
+      "samples": 2960,
+      "category_pct": {
+        "dispatch": 41.8,
+        "property": 15.6,
+        "calls_fast": 5.5,
+        "calls_mat_slow": 10.9,
+        "alloc_rc": 17.5,
+        "builtins": 4.9,
+        "parse_compile": 0.0,
+        "other": 3.9
+      },
+      "local_checks": {
+        "total_ops": 63881720,
+        "local_checked": 28463169,
+        "static_provable": 24456052,
+        "all_fast_read_zero": 24721116,
+        "all_fast_assign_zero": 24727462
+      },
+      "materialization_events": 477120,
+      "materialized_frames": 555108,
+      "materializers_by_bucket": {
+        "other": {
+          "events": 260002,
+          "frames": 271698
+        },
+        "call_js_non_fast": {
+          "events": 193686,
+          "frames": 258672
+        },
+        "get_set_prop": {
+          "events": 16899,
+          "frames": 18198
+        },
+        "get_prop_named": {
+          "events": 5233,
+          "frames": 5240
+        },
+        "call_other": {
+          "events": 1299,
+          "frames": 1299
+        },
+        "get_method_named": {
+          "events": 1,
+          "frames": 1
+        }
+      },
+      "top_materializers": [
+        {
+          "events": 167700,
+          "frames": 175498,
+          "reason": "FunctionPrologueEnd"
+        },
+        {
+          "events": 109205,
+          "frames": 163795,
+          "reason": "Call:js:has_tpl(fck=3)"
+        },
+        {
+          "events": 81880,
+          "frames": 92276,
+          "reason": "Call:js:has_tpl(fck=5)"
+        },
+        {
+          "events": 79304,
+          "frames": 79304,
+          "reason": "SetPropNamed"
+        },
+        {
+          "events": 16899,
+          "frames": 18198,
+          "reason": "GetProp"
+        },
+        {
+          "events": 9099,
+          "frames": 11698,
+          "reason": "Unary"
+        },
+        {
+          "events": 5198,
+          "frames": 5198,
+          "reason": "GetPropNamed:Obj.tokenStart"
+        },
+        {
+          "events": 2600,
+          "frames": 2600,
+          "reason": "Call:js:has_tpl(fck=1)"
+        },
+        {
+          "events": 2598,
+          "frames": 2598,
+          "reason": "EnumerateKeys"
+        },
+        {
+          "events": 1299,
+          "frames": 1299,
+          "reason": "CallGlobal:?"
+        }
+      ]
+    },
+    {
+      "case": "development/immutable/persistent",
+      "main": {
+        "instructions": 15838713017,
+        "wall_ns": 1582515456,
+        "insns_per_ns": 10.008567661660804
+      },
+      "base": {
+        "instructions": 16638488642,
+        "wall_ns": 1601269800,
+        "insns_per_ns": 10.390808995460977
+      },
+      "ng": {
+        "instructions": 10702681039,
+        "wall_ns": 930946372,
+        "insns_per_ns": 11.496560232580185
+      },
+      "main_vs_base": {
+        "instructions": 0.9519321951525602,
+        "wall": 0.98828783007086
+      },
+      "main_vs_ng": {
+        "instructions": 1.479882747069129,
+        "wall": 1.6998996973372382
+      },
+      "samples": 3494,
+      "category_pct": {
+        "dispatch": 47.3,
+        "property": 7.3,
+        "calls_fast": 10.0,
+        "calls_mat_slow": 22.2,
+        "alloc_rc": 6.5,
+        "builtins": 0.5,
+        "parse_compile": 0.1,
+        "other": 6.1
+      },
+      "local_checks": {
+        "total_ops": 86297468,
+        "local_checked": 46162780,
+        "static_provable": 35002816,
+        "all_fast_read_zero": 38020030,
+        "all_fast_assign_zero": 38020030
+      },
+      "materialization_events": 880196,
+      "materialized_frames": 1921891,
+      "materializers_by_bucket": {
+        "call_js_non_fast": {
+          "events": 158628,
+          "frames": 225258
+        },
+        "compare_jump": {
+          "events": 150124,
+          "frames": 275128
+        },
+        "get_set_prop": {
+          "events": 126615,
+          "frames": 328184
+        },
+        "fn_proto_call": {
+          "events": 75001,
+          "frames": 100004
+        },
+        "new": {
+          "events": 103497,
+          "frames": 183411
+        },
+        "binary_add": {
+          "events": 99988,
+          "frames": 198821
+        },
+        "get_prop_named": {
+          "events": 120761,
+          "frames": 523717
+        },
+        "other": {
+          "events": 41666,
+          "frames": 83323
+        },
+        "call_other": {
+          "events": 3911,
+          "frames": 4036
+        },
+        "get_method_named": {
+          "events": 5,
+          "frames": 9
+        }
+      },
+      "top_materializers": [
+        {
+          "events": 158622,
+          "frames": 225252,
+          "reason": "Call:js:has_tpl(fck=1)"
+        },
+        {
+          "events": 150124,
+          "frames": 275128,
+          "reason": "CompareJumpFalse"
+        },
+        {
+          "events": 126615,
+          "frames": 328184,
+          "reason": "GetProp"
+        },
+        {
+          "events": 75001,
+          "frames": 100004,
+          "reason": "CallResolved:native:call"
+        },
+        {
+          "events": 54033,
+          "frames": 84574,
+          "reason": "New:js:has_tpl(fck=0)"
+        },
+        {
+          "events": 49985,
+          "frames": 148818,
+          "reason": "Binary(op=10):Num+Undef"
+        },
+        {
+          "events": 49464,
+          "frames": 98837,
+          "reason": "New:native:Array"
+        },
+        {
+          "events": 45672,
+          "frames": 148711,
+          "reason": "GetPropNamed:Str.equals"
+        },
+        {
+          "events": 41647,
+          "frames": 83300,
+          "reason": "Unary"
+        },
+        {
+          "events": 25029,
+          "frames": 25029,
+          "reason": "GetPropNamed:Num.valueOf"
+        }
+      ]
+    },
+    {
+      "case": "development/moment/dates",
+      "main": {
+        "instructions": 29384752844,
+        "wall_ns": 4089897366,
+        "insns_per_ns": 7.18471644014355
+      },
+      "base": {
+        "instructions": 31415564635,
+        "wall_ns": 4211239773,
+        "insns_per_ns": 7.459932544429832
+      },
+      "ng": {
+        "instructions": 25561752605,
+        "wall_ns": 2706861972,
+        "insns_per_ns": 9.443315865165214
+      },
+      "main_vs_base": {
+        "instructions": 0.9353565083233463,
+        "wall": 0.9711860607467719
+      },
+      "main_vs_ng": {
+        "instructions": 1.1495593943841003,
+        "wall": 1.510936799994322
+      },
+      "samples": 6191,
+      "category_pct": {
+        "dispatch": 37.8,
+        "property": 22.1,
+        "calls_fast": 8.0,
+        "calls_mat_slow": 15.9,
+        "alloc_rc": 7.4,
+        "builtins": 3.6,
+        "parse_compile": 0.0,
+        "other": 5.3
+      },
+      "local_checks": {
+        "total_ops": 153089756,
+        "local_checked": 54328258,
+        "static_provable": 44441033,
+        "all_fast_read_zero": 46971094,
+        "all_fast_assign_zero": 46971094
+      },
+      "materialization_events": 1768942,
+      "materialized_frames": 3580794,
+      "materializers_by_bucket": {
+        "fn_proto_call": {
+          "events": 912066,
+          "frames": 2553513
+        },
+        "binary_add": {
+          "events": 369603,
+          "frames": 492001
+        },
+        "other": {
+          "events": 328849,
+          "frames": 340844
+        },
+        "new": {
+          "events": 95998,
+          "frames": 131996
+        },
+        "call_other_native": {
+          "events": 62398,
+          "frames": 62398
+        },
+        "get_prop_named": {
+          "events": 25,
+          "frames": 36
+        },
+        "get_method_named": {
+          "events": 3,
+          "frames": 6
+        }
+      },
+      "top_materializers": [
+        {
+          "events": 912066,
+          "frames": 2553513,
+          "reason": "CallResolved:native:call"
+        },
+        {
+          "events": 228001,
+          "frames": 324001,
+          "reason": "Binary(op=21):Num+Undef"
+        },
+        {
+          "events": 144005,
+          "frames": 144005,
+          "reason": "EnumerateKeys"
+        },
+        {
+          "events": 112815,
+          "frames": 124810,
+          "reason": "TypeofGlobal"
+        },
+        {
+          "events": 83999,
+          "frames": 119997,
+          "reason": "New:js:has_tpl(fck=0)"
+        },
+        {
+          "events": 71999,
+          "frames": 71999,
+          "reason": "Unary"
+        },
+        {
+          "events": 48002,
+          "frames": 60002,
+          "reason": "Binary(op=21):Num+Fn"
+        },
+        {
+          "events": 47999,
+          "frames": 47999,
+          "reason": "CallResolved:native:UTC"
+        },
+        {
+          "events": 43199,
+          "frames": 43199,
+          "reason": "Add(op=0):Str+Num"
+        },
+        {
+          "events": 36000,
+          "frames": 47999,
+          "reason": "Binary(op=21):Obj+Undef"
+        }
+      ]
+    },
+    {
+      "case": "development/diff/compare",
+      "main": {
+        "instructions": 22176252904,
+        "wall_ns": 2075543111,
+        "insns_per_ns": 10.68455421931248
+      },
+      "base": {
+        "instructions": 22944718756,
+        "wall_ns": 2090561237,
+        "insns_per_ns": 10.975387063488348
+      },
+      "ng": {
+        "instructions": 20274819670,
+        "wall_ns": 1747058583,
+        "insns_per_ns": 11.605117233781966
+      },
+      "main_vs_base": {
+        "instructions": 0.966507941972527,
+        "wall": 0.9928162228715427
+      },
+      "main_vs_ng": {
+        "instructions": 1.09378299116581,
+        "wall": 1.1880214728895557
+      },
+      "samples": 4956,
+      "category_pct": {
+        "dispatch": 57.1,
+        "property": 17.9,
+        "calls_fast": 3.8,
+        "calls_mat_slow": 5.7,
+        "alloc_rc": 9.5,
+        "builtins": 4.3,
+        "parse_compile": 0.0,
+        "other": 1.8
+      },
+      "local_checks": {
+        "total_ops": 140049838,
+        "local_checked": 62039918,
+        "static_provable": 41341322,
+        "all_fast_read_zero": 61635915,
+        "all_fast_assign_zero": 61760555
+      },
+      "materialization_events": 56650,
+      "materialized_frames": 58245,
+      "materializers_by_bucket": {
+        "call_js_non_fast": {
+          "events": 33759,
+          "frames": 33759
+        },
+        "call_other_native": {
+          "events": 12234,
+          "frames": 12234
+        },
+        "other": {
+          "events": 10012,
+          "frames": 11607
+        },
+        "get_set_prop": {
+          "events": 319,
+          "frames": 319
+        },
+        "binary_add": {
+          "events": 318,
+          "frames": 318
+        },
+        "get_prop_named": {
+          "events": 7,
+          "frames": 7
+        },
+        "get_method_named": {
+          "events": 1,
+          "frames": 1
+        }
+      },
+      "top_materializers": [
+        {
+          "events": 33600,
+          "frames": 33600,
+          "reason": "CallResolved:js:has_tpl(fck=1)"
+        },
+        {
+          "events": 10635,
+          "frames": 10635,
+          "reason": "CallResolved:native:join"
+        },
+        {
+          "events": 6495,
+          "frames": 7135,
+          "reason": "NewRegExp"
+        },
+        {
+          "events": 2239,
+          "frames": 2558,
+          "reason": "FreshIterationScope"
+        },
+        {
+          "events": 1280,
+          "frames": 1280,
+          "reason": "CallResolved:native:map"
+        },
+        {
+          "events": 1118,
+          "frames": 1754,
+          "reason": "FunctionPrologueEnd"
+        },
+        {
+          "events": 319,
+          "frames": 319,
+          "reason": "CallResolved:native:from"
+        },
+        {
+          "events": 319,
+          "frames": 319,
+          "reason": "GetProp"
+        },
+        {
+          "events": 318,
+          "frames": 318,
+          "reason": "Add(op=0):Str+Num"
+        },
+        {
+          "events": 160,
+          "frames": 160,
+          "reason": "StoreLocal"
+        }
+      ]
+    },
+    {
+      "case": "development/papaparse/csv",
+      "main": {
+        "instructions": 10477065830,
+        "wall_ns": 982806502,
+        "insns_per_ns": 10.660354615765455
+      },
+      "base": {
+        "instructions": 11034235038,
+        "wall_ns": 1012874888,
+        "insns_per_ns": 10.893976313094258
+      },
+      "ng": {
+        "instructions": 11758546343,
+        "wall_ns": 978557447,
+        "insns_per_ns": 12.016204443641621
+      },
+      "main_vs_base": {
+        "instructions": 0.9495054069374809,
+        "wall": 0.9703138202395635
+      },
+      "main_vs_ng": {
+        "instructions": 0.891017097214327,
+        "wall": 1.0043421620396702
+      },
+      "samples": 1867,
+      "category_pct": {
+        "dispatch": 34.9,
+        "property": 16.1,
+        "calls_fast": 2.9,
+        "calls_mat_slow": 17.6,
+        "alloc_rc": 10.1,
+        "builtins": 13.7,
+        "parse_compile": 0.0,
+        "other": 4.7
+      },
+      "local_checks": {
+        "total_ops": 39827849,
+        "local_checked": 16689598,
+        "static_provable": 9183826,
+        "all_fast_read_zero": 15090514,
+        "all_fast_assign_zero": 15090514
+      },
+      "materialization_events": 294899,
+      "materialized_frames": 516055,
+      "materializers_by_bucket": {
+        "get_set_prop": {
+          "events": 221153,
+          "frames": 442306
+        },
+        "call_other_native": {
+          "events": 41719,
+          "frames": 41719
+        },
+        "get_prop_named": {
+          "events": 32012,
+          "frames": 32015
+        },
+        "other": {
+          "events": 11,
+          "frames": 11
+        },
+        "call_other": {
+          "events": 1,
+          "frames": 1
+        },
+        "get_method_named": {
+          "events": 3,
+          "frames": 3
+        }
+      },
+      "top_materializers": [
+        {
+          "events": 221153,
+          "frames": 442306,
+          "reason": "GetProp"
+        },
+        {
+          "events": 41719,
+          "frames": 41719,
+          "reason": "CallResolved:native:replace"
+        },
+        {
+          "events": 32000,
+          "frames": 32000,
+          "reason": "GetPropNamed:Num.constructor"
+        },
+        {
+          "events": 6,
+          "frames": 6,
+          "reason": "GetPropNamed:Undef.header"
+        },
+        {
+          "events": 5,
+          "frames": 5,
+          "reason": "EnumerateKeys"
+        },
+        {
+          "events": 5,
+          "frames": 5,
+          "reason": "NewRegExp"
+        },
+        {
+          "events": 3,
+          "frames": 6,
+          "reason": "GetPropNamed:Undef.dynamicTypingFunction"
+        },
+        {
+          "events": 2,
+          "frames": 2,
+          "reason": "GetPropNamed:Obj.dynamicTyping"
+        },
+        {
+          "events": 1,
+          "frames": 1,
+          "reason": "CallGlobal:?"
+        },
+        {
+          "events": 1,
+          "frames": 1,
+          "reason": "GetMethodNamed:Obj.test"
+        }
+      ]
+    },
+    {
+      "case": "development/js-yaml/document",
+      "main": {
+        "instructions": 10964430196,
+        "wall_ns": 1193613814,
+        "insns_per_ns": 9.185910943219026
+      },
+      "base": {
+        "instructions": 12386592144,
+        "wall_ns": 1296123649,
+        "insns_per_ns": 9.556643884676161
+      },
+      "ng": {
+        "instructions": 9217117344,
+        "wall_ns": 982140664,
+        "insns_per_ns": 9.384722251964511
+      },
+      "main_vs_base": {
+        "instructions": 0.8851853737116154,
+        "wall": 0.9209104508824528
+      },
+      "main_vs_ng": {
+        "instructions": 1.189572594856616,
+        "wall": 1.2153185971739788
+      },
+      "samples": 2755,
+      "category_pct": {
+        "dispatch": 53.4,
+        "property": 8.9,
+        "calls_fast": 11.9,
+        "calls_mat_slow": 13.3,
+        "alloc_rc": 3.4,
+        "builtins": 5.1,
+        "parse_compile": 0.0,
+        "other": 4.0
+      },
+      "local_checks": {
+        "total_ops": 92111240,
+        "local_checked": 41589134,
+        "static_provable": 36067856,
+        "all_fast_read_zero": 36072478,
+        "all_fast_assign_zero": 36072478
+      },
+      "materialization_events": 339824,
+      "materialized_frames": 636780,
+      "materializers_by_bucket": {
+        "fn_proto_call": {
+          "events": 118891,
+          "frames": 214153
+        },
+        "binary_add": {
+          "events": 84027,
+          "frames": 226890
+        },
+        "call_other_native": {
+          "events": 56030,
+          "frames": 74241
+        },
+        "call_other": {
+          "events": 30814,
+          "frames": 30818
+        },
+        "compare_jump": {
+          "events": 19611,
+          "frames": 39222
+        },
+        "other": {
+          "events": 23429,
+          "frames": 44430
+        },
+        "get_method_named": {
+          "events": 7003,
+          "frames": 7003
+        },
+        "get_prop_named": {
+          "events": 17,
+          "frames": 21
+        },
+        "call_js_non_fast": {
+          "events": 1,
+          "frames": 1
+        },
+        "new": {
+          "events": 1,
+          "frames": 1
+        }
+      },
+      "top_materializers": [
+        {
+          "events": 118891,
+          "frames": 214153,
+          "reason": "CallResolved:native:call"
+        },
+        {
+          "events": 84027,
+          "frames": 226890,
+          "reason": "Add(op=0):Str+Str"
+        },
+        {
+          "events": 51827,
+          "frames": 70038,
+          "reason": "CallResolved:native:exec"
+        },
+        {
+          "events": 30813,
+          "frames": 30815,
+          "reason": "CallGlobal:?"
+        },
+        {
+          "events": 19611,
+          "frames": 39222,
+          "reason": "CompareJumpFalse"
+        },
+        {
+          "events": 19602,
+          "frames": 39203,
+          "reason": "StoreLocal"
+        },
+        {
+          "events": 7001,
+          "frames": 7001,
+          "reason": "GetMethodNamed:Num.toString"
+        },
+        {
+          "events": 4203,
+          "frames": 4203,
+          "reason": "CallResolved:native:keys"
+        },
+        {
+          "events": 3823,
+          "frames": 5222,
+          "reason": "NewRegExp"
+        },
+        {
+          "events": 9,
+          "frames": 12,
+          "reason": "GetPropNamed:Obj.input"
+        }
+      ]
+    },
+    {
+      "case": "development/big.js/arith",
+      "main": {
+        "instructions": 12289374725,
+        "wall_ns": 816431275,
+        "insns_per_ns": 15.052552616875193
+      },
+      "base": {
+        "instructions": 12433253758,
+        "wall_ns": 831765090,
+        "insns_per_ns": 14.948035097265263
+      },
+      "ng": {
+        "instructions": 12919448590,
+        "wall_ns": 823610626,
+        "insns_per_ns": 15.68635491354139
+      },
+      "main_vs_base": {
+        "instructions": 0.9884278857489398,
+        "wall": 0.981564728810631
+      },
+      "main_vs_ng": {
+        "instructions": 0.9512305915681499,
+        "wall": 0.991283076282214
+      },
+      "samples": 1961,
+      "category_pct": {
+        "dispatch": 94.2,
+        "property": 2.7,
+        "calls_fast": 0.0,
+        "calls_mat_slow": 0.4,
+        "alloc_rc": 1.2,
+        "builtins": 0.5,
+        "parse_compile": 0.0,
+        "other": 1.1
+      },
+      "local_checks": {
+        "total_ops": 189083667,
+        "local_checked": 108127451,
+        "static_provable": 107894636,
+        "all_fast_read_zero": 100489627,
+        "all_fast_assign_zero": 100489627
+      },
+      "materialization_events": 17404,
+      "materialized_frames": 18302,
+      "materializers_by_bucket": {
+        "new": {
+          "events": 8394,
+          "frames": 8693
+        },
+        "compare_jump": {
+          "events": 4209,
+          "frames": 4209
+        },
+        "other": {
+          "events": 2101,
+          "frames": 2101
+        },
+        "call_other_native": {
+          "events": 2699,
+          "frames": 3298
+        },
+        "get_method_named": {
+          "events": 1,
+          "frames": 1
+        }
+      },
+      "top_materializers": [
+        {
+          "events": 8394,
+          "frames": 8693,
+          "reason": "New:js:has_tpl(fck=0)"
+        },
+        {
+          "events": 4209,
+          "frames": 4209,
+          "reason": "CompareJumpFalse"
+        },
+        {
+          "events": 2101,
+          "frames": 2101,
+          "reason": "NewRegExp"
+        },
+        {
+          "events": 1799,
+          "frames": 2398,
+          "reason": "CallResolved:native:join"
+        },
+        {
+          "events": 900,
+          "frames": 900,
+          "reason": "CallResolved:native:replace"
+        },
+        {
+          "events": 1,
+          "frames": 1,
+          "reason": "GetMethodNamed:Obj.test"
+        }
+      ]
+    },
+    {
+      "case": "development/matter-js/simulate",
+      "main": {
+        "instructions": 18960624533,
+        "wall_ns": 1375266209,
+        "insns_per_ns": 13.78687588549629
+      },
+      "base": {
+        "instructions": 18880823132,
+        "wall_ns": 1383786812,
+        "insns_per_ns": 13.644314982819767
+      },
+      "ng": {
+        "instructions": 17659583560,
+        "wall_ns": 1271579320,
+        "insns_per_ns": 13.887913464965756
+      },
+      "main_vs_base": {
+        "instructions": 1.0042265848497225,
+        "wall": 0.9938425464630024
+      },
+      "main_vs_ng": {
+        "instructions": 1.073673366564936,
+        "wall": 1.081541817619368
+      },
+      "samples": 3465,
+      "category_pct": {
+        "dispatch": 81.2,
+        "property": 13.0,
+        "calls_fast": 1.4,
+        "calls_mat_slow": 2.8,
+        "alloc_rc": 0.3,
+        "builtins": 0.0,
+        "parse_compile": 0.0,
+        "other": 1.3
+      },
+      "local_checks": {
+        "total_ops": 229348352,
+        "local_checked": 152342619,
+        "static_provable": 151234596,
+        "all_fast_read_zero": 69081251,
+        "all_fast_assign_zero": 69081251
+      },
+      "materialization_events": 43183,
+      "materialized_frames": 80912,
+      "materializers_by_bucket": {
+        "get_method_named": {
+          "events": 33202,
+          "frames": 66395
+        },
+        "call_other_native": {
+          "events": 4534,
+          "frames": 8087
+        },
+        "get_prop_named": {
+          "events": 3308,
+          "frames": 3310
+        },
+        "other": {
+          "events": 1980,
+          "frames": 2961
+        },
+        "get_set_prop": {
+          "events": 119,
+          "frames": 119
+        },
+        "call_js_non_fast": {
+          "events": 26,
+          "frames": 26
+        },
+        "binary_add": {
+          "events": 14,
+          "frames": 14
+        }
+      },
+      "top_materializers": [
+        {
+          "events": 33133,
+          "frames": 66285,
+          "reason": "GetMethodNamed:Num.toString"
+        },
+        {
+          "events": 3594,
+          "frames": 7147,
+          "reason": "CallResolved:native:keys"
+        },
+        {
+          "events": 3282,
+          "frames": 3282,
+          "reason": "GetPropNamed:Obj.positionPrev"
+        },
+        {
+          "events": 1799,
+          "frames": 2698,
+          "reason": "TypeofGlobal"
+        },
+        {
+          "events": 899,
+          "frames": 899,
+          "reason": "CallResolved:native:sort"
+        },
+        {
+          "events": 119,
+          "frames": 119,
+          "reason": "GetProp"
+        },
+        {
+          "events": 83,
+          "frames": 124,
+          "reason": "EnumerateKeys"
+        },
+        {
+          "events": 67,
+          "frames": 108,
+          "reason": "GetMethodNamed:Num.toFixed"
+        },
+        {
+          "events": 52,
+          "frames": 52,
+          "reason": "SetPropNamed"
+        },
+        {
+          "events": 42,
+          "frames": 83,
+          "reason": "StoreLocal"
+        }
+      ]
+    },
+    {
+      "case": "development/graphlib/paths",
+      "main": {
+        "instructions": 5266867631,
+        "wall_ns": 561452041,
+        "insns_per_ns": 9.380797016285136
+      },
+      "base": {
+        "instructions": 6046729721,
+        "wall_ns": 602381162,
+        "insns_per_ns": 10.038045846128236
+      },
+      "ng": {
+        "instructions": 4908938572,
+        "wall_ns": 448595586,
+        "insns_per_ns": 10.94290431114496
+      },
+      "main_vs_base": {
+        "instructions": 0.8710274601340992,
+        "wall": 0.9320544472803417
+      },
+      "main_vs_ng": {
+        "instructions": 1.072913737613582,
+        "wall": 1.2515772747705993
+      },
+      "samples": 908,
+      "category_pct": {
+        "dispatch": 52.6,
+        "property": 23.8,
+        "calls_fast": 7.7,
+        "calls_mat_slow": 8.8,
+        "alloc_rc": 5.2,
+        "builtins": 0.6,
+        "parse_compile": 0.0,
+        "other": 1.3
+      },
+      "local_checks": {
+        "total_ops": 25573904,
+        "local_checked": 13308299,
+        "static_provable": 9750606,
+        "all_fast_read_zero": 5725035,
+        "all_fast_assign_zero": 13239296
+      },
+      "materialization_events": 117728,
+      "materialized_frames": 138833,
+      "materializers_by_bucket": {
+        "call_other": {
+          "events": 47999,
+          "frames": 47999
+        },
+        "call_js_non_fast": {
+          "events": 38004,
+          "frames": 38004
+        },
+        "binary_add": {
+          "events": 28979,
+          "frames": 49785
+        },
+        "call_other_native": {
+          "events": 2741,
+          "frames": 3040
+        },
+        "get_method_named": {
+          "events": 2,
+          "frames": 2
+        },
+        "other": {
+          "events": 2,
+          "frames": 2
+        },
+        "get_prop_named": {
+          "events": 1,
+          "frames": 1
+        }
+      },
+      "top_materializers": [
+        {
+          "events": 47999,
+          "frames": 47999,
+          "reason": "CallGlobal:String"
+        },
+        {
+          "events": 38004,
+          "frames": 38004,
+          "reason": "CallResolved:js:has_tpl(fck=1)"
+        },
+        {
+          "events": 28056,
+          "frames": 48862,
+          "reason": "Add(op=0):Str+Str"
+        },
+        {
+          "events": 2741,
+          "frames": 3040,
+          "reason": "CallResolved:native:keys"
+        },
+        {
+          "events": 923,
+          "frames": 923,
+          "reason": "Binary(op=20):Str+Undef"
+        },
+        {
+          "events": 2,
+          "frames": 2,
+          "reason": "GetMethodNamed:Obj.edge"
+        },
+        {
+          "events": 2,
+          "frames": 2,
+          "reason": "GetThisMethodNamed"
+        },
+        {
+          "events": 1,
+          "frames": 1,
+          "reason": "GetPropNamed:Obj.priority"
+        }
+      ]
+    }
+  ],
+  "part_a3_materializer_totals": {
+    "binary_add": {
+      "events": 1145706,
+      "frames": 2093124
+    },
+    "fn_proto_call": {
+      "events": 1187232,
+      "frames": 2948944
+    },
+    "get_set_prop": {
+      "events": 405575,
+      "frames": 949881
+    },
+    "call_js_non_fast": {
+      "events": 464368,
+      "frames": 595990
+    },
+    "call_other": {
+      "events": 85565,
+      "frames": 87196
+    },
+    "compare_jump": {
+      "events": 174107,
+      "frames": 318722
+    },
+    "get_prop_named": {
+      "events": 161386,
+      "frames": 564386
+    },
+    "other": {
+      "events": 668067,
+      "frames": 757000
+    },
+    "get_method_named": {
+      "events": 40226,
+      "frames": 73427
+    },
+    "new": {
+      "events": 207891,
+      "frames": 324102
+    },
+    "call_other_native": {
+      "events": 182355,
+      "frames": 205017
+    }
+  },
+  "prototypes": {
+    "proto1_buggy_zero_stamped": {
+      "sha": "017b4da3b14ed4813e9f2ad72d4ae36e4bc9505a",
+      "branch_deleted": "exp/s15-proto1",
+      "note": "module_live_candidates masked 100% of function locals (stamped=0); measures untaken static-flag check cost",
+      "inner_asm": {
+        "span_bytes": 14958,
+        "insns": 3542,
+        "subq_bytes": 152,
+        "rbp_refs": 250,
+        "pbc": 0
+      },
+      "screen": {
+        "job": "20261208T085516Z-t077-s15-proto1",
+        "groups": {
+          "dev": {
+            "count": 10,
+            "geomean_instructions": 1.0078,
+            "geomean_wall": 1.005,
+            "cases": {
+              "development/lodash/transform": {
+                "instructions_median": 1.0069,
+                "instructions_min": 1.006,
+                "instructions_max": 1.0076,
+                "wall_median": 1.0053,
+                "wall_min": 0.996,
+                "wall_max": 1.0176
+              },
+              "development/meriyah/parse": {
+                "instructions_median": 1.0011,
+                "instructions_min": 0.9998,
+                "instructions_max": 1.0033,
+                "wall_median": 0.9957,
+                "wall_min": 0.9749,
+                "wall_max": 1.0154
+              },
+              "development/immutable/persistent": {
+                "instructions_median": 1.0087,
+                "instructions_min": 1.0086,
+                "instructions_max": 1.0089,
+                "wall_median": 1.0105,
+                "wall_min": 0.9793,
+                "wall_max": 1.049
+              },
+              "development/moment/dates": {
+                "instructions_median": 1.0066,
+                "instructions_min": 1.0065,
+                "instructions_max": 1.0068,
+                "wall_median": 0.9976,
+                "wall_min": 0.9763,
+                "wall_max": 1.0156
+              },
+              "development/diff/compare": {
+                "instructions_median": 1.0104,
+                "instructions_min": 1.0104,
+                "instructions_max": 1.0104,
+                "wall_median": 1.0151,
+                "wall_min": 1.0041,
+                "wall_max": 1.0489
+              },
+              "development/papaparse/csv": {
+                "instructions_median": 1.0051,
+                "instructions_min": 1.004,
+                "instructions_max": 1.0069,
+                "wall_median": 1.0076,
+                "wall_min": 0.9856,
+                "wall_max": 1.0557
+              },
+              "development/js-yaml/document": {
+                "instructions_median": 1.0124,
+                "instructions_min": 1.0121,
+                "instructions_max": 1.0124,
+                "wall_median": 1.0038,
+                "wall_min": 0.993,
+                "wall_max": 1.0292
+              },
+              "development/big.js/arith": {
+                "instructions_median": 1.0018,
+                "instructions_min": 1.0018,
+                "instructions_max": 1.0018,
+                "wall_median": 1.0022,
+                "wall_min": 0.9562,
+                "wall_max": 1.0111
+              },
+              "development/matter-js/simulate": {
+                "instructions_median": 1.0167,
+                "instructions_min": 1.0166,
+                "instructions_max": 1.0167,
+                "wall_median": 1.0071,
+                "wall_min": 0.9943,
+                "wall_max": 1.0198
+              },
+              "development/graphlib/paths": {
+                "instructions_median": 1.0082,
+                "instructions_min": 1.0077,
+                "instructions_max": 1.0088,
+                "wall_median": 1.0057,
+                "wall_min": 0.9953,
+                "wall_max": 1.028
+              }
+            }
+          },
+          "ext": {
+            "count": 14,
+            "geomean_instructions": 1.0114,
+            "geomean_wall": 1.0008,
+            "cases": {
+              "external/sunspider-1.0/bitops-bitwise-and": {
+                "instructions_median": 1.0,
+                "instructions_min": 1.0,
+                "instructions_max": 1.0001,
+                "wall_median": 1.0235,
+                "wall_min": 1.0132,
+                "wall_max": 1.0292
+              },
+              "external/sunspider-1.0/controlflow-recursive": {
+                "instructions_median": 1.0051,
+                "instructions_min": 1.005,
+                "instructions_max": 1.0054,
+                "wall_median": 0.9741,
+                "wall_min": 0.945,
+                "wall_max": 0.9861
+              },
+              "external/sunspider-1.0/crypto-md5": {
+                "instructions_median": 1.0106,
+                "instructions_min": 1.0105,
+                "instructions_max": 1.0109,
+                "wall_median": 0.9923,
+                "wall_min": 0.9622,
+                "wall_max": 1.0077
+              },
+              "external/sunspider-1.0/crypto-sha1": {
+                "instructions_median": 1.01,
+                "instructions_min": 1.0099,
+                "instructions_max": 1.0101,
+                "wall_median": 0.9799,
+                "wall_min": 0.9568,
+                "wall_max": 0.9924
+              },
+              "external/sunspider-1.0/math-partial-sums": {
+                "instructions_median": 1.0001,
+                "instructions_min": 0.9995,
+                "instructions_max": 1.0002,
+                "wall_median": 0.9993,
+                "wall_min": 0.9714,
+                "wall_max": 1.0444
+              },
+              "external/sunspider-1.0/bitops-3bit-bits-in-byte": {
+                "instructions_median": 1.0053,
+                "instructions_min": 1.0052,
+                "instructions_max": 1.0054,
+                "wall_median": 0.9403,
+                "wall_min": 0.9262,
+                "wall_max": 0.9483
+              },
+              "external/jetstream3-js-subset/hash-map": {
+                "instructions_median": 1.0086,
+                "instructions_min": 1.0084,
+                "instructions_max": 1.0092,
+                "wall_median": 1.0337,
+                "wall_min": 1.0201,
+                "wall_max": 1.0397
+              },
+              "external/sunspider-1.0/math-spectral-norm": {
+                "instructions_median": 1.0229,
+                "instructions_min": 1.0228,
+                "instructions_max": 1.0232,
+                "wall_median": 0.9905,
+                "wall_min": 0.9753,
+                "wall_max": 1.019
+              },
+              "external/kraken-1.1/imaging-desaturate": {
+                "instructions_median": 1.0107,
+                "instructions_min": 1.0097,
+                "instructions_max": 1.0112,
+                "wall_median": 1.01,
+                "wall_min": 1.0023,
+                "wall_max": 1.0583
+              },
+              "external/kraken-1.1/imaging-darkroom": {
+                "instructions_median": 1.0228,
+                "instructions_min": 1.0207,
+                "instructions_max": 1.0233,
+                "wall_median": 1.0201,
+                "wall_min": 0.9959,
+                "wall_max": 1.07
+              },
+              "external/jetstream3-js-subset/gaussian-blur": {
+                "instructions_median": 1.0141,
+                "instructions_min": 1.0139,
+                "instructions_max": 1.0145,
+                "wall_median": 0.996,
+                "wall_min": 0.9852,
+                "wall_max": 1.017
+              },
+              "external/sunspider-1.0/regexp-dna": {
+                "instructions_median": 1.0001,
+                "instructions_min": 0.9998,
+                "instructions_max": 1.0002,
+                "wall_median": 0.9939,
+                "wall_min": 0.9818,
+                "wall_max": 1.0087
+              },
+              "external/sunspider-1.0/3d-morph": {
+                "instructions_median": 1.024,
+                "instructions_min": 1.0236,
+                "instructions_max": 1.0241,
+                "wall_median": 1.0153,
+                "wall_min": 0.9904,
+                "wall_max": 1.0294
+              },
+              "external/kraken-1.1/imaging-gaussian-blur": {
+                "instructions_median": 1.0258,
+                "instructions_min": 1.0257,
+                "instructions_max": 1.0259,
+                "wall_median": 1.047,
+                "wall_min": 1.0403,
+                "wall_max": 1.0563
+              }
+            }
+          },
+          "broad": {
+            "count": 13,
+            "geomean_instructions": 1.0392,
+            "geomean_wall": 1.0486,
+            "cases": {
+              "broad/local_read": {
+                "instructions_median": 1.0632,
+                "instructions_min": 1.0632,
+                "instructions_max": 1.0633,
+                "wall_median": 1.0553,
+                "wall_min": 1.0306,
+                "wall_max": 1.2033
+              },
+              "broad/empty_loop": {
+                "instructions_median": 1.0513,
+                "instructions_min": 1.0513,
+                "instructions_max": 1.0514,
+                "wall_median": 1.0861,
+                "wall_min": 0.9877,
+                "wall_max": 1.0973
+              },
+              "broad/property_read": {
+                "instructions_median": 1.0543,
+                "instructions_min": 1.0542,
+                "instructions_max": 1.0544,
+                "wall_median": 1.0311,
+                "wall_min": 1.0095,
+                "wall_max": 1.0517
+              },
+              "broad/branch_arithmetic": {
+                "instructions_median": 1.0317,
+                "instructions_min": 1.0316,
+                "instructions_max": 1.0317,
+                "wall_median": 1.1558,
+                "wall_min": 1.1485,
+                "wall_max": 1.1641
+              },
+              "broad/global_read": {
+                "instructions_median": 1.0757,
+                "instructions_min": 1.0757,
+                "instructions_max": 1.0758,
+                "wall_median": 1.0919,
+                "wall_min": 1.084,
+                "wall_max": 1.0991
+              },
+              "broad/many_locals_call": {
+                "instructions_median": 1.0477,
+                "instructions_min": 1.0476,
+                "instructions_max": 1.0478,
+                "wall_median": 1.0768,
+                "wall_min": 1.0405,
+                "wall_max": 1.0867
+              },
+              "broad/property_write": {
+                "instructions_median": 1.0607,
+                "instructions_min": 1.0606,
+                "instructions_max": 1.0608,
+                "wall_median": 1.0306,
+                "wall_min": 1.0069,
+                "wall_max": 1.0623
+              },
+              "broad/top_level_function_call": {
+                "instructions_median": 1.0071,
+                "instructions_min": 1.0069,
+                "instructions_max": 1.0073,
+                "wall_median": 1.0029,
+                "wall_min": 0.9776,
+                "wall_max": 1.0384
+              },
+              "broad/plain_function_call": {
+                "instructions_median": 1.0182,
+                "instructions_min": 1.0181,
+                "instructions_max": 1.0183,
+                "wall_median": 1.0188,
+                "wall_min": 0.9475,
+                "wall_max": 1.1072
+              },
+              "broad/captured_read": {
+                "instructions_median": 1.0384,
+                "instructions_min": 1.0383,
+                "instructions_max": 1.0384,
+                "wall_median": 1.0596,
+                "wall_min": 1.0571,
+                "wall_max": 1.0748
+              },
+              "broad/method_call": {
+                "instructions_median": 1.0161,
+                "instructions_min": 1.016,
+                "instructions_max": 1.0163,
+                "wall_median": 1.0173,
+                "wall_min": 0.9933,
+                "wall_max": 1.0353
+              },
+              "sentinel/recursive_call_tree": {
+                "instructions_median": 1.0134,
+                "instructions_min": 1.0132,
+                "instructions_max": 1.0135,
+                "wall_median": 0.9682,
+                "wall_min": 0.8987,
+                "wall_max": 0.9766
+              },
+              "sentinel/heterogeneous_property_read": {
+                "instructions_median": 1.0349,
+                "instructions_min": 1.0347,
+                "instructions_max": 1.0351,
+                "wall_median": 1.0499,
+                "wall_min": 1.0209,
+                "wall_max": 1.4455
+              }
+            }
+          },
+          "extra": {
+            "count": 3,
+            "geomean_instructions": 1.0217,
+            "geomean_wall": 1.0182,
+            "cases": {
+              "broad/function_call_two_args": {
+                "instructions_median": 1.0201,
+                "instructions_min": 1.0199,
+                "instructions_max": 1.0201,
+                "wall_median": 1.026,
+                "wall_min": 0.9976,
+                "wall_max": 1.0517
+              },
+              "sentinel/capturing_closure_call": {
+                "instructions_median": 1.0338,
+                "instructions_min": 1.0337,
+                "instructions_max": 1.0339,
+                "wall_median": 1.0286,
+                "wall_min": 1.0157,
+                "wall_max": 1.0463
+              },
+              "external/sunspider-1.0/bitops-nsieve-bits": {
+                "instructions_median": 1.0114,
+                "instructions_min": 1.0112,
+                "instructions_max": 1.0117,
+                "wall_median": 1.0003,
+                "wall_min": 0.8503,
+                "wall_max": 1.0166
+              }
+            }
+          }
+        },
+        "all40": {
+          "count": 40,
+          "geomean_instructions": 1.0202,
+          "geomean_wall": 1.0185
+        }
+      }
+    },
+    "proto1_r2_design_a": {
+      "sha": "782bcf0eaec41de2bd8bb1ee465b1c74b1ac736d",
+      "branch_deleted": "exp/s15-proto1",
+      "note": "Design A: static local-authority elision across 17 hot opcodes, zero new unsafe",
+      "inner_asm": {
+        "span_bytes": 14958,
+        "insns": 3542,
+        "subq_bytes": 152,
+        "rbp_refs": 250,
+        "pbc": 0
+      },
+      "screen": {
+        "job": "20261208T092549Z-t077-s15-proto1-r2",
+        "groups": {
+          "dev": {
+            "count": 10,
+            "geomean_instructions": 0.9681,
+            "geomean_wall": 0.9754,
+            "cases": {
+              "development/lodash/transform": {
+                "instructions_median": 0.9859,
+                "instructions_min": 0.9851,
+                "instructions_max": 0.9866,
+                "wall_median": 0.9919,
+                "wall_min": 0.9832,
+                "wall_max": 1.012
+              },
+              "development/meriyah/parse": {
+                "instructions_median": 0.9869,
+                "instructions_min": 0.9852,
+                "instructions_max": 0.9892,
+                "wall_median": 0.9987,
+                "wall_min": 0.9778,
+                "wall_max": 1.0209
+              },
+              "development/immutable/persistent": {
+                "instructions_median": 0.9926,
+                "instructions_min": 0.9925,
+                "instructions_max": 0.9929,
+                "wall_median": 0.9912,
+                "wall_min": 0.9672,
+                "wall_max": 1.0194
+              },
+              "development/moment/dates": {
+                "instructions_median": 0.9935,
+                "instructions_min": 0.9934,
+                "instructions_max": 0.9936,
+                "wall_median": 0.9866,
+                "wall_min": 0.9754,
+                "wall_max": 1.0073
+              },
+              "development/diff/compare": {
+                "instructions_median": 0.9942,
+                "instructions_min": 0.9942,
+                "instructions_max": 0.9943,
+                "wall_median": 1.0026,
+                "wall_min": 0.9883,
+                "wall_max": 1.0255
+              },
+              "development/papaparse/csv": {
+                "instructions_median": 0.9958,
+                "instructions_min": 0.9947,
+                "instructions_max": 0.9974,
+                "wall_median": 0.9919,
+                "wall_min": 0.9802,
+                "wall_max": 1.006
+              },
+              "development/js-yaml/document": {
+                "instructions_median": 0.9806,
+                "instructions_min": 0.9805,
+                "instructions_max": 0.9809,
+                "wall_median": 0.9847,
+                "wall_min": 0.9764,
+                "wall_max": 1.0088
+              },
+              "development/big.js/arith": {
+                "instructions_median": 0.8593,
+                "instructions_min": 0.8593,
+                "instructions_max": 0.8594,
+                "wall_median": 0.9111,
+                "wall_min": 0.866,
+                "wall_max": 0.9227
+              },
+              "development/matter-js/simulate": {
+                "instructions_median": 0.9078,
+                "instructions_min": 0.9077,
+                "instructions_max": 0.9078,
+                "wall_median": 0.9141,
+                "wall_min": 0.9064,
+                "wall_max": 0.9226
+              },
+              "development/graphlib/paths": {
+                "instructions_median": 0.9955,
+                "instructions_min": 0.9951,
+                "instructions_max": 0.9964,
+                "wall_median": 0.9873,
+                "wall_min": 0.9699,
+                "wall_max": 0.9965
+              }
+            }
+          },
+          "ext": {
+            "count": 14,
+            "geomean_instructions": 0.9734,
+            "geomean_wall": 0.9755,
+            "cases": {
+              "external/sunspider-1.0/bitops-bitwise-and": {
+                "instructions_median": 1.0,
+                "instructions_min": 0.9998,
+                "instructions_max": 1.0001,
+                "wall_median": 1.0187,
+                "wall_min": 1.007,
+                "wall_max": 1.0222
+              },
+              "external/sunspider-1.0/controlflow-recursive": {
+                "instructions_median": 0.9936,
+                "instructions_min": 0.9934,
+                "instructions_max": 0.9938,
+                "wall_median": 0.9729,
+                "wall_min": 0.9577,
+                "wall_max": 0.9954
+              },
+              "external/sunspider-1.0/crypto-md5": {
+                "instructions_median": 0.986,
+                "instructions_min": 0.9858,
+                "instructions_max": 0.9871,
+                "wall_median": 0.9842,
+                "wall_min": 0.9513,
+                "wall_max": 1.0073
+              },
+              "external/sunspider-1.0/crypto-sha1": {
+                "instructions_median": 0.979,
+                "instructions_min": 0.979,
+                "instructions_max": 0.9792,
+                "wall_median": 0.9714,
+                "wall_min": 0.955,
+                "wall_max": 1.0088
+              },
+              "external/sunspider-1.0/math-partial-sums": {
+                "instructions_median": 1.0001,
+                "instructions_min": 0.9998,
+                "instructions_max": 1.0002,
+                "wall_median": 1.0005,
+                "wall_min": 0.9831,
+                "wall_max": 1.0444
+              },
+              "external/sunspider-1.0/bitops-3bit-bits-in-byte": {
+                "instructions_median": 0.9866,
+                "instructions_min": 0.9864,
+                "instructions_max": 0.9867,
+                "wall_median": 0.9312,
+                "wall_min": 0.9177,
+                "wall_max": 0.9448
+              },
+              "external/jetstream3-js-subset/hash-map": {
+                "instructions_median": 0.9876,
+                "instructions_min": 0.9873,
+                "instructions_max": 0.9882,
+                "wall_median": 1.0203,
+                "wall_min": 1.0031,
+                "wall_max": 1.0382
+              },
+              "external/sunspider-1.0/math-spectral-norm": {
+                "instructions_median": 0.9299,
+                "instructions_min": 0.9296,
+                "instructions_max": 0.9311,
+                "wall_median": 0.9484,
+                "wall_min": 0.9262,
+                "wall_max": 1.0005
+              },
+              "external/kraken-1.1/imaging-desaturate": {
+                "instructions_median": 0.9698,
+                "instructions_min": 0.9686,
+                "instructions_max": 0.9701,
+                "wall_median": 0.9562,
+                "wall_min": 0.8689,
+                "wall_max": 0.9666
+              },
+              "external/kraken-1.1/imaging-darkroom": {
+                "instructions_median": 0.9042,
+                "instructions_min": 0.9031,
+                "instructions_max": 0.9057,
+                "wall_median": 0.938,
+                "wall_min": 0.9025,
+                "wall_max": 0.9718
+              },
+              "external/jetstream3-js-subset/gaussian-blur": {
+                "instructions_median": 0.9761,
+                "instructions_min": 0.9756,
+                "instructions_max": 0.9765,
+                "wall_median": 0.9735,
+                "wall_min": 0.9572,
+                "wall_max": 0.9896
+              },
+              "external/sunspider-1.0/regexp-dna": {
+                "instructions_median": 1.0,
+                "instructions_min": 0.9999,
+                "instructions_max": 1.0003,
+                "wall_median": 0.9986,
+                "wall_min": 0.9914,
+                "wall_max": 1.0278
+              },
+              "external/sunspider-1.0/3d-morph": {
+                "instructions_median": 0.9746,
+                "instructions_min": 0.9744,
+                "instructions_max": 0.9747,
+                "wall_median": 0.9778,
+                "wall_min": 0.9678,
+                "wall_max": 0.9934
+              },
+              "external/kraken-1.1/imaging-gaussian-blur": {
+                "instructions_median": 0.9458,
+                "instructions_min": 0.9457,
+                "instructions_max": 0.946,
+                "wall_median": 0.9706,
+                "wall_min": 0.9637,
+                "wall_max": 0.9754
+              }
+            }
+          },
+          "broad": {
+            "count": 13,
+            "geomean_instructions": 0.8949,
+            "geomean_wall": 0.9414,
+            "cases": {
+              "broad/local_read": {
+                "instructions_median": 0.6759,
+                "instructions_min": 0.6758,
+                "instructions_max": 0.676,
+                "wall_median": 0.7106,
+                "wall_min": 0.698,
+                "wall_max": 0.7188
+              },
+              "broad/empty_loop": {
+                "instructions_median": 0.7608,
+                "instructions_min": 0.7606,
+                "instructions_max": 0.7608,
+                "wall_median": 0.88,
+                "wall_min": 0.668,
+                "wall_max": 0.8994
+              },
+              "broad/property_read": {
+                "instructions_median": 0.8447,
+                "instructions_min": 0.8446,
+                "instructions_max": 0.8448,
+                "wall_median": 0.9086,
+                "wall_min": 0.9045,
+                "wall_max": 0.9163
+              },
+              "broad/branch_arithmetic": {
+                "instructions_median": 0.8708,
+                "instructions_min": 0.8706,
+                "instructions_max": 0.8708,
+                "wall_median": 0.9758,
+                "wall_min": 0.9609,
+                "wall_max": 1.0034
+              },
+              "broad/global_read": {
+                "instructions_median": 0.9728,
+                "instructions_min": 0.9726,
+                "instructions_max": 0.9728,
+                "wall_median": 0.9976,
+                "wall_min": 0.9216,
+                "wall_max": 1.0171
+              },
+              "broad/many_locals_call": {
+                "instructions_median": 0.9396,
+                "instructions_min": 0.9394,
+                "instructions_max": 0.9398,
+                "wall_median": 0.9702,
+                "wall_min": 0.9278,
+                "wall_max": 1.0457
+              },
+              "broad/property_write": {
+                "instructions_median": 0.9656,
+                "instructions_min": 0.9655,
+                "instructions_max": 0.9658,
+                "wall_median": 0.9408,
+                "wall_min": 0.8748,
+                "wall_max": 0.9901
+              },
+              "broad/top_level_function_call": {
+                "instructions_median": 1.004,
+                "instructions_min": 1.004,
+                "instructions_max": 1.0043,
+                "wall_median": 1.0065,
+                "wall_min": 0.989,
+                "wall_max": 1.22
+              },
+              "broad/plain_function_call": {
+                "instructions_median": 0.9164,
+                "instructions_min": 0.9161,
+                "instructions_max": 0.9165,
+                "wall_median": 0.9071,
+                "wall_min": 0.8452,
+                "wall_max": 0.9377
+              },
+              "broad/captured_read": {
+                "instructions_median": 0.959,
+                "instructions_min": 0.959,
+                "instructions_max": 0.959,
+                "wall_median": 0.9664,
+                "wall_min": 0.9624,
+                "wall_max": 0.9897
+              },
+              "broad/method_call": {
+                "instructions_median": 0.9272,
+                "instructions_min": 0.927,
+                "instructions_max": 0.9274,
+                "wall_median": 0.9444,
+                "wall_min": 0.6563,
+                "wall_max": 0.9865
+              },
+              "sentinel/recursive_call_tree": {
+                "instructions_median": 0.9558,
+                "instructions_min": 0.9557,
+                "instructions_max": 0.9559,
+                "wall_median": 0.9213,
+                "wall_min": 0.9121,
+                "wall_max": 0.9373
+              },
+              "sentinel/heterogeneous_property_read": {
+                "instructions_median": 0.9043,
+                "instructions_min": 0.9042,
+                "instructions_max": 0.9044,
+                "wall_median": 1.1763,
+                "wall_min": 1.1611,
+                "wall_max": 1.1954
+              }
+            }
+          },
+          "extra": {
+            "count": 3,
+            "geomean_instructions": 0.9495,
+            "geomean_wall": 0.9557,
+            "cases": {
+              "broad/function_call_two_args": {
+                "instructions_median": 0.925,
+                "instructions_min": 0.9249,
+                "instructions_max": 0.9251,
+                "wall_median": 0.959,
+                "wall_min": 0.9308,
+                "wall_max": 1.0032
+              },
+              "sentinel/capturing_closure_call": {
+                "instructions_median": 0.9385,
+                "instructions_min": 0.9385,
+                "instructions_max": 0.9386,
+                "wall_median": 0.9188,
+                "wall_min": 0.9037,
+                "wall_max": 0.9289
+              },
+              "external/sunspider-1.0/bitops-nsieve-bits": {
+                "instructions_median": 0.986,
+                "instructions_min": 0.9858,
+                "instructions_max": 0.9861,
+                "wall_median": 0.9908,
+                "wall_min": 0.8578,
+                "wall_max": 1.1802
+              }
+            }
+          }
+        },
+        "all40": {
+          "count": 40,
+          "geomean_instructions": 0.9441,
+          "geomean_wall": 0.9628
+        }
+      }
+    },
+    "proto2_design_b": {
+      "sha": "1f9eecb2091af98a1a008ce9e088fa13cd90d644",
+      "branch_deleted": "exp/s15-proto2",
+      "note": "Design B: OOL materializer elimination (non-numeric Binary/Add/Compare, Number proto, Function.prototype.call)",
+      "inner_asm": {
+        "span_bytes": 14768,
+        "insns": 3475,
+        "subq_bytes": 152,
+        "rbp_refs": 217,
+        "pbc": 0
+      },
+      "screen": {
+        "job": "20261208T090421Z-t077-s15-proto2",
+        "groups": {
+          "dev": {
+            "count": 10,
+            "geomean_instructions": 0.9729,
+            "geomean_wall": 0.981,
+            "cases": {
+              "development/lodash/transform": {
+                "instructions_median": 0.8462,
+                "instructions_min": 0.8455,
+                "instructions_max": 0.8468,
+                "wall_median": 0.8689,
+                "wall_min": 0.8593,
+                "wall_max": 0.8911
+              },
+              "development/meriyah/parse": {
+                "instructions_median": 1.002,
+                "instructions_min": 0.9996,
+                "instructions_max": 1.0037,
+                "wall_median": 0.999,
+                "wall_min": 0.9825,
+                "wall_max": 1.0234
+              },
+              "development/immutable/persistent": {
+                "instructions_median": 0.9598,
+                "instructions_min": 0.9595,
+                "instructions_max": 0.9604,
+                "wall_median": 0.9803,
+                "wall_min": 0.9628,
+                "wall_max": 0.9931
+              },
+              "development/moment/dates": {
+                "instructions_median": 0.9918,
+                "instructions_min": 0.9916,
+                "instructions_max": 0.9919,
+                "wall_median": 0.9921,
+                "wall_min": 0.976,
+                "wall_max": 1.0045
+              },
+              "development/diff/compare": {
+                "instructions_median": 1.0014,
+                "instructions_min": 1.0014,
+                "instructions_max": 1.0014,
+                "wall_median": 1.016,
+                "wall_min": 0.9895,
+                "wall_max": 1.0308
+              },
+              "development/papaparse/csv": {
+                "instructions_median": 0.9904,
+                "instructions_min": 0.9874,
+                "instructions_max": 0.9909,
+                "wall_median": 0.9988,
+                "wall_min": 0.9764,
+                "wall_max": 1.0143
+              },
+              "development/js-yaml/document": {
+                "instructions_median": 0.9654,
+                "instructions_min": 0.9653,
+                "instructions_max": 0.9658,
+                "wall_median": 0.9633,
+                "wall_min": 0.9363,
+                "wall_max": 0.9855
+              },
+              "development/big.js/arith": {
+                "instructions_median": 0.9981,
+                "instructions_min": 0.998,
+                "instructions_max": 0.9981,
+                "wall_median": 0.9714,
+                "wall_min": 0.952,
+                "wall_max": 1.0122
+              },
+              "development/matter-js/simulate": {
+                "instructions_median": 1.0003,
+                "instructions_min": 1.0003,
+                "instructions_max": 1.0004,
+                "wall_median": 1.0363,
+                "wall_min": 1.0281,
+                "wall_max": 1.043
+              },
+              "development/graphlib/paths": {
+                "instructions_median": 0.9845,
+                "instructions_min": 0.9843,
+                "instructions_max": 0.9848,
+                "wall_median": 0.9939,
+                "wall_min": 0.978,
+                "wall_max": 1.0173
+              }
+            }
+          },
+          "ext": {
+            "count": 14,
+            "geomean_instructions": 1.005,
+            "geomean_wall": 1.0059,
+            "cases": {
+              "external/sunspider-1.0/bitops-bitwise-and": {
+                "instructions_median": 1.0064,
+                "instructions_min": 1.0062,
+                "instructions_max": 1.0064,
+                "wall_median": 1.0266,
+                "wall_min": 1.0201,
+                "wall_max": 1.0388
+              },
+              "external/sunspider-1.0/controlflow-recursive": {
+                "instructions_median": 1.018,
+                "instructions_min": 1.0179,
+                "instructions_max": 1.0184,
+                "wall_median": 1.0203,
+                "wall_min": 1.0101,
+                "wall_max": 1.0453
+              },
+              "external/sunspider-1.0/crypto-md5": {
+                "instructions_median": 1.0061,
+                "instructions_min": 1.006,
+                "instructions_max": 1.0064,
+                "wall_median": 1.0042,
+                "wall_min": 0.9829,
+                "wall_max": 1.0246
+              },
+              "external/sunspider-1.0/crypto-sha1": {
+                "instructions_median": 1.0083,
+                "instructions_min": 1.0081,
+                "instructions_max": 1.0084,
+                "wall_median": 0.9987,
+                "wall_min": 0.9846,
+                "wall_max": 1.0222
+              },
+              "external/sunspider-1.0/math-partial-sums": {
+                "instructions_median": 1.0,
+                "instructions_min": 0.9999,
+                "instructions_max": 1.0004,
+                "wall_median": 1.0047,
+                "wall_min": 0.9772,
+                "wall_max": 1.0241
+              },
+              "external/sunspider-1.0/bitops-3bit-bits-in-byte": {
+                "instructions_median": 1.0,
+                "instructions_min": 0.9999,
+                "instructions_max": 1.0012,
+                "wall_median": 0.9357,
+                "wall_min": 0.9284,
+                "wall_max": 0.9554
+              },
+              "external/jetstream3-js-subset/hash-map": {
+                "instructions_median": 1.0093,
+                "instructions_min": 1.0087,
+                "instructions_max": 1.0094,
+                "wall_median": 1.0299,
+                "wall_min": 1.0091,
+                "wall_max": 1.0458
+              },
+              "external/sunspider-1.0/math-spectral-norm": {
+                "instructions_median": 1.0,
+                "instructions_min": 0.9983,
+                "instructions_max": 1.0003,
+                "wall_median": 0.9955,
+                "wall_min": 0.9697,
+                "wall_max": 1.0282
+              },
+              "external/kraken-1.1/imaging-desaturate": {
+                "instructions_median": 0.9999,
+                "instructions_min": 0.9993,
+                "instructions_max": 1.0004,
+                "wall_median": 1.0366,
+                "wall_min": 1.0293,
+                "wall_max": 1.0466
+              },
+              "external/kraken-1.1/imaging-darkroom": {
+                "instructions_median": 1.0038,
+                "instructions_min": 1.0021,
+                "instructions_max": 1.0046,
+                "wall_median": 0.9884,
+                "wall_min": 0.9657,
+                "wall_max": 1.0141
+              },
+              "external/jetstream3-js-subset/gaussian-blur": {
+                "instructions_median": 1.0085,
+                "instructions_min": 1.0082,
+                "instructions_max": 1.0087,
+                "wall_median": 1.0115,
+                "wall_min": 0.9724,
+                "wall_max": 1.0215
+              },
+              "external/sunspider-1.0/regexp-dna": {
+                "instructions_median": 0.9999,
+                "instructions_min": 0.9997,
+                "instructions_max": 1.0002,
+                "wall_median": 0.9972,
+                "wall_min": 0.9941,
+                "wall_max": 1.0221
+              },
+              "external/sunspider-1.0/3d-morph": {
+                "instructions_median": 1.0064,
+                "instructions_min": 1.0062,
+                "instructions_max": 1.0065,
+                "wall_median": 1.0417,
+                "wall_min": 1.0214,
+                "wall_max": 1.0529
+              },
+              "external/kraken-1.1/imaging-gaussian-blur": {
+                "instructions_median": 1.003,
+                "instructions_min": 1.0028,
+                "instructions_max": 1.0032,
+                "wall_median": 0.9958,
+                "wall_min": 0.9922,
+                "wall_max": 1.0041
+              }
+            }
+          },
+          "broad": {
+            "count": 13,
+            "geomean_instructions": 1.0051,
+            "geomean_wall": 1.0355,
+            "cases": {
+              "broad/local_read": {
+                "instructions_median": 0.9999,
+                "instructions_min": 0.9998,
+                "instructions_max": 1.0006,
+                "wall_median": 0.9862,
+                "wall_min": 0.947,
+                "wall_max": 2.2221
+              },
+              "broad/empty_loop": {
+                "instructions_median": 1.0001,
+                "instructions_min": 1.0,
+                "instructions_max": 1.0001,
+                "wall_median": 1.0343,
+                "wall_min": 0.9946,
+                "wall_max": 1.0427
+              },
+              "broad/property_read": {
+                "instructions_median": 1.0,
+                "instructions_min": 0.9999,
+                "instructions_max": 1.0002,
+                "wall_median": 1.0643,
+                "wall_min": 1.0397,
+                "wall_max": 1.075
+              },
+              "broad/branch_arithmetic": {
+                "instructions_median": 1.0,
+                "instructions_min": 0.9999,
+                "instructions_max": 1.0001,
+                "wall_median": 1.061,
+                "wall_min": 1.0466,
+                "wall_max": 1.0703
+              },
+              "broad/global_read": {
+                "instructions_median": 1.0091,
+                "instructions_min": 1.0089,
+                "instructions_max": 1.0093,
+                "wall_median": 1.0222,
+                "wall_min": 1.0028,
+                "wall_max": 1.0419
+              },
+              "broad/many_locals_call": {
+                "instructions_median": 1.0,
+                "instructions_min": 1.0,
+                "instructions_max": 1.0004,
+                "wall_median": 1.0497,
+                "wall_min": 1.0104,
+                "wall_max": 1.0661
+              },
+              "broad/property_write": {
+                "instructions_median": 1.0,
+                "instructions_min": 0.9998,
+                "instructions_max": 1.0001,
+                "wall_median": 1.0669,
+                "wall_min": 1.0172,
+                "wall_max": 1.0759
+              },
+              "broad/top_level_function_call": {
+                "instructions_median": 1.0045,
+                "instructions_min": 1.0044,
+                "instructions_max": 1.0046,
+                "wall_median": 1.0089,
+                "wall_min": 1.0012,
+                "wall_max": 1.0236
+              },
+              "broad/plain_function_call": {
+                "instructions_median": 1.0,
+                "instructions_min": 0.9999,
+                "instructions_max": 1.0003,
+                "wall_median": 1.0001,
+                "wall_min": 0.9243,
+                "wall_max": 1.4927
+              },
+              "broad/captured_read": {
+                "instructions_median": 1.004,
+                "instructions_min": 1.0039,
+                "instructions_max": 1.0041,
+                "wall_median": 1.0249,
+                "wall_min": 1.0038,
+                "wall_max": 1.0351
+              },
+              "broad/method_call": {
+                "instructions_median": 1.0301,
+                "instructions_min": 1.03,
+                "instructions_max": 1.0302,
+                "wall_median": 1.0566,
+                "wall_min": 1.0131,
+                "wall_max": 1.0791
+              },
+              "sentinel/recursive_call_tree": {
+                "instructions_median": 1.0167,
+                "instructions_min": 1.0166,
+                "instructions_max": 1.0169,
+                "wall_median": 1.0391,
+                "wall_min": 1.0248,
+                "wall_max": 1.0754
+              },
+              "sentinel/heterogeneous_property_read": {
+                "instructions_median": 1.0026,
+                "instructions_min": 1.0025,
+                "instructions_max": 1.0026,
+                "wall_median": 1.051,
+                "wall_min": 1.0253,
+                "wall_max": 1.0684
+              }
+            }
+          },
+          "extra": {
+            "count": 3,
+            "geomean_instructions": 1.0146,
+            "geomean_wall": 1.0331,
+            "cases": {
+              "broad/function_call_two_args": {
+                "instructions_median": 1.02,
+                "instructions_min": 1.0199,
+                "instructions_max": 1.0201,
+                "wall_median": 1.0224,
+                "wall_min": 0.9766,
+                "wall_max": 1.0733
+              },
+              "sentinel/capturing_closure_call": {
+                "instructions_median": 1.0239,
+                "instructions_min": 1.0238,
+                "instructions_max": 1.0242,
+                "wall_median": 1.0643,
+                "wall_min": 1.0422,
+                "wall_max": 1.0815
+              },
+              "external/sunspider-1.0/bitops-nsieve-bits": {
+                "instructions_median": 1.0001,
+                "instructions_min": 0.9999,
+                "instructions_max": 1.0004,
+                "wall_median": 1.0132,
+                "wall_min": 1.0065,
+                "wall_max": 1.0286
+              }
+            }
+          }
+        },
+        "all40": {
+          "count": 40,
+          "geomean_instructions": 0.9976,
+          "geomean_wall": 1.0111
+        }
+      }
+    }
+  }
+}
