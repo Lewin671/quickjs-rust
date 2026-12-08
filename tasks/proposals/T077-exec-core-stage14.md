@@ -175,4 +175,78 @@ Recorded per `brief-stage14-decision2.md`:
   5. **Wall vs instructions (`moment`, `immutable`)**: Diagnose whether `> 3%` wall-over-instructions gaps are layout (32-byte alignment / JCC erratum or padding probe) or microarchitectural (cache misses / branch mispredictions).
 - **Gates & stop rule**: `run_frame_dispatch::<false>` `(%rbp) <= 316` and `pbc = 0`, trampolines `0 pbc`, combined slow delta `<= +1 KiB`; 40-case 9-pair screen vs `da537c75` must put every lane `< 1.000` in **both** instructions and wall. If any lane is `>= 1.000` after S14.4's repair, stop and report (no further round). If all pass, run the full pre-preview suite (§3.2 + Amendments 3 & 4 + differential fuzzing + complete Test262 `--all --exact` + `Atomics` agents) and 3-block preview vs `da537c75`, record receipts in §7, and report.
 
+---
+
+## 7. Stage 14 Receipts (Final Runtime Head `b559c807` atop `main` `da537c75`)
+
+### 7.1 Sub-Step Progression, Codegen, and Decisions
+
+All screens compare against `main` `da537c75` (`Vm::dispatch::<false>` `span=19,358 B`, `insns=4,500`, `subq=344 B`, `rbp=498`, `pbc=12`; slow `Vm::dispatch::<true>` `19,214 B`) on the canonical x86_64 iMac host (40 cases, 9 pairs). Commits `26dd6445` (`#[cfg(feature = "perf-counters")]`-only diagnostic counts) and `b559c807` (`#[cfg(test)]`-only poisoning/eval-forcing guard in `fast_frame_tests.rs`) leave the non-`perf-counters` release binary byte-identical to `e542df48`.
+
+| Sub-step | Commit(s) | iMac Job | Hot Dispatch Codegen (`span / insns / subq / rbp / pbc`) | Slow Combined vs `da537c75` | Dev10 (`i / w`) | Ext14 (`i / w`) | Broad13 (`i / w`) | Extra3 (`i / w`) | Decision |
+|---|---|---|---|---|---:|---:|---:|---:|---|
+| **S14.0** + r1 | `c2b6056f`, `8714a29c` | `20261207T193105Z-t077-s140-r1-asm` | `Vm::dispatch::<false>` byte-identical (`19,358 B / 4,500 / 344 / 498 / 12`) | `0 B` | — | — | — | — | **Kept** (ASM gate) |
+| **S14.1** + r1 | `c3ead807`, `b1a33f99` | `20261207T200417Z-t077-s141-r1-screen` | `19,358 B` (no spill regressions); split `unchecked/{mod,fast_frame}.rs` | `0 B` | — | — | — | — | **Kept** (infra) |
+| **S14.2** + r1 + r2 | `6161ff61`..`a2ca7a01` | `20261207T212239Z-t077-s142-r2-screen` | `18,896 B / 4,591 / 360 / 513 / 3`; 4 trampolines `0 pbc` | `-1,918 B` | `0.9983 / 1.0117` | `0.9420 / 0.9483` | `0.9129 / 0.8860` | `0.7514 / 0.7026` | **Stop → Lead Dec 1** (Dev10 wall `>= 1.000`, non-call spill) |
+| **S14.2b** + r1 | `7a76381d`, `23dd228a` | `20261207T221056Z-t077-s142b-r1-screen` | `run_frame_dispatch::<false>` `15,392 B / 3,703 / 136 / 308 / 0`; `Vm::dispatch::<false>` `3,550 B` | `-1,502 B` | `1.0018 / 1.0164` | `0.9553 / 0.9659` | `0.9137 / 0.8890` | `0.7786 / 0.7517` | **Kept → S14.3** (`empty_loop 0.9999i`, `rbp 308 <= 498`) |
+| **S14.3** | `d45c657c` | `20261207T224343Z-t077-s143-screen` | `run_frame_dispatch::<false>` `15,392 B / 3,703 / 136 / 308 / 0`; `Vm::dispatch::<false>` `4,368 B` | `-612 B` | `0.9925 / 1.0082` | `0.9209 / 0.9395` | `0.9100 / 0.8929` | `0.7884 / 0.7659` | Repair 1 |
+| **S14.3 r1** | `7ebce2e6` | `20261207T231141Z-t077-s143-r1-screen` | `run_frame_dispatch::<false>` `15,568 B / 3,714 / 136 / 316 / 0`; `try_fast_call_global` `735` insns | `-612 B` | `0.9704 / 1.0082` | `0.9236 / 0.9524` | `0.9172 / 0.9167` | `0.7943 / 0.7765` | **Stop → Lead Dec 2** (`moment` `+60.7k` mat_ev held Dev10 wall `>= 1.000`) |
+| **S14.4** (final) | `e542df48` (+ `26dd6445`, `b559c807`) | `20261207T235628Z-t077-s144-screen` | `run_frame_dispatch::<false>` `15,536 B / 3,737 / 136 / 316 / 0` (`<= 316`, `0 pbc`); 4 trampolines `0 pbc` (`ret 190`, `loc 404`, `glob 542`, `call 434`) | **`-654 B`** (`<= +1 KiB`) | **`0.9533 / 0.9808`** | **`0.9087 / 0.9305`** | **`0.8584 / 0.8330`** | **`0.7943 / 0.7597`** | **PASS ALL GATES → Pre-Preview & Preview** |
+
+### 7.2 Development Per-Case Table, Fast-Call Counters, and Mechanism Attribution (S14.4 `e542df48` / `b559c807`)
+
+| Development Case | Screen `i / w` (`s144-screen`) | 3-Block Preview `w` vs `da537c75` (`vs NG`) | Ord Calls | Fast Calls (`%`) | Fast Returns | Fallbacks | Mat. Events (`Mat. Frames`) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `lodash/transform` | `0.9432 / 0.9672` | **`0.9757`** (`1.6388×`) | `4,958,112` | `4,273,473` (`86.2%`) | `2,862,604` | `123,582` | `726,532` (`1,410,869`) |
+| `meriyah/parse` | `0.9603 / 0.9868` | **`0.9970`** (`1.7211×`) | `2,303,861` | `1,774,604` (`77.0%`) | `1,219,496` | `388,782` | `477,120` (`555,108`) |
+| `immutable/persistent` | `0.9588 / 1.0120` | `1.0119` (`1.7523×`) | `5,429,466` | `4,140,942` (`76.3%`) | `2,219,051` | `579,708` | `880,196` (`1,921,891`) |
+| `moment/dates` | `0.9440 / 0.9845` | **`0.9849`** (`1.5396×`) | `7,758,058` | `7,248,844` (`93.4%`) | `3,668,050` | `156,183` | `1,768,942` (`3,580,794`) |
+| `diff/compare` | `0.9669 / 1.0015` | **`0.9974`** (`1.2046×`) | `2,462,190` | `2,311,889` (`93.9%`) | `2,253,644` | `54,570` | `56,650` (`58,245`) |
+| `papaparse/csv` | `0.9476 / 0.9547` | **`0.9577`** (`0.9683×`) | `1,077,052` | `909,491` (`84.4%`) | `393,436` | `1,522` | `294,899` (`516,055`) |
+| `js-yaml/document` | `0.8995 / 0.9271` | **`0.9308`** (`1.2268×`) | `3,565,998` | `3,501,683` (`98.2%`) | `2,864,903` | `74,806` | `339,824` (`636,780`) |
+| `big.js/arith` | `1.0218 / 1.0109` | `1.0058` (`1.0214×`) | `31,237` | `18,302` (`58.6%`) | `0` | `3,918` | `17,404` (`18,302`) |
+| `matter-js/simulate` | `1.0223 / 1.0249` | `1.0242` (`1.1147×`) | `712,017` | `591,021` (`83.0%`) | `510,109` | `547` | `43,183` (`80,912`) |
+| `graphlib/paths` | `0.8780 / 0.9428` | **`0.9278`** (`1.2515×`) | `1,000,770` | `821,358` (`82.1%`) | `682,525` | `99,601` | `117,728` (`138,833`) |
+
+- **S14.4 Lead Decision 2 findings**:
+  1. **Mechanism 1 (`FAST_CAPTURED_CELLS` received-upvalue `CallLocal`)**: Restored inline in `try_fast_call_local` via shared `#[inline(never)] push_owned_borrowed_args_frame` (`1` `Function::clone()`, zero `[Value; 2]` staging); `plain_function_call` recovered `0.7949i -> 0.6337i` (`0.5659w` in preview, **`0.9129×` NG**), `math-spectral-norm 0.8588i -> 0.7877i`, `many_locals_call 0.8726i -> 0.8551i`, `lodash 0.9751i -> 0.9432i`.
+  2. **Mechanism 2 (`moment/dates` bisection + `NewFunction`)**: Exact bisection of `d45c657c -> 7ebce2e6` isolated `inline_props.rs` (`try_fast_set_string_prop` called `object.set_js_string` [`lookup.define`] instead of `object.write_or_create_computed_data_key` [`lookup.define_dynamic`], fracturing `Moment` layouts and adding `+68,078` named-property IC misses and `+60,679` materializations; also removed accidental line-985 call in `try_fast_set_prop_captured`). Switching to `write_or_create_computed_data_key`, shrinking `try_fast_call_global` (`735 -> 542` insns) via the shared helper, and adding zero-capture `frame_meta::try_fast_new_function` (`743,943` / `98.4%` of `moment`'s `NewFunction`s have `loc=0, upv=0, oth=0, lex=false, gen=false, asy=false, sc=false, hdr=0x6030`) moved `moment/dates` from `1.0309i/1.1100w` to **`0.9440i/0.9845w`** (`0.9849` in 3-block preview).
+  3. **Mechanism 3 (Hoisted global functions)**: `try_fast_call_local_slow` resolves `realm_binding_slots` via `meta.local_upvalue_cell(callee_slot)` guarded by `binding_cells().generation() == active.realm_binding_generation` and `fast_global_guards`, taking `broad/top_level_function_call` from `1.2162i` (`0%` fast calls) to **`0.6999i/0.6994w`** (`99.9%` fast calls, `0` materializations); verified by `tests/fixtures/compare-qjs/fast-call-hoisted-global-reassignment.js`.
+  4. **`big.js` (`1.0218i` screen, `1.0058w` preview) & `matter-js` (`1.0223i` screen, `1.0242w` preview)**: `objdump` on iMac (`20261207T234434Z-t077-s144-asm-diag2/3`) showed LLVM spilling `regs_ptr` (`%rdi -> -48(%rbp)`, 127 reloads) and `active_ref` (`%rsi -> -56(%rbp)`, 54 reloads) in `run_frame_dispatch::<false>`'s prologue across Tier B calls (`property_read 1.0369i`, `property_write 1.0237i`, `local_read 1.0159i`), whereas `da537c75` kept `regs_ptr` in callee-saved `%r14`; `big.js` also executes only `31k` calls (`58.6%` fast, 100% materialized inside `New`/native math). Left unpatched as an LLVM live-range split rather than a source bug.
+  5. **Wall vs instructions gap (`moment +4.1%`, `immutable +5.3%`, `graphlib +6.5%`, `diff +3.5%`)**: x86_64 symbol alignment (`20261207T234333Z-t077-s144-asm-diag`, `20261208T005622Z-t077-s14-final-n2n`) confirmed `da537c75`'s `Vm::dispatch::<false>` landed at `mod32=0, mod64=0` (`0x1000c2d40`) whereas `b559c807`'s `run_frame_dispatch::<false>` landed at `mod32=16, mod64=48` (`0x1000bdab0`, `155/1,045 = 14.8%` JCC 32B boundary hits), explaining the single-layout screen wall gap; layout-neutralized 3-block preview still clears all 4 aggregates `< 1.000`.
+
+### 7.3 Pre-Preview Verification Gates (All Passed on Final Head `b559c807`, Byte-Identical Release to `e542df48`)
+
+1. **Full Miri (`-Zmiri-strict-provenance -Zmiri-tree-borrows -Zmiri-symbolic-alignment-check`) on `bytecode::vm::unchecked`**: **15/15 PASS, 0 UB** (`325.29s`), covering all 4 new `fast_frame` tests (depth-0/owned `ActiveAccess`, `fast_frames` + `fast_actives` + `registers` mid-chain `Vec` growth past 32/256, `x = x(...)` self-overwrite drop exactness, borrowed-callee clone on `materialize_fast_frames`, S14.3/S14.4 widening + hoisted global reassignment) plus all 11 prior `unchecked` tests.
+2. **`./scripts/check.sh`**: **PASS** (`format`, `clippy` default / `agents` / `perf-counters` / `portable-value`, `check-file-size` all `< 2,000` lines, `check-context`, all workspace unit & integration tests `2,454/2,454`, `12/12` `perf-counters` `tests::diagnostics`, `21/21` `agents` tests, and `5,176/5,176` Test262 curated subset).
+3. **Release `./scripts/compare-qjs.sh`**: **351/351 PASS** (exact QuickJS-NG parity including `fast-call-chain-observable-state.js` and `fast-call-hoisted-global-reassignment.js`).
+4. **ASan release (`-Zsanitizer=address` `aarch64-apple-darwin`)**: `compare-qjs.sh` **351/351 PASS**, plus ASan differential fuzzer slices (`fuzzcall` 100, `fuzzs8` 100, `recfuzz` 40) — **0 ASan reports, 0 semantic diffs**.
+5. **Dual debug binding/poisoning stress**: **2,454/2,454 PASS** (`QJS_VERIFY_BINDINGS=1 QJS_POISON_RELEASED_SCOPES=1`) and **2,454/2,454 PASS** (`+ QJS_FORCE_EVAL_EXPOSURE=1`).
+6. **Recursion depth probe (`tasks/diagnostics/T077-s3a-depth-probe.py`, cap `4096`)**: **PASS** — debug `forEach=1237` (`>= 1195`, `+42`), `map=1197` (`>= 1158`, `+39`), `reduce=1206` (`>= 1167`, `+39`), `yield_star=497` (`>= 490`, `+7`), all 10 other debug cases `4096 cap`; release **14/14 `4096 cap`**.
+7. **Differential fuzzing vs `da537c75` (Amendment 4)**: **0 divergences across 2,150 main seeds + 240 ASan seeds + 2,400 `binding_fuzz` runs**:
+   - `tools.binding_fuzz.run`: **400/400 seeds** (`100` × 4 profiles × 6 modes = **`2,400` runs**), `MATCH: 260, PRE: 140, REGR: 0, INCONS: 0, CHANGED: 0` (`no_new_regressions_or_mode_failures: true`).
+   - Stage 4–8 differential fuzzers (`2,150` main + `240` ASan seeds): `fuzz.py` 200 rel (`0` diffs), `fuzzcall.py` 500 rel + 100 dbg + 100 ASan (`0` diffs), `fuzzic.py` 400 rel (`0` diffs), `fuzzcb.py` 300 rel (`0` diffs), `recfuzz.py` 150 rel + 40 ASan (`0` diffs), `fuzzs8.py` 400 rel + 100 dbg (`QJS_VERIFY_BINDINGS=1 QJS_POISON_RELEASED_SCOPES=1 QJS_VERIFY_IC=1`) + 100 ASan (`0` `H!=B` diffs; 59/11/13 pre-existing identical `Rc`-cycle `LEAK/NOFIN`).
+8. **Complete Test262 `--all --exact`** (release, `b559c807`): **42,610 / 42,610** eligible pass (`0` fail, `0` timeout, `0` engine gaps; 1 case `Script_Extensions_-_Buginese.js` flagged `skipped, agent` in the full scan verified directly `1/1` pass, `0` gaps) + `QJS_CLI_PROFILE=release QJS_AGENTS=1` `test/built-ins/Atomics/`: **289 / 289** pass (`0` fail, `0` gaps) → **42,672 / 42,672 configured pass, zero gaps, zero lost passes**.
+
+### 7.4 3-Block Preview (`20261208T004004Z-t077-s14-preview`, `b559c807` vs `da537c75`, `--workers 4`)
+
+- **Health**: `3/3` valid blocks across all 86 cases (`90` Dev, `405` Ext, `225` Broad, `54` Sentinel measurement records), `measurement_issues: []`.
+- **Aggregates (all four `< 1.000`, portfolio faster than QuickJS-NG)**:
+  - **Development (10 cases, `7/10` win)**: **`0.9808`** vs `da537c75` (**`1.3155×` QuickJS-NG**; `graphlib 0.9278`, `js-yaml 0.9308`, `papaparse 0.9577` [`0.9683×` NG], `lodash 0.9757`, `moment 0.9849`, `meriyah 0.9970`, `diff 0.9974`, `big.js 1.0058`, `immutable 1.0119`, `matter-js 1.0242`).
+  - **External (45 cases, `16/45` win)**: **`0.9867`** vs `da537c75` (**`0.9456×` QuickJS-NG**; `controlflow-recursive 0.7493`, `math-spectral-norm 0.8324`, `crypto-sha1 0.8654`, `hash-map 0.8742`, `crypto-md5 0.8901`, `imaging-darkroom 0.8905`, `bitops-bits-in-byte 0.9013`, `math-cordic 0.9033`, `bitops-3bit-bits-in-byte 0.9112`).
+  - **Broad+Sentinel (31 cases, `21/31` win)**: **`0.8393`** vs `da537c75` (**`0.9325×` QuickJS-NG**) — Broad **`0.8544`** (`16/25` win; `plain_function_call 0.5659` [`0.9129×` NG], `function_call_reordered 0.5699` [`0.9190×` NG], `function_call_two_args 0.5934`, `method_call 0.5994`, `captured_read 0.6169`, `dynamic_method_call 0.6503`, `top_level_function_call 0.7073`, `captured_write 0.7369`), Sentinel **`0.7795`** (`5/6` win; `polymorphic_call_site 0.6959`, `prototype_method_call 0.7076`, `capturing_closure_call 0.7101`, `string_key_map_churn 0.7736`, `recursive_call_tree 0.7845`).
+  - **86-case Portfolio (`44/86` win)**: **`0.9302`** vs `da537c75` (**`0.9777×` QuickJS-NG**).
+
+### 7.5 Final `N → 2N` Per-Call Scaling (`20261208T005622Z-t077-s14-final-n2n`, `b559c807` vs `da537c75` & QuickJS-NG)
+
+| Case | `da537c75` Base (`insns / ns`) | Final `b559c807` (`insns / ns`) | Delta vs `da537c75` | QuickJS-NG (`insns / ns`) | Final Rust / NG (`insns / wall`) |
+|---|---:|---:|---:|---:|---:|
+| `broad/plain_function_call` | `1,141.78` / `68.76 ns` | **`723.45`** / **`40.27 ns`** | **`-418.34i` (`-36.6%`)** | `734.51` / `43.94 ns` | **`0.985×` / `0.917×`** |
+| `broad/function_call_two_args` | `1,275.02` / `76.38 ns` | **`863.52`** / `46.95 ns` | **`-411.49i` (`-32.3%`)** | `757.52` / `45.41 ns` | `1.140×` / `1.034×` |
+| `broad/method_call` | `1,338.88` / `81.60 ns` | **`924.52`** / `49.77 ns` | **`-414.36i` (`-30.9%`)** | `789.55` / `47.43 ns` | `1.171×` / `1.049×` |
+| `sentinel/capturing_closure_call` | `1,615.14` / `100.20 ns` | **`1,194.89`** / `71.00 ns` | **`-420.25i` (`-26.0%`)** | `952.57` / `56.31 ns` | `1.254×` / `1.261×` |
+| `sentinel/recursive_call_tree` | `1,334.22` / `89.39 ns` | **`961.00`** / `67.79 ns` | **`-373.22i` (`-28.0%`)** | `629.24` / `42.15 ns` | `1.527×` / `1.608×` |
+| `external/sunspider-1.0/controlflow-recursive` | `1,207.56` / `76.19 ns` | **`827.80`** / `53.75 ns` | **`-379.76i` (`-31.4%`)** | `549.75` / `35.41 ns` | `1.506×` / `1.518×` |
+
+
 
