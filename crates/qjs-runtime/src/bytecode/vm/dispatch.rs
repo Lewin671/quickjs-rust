@@ -580,8 +580,13 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                 if regs
                                     .get_checked(raw.b as usize + 1, &tables)
                                     .and_then(Value::as_function)
-                                    .is_some_and(|f| f.native_entry.is_some())
-                                    && vm_fast_native::try_fast_native_slice_call_in_regs(
+                                    .is_some_and(|f| {
+                                        f.native.is_some_and(|n| {
+                                            n != crate::NativeFunction::FunctionPrototypeCall
+                                        })
+                                    })
+                                {
+                                    if vm_fast_native::try_fast_native_slice_call_in_regs(
                                         regs.as_slice_mut(&tables),
                                         frame.realm(),
                                         eff_dst,
@@ -589,11 +594,10 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                         raw.b + 1,
                                         raw.b + 2,
                                         argc,
-                                    )
-                                {
-                                    break 'seq inst.step();
-                                }
-                                if !SLOW {
+                                    ) {
+                                        break 'seq inst.step();
+                                    }
+                                } else if !SLOW {
                                     if ctx.allow_fast_calls()
                                         && let Some(nf) = ctx.try_fast_call_or_resolved(
                                             frame,
