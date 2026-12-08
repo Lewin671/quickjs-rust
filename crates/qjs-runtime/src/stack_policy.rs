@@ -124,6 +124,16 @@ impl StackPolicy {
     }
 
     #[inline(always)]
+    pub(crate) fn js_frames_cell(&self) -> &Cell<usize> {
+        &self.js_frames
+    }
+
+    #[inline(always)]
+    pub(crate) fn max_js_frames(&self) -> usize {
+        self.max_js_frames
+    }
+
+    #[inline(always)]
     pub(crate) fn is_interrupted(&self) -> bool {
         (self.interrupt_state.get() & INTERRUPT_TRIGGERED) != 0
     }

@@ -23,7 +23,9 @@ pub(super) const FAST_CALL_NO_UPVALUES: u8 = 2;
 pub(super) const FAST_CALL_READONLY_UPVALUES: u8 = 3;
 pub(super) const FAST_CALL_DIRECT_MUTABLE_UPVALUES: u8 = 4;
 pub(super) const FAST_CALL_SLOPPY_DIRECT: u8 = 5;
-pub(super) const FAST_CALL_KIND_MASK: u8 = 0x3f;
+pub(super) const FAST_CALL_KIND_MASK: u8 = 0x07;
+pub(super) const FAST_CALL_NO_THIS: u8 = 0x10;
+pub(super) const FAST_CALL_IN_DISPATCH: u8 = 0x20;
 pub(super) const FAST_CALL_CLEAN_SIMPLE: u8 = 0x40;
 pub(super) const FAST_CALL_NEEDS_REF_HOOKS: u8 = 0x80;
 
@@ -72,6 +74,18 @@ fn classify_direct_leaf_kind(
         }
     {
         raw |= FAST_CALL_CLEAN_SIMPLE;
+        if !tpl.uses_this {
+            raw |= FAST_CALL_NO_THIS;
+        }
+        if matches!(
+            base_kind,
+            FAST_CALL_NO_UPVALUES | FAST_CALL_READONLY_UPVALUES | FAST_CALL_DIRECT_MUTABLE_UPVALUES
+        ) && tpl.contiguous_param_base != NO_REG
+            && !bytecode.reg_code.insts.is_empty()
+            && (!func.lexical_this || !tpl.uses_this)
+        {
+            raw |= FAST_CALL_IN_DISPATCH;
+        }
     }
     Some(raw)
 }
@@ -847,5 +861,155 @@ mod tests {
                 "4321,54321,5542,6702,32,NaN,327,8,13,5,15,103".into()
             ))
         );
+    }
+
+    #[test]
+    fn direct_leaf_template_fast_call_metadata_and_flags() {
+        use super::{
+            FAST_CALL_CLEAN_SIMPLE, FAST_CALL_IN_DISPATCH, FAST_CALL_NO_THIS,
+            fast_call_kind_if_admitted,
+        };
+        let mut root = crate::context::HostRoot::script();
+        let eval_fn = |root: &mut crate::context::HostRoot, src: &str| {
+            let program = qjs_parser::parse_script(src).expect("parse");
+            let code = crate::compile_script(&program).expect("compile");
+            let val = crate::bytecode::eval_bytecode_in_realm(
+                &code,
+                root.activation.realm(),
+                &mut root.runtime,
+                None,
+            )
+            .expect("eval");
+            val.into_function().expect("function")
+        };
+
+        let plain = eval_fn(&mut root, "(function add(a, b) { return a + b; })");
+        let plain_kind = fast_call_kind_if_admitted(&plain).expect("plain admitted");
+        assert_eq!(
+            plain_kind & (FAST_CALL_IN_DISPATCH | FAST_CALL_NO_THIS | FAST_CALL_CLEAN_SIMPLE),
+            FAST_CALL_IN_DISPATCH | FAST_CALL_NO_THIS | FAST_CALL_CLEAN_SIMPLE
+        );
+        let plain_tpl = plain
+            .bytecode
+            .as_deref()
+            .unwrap()
+            .direct_leaf_template()
+            .unwrap();
+        assert!(plain_tpl.static_active_safe);
+        assert_eq!(plain_tpl.param_count, 2);
+        assert!(plain_tpl.written_range_count <= 2);
+        assert_eq!(
+            plain_tpl.clean_active.local_init_mask,
+            plain_tpl.local_init_mask
+        );
+
+        let method = eval_fn(&mut root, "(function m(x) { return this.v + x; })");
+        let method_kind = fast_call_kind_if_admitted(&method).expect("method admitted");
+        assert_eq!(method_kind & FAST_CALL_IN_DISPATCH, FAST_CALL_IN_DISPATCH);
+        assert_eq!(method_kind & FAST_CALL_NO_THIS, 0);
+
+        let with_let = eval_fn(&mut root, "(function f(x) { let y = x + 1; return y; })");
+        let with_let_tpl = with_let
+            .bytecode
+            .as_deref()
+            .unwrap()
+            .direct_leaf_template()
+            .unwrap();
+        assert!(!with_let_tpl.static_active_safe);
+        let with_let_kind = fast_call_kind_if_admitted(&with_let).expect("let admitted");
+        assert_eq!(with_let_kind & FAST_CALL_IN_DISPATCH, FAST_CALL_IN_DISPATCH);
+
+        let with_mut_upval = eval_fn(
+            &mut root,
+            "(function() { let c = 0; return function inc(d) { c += d; return c; }; })()",
+        );
+        let mut_upval_kind =
+            fast_call_kind_if_admitted(&with_mut_upval).expect("mutable upval admitted");
+        assert_eq!(
+            mut_upval_kind & FAST_CALL_IN_DISPATCH,
+            FAST_CALL_IN_DISPATCH
+        );
+
+        let with_realm_upval = eval_fn(
+            &mut root,
+            "function recTest(n) { return n <= 0 ? 0 : recTest(n - 1); } recTest",
+        );
+        let realm_upval_kind =
+            fast_call_kind_if_admitted(&with_realm_upval).expect("realm upval admitted");
+        assert_eq!(
+            realm_upval_kind & FAST_CALL_IN_DISPATCH,
+            FAST_CALL_IN_DISPATCH
+        );
+    }
+
+    #[test]
+    fn fast_call_chain_observable_state_and_self_overwrite_drop_parity() {
+        // 1. Sloppy fn.caller / fn.arguments / Error.stack parity + x = x(...) borrowed-callee overwrite.
+        let src = r#"
+            function sloppyInner(v) {
+                return (sloppyInner.caller === undefined ? "u" : "x") + ":" +
+                       (sloppyInner.arguments === null ? "n" : "x") + ":" +
+                       (new Error("e").stack === undefined ? "s" : "x") + ":" + v;
+            }
+            function sloppyOuter(v) {
+                return sloppyInner(v + 1);
+            }
+            function selfOverwriteBorrowed() {
+                var f = function(a) { return { ans: a + 10 }; };
+                f = f(32);
+                return f.ans;
+            }
+            function overwriteHeapDst(holder) {
+                var helper = function(x) { return x + 1; };
+                var tmp = holder;
+                tmp = helper(41);
+                return tmp;
+            }
+            sloppyOuter(5) + "|" + selfOverwriteBorrowed() + "|" + overwriteHeapDst({ tag: 1 });
+        "#;
+        let program = qjs_parser::parse_script(src).expect("parse");
+        let code = crate::compile_script(&program).expect("compile");
+        let mut root = crate::context::HostRoot::script();
+        let out = crate::bytecode::eval_bytecode_in_realm(
+            &code,
+            root.activation.realm(),
+            &mut root.runtime,
+            None,
+        )
+        .expect("eval");
+        assert_eq!(out, Value::string_from_utf8("u:n:s:6|42|42"));
+
+        // 2. Exact RangeError depth parity under a bounded max_js_frames policy (past initial 64 fast_frames).
+        let depth_src = r#"
+            function rec(n) {
+                if (n <= 0) return 0;
+                return 1 + rec(n - 1);
+            }
+            function check(n) {
+                try {
+                    return "ok:" + rec(n);
+                } catch (e) {
+                    return "err:" + e.name;
+                }
+            }
+            check(75) + "|" + check(95);
+        "#;
+        let depth_prog = qjs_parser::parse_script(depth_src).expect("parse");
+        let depth_code = crate::compile_script(&depth_prog).expect("compile");
+        let mut bounded_root = crate::context::HostRoot::script();
+        bounded_root.runtime.stack_policy = std::rc::Rc::new(
+            crate::stack_policy::StackPolicy::new(crate::RuntimeOptions {
+                max_js_frames: 90,
+                ..crate::RuntimeOptions::default()
+            }),
+        );
+        let depth_out = crate::bytecode::eval_bytecode_in_realm(
+            &depth_code,
+            bounded_root.activation.realm(),
+            &mut bounded_root.runtime,
+            None,
+        )
+        .expect("eval bounded");
+        assert_eq!(depth_out, Value::string_from_utf8("ok:75|err:RangeError"));
     }
 }

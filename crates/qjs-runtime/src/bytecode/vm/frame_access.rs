@@ -62,7 +62,7 @@ pub(in crate::bytecode) fn compute_fast_local_flags(
 /// Hot-frame binding masks cached inline on [`Vm`] for the active top frame.
 /// Never copied onto a caller stack for `CLEAN_SIMPLE` calls: only `pc` and
 /// `local_init_mask as u32` are flushed to the caller's 64-byte `FrameHeader`.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(in crate::bytecode) struct ActiveFrameCache {
     pub(in crate::bytecode) slow_flags: u8,
     /// Bit 0 (`ALL_LOCALS_FAST_READ`): every local `0..num_locals` is authoritative and initialized.

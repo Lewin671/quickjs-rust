@@ -60,8 +60,7 @@ impl Vm<'_, '_> {
         popped
     }
 
-    #[cfg_attr(debug_assertions, inline(never))]
-    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[inline(never)]
     pub(super) fn try_fast_return_to_caller(&mut self, reg: u16, src_is_local: bool) -> bool {
         let storage = &mut self.runtime.active_storage;
         let len = storage.frames.len();
@@ -105,7 +104,7 @@ impl Vm<'_, '_> {
                 storage.poison,
             );
         }
-        let dst = storage.pop();
+        let dst = storage.pop_clean_simple();
         self.runtime.stack_policy.pop_js_frame();
         if dst != u32::from(NO_REG) {
             let caller_base = storage.frames[top - 1].service.base as usize;

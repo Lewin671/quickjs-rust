@@ -31,7 +31,7 @@ fn regs_src_dst_mut(regs: &mut [Value], src: usize, dst: usize) -> (&Value, &mut
 #[inline(never)]
 fn try_fast_get_named_same_reg_slow(
     slot: &mut Value,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     site: &NamedGetSite,
 ) -> bool {
     if site.is_length {
@@ -46,7 +46,14 @@ fn try_fast_get_named_same_reg_slow(
         }
     }
     let mut out = Value::undefined();
-    if fast_get_named_hot_into(meta.realm, meta.domain, meta.bytecode, slot, site, &mut out) {
+    if fast_get_named_hot_into(
+        meta.realm(),
+        meta.domain(),
+        meta.bytecode(),
+        slot,
+        site,
+        &mut out,
+    ) {
         store_slot(slot, out);
         return true;
     }
@@ -62,7 +69,7 @@ fn try_fast_get_named_same_reg_slow(
 #[inline(never)]
 fn try_fast_get_named_same_reg(
     regs: &mut [Value],
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     reg: usize,
     site: &NamedGetSite,
 ) -> bool {
@@ -73,8 +80,8 @@ fn try_fast_get_named_same_reg(
     {
         let mut out = Value::undefined();
         if site.cache.get_hot_own_shared_into(
-            meta.domain,
-            Some(meta.bytecode),
+            meta.domain(),
+            Some(meta.bytecode()),
             Some(site.name),
             receiver,
             &mut out,
@@ -92,7 +99,7 @@ fn try_fast_get_named_same_reg(
 fn try_fast_get_named_captured_local(
     regs: &mut [Value],
     active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     dst: usize,
     slot: usize,
     assign_dst: bool,
@@ -117,9 +124,9 @@ fn try_fast_get_named_captured_local(
             }
             if !hit {
                 hit = fast_get_named_hot_into(
-                    meta.realm,
-                    meta.domain,
-                    meta.bytecode,
+                    meta.realm(),
+                    meta.domain(),
+                    meta.bytecode(),
                     obj_ref,
                     site,
                     dst_slot,
@@ -143,9 +150,9 @@ fn try_fast_get_named_captured_local(
         }
         let mut out = Value::undefined();
         fast_get_named_hot_into(
-            meta.realm,
-            meta.domain,
-            meta.bytecode,
+            meta.realm(),
+            meta.domain(),
+            meta.bytecode(),
             obj_ref,
             site,
             &mut out,
@@ -171,8 +178,8 @@ pub(super) fn try_fast_get_named_op<'s>(
     regs: &mut RegWindow<'s, '_>,
     tables: &VerifiedTables<'s, '_>,
     active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
-    header_flags: u32,
+    meta: FrameMeta<'_>,
+    domain: &crate::property::atom::AtomDomain,
     inst: GetNamedInst<'s, '_>,
     site: &NamedGetSite,
 ) -> bool {
@@ -228,7 +235,7 @@ pub(super) fn try_fast_get_named_op<'s>(
                 pair
             }
             GetNamedTarget::This => {
-                if (header_flags & DIRECT_EVAL_WITH_STACK) != 0 {
+                if (meta.header_flags() & DIRECT_EVAL_WITH_STACK) != 0 {
                     return false;
                 }
                 let Some(receiver) = meta.initialized_receiver() else {
@@ -252,9 +259,9 @@ pub(super) fn try_fast_get_named_op<'s>(
         }
         if !hit {
             hit = fast_get_named_hot_into(
-                meta.realm,
-                meta.domain,
-                meta.bytecode,
+                meta.realm(),
+                domain,
+                meta.bytecode(),
                 obj_ref,
                 site,
                 dst_slot,
@@ -388,7 +395,7 @@ pub(super) fn fast_get_named_hot_into(
 #[inline(never)]
 pub(super) fn try_fast_get_this_method_named(
     regs: &mut [Value],
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     dst: u16,
     site: &NamedGetSite,
 ) -> bool {
@@ -399,9 +406,9 @@ pub(super) fn try_fast_get_this_method_named(
         return false;
     };
     if fast_get_named_method_into(
-        meta.realm,
-        meta.domain,
-        meta.bytecode,
+        meta.realm(),
+        meta.domain(),
+        meta.bytecode(),
         receiver,
         site,
         &mut regs[dst as usize + 1],
@@ -434,7 +441,7 @@ fn try_fast_get_method_named_same_reg(
 fn try_fast_get_method_named_captured(
     regs: &mut [Value],
     active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     dst_idx: usize,
     slot: usize,
     site: &NamedGetSite,
@@ -442,9 +449,9 @@ fn try_fast_get_method_named_captured(
     let Some((recv, callee)) = with_captured_local_ref(active, meta, slot, |recv_ref| {
         let mut callee = Value::undefined();
         if fast_get_named_method_into(
-            meta.realm,
-            meta.domain,
-            meta.bytecode,
+            meta.realm(),
+            meta.domain(),
+            meta.bytecode(),
             recv_ref,
             site,
             &mut callee,
@@ -472,7 +479,7 @@ fn try_fast_get_method_named_captured(
 pub(super) fn try_fast_get_method_named(
     regs: &mut [Value],
     active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     dst: u16,
     recv_reg: u16,
     local_slot_reg: u16,
@@ -493,18 +500,18 @@ pub(super) fn try_fast_get_method_named(
     if recv_idx == out_idx {
         return try_fast_get_method_named_same_reg(
             regs,
-            meta.realm,
-            meta.domain,
-            meta.bytecode,
+            meta.realm(),
+            meta.domain(),
+            meta.bytecode(),
             recv_idx,
             site,
         );
     }
     let (recv_ref, callee_slot) = regs_src_dst_mut(regs, recv_idx, out_idx);
     if fast_get_named_method_into(
-        meta.realm,
-        meta.domain,
-        meta.bytecode,
+        meta.realm(),
+        meta.domain(),
+        meta.bytecode(),
         recv_ref,
         site,
         callee_slot,
@@ -572,7 +579,7 @@ fn realm_array_has_no_index_hazard(realm: &Realm, elements: &crate::ArrayRef) ->
 #[inline(never)]
 fn try_fast_set_named_this(
     regs: &mut [Value],
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     dst: u16,
     val_reg: u16,
     cache: &NamedPropertyCache,
@@ -588,12 +595,12 @@ fn try_fast_set_named_this(
     let Some(receiver) = receiver_val.as_ordinary_object() else {
         return false;
     };
-    if meta.realm.is_global_object(receiver) {
+    if meta.realm().is_global_object(receiver) {
         return false;
     }
     if discard_res && !val_is_local {
         let value = std::mem::replace(&mut regs[val_reg as usize], Value::undefined());
-        match cache.write_owned_in_domain(meta.domain, receiver, value) {
+        match cache.write_owned_in_domain(meta.domain(), receiver, value) {
             Ok(OwnDataPropertyWrite::Written) => return true,
             Ok(_) => unreachable!("write_owned only returns Written"),
             Err(restored) => {
@@ -603,7 +610,7 @@ fn try_fast_set_named_this(
         }
     }
     if let Some(OwnDataPropertyWrite::Written) =
-        cache.write_in_domain(meta.domain, receiver, &regs[val_reg as usize])
+        cache.write_in_domain(meta.domain(), receiver, &regs[val_reg as usize])
     {
         if !discard_res {
             let out = if val_is_local {
@@ -635,7 +642,7 @@ fn fast_read_slot_128(active: &ActiveFrameCache, slot: u16) -> bool {
 pub(super) fn try_fast_set_named(
     regs: &mut [Value],
     active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     inst: &RegInst,
     site: &NamedSetSite,
 ) -> bool {
@@ -666,11 +673,11 @@ pub(super) fn try_fast_set_named(
         let Some(receiver) = head[obj_reg as usize].as_ordinary_object() else {
             return false;
         };
-        if meta.realm.is_global_object(receiver) {
+        if meta.realm().is_global_object(receiver) {
             return false;
         }
         let value = std::mem::replace(&mut tail[0], Value::undefined());
-        match cache.write_owned_in_domain(meta.domain, receiver, value) {
+        match cache.write_owned_in_domain(meta.domain(), receiver, value) {
             Ok(OwnDataPropertyWrite::Written) => {
                 if !obj_is_local {
                     clear_slot(&mut head[obj_reg as usize]);
@@ -687,11 +694,11 @@ pub(super) fn try_fast_set_named(
     let Some(receiver) = regs[obj_reg as usize].as_ordinary_object() else {
         return false;
     };
-    if meta.realm.is_global_object(receiver) {
+    if meta.realm().is_global_object(receiver) {
         return false;
     }
     if let Some(OwnDataPropertyWrite::Written) =
-        cache.write_in_domain(meta.domain, receiver, &regs[val_reg as usize])
+        cache.write_in_domain(meta.domain(), receiver, &regs[val_reg as usize])
     {
         if discard_res {
             if !val_is_local {
@@ -721,7 +728,7 @@ pub(super) fn try_fast_set_named(
 pub(super) fn try_fast_set_index(
     regs: &mut [Value],
     active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     dst: u16,
     obj_reg: u16,
     val_reg: u16,
@@ -769,7 +776,7 @@ pub(super) fn try_fast_set_index(
             _ => false,
         };
     }
-    let realm = meta.realm;
+    let realm = meta.realm();
     if discard_res && !val_is_local && obj_reg < val_reg {
         let (head, tail) = regs.split_at_mut(val_reg as usize);
         if let Some(elements) = (head[obj_reg as usize]).as_array() {
@@ -906,7 +913,7 @@ fn try_fast_set_typed_array_index(
 fn try_fast_set_named_captured(
     regs: &mut [Value],
     active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     dst: u16,
     obj_reg: u16,
     val_reg: u16,
@@ -917,11 +924,11 @@ fn try_fast_set_named_captured(
     let discard_res = (flags & FLAG_SET_DISCARD) != 0;
     let wrote = with_captured_local_ref(active, meta, obj_reg as usize, |obj_val| {
         let receiver = obj_val.as_ordinary_object()?;
-        if meta.realm.is_global_object(receiver) {
+        if meta.realm().is_global_object(receiver) {
             return None;
         }
         matches!(
-            cache.write_in_domain(meta.domain, receiver, &regs[val_reg as usize]),
+            cache.write_in_domain(meta.domain(), receiver, &regs[val_reg as usize]),
             Some(OwnDataPropertyWrite::Written)
         )
         .then_some(())
@@ -951,14 +958,14 @@ fn try_fast_set_named_captured(
 fn try_fast_set_prop_captured(
     regs: &mut [Value],
     active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     dst: u16,
     key_or_zero: u16,
     val_reg: u16,
     imm: u32,
     flags: u8,
 ) -> bool {
-    let realm = meta.realm;
+    let realm = meta.realm();
     let key_is_local = (flags & FLAG_SET_KEY_LOCAL) != 0;
     let val_is_local = (flags & FLAG_SET_VAL_LOCAL) != 0;
     let discard_res = (flags & FLAG_SET_DISCARD) != 0;
@@ -1040,14 +1047,14 @@ fn try_fast_set_prop_captured(
 pub(super) fn try_fast_set_prop(
     regs: &mut [Value],
     active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     dst: u16,
     key_or_zero: u16,
     val_reg: u16,
     imm: u32,
     flags: u8,
 ) -> bool {
-    let realm = meta.realm;
+    let realm = meta.realm();
     let obj_is_local = (flags & FLAG_SET_OBJ_LOCAL) != 0;
     let key_is_local = (flags & FLAG_SET_KEY_LOCAL) != 0;
     let val_is_local = (flags & FLAG_SET_VAL_LOCAL) != 0;
@@ -1083,7 +1090,7 @@ pub(super) fn try_fast_set_prop(
         return false;
     }
     let Some(number) = (regs[key_reg as usize]).as_number() else {
-        return false;
+        return try_fast_set_string_prop(regs, realm, dst, obj_reg, key_reg, val_reg, flags);
     };
     let Some(index) = array_index_from_number(number) else {
         return false;
@@ -1175,6 +1182,70 @@ pub(super) fn try_fast_set_prop(
         }
         _ => false,
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn try_fast_set_string_prop(
+    regs: &mut [Value],
+    realm: &Realm,
+    dst: u16,
+    obj_reg: u16,
+    key_reg: u16,
+    val_reg: u16,
+    flags: u8,
+) -> bool {
+    let Some(key) = regs[key_reg as usize].as_js_string() else {
+        return false;
+    };
+    let Some(object) = regs[obj_reg as usize].as_object() else {
+        return false;
+    };
+    if realm.is_global_object(object) {
+        return false;
+    }
+    // Match `prop_ops::set_prop_values`: `write_or_create_computed_data_key`
+    // routes newly created dynamic keys through `define_dynamic` (preventing
+    // shared-layout fragmentation on prototype-inheriting objects) and checks
+    // all exotic/prototype/extensibility invariants in one pass.
+    let lease = key.intern_property_key_lease(realm.atoms());
+    if !matches!(
+        object
+            .write_or_create_computed_data_key(&lease, &regs[val_reg as usize])
+            .result,
+        OwnDataPropertyWrite::Written
+    ) {
+        return false;
+    }
+    let obj_is_local = (flags & FLAG_SET_OBJ_LOCAL) != 0;
+    let key_is_local = (flags & FLAG_SET_KEY_LOCAL) != 0;
+    let val_is_local = (flags & FLAG_SET_VAL_LOCAL) != 0;
+    let discard_res = (flags & FLAG_SET_DISCARD) != 0;
+    if discard_res {
+        if !val_is_local {
+            clear_slot(&mut regs[val_reg as usize]);
+        }
+        if !key_is_local {
+            clear_slot(&mut regs[key_reg as usize]);
+        }
+        if !obj_is_local {
+            clear_slot(&mut regs[obj_reg as usize]);
+        }
+    } else {
+        let out = if val_is_local {
+            crate::bytecode::vm_bindings::clone_local_value(&regs[val_reg as usize])
+        } else {
+            std::mem::replace(&mut regs[val_reg as usize], Value::undefined())
+        };
+        if !key_is_local && dst != key_reg {
+            clear_slot(&mut regs[key_reg as usize]);
+        }
+        if !obj_is_local && dst != obj_reg {
+            clear_slot(&mut regs[obj_reg as usize]);
+        }
+        store_slot(&mut regs[dst as usize], out);
+    }
+    true
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1317,7 +1388,21 @@ fn read_computed_prop_refs(obj_ref: &Value, key_ref: &Value) -> Option<Value> {
                 match receiver.own_data_property_read_string(name) {
                     crate::value::OwnDataPropertyRead::Data(value) => Some(value),
                     crate::value::OwnDataPropertyRead::Missing
-                        if receiver.prototype_slot().is_none() =>
+                        if receiver.string_data().is_none()
+                            && match receiver.prototype_slot() {
+                                None => true,
+                                Some(crate::Prototype::Object(proto)) => {
+                                    proto.prototype_slot().is_none()
+                                        && !proto.is_typed_array_exotic()
+                                        && !proto.is_module_namespace_exotic()
+                                        && proto.string_data().is_none()
+                                        && matches!(
+                                            proto.own_data_property_read_string(name),
+                                            crate::value::OwnDataPropertyRead::Missing
+                                        )
+                                }
+                                _ => false,
+                            } =>
                     {
                         Some(Value::undefined())
                     }
@@ -1335,7 +1420,7 @@ fn read_computed_prop_refs(obj_ref: &Value, key_ref: &Value) -> Option<Value> {
 fn try_fast_get_prop_captured(
     regs: &mut [Value],
     active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     dst: u16,
     obj_reg: u16,
     key_reg: u16,
@@ -1379,7 +1464,7 @@ fn try_fast_get_prop_captured(
 pub(super) fn try_fast_get_prop(
     regs: &mut [Value],
     active: &ActiveFrameCache,
-    meta: &FrameMeta<'_>,
+    meta: FrameMeta<'_>,
     dst: u16,
     obj_reg: u16,
     key_reg: u16,
