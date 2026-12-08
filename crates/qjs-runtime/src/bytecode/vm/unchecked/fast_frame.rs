@@ -845,6 +845,8 @@ impl<'c> FastCtx<'c> {
                 };
                 self.js_frames.set(js_frames + 1);
                 crate::diagnostics::count!(ordinary_call_attempts);
+                crate::diagnostics::count!(direct_leaf_frames);
+                crate::diagnostics::count!(same_vm_frame_entries);
                 crate::diagnostics::count!(in_dispatch_fast_calls);
                 return Some(FrameRef::from_ptr(next_ptr));
             }
@@ -1158,6 +1160,8 @@ impl<'c> FastCtx<'c> {
             };
             self.js_frames.set(self.js_frames.get() + 1);
             crate::diagnostics::count!(ordinary_call_attempts);
+            crate::diagnostics::count!(direct_leaf_frames);
+            crate::diagnostics::count!(same_vm_frame_entries);
             crate::diagnostics::count!(in_dispatch_fast_calls);
             Some(FrameRef::from_ptr(next_ptr))
         }
@@ -1326,6 +1330,8 @@ impl<'c> FastCtx<'c> {
             };
             self.js_frames.set(self.js_frames.get() + 1);
             crate::diagnostics::count!(ordinary_call_attempts);
+            crate::diagnostics::count!(direct_leaf_frames);
+            crate::diagnostics::count!(same_vm_frame_entries);
             crate::diagnostics::count!(in_dispatch_fast_calls);
             Some(FrameRef::from_ptr(next_ptr))
         }
@@ -1458,6 +1464,8 @@ impl<'c> FastCtx<'c> {
             };
             self.js_frames.set(js_frames + 1);
             crate::diagnostics::count!(ordinary_call_attempts);
+            crate::diagnostics::count!(direct_leaf_frames);
+            crate::diagnostics::count!(same_vm_frame_entries);
             crate::diagnostics::count!(in_dispatch_fast_calls);
             Some(FrameRef::from_ptr(next_ptr))
         }

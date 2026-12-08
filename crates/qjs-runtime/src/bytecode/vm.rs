@@ -1825,6 +1825,7 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                     }
                     RegOp::NewFunction => {
                         let inst = fetched.narrow::<{ RegOp::NewFunction as u8 }>();
+                        crate::diagnostics::count!(dispatched_general_ops);
                         let raw = inst.raw();
                         if frame_meta::try_fast_new_function(
                             regs.as_slice_mut(&tables),
@@ -1840,6 +1841,8 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                     }
                     RegOp::LoadLocalOrUndefined => {
                         let inst = fetched.narrow::<{ RegOp::LoadLocalOrUndefined as u8 }>();
+                        crate::diagnostics::count!(dispatched_local_binding_ops);
+                        crate::diagnostics::count!(dispatched_load_local_ops);
                         let raw = inst.raw();
                         if inline_data::try_load_local_or_undefined(
                             regs.as_slice_mut(&tables),
