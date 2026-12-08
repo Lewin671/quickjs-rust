@@ -549,11 +549,15 @@ mod tests {
         assert!(
             join.reg_code.insts.iter().any(|inst| {
                 inst.op == RegOp::Add
-                    && (inst.flags & crate::bytecode::reg_code::FLAG_BIN_OP_MASK) == add_flag
+                    && ((inst.flags & !crate::bytecode::reg_code::FLAG_SPEC_BIN_STATIC)
+                        & crate::bytecode::reg_code::FLAG_BIN_OP_MASK)
+                        == add_flag
                     && (inst.flags & crate::bytecode::reg_code::FLAG_BIN_ASSIGN_DST) != 0
             }) || join.reg_code.insts.windows(2).any(|insts| {
                 insts[0].op == RegOp::Add
-                    && (insts[0].flags & crate::bytecode::reg_code::FLAG_BIN_OP_MASK) == add_flag
+                    && ((insts[0].flags & !crate::bytecode::reg_code::FLAG_SPEC_BIN_STATIC)
+                        & crate::bytecode::reg_code::FLAG_BIN_OP_MASK)
+                        == add_flag
                     && insts[1].op == RegOp::AssignLocal
             }),
             "discarded compound assignment should store directly: {:#?}",

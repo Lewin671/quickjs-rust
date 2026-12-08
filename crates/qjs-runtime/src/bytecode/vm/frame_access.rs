@@ -78,6 +78,12 @@ pub(in crate::bytecode) struct ActiveFrameCache {
     pub(in crate::bytecode) initialized_mutable_slots: u128,
     pub(in crate::bytecode) realm_binding_slots: u128,
     pub(in crate::bytecode) realm_binding_generation: u64,
+    /// Debug-only latch set whenever a slot's authority leaves its register
+    /// (`ensure_upvalue_for_parent_slot` or dynamic-scope installation) during
+    /// a dispatch segment; cleared at every segment boundary (`Vm::dispatch`)
+    /// and asserted clear at every statically flagged local read/assign/update.
+    #[cfg(debug_assertions)]
+    pub(in crate::bytecode) authority_changed_in_segment: bool,
 }
 
 impl Default for ActiveFrameCache {
@@ -95,6 +101,8 @@ impl Default for ActiveFrameCache {
             initialized_mutable_slots: 0,
             realm_binding_slots: 0,
             realm_binding_generation: 0,
+            #[cfg(debug_assertions)]
+            authority_changed_in_segment: false,
         }
     }
 }
@@ -193,6 +201,31 @@ impl ActiveFrameCache {
     pub(in crate::bytecode) fn fast_assign_slot_hot(&self, slot: usize) -> bool {
         (self.fast_local_flags & ALL_LOCALS_FAST_ASSIGN) != 0
             || (slot < 64 && ((self.fast_assign_locals as u64) & (1_u64 << slot)) != 0)
+    }
+
+    #[cfg(debug_assertions)]
+    #[inline]
+    pub(in crate::bytecode) fn debug_assert_segment_authority_intact(&self) {
+        debug_assert!(
+            !self.authority_changed_in_segment,
+            "slot authority changed during fast dispatch segment without exiting <false> mode"
+        );
+    }
+
+    #[allow(dead_code)]
+    #[inline]
+    pub(in crate::bytecode) fn debug_fast_read_slot(&self, slot: usize) -> bool {
+        #[cfg(debug_assertions)]
+        self.debug_assert_segment_authority_intact();
+        slot < 128 && (self.fast_read_locals & (1_u128 << slot)) != 0
+    }
+
+    #[allow(dead_code)]
+    #[inline]
+    pub(in crate::bytecode) fn debug_fast_assign_slot(&self, slot: usize) -> bool {
+        #[cfg(debug_assertions)]
+        self.debug_assert_segment_authority_intact();
+        slot < 128 && (self.fast_assign_locals & (1_u128 << slot)) != 0
     }
 
     #[inline(always)]
@@ -772,6 +805,10 @@ impl<'a> Vm<'a, '_> {
         let flags = &mut self.top_header_mut().flags;
         if value {
             *flags = (*flags | DIRECT_EVAL_WITH_STACK) & !FAST_CAPTURED_CELLS;
+            #[cfg(debug_assertions)]
+            {
+                self.active.authority_changed_in_segment = true;
+            }
         } else {
             *flags &= !DIRECT_EVAL_WITH_STACK;
         }
@@ -1087,6 +1124,8 @@ impl<'a> Vm<'a, '_> {
                     initialized_mutable_slots,
                     realm_binding_slots,
                     realm_binding_generation: u64::MAX,
+                    #[cfg(debug_assertions)]
+                    authority_changed_in_segment: false,
                 };
             } else {
                 self.load_active_clean_simple_dynamic();
@@ -1141,6 +1180,8 @@ impl<'a> Vm<'a, '_> {
             initialized_mutable_slots,
             realm_binding_slots,
             realm_binding_generation: u64::MAX,
+            #[cfg(debug_assertions)]
+            authority_changed_in_segment: false,
         };
     }
 
@@ -1176,6 +1217,8 @@ impl<'a> Vm<'a, '_> {
             initialized_mutable_slots: cold.initialized_mutable_slots,
             realm_binding_slots: cold.realm_binding_slots,
             realm_binding_generation: cold.realm_binding_generation,
+            #[cfg(debug_assertions)]
+            authority_changed_in_segment: false,
         };
         active.recompute_fast_local_masks(mutable_mask, num_locals, direct_eval_with);
         self.active = active;

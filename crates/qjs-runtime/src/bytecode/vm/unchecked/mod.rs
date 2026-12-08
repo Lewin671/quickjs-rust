@@ -42,44 +42,8 @@ use crate::bytecode::reg_code::{
     NamedSetSite, RegInst, RegOp,
 };
 
-/// Rejection reason returned by [`VerifiedInsts::verify`] (enforced in release
-/// builds as well as debug builds).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::bytecode) enum VerifyError {
-    MissingTerminator {
-        last_op: RegOp,
-    },
-    RegOutOfBounds {
-        pc: usize,
-        reg: u16,
-        num_registers: u16,
-    },
-    JumpOutOfBounds {
-        pc: usize,
-        target: u32,
-        len: usize,
-    },
-    ConstOutOfBounds {
-        pc: usize,
-        index: usize,
-        num_constants: usize,
-    },
-    NamedGetSiteOutOfBounds {
-        pc: usize,
-        index: usize,
-        num_sites: usize,
-    },
-    NamedSetSiteOutOfBounds {
-        pc: usize,
-        index: usize,
-        num_sites: usize,
-    },
-    GlobalCacheOutOfBounds {
-        pc: usize,
-        index: usize,
-        num_caches: usize,
-    },
-}
+mod verify_error;
+pub(in crate::bytecode) use verify_error::VerifyError;
 
 /// Complete ordered table of all [`RegOp`] discriminants, statically checked
 /// below so `ALL_REG_OPS[op as usize] == op` for every variant.
@@ -541,6 +505,7 @@ impl VerifiedInsts {
     /// pass over `insts`, driven exclusively by [`op_spec`]. Co-owns the
     /// immutable constant and inline-cache tables so their lengths are proven
     /// once at construction time rather than re-checked on every segment entry.
+    #[cfg(test)]
     pub(in crate::bytecode) fn verify(
         insts: Box<[RegInst]>,
         num_registers: u16,
@@ -548,6 +513,31 @@ impl VerifiedInsts {
         named_get_sites: Rc<[NamedGetSite]>,
         named_set_sites: Rc<[NamedSetSite]>,
         global_caches: Rc<[GlobalBindingCache]>,
+    ) -> Result<Self, VerifyError> {
+        Self::verify_with_static_proof(
+            insts,
+            num_registers,
+            constants,
+            named_get_sites,
+            named_set_sites,
+            global_caches,
+            &[],
+            &[],
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::bytecode) fn verify_with_static_proof(
+        insts: Box<[RegInst]>,
+        num_registers: u16,
+        constants: Rc<[Value]>,
+        named_get_sites: Rc<[NamedGetSite]>,
+        named_set_sites: Rc<[NamedSetSite]>,
+        global_caches: Rc<[GlobalBindingCache]>,
+        iter_scopes: &[Box<[usize]>],
+        try_handlers: &[crate::bytecode::reg_code::TryHandlerDef],
+        static_proof: Option<&crate::bytecode::reg_lower::StaticLocalProof>,
     ) -> Result<Self, VerifyError> {
         let num_constants = constants.len();
         let num_named_get_sites = named_get_sites.len();
@@ -657,6 +647,12 @@ impl VerifiedInsts {
                 }
             }
         }
+        crate::bytecode::reg_lower::verify_static_local_flags(
+            &insts,
+            iter_scopes,
+            try_handlers,
+            static_proof,
+        )?;
         Ok(Self {
             insts,
             constants,

@@ -7,6 +7,7 @@
 
 use super::*;
 use crate::bytecode::frame_bank;
+use crate::bytecode::reg_code::{FLAG_SRC_STATIC, FLAG_STORE_CONST_ASSIGN};
 use crate::bytecode::{vm_call, vm_fast_native};
 
 pub(super) struct DispatchSegment<const SLOW: bool>;
@@ -200,13 +201,14 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                 crate::diagnostics::count!(dispatched_local_binding_ops);
                                 crate::diagnostics::count!(dispatched_load_local_ops);
                                 let tables = frame.tables();
-                                if inline_data::try_private_load(
+                                if inline_data::try_private_load::<SLOW>(
                                     &mut regs,
                                     &tables,
                                     active,
                                     frame.meta(),
                                     inst.reg_a(),
                                     inst.reg_b(),
+                                    inst.flags(),
                                 ) {
                                     break 'seq inst.step();
                                 }
@@ -222,7 +224,7 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                     crate::diagnostics::count!(dispatched_store_local_ops);
                                 }
                                 let tables = frame.tables();
-                                if inline_data::try_private_store(
+                                if inline_data::try_private_store::<SLOW>(
                                     &mut regs,
                                     &tables,
                                     frame,
@@ -231,7 +233,7 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                     inst.reg_a(),
                                     inst.reg_b(),
                                     assign,
-                                    (inst.flags() & FLAG_SRC_LOCAL) != 0,
+                                    inst.flags(),
                                 ) {
                                     break 'seq inst.step();
                                 }
@@ -240,14 +242,14 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                             RegOp::StoreConstLocal => {
                                 let inst = fetched.narrow::<{ RegOp::StoreConstLocal as u8 }>();
                                 crate::diagnostics::count!(dispatched_local_binding_ops);
-                                let assign = inst.flags() != 0;
+                                let assign = (inst.flags() & FLAG_STORE_CONST_ASSIGN) != 0;
                                 if assign {
                                     crate::diagnostics::count!(dispatched_assign_local_ops);
                                 } else {
                                     crate::diagnostics::count!(dispatched_store_local_ops);
                                 }
                                 let tables = frame.tables();
-                                if inline_data::try_store_const_local(
+                                if inline_data::try_store_const_local::<SLOW>(
                                     &mut regs,
                                     &tables,
                                     frame,
@@ -257,6 +259,7 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                     inst.reg_a(),
                                     inst.const_imm(),
                                     assign,
+                                    inst.flags(),
                                 ) {
                                     break 'seq inst.step();
                                 }
@@ -311,7 +314,7 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                 crate::diagnostics::count!(named_property_reads);
                                 let tables = frame.tables();
                                 let site = tables.named_get_site_at(inst.named_get_site_imm());
-                                if inline_props::try_fast_get_named_op(
+                                if inline_props::try_fast_get_named_op::<SLOW>(
                                     &mut regs,
                                     &tables,
                                     active,
@@ -366,7 +369,7 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                 crate::diagnostics::count!(named_property_writes);
                                 let tables = frame.tables();
                                 let site = tables.named_set_site_at(inst.named_set_site_imm());
-                                if inline_props::try_fast_set_named(
+                                if inline_props::try_fast_set_named::<SLOW>(
                                     regs.as_slice_mut(&tables),
                                     active,
                                     frame.meta(),
@@ -401,7 +404,7 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                 crate::diagnostics::count!(dispatched_computed_property_ops);
                                 crate::diagnostics::count!(computed_property_reads);
                                 let raw = inst.raw();
-                                if inline_props::try_fast_get_prop_dense_hot(
+                                if inline_props::try_fast_get_prop_dense_hot::<SLOW>(
                                     &mut regs, active, inst,
                                 ) || {
                                     let tables = frame.tables();
@@ -424,7 +427,7 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                 crate::diagnostics::count!(dispatched_computed_property_ops);
                                 crate::diagnostics::count!(computed_property_writes);
                                 let raw = inst.raw();
-                                if inline_props::try_fast_set_prop_dense_hot(
+                                if inline_props::try_fast_set_prop_dense_hot::<SLOW>(
                                     &mut regs, active, inst,
                                 ) || {
                                     let tables = frame.tables();
@@ -688,9 +691,9 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                             RegOp::UpdateLocal => {
                                 let inst = fetched.narrow::<{ RegOp::UpdateLocal as u8 }>();
                                 crate::diagnostics::count!(dispatched_numeric_ops);
-                                if active.active_reference_count == 0
-                                    && inline_data::try_update_local_number(&mut regs, active, inst)
-                                {
+                                if inline_data::try_update_local_number::<SLOW>(
+                                    &mut regs, active, inst,
+                                ) {
                                     break 'seq inst.step();
                                 }
                                 break 'dispatch;
@@ -699,7 +702,7 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                 let inst = fetched.narrow::<{ RegOp::Add as u8 }>();
                                 crate::diagnostics::count!(dispatched_numeric_ops);
                                 let tables = frame.tables();
-                                if inline_specialized::try_add(
+                                if inline_specialized::try_add::<SLOW>(
                                     &mut regs,
                                     &tables,
                                     active,
@@ -714,7 +717,7 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                 let inst = fetched.narrow::<{ RegOp::Sub as u8 }>();
                                 crate::diagnostics::count!(dispatched_numeric_ops);
                                 let tables = frame.tables();
-                                if inline_specialized::try_sub(
+                                if inline_specialized::try_sub::<SLOW>(
                                     &mut regs,
                                     &tables,
                                     active,
@@ -729,7 +732,7 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                 let inst = fetched.narrow::<{ RegOp::Mul as u8 }>();
                                 crate::diagnostics::count!(dispatched_numeric_ops);
                                 let tables = frame.tables();
-                                if inline_specialized::try_mul(
+                                if inline_specialized::try_mul::<SLOW>(
                                     &mut regs,
                                     &tables,
                                     active,
@@ -744,7 +747,7 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                 let inst = fetched.narrow::<{ RegOp::AddConst as u8 }>();
                                 crate::diagnostics::count!(dispatched_numeric_ops);
                                 let tables = frame.tables();
-                                if inline_specialized::try_add_const(
+                                if inline_specialized::try_add_const::<SLOW>(
                                     &mut regs,
                                     &tables,
                                     active,
@@ -760,7 +763,7 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                 let inst = fetched.narrow::<{ RegOp::StrictEqConst as u8 }>();
                                 crate::diagnostics::count!(dispatched_numeric_ops);
                                 let tables = frame.tables();
-                                if inline_specialized::try_strict_eq_const(
+                                if inline_specialized::try_strict_eq_const::<SLOW>(
                                     &mut regs,
                                     &tables,
                                     active,
@@ -904,7 +907,7 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                 let inst = fetched.narrow::<{ RegOp::CmpLtJumpFalse as u8 }>();
                                 crate::diagnostics::count!(dispatched_branch_return_ops);
                                 let tables = frame.tables();
-                                if let Some(cond) = inline_specialized::try_cmp_lt_jump_false(
+                                if let Some(cond) = inline_specialized::try_cmp_lt_jump_false::<SLOW>(
                                     &mut regs,
                                     &tables,
                                     active,
@@ -924,7 +927,7 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                 crate::diagnostics::count!(dispatched_branch_return_ops);
                                 let tables = frame.tables();
                                 if let Some(cond) =
-                                    inline_specialized::try_cmp_const_strict_eq_jump_false(
+                                    inline_specialized::try_cmp_const_strict_eq_jump_false::<SLOW>(
                                         &mut regs,
                                         &tables,
                                         active,
@@ -1053,20 +1056,27 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                 let inst = fetched.narrow::<{ RegOp::JumpIfFalse as u8 }>();
                                 crate::diagnostics::count!(dispatched_branch_return_ops);
                                 let src = inst.reg_a();
-                                let take = if (inst.flags() & FLAG_SRC_LOCAL) != 0
-                                    && !active.fast_read_slot_hot(src.idx())
-                                {
-                                    let tables = frame.tables();
-                                    let Some(t) = inline_data::try_jump_cond_slow(
-                                        regs.as_slice_mut(&tables),
-                                        active,
-                                        frame.meta(),
-                                        src.idx(),
-                                        0,
-                                    ) else {
-                                        break 'dispatch;
-                                    };
-                                    t
+                                let flags = inst.flags();
+                                let take = if !SLOW && (flags & FLAG_SRC_STATIC) != 0 {
+                                    debug_assert!(active.debug_fast_read_slot(src.idx()));
+                                    !is_truthy(regs.get(src))
+                                } else if (flags & FLAG_SRC_LOCAL) != 0 {
+                                    cold_if_fast::<SLOW>();
+                                    if !active.fast_read_slot_hot(src.idx()) {
+                                        let tables = frame.tables();
+                                        let Some(t) = inline_data::try_jump_cond_slow(
+                                            regs.as_slice_mut(&tables),
+                                            active,
+                                            frame.meta(),
+                                            src.idx(),
+                                            0,
+                                        ) else {
+                                            break 'dispatch;
+                                        };
+                                        t
+                                    } else {
+                                        !is_truthy(regs.get(src))
+                                    }
                                 } else {
                                     !is_truthy(regs.get(src))
                                 };
@@ -1079,10 +1089,14 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                 let inst = fetched.narrow::<{ RegOp::JumpIfTrue as u8 }>();
                                 crate::diagnostics::count!(dispatched_branch_return_ops);
                                 let src = inst.reg_a();
-                                if (inst.flags() & FLAG_SRC_LOCAL) != 0
-                                    && !active.fast_read_slot_hot(src.idx())
-                                {
-                                    break 'dispatch;
+                                let flags = inst.flags();
+                                if !SLOW && (flags & FLAG_SRC_STATIC) != 0 {
+                                    debug_assert!(active.debug_fast_read_slot(src.idx()));
+                                } else if (flags & FLAG_SRC_LOCAL) != 0 {
+                                    cold_if_fast::<SLOW>();
+                                    if !active.fast_read_slot_hot(src.idx()) {
+                                        break 'dispatch;
+                                    }
                                 }
                                 if is_truthy(regs.get(src)) {
                                     break 'branch inst.jump_target(frame.code_ref());
@@ -1093,10 +1107,14 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                 let inst = fetched.narrow::<{ RegOp::JumpIfNotNullish as u8 }>();
                                 crate::diagnostics::count!(dispatched_branch_return_ops);
                                 let src = inst.reg_a();
-                                if (inst.flags() & FLAG_SRC_LOCAL) != 0
-                                    && !active.fast_read_slot_hot(src.idx())
-                                {
-                                    break 'dispatch;
+                                let flags = inst.flags();
+                                if !SLOW && (flags & FLAG_SRC_STATIC) != 0 {
+                                    debug_assert!(active.debug_fast_read_slot(src.idx()));
+                                } else if (flags & FLAG_SRC_LOCAL) != 0 {
+                                    cold_if_fast::<SLOW>();
+                                    if !active.fast_read_slot_hot(src.idx()) {
+                                        break 'dispatch;
+                                    }
                                 }
                                 if !regs.get(src).is_nullish() {
                                     break 'branch inst.jump_target(frame.code_ref());
@@ -1108,10 +1126,14 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                     fetched.narrow::<{ RegOp::RequireObjectCoercible as u8 }>();
                                 crate::diagnostics::count!(dispatched_general_ops);
                                 let src = inst.reg_a();
-                                if (inst.flags() & FLAG_SRC_LOCAL) != 0
-                                    && !active.fast_read_slot_hot(src.idx())
-                                {
-                                    break 'dispatch;
+                                let flags = inst.flags();
+                                if !SLOW && (flags & FLAG_SRC_STATIC) != 0 {
+                                    debug_assert!(active.debug_fast_read_slot(src.idx()));
+                                } else if (flags & FLAG_SRC_LOCAL) != 0 {
+                                    cold_if_fast::<SLOW>();
+                                    if !active.fast_read_slot_hot(src.idx()) {
+                                        break 'dispatch;
+                                    }
                                 }
                                 if !regs.get(src).is_nullish() {
                                     break 'seq inst.step();

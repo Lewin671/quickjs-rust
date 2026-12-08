@@ -30,6 +30,10 @@ pub(super) const FLAG_BIN_OP_MASK: u8 = 0x1f;
 pub(super) const FLAG_BIN_LHS_LOCAL: u8 = 0x20;
 pub(super) const FLAG_BIN_RHS_LOCAL: u8 = 0x40;
 pub(super) const FLAG_BIN_ASSIGN_DST: u8 = 0x80;
+/// Static local-authority bit for specialized binary ops (`Add`, `Sub`, `Mul`,
+/// `AddConst`, `StrictEqConst`), whose embedded `BinaryOp` codes are all `< 16`
+/// (`0, 1, 2, 10`). Masked off before forwarding to generic binary miss/slow paths.
+pub(super) const FLAG_SPEC_BIN_STATIC: u8 = 0x10;
 
 // Flag bit layout for `RegOp::CompareJumpFalse` and `RegOp::CompareConstJumpFalse`
 // (low 5 bits encode `BinaryOp`, 0..=24).
@@ -37,6 +41,10 @@ pub(super) const FLAG_CMP_OP_MASK: u8 = 0x1f;
 pub(super) const FLAG_CMP_LHS_LOCAL: u8 = 0x20;
 pub(super) const FLAG_CMP_RHS_LOCAL: u8 = 0x40;
 pub(super) const FLAG_CMP_POP_FALLTHROUGH: u8 = 0x80;
+/// Static local-authority bit for specialized compare-jump ops
+/// (`CmpLtJumpFalse` = 16, `CmpConstStrictEqJumpFalse` = 10, both even).
+/// Masked off before forwarding to generic compare miss/slow paths.
+pub(super) const FLAG_SPEC_CMP_STATIC: u8 = 0x01;
 
 // Flag bit layout for `RegOp::Unary` (low 4 bits encode `UnaryOp`, 0..=6).
 pub(super) const FLAG_UNARY_OP_MASK: u8 = 0x0f;
@@ -46,33 +54,46 @@ pub(super) const FLAG_UNARY_SRC_LOCAL: u8 = 0x10;
 // `JumpIfNotNullish`, `RequireObjectCoercible`, `ToPropertyKeyForAccess`,
 // `StoreLocal`, and `AssignLocal`.
 pub(super) const FLAG_SRC_LOCAL: u8 = 0x01;
+/// Static local-authority bit for `JumpIfFalse`, `JumpIfTrue`, `JumpIfNotNullish`,
+/// `RequireObjectCoercible`, and `Return` when `FLAG_SRC_LOCAL` is set.
+pub(super) const FLAG_SRC_STATIC: u8 = 0x02;
+/// Static local-authority bit for `LoadLocal`, `StoreLocal`, `AssignLocal`, and
+/// `StoreConstLocal` (bit 0 on `StoreConstLocal` is `FLAG_STORE_CONST_ASSIGN`).
+pub(super) const FLAG_LOCAL_OP_STATIC: u8 = 0x80;
+pub(super) const FLAG_STORE_CONST_ASSIGN: u8 = 0x01;
 
 // Flag bit layout for `RegOp::SetProp`.
 pub(super) const FLAG_SET_STRICT: u8 = 0x01;
 pub(super) const FLAG_SET_OBJ_LOCAL: u8 = 0x02;
 pub(super) const FLAG_SET_VAL_LOCAL: u8 = 0x04;
 pub(super) const FLAG_SET_KEY_LOCAL: u8 = 0x08;
+pub(super) const FLAG_SET_PROP_STATIC: u8 = 0x10;
 pub(super) const FLAG_SET_DISCARD: u8 = 0x80;
 
 // Flag bit layout for `RegOp::SetPropNamed` and `RegOp::SetPropIndex`.
 pub(super) const FLAG_SET_NAMED_OBJ_LOCAL: u8 = 0x02;
 pub(super) const FLAG_SET_NAMED_OBJ_THIS: u8 = 0x04;
 pub(super) const FLAG_SET_NAMED_VAL_LOCAL: u8 = 0x08;
+pub(super) const FLAG_SET_NAMED_STATIC: u8 = 0x10;
 
 // Flag bit layout for `RegOp::GetProp`.
 pub(super) const FLAG_GET_OBJ_LOCAL: u8 = 0x01;
 pub(super) const FLAG_GET_KEY_LOCAL: u8 = 0x02;
+pub(super) const FLAG_GET_PROP_STATIC: u8 = 0x04;
 pub(super) const FLAG_GET_ASSIGN_DST: u8 = 0x80;
 
 // Destination-targeting local-assignment flag shared by `GetPropNamed`,
 // `GetThisPropNamed`, `GetPropIndex`, `Unary`, and `ToPropertyKeyForAccess`.
 // Written strictly after every throwing or user-code operation completes.
 pub(super) const FLAG_DST_ASSIGN_LOCAL: u8 = 0x80;
+/// Static local-authority bit for `GetPropNamed`, `GetThisPropNamed`, and `GetPropIndex`.
+pub(super) const FLAG_GET_NAMED_STATIC: u8 = 0x01;
 
 // Flag bit layout for `RegOp::UpdateLocal`.
 pub(super) const FLAG_UPDATE_OP_MASK: u8 = 0x01;
 pub(super) const FLAG_UPDATE_PRODUCE_VALUE: u8 = 0x02;
 pub(super) const FLAG_UPDATE_POSTFIX: u8 = 0x04;
+pub(super) const FLAG_UPDATE_STATIC: u8 = 0x80;
 
 /// Opcode tag for [`RegInst`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -7,6 +7,7 @@
 //! `#[inline(never)]` in debug builds so the unoptimized `Vm::dispatch` frame
 //! stays small enough to preserve JS callback recursion depth.
 
+use super::cold_if_fast;
 use super::frame_access::ActiveFrameCache;
 use super::inline_data::{self, FrameMeta};
 use super::unchecked::{OpInst, RegWindow, VerifiedTables};
@@ -14,12 +15,36 @@ use crate::Value;
 use crate::bytecode::frame_bank::{clear_slot, store_bool_slot, store_number_slot};
 use crate::bytecode::reg_code::{
     FLAG_BIN_ASSIGN_DST, FLAG_BIN_LHS_LOCAL, FLAG_BIN_RHS_LOCAL, FLAG_CMP_LHS_LOCAL,
-    FLAG_CMP_POP_FALLTHROUGH, FLAG_CMP_RHS_LOCAL, RegOp,
+    FLAG_CMP_POP_FALLTHROUGH, FLAG_CMP_RHS_LOCAL, FLAG_SPEC_BIN_STATIC, FLAG_SPEC_CMP_STATIC,
+    RegOp,
 };
+
+#[cfg(debug_assertions)]
+#[inline]
+fn debug_check_spec_bin(
+    active: &ActiveFrameCache,
+    dst: usize,
+    lhs: usize,
+    rhs: Option<usize>,
+    flags: u8,
+) {
+    active.debug_assert_segment_authority_intact();
+    if (flags & FLAG_BIN_LHS_LOCAL) != 0 {
+        debug_assert!(active.debug_fast_read_slot(lhs));
+    }
+    if let Some(r) = rhs
+        && (flags & FLAG_BIN_RHS_LOCAL) != 0
+    {
+        debug_assert!(active.debug_fast_read_slot(r));
+    }
+    if (flags & FLAG_BIN_ASSIGN_DST) != 0 {
+        debug_assert!(active.debug_fast_assign_slot(dst));
+    }
+}
 
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn try_add<'s>(
+pub(super) fn try_add<'s, const SLOW: bool>(
     regs: &mut RegWindow<'s, '_>,
     tables: &VerifiedTables<'s, '_>,
     active: &ActiveFrameCache,
@@ -31,12 +56,20 @@ pub(super) fn try_add<'s>(
     let lhs = inst.reg_b();
     let rhs = inst.reg_c();
     let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
-    if active.fast_read_opt_two_hot(
-        lhs.idx(),
-        (flags & FLAG_BIN_LHS_LOCAL) != 0,
-        rhs.idx(),
-        (flags & FLAG_BIN_RHS_LOCAL) != 0,
-    ) && (!assign_dst || active.fast_assign_slot_hot(dst.idx()))
+    let fast_ok = if !SLOW && (flags & FLAG_SPEC_BIN_STATIC) != 0 {
+        #[cfg(debug_assertions)]
+        debug_check_spec_bin(active, dst.idx(), lhs.idx(), Some(rhs.idx()), flags);
+        true
+    } else {
+        cold_if_fast::<SLOW>();
+        active.fast_read_opt_two_hot(
+            lhs.idx(),
+            (flags & FLAG_BIN_LHS_LOCAL) != 0,
+            rhs.idx(),
+            (flags & FLAG_BIN_RHS_LOCAL) != 0,
+        ) && (!assign_dst || active.fast_assign_slot_hot(dst.idx()))
+    };
+    if fast_ok
         && let (Some(left), Some(right)) = (regs.get(lhs).as_number(), regs.get(rhs).as_number())
     {
         let result = left + right;
@@ -51,7 +84,7 @@ pub(super) fn try_add<'s>(
 
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn try_sub<'s>(
+pub(super) fn try_sub<'s, const SLOW: bool>(
     regs: &mut RegWindow<'s, '_>,
     tables: &VerifiedTables<'s, '_>,
     active: &ActiveFrameCache,
@@ -63,12 +96,20 @@ pub(super) fn try_sub<'s>(
     let lhs = inst.reg_b();
     let rhs = inst.reg_c();
     let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
-    if active.fast_read_opt_two_hot(
-        lhs.idx(),
-        (flags & FLAG_BIN_LHS_LOCAL) != 0,
-        rhs.idx(),
-        (flags & FLAG_BIN_RHS_LOCAL) != 0,
-    ) && (!assign_dst || active.fast_assign_slot_hot(dst.idx()))
+    let fast_ok = if !SLOW && (flags & FLAG_SPEC_BIN_STATIC) != 0 {
+        #[cfg(debug_assertions)]
+        debug_check_spec_bin(active, dst.idx(), lhs.idx(), Some(rhs.idx()), flags);
+        true
+    } else {
+        cold_if_fast::<SLOW>();
+        active.fast_read_opt_two_hot(
+            lhs.idx(),
+            (flags & FLAG_BIN_LHS_LOCAL) != 0,
+            rhs.idx(),
+            (flags & FLAG_BIN_RHS_LOCAL) != 0,
+        ) && (!assign_dst || active.fast_assign_slot_hot(dst.idx()))
+    };
+    if fast_ok
         && let (Some(left), Some(right)) = (regs.get(lhs).as_number(), regs.get(rhs).as_number())
     {
         let result = left - right;
@@ -83,7 +124,7 @@ pub(super) fn try_sub<'s>(
 
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn try_mul<'s>(
+pub(super) fn try_mul<'s, const SLOW: bool>(
     regs: &mut RegWindow<'s, '_>,
     tables: &VerifiedTables<'s, '_>,
     active: &ActiveFrameCache,
@@ -95,12 +136,20 @@ pub(super) fn try_mul<'s>(
     let lhs = inst.reg_b();
     let rhs = inst.reg_c();
     let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
-    if active.fast_read_opt_two_hot(
-        lhs.idx(),
-        (flags & FLAG_BIN_LHS_LOCAL) != 0,
-        rhs.idx(),
-        (flags & FLAG_BIN_RHS_LOCAL) != 0,
-    ) && (!assign_dst || active.fast_assign_slot_hot(dst.idx()))
+    let fast_ok = if !SLOW && (flags & FLAG_SPEC_BIN_STATIC) != 0 {
+        #[cfg(debug_assertions)]
+        debug_check_spec_bin(active, dst.idx(), lhs.idx(), Some(rhs.idx()), flags);
+        true
+    } else {
+        cold_if_fast::<SLOW>();
+        active.fast_read_opt_two_hot(
+            lhs.idx(),
+            (flags & FLAG_BIN_LHS_LOCAL) != 0,
+            rhs.idx(),
+            (flags & FLAG_BIN_RHS_LOCAL) != 0,
+        ) && (!assign_dst || active.fast_assign_slot_hot(dst.idx()))
+    };
+    if fast_ok
         && let (Some(left), Some(right)) = (regs.get(lhs).as_number(), regs.get(rhs).as_number())
     {
         let result = left * right;
@@ -115,7 +164,7 @@ pub(super) fn try_mul<'s>(
 
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn try_add_const<'s>(
+pub(super) fn try_add_const<'s, const SLOW: bool>(
     regs: &mut RegWindow<'s, '_>,
     tables: &VerifiedTables<'s, '_>,
     active: &ActiveFrameCache,
@@ -129,8 +178,16 @@ pub(super) fn try_add_const<'s>(
     let const_idx = inst.const_c();
     let lhs_local = (flags & FLAG_BIN_LHS_LOCAL) != 0;
     let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
-    if (!lhs_local || active.fast_read_slot_hot(lhs.idx()))
-        && (!assign_dst || active.fast_assign_slot_hot(dst.idx()))
+    let fast_ok = if !SLOW && (flags & FLAG_SPEC_BIN_STATIC) != 0 {
+        #[cfg(debug_assertions)]
+        debug_check_spec_bin(active, dst.idx(), lhs.idx(), None, flags);
+        true
+    } else {
+        cold_if_fast::<SLOW>();
+        (!lhs_local || active.fast_read_slot_hot(lhs.idx()))
+            && (!assign_dst || active.fast_assign_slot_hot(dst.idx()))
+    };
+    if fast_ok
         && let (Some(left), Some(right)) = (
             regs.get(lhs).as_number(),
             tables.const_at(const_idx).as_number(),
@@ -154,7 +211,7 @@ pub(super) fn try_add_const<'s>(
 
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn try_strict_eq_const<'s>(
+pub(super) fn try_strict_eq_const<'s, const SLOW: bool>(
     regs: &mut RegWindow<'s, '_>,
     tables: &VerifiedTables<'s, '_>,
     active: &ActiveFrameCache,
@@ -168,8 +225,16 @@ pub(super) fn try_strict_eq_const<'s>(
     let const_idx = inst.const_c();
     let lhs_local = (flags & FLAG_BIN_LHS_LOCAL) != 0;
     let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
-    if (!lhs_local || active.fast_read_slot_hot(lhs.idx()))
-        && (!assign_dst || active.fast_assign_slot_hot(dst.idx()))
+    let fast_ok = if !SLOW && (flags & FLAG_SPEC_BIN_STATIC) != 0 {
+        #[cfg(debug_assertions)]
+        debug_check_spec_bin(active, dst.idx(), lhs.idx(), None, flags);
+        true
+    } else {
+        cold_if_fast::<SLOW>();
+        (!lhs_local || active.fast_read_slot_hot(lhs.idx()))
+            && (!assign_dst || active.fast_assign_slot_hot(dst.idx()))
+    };
+    if fast_ok
         && let Some(eq) = inline_data::try_strict_eq_fast(regs.get(lhs), tables.const_at(const_idx))
     {
         if !lhs_local && dst != lhs {
@@ -192,7 +257,7 @@ pub(super) fn try_strict_eq_const<'s>(
 
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn try_cmp_lt_jump_false<'s>(
+pub(super) fn try_cmp_lt_jump_false<'s, const SLOW: bool>(
     regs: &mut RegWindow<'s, '_>,
     tables: &VerifiedTables<'s, '_>,
     active: &ActiveFrameCache,
@@ -203,13 +268,26 @@ pub(super) fn try_cmp_lt_jump_false<'s>(
     let dst = inst.reg_a();
     let lhs = inst.reg_b();
     let rhs = inst.reg_c();
-    if active.fast_read_opt_two_hot(
-        lhs.idx(),
-        (flags & FLAG_CMP_LHS_LOCAL) != 0,
-        rhs.idx(),
-        (flags & FLAG_CMP_RHS_LOCAL) != 0,
-    ) && let (Some(l), Some(r)) = (regs.get(lhs).as_number(), regs.get(rhs).as_number())
-    {
+    let fast_ok = if !SLOW && (flags & FLAG_SPEC_CMP_STATIC) != 0 {
+        #[cfg(debug_assertions)]
+        active.debug_assert_segment_authority_intact();
+        if (flags & FLAG_CMP_LHS_LOCAL) != 0 {
+            debug_assert!(active.debug_fast_read_slot(lhs.idx()));
+        }
+        if (flags & FLAG_CMP_RHS_LOCAL) != 0 {
+            debug_assert!(active.debug_fast_read_slot(rhs.idx()));
+        }
+        true
+    } else {
+        cold_if_fast::<SLOW>();
+        active.fast_read_opt_two_hot(
+            lhs.idx(),
+            (flags & FLAG_CMP_LHS_LOCAL) != 0,
+            rhs.idx(),
+            (flags & FLAG_CMP_RHS_LOCAL) != 0,
+        )
+    };
+    if fast_ok && let (Some(l), Some(r)) = (regs.get(lhs).as_number(), regs.get(rhs).as_number()) {
         let cond = l < r;
         if !cond {
             store_bool_slot(regs.get_mut(dst), false);
@@ -228,13 +306,13 @@ pub(super) fn try_cmp_lt_jump_false<'s>(
         raw.a,
         raw.b,
         raw.c,
-        flags,
+        flags & !FLAG_SPEC_CMP_STATIC,
     )
 }
 
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn try_cmp_const_strict_eq_jump_false<'s>(
+pub(super) fn try_cmp_const_strict_eq_jump_false<'s, const SLOW: bool>(
     regs: &mut RegWindow<'s, '_>,
     tables: &VerifiedTables<'s, '_>,
     active: &ActiveFrameCache,
@@ -247,7 +325,18 @@ pub(super) fn try_cmp_const_strict_eq_jump_false<'s>(
     let lhs = inst.reg_b();
     let const_idx = inst.const_c();
     let lhs_local = (flags & FLAG_CMP_LHS_LOCAL) != 0;
-    if (!lhs_local || active.fast_read_slot_hot(lhs.idx()))
+    let fast_ok = if !SLOW && (flags & FLAG_SPEC_CMP_STATIC) != 0 {
+        #[cfg(debug_assertions)]
+        active.debug_assert_segment_authority_intact();
+        if lhs_local {
+            debug_assert!(active.debug_fast_read_slot(lhs.idx()));
+        }
+        true
+    } else {
+        cold_if_fast::<SLOW>();
+        !lhs_local || active.fast_read_slot_hot(lhs.idx())
+    };
+    if fast_ok
         && let Some(cond) =
             inline_data::try_strict_eq_fast(regs.get(lhs), tables.const_at(const_idx))
     {
@@ -273,6 +362,6 @@ pub(super) fn try_cmp_const_strict_eq_jump_false<'s>(
         raw.a,
         raw.b,
         raw.c as usize,
-        flags,
+        flags & !FLAG_SPEC_CMP_STATIC,
     )
 }

@@ -756,3 +756,130 @@ fn pointer_pc_handles_boundary_fetches_jumps_and_all_segment_exits() {
     assert_eq!(pc_solo, 1);
     assert_eq!(inst_solo.op, RegOp::Return);
 }
+
+#[test]
+fn verified_insts_rejects_unjustified_static_local_flags() {
+    use crate::bytecode::reg_code::{
+        FLAG_LOCAL_OP_STATIC, FLAG_SPEC_BIN_STATIC, FLAG_SRC_LOCAL, FLAG_SRC_STATIC,
+        FLAG_UPDATE_STATIC,
+    };
+    use crate::bytecode::reg_lower::StaticLocalProof;
+
+    // 1. Default `VerifiedInsts::verify` (no static proof) rejects any static flag bit.
+    let flagged_load = RegInst::full(RegOp::LoadLocal, FLAG_LOCAL_OP_STATIC, 1, 0, 0, 0);
+    let err = VerifiedInsts::verify(
+        vec![flagged_load, RegInst::op_a(RegOp::Return, 1)].into_boxed_slice(),
+        2,
+        Rc::from([]),
+        Rc::from([]),
+        Rc::from([]),
+        Rc::from([]),
+    )
+    .expect_err("unproven FLAG_LOCAL_OP_STATIC must be rejected");
+    assert_eq!(err, VerifyError::InvalidStaticLocalFlag { pc: 0, slot: 1 });
+
+    // 2. `verify_with_static_proof` rejects a read before initialization (TDZ).
+    let proof_uninit = StaticLocalProof {
+        allow_static_locals: true,
+        read_eligible: 0b11,
+        assign_eligible: 0b11,
+        update_eligible: 0b11,
+        entry_init: 0b01, // slot 0 initialized, slot 1 NOT initialized
+    };
+    let bad_tdz_read = RegInst::full(RegOp::LoadLocal, FLAG_LOCAL_OP_STATIC, 2, 1, 0, 0);
+    let err_tdz = VerifiedInsts::verify_with_static_proof(
+        vec![bad_tdz_read, RegInst::op_a(RegOp::Return, 2)].into_boxed_slice(),
+        3,
+        Rc::from([]),
+        Rc::from([]),
+        Rc::from([]),
+        Rc::from([]),
+        &[],
+        &[],
+        Some(&proof_uninit),
+    )
+    .expect_err("reading uninitialized slot with FLAG_LOCAL_OP_STATIC must be rejected");
+    assert_eq!(
+        err_tdz,
+        VerifyError::InvalidStaticLocalFlag { pc: 0, slot: 1 }
+    );
+
+    // 3. After declaration `StoreLocal(1)`, reading slot 1 with static flag is accepted,
+    //    and clearing slot 1 with `ClearLocal(1)` makes a subsequent static read fail again.
+    let valid_after_store = VerifiedInsts::verify_with_static_proof(
+        vec![
+            RegInst::full(RegOp::StoreLocal, 0, 1, 0, 0, 0),
+            RegInst::full(RegOp::LoadLocal, FLAG_LOCAL_OP_STATIC, 2, 1, 0, 0),
+            RegInst::full(RegOp::Return, FLAG_SRC_LOCAL | FLAG_SRC_STATIC, 1, 0, 0, 0),
+        ]
+        .into_boxed_slice(),
+        3,
+        Rc::from([]),
+        Rc::from([]),
+        Rc::from([]),
+        Rc::from([]),
+        &[],
+        &[],
+        Some(&proof_uninit),
+    );
+    assert!(valid_after_store.is_ok());
+
+    let bad_after_clear = VerifiedInsts::verify_with_static_proof(
+        vec![
+            RegInst::full(RegOp::StoreLocal, 0, 1, 0, 0, 0),
+            RegInst::op_a(RegOp::ClearLocal, 1),
+            RegInst::full(RegOp::UpdateLocal, FLAG_UPDATE_STATIC, 1, NO_REG, 0, 0),
+            RegInst::op_a(RegOp::Return, 0),
+        ]
+        .into_boxed_slice(),
+        3,
+        Rc::from([]),
+        Rc::from([]),
+        Rc::from([]),
+        Rc::from([]),
+        &[],
+        &[],
+        Some(&proof_uninit),
+    )
+    .expect_err("static UpdateLocal after ClearLocal must be rejected");
+    assert_eq!(
+        bad_after_clear,
+        VerifyError::InvalidStaticLocalFlag { pc: 2, slot: 1 }
+    );
+
+    // 4. Ineligible slot (e.g. captured / immutable assign target) is rejected.
+    let proof_const_slot0 = StaticLocalProof {
+        allow_static_locals: true,
+        read_eligible: 0b01,
+        assign_eligible: 0, // slot 0 is immutable
+        update_eligible: 0,
+        entry_init: 0b01,
+    };
+    let bad_assign = VerifiedInsts::verify_with_static_proof(
+        vec![
+            RegInst::full(
+                RegOp::Add,
+                FLAG_SPEC_BIN_STATIC | crate::bytecode::reg_code::FLAG_BIN_ASSIGN_DST,
+                0,
+                1,
+                2,
+                0,
+            ),
+            RegInst::op_a(RegOp::Return, 0),
+        ]
+        .into_boxed_slice(),
+        3,
+        Rc::from([]),
+        Rc::from([]),
+        Rc::from([]),
+        Rc::from([]),
+        &[],
+        &[],
+        Some(&proof_const_slot0),
+    )
+    .expect_err("static Add assigning immutable slot must be rejected");
+    assert_eq!(
+        bad_assign,
+        VerifyError::InvalidStaticLocalFlag { pc: 0, slot: 0 }
+    );
+}

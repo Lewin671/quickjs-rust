@@ -774,6 +774,8 @@ impl Bytecode {
         scope_plan: Option<(crate::binding::ScopePlanBuilder, bool)>,
         finalize_ops: impl FnOnce(&mut Self, &mut Vec<Op>),
     ) -> Self {
+        let is_function_body = parameter_slots.is_some();
+        let is_direct_eval_source = scope_plan.as_ref().is_some_and(|(_, eval)| *eval);
         let parameter_slots = parameter_slots.unwrap_or_else(|| {
             locals
                 .iter()
@@ -953,6 +955,15 @@ impl Bytecode {
                     body_var_target_zero
                         && (!bytecode.cached_contains_direct_eval || prologue_pc == 0)
                 });
+        let static_proof = super::reg_lower::StaticLocalProof::compute(
+            &bytecode.locals,
+            &bytecode.binding_plan,
+            is_function_body,
+            bytecode.global_scope,
+            is_direct_eval_source,
+            bytecode.cached_contains_direct_eval,
+            bytecode.cached_contains_with,
+        );
         bytecode.reg_code = super::reg_lower::verify_and_lower(
             code,
             &mut bytecode.binding_plan,
@@ -960,6 +971,7 @@ impl Bytecode {
             bytecode.global_scope,
             constants,
             elide_prologue_end,
+            &static_proof,
         );
         bytecode.has_domain_state = !bytecode.reg_code.named_get_sites().is_empty()
             || !bytecode.reg_code.named_set_sites().is_empty()
@@ -1097,6 +1109,8 @@ impl Bytecode {
             initialized_mutable_slots: 0,
             realm_binding_slots: 0,
             realm_binding_generation: u64::MAX,
+            #[cfg(debug_assertions)]
+            authority_changed_in_segment: false,
         };
         Some(Box::new(DirectLeafTemplate {
             num_registers: self.reg_code.num_registers,

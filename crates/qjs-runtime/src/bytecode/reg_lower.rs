@@ -25,10 +25,12 @@ mod must_init;
 mod operand_ops;
 mod operand_resolve;
 mod single_op;
+mod static_locals;
 #[cfg(any(debug_assertions, test))]
 mod verify;
 use operand_resolve::lower_with_operand_resolution;
 use single_op::compute_written_ranges;
+pub(in crate::bytecode) use static_locals::{StaticLocalProof, verify_static_local_flags};
 #[cfg(any(debug_assertions, test))]
 use verify::verify_reg_code;
 
@@ -357,6 +359,7 @@ pub(super) fn verify_and_lower(
     global_scope: bool,
     constants: Vec<crate::Value>,
     elide_prologue_end: bool,
+    static_proof: &StaticLocalProof,
 ) -> RegCode {
     let num_constants = constants.len();
     let num_locals = locals.len();
@@ -463,6 +466,18 @@ pub(super) fn verify_and_lower(
     plan.validate(num_locals, insts.len());
     let written_ranges = compute_written_ranges(locals, plan, &insts, &tables, num_registers);
     select_specialized_ops(&mut insts);
+    if insts
+        .last()
+        .is_some_and(|inst| !super::vm::unchecked::is_dispatch_terminator(inst.op))
+    {
+        insts.push(RegInst::new(RegOp::Unreachable));
+    }
+    static_locals::stamp_static_local_flags(
+        &mut insts,
+        &tables.iter_scopes,
+        &tables.try_handlers,
+        static_proof,
+    );
     #[cfg(any(debug_assertions, test))]
     verify_reg_code(
         &insts,
@@ -500,20 +515,16 @@ pub(super) fn verify_and_lower(
     let strings = tables.strings.into_boxed_slice();
     debug_assert_eq!(strings.len(), global_caches.len());
 
-    if insts
-        .last()
-        .is_some_and(|inst| !super::vm::unchecked::is_dispatch_terminator(inst.op))
-    {
-        insts.push(RegInst::new(RegOp::Unreachable));
-    }
-
-    let verified_insts = super::vm::unchecked::VerifiedInsts::verify(
+    let verified_insts = super::vm::unchecked::VerifiedInsts::verify_with_static_proof(
         insts.into_boxed_slice(),
         num_registers,
         Rc::from(constants),
         Rc::from(tables.named_get_sites),
         Rc::from(tables.named_set_sites),
         global_caches,
+        &tables.iter_scopes,
+        &tables.try_handlers,
+        Some(static_proof),
     )
     .expect("reg_lower produced malformed RegCode");
 
