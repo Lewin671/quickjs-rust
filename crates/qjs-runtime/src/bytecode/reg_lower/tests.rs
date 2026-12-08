@@ -1046,3 +1046,144 @@ fn verify_reg_code_rejects_assign_dst_on_specialized_add_sloppy_local() {
         std::slice::from_ref(&(0..3)),
     );
 }
+
+#[test]
+fn static_local_stamping_breaks_repeating_op_pair_branch_symmetry() {
+    use crate::bytecode::reg_code::{
+        FLAG_GET_NAMED_STATIC, FLAG_GET_PROP_STATIC, FLAG_SET_NAMED_STATIC, FLAG_SPEC_BIN_STATIC,
+        FLAG_SPEC_CMP_STATIC,
+    };
+
+    let src = "
+        function heteroSum(o, i) {
+            return i + o.a + o.b + o.c;
+        }
+        function propAcc(o) {
+            var s = 0;
+            s += o.a;
+            s += o.b;
+            s += o.c;
+            return s;
+        }
+        function dynPropAcc(o, k1, k2, k3) {
+            var s = 0;
+            s += o[k1];
+            s += o[k2];
+            s += o[k3];
+            return s;
+        }
+        function copyNamed(dst, src) {
+            dst.a = src.a;
+            dst.b = src.b;
+            dst.c = src.c;
+            return dst.a + dst.b + dst.c;
+        }
+        function cmpChain(o) {
+            if (o.a === 1 && o.b === 2 && o.c === 3) return 30;
+            return 0;
+        }
+        function twoPairShort(o) {
+            var s = 0;
+            s += o.a;
+            s += o.b;
+            return s;
+        }
+        [
+            heteroSum({ a: 1, b: 2, c: 3 }, 4),
+            propAcc({ a: 1, b: 2, c: 3 }),
+            dynPropAcc({ a: 1, b: 2, c: 3 }, 'a', 'b', 'c'),
+            copyNamed({}, { a: 2, b: 3, c: 4 }),
+            cmpChain({ a: 1, b: 2, c: 3 }),
+            twoPairShort({ a: 5, b: 6 }),
+        ].join(',');
+    ";
+    let script = qjs_parser::parse_script(src).expect("script should parse");
+    let top = crate::bytecode::compiler::compile_script(&script).expect("script should compile");
+    let fn_insts = |name: &str| -> &[RegInst] {
+        &top.reg_code
+            .functions
+            .iter()
+            .find(|f| f.name.as_ref().is_some_and(|n| n.eq_str(name)))
+            .unwrap_or_else(|| panic!("missing function {name}"))
+            .bytecode
+            .reg_code
+            .insts
+    };
+
+    // 1. heteroSum: (GetPropNamed, Add) x 3 -> middle Add (0 local checks) unstamped.
+    let hetero_adds: Vec<bool> = fn_insts("heteroSum")
+        .iter()
+        .filter(|i| i.op == RegOp::Add)
+        .map(|i| (i.flags & FLAG_SPEC_BIN_STATIC) != 0)
+        .collect();
+    assert_eq!(hetero_adds, vec![true, false, true]);
+
+    // 2. propAcc: (GetPropNamed, Add) x 3 -> middle GetPropNamed (1 < 2 local checks) unstamped.
+    let prop_gets: Vec<bool> = fn_insts("propAcc")
+        .iter()
+        .filter(|i| i.op == RegOp::GetPropNamed)
+        .map(|i| (i.flags & FLAG_GET_NAMED_STATIC) != 0)
+        .collect();
+    assert_eq!(prop_gets, vec![true, false, true]);
+
+    // 3. dynPropAcc: (GetProp, Add) x 3 -> alternating pair differs in static flag.
+    let dyn_pairs: Vec<(bool, bool)> = fn_insts("dynPropAcc")
+        .windows(2)
+        .filter(|w| w[0].op == RegOp::GetProp && w[1].op == RegOp::Add)
+        .map(|w| {
+            (
+                (w[0].flags & FLAG_GET_PROP_STATIC) != 0,
+                (w[1].flags & FLAG_SPEC_BIN_STATIC) != 0,
+            )
+        })
+        .collect();
+    assert_eq!(dyn_pairs.len(), 3);
+    assert_ne!(dyn_pairs[0], dyn_pairs[1]);
+    assert_eq!(dyn_pairs[0], dyn_pairs[2]);
+
+    // 4. copyNamed: (GetPropNamed, SetPropNamed) x 3 -> middle pair differs.
+    let copy_pairs: Vec<(bool, bool)> = fn_insts("copyNamed")
+        .windows(2)
+        .filter(|w| w[0].op == RegOp::GetPropNamed && w[1].op == RegOp::SetPropNamed)
+        .map(|w| {
+            (
+                (w[0].flags & FLAG_GET_NAMED_STATIC) != 0,
+                (w[1].flags & FLAG_SET_NAMED_STATIC) != 0,
+            )
+        })
+        .collect();
+    assert_eq!(copy_pairs.len(), 3);
+    assert_ne!(copy_pairs[0], copy_pairs[1]);
+    assert_eq!(copy_pairs[0], copy_pairs[2]);
+
+    // 5. cmpChain: (GetPropNamed, CmpConstStrictEqJumpFalse) x 3 (if lowered directly)
+    // stays verified and executes identically; check if repeating pair was present.
+    let cmp_pairs: Vec<(bool, bool)> = fn_insts("cmpChain")
+        .windows(2)
+        .filter(|w| w[0].op == RegOp::GetPropNamed && w[1].op == RegOp::CmpConstStrictEqJumpFalse)
+        .map(|w| {
+            (
+                (w[0].flags & FLAG_GET_NAMED_STATIC) != 0,
+                (w[1].flags & FLAG_SPEC_CMP_STATIC) != 0,
+            )
+        })
+        .collect();
+    if cmp_pairs.len() >= 3 {
+        assert_ne!(cmp_pairs[0], cmp_pairs[1]);
+    }
+
+    // 6. twoPairShort: only 2 pairs -> stays fully stamped.
+    let short_gets: Vec<bool> = fn_insts("twoPairShort")
+        .iter()
+        .filter(|i| i.op == RegOp::GetPropNamed)
+        .map(|i| (i.flags & FLAG_GET_NAMED_STATIC) != 0)
+        .collect();
+    assert_eq!(short_gets, vec![true, true]);
+
+    // Runtime execution & load-time verification parity.
+    let rt = crate::Runtime::new();
+    assert_eq!(
+        rt.main_realm().eval(src),
+        Ok(Value::string("10,6,6,9,30,11".into()))
+    );
+}
