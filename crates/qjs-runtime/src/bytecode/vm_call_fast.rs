@@ -77,7 +77,10 @@ fn classify_direct_leaf_kind(
         if !tpl.uses_this {
             raw |= FAST_CALL_NO_THIS;
         }
-        if !bytecode.reg_code.insts.is_empty() && (!func.lexical_this || !tpl.uses_this) {
+        if tpl.contiguous_param_base != NO_REG
+            && !bytecode.reg_code.insts.is_empty()
+            && (!func.lexical_this || !tpl.uses_this)
+        {
             raw |= FAST_CALL_IN_DISPATCH;
         }
     }
