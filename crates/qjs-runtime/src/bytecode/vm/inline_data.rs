@@ -981,24 +981,11 @@ pub(super) fn try_binary_slow(
         }
         return true;
     }
-    try_binary_slow_assign_captured(active, meta, dst as usize, left, op_code, right)
-}
-
-#[cold]
-#[inline(never)]
-fn try_binary_slow_assign_captured(
-    active: &ActiveFrameCache,
-    meta: FrameMeta<'_>,
-    dst: usize,
-    left: f64,
-    op_code: u8,
-    right: f64,
-) -> bool {
     let op = decode_binary_op(op_code);
     let Some(value) = crate::bytecode::vm_props::fast_number_binary_numbers(left, op, right) else {
         return false;
     };
-    try_assign_captured_value(active, meta, dst, value)
+    try_assign_captured_value(active, meta, dst as usize, value)
 }
 
 #[allow(clippy::too_many_arguments)]

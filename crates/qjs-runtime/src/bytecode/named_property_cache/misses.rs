@@ -245,6 +245,9 @@ impl CacheData {
         }
         self.first_active.set(false);
         self.mono_layout_id.set(0);
+        if let Some(fast) = self.poly_fast.get() {
+            fast.clear();
+        }
         state.entries.record(
             Entry {
                 version,
