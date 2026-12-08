@@ -52,9 +52,8 @@ use crate::bytecode::vm::frame_access::{ALL_LOCALS_FAST_READ, resolve_frame_byte
 use crate::bytecode::vm::inline_data::FrameMeta;
 use crate::bytecode::vm_bindings::clone_local_value;
 use crate::bytecode::vm_call_fast::{
-    BorrowedCalleeAction, FAST_CALL_CLEAN_SIMPLE, FAST_CALL_DIRECT_MUTABLE_UPVALUES,
-    FAST_CALL_IN_DISPATCH, FAST_CALL_KIND_MASK, FAST_CALL_NO_THIS, FAST_CALL_READONLY_UPVALUES,
-    classify_borrowed_callee,
+    BorrowedCalleeAction, FAST_CALL_DIRECT_MUTABLE_UPVALUES, FAST_CALL_IN_DISPATCH,
+    FAST_CALL_KIND_MASK, FAST_CALL_NO_THIS, FAST_CALL_READONLY_UPVALUES, classify_borrowed_callee,
 };
 use crate::bytecode::vm_fast_native::try_fast_native_borrowed_args_values;
 use crate::context::{ActivationContext, CallSlotRef, Realm};
@@ -593,7 +592,6 @@ impl<'c> FastCtx<'c> {
             ),
             _ => (0_u32, 0_u128, 0_u128),
         };
-        debug_assert!(!tpl.has_dynamic_high_locals || !tpl.static_active_safe);
         let mut callee_flags = CLEAN_SIMPLE | kind_flag;
         if func.is_strict {
             callee_flags |= STRICT;
@@ -602,16 +600,12 @@ impl<'c> FastCtx<'c> {
             callee_flags |= LEXICAL_THIS;
         }
         if tpl.static_active_safe && init_mutable == 0 && realm_binding_slots == 0 {
-            debug_assert!((raw_kind & FAST_CALL_CLEAN_SIMPLE) != 0);
             (
                 callee_flags,
                 std::ptr::from_ref(&tpl.clean_active).cast_mut(),
                 0,
             )
         } else {
-            if (raw_kind & FAST_CALL_CLEAN_SIMPLE) == 0 {
-                callee_flags &= !CLEAN_SIMPLE;
-            }
             // SAFETY: Caller satisfies `install_owned_callee_active`'s contract.
             let active_slot = unsafe {
                 self.install_owned_callee_active(next_ptr, tpl, init_mutable, realm_binding_slots)
@@ -691,7 +685,7 @@ impl<'c> FastCtx<'c> {
             return None;
         }
         // SAFETY: `frame_ptr > self.frame_base` lies in `storage.fast_frames`,
-        // so `*frame_ptr` is an in-dispatch, non-`CONSTRUCT`
+        // so `*frame_ptr` is an in-dispatch `CLEAN_SIMPLE`, non-`CONSTRUCT`
         // `FastFrame` with a valid caller at `frame_ptr.sub(1)` (Invariants 2, 6, 7).
         unsafe {
             let cur = &*frame_ptr;
@@ -1724,21 +1718,6 @@ pub(in crate::bytecode::vm) fn materialize_fast_frames(
         // SAFETY: `ff.active_ptr` points either to `storage.fast_actives[d]`
         // (unmodified since segment exit) or immutable `DirectLeafTemplate::clean_active`.
         header.written = unsafe { (*ff.active_ptr).local_init_mask as u32 };
-        if (ff.header_flags & CLEAN_SIMPLE) == 0 {
-            debug_assert!((ff.fast_flags & FAST_OWNED_ACTIVE) != 0);
-            // SAFETY: Non-`CLEAN_SIMPLE` fast frames (e.g. `has_dynamic_high_locals`)
-            // always own a live `storage.fast_actives[d]` slot (`FAST_OWNED_ACTIVE`).
-            let active = unsafe { &*ff.active_ptr };
-            let mut cold = Box::new(crate::bytecode::vm::frame_access::ColdFrame::default());
-            cold.local_init_mask = active.local_init_mask;
-            cold.authoritative_slots = active.authoritative_slots;
-            cold.initialized_mutable_slots = active.initialized_mutable_slots;
-            cold.realm_binding_slots = active.realm_binding_slots;
-            cold.realm_binding_generation = active.realm_binding_generation;
-            cold.active_reference_count = active.active_reference_count;
-            cold.binding_scope_raw = active.binding_scope_raw;
-            header.cold = Some(cold);
-        }
         header.pc = if d == fast_depth {
             exit_pc as u32
         } else {

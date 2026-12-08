@@ -64,20 +64,23 @@ fn classify_direct_leaf_kind(
     let mut raw = base_kind;
     if needs_ref_hooks {
         raw |= FAST_CALL_NEEDS_REF_HOOKS;
-    } else if match base_kind {
-        FAST_CALL_NO_UPVALUES | FAST_CALL_READONLY_UPVALUES => true,
-        FAST_CALL_DIRECT_MUTABLE_UPVALUES => {
-            func.has_initialized_mutable_upvalues() || tpl.initialized_mutable_cells == 0
+    } else if !tpl.has_dynamic_high_locals
+        && match base_kind {
+            FAST_CALL_NO_UPVALUES | FAST_CALL_READONLY_UPVALUES => true,
+            FAST_CALL_DIRECT_MUTABLE_UPVALUES => {
+                func.has_initialized_mutable_upvalues() || tpl.initialized_mutable_cells == 0
+            }
+            _ => false,
         }
-        _ => false,
-    } {
-        if !tpl.has_dynamic_high_locals {
-            raw |= FAST_CALL_CLEAN_SIMPLE;
-        }
+    {
+        raw |= FAST_CALL_CLEAN_SIMPLE;
         if !tpl.uses_this {
             raw |= FAST_CALL_NO_THIS;
         }
-        if tpl.contiguous_param_base != NO_REG
+        if matches!(
+            base_kind,
+            FAST_CALL_NO_UPVALUES | FAST_CALL_READONLY_UPVALUES | FAST_CALL_DIRECT_MUTABLE_UPVALUES
+        ) && tpl.contiguous_param_base != NO_REG
             && !bytecode.reg_code.insts.is_empty()
             && (!func.lexical_this || !tpl.uses_this)
         {
@@ -937,28 +940,6 @@ mod tests {
             realm_upval_kind & FAST_CALL_IN_DISPATCH,
             FAST_CALL_IN_DISPATCH
         );
-
-        let high_dyn = eval_fn(
-            &mut root,
-            "(function h(x) { \
-                var v0=0,v1=1,v2=2,v3=3,v4=4,v5=5,v6=6,v7=7,v8=8,v9=9,\
-                    v10=0,v11=1,v12=2,v13=3,v14=4,v15=5,v16=6,v17=7,v18=8,v19=9,\
-                    v20=0,v21=1,v22=2,v23=3,v24=4,v25=5,v26=6,v27=7,v28=8,v29=9,\
-                    v30=0,v31=1,v32=2; \
-                let hi = x + v32; return hi + v0; \
-             })",
-        );
-        let high_dyn_tpl = high_dyn
-            .bytecode
-            .as_deref()
-            .unwrap()
-            .direct_leaf_template()
-            .unwrap();
-        assert!(high_dyn_tpl.has_dynamic_high_locals);
-        assert!(!high_dyn_tpl.static_active_safe);
-        let high_dyn_kind = fast_call_kind_if_admitted(&high_dyn).expect("high_dyn admitted");
-        assert_eq!(high_dyn_kind & FAST_CALL_IN_DISPATCH, FAST_CALL_IN_DISPATCH);
-        assert_eq!(high_dyn_kind & FAST_CALL_CLEAN_SIMPLE, 0);
     }
 
     #[test]
