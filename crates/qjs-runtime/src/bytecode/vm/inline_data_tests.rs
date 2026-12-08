@@ -385,3 +385,151 @@ fn function_own_property_ic_and_borrowed_callee_upvalues_stay_sound() {
         ))
     );
 }
+
+#[test]
+fn ool_captured_non_number_binary_compare_and_string_add_preserve_semantics() {
+    assert_eq!(
+        crate::eval(
+            r#"
+            function makeSuite() {
+                let tag = "alpha";
+                let obj = { k: 1 };
+                let undef = undefined;
+                function inner(other, n) {
+                    const eq1 = tag === other;
+                    const ne1 = tag !== other;
+                    const selfEq = tag === tag;
+                    const selfNe = tag !== tag;
+                    const looseUndef = undef == null;
+                    const objEq = obj === other;
+                    let branch = 0;
+                    if (tag === other) branch += 1;
+                    if (tag !== "beta") branch += 2;
+                    if (undef == null) branch += 4;
+                    const cat1 = tag + "-" + n + "-" + true + "-" + null + "-" + undef;
+                    const cat2 = n + ":" + tag;
+                    let acc = "p";
+                    for (let i = 0; i < 3; i++) {
+                        acc = acc + i;
+                    }
+                    let shared = "x";
+                    const alias = shared;
+                    shared = shared + "y";
+                    return `${eq1},${ne1},${selfEq},${selfNe},${looseUndef},${objEq},${branch}|${cat1}|${cat2}|${acc}|${alias}:${shared}`;
+                }
+                return function run() {
+                    return inner("alpha", 7) + " || " + inner(obj, 9);
+                };
+            }
+            const symErr = (() => {
+                try {
+                    return "" + Symbol("s");
+                } catch (e) {
+                    return e.name;
+                }
+            })();
+            const objConcat = (() => {
+                const o = { valueOf() { return "val"; } };
+                return "pre:" + o;
+            })();
+            makeSuite()() + " || " + symErr + " || " + objConcat;
+            "#
+        ),
+        Ok(Value::string(
+            "true,false,true,false,true,false,7|alpha-7-true-null-undefined|7:alpha|p012|x:xy || false,true,true,false,true,true,6|alpha-9-true-null-undefined|9:alpha|p012|x:xy || TypeError || pre:val".into()
+        ))
+    );
+}
+
+#[test]
+fn ool_instanceof_fast_path_and_edge_fallbacks() {
+    assert_eq!(
+        crate::eval(
+            r#"
+            function Box(v) { this.v = v; }
+            class SubBox extends Box {}
+            function check(lhs, rhs) { return lhs instanceof rhs; }
+
+            const box = new Box(1);
+            const sub = new SubBox(2);
+            const plain = {};
+            const nullProto = Object.create(null);
+
+            const basic = [
+                check(1, Box),
+                check(null, Box),
+                check(undefined, Box),
+                check("s", Box),
+                check(true, Box),
+                check(Symbol("x"), Object),
+                check(box, Box),
+                check(sub, Box),
+                check(plain, Box),
+                check(nullProto, Box),
+                check(1, () => {}),
+            ].join(",");
+
+            // Getter on Fn.prototype must NOT fire for primitive LHS, MUST fire for object LHS.
+            let getterHits = 0;
+            const WithGetter = () => {};
+            Object.defineProperty(WithGetter, "prototype", {
+                get() { getterHits++; return Box.prototype; },
+                configurable: true,
+            });
+            const gPrim = check(42, WithGetter);
+            const gAfterPrim = getterHits;
+            const gObj = check(box, WithGetter);
+            const gAfterObj = getterHits;
+
+            // Custom Symbol.hasInstance on own function and via prototype chain (derived class).
+            function Custom() {}
+            Object.defineProperty(Custom, Symbol.hasInstance, {
+                value(v) { return v === 1; },
+            });
+            class BaseHas {
+                static [Symbol.hasInstance](v) { return v === 2; }
+            }
+            class DerivedHas extends BaseHas {}
+            const customRes = [
+                check(1, Custom),
+                check(2, Custom),
+                check(2, DerivedHas),
+                check(3, DerivedHas),
+            ].join(",");
+
+            // Proxy on RHS and LHS.
+            let proxyRhsHits = 0;
+            const proxyRhs = new Proxy(Box, {
+                get(t, k, r) {
+                    if (k === Symbol.hasInstance) {
+                        proxyRhsHits++;
+                        return (v) => v === 1;
+                    }
+                    return Reflect.get(t, k, r);
+                },
+            });
+            let proxyLhsHits = 0;
+            const proxyLhs = new Proxy(box, {
+                getPrototypeOf(t) {
+                    proxyLhsHits++;
+                    return Reflect.getPrototypeOf(t);
+                },
+            });
+            const proxyRes = `${check(1, proxyRhs)}:${proxyRhsHits}:${check(proxyLhs, Box)}:${proxyLhsHits}`;
+
+            // Non-callable RHS and non-object arrow prototype with object LHS must throw TypeError.
+            const nonCallableErr = (() => {
+                try { return check(1, {}); } catch (e) { return e.name; }
+            })();
+            const arrowObjErr = (() => {
+                try { return check(plain, () => {}); } catch (e) { return e.name; }
+            })();
+
+            `${basic}|${gPrim}:${gAfterPrim}:${gObj}:${gAfterObj}|${customRes}|${proxyRes}|${nonCallableErr}:${arrowObjErr}`;
+            "#
+        ),
+        Ok(Value::string(
+            "false,false,false,false,false,false,true,true,false,false,false|false:0:true:1|true,false,true,false|true:1:true:1|TypeError:TypeError".into()
+        ))
+    );
+}
