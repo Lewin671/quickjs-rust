@@ -52,8 +52,9 @@ use crate::bytecode::vm::frame_access::{ALL_LOCALS_FAST_READ, resolve_frame_byte
 use crate::bytecode::vm::inline_data::FrameMeta;
 use crate::bytecode::vm_bindings::clone_local_value;
 use crate::bytecode::vm_call_fast::{
-    BorrowedCalleeAction, FAST_CALL_DIRECT_MUTABLE_UPVALUES, FAST_CALL_IN_DISPATCH,
-    FAST_CALL_KIND_MASK, FAST_CALL_NO_THIS, FAST_CALL_READONLY_UPVALUES, classify_borrowed_callee,
+    BorrowedCalleeAction, FAST_CALL_CLEAN_SIMPLE, FAST_CALL_DIRECT_MUTABLE_UPVALUES,
+    FAST_CALL_IN_DISPATCH, FAST_CALL_KIND_MASK, FAST_CALL_NO_THIS, FAST_CALL_READONLY_UPVALUES,
+    classify_borrowed_callee,
 };
 use crate::bytecode::vm_fast_native::try_fast_native_borrowed_args_values;
 use crate::context::{ActivationContext, CallSlotRef, Realm};
@@ -592,7 +593,13 @@ impl<'c> FastCtx<'c> {
             ),
             _ => (0_u32, 0_u128, 0_u128),
         };
-        let mut callee_flags = CLEAN_SIMPLE | kind_flag;
+        debug_assert!(!tpl.has_dynamic_high_locals || !tpl.static_active_safe);
+        let clean_flag = if (raw_kind & FAST_CALL_CLEAN_SIMPLE) != 0 {
+            CLEAN_SIMPLE
+        } else {
+            0
+        };
+        let mut callee_flags = clean_flag | kind_flag;
         if func.is_strict {
             callee_flags |= STRICT;
         }
@@ -685,7 +692,7 @@ impl<'c> FastCtx<'c> {
             return None;
         }
         // SAFETY: `frame_ptr > self.frame_base` lies in `storage.fast_frames`,
-        // so `*frame_ptr` is an in-dispatch `CLEAN_SIMPLE`, non-`CONSTRUCT`
+        // so `*frame_ptr` is an in-dispatch, non-`CONSTRUCT`
         // `FastFrame` with a valid caller at `frame_ptr.sub(1)` (Invariants 2, 6, 7).
         unsafe {
             let cur = &*frame_ptr;
@@ -816,15 +823,29 @@ impl<'c> FastCtx<'c> {
                 let copy_count = argc.min(usize::from(tpl.param_count));
                 if copy_count >= 1 {
                     let param_base = usize::from(tpl.contiguous_param_base);
-                    debug_assert!(param_base + copy_count <= callee_width);
-                    store_into_undefined_slot(
-                        &mut *callee_regs_ptr.add(param_base),
-                        clone_local_value(&*regs_base.add(arg0)),
-                    );
-                    if copy_count >= 2 {
+                    if param_base != usize::from(NO_REG) {
+                        debug_assert!(param_base + copy_count <= callee_width);
                         store_into_undefined_slot(
-                            &mut *callee_regs_ptr.add(param_base + 1),
-                            clone_local_value(&*regs_base.add(arg1)),
+                            &mut *callee_regs_ptr.add(param_base),
+                            clone_local_value(&*regs_base.add(arg0)),
+                        );
+                        if copy_count >= 2 {
+                            store_into_undefined_slot(
+                                &mut *callee_regs_ptr.add(param_base + 1),
+                                clone_local_value(&*regs_base.add(arg1)),
+                            );
+                        }
+                    } else {
+                        // SAFETY: `callee_regs_ptr..+callee_width` are fresh `Undefined`
+                        // slots and `arg0`/`arg1` are in bounds of `regs_base`.
+                        stage_non_contiguous_two_borrowed(
+                            callee_regs_ptr,
+                            callee_width,
+                            bc as *const Bytecode,
+                            regs_base,
+                            arg0,
+                            arg1,
+                            copy_count,
                         );
                     }
                 }
@@ -1131,15 +1152,30 @@ impl<'c> FastCtx<'c> {
             store_into_undefined_slot(&mut *prefix0_ptr, Value::function(func));
             let copy_count = argc.min(param_count);
             if copy_count >= 1 {
-                debug_assert!(param_base + copy_count <= callee_width);
-                store_into_undefined_slot(
-                    &mut *callee_regs_ptr.add(param_base),
-                    clone_local_value(&*regs_base.add(arg0)),
-                );
-                if copy_count >= 2 {
+                if param_base != usize::from(NO_REG) {
+                    debug_assert!(param_base + copy_count <= callee_width);
                     store_into_undefined_slot(
-                        &mut *callee_regs_ptr.add(param_base + 1),
-                        clone_local_value(&*regs_base.add(arg1)),
+                        &mut *callee_regs_ptr.add(param_base),
+                        clone_local_value(&*regs_base.add(arg0)),
+                    );
+                    if copy_count >= 2 {
+                        store_into_undefined_slot(
+                            &mut *callee_regs_ptr.add(param_base + 1),
+                            clone_local_value(&*regs_base.add(arg1)),
+                        );
+                    }
+                } else {
+                    // SAFETY: `callee_bc_ptr` is kept alive by `prefix0_ptr`,
+                    // `callee_regs_ptr..+callee_width` are fresh `Undefined` slots,
+                    // and `arg0`/`arg1` are in bounds of `regs_base`.
+                    stage_non_contiguous_two_borrowed(
+                        callee_regs_ptr,
+                        callee_width,
+                        callee_bc_ptr,
+                        regs_base,
+                        arg0,
+                        arg1,
+                        copy_count,
                     );
                 }
             }
@@ -1305,12 +1341,24 @@ impl<'c> FastCtx<'c> {
 
             let copy_count = argc.min(param_count);
             if copy_count >= 1 {
-                debug_assert!(param_base + copy_count <= callee_width);
-                let v0 = std::mem::replace(&mut arg_vals[0], Value::undefined());
-                store_into_undefined_slot(&mut *callee_regs_ptr.add(param_base), v0);
-                if copy_count >= 2 {
-                    let v1 = std::mem::replace(&mut arg_vals[1], Value::undefined());
-                    store_into_undefined_slot(&mut *callee_regs_ptr.add(param_base + 1), v1);
+                if param_base != usize::from(NO_REG) {
+                    debug_assert!(param_base + copy_count <= callee_width);
+                    let v0 = std::mem::replace(&mut arg_vals[0], Value::undefined());
+                    store_into_undefined_slot(&mut *callee_regs_ptr.add(param_base), v0);
+                    if copy_count >= 2 {
+                        let v1 = std::mem::replace(&mut arg_vals[1], Value::undefined());
+                        store_into_undefined_slot(&mut *callee_regs_ptr.add(param_base + 1), v1);
+                    }
+                } else {
+                    // SAFETY: `callee_bc_ptr` is kept alive by `prefix0_ptr` and
+                    // `callee_regs_ptr..+callee_width` are fresh `Undefined` slots.
+                    stage_non_contiguous_two_values(
+                        callee_regs_ptr,
+                        callee_width,
+                        callee_bc_ptr,
+                        &mut arg_vals,
+                        copy_count,
+                    );
                 }
             }
             let callee_base_idx = cur.regs_base_idx + cur.width as u32 + PREFIX as u32;
@@ -1438,10 +1486,24 @@ impl<'c> FastCtx<'c> {
             }
 
             let copy_count = argc.min(param_count);
-            debug_assert!(param_base + copy_count <= callee_width);
-            for i in 0..copy_count {
-                let arg = std::ptr::replace(regs_base.add(arg_start + i), Value::undefined());
-                store_into_undefined_slot(&mut *callee_regs_ptr.add(param_base + i), arg);
+            if param_base != usize::from(NO_REG) {
+                debug_assert!(param_base + copy_count <= callee_width);
+                for i in 0..copy_count {
+                    let arg = std::ptr::replace(regs_base.add(arg_start + i), Value::undefined());
+                    store_into_undefined_slot(&mut *callee_regs_ptr.add(param_base + i), arg);
+                }
+            } else if copy_count > 0 {
+                // SAFETY: `callee_bc_ptr` is kept alive by `prefix0_ptr`,
+                // `callee_regs_ptr..+callee_width` are fresh `Undefined` slots,
+                // and `arg_start..arg_start + copy_count` are in bounds of `regs_base`.
+                stage_non_contiguous_slice(
+                    callee_regs_ptr,
+                    callee_width,
+                    callee_bc_ptr,
+                    regs_base,
+                    arg_start,
+                    copy_count,
+                );
             }
             for i in copy_count..argc {
                 clear_slot(&mut *regs_base.add(arg_start + i));
@@ -1718,6 +1780,21 @@ pub(in crate::bytecode::vm) fn materialize_fast_frames(
         // SAFETY: `ff.active_ptr` points either to `storage.fast_actives[d]`
         // (unmodified since segment exit) or immutable `DirectLeafTemplate::clean_active`.
         header.written = unsafe { (*ff.active_ptr).local_init_mask as u32 };
+        if (ff.header_flags & CLEAN_SIMPLE) == 0 {
+            debug_assert!((ff.fast_flags & FAST_OWNED_ACTIVE) != 0);
+            // SAFETY: Non-`CLEAN_SIMPLE` fast frames (e.g. `has_dynamic_high_locals`)
+            // always own a live `storage.fast_actives[d]` slot (`FAST_OWNED_ACTIVE`).
+            let active = unsafe { &*ff.active_ptr };
+            let mut cold = Box::new(crate::bytecode::vm::frame_access::ColdFrame::default());
+            cold.local_init_mask = active.local_init_mask;
+            cold.authoritative_slots = active.authoritative_slots;
+            cold.initialized_mutable_slots = active.initialized_mutable_slots;
+            cold.realm_binding_slots = active.realm_binding_slots;
+            cold.realm_binding_generation = active.realm_binding_generation;
+            cold.active_reference_count = active.active_reference_count;
+            cold.binding_scope_raw = active.binding_scope_raw;
+            header.cold = Some(cold);
+        }
         header.pc = if d == fast_depth {
             exit_pc as u32
         } else {
@@ -1757,6 +1834,119 @@ pub(in crate::bytecode::vm) fn materialize_fast_frames(
     // SAFETY: `top_ff.active_ptr` points either to `storage.fast_actives[fast_depth]`
     // (unmodified since segment exit) or immutable `DirectLeafTemplate::clean_active`.
     *vm_active = unsafe { *top_ff.active_ptr };
+}
+
+/// Cold non-contiguous parameter staging for `try_fast_call_local` /
+/// `push_owned_borrowed_args_frame` (`copy_count` in `1..=2`).
+///
+/// # Safety
+/// `callee_bc_ptr` must be a live `Bytecode` with a `DirectLeafTemplate` whose
+/// unique `param_slots[..copy_count]` are `< callee_width`, `callee_regs_ptr`
+/// must point to `callee_width` fresh `Undefined` slots, and `regs_base` must
+/// be valid for `arg0` (and `arg1` when `copy_count >= 2`).
+#[cold]
+#[inline(never)]
+unsafe fn stage_non_contiguous_two_borrowed(
+    callee_regs_ptr: *mut Value,
+    callee_width: usize,
+    callee_bc_ptr: *const Bytecode,
+    regs_base: *const Value,
+    arg0: usize,
+    arg1: usize,
+    copy_count: usize,
+) {
+    // SAFETY: Preconditions established by caller; `compute_direct_leaf_template`
+    // rejects duplicate parameter slots and checks bounds against `num_registers`.
+    unsafe {
+        let tpl = (&*callee_bc_ptr)
+            .direct_leaf_template()
+            .expect("checked direct leaf template");
+        let slots = &tpl.param_slots;
+        debug_assert!((1..=2).contains(&copy_count) && copy_count <= slots.len());
+        let s0 = usize::from(slots[0]);
+        debug_assert!(s0 < callee_width);
+        store_into_undefined_slot(
+            &mut *callee_regs_ptr.add(s0),
+            clone_local_value(&*regs_base.add(arg0)),
+        );
+        if copy_count >= 2 {
+            let s1 = usize::from(slots[1]);
+            debug_assert!(s1 < callee_width && s1 != s0);
+            store_into_undefined_slot(
+                &mut *callee_regs_ptr.add(s1),
+                clone_local_value(&*regs_base.add(arg1)),
+            );
+        }
+    }
+}
+
+/// Cold non-contiguous parameter staging for `push_owned_values_frame`
+/// (`copy_count` in `1..=2`).
+///
+/// # Safety
+/// `callee_bc_ptr` must be a live `Bytecode` with a `DirectLeafTemplate` whose
+/// unique `param_slots[..copy_count]` are `< callee_width`, and
+/// `callee_regs_ptr` must point to `callee_width` fresh `Undefined` slots.
+#[cold]
+#[inline(never)]
+unsafe fn stage_non_contiguous_two_values(
+    callee_regs_ptr: *mut Value,
+    callee_width: usize,
+    callee_bc_ptr: *const Bytecode,
+    arg_vals: &mut [Value; 2],
+    copy_count: usize,
+) {
+    // SAFETY: Preconditions established by caller.
+    unsafe {
+        let tpl = (&*callee_bc_ptr)
+            .direct_leaf_template()
+            .expect("checked direct leaf template");
+        let slots = &tpl.param_slots;
+        debug_assert!((1..=2).contains(&copy_count) && copy_count <= slots.len());
+        let s0 = usize::from(slots[0]);
+        debug_assert!(s0 < callee_width);
+        let v0 = std::mem::replace(&mut arg_vals[0], Value::undefined());
+        store_into_undefined_slot(&mut *callee_regs_ptr.add(s0), v0);
+        if copy_count >= 2 {
+            let s1 = usize::from(slots[1]);
+            debug_assert!(s1 < callee_width && s1 != s0);
+            let v1 = std::mem::replace(&mut arg_vals[1], Value::undefined());
+            store_into_undefined_slot(&mut *callee_regs_ptr.add(s1), v1);
+        }
+    }
+}
+
+/// Cold non-contiguous parameter staging for `try_fast_call_or_resolved`.
+///
+/// # Safety
+/// `callee_bc_ptr` must be a live `Bytecode` with a `DirectLeafTemplate` whose
+/// unique `param_slots[..copy_count]` are `< callee_width`, `callee_regs_ptr`
+/// must point to `callee_width` fresh `Undefined` slots, and `regs_base` must
+/// be valid for `arg_start..arg_start + copy_count`.
+#[cold]
+#[inline(never)]
+unsafe fn stage_non_contiguous_slice(
+    callee_regs_ptr: *mut Value,
+    callee_width: usize,
+    callee_bc_ptr: *const Bytecode,
+    regs_base: *mut Value,
+    arg_start: usize,
+    copy_count: usize,
+) {
+    // SAFETY: Preconditions established by caller.
+    unsafe {
+        let tpl = (&*callee_bc_ptr)
+            .direct_leaf_template()
+            .expect("checked direct leaf template");
+        let slots = &tpl.param_slots;
+        debug_assert!(copy_count <= slots.len());
+        for (i, &slot) in slots.iter().take(copy_count).enumerate() {
+            let dst_slot = usize::from(slot);
+            debug_assert!(dst_slot < callee_width);
+            let arg = std::ptr::replace(regs_base.add(arg_start + i), Value::undefined());
+            store_into_undefined_slot(&mut *callee_regs_ptr.add(dst_slot), arg);
+        }
+    }
 }
 
 #[cfg(test)]
