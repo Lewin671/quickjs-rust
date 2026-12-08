@@ -1021,6 +1021,23 @@ impl<'s, 'c, const OP: u8> OpInst<'s, 'c, OP> {
         self.raw().flags
     }
 
+    /// Verified non-terminator token aliasing `self.ptr` (`pc`) so shared
+    /// post-arms like `finish_num_bin_hot` advance `pc` without keeping an
+    /// extra `pc + 1` register live across the join block.
+    #[inline(always)]
+    pub(super) fn as_non_term(&self) -> NonTermInst<'s, 'c> {
+        const {
+            assert!(!Self::SPEC.terminator, "as_non_term called on terminator");
+        }
+        NonTermInst {
+            ptr: self.ptr,
+            #[cfg(debug_assertions)]
+            code_end: self.code_end,
+            brand: self.brand,
+            _life: PhantomData,
+        }
+    }
+
     /// Verified successor `Pc<'s>` of a non-terminator opcode (enforced at
     /// compile time by `const { assert!(!Self::SPEC.terminator) }`).
     /// Computed on demand (`ptr + 1`) so `pc` occupies a single pointer register.
@@ -1340,16 +1357,40 @@ pub(super) struct FetchedInst<'s, 'c> {
     _life: PhantomData<&'c RegInst>,
 }
 
-impl<'s, 'c> FetchedInst<'s, 'c> {
-    #[inline(always)]
-    pub(super) fn op(&self) -> RegOp {
-        self.op
-    }
+/// Verified non-terminator fetched instruction without carrying `op` across
+/// helper calls so the opcode register dies immediately after dispatch.
+#[derive(Clone, Copy)]
+pub(super) struct NonTermInst<'s, 'c> {
+    ptr: *const RegInst,
+    #[cfg(debug_assertions)]
+    code_end: *const RegInst,
+    brand: Brand<'s>,
+    _life: PhantomData<&'c RegInst>,
+}
 
+impl<'s, 'c> NonTermInst<'s, 'c> {
     #[inline(always)]
     pub(super) fn raw(&self) -> &'c RegInst {
         // SAFETY: `self.ptr` points into the active frame's `'c`-live `VerifiedInsts` slice.
         unsafe { &*self.ptr }
+    }
+
+    #[inline(always)]
+    pub(super) fn next_pc(&self) -> Pc<'s> {
+        // SAFETY: Constructors assert a compile-time-verified non-terminator opcode,
+        // and `VerifiedInsts::verify` proved the final instruction is a terminator,
+        // so `self.ptr.add(1)` lies strictly inside `[code.base, code.base + len)`.
+        let next = unsafe { self.ptr.add(1) };
+        #[cfg(debug_assertions)]
+        debug_assert!(next < self.code_end);
+        Pc(next, self.brand)
+    }
+}
+
+impl<'s, 'c> FetchedInst<'s, 'c> {
+    #[inline(always)]
+    pub(super) fn op(&self) -> RegOp {
+        self.op
     }
 
     #[cfg(test)]
@@ -1408,9 +1449,9 @@ impl<'s, 'c> FetchedInst<'s, 'c> {
         }
     }
 
-    /// Verified successor `Pc<'s>` for the `GlobalOp` out-of-line arm.
+    /// Narrows the `GlobalOp` arm at entry so `self.op` dies before the helper call.
     #[inline(always)]
-    pub(super) fn next_pc_global_op(self) -> Pc<'s> {
+    pub(super) fn narrow_global_op(self) -> NonTermInst<'s, 'c> {
         const {
             assert!(!op_spec(RegOp::LoadGlobal).terminator);
             assert!(!op_spec(RegOp::StoreGlobalStrict).terminator);
@@ -1429,18 +1470,20 @@ impl<'s, 'c> FetchedInst<'s, 'c> {
                     | RegOp::UpdateGlobal
                     | RegOp::BinaryGlobal
             ),
-            "next_pc_global_op opcode mismatch"
+            "narrow_global_op opcode mismatch"
         );
-        // SAFETY: All matched global ops are compile-time verified non-terminators.
-        let next = unsafe { self.ptr.add(1) };
-        #[cfg(debug_assertions)]
-        debug_assert!(next < self.code_end);
-        Pc(next, self.brand)
+        NonTermInst {
+            ptr: self.ptr,
+            #[cfg(debug_assertions)]
+            code_end: self.code_end,
+            brand: self.brand,
+            _life: PhantomData,
+        }
     }
 
-    /// Verified successor `Pc<'s>` for the `InlineGeneral` out-of-line arm.
+    /// Narrows the `InlineGeneral` arm at entry so `self.op` dies before the helper call.
     #[inline(always)]
-    pub(super) fn next_pc_inline_general(self) -> Pc<'s> {
+    pub(super) fn narrow_inline_general(self) -> NonTermInst<'s, 'c> {
         const {
             assert!(!op_spec(RegOp::Typeof).terminator);
             assert!(!op_spec(RegOp::NewArray).terminator);
@@ -1459,31 +1502,15 @@ impl<'s, 'c> FetchedInst<'s, 'c> {
                     | RegOp::NewObjectDataLiteral
                     | RegOp::ForInKeyIsEnumerable
             ),
-            "next_pc_inline_general opcode mismatch"
+            "narrow_inline_general opcode mismatch"
         );
-        // SAFETY: All matched inline-general ops are compile-time verified non-terminators.
-        let next = unsafe { self.ptr.add(1) };
-        #[cfg(debug_assertions)]
-        debug_assert!(next < self.code_end);
-        Pc(next, self.brand)
-    }
-
-    /// Verified successor `Pc<'s>` for `Binary | BinaryConst`.
-    #[inline(always)]
-    pub(super) fn next_pc_binary(self) -> Pc<'s> {
-        const {
-            assert!(!op_spec(RegOp::Binary).terminator);
-            assert!(!op_spec(RegOp::BinaryConst).terminator);
+        NonTermInst {
+            ptr: self.ptr,
+            #[cfg(debug_assertions)]
+            code_end: self.code_end,
+            brand: self.brand,
+            _life: PhantomData,
         }
-        assert!(
-            matches!(self.op, RegOp::Binary | RegOp::BinaryConst),
-            "next_pc_binary opcode mismatch"
-        );
-        // SAFETY: Both `Binary` and `BinaryConst` are compile-time verified non-terminators.
-        let next = unsafe { self.ptr.add(1) };
-        #[cfg(debug_assertions)]
-        debug_assert!(next < self.code_end);
-        Pc(next, self.brand)
     }
 }
 
@@ -1609,6 +1636,31 @@ pub(in crate::bytecode) struct RegWindow<'s, 'r> {
     #[cfg(debug_assertions)]
     len: usize,
     _marker: PhantomData<(&'r mut [Value], Brand<'s>)>,
+}
+
+/// Gives LLVM's register allocator a zero-instruction loop-header use of
+/// `regs_ptr` on x86_64 release builds so `RAGreedy` keeps `regs_ptr` in a
+/// callee-saved register (`%rbx`) instead of demoting it to caller-saved `%r11`
+/// or spilling it across the large dispatch switch.
+#[inline(always)]
+pub(in crate::bytecode::vm) fn pin_dispatch_regs<'s, 'r>(regs: &RegWindow<'s, 'r>) {
+    #[cfg(all(not(miri), not(debug_assertions), target_arch = "x86_64"))]
+    {
+        let regs_ptr = regs.base.as_ptr();
+        // SAFETY: Empty inline asm comment with `nomem, nostack, preserves_flags`
+        // emits zero instructions and touches no memory, stack, flags, or registers.
+        unsafe {
+            std::arch::asm!(
+                "/* {0} */",
+                in(reg) regs_ptr,
+                options(nomem, nostack, preserves_flags),
+            );
+        }
+    }
+    #[cfg(not(all(not(miri), not(debug_assertions), target_arch = "x86_64")))]
+    {
+        let _ = regs;
+    }
 }
 
 impl<'s, 'r> RegWindow<'s, 'r> {
