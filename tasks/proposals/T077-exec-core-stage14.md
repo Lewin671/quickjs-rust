@@ -202,6 +202,13 @@ Recorded per `brief-stage14-decision4.md`:
   - Screen vs `da537c75` (40 cases, 9 pairs): every lane `< 1.000` in instructions and wall; Dev10 wall `<= 0.9750` and Ext14 wall `<= 0.9000`; non-call cases (`local_read`, `property_read`, `heterogeneous_property_read`, `empty_loop`, `global_read`, `property_write`, `branch_arithmetic`) **`<= 1.010`** in both instructions and wall.
   - If all gates pass: run full pre-preview suite (`./scripts/check.sh`, release + ASan `compare-qjs`, Miri on `bytecode::vm::unchecked`, `fuzzcall` + `fuzzs8`, complete Test262 `--all --exact`), then 3-block preview vs `da537c75`, record §7 receipts, and stop and report. If any gate fails, stop and report without further runtime rounds.
 
+### Lead decision 5
+
+Recorded per `brief-stage14-decision5.md`:
+
+- **Disposition**: S14.5-r2 stop verified against raw JSON of `20261208T050349Z-t077-s145-r2-screen`. No more runtime rounds in Stage 14. Across the three non-held-out screen heads vs `da537c75` (`b559c807` Dev `0.9808` / Ext14 `0.9305` / Broad13 `0.8330`, `b33dda59` `0.9719` / `0.8936` / `0.8242`, `b957a0b4` `0.9723` / `0.9143` / `0.8116`), **`b957a0b4` (S14.5-r2)** beats S14.4 on every lane and has the fewest non-call losses of the two S14.5 heads, so **`b957a0b4` is selected as the Stage 14 acceptance candidate** (selected from non-held-out screens alone; the Stage contract of four lanes and held-out `< 1.000` governs).
+- **Required verification & preview (no runtime changes)**: on `b957a0b4` (docs commits on top allowed), run the full pre-preview suite (`./scripts/check.sh`, release + ASan `compare-qjs`, Miri on `bytecode::vm::unchecked`, dual debug binding/poisoning stress, debug depth probe `forEach/map/reduce/yield_star >= 1195/1158/1167/490`, `fuzzcall` + `fuzzs8` + `binding_fuzz` at the S14.4 seed budgets, and complete Test262 `--all --exact` with the `Atomics` agents run), then run a 3-block preview vs `da537c75`, record receipts in §7, and stop and report the preview lanes and final head SHA. If any correctness check fails, fix only that failure without touching performance-relevant code.
+
 ---
 
 ## 7. Stage 14 Receipts (S14.0–S14.5-r2, `c2b6056f`–`b957a0b4` atop `main` `da537c75`)
