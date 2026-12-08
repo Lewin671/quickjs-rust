@@ -72,6 +72,7 @@ const MONO_PROTO_CONST_BIT: u32 = 1 << 31;
 /// `MegaTable` without borrowing `self.state`.
 const MONO_MEGA_SENTINEL: u64 = u64::MAX;
 const _: () = assert!(MONO_SLOT_MASK == 0x1fff_ffff);
+#[repr(C)]
 #[derive(Debug)]
 struct SharedPolyData {
     /// Never-reused `LayoutId`s within the site's domain (`0` = empty or foreign/non-ordinary).
@@ -1100,7 +1101,7 @@ impl CacheData {
     }
 
     #[inline(never)]
-    fn get_slow_into(
+    fn get_slow_mega_into(
         &self,
         domain: &AtomDomain,
         bytecode: Option<&crate::Bytecode>,
@@ -1109,87 +1110,124 @@ impl CacheData {
         dst: &mut Value,
     ) -> bool {
         let target = NamedTarget::Object(object);
-        if self.mono_layout_id.get() == MONO_MEGA_SENTINEL {
-            if let (Some(bc), Some(name_id)) = (bytecode, site_name)
-                && let Some(key) = bc.linked_property_name_if_linked(domain, name_id)
-                && domain.mega_lookup_into(object, key, dst)
-            {
+        if let (Some(bc), Some(name_id)) = (bytecode, site_name)
+            && let Some(key) = bc.linked_property_name_if_linked(domain, name_id)
+            && domain.mega_lookup_into(object, key, dst)
+        {
+            #[cfg(debug_assertions)]
+            if domain.ic_policy().verify {
+                self.verify_mega_hit(target, key, dst);
+            }
+            count_event(target, Event::Hit);
+            return true;
+        }
+        crate::diagnostics::count!(ic_misses_mega_site);
+        count_event(target, Event::Miss);
+        false
+    }
+
+    #[inline(never)]
+    fn get_slow_hot_mono_into(
+        &self,
+        entry: &Entry,
+        domain: &AtomDomain,
+        bytecode: Option<&crate::Bytecode>,
+        site_name: Option<crate::bytecode::linked_code::PropertyNameId>,
+        object: &ObjectRef,
+        dst: &mut Value,
+    ) -> bool {
+        let target = NamedTarget::Object(object);
+        if entry.flags & 7 == MISSING {
+            if entry.matches(target) {
                 #[cfg(debug_assertions)]
-                if domain.ic_policy().verify {
-                    self.verify_mega_hit(target, key, dst);
-                }
+                self.verify_hot(entry, target);
+                crate::bytecode::frame_bank::clear_slot(dst);
                 count_event(target, Event::Hit);
                 return true;
             }
-            crate::diagnostics::count!(ic_misses_mega_site);
+            crate::diagnostics::count!(ic_misses_mono_site);
             count_event(target, Event::Miss);
             return false;
         }
-        if let Some(entry) = self.hot_mono() {
-            if entry.flags & 7 == MISSING {
-                if entry.matches(target) {
-                    #[cfg(debug_assertions)]
-                    self.verify_hot(entry, target);
-                    crate::bytecode::frame_bank::clear_slot(dst);
-                    count_event(target, Event::Hit);
-                    return true;
-                }
-                crate::diagnostics::count!(ic_misses_mono_site);
-                count_event(target, Event::Miss);
-                return false;
+        if entry.flags & (7 | OWN) == DATA | OWN {
+            let hit = object.load_own_version_slot_into(&entry.version, entry.slot as usize, dst);
+            #[cfg(debug_assertions)]
+            if hit {
+                self.verify_hot(entry, target);
             }
-            if entry.flags & (7 | OWN) == DATA | OWN {
-                let hit =
-                    object.load_own_version_slot_into(&entry.version, entry.slot as usize, dst);
+            if !hit {
+                crate::diagnostics::count!(ic_misses_mono_site);
+            }
+            count_event(target, if hit { Event::Hit } else { Event::Miss });
+            return hit;
+        }
+        let state = self.state.borrow();
+        self.get_slow_state_cold(&state, domain, bytecode, site_name, object, dst)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn get_slow_poly_chain_cold(
+        &self,
+        #[cfg_attr(not(debug_assertions), allow(unused_variables))] state: &State,
+        poly: &SharedPolyData,
+        way: usize,
+        object: &ObjectRef,
+        dst: &mut Value,
+    ) -> bool {
+        let target = NamedTarget::Object(object);
+        let entry = &poly.entries[way];
+        if entry.chain.as_ref().is_none_or(|c| c.validity.is_valid()) {
+            if (poly.slots[way] & POLY_MISSING_BIT) != 0 {
+                #[cfg(debug_assertions)]
+                self.verify_entry(state, entry, target);
+                crate::bytecode::frame_bank::clear_slot(dst);
+                count_event(target, Event::Hit);
+                return true;
+            }
+            if let Some(constant) = entry.chain.as_ref().and_then(|c| c.constant.as_ref()) {
+                let hit = constant.copy_data_into(dst);
                 #[cfg(debug_assertions)]
                 if hit {
-                    self.verify_hot(entry, target);
-                }
-                if !hit {
-                    crate::diagnostics::count!(ic_misses_mono_site);
+                    self.verify_entry(state, entry, target);
                 }
                 count_event(target, if hit { Event::Hit } else { Event::Miss });
                 return hit;
             }
-            let state = self.state.borrow();
-            return self.get_slow_state_cold(&state, domain, bytecode, site_name, object, dst);
+        }
+        crate::diagnostics::count!(ic_misses_poly_site);
+        count_event(target, Event::Miss);
+        false
+    }
+
+    #[inline(never)]
+    fn get_slow_into(
+        &self,
+        domain: &AtomDomain,
+        bytecode: Option<&crate::Bytecode>,
+        site_name: Option<crate::bytecode::linked_code::PropertyNameId>,
+        object: &ObjectRef,
+        dst: &mut Value,
+    ) -> bool {
+        if self.mono_layout_id.get() == MONO_MEGA_SENTINEL {
+            return self.get_slow_mega_into(domain, bytecode, site_name, object, dst);
+        }
+        if let Some(entry) = self.hot_mono() {
+            return self.get_slow_hot_mono_into(entry, domain, bytecode, site_name, object, dst);
         }
         let state = self.state.borrow();
         if let Entries::SharedPoly(poly) = &state.entries {
             match object.load_poly_shared_by_id_into(domain, &poly.layout_ids, &poly.slots, dst) {
                 PolySharedMatch::Loaded(way) => {
                     #[cfg(debug_assertions)]
-                    self.verify_entry(&state, &poly.entries[way], target);
+                    self.verify_entry(&state, &poly.entries[way], NamedTarget::Object(object));
                     #[cfg(not(debug_assertions))]
                     let _ = way;
-                    count_event(target, Event::Hit);
+                    count_event(NamedTarget::Object(object), Event::Hit);
                     return true;
                 }
                 PolySharedMatch::CheckChain(way) => {
-                    let entry = &poly.entries[way];
-                    if entry.chain.as_ref().is_none_or(|c| c.validity.is_valid()) {
-                        if (poly.slots[way] & POLY_MISSING_BIT) != 0 {
-                            #[cfg(debug_assertions)]
-                            self.verify_entry(&state, entry, target);
-                            crate::bytecode::frame_bank::clear_slot(dst);
-                            count_event(target, Event::Hit);
-                            return true;
-                        }
-                        if let Some(constant) =
-                            entry.chain.as_ref().and_then(|c| c.constant.as_ref())
-                        {
-                            let hit = constant.copy_data_into(dst);
-                            #[cfg(debug_assertions)]
-                            if hit {
-                                self.verify_entry(&state, entry, target);
-                            }
-                            count_event(target, if hit { Event::Hit } else { Event::Miss });
-                            return hit;
-                        }
-                    }
-                    crate::diagnostics::count!(ic_misses_poly_site);
-                    count_event(target, Event::Miss);
-                    return false;
+                    return self.get_slow_poly_chain_cold(&state, poly, way, object, dst);
                 }
                 PolySharedMatch::Miss => {}
             }

@@ -22,6 +22,28 @@ pub(crate) enum PolySharedMatch {
     CheckChain(usize),
 }
 
+/// Branchless fixed-width 4-way compare over non-zero `LayoutId`s producing
+/// the matched packed slot and way index, with a single branch for miss.
+/// All populated entries in `layout_ids` are distinct non-zero ids and `id` is
+/// non-zero (`NonZeroU64`), so at most one mask is `u32::MAX` and the rest `0`.
+#[inline(always)]
+fn lookup_poly_shared_slot(
+    layout_ids: &[u64; 4],
+    slots: &[u32; 4],
+    id: u64,
+) -> Option<(u32, usize)> {
+    let m0 = u32::from(layout_ids[0] == id).wrapping_neg();
+    let m1 = u32::from(layout_ids[1] == id).wrapping_neg();
+    let m2 = u32::from(layout_ids[2] == id).wrapping_neg();
+    let m3 = u32::from(layout_ids[3] == id).wrapping_neg();
+    if (m0 | m1 | m2 | m3) == 0 {
+        return None;
+    }
+    let raw = (slots[0] & m0) | (slots[1] & m1) | (slots[2] & m2) | (slots[3] & m3);
+    let way = ((m1 & 1) | (m2 & 2) | (m3 & 3)) as usize;
+    Some((raw, way))
+}
+
 impl ObjectRef {
     pub(crate) fn own_data_property_read(&self, key: &str) -> OwnDataPropertyRead {
         if self.0.flag(super::flags::MODULE_NAMESPACE) {
@@ -207,16 +229,10 @@ impl ObjectRef {
         }
         // `layout_ids` holds only non-zero shared ordinary `LayoutId`s minted
         // in `domain`, so a non-shared or non-ordinary store id can never match.
-        let id = store.layout_id().get();
-        let mask = u32::from(layout_ids[0] == id)
-            | (u32::from(layout_ids[1] == id) << 1)
-            | (u32::from(layout_ids[2] == id) << 2)
-            | (u32::from(layout_ids[3] == id) << 3);
-        if mask == 0 {
+        let Some((raw, way)) = lookup_poly_shared_slot(layout_ids, slots, store.layout_id().get())
+        else {
             return PolySharedMatch::Miss;
-        }
-        let way = mask.trailing_zeros() as usize;
-        let raw = slots[way];
+        };
         if (raw as i32) >= 0 {
             let Some(value) = store.slot_value((raw & POLY_SLOT_MASK) as usize) else {
                 return PolySharedMatch::Miss;
@@ -224,7 +240,10 @@ impl ObjectRef {
             let cloned = value.clone();
             drop(store);
             *dst = cloned;
+            #[cfg(debug_assertions)]
             return PolySharedMatch::Loaded(way);
+            #[cfg(not(debug_assertions))]
+            return PolySharedMatch::Loaded(0);
         }
         drop(store);
         PolySharedMatch::CheckChain(way)
@@ -243,16 +262,7 @@ impl ObjectRef {
         if !store.domain().ptr_eq(domain) {
             return None;
         }
-        let id = store.layout_id().get();
-        let mask = u32::from(layout_ids[0] == id)
-            | (u32::from(layout_ids[1] == id) << 1)
-            | (u32::from(layout_ids[2] == id) << 2)
-            | (u32::from(layout_ids[3] == id) << 3);
-        if mask == 0 {
-            return None;
-        }
-        let way = mask.trailing_zeros() as usize;
-        let raw = slots[way];
+        let (raw, _) = lookup_poly_shared_slot(layout_ids, slots, store.layout_id().get())?;
         if (raw as i32) < 0 {
             return None;
         }
@@ -289,16 +299,10 @@ impl ObjectRef {
         if !store.domain().ptr_eq(domain) {
             return Err(value);
         }
-        let id = store.layout_id().get();
-        let mask = u32::from(layout_ids[0] == id)
-            | (u32::from(layout_ids[1] == id) << 1)
-            | (u32::from(layout_ids[2] == id) << 2)
-            | (u32::from(layout_ids[3] == id) << 3);
-        if mask == 0 {
+        let Some((raw, _)) = lookup_poly_shared_slot(layout_ids, slots, store.layout_id().get())
+        else {
             return Err(value);
-        }
-        let way = mask.trailing_zeros() as usize;
-        let raw = slots[way];
+        };
         if (raw & (POLY_NON_OWN_BIT | POLY_WRITABLE_BIT)) != POLY_WRITABLE_BIT {
             return Err(value);
         }
