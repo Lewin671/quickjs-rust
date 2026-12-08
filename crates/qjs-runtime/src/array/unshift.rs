@@ -17,11 +17,15 @@ pub(crate) fn native_array_prototype_unshift(
     }
 
     if let crate::ValueView::Array(array) = (this_value).view()
-        && let Some(length) =
-            array.with_plain_dense_mutation(env, argument_values.len(), |elements| {
+        && let Some(length) = array.with_plain_dense_mutation(
+            env,
+            argument_values.len(),
+            argument_values.iter().any(Value::is_cycle_capable),
+            |elements| {
                 elements.splice(0..0, argument_values.iter().cloned());
                 elements.len()
-            })
+            },
+        )
     {
         return Ok(Value::number(length as f64));
     }

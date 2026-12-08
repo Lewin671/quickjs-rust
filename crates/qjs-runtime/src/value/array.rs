@@ -748,11 +748,13 @@ impl ArrayRef {
         &self,
         env: &crate::context::Context<'_>,
         growth: usize,
+        adds_cycle_capable: bool,
         mutate: impl FnOnce(&mut Vec<Value>) -> R,
     ) -> Option<R> {
         self.with_plain_dense_mutation_with_prototype(
             || crate::array_prototype(env),
             growth,
+            adds_cycle_capable,
             mutate,
         )
     }
@@ -761,15 +763,22 @@ impl ArrayRef {
         &self,
         realm: &crate::function::Realm,
         growth: usize,
+        adds_cycle_capable: bool,
         mutate: impl FnOnce(&mut Vec<Value>) -> R,
     ) -> Option<R> {
-        self.with_plain_dense_mutation_with_prototype(|| realm.array_prototype(), growth, mutate)
+        self.with_plain_dense_mutation_with_prototype(
+            || realm.array_prototype(),
+            growth,
+            adds_cycle_capable,
+            mutate,
+        )
     }
 
     fn with_plain_dense_mutation_with_prototype<R>(
         &self,
         fallback_prototype: impl FnOnce() -> Option<ObjectRef>,
         growth: usize,
+        adds_cycle_capable: bool,
         mutate: impl FnOnce(&mut Vec<Value>) -> R,
     ) -> Option<R> {
         if self.0.state.frozen()
@@ -807,11 +816,9 @@ impl ArrayRef {
         }
         let result = mutate(&mut elements);
         self.0.state.set_length(elements.len());
-        let needs_gc =
-            !self.0.state.gc_registered() && elements.iter().any(Value::is_cycle_capable);
         drop(elements);
-        if needs_gc {
-            self.register_gc_cold();
+        if adds_cycle_capable {
+            self.ensure_gc_registered();
         }
         Some(result)
     }
@@ -1105,7 +1112,9 @@ impl ArrayRef {
         if !self.0.state.frozen()
             && self.0.cold.get().is_none()
             && index < self.0.state.length()
-            && (self.0.state.gc_registered() || !value.is_cycle_capable())
+            && (!value.is_heap_allocated()
+                || self.0.state.gc_registered()
+                || !value.is_cycle_capable())
             && let Ok(mut elements) = self.0.elements.try_borrow_mut()
             && let Some(target) = elements.get_mut(index)
         {

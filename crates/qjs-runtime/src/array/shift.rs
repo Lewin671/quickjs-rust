@@ -14,7 +14,7 @@ pub(crate) fn native_array_prototype_shift(
     }
 
     if let crate::ValueView::Array(array) = (this_value).view()
-        && let Some(first) = array.with_plain_dense_mutation(env, 0, |elements| {
+        && let Some(first) = array.with_plain_dense_mutation(env, 0, false, |elements| {
             if elements.is_empty() {
                 Value::undefined()
             } else {

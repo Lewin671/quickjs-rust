@@ -318,12 +318,15 @@ impl ObjectRef {
         {
             return Ok(());
         }
-        let cycle_capable = value.is_cycle_capable();
+        // First cycle-capable write into an unregistered object declines to
+        // the out-of-line slow path once (avoiding a `register_gc_cold` call
+        // edge inside `run_frame_dispatch::<false>`), after which
+        // `GC_REGISTERED` is permanently set.
+        if !self.0.flag(super::flags::GC_REGISTERED) && value.is_cycle_capable() {
+            return Err(value);
+        }
         let old = std::mem::replace(target, value);
         drop(store);
-        if cycle_capable {
-            self.ensure_gc_registered();
-        }
         crate::bytecode::frame_bank::discard(old);
         Ok(())
     }
@@ -351,12 +354,15 @@ impl ObjectRef {
         {
             return Ok(());
         }
-        let cycle_capable = value.is_cycle_capable();
+        // First cycle-capable write into an unregistered object declines to
+        // the out-of-line slow path once (avoiding a `register_gc_cold` call
+        // edge inside `run_frame_dispatch::<false>`), after which
+        // `GC_REGISTERED` is permanently set.
+        if !self.0.flag(super::flags::GC_REGISTERED) && value.is_cycle_capable() {
+            return Err(value);
+        }
         let old = std::mem::replace(target, value);
         drop(store);
-        if cycle_capable {
-            self.ensure_gc_registered();
-        }
         crate::bytecode::frame_bank::discard(old);
         Ok(())
     }
@@ -379,12 +385,12 @@ impl ObjectRef {
         let Some(target) = store.slot_value_mut(slot) else {
             return false;
         };
+        if !self.0.flag(super::flags::GC_REGISTERED) && value.is_cycle_capable() {
+            return false;
+        }
         let cloned = value.clone();
         let old = std::mem::replace(target, cloned);
         drop(store);
-        if value.is_cycle_capable() {
-            self.ensure_gc_registered();
-        }
         drop(old);
         true
     }

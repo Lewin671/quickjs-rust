@@ -167,11 +167,15 @@ pub(crate) fn native_array_prototype_push(
     // An ordinary dense array cannot observe the per-index property protocol
     // the specification describes, so append straight to its elements.
     if let crate::ValueView::Array(array) = (this_value).view()
-        && let Some(length) =
-            array.with_plain_dense_mutation(env, argument_values.len(), |elements| {
+        && let Some(length) = array.with_plain_dense_mutation(
+            env,
+            argument_values.len(),
+            argument_values.iter().any(Value::is_cycle_capable),
+            |elements| {
                 elements.extend(argument_values.iter().cloned());
                 elements.len()
-            })
+            },
+        )
     {
         return Ok(Value::number(length as f64));
     }
@@ -236,7 +240,8 @@ pub(crate) fn native_array_prototype_pop(
     }
 
     if let crate::ValueView::Array(array) = (this_value).view()
-        && let Some(last) = array.with_plain_dense_mutation(env, 0, |elements| elements.pop())
+        && let Some(last) =
+            array.with_plain_dense_mutation(env, 0, false, |elements| elements.pop())
     {
         return Ok(last.unwrap_or(Value::undefined()));
     }

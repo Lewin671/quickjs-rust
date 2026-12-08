@@ -252,6 +252,14 @@ impl Value {
         }
     }
 
+    /// Returns `true` when `self` is a heap-allocated `HeapRc` value (`String`,
+    /// `Object`, `Array`, `Function`, `Map`, `Set`, `Proxy`, `BigInt`) and
+    /// `false` for inline primitives (`Number`, `Boolean`, `Null`, `Undefined`).
+    #[inline(always)]
+    pub(crate) fn is_heap_allocated(&self) -> bool {
+        self.0.is_heap()
+    }
+
     /// Returns `true` when `self` is a heap container traced by
     /// [`crate::gc::GcVisitor::visit_value`] (`Object`, `Array`, `Function`,
     /// `Map`, `Set`, `Proxy`) that can participate in a reference cycle.
@@ -259,15 +267,20 @@ impl Value {
     /// `Undefined`, `String`, `BigInt`).
     #[inline(always)]
     pub(crate) fn is_cycle_capable(&self) -> bool {
-        matches!(
-            self.0.view(),
-            ValueView::Object(_)
-                | ValueView::Array(_)
-                | ValueView::Function(_)
-                | ValueView::Map(_)
-                | ValueView::Set(_)
-                | ValueView::Proxy(_)
-        )
+        use super::heap_rc::HeapKind;
+        const _: () = {
+            assert!(HeapKind::String as u8 == 0);
+            assert!(HeapKind::Object as u8 == 1);
+            assert!(HeapKind::Array as u8 == 2);
+            assert!(HeapKind::Function as u8 == 3);
+            assert!(HeapKind::Map as u8 == 4);
+            assert!(HeapKind::Set as u8 == 5);
+            assert!(HeapKind::Proxy as u8 == 6);
+            assert!(HeapKind::BigInt as u8 == 7);
+        };
+        self.0
+            .heap_kind()
+            .is_some_and(|kind| (kind as u8).wrapping_sub(1) < 6)
     }
 
     /// Zero-cost borrowed classification of this value.
