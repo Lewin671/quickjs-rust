@@ -349,3 +349,77 @@ All four aggregates pass `< 1.000` with `3/3` valid blocks across all lanes, `75
   - `tests/fixtures/compare-qjs/static-local-mid-frame-promotion.js`: PASS against QuickJS-NG (`352/352` release `compare-qjs`).
   - Full `./scripts/check.sh`: PASS (`2,459/2,459` unit tests, `agents` 21/21, `perf-counters` 12/12, `portable-value`, `5,176/5,176` Test262 subset).
   - Miri (`-Zmiri-strict-provenance -Zmiri-tree-borrows -Zmiri-symbolic-alignment-check`, `bytecode::vm::unchecked`): `17/17` PASS.
+
+## 8. Lead Acceptance (2026-12-08)
+
+Merged to `main` as `661691c2` from `agent/t077-exec-core-s15/agy` (`595fc963` code,
+`90cd74da` docs). The lead recomputed every lane from the raw artifact JSON rather than
+reading the reported figures.
+
+### Formal 30-block, `b7b3de56` vs `main` `963d59b9` (`20261208T161413Z-t077-s15-formal`)
+
+| Lane | vs `963d59b9` | vs QuickJS-NG |
+| --- | --- | --- |
+| development (10) | `0.9759` | `1.2731×` |
+| external (45) | `0.9753` | `0.9091×` |
+| broad+sentinel (31) | `0.9167` | |
+| 86-case portfolio | `0.9538` | |
+
+All blocks healthy. `big.js/arith 0.881` and `matter-js/simulate 0.908` win for the first
+time since Stage 12. Three development cases are flat-to-slightly-up (`diff 1.015`,
+`meriyah 1.008`, `immutable 1.006`), which the lane geomean absorbs.
+
+### Held-out acceptance (`20261208T161414Z-t077-s15-heldout`, 9 cases × 180 entries)
+
+Instructions `0.9922`, wall `0.9982`. Both below `1.000`, so the stage contract is met.
+
+The wall margin is thin for the second stage running, and the weakest wall cases are
+polymorphic-property-read shaped — the same mechanism as the failed
+`heterogeneous_property_read` gate. The lead did not revisit the contract after seeing this
+data: the threshold was fixed before the run, and moving it afterwards is how a held-out set
+stops being held out. Accepted as specified, with the mechanism recorded as the top Stage 16
+target.
+
+### Carried regression
+
+`sentinel/heterogeneous_property_read` is `1.1336`. Under Lead decision 1 the lead refused to
+waive the gate, ordered S15.1b to make the polymorphic inline-cache scan
+branch-history-independent, and when S15.1b failed its own gate (`1.1488w` / `1.1569w` despite
+`0.8864i`) the stop rule carried the regression knowingly into acceptance rather than reverting
+S15.1. The cause is established as a Comet Lake branch-history / indirect-predictor shift, not
+layout: it reproduced across three independent S15.1 layouts, and `sample` showed two
+byte-identical callees slow down (`CacheData::get_slow_into` `+29.1%`,
+`try_binary_slow` `+23.2%`).
+
+### Lead verification of the proof-gap closure (`595fc963`)
+
+The lead did not take the implementer's byte-identity claim on trust alone. Read every runtime
+hunk in `git diff b7b3de56..595fc963`: every addition is either a comment or
+`#[cfg(debug_assertions)]`, so there is nothing for the release compiler to see. That is a
+stronger argument than an `objdump` diff of an optimizing compiler, and it agrees with the
+reported `diff` rc=0 on both targets.
+
+Spot-checked the three load-bearing claims in the new invariant:
+
+- `vm/frame_meta.rs:215` — `try_fast_new_function`, the only inline fast arm that could reach a
+  promotion, returns `false` when `!tpl.bytecode.binding_plan.received.is_empty()` (and when
+  `active.has_binding_scope()`). Confirmed.
+- `update_binding_scope` has exactly one caller, `vm_references.rs:32`, guarded by
+  `if let Some(active) = self.binding_scope()` — so the frame is already in `SLOW = true` — and
+  it returns `FrameExit::RefreshBindings` when authority changed. Confirmed.
+- Assertion coverage reaches all nine `FLAG_*_STATIC` bits. Six are asserted directly; the three
+  core local flags (`FLAG_SRC_STATIC`, `FLAG_LOCAL_OP_STATIC`, `FLAG_UPDATE_STATIC`) inherit the
+  latch check through `debug_fast_read_slot` / `debug_fast_assign_slot`, which the existing
+  `debug_assert!`s on those paths already call. Confirmed.
+
+Independently re-derived the enumeration's completeness by grepping every mutation of
+`authoritative_slots`: the only mid-frame clear is `vm_capture.rs:48` inside the promotion
+funnel, plus the dynamic-scope path in `vm_scopes.rs`. The two bulk assignments are not
+mid-frame events — `frame_access.rs:407` is `ActiveFrameCache::reset()` at frame teardown, and
+`vm_bindings.rs:242` (`refresh_authoritative_slots`) has one caller, generator resume
+(`vm_generator.rs:225`), which runs during VM construction immediately after `reset_segment()`
+and before any dispatch segment. The enumeration is complete.
+
+### Post-merge verification on `main` `661691c2`
+
+`./scripts/check.sh` exit 0; `QJS_CLI_PROFILE=release ./scripts/compare-qjs.sh` `352/352`.
