@@ -393,3 +393,50 @@ fn s143_widening_owned_actives_upvalues_and_global_call_under_miri() {
         );
     }
 }
+
+#[test]
+fn end_to_end_run_frame_dispatch_chain_materialize_and_fast_return_under_miri() {
+    let root = minimal_root();
+    let src = r#"
+        function gLeaf(a, b) { return a * 3 + b; }
+        function Ctor(v) { this.v = v; }
+        function driver() {
+            let captured = 5;
+            function addCap(x) { return x + captured; }
+            function matThenFast(n) {
+                let before = gLeaf(n, 1);
+                let mid = n === 1 ? (new Ctor(before)).v : matThenFast(n - 1);
+                return addCap(mid);
+            }
+            let obj = { k: 2, m(x) { return this.k + addCap(x); } };
+            let selfFn = function(x) { return x + 100; };
+            selfFn = selfFn(7);
+            let caught = 0;
+            try {
+                (function outer(k) {
+                    if (k === 0) throw 42;
+                    return outer(k - 1);
+                })(3);
+            } catch (e) {
+                caught = e;
+            }
+            return matThenFast(2) + "|" + obj.m(4) + "|" + selfFn + "|" + caught;
+        }
+        driver();
+    "#;
+    let program = qjs_parser::parse_script(src).expect("parse");
+    let bc = crate::compile_script(&program).expect("compile");
+    let (mut runtime, activation) = root.into_parts();
+    #[cfg(miri)]
+    {
+        runtime.stack_policy = std::rc::Rc::new(crate::stack_policy::StackPolicy::new(
+            crate::RuntimeOptions {
+                native_stack_bytes: usize::MAX,
+                ..crate::RuntimeOptions::default()
+            },
+        ));
+    }
+    let mut vm = crate::bytecode::vm::Vm::new(&bc, &mut runtime, activation).expect("vm");
+    let out = vm.run().expect("eval");
+    assert_eq!(out, Value::string_from_utf8("14|11|107|42"));
+}

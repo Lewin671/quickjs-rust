@@ -841,9 +841,60 @@ pub(super) struct Pc<'s>(*const RegInst, Brand<'s>);
 impl<'s> Pc<'s> {
     /// Returns `true` iff `self` points to an earlier instruction than `after`
     /// within the same `'s`-branded instruction slice (backward branch check).
+    #[cfg(test)]
     #[inline(always)]
     pub(super) fn is_before(self, after: AfterPc<'s>) -> bool {
         self.0 < after.0
+    }
+
+    /// Returns `true` iff `self` points to `cur` or an earlier instruction
+    /// within the same `'s`-branded instruction slice (`self <= cur`, exact
+    /// equivalent of `self < cur + 1` for `RegInst`-aligned pointers without
+    /// keeping a duplicate `after_pc` register live across `'dispatch`).
+    #[inline(always)]
+    pub(super) fn is_backward_from(self, cur: Pc<'s>) -> bool {
+        self.0 <= cur.0
+    }
+
+    /// Computes the post-fetch pointer `self + 1` on demand (cold exit / call
+    /// boundary) while preserving slice provenance from `self.0`.
+    #[inline(always)]
+    pub(super) fn after_pc(self) -> AfterPc<'s> {
+        // SAFETY: Every `Pc<'s>` lies strictly inside `[code.base, code.base + len)`,
+        // so `self.0.add(1)` is at most one-past-end of the same allocated `[RegInst]`
+        // slice and preserves its provenance.
+        AfterPc(unsafe { self.0.add(1) }, self.1)
+    }
+
+    /// Returns a shared reference to the current instruction at `self`.
+    #[inline(always)]
+    pub(super) fn inst_ref<'c>(self) -> &'c RegInst {
+        // SAFETY: Every `Pc<'s>` points to a valid initialized `RegInst` within the
+        // active frame's `'c`-live `VerifiedInsts` slice.
+        unsafe { &*self.0 }
+    }
+
+    /// Fetches the verified instruction at `self` directly from the pointer
+    /// without touching `FrameRef::bytecode` on opcodes that do not need tables.
+    #[inline(always)]
+    pub(super) fn fetch<'c>(
+        self,
+        #[cfg(debug_assertions)] code: CodeRef<'s, 'c>,
+    ) -> FetchedInst<'s, 'c> {
+        #[cfg(debug_assertions)]
+        let _ = code.pc_index(self);
+        // SAFETY: `self.0` can only be constructed inside `[code.base, code.base + len)`
+        // with full slice provenance from `code.base`.
+        let op = unsafe { (*self.0).op };
+        FetchedInst {
+            ptr: self.0,
+            op,
+            #[cfg(debug_assertions)]
+            // SAFETY: `code.base` is valid for `code.len` elements from `enter_segment`.
+            code_end: unsafe { code.base.add(code.len) },
+            brand: self.1,
+            _life: PhantomData,
+        }
     }
 }
 
@@ -857,19 +908,6 @@ impl<'s> Pc<'s> {
 /// alive inside the loop.
 #[derive(Clone, Copy)]
 pub(super) struct AfterPc<'s>(*const RegInst, Brand<'s>);
-
-impl<'s> AfterPc<'s> {
-    /// Returns a shared reference to the instruction immediately preceding
-    /// `self` (`after.0.sub(1)`), which is the instruction that exited
-    /// `run_frame_dispatch`.
-    #[inline(always)]
-    pub(in crate::bytecode::vm) fn prev_inst_ref(&self) -> &RegInst {
-        // SAFETY: Every `AfterPc<'s>` is minted from `fetched.after_pc()` where
-        // `fetched` pointed into the active frame's live `VerifiedInsts` slice
-        // and `after.0 == fetched.0.add(1)`.
-        unsafe { &*self.0.sub(1) }
-    }
-}
 
 /// Typed exit value of `'dispatch`: either an interrupt at `target: Pc<'s>` or
 /// a segment miss immediately after the instruction at `after.0.sub(1)`.
@@ -949,53 +987,55 @@ pub(super) enum GetNamedTarget<'s> {
 /// release codegen emits zero runtime checks.
 #[derive(Clone, Copy)]
 pub(super) struct OpInst<'s, 'c, const OP: u8> {
-    raw: &'c RegInst,
-    after_pc: *const RegInst,
+    ptr: *const RegInst,
     #[cfg(debug_assertions)]
     code_end: *const RegInst,
     brand: Brand<'s>,
+    _life: PhantomData<&'c RegInst>,
 }
 
 impl<'s, 'c, const OP: u8> OpInst<'s, 'c, OP> {
     const SPEC: OpSpec = op_spec(reg_op_from_u8(OP));
 
     #[inline(always)]
-    fn new(
-        raw: &'c RegInst,
-        after_pc: *const RegInst,
-        #[cfg(debug_assertions)] code_end: *const RegInst,
-    ) -> Self {
-        debug_assert_eq!(raw.op as u8, OP);
+    fn new(ptr: *const RegInst, #[cfg(debug_assertions)] code_end: *const RegInst) -> Self {
+        // SAFETY: `ptr` comes from a verified `Pc<'s>` inside `[code.base, code.base + len)`.
+        debug_assert_eq!(unsafe { (*ptr).op as u8 }, OP);
         Self {
-            raw,
-            after_pc,
+            ptr,
             #[cfg(debug_assertions)]
             code_end,
             brand: Brand::new(),
+            _life: PhantomData,
         }
     }
 
     #[inline(always)]
     pub(super) fn raw(&self) -> &'c RegInst {
-        self.raw
+        // SAFETY: `self.ptr` points into the active frame's `'c`-live `VerifiedInsts` slice.
+        unsafe { &*self.ptr }
     }
 
     #[inline(always)]
     pub(super) fn flags(&self) -> u8 {
-        self.raw.flags
+        self.raw().flags
     }
 
     /// Verified successor `Pc<'s>` of a non-terminator opcode (enforced at
     /// compile time by `const { assert!(!Self::SPEC.terminator) }`).
-    /// Zero-cost identity in release builds (`after_pc` is already `pc + 1`).
+    /// Computed on demand (`ptr + 1`) so `pc` occupies a single pointer register.
     #[inline(always)]
     pub(super) fn next_pc(&self) -> Pc<'s> {
         const {
             assert!(!Self::SPEC.terminator, "next_pc called on terminator");
         }
+        // SAFETY: `VerifiedInsts::verify` proved `insts[len - 1]` is a terminator, so
+        // any non-terminator `self.ptr` has `self.ptr.add(1) < code.base + len` with
+        // full slice provenance preserved from `self.ptr`.
+        let next = unsafe { self.ptr.add(1) };
         #[cfg(debug_assertions)]
-        debug_assert!(self.after_pc < self.code_end);
-        Pc(self.after_pc, self.brand)
+        debug_assert!(next < self.code_end);
+        Pc(next, self.brand)
     }
 
     #[inline(always)]
@@ -1006,7 +1046,7 @@ impl<'s, 'c, const OP: u8> OpInst<'s, 'c, OP> {
                 "jump_target called on non-jump"
             );
         }
-        let target = self.raw.imm as usize;
+        let target = self.raw().imm as usize;
         #[cfg(debug_assertions)]
         {
             // SAFETY: `code.base` is valid for `code.len` elements from `enter_segment`.
@@ -1028,7 +1068,7 @@ impl<'s, 'c, const OP: u8> OpInst<'s, 'c, OP> {
                 "reg_a called on opcode without FieldKind::Reg for a"
             );
         }
-        Reg(self.raw.a as usize, self.brand)
+        Reg(self.raw().a as usize, self.brand)
     }
 
     #[inline(always)]
@@ -1039,7 +1079,7 @@ impl<'s, 'c, const OP: u8> OpInst<'s, 'c, OP> {
                 "reg_b called on opcode without FieldKind::Reg for b"
             );
         }
-        Reg(self.raw.b as usize, self.brand)
+        Reg(self.raw().b as usize, self.brand)
     }
 
     #[inline(always)]
@@ -1050,7 +1090,7 @@ impl<'s, 'c, const OP: u8> OpInst<'s, 'c, OP> {
                 "reg_c called on opcode without FieldKind::Reg for c"
             );
         }
-        Reg(self.raw.c as usize, self.brand)
+        Reg(self.raw().c as usize, self.brand)
     }
 
     #[inline(always)]
@@ -1061,8 +1101,9 @@ impl<'s, 'c, const OP: u8> OpInst<'s, 'c, OP> {
                 "update_local_dst requires RegIfUpdateProducesValue b"
             );
         }
-        if (self.raw.flags & FLAG_UPDATE_PRODUCE_VALUE) != 0 {
-            Some(Reg(self.raw.b as usize, self.brand))
+        let raw = self.raw();
+        if (raw.flags & FLAG_UPDATE_PRODUCE_VALUE) != 0 {
+            Some(Reg(raw.b as usize, self.brand))
         } else {
             None
         }
@@ -1077,10 +1118,11 @@ impl<'s, 'c, const OP: u8> OpInst<'s, 'c, OP> {
                 "set_prop_obj_reg requires SetProp op_spec"
             );
         }
-        let reg = if (self.raw.flags & FLAG_SET_OBJ_LOCAL) != 0 {
-            (self.raw.imm & 0xffff) as usize
+        let raw = self.raw();
+        let reg = if (raw.flags & FLAG_SET_OBJ_LOCAL) != 0 {
+            (raw.imm & 0xffff) as usize
         } else {
-            self.raw.a as usize
+            raw.a as usize
         };
         Reg(reg, self.brand)
     }
@@ -1094,10 +1136,11 @@ impl<'s, 'c, const OP: u8> OpInst<'s, 'c, OP> {
                 "set_prop_key_reg requires SetProp op_spec"
             );
         }
-        let reg = if (self.raw.flags & FLAG_SET_KEY_LOCAL) != 0 {
-            (self.raw.imm >> 16) as usize
+        let raw = self.raw();
+        let reg = if (raw.flags & FLAG_SET_KEY_LOCAL) != 0 {
+            (raw.imm >> 16) as usize
         } else {
-            self.raw.b as usize
+            raw.b as usize
         };
         Reg(reg, self.brand)
     }
@@ -1110,7 +1153,7 @@ impl<'s, 'c, const OP: u8> OpInst<'s, 'c, OP> {
                 "const_imm requires ImmKind::Const"
             );
         }
-        ConstIdx(self.raw.imm as usize, self.brand)
+        ConstIdx(self.raw().imm as usize, self.brand)
     }
 
     #[inline(always)]
@@ -1121,7 +1164,7 @@ impl<'s, 'c, const OP: u8> OpInst<'s, 'c, OP> {
                 "const_c requires FieldKind::Const"
             );
         }
-        ConstIdx(self.raw.c as usize, self.brand)
+        ConstIdx(self.raw().c as usize, self.brand)
     }
 
     #[inline(always)]
@@ -1132,7 +1175,7 @@ impl<'s, 'c, const OP: u8> OpInst<'s, 'c, OP> {
                 "named_get_site_imm requires ImmKind::NamedGetSite"
             );
         }
-        NamedGetSiteIdx(self.raw.imm as usize, self.brand)
+        NamedGetSiteIdx(self.raw().imm as usize, self.brand)
     }
 
     #[inline(always)]
@@ -1143,7 +1186,7 @@ impl<'s, 'c, const OP: u8> OpInst<'s, 'c, OP> {
                 "named_set_site_imm requires ImmKind::NamedSetSite"
             );
         }
-        NamedSetSiteIdx(self.raw.imm as usize, self.brand)
+        NamedSetSiteIdx(self.raw().imm as usize, self.brand)
     }
 
     #[inline(always)]
@@ -1154,7 +1197,7 @@ impl<'s, 'c, const OP: u8> OpInst<'s, 'c, OP> {
                 "global_cache_b requires FieldKind::GlobalCache"
             );
         }
-        GlobalCacheIdx(self.raw.b as usize, self.brand)
+        GlobalCacheIdx(self.raw().b as usize, self.brand)
     }
 }
 
@@ -1162,12 +1205,12 @@ impl<'s, 'c, const OP: u8> OpInst<'s, 'c, OP> {
 /// one `try_private_store` inline arm without code duplication.
 #[derive(Clone, Copy)]
 pub(super) struct StoreOrAssignInst<'s, 'c> {
-    raw: &'c RegInst,
+    ptr: *const RegInst,
     op: RegOp,
-    after_pc: *const RegInst,
     #[cfg(debug_assertions)]
     code_end: *const RegInst,
     brand: Brand<'s>,
+    _life: PhantomData<&'c RegInst>,
 }
 
 impl<'s, 'c> StoreOrAssignInst<'s, 'c> {
@@ -1180,30 +1223,38 @@ impl<'s, 'c> StoreOrAssignInst<'s, 'c> {
     };
 
     #[inline(always)]
+    fn raw(&self) -> &'c RegInst {
+        // SAFETY: `self.ptr` points into the active frame's `'c`-live `VerifiedInsts` slice.
+        unsafe { &*self.ptr }
+    }
+
+    #[inline(always)]
     pub(super) fn assign(&self) -> bool {
         self.op == RegOp::AssignLocal
     }
 
     #[inline(always)]
     pub(super) fn flags(&self) -> u8 {
-        self.raw.flags
+        self.raw().flags
     }
 
     #[inline(always)]
     pub(super) fn reg_a(&self) -> Reg<'s> {
-        Reg(self.raw.a as usize, self.brand)
+        Reg(self.raw().a as usize, self.brand)
     }
 
     #[inline(always)]
     pub(super) fn reg_b(&self) -> Reg<'s> {
-        Reg(self.raw.b as usize, self.brand)
+        Reg(self.raw().b as usize, self.brand)
     }
 
     #[inline(always)]
     pub(super) fn next_pc(&self) -> Pc<'s> {
+        // SAFETY: Both `StoreLocal` and `AssignLocal` are verified non-terminators.
+        let next = unsafe { self.ptr.add(1) };
         #[cfg(debug_assertions)]
-        debug_assert!(self.after_pc < self.code_end);
-        Pc(self.after_pc, self.brand)
+        debug_assert!(next < self.code_end);
+        Pc(next, self.brand)
     }
 }
 
@@ -1211,12 +1262,12 @@ impl<'s, 'c> StoreOrAssignInst<'s, 'c> {
 /// share one `try_fast_get_named_op` inline arm without code duplication.
 #[derive(Clone, Copy)]
 pub(super) struct GetNamedInst<'s, 'c> {
-    raw: &'c RegInst,
+    ptr: *const RegInst,
     op: RegOp,
-    after_pc: *const RegInst,
     #[cfg(debug_assertions)]
     code_end: *const RegInst,
     brand: Brand<'s>,
+    _life: PhantomData<&'c RegInst>,
 }
 
 impl<'s, 'c> GetNamedInst<'s, 'c> {
@@ -1230,27 +1281,34 @@ impl<'s, 'c> GetNamedInst<'s, 'c> {
     };
 
     #[inline(always)]
+    fn raw(&self) -> &'c RegInst {
+        // SAFETY: `self.ptr` points into the active frame's `'c`-live `VerifiedInsts` slice.
+        unsafe { &*self.ptr }
+    }
+
+    #[inline(always)]
     pub(super) fn flags(&self) -> u8 {
-        self.raw.flags
+        self.raw().flags
     }
 
     #[inline(always)]
     pub(super) fn reg_a(&self) -> Reg<'s> {
-        Reg(self.raw.a as usize, self.brand)
+        Reg(self.raw().a as usize, self.brand)
     }
 
     #[inline(always)]
     pub(super) fn named_get_site_imm(&self) -> NamedGetSiteIdx<'s> {
-        NamedGetSiteIdx(self.raw.imm as usize, self.brand)
+        NamedGetSiteIdx(self.raw().imm as usize, self.brand)
     }
 
     #[inline(always)]
     pub(super) fn target(&self) -> GetNamedTarget<'s> {
+        let raw = self.raw();
         if self.op == RegOp::GetPropNamed {
-            if self.raw.b == NO_REG {
-                GetNamedTarget::Local(Reg(self.raw.c as usize, self.brand))
+            if raw.b == NO_REG {
+                GetNamedTarget::Local(Reg(raw.c as usize, self.brand))
             } else {
-                GetNamedTarget::Obj(Reg(self.raw.b as usize, self.brand))
+                GetNamedTarget::Obj(Reg(raw.b as usize, self.brand))
             }
         } else {
             GetNamedTarget::This
@@ -1259,29 +1317,27 @@ impl<'s, 'c> GetNamedInst<'s, 'c> {
 
     #[inline(always)]
     pub(super) fn next_pc(&self) -> Pc<'s> {
+        // SAFETY: Both `GetPropNamed` and `GetThisPropNamed` are verified non-terminators.
+        let next = unsafe { self.ptr.add(1) };
         #[cfg(debug_assertions)]
-        debug_assert!(self.after_pc < self.code_end);
-        Pc(self.after_pc, self.brand)
+        debug_assert!(next < self.code_end);
+        Pc(next, self.brand)
     }
 }
 
 /// Verified fetched instruction before opcode narrowing.
 ///
-/// Allows `Vm::dispatch` to run a **single** `match fetched.op()` jump table
-/// (identical to `3b23b5ac`, with zero intermediate enum or second switch)
-/// while enforcing soundness: every `narrow*` method checks `raw.op` against
-/// the expected opcode(s), which LLVM constant-folds away inside the matching
-/// arm. Stores `after_pc = pc.add(1)` computed once at fetch so `pc` occupies
-/// a single pointer register across the entire loop without needing `code.base`
-/// on sequential instructions.
+/// Stores a single slice-provenance `ptr: *const RegInst` so `pc` occupies one
+/// callee-saved pointer register across the entire loop without keeping a
+/// separate `after_pc` register live across non-call arms.
 #[derive(Clone, Copy)]
 pub(super) struct FetchedInst<'s, 'c> {
-    raw: &'c RegInst,
+    ptr: *const RegInst,
     op: RegOp,
-    after_pc: *const RegInst,
     #[cfg(debug_assertions)]
     code_end: *const RegInst,
     brand: Brand<'s>,
+    _life: PhantomData<&'c RegInst>,
 }
 
 impl<'s, 'c> FetchedInst<'s, 'c> {
@@ -1292,12 +1348,16 @@ impl<'s, 'c> FetchedInst<'s, 'c> {
 
     #[inline(always)]
     pub(super) fn raw(&self) -> &'c RegInst {
-        self.raw
+        // SAFETY: `self.ptr` points into the active frame's `'c`-live `VerifiedInsts` slice.
+        unsafe { &*self.ptr }
     }
 
+    #[cfg(test)]
     #[inline(always)]
     pub(super) fn after_pc(&self) -> AfterPc<'s> {
-        AfterPc(self.after_pc, self.brand)
+        // SAFETY: `self.ptr` is in `[code.base, code.base + len)`, so `add(1)` is at
+        // most one-past-end of the same allocated `[RegInst]` slice with provenance intact.
+        AfterPc(unsafe { self.ptr.add(1) }, self.brand)
     }
 
     /// Narrows to `OpInst<OP>` after checking `self.op as u8 == OP`.
@@ -1306,8 +1366,7 @@ impl<'s, 'c> FetchedInst<'s, 'c> {
     pub(super) fn narrow<const OP: u8>(self) -> OpInst<'s, 'c, OP> {
         assert_eq!(self.op as u8, OP, "FetchedInst::narrow opcode mismatch");
         OpInst::new(
-            self.raw,
-            self.after_pc,
+            self.ptr,
             #[cfg(debug_assertions)]
             self.code_end,
         )
@@ -1322,12 +1381,12 @@ impl<'s, 'c> FetchedInst<'s, 'c> {
             "narrow_store_or_assign opcode mismatch"
         );
         StoreOrAssignInst {
-            raw: self.raw,
+            ptr: self.ptr,
             op: self.op,
-            after_pc: self.after_pc,
             #[cfg(debug_assertions)]
             code_end: self.code_end,
             brand: self.brand,
+            _life: PhantomData,
         }
     }
 
@@ -1340,12 +1399,12 @@ impl<'s, 'c> FetchedInst<'s, 'c> {
             "narrow_get_named opcode mismatch"
         );
         GetNamedInst {
-            raw: self.raw,
+            ptr: self.ptr,
             op: self.op,
-            after_pc: self.after_pc,
             #[cfg(debug_assertions)]
             code_end: self.code_end,
             brand: self.brand,
+            _life: PhantomData,
         }
     }
 
@@ -1372,9 +1431,11 @@ impl<'s, 'c> FetchedInst<'s, 'c> {
             ),
             "next_pc_global_op opcode mismatch"
         );
+        // SAFETY: All matched global ops are compile-time verified non-terminators.
+        let next = unsafe { self.ptr.add(1) };
         #[cfg(debug_assertions)]
-        debug_assert!(self.after_pc < self.code_end);
-        Pc(self.after_pc, self.brand)
+        debug_assert!(next < self.code_end);
+        Pc(next, self.brand)
     }
 
     /// Verified successor `Pc<'s>` for the `InlineGeneral` out-of-line arm.
@@ -1400,9 +1461,29 @@ impl<'s, 'c> FetchedInst<'s, 'c> {
             ),
             "next_pc_inline_general opcode mismatch"
         );
+        // SAFETY: All matched inline-general ops are compile-time verified non-terminators.
+        let next = unsafe { self.ptr.add(1) };
         #[cfg(debug_assertions)]
-        debug_assert!(self.after_pc < self.code_end);
-        Pc(self.after_pc, self.brand)
+        debug_assert!(next < self.code_end);
+        Pc(next, self.brand)
+    }
+
+    /// Verified successor `Pc<'s>` for `Binary | BinaryConst`.
+    #[inline(always)]
+    pub(super) fn next_pc_binary(self) -> Pc<'s> {
+        const {
+            assert!(!op_spec(RegOp::Binary).terminator);
+            assert!(!op_spec(RegOp::BinaryConst).terminator);
+        }
+        assert!(
+            matches!(self.op, RegOp::Binary | RegOp::BinaryConst),
+            "next_pc_binary opcode mismatch"
+        );
+        // SAFETY: Both `Binary` and `BinaryConst` are compile-time verified non-terminators.
+        let next = unsafe { self.ptr.add(1) };
+        #[cfg(debug_assertions)]
+        debug_assert!(next < self.code_end);
+        Pc(next, self.brand)
     }
 }
 
@@ -1490,29 +1571,22 @@ impl<'s, 'c> CodeRef<'s, 'c> {
 
     /// Fetches the instruction at verified `pc` and advances
     /// `after_pc = pc.add(1)` once up front without reading `self.base`.
+    #[cfg(test)]
     #[inline(always)]
     pub(super) fn fetch(self, pc: Pc<'s>) -> FetchedInst<'s, 'c> {
         #[cfg(debug_assertions)]
         let _ = self.pc_index(pc);
-        // SAFETY: `pc: Pc<'s>` can only be constructed by `enter_segment`
-        // (checking `entry_pc < len`), `OpInst::jump_target` (verified `< len`
-        // added to `code.base`), or `next_pc` on a compile-time proven
-        // non-terminator (verified `insts[len - 1]` is a terminator, so
-        // `pc.0.add(1) < base + len`). `Brand<'s>` guarantees `pc` belongs to
-        // this exact `CodeRef`, live for `'c`.
-        let raw = unsafe { &*pc.0 };
-        // SAFETY: `pc.0` is in `[self.base, self.base + len)`, so `pc.0.add(1)`
-        // is in `[self.base + 1, self.base + len]` (at most one-past-end of
-        // the same allocated `[RegInst]` object), preserving provenance.
-        let after_pc = unsafe { pc.0.add(1) };
+        // SAFETY: `pc.0` can only be constructed inside `[self.base, self.base + len)`
+        // with full slice provenance from `self.base`.
+        let op = unsafe { (*pc.0).op };
         FetchedInst {
-            raw,
-            op: raw.op,
-            after_pc,
+            ptr: pc.0,
+            op,
             #[cfg(debug_assertions)]
             // SAFETY: `self.base` is valid for `self.len` elements from `enter_segment`.
             code_end: unsafe { self.base.add(self.len) },
             brand: Brand::new(),
+            _life: PhantomData,
         }
     }
 
@@ -1538,16 +1612,6 @@ pub(in crate::bytecode) struct RegWindow<'s, 'r> {
 }
 
 impl<'s, 'r> RegWindow<'s, 'r> {
-    #[inline(always)]
-    pub(in crate::bytecode::vm) fn reborrow<'a>(&'a mut self) -> RegWindow<'s, 'a> {
-        RegWindow {
-            base: self.base,
-            #[cfg(debug_assertions)]
-            len: self.len,
-            _marker: PhantomData,
-        }
-    }
-
     #[inline(always)]
     pub(in crate::bytecode) fn get(&self, reg: Reg<'s>) -> &Value {
         #[cfg(debug_assertions)]
