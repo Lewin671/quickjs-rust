@@ -41,9 +41,8 @@ tool and artifact meanings are in [benchmarking.md](benchmarking.md).
   this engine and on the reference. A piece whose cost grows faster than N,
   or whose increment is far above the reference's, is the one to fix; the
   whole-case ratio hides which piece that is.
-- **Serialize timing.** Concurrent builds, tests or agents on the host
-  corrupt timings and turn slow cases into spurious timeouts. Code may be
-  written in parallel; measurements run one at a time.
+- **Serialize timing.** Concurrent builds, tests or agents corrupt timings; write
+  code in parallel, run measurements one at a time.
 - **Separate process layout from execution drift.** Nearly equal retired
   instructions do not imply stable latency or a startup-selected mode. Check
   per-process distributions and execution segments, then correlate backing
@@ -54,8 +53,11 @@ tool and artifact meanings are in [benchmarking.md](benchmarking.md).
   belongs in [the owning task](../tasks/T038-audio-dft-variance.md).
 - **Diagnostic builds never time.** `perf-counters` adds work; use it only to count and trace.
 - **Benchmark builds always enable `--features agents`.** `tools/benchmark/build_cache.py`
-  uses `--features agents` for cross-stage baseline comparability. Keep it unchanged;
-  optimizations gated off under `feature = "agents"` are inactive in measured builds.
+  passes `--features agents` for baseline comparability; do not change it, and treat
+  optimizations gated off under `feature = "agents"` as inactive in measured builds.
+- **Gate small-loop non-call cases on a cross-layout median.** Single-layout tight-loop
+  screens swing over `10%` purely from `mod 32`/`mod 64` placement on identical code;
+  adjudicate non-call gates with the `layout_variants` cross-layout median.
 
 ## Knowing what a benchmark exercises
 
