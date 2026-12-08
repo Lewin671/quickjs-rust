@@ -39,8 +39,7 @@ pub(super) fn try_fast_native_slice_call_in_regs(
             Some(r) => &head[r as usize],
             None => const { &Value::undefined() },
         };
-        let callee_realm = func.realm().unwrap_or(realm);
-        let Some(result) = eval_fast_native_in_place(native, callee_realm, this_val, args) else {
+        let Some(result) = eval_fast_native_in_place(native, realm, this_val, args) else {
             return false;
         };
         if let Some(r) = this_reg {
@@ -69,9 +68,7 @@ pub(super) fn try_fast_native_borrowed_args_values(
         return None;
     }
     let native = func.native?;
-    let callee_realm = func.realm().unwrap_or(realm);
-    let result =
-        eval_fast_native_in_place(native, callee_realm, const { &Value::undefined() }, args)?;
+    let result = eval_fast_native_in_place(native, realm, const { &Value::undefined() }, args)?;
     crate::diagnostics::count!(native_calls);
     Some(result)
 }
@@ -135,10 +132,9 @@ impl Vm<'_, '_> {
                 buf[1] = super::vm_bindings::clone_local_value(&regs[arg1_slot as usize]);
             }
         }
-        let callee_realm = func.realm().unwrap_or(self.realm());
         let Some(result) = eval_fast_native_in_place(
             native,
-            callee_realm,
+            self.realm(),
             const { &Value::undefined() },
             &mut buf[..argc],
         ) else {
@@ -161,7 +157,47 @@ fn num_or_undef(value: Option<&Value>) -> Option<f64> {
     }
 }
 
+#[inline(never)]
 fn eval_fast_native_in_place(
+    native: NativeFunction,
+    realm: &Realm,
+    this_val: &Value,
+    args: &mut [Value],
+) -> Option<Value> {
+    if native == NativeFunction::FunctionPrototypeCall {
+        return fast_function_prototype_call(realm, this_val, args);
+    }
+    eval_fast_native_core(native, realm, this_val, args)
+}
+
+#[cold]
+#[inline(never)]
+fn fast_function_prototype_call(
+    realm: &Realm,
+    this_val: &Value,
+    args: &mut [Value],
+) -> Option<Value> {
+    let func = this_val.as_function()?;
+    if func.bound.is_some() || func.is_class_constructor || func.native_entry.is_none() {
+        return None;
+    }
+    let inner = func.native?;
+    if inner == NativeFunction::FunctionPrototypeCall {
+        return None;
+    }
+    let inner_realm = func.realm().unwrap_or(realm);
+    let (call_this, call_args): (&Value, &mut [Value]) = match args.split_first_mut() {
+        Some((call_this, call_args)) => (call_this, call_args),
+        None => (const { &Value::undefined() }, &mut []),
+    };
+    if inner == NativeFunction::ObjectPrototypeToString {
+        return fast_object_prototype_to_string(inner_realm, call_this, true);
+    }
+    eval_fast_native_core(inner, inner_realm, call_this, call_args)
+}
+
+#[inline(never)]
+fn eval_fast_native_core(
     native: NativeFunction,
     realm: &Realm,
     this_val: &Value,
@@ -612,28 +648,8 @@ fn eval_fast_native_in_place(
             let key = args.first().and_then(crate::Value::as_js_string)?;
             Some(Value::boolean(obj.has_own_property_js(key)))
         }
-        NativeFunction::ObjectPrototypeToString => fast_object_prototype_to_string(realm, this_val),
-        NativeFunction::FunctionPrototypeCall => {
-            let func = this_val.as_function()?;
-            if func.bound.is_some() || func.is_class_constructor || func.native_entry.is_none() {
-                return None;
-            }
-            let inner = func.native?;
-            if inner == NativeFunction::FunctionPrototypeCall {
-                return None;
-            }
-            let inner_realm = func.realm().unwrap_or(realm);
-            match args.split_first_mut() {
-                Some((call_this, call_args)) => {
-                    eval_fast_native_in_place(inner, inner_realm, call_this, call_args)
-                }
-                None => eval_fast_native_in_place(
-                    inner,
-                    inner_realm,
-                    const { &Value::undefined() },
-                    &mut [],
-                ),
-            }
+        NativeFunction::ObjectPrototypeToString => {
+            fast_object_prototype_to_string(realm, this_val, false)
         }
         NativeFunction::ObjectHasOwn => {
             let obj = args.first().and_then(crate::Value::as_object)?;
@@ -998,22 +1014,31 @@ fn walk_to_string_tag_chain(
 }
 
 #[inline(never)]
-fn fast_object_prototype_to_string(realm: &Realm, this_val: &Value) -> Option<Value> {
+fn fast_object_prototype_to_string(
+    realm: &Realm,
+    this_val: &Value,
+    callee_realm_verified: bool,
+) -> Option<Value> {
     let (default_tag, start) = match this_val.view() {
         crate::ValueView::Undefined => return Some(Value::string("[object Undefined]".into())),
         crate::ValueView::Null => return Some(Value::string("[object Null]".into())),
-        crate::ValueView::Number(_) => (
+        crate::ValueView::Number(_) if callee_realm_verified => (
             "[object Number]",
             crate::Prototype::Object(realm.number_prototype_ref()?.clone()),
         ),
-        crate::ValueView::String(_) => (
+        crate::ValueView::String(_) if callee_realm_verified => (
             "[object String]",
             crate::Prototype::Object(realm.string_prototype_ref()?.clone()),
         ),
-        crate::ValueView::Boolean(_) => (
+        crate::ValueView::Boolean(_) if callee_realm_verified => (
             "[object Boolean]",
             crate::Prototype::Object(realm.boolean_prototype_ref()?.clone()),
         ),
+        crate::ValueView::Number(_)
+        | crate::ValueView::String(_)
+        | crate::ValueView::Boolean(_) => {
+            return None;
+        }
         crate::ValueView::Array(arr) => ("[object Array]", crate::Prototype::array(arr.clone())),
         crate::ValueView::Function(func) => (
             "[object Function]",
