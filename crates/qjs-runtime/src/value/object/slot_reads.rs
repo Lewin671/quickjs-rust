@@ -197,8 +197,8 @@ impl ObjectRef {
     pub(crate) fn load_poly_shared_by_id_into(
         &self,
         domain: &AtomDomain,
-        layout_ids: &[std::cell::Cell<u64>; 4],
-        slots: &[std::cell::Cell<u32>; 4],
+        layout_ids: &[u64; 4],
+        slots: &[u32; 4],
         dst: &mut Value,
     ) -> PolySharedMatch {
         let store = self.0.properties.borrow();
@@ -208,15 +208,15 @@ impl ObjectRef {
         // `layout_ids` holds only non-zero shared ordinary `LayoutId`s minted
         // in `domain`, so a non-shared or non-ordinary store id can never match.
         let id = store.layout_id().get();
-        let mask = u32::from(layout_ids[0].get() == id)
-            | (u32::from(layout_ids[1].get() == id) << 1)
-            | (u32::from(layout_ids[2].get() == id) << 2)
-            | (u32::from(layout_ids[3].get() == id) << 3);
+        let mask = u32::from(layout_ids[0] == id)
+            | (u32::from(layout_ids[1] == id) << 1)
+            | (u32::from(layout_ids[2] == id) << 2)
+            | (u32::from(layout_ids[3] == id) << 3);
         if mask == 0 {
             return PolySharedMatch::Miss;
         }
         let way = mask.trailing_zeros() as usize;
-        let raw = slots[way].get();
+        let raw = slots[way];
         if (raw as i32) >= 0 {
             let Some(value) = store.slot_value((raw & POLY_SLOT_MASK) as usize) else {
                 return PolySharedMatch::Miss;
