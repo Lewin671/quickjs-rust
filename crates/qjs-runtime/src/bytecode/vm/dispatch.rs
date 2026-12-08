@@ -1061,12 +1061,8 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                     debug_assert!(active.debug_fast_read_slot(src.idx()));
                                     !is_truthy(regs.get(src))
                                 } else if (flags & FLAG_SRC_LOCAL) != 0 {
-                                    let read_ok = if !SLOW {
-                                        active.fast_read_slot_cold(src.idx())
-                                    } else {
-                                        active.fast_read_slot_hot(src.idx())
-                                    };
-                                    if !read_ok {
+                                    cold_if_fast::<SLOW>();
+                                    if !active.fast_read_slot_hot(src.idx()) {
                                         let tables = frame.tables();
                                         let Some(t) = inline_data::try_jump_cond_slow(
                                             regs.as_slice_mut(&tables),
@@ -1097,12 +1093,8 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                 if !SLOW && (flags & FLAG_SRC_STATIC) != 0 {
                                     debug_assert!(active.debug_fast_read_slot(src.idx()));
                                 } else if (flags & FLAG_SRC_LOCAL) != 0 {
-                                    let read_ok = if !SLOW {
-                                        active.fast_read_slot_cold(src.idx())
-                                    } else {
-                                        active.fast_read_slot_hot(src.idx())
-                                    };
-                                    if !read_ok {
+                                    cold_if_fast::<SLOW>();
+                                    if !active.fast_read_slot_hot(src.idx()) {
                                         break 'dispatch;
                                     }
                                 }
@@ -1119,12 +1111,8 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                 if !SLOW && (flags & FLAG_SRC_STATIC) != 0 {
                                     debug_assert!(active.debug_fast_read_slot(src.idx()));
                                 } else if (flags & FLAG_SRC_LOCAL) != 0 {
-                                    let read_ok = if !SLOW {
-                                        active.fast_read_slot_cold(src.idx())
-                                    } else {
-                                        active.fast_read_slot_hot(src.idx())
-                                    };
-                                    if !read_ok {
+                                    cold_if_fast::<SLOW>();
+                                    if !active.fast_read_slot_hot(src.idx()) {
                                         break 'dispatch;
                                     }
                                 }
@@ -1142,12 +1130,8 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                 if !SLOW && (flags & FLAG_SRC_STATIC) != 0 {
                                     debug_assert!(active.debug_fast_read_slot(src.idx()));
                                 } else if (flags & FLAG_SRC_LOCAL) != 0 {
-                                    let read_ok = if !SLOW {
-                                        active.fast_read_slot_cold(src.idx())
-                                    } else {
-                                        active.fast_read_slot_hot(src.idx())
-                                    };
-                                    if !read_ok {
+                                    cold_if_fast::<SLOW>();
+                                    if !active.fast_read_slot_hot(src.idx()) {
                                         break 'dispatch;
                                     }
                                 }
