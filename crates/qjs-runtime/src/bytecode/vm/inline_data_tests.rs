@@ -385,3 +385,217 @@ fn function_own_property_ic_and_borrowed_callee_upvalues_stay_sound() {
         ))
     );
 }
+
+#[test]
+fn static_local_authority_sound_across_all_mid_frame_runtime_events() {
+    // Amendment 1: trigger every mid-frame runtime authority event between two
+    // reads of the same local slot, verifying exact semantics and 128-bit
+    // debug_asserts on every statically flagged instruction.
+
+    // Confirm a clean function actually receives static local flags.
+    let script = qjs_parser::parse_script(
+        "function clean(a, b) { let x = a + 1; let s = x + b; x = s + a; return x; }",
+    )
+    .expect("parse clean");
+    let compiled = crate::bytecode::compile_script(&script).expect("compile clean");
+    let clean_bc = &compiled.reg_code.functions[0].bytecode;
+    let has_static = clean_bc.reg_code.insts.iter().any(|inst| {
+        let bit = match inst.op {
+            RegOp::LoadLocal | RegOp::StoreLocal | RegOp::AssignLocal | RegOp::StoreConstLocal => {
+                crate::bytecode::reg_code::FLAG_LOCAL_OP_STATIC
+            }
+            RegOp::Add | RegOp::Sub | RegOp::Mul | RegOp::AddConst | RegOp::StrictEqConst => {
+                crate::bytecode::reg_code::FLAG_SPEC_BIN_STATIC
+            }
+            _ => 0,
+        };
+        bit != 0 && (inst.flags & bit) != 0
+    });
+    assert!(has_static, "clean function must stamp FLAG_*_STATIC bits");
+
+    assert_eq!(
+        crate::eval(
+            r#"
+            // 1. Activation materialization & ensure_mut (Function.prototype.apply / Error /
+            //    getter / Reflect / nested eval in callee) between two flagged reads of `x`.
+            function triggerEnsureMut(cb) {
+                let x = 10;
+                const before = x + 1;
+                cb();
+                // Touch `this` / native call forcing activation materialization.
+                const mid = (function() { return eval("1 + 2"); })();
+                const after = x + mid;
+                return `${before}:${after}`;
+            }
+            let side = 0;
+            const r1 = triggerEnsureMut(() => { side += 5; });
+
+            // 2. Closure capture of a sibling local `cap` mid-frame between two reads of
+            //    statically flagged uncaptured local `x` (switches frame to SLOW=true).
+            function captureSiblingBetweenReads(a) {
+                let x = a + 2;
+                let cap = 100;
+                const rA = x + 1;
+                const fn = () => { cap += 7; return cap; };
+                const v = fn();
+                const rB = x + v;
+                return `${rA}:${rB}`;
+            }
+            const r2 = captureSiblingBetweenReads(5);
+
+            // 3. `materialize_fast_frames` triggered mid-frame inside a deep fast-call chain
+            //    between two statically flagged reads of `x`.
+            function deepLeaf(k) {
+                let x = k * 3;
+                const a = x + 1;
+                const o = new Date(0); // `New` forces materialize_fast_frames
+                const b = x + o.getUTCFullYear();
+                return `${a}:${b}`;
+            }
+            function deepChain(n, k) {
+                let acc = k;
+                const p1 = acc + 1;
+                const res = n > 0 ? deepChain(n - 1, k + 1) : deepLeaf(k);
+                const p2 = acc + 2;
+                return n === 3 ? `${p1}:${p2}:${res}` : res;
+            }
+            const r3 = deepChain(3, 1);
+
+            // 4. Generator & async suspend/resume (`next`, `throw`, `return`) between two
+            //    flagged reads of `x`, plus `try/catch/finally` with `let` TDZ.
+            function* genMidFrame(a) {
+                let x = a + 4;
+                const before = x + 1;
+                try {
+                    const y = yield before;
+                    let inner = y + 10;
+                    const mid = x + inner;
+                    yield mid;
+                } catch (e) {
+                    return `caught:${e}:${x}`;
+                } finally {
+                    x = x + 100;
+                }
+                return `done:${x}`;
+            }
+            const g1 = genMidFrame(6);
+            const g1a = g1.next().value;
+            const g1b = g1.next(5).value;
+            const g1c = g1.next().value;
+            const g2 = genMidFrame(6);
+            const g2a = g2.next().value;
+            const g2b = g2.throw("boom").value;
+            const g3 = genMidFrame(6);
+            g3.next();
+            const g3b = g3.return("ret").value;
+
+            // 5. Exception handler + `for (let i...)` FreshIterationScope + non-simple
+            //    default parameter `ClearLocal` TDZ.
+            function tryAndLoopAndDefault(a = 3, b = a + 2) {
+                let x = a + b;
+                let sum = 0;
+                for (let i = 0; i < 3; i++) {
+                    sum += x + i;
+                }
+                let caught = "";
+                try {
+                    throw x;
+                } catch (e) {
+                    caught = `${e}:${x}`;
+                }
+                const tdzErr = (() => {
+                    try {
+                        function bad(p = q, q = 1) { return p + q; }
+                        return bad();
+                    } catch (e) {
+                        return e.name;
+                    }
+                })();
+                return `${sum}|${caught}|${tdzErr}`;
+            }
+            const r5 = tryAndLoopAndDefault();
+
+            // 6. Sloppy mapped `arguments` + legacy `fn.arguments` / `fn.caller` access
+            //    between two reads of a parameter slot.
+            function sloppyMapped(p, q) {
+                const before = p + q;
+                arguments[0] = 99;
+                const legacy = `${sloppyMapped.arguments}:${sloppyMapped.caller}`;
+                const after = p + q;
+                return `${before}:${after}:${legacy}`;
+            }
+            const r6 = sloppyMapped(1, 2);
+
+            // 7. Derived constructor `this` cell + direct eval + `with` dynamic scopes.
+            class BaseC { constructor(v) { this.v = v; } }
+            class SubC extends BaseC {
+                constructor(v) {
+                    let x = v + 1;
+                    const before = x;
+                    super(v * 2);
+                    const after = x + this.v;
+                    this.res = `${before}:${after}`;
+                }
+            }
+            const r7 = new SubC(4).res;
+            function withAndEval(v) {
+                let x = v;
+                let out = x;
+                with ({ x: 50 }) { out += x; }
+                eval("x = 70");
+                return `${out}:${x}`;
+            }
+            const r8 = withAndEval(5);
+
+            // 8. Async function suspend/resume across `await` between flagged reads.
+            let asyncOut = "";
+            async function asyncMidFrame(a) {
+                let x = a + 3;
+                const before = x + 1;
+                const awaited = await Promise.resolve(20);
+                const after = x + awaited;
+                asyncOut = `${before}:${after}`;
+            }
+            asyncMidFrame(7);
+
+            // 9. Slots >= 64 (128-bit static authority & debug_assert coverage).
+            function wideLocals(p) {
+                let v0=1,v1=1,v2=1,v3=1,v4=1,v5=1,v6=1,v7=1,v8=1,v9=1;
+                let v10=1,v11=1,v12=1,v13=1,v14=1,v15=1,v16=1,v17=1,v18=1,v19=1;
+                let v20=1,v21=1,v22=1,v23=1,v24=1,v25=1,v26=1,v27=1,v28=1,v29=1;
+                let v30=1,v31=1,v32=1,v33=1,v34=1,v35=1,v36=1,v37=1,v38=1,v39=1;
+                let v40=1,v41=1,v42=1,v43=1,v44=1,v45=1,v46=1,v47=1,v48=1,v49=1;
+                let v50=1,v51=1,v52=1,v53=1,v54=1,v55=1,v56=1,v57=1,v58=1,v59=1;
+                let v60=1,v61=1,v62=1,v63=1,v64=p+1,v65=p+2,v66=p+3;
+                v64 = v64 + v65;
+                v66++;
+                return v0 + v63 + v64 + v66;
+            }
+            const r9 = wideLocals(10);
+
+            `${r1}|${r2}|${r3}|${g1a},${g1b},${g1c},${g2a},${g2b},${g3b}|${r5}|${r6}|${r7}|${r8}|${r9}`;
+            "#
+        ),
+        Ok(Value::string(
+            "11:13|8:114|2:3:13:1982|11,25,done:110,11,caught:boom:10,ret|27|8:8|ReferenceError|3:101:null:undefined|5:13|55:70|39".into()
+        ))
+    );
+    let async_val = crate::eval(
+        r#"
+        const out = [];
+        async function f(a) {
+            let x = a + 3;
+            const b = x + 1;
+            const w = await Promise.resolve(20);
+            out.push(`${b}:${x + w}`);
+        }
+        f(7);
+        out;
+        "#,
+    )
+    .expect("async test should succeed");
+    let crate::ValueOwned::Array(arr) = async_val.into_owned() else {
+        panic!("expected array");
+    };
+    assert_eq!(arr.to_vec(), vec![Value::string("11:30".into())]);
+}

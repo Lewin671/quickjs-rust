@@ -46,11 +46,14 @@ use crate::bytecode::ir::Local;
 use crate::bytecode::reg_code::{
     FLAG_BIN_ASSIGN_DST, FLAG_BIN_LHS_LOCAL, FLAG_BIN_OP_MASK, FLAG_BIN_RHS_LOCAL,
     FLAG_CMP_LHS_LOCAL, FLAG_CMP_OP_MASK, FLAG_CMP_POP_FALLTHROUGH, FLAG_CMP_RHS_LOCAL,
-    FLAG_DST_ASSIGN_LOCAL, FLAG_GET_ASSIGN_DST, FLAG_GET_KEY_LOCAL, FLAG_GET_OBJ_LOCAL,
-    FLAG_SET_DISCARD, FLAG_SET_KEY_LOCAL, FLAG_SET_NAMED_OBJ_LOCAL, FLAG_SET_NAMED_OBJ_THIS,
-    FLAG_SET_NAMED_VAL_LOCAL, FLAG_SET_OBJ_LOCAL, FLAG_SET_STRICT, FLAG_SET_VAL_LOCAL,
-    FLAG_SRC_LOCAL, FLAG_UNARY_OP_MASK, FLAG_UNARY_SRC_LOCAL, FLAG_UPDATE_OP_MASK,
-    FLAG_UPDATE_POSTFIX, FLAG_UPDATE_PRODUCE_VALUE, NO_REG, RegInst, RegOp,
+    FLAG_DST_ASSIGN_LOCAL, FLAG_GET_ASSIGN_DST, FLAG_GET_KEY_LOCAL, FLAG_GET_NAMED_STATIC,
+    FLAG_GET_OBJ_LOCAL, FLAG_GET_PROP_STATIC, FLAG_LOCAL_OP_STATIC, FLAG_SET_DISCARD,
+    FLAG_SET_KEY_LOCAL, FLAG_SET_NAMED_OBJ_LOCAL, FLAG_SET_NAMED_OBJ_THIS, FLAG_SET_NAMED_STATIC,
+    FLAG_SET_NAMED_VAL_LOCAL, FLAG_SET_OBJ_LOCAL, FLAG_SET_PROP_STATIC, FLAG_SET_STRICT,
+    FLAG_SET_VAL_LOCAL, FLAG_SPEC_BIN_STATIC, FLAG_SPEC_CMP_STATIC, FLAG_SRC_LOCAL,
+    FLAG_SRC_STATIC, FLAG_STORE_CONST_ASSIGN, FLAG_UNARY_OP_MASK, FLAG_UNARY_SRC_LOCAL,
+    FLAG_UPDATE_OP_MASK, FLAG_UPDATE_POSTFIX, FLAG_UPDATE_PRODUCE_VALUE, FLAG_UPDATE_STATIC,
+    NO_REG, RegInst, RegOp,
 };
 
 use super::single_op::SideTables;
@@ -218,12 +221,11 @@ pub(super) fn verify_reg_code(
         match inst.op {
             RegOp::Binary | RegOp::Add | RegOp::Sub | RegOp::Mul => {
                 if let Some(expected_code) = inst.op.specialized_binary_op_code() {
+                    let op_code = (inst.flags & !FLAG_SPEC_BIN_STATIC) & FLAG_BIN_OP_MASK;
                     assert_eq!(
-                        inst.flags & FLAG_BIN_OP_MASK,
-                        expected_code,
-                        "specialized op {:?} has mismatched op_code {} (expected {expected_code}) at pc {pc}",
+                        op_code, expected_code,
+                        "specialized op {:?} has mismatched op_code {op_code} (expected {expected_code}) at pc {pc}",
                         inst.op,
-                        inst.flags & FLAG_BIN_OP_MASK
                     );
                 }
                 assert_eq!(
@@ -259,12 +261,11 @@ pub(super) fn verify_reg_code(
             }
             RegOp::BinaryConst | RegOp::AddConst | RegOp::StrictEqConst => {
                 if let Some(expected_code) = inst.op.specialized_binary_op_code() {
+                    let op_code = (inst.flags & !FLAG_SPEC_BIN_STATIC) & FLAG_BIN_OP_MASK;
                     assert_eq!(
-                        inst.flags & FLAG_BIN_OP_MASK,
-                        expected_code,
-                        "specialized op {:?} has mismatched op_code {} (expected {expected_code}) at pc {pc}",
+                        op_code, expected_code,
+                        "specialized op {:?} has mismatched op_code {op_code} (expected {expected_code}) at pc {pc}",
                         inst.op,
-                        inst.flags & FLAG_BIN_OP_MASK
                     );
                 }
                 assert_eq!(
@@ -295,12 +296,11 @@ pub(super) fn verify_reg_code(
             }
             RegOp::CompareJumpFalse | RegOp::CmpLtJumpFalse => {
                 if let Some(expected_code) = inst.op.specialized_binary_op_code() {
+                    let op_code = (inst.flags & !FLAG_SPEC_CMP_STATIC) & FLAG_CMP_OP_MASK;
                     assert_eq!(
-                        inst.flags & FLAG_CMP_OP_MASK,
-                        expected_code,
-                        "specialized op {:?} has mismatched op_code {} (expected {expected_code}) at pc {pc}",
+                        op_code, expected_code,
+                        "specialized op {:?} has mismatched op_code {op_code} (expected {expected_code}) at pc {pc}",
                         inst.op,
-                        inst.flags & FLAG_CMP_OP_MASK
                     );
                 }
                 assert_eq!(
@@ -334,12 +334,11 @@ pub(super) fn verify_reg_code(
             }
             RegOp::CompareConstJumpFalse | RegOp::CmpConstStrictEqJumpFalse => {
                 if let Some(expected_code) = inst.op.specialized_binary_op_code() {
+                    let op_code = (inst.flags & !FLAG_SPEC_CMP_STATIC) & FLAG_CMP_OP_MASK;
                     assert_eq!(
-                        inst.flags & FLAG_CMP_OP_MASK,
-                        expected_code,
-                        "specialized op {:?} has mismatched op_code {} (expected {expected_code}) at pc {pc}",
+                        op_code, expected_code,
+                        "specialized op {:?} has mismatched op_code {op_code} (expected {expected_code}) at pc {pc}",
                         inst.op,
-                        inst.flags & FLAG_CMP_OP_MASK
                     );
                 }
                 assert_eq!(
@@ -372,7 +371,7 @@ pub(super) fn verify_reg_code(
             }
             RegOp::JumpIfFalse | RegOp::JumpIfTrue | RegOp::JumpIfNotNullish => {
                 assert_eq!(
-                    inst.flags & !FLAG_SRC_LOCAL,
+                    inst.flags & !(FLAG_SRC_LOCAL | FLAG_SRC_STATIC),
                     0,
                     "reserved flags on JumpIf* at pc {pc}: {:#x}",
                     inst.flags
@@ -386,7 +385,7 @@ pub(super) fn verify_reg_code(
             }
             RegOp::Return => {
                 assert_eq!(
-                    inst.flags & !FLAG_SRC_LOCAL,
+                    inst.flags & !(FLAG_SRC_LOCAL | FLAG_SRC_STATIC),
                     0,
                     "reserved flags on Return at pc {pc}: {:#x}",
                     inst.flags
@@ -399,7 +398,7 @@ pub(super) fn verify_reg_code(
             }
             RegOp::RequireObjectCoercible => {
                 assert_eq!(
-                    inst.flags & !FLAG_SRC_LOCAL,
+                    inst.flags & !(FLAG_SRC_LOCAL | FLAG_SRC_STATIC),
                     0,
                     "reserved flags on RequireObjectCoercible at pc {pc}: {:#x}",
                     inst.flags
@@ -451,7 +450,7 @@ pub(super) fn verify_reg_code(
             }
             RegOp::StoreLocal | RegOp::AssignLocal => {
                 assert_eq!(
-                    inst.flags & !FLAG_SRC_LOCAL,
+                    inst.flags & !(FLAG_SRC_LOCAL | FLAG_LOCAL_OP_STATIC),
                     0,
                     "reserved flags on Store/AssignLocal at pc {pc}: {:#x}",
                     inst.flags
@@ -465,7 +464,12 @@ pub(super) fn verify_reg_code(
                 }
             }
             RegOp::StoreConstLocal => {
-                assert!(inst.flags <= 1, "invalid StoreConstLocal flags at pc {pc}");
+                assert_eq!(
+                    inst.flags & !(FLAG_STORE_CONST_ASSIGN | FLAG_LOCAL_OP_STATIC),
+                    0,
+                    "invalid StoreConstLocal flags at pc {pc}: {:#x}",
+                    inst.flags
+                );
                 check_local_128(inst.a, "StoreConstLocal dst");
                 check_written(inst.a, "StoreConstLocal dst");
                 assert!((inst.imm as usize) < num_constants);
@@ -473,7 +477,10 @@ pub(super) fn verify_reg_code(
             RegOp::UpdateLocal => {
                 assert_eq!(
                     inst.flags
-                        & !(FLAG_UPDATE_OP_MASK | FLAG_UPDATE_PRODUCE_VALUE | FLAG_UPDATE_POSTFIX),
+                        & !(FLAG_UPDATE_OP_MASK
+                            | FLAG_UPDATE_PRODUCE_VALUE
+                            | FLAG_UPDATE_POSTFIX
+                            | FLAG_UPDATE_STATIC),
                     0,
                     "reserved flags on UpdateLocal at pc {pc}: {:#x}",
                     inst.flags
@@ -489,7 +496,7 @@ pub(super) fn verify_reg_code(
             }
             RegOp::GetPropNamed => {
                 assert_eq!(
-                    inst.flags & !FLAG_DST_ASSIGN_LOCAL,
+                    inst.flags & !(FLAG_DST_ASSIGN_LOCAL | FLAG_GET_NAMED_STATIC),
                     0,
                     "reserved flags on GetPropNamed at pc {pc}: {:#x}",
                     inst.flags
@@ -510,7 +517,7 @@ pub(super) fn verify_reg_code(
             }
             RegOp::GetThisPropNamed => {
                 assert_eq!(
-                    inst.flags & !FLAG_DST_ASSIGN_LOCAL,
+                    inst.flags & !(FLAG_DST_ASSIGN_LOCAL | FLAG_GET_NAMED_STATIC),
                     0,
                     "reserved flags on GetThisPropNamed at pc {pc}: {:#x}",
                     inst.flags
@@ -525,7 +532,7 @@ pub(super) fn verify_reg_code(
             }
             RegOp::GetPropIndex => {
                 assert_eq!(
-                    inst.flags & !FLAG_DST_ASSIGN_LOCAL,
+                    inst.flags & !(FLAG_DST_ASSIGN_LOCAL | FLAG_GET_NAMED_STATIC),
                     0,
                     "reserved flags on GetPropIndex at pc {pc}: {:#x}",
                     inst.flags
@@ -545,7 +552,11 @@ pub(super) fn verify_reg_code(
             }
             RegOp::GetProp => {
                 assert_eq!(
-                    inst.flags & !(FLAG_GET_OBJ_LOCAL | FLAG_GET_KEY_LOCAL | FLAG_GET_ASSIGN_DST),
+                    inst.flags
+                        & !(FLAG_GET_OBJ_LOCAL
+                            | FLAG_GET_KEY_LOCAL
+                            | FLAG_GET_PROP_STATIC
+                            | FLAG_GET_ASSIGN_DST),
                     0,
                     "reserved flags on GetProp at pc {pc}: {:#x}",
                     inst.flags
@@ -574,6 +585,7 @@ pub(super) fn verify_reg_code(
                             | FLAG_SET_OBJ_LOCAL
                             | FLAG_SET_VAL_LOCAL
                             | FLAG_SET_KEY_LOCAL
+                            | FLAG_SET_PROP_STATIC
                             | FLAG_SET_DISCARD),
                     0,
                     "reserved flags on SetProp at pc {pc}: {:#x}",
@@ -606,6 +618,7 @@ pub(super) fn verify_reg_code(
                             | FLAG_SET_NAMED_OBJ_LOCAL
                             | FLAG_SET_NAMED_OBJ_THIS
                             | FLAG_SET_NAMED_VAL_LOCAL
+                            | FLAG_SET_NAMED_STATIC
                             | FLAG_SET_DISCARD),
                     0,
                     "reserved flags on SetPropNamed/Index at pc {pc}: {:#x}",

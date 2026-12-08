@@ -20,7 +20,7 @@ impl Bytecode {
         parameter_slots: Vec<usize>,
         params: &FunctionParams,
     ) -> Self {
-        let mut bytecode = Self::build_from_ops(
+        Self::build_from_ops(
             constants,
             locals,
             code,
@@ -30,11 +30,11 @@ impl Bytecode {
             false,
             Some(parameter_slots),
             None,
-            |_, _| {},
-        );
-        bytecode.binding_plan.parameters =
-            super::super::binding_plan::ParameterInfo::compile(&bytecode, params);
-        bytecode
+            |bytecode, _| {
+                bytecode.binding_plan.parameters =
+                    super::super::binding_plan::ParameterInfo::compile(bytecode, params);
+            },
+        )
     }
 
     pub(in crate::bytecode) fn with_scope(

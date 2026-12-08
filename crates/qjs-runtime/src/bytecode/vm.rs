@@ -16,8 +16,9 @@ use super::frame_stack::FrameExit;
 use super::ir::{Bytecode, NamedPropertyCache};
 use super::reference_admission::AdmissionContext;
 use super::reg_code::{
-    FLAG_BIN_ASSIGN_DST, FLAG_BIN_LHS_LOCAL, FLAG_BIN_OP_MASK, FLAG_BIN_RHS_LOCAL, FLAG_SRC_LOCAL,
-    NO_REG, RegInst, RegOp, decode_binary_op, decode_object_property_meta, decode_update_op,
+    FLAG_BIN_ASSIGN_DST, FLAG_BIN_LHS_LOCAL, FLAG_BIN_OP_MASK, FLAG_BIN_RHS_LOCAL,
+    FLAG_SPEC_BIN_STATIC, FLAG_SPEC_CMP_STATIC, FLAG_SRC_LOCAL, FLAG_STORE_CONST_ASSIGN, NO_REG,
+    RegInst, RegOp, decode_binary_op, decode_object_property_meta, decode_update_op,
 };
 use super::vm_props::{array_index_from_number, get_property, get_property_key};
 use super::vm_result::{Completion, FunctionBytecodeResult};
@@ -364,7 +365,11 @@ impl Vm<'_, '_> {
     #[inline(never)]
     pub(super) fn run_current_activation(&mut self) -> Result<FrameExit, RuntimeError> {
         self.active.slow_flags = 0;
-        if self.active.has_binding_scope() || self.reference_hooks() {
+        if self.active.has_binding_scope()
+            || self.reference_hooks()
+            || self.direct_eval_with_stack()
+            || self.runtime.binding_debug.forcing()
+        {
             self.dispatch::<true>()
         } else {
             self.dispatch::<false>()
@@ -390,7 +395,10 @@ impl Vm<'_, '_> {
             self.active.slow_flags = 0;
             let top_idx = self.runtime.active_storage.frames.len() - 1;
             let flags = self.runtime.active_storage.frames[top_idx].flags;
-            if (self.active.has_binding_scope() || (flags & REFERENCE_HOOKS) != 0) != SLOW {
+            let must_slow = self.active.has_binding_scope()
+                || (flags & (REFERENCE_HOOKS | DIRECT_EVAL_WITH_STACK)) != 0
+                || self.runtime.binding_debug.forcing();
+            if must_slow != SLOW {
                 return Ok(FrameExit::SwitchMode);
             }
             self.verify_binding_authority();
@@ -645,12 +653,22 @@ impl Vm<'_, '_> {
                 return Ok(None);
             }
             RegOp::Binary | RegOp::Add | RegOp::Sub | RegOp::Mul => {
-                let op = decode_binary_op(inst.flags & FLAG_BIN_OP_MASK);
-                self.op_binary(inst.a, inst.b, inst.c, op, inst.flags)?;
+                let raw_flags = if inst.op == RegOp::Binary {
+                    inst.flags
+                } else {
+                    inst.flags & !FLAG_SPEC_BIN_STATIC
+                };
+                let op = decode_binary_op(raw_flags & FLAG_BIN_OP_MASK);
+                self.op_binary(inst.a, inst.b, inst.c, op, raw_flags)?;
                 return Ok(None);
             }
             RegOp::CompareJumpFalse | RegOp::CmpLtJumpFalse => {
-                self.op_compare_jump_false(inst.a, inst.b, inst.c, inst.flags, inst.imm as usize)?;
+                let raw_flags = if inst.op == RegOp::CmpLtJumpFalse {
+                    inst.flags & !FLAG_SPEC_CMP_STATIC
+                } else {
+                    inst.flags
+                };
+                self.op_compare_jump_false(inst.a, inst.b, inst.c, raw_flags, inst.imm as usize)?;
                 return Ok(None);
             }
             RegOp::JumpIfFalse | RegOp::JumpIfTrue | RegOp::JumpIfNotNullish => {
@@ -701,7 +719,7 @@ impl Vm<'_, '_> {
                     constants,
                     inst.a as usize,
                     inst.imm as usize,
-                    inst.flags != 0,
+                    (inst.flags & FLAG_STORE_CONST_ASSIGN) != 0,
                 )?;
                 return Ok(None);
             }
@@ -791,8 +809,13 @@ impl Vm<'_, '_> {
                 return Ok(None);
             }
             RegOp::BinaryConst | RegOp::AddConst | RegOp::StrictEqConst => {
-                let op = decode_binary_op(inst.flags & FLAG_BIN_OP_MASK);
-                self.op_binary_const(constants, inst.a, inst.b, inst.c as usize, op, inst.flags)?;
+                let raw_flags = if inst.op == RegOp::BinaryConst {
+                    inst.flags
+                } else {
+                    inst.flags & !FLAG_SPEC_BIN_STATIC
+                };
+                let op = decode_binary_op(raw_flags & FLAG_BIN_OP_MASK);
+                self.op_binary_const(constants, inst.a, inst.b, inst.c as usize, op, raw_flags)?;
                 return Ok(None);
             }
             RegOp::BinaryGlobal => {
@@ -811,12 +834,17 @@ impl Vm<'_, '_> {
                 return Ok(None);
             }
             RegOp::CompareConstJumpFalse | RegOp::CmpConstStrictEqJumpFalse => {
+                let raw_flags = if inst.op == RegOp::CmpConstStrictEqJumpFalse {
+                    inst.flags & !FLAG_SPEC_CMP_STATIC
+                } else {
+                    inst.flags
+                };
                 self.op_compare_const_jump_false(
                     constants,
                     inst.a,
                     inst.b,
                     inst.c as usize,
-                    inst.flags,
+                    raw_flags,
                     inst.imm as usize,
                 )?;
                 return Ok(None);

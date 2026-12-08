@@ -26,7 +26,15 @@ fn reg_inst_fits_compact_12_byte_budget() {
 #[should_panic(expected = "bytecode stack underflow")]
 fn verifier_rejects_stack_underflow() {
     let mut plan = BindingPlan::default();
-    verify_and_lower(vec![Op::Return], &mut plan, &[], false, Vec::new(), false);
+    verify_and_lower(
+        vec![Op::Return],
+        &mut plan,
+        &[],
+        false,
+        Vec::new(),
+        false,
+        &StaticLocalProof::default(),
+    );
 }
 
 #[test]
@@ -45,6 +53,7 @@ fn verifier_rejects_inconsistent_join_depths() {
         false,
         vec![Value::undefined()],
         false,
+        &StaticLocalProof::default(),
     );
 }
 
@@ -126,11 +135,10 @@ fn fuses_three_address_local_ops_and_this_named_reads() {
     .unwrap();
     let compiled = crate::bytecode::compile_script(&script).unwrap();
     let insts = &compiled.reg_code.functions[0].bytecode.reg_code.insts;
-    assert!(
-        insts
-            .iter()
-            .any(|i| i.op == RegOp::StoreConstLocal && i.flags == 0)
-    );
+    assert!(insts.iter().any(|i| {
+        i.op == RegOp::StoreConstLocal
+            && (i.flags & crate::bytecode::reg_code::FLAG_STORE_CONST_ASSIGN) == 0
+    }));
     assert!(insts.iter().any(|i| {
         i.op == RegOp::Add
             && (i.flags & crate::bytecode::reg_code::FLAG_BIN_LHS_LOCAL) != 0
