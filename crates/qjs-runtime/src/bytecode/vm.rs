@@ -352,6 +352,10 @@ impl Drop for Vm<'_, '_> {
 impl Vm<'_, '_> {
     pub(super) fn reset_segment(&mut self) {
         self.active.slow_flags = 0;
+        #[cfg(debug_assertions)]
+        {
+            self.active.authority_changed_in_segment = false;
+        }
     }
 
     pub(super) fn coerce_property_key(
@@ -379,6 +383,14 @@ impl Vm<'_, '_> {
     #[inline(never)]
     pub(super) fn run_current_activation(&mut self) -> Result<FrameExit, RuntimeError> {
         self.active.slow_flags = 0;
+        #[cfg(debug_assertions)]
+        {
+            self.active.authority_changed_in_segment = false;
+        }
+        // Note: `binding_debug.forcing()` is debug-only (`cfg!(debug_assertions)`
+        // in `binding/debug.rs`), so in release builds `SLOW` reduces to
+        // `has_binding_scope() || reference_hooks() || direct_eval_with_stack()`
+        // (i.e. `has_binding_scope() || REFERENCE_HOOKS` on non-eval/`with` frames).
         if self.active.has_binding_scope()
             || self.reference_hooks()
             || self.direct_eval_with_stack()
@@ -407,8 +419,16 @@ impl Vm<'_, '_> {
     fn dispatch<const SLOW: bool>(&mut self) -> Result<FrameExit, RuntimeError> {
         'frame: loop {
             self.active.slow_flags = 0;
+            #[cfg(debug_assertions)]
+            {
+                self.active.authority_changed_in_segment = false;
+            }
             let top_idx = self.runtime.active_storage.frames.len() - 1;
             let flags = self.runtime.active_storage.frames[top_idx].flags;
+            // In release builds `binding_debug.forcing()` folds to `false`, so
+            // `must_slow` reduces to `has_binding_scope() || REFERENCE_HOOKS ||
+            // DIRECT_EVAL_WITH_STACK` (and `has_binding_scope() || REFERENCE_HOOKS`
+            // on non-eval/`with` frames).
             let must_slow = self.active.has_binding_scope()
                 || (flags & (REFERENCE_HOOKS | DIRECT_EVAL_WITH_STACK)) != 0
                 || self.runtime.binding_debug.forcing();
@@ -564,6 +584,10 @@ impl Vm<'_, '_> {
                     return Ok(FrameExit::RefreshBindings);
                 }
                 self.active.slow_flags = 0;
+                #[cfg(debug_assertions)]
+                {
+                    self.active.authority_changed_in_segment = false;
+                }
             }
         }
     }

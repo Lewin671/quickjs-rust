@@ -28,6 +28,7 @@ fn debug_check_spec_bin(
     rhs: Option<usize>,
     flags: u8,
 ) {
+    active.debug_assert_segment_authority_intact();
     if (flags & FLAG_BIN_LHS_LOCAL) != 0 {
         debug_assert!(active.debug_fast_read_slot(lhs));
     }
@@ -268,6 +269,8 @@ pub(super) fn try_cmp_lt_jump_false<'s, const SLOW: bool>(
     let lhs = inst.reg_b();
     let rhs = inst.reg_c();
     let fast_ok = if !SLOW && (flags & FLAG_SPEC_CMP_STATIC) != 0 {
+        #[cfg(debug_assertions)]
+        active.debug_assert_segment_authority_intact();
         if (flags & FLAG_CMP_LHS_LOCAL) != 0 {
             debug_assert!(active.debug_fast_read_slot(lhs.idx()));
         }
@@ -323,6 +326,8 @@ pub(super) fn try_cmp_const_strict_eq_jump_false<'s, const SLOW: bool>(
     let const_idx = inst.const_c();
     let lhs_local = (flags & FLAG_CMP_LHS_LOCAL) != 0;
     let fast_ok = if !SLOW && (flags & FLAG_SPEC_CMP_STATIC) != 0 {
+        #[cfg(debug_assertions)]
+        active.debug_assert_segment_authority_intact();
         if lhs_local {
             debug_assert!(active.debug_fast_read_slot(lhs.idx()));
         }

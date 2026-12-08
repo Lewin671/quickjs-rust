@@ -189,6 +189,8 @@ pub(super) fn try_fast_get_named_op<'s, const SLOW: bool>(
     let assign_dst = (flags & FLAG_DST_ASSIGN_LOCAL) != 0;
     let is_static = !SLOW && (flags & FLAG_GET_NAMED_STATIC) != 0;
     if is_static {
+        #[cfg(debug_assertions)]
+        active.debug_assert_segment_authority_intact();
         if assign_dst {
             debug_assert!(active.debug_fast_assign_slot(dst.idx()));
         }
@@ -311,6 +313,8 @@ pub(super) fn try_fast_get_prop_dense_hot<'s, const SLOW: bool>(
     let key_is_local = (flags & 0x02) != 0;
     let assign_dst = (flags & 0x80) != 0;
     let fast_ok = if !SLOW && (flags & FLAG_GET_PROP_STATIC) != 0 {
+        #[cfg(debug_assertions)]
+        active.debug_assert_segment_authority_intact();
         if obj_is_local {
             debug_assert!(active.debug_fast_read_slot(obj_reg.idx()));
         }
@@ -360,6 +364,8 @@ pub(super) fn try_fast_set_prop_dense_hot<'s, const SLOW: bool>(
         let key_reg = inst.set_prop_key_reg();
         let val_reg = inst.reg_c();
         let locals_ok = if !SLOW && (flags & FLAG_SET_PROP_STATIC) != 0 {
+            #[cfg(debug_assertions)]
+            active.debug_assert_segment_authority_intact();
             if obj_is_local {
                 debug_assert!(active.debug_fast_read_slot(obj_reg.idx()));
             }
@@ -703,6 +709,8 @@ pub(super) fn try_fast_set_named<const SLOW: bool>(
     let val_is_local = (flags & 0x08) != 0;
     let is_static = !SLOW && (flags & FLAG_SET_NAMED_STATIC) != 0;
     if is_static {
+        #[cfg(debug_assertions)]
+        active.debug_assert_segment_authority_intact();
         if val_is_local {
             debug_assert!(active.debug_fast_read_slot(val_reg as usize));
         }

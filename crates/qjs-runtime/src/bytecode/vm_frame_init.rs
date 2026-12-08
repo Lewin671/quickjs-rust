@@ -309,6 +309,8 @@ fn prepare_full_frame_into_storage(
         initialized_mutable_slots,
         realm_binding_slots,
         realm_binding_generation,
+        #[cfg(debug_assertions)]
+        authority_changed_in_segment: false,
     };
     active.recompute_fast_local_masks(bytecode.mutable_mask(), bytecode.locals.len(), false);
     Ok(active)
@@ -886,6 +888,8 @@ impl<'a, 's> Vm<'a, 's> {
                 initialized_mutable_slots: ims,
                 realm_binding_slots: rbs,
                 realm_binding_generation: realm_gen,
+                #[cfg(debug_assertions)]
+                authority_changed_in_segment: false,
             };
             if forcing {
                 self.force_binding_exposure(first_scope);
@@ -1026,6 +1030,8 @@ impl<'a, 's> Vm<'a, 's> {
             initialized_mutable_slots: init_mutable,
             realm_binding_slots,
             realm_binding_generation: realm_gen,
+            #[cfg(debug_assertions)]
+            authority_changed_in_segment: false,
         };
 
         if forcing {

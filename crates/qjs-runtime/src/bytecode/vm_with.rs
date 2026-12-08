@@ -37,6 +37,10 @@ impl Vm<'_, '_> {
                 };
                 if let Some(object) = self.handle_runtime_result(result)? {
                     self.cold_mut().with_stack.push(object);
+                    #[cfg(debug_assertions)]
+                    {
+                        self.active.authority_changed_in_segment = true;
+                    }
                 }
             }
             RegOp::ExitWith => {

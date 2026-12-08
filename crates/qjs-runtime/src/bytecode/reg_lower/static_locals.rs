@@ -8,17 +8,91 @@
 //!
 //! # Soundness Contract
 //!
-//! A slot `s < 128` at final instruction `pc` is stamped with `FLAG_*_STATIC`
-//! only when all three hold:
-//! 1. **Function-level static exclusion**: the bytecode is a compiled function
-//!    body (`is_function_body`), not `global_scope`, not direct-eval source,
-//!    contains neither direct `eval` nor `with`, and has `!plan.dynamic_scope_tree`.
-//! 2. **Per-slot static exclusion**: `s` is not a sloppy-global fallback, not a
-//!    received upvalue, not `"this"` (derived constructor cell), not a realm
-//!    lexical slot, not in `plan.cell_slots` (closure-captured or exposed), not
-//!    `arguments_slot` / `arguments_body_copy`, and not a mapped parameter slot
-//!    when `arguments_slot.is_some()`. Writing ops additionally require
-//!    `local.mutable` (and `UpdateLocal` requires empty reference hooks).
+//! A `FLAG_*_STATIC` bit on final instruction `pc` asserts that **at that
+//! instruction**, the referenced local slot `s < 128` is already initialized
+//! (`local_init_mask`) and its frame register is its sole runtime authority
+//! (`authoritative_slots`), with mutability (`local.mutable`) and empty
+//! reference hooks checked for writes/updates.
+//!
+//! ## Why authority cannot leave a register mid-segment (the real invariant)
+//!
+//! Runtime authority can leave a frame's register mid-frame **only** through
+//! two funnels:
+//!
+//! 1. **Cell promotion — `Vm::ensure_upvalue_for_parent_slot`
+//!    (`bytecode/vm_capture.rs`)**: clears `slot` from
+//!    `active.authoritative_slots`, calls `recompute_fast_local_masks()`,
+//!    installs a `binding_scope` if none is set, and sets
+//!    `active.slow_flags |= SLOW_AUTHORITY | SLOW_SCOPES`.
+//!    Every release-build caller is reached strictly from a
+//!    **segment-terminating** opcode (never from an inline fast arm inside
+//!    `run_frame_dispatch::<false>`):
+//!    - `vm_capture.rs::captured_upvalues_for_function_with_override`
+//!      (`CaptureRoute::ParentLocal` and `CaptureRoute::ParentUpvalue`), called by:
+//!      - `RegOp::NewFunction` (`vm/rare_ops.rs`; inline `try_fast_new_function`
+//!        declines whenever `!tpl.bytecode.binding_plan.received.is_empty()`),
+//!      - `RegOp::BeginClass` (`vm_class_region.rs::build_class_state`,
+//!        class constructor),
+//!      - `RegOp::DefineClassElement` (`vm_class.rs` methods, field
+//!        initializers, and static blocks; `vm_private.rs` private methods,
+//!        private accessors, and private field initializers).
+//!    - `vm_class_region.rs::enter_class` (`name_slot`), called by
+//!      `RegOp::NewClass` (`vm/rare_ops.rs`).
+//!    - `vm_scopes.rs::prepare_scope_cursor_at`, reached via
+//!      `prepare_scope_cursor` / `prepare_scope_cursor_at` from:
+//!      - `RegOp::CallDirectEval` / `CallDirectEvalSpread` (`vm_call.rs`),
+//!      - `RegOp::LoadIdentWith` / `StoreIdentWith` / `TypeofIdentWith` /
+//!        `DeleteIdentWith` / `DeleteIdent` (`vm_scopes.rs::resolve_scope_binding`,
+//!        `vm_bindings.rs::delete_ident`),
+//!      - `RegOp::ResolveIdentWith` / `RegOp::BindingBoundary`
+//!        (`vm_scopes.rs::select_binding_reference`),
+//!      - `RegOp::NewFunction` / `BeginClass` / `DefineClassElement`
+//!        (`vm_scopes.rs::closure_scope_cursor`).
+//!    - Debug-only caller: `vm_binding_debug.rs::force_binding_exposure`
+//!      (active only under `QJS_FORCE_EVAL_EXPOSURE=1`, which forces `SLOW = true`).
+//! 2. **Dynamic-scope installation / binding-scope transitions —
+//!    `Vm::update_binding_scope` (`bytecode/vm_scopes.rs`, setting
+//!    `SLOW_SCOPES` and `SLOW_AUTHORITY`), `RegOp::EnterWith` (`vm_with.rs`),
+//!    and `set_direct_eval_with_stack` (`vm/frame_access.rs`)**:
+//!    - `update_binding_scope` is called only from `vm_references.rs::run_binding_boundary`
+//!      (reached only from segment-terminating `RegOp::BindingBoundary`, and
+//!      only when `binding_scope` is already `Some`, i.e., already in `SLOW = true`).
+//!    - `EnterWith` is segment-terminating (and functions containing `with` or
+//!      a dynamic scope tree are also excluded at compile time).
+//!    - Frames with `DIRECT_EVAL_WITH_STACK` route to `SLOW = true` on entry.
+//!
+//! Because every release-build caller exits `run_frame_dispatch::<false>`
+//! first, the segment-boundary check in `Vm::dispatch::<false>` (`vm.rs`, right
+//! after the miss handler) inspects `slow_flags != 0` and
+//! `has_binding_scope() || authoritative_slots != authority_at_entry` and
+//! returns `FrameExit::RefreshBindings` (and if a miss pushes a callee via
+//! `FrameExit::PushedFrame`, the top-of-loop `must_slow` check in `Vm::dispatch`
+//! switches to `SLOW = true` before re-entering the caller). Thus `<false>`
+//! always exits to `<true>` (where `!SLOW` folds to `false`) **before the next
+//! statically flagged instruction can execute**.
+//!
+//! In debug builds, `ActiveFrameCache::authority_changed_in_segment` latches
+//! any promotion or dynamic-scope installation, clears at segment boundaries,
+//! and is asserted clear at every statically flagged local path so a future
+//! in-segment promotion fails loudly.
+//!
+//! ## Role of `StaticLocalProof::compute` and `plan.cell_slots`
+//!
+//! 1. **Function-level exclusion**: `is_function_body && !global_scope &&
+//!    !is_direct_eval_source && !contains_direct_eval && !contains_with &&
+//!    !plan.dynamic_scope_tree`.
+//! 2. **Per-slot exclusion**: excludes sloppy-global fallback, received
+//!    upvalues, `"this"` (derived constructor cell), realm lexical slots,
+//!    `arguments_slot` / `arguments_body_copy`, mapped parameter slots when
+//!    `arguments_slot.is_some()`, and `plan.cell_slots`.
+//!    **Important**: `plan.cell_slots` comes from `upvalue_resolver::resolve_upvalues`,
+//!    which is a **frame-entry** plan covering only `Op::NewFunction` captures
+//!    (see `upvalue_resolver.rs`, "Resolution scope") — it is **not** the
+//!    complete capture set (class methods, field initializers, static blocks,
+//!    and private members attach lazily on `Op::NewClass` / `BeginClass` /
+//!    `DefineClassElement`). Excluding `plan.cell_slots` here is purely an
+//!    **optimization** that avoids pointless stamps on slots already boxed at
+//!    frame entry, **not** the soundness argument.
 //! 3. **Final-instruction must-init dataflow**: forward intersection dataflow
 //!    over the final post-peephole, post-`select_specialized_ops` `RegInst`
 //!    slice proves `s` is initialized along every reachable path to `pc` (with
@@ -27,11 +101,15 @@
 //!    `EndFinally` / `AbruptJump` conservatively clearing bits).
 //! 4. **Runtime `SLOW` barrier**: `Vm::run_current_activation` and
 //!    `Vm::dispatch` route `has_binding_scope || REFERENCE_HOOKS ||
-//!    DIRECT_EVAL_WITH_STACK || binding_debug.forcing()` to `SLOW = true`, where
-//!    `!SLOW` folds to `false` at compile time.
+//!    DIRECT_EVAL_WITH_STACK || binding_debug.forcing()` to `SLOW = true`
+//!    (in release builds `binding_debug.forcing()` folds to `false`, leaving
+//!    `has_binding_scope || REFERENCE_HOOKS || DIRECT_EVAL_WITH_STACK`).
 //!
-//! [`verify_static_local_flags`] rechecks every stamped instruction inside
-//! `VerifiedInsts::verify_with_static_proof` in both debug and release builds.
+//! [`verify_static_local_flags`] re-runs the same eligibility and must-init
+//! dataflow check inside `VerifiedInsts::verify_with_static_proof` in both
+//! debug and release builds (catching post-stamping mutations, corrupted or
+//! hand-crafted bytecode, and flag-bit conflicts; it shares the stamping logic
+//! and therefore does not independently prove the stamping judgement itself).
 
 use crate::bytecode::binding_plan::BindingPlan;
 use crate::bytecode::ir::{CatchScope, Local};
@@ -564,9 +642,13 @@ pub(in crate::bytecode) fn stamp_static_local_flags(
     }
 }
 
-/// Independent load-time verification called by `VerifiedInsts::verify*` (in
-/// both debug and release builds): rejects any `FLAG_*_STATIC` bit that is not
-/// justified by `proof` and final-instruction must-init dataflow.
+/// Load-time verification called by `VerifiedInsts::verify*` (in both debug
+/// and release builds): re-runs `compute_reg_must_init` and
+/// `check_inst_static_eligibility` to reject any `FLAG_*_STATIC` bit that is
+/// not justified by `proof` and the final instruction stream (catching
+/// post-stamping mutations, hand-crafted/corrupted bytecode, and flag-bit
+/// conflicts; because it shares the eligibility helper with stamping, it does
+/// not independently prove the stamping judgement itself).
 pub(in crate::bytecode) fn verify_static_local_flags(
     insts: &[RegInst],
     iter_scopes: &[Box<[usize]>],

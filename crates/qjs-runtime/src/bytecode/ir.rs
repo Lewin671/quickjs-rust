@@ -1109,6 +1109,8 @@ impl Bytecode {
             initialized_mutable_slots: 0,
             realm_binding_slots: 0,
             realm_binding_generation: u64::MAX,
+            #[cfg(debug_assertions)]
+            authority_changed_in_segment: false,
         };
         Some(Box::new(DirectLeafTemplate {
             num_registers: self.reg_code.num_registers,

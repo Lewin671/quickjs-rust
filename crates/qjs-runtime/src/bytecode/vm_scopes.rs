@@ -148,6 +148,10 @@ impl Vm<'_, '_> {
         if self.active.authoritative_slots != authority_before {
             self.active.slow_flags |= super::vm::SLOW_AUTHORITY;
         }
+        #[cfg(debug_assertions)]
+        {
+            self.active.authority_changed_in_segment = true;
+        }
         self.force_binding_exposure(next);
         self.verify_binding_authority();
     }

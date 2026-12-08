@@ -64,6 +64,10 @@ impl Vm<'_, '_> {
             } else {
                 0
             };
+        #[cfg(debug_assertions)]
+        {
+            self.active.authority_changed_in_segment = true;
+        }
         crate::diagnostics::count!(binding_promotions);
         upvalue
     }
