@@ -360,3 +360,26 @@ Zero runtime changes after `b957a0b4` (`git diff b957a0b4..3d85ea33 -- crates/` 
 
 
 
+
+## 8. Lead Acceptance (2026-12-08)
+
+- Accepted head `0348007d` (runtime `b957a0b4` plus the lead fix `0348007d`, which ties
+  `Pc::inst_ref`'s returned lifetime to the brand `'s`). The independent review of
+  `098a7f58..b957a0b4` found the free lifetime parameter and reproduced it in isolation under Miri.
+  The call sites were transient and the fix is signature-only.
+- Formal 30-block vs `da537c75` (`20261208T061709Z-t077-s14r2-formal`):
+  - development `0.9691`, with all 10 cases winning;
+  - external `0.9712`;
+  - broad+sentinel `0.8161`;
+  - 86-case portfolio `0.9119`;
+  - vs QuickJS-NG: development `1.3058`, external `0.9318`.
+- Held-out (`20261208T061710Z-t077-s14r2-heldout`, 6 layout variants, 54 panel cases):
+  - instructions `0.9766`, wall `0.9985`;
+  - the earlier candidate `098a7f58` (S14.4) failed held-out wall at `1.0049`. Lead decisions 3–5
+    followed from that.
+- I chose the acceptance candidate from the non-held-out screens alone (Lead decision 5).
+- Independent reviews, by a model other than the implementer:
+  - `da537c75..098a7f58`: no soundness or semantic defect.
+  - `098a7f58..b957a0b4`: one latent soundness hole (`inst_ref`), now fixed. Probes for cross-realm
+    calls, exceptions, generators and recursion were identical to the base.
+- Merged to `main` as `d99523e8`.
