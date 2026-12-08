@@ -175,6 +175,19 @@ Recorded per `brief-stage14-decision2.md`:
   5. **Wall vs instructions (`moment`, `immutable`)**: Diagnose whether `> 3%` wall-over-instructions gaps are layout (32-byte alignment / JCC erratum or padding probe) or microarchitectural (cache misses / branch mispredictions).
 - **Gates & stop rule**: `run_frame_dispatch::<false>` `(%rbp) <= 316` and `pbc = 0`, trampolines `0 pbc`, combined slow delta `<= +1 KiB`; 40-case 9-pair screen vs `da537c75` must put every lane `< 1.000` in **both** instructions and wall. If any lane is `>= 1.000` after S14.4's repair, stop and report (no further round). If all pass, run the full pre-preview suite (§3.2 + Amendments 3 & 4 + differential fuzzing + complete Test262 `--all --exact` + `Atomics` agents) and 3-block preview vs `da537c75`, record receipts in §7, and report.
 
+### Lead decision 3 (after formal pass / held-out wall failure at `098a7f58`, 2026-12-08)
+
+Recorded per `brief-stage14-decision3.md`:
+
+- **Context**: Formal 30-block (`20261208T010237Z-t077-s14-formal`) passed (`dev 0.9815`, `ext 0.9855`, `broad+sentinel 0.8371`, `portfolio 0.9288`; independent `unsafe` review found no soundness or semantic defect; Miri `15/15`), but held-out acceptance failed on wall (`instructions < 1.000`, `wall > 1.000` across every layout variant — real IPC regression, also visible in Dev `0.9533i/0.9808w` [`+2.75%`] and Ext `0.9087i/0.9305w` [`+2.18%`]).
+- **S14.5 — one IPC sub-step** (1 implementation pass + 1 repair round):
+  1. **Hardware counter attribution** (`da537c75` vs `098a7f58`) on iMac for at least `immutable`, `graphlib`, `matter-js`, `meriyah`, and two external cases with large wall-minus-instruction gaps (instructions, wall, L1D/L1I misses, branch & indirect-branch mispredictions, DSB/MITE uops, resource stalls as available); name mechanisms with numbers (testing `regs_ptr`/`active_ref` prologue spills, dispatch indirect-branch predictor history, trampoline call/return overhead, and `materialize_fast_frames`).
+  2. **General fix**: restructure `run_frame_dispatch` (and any other counter-identified IPC bottleneck) so `regs_ptr` and `pc` remain in callee-saved registers through all arms with no stack reload in non-call arms. Optional if cheap: Miri-runnable end-to-end `run_frame_dispatch` test.
+- **Gates & stop rule**:
+  - Codegen: `regs_ptr` and `pc` in callee-saved registers in `run_frame_dispatch::<false>` with zero stack reload in non-call arms; `(%rbp)` refs `<= 316`; `pbc = 0`; trampolines `0 pbc`.
+  - Screen vs `da537c75` (40 cases, 9 pairs): every lane `< 1.000` in instructions and wall, AND Dev wall-minus-instruction gap `<= +1.4%`, Ext wall-minus-instruction gap `<= +1.1%`. Fresh `perf-counters` on final head.
+  - If gates pass: rerun `./scripts/check.sh`, release + ASan `compare-qjs`, Miri on `bytecode::vm::unchecked`, `fuzzcall`/`fuzzs8`, then 3-block preview vs `da537c75`, record receipts in §7, and report. If gates fail after repair, stop and report counter attribution.
+
 ---
 
 ## 7. Stage 14 Receipts (Final Runtime Head `b559c807` atop `main` `da537c75`)
