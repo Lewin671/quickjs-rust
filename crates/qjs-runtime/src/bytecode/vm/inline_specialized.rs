@@ -15,8 +15,101 @@ use crate::bytecode::frame_bank::{clear_slot, store_bool_slot, store_number_slot
 use crate::bytecode::reg_code::{
     FLAG_BIN_ASSIGN_DST, FLAG_BIN_LHS_LOCAL, FLAG_BIN_RHS_LOCAL, FLAG_CMP_LHS_LOCAL,
     FLAG_CMP_POP_FALLTHROUGH, FLAG_CMP_RHS_LOCAL, FLAG_SPEC_BIN_STATIC, FLAG_SPEC_CMP_STATIC,
-    RegOp,
+    RegInst, RegOp,
 };
+
+/// Shared out-of-line miss handler for specialized `Add`/`Sub`/`Mul` ops:
+/// handles unflagged dynamic-authority numeric hits as well as non-number and
+/// captured-local paths.
+#[inline(never)]
+fn try_binary_miss(
+    regs: &mut [Value],
+    active: &ActiveFrameCache,
+    meta: FrameMeta<'_>,
+    inst: &RegInst,
+) -> bool {
+    let flags = inst.flags & !FLAG_SPEC_BIN_STATIC;
+    let lhs_local = (flags & FLAG_BIN_LHS_LOCAL) != 0;
+    let rhs_local = (flags & FLAG_BIN_RHS_LOCAL) != 0;
+    let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
+    let fast_ok =
+        active.fast_read_opt_two_hot(inst.b as usize, lhs_local, inst.c as usize, rhs_local)
+            && (!assign_dst || active.fast_assign_slot_hot(inst.a as usize));
+    if fast_ok {
+        if let (Some(left), Some(right)) = (
+            regs[inst.b as usize].as_number(),
+            regs[inst.c as usize].as_number(),
+        ) {
+            let result = match inst.op {
+                RegOp::Add => Some(left + right),
+                RegOp::Sub => Some(left - right),
+                RegOp::Mul => Some(left * right),
+                _ => None,
+            };
+            if let Some(result) = result {
+                store_number_slot(&mut regs[inst.a as usize], result);
+                if assign_dst {
+                    crate::diagnostics::count!(authoritative_assign_local_hits);
+                }
+                return true;
+            }
+        }
+        inline_data::try_non_number_binary_fast(regs, inst.a, inst.b, inst.c, flags)
+    } else {
+        inline_data::try_binary_slow(regs, active, meta, inst.a, inst.b, inst.c, flags)
+    }
+}
+
+/// Shared out-of-line miss handler for specialized `AddConst`/`StrictEqConst`
+/// ops: handles unflagged dynamic-authority numeric hits as well as non-number
+/// and captured-local paths.
+#[inline(never)]
+fn try_binary_const_miss(
+    regs: &mut [Value],
+    active: &ActiveFrameCache,
+    meta: FrameMeta<'_>,
+    constants: &[Value],
+    inst: &RegInst,
+) -> bool {
+    let flags = inst.flags & !FLAG_SPEC_BIN_STATIC;
+    let lhs_local = (flags & FLAG_BIN_LHS_LOCAL) != 0;
+    let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
+    let fast_ok = (!lhs_local || active.fast_read_slot_hot(inst.b as usize))
+        && (!assign_dst || active.fast_assign_slot_hot(inst.a as usize));
+    if fast_ok {
+        if inst.op == RegOp::AddConst
+            && let (Some(left), Some(right)) = (
+                regs[inst.b as usize].as_number(),
+                constants.get(inst.c as usize).and_then(Value::as_number),
+            )
+        {
+            store_number_slot(&mut regs[inst.a as usize], left + right);
+            if assign_dst {
+                crate::diagnostics::count!(authoritative_assign_local_hits);
+            }
+            return true;
+        }
+        inline_data::try_binary_const_non_number(
+            regs,
+            constants,
+            inst.a,
+            inst.b,
+            inst.c as usize,
+            flags,
+        )
+    } else {
+        inline_data::try_binary_const_slow(
+            regs,
+            active,
+            meta,
+            constants,
+            inst.a,
+            inst.b,
+            inst.c as usize,
+            flags,
+        )
+    }
+}
 
 #[cfg(debug_assertions)]
 #[inline]
@@ -54,10 +147,14 @@ pub(super) fn try_add<'s, const SLOW: bool>(
     let lhs = inst.reg_b();
     let rhs = inst.reg_c();
     let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
-    let fast_ok = if !SLOW && (flags & FLAG_SPEC_BIN_STATIC) != 0 {
-        #[cfg(debug_assertions)]
-        debug_check_spec_bin(active, dst.idx(), lhs.idx(), Some(rhs.idx()), flags);
-        true
+    let fast_ok = if !SLOW {
+        if (flags & FLAG_SPEC_BIN_STATIC) != 0 {
+            #[cfg(debug_assertions)]
+            debug_check_spec_bin(active, dst.idx(), lhs.idx(), Some(rhs.idx()), flags);
+            true
+        } else {
+            false
+        }
     } else {
         active.fast_read_opt_two_hot(
             lhs.idx(),
@@ -76,7 +173,7 @@ pub(super) fn try_add<'s, const SLOW: bool>(
         }
         return true;
     }
-    inline_data::try_binary_miss(regs.as_slice_mut(tables), active, meta, inst.raw())
+    try_binary_miss(regs.as_slice_mut(tables), active, meta, inst.raw())
 }
 
 #[cfg_attr(debug_assertions, inline(never))]
@@ -93,10 +190,14 @@ pub(super) fn try_sub<'s, const SLOW: bool>(
     let lhs = inst.reg_b();
     let rhs = inst.reg_c();
     let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
-    let fast_ok = if !SLOW && (flags & FLAG_SPEC_BIN_STATIC) != 0 {
-        #[cfg(debug_assertions)]
-        debug_check_spec_bin(active, dst.idx(), lhs.idx(), Some(rhs.idx()), flags);
-        true
+    let fast_ok = if !SLOW {
+        if (flags & FLAG_SPEC_BIN_STATIC) != 0 {
+            #[cfg(debug_assertions)]
+            debug_check_spec_bin(active, dst.idx(), lhs.idx(), Some(rhs.idx()), flags);
+            true
+        } else {
+            false
+        }
     } else {
         active.fast_read_opt_two_hot(
             lhs.idx(),
@@ -115,7 +216,7 @@ pub(super) fn try_sub<'s, const SLOW: bool>(
         }
         return true;
     }
-    inline_data::try_binary_miss(regs.as_slice_mut(tables), active, meta, inst.raw())
+    try_binary_miss(regs.as_slice_mut(tables), active, meta, inst.raw())
 }
 
 #[cfg_attr(debug_assertions, inline(never))]
@@ -132,10 +233,14 @@ pub(super) fn try_mul<'s, const SLOW: bool>(
     let lhs = inst.reg_b();
     let rhs = inst.reg_c();
     let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
-    let fast_ok = if !SLOW && (flags & FLAG_SPEC_BIN_STATIC) != 0 {
-        #[cfg(debug_assertions)]
-        debug_check_spec_bin(active, dst.idx(), lhs.idx(), Some(rhs.idx()), flags);
-        true
+    let fast_ok = if !SLOW {
+        if (flags & FLAG_SPEC_BIN_STATIC) != 0 {
+            #[cfg(debug_assertions)]
+            debug_check_spec_bin(active, dst.idx(), lhs.idx(), Some(rhs.idx()), flags);
+            true
+        } else {
+            false
+        }
     } else {
         active.fast_read_opt_two_hot(
             lhs.idx(),
@@ -154,7 +259,7 @@ pub(super) fn try_mul<'s, const SLOW: bool>(
         }
         return true;
     }
-    inline_data::try_binary_miss(regs.as_slice_mut(tables), active, meta, inst.raw())
+    try_binary_miss(regs.as_slice_mut(tables), active, meta, inst.raw())
 }
 
 #[cfg_attr(debug_assertions, inline(never))]
@@ -173,10 +278,14 @@ pub(super) fn try_add_const<'s, const SLOW: bool>(
     let const_idx = inst.const_c();
     let lhs_local = (flags & FLAG_BIN_LHS_LOCAL) != 0;
     let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
-    let fast_ok = if !SLOW && (flags & FLAG_SPEC_BIN_STATIC) != 0 {
-        #[cfg(debug_assertions)]
-        debug_check_spec_bin(active, dst.idx(), lhs.idx(), None, flags);
-        true
+    let fast_ok = if !SLOW {
+        if (flags & FLAG_SPEC_BIN_STATIC) != 0 {
+            #[cfg(debug_assertions)]
+            debug_check_spec_bin(active, dst.idx(), lhs.idx(), None, flags);
+            true
+        } else {
+            false
+        }
     } else {
         (!lhs_local || active.fast_read_slot_hot(lhs.idx()))
             && (!assign_dst || active.fast_assign_slot_hot(dst.idx()))
@@ -194,7 +303,7 @@ pub(super) fn try_add_const<'s, const SLOW: bool>(
         }
         return true;
     }
-    inline_data::try_binary_const_miss(
+    try_binary_const_miss(
         regs.as_slice_mut(tables),
         active,
         meta,
@@ -219,10 +328,14 @@ pub(super) fn try_strict_eq_const<'s, const SLOW: bool>(
     let const_idx = inst.const_c();
     let lhs_local = (flags & FLAG_BIN_LHS_LOCAL) != 0;
     let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
-    let fast_ok = if !SLOW && (flags & FLAG_SPEC_BIN_STATIC) != 0 {
-        #[cfg(debug_assertions)]
-        debug_check_spec_bin(active, dst.idx(), lhs.idx(), None, flags);
-        true
+    let fast_ok = if !SLOW {
+        if (flags & FLAG_SPEC_BIN_STATIC) != 0 {
+            #[cfg(debug_assertions)]
+            debug_check_spec_bin(active, dst.idx(), lhs.idx(), None, flags);
+            true
+        } else {
+            false
+        }
     } else {
         (!lhs_local || active.fast_read_slot_hot(lhs.idx()))
             && (!assign_dst || active.fast_assign_slot_hot(dst.idx()))
@@ -239,7 +352,7 @@ pub(super) fn try_strict_eq_const<'s, const SLOW: bool>(
         }
         return true;
     }
-    inline_data::try_binary_const_miss(
+    try_binary_const_miss(
         regs.as_slice_mut(tables),
         active,
         meta,
@@ -261,14 +374,18 @@ pub(super) fn try_cmp_lt_jump_false<'s, const SLOW: bool>(
     let dst = inst.reg_a();
     let lhs = inst.reg_b();
     let rhs = inst.reg_c();
-    let fast_ok = if !SLOW && (flags & FLAG_SPEC_CMP_STATIC) != 0 {
-        if (flags & FLAG_CMP_LHS_LOCAL) != 0 {
-            debug_assert!(active.debug_fast_read_slot(lhs.idx()));
+    let fast_ok = if !SLOW {
+        if (flags & FLAG_SPEC_CMP_STATIC) != 0 {
+            if (flags & FLAG_CMP_LHS_LOCAL) != 0 {
+                debug_assert!(active.debug_fast_read_slot(lhs.idx()));
+            }
+            if (flags & FLAG_CMP_RHS_LOCAL) != 0 {
+                debug_assert!(active.debug_fast_read_slot(rhs.idx()));
+            }
+            true
+        } else {
+            false
         }
-        if (flags & FLAG_CMP_RHS_LOCAL) != 0 {
-            debug_assert!(active.debug_fast_read_slot(rhs.idx()));
-        }
-        true
     } else {
         active.fast_read_opt_two_hot(
             lhs.idx(),
@@ -315,11 +432,15 @@ pub(super) fn try_cmp_const_strict_eq_jump_false<'s, const SLOW: bool>(
     let lhs = inst.reg_b();
     let const_idx = inst.const_c();
     let lhs_local = (flags & FLAG_CMP_LHS_LOCAL) != 0;
-    let fast_ok = if !SLOW && (flags & FLAG_SPEC_CMP_STATIC) != 0 {
-        if lhs_local {
-            debug_assert!(active.debug_fast_read_slot(lhs.idx()));
+    let fast_ok = if !SLOW {
+        if (flags & FLAG_SPEC_CMP_STATIC) != 0 {
+            if lhs_local {
+                debug_assert!(active.debug_fast_read_slot(lhs.idx()));
+            }
+            true
+        } else {
+            false
         }
-        true
     } else {
         !lhs_local || active.fast_read_slot_hot(lhs.idx())
     };

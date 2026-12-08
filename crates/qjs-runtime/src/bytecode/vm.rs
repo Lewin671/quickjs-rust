@@ -48,6 +48,20 @@ pub(in crate::bytecode) use frame_access::{ActiveFrameCache, ColdFrame};
 use frame_access::{resolve_frame_creation, resolve_frame_scope_cursor};
 use unchecked::{Pc, Reg};
 
+#[cold]
+#[inline(always)]
+fn cold_dynamic_local_fallback_marker() {}
+
+/// Marks an unflagged dynamic `ActiveFrameCache` fallback branch cold in the
+/// `<false>` fast dispatch loop so LLVM keeps the statically-proven local fast
+/// path straight-line and never hoists `active` reloads across the flag test.
+#[inline(always)]
+pub(super) fn cold_if_fast<const SLOW: bool>() {
+    if !SLOW {
+        cold_dynamic_local_fallback_marker();
+    }
+}
+
 pub(super) fn eval_bytecode(bytecode: &Bytecode) -> Result<Value, RuntimeError> {
     let (mut runtime, activation) = crate::context::HostRoot::script().into_parts();
     let stack_policy = std::rc::Rc::clone(&runtime.stack_policy);

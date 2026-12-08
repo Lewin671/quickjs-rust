@@ -545,6 +545,44 @@ pub(in crate::bytecode) const fn static_flag_bit_for_op(op: RegOp) -> u8 {
     }
 }
 
+/// Returns the static flag bit for an instruction that has NO local operands at
+/// all (all operands are expression temporaries, so no local authority check
+/// can ever fail even in global/eval/with scripts).
+fn zero_local_static_bit(inst: RegInst) -> u8 {
+    match inst.op {
+        RegOp::Add | RegOp::Sub | RegOp::Mul
+            if (inst.flags & (FLAG_BIN_LHS_LOCAL | FLAG_BIN_RHS_LOCAL | FLAG_BIN_ASSIGN_DST))
+                == 0 =>
+        {
+            FLAG_SPEC_BIN_STATIC
+        }
+        RegOp::AddConst | RegOp::StrictEqConst
+            if (inst.flags & (FLAG_BIN_LHS_LOCAL | FLAG_BIN_ASSIGN_DST)) == 0 =>
+        {
+            FLAG_SPEC_BIN_STATIC
+        }
+        RegOp::CmpLtJumpFalse if (inst.flags & (FLAG_CMP_LHS_LOCAL | FLAG_CMP_RHS_LOCAL)) == 0 => {
+            FLAG_SPEC_CMP_STATIC
+        }
+        RegOp::CmpConstStrictEqJumpFalse if (inst.flags & FLAG_CMP_LHS_LOCAL) == 0 => {
+            FLAG_SPEC_CMP_STATIC
+        }
+        RegOp::GetProp
+            if (inst.flags & (FLAG_GET_OBJ_LOCAL | FLAG_GET_KEY_LOCAL | FLAG_GET_ASSIGN_DST))
+                == 0 =>
+        {
+            FLAG_GET_PROP_STATIC
+        }
+        RegOp::SetProp
+            if (inst.flags & (FLAG_SET_OBJ_LOCAL | FLAG_SET_KEY_LOCAL | FLAG_SET_VAL_LOCAL))
+                == 0 =>
+        {
+            FLAG_SET_PROP_STATIC
+        }
+        _ => 0,
+    }
+}
+
 /// Stamps `FLAG_*_STATIC` bits onto the final post-peephole, post-specialized
 /// `RegInst` slice.
 pub(in crate::bytecode) fn stamp_static_local_flags(
@@ -554,6 +592,9 @@ pub(in crate::bytecode) fn stamp_static_local_flags(
     proof: &StaticLocalProof,
 ) {
     if !proof.allow_static_locals {
+        for inst in insts.iter_mut() {
+            inst.flags |= zero_local_static_bit(*inst);
+        }
         return;
     }
     let must_init = compute_reg_must_init(insts, iter_scopes, try_handlers, proof.entry_init);
@@ -574,9 +615,12 @@ pub(in crate::bytecode) fn verify_static_local_flags(
     proof: Option<&StaticLocalProof>,
 ) -> Result<(), VerifyError> {
     let Some(proof) = proof.filter(|p| p.allow_static_locals) else {
-        for (pc, inst) in insts.iter().enumerate() {
+        for (pc, &inst) in insts.iter().enumerate() {
             let static_bit = static_flag_bit_for_op(inst.op);
-            if static_bit != 0 && (inst.flags & static_bit) != 0 {
+            if static_bit != 0
+                && (inst.flags & static_bit) != 0
+                && zero_local_static_bit(inst) != static_bit
+            {
                 return Err(VerifyError::InvalidStaticLocalFlag { pc, slot: inst.a });
             }
         }

@@ -107,6 +107,24 @@ impl ActiveFrameCache {
             || (slot < 64 && ((self.fast_read_locals as u64) & (1_u64 << slot)) != 0)
     }
 
+    #[cold]
+    #[inline(never)]
+    pub(in crate::bytecode) fn fast_read_slot_cold(&self, slot: usize) -> bool {
+        self.fast_read_slot_hot(slot)
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(in crate::bytecode) fn fast_assign_slot_cold(&self, slot: usize) -> bool {
+        self.fast_assign_slot_hot(slot)
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(in crate::bytecode) fn fast_update_slot_cold(&self, slot: usize) -> bool {
+        self.active_reference_count == 0 && self.fast_assign_slot_hot(slot)
+    }
+
     #[cfg_attr(debug_assertions, inline(never))]
     #[cfg_attr(not(debug_assertions), inline(always))]
     pub(in crate::bytecode) fn fast_read_two_hot(&self, s1: usize, s2: usize) -> bool {

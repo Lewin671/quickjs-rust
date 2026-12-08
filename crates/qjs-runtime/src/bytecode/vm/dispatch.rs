@@ -1060,20 +1060,27 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                 let take = if !SLOW && (flags & FLAG_SRC_STATIC) != 0 {
                                     debug_assert!(active.debug_fast_read_slot(src.idx()));
                                     !is_truthy(regs.get(src))
-                                } else if (flags & FLAG_SRC_LOCAL) != 0
-                                    && !active.fast_read_slot_hot(src.idx())
-                                {
-                                    let tables = frame.tables();
-                                    let Some(t) = inline_data::try_jump_cond_slow(
-                                        regs.as_slice_mut(&tables),
-                                        active,
-                                        frame.meta(),
-                                        src.idx(),
-                                        0,
-                                    ) else {
-                                        break 'dispatch;
+                                } else if (flags & FLAG_SRC_LOCAL) != 0 {
+                                    let read_ok = if !SLOW {
+                                        active.fast_read_slot_cold(src.idx())
+                                    } else {
+                                        active.fast_read_slot_hot(src.idx())
                                     };
-                                    t
+                                    if !read_ok {
+                                        let tables = frame.tables();
+                                        let Some(t) = inline_data::try_jump_cond_slow(
+                                            regs.as_slice_mut(&tables),
+                                            active,
+                                            frame.meta(),
+                                            src.idx(),
+                                            0,
+                                        ) else {
+                                            break 'dispatch;
+                                        };
+                                        t
+                                    } else {
+                                        !is_truthy(regs.get(src))
+                                    }
                                 } else {
                                     !is_truthy(regs.get(src))
                                 };
@@ -1089,10 +1096,15 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                 let flags = inst.flags();
                                 if !SLOW && (flags & FLAG_SRC_STATIC) != 0 {
                                     debug_assert!(active.debug_fast_read_slot(src.idx()));
-                                } else if (flags & FLAG_SRC_LOCAL) != 0
-                                    && !active.fast_read_slot_hot(src.idx())
-                                {
-                                    break 'dispatch;
+                                } else if (flags & FLAG_SRC_LOCAL) != 0 {
+                                    let read_ok = if !SLOW {
+                                        active.fast_read_slot_cold(src.idx())
+                                    } else {
+                                        active.fast_read_slot_hot(src.idx())
+                                    };
+                                    if !read_ok {
+                                        break 'dispatch;
+                                    }
                                 }
                                 if is_truthy(regs.get(src)) {
                                     break 'branch inst.jump_target(frame.code_ref());
@@ -1106,10 +1118,15 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                 let flags = inst.flags();
                                 if !SLOW && (flags & FLAG_SRC_STATIC) != 0 {
                                     debug_assert!(active.debug_fast_read_slot(src.idx()));
-                                } else if (flags & FLAG_SRC_LOCAL) != 0
-                                    && !active.fast_read_slot_hot(src.idx())
-                                {
-                                    break 'dispatch;
+                                } else if (flags & FLAG_SRC_LOCAL) != 0 {
+                                    let read_ok = if !SLOW {
+                                        active.fast_read_slot_cold(src.idx())
+                                    } else {
+                                        active.fast_read_slot_hot(src.idx())
+                                    };
+                                    if !read_ok {
+                                        break 'dispatch;
+                                    }
                                 }
                                 if !regs.get(src).is_nullish() {
                                     break 'branch inst.jump_target(frame.code_ref());
@@ -1124,10 +1141,15 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                 let flags = inst.flags();
                                 if !SLOW && (flags & FLAG_SRC_STATIC) != 0 {
                                     debug_assert!(active.debug_fast_read_slot(src.idx()));
-                                } else if (flags & FLAG_SRC_LOCAL) != 0
-                                    && !active.fast_read_slot_hot(src.idx())
-                                {
-                                    break 'dispatch;
+                                } else if (flags & FLAG_SRC_LOCAL) != 0 {
+                                    let read_ok = if !SLOW {
+                                        active.fast_read_slot_cold(src.idx())
+                                    } else {
+                                        active.fast_read_slot_hot(src.idx())
+                                    };
+                                    if !read_ok {
+                                        break 'dispatch;
+                                    }
                                 }
                                 if !regs.get(src).is_nullish() {
                                     break 'seq inst.step();

@@ -21,9 +21,8 @@ use crate::bytecode::global_binding_cache::GlobalBindingCache;
 use crate::bytecode::reg_code::{
     FLAG_BIN_ASSIGN_DST, FLAG_BIN_LHS_LOCAL, FLAG_BIN_RHS_LOCAL, FLAG_CMP_LHS_LOCAL,
     FLAG_CMP_OP_MASK, FLAG_CMP_POP_FALLTHROUGH, FLAG_CMP_RHS_LOCAL, FLAG_DST_ASSIGN_LOCAL,
-    FLAG_LOCAL_OP_STATIC, FLAG_SPEC_BIN_STATIC, FLAG_SRC_LOCAL, FLAG_UNARY_OP_MASK,
-    FLAG_UNARY_SRC_LOCAL, FLAG_UPDATE_OP_MASK, FLAG_UPDATE_POSTFIX, FLAG_UPDATE_STATIC, RegCode,
-    decode_unary_op,
+    FLAG_LOCAL_OP_STATIC, FLAG_SRC_LOCAL, FLAG_UNARY_OP_MASK, FLAG_UNARY_SRC_LOCAL,
+    FLAG_UPDATE_OP_MASK, FLAG_UPDATE_POSTFIX, FLAG_UPDATE_STATIC, RegCode, decode_unary_op,
 };
 
 #[inline(always)]
@@ -232,9 +231,13 @@ pub(super) fn try_private_load<'s, const SLOW: bool>(
     slot: Reg<'s>,
     flags: u8,
 ) -> bool {
-    let fast_ok = if !SLOW && (flags & FLAG_LOCAL_OP_STATIC) != 0 {
-        debug_assert!(active.debug_fast_read_slot(slot.idx()));
-        true
+    let fast_ok = if !SLOW {
+        if (flags & FLAG_LOCAL_OP_STATIC) != 0 {
+            debug_assert!(active.debug_fast_read_slot(slot.idx()));
+            true
+        } else {
+            false
+        }
     } else {
         active.fast_read_slot_hot(slot.idx())
     };
@@ -373,7 +376,7 @@ fn try_captured_cell_load_slow(
     slot: usize,
     flags: u32,
 ) -> bool {
-    if slot >= 64 && (((active.fast_read_locals >> 64) as u64) & (1_u64 << (slot - 64))) != 0 {
+    if (active.fast_read_locals & (1_u128 << slot)) != 0 {
         copy_reg_slot_fast(regs, dst as usize, slot);
         crate::diagnostics::count!(authoritative_load_local_hits);
         return true;
@@ -460,16 +463,20 @@ pub(super) fn try_private_store<'s, 'c, const SLOW: bool>(
     flags: u8,
 ) -> bool {
     let src_is_local = (flags & FLAG_SRC_LOCAL) != 0;
-    let fast_ok = if !SLOW && (flags & FLAG_LOCAL_OP_STATIC) != 0 {
-        #[cfg(debug_assertions)]
-        debug_assert!(
-            (if assign {
-                active_ref.get().debug_fast_assign_slot(slot.idx())
-            } else {
-                active_ref.get().debug_fast_read_slot(slot.idx())
-            }) && (!src_is_local || active_ref.get().debug_fast_read_slot(src.idx()))
-        );
-        true
+    let fast_ok = if !SLOW {
+        if (flags & FLAG_LOCAL_OP_STATIC) != 0 {
+            #[cfg(debug_assertions)]
+            debug_assert!(
+                (if assign {
+                    active_ref.get().debug_fast_assign_slot(slot.idx())
+                } else {
+                    active_ref.get().debug_fast_read_slot(slot.idx())
+                }) && (!src_is_local || active_ref.get().debug_fast_read_slot(src.idx()))
+            );
+            true
+        } else {
+            false
+        }
     } else {
         let active = active_ref.get();
         active.fast_assign_slot_hot(slot.idx())
@@ -690,14 +697,18 @@ pub(super) fn try_store_const_local<'s, 'c, const SLOW: bool>(
     flags: u8,
 ) -> bool {
     debug_assert!(slot.idx() < 128);
-    let fast_ok = if !SLOW && (flags & FLAG_LOCAL_OP_STATIC) != 0 {
-        #[cfg(debug_assertions)]
-        debug_assert!(if assign {
-            active_ref.get().debug_fast_assign_slot(slot.idx())
+    let fast_ok = if !SLOW {
+        if (flags & FLAG_LOCAL_OP_STATIC) != 0 {
+            #[cfg(debug_assertions)]
+            debug_assert!(if assign {
+                active_ref.get().debug_fast_assign_slot(slot.idx())
+            } else {
+                active_ref.get().debug_fast_read_slot(slot.idx())
+            });
+            true
         } else {
-            active_ref.get().debug_fast_read_slot(slot.idx())
-        });
-        true
+            false
+        }
     } else {
         active_ref.get().fast_assign_slot_hot(slot.idx())
     };
@@ -1103,63 +1114,6 @@ pub(super) fn try_strict_eq_fast(left: &Value, right: &Value) -> Option<bool> {
     Some(left.strict_eq(right))
 }
 
-/// Shared out-of-line miss handler for specialized `Add`/`Sub`/`Mul` ops:
-/// delegates directly to the existing generic `try_non_number_binary_fast` /
-/// `try_binary_slow` helpers (and returns `false` to fall back to `op_binary`).
-#[inline(never)]
-pub(super) fn try_binary_miss(
-    regs: &mut [Value],
-    active: &ActiveFrameCache,
-    meta: FrameMeta<'_>,
-    inst: &RegInst,
-) -> bool {
-    let flags = inst.flags & !FLAG_SPEC_BIN_STATIC;
-    let lhs_local = (flags & FLAG_BIN_LHS_LOCAL) != 0;
-    let rhs_local = (flags & FLAG_BIN_RHS_LOCAL) != 0;
-    let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
-    let fast_ok =
-        active.fast_read_opt_two_hot(inst.b as usize, lhs_local, inst.c as usize, rhs_local)
-            && (!assign_dst || active.fast_assign_slot_hot(inst.a as usize));
-    if fast_ok {
-        try_non_number_binary_fast(regs, inst.a, inst.b, inst.c, flags)
-    } else {
-        try_binary_slow(regs, active, meta, inst.a, inst.b, inst.c, flags)
-    }
-}
-
-/// Shared out-of-line miss handler for specialized `AddConst`/`StrictEqConst`
-/// ops: delegates directly to `try_binary_const_non_number` /
-/// `try_binary_const_slow` (and returns `false` to fall back to
-/// `op_binary_const`).
-#[inline(never)]
-pub(super) fn try_binary_const_miss(
-    regs: &mut [Value],
-    active: &ActiveFrameCache,
-    meta: FrameMeta<'_>,
-    constants: &[Value],
-    inst: &RegInst,
-) -> bool {
-    let flags = inst.flags & !FLAG_SPEC_BIN_STATIC;
-    let lhs_local = (flags & FLAG_BIN_LHS_LOCAL) != 0;
-    let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
-    let fast_ok = (!lhs_local || active.fast_read_slot_hot(inst.b as usize))
-        && (!assign_dst || active.fast_assign_slot_hot(inst.a as usize));
-    if fast_ok {
-        try_binary_const_non_number(regs, constants, inst.a, inst.b, inst.c as usize, flags)
-    } else {
-        try_binary_const_slow(
-            regs,
-            active,
-            meta,
-            constants,
-            inst.a,
-            inst.b,
-            inst.c as usize,
-            flags,
-        )
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
@@ -1455,10 +1409,14 @@ pub(super) fn try_update_local_number<'s, const SLOW: bool>(
 ) -> bool {
     let slot = inst.reg_a();
     let flags = inst.flags();
-    let fast_ok = if !SLOW && (flags & FLAG_UPDATE_STATIC) != 0 {
-        debug_assert_eq!(active.active_reference_count, 0);
-        debug_assert!(active.debug_fast_assign_slot(slot.idx()));
-        true
+    let fast_ok = if !SLOW {
+        if (flags & FLAG_UPDATE_STATIC) != 0 {
+            debug_assert_eq!(active.active_reference_count, 0);
+            debug_assert!(active.debug_fast_assign_slot(slot.idx()));
+            true
+        } else {
+            active.fast_update_slot_cold(slot.idx())
+        }
     } else {
         active.active_reference_count == 0 && active.fast_assign_slot_hot(slot.idx())
     };

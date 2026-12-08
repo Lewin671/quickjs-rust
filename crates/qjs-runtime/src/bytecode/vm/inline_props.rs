@@ -106,7 +106,7 @@ fn try_fast_get_named_captured_local(
     assign_dst: bool,
     site: &NamedGetSite,
 ) -> bool {
-    if (64..128).contains(&slot) && (active.fast_read_locals & (1_u128 << slot)) != 0 {
+    if slot < 128 && (active.fast_read_locals & (1_u128 << slot)) != 0 {
         let hit = if slot == dst {
             try_fast_get_named_same_reg(regs, meta, dst, site)
         } else {
@@ -192,8 +192,15 @@ pub(super) fn try_fast_get_named_op<'s, const SLOW: bool>(
         if assign_dst {
             debug_assert!(active.debug_fast_assign_slot(dst.idx()));
         }
-    } else if assign_dst && !active.fast_assign_slot_hot(dst.idx()) {
-        return false;
+    } else if assign_dst {
+        let assign_ok = if !SLOW {
+            active.fast_assign_slot_cold(dst.idx())
+        } else {
+            active.fast_assign_slot_hot(dst.idx())
+        };
+        if !assign_ok {
+            return false;
+        }
     }
     let clear_reg: Option<Reg<'s>>;
     let hit = {
@@ -201,7 +208,7 @@ pub(super) fn try_fast_get_named_op<'s, const SLOW: bool>(
             GetNamedTarget::Local(slot) => {
                 if is_static {
                     debug_assert!(active.debug_fast_read_slot(slot.idx()));
-                } else if !active.fast_read_slot_hot(slot.idx()) {
+                } else if !SLOW || !active.fast_read_slot_hot(slot.idx()) {
                     return try_fast_get_named_captured_local(
                         regs.as_slice_mut(tables),
                         active,
@@ -304,17 +311,21 @@ pub(super) fn try_fast_get_prop_dense_hot<'s, const SLOW: bool>(
     let obj_is_local = (flags & 0x01) != 0;
     let key_is_local = (flags & 0x02) != 0;
     let assign_dst = (flags & 0x80) != 0;
-    let fast_ok = if !SLOW && (flags & FLAG_GET_PROP_STATIC) != 0 {
-        if obj_is_local {
-            debug_assert!(active.debug_fast_read_slot(obj_reg.idx()));
+    let fast_ok = if !SLOW {
+        if (flags & FLAG_GET_PROP_STATIC) != 0 {
+            if obj_is_local {
+                debug_assert!(active.debug_fast_read_slot(obj_reg.idx()));
+            }
+            if key_is_local {
+                debug_assert!(active.debug_fast_read_slot(key_reg.idx()));
+            }
+            if assign_dst {
+                debug_assert!(active.debug_fast_assign_slot(dst.idx()));
+            }
+            true
+        } else {
+            false
         }
-        if key_is_local {
-            debug_assert!(active.debug_fast_read_slot(key_reg.idx()));
-        }
-        if assign_dst {
-            debug_assert!(active.debug_fast_assign_slot(dst.idx()));
-        }
-        true
     } else {
         active.fast_read_opt_two_hot(obj_reg.idx(), obj_is_local, key_reg.idx(), key_is_local)
             && (!assign_dst || active.fast_assign_slot_hot(dst.idx()))
@@ -352,17 +363,21 @@ pub(super) fn try_fast_set_prop_dense_hot<'s, const SLOW: bool>(
         let obj_reg = inst.set_prop_obj_reg();
         let key_reg = inst.set_prop_key_reg();
         let val_reg = inst.reg_c();
-        let locals_ok = if !SLOW && (flags & FLAG_SET_PROP_STATIC) != 0 {
-            if obj_is_local {
-                debug_assert!(active.debug_fast_read_slot(obj_reg.idx()));
+        let locals_ok = if !SLOW {
+            if (flags & FLAG_SET_PROP_STATIC) != 0 {
+                if obj_is_local {
+                    debug_assert!(active.debug_fast_read_slot(obj_reg.idx()));
+                }
+                if key_is_local {
+                    debug_assert!(active.debug_fast_read_slot(key_reg.idx()));
+                }
+                if val_is_local {
+                    debug_assert!(active.debug_fast_read_slot(val_reg.idx()));
+                }
+                true
+            } else {
+                false
             }
-            if key_is_local {
-                debug_assert!(active.debug_fast_read_slot(key_reg.idx()));
-            }
-            if val_is_local {
-                debug_assert!(active.debug_fast_read_slot(val_reg.idx()));
-            }
-            true
         } else {
             active.fast_read_opt_three_hot(
                 obj_reg.idx(),
@@ -701,16 +716,22 @@ pub(super) fn try_fast_set_named<const SLOW: bool>(
         if obj_is_local {
             debug_assert!(active.debug_fast_read_slot(obj_reg as usize));
         }
-    } else if val_is_local && !fast_read_slot_128(active, val_reg) {
-        return false;
+    } else if val_is_local {
+        cold_if_fast::<SLOW>();
+        if !fast_read_slot_128(active, val_reg) {
+            return false;
+        }
     }
     if obj_is_this {
         return try_fast_set_named_this(regs, meta, dst, val_reg, cache, discard_res, val_is_local);
     }
-    if !is_static && obj_is_local && !fast_read_slot_128(active, obj_reg) {
-        return try_fast_set_named_captured(
-            regs, active, meta, dst, obj_reg, val_reg, cache, flags,
-        );
+    if !is_static && obj_is_local {
+        cold_if_fast::<SLOW>();
+        if !fast_read_slot_128(active, obj_reg) {
+            return try_fast_set_named_captured(
+                regs, active, meta, dst, obj_reg, val_reg, cache, flags,
+            );
+        }
     }
     if discard_res && !val_is_local && obj_reg < val_reg {
         let (head, tail) = regs.split_at_mut(val_reg as usize);
