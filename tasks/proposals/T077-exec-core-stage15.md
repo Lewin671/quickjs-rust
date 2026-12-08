@@ -213,4 +213,86 @@ Decision: **Option C** in two steps (recorded before the next runtime commit):
 
 ## 7. Implementation & Preview Receipts
 
-*(Populated after sub-step screens, pre-preview verification, and 3-block preview.)*
+### 7.1 Final Stage 15 Code Head & Net Scope
+
+- **Branch**: `agent/t077-exec-core-s15/agy` atop `main` `963d59b9baa066b064dd422ab049ced93d86faae`.
+- **Final code head**: `1875862b9b63ed2c5a7455f16d7976cfa5f93810` (tree-identical to kept S15.1 commit `cf040ba0`; net `crates/` diff vs `963d59b9`: 18 files, `+1,554/-254`, **zero new `unsafe`**).
+- **Retained sub-steps**: **S15.1** (static local-authority elision with post-peephole must-init dataflow, load-time `VerifiedInsts` proof in debug & release, and `cold_if_fast` branch weights).
+- **Reverted sub-steps** (each exercised `1 + 1` budget and reverted cleanly per Lead Amendment 3 / Lead Decision 1): **S15.0**, **S15.1b**, **S15.2**, **S15.3**, **S15.4**.
+- **Lead Decision 1 record**: S15.1b (branch-history-independent polymorphic IC scan in `CacheData::get_slow_into`) failed its `<= 1.010` wall gate on `sentinel/heterogeneous_property_read` after `1 + 1` (`1.1488w` pass 1, `1.1569w` repair 1 despite `-2.04%` instructions to `0.8864i`) and was reverted (`4844565e`). Per Lead Decision 1's stop rule, **the lead authorized retaining S15.1 and continuing the stage with that single non-call gate (`sentinel/heterogeneous_property_read`) knowingly failed**, to be adjudicated by the Stage contract and the held-out acceptance test.
+
+### 7.2 Sub-Step Screen & Codegen Ledger
+
+All 9-pair 40-case iMac screens report `cand / base` geomeans (`i` = instructions, `w` = wall) and `run_frame_dispatch::<false>` x86_64 codegen (`ASM_SUMMARY` baseline at `963d59b9`: `Vm::dispatch::<false>` `4,048 B`, `run_frame_dispatch::<false>` `14,766 B`, `insns=3,461`, `subq=152 B`, `rbp=215`, `pbc=0`).
+
+| Sub-step | Commit | Screen Job (Base) | Dev10 `i / w` | Ext14 `i / w` | Broad+Sent13 `i / w` | Extra3 `i / w` | `hetero_prop_read` `i / w` | `run_frame_dispatch::<false>` (`span / insns / subq / rbp / pbc`) | Outcome |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| S15.0 p1 | `51bd5cb1` | `20261208T100201Z-t077-s150-screen` (`963d59b9`) | `0.9712 / 0.9834` | `1.0023 / 0.9969` | `1.0018 / 1.0036` | `1.0001 / 1.0137` | `1.0000 / 1.0195` | `14,766 B / 3,461 / 152 / 215 / 0` | Repair |
+| S15.0-r1 | `9036552e` | `20261208T102134Z-t077-s150-r1-screen` (`963d59b9`) | `0.9721 / 0.9854` | `1.0017 / 1.0011` | `1.0015 / 1.0041` | `1.0000 / 1.0150` | `1.0000 / 1.0048` (`global_read 1.0319w`) | `14,766 B / 3,461 / 152 / 215 / 0` | **Reverted** (`4fea6c6b`) |
+| S15.1 p1 | `f00c41b6` | `20261208T110012Z-t077-s151-screen` (`963d59b9`) | `0.9670 / 0.9809` | `0.9730 / 0.9798` | `0.8932 / 0.9446` | `0.9466 / 0.9485` | `0.9128 / 1.2195` | `14,858 B / 3,470 / 152 / 253 / 0` | Repair |
+| S15.1-r1 | `0c95c8fb` | `20261208T114058Z-t077-s151-r1-screen` (`963d59b9`) | `0.9746 / 0.9822` | `0.9808 / 0.9793` | `0.8884 / 0.9125` | `0.9531 / 0.9598` | `0.9187 / 1.1929` | `13,984 B / 3,310 / 168 / 289 / 0` (`regs_ptr` spilled) | Stop -> Lead Decision 1 |
+| **S15.1 (kept)** | **`cf040ba0`** | **`20261208T120036Z-t077-s151-restored-screen` (`963d59b9`)** | **`0.9654 / 0.9733`** | **`0.9708 / 0.9668`** | **`0.8890 / 0.9224`** | **`0.9442 / 0.9293`** | **`0.9068 / 1.1440`** | **`14,858 B / 3,470 / 152 / 253 / 0`** (`%rbx`/`%r12`, 0 hoisted `-56(%rbp)`) | **KEPT** (Lead Decision 1) |
+| S15.1b p1 | `dd74c51d` | `20261208T121913Z-t077-s151b-screen` (`963d59b9`) | `0.9667 / 0.9767` | `0.9709 / 0.9721` | `0.8908 / 0.9250` | `0.9448 / 0.9578` | `0.9237 / 1.1488` | `14,858 B / 3,470 / 152 / 253 / 0` | Repair |
+| S15.1b-r1 | `e9094daa` | `20261208T123715Z-t077-s151b-r1-screen` (`963d59b9`) | `0.9666 / 0.9771` | `0.9705 / 0.9758` | `0.8874 / 0.9470` | `0.9442 / 0.9599` | `0.8864 / 1.1569` | `14,858 B / 3,470 / 152 / 253 / 0` | **Reverted** (`4844565e`) |
+| S15.2 p1 | `2d363e89` | `20261208T130109Z-t077-s152-screen` (`4844565e`) | `0.9952 / 1.0017` | `1.0004 / 1.0022` | `1.0001 / 1.0080` | `1.0000 / 1.0035` | `1.0000 / 1.0210` (vs S15.1) | `14,864 B / 3,528 / 152 / 252 / 0` | Repair |
+| S15.2-r1 | `f471dd0e` | `20261208T132020Z-t077-s152-r1-screen` (`4844565e`) | `0.9950 / 1.0056` | `1.0004 / 1.0052` | `0.9999 / 1.0152` | `1.0000 / 1.0124` | `1.0001 / 1.0706` (vs S15.1) | `14,864 B / 3,528 / 152 / 252 / 0` | **Reverted** (`c6450404`) |
+| S15.3 p1 | `185c3552` | `20261208T134736Z-t077-s153-screen` (`c6450404`) | `0.9995 / 1.0032` | `0.9992 / 1.0140` | `0.9992 / 1.0363` | `0.9970 / 1.0040` | `1.0000 / 1.0748` (vs S15.1) | `14,880 B / 3,520 / 152 / 252 / 0` | Repair |
+| S15.3-r1 | `520d20bf` | `20261208T140544Z-t077-s153-r1-screen` (`c6450404`) | `1.0020 / 0.9996` | `1.0013 / 1.0090` | `1.0010 / 1.0161` | `1.0005 / 1.0219` | `0.9972 / 1.0717` (vs S15.1) | `14,894 B / 3,446 / 152 / 251 / 0` | **Reverted** (`ace788c6`) |
+| S15.4 p1 | `dd95b508` | `20261208T143149Z-t077-s154-screen` (`ace788c6`) | `0.9999 / 0.9986` | `1.0028 / 1.0060` | `1.0047 / 1.0068` | `1.0054 / 1.0063` | `1.0000 / 1.0615` (vs S15.1) | `14,858 B / 3,470 / 152 / 253 / 0` | Repair |
+| S15.4-r1 | `96028be0` | `20261208T145615Z-t077-s154-r1-screen` (`ace788c6`) | `0.9979 / 1.0058` | `0.9995 / 0.9926` | `0.9993 / 0.9980` | `0.9962 / 0.9872` | `1.0000 / 1.0053` (vs S15.1) | `14,858 B / 3,470 / 152 / 253 / 0` | **Reverted** (`1875862b`) |
+
+`Vm::dispatch::<false>` stayed `4,048 B` (`insns=959`, `-1` vs `963d59b9`'s `960`), `Vm::dispatch::<true>` `3,550 B` (`+32 B` vs `963d59b9`), and all four `FastCtx` trampolines kept `pbc == 0` (`try_fast_return=190`, `try_fast_call_local=404`, `try_fast_call_global=542`, `try_fast_call_or_resolved=434`).
+
+### 7.3 3-Block Preview (`20261208T155814Z-t077-s15-preview`, `1875862b` vs `963d59b9`)
+
+All four aggregates pass `< 1.000` with `3/3` valid blocks across all lanes, `75/75` linearity pass, and `measurement_issues: []`:
+
+| Lane | Cases | Valid Blocks | `cand / base` (wall) | `cand / QuickJS-NG` |
+| --- | ---: | ---: | ---: | ---: |
+| **Development** | 10 | `3/3` | **`0.9747`** (`-2.53%`) | `1.2635×` |
+| **External** | 45 | `3/3` | **`0.9741`** (`-2.59%`) | **`0.9082×`** (`jetstream3 0.9751 / 1.0762×`, `kraken 0.9727 / 0.7137×`, `sunspider 0.9747 / 1.0008×`) |
+| **Broad+Sentinel** | 31 | `3/3` | **`0.9177`** (`-8.23%`) | **`0.8339×`** (`Broad 25: 0.9131 / 0.7931×`, `Sentinel 6: 0.9370 / 1.0277×`) |
+| **Portfolio (all)** | 86 | `3/3` | **`0.9535`** (`-4.65%`) | **`0.9151×`** |
+
+### 7.4 Development Per-Case Table & Materialization Counts (`1875862b` / `cf040ba0` vs `963d59b9`)
+
+| Case | 9-pair Screen `i / w` | 3-block Preview `cand/base` | 3-block `cand/NG` | `ord_call` | `fast_in` (`hit%`) | `fast_ret` | `mat_ev` | `mat_fr` |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `development/lodash/transform` | `0.9856 / 0.9885` | `0.9977` | `1.5936×` | 4,958,112 | 4,273,473 (`86.2%`) | 2,862,604 | 726,532 | 1,410,869 |
+| `development/meriyah/parse` | `0.9852 / 0.9986` | `1.0028` | `1.6879×` | 2,303,861 | 1,774,604 (`77.0%`) | 1,219,496 | 477,120 | 555,108 |
+| `development/immutable/persistent` | `0.9902 / 1.0039` | `1.0035` | `1.7300×` | 5,429,466 | 4,140,942 (`76.3%`) | 2,219,051 | 880,196 | 1,921,891 |
+| `development/moment/dates` | `0.9921 / 0.9891` | `1.0025` | `1.4881×` | 7,758,058 | 7,248,844 (`93.4%`) | 3,668,050 | 1,768,942 | 3,580,794 |
+| `development/diff/compare` | `0.9930 / 1.0086` | `1.0006` | `1.1998×` | 2,462,190 | 2,311,889 (`93.9%`) | 2,253,644 | 56,650 | 58,245 |
+| `development/papaparse/csv` | `0.9950 / 0.9942` | `0.9895` | `0.9994×` | 1,077,052 | 909,491 (`84.4%`) | 393,436 | 294,899 | 516,055 |
+| `development/js-yaml/document` | `0.9771 / 0.9816` | `0.9887` | `1.2042×` | 3,565,998 | 3,501,683 (`98.2%`) | 2,864,903 | 339,824 | 636,780 |
+| `development/big.js/arith` | `0.8533 / 0.8886` | `0.8939` | `0.8767×` | 31,237 | 18,302 (`58.6%`) | 0 | 17,404 | 18,302 |
+| `development/matter-js/simulate` | `0.8996 / 0.9094` | `0.9158` | `0.9823×` | 712,017 | 591,021 (`83.0%`) | 513,390 | 39,902 | 77,631 |
+| `development/graphlib/paths` | `0.9942 / 0.9790` | `0.9599` | `1.2041×` | 1,000,770 | 821,358 (`82.1%`) | 682,525 | 117,728 | 138,833 |
+
+### 7.5 Seven Cases Without Calls (`1875862b` / `cf040ba0` vs `963d59b9`)
+
+| Case | 9-pair Screen `i / w` | 3-block Preview `cand/base` | 3-block `cand/NG` | Gate Status |
+| --- | --- | ---: | ---: | --- |
+| `broad/local_read` | `0.6759 / 0.7089` | `0.7103` | `0.6956×` | PASS (`<= 1.010`) |
+| `broad/empty_loop` | `0.7607 / 0.7965` | `0.8019` | `0.6085×` | PASS (`<= 1.010`) |
+| `broad/property_read` | `0.8402 / 0.8984` | `0.9000` | `1.2818×` | PASS (`<= 1.010`) |
+| `broad/branch_arithmetic` | `0.8678 / 0.9330` | `0.9312` | `0.9733×` | PASS (`<= 1.010`) |
+| `broad/property_write` | `0.9409 / 0.9419` | `0.9465` | `1.1343×` | PASS (`<= 1.010`) |
+| `broad/global_read` | `0.9454 / 0.9420` | `0.9529` | `1.4948×` | PASS (`<= 1.010`) |
+| `sentinel/heterogeneous_property_read` | `0.9068 / 1.1440` | `1.1388` | `1.0956×` | **FAIL** (Lead Decision 1 authorized continuing after S15.1b failed `1+1`) |
+
+### 7.6 Pre-Preview Verification & Differential Fuzzing (`1875862b`)
+
+- **`./scripts/check.sh`**: PASS (`fmt`, `clippy`, `clippy --features agents`, `agents` tests 21/21, `clippy --features perf-counters`, `perf-counters` tests 12/12, `portable-value`, `check-file-size`, `check-context`, `cargo test` 2,457/2,457, Test262 subset 5,176/5,176).
+- **`./scripts/compare-qjs.sh`**: release `351/351` PASS; ASan nightly release (`-Zsanitizer=address`, `aarch64-apple-darwin`) `351/351` PASS, `0` ASan findings.
+- **Miri** (`-Zmiri-strict-provenance -Zmiri-tree-borrows -Zmiri-symbolic-alignment-check`, `bytecode::vm::unchecked`): `17/17` PASS, `0` errors.
+- **Dual debug binding/poisoning stress**:
+  - `QJS_VERIFY_BINDINGS=1 QJS_POISON_RELEASED_SCOPES=1`: `2,457/2,457` PASS.
+  - `QJS_VERIFY_BINDINGS=1 QJS_POISON_RELEASED_SCOPES=1 QJS_FORCE_EVAL_EXPOSURE=1`: `2,457/2,457` PASS.
+- **Recursion depth probe** (`T077-s3a-depth-probe.py`): debug `forEach=1233`, `map=1193`, `reduce=1202`, `yield_star=495` (all `>= 1195/1158/1167/490`, remaining 10 cases at `4096` cap); release all `14/14` at `4096` cap.
+- **Differential fuzzing vs `main` `963d59b9`** (`2,830` total seeds, **`0` divergences, `0` ASan findings**):
+  - Amendment 1 post-S15.1 campaign (identical tree `f00c41b6`): `binding_fuzz` `240/240` (`MATCH=153, PRE=87`, `0` divergences), `fuzzs8` debug+verify+poison `200/200` (`h_ne_b=0`, 36 pre-existing identical `LEAK/NOFIN`).
+  - Pre-preview full campaign (`1875862b` vs `963d59b9`): `fuzz(rel)` 200, `fuzzcall(rel)` 500, `fuzzcall(dbg)` 100, `fuzzic(rel)` 400, `fuzzcb(rel)` 300, `recfuzz(rel)` 150, `fuzzs8(rel)` 400 (`59` pre-existing identical `LEAK/NOFIN`), `fuzzs8(dbg+verify+poison+ic)` 100 (`11` pre-existing identical), `fuzzcall(asan)` 100, `fuzzs8(asan)` 100 (`13` pre-existing identical), `recfuzz(asan)` 40 — **`total_diffs=0`, `asan=0`**.
+- **Complete Test262 `--exact --all` + `Atomics` agents**:
+  - `QJS_CLI_PROFILE=release ./scripts/find-qjsng-gaps.sh --exact --all --no-recommend`: `42,610/42,610` eligible PASS (`0` fail, `0` timeout, `42,540` `both_pass`, `70` `rust_pass_ng_nonpass`, `62` `not_run` = 61 agent-gated Atomics + 1 pre-existing RegExp `Symbol.split`).
+  - `QJS_CLI_PROFILE=release QJS_AGENTS=1 ./scripts/find-qjsng-gaps.sh --exact --all --filter test/built-ins/Atomics/ --no-recommend`: `289/289` PASS (`0` gaps, `0` fail, `0` timeout).
