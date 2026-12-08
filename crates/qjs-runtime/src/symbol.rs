@@ -278,16 +278,11 @@ pub(crate) fn symbol_function_name_description(object: &ObjectRef) -> Option<cra
     }
 }
 
-const TO_STRING_TAG_INDEX: usize = 13;
-
-#[inline(always)]
-pub(crate) fn realm_to_string_tag_symbol_ref(realm: &crate::function::Realm) -> Option<&ObjectRef> {
-    debug_assert_eq!(WELL_KNOWN_SYMBOL_NAMES[TO_STRING_TAG_INDEX], "toStringTag");
-    realm.well_known_symbol_ref(TO_STRING_TAG_INDEX)
-}
-
 pub(crate) fn realm_to_string_tag_symbol(realm: &crate::function::Realm) -> Option<ObjectRef> {
-    realm_to_string_tag_symbol_ref(realm).cloned()
+    let index = WELL_KNOWN_SYMBOL_NAMES
+        .iter()
+        .position(|name| *name == "toStringTag")?;
+    realm.well_known_symbol(index)
 }
 
 pub(crate) fn to_string_tag_symbol(env: &crate::context::Context<'_>) -> Option<ObjectRef> {

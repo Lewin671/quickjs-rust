@@ -157,47 +157,7 @@ fn num_or_undef(value: Option<&Value>) -> Option<f64> {
     }
 }
 
-#[inline(never)]
 fn eval_fast_native_in_place(
-    native: NativeFunction,
-    realm: &Realm,
-    this_val: &Value,
-    args: &mut [Value],
-) -> Option<Value> {
-    if native == NativeFunction::FunctionPrototypeCall {
-        return fast_function_prototype_call(realm, this_val, args);
-    }
-    eval_fast_native_core(native, realm, this_val, args)
-}
-
-#[cold]
-#[inline(never)]
-fn fast_function_prototype_call(
-    realm: &Realm,
-    this_val: &Value,
-    args: &mut [Value],
-) -> Option<Value> {
-    let func = this_val.as_function()?;
-    if func.bound.is_some() || func.is_class_constructor || func.native_entry.is_none() {
-        return None;
-    }
-    let inner = func.native?;
-    if inner == NativeFunction::FunctionPrototypeCall {
-        return None;
-    }
-    let inner_realm = func.realm().unwrap_or(realm);
-    let (call_this, call_args): (&Value, &mut [Value]) = match args.split_first_mut() {
-        Some((call_this, call_args)) => (call_this, call_args),
-        None => (const { &Value::undefined() }, &mut []),
-    };
-    if inner == NativeFunction::ObjectPrototypeToString {
-        return fast_object_prototype_to_string(inner_realm, call_this, true);
-    }
-    eval_fast_native_core(inner, inner_realm, call_this, call_args)
-}
-
-#[inline(never)]
-fn eval_fast_native_core(
     native: NativeFunction,
     realm: &Realm,
     this_val: &Value,
@@ -639,24 +599,15 @@ fn eval_fast_native_core(
         }
         NativeFunction::ObjectPrototypeHasOwnProperty => {
             let obj = this_val.as_object()?;
-            if obj.is_module_namespace_exotic()
-                || obj.is_typed_array_exotic()
-                || crate::symbol::is_symbol_primitive(obj)
-            {
+            if obj.is_module_namespace_exotic() || obj.is_typed_array_exotic() {
                 return None;
             }
             let key = args.first().and_then(crate::Value::as_js_string)?;
             Some(Value::boolean(obj.has_own_property_js(key)))
         }
-        NativeFunction::ObjectPrototypeToString => {
-            fast_object_prototype_to_string(realm, this_val, false)
-        }
         NativeFunction::ObjectHasOwn => {
             let obj = args.first().and_then(crate::Value::as_object)?;
-            if obj.is_module_namespace_exotic()
-                || obj.is_typed_array_exotic()
-                || crate::symbol::is_symbol_primitive(obj)
-            {
+            if obj.is_module_namespace_exotic() || obj.is_typed_array_exotic() {
                 return None;
             }
             let key = args.get(1).and_then(crate::Value::as_js_string)?;
@@ -938,159 +889,6 @@ fn eval_fast_native_core(
     }
 }
 
-enum ToStringTagWalk {
-    UseDefault,
-    Custom(JsString),
-    Fallback,
-}
-
-#[inline]
-fn inspect_to_string_tag_prop(prop: crate::Property) -> ToStringTagWalk {
-    if prop.is_accessor() {
-        return ToStringTagWalk::Fallback;
-    }
-    match prop.value.as_js_string() {
-        Some(tag) => ToStringTagWalk::Custom(tag.clone()),
-        None => ToStringTagWalk::UseDefault,
-    }
-}
-
-/// Walks the entire prototype chain from `start` looking for `@@toStringTag`.
-/// Any accessor, Proxy, or exotic object anywhere on the chain returns
-/// `ToStringTagWalk::Fallback` so the full native runs with observable traps.
-fn walk_to_string_tag_chain(
-    start: crate::Prototype,
-    tag_sym: &crate::ObjectRef,
-) -> ToStringTagWalk {
-    let mut cur = Some(start);
-    for _ in 0..64 {
-        let Some(node) = cur else {
-            return ToStringTagWalk::UseDefault;
-        };
-        match node {
-            crate::Prototype::Proxy(_) => return ToStringTagWalk::Fallback,
-            crate::Prototype::Object(obj) => {
-                if obj.is_module_namespace_exotic()
-                    || obj.is_typed_array_exotic()
-                    || crate::symbol::is_symbol_primitive(&obj)
-                    || obj.is_array_prototype_exotic()
-                {
-                    return ToStringTagWalk::Fallback;
-                }
-                if let Some(prop) = obj.own_symbol_property(tag_sym) {
-                    return inspect_to_string_tag_prop(prop);
-                }
-                cur = obj.prototype_slot();
-            }
-            crate::Prototype::Array(arr) => {
-                if let Some(prop) = arr.array_ref().own_symbol_property(tag_sym) {
-                    return inspect_to_string_tag_prop(prop);
-                }
-                cur = arr.effective_prototype_slot();
-            }
-            crate::Prototype::Function(func) => {
-                if let Some(prop) = func.own_symbol_property(tag_sym) {
-                    return inspect_to_string_tag_prop(prop);
-                }
-                cur = func.effective_internal_prototype();
-            }
-            crate::Prototype::Map(map) => {
-                let obj = map.object().clone();
-                if let Some(prop) = obj.own_symbol_property(tag_sym) {
-                    return inspect_to_string_tag_prop(prop);
-                }
-                cur = obj.prototype_slot();
-            }
-            crate::Prototype::Set(set) => {
-                let obj = set.object().clone();
-                if let Some(prop) = obj.own_symbol_property(tag_sym) {
-                    return inspect_to_string_tag_prop(prop);
-                }
-                cur = obj.prototype_slot();
-            }
-        }
-    }
-    ToStringTagWalk::Fallback
-}
-
-#[inline(never)]
-fn fast_object_prototype_to_string(
-    realm: &Realm,
-    this_val: &Value,
-    callee_realm_verified: bool,
-) -> Option<Value> {
-    let (default_tag, start) = match this_val.view() {
-        crate::ValueView::Undefined => return Some(Value::string("[object Undefined]".into())),
-        crate::ValueView::Null => return Some(Value::string("[object Null]".into())),
-        crate::ValueView::Number(_) if callee_realm_verified => (
-            "[object Number]",
-            crate::Prototype::Object(realm.number_prototype_ref()?.clone()),
-        ),
-        crate::ValueView::String(_) if callee_realm_verified => (
-            "[object String]",
-            crate::Prototype::Object(realm.string_prototype_ref()?.clone()),
-        ),
-        crate::ValueView::Boolean(_) if callee_realm_verified => (
-            "[object Boolean]",
-            crate::Prototype::Object(realm.boolean_prototype_ref()?.clone()),
-        ),
-        crate::ValueView::Number(_)
-        | crate::ValueView::String(_)
-        | crate::ValueView::Boolean(_) => {
-            return None;
-        }
-        crate::ValueView::Array(arr) => ("[object Array]", crate::Prototype::array(arr.clone())),
-        crate::ValueView::Function(func) => (
-            "[object Function]",
-            crate::Prototype::Function(func.clone()),
-        ),
-        crate::ValueView::Map(map) => ("[object Object]", crate::Prototype::Map(map.clone())),
-        crate::ValueView::Set(set) => ("[object Object]", crate::Prototype::Set(set.clone())),
-        crate::ValueView::Object(obj) => {
-            if obj.is_module_namespace_exotic()
-                || obj.is_typed_array_exotic()
-                || crate::symbol::is_symbol_primitive(obj)
-                || obj.is_array_prototype_exotic()
-            {
-                return None;
-            }
-            let tag = if crate::boolean::is_boolean_object(obj) {
-                "[object Boolean]"
-            } else if crate::bigint::is_bigint_object(obj) {
-                "[object Object]"
-            } else if crate::number::is_number_object(obj) {
-                "[object Number]"
-            } else if crate::string::is_string_object(obj) {
-                "[object String]"
-            } else if crate::date::is_date_object(obj) {
-                "[object Date]"
-            } else if obj.is_regexp_object() {
-                "[object RegExp]"
-            } else if crate::error::is_error_object(obj) {
-                "[object Error]"
-            } else if obj.to_string_tag().as_deref() == Some("Arguments") {
-                "[object Arguments]"
-            } else {
-                "[object Object]"
-            };
-            (tag, crate::Prototype::Object(obj.clone()))
-        }
-        crate::ValueView::BigInt(_) | crate::ValueView::Proxy(_) => return None,
-    };
-    let tag_sym = crate::symbol::realm_to_string_tag_symbol_ref(realm)?;
-    match walk_to_string_tag_chain(start, tag_sym) {
-        ToStringTagWalk::UseDefault => Some(Value::string(default_tag.into())),
-        ToStringTagWalk::Custom(tag) => {
-            let mut builder = crate::value::JsStringBuilder::with_capacity(9 + tag.len_units());
-            builder.push_str("[object ");
-            builder.push_js_string(&tag);
-            builder.push_ascii_byte(b']');
-            Some(Value::string(builder.finish()))
-        }
-        ToStringTagWalk::Fallback => None,
-    }
-}
-
 #[inline(always)]
 fn fast_slice_index(length: usize, value: Option<&Value>, default: usize) -> Option<usize> {
     match value.as_ref().map(|v| v.view()) {
@@ -1367,77 +1165,6 @@ mod tests {
             ),
             Ok(Value::string(
                 "true|4|true|8|false|0|true|9|true|true|true|false|true|hi|hi  |  hi|okok|false:true:false|true"
-                    .into()
-            ))
-        );
-    }
-
-    #[test]
-    fn fast_object_to_string_function_call_forwarding_and_number_to_string() {
-        assert_eq!(
-            eval(
-                r#"
-                function testAll() {
-                    const toStr = Object.prototype.toString;
-                    const hasOwn = Object.prototype.hasOwnProperty;
-                    let getterCalls = 0;
-                    const getterProto = {};
-                    Object.defineProperty(getterProto, Symbol.toStringTag, {
-                        get() { getterCalls += 1; return "DynTag"; }
-                    });
-                    const childOfGetter = Object.create(getterProto);
-                    const dataProto = { [Symbol.toStringTag]: "DataTag" };
-                    const childOfData = Object.create(dataProto);
-                    const proxyProto = new Proxy({}, {
-                        get(target, prop, recv) {
-                            if (prop === Symbol.toStringTag) return "ProxyTag";
-                            return Reflect.get(target, prop, recv);
-                        }
-                    });
-                    const childOfProxy = Object.create(proxyProto);
-                    const nullArr = [];
-                    Object.setPrototypeOf(nullArr, null);
-                    let hopNullErr = false;
-                    try { hasOwn.call(null, "a"); } catch (e) { hopNullErr = e instanceof TypeError; }
-                    let numToStrNullErr = false;
-                    try { Number.prototype.toString.call(null); } catch (e) { numToStrNullErr = e instanceof TypeError; }
-                    const n = 255;
-                    const sliced = Array.prototype.slice.call([10, 20, 30], 1);
-                    return [
-                        toStr.call(undefined),
-                        toStr.call(null),
-                        toStr.call(42),
-                        toStr.call("s"),
-                        toStr.call(true),
-                        toStr.call({}),
-                        toStr.call([1, 2]),
-                        toStr.call(nullArr),
-                        toStr.call(function() {}),
-                        toStr.call(new Map()),
-                        toStr.call(new Set()),
-                        toStr.call(new Date(0)),
-                        toStr.call(/a/),
-                        toStr.call(new Error("e")),
-                        toStr.call(arguments),
-                        toStr.call(childOfData),
-                        toStr.call(childOfGetter),
-                        getterCalls,
-                        toStr.call(childOfProxy),
-                        hasOwn.call({ a: 1 }, "a"),
-                        hasOwn.call({ a: 1 }, "toString"),
-                        hopNullErr,
-                        numToStrNullErr,
-                        n.toString(16),
-                        (42).toString(),
-                        Number.prototype.toString.call(255, 16),
-                        sliced.join(",")
-                    ].join("|");
-                }
-                testAll();
-                "#
-            ),
-            Ok(Value::string(
-                "[object Undefined]|[object Null]|[object Number]|[object String]|[object Boolean]|[object Object]|[object Array]|[object Array]|[object Function]|[object Map]|[object Set]|[object Date]|[object RegExp]|[object Error]|[object Arguments]|[object DataTag]|[object DynTag]|1|[object ProxyTag]|true|false|true|true|ff|42|ff|20,30"
                     .into()
             ))
         );

@@ -400,23 +400,8 @@ impl RealmState {
         self.well_known_symbols.get()?.get(index).cloned()
     }
 
-    #[inline(always)]
-    pub(crate) fn well_known_symbol_ref(&self, index: usize) -> Option<&ObjectRef> {
-        self.well_known_symbols.get()?.get(index)
-    }
-
     pub(crate) fn number_prototype(&self) -> Option<ObjectRef> {
         self.number_prototype.get().cloned()
-    }
-
-    #[inline(always)]
-    pub(crate) fn number_prototype_ref(&self) -> Option<&ObjectRef> {
-        self.number_prototype.get()
-    }
-
-    #[inline(always)]
-    pub(crate) fn boolean_prototype_ref(&self) -> Option<&ObjectRef> {
-        self.other_primitive_prototypes[0].get()
     }
 
     pub(crate) fn initialize_string_prototype(&self, prototype: ObjectRef) {

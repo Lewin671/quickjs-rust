@@ -596,29 +596,10 @@ fn fast_get_named_method_into(
         crate::ValueView::Array(_) | crate::ValueView::Map(_) | crate::ValueView::Set(_) => {
             return site.cache.get_value_into(object, dst);
         }
-        crate::ValueView::Number(_) => {
-            return fast_get_named_method_number_into(realm, domain, bytecode, site, dst);
-        }
         _ => return false,
     };
     site.cache
         .get_hot_method_into(domain, Some(bytecode), Some(site.name), receiver, dst)
-}
-
-#[cold]
-#[inline(never)]
-fn fast_get_named_method_number_into(
-    realm: &Realm,
-    domain: &crate::property::atom::AtomDomain,
-    bytecode: &Bytecode,
-    site: &NamedGetSite,
-    dst: &mut Value,
-) -> bool {
-    let Some(proto) = realm.number_prototype_ref() else {
-        return false;
-    };
-    site.cache
-        .get_hot_method_into(domain, Some(bytecode), Some(site.name), proto, dst)
 }
 
 #[inline(always)]
@@ -1592,13 +1573,6 @@ fn fast_get_named_non_object_into(
         }
         crate::ValueView::String(_) if site.is_non_index => {
             let Some(proto) = realm.string_prototype_ref() else {
-                return false;
-            };
-            site.cache
-                .get_hot_own_shared_into(domain, Some(bytecode), Some(site.name), proto, dst)
-        }
-        crate::ValueView::Number(_) => {
-            let Some(proto) = realm.number_prototype_ref() else {
                 return false;
             };
             site.cache
