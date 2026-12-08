@@ -868,9 +868,11 @@ impl<'s> Pc<'s> {
 
     /// Returns a shared reference to the current instruction at `self`.
     #[inline(always)]
-    pub(super) fn inst_ref<'c>(self) -> &'c RegInst {
+    pub(super) fn inst_ref(self) -> &'s RegInst {
         // SAFETY: Every `Pc<'s>` points to a valid initialized `RegInst` within the
-        // active frame's `'c`-live `VerifiedInsts` slice.
+        // verified instruction slice branded `'s`, which outlives the returned
+        // reference; the lifetime is tied to the brand so safe callers cannot
+        // extend it.
         unsafe { &*self.0 }
     }
 
