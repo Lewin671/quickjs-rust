@@ -5,6 +5,9 @@ use crate::property::atom::KeyLease;
 
 impl ObjectRef {
     fn define_key(&self, key: &KeyLease, property: Property) {
+        if property.is_accessor() || property.value.is_cycle_capable() {
+            self.ensure_gc_registered();
+        }
         let mut store = self.0.properties.borrow_mut();
         let lookup = store
             .lookup(key)
@@ -44,6 +47,9 @@ impl ObjectRef {
         self.set_lease(&lease, value);
     }
     fn set_lease(&self, lease: &KeyLease, value: Value) {
+        if value.is_cycle_capable() {
+            self.ensure_gc_registered();
+        }
         let mut store = self.0.properties.borrow_mut();
         let lookup = store.lookup(lease).expect("own domain");
         let property = match lookup.descriptor() {
@@ -211,6 +217,9 @@ impl ObjectRef {
         if self.0.flag(super::flags::STRING_INDICES) && self.virtual_index_property(key).is_some() {
             return OwnDataPropertyWrite::ReadOnly;
         }
+        if value.is_cycle_capable() {
+            self.ensure_gc_registered();
+        }
         self.0
             .properties
             .borrow_mut()
@@ -229,6 +238,9 @@ impl ObjectRef {
             && self.virtual_index_property_js(key).is_some()
         {
             return OwnDataPropertyWrite::ReadOnly;
+        }
+        if value.is_cycle_capable() {
+            self.ensure_gc_registered();
         }
         self.0
             .properties

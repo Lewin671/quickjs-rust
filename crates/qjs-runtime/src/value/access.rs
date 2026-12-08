@@ -252,6 +252,24 @@ impl Value {
         }
     }
 
+    /// Returns `true` when `self` is a heap container traced by
+    /// [`crate::gc::GcVisitor::visit_value`] (`Object`, `Array`, `Function`,
+    /// `Map`, `Set`, `Proxy`) that can participate in a reference cycle.
+    /// Returns `false` for leaf primitives (`Number`, `Boolean`, `Null`,
+    /// `Undefined`, `String`, `BigInt`).
+    #[inline(always)]
+    pub(crate) fn is_cycle_capable(&self) -> bool {
+        matches!(
+            self.0.view(),
+            ValueView::Object(_)
+                | ValueView::Array(_)
+                | ValueView::Function(_)
+                | ValueView::Map(_)
+                | ValueView::Set(_)
+                | ValueView::Proxy(_)
+        )
+    }
+
     /// Zero-cost borrowed classification of this value.
     #[cfg_attr(not(debug_assertions), inline(always))]
     #[must_use]

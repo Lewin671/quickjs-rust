@@ -66,6 +66,9 @@ impl ObjectRef {
                 ..decline()
             };
         }
+        if value.is_cycle_capable() {
+            self.ensure_gc_registered();
+        }
         let mut store = self.0.properties.borrow_mut();
         let normalized;
         let key = if key.belongs_to(store.domain()) {

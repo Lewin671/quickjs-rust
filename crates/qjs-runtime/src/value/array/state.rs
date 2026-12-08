@@ -1,13 +1,14 @@
-//! Array logical length and five flags share one scalar word.
+//! Array logical length and six flags share one scalar word.
 //! Low flag bits leave a shift-only length read; host overflow is rejected.
 use std::cell::Cell;
-const LENGTH: u64 = (1 << 59) - 1;
-const FLAGS: u64 = 31;
+const LENGTH: u64 = (1 << 58) - 1;
+const FLAGS: u64 = 63;
 const WRITABLE: u64 = 1;
 const EXTENSIBLE: u64 = 2;
 const SEALED: u64 = 4;
 const FROZEN: u64 = 8;
 const ORPHAN_SWEEP: u64 = 16;
+const GC_REGISTERED: u64 = 32;
 pub(super) struct PackedState(Cell<u64>);
 impl PackedState {
     pub(super) fn new(length: usize) -> Self {
@@ -15,11 +16,11 @@ impl PackedState {
             (length as u64) <= LENGTH,
             "array host length exceeds representation"
         );
-        Self(Cell::new(((length as u64) << 5) | WRITABLE | EXTENSIBLE))
+        Self(Cell::new(((length as u64) << 6) | WRITABLE | EXTENSIBLE))
     }
     #[inline(always)]
     pub(super) fn length(&self) -> usize {
-        (self.0.get() >> 5) as usize
+        (self.0.get() >> 6) as usize
     }
     #[inline(always)]
     pub(super) fn set_length(&self, length: usize) {
@@ -27,7 +28,7 @@ impl PackedState {
             (length as u64) <= LENGTH,
             "array host length exceeds representation"
         );
-        self.0.set((self.0.get() & FLAGS) | ((length as u64) << 5));
+        self.0.set((self.0.get() & FLAGS) | ((length as u64) << 6));
     }
     fn set(&self, bit: u64, value: bool) {
         self.0.set(if value {
@@ -51,6 +52,10 @@ impl PackedState {
     pub(super) fn orphan_sweep(&self) -> bool {
         self.0.get() & ORPHAN_SWEEP != 0
     }
+    #[inline(always)]
+    pub(super) fn gc_registered(&self) -> bool {
+        self.0.get() & GC_REGISTERED != 0
+    }
     pub(super) fn set_length_writable(&self, value: bool) {
         self.set(WRITABLE, value);
     }
@@ -65,6 +70,10 @@ impl PackedState {
     }
     pub(super) fn set_orphan_sweep(&self, value: bool) {
         self.set(ORPHAN_SWEEP, value);
+    }
+    #[inline(always)]
+    pub(super) fn set_gc_registered(&self, value: bool) {
+        self.set(GC_REGISTERED, value);
     }
 }
 

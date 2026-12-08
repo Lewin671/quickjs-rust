@@ -161,6 +161,7 @@ impl CacheData {
         if object.named_kind() != Some(0) || !object.is_extensible() {
             return Err(value);
         }
+        let cycle_capable = value.is_cycle_capable();
         let mut cell = Some(value);
         let mut appended = None;
         object.with_named_mut(|store| {
@@ -186,6 +187,9 @@ impl CacheData {
         });
         drop(state);
         if let Some(is_index) = appended {
+            if cycle_capable {
+                object.ensure_gc_registered();
+            }
             object.note_cached_append(is_index);
             Ok(OwnDataPropertyWrite::Written)
         } else {
@@ -258,6 +262,9 @@ impl CacheData {
                 }
                 None
             });
+            if matches!(result, Some(OwnDataPropertyWrite::Written)) && value.is_cycle_capable() {
+                object.ensure_gc_registered();
+            }
             if let Some(index) = appended {
                 object.note_cached_append(index);
             }
@@ -320,6 +327,9 @@ impl CacheData {
             });
             drop(state);
             if let Some(is_index) = appended {
+                if value.is_cycle_capable() {
+                    object.ensure_gc_registered();
+                }
                 object.note_cached_append(is_index);
                 return Some(OwnDataPropertyWrite::Written);
             }
@@ -347,7 +357,7 @@ impl CacheData {
         object: &ObjectRef,
         value: &Value,
     ) -> Option<OwnDataPropertyWrite> {
-        object.with_named_mut(|store| {
+        let result = object.with_named_mut(|store| {
             let entry = match &state.entries {
                 Entries::MonoFirst | Entries::Mono(_) => state.entries.mono(&self.first),
                 Entries::Poly(es) => es.iter().find(|e| store.matches_own_version(&e.version)),
@@ -369,7 +379,11 @@ impl CacheData {
                     .then_some(OwnDataPropertyWrite::Written);
             }
             None
-        })
+        });
+        if matches!(result, Some(OwnDataPropertyWrite::Written)) && value.is_cycle_capable() {
+            object.ensure_gc_registered();
+        }
+        result
     }
 
     #[inline(never)]
@@ -397,6 +411,7 @@ impl CacheData {
             && object.named_kind() == Some(0)
             && object.is_extensible()
         {
+            let cycle_capable = value.is_cycle_capable();
             let mut cell = Some(value);
             let mut appended = None;
             object.with_named_mut(|store| {
@@ -422,6 +437,9 @@ impl CacheData {
             });
             drop(state);
             if let Some(is_index) = appended {
+                if cycle_capable {
+                    object.ensure_gc_registered();
+                }
                 object.note_cached_append(is_index);
                 return Ok(OwnDataPropertyWrite::Written);
             }
@@ -449,6 +467,7 @@ impl CacheData {
         object: &ObjectRef,
         value: Value,
     ) -> Result<OwnDataPropertyWrite, Value> {
+        let cycle_capable = value.is_cycle_capable();
         let mut cell = Some(value);
         let ok = object.with_named_mut(|store| {
             let entry = match &state.entries {
@@ -470,6 +489,9 @@ impl CacheData {
             false
         });
         if ok {
+            if cycle_capable {
+                object.ensure_gc_registered();
+            }
             Ok(OwnDataPropertyWrite::Written)
         } else {
             Err(cell.unwrap_or(Value::undefined()))

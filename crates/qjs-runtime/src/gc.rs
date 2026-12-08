@@ -212,6 +212,7 @@ struct OrphanRoot {
 #[derive(Default)]
 pub(crate) struct GcWeakLists {
     busy: Cell<bool>,
+    orphaned: Cell<bool>,
     allocation_debt: Cell<usize>,
     objects: RefCell<WeakBucket<ObjectWeakRef>>,
     arrays: RefCell<WeakBucket<ArrayWeakRef>>,
@@ -230,11 +231,16 @@ pub(crate) struct GcWeakLists {
 
 impl GcWeakLists {
     #[inline]
-    fn bump_debt(&self) {
+    pub(crate) fn bump_debt(&self) {
         if !self.busy.get() {
             self.allocation_debt
                 .set(self.allocation_debt.get().saturating_add(1));
         }
+    }
+
+    #[inline(always)]
+    pub(crate) fn is_orphaned(&self) -> bool {
+        self.orphaned.get()
     }
 
     #[inline]
@@ -1349,6 +1355,7 @@ fn collect_cycles_and_sweep_inner(
     // bindings or strong namespace caches.
     let mut deferred_teardown: Vec<Value> = Vec::new();
     if arm_orphan_roots {
+        gc.orphaned.set(true);
         {
             let mut caches = gc.bound_caches.borrow_mut();
             for entry in caches.items.drain(..) {

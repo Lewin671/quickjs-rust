@@ -154,7 +154,7 @@ impl CacheData {
         // retain the general cold guard until publication; do not allocate a
         // Full authority solely to record a pure empty/virtual read.
         match target {
-            NamedTarget::Object(o) => o.with_named_mut(NamedStore::materialize_layout),
+            NamedTarget::Object(o) => o.materialize_layout(),
             NamedTarget::Map(m) => m
                 .object_ref()
                 .with_named_mut(NamedStore::materialize_layout),
@@ -310,7 +310,7 @@ fn record_mega_resolution(
     if !object.with_named(|s| s.domain().ptr_eq(domain)) {
         return;
     }
-    object.with_named_mut(NamedStore::materialize_layout);
+    object.materialize_layout();
     let (layout_id, epoch) = object.with_named(|s| (s.layout_id(), s.mega_epoch()));
     let admission = match resolution.probe {
         Probe::Data { slot, .. } if !resolution.inherited => MegaAdmission::OwnData { slot },

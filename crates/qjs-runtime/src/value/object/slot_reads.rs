@@ -103,6 +103,10 @@ impl ObjectRef {
         read(&self.0.properties.borrow())
     }
     #[inline(always)]
+    pub(crate) fn materialize_layout(&self) {
+        self.0.properties.borrow_mut().materialize_layout();
+    }
+    #[inline(always)]
     pub(crate) fn with_named_mut<R>(
         &self,
         write: impl FnOnce(&mut super::super::layout::NamedStore) -> R,
@@ -267,6 +271,9 @@ impl ObjectRef {
             let cloned = crate::bytecode::frame_bank::clone_value_fast(value);
             let old = std::mem::replace(target, cloned);
             drop(store);
+            if value.is_cycle_capable() {
+                self.ensure_gc_registered();
+            }
             crate::bytecode::frame_bank::discard(old);
             return Some(crate::value::OwnDataPropertyWrite::Written);
         }
@@ -311,8 +318,12 @@ impl ObjectRef {
         {
             return Ok(());
         }
+        let cycle_capable = value.is_cycle_capable();
         let old = std::mem::replace(target, value);
         drop(store);
+        if cycle_capable {
+            self.ensure_gc_registered();
+        }
         crate::bytecode::frame_bank::discard(old);
         Ok(())
     }
@@ -340,8 +351,12 @@ impl ObjectRef {
         {
             return Ok(());
         }
+        let cycle_capable = value.is_cycle_capable();
         let old = std::mem::replace(target, value);
         drop(store);
+        if cycle_capable {
+            self.ensure_gc_registered();
+        }
         crate::bytecode::frame_bank::discard(old);
         Ok(())
     }
@@ -367,6 +382,9 @@ impl ObjectRef {
         let cloned = value.clone();
         let old = std::mem::replace(target, cloned);
         drop(store);
+        if value.is_cycle_capable() {
+            self.ensure_gc_registered();
+        }
         drop(old);
         true
     }
