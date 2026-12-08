@@ -534,7 +534,6 @@ impl BuiltinSlot {
 
 impl ObjectRef {
     fn set_builtin_slot(&self, slot: BuiltinSlot) {
-        self.ensure_gc_registered();
         match self.0.cold.get() {
             None => {
                 let _ = self.0.cold.set(ColdPayload::new_slot(slot));

@@ -103,10 +103,6 @@ impl ObjectRef {
         read(&self.0.properties.borrow())
     }
     #[inline(always)]
-    pub(crate) fn materialize_layout(&self) {
-        self.0.properties.borrow_mut().materialize_layout();
-    }
-    #[inline(always)]
     pub(crate) fn with_named_mut<R>(
         &self,
         write: impl FnOnce(&mut super::super::layout::NamedStore) -> R,
@@ -271,9 +267,6 @@ impl ObjectRef {
             let cloned = crate::bytecode::frame_bank::clone_value_fast(value);
             let old = std::mem::replace(target, cloned);
             drop(store);
-            if value.is_cycle_capable() {
-                self.ensure_gc_registered();
-            }
             crate::bytecode::frame_bank::discard(old);
             return Some(crate::value::OwnDataPropertyWrite::Written);
         }
@@ -318,13 +311,6 @@ impl ObjectRef {
         {
             return Ok(());
         }
-        // First cycle-capable write into an unregistered object declines to
-        // the out-of-line slow path once (avoiding a `register_gc_cold` call
-        // edge inside `run_frame_dispatch::<false>`), after which
-        // `GC_REGISTERED` is permanently set.
-        if !self.0.flag(super::flags::GC_REGISTERED) && value.is_cycle_capable() {
-            return Err(value);
-        }
         let old = std::mem::replace(target, value);
         drop(store);
         crate::bytecode::frame_bank::discard(old);
@@ -354,13 +340,6 @@ impl ObjectRef {
         {
             return Ok(());
         }
-        // First cycle-capable write into an unregistered object declines to
-        // the out-of-line slow path once (avoiding a `register_gc_cold` call
-        // edge inside `run_frame_dispatch::<false>`), after which
-        // `GC_REGISTERED` is permanently set.
-        if !self.0.flag(super::flags::GC_REGISTERED) && value.is_cycle_capable() {
-            return Err(value);
-        }
         let old = std::mem::replace(target, value);
         drop(store);
         crate::bytecode::frame_bank::discard(old);
@@ -385,9 +364,6 @@ impl ObjectRef {
         let Some(target) = store.slot_value_mut(slot) else {
             return false;
         };
-        if !self.0.flag(super::flags::GC_REGISTERED) && value.is_cycle_capable() {
-            return false;
-        }
         let cloned = value.clone();
         let old = std::mem::replace(target, cloned);
         drop(store);

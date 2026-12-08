@@ -8,7 +8,6 @@ impl ObjectRef {
 
     pub(crate) fn install_typed_array_slots(&self, slots: crate::typed_array::TypedArraySlots) {
         self.mark_typed_array_exotic();
-        self.ensure_gc_registered();
         let installed = self.0.cold().typed_array_slots.set(slots);
         debug_assert!(
             installed.is_ok(),

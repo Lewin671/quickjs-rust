@@ -517,9 +517,6 @@ impl GlobalBindingCache {
                         &regs[src_reg as usize],
                     )
                 } else {
-                    if regs[src_reg as usize].is_cycle_capable() {
-                        global_this.ensure_gc_registered();
-                    }
                     let prop_copy = clone_local_value(&regs[src_reg as usize]);
                     global_this.with_named_mut(|store| {
                         store.matches_own_version(version)
@@ -639,9 +636,6 @@ impl GlobalBindingCache {
                         &value,
                     )
                 } else {
-                    if value.is_cycle_capable() {
-                        global_this.ensure_gc_registered();
-                    }
                     let prop_copy = clone_local_value(&value);
                     global_this.with_named_mut(|store| {
                         store.matches_own_version(version)

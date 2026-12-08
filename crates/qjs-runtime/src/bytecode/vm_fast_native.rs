@@ -866,25 +866,20 @@ fn eval_fast_native_in_place(
         }
         NativeFunction::ArrayPrototypePush => {
             let arr = this_val.as_array()?;
-            let adds_cycle_capable = args.iter().any(Value::is_cycle_capable);
-            let new_len = arr.with_plain_dense_mutation_in_realm(
-                realm,
-                args.len(),
-                adds_cycle_capable,
-                |elements| {
+            let new_len =
+                arr.with_plain_dense_mutation_in_realm(realm, args.len(), |elements| {
                     elements.extend(
                         args.iter_mut()
                             .map(|slot| std::mem::replace(slot, Value::undefined())),
                     );
                     elements.len()
-                },
-            )?;
+                })?;
             Some(Value::number(new_len as f64))
         }
         NativeFunction::ArrayPrototypePop => {
             let arr = this_val.as_array()?;
             let popped =
-                arr.with_plain_dense_mutation_in_realm(realm, 0, false, |elements| elements.pop())?;
+                arr.with_plain_dense_mutation_in_realm(realm, 0, |elements| elements.pop())?;
             Some(popped.unwrap_or(Value::undefined()))
         }
         NativeFunction::Test262AssertSameValue => {

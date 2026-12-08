@@ -100,7 +100,6 @@ fn splice_plain_dense(
     let removed = array.with_plain_dense_mutation(
         env,
         items.len().saturating_sub(delete_count),
-        items.iter().any(Value::is_cycle_capable),
         |elements| {
             (elements.len() == length).then(|| {
                 elements

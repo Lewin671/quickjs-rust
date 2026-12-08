@@ -155,20 +155,7 @@ impl ArrayData {
 
 impl Drop for ArrayData {
     fn drop(&mut self) {
-        let unregistered_orphan = !self.state.gc_registered()
-            && self
-                .cold
-                .get_mut()
-                .and_then(|cold| cold.named.get_mut())
-                .map(|named| named.get_mut().domain().gc().is_orphaned())
-                .or_else(|| {
-                    self.seed
-                        .get_mut()
-                        .as_ref()
-                        .and_then(|seed| seed.try_domain().map(|d| d.gc().is_orphaned()))
-                })
-                .unwrap_or(false);
-        if self.state.orphan_sweep() || unregistered_orphan {
+        if self.state.orphan_sweep() {
             self.drop_orphaned();
             return;
         }
@@ -300,9 +287,6 @@ impl ArrayRef {
         Self::sparse_with_seed(realm.array_named_seed(), elements, holes)
     }
     pub(crate) fn push_literal_value(&self, value: Value) {
-        if value.is_cycle_capable() {
-            self.ensure_gc_registered();
-        }
         let idx = self.0.state.length();
         let mut elements = self.0.elements.borrow_mut();
         if idx == elements.len() && idx < MAX_DENSE_STORAGE_LENGTH {
@@ -385,7 +369,6 @@ impl ArrayRef {
         length: usize,
         holes: BTreeSet<usize>,
     ) -> Self {
-        let needs_gc = elements.iter().any(Value::is_cycle_capable);
         let domain = seed.domain().clone();
         let data = ArrayData {
             seed: Cell::new(Some(seed)),
@@ -398,37 +381,8 @@ impl ArrayRef {
         }
         crate::diagnostics::count!(property_array_seed_headers);
         let array = Self(HeapRc::new(data));
-        if needs_gc {
-            array.0.state.set_gc_registered(true);
-            domain.gc().register_array(&array);
-        }
+        domain.gc().register_array(&array);
         array
-    }
-
-    /// Registers this array with the domain's backup cycle collector once it
-    /// receives any cycle-capable element, own named property, or prototype
-    /// change.
-    #[inline(always)]
-    pub(crate) fn ensure_gc_registered(&self) {
-        if !self.0.state.gc_registered() {
-            self.register_gc_cold();
-        }
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn register_gc_cold(&self) {
-        if !self.0.state.gc_registered() {
-            self.0.state.set_gc_registered(true);
-            if let Some(domain) = self.domain() {
-                domain.gc().register_array(self);
-            }
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn is_gc_registered(&self) -> bool {
-        self.0.state.gc_registered()
     }
 
     pub(crate) fn strong_count(&self) -> usize {
@@ -482,21 +436,6 @@ impl ArrayRef {
     }
 
     pub(crate) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
-        #[cfg(debug_assertions)]
-        if !self.0.state.gc_registered() {
-            debug_assert!(
-                !self
-                    .0
-                    .elements
-                    .try_borrow()
-                    .is_ok_and(|els| els.iter().any(Value::is_cycle_capable)),
-                "unregistered ArrayRef holds cycle-capable elements"
-            );
-            debug_assert!(
-                self.0.materialized_named().is_none(),
-                "unregistered ArrayRef holds materialized named storage"
-            );
-        }
         if let Ok(elements) = self.0.elements.try_borrow() {
             for element in elements.iter() {
                 visitor.visit_value(element);
@@ -639,10 +578,6 @@ impl ArrayRef {
             return false;
         }
         elements.clone_from_slice(values);
-        drop(elements);
-        if values.iter().any(Value::is_cycle_capable) {
-            self.ensure_gc_registered();
-        }
         true
     }
 
@@ -677,10 +612,6 @@ impl ArrayRef {
         }
         elements.extend_from_slice(values);
         self.0.state.set_length(elements.len());
-        drop(elements);
-        if values.iter().any(Value::is_cycle_capable) {
-            self.ensure_gc_registered();
-        }
         true
     }
 
@@ -748,13 +679,11 @@ impl ArrayRef {
         &self,
         env: &crate::context::Context<'_>,
         growth: usize,
-        adds_cycle_capable: bool,
         mutate: impl FnOnce(&mut Vec<Value>) -> R,
     ) -> Option<R> {
         self.with_plain_dense_mutation_with_prototype(
             || crate::array_prototype(env),
             growth,
-            adds_cycle_capable,
             mutate,
         )
     }
@@ -763,22 +692,15 @@ impl ArrayRef {
         &self,
         realm: &crate::function::Realm,
         growth: usize,
-        adds_cycle_capable: bool,
         mutate: impl FnOnce(&mut Vec<Value>) -> R,
     ) -> Option<R> {
-        self.with_plain_dense_mutation_with_prototype(
-            || realm.array_prototype(),
-            growth,
-            adds_cycle_capable,
-            mutate,
-        )
+        self.with_plain_dense_mutation_with_prototype(|| realm.array_prototype(), growth, mutate)
     }
 
     fn with_plain_dense_mutation_with_prototype<R>(
         &self,
         fallback_prototype: impl FnOnce() -> Option<ObjectRef>,
         growth: usize,
-        adds_cycle_capable: bool,
         mutate: impl FnOnce(&mut Vec<Value>) -> R,
     ) -> Option<R> {
         if self.0.state.frozen()
@@ -816,10 +738,6 @@ impl ArrayRef {
         }
         let result = mutate(&mut elements);
         self.0.state.set_length(elements.len());
-        drop(elements);
-        if adds_cycle_capable {
-            self.ensure_gc_registered();
-        }
         Some(result)
     }
 
@@ -916,14 +834,7 @@ impl ArrayRef {
         if self.0.state.length() != elements.len() {
             return None;
         }
-        let result = mutate(&mut elements);
-        let needs_gc =
-            !self.0.state.gc_registered() && elements.iter().any(Value::is_cycle_capable);
-        drop(elements);
-        if needs_gc {
-            self.register_gc_cold();
-        }
-        Some(result)
+        Some(mutate(&mut elements))
     }
 
     /// Temporarily exposes several distinct dense arrays to one numeric loop
@@ -957,18 +868,7 @@ impl ArrayRef {
             }
             elements.push(lease);
         }
-        let result = mutate(&mut elements);
-        let mut to_register = Vec::new();
-        for (array, lease) in arrays.iter().zip(elements.iter()) {
-            if !array.0.state.gc_registered() && lease.iter().any(Value::is_cycle_capable) {
-                to_register.push(array);
-            }
-        }
-        drop(elements);
-        for array in to_register {
-            array.register_gc_cold();
-        }
-        Some(result)
+        Some(mutate(&mut elements))
     }
 
     /// Temporarily leases one implicit hole tail for append-only writes and
@@ -1041,13 +941,6 @@ impl ArrayRef {
 
         let result = mutate(&mut writer_elements, &readable_elements, logical_length);
         debug_assert_eq!(writer.0.state.length(), logical_length);
-        let needs_gc =
-            !writer.0.state.gc_registered() && writer_elements.iter().any(Value::is_cycle_capable);
-        drop(writer_elements);
-        drop(readable_elements);
-        if needs_gc {
-            writer.register_gc_cold();
-        }
         Some(result)
     }
 
@@ -1112,9 +1005,6 @@ impl ArrayRef {
         if !self.0.state.frozen()
             && self.0.cold.get().is_none()
             && index < self.0.state.length()
-            && (!value.is_heap_allocated()
-                || self.0.state.gc_registered()
-                || !value.is_cycle_capable())
             && let Ok(mut elements) = self.0.elements.try_borrow_mut()
             && let Some(target) = elements.get_mut(index)
         {
@@ -1141,10 +1031,6 @@ impl ArrayRef {
         };
         let cloned = crate::bytecode::frame_bank::clone_value_fast(value);
         crate::bytecode::frame_bank::store_slot(target, cloned);
-        drop(elements);
-        if value.is_cycle_capable() {
-            self.ensure_gc_registered();
-        }
         true
     }
 
@@ -1168,12 +1054,7 @@ impl ArrayRef {
         let Some(target) = elements.get_mut(index) else {
             return Err(value);
         };
-        let cycle_capable = value.is_cycle_capable();
         crate::bytecode::frame_bank::store_slot(target, value);
-        drop(elements);
-        if cycle_capable {
-            self.ensure_gc_registered();
-        }
         Ok(())
     }
 
@@ -1224,9 +1105,6 @@ impl ArrayRef {
         if index > MAX_ARRAY_INDEX {
             return self.set_property(index.to_string(), value);
         }
-        if value.is_cycle_capable() {
-            self.ensure_gc_registered();
-        }
         if let Some(named) = self.0.materialized_named() {
             let mut digits = [0_u8; std::mem::size_of::<usize>() * 3];
             let key = format_array_index(index, &mut digits);
@@ -1258,7 +1136,6 @@ impl ArrayRef {
         }
         if index >= MAX_DENSE_STORAGE_LENGTH {
             drop(elements);
-            self.ensure_gc_registered();
             let mut digits = [0_u8; std::mem::size_of::<usize>() * 3];
             let key = format_array_index(index, &mut digits);
             self.0
@@ -1345,7 +1222,6 @@ impl ArrayRef {
         if self.0.materialized_named().is_none() && !self.0.state.extensible() {
             return false;
         }
-        self.ensure_gc_registered();
         let mut properties = self.0.named_store_mut();
         match properties.write_existing_js_data(key, &value, |_| true) {
             super::OwnDataPropertyWrite::Written => return true,
@@ -1387,12 +1263,10 @@ impl ArrayRef {
                 }
             }
         }
-        self.ensure_gc_registered();
         self.0.named_store_mut().insert_js_string(key, property);
     }
 
     pub(crate) fn define_symbol_property(&self, symbol: ObjectRef, property: Property) {
-        self.ensure_gc_registered();
         let mut store = self.0.named_store_mut();
         let key = store.domain().intern_symbol(&symbol);
         store.define(&key, property).expect("own domain");
@@ -1616,7 +1490,6 @@ impl ArrayRef {
         {
             return Err(());
         }
-        self.ensure_gc_registered();
         self.0.named_store_mut().set_prototype(prototype);
         Ok(())
     }

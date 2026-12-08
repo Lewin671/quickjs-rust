@@ -58,32 +58,6 @@ impl ColdPayload {
             }
         }
     }
-    #[cfg(debug_assertions)]
-    pub(super) fn may_hold_gc_edges(&self) -> bool {
-        let cold_has_edges = |cold: &ObjectColdData| {
-            cold.module_namespace_bindings
-                .try_borrow()
-                .is_ok_and(|v| v.is_some())
-                || cold.generator_state.try_borrow().is_ok_and(|v| v.is_some())
-                || cold
-                    .async_generator_state
-                    .try_borrow()
-                    .is_ok_and(|v| v.is_some())
-                || cold
-                    .private_state
-                    .try_borrow()
-                    .is_ok_and(|p| p.storage.is_some() || p.environment.is_some())
-                || cold.typed_array_slots.get().is_some()
-                || cold.builtin_slot.try_borrow().is_ok_and(|v| v.is_some())
-        };
-        match self {
-            Self::General(cold) => cold_has_edges(cold),
-            Self::Date(data) => data.extra().is_some_and(cold_has_edges),
-            Self::String(data) => data.extra().is_some_and(cold_has_edges),
-            Self::Slot(_) => true,
-        }
-    }
-
     pub(super) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
         match self {
             Self::General(cold) => cold.visit_gc_edges(visitor),

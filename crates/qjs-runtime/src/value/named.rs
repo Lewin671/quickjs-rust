@@ -296,9 +296,6 @@ impl<'a> NamedTarget<'a> {
             }
         };
         if let Some(o) = self.object() {
-            if value.is_cycle_capable() {
-                o.ensure_gc_registered();
-            }
             return o.with_named_mut(write);
         }
         match self {

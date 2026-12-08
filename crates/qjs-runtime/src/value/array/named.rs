@@ -26,7 +26,6 @@ impl ArrayRef {
         &self,
         write: impl FnOnce(&mut super::super::layout::NamedStore) -> R,
     ) -> R {
-        self.ensure_gc_registered();
         write(&mut self.0.named_store_mut())
     }
     pub(crate) fn with_key_domain<R>(

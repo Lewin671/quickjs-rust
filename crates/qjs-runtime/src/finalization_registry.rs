@@ -134,12 +134,6 @@ pub(crate) fn native_finalization_registry_prototype_register(
 
     let weak_target =
         WeakTarget::from_value(&target).expect("CanBeHeldWeakly guarantees WeakTarget");
-    env.realm().atoms().gc().bump_debt();
-    match target.view() {
-        crate::ValueView::Object(obj) => obj.ensure_gc_registered(),
-        crate::ValueView::Array(arr) => arr.ensure_gc_registered(),
-        _ => {}
-    }
     finalization_registry_register(&object, weak_target, holdings, weak_token)?;
     Ok(Value::undefined())
 }

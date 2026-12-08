@@ -156,11 +156,6 @@ impl RawValue {
     }
 
     #[cfg_attr(not(debug_assertions), inline(always))]
-    pub(crate) fn is_heap(&self) -> bool {
-        self.heap_kind().is_some()
-    }
-
-    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn heap_kind(&self) -> Option<HeapKind> {
         match self {
             Self::String(_) => Some(HeapKind::String),

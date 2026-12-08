@@ -2,27 +2,6 @@
 use super::*;
 
 impl NamedStore {
-    /// Returns `true` when this store already holds any edge that can
-    /// participate in a reference cycle: an accessor table, a foreign-domain
-    /// or non-object prototype, or any cycle-capable own data slot value.
-    pub(crate) fn requires_cycle_gc_registration(&self) -> bool {
-        if self.cold.as_deref().is_some() {
-            return true;
-        }
-        if let Some(proto) = &self.prototype {
-            match proto {
-                crate::Prototype::Object(p) if p.is_in_domain(self.domain()) => {}
-                _ => return true,
-            }
-        }
-        for slot in 0..self.values.len() {
-            if self.values[slot].is_cycle_capable() {
-                return true;
-            }
-        }
-        false
-    }
-
     pub(super) fn descriptor(&self, position: usize) -> Property {
         let entry = self.layout.entry(position);
         let attrs = entry.attrs;

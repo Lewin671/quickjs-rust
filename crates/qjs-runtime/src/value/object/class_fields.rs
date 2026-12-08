@@ -46,9 +46,6 @@ impl ObjectRef {
         if !ordinary(self) || special(key) {
             return false;
         }
-        if value.is_cycle_capable() {
-            self.ensure_gc_registered();
-        }
         let mut store = self.0.properties.borrow_mut();
         // A recipe guard also proves absence; only the cold path probes by key.
         if let Some(recipe) = plan.borrow().single.as_ref()
@@ -75,9 +72,6 @@ impl ObjectRef {
         let Some((_, _, first)) = fields.clone().next() else {
             return true;
         };
-        if fields.clone().any(|(_, value, _)| value.is_cycle_capable()) {
-            self.ensure_gc_registered();
-        }
         let mut store = self.0.properties.borrow_mut();
         if let Some(segment) = first.borrow().segment.as_ref()
             && let Some(indices) = segment.apply(

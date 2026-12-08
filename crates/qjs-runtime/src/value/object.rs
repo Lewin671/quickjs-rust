@@ -393,7 +393,6 @@ mod flags {
     pub(super) const STRING_INDICES: u16 = 1 << 6;
     pub(super) const SYMBOL_MASK: u16 = 3 << 7;
     pub(super) const ERROR_DATA: u16 = 1 << 9;
-    pub(super) const GC_REGISTERED: u16 = 1 << 14;
     pub(super) const ORPHAN_SWEEP: u16 = 1 << 15;
 }
 
@@ -529,7 +528,6 @@ impl ObjectRef {
     }
     /// The store already owns its final explicit prototype.
     fn from_ready_named(properties: NamedStore, index_property_count: usize) -> Self {
-        let needs_gc = properties.requires_cycle_gc_registration();
         let object = Self(HeapRc::new(ObjectData {
             properties: RefCell::new(properties),
             index_property_count: Cell::new(
@@ -539,33 +537,8 @@ impl ObjectRef {
             flags: Cell::new(flags::EXTENSIBLE),
             cold: OnceCell::new(),
         }));
-        if needs_gc {
-            object.register_gc_cold();
-        }
+        object.domain().gc().register_object(&object);
         object
-    }
-
-    /// Registers this object with the domain's backup cycle collector once it
-    /// receives any edge or internal slot that can participate in a cycle.
-    #[inline(always)]
-    pub(crate) fn ensure_gc_registered(&self) {
-        if !self.0.flag(flags::GC_REGISTERED) {
-            self.register_gc_cold();
-        }
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn register_gc_cold(&self) {
-        if !self.0.flag(flags::GC_REGISTERED) {
-            self.0.set_flag(flags::GC_REGISTERED, true);
-            self.domain().gc().register_object(self);
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn is_gc_registered(&self) -> bool {
-        self.0.flag(flags::GC_REGISTERED)
     }
 
     /// Materialized named storage. Virtual String indices stay in the exotic hook.
@@ -748,7 +721,6 @@ impl ObjectRef {
     /// The generator [[GeneratorState]] cell for this object. Non-generator
     /// objects hold `None`; generator objects store their resumable state here.
     pub(crate) fn generator_state(&self) -> &RefCell<Option<crate::bytecode::GeneratorState>> {
-        self.ensure_gc_registered();
         &self.0.cold().generator_state
     }
 
@@ -758,13 +730,11 @@ impl ObjectRef {
     pub(crate) fn async_generator_state(
         &self,
     ) -> &RefCell<Option<crate::async_generator::AsyncGeneratorInternal>> {
-        self.ensure_gc_registered();
         &self.0.cold().async_generator_state
     }
 
     /// Returns the object's private-name storage, creating it on first use.
     pub(crate) fn private_storage(&self) -> PrivateStorage {
-        self.ensure_gc_registered();
         self.0
             .cold()
             .private_state
@@ -776,7 +746,6 @@ impl ObjectRef {
 
     /// Sets the private environment carried by a class prototype object.
     pub(crate) fn set_private_environment(&self, environment: PrivateEnvironment) {
-        self.ensure_gc_registered();
         self.0.cold().private_state.borrow_mut().environment = Some(environment);
     }
 
@@ -889,7 +858,6 @@ impl ObjectRef {
     }
 
     pub(crate) fn set_module_namespace_bindings(&self, bindings: ModuleNamespaceBindings) {
-        self.ensure_gc_registered();
         *self.0.cold().module_namespace_bindings.borrow_mut() = Some(bindings);
     }
 
@@ -999,9 +967,6 @@ impl ObjectRef {
             .is_some_and(|prototype| prototype.would_cycle(self))
         {
             return Err(());
-        }
-        if prototype.is_some() {
-            self.ensure_gc_registered();
         }
         self.0.properties.borrow_mut().set_prototype(prototype);
         Ok(())
@@ -1129,21 +1094,6 @@ impl ObjectRef {
     }
 
     pub(crate) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
-        #[cfg(debug_assertions)]
-        if !self.0.flag(flags::GC_REGISTERED) {
-            debug_assert!(
-                !self
-                    .0
-                    .properties
-                    .try_borrow()
-                    .is_ok_and(|p| p.requires_cycle_gc_registration()),
-                "unregistered ObjectRef holds cycle-capable own edges"
-            );
-            debug_assert!(
-                self.0.cold.get().is_none_or(|c| !c.may_hold_gc_edges()),
-                "unregistered ObjectRef holds cycle-capable cold payload"
-            );
-        }
         if let Ok(properties) = self.0.properties.try_borrow() {
             properties.visit_gc_edges(visitor);
         }
