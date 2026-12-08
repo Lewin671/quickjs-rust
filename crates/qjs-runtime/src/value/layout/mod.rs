@@ -20,6 +20,12 @@ mod append_batch;
 mod cold;
 mod edit;
 use cold::ColdStorage;
+mod fast_cell;
+mod mut_store;
+pub(crate) use fast_cell::FastStoreCell;
+pub(crate) use mut_store::MutStore;
+#[cfg(test)]
+mod fast_cell_tests;
 mod host;
 mod index;
 mod storage;
@@ -55,8 +61,8 @@ const _: () = {
     assert!(std::mem::size_of::<KeyId>() == 4);
     assert!(std::mem::size_of::<KeyLease>() == 8);
     assert!(std::mem::size_of::<ShapeEntry>() == 16);
-    assert!(std::mem::size_of::<NamedStore>() == 56);
-    assert!(std::mem::size_of::<RefCell<NamedStore>>() == 64);
+    assert!(std::mem::size_of::<NamedStore>() == 72);
+    assert!(std::mem::size_of::<RefCell<NamedStore>>() == 80);
     assert!(std::mem::size_of::<Value>() == 8);
 };
 
@@ -66,8 +72,8 @@ const _: () = {
     assert!(std::mem::size_of::<KeyId>() == 4);
     assert!(std::mem::size_of::<KeyLease>() == 8);
     assert!(std::mem::size_of::<ShapeEntry>() == 16);
-    assert!(std::mem::size_of::<NamedStore>() == 64);
-    assert!(std::mem::size_of::<RefCell<NamedStore>>() == 72);
+    assert!(std::mem::size_of::<NamedStore>() == 104);
+    assert!(std::mem::size_of::<RefCell<NamedStore>>() == 112);
     assert!(std::mem::size_of::<Value>() == 16);
 };
 
@@ -213,8 +219,8 @@ impl PropertyOwner {
     }
     pub(crate) fn empty_store(&self) -> NamedStore {
         NamedStore {
+            values: ValueSlots::empty(),
             layout: self.0.root.clone(),
-            values: ValueSlots::Empty,
             cold: ColdStorage::default(),
             prototype: None,
         }
@@ -227,9 +233,10 @@ impl PropertyOwner {
 
 type AccessorSlots = HashMap<u32, Rc<super::property::AccessorState>>;
 
+#[repr(C)]
 pub(crate) struct NamedStore {
-    layout: Rc<Layout>,
     values: ValueSlots,
+    layout: Rc<Layout>,
     cold: ColdStorage,
     prototype: Option<crate::Prototype>,
 }

@@ -21,17 +21,32 @@ impl NamedStore {
             )
         }
     }
-    pub(super) fn install(&mut self, position: usize, property: Property, existing: bool) {
+    pub(super) fn install_deferred(
+        &mut self,
+        position: usize,
+        property: Property,
+        existing: bool,
+        deferred: &mut fast_cell::DeferredDrops,
+    ) {
         self.before_value_write(existing);
         if let Some(pair) = property.shared_accessors() {
-            self.values[position] = Value::undefined();
-            self.cold
+            let old_val = std::mem::replace(&mut self.values[position], Value::undefined());
+            deferred.push_value(old_val);
+            deferred.push_value(property.value);
+            if let Some(old_pair) = self
+                .cold
                 .get_or_insert_with(|| Box::new(HashMap::new()))
-                .insert(position as u32, pair);
+                .insert(position as u32, pair)
+            {
+                deferred.push_accessor(old_pair);
+            }
         } else {
-            self.values[position] = property.value;
+            let old_val = std::mem::replace(&mut self.values[position], property.value);
+            deferred.push_value(old_val);
             if let Some(slots) = self.cold.as_mut() {
-                slots.remove(&(position as u32));
+                if let Some(old_pair) = slots.remove(&(position as u32)) {
+                    deferred.push_accessor(old_pair);
+                }
                 if slots.is_empty() {
                     self.cold.clear();
                 }
@@ -72,6 +87,33 @@ impl NamedStore {
         self.before_value_write(true);
     }
     #[inline(always)]
+    pub(super) fn overwrite_guarded_data_deferred(
+        &mut self,
+        slot: usize,
+        value: Value,
+        deferred: &mut fast_cell::DeferredDrops,
+    ) -> bool {
+        if self.values.get_slot(slot).is_none() {
+            deferred.push_value(value);
+            return false;
+        }
+        self.before_value_write(true);
+        let Some(target) = self.values.get_slot_mut(slot) else {
+            deferred.push_value(value);
+            return false;
+        };
+        if let Some(src_n) = value.as_number()
+            && target.overwrite_if_number(src_n)
+        {
+            self.verify_slot(slot);
+            return true;
+        }
+        let old = std::mem::replace(target, value);
+        deferred.push_value(old);
+        self.verify_slot(slot);
+        true
+    }
+    #[inline(always)]
     pub(crate) fn overwrite_guarded_data(&mut self, slot: usize, value: Value) -> bool {
         if self.values.get_slot(slot).is_none() {
             return false;
@@ -94,6 +136,28 @@ impl NamedStore {
             crate::ValueView::Undefined => Value::undefined(),
             other => other.to_value(),
         })
+    }
+    #[cfg(test)]
+    #[inline(always)]
+    pub(super) fn overwrite_guarded_number_deferred(
+        &mut self,
+        slot: usize,
+        number: f64,
+        deferred: &mut fast_cell::DeferredDrops,
+    ) -> bool {
+        if self.values.get(slot).is_none() {
+            return false;
+        }
+        self.before_value_write(true);
+        let Some(target) = self.values.get_mut(slot) else {
+            return false;
+        };
+        if !target.overwrite_if_number(number) {
+            let old = std::mem::replace(target, Value::number(number));
+            deferred.push_value(old);
+        }
+        self.verify_slot(slot);
+        true
     }
     #[inline(always)]
     pub(crate) fn overwrite_guarded_number(&mut self, slot: usize, number: f64) -> bool {
@@ -191,12 +255,21 @@ impl NamedStore {
             }
         }
     }
-    pub(crate) fn clear_cycle_edges(&mut self, pending: &mut Vec<Value>) {
+    pub(super) fn clear_cycle_edges_deferred(
+        &mut self,
+        pending: &mut Vec<Value>,
+        deferred: &mut fast_cell::DeferredDrops,
+    ) {
         self.defer_children(pending);
         let empty = PropertyOwner::new(self.domain().clone()).empty_store();
-        *self = empty;
+        let old = std::mem::replace(self, empty);
+        deferred.set_old_store(old);
     }
-    pub(crate) fn clear_own_properties_preserving_prototype(&mut self, pending: &mut Vec<Value>) {
+    pub(super) fn clear_own_properties_preserving_prototype_deferred(
+        &mut self,
+        pending: &mut Vec<Value>,
+        deferred: &mut fast_cell::DeferredDrops,
+    ) {
         let prototype = self.prototype.take();
         let flavor = self.layout.flavor;
         self.invalidate_dependencies();
@@ -204,8 +277,14 @@ impl NamedStore {
         let owner = PropertyOwner::new(self.domain().clone());
         let mut empty = owner.empty_store();
         if prototype.is_some() || flavor != 0 {
-            empty.rebase(prototype, flavor);
+            empty.rebase_deferred(prototype, flavor, deferred);
         }
+        let old = std::mem::replace(self, empty);
+        deferred.set_old_store(old);
+    }
+    pub(crate) fn clear_cycle_edges(&mut self, pending: &mut Vec<Value>) {
+        self.defer_children(pending);
+        let empty = PropertyOwner::new(self.domain().clone()).empty_store();
         *self = empty;
     }
     #[cfg(test)]

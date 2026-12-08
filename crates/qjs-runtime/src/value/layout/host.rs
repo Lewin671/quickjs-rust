@@ -19,8 +19,8 @@ impl NamedStore {
             layout.domain.ptr_eq(domain) && layout.matches_prototype(prototype.as_ref(), 0)
         }) {
             Self {
+                values: ValueSlots::empty(),
                 layout: layout.clone(),
-                values: ValueSlots::Empty,
                 cold: ColdStorage::default(),
                 prototype,
             }
@@ -127,16 +127,65 @@ impl NamedStore {
         };
         self.read_data_slot(&key).0
     }
+    pub(super) fn write_existing_data_deferred(
+        &mut self,
+        key: &str,
+        value: &Value,
+        guard: impl FnOnce(&Value) -> bool,
+        deferred: &mut fast_cell::DeferredDrops,
+    ) -> OwnDataPropertyWrite {
+        let Some(key) = self.domain().find(key) else {
+            return OwnDataPropertyWrite::NeedsSlowPath;
+        };
+        self.write_existing_key_deferred(&key, value, guard, deferred)
+    }
+    pub(super) fn write_existing_js_data_deferred(
+        &mut self,
+        key: &crate::JsString,
+        value: &Value,
+        guard: impl FnOnce(&Value) -> bool,
+        deferred: &mut fast_cell::DeferredDrops,
+    ) -> OwnDataPropertyWrite {
+        let Some(key) = key.property_key_lease(self.domain()) else {
+            return OwnDataPropertyWrite::NeedsSlowPath;
+        };
+        self.write_existing_key_deferred(&key, value, guard, deferred)
+    }
+    pub(super) fn write_existing_key_deferred(
+        &mut self,
+        key: &KeyLease,
+        value: &Value,
+        guard: impl FnOnce(&Value) -> bool,
+        deferred: &mut fast_cell::DeferredDrops,
+    ) -> OwnDataPropertyWrite {
+        assert!(key.belongs_to(self.domain()), "own domain");
+        let Some(entry) = self.layout.entry_for_key(key.id()) else {
+            return OwnDataPropertyWrite::NeedsSlowPath;
+        };
+        if entry.attrs.has(Attributes::ACCESSOR) {
+            return OwnDataPropertyWrite::NeedsSlowPath;
+        }
+        let slot = entry.slot as usize;
+        if !guard(&self.values[slot]) {
+            return OwnDataPropertyWrite::NeedsSlowPath;
+        }
+        if !entry.attrs.has(Attributes::WRITABLE) {
+            return OwnDataPropertyWrite::ReadOnly;
+        }
+        self.overwrite_guarded_data_deferred(slot, value.clone(), deferred);
+        self.verify_slot(slot);
+        OwnDataPropertyWrite::Written
+    }
     pub(crate) fn write_existing_data(
         &mut self,
         key: &str,
         value: &Value,
         guard: impl FnOnce(&Value) -> bool,
     ) -> OwnDataPropertyWrite {
-        let Some(key) = self.domain().find(key) else {
-            return OwnDataPropertyWrite::NeedsSlowPath;
-        };
-        self.write_existing_key(&key, value, guard)
+        let mut deferred = fast_cell::DeferredDrops::default();
+        let res = self.write_existing_data_deferred(key, value, guard, &mut deferred);
+        deferred.finish();
+        res
     }
     pub(crate) fn write_existing_js_data(
         &mut self,
@@ -234,6 +283,16 @@ impl NamedStore {
         self.domain()
             .find(key)
             .is_some_and(|k| self.position(&k).expect("own domain").is_some())
+    }
+    pub(super) fn contains_js_string(&self, key: &crate::JsString) -> bool {
+        key.property_key_lease(self.domain())
+            .is_some_and(|k| self.position(&k).expect("own domain").is_some())
+    }
+    pub(super) fn any_non_configurable(&self) -> bool {
+        self.layout
+            .entries()
+            .iter()
+            .any(|entry| !entry.attrs.has(Attributes::CONFIGURABLE))
     }
     pub(crate) fn remove_text(&mut self, key: &str) -> Option<Property> {
         let key = self.domain().find(key)?;

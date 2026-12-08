@@ -66,31 +66,24 @@ impl ObjectRef {
                 ..decline()
             };
         }
-        let mut store = self.0.properties.borrow_mut();
-        let normalized;
-        let key = if key.belongs_to(store.domain()) {
-            key
-        } else {
-            normalized = store.domain().intern_js_string(key.js_string());
-            &normalized
-        };
-        let append_slot = store.len();
-        let lookup = store.lookup(key).expect("normalized receiver key");
-        let lookup = match lookup.write_existing(value) {
-            Ok((result, slot)) => {
-                return OrdinaryDataWrite {
-                    cache_slot: matches!(result, OwnDataPropertyWrite::Written).then_some(slot),
-                    result,
-                    created: false,
-                };
-            }
-            Err(lookup) => lookup,
-        };
+        if let Some((result, slot)) = self
+            .0
+            .properties
+            .with_mut(|m| m.write_existing_key(key, value))
+        {
+            return OrdinaryDataWrite {
+                cache_slot: matches!(result, OwnDataPropertyWrite::Written).then_some(slot),
+                result,
+                created: false,
+            };
+        }
         if !create_index && key.array_index().is_some() {
             return decline();
         }
         if !chain_proven {
-            let mut current = lookup.prototype();
+            // Walk the prototype chain strictly outside any FastStoreCell
+            // borrow so no two FastStoreCells are ever borrowed concurrently.
+            let mut current = self.prototype_slot();
             loop {
                 match current {
                     None => break,
@@ -120,19 +113,15 @@ impl ObjectRef {
                 ..decline()
             };
         }
-        let created = true;
-        let slot = append_slot;
-        if dynamic {
-            lookup.define_dynamic(Property::enumerable(value.clone()));
-        } else {
-            lookup.define(Property::enumerable(value.clone()));
-        }
+        let (slot, created) = self
+            .0
+            .properties
+            .with_mut(|m| m.define_enumerable_data(key, value, dynamic));
         if created && key.array_index().is_some() {
             self.0
                 .index_property_count
                 .set(self.0.index_property_count.get() + 1);
         }
-        drop(store);
 
         OrdinaryDataWrite {
             result: OwnDataPropertyWrite::Written,

@@ -5,18 +5,15 @@ use crate::property::atom::KeyLease;
 
 impl ObjectRef {
     fn define_key(&self, key: &KeyLease, property: Property) {
-        let mut store = self.0.properties.borrow_mut();
-        let lookup = store
-            .lookup(key)
-            .expect("key normalized to receiver domain");
-        let added = lookup.descriptor().is_none();
-        lookup.define(property);
+        let added = self
+            .0
+            .properties
+            .with_mut(|m| m.define_key(key, property, false));
         if added && key.array_index().is_some() {
             self.0
                 .index_property_count
                 .set(self.0.index_property_count.get() + 1);
         }
-        drop(store);
     }
     pub(crate) fn set(&self, key: String, value: Value) {
         if self.virtual_index_property(&key).is_some() {
@@ -44,29 +41,16 @@ impl ObjectRef {
         self.set_lease(&lease, value);
     }
     fn set_lease(&self, lease: &KeyLease, value: Value) {
-        let mut store = self.0.properties.borrow_mut();
-        let lookup = store.lookup(lease).expect("own domain");
-        let property = match lookup.descriptor() {
-            Some(mut property) => {
-                if property.is_accessor() || !property.writable {
-                    return;
-                }
-                property.value = value;
-                property
-            }
-            None => {
-                if !self.is_extensible() {
-                    return;
-                }
-                if lease.array_index().is_some() {
-                    self.0
-                        .index_property_count
-                        .set(self.0.index_property_count.get() + 1);
-                }
-                Property::enumerable(value)
-            }
-        };
-        lookup.define(property);
+        let extensible = self.is_extensible();
+        let added = self
+            .0
+            .properties
+            .with_mut(|m| m.set_key_if_allowed(lease, value, extensible));
+        if added && lease.array_index().is_some() {
+            self.0
+                .index_property_count
+                .set(self.0.index_property_count.get() + 1);
+        }
     }
     pub(crate) fn define_property(&self, key: String, property: Property) {
         let lease = self
@@ -114,29 +98,29 @@ impl ObjectRef {
     }
     pub(crate) fn seal(&self) {
         self.prevent_extensions();
-        self.0.properties.borrow_mut().transform_descriptors(false);
+        self.0
+            .properties
+            .with_mut(|m| m.transform_descriptors(false));
     }
     pub(crate) fn freeze(&self) {
         self.prevent_extensions();
-        self.0.properties.borrow_mut().transform_descriptors(true);
+        self.0
+            .properties
+            .with_mut(|m| m.transform_descriptors(true));
     }
     pub(crate) fn is_sealed(&self) -> bool {
         !self.is_extensible()
             && self
                 .0
                 .properties
-                .borrow()
-                .descriptors()
-                .all(|p| !p.configurable)
+                .with_ref(|s| s.descriptors().all(|p| !p.configurable))
     }
     pub(crate) fn is_frozen(&self) -> bool {
         !self.is_extensible()
             && self
                 .0
                 .properties
-                .borrow()
-                .descriptors()
-                .all(|p| !p.configurable && !p.writable)
+                .with_ref(|s| s.descriptors().all(|p| !p.configurable && !p.writable))
     }
     pub(crate) fn append_string_property(
         &self,
@@ -146,19 +130,14 @@ impl ObjectRef {
         if self.0.flag(super::flags::STRING_INDICES) && self.virtual_index_property(key).is_some() {
             return None;
         }
-        let mut store = self.0.properties.borrow_mut();
-        let lease = store.domain().find(key)?;
-        let slot = store.data_slot(&lease).expect("own domain")?;
-        let text = (store.data_value_mut(slot)?).as_js_string_mut()?;
-        text.append_in_place(suffix);
-        let result = Value::string(text.clone());
-
-        Some(result)
+        self.0
+            .properties
+            .with_mut(|m| m.append_string_property(key, suffix))
     }
     pub(crate) fn own_property(&self, key: &str) -> Option<Property> {
         let mut property = self
             .virtual_index_property(key)
-            .or_else(|| self.0.properties.borrow().get_text(key))?;
+            .or_else(|| self.0.properties.with_ref(|s| s.get_text(key)))?;
         if self.0.flag(super::flags::MODULE_NAMESPACE)
             && let Some(cold) = self.0.cold_if_present()
             && let Some(bindings) = cold.module_namespace_bindings.borrow().as_ref()
@@ -173,7 +152,7 @@ impl ObjectRef {
     pub(crate) fn own_property_js(&self, key: &crate::JsString) -> Option<Property> {
         let mut property = self
             .virtual_index_property_js(key)
-            .or_else(|| self.0.properties.borrow().get_js_string(key))?;
+            .or_else(|| self.0.properties.with_ref(|s| s.get_js_string(key)))?;
         if self.0.flag(super::flags::MODULE_NAMESPACE)
             && let Some(cold) = self.0.cold_if_present()
             && let Some(bindings) = cold.module_namespace_bindings.borrow().as_ref()
@@ -213,8 +192,7 @@ impl ObjectRef {
         }
         self.0
             .properties
-            .borrow_mut()
-            .write_existing_data(key, value, guard)
+            .with_mut(|m| m.write_existing_data(key, value, guard))
     }
     pub(crate) fn write_existing_own_data_property_js_if(
         &self,
@@ -232,22 +210,19 @@ impl ObjectRef {
         }
         self.0
             .properties
-            .borrow_mut()
-            .write_existing_js_data(key, value, guard)
+            .with_mut(|m| m.write_existing_js_data(key, value, guard))
     }
     pub(crate) fn own_symbol_property(&self, symbol: &ObjectRef) -> Option<Property> {
-        let store = self.0.properties.borrow();
-        let lease = store.domain().find_symbol(symbol)?;
-        store.get(&lease).expect("own domain")
+        self.0.properties.with_ref(|store| {
+            let lease = store.domain().find_symbol(symbol)?;
+            store.get(&lease).expect("own domain")
+        })
     }
     fn delete_key(&self, lease: &KeyLease) -> bool {
-        let mut store = self.0.properties.borrow_mut();
-        let lookup = store.lookup(lease).expect("own domain");
-        if lookup.descriptor().is_some_and(|p| !p.configurable) {
+        let (ok, removed) = self.0.properties.with_mut(|m| m.delete_key(lease));
+        if !ok {
             return false;
         }
-        let removed = lookup.remove().is_some();
-        drop(store);
         if removed && lease.array_index().is_some() {
             self.0
                 .index_property_count
@@ -282,12 +257,12 @@ impl ObjectRef {
         self.delete_key(&lease)
     }
     pub(crate) fn own_property_symbols(&self) -> Vec<ObjectRef> {
-        self.0
-            .properties
-            .borrow()
-            .keys()
-            .iter()
-            .filter_map(|key| key.symbol().cloned())
-            .collect()
+        self.0.properties.with_ref(|store| {
+            store
+                .keys()
+                .iter()
+                .filter_map(|key| key.symbol().cloned())
+                .collect()
+        })
     }
 }

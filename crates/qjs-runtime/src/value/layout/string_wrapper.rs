@@ -18,7 +18,7 @@ impl StringWrapperLayout {
         let store = NamedStore {
             layout: self.layout.clone(),
             prototype: self.prototype.as_deref().cloned(),
-            values: ValueSlots::One(Value::number(length)),
+            values: ValueSlots::one(Value::number(length)),
             cold: ColdStorage::default(),
         };
         store.verify();

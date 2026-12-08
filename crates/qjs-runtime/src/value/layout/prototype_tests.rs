@@ -37,21 +37,21 @@ fn new_descendant_tokens_rearm_invalid_ancestors_and_track_reparenting() {
     root.set("x".into(), Value::number(1.0));
     let middle = object(&domain, Some(root.clone()));
     let leaf = object(&domain, Some(middle.clone()));
-    let first = leaf.with_named(NamedStore::chain_dependency).unwrap();
+    let first = leaf.chain_dependency().unwrap();
     root.set("y".into(), Value::null());
     assert!(!first.is_valid());
     // Install a previously untouched path under the invalid middle/root.
     let new_middle = object(&domain, Some(middle.clone()));
     let new_leaf = object(&domain, Some(new_middle.clone()));
-    let fresh = new_leaf.with_named(NamedStore::chain_dependency).unwrap();
+    let fresh = new_leaf.chain_dependency().unwrap();
     root.set("z".into(), Value::null());
     assert!(!fresh.is_valid());
-    let before_reparent = leaf.with_named(NamedStore::chain_dependency).unwrap();
+    let before_reparent = leaf.chain_dependency().unwrap();
     let other = object(&domain, None);
     other.set("x".into(), Value::number(9.0));
     middle.set_prototype(Some(other.clone())).unwrap();
     assert!(!before_reparent.is_valid());
-    let after_reparent = leaf.with_named(NamedStore::chain_dependency).unwrap();
+    let after_reparent = leaf.chain_dependency().unwrap();
     root.set("x".into(), Value::null());
     assert!(after_reparent.is_valid());
     other.set("x".into(), Value::number(10.0));
@@ -86,8 +86,8 @@ fn shared_append_recipes_invalidate_holders_that_later_become_prototypes() {
     let recipe = producer.append_recipe(before, 0).unwrap();
     let holder = object(&domain, None);
     let child = object(&domain, Some(holder.clone()));
-    let token = child.with_named(NamedStore::chain_dependency).unwrap();
-    assert!(holder.with_named_mut(|s| recipe.apply(s, Value::null())));
+    let token = child.chain_dependency().unwrap();
+    assert!(holder.with_named_mut_store(|s| s.apply_append_recipe_ref(&recipe, &Value::null())));
     assert!(!token.is_valid());
     holder.with_named(|s| assert!(!s.layout.dictionary));
 }
@@ -101,7 +101,7 @@ fn first_dependency_and_invalidation_walk_deep_chains_iteratively() {
     for _ in 0..16_000 {
         head = object(&domain, Some(head));
     }
-    let token = head.with_named(NamedStore::chain_dependency).unwrap();
+    let token = head.chain_dependency().unwrap();
     let state = head
         .prototype_slot()
         .unwrap()
@@ -118,7 +118,7 @@ fn first_dependency_and_invalidation_walk_deep_chains_iteratively() {
         visits,
         "unarmed subtree must be skipped"
     );
-    let fresh = head.with_named(NamedStore::chain_dependency).unwrap();
+    let fresh = head.chain_dependency().unwrap();
     root.set("y".into(), Value::null());
     assert!(!fresh.is_valid());
     assert_eq!(state.visits.get(), visits + 1);
@@ -351,7 +351,7 @@ fn observing_equal_transient_bindings_publishes_the_canonical_path() {
     a.set("x".into(), Value::number(2.0));
     b.set("x".into(), Value::number(3.0));
     for o in [&a, &b] {
-        o.with_named_mut(NamedStore::materialize_layout);
+        o.materialize_layout();
     }
     a.with_named(|s| {
         b.with_named(|t| {

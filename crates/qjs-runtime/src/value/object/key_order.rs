@@ -22,10 +22,10 @@ impl ObjectRef {
         } else {
             0
         };
-        let store = self.0.properties.borrow();
+        let key_enum = self.0.properties.with_ref(|s| s.key_enumerability());
         let mut indices = BTreeMap::new();
         let mut strings = Vec::new();
-        for (key, enumerable) in store.key_enumerability() {
+        for (key, enumerable) in key_enum {
             let Some(text) = key.string() else {
                 continue;
             };
@@ -39,7 +39,6 @@ impl ObjectRef {
                 strings.push((text.clone(), enumerable));
             }
         }
-        drop(store);
         for index in 0..virtual_len {
             indices.insert(index, (crate::JsString::from(index.to_string()), true));
         }

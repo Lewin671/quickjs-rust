@@ -41,7 +41,7 @@ fn every_slot_mutator_invalidates_an_inherited_constant() {
         let site = NamedPropertyCache::default();
         site.read_object(&receiver, "x");
         let key = domain.intern("x");
-        holder.with_named_mut(|s| match route {
+        holder.with_named_mut_store(|s| match route {
             0 => {
                 s.overwrite_guarded_data(0, Value::number(2.0));
             }
@@ -49,21 +49,20 @@ fn every_slot_mutator_invalidates_an_inherited_constant() {
                 s.overwrite_guarded_number(0, 2.0);
             }
             2 => {
-                *s.data_value_mut(0).unwrap() = Value::number(2.0);
+                s.replace_data(0, Value::number(2.0));
             }
             3 => {
-                s.write_existing_key(&key, &Value::number(2.0), |_| true);
+                s.write_existing_data("x", &Value::number(2.0), |_| true);
             }
             4 => {
-                s.lookup(&key)
-                    .unwrap()
-                    .write_existing(&Value::number(2.0))
-                    .ok()
-                    .unwrap();
+                s.write_existing_key(&key, &Value::number(2.0)).unwrap();
             }
             _ => {
-                s.define(&key, Property::data(Value::number(2.0), true, true, true))
-                    .unwrap();
+                s.define_key(
+                    &key,
+                    Property::data(Value::number(2.0), true, true, true),
+                    false,
+                );
             }
         });
         assert!(site.get(&receiver).is_none(), "route {route}");

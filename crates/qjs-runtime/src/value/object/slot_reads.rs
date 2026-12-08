@@ -1,11 +1,14 @@
 //! Pure own-slot probes and live data-slot access. Shared guards own a layout
 //! or key lease, so recycling a numeric KeyId cannot validate a stale slot.
-use super::{ObjectRef, OwnDataPropertyRead};
+//!
+//! All property-store accesses go through [`FastStoreCell`], which enforces
+//! drop-outside-borrow at the API level and keeps flat-header `fast_layout_id`
+//! and `fast_domain` coherent with `NamedStore`.
+use super::{MutStore, ObjectRef, OwnDataPropertyRead};
 use crate::Value;
 use crate::property::atom::AtomDomain;
 #[cfg(test)]
 use crate::value::layout::Layout;
-#[cfg(test)]
 use std::rc::Rc;
 
 pub(crate) const POLY_SLOT_MASK: u32 = crate::value::layout::MAX_LAYOUT_SLOT;
@@ -32,7 +35,7 @@ impl ObjectRef {
         {
             return OwnDataPropertyRead::Data(property.value);
         }
-        self.0.properties.borrow().own_data_read(key)
+        self.0.properties.with_ref(|s| s.own_data_read(key))
     }
     pub(crate) fn own_data_property_read_string(
         &self,
@@ -46,21 +49,23 @@ impl ObjectRef {
         {
             return OwnDataPropertyRead::Data(property.value);
         }
-        let store = self.0.properties.borrow();
-        let Some(key) = key.property_key_lease(store.domain()) else {
-            return OwnDataPropertyRead::Missing;
-        };
-        store.read_data_slot(&key).0
+        self.0.properties.with_ref(|store| {
+            let Some(key) = key.property_key_lease(store.domain()) else {
+                return OwnDataPropertyRead::Missing;
+            };
+            store.read_data_slot(&key).0
+        })
     }
     pub(crate) fn own_data_slot(&self, key: &str) -> Option<usize> {
         if self.0.flag(super::flags::MODULE_NAMESPACE) || self.virtual_index_property(key).is_some()
         {
             return None;
         }
-        let store = self.0.properties.borrow();
-        store
-            .data_slot(&store.domain().find(key)?)
-            .expect("own domain")
+        self.0.properties.with_ref(|store| {
+            store
+                .data_slot(&store.domain().find(key)?)
+                .expect("own domain")
+        })
     }
     pub(crate) fn any_storage_data_slot(&self, key: &str) -> Option<usize> {
         self.own_data_slot(key)
@@ -71,43 +76,63 @@ impl ObjectRef {
         {
             return None;
         }
-        let store = self.0.properties.borrow();
-        let slot = store
-            .data_slot(&store.domain().find(key)?)
-            .expect("own domain")?;
-        // A dictionary is private and versioned; it must never enter the
-        // immutable shared-layout arm without its edit version.
-        (!store.is_dictionary()).then(|| (store.layout().clone(), slot))
+        self.0.properties.with_ref(|store| {
+            let slot = store
+                .data_slot(&store.domain().find(key)?)
+                .expect("own domain")?;
+            // A dictionary is private and versioned; it must never enter the
+            // immutable shared-layout arm without its edit version.
+            (!store.is_dictionary()).then(|| (store.layout().clone(), slot))
+        })
     }
     #[cfg(test)]
     pub(crate) fn layout_data_slot_value(&self, layout: &Rc<Layout>, slot: usize) -> Option<Value> {
         if self.0.flag(super::flags::MODULE_NAMESPACE) {
             return None;
         }
-        let store = self.0.properties.borrow();
-        (Rc::ptr_eq(store.layout(), layout) && !store.is_dictionary())
-            .then(|| store.load_data(slot))
-            .flatten()
+        self.0.properties.with_ref(|store| {
+            (Rc::ptr_eq(store.layout(), layout) && !store.is_dictionary())
+                .then(|| store.load_data(slot))
+                .flatten()
+        })
     }
 }
 
 impl ObjectRef {
     pub(crate) fn layout_matches(&self, version: &crate::value::layout::LayoutVersion) -> bool {
-        self.0.properties.borrow().matches_version(version)
+        self.0.properties.with_ref(|s| s.matches_version(version))
     }
     #[inline(always)]
     pub(crate) fn with_named<R>(
         &self,
         read: impl FnOnce(&super::super::layout::NamedStore) -> R,
     ) -> R {
-        read(&self.0.properties.borrow())
+        self.0.properties.with_ref(read)
     }
     #[inline(always)]
-    pub(crate) fn with_named_mut<R>(
+    pub(crate) fn with_named_mut_store<R>(&self, write: impl FnOnce(&mut MutStore<'_>) -> R) -> R {
+        self.0.properties.with_mut(write)
+    }
+    #[inline(always)]
+    pub(crate) fn materialize_layout(&self) {
+        self.0.properties.with_mut(|m| m.materialize_layout());
+    }
+    pub(crate) fn enter_prototype_mode_local(
         &self,
-        write: impl FnOnce(&mut super::super::layout::NamedStore) -> R,
-    ) -> R {
-        write(&mut self.0.properties.borrow_mut())
+    ) -> (
+        Rc<crate::value::layout::PrototypeState>,
+        Option<super::Prototype>,
+    ) {
+        self.0
+            .properties
+            .with_mut(|m| (m.prototype_mode(), m.prototype()))
+    }
+
+    /// Acquires a prototype-chain dependency token strictly outside any
+    /// `FastStoreCell` borrow (`prototype_slot()` clones the head prototype
+    /// and releases the borrow before `enter_prototype_mode()` runs).
+    pub(crate) fn chain_dependency(&self) -> Option<crate::value::layout::StructuralDependency> {
+        self.prototype_slot()?.enter_prototype_mode()?.token()
     }
 
     /// Fast check for monomorphic prototype-constant ICs: verifies this
@@ -117,14 +142,11 @@ impl ObjectRef {
     pub(crate) fn matches_shared_layout_id(&self, domain: &AtomDomain, expected_id: u64) -> bool {
         self.0
             .properties
-            .borrow()
             .matches_shared_layout_id(domain, expected_id)
     }
 
-    /// Direct monomorphic own-shared slot load keyed by never-reused `LayoutId`
-    /// plus live `AtomDomain` identity. Writes directly into `dst` with zero
-    /// closure calls or `Option<Value>` `sret` copies, releasing the `RefCell`
-    /// borrow before dropping any overwritten value in `dst`.
+    /// Direct monomorphic own-shared slot load keyed by flat-header
+    /// `fast_layout_id` + `fast_domain`.
     #[cfg_attr(debug_assertions, inline(never))]
     #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn load_shared_slot_by_id_into(
@@ -134,22 +156,13 @@ impl ObjectRef {
         slot: usize,
         dst: &mut Value,
     ) -> bool {
-        let store = self.0.properties.borrow();
-        if store.layout_id().get() != expected_id || !store.domain().ptr_eq(domain) {
-            return false;
-        }
-        let Some(value) = store.slot_value(slot) else {
-            return false;
-        };
-        let cloned = value.clone();
-        drop(store);
-        *dst = cloned;
-        true
+        self.0
+            .properties
+            .load_shared_slot_by_id_into(domain, expected_id, slot, dst)
     }
 
     /// Direct monomorphic own-data slot load guarded by `LayoutVersion`
-    /// (covering dictionary ordinary objects in `get_slow_into`). Releases the
-    /// `RefCell` borrow before dropping any overwritten value in `dst`.
+    /// (covering dictionary ordinary objects in `get_slow_into`).
     #[inline(always)]
     pub(crate) fn load_own_version_slot_into(
         &self,
@@ -157,21 +170,13 @@ impl ObjectRef {
         slot: usize,
         dst: &mut Value,
     ) -> bool {
-        let store = self.0.properties.borrow();
-        if !store.matches_own_version(expected) {
-            return false;
-        }
-        let Some(value) = store.slot_value(slot) else {
-            return false;
-        };
-        let cloned = crate::bytecode::frame_bank::clone_value_fast(value);
-        drop(store);
-        crate::bytecode::frame_bank::store_slot(dst, cloned);
-        true
+        self.0
+            .properties
+            .load_own_version_slot_into(expected, slot, dst)
     }
 
-    /// Direct monomorphic own-shared numeric slot load keyed by never-reused
-    /// `LayoutId` plus live `AtomDomain` identity.
+    /// Direct monomorphic own-shared numeric slot load keyed by flat-header
+    /// `fast_layout_id` + `fast_domain`.
     #[inline(always)]
     pub(crate) fn load_shared_number_by_id(
         &self,
@@ -179,20 +184,13 @@ impl ObjectRef {
         expected_id: u64,
         slot: usize,
     ) -> Option<f64> {
-        let store = self.0.properties.borrow();
-        if store.layout_id().get() != expected_id || !store.domain().ptr_eq(domain) {
-            return None;
-        }
-        store.slot_value(slot).and_then(Value::as_number)
+        self.0
+            .properties
+            .load_shared_number_by_id(domain, expected_id, slot)
     }
 
     /// Direct 4-way polymorphic shared lookup matching never-reused `LayoutId`s
-    /// in parallel under a single `RefCell` borrow.
-    ///
-    /// Each `slots[way]` packs the slot index in `POLY_SLOT_MASK` and kind bits
-    /// in bits 29..31: sign bit `0` (`(raw as i32) >= 0`) is own-data and loads
-    /// directly into `dst` after dropping the borrow; sign bit `1` is `Missing`
-    /// or `InheritedConstant` and returns `PolySharedMatch::CheckChain(way)`.
+    /// against flat-header `fast_layout_id` + `fast_domain`.
     #[inline(always)]
     pub(crate) fn load_poly_shared_by_id_into(
         &self,
@@ -201,33 +199,9 @@ impl ObjectRef {
         slots: &[u32; 4],
         dst: &mut Value,
     ) -> PolySharedMatch {
-        let store = self.0.properties.borrow();
-        if !store.domain().ptr_eq(domain) {
-            return PolySharedMatch::Miss;
-        }
-        // `layout_ids` holds only non-zero shared ordinary `LayoutId`s minted
-        // in `domain`, so a non-shared or non-ordinary store id can never match.
-        let id = store.layout_id().get();
-        let mask = u32::from(layout_ids[0] == id)
-            | (u32::from(layout_ids[1] == id) << 1)
-            | (u32::from(layout_ids[2] == id) << 2)
-            | (u32::from(layout_ids[3] == id) << 3);
-        if mask == 0 {
-            return PolySharedMatch::Miss;
-        }
-        let way = mask.trailing_zeros() as usize;
-        let raw = slots[way];
-        if (raw as i32) >= 0 {
-            let Some(value) = store.slot_value((raw & POLY_SLOT_MASK) as usize) else {
-                return PolySharedMatch::Miss;
-            };
-            let cloned = value.clone();
-            drop(store);
-            *dst = cloned;
-            return PolySharedMatch::Loaded(way);
-        }
-        drop(store);
-        PolySharedMatch::CheckChain(way)
+        self.0
+            .properties
+            .load_poly_shared_by_id_into(domain, layout_ids, slots, dst)
     }
 
     /// Direct 4-way polymorphic own-shared writable slot overwrite from `&Value`.
@@ -239,41 +213,9 @@ impl ObjectRef {
         slots: &[u32; 4],
         value: &Value,
     ) -> Option<crate::value::OwnDataPropertyWrite> {
-        let mut store = self.0.properties.borrow_mut();
-        if !store.domain().ptr_eq(domain) {
-            return None;
-        }
-        let id = store.layout_id().get();
-        let mask = u32::from(layout_ids[0] == id)
-            | (u32::from(layout_ids[1] == id) << 1)
-            | (u32::from(layout_ids[2] == id) << 2)
-            | (u32::from(layout_ids[3] == id) << 3);
-        if mask == 0 {
-            return None;
-        }
-        let way = mask.trailing_zeros() as usize;
-        let raw = slots[way];
-        if (raw as i32) < 0 {
-            return None;
-        }
-        if (raw & POLY_WRITABLE_BIT) != 0 {
-            store.prepare_guarded_write();
-            let target = store.slot_value_mut((raw & POLY_SLOT_MASK) as usize)?;
-            if let Some(src_n) = value.as_number()
-                && target.overwrite_if_number(src_n)
-            {
-                return Some(crate::value::OwnDataPropertyWrite::Written);
-            }
-            let cloned = crate::bytecode::frame_bank::clone_value_fast(value);
-            let old = std::mem::replace(target, cloned);
-            drop(store);
-            crate::bytecode::frame_bank::discard(old);
-            return Some(crate::value::OwnDataPropertyWrite::Written);
-        }
-        if (raw & POLY_READONLY_BIT) != 0 {
-            return Some(crate::value::OwnDataPropertyWrite::ReadOnly);
-        }
-        None
+        self.0
+            .properties
+            .write_poly_shared_slot_by_id_ref(domain, layout_ids, slots, value)
     }
 
     /// Direct 4-way polymorphic own-shared writable slot overwrite moving `value`.
@@ -285,40 +227,12 @@ impl ObjectRef {
         slots: &[u32; 4],
         value: Value,
     ) -> Result<(), Value> {
-        let mut store = self.0.properties.borrow_mut();
-        if !store.domain().ptr_eq(domain) {
-            return Err(value);
-        }
-        let id = store.layout_id().get();
-        let mask = u32::from(layout_ids[0] == id)
-            | (u32::from(layout_ids[1] == id) << 1)
-            | (u32::from(layout_ids[2] == id) << 2)
-            | (u32::from(layout_ids[3] == id) << 3);
-        if mask == 0 {
-            return Err(value);
-        }
-        let way = mask.trailing_zeros() as usize;
-        let raw = slots[way];
-        if (raw & (POLY_NON_OWN_BIT | POLY_WRITABLE_BIT)) != POLY_WRITABLE_BIT {
-            return Err(value);
-        }
-        store.prepare_guarded_write();
-        let Some(target) = store.slot_value_mut((raw & POLY_SLOT_MASK) as usize) else {
-            return Err(value);
-        };
-        if let Some(src_n) = value.as_number()
-            && target.overwrite_if_number(src_n)
-        {
-            return Ok(());
-        }
-        let old = std::mem::replace(target, value);
-        drop(store);
-        crate::bytecode::frame_bank::discard(old);
-        Ok(())
+        self.0
+            .properties
+            .write_poly_shared_slot_by_id_owned(domain, layout_ids, slots, value)
     }
 
-    /// Direct monomorphic own-shared writable slot overwrite moving `value`
-    /// without closure indirection or holding `RefMut` across `discard(old)`.
+    /// Direct monomorphic own-shared writable slot overwrite moving `value`.
     #[inline(always)]
     pub(crate) fn write_shared_slot_by_id_owned(
         &self,
@@ -327,27 +241,12 @@ impl ObjectRef {
         slot: usize,
         value: Value,
     ) -> Result<(), Value> {
-        let mut store = self.0.properties.borrow_mut();
-        if store.layout_id().get() != expected_id || !store.domain().ptr_eq(domain) {
-            return Err(value);
-        }
-        store.prepare_guarded_write();
-        let Some(target) = store.slot_value_mut(slot) else {
-            return Err(value);
-        };
-        if let Some(src_n) = value.as_number()
-            && target.overwrite_if_number(src_n)
-        {
-            return Ok(());
-        }
-        let old = std::mem::replace(target, value);
-        drop(store);
-        crate::bytecode::frame_bank::discard(old);
-        Ok(())
+        self.0
+            .properties
+            .write_shared_slot_by_id_owned(domain, expected_id, slot, value)
     }
 
-    /// Direct monomorphic own-shared writable slot overwrite from `&Value`,
-    /// avoiding `Value::clone` on miss or primitive-to-primitive overwrite.
+    /// Direct monomorphic own-shared writable slot overwrite from `&Value`.
     #[inline(always)]
     pub(crate) fn write_shared_slot_by_id_ref(
         &self,
@@ -356,19 +255,9 @@ impl ObjectRef {
         slot: usize,
         value: &Value,
     ) -> bool {
-        let mut store = self.0.properties.borrow_mut();
-        if store.layout_id().get() != expected_id || !store.domain().ptr_eq(domain) {
-            return false;
-        }
-        store.prepare_guarded_write();
-        let Some(target) = store.slot_value_mut(slot) else {
-            return false;
-        };
-        let cloned = value.clone();
-        let old = std::mem::replace(target, cloned);
-        drop(store);
-        drop(old);
-        true
+        self.0
+            .properties
+            .write_shared_slot_by_id_ref(domain, expected_id, slot, value)
     }
 }
 

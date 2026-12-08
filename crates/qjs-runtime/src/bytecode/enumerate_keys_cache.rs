@@ -44,7 +44,7 @@ fn capture(target: &Value, keys: ArrayRef) -> Option<Entry> {
     }
     let mut current = o.prototype_slot();
     let validity = if current.is_some() {
-        Some(o.with_named(|s| s.chain_dependency())?)
+        Some(o.chain_dependency()?)
     } else {
         None
     };

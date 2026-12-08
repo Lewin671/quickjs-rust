@@ -105,7 +105,7 @@ impl PrototypeState {
         this.registration.set(registration);
         users.push((Rc::downgrade(this), registration));
     }
-    fn reparent(this: &Rc<Self>, parent: Weak<Self>, direct_trackable: bool) {
+    pub(super) fn reparent(this: &Rc<Self>, parent: Weak<Self>, direct_trackable: bool) {
         if !this.parent.borrow().ptr_eq(&parent) {
             *this.parent.borrow_mut() = parent;
             Self::register(this);
@@ -158,7 +158,7 @@ impl PrototypeState {
             Self::invalidate(this);
         }
     }
-    pub(super) fn token(&self) -> Option<StructuralDependency> {
+    pub(crate) fn token(&self) -> Option<StructuralDependency> {
         if !self.trackable.get() {
             return None;
         }
@@ -222,7 +222,7 @@ impl NamedStore {
         let layout = owner.empty_layout(prototype.as_ref(), flavor);
         Self {
             layout,
-            values: ValueSlots::Empty,
+            values: ValueSlots::empty(),
             cold: ColdStorage::default(),
             prototype,
         }
@@ -318,16 +318,42 @@ impl NamedStore {
             .clone()
     }
     pub(crate) fn set_prototype(&mut self, prototype: Option<Prototype>) {
-        self.rebase(prototype, self.layout.flavor);
+        let mut deferred = fast_cell::DeferredDrops::default();
+        self.rebase_deferred(prototype, self.layout.flavor, &mut deferred);
+        deferred.finish();
     }
-    pub(crate) fn set_flavor(&mut self, flavor: u16) {
-        self.rebase(self.prototype(), flavor);
+    pub(super) fn set_prototype_deferred(
+        &mut self,
+        prototype: Option<Prototype>,
+        deferred: &mut fast_cell::DeferredDrops,
+    ) {
+        self.rebase_deferred(prototype, self.layout.flavor, deferred);
+    }
+    pub(super) fn set_flavor_deferred(
+        &mut self,
+        flavor: u16,
+        deferred: &mut fast_cell::DeferredDrops,
+    ) {
+        self.rebase_deferred(self.prototype(), flavor, deferred);
     }
     pub(super) fn rebase(&mut self, prototype: Option<Prototype>, flavor: u16) {
+        let mut deferred = fast_cell::DeferredDrops::default();
+        self.rebase_deferred(prototype, flavor, &mut deferred);
+        deferred.finish();
+    }
+    pub(super) fn rebase_deferred(
+        &mut self,
+        prototype: Option<Prototype>,
+        flavor: u16,
+        deferred: &mut fast_cell::DeferredDrops,
+    ) {
         if self.layout.flavor == flavor
             && self.prototype.as_ref().map(Prototype::identity)
                 == prototype.as_ref().map(Prototype::identity)
         {
+            if let Some(p) = prototype {
+                deferred.push_prototype(p);
+            }
             return;
         }
         let owner = PropertyOwner::new(self.domain().clone());
@@ -362,18 +388,12 @@ impl NamedStore {
             self.layout = next;
             self.set_epoch(0);
         }
-        self.prototype = prototype.clone();
+        let reparent_proto = mode.as_ref().and_then(|_| prototype.clone());
+        if let Some(old_proto) = std::mem::replace(&mut self.prototype, prototype) {
+            deferred.push_prototype(old_proto);
+        }
         if let Some(mode) = mode {
-            PrototypeState::reparent(
-                &mode,
-                prototype
-                    .as_ref()
-                    .and_then(Prototype::enter_prototype_mode)
-                    .as_ref()
-                    .map(Rc::downgrade)
-                    .unwrap_or_default(),
-                prototype.is_none() || !matches!(prototype, Some(Prototype::Proxy(_))),
-            );
+            deferred.set_reparent(mode, reparent_proto);
         }
     }
     /// Single barrier before observable named value/accessor mutation.
@@ -405,11 +425,11 @@ impl Prototype {
         while let Some(prototype) = next {
             let local = |s: &mut NamedStore| (s.prototype_mode(), s.prototype());
             let (state, above) = match prototype {
-                Self::Object(o) => o.with_named_mut(local),
+                Self::Object(o) => o.enter_prototype_mode_local(),
                 Self::Array(a) => a.array_ref().with_named_mut(local),
                 Self::Function(f) => f.with_named_mut(local),
-                Self::Map(m) => m.object_ref().with_named_mut(local),
-                Self::Set(s) => s.object_ref().with_named_mut(local),
+                Self::Map(m) => m.object_ref().enter_prototype_mode_local(),
+                Self::Set(s) => s.object_ref().enter_prototype_mode_local(),
                 Self::Proxy(_) => {
                     trackable = false;
                     break;

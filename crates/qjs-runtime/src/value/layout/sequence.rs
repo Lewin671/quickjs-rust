@@ -38,7 +38,7 @@ impl DataSequence {
                 && layout.matches_prototype(prototype.as_ref(), 0)
         });
         let phase = if let Some(layout) = prediction {
-            let mut values = ValueSlots::Empty;
+            let mut values = ValueSlots::empty();
             values.reserve(layout.len);
             Phase::Predicted {
                 layout,
@@ -123,7 +123,7 @@ impl DataSequence {
             }
             self.phase = Phase::Generic(NamedStore::from_slot_parts(
                 prefix.clone(),
-                std::mem::replace(values, ValueSlots::Empty),
+                std::mem::replace(values, ValueSlots::empty()),
                 accessors.take(),
                 prototype.take(),
             ));

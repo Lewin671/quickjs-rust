@@ -155,9 +155,11 @@ impl<'a> NamedTarget<'a> {
     }
     pub(crate) fn chain_dependency(self) -> Option<StructuralDependency> {
         match self {
+            Self::Object(o) => o.chain_dependency(),
+            Self::Map(m) => m.object_ref().chain_dependency(),
+            Self::Set(s) => s.object_ref().chain_dependency(),
             Self::Array(a) => a.chain_dependency(),
             Self::Function(f) => f.chain_dependency(),
-            _ => self.with_store(NamedStore::chain_dependency).flatten(),
         }
     }
     pub(crate) fn prototype(self) -> Option<Prototype> {
@@ -272,7 +274,8 @@ impl<'a> NamedTarget<'a> {
     #[inline]
     pub(crate) fn first_prototype_data(self, v: &LayoutVersion, slot: u32) -> Option<Value> {
         if let Some(o) = self.object() {
-            return o.with_named(|s| s.first_prototype_data(v, slot));
+            let proto = o.with_named(|s| s.matches_version(v).then(|| s.prototype()).flatten())?;
+            return proto.load_guarded_data(slot);
         }
         match self {
             Self::Array(a) => a.first_prototype_data(v, slot),
@@ -296,7 +299,15 @@ impl<'a> NamedTarget<'a> {
             }
         };
         if let Some(o) = self.object() {
-            return o.with_named_mut(write);
+            return o.with_named_mut_store(|s| {
+                if s.matches_own_version(v)
+                    && s.overwrite_guarded_data(slot as usize, value.clone())
+                {
+                    Some(OwnDataPropertyWrite::Written)
+                } else {
+                    None
+                }
+            });
         }
         match self {
             Self::Array(a) => a.with_named_mut(write),

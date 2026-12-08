@@ -125,18 +125,30 @@ impl Layout {
 }
 
 impl Lookup<'_> {
-    pub(crate) fn prototype(&self) -> Option<crate::Prototype> {
-        self.store.prototype()
-    }
-
+    #[cfg(test)]
     pub(crate) fn descriptor(&self) -> Option<Property> {
         self.position
             .map(|position| self.store.descriptor(position))
     }
+    #[inline(always)]
+    pub(super) fn is_present(&self) -> bool {
+        self.position.is_some()
+    }
+    #[inline(always)]
+    pub(super) fn is_configurable(&self) -> Option<bool> {
+        self.position.map(|pos| {
+            self.store
+                .layout
+                .entry(pos)
+                .attrs
+                .has(Attributes::CONFIGURABLE)
+        })
+    }
     /// A present ordinary data property needs no descriptor reconstruction.
-    pub(crate) fn write_existing(
+    pub(super) fn write_existing_deferred(
         self,
         value: &Value,
+        deferred: &mut fast_cell::DeferredDrops,
     ) -> Result<(crate::value::OwnDataPropertyWrite, usize), Self> {
         use crate::value::OwnDataPropertyWrite;
         let Some(position) = self.position else {
@@ -148,19 +160,44 @@ impl Lookup<'_> {
         } else if !attrs.has(Attributes::WRITABLE) {
             OwnDataPropertyWrite::ReadOnly
         } else {
-            self.store.overwrite_guarded_data(position, value.clone());
+            self.store
+                .overwrite_guarded_data_deferred(position, value.clone(), deferred);
             self.store.verify_slot(position);
             OwnDataPropertyWrite::Written
         };
         Ok((result, position))
     }
     pub(crate) fn define(self, property: Property) {
-        self.define_impl(property, false);
+        let mut deferred = fast_cell::DeferredDrops::default();
+        self.define_impl(property, false, &mut deferred);
+        deferred.finish();
     }
+    #[cfg(test)]
     pub(crate) fn define_dynamic(self, property: Property) {
-        self.define_impl(property, true);
+        let mut deferred = fast_cell::DeferredDrops::default();
+        self.define_impl(property, true, &mut deferred);
+        deferred.finish();
     }
-    fn define_impl(self, property: Property, dynamic: bool) {
+    pub(super) fn define_deferred(
+        self,
+        property: Property,
+        deferred: &mut fast_cell::DeferredDrops,
+    ) {
+        self.define_impl(property, false, deferred);
+    }
+    pub(super) fn define_dynamic_deferred(
+        self,
+        property: Property,
+        deferred: &mut fast_cell::DeferredDrops,
+    ) {
+        self.define_impl(property, true, deferred);
+    }
+    fn define_impl(
+        self,
+        property: Property,
+        dynamic: bool,
+        deferred: &mut fast_cell::DeferredDrops,
+    ) {
         let attrs = Attributes::of(&property);
         match self.position {
             Some(position) => {
@@ -173,11 +210,13 @@ impl Lookup<'_> {
                         self.store.layout = self.store.layout.reconfigure(position, attrs);
                         self.store.bump_epoch();
                     }
-                    self.store.install(position, property, true);
+                    self.store
+                        .install_deferred(position, property, true, deferred);
                     self.store.verify();
                     return;
                 }
-                self.store.install(position, property, true);
+                self.store
+                    .install_deferred(position, property, true, deferred);
                 self.store.verify_slot(position);
                 return;
             }
@@ -219,16 +258,21 @@ impl Lookup<'_> {
                 }
                 let position = self.store.values.len();
                 self.store.values.push(Value::undefined());
-                self.store.install(position, property, false);
+                self.store
+                    .install_deferred(position, property, false, deferred);
             }
         }
         self.store.verify();
     }
-    #[allow(dead_code)] // Shared semantic API; ObjectRef consumes Lookup directly.
+    /// Removes the property at `self.position` by moving its owning value or
+    /// accessor pair directly into the returned `Property` — dropping zero
+    /// `Value`s or `AccessorState`s inside the store borrow.
+    #[allow(dead_code)] // Shared semantic API; ObjectRef consumes Lookup via MutStore.
     pub(crate) fn remove(self) -> Option<Property> {
         let position = self.position?;
-        let old = self.store.descriptor(position);
-        if !self.store.layout.dictionary
+        let attrs = self.store.layout.entry(position).attrs;
+        let is_accessor = attrs.has(Attributes::ACCESSOR);
+        let (removed_val, removed_acc) = if !self.store.layout.dictionary
             && matches!(
                 self.store.layout.incoming(),
                 Some(Transition::Append { .. })
@@ -240,10 +284,12 @@ impl Lookup<'_> {
             self.store.invalidate_dependencies();
             self.store.layout = parent;
             self.store.bump_epoch();
-            self.store.values.pop();
-            if let Some(slots) = self.store.cold.as_mut() {
-                slots.remove(&(position as u32));
-            }
+            let val = self.store.values.pop().expect("valid popped slot");
+            let acc = self
+                .store
+                .cold
+                .as_mut()
+                .and_then(|slots| slots.remove(&(position as u32)));
             if self
                 .store
                 .cold
@@ -253,74 +299,98 @@ impl Lookup<'_> {
                 self.store.cold.clear();
             }
             self.store.verify();
-            return Some(old);
-        }
-        let same_index = self.store.layout.data.borrow().entries.len() == self.store.len();
-        let layout = self.store.edit_layout(false);
-        let before_bytes = layout.private_data().bytes();
-        let last = layout.len - 1;
-        let proof = if same_index {
-            self.proof
+            (val, acc)
         } else {
-            layout.private_data().probe(self.key.id(), false)
-        };
-        layout.private_data().index.remove_at(proof);
-        if layout.dictionary {
-            layout.private_data().entries.swap_remove(position);
-            layout.private_data().keys.swap_remove(position);
-            if position < last {
-                let data = layout.private_data();
-                let moved = &mut data.entries[position];
-                moved.slot = position as u32;
-                data.index.set_position(moved.key, position);
-            }
-            layout.private_data().reaccount(before_bytes);
-            self.store.values.swap_remove(position);
-            if let Some(slots) = self.store.cold.as_mut() {
-                slots.remove(&(position as u32));
-                if position < last
-                    && let Some(pair) = slots.remove(&(last as u32))
-                {
-                    slots.insert(position as u32, pair);
+            let same_index = self.store.layout.data.borrow().entries.len() == self.store.len();
+            let layout = self.store.edit_layout(false);
+            let before_bytes = layout.private_data().bytes();
+            let last = layout.len - 1;
+            let proof = if same_index {
+                self.proof
+            } else {
+                layout.private_data().probe(self.key.id(), false)
+            };
+            layout.private_data().index.remove_at(proof);
+            let (val, acc) = if layout.dictionary {
+                layout.private_data().entries.swap_remove(position);
+                layout.private_data().keys.swap_remove(position);
+                if position < last {
+                    let data = layout.private_data();
+                    let moved = &mut data.entries[position];
+                    moved.slot = position as u32;
+                    data.index.set_position(moved.key, position);
                 }
-            }
-        } else {
-            layout.private_data().entries.remove(position);
-            layout.private_data().keys.remove(position);
-            let data = layout.private_data();
-            for (position, entry) in data.entries.iter_mut().enumerate().skip(position) {
-                entry.slot = position as u32;
-                entry.order = position as u32;
-                data.index.set_position(entry.key, position);
-            }
-            layout.private_data().next_order = layout.len as u32 - 1;
-            layout.private_data().reaccount(before_bytes);
-            self.store.values.remove(position);
-            if let Some(slots) = self.store.cold.as_mut() {
-                let previous = std::mem::take(slots.as_mut());
-                for (slot, pair) in previous {
-                    if (slot as usize) < position {
-                        slots.insert(slot, pair);
-                    } else if (slot as usize) > position {
-                        slots.insert(slot - 1, pair);
+                layout.private_data().reaccount(before_bytes);
+                let val = self.store.values.swap_remove(position);
+                let mut acc = None;
+                if let Some(slots) = self.store.cold.as_mut() {
+                    acc = slots.remove(&(position as u32));
+                    if position < last
+                        && let Some(pair) = slots.remove(&(last as u32))
+                    {
+                        slots.insert(position as u32, pair);
                     }
                 }
+                (val, acc)
+            } else {
+                layout.private_data().entries.remove(position);
+                layout.private_data().keys.remove(position);
+                let data = layout.private_data();
+                for (position, entry) in data.entries.iter_mut().enumerate().skip(position) {
+                    entry.slot = position as u32;
+                    entry.order = position as u32;
+                    data.index.set_position(entry.key, position);
+                }
+                layout.private_data().next_order = layout.len as u32 - 1;
+                layout.private_data().reaccount(before_bytes);
+                let val = self.store.values.remove(position);
+                let mut acc = None;
+                if let Some(slots) = self.store.cold.as_mut() {
+                    let previous = std::mem::take(slots.as_mut());
+                    for (slot, pair) in previous {
+                        if (slot as usize) < position {
+                            slots.insert(slot, pair);
+                        } else if (slot as usize) == position {
+                            acc = Some(pair);
+                        } else {
+                            slots.insert(slot - 1, pair);
+                        }
+                    }
+                }
+                (val, acc)
+            };
+            self.store.layout_mut_len_after_remove();
+            if self
+                .store
+                .cold
+                .as_ref()
+                .is_some_and(|slots| slots.is_empty())
+            {
+                self.store.cold.clear();
             }
-        }
-        self.store.layout_mut_len_after_remove();
-        if self
-            .store
-            .cold
-            .as_ref()
-            .is_some_and(|slots| slots.is_empty())
-        {
-            self.store.cold.clear();
-        }
-        Rc::get_mut(&mut self.store.layout)
-            .expect("private edited layout")
-            .private_data()
-            .edit(|data| data.index.compact_if_due());
-        self.store.verify();
+            Rc::get_mut(&mut self.store.layout)
+                .expect("private edited layout")
+                .private_data()
+                .edit(|data| data.index.compact_if_due());
+            self.store.verify();
+            (val, acc)
+        };
+        let old = if is_accessor {
+            debug_assert!(removed_val.is_undefined());
+            Property::from_shared_accessors(
+                removed_acc.expect("accessor table entry"),
+                attrs.has(Attributes::ENUMERABLE),
+                attrs.has(Attributes::CONFIGURABLE),
+            )
+        } else {
+            debug_assert!(removed_acc.is_none());
+            Property::data(
+                removed_val,
+                attrs.has(Attributes::ENUMERABLE),
+                attrs.has(Attributes::WRITABLE),
+                attrs.has(Attributes::CONFIGURABLE),
+            )
+        };
         Some(old)
     }
 }

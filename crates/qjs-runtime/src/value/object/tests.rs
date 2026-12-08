@@ -62,10 +62,28 @@ fn ordinary_object_keeps_cold_state_unallocated() {
     assert!(object.own_property_symbols().is_empty());
     assert!(object.to_string_tag().is_none());
     assert!(object.0.cold.get().is_none());
-    #[cfg(all(target_pointer_width = "64", not(feature = "portable-value")))]
-    assert_eq!(mem::size_of::<ObjectData>(), 88);
-    #[cfg(any(not(target_pointer_width = "64"), feature = "portable-value"))]
-    assert_eq!(mem::size_of::<ObjectData>(), 96);
+    #[cfg(all(
+        target_pointer_width = "64",
+        not(feature = "portable-value"),
+        not(debug_assertions)
+    ))]
+    assert_eq!(mem::size_of::<ObjectData>(), 112);
+    #[cfg(all(
+        target_pointer_width = "64",
+        not(feature = "portable-value"),
+        debug_assertions
+    ))]
+    assert_eq!(mem::size_of::<ObjectData>(), 120);
+    #[cfg(all(
+        any(not(target_pointer_width = "64"), feature = "portable-value"),
+        not(debug_assertions)
+    ))]
+    assert_eq!(mem::size_of::<ObjectData>(), 144);
+    #[cfg(all(
+        any(not(target_pointer_width = "64"), feature = "portable-value"),
+        debug_assertions
+    ))]
+    assert_eq!(mem::size_of::<ObjectData>(), 152);
 }
 
 #[test]
@@ -248,7 +266,7 @@ fn dictionary_keeps_order_values_and_slots_across_a_removal() {
         .collect();
     assert_eq!(object.own_property_names(), expected);
     assert!(matches!(
-        object.with_named_mut(|store| store.replace_data(2, Value::number(-1.0))),
+        object.with_named_mut_store(|store| store.replace_data(2, Value::number(-1.0))),
         Some(true)
     ));
     assert_eq!(object.get(&last), Some(Value::number(-1.0)));
@@ -326,7 +344,7 @@ fn string_virtual_indices_do_not_intern_or_materialize_on_reads() {
     assert_eq!(object.get("0"), Some(Value::string("a".into())));
     assert!(object.own_property("1").is_some());
     assert_eq!(object.own_property_keys(), ["0", "1", "2"]);
-    assert_eq!(object.0.properties.borrow().len(), 0);
+    assert_eq!(object.0.properties.with_ref(|s| s.len()), 0);
     assert_eq!(domain.created_count(), count);
     assert!(!object.delete_own_property("0"));
 }
@@ -454,10 +472,10 @@ fn cycle_walk_terminates_for_host_created_cycles_and_still_finds_targets() {
     let a = ObjectRef::new(HashMap::new(), &domain);
     let b = ObjectRef::with_prototype(HashMap::new(), Some(a.clone()), &domain);
     // Bypass the JS cycle-rejecting API solely to prove walk termination.
-    a.with_named_mut(|s| s.set_prototype(Some(Prototype::Object(b.clone()))));
+    a.with_named_mut_store(|s| s.set_prototype(Some(Prototype::Object(b.clone()))));
     let unrelated = ObjectRef::new(HashMap::new(), &domain);
     assert!(!Prototype::Object(a.clone()).would_cycle(&unrelated));
     assert!(Prototype::Object(a.clone()).would_cycle(&b));
-    a.with_named_mut(|s| s.set_prototype(None));
-    b.with_named_mut(|s| s.set_prototype(None));
+    a.with_named_mut_store(|s| s.set_prototype(None));
+    b.with_named_mut_store(|s| s.set_prototype(None));
 }
