@@ -165,3 +165,46 @@ Measured via `objdump` on the iMac canonical x86_64 release binary (`ASM_SUMMARY
   - If **S16.0**, **S16.1**, or **S16.2** fails its §4 codegen gate, fails to improve its target lane in wall, regresses any lane wall above `1.003` vs the prior kept sub-step, pushes any of the 6 non-call cases above `1.010` wall vs `main`, or pushes `sentinel/heterogeneous_property_read` worse than `main` (`> 1.010` vs `661691c2`) after its single repair round, **`git revert` that sub-step** and proceed with any remaining independent sub-step (S16.0 is independent of S16.1/S16.2; S16.2's dense-array part is independent of S16.1's `ObjectData` layout).
   - If S16.1 increases RSS unexpectedly on `0..2`-property-heavy workloads without offsetting wall/allocation gains, evaluate shrinking inline storage or reverting S16.1 cleanly in its single repair round.
   - If the 3-block preview of the combined retained sub-steps misses `< 1.000` on any of the four aggregates (Development, External, Broad+Sentinel, 86-case Portfolio), **stop and report** to the lead with the per-case data instead of tweaking gates or pushing into formal.
+
+---
+
+## 6. Lead Amendments (Approved atop `d3fd3b5e`)
+
+Recorded before the first Stage 16 runtime commit. These amendments supersede the original sub-step set, order, and gates in §§1–5 wherever they differ:
+
+1. **Amendment 1 — A1 PHR-symmetry finding becomes S16.0 (generalized, tight sentinel gate)**:
+   - A branch conditioned on a real instruction property (such as `LHS_LOCAL` in `723297c7`) is **not** a dummy branch; it reflects what the instruction actually does.
+   - **Generalize**: state the rule — distinct statically flagged instructions in a repeating sequence must keep distinct branch paths — and implement it where the stamping decision is made (`reg_lower/static_locals.rs`) so it holds for `GetPropNamed`/`GetProp`/`SetNamed`/`SetProp`/`Cmp`/`Add` sequences, not only `Add`. If the general form costs more than the narrow one, measure both and report (a smaller general win is preferred over a larger narrow one).
+   - **Screen first on all lanes**: run the 40-case 9-pair iMac screen against `661691c2` before anything else in this stage.
+   - **Tight gates**: `sentinel/heterogeneous_property_read <= 1.010` in wall against **`963d59b9`** (not `main`); the other six cases without calls `<= 1.010` wall against `main` (`661691c2`); no lane wall above `1.003` against `main`; `regs_ptr` and `pc` stay callee-saved; `(%rbp)` refs `<= 253`; `pbc == 0`.
+   - Record the general rule ("lowering must not make repeated op-pair sequences branch-identical") in [docs/performance-knowledge.md](../../docs/performance-knowledge.md) with the byte-identical bisection as its evidence.
+2. **Amendment 2 — `qjs-cli` exclusive-thread allocator REJECTED; keep deferred Cycle-GC registration as S16.1**:
+   - The `qjs-cli` exclusive-thread allocator fast-path is rejected (unmeasured because Proto 2 was compiled out under `--features agents`; violates keeping `qjs-cli` thin; introduces global mutable state in the allocator). Propose a library-level allocator solution separately for Stage 17 with a prototype active in the measured build.
+   - Keep **deferred Cycle-GC registration** for provably acyclic objects/arrays as **S16.1** (library-level, zero new `unsafe`, targeting `meriyah/parse`'s `158.5 ms` / `12.1%` Cycle GC).
+   - Write the soundness invariant in §3.1: **an object or array that was not registered because it held only primitives must register at the moment it first receives a value that can participate in a cycle**, with an exhaustive enumeration of every mutation/observation site (property set, array element set, prototype change, `defineProperty`, getter/setter installation, `WeakRef`/`FinalizationRegistry` observation, internal slots) showing each site either registers or provably cannot introduce a cyclic edge.
+3. **Amendment 3 — `--features agents` finding: record, do not change benchmark build**:
+   - Recorded in [docs/performance-knowledge.md](../../docs/performance-knowledge.md). Do **not** alter `tools/benchmark/build_cache.py:45` (changing it breaks comparability with every prior baseline).
+4. **Amendment 4 — `FastStoreCell` mandatory soundness conditions (S16.2)**:
+   - **API-enforced drop-outside-borrow**: the `FastStoreCell` API must return displaced `Value`s so no caller can write a borrow scope that drops a `Value` in place inside the borrow.
+   - **Exhaustive borrow-scope audit list**: enumerate every borrow scope in the codebase and prove why no arbitrary JS, getter, setter, Proxy trap, `Drop` of an arbitrary `Value`, or GC-triggering allocation can run inside it.
+   - **AGENTS.md shape**: small module, safe API, `// SAFETY:` on every `unsafe` block, `# Safety` on every `unsafe fn`, `debug_assert!` for every invariant, `!Send` / `!Sync` enforced in the type.
+   - **Verify before the screen**: run Miri (`-Zmiri-strict-provenance -Zmiri-tree-borrows -Zmiri-symbolic-alignment-check`) on touched modules, ASan `compare-qjs`, and re-entrancy probes (re-entrant getter mutating same object, `o.x = o; o.x = 0`, refcount-1 receiver) *before* queuing the S16.2 screen.
+   - Independent review by a different model will audit S16.2 specifically before merge.
+5. **Amendment 5 — Re-prototype S16.2 in its actual proposed shape**:
+   - Proto 1-r2 included `black_box(active)` (`rbp 280 > 253` and 3 non-call failures). Re-prototype flat-header inline-4 `ObjectData` + `FastStoreCell<NamedStore>` with **no `black_box(active)`** and **no `try_fast_get_named_op` CFG churn** directly atop landed S16.0/S16.1, and screen that before committing to S16.2.
+6. **Amendment 6 — Three sub-steps only; dense `ArrayData` and unified `same_reg` deferred to Stage 17**:
+   - Final Stage 16 sub-step set and order:
+     1. **S16.0**: Generalized PHR-symmetry preservation in static local-authority stamping (`reg_lower/static_locals.rs`).
+     2. **S16.1**: Deferred Cycle-GC registration for provably acyclic objects and arrays (`0` new `unsafe`).
+     3. **S16.2**: Flat-header inline-4 `ObjectData` (`128 B` `HeapBox`) + API-enforced `FastStoreCell<NamedStore>` (no `black_box(active)`, no `try_fast_get_named_op` CFG churn).
+7. **Amendment 7 — RSS is a hard gate on S16.2's own screen**:
+   - Peak RSS on S16.2's screen must be **`<= 1.02×` `main` on every Development and External case**, reported per case.
+8. **Amendment 8 — Wall-based sub-step decisions**:
+   - Keep a sub-step only if its target lane improves in wall, no lane's wall geomean is above `1.003` against the previous kept sub-step, and all 7 cases without calls are `<= 1.010` wall against `main` (with S16.0's tighter sentinel gate `<= 1.010` wall vs `963d59b9`). Otherwise one repair round (`1 + 1` budget), then `git revert`.
+   - Before preview: full §3.2 matrix, `./scripts/check.sh`, release & ASan `compare-qjs`, Miri on every touched `unsafe` module, dual debug binding/poisoning stress, debug depth probe, complete Test262 `--exact --all` + `Atomics` agents, and RSS report. Preview: 3-block against `main` `7401c700`, all four lanes `< 1.000`.
+
+---
+
+## 7. Implementation & Preview Receipts
+
+*(Populated as S16.0, S16.1, and S16.2 execute.)*

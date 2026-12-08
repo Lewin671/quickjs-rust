@@ -52,8 +52,10 @@ tool and artifact meanings are in [benchmarking.md](benchmarking.md).
   logger can itself change layout; confirm the uninstrumented spread and
   keep diagnostic timings out of promotion evidence. Revision-bound evidence
   belongs in [the owning task](../tasks/T038-audio-dft-variance.md).
-- **Diagnostic builds never time.** A `perf-counters` build adds work to the
-  paths it observes. Use it to count and trace.
+- **Diagnostic builds never time.** `perf-counters` adds work; use it only to count and trace.
+- **Benchmark builds always enable `--features agents`.** `tools/benchmark/build_cache.py`
+  uses `--features agents` for cross-stage baseline comparability. Keep it unchanged;
+  optimizations gated off under `feature = "agents"` are inactive in measured builds.
 
 ## Knowing what a benchmark exercises
 
@@ -105,14 +107,14 @@ tool and artifact meanings are in [benchmarking.md](benchmarking.md).
   can slow workloads that never reach the arm. Put new work behind one
   out-of-line call from the arm, and measure the aggregate even when the
   change only adds a case.
-- **The wide executor spills when its inlining graph moves.** Edits to
-  strings, `Value` or the compact tier have twice grown
-  `compact_fn::wide::activation::run` and added executed work with no
-  logic change (T058's `memcpy`, T063's register-store spill; 24,640 bytes
-  and about 612 instructions per `broad/property_dynamic_read` read at
-  T063, rustc 1.95). After such an edit, compare that function's size and
-  spills between release builds, and keep an instruction-sensitive control
-  such as `property_dynamic_read` or `recursive_call_tree` in triage.
+- **Lowering must not make repeated op-pair sequences branch-identical.**
+  Eliding per-instruction checks can collapse distinct dynamic paths across
+  repeating op pairs into one branch-history trajectory, aliasing history-indexed
+  predictors in dispatch and unchanged callees and hurting IPC even as instructions
+  fall ([Stage 16 attribution](../tasks/diagnostics/T077-stage16-attribution/README.md)).
+- **Dispatch loops spill when their inlining graph moves.** Edits to strings,
+  `Value`, or callees can grow the hot loop and add register spills with no logic
+  change; compare hot-loop symbol size and stack reloads across release builds.
 
 ## Correctness while optimizing
 
