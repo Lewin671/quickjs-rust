@@ -978,6 +978,35 @@ pub(super) enum GetNamedTarget<'s> {
     Obj(Reg<'s>),
 }
 
+/// Verified non-terminator instruction pointer ready to advance by `+1`.
+///
+/// Carrying the proven non-terminator `ptr` into a single `'seq` join block in
+/// `run_frame_dispatch` lets every sequential arm jump directly to one shared
+/// `addq $12, %pc` placed immediately before the loop header (fall-through,
+/// zero double-branch exit stubs) while keeping the safe API airtight against
+/// pairing a non-terminator proof with a different `Pc`.
+#[derive(Clone, Copy)]
+pub(super) struct PcStep<'s> {
+    ptr: *const RegInst,
+    #[cfg(debug_assertions)]
+    code_end: *const RegInst,
+    brand: Brand<'s>,
+}
+
+impl<'s> PcStep<'s> {
+    #[inline(always)]
+    pub(super) fn advance(self) -> Pc<'s> {
+        // SAFETY: Constructors prove `self.ptr` points to a non-terminator within
+        // `[code.base, code.base + len)`, and `VerifiedInsts::verify` guarantees the
+        // last instruction is a terminator, so `self.ptr.add(1) < code.base + len`
+        // with slice provenance intact.
+        let next = unsafe { self.ptr.add(1) };
+        #[cfg(debug_assertions)]
+        debug_assert!(next < self.code_end);
+        Pc(next, self.brand)
+    }
+}
+
 /// Verified fetched instruction whose opcode is fixed at compile time to `OP`.
 ///
 /// Constructible ONLY via [`FetchedInst::narrow`], which checks
@@ -1038,9 +1067,26 @@ impl<'s, 'c, const OP: u8> OpInst<'s, 'c, OP> {
         }
     }
 
+    /// Returns a verified non-terminator [`PcStep`] aliasing `self.ptr` (`pc`)
+    /// so sequential arms join at one fall-through `addq $12, %pc` before the
+    /// dispatch header instead of emitting per-arm adds or double-branch stubs.
+    #[inline(always)]
+    pub(super) fn step(&self) -> PcStep<'s> {
+        const {
+            assert!(!Self::SPEC.terminator, "step called on terminator");
+        }
+        PcStep {
+            ptr: self.ptr,
+            #[cfg(debug_assertions)]
+            code_end: self.code_end,
+            brand: self.brand,
+        }
+    }
+
     /// Verified successor `Pc<'s>` of a non-terminator opcode (enforced at
     /// compile time by `const { assert!(!Self::SPEC.terminator) }`).
     /// Computed on demand (`ptr + 1`) so `pc` occupies a single pointer register.
+    #[cfg(test)]
     #[inline(always)]
     pub(super) fn next_pc(&self) -> Pc<'s> {
         const {
@@ -1266,12 +1312,13 @@ impl<'s, 'c> StoreOrAssignInst<'s, 'c> {
     }
 
     #[inline(always)]
-    pub(super) fn next_pc(&self) -> Pc<'s> {
-        // SAFETY: Both `StoreLocal` and `AssignLocal` are verified non-terminators.
-        let next = unsafe { self.ptr.add(1) };
-        #[cfg(debug_assertions)]
-        debug_assert!(next < self.code_end);
-        Pc(next, self.brand)
+    pub(super) fn step(&self) -> PcStep<'s> {
+        PcStep {
+            ptr: self.ptr,
+            #[cfg(debug_assertions)]
+            code_end: self.code_end,
+            brand: self.brand,
+        }
     }
 }
 
@@ -1333,12 +1380,13 @@ impl<'s, 'c> GetNamedInst<'s, 'c> {
     }
 
     #[inline(always)]
-    pub(super) fn next_pc(&self) -> Pc<'s> {
-        // SAFETY: Both `GetPropNamed` and `GetThisPropNamed` are verified non-terminators.
-        let next = unsafe { self.ptr.add(1) };
-        #[cfg(debug_assertions)]
-        debug_assert!(next < self.code_end);
-        Pc(next, self.brand)
+    pub(super) fn step(&self) -> PcStep<'s> {
+        PcStep {
+            ptr: self.ptr,
+            #[cfg(debug_assertions)]
+            code_end: self.code_end,
+            brand: self.brand,
+        }
     }
 }
 
@@ -1376,14 +1424,13 @@ impl<'s, 'c> NonTermInst<'s, 'c> {
     }
 
     #[inline(always)]
-    pub(super) fn next_pc(&self) -> Pc<'s> {
-        // SAFETY: Constructors assert a compile-time-verified non-terminator opcode,
-        // and `VerifiedInsts::verify` proved the final instruction is a terminator,
-        // so `self.ptr.add(1)` lies strictly inside `[code.base, code.base + len)`.
-        let next = unsafe { self.ptr.add(1) };
-        #[cfg(debug_assertions)]
-        debug_assert!(next < self.code_end);
-        Pc(next, self.brand)
+    pub(super) fn step(&self) -> PcStep<'s> {
+        PcStep {
+            ptr: self.ptr,
+            #[cfg(debug_assertions)]
+            code_end: self.code_end,
+            brand: self.brand,
+        }
     }
 }
 
@@ -1642,6 +1689,10 @@ pub(in crate::bytecode) struct RegWindow<'s, 'r> {
 /// `regs_ptr` on x86_64 release builds so `RAGreedy` keeps `regs_ptr` in a
 /// callee-saved register (`%rbx`) instead of demoting it to caller-saved `%r11`
 /// or spilling it across the large dispatch switch.
+///
+/// This is a register-allocation hint that a compiler upgrade can invalidate;
+/// `ASM_SUMMARY` checks that `regs_ptr` and `pc` stay in callee-saved registers
+/// without stack reloads in non-call arms.
 #[inline(always)]
 pub(in crate::bytecode::vm) fn pin_dispatch_regs<'s, 'r>(regs: &RegWindow<'s, 'r>) {
     #[cfg(all(not(miri), not(debug_assertions), target_arch = "x86_64"))]

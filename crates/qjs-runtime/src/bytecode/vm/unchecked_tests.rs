@@ -567,7 +567,7 @@ fn enforces_op_spec_const_invariants() {
         let f2 = code.fetch(f1.next_pc()).narrow_get_named();
         let _ = tables.named_get_site_at(f2.named_get_site_imm());
         let f3 = code
-            .fetch(f2.next_pc())
+            .fetch(f2.step().advance())
             .narrow::<{ RegOp::SetPropNamed as u8 }>();
         let _ = tables.named_set_site_at(f3.named_set_site_imm());
         let f4 = code
@@ -581,7 +581,7 @@ fn enforces_op_spec_const_invariants() {
         let _ = f5.set_prop_key_reg();
         let f6 = code.fetch(f5.next_pc()).narrow_store_or_assign();
         let _ = (f6.reg_a(), f6.reg_b(), f6.assign());
-        let f7 = code.fetch(f6.next_pc());
+        let f7 = code.fetch(f6.step().advance());
         (
             code.after_pc_index(f7.after_pc()),
             SegmentTag::Miss,

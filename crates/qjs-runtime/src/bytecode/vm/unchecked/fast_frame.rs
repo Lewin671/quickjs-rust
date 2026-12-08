@@ -431,6 +431,11 @@ impl<'s, 'c> FrameRef<'s, 'c> {
     }
 
     #[inline(always)]
+    pub(in crate::bytecode::vm) fn domain(&self) -> &'c AtomDomain {
+        self.get().domain()
+    }
+
+    #[inline(always)]
     pub(in crate::bytecode::vm) fn prefix(&self) -> &'c [Value] {
         self.get().prefix()
     }

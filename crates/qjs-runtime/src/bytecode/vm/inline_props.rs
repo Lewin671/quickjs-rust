@@ -179,6 +179,7 @@ pub(super) fn try_fast_get_named_op<'s>(
     tables: &VerifiedTables<'s, '_>,
     active: &ActiveFrameCache,
     meta: FrameMeta<'_>,
+    domain: &crate::property::atom::AtomDomain,
     inst: GetNamedInst<'s, '_>,
     site: &NamedGetSite,
 ) -> bool {
@@ -259,7 +260,7 @@ pub(super) fn try_fast_get_named_op<'s>(
         if !hit {
             hit = fast_get_named_hot_into(
                 meta.realm(),
-                meta.domain(),
+                domain,
                 meta.bytecode(),
                 obj_ref,
                 site,
