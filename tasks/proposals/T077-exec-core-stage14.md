@@ -188,6 +188,20 @@ Recorded per `brief-stage14-decision3.md`:
   - Screen vs `da537c75` (40 cases, 9 pairs): every lane `< 1.000` in instructions and wall, AND Dev wall-minus-instruction gap `<= +1.4%`, Ext wall-minus-instruction gap `<= +1.1%`. Fresh `perf-counters` on final head.
   - If gates pass: rerun `./scripts/check.sh`, release + ASan `compare-qjs`, Miri on `bytecode::vm::unchecked`, `fuzzcall`/`fuzzs8`, then 3-block preview vs `da537c75`, record receipts in §7, and report. If gates fail after repair, stop and report counter attribution.
 
+### Lead decision 4
+
+Recorded per `brief-stage14-decision4.md`:
+
+- **Gap gate withdrawn**: Mechanism 3 (removing predictable frame-management code raises the share of dispatch-bound work on call-heavy cases) is accepted; wall time and non-call code neutrality govern instead.
+- **S14.5-r2 — final runtime round of Stage 14** (1 implementation pass, no further repair):
+  1. Remove the tail-merged `addq $12, %pc; jmp head` double-branch exits (Mechanism 1): restore a loop-header `pc` advance (or equivalent structure) so each bytecode costs at most the two taken branches of `da537c75`, while keeping `regs_ptr` and `pc` in callee-saved registers.
+  2. Try to keep `active_ref` in a register for `fast_local_flags` checks (Mechanism 2); if register pressure forces a choice between `active_ref` and `regs_ptr`/`pc`, keep `regs_ptr`/`pc` and record why.
+  3. Keep `pin_dispatch_regs` only if codegen needs it, gated to `x86_64` release with a `SAFETY` comment (zero instructions, `nomem, nostack, preserves_flags`), and explicitly noted as a register-allocation hint that a compiler upgrade can invalidate, guarded by `ASM_SUMMARY`.
+- **Gates & stop rule**:
+  - Codegen: `regs_ptr` and `pc` callee-saved with no stack reload in non-call arms; `(%rbp)` refs `<= 316`; `pbc = 0`; trampolines `0 pbc`; no shared double-branch exit stubs in hot arms (report count before and after).
+  - Screen vs `da537c75` (40 cases, 9 pairs): every lane `< 1.000` in instructions and wall; Dev10 wall `<= 0.9750` and Ext14 wall `<= 0.9000`; non-call cases (`local_read`, `property_read`, `heterogeneous_property_read`, `empty_loop`, `global_read`, `property_write`, `branch_arithmetic`) **`<= 1.010`** in both instructions and wall.
+  - If all gates pass: run full pre-preview suite (`./scripts/check.sh`, release + ASan `compare-qjs`, Miri on `bytecode::vm::unchecked`, `fuzzcall` + `fuzzs8`, complete Test262 `--all --exact`), then 3-block preview vs `da537c75`, record §7 receipts, and stop and report. If any gate fails, stop and report without further runtime rounds.
+
 ---
 
 ## 7. Stage 14 Receipts (Final Runtime Head `b559c807` atop `main` `da537c75`)
