@@ -20,6 +20,7 @@ use super::global_binding_cache::GlobalBindingCache;
 use super::ir::{Local, Op, decode_index_receiver};
 use super::reg_code::{FLAG_BIN_OP_MASK, FLAG_CMP_OP_MASK, NO_REG, RegCode, RegInst, RegOp};
 
+mod branch_diversity;
 mod ctmp_forward;
 mod must_init;
 mod operand_ops;
