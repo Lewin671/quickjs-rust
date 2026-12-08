@@ -195,13 +195,13 @@ impl ActiveFrameCache {
             || (slot < 64 && ((self.fast_assign_locals as u64) & (1_u64 << slot)) != 0)
     }
 
-    #[cfg(debug_assertions)]
+    #[allow(dead_code)]
     #[inline]
     pub(in crate::bytecode) fn debug_fast_read_slot(&self, slot: usize) -> bool {
         slot < 128 && (self.fast_read_locals & (1_u128 << slot)) != 0
     }
 
-    #[cfg(debug_assertions)]
+    #[allow(dead_code)]
     #[inline]
     pub(in crate::bytecode) fn debug_fast_assign_slot(&self, slot: usize) -> bool {
         slot < 128 && (self.fast_assign_locals & (1_u128 << slot)) != 0
