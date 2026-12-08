@@ -200,6 +200,15 @@ Recorded before any Stage 15 runtime commit:
    - Report `ASM_SUMMARY` for every sub-step.
 7. **Layout rule for `heterogeneous_property_read`**: A repair may change code placement, never add alignment padding or benchmark-specific paths. If the case stays `> 1.010` wall after the single repair, stop and report instead of waiving the gate.
 
+### Lead Decision 1 (After S15.1 Amendment 7 Stop at `0c95c8fb`)
+
+Decision: **Option C** in two steps (recorded before the next runtime commit):
+
+1. **Restore `f00c41b6` plus `cold_if_fast`**: Revert `0c95c8fb` and reapply only the `cold_if_fast` branch weights (`28bc7a1d`) so `regs_ptr` stays callee-saved in `%rbx`, hoisted `-0x38(%rbp)` reloads in flagged arms stay `0`, and S15.1's stronger instruction ratios are retained. Screen the restored head to record its lanes and `ASM_SUMMARY`, then continue.
+2. **S15.1b — branch-history-independent polymorphic IC scan (one pass plus one repair)**: The `heterogeneous_property_read` gate is **not waived**. Make the polymorphic scan in `CacheData::get_slow_into` independent of dynamic branch history (a branchless or unrolled fixed-width compare over the entry keys producing an index or a miss, with one branch for the miss, keeping entry count and eviction policy unchanged and adding no shape-count, property-name, or benchmark-visible special cases). Inspect `try_binary_slow` and give it the same treatment if it has the same branch-history-dependent scan shape.
+   - **S15.1b gate**: `sentinel/heterogeneous_property_read <= 1.010` wall vs `963d59b9`; the other six non-call cases stay `<= 1.010` wall vs `963d59b9`; every lane stays at or below the restored head's wall; `regs_ptr` and `pc` stay callee-saved; `(%rbp)` refs `<= 253`; `pbc == 0`.
+3. **Stop rule**: If S15.1b fails its gate after its single repair round, revert S15.1b only — **do not revert S15.1 and do not stop the stage**. Continue to S15.2, S15.3, and S15.4 under the existing gates, reporting the remaining `sentinel/heterogeneous_property_read` ratio with every screen, and recording in §7 that the lead authorized continuing with that gate knowingly failed (to be adjudicated by the Stage contract and held-out acceptance test).
+
 ---
 
 ## 7. Implementation & Preview Receipts
