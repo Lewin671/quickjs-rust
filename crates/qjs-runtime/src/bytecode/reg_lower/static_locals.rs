@@ -74,7 +74,12 @@
 //! In debug builds, `ActiveFrameCache::authority_changed_in_segment` latches
 //! any promotion or dynamic-scope installation, clears at segment boundaries,
 //! and is asserted clear at every statically flagged local path so a future
-//! in-segment promotion fails loudly.
+//! in-segment promotion fails loudly. Note that
+//! [`preserve_repeating_pair_branch_diversity`](super::branch_diversity::preserve_repeating_pair_branch_diversity)
+//! withholds `FLAG_*_STATIC` on alternating occurrences inside the hottest
+//! repeated op-pair sequences, thinning this debug tripwire on those
+//! occurrences so its runtime coverage is not complete across all eligible
+//! instructions.
 //!
 //! ## Role of `StaticLocalProof::compute` and `plan.cell_slots`
 //!

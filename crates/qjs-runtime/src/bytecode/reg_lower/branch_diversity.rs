@@ -1,12 +1,43 @@
 //! Repeating op-pair branch-diversity preservation for static-local stamping.
 //!
-//! Lowering must not make repeated op-pair sequences branch-identical: eliding
-//! per-instruction checks across `>= 3` consecutive identical opcode pairs
-//! `(op_a, op_b)` collapses their dynamic branch histories into one trajectory,
-//! aliasing history-indexed indirect and conditional predictors at `.Ldispatch`
-//! and in unchanged callees. Withholding `FLAG_*_STATIC` on alternating
-//! occurrences (`k = 1, 3, ...`) on the cheaper side of the pair preserves
-//! distinct branch paths while keeping `run_frame_dispatch::<false>` untouched.
+//! # Evidence and Explanation
+//!
+//! - **Proven on Comet Lake (no PMU)**: On byte-identical `run_frame_dispatch::<false>`
+//!   machine code, flipping a single bytecode `FLAG_*_STATIC` bit in a repeating
+//!   `(GetPropNamed, Add) × 3` loop shifts `sentinel/heterogeneous_property_read`
+//!   wall time from `1.1779×` to `0.9458×`, uniform added branches fail in both
+//!   polarities while a differentiating zero-load branch recovers the full win,
+//!   and the monomorphic `N = 1` case already regresses `+9.2%` without calling
+//!   the polymorphic IC (`tasks/diagnostics/T077-stage16-attribution/README.md`,
+//!   `docs/performance-knowledge.md`).
+//! - **Inferred mechanism**: Eliding per-instruction checks across `>= 3`
+//!   consecutive identical opcode pairs `(op_a, op_b)` collapses their dynamic
+//!   taken-branch sequences into one uniform trajectory, which we infer aliases
+//!   history-indexed indirect and conditional predictors at `.Ldispatch` and in
+//!   unchanged callees (cannot be directly split without hardware PMU counters).
+//!   Withholding `FLAG_*_STATIC` on alternating occurrences (`k = 1, 3, ...`) on
+//!   one side of the pair restores distinct branch paths without changing
+//!   `run_frame_dispatch::<false>`.
+//! - **Scope boundary (known Stage 17 gap)**: This pass currently handles only
+//!   period-2 pairs with `op_a != op_b`. Period-1 runs (`op_a == op_b`, e.g.
+//!   `GetPropNamed × 3`) are excluded here and deferred to Stage 17 measurement,
+//!   even though the same predictor mechanism predicts aliasing on uniform
+//!   period-1 runs as well.
+//!
+//! # Monotone Safety
+//!
+//! This pass is **monotone-safe**:
+//!
+//! 1. [`verify_static_local_flags`](super::static_locals::verify_static_local_flags)
+//!    only rejects a `FLAG_*_STATIC` bit that is *set* without justification; a
+//!    missing (cleared) bit is always accepted. This pass only ever clears bits.
+//! 2. `compute_reg_must_init` reads no `FLAG_*_STATIC` bit, so clearing a flag
+//!    at one PC cannot perturb the must-init dataflow or cause load-time
+//!    verification to reject a different PC.
+//!
+//! Consequently, the worst this pass can do is route an instruction back onto
+//! the dynamic-checked local-authority path; it cannot introduce a semantic
+//! divergence or a verification failure.
 
 use super::static_locals::static_flag_bit_for_op;
 use crate::bytecode::reg_code::{
@@ -16,9 +47,17 @@ use crate::bytecode::reg_code::{
     FLAG_SET_OBJ_LOCAL, FLAG_SET_VAL_LOCAL, FLAG_SRC_LOCAL, NO_REG, RegInst, RegOp, TryHandlerDef,
 };
 
-/// Returns the number of dynamic local-authority checks `inst` performs if its
-/// `FLAG_*_STATIC` bit is withheld. Used to pick the cheaper side of a
-/// repeating op pair when breaking branch-history symmetry.
+/// Counts the local-operand flag bits `inst` would have to validate on its
+/// dynamic path if `FLAG_*_STATIC` is withheld, used as a tie-breaking proxy
+/// to pick which side of a repeating op pair to unstamp.
+///
+/// Note what this number omits and approximates: withholding `FLAG_*_STATIC`
+/// also enters a `cold_if_fast` branch (non-free even when this count is `0`),
+/// and for `Add`/`Sub`/`Mul` this counts up to `3` flag bits even though the
+/// runtime performs one combined `fast_read_opt_two_hot` check plus one assign
+/// check. A score of `0` is both reachable and *preferred* (e.g., `Add` is
+/// stamped unconditionally even with zero local operands, scores `0`, and is
+/// therefore always selected over a non-zero partner).
 fn local_check_count(inst: RegInst) -> u8 {
     match inst.op {
         RegOp::LoadLocal | RegOp::StoreConstLocal | RegOp::UpdateLocal => 1,
