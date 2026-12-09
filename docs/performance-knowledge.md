@@ -41,8 +41,8 @@ tool and artifact meanings are in [benchmarking.md](benchmarking.md).
   this engine and on the reference. A piece whose cost grows faster than N,
   or whose increment is far above the reference's, is the one to fix; the
   whole-case ratio hides which piece that is.
-- **Serialize timing.** Concurrent builds, tests or agents corrupt timings; write
-  code in parallel, run measurements one at a time.
+- **Serialize timing.** Concurrent builds, tests or agents corrupt timings and turn
+  slow cases into spurious timeouts; write code in parallel, measure one at a time.
 - **Separate process layout from execution drift.** Nearly equal retired
   instructions do not imply stable latency or a startup-selected mode. Check
   per-process distributions and execution segments, then correlate backing
@@ -57,7 +57,9 @@ tool and artifact meanings are in [benchmarking.md](benchmarking.md).
   optimizations gated off under `feature = "agents"` as inactive in measured builds.
 - **Gate small-loop non-call cases on a cross-layout median.** Single-layout tight-loop
   screens swing over `10%` purely from `mod 32`/`mod 64` placement on identical code;
-  adjudicate non-call gates with the `layout_variants` cross-layout median.
+  adjudicate non-call gates with the `layout_variants` cross-layout median. Its offsets
+  alternate the hot loop's `mod 32` parity, so use an even variant count: an odd one
+  samples the two alignment states unequally and biases the median.
 
 ## Knowing what a benchmark exercises
 
@@ -116,7 +118,10 @@ tool and artifact meanings are in [benchmarking.md](benchmarking.md).
   fall ([Stage 16 attribution](../tasks/diagnostics/T077-stage16-attribution/README.md)).
 - **Dispatch loops spill when their inlining graph moves.** Edits to strings,
   `Value`, or callees can grow the hot loop and add register spills with no logic
-  change; compare hot-loop symbol size and stack reloads across release builds.
+  change ([T058](../tasks/archive/T058-instruction-diagnosis.md),
+  [T063](../tasks/archive/T063-instruction-diagnosis.md)); compare hot-loop symbol
+  size and stack reloads across release builds, and keep an instruction-sensitive
+  control such as `property_dynamic_read` or `recursive_call_tree` in triage.
 
 ## Correctness while optimizing
 
