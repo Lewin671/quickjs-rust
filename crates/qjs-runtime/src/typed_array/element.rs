@@ -860,4 +860,71 @@ mod tests {
             ))
         );
     }
+
+    #[test]
+    fn mid_write_coercion_detach_grow_and_detached_read_semantics() {
+        assert_eq!(
+            crate::eval(
+                r#"
+                // 1. valueOf detaches buffer mid-write via transfer(): coercion runs,
+                //    write is dropped, transferred bytes stay untouched, and detached
+                //    reads yield undefined without consulting prototype getters.
+                let detachSide = 0;
+                let protoGetterRan = 0;
+                const ab = new ArrayBuffer(8);
+                const ta = new Uint32Array(ab);
+                ta[0] = 123;
+                let transferred = null;
+                ta[0] = {
+                    valueOf() {
+                        detachSide++;
+                        transferred = ab.transfer();
+                        return 999;
+                    }
+                };
+                const transferredView = new Uint32Array(transferred);
+                Object.defineProperty(Uint32Array.prototype, "0", {
+                    configurable: true,
+                    get() { protoGetterRan++; return 777; }
+                });
+                const detachedRead = ta[0];
+                const detachedReadDyn = ta[0 | 0];
+                delete Uint32Array.prototype["0"];
+
+                // 2. toString grows a length-tracking buffer mid-write: index 2 starts
+                //    OOB (length 1), toString grows buffer to 16 bytes, post-coercion
+                //    effective_length allows the store to land at index 2.
+                let growSide = 0;
+                const rab = new ArrayBuffer(4, { maxByteLength: 16 });
+                const tracking = new Uint32Array(rab);
+                tracking[2] = {
+                    valueOf: null,
+                    toString() {
+                        growSide++;
+                        rab.resize(16);
+                        return "456";
+                    }
+                };
+
+                // 3. Primitive write into detached view is silently dropped (no throw in strict mode).
+                (function() {
+                    'use strict';
+                    ta[0] = 55;
+                })();
+
+                [
+                    detachSide,
+                    transferredView[0],
+                    detachedRead,
+                    detachedReadDyn,
+                    protoGetterRan,
+                    growSide,
+                    tracking.length,
+                    tracking[2],
+                ].join(",");
+                "#
+            ),
+            Ok(Value::string("1,123,,,0,1,4,456".into()))
+        );
+    }
 }
