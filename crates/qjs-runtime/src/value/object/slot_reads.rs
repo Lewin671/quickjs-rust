@@ -370,6 +370,59 @@ impl ObjectRef {
         drop(old);
         true
     }
+
+    /// Direct monomorphic own-shared writable slot overwrite from `&Value` for
+    /// global store caches: overwrites numbers in-place without cloning or
+    /// dropping, and uses `clone_value_fast` + `discard` for non-numbers.
+    #[inline(always)]
+    pub(crate) fn write_shared_slot_by_id_fast(
+        &self,
+        domain: &AtomDomain,
+        expected_id: u64,
+        slot: usize,
+        value: &Value,
+    ) -> bool {
+        let mut store = self.0.properties.borrow_mut();
+        if store.layout_id().get() != expected_id || !store.domain().ptr_eq(domain) {
+            return false;
+        }
+        store.prepare_guarded_write();
+        let Some(target) = store.slot_value_mut(slot) else {
+            return false;
+        };
+        if let Some(src_n) = value.as_number()
+            && target.overwrite_if_number(src_n)
+        {
+            return true;
+        }
+        let cloned = crate::bytecode::frame_bank::clone_value_fast(value);
+        let old = std::mem::replace(target, cloned);
+        drop(store);
+        crate::bytecode::frame_bank::discard(old);
+        true
+    }
+
+    /// Direct monomorphic own-shared writable numeric add-in-place (`++`/`--`)
+    /// returning the updated number on hit, or `None` without mutating on miss.
+    #[inline(always)]
+    pub(crate) fn add_shared_number_by_id(
+        &self,
+        domain: &AtomDomain,
+        expected_id: u64,
+        slot: usize,
+        delta: f64,
+    ) -> Option<f64> {
+        let mut store = self.0.properties.borrow_mut();
+        if store.layout_id().get() != expected_id || !store.domain().ptr_eq(domain) {
+            return None;
+        }
+        store.prepare_guarded_write();
+        let target = store.slot_value_mut(slot)?;
+        let cur = target.as_number()?;
+        let next = cur + delta;
+        let _ = target.overwrite_if_number(next);
+        Some(next)
+    }
 }
 
 impl ObjectRef {

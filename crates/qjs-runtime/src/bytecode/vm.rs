@@ -811,6 +811,12 @@ impl Vm<'_, '_> {
                     &reg_code.strings[idx],
                     &reg_code.global_caches()[idx],
                 )?;
+                if !SLOW
+                    && (self.top_header().flags & super::frame_bank::HAS_GLOBAL_ROOT) != 0
+                    && self.active.realm_binding_slots != 0
+                {
+                    self.refresh_realm_binding_slots_if_stale();
+                }
                 return Ok(None);
             }
             RegOp::StoreLocalOrGlobalSloppy => {
@@ -821,6 +827,12 @@ impl Vm<'_, '_> {
                     &reg_code.strings[idx],
                     &reg_code.global_caches()[idx],
                 )?;
+                if !SLOW
+                    && (self.top_header().flags & super::frame_bank::HAS_GLOBAL_ROOT) != 0
+                    && self.active.realm_binding_slots != 0
+                {
+                    self.refresh_realm_binding_slots_if_stale();
+                }
                 return Ok(None);
             }
             RegOp::UpdateGlobal => {

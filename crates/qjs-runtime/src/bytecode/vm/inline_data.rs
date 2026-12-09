@@ -379,14 +379,7 @@ fn try_captured_cell_load_slow(
         crate::diagnostics::count!(authoritative_load_local_hits);
         return true;
     }
-    if (flags & HAS_GLOBAL_ROOT) != 0 {
-        if meta.fast_global_guards(active)
-            && let Some(Some(cache)) = meta.bytecode().reg_code.local_global_caches.get(slot)
-            && cache.try_load_into(meta.realm(), &mut regs[dst as usize])
-        {
-            return true;
-        }
-    } else if let Some(cell) = warm_captured_cell_core(active, meta, slot, flags, true) {
+    if let Some(cell) = warm_captured_cell_core(active, meta, slot, flags, true) {
         if cell.copy_value_into(&mut regs[dst as usize]) {
             #[cfg(feature = "perf-counters")]
             if (meta.indexed_cell_slots() & (1_u128 << slot)) != 0 {
@@ -409,6 +402,13 @@ fn try_captured_cell_load_cold(
     slot: usize,
     flags: u32,
 ) -> bool {
+    if (flags & HAS_GLOBAL_ROOT) != 0
+        && meta.fast_global_guards(active)
+        && let Some(Some(cache)) = meta.bytecode().reg_code.local_global_caches.get(slot)
+        && cache.try_load_into(meta.realm(), &mut regs[dst as usize])
+    {
+        return true;
+    }
     if (flags & DIRECT_EVAL_WITH_STACK) == 0 {
         let bit = 1_u128 << slot;
         if (meta.indexed_cell_slots() & bit) != 0 {
@@ -830,11 +830,8 @@ fn read_captured_number_inline(
 ) -> Option<f64> {
     let flags = meta.header_flags();
     if (flags & HAS_GLOBAL_ROOT) != 0 {
-        if meta.fast_global_guards(active)
-            && let Some(Some(cache)) = meta.bytecode().reg_code.local_global_caches.get(slot)
-            && let Some(number) = cache.try_load_number(meta.realm())
-        {
-            return Some(number);
+        if let Some(cell) = warm_captured_cell_core(active, meta, slot, flags, false) {
+            return cell.number_if_active_object_route();
         }
     } else if let Some(cell) = warm_captured_cell(active, meta, slot, false) {
         return cell.number_if_active_object_route();
@@ -850,6 +847,13 @@ fn read_captured_number_cold(
     slot: usize,
     flags: u32,
 ) -> Option<f64> {
+    if (flags & HAS_GLOBAL_ROOT) != 0
+        && meta.fast_global_guards(active)
+        && let Some(Some(cache)) = meta.bytecode().reg_code.local_global_caches.get(slot)
+        && let Some(number) = cache.try_load_number(meta.realm())
+    {
+        return Some(number);
+    }
     let bit = 1_u128 << slot;
     if (flags & DIRECT_EVAL_WITH_STACK) == 0 {
         if (meta.indexed_cell_slots() & bit) != 0 {

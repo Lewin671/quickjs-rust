@@ -393,19 +393,25 @@ impl BindingCell {
         true
     }
 
+    /// Publishes a numeric value into a cell already verified at cache
+    /// population time to have `BindingKind::ObjectStorage`.
     #[inline(always)]
-    pub(crate) fn publish_object_number(&self, number: f64) -> bool {
-        if self.metadata().kind != BindingKind::ObjectStorage {
-            return false;
-        }
+    pub(crate) fn publish_object_number_known_kind(&self, number: f64) {
+        debug_assert_eq!(self.metadata().kind, BindingKind::ObjectStorage);
         let mut state = self.0.state.borrow_mut();
         if let BindingState::Initialized(slot) = &mut *state
             && slot.overwrite_if_number(number)
         {
-            return true;
+            return;
         }
         drop(state);
-        self.publish_object_value(Value::number(number))
+        self.publish_object_number_cold(number);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn publish_object_number_cold(&self, number: f64) {
+        let _ = self.publish_object_value(Value::number(number));
     }
 
     #[inline(always)]
