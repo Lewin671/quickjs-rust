@@ -66,6 +66,10 @@ tool and artifact meanings are in [benchmarking.md](benchmarking.md).
   adjudicate non-call gates with the `layout_variants` cross-layout median. Its offsets
   alternate the hot loop's `mod 32` parity, so use an even variant count: an odd one
   samples the two alignment states unequally and biases the median.
+- **Broad+Sentinel 6-layout codegen band (`b4aaa565`, 16-CGU fat-LTO).** `layout_variants`
+  pads base and candidate identically, so it cannot cancel 16-CGU relative symbol-order shifts.
+  Three neutral rebuilds (`20261209T103446Z-t077-s171-neutral-band`, byte-identical hot ASM, `1.0000i`)
+  spanned `[0.9946, 1.0125]` on `Broad+Sent13` (`[1.0022, 1.0356]` `recursive_call_tree`, `[0.9946, 1.0085]` `captured_read`); stage formal still requires `< 1.000`.
 
 ## Knowing what a benchmark exercises
 
