@@ -389,17 +389,43 @@ impl Vm<'_, '_> {
         }
         // Note: `binding_debug.forcing()` is debug-only (`cfg!(debug_assertions)`
         // in `binding/debug.rs`), so in release builds `SLOW` reduces to
-        // `has_binding_scope() || reference_hooks() || direct_eval_with_stack()`
-        // (i.e. `has_binding_scope() || REFERENCE_HOOKS` on non-eval/`with` frames).
-        if self.active.has_binding_scope()
-            || self.reference_hooks()
-            || self.direct_eval_with_stack()
-            || self.runtime.binding_debug.forcing()
-        {
+        // `has_binding_scope() || DIRECT_EVAL_WITH_STACK || unelided REFERENCE_HOOKS`.
+        let flags = self.top_header().flags;
+        if self.must_use_slow_dispatch(flags) {
             self.dispatch::<true>()
         } else {
             self.dispatch::<false>()
         }
+    }
+
+    #[inline(always)]
+    fn must_use_slow_dispatch(&self, flags: u32) -> bool {
+        if self.active.has_binding_scope()
+            || (flags & DIRECT_EVAL_WITH_STACK) != 0
+            || self.runtime.binding_debug.forcing()
+        {
+            return true;
+        }
+        if (flags & REFERENCE_HOOKS) != 0 {
+            return !self.can_elide_reference_hooks_cold();
+        }
+        false
+    }
+
+    /// Out-of-line segment-entry check for frames carrying `REFERENCE_HOOKS`:
+    /// if no saved reference is live and every checked site is currently bound
+    /// on the ordinary global object / realm table, `run_frame_dispatch::<false>`
+    /// can execute until the next segment-exiting op (where `Vm::dispatch`
+    /// re-checks `must_use_slow_dispatch` before re-entering).
+    #[cold]
+    #[inline(never)]
+    fn can_elide_reference_hooks_cold(&self) -> bool {
+        self.active.active_reference_count == 0
+            && self
+                .current_bytecode()
+                .binding_plan
+                .references
+                .all_bound_now(self.admission_context())
     }
 
     #[cold]
@@ -426,12 +452,9 @@ impl Vm<'_, '_> {
             let top_idx = self.runtime.active_storage.frames.len() - 1;
             let flags = self.runtime.active_storage.frames[top_idx].flags;
             // In release builds `binding_debug.forcing()` folds to `false`, so
-            // `must_slow` reduces to `has_binding_scope() || REFERENCE_HOOKS ||
-            // DIRECT_EVAL_WITH_STACK` (and `has_binding_scope() || REFERENCE_HOOKS`
-            // on non-eval/`with` frames).
-            let must_slow = self.active.has_binding_scope()
-                || (flags & (REFERENCE_HOOKS | DIRECT_EVAL_WITH_STACK)) != 0
-                || self.runtime.binding_debug.forcing();
+            // `must_slow` reduces to `has_binding_scope() ||
+            // DIRECT_EVAL_WITH_STACK || unelided REFERENCE_HOOKS`.
+            let must_slow = self.must_use_slow_dispatch(flags);
             if must_slow != SLOW {
                 return Ok(FrameExit::SwitchMode);
             }
@@ -440,6 +463,7 @@ impl Vm<'_, '_> {
             let is_root = top_idx == self.boundary_depth;
             let root_env = self.root_env.as_deref();
             let allow_fast_calls = !SLOW
+                && (flags & REFERENCE_HOOKS) == 0
                 && !self.runtime.binding_debug.forcing()
                 && !self.runtime.active_storage.poison;
 

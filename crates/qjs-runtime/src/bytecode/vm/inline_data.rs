@@ -1833,7 +1833,9 @@ pub(super) fn verify_dispatch_interval_inner<const SLOW: bool>(
     }
     debug_assert!(
         SLOW || (!active.has_binding_scope()
-            && (header_flags & crate::bytecode::frame_bank::REFERENCE_HOOKS) == 0
+            && ((header_flags & crate::bytecode::frame_bank::REFERENCE_HOOKS) == 0
+                || (active.active_reference_count == 0
+                    && bytecode.binding_plan.references.all_bound_cached()))
             && active.authoritative_slots == authority_at_entry),
         "the fast dispatch loop outlived a slow-path change"
     );

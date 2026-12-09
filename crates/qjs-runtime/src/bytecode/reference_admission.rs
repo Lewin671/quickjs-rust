@@ -132,6 +132,49 @@ impl ReferencePlan {
         skip
     }
 
+    /// Whether every checked reference site in this plan is currently bound
+    /// under `ctx`'s realm generation and `globalThis` layout.
+    ///
+    /// When `true` and the frame has no active saved references
+    /// (`active_reference_count == 0`), no binding scope, and no direct-eval
+    /// `with` stack, every `RegOp::BindingBoundary` in a non-exiting
+    /// `run_frame_dispatch::<false>` segment is a no-op: no in-segment fast
+    /// operation can delete a global property, convert it to an accessor, run
+    /// `eval`, or install a global lexical, and any segment-exiting operation
+    /// returns to `Vm::dispatch`'s loop where `all_bound_now` is re-checked
+    /// before the next segment begins.
+    pub(super) fn all_bound_now<'a>(&self, ctx: impl Into<AdmissionContext<'a>>) -> bool {
+        let ctx = ctx.into();
+        if self.needs_dynamic_resolution(ctx) {
+            return false;
+        }
+        if !self.has_checked {
+            return true;
+        }
+        {
+            let cache = self.admission.borrow();
+            if let Some(cache) = cache.as_ref()
+                && cache.same_identity(ctx)
+                && (cache.skip || cache.same_structure(ctx))
+            {
+                return cache.all_bound;
+            }
+        }
+        self.prove(ctx).all_bound
+    }
+
+    /// Debug-only verification helper for `verify_dispatch_interval_inner::<false>`.
+    #[cfg(debug_assertions)]
+    pub(super) fn all_bound_cached(&self) -> bool {
+        !self.dynamic
+            && (!self.has_checked
+                || self
+                    .admission
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|cache| cache.all_bound))
+    }
+
     /// Fast inline check for `RegOp::BindingBoundary` when `binding_scope` is
     /// `None` and `active_reference_count == 0`: returns `true` when every
     /// start in `event_index` is elidable under the current structural proof.
@@ -320,5 +363,76 @@ impl ReferencePlan {
         std::cell::Ref::map(self.admission.borrow(), |cache| {
             cache.as_ref().expect("admission proof just stored")
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Runtime, Value};
+
+    #[test]
+    fn segment_reference_elision_switches_back_to_slow_after_mid_frame_delete() {
+        let rt = Runtime::new();
+        let realm = rt.main_realm();
+        // Configurable globals `x` and `z` start bound so the function enters
+        // `run_frame_dispatch::<false>` via `all_bound_now`; `delZ()` deletes
+        // `globalThis.z` on a segment-exiting call, forcing the next segment to
+        // switch back to `SLOW = true` and save an unresolvable reference for
+        // `z` BEFORE the RHS creates `globalThis.z = 99` (ES2025 6.2.5.6).
+        assert_eq!(
+            realm.eval(
+                r#"
+                globalThis.x = 1;
+                globalThis.z = 2;
+                function delZ() { delete globalThis.z; return 10; }
+                function run() {
+                    'use strict';
+                    x = delZ();
+                    let threw = false;
+                    try {
+                        z = (globalThis.z = 99, 7);
+                    } catch (e) {
+                        threw = e instanceof ReferenceError;
+                    }
+                    return x + ':' + threw + ':' + globalThis.z;
+                }
+                run();
+                "#
+            ),
+            Ok(Value::string("10:true:99".into()))
+        );
+    }
+
+    #[test]
+    fn segment_reference_elision_handles_sloppy_global_loop_and_lexical_shadow() {
+        let rt = Runtime::new();
+        let realm = rt.main_realm();
+        assert_eq!(
+            realm.eval(
+                r#"
+                bitwiseVal = 4294967296;
+                for (var i = 0; i < 200; i++) {
+                    bitwiseVal = bitwiseVal & i;
+                }
+                bitwiseVal;
+                "#
+            ),
+            Ok(Value::number(0.0))
+        );
+        assert_eq!(
+            realm.eval(
+                r#"
+                globalThis.shad = 1;
+                function bump() { shad = 5; return shad; }
+                let before = bump();
+                before;
+                "#
+            ),
+            Ok(Value::number(5.0))
+        );
+        assert_eq!(
+            realm.eval("let shad = 50; let after = bump(); after + ':' + globalThis.shad;"),
+            Ok(Value::string("5:5".into()))
+        );
     }
 }

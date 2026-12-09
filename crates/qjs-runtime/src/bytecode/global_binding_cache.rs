@@ -396,6 +396,18 @@ impl GlobalBindingCache {
             if !cell.is_initialized() {
                 return;
             }
+            // Global `var` / `function` (`ObjectStorage`) bindings are backed
+            // by synchronized own data properties on `globalThis`. Sync the
+            // `Cell` fast slot fields so hot reads/calls bypass both
+            // `self.state.borrow()` and `cell.borrow_state()`, while global
+            // lexicals (`BindingKind::Lexical`) stay strictly on `RealmCell`.
+            if cell.metadata().kind == BindingKind::ObjectStorage
+                && !cell.object_route_is_invalidated()
+                && let Some(global_this) = realm.global_object()
+                && !global_this.is_typed_array_exotic()
+            {
+                try_sync_fast_global_slot(global_this);
+            }
             GlobalLoadEntry::RealmCell {
                 realm_addr,
                 realm_generation,
@@ -497,12 +509,13 @@ impl GlobalBindingCache {
                 slot,
                 cell,
             } => {
-                if *cached_addr != realm_addr
-                    || *cached_gen != realm_generation
-                    || cell.object_route_is_invalidated()
-                {
+                if *cached_addr != realm_addr || *cached_gen != realm_generation {
                     return false;
                 }
+                debug_assert!(
+                    !cell.object_route_is_invalidated(),
+                    "realm binding generation must invalidate ObjectStorage store route"
+                );
                 let Some(global_this) = realm.global_object() else {
                     return false;
                 };
@@ -517,11 +530,12 @@ impl GlobalBindingCache {
                         &regs[src_reg as usize],
                     )
                 } else {
-                    let prop_copy = clone_local_value(&regs[src_reg as usize]);
-                    global_this.with_named_mut(|store| {
-                        store.matches_own_version(version)
-                            && store.overwrite_guarded_data(*slot as usize, prop_copy)
-                    })
+                    Self::write_own_version_slot_cold(
+                        global_this,
+                        version,
+                        *slot as usize,
+                        &regs[src_reg as usize],
+                    )
                 };
                 if !wrote {
                     return false;
@@ -616,12 +630,13 @@ impl GlobalBindingCache {
                 slot,
                 cell,
             } => {
-                if *cached_addr != realm_addr
-                    || *cached_gen != realm_generation
-                    || cell.object_route_is_invalidated()
-                {
+                if *cached_addr != realm_addr || *cached_gen != realm_generation {
                     return Err(value);
                 }
+                debug_assert!(
+                    !cell.object_route_is_invalidated(),
+                    "realm binding generation must invalidate ObjectStorage store route"
+                );
                 let Some(global_this) = realm.global_object() else {
                     return Err(value);
                 };
@@ -636,11 +651,7 @@ impl GlobalBindingCache {
                         &value,
                     )
                 } else {
-                    let prop_copy = clone_local_value(&value);
-                    global_this.with_named_mut(|store| {
-                        store.matches_own_version(version)
-                            && store.overwrite_guarded_data(*slot as usize, prop_copy)
-                    })
+                    Self::write_own_version_slot_cold(global_this, version, *slot as usize, &value)
                 };
                 if !wrote {
                     return Err(value);
@@ -810,6 +821,20 @@ impl GlobalBindingCache {
             Self::clear_mirror_slot_if_needed(regs, active, header_flags, bytecode, mirror_slot);
         }
         ok
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn write_own_version_slot_cold(
+        global_this: &crate::ObjectRef,
+        version: &LayoutVersion,
+        slot: usize,
+        value: &Value,
+    ) -> bool {
+        let prop_copy = clone_local_value(value);
+        global_this.with_named_mut(|store| {
+            store.matches_own_version(version) && store.overwrite_guarded_data(slot, prop_copy)
+        })
     }
 
     #[cold]
@@ -1192,5 +1217,60 @@ mod tests {
         assert!(cache.try_load_into(inner, &mut dict_dst));
         assert_eq!(dict_dst, Value::number(99.0));
         assert_eq!(cache.try_load_number(inner), Some(99.0));
+    }
+
+    #[test]
+    fn fast_global_slot_syncs_object_storage_var_and_preserves_lexical_cell_boundary() {
+        let rt = Runtime::new();
+        let realm = rt.main_realm();
+        let inner = realm.raw_realm_for_test();
+        assert_eq!(
+            realm.eval("var gv = 10; let gl = 20; function gf(x) { return x + gv; } gv + gl;"),
+            Ok(Value::number(30.0))
+        );
+
+        // `var gv` and `function gf` (`BindingKind::ObjectStorage`) arm `fast_layout_id`.
+        let var_cache = super::GlobalBindingCache::new("gv", &[], false);
+        var_cache.populate_load(inner, "gv");
+        assert_ne!(var_cache.fast_layout_id.get(), 0);
+        assert_eq!(var_cache.try_load_number(inner), Some(10.0));
+        let fn_cache = super::GlobalBindingCache::new("gf", &[], false);
+        fn_cache.populate_load(inner, "gf");
+        assert_ne!(fn_cache.fast_layout_id.get(), 0);
+        assert!(fn_cache.load_borrowed_callee(inner).is_some());
+
+        // Global `let gl` (`BindingKind::Lexical`) NEVER arms `fast_layout_id`.
+        let lex_cache = super::GlobalBindingCache::new("gl", &[], false);
+        lex_cache.populate_load(inner, "gl");
+        assert_eq!(lex_cache.fast_layout_id.get(), 0);
+        assert_eq!(lex_cache.try_load_number(inner), Some(20.0));
+
+        // Direct `globalThis.gv` write and `Object.defineProperty` value update on
+        // non-configurable `var gv` are observed immediately; accessor replacement
+        // on a configurable global (`gc`) invalidates its fast slot and runs getter.
+        assert_eq!(
+            realm.eval(
+                "globalThis.gv = 33;\
+                 let r1 = gf(1);\
+                 Object.defineProperty(globalThis, 'gv', { value: 44 });\
+                 let r2 = gf(1);\
+                 gc = 7;\
+                 function readGc() { return gc; }\
+                 let r3 = readGc();\
+                 Object.defineProperty(globalThis, 'gc', { get() { return 100; }, configurable: true });\
+                 let r4 = readGc();\
+                 r1 + ':' + r2 + ':' + r3 + ':' + r4;"
+            ),
+            Ok(Value::string("34:45:7:100".into()))
+        );
+        let gc_cache = super::GlobalBindingCache::new("gc", &[], false);
+        gc_cache.populate_load(inner, "gc");
+        assert_eq!(gc_cache.fast_layout_id.get(), 0);
+        // The second script bumped `realm_generation`, invalidating stale `var_cache`;
+        // re-populating re-arms `fast_layout_id` and reads the updated value `44`.
+        assert_eq!(var_cache.try_load_number(inner), None);
+        var_cache.populate_load(inner, "gv");
+        assert_ne!(var_cache.fast_layout_id.get(), 0);
+        assert_eq!(var_cache.try_load_number(inner), Some(44.0));
     }
 }
