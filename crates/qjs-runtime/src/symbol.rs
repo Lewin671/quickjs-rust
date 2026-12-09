@@ -313,13 +313,6 @@ pub(crate) fn has_instance_symbol(env: &crate::context::Context<'_>) -> Option<O
     well_known_symbol(env, "hasInstance")
 }
 
-#[inline]
-pub(crate) fn has_instance_symbol_in_realm(realm: &crate::function::Realm) -> Option<ObjectRef> {
-    const HAS_INSTANCE_INDEX: usize = 3;
-    debug_assert_eq!(WELL_KNOWN_SYMBOL_NAMES[HAS_INSTANCE_INDEX], "hasInstance");
-    realm.well_known_symbol(HAS_INSTANCE_INDEX)
-}
-
 pub(crate) fn is_concat_spreadable_symbol(env: &crate::context::Context<'_>) -> Option<ObjectRef> {
     well_known_symbol(env, "isConcatSpreadable")
 }
