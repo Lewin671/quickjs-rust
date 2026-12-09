@@ -175,3 +175,22 @@ Every item from the Stage 17 brief's candidate pool was audited against fresh `b
     --name t077-s170-xlayout-screen -- bash -c '<4-layout cross-layout median screen (Dev10 + Ext14 + Broad+Sent13 + Extra3) + ASM_SUMMARY>'
   ```
 - *(Job 2 for S17.3 is dropped — S17.3 is deferred to Stage 18 by lead decision.)*
+
+---
+
+## 8. Implementation Ledger & Screen Receipts
+
+### 8.1 S17.0 (Reverted After `1 + 1` — `8236890`)
+
+- **Pass 1 (`bded47bf`)** — 4-layout screen `20261209T073022Z-t077-s170-xlayout-screen` (`0, 16, 64, 240 B` × 5 pairs × 41 cases vs `b4aaa565`):
+  - Lanes (`insns / wall` 4-layout medians): **Dev10 `0.9715 / 0.9833`** (`4/4` layouts win), **Ext14 `1.0015 / 1.0001`**, **Broad+Sent13 `1.0020 / 1.0105`**, **Extra3 `1.0013 / 1.0150`**, **NonCall8 `1.0021 / 1.0112`** (`5/8` > `1.010`).
+  - `ASM_SUMMARY`: `Vm::dispatch::<false>` byte-identical (`959/959`, `4,048 B`), `run_frame_dispatch::<false>` same codegen (`3,470/3,470`, `14,858 B`, `subq 152`, `rbp 253`, `pbc 0`), **but** calling 7–8-argument `#[cold]` helpers caused genuine stack-frame spills in the slow helpers: `try_binary_slow` `subq 72->104, rbp 80->141`, `try_binary_const_slow` `subq 40->56, rbp 39->60`, `try_compare_jump_false_general` `subq 56->88, rbp 23->45`. This confirmed S15.0's Stage 15 revert was a mix of genuine slow-helper codegen spills and single-layout placement, not noise alone.
+- **Repair 1 (`d3bf4730`)** — packed cold non-number args into 5–6 register pass-by-value calls (`pack_bin_args` `u64` + 8-byte `FrameMeta` by value) and unified `try_compare_jump_false_general` to a single call (`try_binary_slow` `subq 88, rbp 111`; `try_binary_const_slow` `subq 72, rbp 81`; `try_compare_jump_false_general` `subq 56, rbp 37` — improved, not restored to `b4aaa565`).
+  - **6-layout screen `20261209T082618Z-t077-s170-r1-xlayout-screen`** (full `layout_variants` offsets `0, 16, 64, 240, 512, 1008 B` × 3 pairs × 41 cases; note these 6 offsets balance `mod 32` 3/3, not `mod 64` [`0, 16, 0, 48, 0, 48`], and sample only a few relative alignment states between differing binary sizes):
+    - **Dev10 (10)**: **`0.9721i / 0.9742w`** (`per_layout_w = [0.9744, 0.9695, 0.9769, 0.9716, 0.9825, 0.9744]`, 6/6 win) — PASS.
+    - **Ext14 (14)**: **`1.0022i / 0.9978w`** (`[0.9988, 0.9962, 1.0006, 0.9942, 1.0006, 0.9963]`) — wall PASS, insns `+0.22%`.
+    - **Broad+Sent13 (13)**: **`1.0022i / 1.0048w`** (`[1.0033, 1.0061, 1.0104, 1.0052, 1.0069, 1.0219]`) — **FAIL `> 1.003`**.
+    - **Extra3 (3)**: **`1.0010i / 1.0106w`** (`[1.0178, 1.0069, 1.0150, 0.9968, 1.0148, 0.9866]`) — **FAIL `> 1.003`**.
+    - **NonCall8 (8)**: `7/8` PASS (`local_read 0.9974`, `empty_loop 1.0012`, `property_read 1.0022`, `array_dynamic_read 0.9991`, `branch_arithmetic 1.0056`, `property_write 1.0066`, `heterogeneous_property_read 1.0071`), **`broad/global_read` FAIL (`1.0096i / 1.0479w`, `[1.0206, 1.0813]`, 6/6 slower)**.
+    - **7 named per-case instruction ratios (pre-committed gate `<= 1.001`) — `0/7` PASS**: `broad/global_read 1.0096i`, `bitops-bitwise-and 1.0108i`, `top_level_function_call 1.0134i`, `3d-morph 1.0119i`, `captured_read 1.0042i`, `heterogeneous_property_read 1.0019i`, `capturing_closure_call 1.0029i`.
+- **Verdict**: Exhausted `1 + 1` and failed pre-committed instruction, non-call, and lane gates -> **reverted cleanly in-branch (`8236890`; `crates/` tree-identical to `b4aaa565`)**. Proceeding to **S17.1**.
