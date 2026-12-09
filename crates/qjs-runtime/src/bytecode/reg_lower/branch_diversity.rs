@@ -18,11 +18,19 @@
 //!   Withholding `FLAG_*_STATIC` on alternating occurrences (`k = 1, 3, ...`) on
 //!   one side of the pair restores distinct branch paths without changing
 //!   `run_frame_dispatch::<false>`.
-//! - **Scope boundary (known Stage 17 gap)**: This pass currently handles only
+//! - **Scope boundary (open question, Stage 17)**: This pass handles only
 //!   period-2 pairs with `op_a != op_b`. Period-1 runs (`op_a == op_b`, e.g.
-//!   `GetPropNamed × 3`) are excluded here and deferred to Stage 17 measurement,
-//!   even though the same predictor mechanism predicts aliasing on uniform
-//!   period-1 runs as well.
+//!   `GetPropNamed × 3`) are excluded, and whether the mechanism predicts an
+//!   effect there is **not settled either way**. Occurrences of one opcode share
+//!   a dispatch arm, so where they are also alike in their operand-shape flags
+//!   their trajectories were already uniform *before* the elision, and S15.1
+//!   degraded nothing. Where they differ in those flags (receiver kind,
+//!   operand locality) the elided check's own path differed per occurrence, and
+//!   the elision did collapse it. Run detection requires a uniform static-bit
+//!   polarity but not uniform operand-shape flags, so a run this pass would
+//!   call period-1 can be either case. This turns on the same variable as the
+//!   deferred item on operand-shape flags in the uniformity test, and Stage 17
+//!   has to measure it rather than argue it.
 //!
 //! # Monotone Safety
 //!
