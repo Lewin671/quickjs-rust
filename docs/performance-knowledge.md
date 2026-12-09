@@ -49,23 +49,27 @@ tool and artifact meanings are in [benchmarking.md](benchmarking.md).
   stores and scratch/stack addresses with the slow samples. Fixed argv/env
   and disabled ASLR need not fix the actual entry stack. A diagnostic
   logger can itself change layout; confirm the uninstrumented spread and
-  keep diagnostic timings out of promotion evidence. Revision-bound evidence
-  belongs in [the owning task](../tasks/T038-audio-dft-variance.md).
+  keep diagnostic timings out of promotion evidence; revision-bound evidence
+  is in [the owning task](../tasks/T038-audio-dft-variance.md).
 - **Diagnostic builds never time.** `perf-counters` adds work; use it only to count and trace.
 - **Benchmark builds always enable `--features agents`.** `tools/benchmark/build_cache.py`
   passes `--features agents` for baseline comparability; do not change it, and treat
   optimizations gated off under `feature = "agents"` as inactive in measured builds.
 - **Judge the external lane on a layout-averaged median.** The formal comparison is
   single-layout, so its lane figure carries a fixed placement offset of roughly `0.5%`
-  (`2%` per case) that 30 blocks of timing cannot average away — measured on cases whose
-  instruction stream is identical. Decide the external gate on the median of all cases
-  across an even number of `layout_variants` layouts, at the same `< 1.000` threshold.
-  Lanes whose instruction counts actually change are still judged on the formal.
+  (`2%` per case) that 30 blocks of timing cannot average away. Decide the external gate
+  on the median of all cases across the full `layout_variants` offset list, at the same
+  `< 1.000` threshold. Lanes whose instruction counts change are judged on the formal.
 - **Gate small-loop non-call cases on a cross-layout median.** Single-layout tight-loop
   screens swing over `10%` purely from `mod 32`/`mod 64` placement on identical code;
-  adjudicate non-call gates with the `layout_variants` cross-layout median. Its offsets
-  alternate the hot loop's `mod 32` parity, so use an even variant count: an odd one
-  samples the two alignment states unequally and biases the median.
+  adjudicate non-call gates with the `layout_variants` cross-layout median. Run the whole
+  offset list, never a subset: it balances the hot loop's `mod 32` parity but not its
+  `mod 64` class, so a subset can weight one class and bias the median. Candidate and base
+  differ in size, so one offset places them differently and the list samples only a few
+  *relative* alignments: the median reduces placement error, it does not remove it.
+- **A changed instruction count is never placement.** Placement moves wall time at a fixed
+  instruction stream, so a per-case instruction ratio off `1.000` is real work no number of
+  layouts explains away. Separate the two before arguing about either.
 
 ## Knowing what a benchmark exercises
 
