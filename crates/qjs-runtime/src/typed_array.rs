@@ -736,7 +736,7 @@ pub(crate) fn typed_array_is_out_of_bounds(object: &ObjectRef) -> bool {
         let shift = bytes_per_element_shift(slots.kind);
         slots
             .fixed_length
-            .checked_shl(shift)
+            .checked_mul(1usize << shift)
             .is_none_or(|byte_len| {
                 slots
                     .byte_offset
