@@ -1803,12 +1803,10 @@ impl Vm<'_, '_> {
         pc: usize,
         code: &[RegInst],
     ) {
-        let admission = (!SLOW && self.reference_hooks()).then(|| self.admission_context());
         verify_dispatch_interval_inner::<SLOW>(
             &self.active,
             self.top_header().flags,
             self.current_bytecode(),
-            admission,
             authority_at_entry,
             pc,
             code,
@@ -1818,12 +1816,10 @@ impl Vm<'_, '_> {
 
 #[cfg(debug_assertions)]
 #[inline(never)]
-#[allow(clippy::too_many_arguments)]
 pub(super) fn verify_dispatch_interval_inner<const SLOW: bool>(
     active: &ActiveFrameCache,
     header_flags: u32,
     bytecode: &Bytecode,
-    admission: Option<crate::bytecode::reference_admission::AdmissionContext<'_>>,
     authority_at_entry: u128,
     pc: usize,
     code: &[RegInst],
@@ -1837,10 +1833,7 @@ pub(super) fn verify_dispatch_interval_inner<const SLOW: bool>(
     }
     debug_assert!(
         SLOW || (!active.has_binding_scope()
-            && ((header_flags & crate::bytecode::frame_bank::REFERENCE_HOOKS) == 0
-                || (active.active_reference_count == 0
-                    && admission
-                        .is_some_and(|ctx| bytecode.binding_plan.references.all_bound_now(ctx))))
+            && (header_flags & crate::bytecode::frame_bank::REFERENCE_HOOKS) == 0
             && active.authoritative_slots == authority_at_entry),
         "the fast dispatch loop outlived a slow-path change"
     );

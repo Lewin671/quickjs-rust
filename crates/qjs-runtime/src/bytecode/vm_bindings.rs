@@ -245,52 +245,6 @@ impl Vm<'_, '_> {
         self.recompute_fast_local_masks();
     }
 
-    /// Re-validates existing `realm_binding_slots` bits against the current
-    /// `realm.binding_cells().generation()` after a slow-path op bumped the
-    /// generation (for example creating a new sloppy global in a top-level
-    /// script). Any slot whose `local_upvalues[slot]` cell is no longer the
-    /// realm's live binding cell for that name is cleared from the mask;
-    /// slots that were never in `realm_binding_slots` are never added.
-    #[cold]
-    #[inline(never)]
-    pub(super) fn refresh_realm_binding_slots_if_stale(&mut self) {
-        let realm_gen = self.realm().binding_cells().generation();
-        if self.active.realm_binding_generation == realm_gen {
-            return;
-        }
-        let top = self.top_index();
-        let header = &self.runtime.active_storage.frames[top];
-        let base = header.service.base as usize;
-        let prefix = &self.runtime.active_storage.registers[base - super::frame_bank::PREFIX..base];
-        let bytecode = super::vm::frame_access::resolve_frame_bytecode(
-            top == self.boundary_depth,
-            self.root_bytecode,
-            prefix,
-            header.program.as_deref(),
-        );
-        let local_upvalues = header
-            .cold
-            .as_deref()
-            .map_or(&[][..], |cold| &cold.local_upvalues);
-        let realm = self.realm();
-        let mut mask = self.active.realm_binding_slots;
-        let mut remaining = mask;
-        while remaining != 0 {
-            let slot = remaining.trailing_zeros() as usize;
-            remaining &= remaining - 1;
-            let still_live = bytecode
-                .locals
-                .get(slot)
-                .zip(local_upvalues.get(slot).and_then(Option::as_ref))
-                .is_some_and(|(local, cell)| realm.is_binding_cell(&local.name, cell));
-            if !still_live {
-                mask &= !(1_u128 << slot);
-            }
-        }
-        self.active.realm_binding_slots = mask;
-        self.active.realm_binding_generation = realm_gen;
-    }
-
     pub(super) fn load_global(&mut self, name: &str) -> Result<Value, RuntimeError> {
         if name != "this"
             && let Some(reference) = self.resolve_scope_binding(name, self.execution_is_strict())?

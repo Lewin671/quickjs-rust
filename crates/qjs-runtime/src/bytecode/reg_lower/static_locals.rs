@@ -105,14 +105,10 @@
 //!    `ClearLocal` / `FreshIterationScope` / `BindingBoundary` / `EnterTry` /
 //!    `EndFinally` / `AbruptJump` conservatively clearing bits).
 //! 4. **Runtime `SLOW` barrier**: `Vm::run_current_activation` and
-//!    `Vm::dispatch` route `has_binding_scope || DIRECT_EVAL_WITH_STACK ||
-//!    unelided REFERENCE_HOOKS || binding_debug.forcing()` to `SLOW = true`
-//!    (in release builds `binding_debug.forcing()` folds to `false`; frames
-//!    with `REFERENCE_HOOKS` enter `<false>` only when `active_reference_count
-//!    == 0` and `references.all_bound_now` holds at segment entry, relying on
-//!    the structural closure of `<false>` and the no-user-JS-reentry whitelist
-//!    in `vm_fast_native.rs::eval_fast_native_in_place` plus re-validation on
-//!    every segment exit).
+//!    `Vm::dispatch` route `has_binding_scope || REFERENCE_HOOKS ||
+//!    DIRECT_EVAL_WITH_STACK || binding_debug.forcing()` to `SLOW = true`
+//!    (in release builds `binding_debug.forcing()` folds to `false`, leaving
+//!    `has_binding_scope || REFERENCE_HOOKS || DIRECT_EVAL_WITH_STACK`).
 //!
 //! [`verify_static_local_flags`] re-runs the same eligibility and must-init
 //! dataflow check inside `VerifiedInsts::verify_with_static_proof` in both

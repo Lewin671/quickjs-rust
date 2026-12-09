@@ -3,14 +3,6 @@
 //! Pure and dense callback-free native builtins borrow `this` and the caller's
 //! contiguous argument register slice directly in place, avoiding stack buffer
 //! copies, `Vec<Value>` allocations, `Context` setup, and frame-exit overhead.
-//!
-//! # Invariant (ES2025 6.2.5.6 reference elision)
-//!
-//! A native admitted to [`eval_fast_native_in_place`] must not re-enter the JS
-//! VM, run user code (getters, setters, Proxy traps, `ToPrimitive`, callbacks),
-//! or delete/reconfigure object properties, because `run_frame_dispatch::<false>`
-//! elides `BindingBoundary` on `REFERENCE_HOOKS` frames across in-segment native
-//! calls without leaving the segment to re-validate `ReferencePlan::all_bound_now`.
 
 use crate::function::Realm;
 use crate::{JsString, NativeFunction, Value};
