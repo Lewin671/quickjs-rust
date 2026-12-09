@@ -395,3 +395,25 @@ Both measurements below were run by the lead on the iMac, and both numbers were 
   - **The instrument's own error, now measured directly**: the single-layout lane figure ranges over `0.9867 .. 1.0078` across the six layouts (per-variant 45-case medians `v0 0.9982`, `v1 1.0078`, `v2 0.9966`, `v3 0.9867`, `v4 0.9984`, `v5 0.9904`; per-variant geomeans `0.9985`, `1.0099`, `0.9986`, `0.9854`, `1.0003`, `0.9887`) — a `2.1%` band on one fixed pair of commits whose external instruction ratio is `1.0003`. The failed gate in Lead Decision 2 had a margin of `0.0005`. This is the quantitative justification for Lead Decision 3, and it is larger than the entire disputed margin by a factor of about 40.
   - Per-case extremes are placement, not execution: `imaging-desaturate 1.0241` (`medI 1.0002`), `gaussian-blur 1.0159` (`medI 1.0032`, the one case with a real instruction delta), `math-spectral-norm 1.0156` (`medI 0.9998`), `audio-dft 1.0127` (`medI 1.0000`), against `bitops-3bit-bits-in-byte 0.9702` (`medI 1.0000`), `kraken/stanford-crypto-aes 0.9778` (`medI 1.0001`), `3d-cube 0.9815`. Nineteen cases have a single-case min-to-max layout spread above `2%` at `medI = 1.0000`.
 - **Verdict under the pre-committed rule**: layout-averaged external median `0.9964 < 1.000`, and development `0.9979`, broad+sentinel `0.9767` and the 86-case portfolio `0.9906` are each `< 1.000` on the formal 30-block. **Stage 16 (S16.0 only) is accepted subject to the held-out acceptance run.**
+
+### 7.8 Held-Out Acceptance (Lead-Run, `ee97b62c`) and Stage 16 Acceptance
+
+**`20261209T052402Z-t077-s16-heldout-r2`**, `exit 0`, 3,774 s, `ee97b62c` (runtime byte-identical to the measured `8245d73c`; the two differ only by `docs/performance-knowledge.md` and `tasks/diagnostics/`) vs `main` `7401c700`, 9 held-out cases × 6 `layout_variants` layouts × 30 pairs = **1,620 valid samples**, 2 light intruder samples below the disturbance threshold.
+
+- **Wall geomean `0.9966` — PASS.** Instruction geomean `1.0004`. All six per-layout wall geomeans are below `1.000` and tightly clustered (`v0 0.9957`, `v1 0.9980`, `v2 0.9978`, `v3 0.9953`, `v4 0.9974`, `v5 0.9955`), so this figure is not a layout draw: held-out has always been a 6-layout instrument.
+- Per-case cross-layout wall medians: `decimal.js/arith 0.9886`, `mustache/render 0.9887`, `handlebars/render 0.9918`, `esprima/parse 0.9921`, `acorn/parse 0.9974`, `ramda/pipeline 0.9986`, `crypto-js/hash 0.9992`, `marked/render 1.0016`, `d3-array/aggregate 1.0095`. Only `marked/render` has a real instruction delta (`medI 1.0024`, S16.0 withholding static bits on its hot pairs and paying for it); every other case is `medI` within `0.0004` of `1.0000`.
+- **This is the cleanest evidence for the A1 mechanism in the whole stage, and it comes from the corpus the stage was never allowed to look at.** Held-out instructions are `1.0004` — S16.0 does *not* reduce work on these nine libraries — while wall time falls `0.34%` with every layout agreeing. A wall gain at a flat instruction count, averaged over six placements, is an IPC gain, which is what preserving branch-history diversity predicts and what no placement draw can produce.
+
+**Stage 16 is accepted**, with S16.0 (generalized repeating op-pair branch-diversity preservation, `branch_diversity.rs` + one call line in `static_locals.rs`, zero new `unsafe`) as the only runtime content. S16.1 and S16.2 remain reverted under Amendment 8 after each exhausted its `1 + 1` budget.
+
+Acceptance ledger, each figure recomputed by the lead from the raw bundle:
+
+| Lane | Instrument | Figure | Gate |
+| --- | --- | --- | --- |
+| Development (10) | formal 30-block | `0.9979` (`1.2718` vs NG) | `< 1.000` PASS |
+| External (45) | **layout-averaged median, 6 layouts** | `0.9964` (formal `0.9986`, `0.9075` vs NG) | `< 1.000` PASS |
+| Broad+sentinel (31) | formal 30-block | `0.9767` | `< 1.000` PASS |
+| 86-case portfolio | formal 30-block | `0.9906` | `< 1.000` PASS |
+| Held-out (9 × 6 × 30) | 6-layout panel, acceptance-only | `0.9966` wall / `1.0004` insns | `< 1` PASS |
+
+Pre-merge verification on the merged tree (local host, `d32bfc66`, runtime identical to `ee97b62c`): `./scripts/check.sh` `exit 0` with all 17 sub-gates ok and the Test262 subset `5,176/5,176`; `QJS_CLI_PROFILE=release ./scripts/compare-qjs.sh` `352/352`.
