@@ -137,12 +137,25 @@ impl ReferencePlan {
     ///
     /// When `true` and the frame has no active saved references
     /// (`active_reference_count == 0`), no binding scope, and no direct-eval
-    /// `with` stack, every `RegOp::BindingBoundary` in a non-exiting
-    /// `run_frame_dispatch::<false>` segment is a no-op: no in-segment fast
-    /// operation can delete a global property, convert it to an accessor, run
-    /// `eval`, or install a global lexical, and any segment-exiting operation
-    /// returns to `Vm::dispatch`'s loop where `all_bound_now` is re-checked
-    /// before the next segment begins.
+    /// `with` stack, `run_frame_dispatch::<false>` may elide `BindingBoundary`
+    /// across the segment under two closure invariants:
+    ///
+    /// 1. **Structural closure of `<false>`**: every opcode arm in
+    ///    `run_frame_dispatch::<false>` either finishes on a pure fast path
+    ///    (`break 'seq`) without running user JS, or misses (`break 'dispatch`)
+    ///    back to `Vm::dispatch`, which re-runs `must_use_slow_dispatch`
+    ///    (re-checking `all_bound_now`) before entering the next segment.
+    ///    `allow_fast_calls` is disabled when `REFERENCE_HOOKS != 0`, so JS
+    ///    callees always exit the segment.
+    /// 2. **Whitelist closure of in-segment native calls**: `RegOp::Call`
+    ///    attempts `vm_fast_native::try_fast_native_slice_call_in_regs`
+    ///    (`crates/qjs-runtime/src/bytecode/vm/dispatch.rs:469`) before
+    ///    checking `allow_fast_calls`, staying in-segment on hit. Soundness
+    ///    therefore depends on `eval_fast_native_in_place`
+    ///    (`crates/qjs-runtime/src/bytecode/vm_fast_native.rs:160`) admitting
+    ///    only natives that cannot re-enter the JS VM, run user code, or
+    ///    unbind/modify global object properties (all 100 admitted
+    ///    `NativeFunction` variants were audited by the lead at `091372f5`).
     pub(super) fn all_bound_now<'a>(&self, ctx: impl Into<AdmissionContext<'a>>) -> bool {
         let ctx = ctx.into();
         if self.needs_dynamic_resolution(ctx) {
@@ -161,18 +174,6 @@ impl ReferencePlan {
             }
         }
         self.prove(ctx).all_bound
-    }
-
-    /// Debug-only verification helper for `verify_dispatch_interval_inner::<false>`.
-    #[cfg(debug_assertions)]
-    pub(super) fn all_bound_cached(&self) -> bool {
-        !self.dynamic
-            && (!self.has_checked
-                || self
-                    .admission
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|cache| cache.all_bound))
     }
 
     /// Fast inline check for `RegOp::BindingBoundary` when `binding_scope` is
@@ -433,6 +434,45 @@ mod tests {
         assert_eq!(
             realm.eval("let shad = 50; let after = bump(); after + ':' + globalThis.shad;"),
             Ok(Value::string("5:5".into()))
+        );
+    }
+
+    #[test]
+    fn segment_reference_elision_preserves_in_segment_native_and_post_delete_slow_switch() {
+        let rt = Runtime::new();
+        let realm = rt.main_realm();
+        // Configurable sloppy globals updated through in-segment whitelisted
+        // natives (`Math.imul` / `Math.floor`, `vm_fast_native.rs:160`) keep
+        // the native call between `BindingBoundary` and `PutValue` inside a
+        // single `<false>` segment on a `REFERENCE_HOOKS` frame, and a later
+        // `delete` still exits and switches back to `SLOW = true` before the
+        // strict-mode delete-before-RHS-creation assignment.
+        assert_eq!(
+            realm.eval(
+                r#"
+                globalThis.acc = 1;
+                globalThis.target = 2;
+                const imul = Math.imul;
+                const floor = Math.floor;
+                function runNativeThenDelete() {
+                    'use strict';
+                    for (let i = 1; i <= 50; i++) {
+                        acc = imul(acc + floor(i + 0.7), 3) & 0xffff;
+                    }
+                    const afterLoop = acc;
+                    delete globalThis.target;
+                    let threw = false;
+                    try {
+                        target = (globalThis.target = 77, floor(9.8));
+                    } catch (e) {
+                        threw = e instanceof ReferenceError;
+                    }
+                    return afterLoop + ':' + threw + ':' + globalThis.target;
+                }
+                runNativeThenDelete();
+                "#
+            ),
+            Ok(Value::string("9216:true:77".into()))
         );
     }
 }

@@ -91,10 +91,36 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
             #[cfg(debug_assertions)]
             {
                 let code = frame.code_ref();
+                let debug_admission = if !SLOW
+                    && (frame.header_flags() & crate::bytecode::frame_bank::REFERENCE_HOOKS) != 0
+                {
+                    frame.header().map(|header| {
+                        let hf = frame.header_flags();
+                        let is_root = frame.is_root();
+                        let root_env = frame.root_env();
+                        AdmissionContext {
+                            creation: resolve_frame_creation(
+                                is_root,
+                                hf,
+                                root_env,
+                                frame.prefix(),
+                                header.service.owner.get().map(|b| &**b),
+                            ),
+                            has_scope_cursor: resolve_frame_scope_cursor(
+                                is_root, hf, root_env, header,
+                            )
+                            .is_some(),
+                            has_global_root: (hf & HAS_GLOBAL_ROOT) != 0,
+                        }
+                    })
+                } else {
+                    None
+                };
                 inline_data::verify_dispatch_interval_inner::<SLOW>(
                     active,
                     frame.header_flags(),
                     frame.bytecode(),
+                    debug_admission,
                     authority_at_entry,
                     code.pc_index(pc),
                     code.as_slice(),
