@@ -185,7 +185,127 @@ pub(super) fn executed_path_signature(inst: RegInst) -> u16 {
             }
         }
         RegOp::GetMethodNamed => u16::from(inst.flags) | (u16::from(inst.b == NO_REG) << 8),
-        _ => u16::from(inst.flags),
+        // Exhaustive list of all remaining `RegOp`s (non-stamped ops and
+        // jump/terminator ops filtered out by `breaks_uninterrupted_trajectory`):
+        // adding a new `RegOp` variant is a compile error until classified here.
+        RegOp::BindingBoundary
+        | RegOp::LoadConst
+        | RegOp::Dup
+        | RegOp::ClearReg
+        | RegOp::LoadLocalOrUndefined
+        | RegOp::ClearLocal
+        | RegOp::LoadThis
+        | RegOp::GetThisMethodNamed
+        | RegOp::LoadNewTarget
+        | RegOp::AppendStringLiteralLocal
+        | RegOp::AppendStringLiteralGlobal
+        | RegOp::DefineGlobalVar
+        | RegOp::LoadGlobal
+        | RegOp::StoreGlobalStrict
+        | RegOp::StoreGlobalSloppy
+        | RegOp::StoreLocalOrGlobalSloppy
+        | RegOp::UpdateGlobal
+        | RegOp::TypeofGlobal
+        | RegOp::DeleteIdent
+        | RegOp::EnterWith
+        | RegOp::ExitWith
+        | RegOp::LoadIdentWith
+        | RegOp::ResolveIdentWith
+        | RegOp::LoadResolvedIdentWith
+        | RegOp::StoreIdentWith
+        | RegOp::StoreResolvedIdentWith
+        | RegOp::TypeofIdentWith
+        | RegOp::DeleteIdentWith
+        | RegOp::NewArray
+        | RegOp::NewConstArray
+        | RegOp::ExtendArray
+        | RegOp::NewTemplateObject
+        | RegOp::NewRegExp
+        | RegOp::NewObjectLiteral
+        | RegOp::NewObjectDataLiteral
+        | RegOp::EnterDisposableScope
+        | RegOp::RegisterDisposable
+        | RegOp::RegisterAsyncDisposable
+        | RegOp::DisposeScope
+        | RegOp::DisposeAsyncStep
+        | RegOp::DisposeAsyncRejected
+        | RegOp::SetComputedFunctionName
+        | RegOp::DefineObjectProperty
+        | RegOp::CopyObjectSpread
+        | RegOp::EnumerateKeys
+        | RegOp::ForInKeyIsEnumerable
+        | RegOp::GetPrivate
+        | RegOp::SetPrivate
+        | RegOp::PrivateIn
+        | RegOp::DeleteProp
+        | RegOp::GetIterator
+        | RegOp::GetAsyncIterator
+        | RegOp::AsyncIteratorComplete
+        | RegOp::IteratorStep
+        | RegOp::IteratorRest
+        | RegOp::IteratorClose
+        | RegOp::ObjectRestExcluding
+        | RegOp::RequireCallable
+        | RegOp::Call
+        | RegOp::CallLocal
+        | RegOp::CallGlobal
+        | RegOp::CallDirectEval
+        | RegOp::CallSpread
+        | RegOp::CallDirectEvalSpread
+        | RegOp::CallResolved
+        | RegOp::CallResolvedGuardedMathUnary
+        | RegOp::CallResolvedSpread
+        | RegOp::New
+        | RegOp::NewSpread
+        | RegOp::SuperCall
+        | RegOp::SuperCallSpread
+        | RegOp::NewFunction
+        | RegOp::NewClass
+        | RegOp::BeginClass
+        | RegOp::DefineClassElement
+        | RegOp::FinishClass
+        | RegOp::SuperGet
+        | RegOp::SuperReference
+        | RegOp::SuperGetComputed
+        | RegOp::SuperSet
+        | RegOp::SuperSetComputed
+        | RegOp::SuperMethod
+        | RegOp::SuperMethodComputed
+        | RegOp::Typeof
+        | RegOp::ToString
+        | RegOp::ToPropertyKey
+        | RegOp::ToPropertyKeyForAccess
+        | RegOp::ToNumeric
+        | RegOp::Unary
+        | RegOp::Update
+        | RegOp::Binary
+        | RegOp::BinaryConst
+        | RegOp::BinaryGlobal
+        | RegOp::Jump
+        | RegOp::JumpIfFalse
+        | RegOp::JumpIfTrue
+        | RegOp::JumpIfNotNullish
+        | RegOp::CompareJumpFalse
+        | RegOp::CmpLtJumpFalse
+        | RegOp::CompareConstJumpFalse
+        | RegOp::CmpConstStrictEqJumpFalse
+        | RegOp::CompareGlobalConstJumpFalse
+        | RegOp::AbruptJump
+        | RegOp::FreshIterationScope
+        | RegOp::EnterTry
+        | RegOp::ExitTry
+        | RegOp::BeginFinally
+        | RegOp::EndFinally
+        | RegOp::Return
+        | RegOp::Throw
+        | RegOp::ThrowReferenceError
+        | RegOp::FunctionPrologueEnd
+        | RegOp::Yield
+        | RegOp::Await
+        | RegOp::YieldDelegate
+        | RegOp::ImportCall
+        | RegOp::ImportMeta
+        | RegOp::Unreachable => u16::from(inst.flags),
     };
     (u16::from(is_static) << 15) | shape
 }
@@ -240,7 +360,129 @@ pub(super) fn withhold_cost(inst: RegInst) -> u8 {
         RegOp::RequireObjectCoercible => {
             COLD_BRANCH_COST + u8::from((inst.flags & FLAG_SRC_LOCAL) != 0)
         }
-        _ => u8::MAX,
+        // Exhaustive list of all remaining `RegOp`s: jump/terminator ops
+        // excluded by `breaks_uninterrupted_trajectory` (even if stampable) and
+        // all non-stampable ops return `u8::MAX`. Adding a new `RegOp` is a
+        // compile error until priced here.
+        RegOp::CmpLtJumpFalse
+        | RegOp::CmpConstStrictEqJumpFalse
+        | RegOp::JumpIfFalse
+        | RegOp::JumpIfTrue
+        | RegOp::JumpIfNotNullish
+        | RegOp::Return
+        | RegOp::BindingBoundary
+        | RegOp::LoadConst
+        | RegOp::Dup
+        | RegOp::ClearReg
+        | RegOp::LoadLocalOrUndefined
+        | RegOp::ClearLocal
+        | RegOp::LoadThis
+        | RegOp::GetThisMethodNamed
+        | RegOp::LoadNewTarget
+        | RegOp::AppendStringLiteralLocal
+        | RegOp::AppendStringLiteralGlobal
+        | RegOp::DefineGlobalVar
+        | RegOp::LoadGlobal
+        | RegOp::StoreGlobalStrict
+        | RegOp::StoreGlobalSloppy
+        | RegOp::StoreLocalOrGlobalSloppy
+        | RegOp::UpdateGlobal
+        | RegOp::TypeofGlobal
+        | RegOp::DeleteIdent
+        | RegOp::EnterWith
+        | RegOp::ExitWith
+        | RegOp::LoadIdentWith
+        | RegOp::ResolveIdentWith
+        | RegOp::LoadResolvedIdentWith
+        | RegOp::StoreIdentWith
+        | RegOp::StoreResolvedIdentWith
+        | RegOp::TypeofIdentWith
+        | RegOp::DeleteIdentWith
+        | RegOp::NewArray
+        | RegOp::NewConstArray
+        | RegOp::ExtendArray
+        | RegOp::NewTemplateObject
+        | RegOp::NewRegExp
+        | RegOp::NewObjectLiteral
+        | RegOp::NewObjectDataLiteral
+        | RegOp::EnterDisposableScope
+        | RegOp::RegisterDisposable
+        | RegOp::RegisterAsyncDisposable
+        | RegOp::DisposeScope
+        | RegOp::DisposeAsyncStep
+        | RegOp::DisposeAsyncRejected
+        | RegOp::SetComputedFunctionName
+        | RegOp::DefineObjectProperty
+        | RegOp::CopyObjectSpread
+        | RegOp::EnumerateKeys
+        | RegOp::ForInKeyIsEnumerable
+        | RegOp::GetMethodNamed
+        | RegOp::GetPrivate
+        | RegOp::SetPrivate
+        | RegOp::PrivateIn
+        | RegOp::DeleteProp
+        | RegOp::GetIterator
+        | RegOp::GetAsyncIterator
+        | RegOp::AsyncIteratorComplete
+        | RegOp::IteratorStep
+        | RegOp::IteratorRest
+        | RegOp::IteratorClose
+        | RegOp::ObjectRestExcluding
+        | RegOp::RequireCallable
+        | RegOp::Call
+        | RegOp::CallLocal
+        | RegOp::CallGlobal
+        | RegOp::CallDirectEval
+        | RegOp::CallSpread
+        | RegOp::CallDirectEvalSpread
+        | RegOp::CallResolved
+        | RegOp::CallResolvedGuardedMathUnary
+        | RegOp::CallResolvedSpread
+        | RegOp::New
+        | RegOp::NewSpread
+        | RegOp::SuperCall
+        | RegOp::SuperCallSpread
+        | RegOp::NewFunction
+        | RegOp::NewClass
+        | RegOp::BeginClass
+        | RegOp::DefineClassElement
+        | RegOp::FinishClass
+        | RegOp::SuperGet
+        | RegOp::SuperReference
+        | RegOp::SuperGetComputed
+        | RegOp::SuperSet
+        | RegOp::SuperSetComputed
+        | RegOp::SuperMethod
+        | RegOp::SuperMethodComputed
+        | RegOp::Typeof
+        | RegOp::ToString
+        | RegOp::ToPropertyKey
+        | RegOp::ToPropertyKeyForAccess
+        | RegOp::ToNumeric
+        | RegOp::Unary
+        | RegOp::Update
+        | RegOp::Binary
+        | RegOp::BinaryConst
+        | RegOp::BinaryGlobal
+        | RegOp::Jump
+        | RegOp::CompareJumpFalse
+        | RegOp::CompareConstJumpFalse
+        | RegOp::CompareGlobalConstJumpFalse
+        | RegOp::AbruptJump
+        | RegOp::FreshIterationScope
+        | RegOp::EnterTry
+        | RegOp::ExitTry
+        | RegOp::BeginFinally
+        | RegOp::EndFinally
+        | RegOp::Throw
+        | RegOp::ThrowReferenceError
+        | RegOp::FunctionPrologueEnd
+        | RegOp::Yield
+        | RegOp::Await
+        | RegOp::YieldDelegate
+        | RegOp::ImportCall
+        | RegOp::ImportMeta
+        | RegOp::Unreachable => u8::MAX,
     }
 }
 
