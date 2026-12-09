@@ -724,19 +724,6 @@ pub(crate) fn set_buffer_bytes(object: &ObjectRef, bytes: Vec<u8>) {
     }
 }
 
-pub(crate) fn mutate_array_buffer_bytes<T>(
-    object: &ObjectRef,
-    f: impl FnOnce(&mut Vec<u8>) -> T,
-) -> Option<T> {
-    // A SharedArrayBuffer under the agents harness mutates its cross-thread
-    // backing in place (single-element typed-array and Atomics writes).
-    #[cfg(feature = "agents")]
-    if let Some(backing) = object.shared_backing() {
-        return Some(backing.with_bytes_mut(f));
-    }
-    object.with_internal_bytes_mut(f)
-}
-
 /// Tries to lease the in-place bytes of an attached, fixed, mutable ordinary
 /// `ArrayBuffer`. Shared, resizable, and immutable storage deliberately stay on
 /// their synchronization/resizing/read-only paths. Returning `None` also covers
