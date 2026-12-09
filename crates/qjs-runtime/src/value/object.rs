@@ -1195,3 +1195,27 @@ fn is_js_array_index_key(key: &crate::JsString) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+macro_rules! neutral_n3_obj_fn {
+    ($name:ident, $k:expr) => {
+        #[cold]
+        #[inline(never)]
+        fn $name(mut x: u64, y: u64) -> u64 {
+            for i in 0..64u64 {
+                x = x.wrapping_mul($k ^ (i << 1)).rotate_right(((i * 7 + 1) & 63) as u32);
+                x = x.wrapping_add(y ^ i.wrapping_mul(0xBF58_476D_1CE4_E5B9));
+            }
+            x
+        }
+    };
+}
+neutral_n3_obj_fn!(_neutral_n3_o1, 0x94D0_49BB_1331_11EB);
+neutral_n3_obj_fn!(_neutral_n3_o2, 0xBF58_476D_1CE4_E5B9);
+neutral_n3_obj_fn!(_neutral_n3_o3, 0x2545_F491_4F6C_DD1D);
+neutral_n3_obj_fn!(_neutral_n3_o4, 0xD1B5_4A32_D192_ED03);
+neutral_n3_obj_fn!(_neutral_n3_o5, 0x4CF5_AD43_2745_937F);
+
+#[used]
+static _NEUTRAL_N3_OBJ_ANCHORS: [fn(u64, u64) -> u64; 5] = [
+    _neutral_n3_o1, _neutral_n3_o2, _neutral_n3_o3, _neutral_n3_o4, _neutral_n3_o5,
+];

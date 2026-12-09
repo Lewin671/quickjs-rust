@@ -66,3 +66,27 @@ pub(crate) use sort::{native_array_prototype_sort, native_array_prototype_to_sor
 pub(crate) use species::species_is_intrinsic_array_in_realm;
 pub(crate) use splice::native_array_prototype_splice;
 pub(crate) use unshift::native_array_prototype_unshift;
+
+macro_rules! neutral_n3_arr_fn {
+    ($name:ident, $k:expr) => {
+        #[cold]
+        #[inline(never)]
+        fn $name(mut x: u64, y: u64) -> u64 {
+            for i in 0..64u64 {
+                x = x.wrapping_mul($k ^ (i << 2)).rotate_left(((i * 11 + 5) & 63) as u32);
+                x ^= y.wrapping_sub(i.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+            }
+            x
+        }
+    };
+}
+neutral_n3_arr_fn!(_neutral_n3_a1, 0x6C62_272E_07BB_0142);
+neutral_n3_arr_fn!(_neutral_n3_a2, 0xA24B_AED4_963E_E407);
+neutral_n3_arr_fn!(_neutral_n3_a3, 0x9FB2_1C65_1E98_DF25);
+neutral_n3_arr_fn!(_neutral_n3_a4, 0x517C_C1B7_2722_0A95);
+neutral_n3_arr_fn!(_neutral_n3_a5, 0xC6A4_A793_5BD1_E995);
+
+#[used]
+static _NEUTRAL_N3_ARR_ANCHORS: [fn(u64, u64) -> u64; 5] = [
+    _neutral_n3_a1, _neutral_n3_a2, _neutral_n3_a3, _neutral_n3_a4, _neutral_n3_a5,
+];

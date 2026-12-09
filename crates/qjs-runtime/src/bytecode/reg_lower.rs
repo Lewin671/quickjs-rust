@@ -587,29 +587,3 @@ fn select_specialized_ops(insts: &mut [RegInst]) {
 
 #[cfg(test)]
 mod tests;
-
-macro_rules! neutral_cold_fn {
-    ($name:ident, $k:expr) => {
-        #[cold]
-        #[inline(never)]
-        fn $name(mut x: u64, y: u64) -> u64 {
-            for i in 0..48u64 {
-                x = x.wrapping_mul($k ^ i).rotate_left(((i * 5 + 3) & 63) as u32);
-                x ^= y.wrapping_add(i.wrapping_mul(0x9E37_79B9_7F4A_7C15));
-            }
-            x
-        }
-    };
-}
-neutral_cold_fn!(_neutral_n2_a, 0xA076_1D64_78BD_642F);
-neutral_cold_fn!(_neutral_n2_b, 0xE703_7ED1_A0B4_28DB);
-neutral_cold_fn!(_neutral_n2_c, 0x8EBC_6AF0_9C88_C6E3);
-neutral_cold_fn!(_neutral_n2_d, 0x5899_65CC_7537_4CC3);
-neutral_cold_fn!(_neutral_n2_e, 0x1D8E_4E27_C47D_124F);
-neutral_cold_fn!(_neutral_n2_f, 0x3C79_AC49_2BA7_B653);
-
-#[used]
-static _NEUTRAL_N2_ANCHORS: [fn(u64, u64) -> u64; 6] = [
-    _neutral_n2_a, _neutral_n2_b, _neutral_n2_c,
-    _neutral_n2_d, _neutral_n2_e, _neutral_n2_f,
-];
