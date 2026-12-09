@@ -1079,7 +1079,7 @@ fn static_local_stamping_breaks_repeating_op_pair_branch_symmetry() {
             return dst.a + dst.b + dst.c;
         }
         function cmpChain(o) {
-            if (o.a === 1 && o.b === 2 && o.c === 3) return 30;
+            if (o.a === 1) if (o.b === 2) if (o.c === 3) return 30;
             return 0;
         }
         function twoPairShort(o) {
@@ -1156,8 +1156,9 @@ fn static_local_stamping_breaks_repeating_op_pair_branch_symmetry() {
     assert_ne!(copy_pairs[0], copy_pairs[1]);
     assert_eq!(copy_pairs[0], copy_pairs[2]);
 
-    // 5. cmpChain: (GetPropNamed, CmpConstStrictEqJumpFalse) x 3 (if lowered directly)
-    // stays verified and executes identically; check if repeating pair was present.
+    // 5. cmpChain: (GetPropNamed, CmpConstStrictEqJumpFalse) x 3 is a
+    // non-straight-line run (conditional jumps are permitted inside a run);
+    // assert the lowered pair count and alternating static flags unconditionally.
     let cmp_pairs: Vec<(bool, bool)> = fn_insts("cmpChain")
         .windows(2)
         .filter(|w| w[0].op == RegOp::GetPropNamed && w[1].op == RegOp::CmpConstStrictEqJumpFalse)
@@ -1168,9 +1169,14 @@ fn static_local_stamping_breaks_repeating_op_pair_branch_symmetry() {
             )
         })
         .collect();
-    if cmp_pairs.len() >= 3 {
-        assert_ne!(cmp_pairs[0], cmp_pairs[1]);
-    }
+    assert_eq!(
+        cmp_pairs.len(),
+        3,
+        "cmpChain must lower to 3 (GetPropNamed, CmpConstStrictEqJumpFalse) pairs: {:?}",
+        fn_insts("cmpChain")
+    );
+    assert_ne!(cmp_pairs[0], cmp_pairs[1]);
+    assert_eq!(cmp_pairs[0], cmp_pairs[2]);
 
     // 6. twoPairShort: only 2 pairs -> stays fully stamped.
     let short_gets: Vec<bool> = fn_insts("twoPairShort")
@@ -1185,5 +1191,236 @@ fn static_local_stamping_breaks_repeating_op_pair_branch_symmetry() {
     assert_eq!(
         rt.main_realm().eval(src),
         Ok(Value::string("10,6,6,9,30,11".into()))
+    );
+}
+
+#[test]
+fn op_spec_jump_target_imm_matches_legacy_ten_op_set() {
+    use crate::bytecode::vm::unchecked::{ALL_REG_OPS, op_has_jump_target_imm};
+
+    assert_eq!(ALL_REG_OPS.len(), (RegOp::Unreachable as usize) + 1);
+    let mut matched = 0usize;
+    for &op in ALL_REG_OPS {
+        let legacy = matches!(
+            op,
+            RegOp::Jump
+                | RegOp::AbruptJump
+                | RegOp::JumpIfFalse
+                | RegOp::JumpIfTrue
+                | RegOp::JumpIfNotNullish
+                | RegOp::CompareJumpFalse
+                | RegOp::CmpLtJumpFalse
+                | RegOp::CompareConstJumpFalse
+                | RegOp::CmpConstStrictEqJumpFalse
+                | RegOp::CompareGlobalConstJumpFalse
+        );
+        let derived = op_has_jump_target_imm(op);
+        assert_eq!(
+            derived, legacy,
+            "op_has_jump_target_imm({op:?}) = {derived}, expected legacy {legacy}"
+        );
+        if derived {
+            matched += 1;
+        }
+    }
+    assert_eq!(matched, 10);
+}
+
+#[test]
+fn branch_diversity_preserves_full_stamping_for_negative_cases() {
+    use super::branch_diversity::preserve_repeating_pair_branch_diversity;
+    use crate::bytecode::reg_code::{
+        FLAG_BIN_ASSIGN_DST, FLAG_BIN_LHS_LOCAL, FLAG_GET_NAMED_STATIC, FLAG_SPEC_BIN_STATIC,
+        NO_REG, TryHandlerDef,
+    };
+
+    let make_stamped_three_pairs = || -> Vec<RegInst> {
+        let mut insts = Vec::new();
+        for site in 0..3u32 {
+            insts.push(RegInst::full(
+                RegOp::GetPropNamed,
+                FLAG_GET_NAMED_STATIC,
+                2,
+                NO_REG,
+                0,
+                site,
+            ));
+            insts.push(RegInst::full(
+                RegOp::Add,
+                FLAG_SPEC_BIN_STATIC | FLAG_BIN_LHS_LOCAL | FLAG_BIN_ASSIGN_DST,
+                1,
+                1,
+                2,
+                0,
+            ));
+        }
+        insts
+    };
+
+    // Sanity check: unmodified 3-pair run IS diversified (middle GetPropNamed unstamped).
+    let mut baseline = make_stamped_three_pairs();
+    preserve_repeating_pair_branch_diversity(&mut baseline, &[]);
+    let baseline_gets: Vec<bool> = baseline
+        .iter()
+        .filter(|i| i.op == RegOp::GetPropNamed)
+        .map(|i| (i.flags & FLAG_GET_NAMED_STATIC) != 0)
+        .collect();
+    assert_eq!(baseline_gets, vec![true, false, true]);
+
+    // 1. Interior jump target (pointing at pc 3 inside the 3-pair run, prefixed by a Jump
+    //    at pc 0 so the 3-pair run starts at pc 1 and target 3 lands on pair 1's first op)
+    //    must break the run and keep every instruction fully stamped.
+    let mut with_jump = Vec::with_capacity(7);
+    with_jump.push(RegInst::full(RegOp::JumpIfFalse, 0, 0, 0, 0, 3));
+    with_jump.extend(make_stamped_three_pairs());
+    preserve_repeating_pair_branch_diversity(&mut with_jump, &[]);
+    assert!(
+        with_jump
+            .iter()
+            .filter(|i| i.op == RegOp::GetPropNamed)
+            .all(|i| (i.flags & FLAG_GET_NAMED_STATIC) != 0),
+        "run crossing an interior jump target must stay fully stamped"
+    );
+    assert!(
+        with_jump
+            .iter()
+            .filter(|i| i.op == RegOp::Add)
+            .all(|i| (i.flags & FLAG_SPEC_BIN_STATIC) != 0),
+        "run crossing an interior jump target must keep all Add static flags"
+    );
+
+    // 2a. Interior try-handler catch target inside the run keeps every op fully stamped.
+    let mut with_catch = make_stamped_three_pairs();
+    let catch_handler = [TryHandlerDef {
+        end: 2,
+        catch: Some(2),
+        finally: None,
+        catch_scope: None,
+        cleanup_slots: Box::new([]),
+    }];
+    preserve_repeating_pair_branch_diversity(&mut with_catch, &catch_handler);
+    assert!(
+        with_catch
+            .iter()
+            .filter(|i| i.op == RegOp::GetPropNamed)
+            .all(|i| (i.flags & FLAG_GET_NAMED_STATIC) != 0),
+        "run containing a catch pc must stay fully stamped"
+    );
+    assert!(
+        with_catch
+            .iter()
+            .filter(|i| i.op == RegOp::Add)
+            .all(|i| (i.flags & FLAG_SPEC_BIN_STATIC) != 0),
+    );
+
+    // 2b. Interior try-handler finally target inside the run keeps every op fully stamped.
+    let mut with_finally = make_stamped_three_pairs();
+    let finally_handler = [TryHandlerDef {
+        end: 3,
+        catch: None,
+        finally: Some(3),
+        catch_scope: None,
+        cleanup_slots: Box::new([]),
+    }];
+    preserve_repeating_pair_branch_diversity(&mut with_finally, &finally_handler);
+    assert!(
+        with_finally
+            .iter()
+            .filter(|i| i.op == RegOp::GetPropNamed)
+            .all(|i| (i.flags & FLAG_GET_NAMED_STATIC) != 0),
+        "run containing a finally pc must stay fully stamped"
+    );
+    assert!(
+        with_finally
+            .iter()
+            .filter(|i| i.op == RegOp::Add)
+            .all(|i| (i.flags & FLAG_SPEC_BIN_STATIC) != 0),
+    );
+
+    // 3. `allow_static_locals == false` (e.g. function containing direct `eval`):
+    //    no FLAG_*_STATIC bit is stamped and branch_diversity is a no-op.
+    let eval_src = "
+        function withDirectEval(o) {
+            var s = 0;
+            if (false) eval('');
+            s += o.a;
+            s += o.b;
+            s += o.c;
+            return s;
+        }
+        function periodOneGets(o) {
+            var x = o.a;
+            var y = o.b;
+            var z = o.c;
+            return x + y + z;
+        }
+        [withDirectEval({ a: 1, b: 2, c: 3 }), periodOneGets({ a: 4, b: 5, c: 6 })].join(',');
+    ";
+    let script = qjs_parser::parse_script(eval_src).expect("script should parse");
+    let top = crate::bytecode::compiler::compile_script(&script).expect("script should compile");
+    let fn_bc = |name: &str| {
+        &top.reg_code
+            .functions
+            .iter()
+            .find(|f| f.name.as_ref().is_some_and(|n| n.eq_str(name)))
+            .unwrap_or_else(|| panic!("missing function {name}"))
+            .bytecode
+    };
+
+    let eval_fn = fn_bc("withDirectEval");
+    let eval_insts = &eval_fn.reg_code.insts;
+    let eval_gets: Vec<_> = eval_insts
+        .iter()
+        .filter(|i| i.op == RegOp::GetPropNamed)
+        .collect();
+    assert_eq!(eval_gets.len(), 3);
+    assert!(
+        eval_gets
+            .iter()
+            .all(|i| (i.flags & FLAG_GET_NAMED_STATIC) == 0),
+        "allow_static_locals == false must leave all GetPropNamed unstamped"
+    );
+    assert!(
+        eval_insts
+            .iter()
+            .filter(|i| i.op == RegOp::Add)
+            .all(|i| (i.flags & FLAG_SPEC_BIN_STATIC) == 0),
+        "allow_static_locals == false must leave all Add unstamped"
+    );
+    let mut after_pass = eval_insts.to_vec();
+    preserve_repeating_pair_branch_diversity(&mut after_pass, &eval_fn.reg_code.try_handlers);
+    assert_eq!(
+        after_pass.as_slice(),
+        eval_insts.as_ref(),
+        "branch_diversity must be a no-op when allow_static_locals == false"
+    );
+
+    // 4. Period-1 run (`op_a == op_b`): 3 consecutive GetPropNamed ops currently stay
+    //    fully stamped (pins the current `op_a == op_b` exclusion; deferred to Stage 17).
+    let p1_insts = &fn_bc("periodOneGets").reg_code.insts;
+    let consecutive_gets = p1_insts
+        .windows(3)
+        .find(|w| {
+            w[0].op == RegOp::GetPropNamed
+                && w[1].op == RegOp::GetPropNamed
+                && w[2].op == RegOp::GetPropNamed
+        })
+        .unwrap_or_else(|| {
+            panic!("periodOneGets must lower to 3 consecutive GetPropNamed ops: {p1_insts:?}")
+        });
+    assert_eq!(
+        [
+            (consecutive_gets[0].flags & FLAG_GET_NAMED_STATIC) != 0,
+            (consecutive_gets[1].flags & FLAG_GET_NAMED_STATIC) != 0,
+            (consecutive_gets[2].flags & FLAG_GET_NAMED_STATIC) != 0,
+        ],
+        [true, true, true],
+        "period-1 GetPropNamed run must stay fully stamped under Stage 16's op_a != op_b rule"
+    );
+
+    let rt = crate::Runtime::new();
+    assert_eq!(
+        rt.main_realm().eval(eval_src),
+        Ok(Value::string("6,15".into()))
     );
 }

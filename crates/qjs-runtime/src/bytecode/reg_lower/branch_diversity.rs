@@ -128,23 +128,11 @@ pub(super) fn preserve_repeating_pair_branch_diversity(
     }
     let mut is_jump_target = vec![false; n];
     for inst in insts.iter() {
-        match inst.op {
-            RegOp::Jump
-            | RegOp::AbruptJump
-            | RegOp::JumpIfFalse
-            | RegOp::JumpIfTrue
-            | RegOp::JumpIfNotNullish
-            | RegOp::CompareJumpFalse
-            | RegOp::CmpLtJumpFalse
-            | RegOp::CompareConstJumpFalse
-            | RegOp::CmpConstStrictEqJumpFalse
-            | RegOp::CompareGlobalConstJumpFalse => {
-                let target = inst.imm as usize;
-                if target < n {
-                    is_jump_target[target] = true;
-                }
+        if crate::bytecode::vm::unchecked::op_has_jump_target_imm(inst.op) {
+            let target = inst.imm as usize;
+            if target < n {
+                is_jump_target[target] = true;
             }
-            _ => {}
         }
     }
     for handler in try_handlers {
