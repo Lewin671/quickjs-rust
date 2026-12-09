@@ -1,0 +1,115 @@
+# T077 Execution-Core Stage 18 — Frozen Proposal (`35c690bd`)
+
+- **Status**: **FROZEN PROPOSAL — AWAITING LEAD APPROVAL (zero runtime code written; no iMac jobs queued).**
+- **Frozen base**: `35c690bd1b8d09419c824f43db3fa23118e7175c` (`main` after Stage 17 merge `105e8f25` and dispatch-span bookkeeping fix `35c690bd`).
+- **Branch**: `agent/t077-exec-core-s18/agy`.
+- **Fresh attribution**: [Stage 18 fresh attribution](../diagnostics/T077-stage18-attribution/README.md) and [summary.json](../diagnostics/T077-stage18-attribution/summary.json).
+
+---
+
+## 1. Strategic Objective & Findings Governing Stage 18
+
+Stage 17 landed `S17.1` (`TypedArray`) and `S17.4-r1` (`diff/compare`, `papaparse`, `graphlib`) at `Dev10 0.9829i / 0.9842w`, `Ext45 0.9927i / 0.9927w`, `Portfolio 0.9942i / 0.9952w`, and `Held-out 0.9945w / 0.9911i` (`9/9` pass).
+
+Fresh `35c690bd` attribution settles all three carry-forward hypotheses and uncovers higher-leverage zero-`unsafe` targets on the four slowest remaining Development workloads (`immutable/persistent`, `meriyah/parse`, `lodash/transform`, `moment/dates`) plus `jetstream3/cdjs`:
+
+1. **Hypothesis 1 (`S17.3` `HeapRc` hot slab) — reach ceiling is only `29.72%`**: Dev10 still allocates `33.65M` blocks (`0.9982×` vs `b4aaa565`), but all 8 `HeapRc<T>` types combined account for only `10.00M` (`29.72%`, `~1.1%` gross / `~0.5–0.8%` net Dev10 CPU ceiling) while requiring `unsafe`, Miri strict-provenance + tree-borrows, ASan, Cycle-GC integration, and RSS risk. Meanwhile `44.64%` (`15.02M`) of Dev10 allocations are `<= 32 B` `std` backing buffers, led by `~4.65M` short Latin-1 `JsString` `Vec<u8>` allocations (`96.9%` of non-empty strings are `<= 22 B`) that can be eliminated outright with **zero `unsafe`** and **lower RSS** (`S18.2`). **S17.3 is deferred.**
+2. **Hypothesis 2 (`DIRECT_MUTABLE_UPVALUES` split out of `prepare_full_frame_into_storage`) — falsified**: Called only `555,956` times in Dev10 (`0.64%` CPU on `b4aaa565`, `<= 0.03%` ceiling) and **exactly `2` times** in `jetstream3/hash-map` (proving `hash-map`'s `1.0013i` in S17.4-r1 was `cgu=16` CGU drift inside the `1.0069` band). **Dropped.**
+3. **Hypothesis 3 (`codegen-units=1` recipe migration) — infrastructure decision (`S18.0`, opt-in)**: Eliminates `cgu=16` pre-link CGU-collision drift (`771 -> 61` changed symbols) and trims `-23` / `-58` spills in `run_frame_dispatch::<false>` / `Vm::dispatch::<false>`, but per `docs/performance-workflow.md:162` requires `+19 s` build time, a multi-hour fresh iMac A/A calibration, a new policy artifact version (`fat1-layout-v1`), and breaks comparability with all Stage ≤ 17 figures. `tools/benchmark/build_cache.py` stays untouched unless the lead explicitly authorizes `S18.0`.
+4. **Top measured opportunity on `35c690bd`**: Fast-frame materializations (`4,719,197` in Dev10 / `8.91M` frames; `1,947,626` in Ext45; `~7.4%` Dev10 CPU) are heavily concentrated in **three zero-`unsafe`, `+0 B`-dispatch mechanisms**:
+   - `CallResolved` native misses (`1.37M` Dev10 — **`1.19M` from `Function.prototype.call` alone!** — plus **`597k` `String.prototype.localeCompare` in `cdjs`**),
+   - non-number `Binary::Instanceof` (`327k` `moment`) + captured `StrictEq`/`StrictNe` (`836k` `lodash`/`immutable`/`js-yaml`),
+   - `FAST_CALL_SLOPPY_DIRECT` (`403k` `meriyah`/`moment`) + `meriyah` `FunctionPrologueEnd` (`168k`).
+
+---
+
+## 2. Frozen Sub-Step Plan & Ordering
+
+Every runtime sub-step below introduces **zero `unsafe`**, keeps **`run_frame_dispatch::<false>` at `+0 B` (`ident=True`)**, and has an independent **`1 + 1` attempt budget** (1 initial attempt + at most 1 repair round; revert cleanly in-branch on miss).
+
+### Optional Infrastructure Boundary: `S18.0` — `codegen-units=1` Recipe Migration (Lead-Gated Only)
+- **Scope**: Only if lead elects to pay the recalibration cost before `S18.1`: switch `tools/benchmark/build_cache.py` `codegen-units` from `16` to `1`, run lead-owned fresh A/A calibration (30-block formal A/A + dev A2 + held-out A2 + 6-layout panels), commit `benchmarks/policies/imac-x86_64-rust1.95-fat1-layout-v1.json`, and record a fresh `35c690bd` vs QuickJS-NG bridge baseline.
+- **Default if lead declines `S18.0` now**: Keep `tools/benchmark/build_cache.py` unchanged and run Stage 18 (`S18.1`–`S18.4`) under the already-qualified binding policy `benchmarks/policies/imac-x86_64-rust1.95-fat16-layout-v6.json`.
+
+### `S18.1` — In-Dispatch `vm_fast_native` Expansion (`Function.prototype.call` Forwarding + Pure Hot Natives)
+- **Files**: `crates/qjs-runtime/src/bytecode/vm_fast_native.rs` (+ focused unit tests).
+- **Mechanism**:
+  1. Admit `NativeFunction::FunctionPrototypeCall` to `eval_fast_native_in_place` **strictly when** `this` is a non-bound, non-constructor `Function` whose `native` variant is already in `eval_fast_native_in_place`'s pure zero-re-entry whitelist (forwarding `args[0]` as `this_val` and `&mut args[1..]` as arguments — immediately capturing `Object.prototype.hasOwnProperty.call` and `Object.prototype.toString.call`).
+  2. Admit `NativeFunction::ObjectPrototypeToString` strictly for primitives (`undefined`, `null`, `boolean`, `number`, `string`, `symbol`, `bigint`) and ordinary/array/function/date/regexp/map/set objects whose receiver and prototype chain carry **no** `Symbol.toStringTag` property (bailing to `None` if `Symbol.toStringTag` is present anywhere on the chain — zero JS getter re-entry).
+  3. Admit `NativeFunction::StringPrototypeLocaleCompare` for plain Latin-1/ASCII strings with 0 or 1 string argument and no options/locales (matching the engine's existing `localeCompare` code-unit ordering), plus `NativeFunction::StringPrototypeToUpperCase` (ASCII fast path) and `NativeFunction::DateUtc` (finite numeric arguments).
+  4. Preserve Stage 17 R2's module invariant verbatim: **zero JS VM re-entry on any admitted path**.
+- **Evidence & predicted effect**: Targets **`~1.25M` Dev10 `CallResolved` materializations** (`moment 974k`, `js-yaml 119k`, `lodash 81k`, `immutable 75k`) + **`596,718` `cdjs` materializations** (`69%` of all `cdjs` materializations). Predicted: **Dev10 `-1.5% to -3.0%` instructions**, **External `cdjs` `-5% to -10%` instructions**, `Ext45 <= 0.998i`.
+- **Pre-committed gates (`1 + 1` budget)**:
+  - Local `x86_64` ASM pre-gate: `run_frame_dispatch::<false>` **`ident=True` (`+0 B`)**, `try_binary_slow` **`ident=True`**.
+  - Screen (6-offset `layout_variants` × 3 pairs, Dev10 + target External + controls; full 86-case portfolio at stage acceptance):
+    - `Dev10` instructions **`<= 0.990`**,
+    - `Ext` instructions **`<= 1.000`** with `jetstream3/cdjs <= 0.960i`,
+    - `Broad+Sent` instructions **`<= 1.000`** (unresolved within `±0.2%`),
+    - Per-case instructions: **`0` cases above binding `policy['cases'][name]['instruction_band']`** (`1.0069` for 84 cases; `1.0121` `audio-beat-detection`; `1.0163` `regexp-dna`),
+    - Per-case wall: no case above binding `policy['cases'][name]['wall_band']`.
+- **Falsification**: If `Function.prototype.call` in `moment`/`lodash`/`js-yaml`/`immutable` mostly targets non-whitelisted JS functions or objects with `Symbol.toStringTag`, `in_dispatch_fast_frame_materializations` will drop `< 500k` and `Dev10` instructions will stay `> 0.990`.
+
+### `S18.2` — Inline Short Latin-1 `UnitStorage` (`<= 22 B`) in `JsString` & `JsStringBuilder`
+- **Files**: `crates/qjs-runtime/src/value/js_string.rs` (and string helper callers if any; zero `unsafe`).
+- **Mechanism**:
+  1. Replace `UnitStorage { Latin1(Vec<u8>), Wide(Vec<u16>) }` (`24 B`) on immutable `StringData` with `UnitStorage { InlineLatin1 { len: u8, buf: [u8; 22] }, Latin1(Box<[u8]>), Wide(Box<[u16]>) }`, enforcing `const { assert!(std::mem::size_of::<UnitStorage>() == 24); assert!(std::mem::size_of::<HeapBox<StringData>>() == 72); }` at compile time.
+  2. Give `JsStringBuilder` an inline `[u8; 22]` fast buffer that spills to `Vec<u8>` only when length exceeds 22 or widens to UTF-16, eliminating the temporary builder `Vec<u8>` allocation as well.
+  3. Zero `unsafe`; all slice access uses safe `&buf[..usize::from(len)]` (or `len <= 22` bounded slice).
+- **Evidence & predicted effect**: `StringData::from_storage` runs `4,928,455` times in Dev10 (`96.9%` of non-empty strings, `~4.65M`, are Latin-1 `<= 22 B`). Eliminates **`~4.65M` (`13.9%` of all Dev10) heap allocations + frees** (`~2.35M` / `25.5%` in `diff/compare`, `~585k` `papaparse`, `~550k` `moment`, `~490k` `js-yaml`, `~240k` `big.js`) and 1 pointer indirection per short-string read/hash/eq. Predicted: **Dev10 `-1.0% to -2.0%` instructions**, **lower per-case RSS** (`<= 1.00×` on string-heavy cases).
+- **Pre-committed gates (`1 + 1` budget)**:
+  - Local `x86_64` ASM pre-gate: `run_frame_dispatch::<false>` **`ident=True` (`+0 B`)**, `size_of::<HeapBox<StringData>>() == 72` unchanged.
+  - `QJS_ALLOC_COUNTERS` pre-gate: Dev10 `block_allocs` drops **`>= 4.0M`** (`>= 12%`) vs `S18.1` head.
+  - Screen (6-offset `layout_variants` × 3 pairs): `Dev10` instructions **`<= 0.992`** vs `S18.1`, `Ext` and `Broad+Sent` instructions **`<= 1.000`** (unresolved within `±0.2%`), **`0` cases above binding `instruction_band`**, per-case RSS **`<= 1.02×`**.
+- **Falsification**: If extra `match` branching in `StringUnits` / `as_units()` offsets the eliminated `4.65M` alloc/free pairs, Dev10 instructions will miss `<= 0.992` despite the `>= 4.0M` allocation drop.
+
+### `S18.3` — Non-Number `Binary::Instanceof` + Low-Spill Captured `StrictEq`/`StrictNe` Materialization Elision
+- **Files**: `crates/qjs-runtime/src/bytecode/vm/inline_data.rs`, `crates/qjs-runtime/src/bytecode/vm/inline_compare.rs`, `crates/qjs-runtime/src/operations.rs` (zero `unsafe`).
+- **Mechanism**:
+  1. Handle ordinary `Binary::Instanceof` inside `try_non_number_binary_fast` via a `#[cold] #[inline(never)]` helper (admitting non-proxy `Function` RHS with ordinary own data `.prototype` and no `Symbol.hasInstance` property anywhere on RHS's prototype chain; bailing to `false` otherwise — zero JS re-entry, never touches `try_binary_slow`).
+  2. Handle captured non-number `StrictEq` / `StrictNe` in `try_binary_slow` and `try_compare_jump_false_general` via a **4-argument** `#[cold] #[inline(never)]` helper `(regs, active, meta, packed_inst: u64)` so the caller needs zero outgoing stack-argument slots (explicitly avoiding Stage 17 S17.0's 7–8-arg `subq 72->104 / rbp 80->141` regression).
+- **Evidence & predicted effect**: Targets **`~1.16M` (`24.6%`) of Dev10 materializations** (`lodash 562.5k` `Binary::StrictNe`, `moment 326.4k` `Binary::Instanceof`, `immutable 150.0k` `CompareJumpFalse::StrictNe` + `100.0k` `Binary::StrictEq`, `js-yaml 19.6k` `CompareJumpFalse::StrictEq`). Predicted: **Dev10 `-1.0% to -2.0%` instructions** (`lodash`, `immutable`, `moment`, `js-yaml`).
+- **Pre-committed gates (`1 + 1` budget)**:
+  - **Hard local `x86_64` ASM pre-gate (MUST pass before any iMac screen)**: `run_frame_dispatch::<false>` **`ident=True` (`+0 B`)**, `try_binary_slow` **`subq <= 72` and `rbp <= 80`** (no spill growth vs `35c690bd`!), and numeric-only paths inside `try_binary_slow` incur `+0` extra instructions.
+  - Screen (6-offset `layout_variants` × 3 pairs, explicitly including `broad/global_read`, `broad/top_level_function_call`, `3d-morph`): `Dev10` instructions **`<= 0.992`** vs `S18.2`, `Ext` and `Broad+Sent` instructions **`<= 1.000`** (unresolved within `±0.2%`), **`0` cases above binding `instruction_band`** (and `broad/global_read <= 1.002i` to prove S17.0's numeric regression did not recur).
+- **Falsification**: If the 4-argument helper still pushes `try_binary_slow` past `subq 72 / rbp 80` or regresses `global_read` above `1.002i`, drop the captured `StrictEq`/`StrictNe` half in the repair round and keep only `Binary::Instanceof` in `try_non_number_binary_fast` (`326.4k` materializations in `moment` with `try_binary_slow` `ident=True`).
+
+### `S18.4` — In-Dispatch `FAST_CALL_SLOPPY_DIRECT` + `FunctionPrologueEnd` Elision (`meriyah` / `moment`)
+- **Files**: `crates/qjs-runtime/src/bytecode/vm_call_fast.rs`, `crates/qjs-runtime/src/bytecode/vm/unchecked/fast_frame.rs`, `crates/qjs-runtime/src/bytecode/reg_lower/operand_resolve.rs` (zero `unsafe`; respects protected slot-indexed / shared-upvalue binding model — no name-keyed cache).
+- **Mechanism**:
+  1. Admit `FAST_CALL_SLOPPY_DIRECT` (`k0x05`, `403,396` Dev10 fallbacks: `meriyah 246k`, `moment 144k`) to `FAST_CALL_IN_DISPATCH` when `has_initialized_mutable_upvalues() || tpl.initialized_mutable_cells == 0`, reusing the existing `DIRECT_MUTABLE_UPVALUES` in-dispatch frame setup (sloppy-global fallback ops already bail to `Vm::dispatch` on miss; slot/shared-cell identity preserved verbatim).
+  2. Tighten `elide_prologue_end` in `reg_lower` to elide `Op::FunctionPrologueEnd` for non-generator functions when `arguments_body_copy.is_none()` and `enter_function_body()` has no remaining side effect (or initialize `link_frame_write_capabilities` at frame entry on non-default-param functions), removing **`167,700` `FunctionPrologueEnd` materializations in `meriyah/parse`**.
+- **Evidence & predicted effect**: Directly targets `meriyah/parse` (`1.71×` NG: `246k` `k0x05` + `168k` `FunctionPrologueEnd`) and `moment/dates` (`1.47×` NG: `144k` `k0x05`). Predicted: **Dev10 `-0.8% to -1.5%` instructions** (`meriyah/parse`, `moment/dates`).
+- **Pre-committed gates (`1 + 1` budget)**:
+  - Local `x86_64` ASM pre-gate: `run_frame_dispatch::<false>` **`ident=True` (`+0 B`)**.
+  - Protected binding verification: dual debug stress (`QJS_VERIFY_BINDINGS=1 QJS_POISON_RELEASED_SCOPES=1` with and without `QJS_FORCE_EVAL_EXPOSURE=1`) + focused tests pinning sloppy-global fallback inside in-dispatch calls and parameter-expression/closure-capture `FunctionPrologueEnd` semantics.
+  - Screen (6-offset `layout_variants` × 3 pairs): `Dev10` instructions **`<= 0.994`** vs `S18.3` (`meriyah/parse <= 0.975i`), `Ext` and `Broad+Sent` instructions **`<= 1.000`** (unresolved within `±0.2%`), **`0` cases above binding `instruction_band`**.
+- **Falsification**: If `meriyah`'s `167.7k` `FunctionPrologueEnd` sites genuinely require parameter-expression body-scope separation (`arguments_body_copy.is_some()` or active closure link-after-default), keep only the `FAST_CALL_SLOPPY_DIRECT` half if it alone clears `Dev10 <= 0.995i`.
+
+---
+
+## 3. Stage-Level Acceptance Contract & Binding Policy Gates
+
+All Stage 18 acceptance measurements are owned and serialized by the lead on the iMac against base `35c690bd` (under `benchmarks/policies/imac-x86_64-rust1.95-fat16-layout-v6.json`, or `fat1-layout-v1.json` if `S18.0` runs first):
+
+1. **Full 86-case portfolio per-case instruction gate (mandatory for stage acceptance)**: **`0/86`** cases above their binding `policy['cases'][name]['instruction_band']` (`1.0069` for 84 cases; `1.0121` `audio-beat-detection`; `1.0163` `regexp-dna`). Figures in `(1.001, band]` are unresolved, never auto-fail and never claimed as wins.
+2. **All four lanes `< 1.000` on instructions** (Development, External, Broad, Sentinel; plus 86-case Portfolio `< 1.000` instructions), with wall never exceeding the binding lane ceilings (`broad 1.0168`, `sentinel 1.0187`, `development 1.0093`, `external 1.0058`, `portfolio 1.0068`) or per-case `wall_band` (`1.0501–1.1132`).
+3. **Held-out acceptance** (lead-only, untouched by author): lane `< 1.000` wall and `< 1.000` instructions against `held-out 1.0187` ceiling under `six-layout-persistence-v4`, `9/9` pass, zero failures, zero events.
+4. **Correctness & safety**: `./scripts/check.sh`, debug + release + ASan `./scripts/compare-qjs.sh` (`352/352`), Miri (`bytecode::vm::unchecked`), dual debug binding/poisoning stress, recursion depth probe, complete configured Test262 (`QJS_CLI_PROFILE=release QJS_AGENTS=1 --exact --all`: `42,672/42,672`, `0` gaps), and independent review (different model, not the author).
+
+---
+
+## 4. Explicitly Dropped / Deferred Items
+
+| Candidate | Disposition | Evidence on `35c690bd` |
+| --- | --- | --- |
+| `DIRECT_MUTABLE_UPVALUES` split out of `prepare_full_frame_into_storage` | **Dropped** | Only `555.9k` calls in Dev10 (`0.64%` CPU, `<= 0.03%` ceiling) and `2` calls in `hash-map`. |
+| `S17.3` `unsafe` library-level `HeapRc<T>` slab | **Deferred** | Reaches only `29.72%` of Dev10 allocs (`~1.1%` gross / `~0.5–0.8%` net ceiling) vs `unsafe`/Miri/ASan/Cycle-GC/RSS cost; `S18.2` eliminates `13.9%` of all allocs with zero `unsafe` and lower RSS. |
+| In-dispatch `RegOp::New` fast path (`1.21M` mat: `raytrace 717k`, `cdjs 198k`, `immutable 103k`, `moment 96k`, `hash-map 90k`) | **Deferred to Stage 19** | High upside, especially External, but touches `dispatch.rs` (`run_frame_dispatch::<false>`); Stage 18 stays strictly `+0 B` dispatch. |
+| `moment/dates` `Entries::Mono` `stale_ver` thrash (`1.30M` misses, `720k` overwrites) | **Deferred to Stage 19** | Needs focused object-creation / layout-sharing diagnosis on `moment`'s ephemeral objects before designing an IC change. |
+| `meriyah` `k0x03` (`139k` calls) & `immutable` `k0x01` (`209k` calls) | **Deferred to Stage 19** | Follow-up once `S18.4` (`k0x05` + `FunctionPrologueEnd`) is measured. |
+
+---
+
+## 5. Optional Pre-Implementation iMac Attribution Job (Not Queued)
+
+The non-timed `35c690bd` attribution above is sufficient to freeze and rank Stage 18. If the lead also wants updated post-Stage-17 `x86_64` NG-gap wall/instruction ratios and 4-rep `x86_64` `sample` leaf stacks on `35c690bd` (updating `diff/compare`, `papaparse`, `graphlib`, `gaussian-blur`, and replacing `gaussian-blur` with `cdjs` and `raytrace-public-class-fields` in the External watch list), the recommended job is **`t077-s18-attr`**: 7-pair `35c690bd` vs QuickJS-NG + 4-rep `sample` over Dev10 + top-10 External (~15 min). If `S18.0` (`cgu=1`) runs first, run that baseline under `cgu=1` instead so it is not duplicated.
